@@ -91,7 +91,9 @@ also ends them when the password hash changes. Right after a logout-all, mint wi
 `JwtBackend` accepts the access tokens `JwtLifecycle` issues, and refuses its
 refresh tokens — the two are wire-identical apart from `typ`, so a refresh
 token presented as a bearer would otherwise be an access credential with days
-of life instead of minutes.
+of life instead of minutes. Its tokens carry `iat`, so they end on logout-all and on a
+password change too; on a tenant route mint them with `issue_pair_for_tenant`. A token
+with no `iat` is refused.
 
 **Revocation is on by default.** Like a default `JwtLifecycle`, `JwtBackend` checks
 the registry of the request's tenant context (one indexed `EXISTS` per token with a

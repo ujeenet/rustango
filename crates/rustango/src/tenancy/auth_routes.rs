@@ -88,9 +88,9 @@ pub struct Config {
     /// `tenant` claim the router always sets. Every refresh runs
     /// it again on the user's current row.
     ///
-    /// Returning a reserved name (`sub`, `exp`, `jti`, `typ`) fails the
-    /// login with a 500 rather than silently dropping it, and so does
-    /// `kind`; `tenant`, `pwf`, `sat` and `fam` are the router's own.
+    /// Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `kind`)
+    /// fails the login with a 500 rather than silently dropping it;
+    /// `tenant`, `org_id`, `pwf`, `sat` and `fam` are the router's own.
     pub extra_claims: Option<ClaimsHook>,
 }
 
@@ -441,9 +441,17 @@ pub(crate) struct SessionCheck<'a> {
 }
 
 impl RefreshSession {
-    const PWF: &'static str = "pwf";
-    const SAT: &'static str = "sat";
-    const FAM: &'static str = "fam";
+    const PWF: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_PWF;
+    const SAT: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_SAT;
+    const FAM: &'static str = crate::tenancy::jwt_lifecycle::CLAIM_FAM;
+    /// The claims the router writes over a hook's, with the tenant binding.
+    const ROUTER_CLAIMS: [&'static str; 5] = [
+        crate::tenancy::jwt_lifecycle::CLAIM_TENANT,
+        crate::tenancy::jwt_lifecycle::CLAIM_ORG_ID,
+        Self::PWF,
+        Self::SAT,
+        Self::FAM,
+    ];
 
     fn start(auth: &JwtAuth, user: &crate::auth::User) -> Self {
         Self::for_user(&auth.0.pwf_secret, user)
@@ -542,7 +550,7 @@ fn issue_login_pair(
         tenant,
         &RefreshSession::start(auth, user),
     )?;
-    auth.lifecycle().issue_pair_with(user_id, custom)
+    Ok(auth.lifecycle().issue_pair_claims(user_id, &custom))
 }
 
 /// Claims for a pair of `session`, from `user`'s current row: login and
@@ -553,7 +561,7 @@ fn session_claims(
     user_id: i64,
     tenant: &TenantSlug,
     session: &RefreshSession,
-) -> Result<serde_json::Map<String, serde_json::Value>, crate::tenancy::jwt_lifecycle::JwtIssueError>
+) -> Result<crate::tenancy::jwt_lifecycle::CustomClaims, crate::tenancy::jwt_lifecycle::JwtIssueError>
 {
     let mut custom = login_claims(
         auth.0.extra_claims.as_ref(),
@@ -565,17 +573,11 @@ fn session_claims(
         },
         tenant,
     );
-    // A `kind` claim marks a non-user token, which every bearer check refuses.
-    let kind = crate::tenancy::jwt_lifecycle::CLAIM_KIND;
-    if custom.contains_key(kind) {
-        return Err(crate::tenancy::jwt_lifecycle::JwtIssueError::ReservedClaim(
-            kind.to_owned(),
-        ));
-    }
-    // Before a refresh redeems the old token, not after.
-    crate::tenancy::jwt_lifecycle::check_reserved(&custom)?;
+    // Any other reserved name came from the hook, `kind` included (a
+    // non-user token). Before a refresh redeems the old token, not after.
+    crate::tenancy::jwt_lifecycle::check_reserved(&custom, &RefreshSession::ROUTER_CLAIMS)?;
     session.write(&mut custom);
-    Ok(custom)
+    Ok(crate::tenancy::jwt_lifecycle::CustomClaims::trusted(custom))
 }
 
 // ---------------------------------------------------------------- Handlers
@@ -843,11 +845,7 @@ async fn refresh_in(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let grace = auth.0.reuse_grace_secs;
     jwt.note_refresh_attempt(&claims.jti, grace).await;
-    let rotated = jwt
-        .refresh_with(&body.refresh, custom)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let Some(pair) = rotated else {
+    let Some(pair) = jwt.refresh_with_claims(&body.refresh, &custom).await else {
         // Already redeemed. A retry just after rotation only gets the 401;
         // a later reuse is a stolen token, so end the chain.
         if !jwt.recently_attempted(&claims.jti, grace).await {
@@ -1357,9 +1355,11 @@ mod tests {
                 &tenant(),
                 &RefreshSession::start(&auth, &user),
             )
-            .unwrap();
+            .unwrap()
+            .into_map();
             c.remove("org_id");
-            auth.lifecycle().issue_pair_with(id, c).unwrap()
+            auth.lifecycle()
+                .issue_pair_claims(id, &crate::tenancy::jwt_lifecycle::CustomClaims::trusted(c))
         };
         let own = issue_login_pair(&auth, &user, id, &TenantSlug::of(&heir).unwrap()).unwrap();
         assert_eq!(auth.verify_for_tenant(&own.access, &t).await, Ok(id));
@@ -1606,7 +1606,10 @@ mod tests {
         custom.insert("tenant".into(), org().slug.into());
         custom.insert("kind".into(), "agent".into());
         let id = *user.id.get().unwrap();
-        let token = auth.lifecycle().issue_access_with(id, custom).unwrap();
+        let token = auth.lifecycle().issue_access_claims(
+            id,
+            &crate::tenancy::jwt_lifecycle::CustomClaims::trusted(custom),
+        );
 
         assert!(auth.verify_for_tenant(&token, &t).await.is_err());
     }
@@ -1754,6 +1757,25 @@ mod tests {
         user.save(&pool).await.unwrap();
 
         assert_eq!(rotate(&auth, &pool, &second).await, None);
+    }
+
+    /// A login refresh token with no `iat`, as before 0.95, is refused: log in again.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_refresh_token_without_iat_is_refused() {
+        let (auth, pool, user) = refresh_env(3600).await;
+        let key = [7u8; 32];
+        let mut claims = crate::auth::jwt::verify(&login(&auth, &user), &key)
+            .unwrap()
+            .into_map();
+        let resign = |claims: &serde_json::Map<String, serde_json::Value>| {
+            let claims = crate::auth::jwt::Claims::from_map(claims.clone());
+            crate::auth::jwt::encode(&claims, &key).unwrap()
+        };
+        assert!(rotate(&auth, &pool, &resign(&claims)).await.is_some());
+        claims.insert("jti".into(), "pre-iat".into());
+        claims.remove("iat");
+        assert_eq!(rotate(&auth, &pool, &resign(&claims)).await, None);
     }
 
     /// #2036 — a logout's cut-off ends refresh chains started before it.

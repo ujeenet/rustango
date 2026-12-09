@@ -157,6 +157,8 @@ untouched.
 
 - `admin::Builder::build()` and `admin::router()` panic when a model's `fieldsets` leave out a NOT NULL column with no default (a natural primary key included). Add the column to a fieldset, give it a default, make it nullable, or mark the table `read_only`.
 - `tenancy::create_api_key` takes a `UserId`, as the permission API does: pass `UserId::new(id)` or `user.user_id()?` instead of a raw `i64`.
+- JWTs with no `iat` are refused: every `JwtLifecycle` token issued before 0.95.0 (access, refresh and MCP agent tokens) and `JwtBackend` tokens from before 0.61.8. Clients log in again; a refresh with an old refresh token gets a 401.
+- `JwtLifecycle::issue_pair_with` / `issue_access_with` / `refresh_with` refuse custom claims named `iat`, `tenant`, `org_id`, `kind`, `pwf`, `sat` or `fam`. Use `issue_pair_for_tenant` / `issue_access_for_tenant` for a tenant-bound token. `JwtClaims` has a new `iat` field: add it to struct literals.
 
 ## 0.90.0
 

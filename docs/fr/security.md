@@ -477,13 +477,13 @@ Les deux TTL sont aussi les valeurs par défaut. `JwtLifecycle::new` panique qua
 ```rust
 let pair = jwt.issue_pair_with(user_id, json!({
     "roles":  ["admin", "editor"],
-    "tenant": "acme",
+    "plan":   "pro",
     "scope":  "read:posts write:posts",
     "email":  "alice@example.com",
 }).as_object().unwrap().clone())?;
 ```
 
-Les « claims » sont les faits clé/valeur que vous intégrez dans le jeton (rôles, tenant, etc.) ; le client les renvoie et vous les lisez sans toucher à la base de données. Les noms de claim réservés (`sub`, `exp`, `jti`, `typ`) sont utilisés par le framework et ne peuvent pas apparaître dans vos claims personnalisés — essayer renvoie `JwtIssueError::ReservedClaim`.
+Les « claims » sont les faits clé/valeur que vous intégrez dans le jeton (rôles, scope, etc.) ; le client les renvoie et vous les lisez sans toucher à la base de données. Les noms de claim réservés (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) sont écrits par le framework ou font foi pour lui, et ne peuvent pas apparaître dans vos claims personnalisés — essayer renvoie `JwtIssueError::ReservedClaim`. Pour lier un jeton à un tenant, utilisez `issue_pair_for_tenant(user_id, &tenant, custom)`.
 
 ### Vérifier un jeton
 
@@ -492,7 +492,7 @@ let claims = jwt.verify_access(&access_token).await
     .ok_or(StatusCode::UNAUTHORIZED)?;
 
 let roles: Vec<String> = claims.get_custom("roles").unwrap_or_default();
-let tenant: String = claims.get_custom("tenant").unwrap_or_default();
+let plan: String = claims.get_custom("plan").unwrap_or_default();
 ```
 
 ### Rafraîchir un jeton (conserve vos claims personnalisés)
@@ -500,7 +500,7 @@ let tenant: String = claims.get_custom("tenant").unwrap_or_default();
 ```rust
 let new_pair = jwt.refresh(&refresh_token).await
     .ok_or(StatusCode::UNAUTHORIZED)?;
-// new_pair has the same roles + scope + tenant
+// new_pair has the same roles + scope + plan
 ```
 
 Le JTI de l'ancien jeton de rafraîchissement (son ID unique) est ajouté à une liste noire pour qu'il ne puisse pas être réutilisé — cela bloque les attaques par rejeu où un ancien jeton volé est renvoyé. Un jeton de rafraîchissement est à usage unique : de deux rafraîchissements d'un même jeton, même simultanés, le second reçoit `None`.
@@ -512,7 +512,7 @@ Le JTI de l'ancien jeton de rafraîchissement (son ID unique) est ajouté à une
 // Err on a reserved-claim collision, Ok(None) on an invalid/expired refresh.
 let new_pair = jwt.refresh_with(&refresh_token, json!({
     "roles": ["viewer"],     // role was demoted since login
-    "tenant": "acme",
+    "plan": "pro",
 }).as_object().unwrap().clone()).await?
     .ok_or(StatusCode::UNAUTHORIZED)?;
 ```

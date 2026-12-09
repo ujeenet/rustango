@@ -113,8 +113,8 @@ ejemplo `Config::default().with_access_ttl_secs(600)`. Los campos de
 
 `extra_claims` recibe un `ClaimsContext` (`user_id`, `username`,
 `is_superuser`, `tenant_slug`). Devolver un nombre reservado (`sub`, `exp`,
-`jti`, `typ`, `kind`) hace fallar el login con `500`; `tenant`, `pwf`, `sat` y
-`fam` son del router. Con la característica `config`,
+`iat`, `jti`, `typ`, `kind`) hace fallar el login con `500`; `tenant`, `org_id`,
+`pwf`, `sat` y `fam` son del router. Con la característica `config`,
 `Config::with_jwt_settings(&settings.auth.jwt)` lee `access_ttl_secs` y
 `refresh_ttl_secs` de `[auth.jwt]`; las claves `issuer` y `audience` de ahí aún
 no tienen efecto.
@@ -312,12 +312,15 @@ token caducado no cuesta ningún viaje de ida y vuelta.
 
 ## Claims personalizados
 
-Incrusta `roles` / `tenant` / `scope` directamente en el token para que la
-verificación no necesite ninguna consulta a la BD. Los nombres reservados
-(`sub`, `exp`, `jti`, `typ`) se rechazan:
+Incrusta `roles` / `scope` directamente en el token para que la
+verificación no necesite ninguna consulta a la BD. Los nombres que el framework
+escribe y en los que confía (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`,
+`org_id`, `kind`, `pwf`, `sat`, `fam`) se rechazan con
+`JwtIssueError::ReservedClaim`. Para ligar un token a un tenant usa
+`issue_pair_for_tenant(user_id, &tenant, custom)` o `issue_access_for_tenant`:
 
 ```rust
-let custom = serde_json::json!({ "roles": ["admin"], "tenant": "acme" })
+let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
     .as_object().unwrap().clone();
 let pair = jwt.issue_pair_with(99, custom)?;
 

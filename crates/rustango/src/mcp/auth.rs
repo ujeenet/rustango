@@ -26,7 +26,7 @@ use serde_json::json;
 
 use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
 use crate::tenancy::extractors::TenantScope;
-use crate::tenancy::jwt_lifecycle::{JwtIssueError, JwtLifecycle};
+use crate::tenancy::jwt_lifecycle::{CustomClaims, JwtIssueError, JwtLifecycle};
 use crate::tenancy::{AgentError, TenancyError, TenantSlug};
 
 use super::router::AuthedMcpState;
@@ -83,8 +83,7 @@ impl McpAgent {
 /// `tenant` and carrying its grants.
 ///
 /// # Errors
-/// [`JwtIssueError`] if a custom claim collides with a reserved
-/// name, which none of these do.
+/// Never: every claim here is the framework's own.
 pub fn issue_agent_token(
     jwt: &JwtLifecycle,
     agent_id: i64,
@@ -103,7 +102,7 @@ pub fn issue_agent_token(
     if let Some(uid) = user_id {
         custom.insert(CLAIM_UID.into(), json!(uid));
     }
-    jwt.issue_access_with(agent_id, custom)
+    Ok(jwt.issue_access_claims(agent_id, &CustomClaims::trusted(custom)))
 }
 
 /// Verify an agent token against `expected_tenant` and return the
@@ -1228,7 +1227,7 @@ mod tests {
         custom.insert(CLAIM_KIND.into(), json!(KIND_AGENT));
         custom.insert(CLAIM_KEY_PREFIX.into(), json!("abcd1234"));
         custom.insert(CLAIM_TENANT.into(), json!("acme"));
-        let unbound = jwt.issue_access_with(5, custom).unwrap();
+        let unbound = jwt.issue_access_claims(5, &CustomClaims::trusted(custom));
         assert!(verify_agent_token(&jwt, &unbound, &old).await.is_none());
     }
 

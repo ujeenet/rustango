@@ -868,10 +868,11 @@ async fn a_token_without_a_session_is_refused() {
         rustango::tenancy::auth_routes::Config::default()
             .with_session_secret(Some(b"login_limits_jwt_secret_32_bytes!!".to_vec())),
     );
-    let mut custom = serde_json::Map::new();
-    custom.insert("tenant".into(), env.slug.clone().into());
-    custom.insert("org_id".into(), env.org_id.into());
-    let token = jwt.lifecycle().issue_access_with(id, custom).unwrap();
+    let tenant = rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone());
+    let token = jwt
+        .lifecycle()
+        .issue_access_for_tenant(id, &tenant, serde_json::Map::new())
+        .unwrap();
     assert_eq!(
         env.bearer_status("/bearer", &token).await,
         StatusCode::UNAUTHORIZED

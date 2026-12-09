@@ -90,7 +90,9 @@ un token de `issue` de ese segundo se rechaza.
 `JwtBackend` acepta los tokens de acceso que emite `JwtLifecycle` y rechaza sus
 tokens de refresco — ambos son idénticos en el cable salvo por `typ`, así que un
 token de refresco presentado como bearer sería una credencial de acceso con días
-de vida en lugar de minutos.
+de vida en lugar de minutos. Sus tokens llevan `iat`, así que también terminan con un
+logout-all y un cambio de contraseña; para una ruta de tenant emítelos con
+`issue_pair_for_tenant`. Un token sin `iat` se rechaza.
 
 **La revocación está activada por defecto.** Como un `JwtLifecycle` por defecto,
 `JwtBackend` consulta el registro del contexto de tenant de la petición (un `EXISTS`

@@ -93,7 +93,10 @@ un token de `issue` de cette seconde est refusé.
 `JwtBackend` accepte les tokens d'accès émis par `JwtLifecycle` et refuse ses
 tokens de rafraîchissement — les deux sont identiques sur le fil à `typ` près,
 donc un token de rafraîchissement présenté comme bearer serait une
-authentification valant des jours au lieu de quelques minutes.
+authentification valant des jours au lieu de quelques minutes. Ses tokens portent
+`iat` : ils prennent donc fin aussi au logout-all et au changement de mot de passe ;
+pour une route de tenant, émettez-les avec `issue_pair_for_tenant`. Un token sans
+`iat` est refusé.
 
 **La révocation est active par défaut.** Comme un `JwtLifecycle` par défaut,
 `JwtBackend` consulte le registre du contexte de tenant de la requête (un `EXISTS`
