@@ -4,7 +4,7 @@
 
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::decommission::{decommission, Action, Report};
 use rustango::tenancy::{OrgHost, TenancyError, TenantPools};
 use rustango::tri_dialect_test;
@@ -1394,7 +1394,7 @@ async fn database_purge_does_not_end_another_tenants_tagged_session() {
     // Not in this registry, so only its session can speak for it.
     let b = {
         let mut o = a.clone();
-        o.id = Auto::Set(i64::from(i32::MAX) + i64::from(std::process::id()));
+        o.id = rustango::sql::Auto::Set(i64::from(i32::MAX) + i64::from(std::process::id()));
         o.slug = format!("{}-b", a.slug);
         o.database_url = a.database_url.clone();
         o

@@ -246,7 +246,7 @@ impl CustomClaims {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sqlite"))]
     pub(crate) fn into_map(self) -> serde_json::Map<String, serde_json::Value> {
         self.0
     }

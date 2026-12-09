@@ -23,7 +23,7 @@ use rustango::auth::principal::CurrentUser;
 use rustango::auth::user::User;
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
+use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
     ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, AuthError, ModelBackend,
 };
@@ -87,7 +87,7 @@ fn tenant_of(env: &Env) -> rustango::tenancy::extractors::Tenant<sqlx::Sqlite> {
         _ => unreachable!("sqlite tenant"),
     };
     let org = rustango::testkit::org_with(|o| {
-        o.id = Auto::Set(env.org_id);
+        o.id = rustango::sql::Auto::Set(env.org_id);
         o.slug = env.slug.clone();
     });
     rustango::tenancy::extractors::Tenant::for_test_sqlite(org, sq)
@@ -1490,7 +1490,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
         .await
         .unwrap();
     let mut policy = SsoTenantPolicy {
-        id: Auto::default(),
+        id: rustango::sql::Auto::default(),
         name: "default".into(),
         access_denied_message: None,
         password_login: "on".into(),
@@ -1613,7 +1613,7 @@ async fn sso_only_refuses_the_reset_into_variants() {
         old.delete(&env.tenant).await.unwrap();
     }
     let mut policy = SsoTenantPolicy {
-        id: Auto::default(),
+        id: rustango::sql::Auto::default(),
         name: "default".into(),
         access_denied_message: None,
         password_login: "on".into(),
