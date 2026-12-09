@@ -16,6 +16,7 @@ A deprecated item stays until the next major release. It is never removed in a m
 - Derive and attribute macros: the attributes they accept and the code they make you write.
 - Feature names. A feature is never renamed or removed in a minor. A feature's contents can grow.
 - Wire formats you store or send: session and signed-cookie formats, password hash format, migration file format, the migration ledger tables.
+- The JSON a ViewSet sends: the list envelopes (page, cursor, limit/offset), the `error` codes and the HTTP status each maps to. A cursor token from an older 1.x release is still accepted. New keys can be added to a response.
 - CLI commands and their flags under `manage` and `cargo rustango`.
 
 ## What is not covered
@@ -23,7 +24,7 @@ A deprecated item stays until the next major release. It is never removed in a m
 These parts can change in a minor release:
 
 - **Anything `#[doc(hidden)]` or starting with `__`**, such as `rustango::__rt`. These exist for the macros; don't use them directly.
-- **Driver escape hatches**: `rustango::sql::sqlx`, and `Pool::as_postgres` / `as_mysql` / `as_sqlite`. They hand you the driver's own types, so they follow the driver's versions (see below).
+- **Driver escape hatches**: every item whose signature names a sqlx type — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, the `Pool` variants, `Pool::connect_postgres` and friends, `PoolConn::conn` / `PoolTx::conn`. They hand you the driver's own types, so they follow the driver's versions (see below).
 - **Features starting with `_`**, such as `_axum` or `_tera`. These are internal plumbing; turn on the public feature instead.
 - **Exact text** of error messages, log lines, admin HTML and default templates. Match on error variants, not on their text.
 - **The SQL Rustango emits.** Results stay the same; the exact statements may change.
