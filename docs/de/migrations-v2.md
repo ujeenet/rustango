@@ -236,6 +236,20 @@ und ihre Zeilen schreiben, aber eine Datei, die eine anlegt, ändert, droppt ode
 `adopt_column` übernimmt auf dieselbe Weise eine einzelne Spalte, und seine `indexes`-Liste übernimmt Indizes darauf: Jeder wird geprüft, wenn vorhanden, und angelegt, wenn er fehlt.
 Die System-Apps laufen vor deinem Projekt, auf ihrem eigenen Ledger `__rustango_system_v2`.
 
+## Einbetten
+
+`embed_migrations!` backt einen Ordner in das Binary. Bette jeden App-Ordner ein und wende sie zusammen an; der Lauf
+ist der von `dbmigrate apply`: erst die System-Apps, dann jeder Ordner, und er gibt einen `EmbeddedReport` zurück.
+
+```rust
+rustango::migrate::migrate_embedded_v2(&pool, &[
+    rustango::embed_migrations!("migrations"),
+    rustango::embed_migrations!("blog/migrations"),
+]).await?;
+```
+
+Er migriert eine Datenbank. Registry-Dateien werden abgelehnt: Ein Tenancy-Projekt migriert mit `manage dbmigrate apply`.
+
 ## Wechsel von Engine v1
 
 1. Bringe jede Datenbank mit `manage migrate` auf 0.71.0 auf den Engine-v1-Head. Es repariert auch Framework-FKs, die

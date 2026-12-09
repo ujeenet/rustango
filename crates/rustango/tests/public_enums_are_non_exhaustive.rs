@@ -68,10 +68,6 @@ const CLOSED: &[(&str, &str)] = &[
     ),
     ("src/core/fts.rs:Weight", "A to D, closed by Postgres"),
     (
-        "src/api/openapi/mod.rs:ParameterIn",
-        "closed by the OpenAPI spec",
-    ),
-    (
         "src/core/query.rs:NullsOrder",
         "first or last, closed by SQL",
     ),
@@ -185,14 +181,6 @@ const OPEN_STRUCTS: &[(&str, &str)] = &[
         "static registry entry built by admin macros in user crates",
     ),
     (
-        "src/api/openapi/mod.rs:OAuth2Flow",
-        "OpenAPI spec data users build and match on",
-    ),
-    (
-        "src/api/openapi/mod.rs:OpenApiSpec",
-        "OpenAPI spec data users build and match on",
-    ),
-    (
         "src/auth/sso/policy/models.rs:SsoTenantPolicy",
         "model row built by the derive",
     ),
@@ -201,28 +189,12 @@ const OPEN_STRUCTS: &[(&str, &str)] = &[
         "model row built by the derive",
     ),
     (
-        "src/tenancy/sso.rs:SharedSsoProvider",
-        "model row built by the derive",
-    ),
-    (
-        "src/core/query.rs:ColumnFilter",
-        "query IR the derive and users build field by field",
-    ),
-    (
-        "src/core/query.rs:CtFilter",
-        "query IR the derive and users build field by field",
-    ),
-    (
         "src/mcp/types.rs:JsonRpcRequest",
         "JSON-RPC wire shape, closed by the spec",
     ),
     (
         "src/templates/extensions.rs:TemplateFilter",
         "registry entry built by `register_template_filter!`",
-    ),
-    (
-        "src/tenancy/provision_webhook.rs:ProvisionPayload",
-        "webhook body the framework builds and receivers deserialize",
     ),
 ];
 

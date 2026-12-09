@@ -234,6 +234,20 @@ et écrire ses lignes, mais un fichier qui en crée, modifie, supprime ou renomm
 `adopt_column` reprend une colonne de la même façon, et sa liste `indexes` reprend les index qui la portent : chacun est vérifié s'il existe et créé s'il manque.
 Les apps système s'exécutent avant votre projet, sur leur propre ledger `__rustango_system_v2`.
 
+## Embarquer
+
+`embed_migrations!` intègre un dossier dans le binaire. Embarquez chaque dossier d'app et appliquez-les ensemble ; l'exécution
+est celle de `dbmigrate apply` : d'abord les apps système, puis chaque dossier, et elle renvoie un `EmbeddedReport`.
+
+```rust
+rustango::migrate::migrate_embedded_v2(&pool, &[
+    rustango::embed_migrations!("migrations"),
+    rustango::embed_migrations!("blog/migrations"),
+]).await?;
+```
+
+Elle migre une seule base. Les fichiers du registre sont refusés : un projet avec tenancy migre avec `manage dbmigrate apply`.
+
 ## Passer du moteur v1
 
 1. Amenez chaque base au head du moteur v1 avec `manage migrate` sur 0.71.0. Cela répare aussi les FK du framework que
