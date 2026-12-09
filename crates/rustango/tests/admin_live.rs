@@ -2216,7 +2216,7 @@ async fn list_filter_renders_fk_target_display_name() {
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "fs_doc", display = "title")]
 #[rustango(admin(
-    fieldsets = "Identity: title | Audit: created_by",
+    fieldsets = "Identity: id, title | Audit: created_by",
     readonly_fields = "created_by",
 ))]
 pub struct FsDoc {

@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- `admin::Builder::build()` and `admin::router()` panic when a model's `fieldsets` leave out a NOT NULL column with no default (a natural primary key included). Add the column to a fieldset, give it a default, make it nullable, or mark the table `read_only`.
+
 ## 0.90.0
 
 - **Config structs are `#[non_exhaustive]`**: struct literals for them no longer compile. Use `Foo::default()` (or `Foo::new(..)`) plus the `with_*` setters, or assign public fields (`let mut c = Foo::default(); c.x = 1;`). Types: every `*Settings` section and `Settings`, `LoginRequiredConfig`, `LoginLimits`, `CsrfConfig`, `RetryPolicy`, `WsConfig`, `EmailJobConfig`, `StartAppOptions`, `PruneOptions`, `ExplainOptions`, `SaveOpts` (`SaveOpts::new(disk, bytes, mime, filename)`), `UploadIntent`, `CreateTenantOpts`, `MemberAuthConfig`, `TenantPoolsConfig`, `DbServerSpec`, `ProvisionRequest`, `WebhookConfig`, `ServerConfig`, `RouteConfig`, `tenancy::auth_routes::Config`, `ViewSetPerms`, `ViewSetThrottle`, `OrgPatch`, `AuditFilter`, `SecurityHeadersLayer`, `CompressionLayer`, `TrailingSlashLayer`, `CspNonceLayer`, `EtagLayer`, `RequestIdLayer`, and the persisted payloads `SessionPayload`, `MemberSessionPayload`, `TenantSessionPayload`, `HandoffPayload`, `AdminSession`, `OAuth2Flow` (`::new(state, verifier, created_at)`), `WebhookEvent` (`::new(id, event, url, body, signature)`), `email::Email` (`Email::default().with_to(..)`), `email::Attachment` (`::new(name, bytes)`), flash `Message` (`::new(level, body)`). Patterns on them need `..`.

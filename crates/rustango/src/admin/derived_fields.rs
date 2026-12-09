@@ -38,6 +38,13 @@ pub(crate) async fn apply(
     Ok(())
 }
 
+/// Whether any hook is registered for `table`.
+pub(crate) fn has_hook(table: &str) -> bool {
+    inventory::iter::<AdminDerivedField>
+        .into_iter()
+        .any(|e| e.table == table)
+}
+
 /// The submitted text for `column`, else the stored one.
 #[cfg_attr(not(feature = "sso"), allow(dead_code))]
 pub(crate) fn text(
