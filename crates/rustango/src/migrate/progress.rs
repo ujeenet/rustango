@@ -3,7 +3,7 @@
 //! Without an observer the runner is silent until it finishes, so a
 //! long run shows nothing and a failure does not say which migration
 //! died. Pass an observer to
-//! [`migrate_pool_with_progress`](crate::migrate::migrate_pool_with_progress)
+//! [`Builder::migrate_with_progress`](crate::migrate::Builder::migrate_with_progress)
 //! and it is called as each migration starts and finishes.
 //!
 //! ## Observers must not block
@@ -19,9 +19,9 @@
 //! migrating process is not.
 //!
 //! ```ignore
-//! use rustango::migrate::{migrate_pool_with_progress, MigrationEvent};
+//! use rustango::migrate::{Builder, MigrationEvent};
 //!
-//! migrate_pool_with_progress(&pool, dir, &|event: MigrationEvent| {
+//! Builder::new().migrate_with_progress(&pool, dir, &|event: MigrationEvent| {
 //!     if let MigrationEvent::Finished { name, index, total, .. } = &event {
 //!         println!("[{index}/{total}] {name}");
 //!     }
@@ -119,7 +119,7 @@ pub enum Outcome {
 /// closure:
 ///
 /// ```ignore
-/// migrate_pool_with_progress(&pool, dir, &|e| tx.try_send(e).ok()).await?;
+/// Builder::new().migrate_with_progress(&pool, dir, &|e| tx.try_send(e).ok()).await?;
 /// ```
 ///
 /// **Implementations must not block.** Events arrive while the migrate

@@ -32,9 +32,12 @@ pub(crate) mod system;
 pub mod testing;
 
 pub use step::{
-    leaked_bytes, Batch, DataStep, HistError, HistQuery, HistRow, HistTable, Progress, StepCtx,
-    StepError, StepFn, StepFuture, StepResult,
+    Batch, HistError, HistQuery, HistRow, HistTable, Progress, StepCtx, StepError, StepFn,
+    StepFuture, StepResult,
 };
+// What `#[data_step]` submits, and a diagnostic; not public API.
+#[doc(hidden)]
+pub use step::{leaked_bytes, DataStep};
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]

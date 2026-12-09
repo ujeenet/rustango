@@ -125,6 +125,7 @@ impl From<crate::sql::SqlError> for StepError {
 }
 
 /// One `#[data_step]` registration, keyed `(app, id)`.
+#[doc(hidden)]
 #[derive(Debug)]
 pub struct DataStep {
     pub app: &'static str,

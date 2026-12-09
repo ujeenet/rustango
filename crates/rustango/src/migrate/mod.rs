@@ -11,7 +11,9 @@
 
 pub mod callbacks;
 pub(crate) mod chains;
+#[doc(hidden)]
 pub mod ddl;
+#[doc(hidden)]
 pub mod diff;
 mod engine;
 pub(crate) mod ensure;
@@ -25,14 +27,18 @@ pub(crate) mod handwritten;
 // backend: `information_schema` on PG and MySQL, PRAGMA plus
 // `sqlite_master` on SQLite.
 pub(crate) mod inspectdb;
+#[doc(hidden)]
 pub mod invert;
+#[doc(hidden)]
 pub mod make;
 /// Watching a migration run while it happens: the observer the
 /// progress-reporting entry points take.
 pub mod progress;
 mod rebuild;
 pub(crate) mod runner;
+#[doc(hidden)]
 pub mod scaffold;
+#[doc(hidden)]
 pub mod snapshot;
 /// Rewriting old `SQLite` datetime columns onto the one text shape that
 /// compares correctly against a Rust-bound timestamp.
@@ -91,10 +97,9 @@ pub async fn migrate_embedded_v2(
     })
 }
 
-pub use diff::{
-    detect_changes, detect_unsupported_field_changes, render_changes,
-    render_changes_split_with_dialect, RenderedBatch, SchemaChange,
-};
+pub use diff::{detect_changes, detect_unsupported_field_changes, SchemaChange};
+#[doc(hidden)]
+pub use diff::{render_changes, render_changes_split_with_dialect, RenderedBatch};
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) use engine::boot_skips_switched_db;
 pub(crate) use engine::require_v1_project;
@@ -108,6 +113,7 @@ pub use file::{
     discover_migration_dirs, list_dirs, CallbackOp, DataOp, Migration, MigrationScope, Operation,
 };
 pub use handwritten::{append_data_op, make_data_migration, make_data_migration_in_scope};
+#[doc(hidden)]
 pub use invert::invert;
 pub use make::{
     make_migrations, make_migrations_for_app, make_migrations_for_app_with,
@@ -116,13 +122,20 @@ pub use make::{
 };
 pub use progress::{MigrationEvent, MigrationObserver, Outcome};
 pub use rebuild::TableRebuild;
+// Engine v1 internals and the per-ledger permutations `Builder` covers.
+#[doc(hidden)]
 pub use runner::migrate_dry_run_pool_with_ledger;
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) use runner::migrate_pool_locked;
+#[doc(hidden)]
 pub use runner::migrate_pool_with_ledger;
+#[doc(hidden)]
 pub use runner::migrate_pool_with_ledger_fake_initial;
+#[doc(hidden)]
 pub use runner::migrate_pool_with_ledger_fake_initial_with_progress;
+#[doc(hidden)]
 pub use runner::migrate_pool_with_progress;
+#[doc(hidden)]
 pub use runner::{applied_set_pool_with_ledger, migrate_to_pool_with_ledger};
 #[cfg(feature = "tenancy")]
 pub(crate) use runner::{rollback_pool, ApplyOrder, Rollback};
@@ -133,6 +146,7 @@ pub(crate) use runner::applied_or_empty;
 pub(crate) use runner::try_table_exists_here;
 #[cfg(all(feature = "tenancy", feature = "media", feature = "postgres"))]
 pub(crate) use runner::try_table_exists_in_schema;
+#[doc(hidden)]
 pub use runner::unapply_pool_with_ledger;
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub(crate) use runner::LEDGER_TABLES;
@@ -142,6 +156,7 @@ pub(crate) use runner::sqlite_side_files;
 #[cfg(any(test, feature = "tenancy"))]
 #[cfg_attr(not(feature = "tenancy"), allow(unused_imports))]
 pub(crate) use runner::SYSTEM_LEDGER_TABLE;
+#[doc(hidden)]
 pub use runner::{ensure_ledger_pool_with_ledger, render_changes_between};
 pub(crate) use runner::{v2_ledger, with_migrate_lock_held_v2, LockScope};
 pub(crate) use runner::{LockHeld, Signals};
@@ -149,8 +164,9 @@ pub(crate) use runner::{LockHeld, Signals};
 // `Pool` enum, plus the inventory and builder surface.
 pub use runner::{
     applied_set_pool, apply_all_pool, downgrade_pool, drop_all_pool, ensure_ledger_pool,
-    migrate_dry_run_pool, migrate_embedded_pool, migrate_pool, migrate_to_pool, registered_models,
-    sqlmigrate_one, unapply_force_pool, unapply_pool, with_lock_timeout, Builder, MigrationPreview,
-    LEDGER_TABLE,
+    migrate_dry_run_pool, migrate_embedded_pool, migrate_pool, migrate_to_pool, unapply_force_pool,
+    unapply_pool, with_lock_timeout, Builder, MigrationPreview, LEDGER_TABLE,
 };
+#[doc(hidden)]
+pub use runner::{registered_models, sqlmigrate_one};
 pub use snapshot::{FieldSnapshot, IndexSnapshot, RelationSnapshot, SchemaSnapshot, TableSnapshot};

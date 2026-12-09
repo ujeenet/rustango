@@ -141,12 +141,14 @@ async fn refuse_switched_db(pool: &crate::sql::Pool, ledger: &str) -> Result<(),
 #[derive(Debug, Clone, Copy)]
 pub struct Builder {
     ledger: &'static str,
+    fake_initial: bool,
 }
 
 impl Default for Builder {
     fn default() -> Self {
         Self {
             ledger: LEDGER_TABLE,
+            fake_initial: false,
         }
     }
 }
@@ -180,6 +182,15 @@ impl Builder {
         self.ledger
     }
 
+    /// Record, without running it, a pending migration that only creates
+    /// tables when every one of them already exists. For a subsystem
+    /// whose tables an older release made outside migrations.
+    #[must_use]
+    pub fn fake_initial(mut self, on: bool) -> Self {
+        self.fake_initial = on;
+        self
+    }
+
     /// As [`migrate_pool`], with this builder's ledger.
     ///
     /// # Errors
@@ -189,7 +200,39 @@ impl Builder {
         pool: &crate::sql::Pool,
         dir: &Path,
     ) -> Result<Vec<Migration>, MigrateError> {
-        migrate_pool_with_ledger(pool, dir, self.ledger).await
+        self.run(pool, dir, None).await
+    }
+
+    /// [`Self::migrate`], reporting each migration to `observer` as it
+    /// starts and finishes. The observer runs under the migrate lock, so
+    /// it must not block.
+    ///
+    /// # Errors
+    /// As [`migrate_pool`].
+    pub async fn migrate_with_progress(
+        &self,
+        pool: &crate::sql::Pool,
+        dir: &Path,
+        observer: &dyn MigrationObserver,
+    ) -> Result<Vec<Migration>, MigrateError> {
+        self.run(pool, dir, Some(observer)).await
+    }
+
+    async fn run(
+        &self,
+        pool: &crate::sql::Pool,
+        dir: &Path,
+        observer: Option<&dyn MigrationObserver>,
+    ) -> Result<Vec<Migration>, MigrateError> {
+        migrate_pool_with_ledger_opts(
+            pool,
+            dir,
+            self.ledger,
+            self.fake_initial,
+            ChainOrigin::OnDisk,
+            observer,
+        )
+        .await
     }
 
     /// As [`migrate_to_pool`], with this builder's ledger.
