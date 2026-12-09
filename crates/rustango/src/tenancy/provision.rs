@@ -1604,7 +1604,25 @@ impl CheckedRequest {
                     "tenant connection check failed"
                 );
                 TenancyError::Validation(d.summary())
-            })
+            })?;
+        if !self.request.preflight.probe_writes {
+            return Ok(());
+        }
+        // Migrations create the sibling databases with this login.
+        let rights = preflight::sibling_rights(url, self.request.preflight.timeout).await?;
+        let blocked: Vec<&str> = rights
+            .iter()
+            .filter(|r| r.blocked())
+            .map(|r| r.name.as_str())
+            .collect();
+        if !blocked.is_empty() {
+            return Err(TenancyError::Validation(format!(
+                "the tenant's login may not create its sibling databases ({}): grant it \
+                 CREATE on them, or create them first",
+                blocked.join(", ")
+            )));
+        }
+        Ok(())
     }
 }
 

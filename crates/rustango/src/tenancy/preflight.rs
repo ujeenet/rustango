@@ -165,3 +165,121 @@ async fn verify_writes(pool: &Pool, url: &str) -> Result<(), ConnectDiagnosis> {
     let _ = raw(pool, &format!("DROP TABLE {table}")).await;
     Ok(())
 }
+
+/// One sibling database (Postgres: schema) `[tenancy.schema_aliases]`
+/// gives a tenant, as its login sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiblingRight {
+    /// The physical name.
+    pub name: String,
+    /// It exists already.
+    pub exists: bool,
+    /// The login may create it: MySQL `CREATE` globally or on a matching
+    /// database pattern; Postgres `CREATE` on the database. `None` when
+    /// the server would not say.
+    pub can_create: Option<bool>,
+}
+
+impl SiblingRight {
+    /// A migration would fail to create it.
+    #[must_use]
+    pub fn blocked(&self) -> bool {
+        !self.exists && self.can_create == Some(false)
+    }
+}
+
+/// The siblings migrations would create for the tenant at `url`, and
+/// whether its login may. Empty with no rule, or when no managed model
+/// has `schema = "…"`. MySQL roles are not read: a right held only
+/// through a role reads as missing.
+///
+/// # Errors
+/// The connection, or a catalog read, fails; the rule refuses the
+/// database (no match under `on_no_match = "error"`).
+pub async fn sibling_rights(
+    url: &str,
+    timeout: Duration,
+) -> Result<Vec<SiblingRight>, crate::tenancy::TenancyError> {
+    use crate::tenancy::TenancyError;
+    if !crate::sql::schema_alias::schema_aliases_configured() {
+        return Ok(Vec::new());
+    }
+    let snapshot = crate::migrate::SchemaSnapshot::from_registry();
+    let mut logical: Vec<&str> = snapshot
+        .tables
+        .iter()
+        .filter_map(|t| t.schema.as_deref())
+        .collect();
+    logical.sort_unstable();
+    logical.dedup();
+    if logical.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pool = Pool::connect_diagnosed(url, timeout)
+        .await
+        .map_err(|d| TenancyError::Validation(d.summary()))?;
+    let result = async {
+        let names = crate::sql::schema_alias::for_pool(&pool);
+        let own = crate::sql::schema_alias::pool_target_name(&pool);
+        let mut out = Vec::new();
+        for l in logical {
+            let name = names
+                .physical(l)
+                .map_err(|e| TenancyError::Validation(e.to_string()))?
+                .to_owned();
+            if own.as_deref() == Some(name.as_str()) {
+                continue;
+            }
+            let (exists, can_create) = sibling_right(&pool, &name).await?;
+            out.push(SiblingRight {
+                name,
+                exists,
+                can_create,
+            });
+        }
+        Ok(out)
+    }
+    .await;
+    pool.close().await;
+    result
+}
+
+/// MySQL's `'user'@'host'` grantee of the session.
+const MYSQL_GRANTEE: &str = "CONCAT(CHAR(39), SUBSTRING_INDEX(CURRENT_USER(), '@', 1), \
+     CHAR(39), '@', CHAR(39), SUBSTRING_INDEX(CURRENT_USER(), '@', -1), CHAR(39))";
+
+async fn sibling_right(
+    pool: &Pool,
+    name: &str,
+) -> Result<(bool, Option<bool>), crate::sql::ExecError> {
+    let p = || vec![crate::core::SqlValue::from(name.to_owned())];
+    match pool.dialect().kind() {
+        crate::sql::DialectKind::Mysql => {
+            let sql = format!(
+                "SELECT CAST((SELECT COUNT(*) FROM information_schema.SCHEMATA \
+                 WHERE SCHEMA_NAME = q.n) AS SIGNED), \
+                 CAST((SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES u \
+                 WHERE u.GRANTEE = g.g AND u.PRIVILEGE_TYPE = 'CREATE') + \
+                 (SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES s \
+                 WHERE s.GRANTEE = g.g AND s.PRIVILEGE_TYPE = 'CREATE' \
+                 AND q.n LIKE s.TABLE_SCHEMA) AS SIGNED) \
+                 FROM (SELECT ? AS n) q, (SELECT {MYSQL_GRANTEE} AS g) g"
+            );
+            let rows = crate::sql::raw_query_pool::<(i64, i64)>(&sql, p(), pool).await?;
+            let (exists, grants) = rows.into_iter().next().unwrap_or((0, 0));
+            Ok((exists > 0, Some(grants > 0)))
+        }
+        crate::sql::DialectKind::Postgres => {
+            let rows = crate::sql::raw_query_pool::<(bool, bool)>(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1), \
+                 has_database_privilege(current_database(), 'CREATE')",
+                p(),
+                pool,
+            )
+            .await?;
+            let (exists, create) = rows.into_iter().next().unwrap_or((false, false));
+            Ok((exists, Some(create)))
+        }
+        crate::sql::DialectKind::Sqlite => Ok((false, None)),
+    }
+}
