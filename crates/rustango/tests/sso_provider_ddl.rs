@@ -51,11 +51,11 @@ async fn applies_on_real_mysql() {
     use rustango::sql::{raw_execute_pool, Pool};
     let pool = Pool::connect(&url).await.expect("connect MYSQL_TEST_URL");
     let drop = "DROP TABLE IF EXISTS `rustango_sso_providers`";
-    let _ = raw_execute_pool(&pool, drop, Vec::new()).await;
+    let _ = raw_execute_pool(drop, Vec::new(), &pool).await;
     for stmt in mysql_stmts() {
-        raw_execute_pool(&pool, &stmt, Vec::new())
+        raw_execute_pool(&stmt, Vec::new(), &pool)
             .await
             .expect("SsoProvider DDL must apply cleanly on MySQL (no 1170)");
     }
-    let _ = raw_execute_pool(&pool, drop, Vec::new()).await;
+    let _ = raw_execute_pool(drop, Vec::new(), &pool).await;
 }

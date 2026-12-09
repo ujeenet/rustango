@@ -321,7 +321,7 @@ let admin_router = admin::Builder::new(pool)
                 .set("status", "published")
                 .compile()
                 .map_err(|e| AdminError::Internal(e.to_string()))?;
-            rustango::sql::update_tx(ctx.tx(), &query).await?;
+            rustango::sql::update_tx(&query, ctx.tx()).await?;
             Ok(())
         })
     })

@@ -84,6 +84,45 @@ pub fn verify(password: &str, stored_hash: &str) -> Result<bool, PasswordError> 
         .is_ok())
 }
 
+/// Generate a random password of the requested length.
+///
+/// Uses an alphabet of 58 characters (a–z, A–Z, 2–9; ambiguous
+/// characters `0`, `O`, `1`, `l`, `I` are excluded so the password
+/// can be read aloud or transcribed without confusion). The generator
+/// is `OsRng`-backed; output is suitable for one-shot operator-driven
+/// resets and for first-boot bootstrap accounts.
+///
+/// Show the result to whoever needs it: [`hash`] keeps no copy.
+///
+/// # Panics
+/// If `length` is zero. Lengths under 12 are accepted but should be
+/// avoided for production use.
+#[must_use]
+pub fn generate(length: usize) -> String {
+    assert!(length > 0, "password length must be > 0");
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    // 58 unambiguous chars (no 0/O, 1/l/I).
+    const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = OsRng;
+    let mut out = String::with_capacity(length);
+    let mut buf = [0u8; 64];
+    let mut filled = 0;
+    while out.len() < length {
+        if filled == 0 {
+            rng.fill_bytes(&mut buf);
+            filled = buf.len();
+        }
+        let byte = buf[buf.len() - filled];
+        filled -= 1;
+        // Reject-and-retry to avoid modulo bias.
+        let max = u8::try_from(ALPHABET.len() - 1).expect("alphabet < 256 chars");
+        if byte <= max.saturating_mul(255 / max) {
+            out.push(ALPHABET[(byte as usize) % ALPHABET.len()] as char);
+        }
+    }
+    out
+}
+
 /// A valid argon2id hash of a fixed throwaway password at the current
 /// [`argon2_params`] cost, like a real stored hash. Backs
 /// [`verify_dummy`].
@@ -276,7 +315,7 @@ pub(crate) async fn store_rehash(
     new: String,
 ) -> String {
     let q = rehash_update(model, id, stored, &new, None);
-    let applied = crate::sql::update_pool(pool, &q).await;
+    let applied = crate::sql::update_pool(&q, pool).await;
     rehash_applied(applied, model, id, stored, new)
 }
 
@@ -299,7 +338,7 @@ pub(crate) async fn store_password_change(
         .copied()
         .ok_or(crate::sql::ExecError::UnsavedRow { table: model.table })?;
     let q = rehash_update(model, id, old, new, Some(chrono::Utc::now()));
-    Ok(crate::sql::update_pool(pool, &q).await? == 1)
+    Ok(crate::sql::update_pool(&q, pool).await? == 1)
 }
 
 /// `UPDATE model SET password_hash = new WHERE id = ? AND password_hash = old`,

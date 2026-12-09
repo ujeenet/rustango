@@ -59,7 +59,7 @@ fn parts_at(user: &str, pass: &str, addr: std::net::SocketAddr) -> Parts {
 async fn seed(pool: &Pool, name: &str) -> User {
     let mut u = User {
         username: name.to_owned(),
-        password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
+        password_hash: rustango::auth::passwords::hash(PASS).unwrap(),
         ..rustango::testkit::user()
     };
     u.insert(pool).await.expect("seed user");
@@ -95,7 +95,7 @@ async fn a_hit_skips_argon2_until_the_password_changes(pool: &Pool) {
     assert!(hit, "a verified credential ran argon2 again");
 
     let mut u = reload(pool, &name).await;
-    u.password_hash = rustango::tenancy::password::hash("new-pass-456").unwrap();
+    u.password_hash = rustango::auth::passwords::hash("new-pass-456").unwrap();
     u.save(pool).await.unwrap();
     assert!(
         !ok(pool, &name, PASS).await,

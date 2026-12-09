@@ -62,7 +62,6 @@ pub(crate) async fn view_hook_rows(
     };
     let fields: Vec<_> = model.scalar_fields().collect();
     let rows = crate::sql::select_rows_as_json(
-        pool,
         &SelectQuery {
             where_clause,
             search,
@@ -70,6 +69,7 @@ pub(crate) async fn view_hook_rows(
             ..SelectQuery::new(model)
         },
         &fields,
+        pool,
     )
     .await?;
     if rows.len() > cap {

@@ -146,7 +146,7 @@ pub async fn scopes_shortcuts(pool: &Pool) -> ProbeResult {
         .filter("code__endswith", tag)
         .compile_delete()
         .map_err(internal)?;
-    rustango::sql::delete_pool(pool, &q)
+    rustango::sql::delete_pool(&q, pool)
         .await
         .map_err(internal)?;
     Ok(Json(out))
@@ -156,7 +156,7 @@ pub async fn scopes_shortcuts(pool: &Pool) -> ProbeResult {
 /// write one audit row carrying the real PK (#1675).
 pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     gate()?;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .map_err(internal)?;
     let mut row = Promotion {
@@ -172,7 +172,7 @@ pub async fn audit_probe(pool: &Pool) -> ProbeResult {
     let deleted = row.soft_delete(pool).await.map_err(internal)?;
     let restored = row.restore(pool).await.map_err(internal)?;
     let entries =
-        rustango::orm::audit::fetch_for_entity_pool(pool, Promotion::SCHEMA.table, &pk.to_string())
+        rustango::orm::audit::fetch_for_entity(pool, Promotion::SCHEMA.table, &pk.to_string())
             .await
             .map_err(internal)?;
     let ops: Vec<Value> = entries
@@ -208,7 +208,7 @@ pub async fn dml_bounded(pool: &Pool) -> ProbeResult {
         .limit(2)
         .update()
         .set("name", "bounded update")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .map_err(internal)?;
     let q = tagged()
@@ -216,7 +216,7 @@ pub async fn dml_bounded(pool: &Pool) -> ProbeResult {
         .limit(1)
         .compile_delete()
         .map_err(internal)?;
-    let deleted = rustango::sql::delete_pool(pool, &q)
+    let deleted = rustango::sql::delete_pool(&q, pool)
         .await
         .map_err(internal)?;
     let left: Vec<Product> = tagged()
@@ -228,7 +228,7 @@ pub async fn dml_bounded(pool: &Pool) -> ProbeResult {
     let prices: Vec<i64> = left.iter().map(|p| p.price_cents).collect();
     // Tidy up; the probe rows are inactive, so the storefront never shows them.
     if let Ok(q) = tagged().compile_delete() {
-        let _ = rustango::sql::delete_pool(pool, &q).await;
+        let _ = rustango::sql::delete_pool(&q, pool).await;
     }
     Ok(Json(json!({
         "updated": updated, "deleted": deleted, "left_prices": prices, "renamed_left": renamed,
@@ -328,7 +328,7 @@ pub async fn dml_atomic(pool: &Pool) -> ProbeResult {
         .filter("sku__startswith", tag.clone())
         .compile_delete()
     {
-        let _ = rustango::sql::delete_pool(pool, &q).await;
+        let _ = rustango::sql::delete_pool(&q, pool).await;
     }
     Ok(Json(out))
 }

@@ -68,8 +68,8 @@ fn maybe_my_from_row_resolves_for_derived_model() {
     // it under the mysql feature config.
     // The bound itself is derive support; check it through a public fn.
     fn _probe(pool: &rustango::sql::Pool, q: &rustango::core::SelectQuery) {
-        let _fut = rustango::sql::select_rows_pool::<User>(pool, q);
-        let _fut = rustango::sql::select_rows_pool::<Post>(pool, q);
+        let _fut = rustango::sql::select_rows_pool::<User>(q, pool);
+        let _fut = rustango::sql::select_rows_pool::<Post>(q, pool);
     }
 }
 
@@ -104,8 +104,8 @@ fn maybe_my_load_related_resolves_for_derived_model() {
     // because the proc macro emits an empty-arms LoadRelatedMy impl
     // (mirroring how PG's LoadRelated is universally implemented).
     fn _probe(pool: &rustango::sql::Pool, q: &rustango::core::SelectQuery) {
-        let _fut = rustango::sql::select_rows_pool_with_related::<User>(pool, q);
-        let _fut = rustango::sql::select_rows_pool_with_related::<Post>(pool, q);
+        let _fut = rustango::sql::select_rows_pool_with_related::<User>(q, pool);
+        let _fut = rustango::sql::select_rows_pool_with_related::<Post>(q, pool);
     }
 }
 
@@ -220,7 +220,7 @@ fn select_rows_pool_with_related_is_callable() {
     use rustango::core::SelectQuery;
     fn _probe(pool: &rustango::sql::Pool) {
         let q = SelectQuery::new(<User as Model>::SCHEMA);
-        let _fut: _ = rustango::sql::select_rows_pool_with_related::<User>(pool, &q);
+        let _fut: _ = rustango::sql::select_rows_pool_with_related::<User>(&q, pool);
     }
 }
 
@@ -236,7 +236,7 @@ fn audit_ensure_table_pool_and_emit_one_pool_are_callable() {
             source: rustango::orm::audit::AuditSource::System,
             changes: serde_json::json!({}),
         };
-        let _fut = rustango::orm::audit::ensure_table_pool(pool);
+        let _fut = rustango::orm::audit::ensure_table(pool);
         let _fut = rustango::orm::audit::emit_one(pool, &entry);
     }
 }
@@ -306,7 +306,7 @@ fn fetch_aggregate_pool_is_callable() {
     use rustango::core::{AggregateQuery, Model};
     fn _probe(pool: &rustango::sql::Pool) {
         let q = AggregateQuery::new(<User as Model>::SCHEMA, vec![]);
-        let _fut: _ = rustango::sql::fetch_aggregate_pool::<(i64,)>(pool, &q);
+        let _fut: _ = rustango::sql::fetch_aggregate_pool::<(i64,)>(&q, pool);
     }
 }
 
@@ -430,8 +430,7 @@ fn fetch_with_prefetch_pool_is_callable() {
     // but the bound resolution + signature is what we're checking).
     fn _probe(pool: &rustango::sql::Pool) {
         let parent_qs = User::objects();
-        let _fut: _ =
-            rustango::sql::fetch_with_prefetch_pool::<User, Post>(parent_qs, "user_id", pool);
+        let _fut: _ = rustango::sql::fetch_with_prefetch::<User, Post>(parent_qs, "user_id", pool);
     }
 }
 

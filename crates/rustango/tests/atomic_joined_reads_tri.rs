@@ -283,7 +283,7 @@ async fn raw_commit_ends_the_block_early(pool: &Pool) {
     let q = p.clone();
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
-        raw_execute_pool(&q, "COMMIT", vec![]).await?;
+        raw_execute_pool("COMMIT", vec![], &q).await?;
         put(tx, 2).await?;
         Ok(())
     }))
@@ -305,11 +305,11 @@ async fn mysql_ddl_via_pool_is_refused(pool: &Pool) {
     let ddl = std::sync::Arc::clone(&seen);
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
-        let r = run_ddl_idempotent(&q, "CREATE TABLE ajr_ddl_probe (id INT)").await;
+        let r = run_ddl_idempotent("CREATE TABLE ajr_ddl_probe (id INT)", &q).await;
         *ddl.lock().unwrap() = r.err().map(|e| e.to_string());
         // PG: a re-run's caught "already exists" must not abort the block.
         if q.dialect().kind() == rustango::sql::DialectKind::Postgres {
-            run_ddl_idempotent(&q, "CREATE TABLE ajr_ddl_probe (id INT)")
+            run_ddl_idempotent("CREATE TABLE ajr_ddl_probe (id INT)", &q)
                 .await
                 .expect("idempotent re-run");
         }
@@ -371,7 +371,7 @@ async fn non_transactional_statements_are_refused(pool: &Pool) {
     let q = p.clone();
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
-        let r = raw_execute_pool(&q, sql, vec![]).await;
+        let r = raw_execute_pool(sql, vec![], &q).await;
         assert!(matches!(r, Err(ExecError::Driver(_))), "got {r:?}");
         put(tx, 2).await?;
         Ok(())

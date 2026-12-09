@@ -148,7 +148,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── Step 3: mount the agent-guarded MCP router ──────────────────────────
     // Keys come from the environment, else random for this process: tokens
     // stay valid while it runs, and no key lives in the source.
-    let jwt = Arc::new(JwtLifecycle::new(jwt_secret()));
+    let jwt = Arc::new(JwtLifecycle::new(
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(jwt_secret()),
+    ));
     let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
         pools: pools.clone(),
         resolver: ChainResolver::new().push(AcmeResolver { org }),

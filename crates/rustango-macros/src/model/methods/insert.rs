@@ -63,7 +63,7 @@ pub(crate) fn pool_insert_plain(cx: &ModelCtx) -> TokenStream2 {
                 _columns,
                 _values,
             );
-            let _result = #root::__rt::sql::insert_or_ignore(pool, &_query).await;
+            let _result = #root::__rt::sql::insert_or_ignore(&_query, pool).await;
             if !matches!(_result, ::core::result::Result::Ok(true)) {
                 #( if #was_unset { self.#filled = #root::__rt::sql::Auto::Unset; } )*
             }
@@ -152,7 +152,7 @@ pub(crate) fn pool_insert_plain(cx: &ModelCtx) -> TokenStream2 {
                     ::std::vec![ #( #insert_columns ),* ],
                     ::std::vec![ #( #insert_values ),* ],
                 );
-                #root::__rt::sql::insert_or_ignore(pool, &_query).await
+                #root::__rt::sql::insert_or_ignore(&_query, pool).await
             }
         }
     }
@@ -316,11 +316,9 @@ pub(crate) fn emit_insert(cx: &ModelCtx) -> TokenStream2 {
                 let _query = self.__rustango_insert_query();
                 // Every `Auto` filled Rust-side: nothing to read back.
                 if _query.returning.is_empty() {
-                    return #root::__rt::sql::__macro_internals::insert_owned_on(_executor, _query).await;
+                    return #root::__rt::sql::__macro_internals::insert_owned_on(_query, _executor).await;
                 }
-                let _row = #root::__rt::sql::__macro_internals::insert_returning_on(
-                    _executor, _query,
-                )
+                let _row = #root::__rt::sql::__macro_internals::insert_returning_on(_query, _executor)
                 .await?;
                 #root::__rt::sql::apply_auto_pk(_row, self)
             }
@@ -363,10 +361,7 @@ pub(crate) fn emit_insert(cx: &ModelCtx) -> TokenStream2 {
                 &self,
                 _executor: _E,
             ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
-                #root::__rt::sql::__macro_internals::insert_owned_on(
-                    _executor,
-                    self.__rustango_insert_query(),
-                )
+                #root::__rt::sql::__macro_internals::insert_owned_on(self.__rustango_insert_query(), _executor)
                 .await
             }
 

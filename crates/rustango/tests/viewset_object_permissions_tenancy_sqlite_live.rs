@@ -138,7 +138,7 @@ async fn tenant(url: &str) -> rustango::sql::Pool {
         .expect("notes");
     let mut ann = rustango::auth::User {
         username: "ann".into(),
-        password_hash: rustango::tenancy::password::hash("s3cret").expect("hash"),
+        password_hash: rustango::auth::passwords::hash("s3cret").expect("hash"),
         is_superuser: true,
         ..rustango::testkit::user()
     };

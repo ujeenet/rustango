@@ -11,8 +11,8 @@ first choice. You never store, log, or compare the plaintext.
 > **Source:** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, their
 > `_async` forms, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — behind the `passwords` feature (on by
-> default: the default `admin` feature pulls it in; also in `batteries`). For the tenancy-integrated user-password helpers see
-> `rustango::tenancy::password`.
+> default: the default `admin` feature pulls it in; also in `batteries`). Tenant users and operators hash through this
+> module too, and `generate(length)` makes a random password.
 >
 > **Runnable version:** every snippet below is copied from the tested
 > [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_passwords.rs)
@@ -308,9 +308,8 @@ not argon2id v19). After a successful login:
   login.
 - `strength_score` is a heuristic, not a policy engine — it won't catch
   `Summer2024!`. Layer a breach-list lookup for real strength enforcement.
-- For multi-tenant apps with the framework's user store, prefer
-  `rustango::tenancy::password` (same argon2id, integrated with the tenant user
-  model). This module is the standalone version for apps that own their User table.
+- Multi-tenant apps with the framework's user store use this same module:
+  tenant users and operators store the same argon2id hashes.
 
 
 ---

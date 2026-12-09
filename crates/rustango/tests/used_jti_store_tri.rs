@@ -69,7 +69,12 @@ async fn concurrent_refreshes_of_one_token_one_wins(pool: &Pool) {
     let replica = || {
         let store: Arc<dyn rustango::auth::jti_store::JtiStore> =
             Arc::new(DbJtiStore::new(pool.clone()));
-        Arc::new(JwtLifecycle::new(vec![7; 32]).with_jti_store(store))
+        Arc::new(
+            JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+                vec![7; 32],
+            ))
+            .with_jti_store(store),
+        )
     };
     for round in 0..5 {
         let refresh = replica().issue_pair(round).refresh;
@@ -166,11 +171,16 @@ async fn a_lifecycle_token_ends_with_the_session(pool: &Pool) {
     let id = *user.id.get().unwrap();
     let store: Arc<dyn rustango::auth::jti_store::JtiStore> =
         Arc::new(DbJtiStore::new(pool.clone()));
-    let backend = JwtBackend::new(vec![7; 32]).with_jti_store(Arc::clone(&store));
-    let access = JwtLifecycle::new(vec![7; 32])
-        .with_jti_store(store)
-        .issue_pair(id)
-        .access;
+    let backend = JwtBackend::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        vec![7; 32],
+    ))
+    .with_jti_store(Arc::clone(&store));
+    let access = JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        vec![7; 32],
+    ))
+    .with_jti_store(store)
+    .issue_pair(id)
+    .access;
     let auth = || async {
         let (parts, ()) = axum::http::Request::builder()
             .header("authorization", format!("Bearer {access}"))

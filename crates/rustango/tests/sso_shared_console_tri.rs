@@ -24,9 +24,9 @@ async fn setup(pool: &Pool) {
     // The console lists every shared provider, and another suite's rows are
     // sealed with its own key, which this one cannot open.
     rustango::sql::raw_execute_pool(
-        pool,
         "DELETE FROM rustango_shared_sso_providers",
         Vec::new(),
+        pool,
     )
     .await
     .expect("clear shared providers");
@@ -68,7 +68,7 @@ async fn console(pool: &Pool) -> Console {
     );
     let mut op = Operator::new(
         unique("op"),
-        rustango::tenancy::password::hash(PASSWORD).unwrap(),
+        rustango::auth::passwords::hash(PASSWORD).unwrap(),
     );
     op.insert(pool).await.expect("seed operator");
     // Operator ids restart when another suite recreates the operators table,
@@ -198,7 +198,7 @@ async fn an_edit_keeps_the_id_and_a_blank_secret(pool: &Pool) {
     assert_eq!(row.id.get().copied(), Some(id));
     assert_eq!(row.client_secret.as_str(), "second-secret");
 
-    let audit = rustango::orm::audit::fetch_for_entity_pool(
+    let audit = rustango::orm::audit::fetch_for_entity(
         pool,
         "rustango_shared_sso_providers",
         &id.to_string(),
@@ -350,7 +350,7 @@ async fn an_unreadable_row_does_not_break_the_list(pool: &Pool) {
         .filter("id", bad_id)
         .update()
         .set("client_secret", "sealed-under-another-key")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("break the secret");
     let (status, html) = c.html("GET", "/sso-shared", String::new()).await;

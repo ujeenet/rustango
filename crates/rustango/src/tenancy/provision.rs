@@ -2263,7 +2263,7 @@ pub(crate) async fn activate(registry: &crate::sql::Pool, org_id: i64) -> Result
         .where_(Org::id.eq(org_id))
         .update()
         .set("active", true)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     if updated == 0 {
         return Err(TenancyError::Validation(format!(
@@ -2435,7 +2435,7 @@ async fn forget_database(
         .update()
         .set("database_url", None::<String>)
         .set("active", false)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(())
 }
@@ -2455,7 +2455,7 @@ async fn mark_created(record: &mut super::TenantDatabase, registry: &crate::sql:
         .where_(super::TenantDatabase::id.eq(id))
         .update()
         .set("created", true)
-        .execute_pool(registry)
+        .execute(registry)
         .await;
     match marked {
         Ok(_) => record.created = true,
@@ -2772,7 +2772,7 @@ impl ServerDatabase {
             .where_(super::TenantDatabase::id.eq(id))
             .update()
             .set("org_id", Some(org_id))
-            .execute_pool(registry)
+            .execute(registry)
             .await;
         if let Err(e) = res {
             tracing::warn!(target: "rustango::tenancy::provision", error = %e, "could not link the tenant database record");

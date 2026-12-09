@@ -38,7 +38,7 @@ pub(crate) fn make_pool_update(
             #root::__rt::audit::save_one_with_audit(pool, &_query, &_audit_entry).await
         }
     } else {
-        quote!(#root::__rt::sql::update_pool(pool, &_query).await)
+        quote!(#root::__rt::sql::update_pool(&_query, pool).await)
     }
 }
 
@@ -119,7 +119,7 @@ pub(crate) fn emit_soft_delete_methods(
                     ),
                     ::core::option::Option::Some(_now),
                 );
-                let _n = #root::__rt::sql::__macro_internals::update_on(_executor, &_query).await?;
+                let _n = #root::__rt::sql::__macro_internals::update_on(&_query, _executor).await?;
                 #mark_deleted
                 ::core::result::Result::Ok(_n)
             }
@@ -143,7 +143,7 @@ pub(crate) fn emit_soft_delete_methods(
                     ),
                     ::core::option::Option::None,
                 );
-                let _n = #root::__rt::sql::__macro_internals::update_on(_executor, &_query).await?;
+                let _n = #root::__rt::sql::__macro_internals::update_on(&_query, _executor).await?;
                 #mark_restored
                 ::core::result::Result::Ok(_n)
             }

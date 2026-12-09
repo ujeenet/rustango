@@ -62,6 +62,9 @@ pub enum JwtError {
     NotYetValid(u64),
     #[error("decode error: {0}")]
     Decode(String),
+    /// The HMAC key is under 32 bytes: guessable, so it never signs or verifies.
+    #[error("HMAC secret must be >= 32 bytes (a shorter key is guessable)")]
+    WeakKey,
 }
 
 /// JWT claims. A JSON object, so you can mix the standard claims
@@ -374,9 +377,7 @@ pub fn decode_unverified(token: &str) -> Result<Claims, JwtError> {
 /// The one key-length rule, for signing and verifying alike.
 fn check_key_len(secret: &[u8]) -> Result<(), JwtError> {
     if secret.len() < 32 {
-        return Err(JwtError::Decode(
-            "HMAC secret must be >= 32 bytes (a shorter key is guessable / forgeable)".into(),
-        ));
+        return Err(JwtError::WeakKey);
     }
     Ok(())
 }
@@ -418,7 +419,7 @@ mod tests {
     #[test]
     fn empty_secret_rejected() {
         let c = Claims::new("x");
-        assert!(matches!(encode(&c, b""), Err(JwtError::Decode(_))));
+        assert!(matches!(encode(&c, b""), Err(JwtError::WeakKey)));
     }
 
     #[test]
@@ -428,7 +429,7 @@ mod tests {
         let c = Claims::new("x");
         assert!(matches!(
             encode(&c, b"only-31-bytes-not-enough-yikes!"),
-            Err(JwtError::Decode(_))
+            Err(JwtError::WeakKey)
         ));
         // 32 bytes is accepted.
         assert!(encode(&c, b"exactly-thirty-two-bytes-of-key!").is_ok());
@@ -491,7 +492,7 @@ mod tests {
             assert!(
                 matches!(
                     decode_at_allowing_no_exp(&t, SECRET, 0),
-                    Err(JwtError::Decode(_))
+                    Err(JwtError::WeakKey)
                 ),
                 "exp={bad}"
             );
@@ -513,14 +514,11 @@ mod tests {
     fn decode_refuses_short_keys_like_encode() {
         for key in [&b""[..], b"only-31-bytes-not-enough-yikes!"] {
             let t = forged(key);
-            assert!(
-                matches!(decode(&t, key), Err(JwtError::Decode(_))),
-                "{key:?}"
-            );
-            assert!(matches!(decode_at(&t, key, 0), Err(JwtError::Decode(_))));
+            assert!(matches!(decode(&t, key), Err(JwtError::WeakKey)), "{key:?}");
+            assert!(matches!(decode_at(&t, key, 0), Err(JwtError::WeakKey)));
             assert!(matches!(
                 decode_allowing_no_exp(&t, key),
-                Err(JwtError::Decode(_))
+                Err(JwtError::WeakKey)
             ));
         }
         let key = b"exactly-thirty-two-bytes-of-key!";

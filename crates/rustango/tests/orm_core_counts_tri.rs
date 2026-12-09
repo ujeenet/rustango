@@ -176,7 +176,7 @@ async fn renamed_fk_column_loads_on_every_path(pool: &Pool) {
         [Some("Ada".into()), Some("Bob".into()), Some("Ada".into())]
     );
 
-    let grouped = rustango::sql::fetch_with_prefetch_pool::<Author, RenamedFkBook>(
+    let grouped = rustango::sql::fetch_with_prefetch::<Author, RenamedFkBook>(
         Author::objects().order_by(&[("id", false)]),
         "writer",
         pool,
@@ -222,7 +222,7 @@ async fn raw_ident_fk_loads_on_every_path(pool: &Pool) {
         [Some("Ada".into()), Some("Bob".into()), Some("Ada".into())]
     );
 
-    let grouped = rustango::sql::fetch_with_prefetch_pool::<Author, RawFkBook>(
+    let grouped = rustango::sql::fetch_with_prefetch::<Author, RawFkBook>(
         Author::objects().order_by(&[("id", false)]),
         "ref",
         pool,
@@ -685,7 +685,7 @@ async fn float_division_keeps_fraction(pool: &Pool) {
         .filter("id", 1_i64)
         .update()
         .set_expr("price", half)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update");
     let back = Book::objects()
@@ -735,14 +735,14 @@ async fn bulk_insert_rolls_back_every_batch(pool: &Pool) {
     // The last row repeats id 1, so only the second batch fails.
     let mut rows = wide_rows(1..n);
     rows.extend(wide_rows(std::iter::once(1)));
-    let err = bulk_insert_pool(pool, &wide_query(rows)).await;
+    let err = bulk_insert_pool(&wide_query(rows), pool).await;
     assert!(err.is_err(), "duplicate pk must fail");
     assert_eq!(
         Wide::objects().count(pool).await.unwrap(),
         0,
         "the first batch must not stay committed"
     );
-    bulk_insert_pool(pool, &wide_query(wide_rows(1..=n)))
+    bulk_insert_pool(&wide_query(wide_rows(1..=n)), pool)
         .await
         .expect("clean multi-batch insert");
     assert_eq!(Wide::objects().count(pool).await.unwrap(), n);
@@ -759,7 +759,7 @@ async fn bulk_insert_rolled_back_with_outer(pool: &Pool, n: i64) {
     let (p, q) = (pool.clone(), wide_query(wide_rows(1..=n)));
     let r: Result<(), ExecError> = atomic(pool, move |_tx| {
         Box::pin(async move {
-            bulk_insert_pool(&p, &q).await?;
+            bulk_insert_pool(&q, &p).await?;
             Err(ExecError::AtomicAborted)
         })
     })
@@ -780,7 +780,7 @@ async fn bulk_insert_checks_field_limits(pool: &Pool) {
         vec!["id", "name"],
         vec![vec![SqlValue::I64(9), long]],
     );
-    let err = bulk_insert_pool(pool, &q).await.unwrap_err();
+    let err = bulk_insert_pool(&q, pool).await.unwrap_err();
     assert!(
         matches!(err, ExecError::Query(QueryError::MaxLengthExceeded { .. })),
         "{err:?}"
@@ -999,7 +999,7 @@ mod decimal {
         Ledger::objects()
             .update()
             .set_expr("amount", quarter)
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .expect("update");
         let back = Ledger::objects().fetch(pool).await.unwrap();

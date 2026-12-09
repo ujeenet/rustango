@@ -11,7 +11,7 @@
 
 use rustango::cache::{Cache as _, DatabaseCache};
 use rustango::core::Column as _;
-use rustango::orm::fixtures::{load_all_pool, Fixture};
+use rustango::orm::fixtures::{load_all, Fixture};
 use rustango::sql::{ExecError, FetcherPool as _, Pool, SqlError};
 use rustango::tenancy::Operator;
 use rustango::{tri_dialect_test, Model};
@@ -53,7 +53,7 @@ fn one_writer(pool: &Pool) -> bool {
     pool.dialect().kind() == rustango::sql::DialectKind::Sqlite
 }
 
-/// `load_all_pool` joins the caller's block and rolls back with it.
+/// `load_all` joins the caller's block and rolls back with it.
 async fn fixtures_roll_back_with_the_callers_block(pool: &Pool) {
     let row = |id: i64| {
         serde_json::json!({ "id": id, "label": format!("f{id}") })
@@ -64,7 +64,7 @@ async fn fixtures_roll_back_with_the_callers_block(pool: &Pool) {
     let fixture = Fixture::new("items").with_row(row(1)).with_row(row(2));
     let q = pool.clone();
     let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
-        let n = load_all_pool(&[("asite_item", &fixture)], &q)
+        let n = load_all(&[("asite_item", &fixture)], &q)
             .await
             .expect("fixture");
         assert_eq!(n, 2);
@@ -309,9 +309,9 @@ async fn own_transaction_commits_outside_the_block(pool: &Pool) {
         drop(q.acquire().await?);
         let mut tx = rustango::sql::own_transaction(&q).await?;
         rustango::sql::raw_execute_tx(
-            &mut tx,
             "INSERT INTO asite_item (id, label) VALUES (7, 'own')",
             vec![],
+            &mut tx,
         )
         .await?;
         tx.commit().await?;

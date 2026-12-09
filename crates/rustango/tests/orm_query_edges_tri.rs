@@ -234,7 +234,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Ev>(pool).await;
     fresh_table::<Renamed>(pool).await;
     fresh_table::<Code>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
 }
@@ -657,11 +657,11 @@ async fn f32_json_is_not_widened(pool: &Pool) {
         .expect("gauge");
     let select = Gauge::objects().compile().expect("compile");
     let fields: Vec<_> = Gauge::SCHEMA.scalar_fields().collect();
-    let rows = rustango::sql::select_rows_as_json(pool, &select, &fields)
+    let rows = rustango::sql::select_rows_as_json(&select, &fields, pool)
         .await
         .expect("json rows");
     assert_eq!(rows[0]["ratio"], serde_json::json!(0.1), "{rows:?}");
-    let audit = rustango::orm::audit::fetch_for_entity_pool(pool, Gauge::SCHEMA.table, "1")
+    let audit = rustango::orm::audit::fetch_for_entity(pool, Gauge::SCHEMA.table, "1")
         .await
         .expect("audit");
     assert_eq!(
@@ -769,13 +769,13 @@ async fn date_buckets_are_utc(pool: &Pool) {
         None => pool,
     };
     let months =
-        rustango::sql::fetch_dates_pool(pool, Item::objects().dates("created_at", DateKind::Month))
+        rustango::sql::fetch_dates_pool(Item::objects().dates("created_at", DateKind::Month), pool)
             .await
             .expect("dates");
     assert_eq!(months, [NaiveDate::from_ymd_opt(2026, 2, 1).unwrap()]);
     let days = rustango::sql::fetch_datetimes_pool(
-        pool,
         Item::objects().datetimes("created_at", DateTimeKind::Day),
+        pool,
     )
     .await
     .expect("datetimes");
@@ -801,17 +801,17 @@ async fn date_buckets_skip_nulls(pool: &Pool) {
     ] {
         ev.insert(pool).await.expect("ev");
     }
-    let months = rustango::sql::fetch_dates_pool(pool, Ev::objects().dates("at", DateKind::Month))
+    let months = rustango::sql::fetch_dates_pool(Ev::objects().dates("at", DateKind::Month), pool)
         .await
         .expect("dates on a nullable datetime");
     assert_eq!(months, [NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()]);
-    let days = rustango::sql::fetch_dates_pool(pool, Ev::objects().dates("d", DateKind::Day))
+    let days = rustango::sql::fetch_dates_pool(Ev::objects().dates("d", DateKind::Day), pool)
         .await
         .expect("dates on a nullable date");
     assert_eq!(days, [d]);
     let hours = rustango::sql::fetch_datetimes_pool(
-        pool,
         Ev::objects().datetimes("at", DateTimeKind::Hour),
+        pool,
     )
     .await
     .expect("datetimes on a nullable datetime");

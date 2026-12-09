@@ -162,7 +162,7 @@ fn q(pool: &Pool, sql: &str, names: &[&str]) -> String {
 }
 
 async fn exec(pool: &Pool, sql: &str, names: &[&str]) -> Result<(), String> {
-    raw_execute_pool(pool, &q(pool, sql, names), Vec::new())
+    raw_execute_pool(&q(pool, sql, names), Vec::new(), pool)
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -461,7 +461,7 @@ async fn long_named_fk_column_drops(pool: &Pool) {
                 "ALTER TABLE {b} ADD CONSTRAINT {full} FOREIGN KEY ({long}) REFERENCES {a} (id)"
             ),
         ] {
-            raw_execute_pool(pool, &sql, Vec::new()).await.unwrap();
+            raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
         }
     }
     chain
@@ -1255,7 +1255,7 @@ async fn on_delete_reaches(pool: &Pool, tag: &str, atomic: bool) {
         &[&trg, b],
     );
     if trigger.value {
-        raw_execute_pool(pool, &create_trigger, Vec::new())
+        raw_execute_pool(&create_trigger, Vec::new(), pool)
             .await
             .unwrap();
     }
@@ -1271,7 +1271,7 @@ async fn on_delete_reaches(pool: &Pool, tag: &str, atomic: bool) {
     );
     if trigger.value {
         assert!(
-            raw_execute_pool(pool, &create_trigger, Vec::new())
+            raw_execute_pool(&create_trigger, Vec::new(), pool)
                 .await
                 .is_err(),
             "{}",
@@ -1542,7 +1542,7 @@ async fn hand_named_and_composite_fks_survive(pool: &Pool) {
             _ => unreachable!("unhandled variant"),
         };
         for sql in rename {
-            raw_execute_pool(pool, &sql, Vec::new()).await.unwrap();
+            raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
         }
     }
     chain
@@ -2738,7 +2738,7 @@ async fn fresh_pg(pool: &Pool, tag: &str) -> Option<(Pool, String)> {
         .unwrap()
         .as_nanos();
     let db = format!("rustango_mad_{tag}_{}_{nanos}", std::process::id());
-    raw_execute_pool(pool, &format!("CREATE DATABASE {db}"), Vec::new())
+    raw_execute_pool(&format!("CREATE DATABASE {db}"), Vec::new(), pool)
         .await
         .expect("create database");
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
@@ -2752,7 +2752,7 @@ async fn fresh_pg(pool: &Pool, tag: &str) -> Option<(Pool, String)> {
 async fn drop_fresh_pg(pool: &Pool, fresh: Option<(Pool, String)>) {
     if let Some((fresh, db)) = fresh {
         fresh.close().await;
-        let _ = raw_execute_pool(pool, &format!("DROP DATABASE {db}"), Vec::new()).await;
+        let _ = raw_execute_pool(&format!("DROP DATABASE {db}"), Vec::new(), pool).await;
     }
 }
 

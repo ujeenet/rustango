@@ -25,7 +25,10 @@ fn secret() -> Vec<u8> {
 
 /// A lifecycle with no registry: revocations kept in this process.
 fn in_memory() -> JwtLifecycle {
-    JwtLifecycle::new(secret()).with_jti_store(std::sync::Arc::new(
+    JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret(),
+    ))
+    .with_jti_store(std::sync::Arc::new(
         rustango::auth::jti_store::InMemoryJtiStore::new(),
     ))
 }
@@ -135,7 +138,9 @@ async fn a_two_segment_token_is_refused() {
     assert!(life.verify_access(&legacy).await.is_none(), "lifecycle");
     assert!(!life.revoke(&legacy).await, "revoke reads the same codec");
 
-    let backend = rustango::tenancy::auth_backends::JwtBackend::new(secret());
+    let backend = rustango::tenancy::auth_backends::JwtBackend::new(
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(secret()),
+    );
     let req = axum::http::Request::builder()
         .header("authorization", format!("Bearer {legacy}"))
         .body(())

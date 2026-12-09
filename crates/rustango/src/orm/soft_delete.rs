@@ -187,7 +187,7 @@ pub async fn soft_delete_tx(
         .into());
     }
     let query = __mark_query(model, col, pk_column, pk_value, Some(chrono::Utc::now()));
-    Ok(crate::sql::update_tx(tx, &query).await?)
+    Ok(crate::sql::update_tx(&query, tx).await?)
 }
 
 /// Undo a soft delete by setting the column back to `NULL`. Returns

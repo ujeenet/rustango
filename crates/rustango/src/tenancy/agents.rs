@@ -581,7 +581,7 @@ async fn pin_user_key(pool: &Pool, agent_id: i64) -> Result<(), AgentError> {
         .where_(Agent::id.eq(agent_id))
         .update()
         .set("data", data)
-        .execute_pool(pool)
+        .execute(pool)
         .await?;
     Ok(())
 }

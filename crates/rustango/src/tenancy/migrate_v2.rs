@@ -1092,7 +1092,7 @@ async fn extensions_home(registry: &crate::sql::Pool) -> Result<(), TenancyError
         ));
     }
     for sql in &stmts {
-        if let Err(e) = crate::sql::raw_execute_pool(registry, sql, Vec::new()).await {
+        if let Err(e) = crate::sql::raw_execute_pool(sql, Vec::new(), registry).await {
             return Err(TenancyError::Validation(format!(
                 "the extension move needs the extension owner or a superuser: run `{sql}` as \
                  one, then migrate again ({e})"

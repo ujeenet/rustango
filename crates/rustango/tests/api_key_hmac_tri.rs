@@ -116,7 +116,7 @@ async fn a_legacy_argon2_key_is_upgraded_on_use(pool: &Pool) {
         .subsec_nanos();
     let prefix = format!("{:08x}", nanos ^ UNIQ.fetch_add(1, Ordering::SeqCst) as u32);
     let secret = "0123456789abcdef0123456789abcdef";
-    let argon = rustango::tenancy::password::hash(secret).unwrap();
+    let argon = rustango::auth::passwords::hash(secret).unwrap();
     let mut key = ApiKey {
         id: Default::default(),
         user_id: uid,

@@ -147,12 +147,13 @@ le cycle de vie sans la forme HTTP intégrée :
 
 ```rust
 use rustango::auth::jti_store::InMemoryJtiStore;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use std::sync::Arc;
 
 // Hors de `JwtAuth`, un lifecycle a besoin d'un magasin, sinon il refuse tous les tokens.
 // InMemoryJtiStore vaut pour un seul processus ; voir la section sur le magasin JTI plus bas.
-let jwt = JwtLifecycle::new(secret_32_bytes)
+let jwt = JwtLifecycle::new(SessionSecret::try_from(key_bytes)?)
     .with_jti_store(Arc::new(InMemoryJtiStore::new()));
 
 // Login : émettre la paire.

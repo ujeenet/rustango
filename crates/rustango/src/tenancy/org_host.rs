@@ -843,7 +843,7 @@ pub async fn generation(registry: &Pool) -> Result<Generation, HostError> {
     // `MAX` and `SUM` are NULL on an empty table, so decode as `Option`
     // and fold to 0. An empty registry gets a stable fingerprint.
     let rows: Vec<(Option<i64>, Option<i64>, Option<i64>, Option<i64>)> =
-        fetch_aggregate_pool(registry, &q).await?;
+        fetch_aggregate_pool(&q, registry).await?;
     let (n, n_on, max_id, on_id_sum) = rows.into_iter().next().unwrap_or((None, None, None, None));
     Ok(Generation {
         count: n.unwrap_or(0),

@@ -539,10 +539,10 @@ La lista negra en memoria por defecto (`InMemoryJtiStore`) limpia por sí sola l
 Las claves de API permiten que scripts y servicios se autentiquen sin nombre de usuario, contraseña o sesión — útil para el acceso máquina a máquina. Generas una clave, se la muestras al usuario una vez, y almacenas solo su prefijo y su hash.
 
 ```rust
-use rustango::auth::api_keys::{generate_key_async, verify_key_async, split_token};
+use rustango::auth::api_keys::{generate_key_async, split_token, verify_key_async, NewApiKey};
 
 // Issuance
-let (full_token, prefix, hash) = generate_key_async().await?;
+let NewApiKey { token: full_token, prefix, hash, .. } = generate_key_async().await?;
 // Format: {8-char hex prefix}.{32-char hex secret}
 // Show full_token to the user once. Store prefix + hash in your DB.
 

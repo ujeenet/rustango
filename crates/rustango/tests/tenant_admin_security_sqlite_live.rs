@@ -234,7 +234,7 @@ impl Env {
         let mut user = User {
             username: unique("u"),
             is_superuser,
-            password_hash: rustango::tenancy::password::hash("pw-123456789").unwrap(),
+            password_hash: rustango::auth::passwords::hash("pw-123456789").unwrap(),
             ..rustango::testkit::user()
         };
         user.insert(&self.tenant).await.expect("seed user");

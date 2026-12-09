@@ -260,7 +260,7 @@ impl Env {
     async fn user(&self, name: &str) -> i64 {
         let mut u = User {
             username: name.to_owned(),
-            password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
+            password_hash: rustango::auth::passwords::hash(PASS).unwrap(),
             // No permission tables here; a superuser skips the lookup.
             is_superuser: true,
             ..rustango::testkit::user()
@@ -272,7 +272,7 @@ impl Env {
     async fn operator(&self, name: &str) {
         let mut op = Operator::new(
             name.to_owned(),
-            rustango::tenancy::password::hash(PASS).unwrap(),
+            rustango::auth::passwords::hash(PASS).unwrap(),
         );
         op.insert(&self.registry).await.expect("seed operator");
     }
@@ -841,7 +841,7 @@ async fn a_password_change_ends_the_access_token() {
     assert_eq!(env.bearer_status("/bearer", &access).await, StatusCode::OK);
 
     let mut user = env.user_row(id).await;
-    user.password_hash = rustango::tenancy::password::hash("another-password").unwrap();
+    user.password_hash = rustango::auth::passwords::hash("another-password").unwrap();
     user.password_changed_at = Some(chrono::Utc::now());
     user.save(&env.tenant).await.expect("change password");
 
@@ -1480,7 +1480,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     let ann = unique("ann");
     let mut u = User {
         username: ann.clone(),
-        password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
+        password_hash: rustango::auth::passwords::hash(PASS).unwrap(),
         is_superuser: false,
         ..rustango::testkit::user()
     };
@@ -1599,7 +1599,7 @@ async fn sso_only_refuses_the_reset_into_variants() {
     let ann = unique("ann-into");
     let mut u = User {
         username: ann.clone(),
-        password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
+        password_hash: rustango::auth::passwords::hash(PASS).unwrap(),
         is_superuser: false,
         ..rustango::testkit::user()
     };

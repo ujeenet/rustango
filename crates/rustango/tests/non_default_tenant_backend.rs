@@ -204,7 +204,9 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
         .await
         .expect("agent");
     let jwt = Arc::new(JwtLifecycle::new(
-        b"non-default-backend-mcp-secret-32b!!".to_vec(),
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"non-default-backend-mcp-secret-32b!!".to_vec(),
+        ),
     ));
     let app = mount(
         env,

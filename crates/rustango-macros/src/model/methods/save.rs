@@ -179,7 +179,7 @@ pub(crate) fn pool_save_plain(cx: &ModelCtx) -> TokenStream2 {
                 cx,
                 pk_ident,
                 pk_column_lit,
-                &quote!(#root::__rt::sql::update_pool(pool, &_query).await),
+                &quote!(#root::__rt::sql::update_pool(&_query, pool).await),
             );
             quote! {
                 /// Save this row to its table against either backend.
@@ -198,19 +198,21 @@ pub(crate) fn pool_save_plain(cx: &ModelCtx) -> TokenStream2 {
 
                 /// [`Self::save`], but only while `column` still holds
                 /// `expected` — the value read with the row, such as
-                /// `Post::updated_at`. `Ok(0)` when another write changed it
-                /// first, or the row is gone: nothing is written, and the
-                /// caller reloads. A `NULL` `expected` matches `IS NULL`.
+                /// `Post::updated_at`. `SaveIf::Stale` when another write
+                /// changed it first, or the row is gone: nothing is written,
+                /// and the caller reloads. A `NULL` `expected` matches `IS NULL`.
                 ///
                 /// # Errors
                 /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
                 pub async fn save_if<C: #root::__rt::core::Column<Model = Self>>(
                     &mut self,
-                    pool: &#root::__rt::sql::Pool,
                     column: C,
                     expected: impl ::core::convert::Into<C::Value>,
-                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
-                    self.__rustango_save_if_exec(pool, column, #expected_value).await
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<#root::__rt::sql::SaveIf, #root::__rt::sql::ExecError> {
+                    self.__rustango_save_if_exec(pool, column, #expected_value)
+                        .await
+                        .map(#root::__rt::sql::__macro_internals::save_if_outcome)
                 }
 
                 #partial
@@ -375,19 +377,23 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> TokenStream2 {
 
                 /// [`Self::save`], but only while `column` still holds
                 /// `expected` — the value read with the row, such as
-                /// `Post::updated_at`. `Ok(0)` when another write changed it
-                /// first, or the row is gone: nothing is written or audited,
-                /// and the caller reloads. A `NULL` `expected` matches `IS NULL`.
+                /// `Post::updated_at`. `SaveIf::Stale` when another write
+                /// changed it first, or the row is gone: nothing is written or
+                /// audited, and the caller reloads. A `NULL` `expected` matches `IS NULL`.
                 ///
                 /// # Errors
                 /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
                 pub async fn save_if<C: #root::__rt::core::Column<Model = Self>>(
                     &mut self,
-                    pool: &#root::__rt::sql::Pool,
                     column: C,
                     expected: impl ::core::convert::Into<C::Value>,
-                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
-                    #write_if_audited
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<#root::__rt::sql::SaveIf, #root::__rt::sql::ExecError> {
+                    let _rows: ::core::result::Result<u64, #root::__rt::sql::ExecError> = async {
+                        #write_if_audited
+                    }
+                    .await;
+                    _rows.map(#root::__rt::sql::__macro_internals::save_if_outcome)
                 }
 
                 /// Run `query` and write its diff entry, limited to `only` columns.
@@ -473,7 +479,7 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
                         ),
                     )),
                 );
-                #root::__rt::sql::__macro_internals::update_on(_executor, &_query)
+                #root::__rt::sql::__macro_internals::update_on(&_query, _executor)
                     .await
                     .and_then(#root::__rt::sql::__macro_internals::row_saved)
             },
@@ -498,9 +504,7 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
             }
             let readback_guard = if pk_readback {
                 quote! {
-                    #root::__rt::sql::__macro_internals::refuse_unreadable_pk(
-                        &_executor, <Self as #root::__rt::core::Model>::SCHEMA,
-                    )?;
+                    #root::__rt::sql::__macro_internals::refuse_unreadable_pk(<Self as #root::__rt::core::Model>::SCHEMA, &_executor)?;
                 }
             } else {
                 quote!()
@@ -543,13 +547,11 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
                     let _query = self.__rustango_upsert_query();
                     // Every `Auto` filled Rust-side: nothing to read back.
                     if _query.returning.is_empty() {
-                        return #root::__rt::sql::__macro_internals::insert_owned_on(_executor, _query)
+                        return #root::__rt::sql::__macro_internals::insert_owned_on(_query, _executor)
                             .await;
                     }
                     #readback_guard
-                    let _row = #root::__rt::sql::__macro_internals::insert_returning_on(
-                        _executor, _query,
-                    )
+                    let _row = #root::__rt::sql::__macro_internals::insert_returning_on(_query, _executor)
                     .await?;
                     #readback_assign
                     #root::__rt::sql::apply_auto_pk(_row, self)
@@ -685,7 +687,7 @@ fn emit_save_if(cx: &ModelCtx, pk_ident: &syn::Ident, pk_column_lit: &str) -> To
         save_keep,
         &quote! {
             let _query = self.__rustango_save_if_query(_column, _expected)?;
-            #root::__rt::sql::__macro_internals::update_on(_executor, &_query).await
+            #root::__rt::sql::__macro_internals::update_on(&_query, _executor).await
         },
     );
     let require_pk = require_pk_tokens(root, pk_ident, fields.pk_is_auto);
@@ -702,12 +704,14 @@ fn emit_save_if(cx: &ModelCtx, pk_ident: &syn::Ident, pk_column_lit: &str) -> To
             C: #root::__rt::core::Column<Model = Self>,
         >(
             &mut self,
-            _executor: _E,
             column: C,
             expected: impl ::core::convert::Into<C::Value>,
-        ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+            _executor: _E,
+        ) -> ::core::result::Result<#root::__rt::sql::SaveIf, #root::__rt::sql::ExecError> {
             #refuse_save_if
-            self.__rustango_save_if_exec(_executor, column, #expected_value).await
+            self.__rustango_save_if_exec(_executor, column, #expected_value)
+                .await
+                .map(#root::__rt::sql::__macro_internals::save_if_outcome)
         }
 
         #[doc(hidden)]

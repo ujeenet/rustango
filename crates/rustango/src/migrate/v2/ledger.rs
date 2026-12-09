@@ -369,9 +369,9 @@ pub(crate) type CachedTenant = (String, String, Option<String>, Option<String>);
 pub(crate) async fn cache_ensure(registry: &Pool) -> Result<(), MigrateError> {
     if !crate::migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
         raw_execute_pool(
-            registry,
             &create_table_sql_for(registry.dialect(), &tenant_cache_table()),
             Vec::new(),
+            registry,
         )
         .await?;
     }
@@ -395,14 +395,13 @@ pub(crate) async fn cache_put(
     let d = registry.dialect();
     let t = d.quote_ident(TENANT_CACHE);
     raw_execute_pool(
-        registry,
         &format!("DELETE FROM {t} WHERE slug = {}", d.placeholder(1)),
         vec![s(slug)],
+        registry,
     )
     .await?;
     let opt = |v: Option<&str>| v.map_or(SqlValue::Null, s);
     raw_execute_pool(
-        registry,
         &format!(
             "INSERT INTO {t} (slug, state, head, error_class, run_id, updated_at) \
              VALUES ({}, {}, {}, {}, {}, {})",
@@ -414,6 +413,7 @@ pub(crate) async fn cache_put(
             d.utc_now_sql()
         ),
         vec![s(slug), s(state), opt(head), opt(error_class), s(run_id)],
+        registry,
     )
     .await?;
     Ok(())
@@ -524,9 +524,9 @@ pub(crate) async fn fleet_open(
     let d = registry.dialect();
     if !crate::migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
         raw_execute_pool(
-            registry,
             &create_table_sql_for(d, &fleet_runs_table()),
             Vec::new(),
+            registry,
         )
         .await?;
     }
@@ -554,7 +554,6 @@ pub(crate) async fn fleet_open(
         fleet_set(registry, &id, to).await?;
     }
     raw_execute_pool(
-        registry,
         &format!(
             "UPDATE {t} SET state = {} WHERE direction = {} AND state IN ({}, {})",
             p(registry, 1),
@@ -563,11 +562,11 @@ pub(crate) async fn fleet_open(
             p(registry, 4),
         ),
         vec![s("abandoned"), s("down"), s("failed"), s("stopped")],
+        registry,
     )
     .await?;
     let opt = detail.map_or(SqlValue::Null, s);
     raw_execute_pool(
-        registry,
         &format!(
             "INSERT INTO {t} (run_id, direction, plan_hash, state, heartbeat_at, started_at, \
              detail) VALUES ({}, {}, {}, {}, {now}, {now}, {})",
@@ -579,6 +578,7 @@ pub(crate) async fn fleet_open(
             now = d.utc_now_sql()
         ),
         vec![s(run_id), s(direction), s(plan_hash), s("running"), opt],
+        registry,
     )
     .await?;
     Ok(())
@@ -621,7 +621,6 @@ pub(crate) async fn fleet_open_down(
 pub(crate) async fn fleet_reopen(registry: &Pool, run_id: &str) -> Result<(), MigrateError> {
     let d = registry.dialect();
     raw_execute_pool(
-        registry,
         &format!(
             "UPDATE {} SET state = {}, heartbeat_at = {}, finished_at = NULL WHERE run_id = {}",
             d.quote_ident(FLEET_RUNS),
@@ -630,6 +629,7 @@ pub(crate) async fn fleet_reopen(registry: &Pool, run_id: &str) -> Result<(), Mi
             p(registry, 2)
         ),
         vec![s("running"), s(run_id)],
+        registry,
     )
     .await?;
     Ok(())
@@ -696,7 +696,6 @@ pub(crate) async fn fleet_beat(registry: &Pool) -> Result<(), MigrateError> {
     }
     let d = registry.dialect();
     raw_execute_pool(
-        registry,
         &format!(
             "UPDATE {} SET heartbeat_at = {} WHERE state = {}",
             d.quote_ident(FLEET_RUNS),
@@ -704,6 +703,7 @@ pub(crate) async fn fleet_beat(registry: &Pool) -> Result<(), MigrateError> {
             p(registry, 1)
         ),
         vec![s("running")],
+        registry,
     )
     .await?;
     Ok(())
@@ -726,7 +726,6 @@ pub(crate) async fn fleet_close(
 async fn fleet_set(registry: &Pool, run_id: &str, state: &str) -> Result<(), MigrateError> {
     let d = registry.dialect();
     raw_execute_pool(
-        registry,
         &format!(
             "UPDATE {} SET state = {}, finished_at = {} WHERE run_id = {}",
             d.quote_ident(FLEET_RUNS),
@@ -735,6 +734,7 @@ async fn fleet_set(registry: &Pool, run_id: &str, state: &str) -> Result<(), Mig
             p(registry, 2)
         ),
         vec![s(state), s(run_id)],
+        registry,
     )
     .await?;
     Ok(())
@@ -930,7 +930,7 @@ impl Ledger {
             undo_table(&self.undo),
         ] {
             if !crate::migrate::try_table_exists_here(pool, &t.name).await? {
-                raw_execute_pool(pool, &create_table_sql_for(d, &t), Vec::new()).await?;
+                raw_execute_pool(&create_table_sql_for(d, &t), Vec::new(), pool).await?;
                 // The restore finds a key's captured changes by its hash (7.4).
                 if t.name == self.undo {
                     let ix = format!(
@@ -938,7 +938,7 @@ impl Ledger {
                         d.quote_ident(&format!("{}_kh", self.undo)),
                         d.quote_ident(&self.undo)
                     );
-                    raw_execute_pool(pool, &ix, Vec::new()).await?;
+                    raw_execute_pool(&ix, Vec::new(), pool).await?;
                 }
             }
         }
@@ -1060,13 +1060,13 @@ impl Ledger {
             for (grantee, privs) in by_grantee {
                 // The grantee is the catalog's own quoted `'user'@'host'`.
                 raw_execute_pool(
-                    pool,
                     &format!(
                         "REVOKE {} ON {} FROM {grantee}",
                         privs.join(", "),
                         d.quote_ident(t)
                     ),
                     Vec::new(),
+                    pool,
                 )
                 .await?;
             }
@@ -1151,7 +1151,7 @@ impl Ledger {
                     missing.join(", "),
                     d.quote_ident(table)
                 );
-                raw_execute_pool(pool, &sql, Vec::new())
+                raw_execute_pool(&sql, Vec::new(), pool)
                     .await
                     .map_err(|e| {
                         MigrateError::Validation(format!(
@@ -1307,7 +1307,6 @@ impl Ledger {
             p(pool, 14),
         );
         raw_execute_pool(
-            pool,
             &sql,
             vec![
                 s(key.0),
@@ -1325,6 +1324,7 @@ impl Ledger {
                 hashes.1.map_or(SqlValue::Null, s),
                 SqlValue::Bool(adopted),
             ],
+            pool,
         )
         .await?;
         Ok(())
@@ -1357,7 +1357,7 @@ impl Ledger {
             p(pool, 5),
         );
         let binds = vec![s(new), s(ENGINE), s(key.0), s(key.1), s(old)];
-        let n = raw_execute_pool(pool, &sql, binds).await?;
+        let n = raw_execute_pool(&sql, binds, pool).await?;
         fenced(n)
     }
 
@@ -1413,12 +1413,12 @@ impl Ledger {
             p(pool, 2),
         );
         raw_execute_pool(
-            pool,
             &sql,
             vec![
                 s(RowState::Running.as_str()),
                 s(RowState::RollingBack.as_str()),
             ],
+            pool,
         )
         .await?;
         Ok(())
@@ -1475,7 +1475,6 @@ impl Ledger {
             None => SqlValue::Null,
         };
         let n = raw_execute_pool(
-            pool,
             &sql,
             vec![
                 SqlValue::I64(unit),
@@ -1485,6 +1484,7 @@ impl Ledger {
                 s(run_id),
                 SqlValue::I64(unit - 1),
             ],
+            pool,
         )
         .await?;
         fenced(n)
@@ -1519,7 +1519,6 @@ impl Ledger {
             p(pool, 6),
         );
         let n = raw_execute_pool(
-            pool,
             &sql,
             vec![
                 s(state.as_str()),
@@ -1529,6 +1528,7 @@ impl Ledger {
                 s(key.1),
                 s(run_id),
             ],
+            pool,
         )
         .await?;
         fenced(n)
@@ -1586,7 +1586,6 @@ impl Ledger {
             p(pool, 8),
         );
         let n = raw_execute_pool(
-            pool,
             &sql,
             vec![
                 s(state.as_str()),
@@ -1598,6 +1597,7 @@ impl Ledger {
                 s(key.1),
                 s(runs.0),
             ],
+            pool,
         )
         .await?;
         fenced(n)
@@ -1703,7 +1703,7 @@ impl Ledger {
         );
         let op = i32::try_from(op).unwrap_or(i32::MAX);
         let rows: Vec<Raw> =
-            crate::sql::raw_query_tx(tx, &sql, vec![s(key.0), s(key.1), SqlValue::I32(op)]).await?;
+            crate::sql::raw_query_tx(&sql, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
         Ok(rows
             .into_iter()
             .map(
@@ -1741,7 +1741,7 @@ impl Ledger {
             d.quote_ident(&self.undo),
             marks.join(", ")
         );
-        crate::sql::raw_execute_tx(tx, &sql, ids.iter().map(|i| SqlValue::I64(*i)).collect())
+        crate::sql::raw_execute_tx(&sql, ids.iter().map(|i| SqlValue::I64(*i)).collect(), tx)
             .await?;
         Ok(())
     }
@@ -1770,7 +1770,7 @@ impl Ledger {
         );
         let op = i32::try_from(op).unwrap_or(i32::MAX);
         let rows: Vec<(Option<String>, i64, i64)> =
-            crate::sql::raw_query_tx(tx, &sql, vec![s(key.0), s(key.1), SqlValue::I32(op)]).await?;
+            crate::sql::raw_query_tx(&sql, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
         Ok(rows.into_iter().next())
     }
 
@@ -1806,7 +1806,6 @@ impl Ledger {
                 d.placeholder(7),
             );
             crate::sql::raw_execute_tx(
-                tx,
                 &up,
                 vec![
                     effect_hi.map_or(SqlValue::Null, s),
@@ -1817,6 +1816,7 @@ impl Ledger {
                     s(key.1),
                     SqlValue::I32(op),
                 ],
+                tx,
             )
             .await?;
             return Ok(());
@@ -1828,7 +1828,7 @@ impl Ledger {
             d.placeholder(2),
             d.placeholder(3),
         );
-        crate::sql::raw_execute_tx(tx, &del, vec![s(key.0), s(key.1), SqlValue::I32(op)]).await?;
+        crate::sql::raw_execute_tx(&del, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
         let ins = format!(
             "INSERT INTO {} (app, id, op_index, effect_hi, done_hi, rows_done, batches, direction, updated_at) \
              VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
@@ -1845,7 +1845,6 @@ impl Ledger {
         );
         let hi = effect_hi.map_or(SqlValue::Null, s);
         crate::sql::raw_execute_tx(
-            tx,
             &ins,
             vec![
                 s(key.0),
@@ -1857,6 +1856,7 @@ impl Ledger {
                 SqlValue::I64(batches),
                 s("up"),
             ],
+            tx,
         )
         .await?;
         Ok(())
@@ -1896,7 +1896,7 @@ impl Ledger {
         reason: Option<&str>,
     ) -> Result<(), MigrateError> {
         let (sql, binds) = self.event_stmt(pool.dialect(), kind, key, checksum, run_id, reason);
-        raw_execute_pool(pool, &sql, binds).await?;
+        raw_execute_pool(&sql, binds, pool).await?;
         Ok(())
     }
 

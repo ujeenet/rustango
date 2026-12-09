@@ -94,7 +94,7 @@ async fn setup(pool: &Pool) {
         models.push(PostSetDefault::SCHEMA);
     }
     for stmt in render(pool, &models).expect("render") {
-        rustango::sql::raw_execute_pool(pool, &stmt, Vec::new())
+        rustango::sql::raw_execute_pool(&stmt, Vec::new(), pool)
             .await
             .unwrap_or_else(|e| panic!("apply `{stmt}`: {e}"));
     }
@@ -123,7 +123,7 @@ async fn parent_delete_runs_the_declared_action(pool: &Pool) {
     }
 
     let parent = WhereExpr::Predicate(Filter::new("id", Op::Eq, 1_i64));
-    rustango::sql::delete_pool(pool, &DeleteQuery::new(Author::SCHEMA, parent))
+    rustango::sql::delete_pool(&DeleteQuery::new(Author::SCHEMA, parent), pool)
         .await
         .expect("the parent delete is allowed");
 

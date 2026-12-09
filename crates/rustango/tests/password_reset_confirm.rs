@@ -19,23 +19,23 @@ const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here";
 async fn build_pool_with_user(initial_hash: &str) -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "prc_users" (
             "id"            INTEGER PRIMARY KEY AUTOINCREMENT,
             "username"      TEXT NOT NULL,
             "password_hash" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "prc_users" ("username", "password_hash") VALUES (?, ?)"#,
         vec![
             SqlValue::String("alice".into()),
             SqlValue::String(initial_hash.into()),
         ],
+        &pool,
     )
     .await
     .expect("seed user");

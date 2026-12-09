@@ -230,7 +230,7 @@ async fn compile_delete_honors_global_scope() {
     // active rows. The two inactive rows survive — proves the scope
     // folds into the WHERE on `compile_delete()` not just SELECT.
     let query = Post::objects().compile_delete().unwrap();
-    let removed = delete_pool(&pool, &query).await.unwrap();
+    let removed = delete_pool(&query, &pool).await.unwrap();
     assert_eq!(removed, 3, "delete must respect the global scope");
 
     let survivors = Post::objects()

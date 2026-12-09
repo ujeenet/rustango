@@ -234,8 +234,8 @@ fn dedupe_key(k: &SqlValue) -> String {
 /// [`ExecError::InListUnsplittable`] when `T`'s scopes fill the bind cap.
 #[doc(hidden)]
 pub fn __rustango_in_batches<T: Model>(
-    pool: &Pool,
     keys: Vec<SqlValue>,
+    pool: &Pool,
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
     let base = QuerySet::<T>::default().compile()?;
     in_batches(pool.dialect(), &base, false, keys)
@@ -248,8 +248,8 @@ pub fn __rustango_in_batches<T: Model>(
 /// [`ExecError::InListUnsplittable`] when the keys still pass the bind cap.
 #[doc(hidden)]
 pub fn __rustango_one_in_list<T: Model>(
-    pool: &Pool,
     keys: Vec<SqlValue>,
+    pool: &Pool,
 ) -> Result<Vec<SqlValue>, ExecError> {
     let dialect = pool.dialect();
     let room = bind_room(dialect, &QuerySet::<T>::default().compile()?)?;
@@ -602,7 +602,7 @@ impl<T: Model + Send> QuerySet<T> {
     /// Returns [`ExecError`] for schema, SQL-writing, or driver failures.
     pub async fn delete_on<'c, E: SqlExecutor<'c>>(self, executor: E) -> Result<u64, ExecError> {
         refuse_audited::<T>("`delete_on` cannot audit; use `Model::delete_where`")?;
-        delete_on(executor, &self.compile_delete()?).await
+        delete_on(&self.compile_delete()?, executor).await
     }
 }
 
@@ -613,7 +613,7 @@ impl<T: Model + Send> UpdateBuilder<T> {
     /// # Errors
     /// Returns [`ExecError`] for schema, SQL-writing, or driver failures.
     pub async fn execute_on<'c, E: SqlExecutor<'c>>(self, executor: E) -> Result<u64, ExecError> {
-        refuse_audited::<T>("`execute_on` cannot audit; use `execute_pool`")?;
+        refuse_audited::<T>("`execute_on` cannot audit; use `execute`")?;
         let query = self.compile()?;
         query.validate()?;
         let stmt = executor.dialect().compile_update(&query)?;
@@ -644,7 +644,7 @@ impl<T: Model + Send> crate::query::InsertFrom<T> {
     }
 }
 
-/// Gives `UpdateBuilder` an `execute_pool(&Pool)` method that runs on
+/// Gives `UpdateBuilder` an `execute(&Pool)` method that runs on
 /// any backend, via [`update_pool`].
 ///
 /// Import with `use rustango::sql::UpdaterPool;`.
@@ -654,20 +654,20 @@ pub trait UpdaterPool<T: Model + Send> {
     ///
     /// # Errors
     /// [`ExecError`] for schema, SQL-writing, or driver failures.
-    fn execute_pool(
+    fn execute(
         self,
         pool: &Pool,
     ) -> impl std::future::Future<Output = Result<u64, ExecError>> + Send;
 }
 
 impl<T: Model + Send> UpdaterPool<T> for UpdateBuilder<T> {
-    async fn execute_pool(self, pool: &Pool) -> Result<u64, ExecError> {
+    async fn execute(self, pool: &Pool) -> Result<u64, ExecError> {
         let query = self.compile()?;
         // Audited models audit each updated row (#1747).
         if let Some(run) = T::__rustango_audited_update() {
             return run(pool, &query, crate::orm::audit::AuditOp::Update).await;
         }
-        update_pool(pool, &query).await
+        update_pool(&query, pool).await
     }
 }
 
@@ -744,7 +744,7 @@ use super::{BindParams, CompiledStatement, Pool};
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn insert_pool(pool: &Pool, query: &InsertQuery) -> Result<(), ExecError> {
+pub async fn insert_pool(query: &InsertQuery, pool: &Pool) -> Result<(), ExecError> {
     query.validate()?;
     let stmt = pool.dialect().compile_insert(query)?;
     write_on(pool, &stmt.sql, stmt.params).await?;
@@ -757,7 +757,7 @@ pub async fn insert_pool(pool: &Pool, query: &InsertQuery) -> Result<(), ExecErr
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn insert_or_ignore(pool: &Pool, query: &InsertQuery) -> Result<bool, ExecError> {
+pub async fn insert_or_ignore(query: &InsertQuery, pool: &Pool) -> Result<bool, ExecError> {
     let query = InsertQuery {
         on_conflict: Some(crate::core::ConflictClause::DoNothing),
         ..query.clone()
@@ -929,8 +929,8 @@ async fn raw_insert_id_tx(
 ///   when MySQL is asked for a multi-column RETURNING.
 /// - Validation, SQL-writing, or driver failures otherwise.
 pub async fn insert_returning_pool(
-    pool: &Pool,
     query: &InsertQuery,
+    pool: &Pool,
 ) -> Result<InsertReturningPool, ExecError> {
     insert_returning_cow(pool, Cow::Borrowed(query)).await
 }
@@ -1163,8 +1163,8 @@ fn generated_pk(
 /// stored PK back, or the struct would keep a key no row has.
 #[doc(hidden)]
 pub fn refuse_unreadable_pk<'c, E: SqlExecutor<'c>>(
-    executor: &E,
     model: &'static crate::core::ModelSchema,
+    executor: &E,
 ) -> Result<(), ExecError> {
     if executor.dialect().supports_returning() {
         return Ok(());
@@ -1327,7 +1327,7 @@ pub(crate) async fn stored_keys(
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn update_pool(pool: &Pool, query: &UpdateQuery) -> Result<u64, ExecError> {
+pub async fn update_pool(query: &UpdateQuery, pool: &Pool) -> Result<u64, ExecError> {
     query.validate()?;
     let stmt = pool.dialect().compile_update(query)?;
     write_on(pool, &stmt.sql, stmt.params).await
@@ -1337,7 +1337,7 @@ pub async fn update_pool(pool: &Pool, query: &UpdateQuery) -> Result<u64, ExecEr
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn delete_pool(pool: &Pool, query: &DeleteQuery) -> Result<u64, ExecError> {
+pub async fn delete_pool(query: &DeleteQuery, pool: &Pool) -> Result<u64, ExecError> {
     let plan = crate::sql::compile_delete_plan(pool.dialect(), query)?;
     delete_plan_pool(pool, plan).await
 }
@@ -1349,11 +1349,11 @@ pub async fn delete_pool(pool: &Pool, query: &DeleteQuery) -> Result<u64, ExecEr
 /// As [`delete_pool`].
 #[doc(hidden)]
 pub async fn __rustango_delete_all_or_none(
-    pool: &Pool,
     queries: Vec<DeleteQuery>,
+    pool: &Pool,
 ) -> Result<u64, ExecError> {
     if let [query] = queries.as_slice() {
-        return delete_pool(pool, query).await;
+        return delete_pool(query, pool).await;
     }
     let plans = queries
         .iter()
@@ -1417,7 +1417,7 @@ pub(crate) async fn run_delete_statements_tx(
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn count_rows_pool(pool: &Pool, query: &CountQuery) -> Result<i64, ExecError> {
+pub async fn count_rows_pool(query: &CountQuery, pool: &Pool) -> Result<i64, ExecError> {
     count_rows_on(pool, query).await
 }
 
@@ -1432,7 +1432,7 @@ pub async fn count_rows_pool(pool: &Pool, query: &CountQuery) -> Result<i64, Exe
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn bulk_insert_pool(pool: &Pool, query: &BulkInsertQuery) -> Result<(), ExecError> {
+pub async fn bulk_insert_pool(query: &BulkInsertQuery, pool: &Pool) -> Result<(), ExecError> {
     if query.rows.is_empty() {
         return Ok(());
     }
@@ -1541,8 +1541,8 @@ fn row_chunks(
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn bulk_update_pool(pool: &Pool, query: &BulkUpdateQuery) -> Result<u64, ExecError> {
-    bulk_update_on(pool, query).await
+pub async fn bulk_update_pool(query: &BulkUpdateQuery, pool: &Pool) -> Result<u64, ExecError> {
+    bulk_update_on(query, pool).await
 }
 
 /// [`bulk_update_pool`] on any [`SqlExecutor`]: its batches in one
@@ -1551,8 +1551,8 @@ pub async fn bulk_update_pool(pool: &Pool, query: &BulkUpdateQuery) -> Result<u6
 /// # Errors
 /// As [`bulk_update_pool`].
 pub async fn bulk_update_on<'c, E: SqlExecutor<'c>>(
-    exec: E,
     query: &BulkUpdateQuery,
+    exec: E,
 ) -> Result<u64, ExecError> {
     if query.rows.is_empty() {
         return Ok(0);
@@ -1599,9 +1599,9 @@ pub(crate) fn compile_bulk_update_batches(
 /// # Errors
 /// Driver / SQL failures.
 pub async fn raw_execute_pool(
-    pool: &Pool,
     sql: &str,
     binds: Vec<SqlValue>,
+    pool: &Pool,
 ) -> Result<u64, ExecError> {
     pool_exec(
         pool,
@@ -1618,9 +1618,9 @@ pub async fn raw_execute_pool(
 /// # Errors
 /// Driver / SQL failures.
 pub async fn raw_execute_tx(
-    tx: &mut tx::PoolTx<'_>,
     sql: &str,
     binds: Vec<SqlValue>,
+    tx: &mut tx::PoolTx<'_>,
 ) -> Result<u64, ExecError> {
     execute_tx(tx, sql, BindParams::check(tx.dialect(), binds)?).await
 }
@@ -1645,7 +1645,7 @@ pub(crate) async fn raw_execute_stmt_tx(
 /// The driver error, except for the already-exists cases. Inside an
 /// [`atomic`] block on a MySQL pool, the [`ExecError::InAtomic`] refusal:
 /// MySQL would commit the block on DDL.
-pub async fn run_ddl_idempotent(pool: &Pool, ddl: &str) -> Result<(), ExecError> {
+pub async fn run_ddl_idempotent(ddl: &str, pool: &Pool) -> Result<(), ExecError> {
     refuse_ddl_in_block(pool, Ddl::Transactional)?;
     for stmt in ddl.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         // A caught "already exists" must not abort the block on PG.
@@ -1747,6 +1747,37 @@ pub fn row_saved(n: u64) -> Result<u64, ExecError> {
     Ok(n)
 }
 
+/// What a `save_if` did. `Stale` covers a gone row too: telling the two
+/// apart would cost a second read on every lost race.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[must_use]
+pub enum SaveIf {
+    /// The column still held the expected value: the row was written.
+    Saved,
+    /// Another write changed the column first, or the row is gone:
+    /// nothing was written or audited. Reload and retry.
+    Stale,
+}
+
+impl SaveIf {
+    /// `true` for [`SaveIf::Saved`].
+    #[must_use]
+    pub fn is_saved(self) -> bool {
+        matches!(self, Self::Saved)
+    }
+}
+
+/// `save_if`'s guarded UPDATE count as its outcome.
+#[doc(hidden)]
+pub fn save_if_outcome(n: u64) -> SaveIf {
+    if n == 0 {
+        SaveIf::Stale
+    } else {
+        SaveIf::Saved
+    }
+}
+
 /// Run a parameterized statement that returns no rows. Shared by the
 /// non-`FromRow` `_pool` functions.
 async fn execute_pool(pool: &Pool, sql: &str, binds: BindParams) -> Result<u64, ExecError> {
@@ -1822,7 +1853,7 @@ async fn execute_tx(tx: &mut PoolTx<'_>, sql: &str, binds: BindParams) -> Result
 ///
 /// # Errors
 /// As [`insert_pool`].
-pub async fn insert_tx(tx: &mut PoolTx<'_>, query: &InsertQuery) -> Result<(), ExecError> {
+pub async fn insert_tx(query: &InsertQuery, tx: &mut PoolTx<'_>) -> Result<(), ExecError> {
     query.validate()?;
     let stmt = tx.dialect().compile_insert(query)?;
     execute_tx(tx, &stmt.sql, stmt.params).await?;
@@ -1834,8 +1865,8 @@ pub async fn insert_tx(tx: &mut PoolTx<'_>, query: &InsertQuery) -> Result<(), E
 /// # Errors
 /// As [`insert_returning_pool`].
 pub async fn insert_returning_tx(
-    tx: &mut PoolTx<'_>,
     query: &InsertQuery,
+    tx: &mut PoolTx<'_>,
 ) -> Result<InsertReturningPool, ExecError> {
     insert_returning_cow_tx(tx, Cow::Borrowed(query)).await
 }
@@ -1971,7 +2002,7 @@ pub(crate) async fn bulk_insert_rows_tx(
 ///
 /// # Errors
 /// As [`update_pool`].
-pub async fn update_tx(tx: &mut PoolTx<'_>, query: &UpdateQuery) -> Result<u64, ExecError> {
+pub async fn update_tx(query: &UpdateQuery, tx: &mut PoolTx<'_>) -> Result<u64, ExecError> {
     query.validate()?;
     let stmt = tx.dialect().compile_update(query)?;
     execute_tx(tx, &stmt.sql, stmt.params).await
@@ -1981,7 +2012,7 @@ pub async fn update_tx(tx: &mut PoolTx<'_>, query: &UpdateQuery) -> Result<u64, 
 ///
 /// # Errors
 /// As [`delete_pool`].
-pub async fn delete_tx(tx: &mut PoolTx<'_>, query: &DeleteQuery) -> Result<u64, ExecError> {
+pub async fn delete_tx(query: &DeleteQuery, tx: &mut PoolTx<'_>) -> Result<u64, ExecError> {
     let plan = crate::sql::compile_delete_plan(tx.dialect(), query)?;
     run_delete_plan_tx(tx, plan).await
 }
@@ -2006,7 +2037,7 @@ async fn referencing_tables(tx: &mut PoolTx<'_>, table: &str) -> Result<Vec<Stri
     let mut seen = vec![table.to_owned()];
     let mut frontier = vec![table.to_owned()];
     while let Some(parent) = frontier.pop() {
-        let rows: Vec<(String,)> = raw_query_tx(tx, sql, vec![SqlValue::String(parent)]).await?;
+        let rows: Vec<(String,)> = raw_query_tx(sql, vec![SqlValue::String(parent)], tx).await?;
         for (child,) in rows {
             if !seen.iter().any(|t| t.eq_ignore_ascii_case(&child)) {
                 seen.push(child.clone());
@@ -2080,8 +2111,8 @@ pub(crate) async fn truncate_tx(
 /// # Errors
 /// [`ExecError::TruncateReferenced`] while such a row exists; driver errors.
 pub async fn truncate(
-    pool: &Pool,
     model: &'static crate::core::ModelSchema,
+    pool: &Pool,
 ) -> Result<u64, ExecError> {
     refuse_temp(model)?;
     run_truncate(pool, model.table, TruncateMode::Plain).await
@@ -2103,8 +2134,8 @@ fn refuse_temp(model: &'static crate::core::ModelSchema) -> Result<(), ExecError
 /// # Errors
 /// Driver errors; nothing is emptied then.
 pub async fn truncate_cascade(
-    pool: &Pool,
     model: &'static crate::core::ModelSchema,
+    pool: &Pool,
 ) -> Result<(), ExecError> {
     refuse_temp(model)?;
     run_truncate(pool, model.table, TruncateMode::Cascade)
@@ -2130,7 +2161,7 @@ async fn run_truncate(
 ///
 /// # Errors
 /// As [`bulk_insert_pool`].
-pub async fn bulk_insert_tx(tx: &mut PoolTx<'_>, query: &BulkInsertQuery) -> Result<(), ExecError> {
+pub async fn bulk_insert_tx(query: &BulkInsertQuery, tx: &mut PoolTx<'_>) -> Result<(), ExecError> {
     let stmts = compile_bulk_insert_batches(tx.dialect(), Cow::Borrowed(query))?;
     execute_batches_tx(tx, stmts).await.map(drop)
 }
@@ -2142,8 +2173,8 @@ pub async fn bulk_insert_tx(tx: &mut PoolTx<'_>, query: &BulkInsertQuery) -> Res
 /// # Errors
 /// As [`select_rows_pool_with_related`].
 pub async fn select_rows_tx_with_related<T>(
-    tx: &mut PoolTx<'_>,
     query: &SelectQuery,
+    tx: &mut PoolTx<'_>,
 ) -> Result<Vec<T>, ExecError>
 where
     T: DecodeModel,
@@ -2155,7 +2186,7 @@ where
 ///
 /// # Errors
 /// As [`count_rows_pool`].
-pub async fn count_tx(tx: &mut PoolTx<'_>, query: &CountQuery) -> Result<i64, ExecError> {
+pub async fn count_tx(query: &CountQuery, tx: &mut PoolTx<'_>) -> Result<i64, ExecError> {
     count_rows_on(tx, query).await
 }
 
@@ -2240,7 +2271,7 @@ pub use traits::{
 /// # Errors
 /// [`ExecError`] if the query is invalid, the driver rejects it, or a
 /// column does not decode into `T`.
-pub async fn select_rows_pool<T>(pool: &Pool, query: &SelectQuery) -> Result<Vec<T>, ExecError>
+pub async fn select_rows_pool<T>(query: &SelectQuery, pool: &Pool) -> Result<Vec<T>, ExecError>
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
@@ -2270,8 +2301,8 @@ where
 /// [`ExecError`] if the query is invalid, the driver rejects it, or a
 /// column does not decode into `T`.
 pub async fn select_one_row_pool<T>(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Option<T>, ExecError>
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
@@ -2279,7 +2310,7 @@ where
     // Capped at one row: the database sends no rows the caller drops.
     let mut one = query.clone();
     one.cap_one_row();
-    Ok(select_rows_pool(pool, &one).await?.into_iter().next())
+    Ok(select_rows_pool(&one, pool).await?.into_iter().next())
 }
 
 /// Aggregates on any backend: runs an `AggregateQuery`
@@ -2290,8 +2321,8 @@ where
 /// [`ExecError`] if the query is invalid, the driver rejects it, or a
 /// column does not decode into `T`.
 pub async fn fetch_aggregate_pool<T>(
-    pool: &Pool,
     query: &AggregateQuery,
+    pool: &Pool,
 ) -> Result<Vec<T>, ExecError>
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
@@ -2359,9 +2390,9 @@ where
 /// # Errors
 /// Driver / SQL failures.
 pub async fn raw_query_tx<T>(
-    tx: &mut tx::PoolTx<'_>,
     sql: &str,
     binds: Vec<SqlValue>,
+    tx: &mut tx::PoolTx<'_>,
 ) -> Result<Vec<T>, ExecError>
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
@@ -2424,10 +2455,10 @@ where
 /// - Driver / SQL errors on decode (e.g. NULL date columns surface as
 ///   sqlx decode errors when the column type isn't `Option<NaiveDate>`).
 pub async fn fetch_dates_pool<T: crate::core::Model + Send>(
-    pool: &Pool,
     qs: crate::query::DatesQuerySet<T>,
+    pool: &Pool,
 ) -> Result<Vec<chrono::NaiveDate>, ExecError> {
-    fetch_dates_on(pool, qs).await
+    fetch_dates_on(qs, pool).await
 }
 
 /// [`fetch_dates_pool`] on any [`SqlExecutor`].
@@ -2435,8 +2466,8 @@ pub async fn fetch_dates_pool<T: crate::core::Model + Send>(
 /// # Errors
 /// As [`fetch_dates_pool`].
 pub async fn fetch_dates_on<'c, T: crate::core::Model + Send, E: SqlExecutor<'c>>(
-    exec: E,
     qs: crate::query::DatesQuerySet<T>,
+    exec: E,
 ) -> Result<Vec<chrono::NaiveDate>, ExecError> {
     let column = qs.resolve_column()?;
     let bucket = crate::sql::DateBucket::Date(qs.kind);
@@ -2452,10 +2483,10 @@ pub async fn fetch_dates_on<'c, T: crate::core::Model + Send, E: SqlExecutor<'c>
 /// # Errors
 /// Same shape as [`fetch_dates_pool`].
 pub async fn fetch_datetimes_pool<T: crate::core::Model + Send>(
-    pool: &Pool,
     qs: crate::query::DateTimesQuerySet<T>,
+    pool: &Pool,
 ) -> Result<Vec<chrono::DateTime<chrono::Utc>>, ExecError> {
-    fetch_datetimes_on(pool, qs).await
+    fetch_datetimes_on(qs, pool).await
 }
 
 /// [`fetch_datetimes_pool`] on any [`SqlExecutor`].
@@ -2463,8 +2494,8 @@ pub async fn fetch_datetimes_pool<T: crate::core::Model + Send>(
 /// # Errors
 /// As [`fetch_datetimes_pool`].
 pub async fn fetch_datetimes_on<'c, T: crate::core::Model + Send, E: SqlExecutor<'c>>(
-    exec: E,
     qs: crate::query::DateTimesQuerySet<T>,
+    exec: E,
 ) -> Result<Vec<chrono::DateTime<chrono::Utc>>, ExecError> {
     let column = qs.resolve_column()?;
     let bucket = crate::sql::DateBucket::DateTime(qs.kind);
@@ -2506,7 +2537,7 @@ impl<T: Model + Send> CounterPool<T> for QuerySet<T> {
         let Some(select) = self.compile_unless_none()? else {
             return Ok(0);
         };
-        count_rows_pool(pool, &CountQuery::from_select(select)).await
+        count_rows_pool(&CountQuery::from_select(select), pool).await
     }
 }
 
@@ -2566,7 +2597,7 @@ impl<T: Model + Send> ExistsPool<T> for QuerySet<T> {
         let Some(select) = self.compile_unless_none()? else {
             return Ok(false);
         };
-        Ok(count_rows_pool(pool, &CountQuery::exists(select)).await? > 0)
+        Ok(count_rows_pool(&CountQuery::exists(select), pool).await? > 0)
     }
 
     async fn is_empty(self, pool: &Pool) -> Result<bool, ExecError> {
@@ -2615,8 +2646,8 @@ where
 
 mod prefetch;
 pub use prefetch::{
-    __reverse_fk_key, fetch_with_prefetch_filtered, fetch_with_prefetch_on,
-    fetch_with_prefetch_pool, fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
+    __reverse_fk_key, fetch_with_prefetch, fetch_with_prefetch_filtered, fetch_with_prefetch_on,
+    fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
 };
 
 /// [`select_rows_pool`] that also decodes `select_related` joins.
@@ -2629,8 +2660,8 @@ pub use prefetch::{
 /// # Errors
 /// As [`select_rows_pool`].
 pub async fn select_rows_pool_with_related<T>(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<T>, ExecError>
 where
     T: DecodeModel,
@@ -2745,7 +2776,7 @@ where
 {
     async fn fetch(self, pool: &Pool) -> Result<Vec<T>, ExecError> {
         let select = self.compile()?;
-        select_rows_pool_with_related(pool, &select).await
+        select_rows_pool_with_related(&select, pool).await
     }
 }
 
@@ -3202,7 +3233,7 @@ where
 {
     async fn fetch_tx(self, tx: &mut PoolTx<'_>) -> Result<Vec<T>, ExecError> {
         let select = self.compile()?;
-        select_rows_tx_with_related(tx, &select).await
+        select_rows_tx_with_related(&select, tx).await
     }
 }
 

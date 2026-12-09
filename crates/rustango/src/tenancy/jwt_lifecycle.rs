@@ -16,7 +16,8 @@
 //! use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 //!
 //! // Outside `auth_routes` / the MCP router, give it a store.
-//! let jwt = JwtLifecycle::new(b"my-signing-key".to_vec())
+//! // `SessionSecret::try_from(bytes)?` refuses a key under 32 bytes.
+//! let jwt = JwtLifecycle::new(SessionSecret::from_b64(&key_b64)?)
 //!     .with_jti_store(Arc::new(DbJtiStore::new(registry_pool)));
 //!
 //! // Login: issue both tokens
@@ -394,7 +395,7 @@ impl JtiStore for Unbound {
 /// The HMAC key: given, or resolved on the first token so building a
 /// router reads no secret (and warns about none) on a verb that never serves.
 enum SigningKey {
-    Ready(Vec<u8>),
+    Ready(crate::auth::signed_cookie::SessionSecret),
     #[cfg(feature = "mcp")]
     Lazy(std::sync::OnceLock<Vec<u8>>, fn() -> Vec<u8>),
 }
@@ -402,7 +403,7 @@ enum SigningKey {
 impl SigningKey {
     fn bytes(&self) -> &[u8] {
         match self {
-            Self::Ready(k) => k,
+            Self::Ready(k) => k.key(),
             #[cfg(feature = "mcp")]
             Self::Lazy(cell, load) => cell.get_or_init(|| {
                 let key = load();
@@ -428,31 +429,11 @@ impl JwtLifecycle {
         }
     }
 
-    /// Build a new lifecycle with default TTLs (15 min access / 7 day refresh).
-    ///
-    /// # Panics
-    /// If `secret` is shorter than 32 bytes. HMAC accepts any key length,
-    /// but a short key is guessable and would let anyone mint tokens —
-    /// fail closed rather than sign with one.
-    ///
-    /// This is the floor `JwtBackend::new` and `auth_routes::build_jwt`
-    /// already enforce. It was missing here, on the one path that
-    /// *issues* tokens rather than verifying them: a caller could sign
-    /// with a two-byte key and every verifier downstream would accept
-    /// the result, because the tokens are perfectly valid — just
-    /// forgeable by anyone. Audit A-06.
+    /// Build a new lifecycle with default TTLs (15 min access / 7 day
+    /// refresh) on a validated key: `SessionSecret::try_from(bytes)`
+    /// refuses one under 32 bytes, which would let anyone mint tokens.
     #[must_use]
-    pub fn new(secret: Vec<u8>) -> Self {
-        // The message deliberately does NOT carry `secret.len()`.
-        // CodeQL's `rust/cleartext-logging` flags the length as a value
-        // derived from a secret reaching a log sink, and it is right to:
-        // a panic message lands in logs and crash reports, and the exact
-        // length of a key is information about that key. `jwt.rs`'s
-        // equivalent check already words it this way.
-        assert!(
-            secret.len() >= 32,
-            "JwtLifecycle signing key is too short; need >= 32 bytes (a shorter key is forgeable)",
-        );
+    pub fn new(secret: crate::auth::signed_cookie::SessionSecret) -> Self {
         Self {
             secret: SigningKey::Ready(secret),
             access_ttl_secs: DEFAULT_ACCESS_TTL_SECS,
@@ -480,7 +461,10 @@ impl JwtLifecycle {
     /// [`Self::new`] with an in-memory store, for unit tests.
     #[cfg(test)]
     pub(crate) fn for_test(secret: Vec<u8>) -> Self {
-        Self::new(secret).with_jti_store(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()))
+        Self::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            secret,
+        ))
+        .with_jti_store(Arc::new(crate::auth::jti_store::InMemoryJtiStore::new()))
     }
 
     /// Bind the default store to `registry`. The first binding wins; a
@@ -933,6 +917,10 @@ pub(crate) fn check_reserved(
 mod tests {
     use super::*;
 
+    fn key(bytes: Vec<u8>) -> crate::auth::signed_cookie::SessionSecret {
+        crate::auth::signed_cookie::SessionSecret::try_from(bytes).unwrap()
+    }
+
     /// 32 bytes, because that is the floor `new` enforces.
     ///
     /// This helper signed with an 11-byte `b"test-secret"` — a key the
@@ -947,13 +935,13 @@ mod tests {
     /// No store given: revocations go to the registry, never this process.
     #[test]
     fn the_default_store_is_not_process_local() {
-        assert!(!JwtLifecycle::new(vec![7u8; 32]).jti_store_is_process_local());
+        assert!(!JwtLifecycle::new(key(vec![7u8; 32])).jti_store_is_process_local());
     }
 
     /// Before a request binds the registry, every token is refused.
     #[tokio::test]
     async fn an_unbound_lifecycle_refuses_tokens() {
-        let j = JwtLifecycle::new(vec![7u8; 32]);
+        let j = JwtLifecycle::new(key(vec![7u8; 32]));
         let pair = j.issue_pair(1);
         assert!(j.verify_access(&pair.access).await.is_none());
         assert!(j.refresh(&pair.refresh).await.is_none());
@@ -973,7 +961,7 @@ mod tests {
     /// An unbound default stores nothing, so a revoke there must not report success.
     #[tokio::test]
     async fn an_unbound_lifecycle_fails_to_revoke() {
-        let j = JwtLifecycle::new(vec![7u8; 32]);
+        let j = JwtLifecycle::new(key(vec![7u8; 32]));
         let pair = j.issue_pair(1);
         assert_eq!(j.try_revoke(&pair.access).await, Err(RevokeFailed));
         assert!(!j.revoke(&pair.access).await);
@@ -1133,7 +1121,7 @@ mod tests {
     #[tokio::test]
     async fn wrong_secret_fails_verification() {
         let j1 = jwt();
-        let j2 = JwtLifecycle::new(b"a-different-secret-32-bytes-long!".to_vec());
+        let j2 = JwtLifecycle::new(key(b"a-different-secret-32-bytes-long!".to_vec()));
         let pair = j1.issue_pair(5);
         assert!(j2.verify_access(&pair.access).await.is_none());
     }
@@ -1150,7 +1138,7 @@ mod tests {
 
     #[test]
     fn custom_ttls() {
-        let j = JwtLifecycle::new(b"custom-ttl-secret-32-bytes-long!!".to_vec())
+        let j = JwtLifecycle::new(key(b"custom-ttl-secret-32-bytes-long!!".to_vec()))
             .with_access_ttl(60)
             .with_refresh_ttl(3600);
         assert_eq!(j.access_ttl_secs, 60);
@@ -1374,8 +1362,9 @@ mod tests {
         let secret = b"shared-test-secret-32-bytes-long".to_vec();
         let shared: std::sync::Arc<dyn JtiStore> = std::sync::Arc::new(InMemoryJtiStore::new());
 
-        let j_a = JwtLifecycle::new(secret.clone()).with_jti_store(std::sync::Arc::clone(&shared));
-        let j_b = JwtLifecycle::new(secret).with_jti_store(std::sync::Arc::clone(&shared));
+        let j_a =
+            JwtLifecycle::new(key(secret.clone())).with_jti_store(std::sync::Arc::clone(&shared));
+        let j_b = JwtLifecycle::new(key(secret)).with_jti_store(std::sync::Arc::clone(&shared));
 
         let pair = j_a.issue_pair(7);
         // Both instances accept the token before revocation.
@@ -1411,17 +1400,13 @@ mod tests {
         assert_eq!(j.blacklist_size().await, 2);
     }
 
-    /// A short signing key is refused, not quietly accepted.
-    ///
-    /// `JwtBackend::new` and `auth_routes::build_jwt` both enforced this
-    /// floor; the constructor that actually *signs* did not. A two-byte
-    /// key produced perfectly valid tokens that anyone could forge, and
-    /// every verifier downstream accepted them — there was nothing to
-    /// notice. Audit A-06.
+    /// A short signing key cannot reach `new`: the key type refuses it.
     #[test]
-    #[should_panic(expected = "need >= 32")]
     fn a_short_signing_key_is_refused() {
-        let _ = JwtLifecycle::new(b"too-short".to_vec());
+        assert!(matches!(
+            crate::auth::signed_cookie::SessionSecret::try_from(b"too-short".to_vec()),
+            Err(crate::auth::signed_cookie::SessionSecretError::TooShort { actual: 9 })
+        ));
     }
 
     /// And exactly 32 bytes is accepted, so the boundary is `>=` rather
@@ -1429,7 +1414,7 @@ mod tests {
     /// comparison inverted.
     #[test]
     fn a_thirty_two_byte_key_is_accepted() {
-        let life = JwtLifecycle::new(vec![7u8; 32]);
+        let life = JwtLifecycle::new(key(vec![7u8; 32]));
         assert_eq!(life.access_ttl_secs, DEFAULT_ACCESS_TTL_SECS);
     }
 }

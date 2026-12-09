@@ -281,7 +281,7 @@ async fn former_pg_only_on_methods_run_on_a_held_conn(pool: &Pool) {
         .unwrap();
     assert!(!plan.is_empty());
     let q = by_id().compile().unwrap();
-    let plan = one(1, explain_pool(pool, &q, ExplainOptions::default()))
+    let plan = one(1, explain_pool(&q, ExplainOptions::default(), pool))
         .await
         .unwrap();
     assert!(!plan.is_empty());

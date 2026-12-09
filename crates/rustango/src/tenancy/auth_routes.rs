@@ -174,7 +174,7 @@ impl Config {
         self.build_jwt_with(self.signing_key())
     }
 
-    fn signing_key(&self) -> Vec<u8> {
+    fn signing_key(&self) -> crate::auth::signed_cookie::SessionSecret {
         // `RUSTANGO_SESSION_SECRET` is base64, and this used to take the
         // raw string bytes (#1396). A 32-character base64 secret is 24
         // bytes of key — it cleared the 32-byte floor below while the
@@ -202,10 +202,10 @@ impl Config {
              guessable key (would allow JWT forgery).",
             secret.len(),
         );
-        secret
+        crate::auth::signed_cookie::SessionSecret::from_bytes(secret)
     }
 
-    fn build_jwt_with(&self, secret: Vec<u8>) -> JwtLifecycle {
+    fn build_jwt_with(&self, secret: crate::auth::signed_cookie::SessionSecret) -> JwtLifecycle {
         let jwt = JwtLifecycle::new(secret)
             .with_access_ttl(self.access_ttl_secs)
             .with_refresh_ttl(self.refresh_ttl_secs);
@@ -294,7 +294,7 @@ impl JwtAuth {
             "auth_routes::Config::refresh_reuse_grace_secs must be >= 0",
         );
         let key = cfg.signing_key();
-        let pwf_secret = crate::auth::signed_cookie::SessionSecret::from_bytes(key.clone());
+        let pwf_secret = key.clone();
         let jwt = cfg.build_jwt_with(key);
         if jwt.jti_store_is_process_local() {
             static WARNED: std::sync::Once = std::sync::Once::new();
@@ -1894,7 +1894,10 @@ mod tests {
             refresh_reuse_grace_secs: 0,
             ..Config::default()
         });
-        let backend = JwtBackend::new(vec![7; 32]).with_jti_store(store);
+        let backend = JwtBackend::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7; 32],
+        ))
+        .with_jti_store(store);
         let check = |token: String| {
             let (backend, pool) = (&backend, &pool);
             async move {

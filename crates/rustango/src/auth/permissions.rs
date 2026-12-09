@@ -676,7 +676,7 @@ pub async fn grant_role_perm_pool(
         on_conflict: Some(ConflictClause::DoNothing),
         generated: vec![],
     };
-    crate::sql::insert_pool(pool, &query).await?;
+    crate::sql::insert_pool(&query, pool).await?;
     Ok(())
 }
 
@@ -690,7 +690,6 @@ pub async fn revoke_role_perm_pool(
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
     crate::sql::delete_pool(
-        pool,
         &DeleteQuery {
             model: RolePermission::SCHEMA,
             where_clause: WhereExpr::and_predicates(vec![
@@ -706,6 +705,7 @@ pub async fn revoke_role_perm_pool(
                 },
             ]),
         },
+        pool,
     )
     .await?;
     Ok(())
@@ -717,7 +717,7 @@ pub async fn assign_role_pool(
     role_id: RoleId,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    crate::sql::insert_pool(pool, &assign_role_query(user_id, role_id)).await?;
+    crate::sql::insert_pool(&assign_role_query(user_id, role_id), pool).await?;
     Ok(())
 }
 
@@ -741,7 +741,7 @@ pub async fn assign_role_tx(
     user_id: UserId,
     role_id: RoleId,
 ) -> Result<(), crate::sql::ExecError> {
-    crate::sql::insert_tx(tx, &assign_role_query(user_id, role_id)).await
+    crate::sql::insert_tx(&assign_role_query(user_id, role_id), tx).await
 }
 
 /// [`remove_role_pool`] inside an open transaction.
@@ -753,7 +753,7 @@ pub async fn remove_role_tx(
     user_id: UserId,
     role_id: RoleId,
 ) -> Result<(), crate::sql::ExecError> {
-    crate::sql::delete_tx(tx, &remove_role_query(user_id, role_id))
+    crate::sql::delete_tx(&remove_role_query(user_id, role_id), tx)
         .await
         .map(|_| ())
 }
@@ -764,7 +764,7 @@ pub async fn remove_role_pool(
     role_id: RoleId,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    crate::sql::delete_pool(pool, &remove_role_query(user_id, role_id)).await?;
+    crate::sql::delete_pool(&remove_role_query(user_id, role_id), pool).await?;
     Ok(())
 }
 
@@ -809,7 +809,7 @@ pub async fn set_user_perm_pool(
         }),
         generated: vec![],
     };
-    crate::sql::insert_pool(pool, &query).await?;
+    crate::sql::insert_pool(&query, pool).await?;
     Ok(())
 }
 
@@ -820,7 +820,6 @@ pub async fn clear_user_perm_pool(
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
     crate::sql::delete_pool(
-        pool,
         &DeleteQuery {
             model: UserPermission::SCHEMA,
             where_clause: WhereExpr::and_predicates(vec![
@@ -836,6 +835,7 @@ pub async fn clear_user_perm_pool(
                 },
             ]),
         },
+        pool,
     )
     .await?;
     Ok(())
@@ -1095,13 +1095,13 @@ pub async fn auto_create_permissions_pool(pool: &crate::sql::Pool) -> Result<(),
             );
             let full_codename = format!("{table}.{codename}");
             crate::sql::raw_execute_pool(
-                pool,
                 &sql,
                 vec![
                     SqlValue::from(table.to_owned()),
                     SqlValue::from(full_codename),
                     SqlValue::from((*display).to_owned()),
                 ],
+                pool,
             )
             .await
             .map_err(|e| {
@@ -1140,13 +1140,13 @@ pub async fn auto_create_permissions_pool(pool: &crate::sql::Pool) -> Result<(),
             let codename = format!("{table}.{action}");
             let display = format!("{verb} {model_name}");
             crate::sql::raw_execute_pool(
-                pool,
                 &sql,
                 vec![
                     SqlValue::from(table.to_owned()),
                     SqlValue::from(codename),
                     SqlValue::from(display),
                 ],
+                pool,
             )
             .await
             .map_err(|e| {
@@ -1189,13 +1189,13 @@ pub async fn seed_reserved_codename_pool(
          {conflict_tail}"
     );
     crate::sql::raw_execute_pool(
-        pool,
         &sql,
         vec![
             SqlValue::from(namespace.to_owned()),
             SqlValue::from(codename.to_owned()),
             SqlValue::from(display_name.to_owned()),
         ],
+        pool,
     )
     .await
     .map_err(|e| {

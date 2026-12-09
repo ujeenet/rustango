@@ -1,4 +1,4 @@
-//! `Model::bulk_upsert_pool` on every backend — one body, three dialects
+//! `Model::bulk_upsert` on every backend — one body, three dialects
 //! (#267, #1461).
 //!
 //! Replaces `bulk_upsert_live.rs`, `bulk_upsert_mysql_live.rs` and
@@ -74,7 +74,7 @@ async fn count(pool: &Pool) -> i64 {
 
 async fn first_call_inserts_all_rows(pool: &Pool) {
     let rows = vec![post("a", "Alpha", 1), post("b", "Beta", 2)];
-    Post::bulk_upsert_pool(&rows, &["slug"], &["title", "view_count"], pool)
+    Post::bulk_upsert(&rows, &["slug"], &["title", "view_count"], pool)
         .await
         .expect("upsert, first call");
 
@@ -86,7 +86,7 @@ async fn first_call_inserts_all_rows(pool: &Pool) {
 /// The behaviour the whole feature exists for: a column absent from
 /// `update_cols` must survive the second call untouched.
 async fn second_call_updates_listed_columns_only(pool: &Pool) {
-    Post::bulk_upsert_pool(
+    Post::bulk_upsert(
         &[post("a", "Alpha", 10)],
         &["slug"],
         &["title", "view_count"],
@@ -97,7 +97,7 @@ async fn second_call_updates_listed_columns_only(pool: &Pool) {
 
     // `view_count` is deliberately NOT in the update list, and the row
     // carries 999 to prove the value is ignored rather than absent.
-    Post::bulk_upsert_pool(
+    Post::bulk_upsert(
         &[post("a", "Alpha (revised)", 999)],
         &["slug"],
         &["title"],
@@ -116,13 +116,13 @@ async fn second_call_updates_listed_columns_only(pool: &Pool) {
 }
 
 async fn insert_or_ignore_skips_conflicts(pool: &Pool) {
-    Post::bulk_upsert_pool(&[post("a", "Alpha", 10)], &["slug"], &["title"], pool)
+    Post::bulk_upsert(&[post("a", "Alpha", 10)], &["slug"], &["title"], pool)
         .await
         .expect("seed");
 
     // One conflicting row, one new. The new one lands; the existing one
     // is left exactly as it was.
-    Post::bulk_insert_or_ignore_pool(&[post("a", "OVERWRITTEN", 999), post("b", "Beta", 2)], pool)
+    Post::bulk_insert_or_ignore(&[post("a", "OVERWRITTEN", 999), post("b", "Beta", 2)], pool)
         .await
         .expect("insert_or_ignore");
 
@@ -142,10 +142,10 @@ async fn insert_or_ignore_skips_conflicts(pool: &Pool) {
 /// so all three get it now — which is the cheap half of #1461: a
 /// scenario written once runs everywhere it applies.
 async fn empty_batch_is_a_noop(pool: &Pool) {
-    Post::bulk_upsert_pool(&[], &["slug"], &["title"], pool)
+    Post::bulk_upsert(&[], &["slug"], &["title"], pool)
         .await
         .expect("empty upsert should be accepted");
-    Post::bulk_insert_or_ignore_pool(&[], pool)
+    Post::bulk_insert_or_ignore(&[], pool)
         .await
         .expect("empty insert_or_ignore should be accepted");
 
@@ -159,12 +159,12 @@ async fn repeated_key_in_one_batch_keeps_the_last(pool: &Pool) {
         post("b", "Beta", 2),
         post("a", "Last", 3),
     ];
-    Post::bulk_upsert_pool(&rows, &["slug"], &["title", "view_count"], pool)
+    Post::bulk_upsert(&rows, &["slug"], &["title", "view_count"], pool)
         .await
         .expect("repeated key in a fresh batch");
     assert_eq!(fetch(pool, "a").await, ("Last".into(), 3));
     let again = [post("a", "X", 4), post("a", "Y", 5)];
-    Post::bulk_upsert_pool(&again, &["slug"], &["title", "view_count"], pool)
+    Post::bulk_upsert(&again, &["slug"], &["title", "view_count"], pool)
         .await
         .expect("repeated key over an existing row");
     assert_eq!(fetch(pool, "a").await, ("Y".into(), 5));
@@ -173,7 +173,7 @@ async fn repeated_key_in_one_batch_keeps_the_last(pool: &Pool) {
 
 /// No update columns is a typed error on every backend, not bad SQL.
 async fn empty_update_cols_is_refused(pool: &Pool) {
-    let err = Post::bulk_upsert_pool(&[post("a", "Alpha", 1)], &["slug"], &[], pool)
+    let err = Post::bulk_upsert(&[post("a", "Alpha", 1)], &["slug"], &[], pool)
         .await
         .expect_err("empty update_cols");
     assert!(
@@ -217,7 +217,7 @@ async fn caller_set_uuid_pk_never_updates_another_row(pool: &Pool) {
         title: title.into(),
     };
     let fresh = [doc(Auto::Unset, "a", "A"), doc(Auto::Unset, "b", "B")];
-    Doc::bulk_upsert_pool(&fresh, &["slug"], &["title"], pool)
+    Doc::bulk_upsert(&fresh, &["slug"], &["title"], pool)
         .await
         .expect("generated pks never clash");
     let a: Vec<Doc> = Doc::objects()
@@ -226,7 +226,7 @@ async fn caller_set_uuid_pk_never_updates_another_row(pool: &Pool) {
         .await
         .unwrap();
     let a_id = a[0].id.get().copied().expect("id");
-    let r = Doc::bulk_upsert_pool(
+    let r = Doc::bulk_upsert(
         &[doc(Auto::Set(a_id), "c", "X")],
         &["slug"],
         &["title"],
@@ -288,7 +288,7 @@ async fn set_ids_upsert_by_id(pool: &Pool) {
         tally(Auto::Set(ids[0]), "a2", 10),
         tally(Auto::Set(ids[1]), "b2", 20),
     ];
-    Tally::bulk_upsert_pool(&rows, &["id"], &["label", "n"], pool)
+    Tally::bulk_upsert(&rows, &["id"], &["label", "n"], pool)
         .await
         .expect("upsert by id");
     assert_eq!(
@@ -300,7 +300,7 @@ async fn set_ids_upsert_by_id(pool: &Pool) {
 
 async fn set_ids_insert_or_ignore_skips_existing(pool: &Pool) {
     let ids = seed_tallies(pool).await;
-    Tally::bulk_insert_or_ignore_pool(&[tally(Auto::Set(ids[0]), "dup", 9)], pool)
+    Tally::bulk_insert_or_ignore(&[tally(Auto::Set(ids[0]), "dup", 9)], pool)
         .await
         .expect("insert_or_ignore by id");
     assert_eq!(
@@ -323,8 +323,8 @@ async fn mixed_set_and_unset_ids_are_refused(pool: &Pool) {
             "{r:?}"
         );
     };
-    mixed(Tally::bulk_upsert_pool(&rows, &["id"], &["label", "n"], pool).await);
-    mixed(Tally::bulk_insert_or_ignore_pool(&rows, pool).await);
+    mixed(Tally::bulk_upsert(&rows, &["id"], &["label", "n"], pool).await);
+    mixed(Tally::bulk_insert_or_ignore(&rows, pool).await);
     assert_eq!(
         tallies(pool).await,
         vec![(ids[0], "a".into(), 1), (ids[1], "b".into(), 2)]

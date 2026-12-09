@@ -49,7 +49,7 @@ async fn insert(pool: &Pool, id: i64) -> Result<u64, ExecError> {
         "INSERT INTO {} (id) VALUES ({id})",
         pool.dialect().quote_ident(TABLE)
     );
-    raw_execute_pool(pool, &sql, vec![]).await
+    raw_execute_pool(&sql, vec![], pool).await
 }
 
 /// Two writes through `TenantScope`, then `status`.
@@ -176,7 +176,7 @@ async fn ids(tenant: &Pool, table: &str) -> Vec<i64> {
 }
 
 async fn clear(tenant: &Pool, table: &str) {
-    raw_execute_pool(tenant, &format!("DELETE FROM {table}"), vec![])
+    raw_execute_pool(&format!("DELETE FROM {table}"), vec![], tenant)
         .await
         .unwrap();
 }
@@ -260,9 +260,9 @@ async fn sqlite_database_mode_runs_each_write_in_the_tenant_block() {
         );
         let tenant = Pool::connect(&db).await.unwrap();
         raw_execute_pool(
-            &tenant,
             &format!("CREATE TABLE {TABLE} (id BIGINT PRIMARY KEY)"),
             vec![],
+            &tenant,
         )
         .await
         .unwrap();
@@ -306,7 +306,7 @@ async fn pg_schema_mode_runs_each_write_in_the_tenant_block() {
             format!("CREATE SCHEMA {slug}"),
             format!("CREATE TABLE {slug}.{TABLE} (id BIGINT PRIMARY KEY)"),
         ] {
-            raw_execute_pool(&reg, &sql, vec![]).await.unwrap();
+            raw_execute_pool(&sql, vec![], &reg).await.unwrap();
         }
         let mut o = org(slug, "schema", "postgres", None);
         o.insert(&pools.registry_pool()).await.unwrap();
@@ -350,9 +350,9 @@ async fn mysql_database_mode_runs_each_write_in_the_tenant_block() {
         let tdb = scratch_db::ScratchDb::create(&admin, &format!("rustango_areq_{slug}")).await;
         let tenant = Pool::connect(tdb.url()).await.unwrap();
         raw_execute_pool(
-            &tenant,
             &format!("CREATE TABLE {TABLE} (id BIGINT PRIMARY KEY)"),
             vec![],
+            &tenant,
         )
         .await
         .unwrap();

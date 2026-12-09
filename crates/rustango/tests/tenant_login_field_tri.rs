@@ -68,7 +68,7 @@ fn parts(user: &str, pass: &str) -> Parts {
 async fn seed(pool: &Pool, name: &str, email: Option<&str>) -> User {
     let mut u = User {
         username: name.to_owned(),
-        password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
+        password_hash: rustango::auth::passwords::hash(PASS).unwrap(),
         email: email.map(str::to_owned),
         ..rustango::testkit::user()
     };

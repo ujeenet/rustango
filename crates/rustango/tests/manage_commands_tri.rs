@@ -32,7 +32,7 @@ rustango::register_command!(
     "tri-registered",
     "A command another crate registered",
     |ctx: CommandContext, args: Vec<String>| async move {
-        rustango::sql::raw_execute_pool(ctx.pool(), "SELECT 1", Vec::new()).await?;
+        rustango::sql::raw_execute_pool("SELECT 1", Vec::new(), ctx.pool()).await?;
         let dialect = ctx.pool().dialect().name().to_owned();
         REGISTERED.lock().unwrap().push((dialect, args));
         Ok(())
@@ -187,7 +187,7 @@ impl Env {
         let org = typed!(self.registry, p => create_tenant(&p, &self.url, &dir, slug, rustango::testkit::routed_opts(slug, opts)).await)
             .expect("create tenant");
         let pool = typed!(self.registry, p => p.ddl_pool(&org).await.expect("tenant DDL pool"));
-        rustango::sql::raw_execute_pool(&pool, "CREATE TABLE cmd_marker (id INT)", Vec::new())
+        rustango::sql::raw_execute_pool("CREATE TABLE cmd_marker (id INT)", Vec::new(), &pool)
             .await
             .expect("marker table");
         org
@@ -250,13 +250,13 @@ async fn manage_connects_with_only_the_db_vars(backend: &Pool) {
         .migrations_dir(env.dir())
         .command("tri-make", "", |ctx: CommandContext, _| async move {
             let sql = "CREATE TABLE cmd_made (id INT)";
-            rustango::sql::raw_execute_pool(ctx.pool(), sql, Vec::new()).await?;
+            rustango::sql::raw_execute_pool(sql, Vec::new(), ctx.pool()).await?;
             Ok(())
         })
         .run_with_args(args(&["tri-make"]))
         .await
         .expect("app command");
-    rustango::sql::raw_execute_pool(&env.registry, "SELECT COUNT(*) FROM cmd_made", Vec::new())
+    rustango::sql::raw_execute_pool("SELECT COUNT(*) FROM cmd_made", Vec::new(), &env.registry)
         .await
         .expect("the command wrote to the DB_* database");
 }
@@ -418,9 +418,9 @@ async fn tenant_flag_opens_the_tenant_pool(backend: &Pool) {
                     async move {
                         let sql = "SELECT COUNT(*) FROM cmd_marker";
                         let tenant = ctx.tenant_pool().ok_or("no tenant pool")?;
-                        rustango::sql::raw_execute_pool(tenant, sql, Vec::new()).await?;
+                        rustango::sql::raw_execute_pool(sql, Vec::new(), tenant).await?;
                         let on_registry =
-                            rustango::sql::raw_execute_pool(ctx.pool(), sql, Vec::new()).await;
+                            rustango::sql::raw_execute_pool(sql, Vec::new(), ctx.pool()).await;
                         let mut log = log.lock().unwrap();
                         log.push(ctx.tenant().map(|o| o.slug.clone()).unwrap_or_default());
                         log.push(format!("registry has marker: {}", on_registry.is_ok()));
@@ -472,7 +472,7 @@ async fn seed_expired(pool: &Pool, table: &str) {
         "INSERT INTO {} (cache_key, value, expires) VALUES ('old', 'v', 1)",
         pool.dialect().quote_ident(table)
     );
-    rustango::sql::raw_execute_pool(pool, &sql, Vec::new())
+    rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
         .await
         .unwrap();
 }
@@ -500,7 +500,7 @@ async fn clearsessions_without_a_cache_table_has_nothing_to_clear(pool: &Pool) {
         out.contains("clearsessions: purged 1 expired row(s)"),
         "{out}"
     );
-    rustango::sql::raw_execute_pool(pool, &format!("DROP TABLE {table}"), Vec::new())
+    rustango::sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), pool)
         .await
         .unwrap();
 }
@@ -569,7 +569,7 @@ async fn clearsessions_on_a_schema_qualified_table(pool: &Pool) {
     // A schema that does not exist has no table, on every backend.
     let out = cache_verb(pool, "clearsessions", &format!("cc_no_schema.{table}")).await;
     assert!(out.contains("nothing to clear"), "{out}");
-    rustango::sql::raw_execute_pool(pool, &format!("DROP TABLE {table}"), Vec::new())
+    rustango::sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), pool)
         .await
         .unwrap();
 }

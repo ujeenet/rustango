@@ -1258,7 +1258,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
     .await
     .unwrap();
     assert!(!is_super, "set-superuser --off did not land");
-    assert!(rustango::tenancy::password::verify("hunter3", &hash).unwrap());
+    assert!(rustango::auth::passwords::verify("hunter3", &hash).unwrap());
 
     // 6c. flush --tenant with no filter clears the tenant schema (#2284).
     let (out, res) = run(&pools, &url, &dir, &["flush", "--tenant", &slug, "--yes"]).await;
@@ -1491,7 +1491,7 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
     let username = unique("op");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
-        rustango::tenancy::password::hash("letmein").unwrap(),
+        rustango::auth::passwords::hash("letmein").unwrap(),
     );
     op.insert(&registry).await.unwrap();
     let provisioner = Provisioner::new(pools.clone(), url.clone(), &dir).erased();

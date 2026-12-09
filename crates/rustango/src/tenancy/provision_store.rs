@@ -584,7 +584,7 @@ pub async fn attach_org(registry: &Pool, run_id: i64, org_id: i64) -> Result<(),
         .where_(ProvisioningRun::id.eq(run_id))
         .update()
         .set("org_id", org_id)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(())
 }
@@ -607,7 +607,7 @@ pub async fn finish_run_text(
         .set("state", state.as_str())
         .set("error", error.map(RunText::as_str))
         .set("finished_at", chrono::Utc::now())
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(())
 }
@@ -863,7 +863,7 @@ async fn close_interrupted(registry: &Pool, id: i64) -> Result<bool, TenancyErro
         )
         .set("finished_at", chrono::Utc::now())
         .set("idempotency_key", None::<String>)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(n > 0)
 }
@@ -932,7 +932,7 @@ pub async fn release_for_retry(
         .where_(ProvisioningRun::state.eq(RunState::Failed.as_str().to_owned()))
         .update()
         .set("idempotency_key", None::<String>)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(n > 0)
 }

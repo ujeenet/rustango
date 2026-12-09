@@ -704,7 +704,7 @@ async fn soak_set_tenant_active(
         .filter("slug", slug.clone())
         .update()
         .set("active", active)
-        .execute_pool(&st.registry)
+        .execute(&st.registry)
         .await
         .map_err(rustango::server_error)?;
 

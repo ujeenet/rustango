@@ -396,7 +396,7 @@ async fn age_link_by(pool: &Pool, subject: &str, by: chrono::TimeDelta) {
         .filter("subject", subject.to_owned())
         .update()
         .set("created_at", chrono::Utc::now() - by)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
 }
@@ -865,7 +865,7 @@ async fn subject_lookup_has_an_index(pool: &Pool) {
             .filter("subject", "sub-1".to_owned())
             .compile()
             .expect("compile");
-        let plan = rustango::sql::explain_pool(pool, &query, Default::default())
+        let plan = rustango::sql::explain_pool(&query, Default::default(), pool)
             .await
             .expect("explain");
         assert!(plan.contains("subject=?"), "{plan}");

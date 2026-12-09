@@ -234,7 +234,7 @@ async fn a_legacy_unroutable_tenant_keeps_non_routing_edits() {
         .where_(Org::slug.eq("acme".to_owned()))
         .update()
         .set("host_pattern", rustango::core::SqlValue::Null)
-        .execute_pool(&b.registry)
+        .execute(&b.registry)
         .await
         .expect("make it legacy");
     assert!(b.org("acme").await.host_pattern.is_none());

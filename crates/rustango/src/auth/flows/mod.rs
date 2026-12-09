@@ -718,7 +718,7 @@ async fn write_password_hash(
         crate::core::SqlValue::String(hash),
         crate::core::SqlValue::I64(user_id),
     ];
-    crate::sql::raw_execute_pool(pool, &sql, args)
+    crate::sql::raw_execute_pool(&sql, args, pool)
         .await
         .map_err(|e| AuthFlowError::Database(e.to_string()))?;
     Ok(user_id)
@@ -769,7 +769,7 @@ async fn rotate_user_password(
             & (Q::is_null(Rotation::COLUMN) | Q::lt(Rotation::COLUMN, since)))
         .into(),
     };
-    crate::sql::update_pool(pool, &query)
+    crate::sql::update_pool(&query, pool)
         .await
         .map_err(|e| AuthFlowError::Database(e.to_string()))
 }

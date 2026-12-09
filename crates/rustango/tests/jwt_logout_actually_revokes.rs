@@ -38,14 +38,20 @@ fn secret() -> Vec<u8> {
 
 /// A backend with no registry: revocations kept in this process.
 fn backend() -> JwtBackend {
-    JwtBackend::new(secret()).with_jti_store(std::sync::Arc::new(
+    JwtBackend::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret(),
+    ))
+    .with_jti_store(std::sync::Arc::new(
         rustango::auth::jti_store::InMemoryJtiStore::new(),
     ))
 }
 
 /// A lifecycle with no registry: revocations kept in this process.
 fn in_memory() -> JwtLifecycle {
-    JwtLifecycle::new(secret()).with_jti_store(std::sync::Arc::new(
+    JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret(),
+    ))
+    .with_jti_store(std::sync::Arc::new(
         rustango::auth::jti_store::InMemoryJtiStore::new(),
     ))
 }
@@ -147,8 +153,14 @@ async fn a_refresh_token_is_refused_as_a_bearer() {
 async fn a_revoked_access_token_stops_authenticating() {
     let pool = pool().await;
     let store = Arc::new(InMemoryJtiStore::new());
-    let life = JwtLifecycle::new(secret()).with_jti_store(store.clone());
-    let backend = JwtBackend::new(secret()).with_jti_store(store);
+    let life = JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret(),
+    ))
+    .with_jti_store(store.clone());
+    let backend = JwtBackend::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret(),
+    ))
+    .with_jti_store(store);
     let pair = life.issue_pair(42);
 
     assert_eq!(
@@ -172,7 +184,9 @@ async fn a_revoked_access_token_stops_authenticating() {
 async fn without_a_store_or_a_tenant_request_tokens_are_refused() {
     let pool = pool().await;
     let life = in_memory();
-    let backend = JwtBackend::new(secret()); // no store wired, no tenant context
+    let backend = JwtBackend::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret(),
+    )); // no store wired, no tenant context
     let pair = life.issue_pair(42);
 
     assert_eq!(
@@ -188,8 +202,14 @@ async fn without_a_store_or_a_tenant_request_tokens_are_refused() {
 #[tokio::test]
 async fn two_separate_stores_do_not_share_revocations() {
     let pool = pool().await;
-    let life = JwtLifecycle::new(secret()).with_jti_store(Arc::new(InMemoryJtiStore::new()));
-    let backend = JwtBackend::new(secret()).with_jti_store(Arc::new(InMemoryJtiStore::new()));
+    let life = JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret(),
+    ))
+    .with_jti_store(Arc::new(InMemoryJtiStore::new()));
+    let backend = JwtBackend::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret(),
+    ))
+    .with_jti_store(Arc::new(InMemoryJtiStore::new()));
     let pair = life.issue_pair(42);
 
     life.revoke(&pair.access).await;

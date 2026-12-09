@@ -116,11 +116,11 @@ pub(crate) fn bulk_runs(cx: &ModelCtx) -> BulkRuns {
             )
         } else {
             (
-                quote!(#root::__rt::sql::delete_pool(pool, &_query).await),
-                quote!(#root::__rt::sql::__rustango_delete_all_or_none(pool, _queries).await),
-                quote!(#root::__rt::sql::update_pool(pool, &_query).await),
-                quote!(#root::__rt::sql::truncate(pool, <Self as #root::__rt::core::Model>::SCHEMA).await),
-                quote!(#root::__rt::sql::truncate_cascade(pool, <Self as #root::__rt::core::Model>::SCHEMA).await),
+                quote!(#root::__rt::sql::delete_pool(&_query, pool).await),
+                quote!(#root::__rt::sql::__rustango_delete_all_or_none(_queries, pool).await),
+                quote!(#root::__rt::sql::update_pool(&_query, pool).await),
+                quote!(#root::__rt::sql::truncate(<Self as #root::__rt::core::Model>::SCHEMA, pool).await),
+                quote!(#root::__rt::sql::truncate_cascade(<Self as #root::__rt::core::Model>::SCHEMA, pool).await),
             )
         };
 
@@ -214,7 +214,7 @@ pub(crate) fn emit_truncate_destroy(cx: &ModelCtx, runs: &BulkRuns) -> TokenStre
                 })?;
             // One statement per `IN` list the dialect can bind, all or none.
             let mut _queries = ::std::vec::Vec::new();
-            for _keys in #root::__rt::sql::__rustango_in_batches::<Self>(pool, _values)? {
+            for _keys in #root::__rt::sql::__rustango_in_batches::<Self>(_values, pool)? {
                 _queries.push(
                     #root::__rt::query::QuerySet::<Self>::default()
                         .filter_op(

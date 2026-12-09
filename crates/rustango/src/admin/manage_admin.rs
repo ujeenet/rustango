@@ -129,7 +129,7 @@ pub async fn create_admin_cmd<W: Write + Send>(
         SqlValue::String(username.clone()),
     );
     let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
-    let existing = crate::sql::select_one_row_as_json(pool, &select, &fields)
+    let existing = crate::sql::select_one_row_as_json(&select, &fields, pool)
         .await
         .ok()
         .flatten();
@@ -315,7 +315,7 @@ pub async fn set_admin_active_cmd<W: Write + Send>(
     }
     // The revocation commits on its own, whatever block the caller runs.
     let on = pool.clone();
-    crate::sql::outside_atomic(async move { update.execute_pool(&on).await }).await?;
+    crate::sql::outside_atomic(async move { update.execute(&on).await }).await?;
     let action = if active { "activate" } else { "deactivate" };
     audit_account(pool, &user, action).await?;
     writeln!(w, "{action}d `{username}`")?;
@@ -430,7 +430,7 @@ async fn store_password(
         &hash,
         None,
     );
-    if crate::sql::update_pool(pool, &q).await? != 1 {
+    if crate::sql::update_pool(&q, pool).await? != 1 {
         return Err(MigrateError::Validation(format!(
             "{verb}: `{}`'s password changed meanwhile; try again",
             user.username
@@ -442,7 +442,7 @@ async fn store_password(
 /// One `source = cli` audit row on the admin user's own entry.
 async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<(), MigrateError> {
     use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
-    crate::orm::audit::ensure_table_pool(pool).await?;
+    crate::orm::audit::ensure_table(pool).await?;
     let entry = PendingEntry {
         entity_table: AdminUser::SCHEMA.table,
         entity_pk: admin_id(user)?.to_string(),

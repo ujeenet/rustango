@@ -263,7 +263,7 @@ pub async fn create_tenant_if_missing<DB: TenantDb>(
     .await?;
     let org = created_org(pools, slug, outcome).await?;
     let forget = crate::tenancy::provision_store::forget_unsucceeded_runs(org_id)?;
-    crate::sql::update_pool(&registry, &forget).await?;
+    crate::sql::update_pool(&forget, &registry).await?;
     Ok(org)
 }
 

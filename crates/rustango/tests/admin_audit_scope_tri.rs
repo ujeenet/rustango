@@ -47,7 +47,7 @@ rustango::register_object_permission!(VIEW_HOOKED, "view", deny_view);
 
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Audit>(pool).await;
-    audit::ensure_table_pool(pool).await.expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     for t in [SEEN, HIDDEN, QS_HOOKED, VIEW_HOOKED] {
         AuditLog::delete_where("entity_table", t, pool)
             .await

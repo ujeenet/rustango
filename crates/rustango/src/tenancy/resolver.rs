@@ -1125,7 +1125,7 @@ async fn active_org_by_id_answers_from_the_cache() {
     org.insert(&pool).await.unwrap();
     let id = *org.id.get().unwrap();
     assert!(active_org_by_id(&pool, id).await.unwrap().is_some());
-    crate::sql::raw_execute_pool(&pool, "DROP TABLE rustango_orgs", Vec::new())
+    crate::sql::raw_execute_pool("DROP TABLE rustango_orgs", Vec::new(), &pool)
         .await
         .unwrap();
     assert!(

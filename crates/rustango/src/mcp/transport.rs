@@ -769,9 +769,9 @@ mod tests {
             let pool = pool.clone();
             async move {
                 crate::sql::raw_execute_pool(
-                    &pool,
                     &format!("ALTER TABLE {from} RENAME TO {to}"),
                     vec![],
+                    &pool,
                 )
                 .await
                 .unwrap();
@@ -796,9 +796,9 @@ mod tests {
         let (pool, agent, token, _) = world(jwt(), true).await;
         assert!(token.is_none());
         crate::sql::raw_execute_pool(
-            &pool,
             "ALTER TABLE rustango_agents RENAME TO rustango_agents_gone",
             vec![],
+            &pool,
         )
         .await
         .unwrap();

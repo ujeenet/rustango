@@ -49,12 +49,12 @@ async fn pool_with_table() -> Pool {
             .expect("sqlite pool"),
     );
     raw_execute_pool(
-        &pool,
         "CREATE TABLE bulk_chunk (\
             id INTEGER PRIMARY KEY AUTOINCREMENT, \
             a INTEGER NOT NULL, b TEXT NOT NULL, \
             c INTEGER NOT NULL, d TEXT NOT NULL)",
         vec![],
+        &pool,
     )
     .await
     .expect("create table");
@@ -87,7 +87,7 @@ async fn bulk_insert_batches_past_the_bind_parameter_ceiling() {
 
     // Before the fix this returned a driver error ("too many SQL
     // variables") rather than inserting anything.
-    bulk_insert_pool(&pool, &query(rows))
+    bulk_insert_pool(&query(rows), &pool)
         .await
         .expect("bulk_insert must batch, not overflow the parameter limit");
 
@@ -140,7 +140,7 @@ async fn small_bulk_insert_still_round_trips() {
             SqlValue::String("y".into()),
         ],
     ];
-    bulk_insert_pool(&pool, &query(rows))
+    bulk_insert_pool(&query(rows), &pool)
         .await
         .expect("small insert");
 

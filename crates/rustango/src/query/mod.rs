@@ -2501,7 +2501,7 @@ impl<T: Model> UpdateBuilder<T> {
     ///     .where_(Post::id.eq(7))
     ///     .update()
     ///     .set_expr("views", F("views") + 1)
-    ///     .execute_pool(&pool).await?;
+    ///     .execute(&pool).await?;
     /// ```
     ///
     /// Accepts a bare [`F`](crate::core::F), a literal (anything that

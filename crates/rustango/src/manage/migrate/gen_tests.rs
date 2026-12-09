@@ -1900,9 +1900,9 @@ async fn previews_cover_the_system_chain() {
         .find(|m| m.scope == crate::migrate::MigrationScope::Tenant)
         .expect("a system step");
     crate::sql::raw_execute_pool(
-        &pool,
         "DELETE FROM __rustango_system_migrations__ WHERE name = ?",
         vec![crate::core::SqlValue::String(step.name.clone())],
+        &pool,
     )
     .await
     .unwrap();
@@ -2134,7 +2134,7 @@ async fn m2m_links_reads_only_the_page() {
         "CREATE TABLE dl1399_post_tags (post_id BIGINT NOT NULL, tag_id BIGINT NOT NULL)",
         "INSERT INTO dl1399_post_tags VALUES (1, 10), (2, 20)",
     ] {
-        crate::sql::raw_execute_pool(&pool, sql, Vec::new())
+        crate::sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .unwrap();
     }

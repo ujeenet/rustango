@@ -179,7 +179,7 @@ impl Tenant {
         let mut user = User {
             username: unique("u"),
             is_superuser,
-            password_hash: rustango::tenancy::password::hash(PASSWORD).unwrap(),
+            password_hash: rustango::auth::passwords::hash(PASSWORD).unwrap(),
             ..rustango::testkit::user()
         };
         user.insert(&self.db).await.expect("seed user");

@@ -25,16 +25,16 @@ pub struct RaPost {
 async fn build_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "ra_post" (
             "id"    INTEGER PRIMARY KEY AUTOINCREMENT,
             "title" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
-    rustango::orm::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table(&pool)
         .await
         .expect("audit table");
     pool

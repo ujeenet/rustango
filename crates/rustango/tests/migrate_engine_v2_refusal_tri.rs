@@ -96,7 +96,7 @@ async fn tables(pool: &Pool) -> Vec<String> {
 }
 
 async fn exec(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }

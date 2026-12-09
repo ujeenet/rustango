@@ -53,14 +53,14 @@ fn all() -> CountQuery {
 /// Rows the tx wrote are counted inside it and gone after a rollback.
 async fn bulk_insert_and_count_join_the_tx(pool: &Pool) {
     let mut tx = transaction_pool(pool).await.unwrap();
-    bulk_insert_tx(&mut tx, &rows(0..3)).await.unwrap();
-    bulk_insert_tx(&mut tx, &rows(3..3)).await.unwrap();
-    assert_eq!(count_tx(&mut tx, &all()).await.unwrap(), 3);
+    bulk_insert_tx(&rows(0..3), &mut tx).await.unwrap();
+    bulk_insert_tx(&rows(3..3), &mut tx).await.unwrap();
+    assert_eq!(count_tx(&all(), &mut tx).await.unwrap(), 3);
     tx.rollback().await.unwrap();
     assert_eq!(Note::objects().count(pool).await.unwrap(), 0);
 
     let mut tx = transaction_pool(pool).await.unwrap();
-    bulk_insert_tx(&mut tx, &rows(0..2)).await.unwrap();
+    bulk_insert_tx(&rows(0..2), &mut tx).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(Note::objects().count(pool).await.unwrap(), 2);
 }
@@ -68,7 +68,7 @@ async fn bulk_insert_and_count_join_the_tx(pool: &Pool) {
 /// The soft delete is visible in the tx and undone by its rollback.
 async fn soft_delete_joins_the_tx(pool: &Pool) {
     let mut tx = transaction_pool(pool).await.unwrap();
-    bulk_insert_tx(&mut tx, &rows(0..2)).await.unwrap();
+    bulk_insert_tx(&rows(0..2), &mut tx).await.unwrap();
     tx.commit().await.unwrap();
 
     let mut tx = transaction_pool(pool).await.unwrap();
@@ -84,7 +84,7 @@ async fn soft_delete_joins_the_tx(pool: &Pool) {
         Note::SCHEMA,
         WhereExpr::Predicate(Filter::new("deleted_at", Op::IsNull, false)),
     );
-    assert_eq!(count_tx(&mut tx, &trashed).await.unwrap(), 1);
+    assert_eq!(count_tx(&trashed, &mut tx).await.unwrap(), 1);
     tx.rollback().await.unwrap();
     let live = Note::objects().fetch(pool).await.unwrap();
     assert!(live.iter().all(|n| n.deleted_at.is_none()), "{live:?}");
@@ -120,7 +120,7 @@ async fn get_or_create_joins_the_tx(pool: &Pool) {
                         vec!["id", "slug"],
                         vec![SqlValue::I64(7), SqlValue::String("a".into())],
                     );
-                    insert_tx(tx, &q).await?;
+                    insert_tx(&q, tx).await?;
                     Ok(Note {
                         id: 7,
                         slug: "a".into(),
@@ -141,7 +141,7 @@ async fn get_or_create_joins_the_tx(pool: &Pool) {
 /// Two matches are an error, not a pick.
 async fn get_or_create_tx_refuses_two_matches(pool: &Pool) {
     let mut tx = transaction_pool(pool).await.unwrap();
-    bulk_insert_tx(&mut tx, &rows(0..2)).await.unwrap();
+    bulk_insert_tx(&rows(0..2), &mut tx).await.unwrap();
     let res = get_or_create_tx(
         Note::objects().filter_op("id", Op::Gte, 0_i64),
         |_| Box::pin(async { Err(rustango::sql::sqlx::Error::RowNotFound.into()) }),

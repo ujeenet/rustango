@@ -59,7 +59,7 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("orm.md", "15f99a0f", "post.soft_delete(&pool).await?;        // sets deleted_at = NOW()"),
     ("orm.md", "160884cc", "use rustango::core::aggregates::max;"),
     ("orm.md", "205fa8f4", "let mut tx = rustango::sql::transaction_pool(&pool).await?;"),
-    ("orm.md", "7ccaa3ab", "rustango::audit::cleanup_older_than_pool(&pool, 90).await?;  // delete > 90 days"),
+    ("orm.md", "7ccaa3ab", "rustango::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days"),
     ("orm.md", "271016ec", "concat([F(\"first\").into(), \" \".into(), F(\"last\").into()])"),
     ("orm.md", "291ebd0a", "use rustango::core::aggregates::{count_all, sum};"),
     ("orm.md", "2b22a706", "use rustango::core::F;"),

@@ -57,7 +57,7 @@ async fn column(pool: &Pool, sql: &str) -> Vec<String> {
 }
 
 async fn exec(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .expect("fixture DDL");
 }
@@ -158,11 +158,11 @@ async fn keeping_the_last_entry_keeps_the_newest_one() {
     // first in their own partition and nothing would be deleted.
     let old = chrono::Utc::now() - chrono::Duration::days(365);
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "rustango_audit_log"
               ("entity_table", "entity_pk", "operation", "source", "changes", "occurred_at")
            VALUES ('post', '1', 'update', 'swept', '{}', ?)"#,
         vec![SqlValue::DateTime(old)],
+        &pool,
     )
     .await
     .expect("seed the swept row");
@@ -171,7 +171,7 @@ async fn keeping_the_last_entry_keeps_the_newest_one() {
         .await
         .expect("emit");
 
-    rustango::orm::audit::cleanup_keep_last_n_pool(&pool, 1)
+    rustango::orm::audit::cleanup_keep_last_n(&pool, 1)
         .await
         .expect("retention");
 

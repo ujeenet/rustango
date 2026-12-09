@@ -985,7 +985,7 @@ async fn write_if_unchanged(
         ],
         where_clause: WhereExpr::and_predicates(filters),
     };
-    if crate::sql::update_pool(registry, &query).await? == 0 {
+    if crate::sql::update_pool(&query, registry).await? == 0 {
         return Err(DbServerError::Stale(row.name.clone()));
     }
     row.updated_at = crate::sql::Auto::Set(now);
@@ -1073,7 +1073,7 @@ pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool
             },
         ]),
     };
-    match crate::sql::update_pool(registry, &query).await {
+    match crate::sql::update_pool(&query, registry).await {
         Ok(0) => Resealed::Skipped,
         Ok(_) => Resealed::Done,
         Err(e) => Resealed::Failed(e.to_string()),
@@ -1279,7 +1279,7 @@ mod tests {
             .where_(DbServer::id.eq(id))
             .update()
             .set("admin_password", Some(newer.clone()))
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .unwrap();
         assert!(matches!(

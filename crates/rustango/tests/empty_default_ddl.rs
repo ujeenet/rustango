@@ -48,7 +48,7 @@ async fn empty_default_applies_and_defaults_to_empty_string() {
     let pool = Pool::connect(&url).await.expect("sqlite connect");
 
     for stmt in create_ddl(pool.dialect()) {
-        raw_execute_pool(&pool, &stmt, Vec::new())
+        raw_execute_pool(&stmt, Vec::new(), &pool)
             .await
             .expect("CREATE TABLE with an empty-string default must apply (#1161)");
     }

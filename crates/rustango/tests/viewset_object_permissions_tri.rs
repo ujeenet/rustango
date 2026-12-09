@@ -755,7 +755,7 @@ async fn a_concurrent_edit_is_judged_after_it_lands(pool: &Pool) {
             vec![Assignment::new("title", SqlValue::from(title))],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
         );
-        rustango::sql::update_tx(&mut tx, &edit)
+        rustango::sql::update_tx(&edit, &mut tx)
             .await
             .expect("edit");
         let app = app.clone();

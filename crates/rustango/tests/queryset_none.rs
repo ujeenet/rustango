@@ -24,20 +24,20 @@ pub struct QsnPost {
 async fn build_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "qsn_post" (
             "id"    INTEGER PRIMARY KEY AUTOINCREMENT,
             "title" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     for title in ["A", "B", "C"] {
         rustango::sql::raw_execute_pool(
-            &pool,
             r#"INSERT INTO "qsn_post" ("title") VALUES (?)"#,
             vec![SqlValue::String(title.into())],
+            &pool,
         )
         .await
         .expect("seed");
@@ -110,7 +110,7 @@ async fn live_select_returns_empty_set() {
     let pool = build_pool().await;
     let q = QuerySet::<QsnPost>::new().none().compile().unwrap();
     let scalar_fields: Vec<_> = QsnPost::SCHEMA.scalar_fields().collect();
-    let rows = rustango::sql::select_rows_as_json(&pool, &q, &scalar_fields)
+    let rows = rustango::sql::select_rows_as_json(&q, &scalar_fields, &pool)
         .await
         .expect("select");
     assert!(
@@ -145,12 +145,12 @@ fn aggregate_compile_short_circuits() {
 async fn live_delete_affects_zero_rows() {
     let pool = build_pool().await;
     let q = QuerySet::<QsnPost>::new().none().compile_delete().unwrap();
-    let affected = rustango::sql::delete_pool(&pool, &q).await.expect("delete");
+    let affected = rustango::sql::delete_pool(&q, &pool).await.expect("delete");
     assert_eq!(affected, 0, "expected zero deletes, got {affected}");
     // All seeded rows still present.
     let surviving = rustango::sql::count_rows_pool(
-        &pool,
         &rustango::core::CountQuery::new(QsnPost::SCHEMA, WhereExpr::And(vec![])),
+        &pool,
     )
     .await
     .expect("count");

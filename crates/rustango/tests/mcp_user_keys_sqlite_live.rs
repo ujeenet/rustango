@@ -180,8 +180,10 @@ async fn permission_grants_flow_into_a_user_key() {
 
     // Token carries the owner + the resolved tools.
     let jwt = Arc::new(
-        JwtLifecycle::new(b"user-keys-secret-at-least-32-bytes!!".to_vec())
-            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+        JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"user-keys-secret-at-least-32-bytes!!".to_vec(),
+        ))
+        .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
     );
     let token = issue_agent_token(
         &jwt,

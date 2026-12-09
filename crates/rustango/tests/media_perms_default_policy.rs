@@ -403,7 +403,7 @@ async fn a_failed_permission_lookup_refuses() {
          passes for the wrong reason"
     );
 
-    rustango::sql::raw_execute_pool(&pool, "DROP TABLE rustango_user_permissions", Vec::new())
+    rustango::sql::raw_execute_pool("DROP TABLE rustango_user_permissions", Vec::new(), &pool)
         .await
         .expect("drop the permission table");
 

@@ -1,12 +1,12 @@
 #![allow(irrefutable_let_patterns, unreachable_patterns)]
 // Pool enum is single-variant in sqlite-only builds; patterns become refutable / reachable on multi-backend builds.
-//! Live regression for v0.35 slice 3 — `Fixture::load_into_pool` +
-//! `load_all_pool` against SQLite. Proves fixture loading works on
+//! Live regression for v0.35 slice 3 — `Fixture::load_into` +
+//! `load_all` against SQLite. Proves fixture loading works on
 //! any backend without Postgres.
 
 #![cfg(feature = "sqlite")]
 
-use rustango::orm::fixtures::{load_all_pool, Fixture};
+use rustango::orm::fixtures::{load_all, Fixture};
 use rustango::sql::{sqlx, Pool};
 use serde_json::json;
 
@@ -51,9 +51,9 @@ async fn fixture_load_into_pool_inserts_rows_on_sqlite() {
         );
 
     let inserted = f
-        .load_into_pool("fixture_widgets", &pool)
+        .load_into("fixture_widgets", &pool)
         .await
-        .expect("load_into_pool");
+        .expect("load_into");
     assert_eq!(inserted, 2);
 
     // Verify the rows landed correctly.
@@ -97,8 +97,8 @@ async fn load_all_pool_orders_fixtures_on_sqlite() {
             .clone(),
     );
 
-    let total = load_all_pool(&[("fixture_widgets", &f1), ("fixture_widgets", &f2)], &pool)
+    let total = load_all(&[("fixture_widgets", &f1), ("fixture_widgets", &f2)], &pool)
         .await
-        .expect("load_all_pool");
+        .expect("load_all");
     assert_eq!(total, 2);
 }

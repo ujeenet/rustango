@@ -2885,14 +2885,14 @@ mod tests {
         std::fs::write(dir.join("0001_t.json"), file.to_string()).unwrap();
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
         let pool = crate::sql::Pool::connect(&url).await.expect("connect");
-        crate::sql::raw_execute_pool(&pool, "CREATE TABLE bt_t (id INTEGER)", Vec::new())
+        crate::sql::raw_execute_pool("CREATE TABLE bt_t (id INTEGER)", Vec::new(), &pool)
             .await
             .unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         boot_migrate_v2(&pool, &dir, stop.clone(), BOOT_STALE_AFTER)
             .await
             .expect_err("the unit fails");
-        crate::sql::raw_execute_pool(&pool, "DROP TABLE bt_t", Vec::new())
+        crate::sql::raw_execute_pool("DROP TABLE bt_t", Vec::new(), &pool)
             .await
             .unwrap();
         boot_migrate_v2(&pool, &dir, stop, BOOT_STALE_AFTER)
@@ -3142,9 +3142,9 @@ mod tests {
             .expect("0001");
         let values: Vec<String> = (1..=ROWS).map(|i| format!("({i}, 's')")).collect();
         crate::sql::raw_execute_pool(
-            &pool,
             &format!("INSERT INTO bg_t (id, street) VALUES {}", values.join(", ")),
             Vec::new(),
+            &pool,
         )
         .await
         .unwrap();
@@ -3271,9 +3271,9 @@ mod tests {
         let url = format!("sqlite://{}?mode=rwc", tmp.path().join("app.db").display());
         let pool = crate::sql::Pool::connect(&url).await.expect("connect");
         crate::sql::raw_execute_pool(
-            &pool,
             "CREATE TABLE __rustango_migrations_v2 (id TEXT)",
             Vec::new(),
+            &pool,
         )
         .await
         .unwrap();

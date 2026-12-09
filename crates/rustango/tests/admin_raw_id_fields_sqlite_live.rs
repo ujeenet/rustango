@@ -50,7 +50,7 @@ async fn build_pool() -> Pool {
             "author_id"  INTEGER NOT NULL REFERENCES "rid_author"("id")
         )"#,
     ] {
-        rustango::sql::raw_execute_pool(&pool, ddl, Vec::new())
+        rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
             .await
             .expect("create");
     }
@@ -100,9 +100,9 @@ async fn create_form_skips_lookup_for_non_listed_fk() {
     let pool = build_pool().await;
     // Seed one author so the form has something to point at.
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "rid_author" ("name") VALUES (?)"#,
         vec![rustango::core::SqlValue::String("Asimov".into())],
+        &pool,
     )
     .await
     .expect("seed author");

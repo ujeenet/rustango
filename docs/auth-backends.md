@@ -70,14 +70,15 @@ API key's first dot-segment is exactly 8 chars). A `Bearer` value that has the
 JWT shape but fails verification is a hard `401`, not a pass to the next
 backend. `ModelBackend` counts failed passwords per tenant, IP and username,
 so repeated guesses get `429`. Construct `JwtBackend` with a
-secret of **at least 32 bytes** (`JwtBackend::new(secret)` panics otherwise):
+secret of **at least 32 bytes** (it takes a `SessionSecret`; `SessionSecret::try_from(bytes)` refuses a shorter key):
 
 ```rust
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::auth_backends::JwtBackend;
 
 let backends: Vec<Arc<dyn AuthBackend>> = vec![
     Arc::new(ModelBackend),
-    Arc::new(JwtBackend::new(jwt_secret_at_least_32_bytes.to_vec())),
+    Arc::new(JwtBackend::new(SessionSecret::try_from(jwt_key_bytes)?)),
 ];
 ```
 

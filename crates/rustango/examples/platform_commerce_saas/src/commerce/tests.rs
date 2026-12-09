@@ -334,7 +334,7 @@ async fn order_writes_need_the_change_codename() {
         pool.dialect(),
         rustango::auth::User::SCHEMA,
     );
-    rustango::sql::raw_execute_pool(&pool, &users, Vec::new())
+    rustango::sql::raw_execute_pool(&users, Vec::new(), &pool)
         .await
         .expect("users table");
     // Bearer checks read the spent-token table in the registry.
@@ -342,7 +342,7 @@ async fn order_writes_need_the_change_codename() {
         pool.dialect(),
         rustango::tenancy::used_jti::UsedJti::SCHEMA,
     );
-    rustango::sql::raw_execute_pool(&pool, &used_jti, Vec::new())
+    rustango::sql::raw_execute_pool(&used_jti, Vec::new(), &pool)
         .await
         .expect("spent-token table");
     permissions::ensure_tables_pool(&pool)
@@ -356,7 +356,7 @@ async fn order_writes_need_the_change_codename() {
     let mut user = rustango::auth::User {
         id: rustango::sql::Auto::Unset,
         username: username.clone(),
-        password_hash: rustango::tenancy::password::hash("pw-for-the-test").expect("hash"),
+        password_hash: rustango::auth::passwords::hash("pw-for-the-test").expect("hash"),
         email: None,
         is_superuser: false,
         active: true,

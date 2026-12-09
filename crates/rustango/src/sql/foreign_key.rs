@@ -415,26 +415,21 @@ where
     }
 }
 
-// ============================================================ tri-dialect get_pool
+// ============================================================ tri-dialect get
 
-/// Tri-dialect FK resolution: works against any backend the
-/// [`crate::sql::Pool`] enum carries. Bounds mirror
-/// [`crate::sql::FetcherPool`] — every `#[derive(Model)]` target
-/// satisfies them via the macro's per-backend `FromRow` + `LoadRelated`
-/// emissions. Use this in new framework code so sqlite/mysql apps
-/// can lazy-load FK targets without going through the PG-typed `get`.
+/// FK resolution on any backend the [`crate::sql::Pool`] carries. Bounds
+/// mirror [`crate::sql::FetcherPool`], which every `#[derive(Model)]` target meets.
 impl<T, K> ForeignKey<T, K>
 where
     T: Model + crate::sql::DecodeModel,
     K: Clone + Into<SqlValue> + Send + Sync + 'static,
 {
-    /// Resolve the parent row and cache it on the field. Backend-
-    /// agnostic counterpart of `get` — routes through
-    /// [`crate::sql::FetcherPool::fetch`].
+    /// Resolve the parent row on `pool` and cache it on the field,
+    /// through [`crate::sql::FetcherPool::fetch`].
     ///
     /// # Errors
     /// As [`Self::get_on`].
-    pub async fn get_pool(&mut self, pool: &crate::sql::Pool) -> Result<&T, ExecError> {
+    pub async fn get(&mut self, pool: &crate::sql::Pool) -> Result<&T, ExecError> {
         use crate::sql::FetcherPool as _;
         if matches!(self, Self::Unloaded(_)) {
             let pk = self.pk_ref().clone();

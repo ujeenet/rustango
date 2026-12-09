@@ -70,7 +70,7 @@ pub type JtiFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 ///     Box::pin(async move {
 ///         // One atomic round trip. Not `rows_affected == 1`: a MySQL
 ///         // skip also reports 1 row, so a replay would pass.
-///         rustango::sql::insert_or_ignore(&pool, &insert).await.unwrap_or(false)
+///         rustango::sql::insert_or_ignore(&insert, &pool).await.unwrap_or(false)
 ///     })
 /// }
 /// ```

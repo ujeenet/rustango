@@ -470,7 +470,7 @@ async fn a_delivery_that_loses_the_key_race_gets_the_twin_run() {
             VALUES (OLD.kind, OLD.slug, 'running', OLD.storage_mode, OLD.backend_kind,
                 'evt-twin', OLD.started_at);
         END"#;
-    rustango::sql::raw_execute_pool(&registry, trigger, Vec::new())
+    rustango::sql::raw_execute_pool(trigger, Vec::new(), &registry)
         .await
         .expect("trigger");
 
@@ -609,7 +609,7 @@ async fn age_run(b: &Booted, run_id: i64) {
             "started_at",
             chrono::Utc::now() - chrono::Duration::hours(2),
         )
-        .execute_pool(&b.pools.registry_pool())
+        .execute(&b.pools.registry_pool())
         .await
         .unwrap();
 }
@@ -876,7 +876,7 @@ async fn set_active_raw(b: &Booted, org_id: i64, active: bool) {
         .where_(Org::id.eq(org_id))
         .update()
         .set("active", active)
-        .execute_pool(&b.pools.registry_pool())
+        .execute(&b.pools.registry_pool())
         .await
         .unwrap();
 }
@@ -935,7 +935,7 @@ async fn a_retry_does_not_revive_a_deactivated_tenant() {
         .where_(Org::id.eq(org_id))
         .update()
         .set("active", true)
-        .execute_pool(&registry)
+        .execute(&registry)
         .await
         .unwrap();
     decommission(b.pools.as_ref(), &slug, Action::Deactivate)

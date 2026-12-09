@@ -14,7 +14,7 @@
 //!   - QuerySet `filter` / `order_by` / `limit` / `offset`
 //!   - Filter operators: Eq, Gt, In, Like, ILike, Between
 //!   - `select_related` (FK join decoded via LoadRelatedSqlite)
-//!   - `fetch_with_prefetch_pool` (parents + their children, two trips)
+//!   - `fetch_with_prefetch` (parents + their children, two trips)
 //!   - `bulk_insert_pool` via the IR (`BulkInsertQuery`)
 //!   - Transactions via `transaction_pool` + `TxConn::Sqlite`
 //!   - Raw query / raw execute helpers
@@ -127,7 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect(),
     );
-    rustango::sql::bulk_insert_pool(&pool, &bulk_query).await?;
+    rustango::sql::bulk_insert_pool(&bulk_query, &pool).await?;
     println!("bulk_insert_pool inserted {} rows", post_seed.len());
 
     println!("\n== 3. count + fetch ==");
@@ -273,9 +273,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  post '{}' by {}", p.title, author_name);
     }
 
-    println!("\n== 9. fetch_with_prefetch_pool — parents + their posts ==");
+    println!("\n== 9. fetch_with_prefetch — parents + their posts ==");
     let bundles: Vec<(Author, Vec<Post>)> =
-        rustango::sql::fetch_with_prefetch_pool(Author::objects(), "author_id", &pool).await?;
+        rustango::sql::fetch_with_prefetch(Author::objects(), "author_id", &pool).await?;
     for (a, ps) in &bundles {
         println!("  {} ({} posts)", a.name, ps.len());
     }
@@ -291,7 +291,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .annotate("avg_age", AggregateExpr::Avg("age"))
         .compile()?;
     let row: Vec<(i32, i32, f64)> =
-        rustango::sql::fetch_aggregate_pool::<(i32, i32, f64)>(&pool, &agg_query).await?;
+        rustango::sql::fetch_aggregate_pool::<(i32, i32, f64)>(&agg_query, &pool).await?;
     if let Some((min, max, avg)) = row.first().copied() {
         println!("authors: min_age={min}, max_age={max}, avg_age={avg:.1}");
     }
@@ -302,9 +302,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("raw_query_pool COUNT(*): {}", raw_total[0].0);
 
     let raw_affected = raw_execute_pool(
-        &pool,
         "UPDATE demo_post SET views = 0 WHERE views < ?",
         vec![SqlValue::I64(50)],
+        &pool,
     )
     .await?;
     println!("raw_execute_pool reset {raw_affected} rows");
@@ -340,7 +340,7 @@ async fn bootstrap_schema(pool: &Pool) -> Result<(), Box<dyn std::error::Error>>
     let dialect = pool.dialect();
     for schema in [Author::SCHEMA, Post::SCHEMA] {
         let sql = ddl::create_table_sql_with_dialect(dialect, schema);
-        raw_execute_pool(pool, &sql, vec![]).await?;
+        raw_execute_pool(&sql, vec![], pool).await?;
     }
     // SQLite has no `ALTER TABLE … ADD CONSTRAINT FOREIGN KEY …` —
     // FK constraints have to be declared inline at CREATE TABLE
@@ -350,7 +350,7 @@ async fn bootstrap_schema(pool: &Pool) -> Result<(), Box<dyn std::error::Error>>
     if dialect.kind() != rustango::sql::DialectKind::Sqlite {
         for schema in [Author::SCHEMA, Post::SCHEMA] {
             for sql in ddl::create_constraints_sql_with_dialect(dialect, schema) {
-                raw_execute_pool(pool, &sql, vec![]).await?;
+                raw_execute_pool(&sql, vec![], pool).await?;
             }
         }
     }

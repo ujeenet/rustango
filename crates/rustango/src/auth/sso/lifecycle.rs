@@ -375,7 +375,7 @@ async fn deactivate(
     let pool = pool.clone();
     let step = async move {
         let n = deactivate
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .map_err(|e| format!("deactivate user {user_id}: {e}"))?;
         if n == 0 {

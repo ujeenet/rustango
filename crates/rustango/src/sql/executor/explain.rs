@@ -124,9 +124,9 @@ impl ExplainOptions {
 /// # Errors
 /// SQL-writing or driver failures from the EXPLAIN.
 pub async fn explain_pool(
-    pool: &Pool,
     query: &SelectQuery,
     options: ExplainOptions,
+    pool: &Pool,
 ) -> Result<String, ExecError> {
     Ok(explain_lines_on(pool, query, &options).await?.join("\n"))
 }

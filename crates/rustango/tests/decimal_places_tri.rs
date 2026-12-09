@@ -127,7 +127,7 @@ async fn json_reads_keep_the_declared_scale(pool: &Pool) {
     seed(pool).await;
     let q = ordered().compile().expect("compile");
     let fields: Vec<_> = Price::SCHEMA.scalar_fields().collect();
-    let rows = rustango::sql::select_rows_as_json(pool, &q, &fields)
+    let rows = rustango::sql::select_rows_as_json(&q, &fields, pool)
         .await
         .expect("json");
     assert_eq!(rows[0]["amount"], "12.50");
@@ -165,7 +165,7 @@ async fn writes_refuse_what_the_column_cannot_hold(pool: &Pool) {
         .where_(Price::id.eq(1_i64))
         .update()
         .set("rate", dec("0.0001"))
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect_err("update");
     assert_eq!(refused(&e), "max_decimal_places");

@@ -51,7 +51,10 @@ async fn setup() -> Pool {
         };
         p.save(&pool).await.expect("seed post");
     }
-    let mut a = Author { id: Auto::default(), name: "Ada".into() };
+    let mut a = Author {
+        id: Auto::default(),
+        name: "Ada".into(),
+    };
     a.save(&pool).await.expect("seed author");
 
     pool
@@ -153,13 +156,22 @@ async fn orm_cookbook_recipes() {
         .unwrap();
     assert_eq!(n, 3);
 
-    let total_views: Option<i64> = Post::objects().sum::<i64>("view_count", &pool).await.unwrap();
+    let total_views: Option<i64> = Post::objects()
+        .sum::<i64>("view_count", &pool)
+        .await
+        .unwrap();
     assert_eq!(total_views, Some(150 + 50 + 300 + 5));
 
-    let avg_views: Option<f64> = Post::objects().avg::<f64>("view_count", &pool).await.unwrap();
+    let avg_views: Option<f64> = Post::objects()
+        .avg::<f64>("view_count", &pool)
+        .await
+        .unwrap();
     assert!(avg_views.unwrap() > 0.0);
 
-    let max_views: Option<i64> = Post::objects().max::<i64>("view_count", &pool).await.unwrap();
+    let max_views: Option<i64> = Post::objects()
+        .max::<i64>("view_count", &pool)
+        .await
+        .unwrap();
     assert_eq!(max_views, Some(300));
 
     // GROUP BY: posts per author
@@ -168,7 +180,7 @@ async fn orm_cookbook_recipes() {
         .annotate("n", count_all().into())
         .compile()
         .unwrap();
-    let rows = rustango::sql::fetch_aggregate_dict(&pool, &by_author)
+    let rows = rustango::sql::fetch_aggregate_dict(&by_author, &pool)
         .await
         .unwrap();
     assert_eq!(rows.len(), 2); // authors 1 and 2

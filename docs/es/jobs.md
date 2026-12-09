@@ -752,7 +752,7 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 
 El mismo problema de «un worker no es un request» golpea al trabajo *basado en
 el tiempo*, y los propios helpers de barrido del framework son donde muerde:
-`MediaManager::purge_orphans`, `orm::audit::cleanup_older_than_pool` y
+`MediaManager::purge_orphans`, `orm::audit::cleanup_older_than` y
 `orm::prunable::prune_all` toman **un solo pool**, y cada tabla que tocan es por
 tenant. Un pool significa un tenant — y un pool del registry en modo esquema
 significa solo `public`, mientras las filas de cada tenant se acumulan y el

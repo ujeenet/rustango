@@ -71,7 +71,8 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 
-/// Configuration for [`login_required`]. Defaults:
+/// Where the redirecting gates send anonymous users. Pass it, or just a
+/// login URL, to [`login_required`] and its siblings. Defaults:
 /// `login_url = "/login"`, `redirect_field = "next"`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -96,8 +97,22 @@ impl Default for LoginRequiredConfig {
     }
 }
 
+/// A bare login URL, with the default `next` redirect field.
+impl From<&str> for LoginRequiredConfig {
+    fn from(login_url: &str) -> Self {
+        Self::default().with_login_url(login_url.to_owned())
+    }
+}
+
+impl From<String> for LoginRequiredConfig {
+    fn from(login_url: String) -> Self {
+        Self::default().with_login_url(login_url.to_owned())
+    }
+}
+
 /// Middleware layer that redirects anonymous requests to `login_url`,
-/// keeping the original URL in `?next=`.
+/// keeping the original URL in `?next=`. Pass a [`LoginRequiredConfig`]
+/// to name another redirect field.
 ///
 /// "Anonymous" means `SessionUser` resolved to `None`: no session
 /// cookie, or a cookie for a different tenant.
@@ -105,7 +120,7 @@ impl Default for LoginRequiredConfig {
 /// See the module docs for wiring and login-handler examples.
 #[cfg(feature = "tenancy")]
 pub fn login_required(
-    login_url: impl Into<String>,
+    login_url: impl Into<LoginRequiredConfig>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -118,10 +133,7 @@ pub fn login_required(
                   + Sync
                   + 'static,
 > + Clone {
-    let cfg = Arc::new(LoginRequiredConfig {
-        login_url: login_url.into(),
-        ..Default::default()
-    });
+    let cfg = Arc::new(login_url.into());
     axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
         let cfg = cfg.clone();
         async move { handle_login_required(cfg, req, next).await }
@@ -148,7 +160,7 @@ pub fn login_required(
 /// straight away. You do not need to add [`login_required`] as well.
 #[cfg(feature = "tenancy")]
 pub fn user_passes_test<F>(
-    login_url: impl Into<String>,
+    login_url: impl Into<LoginRequiredConfig>,
     predicate: F,
 ) -> impl tower::Layer<
     axum::routing::Route,
@@ -165,10 +177,7 @@ pub fn user_passes_test<F>(
 where
     F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
-    let cfg = Arc::new(LoginRequiredConfig {
-        login_url: login_url.into(),
-        ..Default::default()
-    });
+    let cfg = Arc::new(login_url.into());
     let pred = Arc::new(predicate);
     axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
         let cfg = cfg.clone();
@@ -300,7 +309,7 @@ pub fn login_required_or_401() -> impl tower::Layer<
 /// ```
 #[cfg(feature = "tenancy")]
 pub fn superuser_required(
-    login_url: impl Into<String>,
+    login_url: impl Into<LoginRequiredConfig>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -343,7 +352,7 @@ pub fn superuser_required_or_403() -> impl tower::Layer<
 /// active-only rule at the call site.
 #[cfg(feature = "tenancy")]
 pub fn active_required(
-    login_url: impl Into<String>,
+    login_url: impl Into<LoginRequiredConfig>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -408,7 +417,7 @@ pub fn active_required_or_403() -> impl tower::Layer<
 /// `has_perm_pool` query. There is no caching.
 #[cfg(feature = "tenancy")]
 pub fn permission_required(
-    login_url: impl Into<String>,
+    login_url: impl Into<LoginRequiredConfig>,
     codename: &'static str,
 ) -> impl tower::Layer<
     axum::routing::Route,
@@ -422,10 +431,7 @@ pub fn permission_required(
                   + Sync
                   + 'static,
 > + Clone {
-    let cfg = Arc::new(LoginRequiredConfig {
-        login_url: login_url.into(),
-        ..Default::default()
-    });
+    let cfg = Arc::new(login_url.into());
     axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
         let cfg = cfg.clone();
         async move { handle_permission_required(cfg, codename, req, next).await }
@@ -753,6 +759,27 @@ fn is_safe_path(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A config passed to the gate names the redirect field it uses.
+    #[cfg(feature = "tenancy")]
+    #[tokio::test]
+    async fn login_required_takes_a_config_with_its_redirect_field() {
+        use tower::ServiceExt as _;
+        let gate = |cfg: LoginRequiredConfig| {
+            axum::Router::new()
+                .route("/x", axum::routing::get(|| async { "in" }))
+                .route_layer(login_required(cfg))
+        };
+        let location = |res: Response| res.headers()[header::LOCATION].to_str().unwrap().to_owned();
+        let req = || axum::http::Request::get("/x").body(Body::empty()).unwrap();
+        let cfg = LoginRequiredConfig::default()
+            .with_login_url("/signin".into())
+            .with_redirect_field("return_to".into());
+        let res = gate(cfg).oneshot(req()).await.unwrap();
+        assert_eq!(location(res), "/signin?return_to=%2Fx");
+        let res = gate("/login".into()).oneshot(req()).await.unwrap();
+        assert_eq!(location(res), "/login?next=%2Fx");
+    }
 
     #[test]
     fn build_login_url_appends_next_as_query() {

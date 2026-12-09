@@ -310,7 +310,7 @@ pub async fn unlink(tx: &mut crate::sql::PoolTx<'_>, pks: &[SqlValue]) -> Result
             .filter("id", pk.clone())
             .compile_delete()
             .map_err(|e| e.to_string())?;
-        crate::sql::delete_tx(tx, &query)
+        crate::sql::delete_tx(&query, tx)
             .await
             .map_err(|e| format!("unlink: {e}"))?;
     }
@@ -405,7 +405,7 @@ pub async fn relink(
                 .filter("id", pk)
                 .compile_delete()
                 .map_err(|e| e.to_string())?;
-            crate::sql::delete_tx(tx, &query)
+            crate::sql::delete_tx(&query, tx)
                 .await
                 .map_err(|e| format!("unlink: {e}"))?;
             invite

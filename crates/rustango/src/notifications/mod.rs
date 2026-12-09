@@ -363,7 +363,7 @@ async fn insert_database_notification(
             SqlValue::Json(payload.clone()),
         ],
     );
-    crate::sql::insert_pool(pool, &query)
+    crate::sql::insert_pool(&query, pool)
         .await
         .map_err(|e| e.to_string())
 }

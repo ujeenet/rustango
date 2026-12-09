@@ -52,15 +52,15 @@ async fn build_pool() -> Pool {
             "author_id" INTEGER NOT NULL REFERENCES "ac_author"("id")
         )"#,
     ] {
-        rustango::sql::raw_execute_pool(&pool, ddl, Vec::new())
+        rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
             .await
             .expect("create");
     }
     for name in ["Asimov", "Le Guin", "Bradbury"] {
         rustango::sql::raw_execute_pool(
-            &pool,
             r#"INSERT INTO "ac_author" ("name") VALUES (?)"#,
             vec![rustango::core::SqlValue::String(name.into())],
+            &pool,
         )
         .await
         .expect("seed author");

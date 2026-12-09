@@ -90,7 +90,7 @@ async fn slot_unique_index(pool: &Pool) {
     let sql = render_changes_split_with_dialect(&[change], &snap, pool.dialect())
         .expect("render the slot index");
     for stmt in sql.immediate {
-        rustango::sql::raw_execute_pool(pool, &stmt, Vec::new())
+        rustango::sql::raw_execute_pool(&stmt, Vec::new(), pool)
             .await
             .expect("create the slot index");
     }
@@ -687,7 +687,7 @@ async fn update_view_restamps_auto_now(pool: &Pool) {
         ],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
     );
-    rustango::sql::update_pool(pool, &age)
+    rustango::sql::update_pool(&age, pool)
         .await
         .expect("age the row");
 

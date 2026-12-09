@@ -12,8 +12,8 @@ jamais le texte en clair.
 > **Source :** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, leurs
 > formes `_async`, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — derrière la fonctionnalité `passwords`
-> (activée par défaut : la fonctionnalité par défaut `admin` la tire ; aussi dans `batteries`). Pour les utilitaires de mot de passe utilisateur
-> intégrés à la tenancy, voir `rustango::tenancy::password`.
+> (activée par défaut : la fonctionnalité par défaut `admin` la tire ; aussi dans `batteries`). Les utilisateurs des locataires et les opérateurs
+> hachent aussi via ce module, et `generate(length)` crée un mot de passe aléatoire.
 >
 > **Version exécutable :** chaque extrait ci-dessous est copié depuis l'exemple
 > testé [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_passwords.rs)
@@ -320,10 +320,8 @@ coût actuel (ou n'est pas argon2id v19). Après une connexion réussie :
 - `strength_score` est une heuristique, pas un moteur de politique — elle ne
   détectera pas `Summer2024!`. Superposez une recherche par liste de fuites pour
   une vraie application de la robustesse.
-- Pour les applications multi-locataires utilisant le magasin d'utilisateurs du
-  framework, préférez `rustango::tenancy::password` (même argon2id, intégré au
-  modèle d'utilisateur du locataire). Ce module est la version autonome pour les
-  applications qui possèdent leur propre table User.
+- Les applications multi-locataires utilisant le magasin d'utilisateurs du
+  framework passent par ce même module : utilisateurs et opérateurs stockent les mêmes hachages argon2id.
 
 
 ---

@@ -626,7 +626,7 @@ pub(super) async fn load_links(
         let query =
             crate::core::BulkInsertQuery::new(junction, vec![rel.src_col, rel.dst_col], values)
                 .on_conflict(crate::core::ConflictClause::DoNothing);
-        crate::sql::bulk_insert_pool(pool, &query).await
+        crate::sql::bulk_insert_pool(&query, pool).await
     };
     // Each failed row's message; a bad row skips only its own links.
     let mut failed = Vec::new();
@@ -944,14 +944,14 @@ pub(crate) async fn loaddata_cmd<W: Write>(
             generated: vec![],
         };
         let inserted = match pk_field.filter(|_| !relink.is_empty()) {
-            None => crate::sql::insert_pool(pool, &query).await.map(|()| None),
+            None => crate::sql::insert_pool(&query, pool).await.map(|()| None),
             Some(pk) => {
                 async {
                     let returned = if query.returning.is_empty() {
-                        crate::sql::insert_pool(pool, &query).await?;
+                        crate::sql::insert_pool(&query, pool).await?;
                         None
                     } else {
-                        Some(crate::sql::insert_returning_pool(pool, &query).await?)
+                        Some(crate::sql::insert_returning_pool(&query, pool).await?)
                     };
                     let value = match &returned {
                         Some(r) => crate::sql::inserted_pk(&query, r, pk)?,
@@ -1008,7 +1008,7 @@ pub(crate) async fn loaddata_cmd<W: Write>(
 
     // Even after a `--fail-fast` stop: the rows already in get their links.
     for (what, update) in relinks {
-        let res = match crate::sql::update_pool(pool, &update).await {
+        let res = match crate::sql::update_pool(&update, pool).await {
             Ok(0) => Err("no row has the inserted pk".to_owned()),
             r => r.map(drop).map_err(|e| e.to_string()),
         };
@@ -1312,7 +1312,7 @@ pub(super) async fn reset_sequences(
         let Some((sql, binds)) = reset_sequence_stmt(pool.dialect(), schema) else {
             continue;
         };
-        crate::sql::raw_execute_pool(pool, &sql, binds)
+        crate::sql::raw_execute_pool(&sql, binds, pool)
             .await
             .map_err(|e| {
                 MigrateError::Validation(format!(

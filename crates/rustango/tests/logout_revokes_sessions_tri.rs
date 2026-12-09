@@ -548,7 +548,7 @@ impl Tenancy {
         let mut user = User {
             username: unique("u"),
             is_superuser: true,
-            password_hash: rustango::tenancy::password::hash(TENANT_PASSWORD).unwrap(),
+            password_hash: rustango::auth::passwords::hash(TENANT_PASSWORD).unwrap(),
             ..rustango::testkit::user()
         };
         user.insert(&self.db).await.expect("seed user");
@@ -600,7 +600,7 @@ impl Tenancy {
     async fn operator(&self) -> Operator {
         let mut op = Operator::new(
             unique("op"),
-            rustango::tenancy::password::hash(OPERATOR_PASSWORD).unwrap(),
+            rustango::auth::passwords::hash(OPERATOR_PASSWORD).unwrap(),
         );
         op.insert(&self.db).await.expect("seed operator");
         op
@@ -933,7 +933,7 @@ async fn a_tenant_password_change_refuses_a_weak_password(pool: &Pool) {
         .await;
     assert!(location(&res).contains("error="), "{}", location(&res));
     let row = env.user_row(&user).await;
-    assert!(rustango::tenancy::password::verify(TENANT_PASSWORD, &row.password_hash).unwrap());
+    assert!(rustango::auth::passwords::verify(TENANT_PASSWORD, &row.password_hash).unwrap());
 }
 
 /// The same on the operator console.
@@ -1001,7 +1001,8 @@ async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    ));
+    )
+    .unwrap());
     logout(pool, &user).await.expect("logout");
     let user = reload().await;
     let cut = user.sessions_revoked_at.expect("stamped").timestamp();
@@ -1012,7 +1013,8 @@ async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    ));
+    )
+    .unwrap());
     assert!(next > cut, "the next login lands after the cut-off");
 
     // A second logout in the same second still covers that login.

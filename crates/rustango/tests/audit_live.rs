@@ -72,9 +72,7 @@ async fn reset(pool: &sqlx::PgPool) {
         .execute(pool)
         .await
         .unwrap();
-    audit::ensure_table_pool(&pool.clone().into())
-        .await
-        .unwrap();
+    audit::ensure_table(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -84,12 +82,8 @@ async fn ensure_table_is_idempotent() {
         return;
     };
     reset(&pool).await;
-    audit::ensure_table_pool(&pool.clone().into())
-        .await
-        .unwrap();
-    audit::ensure_table_pool(&pool.clone().into())
-        .await
-        .unwrap(); // second call must not error
+    audit::ensure_table(&pool.clone().into()).await.unwrap();
+    audit::ensure_table(&pool.clone().into()).await.unwrap(); // second call must not error
 }
 
 #[tokio::test]
@@ -109,7 +103,7 @@ async fn emit_one_persists_a_pending_entry() {
     };
     audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
 
-    let rows = audit::fetch_for_entity_pool(&pool.clone().into(), "post", "42")
+    let rows = audit::fetch_for_entity(&pool.clone().into(), "post", "42")
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
@@ -149,7 +143,7 @@ async fn emit_many_batches_multiple_entries_in_one_statement() {
     .await
     .unwrap();
     assert_eq!(total, 3);
-    let one = audit::fetch_for_entity_pool(&pool.clone().into(), "post", "2")
+    let one = audit::fetch_for_entity(&pool.clone().into(), "post", "2")
         .await
         .unwrap();
     assert_eq!(one.len(), 1);
@@ -191,7 +185,7 @@ async fn fetch_for_entity_orders_newest_first() {
         // Tiny gap so occurred_at advances measurably across rows.
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let rows = audit::fetch_for_entity_pool(&pool.clone().into(), "post", "9")
+    let rows = audit::fetch_for_entity(&pool.clone().into(), "post", "9")
         .await
         .unwrap();
     assert_eq!(rows.len(), 3);
@@ -256,7 +250,7 @@ async fn macro_emits_audit_create_entry_on_insert_on() {
     let pk = row.id.get().copied().unwrap();
 
     let entries =
-        audit::fetch_for_entity_pool(&pool.clone().into(), "rustango_audit_post", &pk.to_string())
+        audit::fetch_for_entity(&pool.clone().into(), "rustango_audit_post", &pk.to_string())
             .await
             .unwrap();
     assert_eq!(entries.len(), 1, "exactly one audit entry expected");
@@ -290,7 +284,7 @@ async fn macro_emits_audit_delete_entry_on_delete_on() {
     row.delete(&conn).await.unwrap();
 
     let entries =
-        audit::fetch_for_entity_pool(&pool.clone().into(), "rustango_audit_post", &pk.to_string())
+        audit::fetch_for_entity(&pool.clone().into(), "rustango_audit_post", &pk.to_string())
             .await
             .unwrap();
     assert_eq!(entries.len(), 2, "create + delete entries expected");
@@ -355,7 +349,7 @@ async fn macro_emits_audit_softdelete_and_restore_entries() {
     row.soft_delete(&conn).await.unwrap();
     row.restore(&conn).await.unwrap();
 
-    let entries = audit::fetch_for_entity_pool(
+    let entries = audit::fetch_for_entity(
         &pool.clone().into(),
         "rustango_audit_paper",
         &pk.to_string(),
@@ -387,13 +381,10 @@ async fn macro_emits_audit_with_user_source_inside_with_source_scope() {
         };
         row.insert(&conn).await.unwrap();
         let pk = row.id.get().copied().unwrap();
-        let entries = audit::fetch_for_entity_pool(
-            &pool.clone().into(),
-            "rustango_audit_post",
-            &pk.to_string(),
-        )
-        .await
-        .unwrap();
+        let entries =
+            audit::fetch_for_entity(&pool.clone().into(), "rustango_audit_post", &pk.to_string())
+                .await
+                .unwrap();
         assert_eq!(entries[0].source, "user:alice");
     })
     .await;
@@ -425,7 +416,7 @@ async fn macro_emits_audit_update_entry_with_before_after_diff() {
     row.save(&conn).await.unwrap();
 
     let entries =
-        audit::fetch_for_entity_pool(&pool.clone().into(), "rustango_audit_post", &pk.to_string())
+        audit::fetch_for_entity(&pool.clone().into(), "rustango_audit_post", &pk.to_string())
             .await
             .unwrap();
     assert_eq!(entries.len(), 2);
@@ -462,7 +453,7 @@ async fn with_source_overrides_audit_source_for_one_call() {
     let pk = row.id.get().copied().unwrap();
 
     let entries =
-        audit::fetch_for_entity_pool(&pool.clone().into(), "rustango_audit_post", &pk.to_string())
+        audit::fetch_for_entity(&pool.clone().into(), "rustango_audit_post", &pk.to_string())
             .await
             .unwrap();
     assert_eq!(entries[0].source, "seed-script");
@@ -562,7 +553,7 @@ async fn cleanup_older_than_drops_rows_past_the_cutoff() {
         .unwrap();
     assert_eq!(total_before, 3);
 
-    let removed = audit::cleanup_older_than_pool(&pool.clone().into(), 7)
+    let removed = audit::cleanup_older_than(&pool.clone().into(), 7)
         .await
         .unwrap();
     assert_eq!(removed, 1, "exactly one row past the 7-day cutoff");
@@ -591,7 +582,7 @@ async fn cleanup_older_than_zero_clears_table() {
         };
         audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
     }
-    let removed = audit::cleanup_older_than_pool(&pool.clone().into(), 0)
+    let removed = audit::cleanup_older_than(&pool.clone().into(), 0)
         .await
         .unwrap();
     assert_eq!(removed, 2);
@@ -619,7 +610,7 @@ async fn cleanup_older_than_negative_treated_as_zero() {
         changes: json!({}),
     };
     audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
-    let removed = audit::cleanup_older_than_pool(&pool.clone().into(), -42)
+    let removed = audit::cleanup_older_than(&pool.clone().into(), -42)
         .await
         .unwrap();
     assert_eq!(removed, 1);
@@ -667,7 +658,7 @@ async fn cleanup_keep_last_n_keeps_n_per_row() {
         .unwrap();
     }
 
-    let removed = audit::cleanup_keep_last_n_pool(&pool.clone().into(), 2)
+    let removed = audit::cleanup_keep_last_n(&pool.clone().into(), 2)
         .await
         .unwrap();
     assert_eq!(removed, 2, "row 1 had 4 entries; should drop 2 oldest");
@@ -703,7 +694,7 @@ async fn cleanup_keep_last_n_zero_clears_table() {
         };
         audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
     }
-    let removed = audit::cleanup_keep_last_n_pool(&pool.clone().into(), 0)
+    let removed = audit::cleanup_keep_last_n(&pool.clone().into(), 0)
         .await
         .unwrap();
     assert_eq!(removed, 3);
@@ -755,7 +746,7 @@ async fn settled_rollbacks(admin: &sqlx::PgPool, db: &str) -> i64 {
 /// One round of every ensure path, on a pool closed afterwards.
 async fn ensure_round(url: &str, round: u32) {
     let pool = rustango::sql::Pool::connect(url).await.expect("connect");
-    audit::ensure_table_pool(&pool).await.expect("audit ensure");
+    audit::ensure_table(&pool).await.expect("audit ensure");
     #[cfg(all(feature = "admin", feature = "totp"))]
     rustango::admin::totp_store::ensure_table(&pool)
         .await
@@ -825,20 +816,20 @@ async fn cleanup_older_than_huge_days_keeps_rows() {
     let any = rustango::sql::Pool::Postgres(pool.clone());
     for days in [1_000_000, 200_000_000, i64::MAX] {
         assert_eq!(
-            audit::cleanup_older_than_pool(&pool.clone().into(), days)
+            audit::cleanup_older_than(&pool.clone().into(), days)
                 .await
                 .unwrap(),
             0,
             "{days}"
         );
         assert_eq!(
-            audit::cleanup_older_than_pool(&any, days).await.unwrap(),
+            audit::cleanup_older_than(&any, days).await.unwrap(),
             0,
             "{days}"
         );
     }
     assert_eq!(
-        audit::fetch_for_entity_pool(&pool.clone().into(), "post", "1")
+        audit::fetch_for_entity(&pool.clone().into(), "post", "1")
             .await
             .unwrap()
             .len(),

@@ -62,7 +62,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Post>(pool).await;
     rustango::testkit::matrix::fresh_table::<LegacyContact>(pool).await;
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
 }
@@ -99,13 +99,13 @@ fn set_status(pk: i64, status: &str) -> UpdateQuery {
 async fn update_pool_and_tx_check_choices(pool: &Pool) {
     let p = seed(pool).await;
     let pk = *p.id.get().expect("pk");
-    let err = rustango::sql::update_pool(pool, &set_status(pk, "bogus"))
+    let err = rustango::sql::update_pool(&set_status(pk, "bogus"), pool)
         .await
         .expect_err("update_pool");
     assert!(is_choice_error(&err), "{err:?}");
 
     let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
-    let err = rustango::sql::update_tx(&mut tx, &set_status(pk, "bogus"))
+    let err = rustango::sql::update_tx(&set_status(pk, "bogus"), &mut tx)
         .await
         .expect_err("update_tx");
     assert!(is_choice_error(&err), "{err:?}");
@@ -167,7 +167,7 @@ async fn legacy_email_blocks_save_until_trimmed(pool: &Pool) {
     let n = Contact::objects()
         .update()
         .set("name", "renamed")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("SET of another column is not blocked");
     assert_eq!(n, 1);

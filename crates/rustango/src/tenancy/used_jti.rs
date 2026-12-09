@@ -172,7 +172,7 @@ impl DbJtiStore {
             model: UsedJti::SCHEMA,
             where_clause: UsedJti::exp.lt(now - PRUNE_MARGIN_SECS).into(),
         };
-        if let Err(e) = crate::sql::delete_pool(&self.pool, &query).await {
+        if let Err(e) = crate::sql::delete_pool(&query, &self.pool).await {
             tracing::warn!(target: "rustango::tenancy", error = %e, "could not prune spent token ids");
         }
     }
@@ -202,7 +202,7 @@ impl JtiStore for DbJtiStore {
                 vec![column(UsedJti::jti), column(UsedJti::exp)],
                 vec![jti.to_owned().into(), exp_unix.into()],
             );
-            crate::sql::insert_or_ignore(&self.pool, &insert)
+            crate::sql::insert_or_ignore(&insert, &self.pool)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::error!(target: "rustango::tenancy", error = %e, "could not record a spent token id");

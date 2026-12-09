@@ -1542,7 +1542,7 @@ async fn schema_tx(
 ) -> Result<crate::sql::PoolTx<'_>, MigrateError> {
     let mut tx = conn.begin_write().await?;
     if tx.dialect().kind() == crate::sql::DialectKind::Sqlite {
-        raw_execute_tx(&mut tx, crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new()).await?;
+        raw_execute_tx(crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new(), &mut tx).await?;
     }
     Ok(tx)
 }
@@ -1642,10 +1642,10 @@ async fn batch_keys(
     let dir = if desc { " DESC" } else { "" };
     sql.push_str(&format!(" ORDER BY {k}{dir} LIMIT {limit} OFFSET {offset}"));
     if super::data::BATCH_KEY_TYPES[..3].contains(&bp.key_ty.as_str()) {
-        let rows: Vec<(i64,)> = crate::sql::raw_query_tx(tx, &sql, binds).await?;
+        let rows: Vec<(i64,)> = crate::sql::raw_query_tx(&sql, binds, tx).await?;
         Ok(rows.into_iter().map(|r| SqlValue::I64(r.0)).collect())
     } else {
-        let rows: Vec<(String,)> = crate::sql::raw_query_tx(tx, &sql, binds).await?;
+        let rows: Vec<(String,)> = crate::sql::raw_query_tx(&sql, binds, tx).await?;
         rows.into_iter()
             .map(|r| cursor_value(&serde_json::Value::String(r.0).to_string(), &bp.key_ty))
             .collect::<Result<_, _>>()
@@ -1704,7 +1704,7 @@ async fn advances(
     d.push_placeholder(&mut sql, 4);
     sql.push(')');
     let binds = vec![next.clone(), prev.clone(), prev.clone(), next.clone()];
-    let rows: Vec<(i64,)> = crate::sql::raw_query_tx(tx, &sql, binds).await?;
+    let rows: Vec<(i64,)> = crate::sql::raw_query_tx(&sql, binds, tx).await?;
     Ok(rows.first().is_some_and(|r| r.0 > 0))
 }
 
@@ -2997,7 +2997,7 @@ impl Runner<'_> {
             ResumeAt::Done(n) => {
                 let to = i64::try_from(n).expect("unit index fits");
                 let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, to - 1, to);
-                super::ledger::fenced(raw_execute_pool(self.pool, &sql, binds).await?)?;
+                super::ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
                 Ok(n + 1)
             }
             ResumeAt::Rebuild(n, names) => {
@@ -3147,7 +3147,7 @@ impl Runner<'_> {
                         return Err(MigrateError::Validation("test crash".into()).into());
                     }
                     let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
-                    super::ledger::fenced(raw_execute_pool(self.pool, &sql, binds).await?)?;
+                    super::ledger::fenced(raw_execute_pool(&sql, binds, self.pool).await?)?;
                 }
             }
             self.units_run += 1;
@@ -3507,7 +3507,7 @@ impl Runner<'_> {
             let (sql, ev) =
                 self.ledger
                     .event_stmt(tx.dialect(), "batch", k, None, self.run_id, Some(&detail));
-            raw_execute_tx(&mut tx, &sql, ev)
+            raw_execute_tx(&sql, ev, &mut tx)
                 .await
                 .map_err(|e| fatal(e.into()))?;
         }
@@ -3517,7 +3517,7 @@ impl Runner<'_> {
         } else {
             self.ledger.heartbeat(self.pool, k, self.run_id, n - 1)
         };
-        let moved = raw_execute_tx(&mut tx, &sql, fb)
+        let moved = raw_execute_tx(&sql, fb, &mut tx)
             .await
             .map_err(|e| fatal(e.into()))?;
         if moved != 1 {
@@ -3655,7 +3655,7 @@ impl Runner<'_> {
         } else {
             self.ledger.heartbeat(self.pool, k, self.run_id, n - 1)
         };
-        let moved = raw_execute_tx(&mut tx, &sql, fb)
+        let moved = raw_execute_tx(&sql, fb, &mut tx)
             .await
             .map_err(|e| fatal(e.into()))?;
         if moved != 1 {
@@ -3743,10 +3743,10 @@ impl Runner<'_> {
         }
         let mut tx = schema_tx(&mut conn).await?;
         for s in &u.sql {
-            raw_execute_tx(&mut tx, s, Vec::new()).await?;
+            raw_execute_tx(s, Vec::new(), &mut tx).await?;
         }
         let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
-        let moved = raw_execute_tx(&mut tx, &sql, binds).await?;
+        let moved = raw_execute_tx(&sql, binds, &mut tx).await?;
         if moved != 1 {
             let _ = tx.rollback().await;
             return Err(super::ledger::fenced(moved)
@@ -4293,7 +4293,7 @@ impl Runner<'_> {
         let mut conn = self.pool.acquire().await?;
         let mut tx = conn.begin_write().await?;
         for (sql, binds, fenced) in stmts {
-            let n = raw_execute_tx(&mut tx, &sql, binds).await?;
+            let n = raw_execute_tx(&sql, binds, &mut tx).await?;
             if fenced {
                 super::ledger::fenced(n)?;
                 #[cfg(test)]

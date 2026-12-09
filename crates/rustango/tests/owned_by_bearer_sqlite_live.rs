@@ -107,7 +107,7 @@ fn org(slug: &str, name: &str) -> Org {
 async fn seed_member(pool: &Pool, username: &str, active: bool) -> i64 {
     let mut u = rustango::auth::User {
         username: username.into(),
-        password_hash: rustango::tenancy::password::hash("irrelevant").expect("hash"),
+        password_hash: rustango::auth::passwords::hash("irrelevant").expect("hash"),
         active,
         ..rustango::testkit::user()
     };

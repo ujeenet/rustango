@@ -184,7 +184,7 @@ async fn set(pool: &Pool, slug: &str, column: &'static str, value: SqlValue) {
         .filter("slug", slug.to_owned())
         .update()
         .set(column, value)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update provider");
 }
@@ -1363,7 +1363,7 @@ async fn role_sync_touches_only_mapped_roles(pool: &Pool) {
         "a missing claim strips nothing"
     );
     // A mapped role with no row is audited, but not on every sign-in.
-    rustango::orm::audit::ensure_table_pool(pool).await.unwrap();
+    rustango::orm::audit::ensure_table(pool).await.unwrap();
     set(
         pool,
         "map",
@@ -1647,7 +1647,7 @@ async fn password_rules_body(pool: Pool) {
         .filter("slug", "gone")
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(pool, &q).await.unwrap();
+    rustango::sql::delete_pool(&q, pool).await.unwrap();
     assert!(!may_use_password(pool, cy).await, "deleted");
     // Tenant-wide.
     tenant_settings(pool, "on", true, None).await;
@@ -1664,7 +1664,7 @@ async fn password_rules_body(pool: Pool) {
         .filter("name", "default")
         .update()
         .set("signups_per_hour", -5)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     assert!(may_use_password(pool, boss).await, "superuser break-glass");
@@ -1673,22 +1673,18 @@ async fn password_rules_body(pool: Pool) {
 
 /// The SSO audit rows for subject `sub` of provider `slug`, by event.
 async fn sso_events(pool: &Pool, slug: &str, sub: &str) -> Vec<serde_json::Value> {
-    rustango::orm::audit::fetch_for_entity_pool(
-        pool,
-        "rustango_sso_links",
-        &format!("{slug}:{sub}"),
-    )
-    .await
-    .unwrap()
-    .into_iter()
-    .map(|e| e.changes)
-    .collect()
+    rustango::orm::audit::fetch_for_entity(pool, "rustango_sso_links", &format!("{slug}:{sub}"))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.changes)
+        .collect()
 }
 
 /// Sign-ups, email links and role changes leave an audit row; the tenant's
 /// hourly sign-up limit refuses past it.
 async fn successes_are_audited_and_signups_capped(pool: &Pool) {
-    rustango::orm::audit::ensure_table_pool(pool).await.unwrap();
+    rustango::orm::audit::ensure_table(pool).await.unwrap();
     let t = tok();
     let viewer = format!("Viewer-{t}");
     role(pool, &viewer).await;
@@ -1915,7 +1911,7 @@ async fn shared_roles_need_tenant_approval(pool: &Pool) {
 /// Idle SSO-made users are switched off; superusers, hand-linked users and
 /// recent ones are left alone.
 async fn idle_users_are_deactivated(pool: &Pool) {
-    rustango::orm::audit::ensure_table_pool(pool).await.unwrap();
+    rustango::orm::audit::ensure_table(pool).await.unwrap();
     let t = tok();
     provider(pool, "idle", false).await;
     set(pool, "idle", "auto_deactivate_after_days", SqlValue::I32(2)).await;
@@ -1956,7 +1952,7 @@ async fn idle_users_are_deactivated(pool: &Pool) {
             .update()
             .set("provisioned", provisioned)
             .set("last_used_at", last)
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .unwrap();
         ids.push(id);
@@ -1970,7 +1966,7 @@ async fn idle_users_are_deactivated(pool: &Pool) {
         .update()
         .set("provisioned", true)
         .set("last_used_at", Some(old))
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     let done = rustango::auth::sso::lifecycle::deactivate_idle(pool, None)
@@ -1994,17 +1990,17 @@ async fn idle_users_are_deactivated(pool: &Pool) {
 /// An email link locks the account's password and ends its sessions, once,
 /// and says so in the audit row; a re-link does the same.
 async fn an_email_link_locks_the_password(pool: &Pool) {
-    rustango::orm::audit::ensure_table_pool(pool).await.unwrap();
+    rustango::orm::audit::ensure_table(pool).await.unwrap();
     let t = tok();
     provider(pool, "lock", true).await;
     let email = format!("pat-{t}@client.org");
     let id = plain_user(pool, &format!("pat-{t}"), &email, false).await;
-    let hash = rustango::tenancy::password::hash("squatter-pass").unwrap();
+    let hash = rustango::auth::passwords::hash("squatter-pass").unwrap();
     User::objects()
         .filter("id", id)
         .update()
         .set("password_hash", hash.clone())
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     let mut key = rustango::tenancy::auth_backends::ApiKey {
@@ -2037,7 +2033,7 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         .filter("id", id)
         .update()
         .set("sessions_revoked_at", Some(later))
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     let who = member(&format!("p-{t}"), &email, serde_json::json!({}));
@@ -2061,7 +2057,7 @@ async fn an_email_link_locks_the_password(pool: &Pool) {
         "the earlier registrant's passkey survived the link"
     );
     assert_ne!(after.password_hash, hash);
-    assert!(!rustango::tenancy::password::verify("squatter-pass", &after.password_hash).unwrap());
+    assert!(!rustango::auth::passwords::verify("squatter-pass", &after.password_hash).unwrap());
     assert!(after.sessions_revoked_at.is_some());
     let events = sso_events(pool, "lock", &format!("p-{t}")).await;
     assert!(

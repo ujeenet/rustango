@@ -119,7 +119,7 @@ async fn probe(pool: &Pool, url: &str, opts: &Preflight) -> Result<Reachable, Co
 
 /// One raw statement against whichever backend this is.
 async fn raw(pool: &Pool, sql: &str) -> Result<(), crate::sql::ExecError> {
-    crate::sql::raw_execute_pool(pool, sql, Vec::new()).await?;
+    crate::sql::raw_execute_pool(sql, Vec::new(), pool).await?;
     Ok(())
 }
 

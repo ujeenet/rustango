@@ -71,13 +71,13 @@ fn sequence_threads_share_counter() {
 async fn factory_drives_sqlite_inserts() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "fb_users" (
             "id"       INTEGER PRIMARY KEY AUTOINCREMENT,
             "username" TEXT NOT NULL UNIQUE,
             "email"    TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
@@ -85,12 +85,12 @@ async fn factory_drives_sqlite_inserts() {
     let f = UserFactory::default();
     for u in f.build_batch(10) {
         rustango::sql::raw_execute_pool(
-            &pool,
             r#"INSERT INTO "fb_users" ("username", "email") VALUES (?, ?)"#,
             vec![
                 SqlValue::String(u.username.clone()),
                 SqlValue::String(u.email.clone()),
             ],
+            &pool,
         )
         .await
         .expect("insert");

@@ -66,7 +66,7 @@ pub fn add_signed_expr(col_static: &'static str, signed_by: i64) -> Expr {
 /// str` so the macro can pass `stringify!(#pk_ident)`.
 ///
 /// # Errors
-/// As [`UpdaterPool::execute_pool`](crate::sql::UpdaterPool::execute_pool);
+/// As [`UpdaterPool::execute`](crate::sql::UpdaterPool::execute);
 /// or [`ExecError::Query`] with `QueryError::UnknownField` when `col`
 /// does not match any model field.
 pub async fn increment_one_pool<T>(
@@ -80,7 +80,7 @@ where
     T: Model + DecodeModel,
 {
     increment_one::<T>(pk_field, this_pk, col, by)?
-        .execute_pool(pool)
+        .execute(pool)
         .await
 }
 

@@ -63,9 +63,9 @@ pub(crate) fn emit_refresh(cx: &ModelCtx, pk_ident: &syn::Ident, runs: &BulkRuns
         /// [`Self::decrement`]).
         ///
         /// # Errors
-        /// As [`UpdaterPool::execute_pool`].
+        /// As [`UpdaterPool::execute`].
         ///
-        /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
+        /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
         pub async fn increment(
             &self,
             col: &str,
@@ -98,9 +98,9 @@ pub(crate) fn emit_refresh(cx: &ModelCtx, pk_ident: &syn::Ident, runs: &BulkRuns
         /// rollups.
         ///
         /// # Errors
-        /// As [`UpdaterPool::execute_pool`].
+        /// As [`UpdaterPool::execute`].
         ///
-        /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
+        /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
         pub async fn increment_each(
             col: &str,
             by: i64,
@@ -381,7 +381,7 @@ pub(crate) fn emit_find(cx: &ModelCtx, pk_ident: &syn::Ident) -> TokenStream2 {
                 return ::core::result::Result::Ok(::std::vec::Vec::new());
             }
             let _key = ::std::format!("{}__in", ::core::stringify!(#pk_ident));
-            let _batches = #root::__rt::sql::__rustango_in_batches::<Self>(pool, _values)?;
+            let _batches = #root::__rt::sql::__rustango_in_batches::<Self>(_values, pool)?;
             let _split = _batches.len() > 1;
             let mut _rows = ::std::vec::Vec::new();
             for _keys in _batches {

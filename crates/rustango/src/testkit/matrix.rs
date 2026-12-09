@@ -266,7 +266,7 @@ impl SlotDatabase {
             if exists().await {
                 break;
             }
-            match crate::sql::raw_execute_pool(&admin, &sql, Vec::new()).await {
+            match crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await {
                 Ok(_) => break,
                 Err(e) if attempt == 5 => {
                     assert!(exists().await, "creating {}: {e}", self.name);
@@ -440,7 +440,7 @@ pub fn live_lock() -> &'static tokio::sync::Mutex<()> {
 pub async fn drop_table(pool: &Pool, table: &str) {
     let d = pool.dialect();
     let sql = format!("DROP TABLE IF EXISTS {}", d.quote_ident(table));
-    crate::sql::raw_execute_pool(pool, &sql, Vec::new())
+    crate::sql::raw_execute_pool(&sql, Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("dropping {table} on {}: {e}", d.name()));
 }
@@ -486,7 +486,7 @@ impl OwnDatabase {
             .dialect()
             .create_database_sql(&name, None)
             .expect("a server backend");
-        crate::sql::raw_execute_pool(pool, &sql, Vec::new())
+        crate::sql::raw_execute_pool(&sql, Vec::new(), pool)
             .await
             .expect("create database");
         let (base, _) = admin_url.rsplit_once('/').expect("URL names a database");
@@ -522,7 +522,7 @@ impl Drop for OwnDatabase {
                 .map_err(|e| e.to_string())?;
             rt.block_on(async {
                 let admin = Pool::connect(&admin_url).await.map_err(|e| e.to_string())?;
-                let res = crate::sql::raw_execute_pool(&admin, &sql, Vec::new()).await;
+                let res = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                 admin.close().await;
                 res.map(drop).map_err(|e| e.to_string())
             })

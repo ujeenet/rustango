@@ -5,9 +5,9 @@
 
 use rustango::core::{BulkInsertQuery, Model as _, SqlValue};
 use rustango::sql::{
-    bulk_insert_pool, fetch_with_prefetch_on, fetch_with_prefetch_pool,
-    fetch_with_prefetch_related, fetch_with_prefetch_related_filtered, transaction_pool, Auto,
-    ExecError, FetcherPool as _, ForeignKey, Pool,
+    bulk_insert_pool, fetch_with_prefetch, fetch_with_prefetch_on, fetch_with_prefetch_related,
+    fetch_with_prefetch_related_filtered, transaction_pool, Auto, ExecError, FetcherPool as _,
+    ForeignKey, Pool,
 };
 use rustango::testkit::assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
@@ -206,7 +206,7 @@ async fn insert(
     cols: Vec<&'static str>,
     rows: Vec<Vec<SqlValue>>,
 ) {
-    bulk_insert_pool(pool, &BulkInsertQuery::new(schema, cols, rows))
+    bulk_insert_pool(&BulkInsertQuery::new(schema, cols, rows), pool)
         .await
         .unwrap_or_else(|e| panic!("seeding {}: {e}", schema.table));
 }
@@ -611,13 +611,9 @@ async fn prefetch_on_runs_on_the_transaction(pool: &Pool) {
     .unwrap();
     assert_eq!(shop_items(inside), vec![(1, vec![1, 2]), (2, vec![3])]);
     tx.rollback().await.unwrap();
-    let after = send(fetch_with_prefetch_pool::<Shop, Item>(
-        ordered(),
-        "shop",
-        pool,
-    ))
-    .await
-    .unwrap();
+    let after = send(fetch_with_prefetch::<Shop, Item>(ordered(), "shop", pool))
+        .await
+        .unwrap();
     assert!(after.is_empty(), "the rollback left {after:?}");
     let mut conn = pool.acquire().await.unwrap();
     let held = fetch_with_prefetch_on::<Shop, Item, _>(ordered(), "shop", &mut conn)
