@@ -228,7 +228,7 @@ Also included: a token-driven **theme system** with dark mode and per-tenant bra
     search_fields = "title, body",
     ordering = "-published_at",
     page_size = 20,
-    permissions(list = "post.view", create = "post.add", update = "post.change", destroy = "post.delete"),
+    permissions(list = "post.view", retrieve = "post.view", create = "post.add", update = "post.change", destroy = "post.delete"),
 )]
 pub struct PostViewSet;
 
