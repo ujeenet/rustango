@@ -545,12 +545,10 @@ impl Tenancy {
     }
 
     async fn user(&self) -> User {
-        let mut user = User {
-            username: unique("u"),
-            is_superuser: true,
-            password_hash: rustango::tenancy::password::hash(TENANT_PASSWORD).unwrap(),
-            ..rustango::testkit::user()
-        };
+        let mut user = rustango::testkit::user();
+        user.username = unique("u");
+        user.is_superuser = true;
+        user.password_hash = rustango::tenancy::password::hash(TENANT_PASSWORD).unwrap();
         user.insert(&self.db).await.expect("seed user");
         user
     }
@@ -970,10 +968,8 @@ async fn a_console_password_change_ends_only_the_other_sessions(pool: &Pool) {
 /// always before the next login's `iat`.
 async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
     let secret = SessionSecret::from_bytes(vec![9u8; 32]);
-    let mut user = User {
-        username: unique("m"),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.username = unique("m");
     user.insert(pool).await.expect("seed user");
     let reload = || async {
         User::objects()

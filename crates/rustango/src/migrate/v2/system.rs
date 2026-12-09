@@ -1,7 +1,7 @@
 //! The framework's system chain on engine v2 (design items 20-22): JSON
 //! files shipped in the crate, one app per model module (and scope), the
-//! feature-gated columns in apps of their own. An app runs when every table
-//! and column it adopts is in the compiled models.
+//! once feature-gated columns in apps of their own. An app runs when every
+//! table and column it adopts is in the compiled models.
 
 use std::collections::BTreeMap;
 use std::path::Path;

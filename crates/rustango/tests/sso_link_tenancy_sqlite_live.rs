@@ -475,13 +475,11 @@ impl Env {
     }
 
     async fn user_in(&self, t: usize, name: &str, email: &str, superuser: bool) -> i64 {
-        let mut u = User {
-            username: name.into(),
-            password_hash: "x".into(),
-            email: Some(email.into()),
-            is_superuser: superuser,
-            ..rustango::testkit::user()
-        };
+        let mut u = rustango::testkit::user();
+        u.username = name.into();
+        u.password_hash = "x".into();
+        u.email = Some(email.into());
+        u.is_superuser = superuser;
         u.insert(&self.tenants[t].pool).await.unwrap();
         u.id.get().copied().unwrap()
     }
@@ -3148,13 +3146,11 @@ async fn tenant_settings(env: &Env, password_login: &str, default_provider: Opti
 impl Env {
     /// A tenant 0 user with a real password.
     async fn password_user(&self, name: &str, superuser: bool) -> i64 {
-        let mut u = User {
-            username: name.into(),
-            password_hash: rustango::tenancy::password::hash("pw-123456789").unwrap(),
-            email: Some(format!("{name}@example.com")),
-            is_superuser: superuser,
-            ..rustango::testkit::user()
-        };
+        let mut u = rustango::testkit::user();
+        u.username = name.into();
+        u.password_hash = rustango::tenancy::password::hash("pw-123456789").unwrap();
+        u.email = Some(format!("{name}@example.com"));
+        u.is_superuser = superuser;
         u.insert(self.pool()).await.unwrap();
         u.id.get().copied().unwrap()
     }

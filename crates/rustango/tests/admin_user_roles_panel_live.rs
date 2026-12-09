@@ -72,15 +72,13 @@ async fn user_detail_page_renders_roles_and_effective_perms() {
     };
     fresh(&pool).await;
 
-    let mut user = User {
-        username: format!(
+    let mut user = User::new(
+        format!(
             "panel_test_{}",
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ),
-        password_hash: "x".into(),
-        // The rest from testkit, so a feature-gated field cannot break the literal.
-        ..rustango::testkit::user()
-    };
+        "x",
+    );
     user.insert(&pool.clone().into()).await.unwrap();
     let user_id = *user.id.get().expect("PK assigned");
 

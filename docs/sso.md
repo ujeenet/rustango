@@ -251,11 +251,9 @@ unchanged. Since 0.58 `rustango_sso_providers` has an `allow_email_link`
 column and there is a `rustango_sso_links` table; `makemigrations`
 emits both.
 
-The email opt-in email linking matches is the `email` column. On the tenant
-`User` model it is gated on the **`sso`** feature (moved off `admin-sso`
-in 0.49, so member-SSO-only builds still get the column); the bare
-`AdminUser.email` remains behind `admin-sso`. Enabling or disabling the
-feature emits an `AddColumn` / `DropColumn` migration for that column.
+The email opt-in email linking matches is the `email` column of the tenant
+`User` and the bare `AdminUser`. Since 0.95 both have it in every build, so
+turning `sso` or `admin-sso` on or off never changes the schema.
 
 ## How it works
 

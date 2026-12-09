@@ -1729,11 +1729,9 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
         .await
         .unwrap();
     rustango::auth::sso::link::ensure_table(&ddl).await.unwrap();
-    let mut user = rustango::auth::User {
-        username: "ann".into(),
-        email: Some("ann@example.com".into()),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.username = "ann".into();
+    user.email = Some("ann@example.com".into());
     user.insert(&tenant).await.unwrap();
     SsoProvider {
         id: Auto::default(),

@@ -353,18 +353,10 @@ async fn order_writes_need_the_change_codename() {
         "perm-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
-    let mut user = rustango::auth::User {
-        id: rustango::sql::Auto::Unset,
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash("pw-for-the-test").expect("hash"),
-        email: None,
-        is_superuser: false,
-        active: true,
-        created_at: chrono::Utc::now(),
-        data: serde_json::json!({}),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut user = rustango::auth::User::new(
+        username.clone(),
+        rustango::tenancy::password::hash("pw-for-the-test").expect("hash"),
+    );
     user.insert(&pool).await.expect("user");
     let uid = user.user_id().expect("user id");
 

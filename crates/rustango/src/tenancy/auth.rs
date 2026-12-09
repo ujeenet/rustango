@@ -42,8 +42,6 @@
 use crate::core::Column as _;
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::PgConnection;
-#[allow(unused_imports)]
-use crate::sql::Auto;
 use crate::Model;
 use base64::Engine;
 
@@ -177,9 +175,7 @@ inventory::submit! {
 // One role must not grant superuser or take another account (#2521).
 // Ungated: `tenancy` implies `admin`, so a tenancy build always locks these.
 crate::auth::object_permissions::lock_user_credentials!(User, "rustango_users");
-#[cfg(feature = "sso")]
 crate::register_admin_superuser_fields!(User, Add, [email]);
-#[cfg(feature = "sso")]
 crate::register_admin_superuser_fields!(User, Change, [email]);
 
 /// A tenant user to insert. `create-user`, the typed API and the first
@@ -188,27 +184,14 @@ pub(crate) struct NewUser<'a> {
     pub(crate) username: &'a str,
     pub(crate) password_hash: String,
     pub(crate) is_superuser: bool,
-    /// Stored only with `sso`, the one build with an email column.
     pub(crate) email: Option<&'a str>,
 }
 
 impl NewUser<'_> {
     pub(crate) async fn insert(self, pool: &crate::sql::Pool) -> Result<User, TenancyError> {
-        #[cfg(not(feature = "sso"))]
-        let _ = self.email;
-        let mut user = User {
-            id: Auto::default(),
-            username: self.username.to_owned(),
-            password_hash: self.password_hash,
-            #[cfg(feature = "sso")]
-            email: self.email.map(str::to_owned),
-            is_superuser: self.is_superuser,
-            active: true,
-            created_at: chrono::Utc::now(),
-            data: serde_json::Value::Object(serde_json::Map::new()),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        let mut user = User::new(self.username, self.password_hash);
+        user.email = self.email.map(str::to_owned);
+        user.is_superuser = self.is_superuser;
         user.save(pool).await?;
         Ok(user)
     }

@@ -535,11 +535,9 @@ async fn a_bulk_create_reads_each_fk_target_once(pool: &Pool) {
 /// A superuser's row needs a superuser through the API too: an agent never is one,
 /// and the opt-out does not skip this framework rule.
 async fn a_superuser_row_needs_an_api_superuser(pool: &Pool) {
-    let mut u = User {
-        username: format!("vop{}", std::process::id()),
-        is_superuser: true,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = format!("vop{}", std::process::id());
+    u.is_superuser = true;
     u.insert(pool).await.expect("seed");
     let id = *u.id.get().expect("pk");
     let vs = |skip: bool| {

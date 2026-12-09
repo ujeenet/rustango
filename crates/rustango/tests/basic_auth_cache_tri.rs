@@ -57,11 +57,9 @@ fn parts_at(user: &str, pass: &str, addr: std::net::SocketAddr) -> Parts {
 }
 
 async fn seed(pool: &Pool, name: &str) -> User {
-    let mut u = User {
-        username: name.to_owned(),
-        password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = name.to_owned();
+    u.password_hash = rustango::tenancy::password::hash(PASS).unwrap();
     u.insert(pool).await.expect("seed user");
     u
 }

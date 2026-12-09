@@ -429,19 +429,12 @@ pub(crate) async fn create<DB: TenantDb>(
     Ok(created)
 }
 
-/// `user` is the superuser an earlier run made for `admin`. Builds
-/// without `sso` store no email, so the username alone decides there.
+/// `user` is the superuser an earlier run made for `admin`.
 fn is_same_admin(user: &User, admin: &FirstAdmin) -> bool {
-    #[cfg(feature = "sso")]
     let email_matches = user
         .email
         .as_deref()
         .is_some_and(|e| e.eq_ignore_ascii_case(&admin.email));
-    #[cfg(not(feature = "sso"))]
-    let email_matches = {
-        let _ = admin;
-        true
-    };
     user.is_superuser && user.active && email_matches
 }
 
@@ -494,13 +487,11 @@ pub async fn hand_over_user<DB: TenantDb>(
             "user `{username}` is inactive; activate it first"
         )));
     }
-    #[cfg(feature = "sso")]
-    let email = user.email.clone().unwrap_or_default();
-    #[cfg(not(feature = "sso"))]
-    let email = if crate::core::validators::is_email(&user.username) {
-        user.username.clone()
-    } else {
-        String::new()
+    // Rows an older build made without `sso` have no email.
+    let email = match &user.email {
+        Some(e) => e.clone(),
+        None if crate::core::validators::is_email(&user.username) => user.username.clone(),
+        None => String::new(),
     };
     let admin = CreatedAdmin {
         user_id: user.id.require()?,

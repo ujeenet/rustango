@@ -376,6 +376,46 @@ async fn tenants_after_the_registry_restore_the_schema() {
     );
 }
 
+/// The users' `email` column is in every build: a tenant DB an older
+/// build without `sso` migrated gains it on the next migrate.
+#[tokio::test]
+async fn a_tenant_without_the_email_column_gains_it() {
+    use rustango::sql::Pool;
+    let tmp = tempfile::tempdir().unwrap();
+    let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
+    let reg = rustango::sql::sqlx::SqlitePool::connect(&reg_url)
+        .await
+        .unwrap();
+    let pools = rustango::tenancy::TenantPools::new(reg.clone());
+    let registry = Pool::Sqlite(reg);
+    let boot = tmp.path().join("boot/migrations");
+    std::fs::create_dir_all(&boot).unwrap();
+    rustango::tenancy::migrate_registry_pool(&registry, &boot)
+        .await
+        .expect("registry tables");
+    let mut org = sqlite_org(tmp.path(), "t1");
+    org.insert(&registry).await.unwrap();
+    deploy(&registry, &pools, &tmp.path().join("deploy1/migrations")).await;
+    let t1 = Pool::connect(&sqlite_org(tmp.path(), "t1").database_url.unwrap())
+        .await
+        .unwrap();
+    // What an older build without `sso` left behind. SQLite cannot drop a
+    // column of this table, so it is renamed away.
+    if has_column(&t1, "rustango_users", "email").await {
+        exec(
+            &t1,
+            "ALTER TABLE rustango_users RENAME COLUMN email TO email_gone",
+        )
+        .await;
+    }
+
+    deploy(&registry, &pools, &tmp.path().join("deploy2/migrations")).await;
+    assert!(
+        has_column(&t1, "rustango_users", "email").await,
+        "the tenant never got the email column"
+    );
+}
+
 /// SQLite can't `ADD COLUMN … DEFAULT (strftime(…'now'))` on a table with
 /// rows; converge must still restore such a column instead of failing.
 #[tokio::test]
