@@ -34,6 +34,8 @@
 //! has no `field_type()` until the schema resolves it, and it does not
 //! bind as a parameter. Two types keep both honest.
 
+#![deny(clippy::exhaustive_structs)]
+
 use std::ops;
 
 use super::value::SqlValue;
@@ -633,6 +635,7 @@ expr_from_primitive! {
 /// [`Expr::BinOp`] with no `.into()` at the call site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(non_camel_case_types)] // A bare `F` reads as a call at the use site.
+#[allow(clippy::exhaustive_structs)] // `F("col")` is the API.
 pub struct F(pub &'static str);
 
 impl F {

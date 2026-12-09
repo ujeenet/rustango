@@ -5,6 +5,8 @@
 //! parameterized statement per dialect, so both crates use the types
 //! in this module.
 
+#![deny(clippy::exhaustive_structs)]
+
 use std::borrow::Cow;
 
 use super::expr::Expr;

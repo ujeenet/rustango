@@ -60,6 +60,8 @@
 //! The builder lowers through `Into<AggregateExpr>` for `annotate()`,
 //! and `Into<Expr>` for the rest of the IR.
 
+#![deny(clippy::exhaustive_structs)]
+
 use super::expr::Expr;
 use super::query::{AggregateExpr, OrderClause};
 use super::SqlValue;
