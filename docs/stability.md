@@ -1,0 +1,50 @@
+# Stability promise
+
+From 1.0.0, Rustango follows [semantic versioning](https://semver.org). This page says what that covers and what it doesn't.
+
+## What a version number means
+
+- **Patch** (1.0.x): bug fixes only. No new public items, no behaviour changes you'd have to react to.
+- **Minor** (1.x.0): new features, new optional items, deprecations. Code that builds on 1.0 still builds and behaves the same.
+- **Major** (x.0.0): breaking changes. Each one is listed in [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) with the fix.
+
+A deprecated item stays until the next major release. It is never removed in a minor.
+
+## What is covered
+
+- Every public item you can reach through a documented path: types, functions, traits, macros, and their signatures.
+- Derive and attribute macros: the attributes they accept and the code they make you write.
+- Feature names. A feature is never renamed or removed in a minor. A feature's contents can grow.
+- Wire formats you store or send: session and signed-cookie formats, password hash format, migration file format, the migration ledger tables.
+- CLI commands and their flags under `manage` and `cargo rustango`.
+
+## What is not covered
+
+These parts can change in a minor release:
+
+- **Anything `#[doc(hidden)]` or starting with `__`**, such as `rustango::__rt`. These exist for the macros; don't use them directly.
+- **Driver escape hatches**: `rustango::sql::sqlx`, and `Pool::as_postgres` / `as_mysql` / `as_sqlite`. They hand you the driver's own types, so they follow the driver's versions (see below).
+- **Features starting with `_`**, such as `_axum` or `_tera`. These are internal plumbing; turn on the public feature instead.
+- **Exact text** of error messages, log lines, admin HTML and default templates. Match on error variants, not on their text.
+- **The SQL Rustango emits.** Results stay the same; the exact statements may change.
+- **Default values that are security limits** (timeouts, size caps, rate limits) may get stricter in a minor if a security fix needs it. The change is listed in the CHANGELOG.
+
+## Traits you implement
+
+When we add a method to a public trait that you implement (for example a storage backend, a cache backend or an auth backend), the new method always has a default body. Your implementation keeps building.
+
+## Dependencies in the public API
+
+Rustango's public API exposes types from **axum**, **sqlx** and **Tera**. A new major version of any of these is a breaking change for you, so it only lands in a new Rustango **major** version.
+
+Other dependencies are private. We update them in any release.
+
+## Minimum Rust version (MSRV)
+
+- Rustango 1.0 needs **Rust 1.94** or newer.
+- The MSRV only goes up in a **minor** release, never in a patch, and the release notes say so.
+- We stay at least two Rust versions behind the current stable.
+
+## Before 1.0
+
+Releases before 1.0.0 (0.x) don't follow these rules: a 0.x minor can break things. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lists every break and its fix.
