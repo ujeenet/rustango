@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::Column as _;
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
 use rustango::tenancy::org_edit::{apply, OrgPatch};
 use rustango::tenancy::{add_host, HostError, OrgHost, TenancyError, TenantPools};
@@ -81,13 +81,7 @@ where
     T: Send + 'static,
 {
     let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
-    let mut row = OrgHost {
-        id: Auto::Unset,
-        org_id: owner,
-        hostname: host.to_owned(),
-        enabled: true,
-        created_at: Auto::Unset,
-    };
+    let mut row = OrgHost::new(owner, host.to_owned());
     row.insert_tx(&mut tx).await.expect("held host");
     let write = tokio::spawn(write);
     tokio::time::sleep(Duration::from_millis(300)).await;

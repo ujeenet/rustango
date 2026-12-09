@@ -11,7 +11,7 @@ use axum::http::{header, Request, StatusCode};
 use rustango::auth::user::User;
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, UpdaterPool as _};
+use rustango::sql::{sqlx, FetcherPool as _, UpdaterPool as _};
 use rustango::tenancy::operator_console::router_with_provisioning;
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::provision_store as store;
@@ -294,15 +294,10 @@ async fn redeem_and_sign_in(
 
 async fn operator_cookie(console: &axum::Router, registry: &rustango::sql::Pool) -> String {
     let username = unique("op");
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::tenancy::password::hash("letmein").unwrap(),
+    );
     op.insert(registry).await.expect("seed operator");
     let login = console
         .clone()

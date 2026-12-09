@@ -486,15 +486,7 @@ async fn an_outside_write_survives_a_500(pool: &Pool) {
 #[cfg(feature = "tenancy")]
 async fn operator(pool: &Pool) -> i64 {
     use rustango::tenancy::Operator;
-    let mut op = Operator {
-        id: rustango::sql::Auto::default(),
-        username: format!("areq-{}", uuid::Uuid::new_v4().simple()),
-        password_hash: "x".into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(format!("areq-{}", uuid::Uuid::new_v4().simple()), "x");
     op.insert(pool).await.unwrap();
     *op.id.get().unwrap()
 }

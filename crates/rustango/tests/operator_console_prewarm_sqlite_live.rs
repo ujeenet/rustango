@@ -15,7 +15,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::Org;
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::sqlx;
 use rustango::tenancy::operator_console::{router, router_with_pools, SessionSecret};
 use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
@@ -59,15 +59,10 @@ async fn boot(edit: bool) -> Booted {
     let registry = pools.registry_pool();
     let username = unique("op");
     let password = "letmein";
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::tenancy::password::hash(password).unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     // Two database-mode tenants with reachable files — pre-warm only

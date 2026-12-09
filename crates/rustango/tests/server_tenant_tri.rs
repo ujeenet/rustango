@@ -703,15 +703,10 @@ struct Console {
 impl Console {
     async fn boot(env: &Env) -> Self {
         use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
-        let mut op = rustango::tenancy::Operator {
-            id: rustango::sql::Auto::default(),
-            username: "op".into(),
-            password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-            active: true,
-            created_at: chrono::Utc::now(),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        let mut op = rustango::tenancy::Operator::new(
+            "op",
+            rustango::tenancy::password::hash("letmein").unwrap(),
+        );
         op.insert(&env.registry).await.expect("seed operator");
         let dir = env.dir("good");
         let app = typed!(env.registry, p => {

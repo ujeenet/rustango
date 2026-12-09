@@ -270,15 +270,10 @@ impl Env {
     }
 
     async fn operator(&self, name: &str) {
-        let mut op = Operator {
-            id: Auto::default(),
-            username: name.to_owned(),
-            password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
-            active: true,
-            created_at: chrono::Utc::now(),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        let mut op = Operator::new(
+            name.to_owned(),
+            rustango::tenancy::password::hash(PASS).unwrap(),
+        );
         op.insert(&self.registry).await.expect("seed operator");
     }
 

@@ -83,6 +83,7 @@ use crate::core::tenant::Org;
         formfield_overrides = "client_secret: password",
     )
 )]
+#[non_exhaustive]
 pub struct SharedSsoProvider {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,
@@ -266,6 +267,53 @@ pub struct SharedSsoProvider {
     #[rustango(help_text = "When the row last changed. Set on every save.")]
     #[rustango(verbose_name = "Updated at")]
     pub updated_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+}
+
+impl SharedSsoProvider {
+    /// An unsaved, enabled provider labelled `slug`; every policy field at
+    /// its column default.
+    #[must_use]
+    pub fn new(
+        slug: impl Into<String>,
+        kind: impl Into<String>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+    ) -> Self {
+        let slug = slug.into();
+        Self {
+            id: crate::sql::Auto::Unset,
+            label: slug.clone(),
+            slug,
+            kind: kind.into(),
+            issuer_url: None,
+            client_id: client_id.into(),
+            client_secret: crate::orm::casts::Cast::new(client_secret.into()),
+            enabled: true,
+            sort_order: 0,
+            scopes: None,
+            allow_email_link: false,
+            allowed_email_domains: None,
+            blocked_email_domains: None,
+            allowed_idp_tenants: None,
+            allowed_hosted_domains: None,
+            required_claims: serde_json::json!({}),
+            signup_mode: None,
+            default_roles: None,
+            role_map: serde_json::json!({}),
+            role_claims: None,
+            sync_roles_on_login: false,
+            username_from: "email_local".into(),
+            username_clash: "suffix".into(),
+            sync_profile: false,
+            allow_email_link_staff: false,
+            sso_only: false,
+            auto_deactivate_after_days: None,
+            session_ttl_secs: None,
+            superuser_session_ttl_secs: None,
+            created_at: crate::sql::Auto::Unset,
+            updated_at: crate::sql::Auto::Unset,
+        }
+    }
 }
 
 inventory::submit! {

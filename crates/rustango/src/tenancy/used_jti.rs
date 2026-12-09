@@ -15,6 +15,7 @@ use crate::sql::{ExistsPool as _, Pool};
     access = "never",
     scope = "registry"
 )]
+#[non_exhaustive]
 pub struct UsedJti {
     #[rustango(primary_key, max_length = 128)]
     #[rustango(help_text = "The spent token id.")]
@@ -24,6 +25,17 @@ pub struct UsedJti {
     #[rustango(help_text = "When the token expires, as unix seconds; the row is pruned after.")]
     #[rustango(verbose_name = "Expires")]
     pub exp: i64,
+}
+
+impl UsedJti {
+    /// A spent `jti` that can be pruned after `exp` (unix seconds).
+    #[must_use]
+    pub fn new(jti: impl Into<String>, exp: i64) -> Self {
+        Self {
+            jti: jti.into(),
+            exp,
+        }
+    }
 }
 
 /// The framework's default spent-token store: [`DbJtiStore`] on `registry`.

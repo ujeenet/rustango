@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::sql::{sqlx, Auto};
+use rustango::sql::sqlx;
 use rustango::tenancy::operator_console::{router, SessionSecret};
 use rustango::tenancy::{Operator, TenantPools};
 use tower::ServiceExt;
@@ -57,15 +57,10 @@ async fn boot() -> Booted {
     let registry = pools.registry_pool();
     let username = unique("op");
     let password = "letmein-please";
-    let mut op = Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        username.clone(),
+        rustango::tenancy::password::hash(password).unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     // `router()` deliberately — the audit page is read-only and must be

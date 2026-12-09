@@ -11,7 +11,7 @@ use base64::Engine as _;
 use rustango::admin::AdminUser;
 use rustango::auth::user::User;
 use rustango::core::tenant::Org;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
+use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::member_auth::{decode, logout, mint_cookie};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::TenantDb;
@@ -598,15 +598,10 @@ impl Tenancy {
     }
 
     async fn operator(&self) -> Operator {
-        let mut op = Operator {
-            id: Auto::default(),
-            username: unique("op"),
-            password_hash: rustango::tenancy::password::hash(OPERATOR_PASSWORD).unwrap(),
-            active: true,
-            created_at: chrono::Utc::now(),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        let mut op = Operator::new(
+            unique("op"),
+            rustango::tenancy::password::hash(OPERATOR_PASSWORD).unwrap(),
+        );
         op.insert(&self.db).await.expect("seed operator");
         op
     }

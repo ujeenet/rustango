@@ -21,6 +21,7 @@ use crate::Model;
     managed = false,
     scope = "registry"
 )]
+#[non_exhaustive]
 pub struct OperatorTotp {
     #[rustango(primary_key)]
     pub operator_id: i64,

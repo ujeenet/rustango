@@ -598,7 +598,7 @@ impl BackendKind {
 /// the hot path, and the events that need to be fast (create, suspend)
 /// are exactly the ones these terms cover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OrgGeneration {
+pub(crate) struct OrgGeneration {
     /// Total rows — moves on create and hard-delete.
     pub count: i64,
     /// Rows with `active = true` — moves on suspend/reactivate, which
@@ -618,7 +618,7 @@ pub struct OrgGeneration {
 ///
 /// # Errors
 /// Driver / query failures.
-pub async fn generation(
+pub(crate) async fn generation(
     registry: &crate::sql::Pool,
 ) -> Result<OrgGeneration, crate::sql::ExecError> {
     use crate::core::aggregates::{count_all, max, sum};
@@ -821,5 +821,108 @@ mod tests {
     #[test]
     fn default_is_postgres() {
         assert_eq!(BackendKind::default(), BackendKind::Postgres);
+    }
+}
+
+/// Moved from an integration test when the fingerprint went crate-private.
+#[cfg(all(test, feature = "sqlite", feature = "tenancy"))]
+mod generation_tests {
+    use super::generation;
+    use crate::sql::{sqlx, Pool};
+
+    async fn registry() -> (Pool, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("reg.db").display());
+        let pool = Pool::connect(&url).await.expect("sqlite");
+        crate::testkit::migrate_framework(&pool)
+            .await
+            .expect("framework tables");
+        (pool, dir)
+    }
+
+    async fn add_org(pool: &Pool, slug: &str, host: &str) {
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::Unset;
+            o.slug = slug.into();
+            o.display_name = slug.into();
+            o.storage_mode = super::StorageMode::Database;
+            o.backend_kind = super::BackendKind::Sqlite;
+            o.database_url = Some("sqlite::memory:".into());
+            o.host_pattern = Some(host.into());
+        });
+        org.insert(pool).await.expect("insert org");
+    }
+
+    /// Suspension is the sharpest staleness risk — `manage drop-tenant`
+    /// soft-deletes with `active = false`, and a suspended tenant must stop
+    /// serving. `active` is a term in the fingerprint precisely so this
+    /// converges across pods on the poll interval rather than the TTL.
+    #[tokio::test]
+    async fn suspending_a_tenant_moves_the_fingerprint() {
+        let (pool, _dir) = registry().await;
+        add_org(&pool, "acme", "acme.app.test").await;
+
+        let before = generation(&pool).await.expect("generation");
+
+        let Pool::Sqlite(sq) = &pool else {
+            unreachable!("sqlite-only test")
+        };
+        sqlx::query("UPDATE rustango_orgs SET active = 0 WHERE slug = 'acme'")
+            .execute(sq)
+            .await
+            .expect("suspend");
+
+        let after = generation(&pool).await.expect("generation");
+
+        assert_eq!(
+            (after.count, after.max_id),
+            (before.count, before.max_id),
+            "precondition: a suspend moves neither count nor max_id — that is \
+             why the active terms exist"
+        );
+        assert_ne!(
+            after, before,
+            "a suspend must move the fingerprint, or other pods keep serving \
+             a tenant that has been shut off"
+        );
+    }
+
+    /// Two opposite toggles in one interval must not cancel: suspend one
+    /// tenant and reactivate another and the *count* of active rows is
+    /// unchanged. `active_id_sum` is what distinguishes which are live.
+    #[tokio::test]
+    async fn compensating_suspends_still_move_the_fingerprint() {
+        let (pool, _dir) = registry().await;
+        add_org(&pool, "aaa", "aaa.app.test").await;
+        add_org(&pool, "bbb", "bbb.app.test").await;
+
+        let Pool::Sqlite(sq) = &pool else {
+            unreachable!("sqlite-only test")
+        };
+        sqlx::query("UPDATE rustango_orgs SET active = 0 WHERE slug = 'bbb'")
+            .execute(sq)
+            .await
+            .expect("suspend bbb");
+
+        let before = generation(&pool).await.expect("generation");
+
+        // The swap: aaa off, bbb on.
+        sqlx::query("UPDATE rustango_orgs SET active = 0 WHERE slug = 'aaa'")
+            .execute(sq)
+            .await
+            .expect("suspend aaa");
+        sqlx::query("UPDATE rustango_orgs SET active = 1 WHERE slug = 'bbb'")
+            .execute(sq)
+            .await
+            .expect("reactivate bbb");
+
+        let after = generation(&pool).await.expect("generation");
+
+        assert_eq!(
+            (after.count, after.active, after.max_id),
+            (before.count, before.active, before.max_id),
+            "precondition: count / active / max_id are all unchanged by the swap"
+        );
+        assert_ne!(after, before, "active_id_sum must catch the swap");
     }
 }

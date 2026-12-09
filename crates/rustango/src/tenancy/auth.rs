@@ -63,6 +63,7 @@ pub use crate::auth::user::User;
     scope = "registry",
     admin(readonly_fields = "created_at")
 )]
+#[non_exhaustive]
 pub struct Operator {
     #[rustango(primary_key)]
     pub id: rustango::sql::Auto<i64>,
@@ -106,6 +107,23 @@ pub struct Operator {
     )]
     #[rustango(verbose_name = "Sessions revoked at")]
     pub sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Operator {
+    /// An unsaved active operator; `password_hash` is a PHC string from
+    /// [`super::password::hash`].
+    #[must_use]
+    pub fn new(username: impl Into<String>, password_hash: impl Into<String>) -> Self {
+        Self {
+            id: crate::sql::Auto::Unset,
+            username: username.into(),
+            password_hash: password_hash.into(),
+            active: true,
+            created_at: chrono::Utc::now(),
+            password_changed_at: None,
+            sessions_revoked_at: None,
+        }
+    }
 }
 
 redacted_debug!(Operator { id, username, active, created_at, password_changed_at, sessions_revoked_at; password_hash });

@@ -46,14 +46,7 @@ fn admin_user_hides_its_hash() {
 #[cfg(feature = "tenancy")]
 #[test]
 fn operator_hides_its_hash() {
-    let op = rustango::tenancy::Operator {
-        id: rustango::sql::Auto::Set(1),
-        username: "root".into(),
-        password_hash: SECRET.into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new("root", SECRET);
+    op.id = rustango::sql::Auto::Set(1);
     assert_hidden("Operator", &format!("{op:?}"));
 }

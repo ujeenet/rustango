@@ -89,10 +89,7 @@ async fn concurrent_refreshes_of_one_token_one_wins(pool: &Pool) {
 
 /// Drop `jti`'s row, as a prune would, so only a cache still knows it.
 async fn forget(pool: &Pool, jti: &str) {
-    let row = UsedJti {
-        jti: jti.to_owned(),
-        exp: 0,
-    };
+    let row = UsedJti::new(jti.to_owned(), 0);
     row.delete(pool).await.expect("delete");
 }
 

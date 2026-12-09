@@ -752,13 +752,7 @@ where
     let mut tx = rustango::sql::transaction_pool(&env.registry)
         .await
         .expect("begin");
-    let mut row = rustango::tenancy::OrgHost {
-        id: rustango::sql::Auto::Unset,
-        org_id: *owner.id.get().unwrap(),
-        hostname: host.to_owned(),
-        enabled: true,
-        created_at: rustango::sql::Auto::Unset,
-    };
+    let mut row = rustango::tenancy::OrgHost::new(*owner.id.get().unwrap(), host.to_owned());
     row.insert_tx(&mut tx).await.expect("held host");
     let create = tokio::spawn(create);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
