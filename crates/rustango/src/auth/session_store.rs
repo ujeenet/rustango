@@ -31,11 +31,12 @@
 //!
 //! let store = SessionStore::new(redis_cache);
 //!
-//! // After successful login:
+//! // After successful login: bind the session to the user, so
+//! // `revoke_all` and `sessions_of` see it. `save` is for anonymous sessions.
 //! let mut session = Session::new();
 //! session.set("user_id", 42);
 //! session.set("csrf_at", chrono::Utc::now().to_rfc3339());
-//! let id = store.save(&session).await?;
+//! let id = store.login("42", &session).await?;
 //! // Set a cookie: format!("rustango_session={id}; HttpOnly; SameSite=Lax")
 //!
 //! // On subsequent requests:
@@ -43,7 +44,7 @@
 //! let user_id: Option<i64> = session.get("user_id");
 //!
 //! // Logout — drops the cache entry, cookie is now meaningless.
-//! store.destroy(&id).await;
+//! store.destroy(&id).await?;
 //! ```
 
 use std::collections::HashMap;

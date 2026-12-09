@@ -435,12 +435,12 @@ mod tenant {
 
     async fn context(org: Org) -> Arc<TenantContext<sqlx::Sqlite>> {
         let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        Arc::new(TenantContext::<sqlx::Sqlite> {
-            pools: Arc::new(TenantPools::new(registry)),
-            resolver: ChainResolver::new().push(Acme(org)),
-            session_secret: SessionSecret::from_bytes(CSRF.as_bytes().to_vec()),
-            operator_secret: SessionSecret::from_bytes(CSRF.as_bytes().to_vec()),
-        })
+        Arc::new(TenantContext::<sqlx::Sqlite>::new(
+            Arc::new(TenantPools::new(registry)),
+            ChainResolver::new().push(Acme(org)),
+            SessionSecret::from_bytes(CSRF.as_bytes().to_vec()),
+            SessionSecret::from_bytes(CSRF.as_bytes().to_vec()),
+        ))
     }
 
     /// A fixed-pool view inside a tenancy app: its signed-in users are the

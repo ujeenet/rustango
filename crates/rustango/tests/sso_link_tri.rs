@@ -7,7 +7,6 @@ use rustango::auth::sso::link::{
     create_link, linked_user, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,
 };
 use rustango::auth::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
-use rustango::auth::User;
 use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
@@ -155,11 +154,9 @@ async fn provider(pool: &Pool, slug: &str, allow_email_link: bool) {
 }
 
 async fn user(pool: &Pool, name: &str, email: &str) -> i64 {
-    let mut u = User {
-        username: name.into(),
-        email: Some(email.into()),
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = name.into();
+    u.email = Some(email.into());
     u.insert(pool).await.expect("insert user");
     u.id.get().copied().unwrap()
 }

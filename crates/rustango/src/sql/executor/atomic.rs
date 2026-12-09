@@ -1026,7 +1026,7 @@ where
 ///
 /// # Errors
 /// As [`atomic`]; settings on MySQL or SQLite are
-/// [`SqlError::OperatorNotSupportedInDialect`](crate::sql::SqlError::OperatorNotSupportedInDialect),
+/// [`SqlError::FeatureNotSupportedInDialect`](crate::sql::SqlError::FeatureNotSupportedInDialect),
 /// and options on a nested block (it cannot change them) [`ExecError::InAtomic`].
 pub async fn atomic_with<F, T>(pool: &Pool, opts: AtomicOptions, f: F) -> Result<T, ExecError>
 where
@@ -1295,8 +1295,8 @@ async fn begin_block(
 /// The one statement setting `n` settings, or the dialect's refusal.
 fn settings_sql(pool: &Pool, n: usize) -> Result<String, ExecError> {
     pool.dialect().set_tx_settings_sql(n).ok_or_else(|| {
-        ExecError::Sql(crate::sql::SqlError::OperatorNotSupportedInDialect {
-            op: "set_config",
+        ExecError::Sql(crate::sql::SqlError::FeatureNotSupportedInDialect {
+            feature: "set_config",
             dialect: pool.dialect().name(),
         })
     })

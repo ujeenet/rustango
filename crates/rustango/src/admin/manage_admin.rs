@@ -20,7 +20,7 @@ use std::io::Write;
 use crate::core::Model;
 use crate::manage_interactive::{self, parse, Parsed, Spec};
 use crate::migrate::MigrateError;
-use crate::sql::{Auto, Pool};
+use crate::sql::Pool;
 
 use super::user::AdminUser;
 
@@ -143,17 +143,8 @@ pub async fn create_admin_cmd<W: Write + Send>(
     let hash = crate::auth::passwords::hash_async(&plain)
         .await
         .map_err(|e| MigrateError::Validation(format!("password hash failed: {e}")))?;
-    let mut user = AdminUser {
-        id: Auto::Unset,
-        username: username.clone(),
-        password_hash: hash,
-        #[cfg(feature = "admin-sso")]
-        email: None,
-        is_superuser,
-        active: true,
-        created_at: chrono::Utc::now(),
-        sessions_revoked_at: None,
-    };
+    let mut user = AdminUser::new(username.clone(), hash);
+    user.is_superuser = is_superuser;
     user.save(pool)
         .await
         .map_err(|e| MigrateError::Validation(format!("insert failed: {e}")))?;
@@ -443,13 +434,13 @@ async fn store_password(
 async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<(), MigrateError> {
     use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
     crate::orm::audit::ensure_table(pool).await?;
-    let entry = PendingEntry {
-        entity_table: AdminUser::SCHEMA.table,
-        entity_pk: admin_id(user)?.to_string(),
-        operation: AuditOp::Action,
-        source: AuditSource::Custom("cli".into()),
-        changes: serde_json::json!({ "action": action }),
-    };
+    let entry = PendingEntry::new(
+        AdminUser::SCHEMA.table,
+        admin_id(user)?.to_string(),
+        AuditOp::Action,
+        AuditSource::Custom("cli".into()),
+        serde_json::json!({ "action": action }),
+    );
     crate::orm::audit::emit_one(pool, &entry).await?;
     Ok(())
 }

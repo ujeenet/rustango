@@ -335,46 +335,25 @@ pub fn org_with(f: impl FnOnce(&mut crate::core::tenant::Org)) -> crate::core::t
     org
 }
 
-/// A fully-populated tenant [`User`](crate::auth::User) with valid
-/// defaults, for struct-update construction. `password_hash` is empty —
-/// set it (or use [`crate::auth::User`]'s own helpers) when the test
-/// authenticates.
+/// A tenant [`User`](crate::auth::User) named `alice` with valid defaults;
+/// set the fields a test needs on it. `password_hash` is empty — set it
+/// when the test authenticates.
 #[cfg(feature = "tenancy")]
 #[must_use]
 pub fn user() -> crate::auth::User {
-    crate::auth::User {
-        id: crate::sql::Auto::Unset,
-        username: "alice".into(),
-        password_hash: String::new(),
-        #[cfg(feature = "sso")]
-        email: None,
-        is_superuser: false,
-        active: true,
-        created_at: chrono::Utc::now(),
-        data: serde_json::json!({}),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    }
+    crate::auth::User::new("alice", "")
 }
 
-/// A fully-populated [`AdminUser`](crate::admin::AdminUser) with valid
-/// defaults, for struct-update construction. `password_hash` is empty;
+/// A superuser [`AdminUser`](crate::admin::AdminUser) named `admin`; set
+/// the fields a test needs on it. `password_hash` is empty;
 /// use [`crate::admin::AdminUser::new_with_password`] when a real hash
 /// is needed.
 #[cfg(feature = "admin")]
 #[must_use]
 pub fn admin_user() -> crate::admin::AdminUser {
-    crate::admin::AdminUser {
-        id: crate::sql::Auto::Unset,
-        username: "admin".into(),
-        password_hash: String::new(),
-        #[cfg(feature = "admin-sso")]
-        email: None,
-        is_superuser: true,
-        active: true,
-        created_at: chrono::Utc::now(),
-        sessions_revoked_at: None,
-    }
+    let mut user = crate::admin::AdminUser::new("admin", "");
+    user.is_superuser = true;
+    user
 }
 
 /// `router` behind a CSP with no `'unsafe-inline'`: scripts and styles

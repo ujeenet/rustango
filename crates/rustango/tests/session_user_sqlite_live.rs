@@ -84,16 +84,16 @@ async fn session_user_anon_path_returns_none_on_sqlite() {
 
     let resolver = ChainResolver::new().push(FixedResolver(fake_sqlite_org()));
 
-    let ctx = Arc::new(TenantContext {
+    let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_tenant_session_secret_32by!".to_vec(),
         ),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_oper_session_secret____32b!".to_vec(),
         ),
-    });
+    ));
 
     let app: Router = Router::new()
         .route("/whoami", get(whoami))
@@ -136,10 +136,8 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
         .await
         .expect("users table");
-    let mut user = rustango::auth::User {
-        password_hash: rustango::auth::passwords::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
 
@@ -151,14 +149,14 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
         .expect("registry pool");
     let mut org = fake_sqlite_org();
     org.database_url = Some(url.into());
-    let ctx = Arc::new(TenantContext {
-        pools: Arc::new(TenantPools::<sqlx::Sqlite>::new(registry)),
-        resolver: ChainResolver::new().push(FixedResolver(org)),
-        session_secret: secret.clone(),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+    let ctx = Arc::new(TenantContext::new(
+        Arc::new(TenantPools::<sqlx::Sqlite>::new(registry)),
+        ChainResolver::new().push(FixedResolver(org)),
+        secret.clone(),
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_oper_session_secret____32b!".to_vec(),
         ),
-    });
+    ));
     let app: Router = Router::new()
         .route("/whoami", get(whoami))
         .layer(axum::middleware::from_fn(
@@ -231,12 +229,12 @@ where
     H: axum::handler::Handler<T, ()>,
     T: 'static,
 {
-    let ctx = Arc::new(TenantContext {
-        pools: Arc::new(TenantPools::<sqlx::Sqlite>::new(registry)),
-        resolver: ChainResolver::new().push(FixedResolver(org)),
+    let ctx = Arc::new(TenantContext::new(
+        Arc::new(TenantPools::<sqlx::Sqlite>::new(registry)),
+        ChainResolver::new().push(FixedResolver(org)),
         session_secret,
         operator_secret,
-    });
+    ));
     Router::new()
         .route("/whoami", get(handler))
         .layer(axum::middleware::from_fn(
@@ -334,10 +332,8 @@ async fn current_member_ends_on_a_same_second_password_change() {
     rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
         .await
         .expect("users table");
-    let mut user = rustango::auth::User {
-        password_hash: rustango::auth::passwords::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&tenant).await.expect("seed user");
 
     let secret = rustango::tenancy::session::SessionSecret::from_bytes(
@@ -544,16 +540,16 @@ async fn session_user_malformed_cookie_returns_none_on_sqlite() {
 
     let resolver = ChainResolver::new().push(FixedResolver(fake_sqlite_org()));
 
-    let ctx = Arc::new(TenantContext {
+    let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_tenant_session_secret_32by!".to_vec(),
         ),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_oper_session_secret____32b!".to_vec(),
         ),
-    });
+    ));
 
     let app: Router = Router::new()
         .route("/whoami", get(whoami))

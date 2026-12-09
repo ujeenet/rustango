@@ -66,12 +66,10 @@ fn parts(user: &str, pass: &str) -> Parts {
 }
 
 async fn seed(pool: &Pool, name: &str, email: Option<&str>) -> User {
-    let mut u = User {
-        username: name.to_owned(),
-        password_hash: rustango::auth::passwords::hash(PASS).unwrap(),
-        email: email.map(str::to_owned),
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = name.to_owned();
+    u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+    u.email = email.map(str::to_owned);
     u.insert(pool).await.expect("seed user");
     u
 }
@@ -168,22 +166,18 @@ async fn gaps_count_missing_and_shared_emails(pool: &Pool) {
     let name = unique(pool, "gap");
     seed(pool, &name, None).await;
     // Email is unique, so a blank left by an earlier run blocks this one.
-    let mut spaces = User {
-        username: format!("{name}s"),
-        email: Some("   ".to_owned()),
-        ..rustango::testkit::user()
-    };
+    let mut spaces = rustango::testkit::user();
+    spaces.username = format!("{name}s");
+    spaces.email = Some("   ".to_owned());
     let blank_saved = usize::from(spaces.insert(pool).await.is_ok());
     let shared = format!("{name}@example.test");
     seed(pool, &format!("{name}a"), Some(&shared)).await;
     // Spaces around it: the same address to sign-in, a new value to the index.
     seed(pool, &format!("{name}p"), Some(&format!("  {shared} "))).await;
     // MySQL's unique index ignores case, so the second one cannot exist there.
-    let mut twin = User {
-        username: format!("{name}b"),
-        email: Some(shared.to_uppercase()),
-        ..rustango::testkit::user()
-    };
+    let mut twin = rustango::testkit::user();
+    twin.username = format!("{name}b");
+    twin.email = Some(shared.to_uppercase());
     let twin_saved = twin.insert(pool).await.is_ok();
 
     let gaps = rustango::tenancy::email_gaps(pool).await.unwrap();

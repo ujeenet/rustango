@@ -78,12 +78,7 @@ async fn make_user(pool: &sqlx::PgPool, username_prefix: &str) -> UserId {
         "{username_prefix}_{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
     );
-    let mut user = User {
-        username,
-        password_hash: "test-hash".to_owned(),
-        // The rest from testkit, so a feature-gated field cannot break the literal.
-        ..rustango::testkit::user()
-    };
+    let mut user = User::new(username, "test-hash");
     user.insert(&pool.clone().into()).await.unwrap();
     user.user_id().expect("PK assigned by RETURNING")
 }

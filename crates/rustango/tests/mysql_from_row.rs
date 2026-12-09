@@ -229,13 +229,13 @@ fn audit_ensure_table_pool_and_emit_one_pool_are_callable() {
     // batch 16 — bi-dialect audit primitives. Compile-time probe;
     // execution would dial the pool and write to rustango_audit_log.
     fn _probe(pool: &rustango::sql::Pool) {
-        let entry = rustango::orm::audit::PendingEntry {
-            entity_table: "users",
-            entity_pk: "1".into(),
-            operation: rustango::orm::audit::AuditOp::Update,
-            source: rustango::orm::audit::AuditSource::System,
-            changes: serde_json::json!({}),
-        };
+        let entry = rustango::orm::audit::PendingEntry::new(
+            "users",
+            "1".into(),
+            rustango::orm::audit::AuditOp::Update,
+            rustango::orm::audit::AuditSource::System,
+            serde_json::json!({}),
+        );
         let _fut = rustango::orm::audit::ensure_table(pool);
         let _fut = rustango::orm::audit::emit_one(pool, &entry);
     }
@@ -381,13 +381,13 @@ fn audit_save_one_with_audit_pool_is_callable() {
             )],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(1))),
         );
-        let entry = rustango::orm::audit::PendingEntry {
-            entity_table: "mysql_from_row_audited",
-            entity_pk: "1".into(),
-            operation: rustango::orm::audit::AuditOp::Update,
-            source: rustango::orm::audit::AuditSource::System,
-            changes: serde_json::json!({}),
-        };
+        let entry = rustango::orm::audit::PendingEntry::new(
+            "mysql_from_row_audited",
+            "1".into(),
+            rustango::orm::audit::AuditOp::Update,
+            rustango::orm::audit::AuditSource::System,
+            serde_json::json!({}),
+        );
         let _fut = rustango::orm::audit::save_one_with_audit(pool, &q, &entry);
     }
 }
@@ -400,13 +400,13 @@ fn audit_delete_one_with_audit_pool_is_callable() {
             <AuditedRecord as Model>::SCHEMA,
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(1))),
         );
-        let entry = rustango::orm::audit::PendingEntry {
-            entity_table: "mysql_from_row_audited",
-            entity_pk: "1".into(),
-            operation: rustango::orm::audit::AuditOp::Delete,
-            source: rustango::orm::audit::AuditSource::System,
-            changes: serde_json::json!({}),
-        };
+        let entry = rustango::orm::audit::PendingEntry::new(
+            "mysql_from_row_audited",
+            "1".into(),
+            rustango::orm::audit::AuditOp::Delete,
+            rustango::orm::audit::AuditSource::System,
+            serde_json::json!({}),
+        );
         let _fut = rustango::orm::audit::delete_one_with_audit(pool, &q, &entry);
     }
 }

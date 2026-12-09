@@ -1410,15 +1410,24 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     impl crate::auth::jti_store::JtiStore for FailingStore {
-        fn is_used<'a>(&'a self, _: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
-            Box::pin(async { false })
+        fn is_used<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
+            Box::pin(async { Ok(false) })
         }
         fn mark_used<'a>(
             &'a self,
             _: &'a str,
             _: i64,
-        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
-            Box::pin(async { false })
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
+            Box::pin(async { Err(crate::auth::jti_store::JtiStoreError::new("write failed")) })
         }
     }
 
@@ -1465,16 +1474,30 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     impl crate::auth::jti_store::JtiStore for TtlStore {
-        fn is_used<'a>(&'a self, k: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
-            Box::pin(async move { self.0.lock().unwrap().contains(k) })
+        fn is_used<'a>(
+            &'a self,
+            k: &'a str,
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
+            Box::pin(async move { Ok(self.0.lock().unwrap().contains(k)) })
         }
         fn mark_used<'a>(
             &'a self,
             k: &'a str,
             exp: i64,
-        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
             Box::pin(async move {
-                exp > chrono::Utc::now().timestamp() && self.0.lock().unwrap().insert(k.to_owned())
+                if exp <= chrono::Utc::now().timestamp() {
+                    return Err(crate::auth::jti_store::JtiStoreError::new(
+                        "TTL must be positive",
+                    ));
+                }
+                Ok(self.0.lock().unwrap().insert(k.to_owned()))
             })
         }
     }
@@ -1511,18 +1534,22 @@ mod tests {
     /// handlers, rather than being dropped on the floor (#1190).
     #[tokio::test]
     async fn a_custom_jti_store_is_installed() {
-        use crate::auth::jti_store::{JtiFuture, JtiStore};
+        use crate::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};
 
         #[derive(Default)]
         struct MarkerStore(std::sync::atomic::AtomicUsize);
         impl JtiStore for MarkerStore {
-            fn is_used<'a>(&'a self, _jti: &'a str) -> JtiFuture<'a, bool> {
+            fn is_used<'a>(&'a self, _jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Box::pin(async { false })
+                Box::pin(async { Ok(false) })
             }
-            fn mark_used<'a>(&'a self, _jti: &'a str, _exp_unix: i64) -> JtiFuture<'a, bool> {
+            fn mark_used<'a>(
+                &'a self,
+                _jti: &'a str,
+                _exp_unix: i64,
+            ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Box::pin(async { true })
+                Box::pin(async { Ok(true) })
             }
         }
 

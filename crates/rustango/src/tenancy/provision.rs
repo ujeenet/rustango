@@ -2409,11 +2409,10 @@ async fn collation_for(
 /// `e`, with what the rollback did added. A cause that is not
 /// operator-facing is logged and replaced, so the leftovers always show.
 pub(super) fn with_undone(e: TenancyError, undone: &RolledBack) -> TenancyError {
-    match e {
-        TenancyError::Validation(m) => {
-            TenancyError::Validation(format!("{m} So {}.", undone.describe()))
-        }
-        other => {
+    match e.refusal() {
+        Some(m) => TenancyError::Validation(format!("{m} So {}.", undone.describe())),
+        None => {
+            let other = e;
             tracing::error!(target: "rustango::tenancy::provision", error = %other, "provisioning on a saved server failed");
             TenancyError::Validation(format!(
                 "provisioning failed (the cause is in the server log), so {}.",

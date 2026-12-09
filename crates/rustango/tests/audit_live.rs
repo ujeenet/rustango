@@ -94,13 +94,13 @@ async fn emit_one_persists_a_pending_entry() {
     };
     reset(&pool).await;
 
-    let entry = PendingEntry {
-        entity_table: "post",
-        entity_pk: "42".into(),
-        operation: AuditOp::Create,
-        source: AuditSource::User { id: "alice".into() },
-        changes: json!({ "title": "first", "body": "hello" }),
-    };
+    let entry = PendingEntry::new(
+        "post",
+        "42".into(),
+        AuditOp::Create,
+        AuditSource::User { id: "alice".into() },
+        json!({ "title": "first", "body": "hello" }),
+    );
     audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
 
     let rows = audit::fetch_for_entity(&pool.clone().into(), "post", "42")
@@ -124,12 +124,14 @@ async fn emit_many_batches_multiple_entries_in_one_statement() {
     reset(&pool).await;
 
     let entries: Vec<PendingEntry> = (1..=3)
-        .map(|i| PendingEntry {
-            entity_table: "post",
-            entity_pk: i.to_string(),
-            operation: AuditOp::Create,
-            source: AuditSource::System,
-            changes: json!({ "title": format!("p{i}") }),
+        .map(|i| {
+            PendingEntry::new(
+                "post",
+                i.to_string(),
+                AuditOp::Create,
+                AuditSource::System,
+                json!({ "title": format!("p{i}") }),
+            )
         })
         .collect();
     audit::emit_many(&pool.clone().into(), &entries)
@@ -174,13 +176,7 @@ async fn fetch_for_entity_orders_newest_first() {
     reset(&pool).await;
 
     for op in [AuditOp::Create, AuditOp::Update, AuditOp::SoftDelete] {
-        let entry = PendingEntry {
-            entity_table: "post",
-            entity_pk: "9".into(),
-            operation: op,
-            source: AuditSource::System,
-            changes: json!({}),
-        };
+        let entry = PendingEntry::new("post", "9".into(), op, AuditSource::System, json!({}));
         audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
         // Tiny gap so occurred_at advances measurably across rows.
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -573,13 +569,13 @@ async fn cleanup_older_than_zero_clears_table() {
     };
     reset(&pool).await;
     for pk in ["1", "2"] {
-        let entry = PendingEntry {
-            entity_table: "demo",
-            entity_pk: pk.into(),
-            operation: AuditOp::Create,
-            source: AuditSource::System,
-            changes: json!({}),
-        };
+        let entry = PendingEntry::new(
+            "demo",
+            pk.into(),
+            AuditOp::Create,
+            AuditSource::System,
+            json!({}),
+        );
         audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
     }
     let removed = audit::cleanup_older_than(&pool.clone().into(), 0)
@@ -602,13 +598,13 @@ async fn cleanup_older_than_negative_treated_as_zero() {
         return;
     };
     reset(&pool).await;
-    let entry = PendingEntry {
-        entity_table: "demo",
-        entity_pk: "1".into(),
-        operation: AuditOp::Create,
-        source: AuditSource::System,
-        changes: json!({}),
-    };
+    let entry = PendingEntry::new(
+        "demo",
+        "1".into(),
+        AuditOp::Create,
+        AuditSource::System,
+        json!({}),
+    );
     audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
     let removed = audit::cleanup_older_than(&pool.clone().into(), -42)
         .await
@@ -685,13 +681,13 @@ async fn cleanup_keep_last_n_zero_clears_table() {
     };
     reset(&pool).await;
     for pk in ["1", "2", "3"] {
-        let entry = PendingEntry {
-            entity_table: "demo",
-            entity_pk: pk.into(),
-            operation: AuditOp::Create,
-            source: AuditSource::System,
-            changes: json!({}),
-        };
+        let entry = PendingEntry::new(
+            "demo",
+            pk.into(),
+            AuditOp::Create,
+            AuditSource::System,
+            json!({}),
+        );
         audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
     }
     let removed = audit::cleanup_keep_last_n(&pool.clone().into(), 0)
@@ -805,13 +801,13 @@ async fn cleanup_older_than_huge_days_keeps_rows() {
         return;
     };
     reset(&pool).await;
-    let entry = PendingEntry {
-        entity_table: "post",
-        entity_pk: "1".into(),
-        operation: AuditOp::Create,
-        source: AuditSource::System,
-        changes: json!({}),
-    };
+    let entry = PendingEntry::new(
+        "post",
+        "1".into(),
+        AuditOp::Create,
+        AuditSource::System,
+        json!({}),
+    );
     audit::emit_one(&pool.clone().into(), &entry).await.unwrap();
     let any = rustango::sql::Pool::Postgres(pool.clone());
     for days in [1_000_000, 200_000_000, i64::MAX] {

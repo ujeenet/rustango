@@ -105,12 +105,10 @@ fn org(slug: &str, name: &str) -> Org {
 }
 
 async fn seed_member(pool: &Pool, username: &str, active: bool) -> i64 {
-    let mut u = rustango::auth::User {
-        username: username.into(),
-        password_hash: rustango::auth::passwords::hash("irrelevant").expect("hash"),
-        active,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = username.into();
+    u.password_hash = rustango::auth::passwords::hash("irrelevant").expect("hash");
+    u.active = active;
     u.insert(pool).await.expect("seed user");
     u.id.get().copied().expect("user id")
 }
@@ -154,12 +152,12 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
     rustango::testkit::create_tables_for::<rustango::tenancy::UsedJti>(&registry.clone().into())
         .await
         .expect("used jti table");
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: Arc::new(TenantPools::new(registry)),
-        resolver: ChainResolver::new().push(FixedResolver(org(slug, name))),
-        session_secret: SessionSecret::from_bytes(SECRET.to_vec()),
-        operator_secret: SessionSecret::from_bytes(SECRET.to_vec()),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        Arc::new(TenantPools::new(registry)),
+        ChainResolver::new().push(FixedResolver(org(slug, name))),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+    ));
 
     // One instance for both, so a logout revokes for the middleware too.
     let auth = auth();

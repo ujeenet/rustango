@@ -34,13 +34,13 @@ async fn pool() -> Pool {
 }
 
 fn entry(table: &'static str, pk: &str, op: AuditOp, changes: serde_json::Value) -> PendingEntry {
-    PendingEntry {
-        entity_table: table,
-        entity_pk: pk.to_owned(),
-        operation: op,
-        source: AuditSource::Custom("test".into()),
+    PendingEntry::new(
+        table,
+        pk.to_owned(),
+        op,
+        AuditSource::Custom("test".into()),
         changes,
-    }
+    )
 }
 
 #[tokio::test]

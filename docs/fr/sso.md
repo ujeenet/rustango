@@ -264,12 +264,9 @@ inchangés. Depuis la 0.58, `rustango_sso_providers` a une colonne
 `allow_email_link` et il existe une table `rustango_sso_links` ;
 `makemigrations` émet les deux.
 
-L'email que compare la liaison optionnelle par email est la colonne `email`. Sur le
-modèle `User` du tenant, elle est conditionnée à la fonctionnalité
-**`sso`** (déplacée hors de `admin-sso` en 0.49, pour que les builds
-membre-SSO-seul obtiennent quand même la colonne) ; le `AdminUser.email`
-nu reste derrière `admin-sso`. Activer ou désactiver la fonctionnalité
-émet une migration `AddColumn` / `DropColumn` pour cette colonne.
+L'email que compare la liaison optionnelle par email est la colonne `email` du
+`User` du tenant et du `AdminUser` nu. Depuis 0.95 les deux l'ont dans chaque
+build : activer ou désactiver `sso` ou `admin-sso` ne change jamais le schéma.
 
 ## Comment ça fonctionne
 

@@ -116,10 +116,10 @@ pub(crate) fn save_partial_methods(
                     ::core::option::Option::None => {
                         return ::core::result::Result::Err(
                             #root::__rt::sql::ExecError::Query(
-                                #root::__rt::core::QueryError::UnknownField {
-                                    model: _schema.name,
-                                    field: (*f).to_owned(),
-                                }
+                                #root::__rt::core::QueryError::__unknown_field(
+                                    _schema.name,
+                                    (*f).to_owned(),
+                                )
                             )
                         );
                     }
@@ -532,10 +532,10 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
             let conflict_clause = if fields.upsert_update_columns.is_empty() {
                 quote!(#root::__rt::core::ConflictClause::DoNothing)
             } else {
-                quote!(#root::__rt::core::ConflictClause::DoUpdate {
-                    target: ::std::vec![ #( #upsert_target_lits ),* ],
-                    update_columns: ::std::vec![ #( #upsert_cols ),* ],
-                })
+                quote!(#root::__rt::core::ConflictClause::do_update(
+                    ::std::vec![ #( #upsert_target_lits ),* ],
+                    ::std::vec![ #( #upsert_cols ),* ],
+                ))
             };
             let unit_ret = quote!(::core::result::Result<(), #root::__rt::sql::ExecError>);
             let unit_keep = quote!(_saved.is_ok());

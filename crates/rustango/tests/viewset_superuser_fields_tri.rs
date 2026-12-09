@@ -126,11 +126,9 @@ async fn by_name(pool: &Pool, username: &str) -> User {
 }
 
 async fn seed(pool: &Pool) -> (i64, String) {
-    let mut u = User {
-        username: unique("vsu"),
-        password_hash: "old-hash".into(),
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = unique("vsu");
+    u.password_hash = "old-hash".into();
     u.insert(pool).await.expect("seed");
     (*u.id.get().expect("pk"), u.username)
 }

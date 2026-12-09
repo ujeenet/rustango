@@ -494,10 +494,10 @@ pub(crate) fn emit_bulk_update(cx: &ModelCtx) -> TokenStream2 {
                             #pk_col => {
                                 return ::core::result::Result::Err(
                                     ::core::convert::Into::into(
-                                        #root::__rt::core::QueryError::BulkUpdatePrimaryKey {
-                                            model: _model_name,
-                                            field: ::std::string::ToString::to_string(_f),
-                                        }
+                                        #root::__rt::core::QueryError::__bulk_update_primary_key(
+                                            _model_name,
+                                            ::std::string::ToString::to_string(_f),
+                                        )
                                     )
                                 );
                             }
@@ -505,10 +505,10 @@ pub(crate) fn emit_bulk_update(cx: &ModelCtx) -> TokenStream2 {
                             _ => {
                                 return ::core::result::Result::Err(
                                     ::core::convert::Into::into(
-                                        #root::__rt::core::QueryError::UnknownField {
-                                            model: _model_name,
-                                            field: ::std::string::ToString::to_string(_f),
-                                        }
+                                        #root::__rt::core::QueryError::__unknown_field(
+                                            _model_name,
+                                            ::std::string::ToString::to_string(_f),
+                                        )
                                     )
                                 );
                             }

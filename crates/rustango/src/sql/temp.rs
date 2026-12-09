@@ -451,8 +451,8 @@ fn temp_table_ddl(
     use crate::migrate::v2::state::Backend;
     let b = Backend::of(d.kind());
     let unsupported = |op| {
-        ExecError::Sql(crate::sql::SqlError::OperatorNotSupportedInDialect {
-            op,
+        ExecError::Sql(crate::sql::SqlError::FeatureNotSupportedInDialect {
+            feature: op,
             dialect: d.name(),
         })
     };

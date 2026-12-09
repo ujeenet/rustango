@@ -171,11 +171,8 @@ async fn target_with<DB: TenantDb>(
         {
             let pg = (pools as &dyn std::any::Any)
                 .downcast_ref::<TenantPools<sqlx::Postgres>>()
-                .ok_or_else(|| {
-                    TenancyError::Validation(format!(
-                        "org `{}` is schema-mode but the registry is not Postgres",
-                        org.slug
-                    ))
+                .ok_or_else(|| TenancyError::SchemaModeUnsupported {
+                    slug: org.slug.clone(),
                 })?;
             let schema = org.effective_schema().to_owned();
             refuse_engine_schema(&org.slug, &schema)?;
@@ -212,10 +209,9 @@ async fn target_with<DB: TenantDb>(
             }));
         }
         #[cfg(not(feature = "postgres"))]
-        return Err(TenancyError::Validation(format!(
-            "org `{}` is schema-mode, which needs Postgres",
-            org.slug
-        )));
+        return Err(TenancyError::SchemaModeUnsupported {
+            slug: org.slug.clone(),
+        });
     }
     let _ = (registry_url, setup);
     if let Some(m) = migrator {
@@ -484,9 +480,8 @@ impl FleetReport {
     /// A shutdown stopped the run: the process exits non-zero (6.11).
     pub(crate) fn stop_error(&self) -> Option<TenancyError> {
         self.shutdown.then(|| {
-            TenancyError::Validation(format!(
-                "{}: a shutdown signal stopped the fleet run",
-                run::STOPPED
+            TenancyError::Migrate(crate::migrate::MigrateError::Stopped(
+                "a shutdown signal stopped the fleet run".to_owned(),
             ))
         })
     }
@@ -532,8 +527,11 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
 ) -> Result<FleetReport, TenancyError> {
     let registry = pools.registry_pool();
     let lock = run::LockWait::new(fo.stop.as_deref());
-    let stopped =
-        || TenancyError::Validation(format!("{}: {}", run::STOPPED, run::STOPPED_WAITING));
+    let stopped = || {
+        TenancyError::Migrate(crate::migrate::MigrateError::Stopped(
+            run::STOPPED_WAITING.to_owned(),
+        ))
+    };
     let locked = run::fleet_locked(&registry, || async {
         if lock.took_lock() {
             return Ok(Err(stopped()));

@@ -922,11 +922,11 @@ mod webhook {
         let template = format!("sqlite://{}/{{slug}}.db?mode=rwc", env.tmp.path().display());
         router(
             "/hooks/provision",
-            WebhookState {
-                config: WebhookConfig::new(HOOK_SECRET.to_vec(), "")
+            WebhookState::new(
+                WebhookConfig::new(HOOK_SECRET.to_vec(), "")
                     .with_url_policy(UrlPolicy::Template(template)),
-                provisioner: provisioner.erased(),
-            },
+                provisioner.erased(),
+            ),
         )
     }
 

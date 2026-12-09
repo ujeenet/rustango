@@ -1385,7 +1385,7 @@ Tenants. Das macht ihn zu einem Admin des Tenants (voller Schreibzugriff im
 Tenant-Admin), gewährt aber nie Zugang zur tenant-übergreifenden
 Operator-Konsole.
 
-`--email <e>` speichert die E-Mail des Benutzers (braucht das Feature `sso`).
+`--email <e>` speichert die E-Mail des Benutzers.
 Mit `[auth] login_field = "email"` melden sich Benutzer damit an, also geben
 Sie jedem Benutzer eine; der Befehl nennt das Feld, mit dem sich der Benutzer
 anmeldet.

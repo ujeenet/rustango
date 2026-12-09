@@ -284,15 +284,15 @@ dem ein widerrufener `jti` woanders noch akzeptiert wird. Beide Methoden geben
 dyn-kompatibel):
 
 ```rust
-use rustango::auth::jti_store::{JtiFuture, JtiStore};
+use rustango::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};
 
 impl JtiStore for PgJtiStore {
-    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
-        Box::pin(async move { self.lookup(jti).await })
+    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+        Box::pin(async move { self.lookup(jti).await.map_err(JtiStoreError::new) })
     }
 
-    fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {
-        Box::pin(async move { self.insert_if_absent(jti, exp_unix).await })
+    fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+        Box::pin(async move { self.insert_if_absent(jti, exp_unix).await.map_err(JtiStoreError::new) })
     }
 }
 ```

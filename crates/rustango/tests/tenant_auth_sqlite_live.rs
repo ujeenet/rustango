@@ -32,12 +32,10 @@ async fn seed_user(pool: &Pool, username: &str, plaintext_password: &str, active
     // Insert through the model (sets created_at etc. from the struct)
     // rather than a raw INSERT that leaned on hand-written column
     // defaults.
-    let mut u = rustango::auth::User {
-        username: username.into(),
-        password_hash: hash,
-        active,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = username.into();
+    u.password_hash = hash;
+    u.active = active;
     u.insert(pool).await.expect("seed user");
 }
 

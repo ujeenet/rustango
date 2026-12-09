@@ -77,6 +77,7 @@ impl OrgHost {
 
 /// A hostname a tenant answers on, from either source.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct TenantHost {
     pub hostname: String,
     /// True for `Org.host_pattern`. The caller uses this to refuse a

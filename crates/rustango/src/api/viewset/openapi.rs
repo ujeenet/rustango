@@ -124,7 +124,7 @@ impl ViewSet {
         // -------- create (POST)
         if !self.read_only {
             // The schemas stay one row, so clients built from the spec keep
-            // working; the bulk array form is described in prose until 0.62.0.
+            // working; the bulk array form is described in prose.
             let one = self.request_schema(Body::Create);
             let body = RequestBody::json(one.clone())
                 .and_content("application/x-www-form-urlencoded", one);

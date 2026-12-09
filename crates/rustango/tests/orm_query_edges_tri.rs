@@ -272,7 +272,7 @@ async fn ad_hoc_alias_clashing_a_relation_filter(pool: &Pool) {
         ))
         .compile();
     assert!(
-        matches!(compiled, Err(QueryError::DuplicateJoinAlias { ref alias }) if alias == "country"),
+        matches!(compiled, Err(QueryError::DuplicateJoinAlias { ref alias, .. }) if alias == "country"),
         "{compiled:?}"
     );
 }

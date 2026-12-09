@@ -201,13 +201,26 @@ impl WebhookConfig {
 
 /// Everything the endpoint needs, as axum state.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct WebhookState {
     pub config: WebhookConfig,
     pub provisioner: Arc<dyn TenantProvisioner>,
 }
 
+impl WebhookState {
+    /// The endpoint's state: its config and the provisioner it calls.
+    #[must_use]
+    pub fn new(config: WebhookConfig, provisioner: Arc<dyn TenantProvisioner>) -> Self {
+        Self {
+            config,
+            provisioner,
+        }
+    }
+}
+
 /// The payload a caller signs and sends.
 #[derive(serde::Deserialize)]
+#[non_exhaustive]
 pub struct ProvisionPayload {
     /// Idempotency key. Every provider retries; this is what makes two
     /// deliveries of one event produce one tenant.

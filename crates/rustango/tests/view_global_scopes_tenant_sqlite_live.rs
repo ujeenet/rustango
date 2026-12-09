@@ -157,12 +157,12 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
     let registry = sqlx::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry");
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: Arc::new(TenantPools::new(registry)),
-        resolver: ChainResolver::new().push(FixedResolver(org)),
-        session_secret: SessionSecret::from_bytes(SECRET.to_vec()),
-        operator_secret: SessionSecret::from_bytes(SECRET.to_vec()),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        Arc::new(TenantPools::new(registry)),
+        ChainResolver::new().push(FixedResolver(org)),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+    ));
 
     let mut t = Tera::default();
     t.add_raw_templates(vec![

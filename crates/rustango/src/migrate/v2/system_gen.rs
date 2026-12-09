@@ -71,7 +71,8 @@ pub(super) fn app_id(table: &str) -> Option<&'static str> {
     APP_IDS.iter().find(|(t, _)| *t == table).map(|(_, a)| *a)
 }
 
-/// Columns a feature adds to a framework table: `(table, column, app)`.
+/// Columns shipped in an app of their own: `(table, column, app)`. Once
+/// feature-gated; the apps stay, as deployed ledgers hold their ids.
 const GATED_COLUMNS: &[(&str, &str, &str)] = &[
     ("rustango_admin_users", "email", "rustango_admin_sso"),
     ("rustango_users", "email", "rustango_sso"),

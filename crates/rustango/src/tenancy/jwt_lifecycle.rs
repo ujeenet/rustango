@@ -46,7 +46,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 
-use crate::auth::jti_store::{JtiFuture, JtiStore};
+use crate::auth::jti_store::{or_closed, JtiFuture, JtiStore, JtiStoreError};
 
 /// One issued access+refresh pair. `Debug` hides both.
 #[derive(Clone)]
@@ -247,7 +247,7 @@ impl CustomClaims {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sqlite"))]
     pub(crate) fn into_map(self) -> serde_json::Map<String, serde_json::Value> {
         self.0
     }
@@ -369,7 +369,7 @@ impl Revocations {
 struct Unbound;
 
 impl Unbound {
-    fn refuse<'a>(answer: bool) -> JtiFuture<'a, bool> {
+    fn refuse<'a>() -> JtiFuture<'a, Result<bool, JtiStoreError>> {
         static WARNED: std::sync::Once = std::sync::Once::new();
         WARNED.call_once(|| {
             tracing::error!(
@@ -378,17 +378,19 @@ impl Unbound {
                  refusing tokens. Call `with_jti_store`"
             );
         });
-        Box::pin(std::future::ready(answer))
+        Box::pin(std::future::ready(Err(JtiStoreError::new(
+            "JWT revocation store is unbound",
+        ))))
     }
 }
 
 impl JtiStore for Unbound {
-    fn is_used<'a>(&'a self, _: &'a str) -> JtiFuture<'a, bool> {
-        Self::refuse(true)
+    fn is_used<'a>(&'a self, _: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+        Self::refuse()
     }
 
-    fn mark_used<'a>(&'a self, _: &'a str, _: i64) -> JtiFuture<'a, bool> {
-        Self::refuse(false)
+    fn mark_used<'a>(&'a self, _: &'a str, _: i64) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+        Self::refuse()
     }
 }
 
@@ -679,9 +681,9 @@ impl JwtLifecycle {
         Ok(true)
     }
 
-    /// The one write of a revocation: `mark_used` is `false` both for "already
-    /// there" and for a failed write, so a store that also cannot read the key
-    /// back failed. An `exp` already past needs no entry: the token is dead,
+    /// The one write of a revocation: `false` from `mark_used` is "already
+    /// there", so the key must read back; a store error fails. An `exp`
+    /// already past needs no entry: the token is dead,
     /// and a TTL store refuses a TTL of zero or less. An unbound default
     /// stores nothing, so it fails.
     async fn record_revoked(&self, key: &str, exp: i64) -> Result<(), RevokeFailed> {
@@ -696,7 +698,15 @@ impl JwtLifecycle {
             );
             return Err(RevokeFailed);
         };
-        if store.mark_used(key, exp).await || store.is_used(key).await {
+        let recorded = match store.mark_used(key, exp).await {
+            Ok(true) => true,
+            Ok(false) => or_closed(store.is_used(key).await, false),
+            Err(e) => {
+                tracing::error!(target: "rustango::tenancy", error = %e, "could not record a revocation");
+                false
+            }
+        };
+        if recorded {
             Ok(())
         } else {
             Err(RevokeFailed)
@@ -757,10 +767,11 @@ impl JwtLifecycle {
         if claims.typ != REFRESH_TYP {
             return None;
         }
-        self.jti_store()
-            .mark_used(&claims.jti, claims.exp)
-            .await
-            .then_some(claims)
+        or_closed(
+            self.jti_store().mark_used(&claims.jti, claims.exp).await,
+            false,
+        )
+        .then_some(claims)
     }
 
     /// A refresh token's claims by signature, expiry and `typ`, ignoring
@@ -792,7 +803,7 @@ impl JwtLifecycle {
     /// Record a refresh attempt on a token not yet redeemed, in a
     /// `grace`-second time bucket (#1854).
     pub(crate) async fn note_refresh_attempt(&self, jti: &str, grace: i64) {
-        if grace <= 0 || self.jti_store().is_used(jti).await {
+        if grace <= 0 || or_closed(self.jti_store().is_used(jti).await, true) {
             return;
         }
         let now = chrono::Utc::now().timestamp();
@@ -807,8 +818,10 @@ impl JwtLifecycle {
             return false;
         }
         let bucket = chrono::Utc::now().timestamp() / grace;
-        self.jti_store().is_used(&grace_key(jti, bucket)).await
-            || self.jti_store().is_used(&grace_key(jti, bucket - 1)).await
+        // A store error reads as a retry: an outage never ends the chain.
+        let keys = [grace_key(jti, bucket), grace_key(jti, bucket - 1)];
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        or_closed(self.jti_store().any_used(&keys).await, true)
     }
 
     /// The store revocations and refresh families live in.
@@ -862,13 +875,13 @@ impl JwtLifecycle {
         // unusable for slightly longer), and harmless: the token
         // verify path rejects expired tokens before this check is
         // ever consulted.
-        self.jti_store().is_used(jti).await
+        or_closed(self.jti_store().is_used(jti).await, true)
     }
 }
 
 /// `true` when refresh family `fam` was revoked in `store` (#1854).
 pub(crate) async fn family_revoked_in(store: &dyn JtiStore, fam: &str) -> bool {
-    store.is_used(&family_key(fam)).await
+    or_closed(store.is_used(&family_key(fam)).await, true)
 }
 
 /// `true` when token `jti` or refresh family `fam` was revoked in `store`,
@@ -876,7 +889,7 @@ pub(crate) async fn family_revoked_in(store: &dyn JtiStore, fam: &str) -> bool {
 pub(crate) async fn revoked_in(store: &dyn JtiStore, jti: Option<&str>, fam: Option<&str>) -> bool {
     let fam = fam.map(family_key);
     let keys: Vec<&str> = jti.into_iter().chain(fam.as_deref()).collect();
-    !keys.is_empty() && store.any_used(&keys).await
+    !keys.is_empty() && or_closed(store.any_used(&keys).await, true)
 }
 
 /// `:` never occurs in a base64url JTI, so the two key spaces cannot meet.
@@ -1044,20 +1057,23 @@ mod tests {
     /// never yields, which hides the check-then-mark race.
     struct YieldingStore(std::sync::Mutex<std::collections::HashSet<String>>);
     impl JtiStore for YieldingStore {
-        fn is_used<'a>(&'a self, jti: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+        fn is_used<'a>(
+            &'a self,
+            jti: &'a str,
+        ) -> crate::auth::jti_store::JtiFuture<'a, Result<bool, JtiStoreError>> {
             Box::pin(async move {
                 tokio::task::yield_now().await;
-                self.0.lock().unwrap().contains(jti)
+                Ok(self.0.lock().unwrap().contains(jti))
             })
         }
         fn mark_used<'a>(
             &'a self,
             jti: &'a str,
             _: i64,
-        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+        ) -> crate::auth::jti_store::JtiFuture<'a, Result<bool, JtiStoreError>> {
             Box::pin(async move {
                 tokio::task::yield_now().await;
-                self.0.lock().unwrap().insert(jti.to_owned())
+                Ok(self.0.lock().unwrap().insert(jti.to_owned()))
             })
         }
     }

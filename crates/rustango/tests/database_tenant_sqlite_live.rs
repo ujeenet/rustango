@@ -80,23 +80,23 @@ async fn full_request_path_through_extractor() {
     // Build a minimal context. The session secrets are unused in this
     // test (no auth on the route), but the type forces us to provide
     // them. Use throw-away dev bytes.
-    let ctx = Arc::new(DatabaseTenantContext {
+    let ctx = Arc::new(DatabaseTenantContext::new(
         pools,
         resolver,
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_tenant_session_secret_32by!".to_vec(),
         ),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_oper_session_secret____32b!".to_vec(),
         ),
         // The resolver above never touches the registry pool, but
         // the type still requires us to pass one. Use a SQLite
         // in-memory pool — proves the Pool enum accepts non-Postgres
         // variants for the registry (v0.34 B.2).
-        registry: rustango::sql::Pool::Sqlite(
+        rustango::sql::Pool::Sqlite(
             sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool"),
         ),
-    });
+    ));
 
     let app: Router =
         Router::new()
@@ -186,15 +186,15 @@ async fn orm_writes_through_the_tenant_pool_stay_in_that_tenant() {
         DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)
             .with_url_template("sqlite:file:dts_orm_{slug}?mode=memory&cache=shared"),
     );
-    let ctx = Arc::new(DatabaseTenantContext {
+    let ctx = Arc::new(DatabaseTenantContext::new(
         pools,
-        resolver: ChainResolver::new().push(HeaderResolver),
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(vec![7; 32]),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(vec![8; 32]),
-        registry: rustango::sql::Pool::Sqlite(
+        ChainResolver::new().push(HeaderResolver),
+        rustango::tenancy::session::SessionSecret::from_bytes(vec![7; 32]),
+        rustango::tenancy::session::SessionSecret::from_bytes(vec![8; 32]),
+        rustango::sql::Pool::Sqlite(
             sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool"),
         ),
-    });
+    ));
     let app: Router =
         Router::new()
             .route("/whoami", get(orm_handler))

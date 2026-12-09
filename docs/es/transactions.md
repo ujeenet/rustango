@@ -288,7 +288,7 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   se enlaza. El nombre debe llevar punto (`prefix.name`) y cada parte ser un
   identificador simple, así que `search_path` o `role` devuelven
   `ExecError::InvalidTxSetting`. En MySQL y SQLite los ajustes devuelven
-  `ExecError::Sql(SqlError::OperatorNotSupportedInDialect)` antes de que empiece
+  `ExecError::Sql(SqlError::FeatureNotSupportedInDialect)` antes de que empiece
   el bloque.
 - **Los bloques anidados** no pueden cambiarlos: `atomic_with` con opciones
   dentro de un bloque sobre el mismo pool devuelve `ExecError::InAtomic`.

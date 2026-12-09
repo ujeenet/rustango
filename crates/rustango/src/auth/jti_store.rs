@@ -39,6 +39,32 @@ use std::sync::{Arc, Mutex};
 /// the optional `async-trait` dependency is off.
 pub type JtiFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// A [`JtiStore`] that could not answer (an outage, a timeout, a full
+/// store). The framework refuses the token: an error never reads as "not spent".
+#[derive(Debug, thiserror::Error)]
+#[error("JTI store failed: {source}")]
+pub struct JtiStoreError {
+    source: Box<dyn std::error::Error + Send + Sync>,
+}
+
+impl JtiStoreError {
+    /// Wrap the backend's error, or a message.
+    pub fn new(source: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self {
+            source: source.into(),
+        }
+    }
+}
+
+/// The answer to act on: `closed` when the store failed, logged.
+#[cfg(feature = "tenancy")]
+pub(crate) fn or_closed(answer: Result<bool, JtiStoreError>, closed: bool) -> bool {
+    answer.unwrap_or_else(|e| {
+        tracing::error!(target: "rustango::jti_store", error = %e, "refusing the token");
+        closed
+    })
+}
+
 /// Storage backend for "this JTI is no longer valid" lookups.
 ///
 /// Implementations MUST make `mark_used` atomic: for one `jti`, exactly
@@ -54,11 +80,11 @@ pub type JtiFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 ///
 /// ```ignore
 /// impl JtiStore for MyStore {
-///     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
-///         Box::pin(async move { self.map.lock().unwrap().contains_key(jti) })
+///     fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+///         Box::pin(async move { Ok(self.map.lock().unwrap().contains_key(jti)) })
 ///     }
-///     fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {
-///         Box::pin(async move { /* … */ true })
+///     fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+///         Box::pin(async move { /* … */ Ok(true) })
 ///     }
 /// }
 /// ```
@@ -66,18 +92,19 @@ pub type JtiFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// …and a durable one is a single query:
 ///
 /// ```ignore
-/// fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {
+/// fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
 ///     Box::pin(async move {
 ///         // One atomic round trip. Not `rows_affected == 1`: a MySQL
 ///         // skip also reports 1 row, so a replay would pass.
-///         rustango::sql::insert_or_ignore(&insert, &pool).await.unwrap_or(false)
+///         rustango::sql::insert_or_ignore(&insert, &pool).await.map_err(JtiStoreError::new)
 ///     })
 /// }
 /// ```
 pub trait JtiStore: Send + Sync {
     /// Returns `true` if `jti` has previously been marked used /
-    /// blacklisted. Read-only; never mutates the store.
-    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool>;
+    /// blacklisted. Read-only; never mutates the store. `Err` when the
+    /// store cannot answer: the token is refused.
+    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>>;
 
     /// Atomically check and record. Returns `true` when the caller is
     /// the first to use this `jti`, `false` when it was already there
@@ -89,18 +116,23 @@ pub trait JtiStore: Send + Sync {
     /// Write it as one conditional write
     /// ([`insert_or_ignore`](crate::sql::insert_or_ignore), Redis `SET NX`),
     /// never a read then a write.
-    fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool>;
+    /// `Err` when nothing could be recorded, a full store included.
+    fn mark_used<'a>(
+        &'a self,
+        jti: &'a str,
+        exp_unix: i64,
+    ) -> JtiFuture<'a, Result<bool, JtiStoreError>>;
 
     /// `true` if any of `jtis` is used. The default asks [`Self::is_used`]
     /// for each; a durable store answers in one round trip.
-    fn any_used<'a>(&'a self, jtis: &'a [&'a str]) -> JtiFuture<'a, bool> {
+    fn any_used<'a>(&'a self, jtis: &'a [&'a str]) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
         Box::pin(async move {
             for jti in jtis {
-                if self.is_used(jti).await {
-                    return true;
+                if self.is_used(jti).await? {
+                    return Ok(true);
                 }
             }
-            false
+            Ok(false)
         })
     }
 
@@ -126,7 +158,7 @@ pub trait JtiStore: Send + Sync {
 ///
 /// Holds at most [`Self::with_capacity`] live entries (default
 /// [`JTI_STORE_CAPACITY`]). When full, `mark_used` fails closed: it
-/// returns `false`, so a refresh or handoff is refused and a revocation
+/// returns `Err`, so a refresh or handoff is refused and a revocation
 /// reports an error.
 pub struct InMemoryJtiStore {
     inner: Mutex<JtiMap>,
@@ -206,26 +238,30 @@ impl JtiStore for InMemoryJtiStore {
 
     // Bodies await nothing, so the `std::sync::Mutex` guard never
     // crosses a suspend point.
-    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
+    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
         Box::pin(async move {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.map.contains_key(jti)
+            Ok(inner.map.contains_key(jti))
         })
     }
 
-    fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {
+    fn mark_used<'a>(
+        &'a self,
+        jti: &'a str,
+        exp_unix: i64,
+    ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
         Box::pin(async move {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.prune(chrono::Utc::now().timestamp());
             if inner.map.contains_key(jti) {
-                return false;
+                return Ok(false);
             }
             if inner.map.len() >= self.capacity {
                 warn_full(self.capacity);
-                return false;
+                return Err(JtiStoreError::new("InMemoryJtiStore is full"));
             }
             inner.insert(jti, exp_unix);
-            true
+            Ok(true)
         })
     }
 
@@ -263,16 +299,19 @@ mod tests {
     async fn a_full_store_fails_closed() {
         let store = InMemoryJtiStore::with_capacity(2);
         let now = chrono::Utc::now().timestamp();
-        assert!(store.mark_used("short", now + 1).await);
-        assert!(store.mark_used("long", now + 3600).await);
-        assert!(!store.mark_used("third", now + 3600).await, "over capacity");
+        assert!(store.mark_used("short", now + 1).await.unwrap());
+        assert!(store.mark_used("long", now + 3600).await.unwrap());
         assert!(
-            !store.is_used("third").await,
+            store.mark_used("third", now + 3600).await.is_err(),
+            "over capacity"
+        );
+        assert!(
+            !store.is_used("third").await.unwrap(),
             "a refused entry is not recorded"
         );
         tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
         assert!(
-            store.mark_used("third", now + 3600).await,
+            store.mark_used("third", now + 3600).await.unwrap(),
             "room after expiry"
         );
     }
@@ -280,24 +319,24 @@ mod tests {
     #[tokio::test]
     async fn fresh_jti_is_not_used() {
         let store = InMemoryJtiStore::new();
-        assert!(!store.is_used("token-1").await);
+        assert!(!store.is_used("token-1").await.unwrap());
     }
 
     #[tokio::test]
     async fn first_mark_used_returns_true() {
         let store = InMemoryJtiStore::new();
         let exp = chrono::Utc::now().timestamp() + 60;
-        assert!(store.mark_used("token-1", exp).await);
-        assert!(store.is_used("token-1").await);
+        assert!(store.mark_used("token-1", exp).await.unwrap());
+        assert!(store.is_used("token-1").await.unwrap());
     }
 
     #[tokio::test]
     async fn second_mark_used_returns_false_single_use_guarantee() {
         let store = InMemoryJtiStore::new();
         let exp = chrono::Utc::now().timestamp() + 60;
-        assert!(store.mark_used("token-1", exp).await);
+        assert!(store.mark_used("token-1", exp).await.unwrap());
         assert!(
-            !store.mark_used("token-1", exp).await,
+            !store.mark_used("token-1", exp).await.unwrap(),
             "second use must return false to preserve single-use guard"
         );
     }
@@ -306,11 +345,11 @@ mod tests {
     async fn distinct_jtis_dont_collide() {
         let store = InMemoryJtiStore::new();
         let exp = chrono::Utc::now().timestamp() + 60;
-        assert!(store.mark_used("token-a", exp).await);
-        assert!(store.mark_used("token-b", exp).await);
-        assert!(store.is_used("token-a").await);
-        assert!(store.is_used("token-b").await);
-        assert!(!store.is_used("token-c").await);
+        assert!(store.mark_used("token-a", exp).await.unwrap());
+        assert!(store.mark_used("token-b", exp).await.unwrap());
+        assert!(store.is_used("token-a").await.unwrap());
+        assert!(store.is_used("token-b").await.unwrap());
+        assert!(!store.is_used("token-c").await.unwrap());
     }
 
     #[tokio::test]
@@ -322,11 +361,11 @@ mod tests {
         store.inner.lock().unwrap().insert("stale", already_expired);
         assert_eq!(store.len(), 1);
         let fresh_exp = chrono::Utc::now().timestamp() + 60;
-        assert!(store.mark_used("fresh", fresh_exp).await);
+        assert!(store.mark_used("fresh", fresh_exp).await.unwrap());
         // `mark_used` pruned `stale`, so only `fresh` is left.
         assert_eq!(store.len(), 1);
-        assert!(!store.is_used("stale").await);
-        assert!(store.is_used("fresh").await);
+        assert!(!store.is_used("stale").await.unwrap());
+        assert!(store.is_used("fresh").await.unwrap());
     }
 
     /// A stale heap node for a re-used jti must not drop the live entry.
@@ -356,11 +395,15 @@ mod tests {
     fn only_the_in_memory_store_is_process_local() {
         struct Shared;
         impl JtiStore for Shared {
-            fn is_used<'a>(&'a self, _: &'a str) -> JtiFuture<'a, bool> {
-                Box::pin(async { false })
+            fn is_used<'a>(&'a self, _: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+                Box::pin(async { Ok(false) })
             }
-            fn mark_used<'a>(&'a self, _: &'a str, _: i64) -> JtiFuture<'a, bool> {
-                Box::pin(async { true })
+            fn mark_used<'a>(
+                &'a self,
+                _: &'a str,
+                _: i64,
+            ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+                Box::pin(async { Ok(true) })
             }
         }
         assert!(InMemoryJtiStore::new().is_process_local());
@@ -373,8 +416,8 @@ mod tests {
         // the reason the trait returns boxed futures.
         let store: std::sync::Arc<dyn JtiStore> = std::sync::Arc::new(InMemoryJtiStore::new());
         let exp = chrono::Utc::now().timestamp() + 60;
-        assert!(store.mark_used("via-dyn", exp).await);
-        assert!(store.is_used("via-dyn").await);
+        assert!(store.mark_used("via-dyn", exp).await.unwrap());
+        assert!(store.is_used("via-dyn").await.unwrap());
     }
 
     /// A store that awaits between the check and the record, like a
@@ -384,23 +427,27 @@ mod tests {
     async fn awaiting_store_keeps_the_single_use_guarantee() {
         struct AwaitingStore(Mutex<HashMap<String, i64>>);
         impl JtiStore for AwaitingStore {
-            fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
+            fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
                 Box::pin(async move {
                     tokio::task::yield_now().await;
-                    self.0.lock().unwrap().contains_key(jti)
+                    Ok(self.0.lock().unwrap().contains_key(jti))
                 })
             }
-            fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {
+            fn mark_used<'a>(
+                &'a self,
+                jti: &'a str,
+                exp_unix: i64,
+            ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
                 Box::pin(async move {
                     tokio::task::yield_now().await;
                     // Single conditional write, holding the lock across the
                     // check and the insert.
                     let mut map = self.0.lock().unwrap();
                     if map.contains_key(jti) {
-                        return false;
+                        return Ok(false);
                     }
                     map.insert(jti.to_owned(), exp_unix);
-                    true
+                    Ok(true)
                 })
             }
         }
@@ -411,7 +458,8 @@ mod tests {
 
         // Two concurrent claims on the same jti: exactly one must win.
         let (a, b) = tokio::join!(store.mark_used("race", exp), store.mark_used("race", exp));
+        let (a, b) = (a.unwrap(), b.unwrap());
         assert!(a ^ b, "exactly one concurrent mark_used must succeed");
-        assert!(store.is_used("race").await);
+        assert!(store.is_used("race").await.unwrap());
     }
 }

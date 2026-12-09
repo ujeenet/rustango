@@ -1541,7 +1541,13 @@ mod tests {
     }
 
     impl crate::auth::jti_store::JtiStore for CountingStore {
-        fn is_used<'a>(&'a self, jti: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+        fn is_used<'a>(
+            &'a self,
+            jti: &'a str,
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
             self.is_used
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.inner.is_used(jti)
@@ -1550,13 +1556,19 @@ mod tests {
             &'a self,
             jti: &'a str,
             exp: i64,
-        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
             self.inner.mark_used(jti, exp)
         }
         fn any_used<'a>(
             &'a self,
             jtis: &'a [&'a str],
-        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
             self.any_used
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.inner.any_used(jtis)

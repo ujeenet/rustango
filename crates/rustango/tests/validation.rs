@@ -87,14 +87,9 @@ fn validate_value_rejects_string_over_max_length() {
     let f = User::SCHEMA.field("name").unwrap();
     let value = SqlValue::String("a".repeat(9));
     let err = validate_value(User::SCHEMA.name, f, &value).unwrap_err();
-    assert_eq!(
-        err,
-        QueryError::MaxLengthExceeded {
-            model: "User",
-            field: "name".into(),
-            max: 8,
-            actual: 9,
-        }
+    assert!(
+        matches!(&err, QueryError::MaxLengthExceeded { model, field, max, actual, .. } if *model == "User" && *field == "name" && *max == 8 && *actual == 9),
+        "{err:?}"
     );
 }
 
@@ -126,15 +121,9 @@ fn validate_value_accepts_int_at_bounds() {
 fn validate_value_rejects_int_below_min() {
     let f = User::SCHEMA.field("age").unwrap();
     let err = validate_value(User::SCHEMA.name, f, &SqlValue::I32(-1)).unwrap_err();
-    assert_eq!(
-        err,
-        QueryError::OutOfRange {
-            model: "User",
-            field: "age".into(),
-            value: -1,
-            min: Some(0),
-            max: Some(150),
-        }
+    assert!(
+        matches!(&err, QueryError::OutOfRange { model, field, value, min, max, .. } if *model == "User" && *field == "age" && *value == -1 && *min == Some(0) && *max == Some(150)),
+        "{err:?}"
     );
 }
 
@@ -202,12 +191,9 @@ fn insert_validate_rejects_out_of_range_int() {
 fn insert_validate_reports_unknown_column() {
     let q = InsertQuery::new(User::SCHEMA, vec!["nope"], vec![SqlValue::I32(1)]);
     let err = q.validate().unwrap_err();
-    assert_eq!(
-        err,
-        QueryError::UnknownField {
-            model: "User",
-            field: "nope".into()
-        }
+    assert!(
+        matches!(&err, QueryError::UnknownField { model, field, .. } if *model == "User" && *field == "nope"),
+        "{err:?}"
     );
 }
 

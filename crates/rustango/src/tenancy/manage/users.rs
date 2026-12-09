@@ -157,13 +157,6 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .map(str::to_owned);
-    // Without `sso` there is no email column to store it in.
-    #[cfg(not(feature = "sso"))]
-    if email.is_some() {
-        return Err(TenancyError::Validation(
-            "create-user: --email needs the `sso` feature".into(),
-        ));
-    }
     let mut is_superuser = parsed.has("--superuser");
     let slug = match slug_arg {
         Some(s) => s,
@@ -685,9 +678,9 @@ pub(super) async fn scoped_tenant<DB: TenantDb>(
             #[cfg(not(feature = "postgres"))]
             {
                 let _ = registry_url;
-                Err(TenancyError::Validation(format!(
-                    "tenant `{slug}` is schema-mode but `postgres` feature is off"
-                )))
+                Err(TenancyError::SchemaModeUnsupported {
+                    slug: slug.to_owned(),
+                })
             }
         }
         StorageMode::Database => {

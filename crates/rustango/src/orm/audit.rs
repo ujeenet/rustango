@@ -231,6 +231,7 @@ impl CapturedSource {
 /// memory, then [`emit_one`] / [`emit_many`] writes them out with, or just
 /// after, the data write.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PendingEntry {
     pub entity_table: &'static str,
     pub entity_pk: String,
@@ -240,6 +241,24 @@ pub struct PendingEntry {
 }
 
 impl PendingEntry {
+    /// One entry for [`emit_one`]; pass [`current_source`] for the ambient source.
+    #[must_use]
+    pub fn new(
+        entity_table: &'static str,
+        entity_pk: String,
+        operation: AuditOp,
+        source: AuditSource,
+        changes: Value,
+    ) -> Self {
+        Self {
+            entity_table,
+            entity_pk,
+            operation,
+            source,
+            changes,
+        }
+    }
+
     /// An `Update` entry holding the field diff, or `None` when nothing
     /// changed, so a no-op save writes no audit row (#1907).
     #[must_use]

@@ -218,9 +218,9 @@ impl From<crate::sql::sqlx::Error> for RunError {
 impl From<RunError> for MigrateError {
     fn from(e: RunError) -> Self {
         match e {
-            RunError::Load(e) => Self::Validation(e.to_string()),
+            RunError::Load(e) => e.into(),
             RunError::Db(e) => e,
-            RunError::Stopped(why) => Self::Validation(format!("{STOPPED}: {why}")),
+            RunError::Stopped(why) => Self::Stopped(why),
         }
     }
 }
@@ -4483,7 +4483,9 @@ pub(crate) fn error_class(e: &RunError) -> &'static str {
     match e {
         RunError::Load(l) => l.code.as_str(),
         RunError::Db(MigrateError::Driver(_) | MigrateError::Exec(_)) => "driver",
-        RunError::Db(MigrateError::Validation(_)) => "refused",
+        RunError::Db(
+            MigrateError::Validation(_) | MigrateError::V2 { .. } | MigrateError::Stopped(_),
+        ) => "refused",
         RunError::Db(_) => "other",
         RunError::Stopped(_) => "stopped",
     }

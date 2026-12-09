@@ -375,8 +375,8 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
                     super::write_on(self, &stmt.sql, stmt.params).await
                 }
                 _ => Err(ExecError::Sql(
-                    crate::sql::SqlError::OperatorNotSupportedInDialect {
-                        op: "a multi-statement write on a raw sqlx executor",
+                    crate::sql::SqlError::FeatureNotSupportedInDialect {
+                        feature: "a multi-statement write on a raw sqlx executor",
                         dialect,
                     },
                 )),
@@ -421,8 +421,8 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
         let dialect = self.dialect().name();
         Box::pin(async move {
             Err(ExecError::Sql(
-                crate::sql::SqlError::OperatorNotSupportedInDialect {
-                    op: "multi-statement DELETE",
+                crate::sql::SqlError::FeatureNotSupportedInDialect {
+                    feature: "multi-statement DELETE",
                     dialect,
                 },
             ))
@@ -1241,8 +1241,8 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
             )?;
             if stmts.len() != 1 {
                 return Err(ExecError::Sql(
-                    crate::sql::SqlError::OperatorNotSupportedInDialect {
-                        op: "a multi-statement bulk INSERT on a raw sqlx executor",
+                    crate::sql::SqlError::FeatureNotSupportedInDialect {
+                        feature: "a multi-statement bulk INSERT on a raw sqlx executor",
                         dialect: "postgres",
                     },
                 ));

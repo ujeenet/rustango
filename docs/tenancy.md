@@ -106,9 +106,11 @@ A tenant with no host, no path prefix and no port is **unroutable**, and it
 is refused: by `create-tenant`, by the console, and by an edit that changes
 routing.
 
-Resolutions are cached for 30 seconds. Another server sees a change to
-`rustango_orgs` within two fingerprint polls (`RUSTANGO_HOST_GEN_CHECK_SECS`,
-default 5 seconds), and never later than the 30-second cache.
+Resolutions are cached for 30 seconds. Another server sees a tenant added,
+removed, suspended or reactivated within two fingerprint polls
+(`RUSTANGO_HOST_GEN_CHECK_SECS`, default 5 seconds). An in-place edit of
+`host_pattern`, `database_url` or `schema_name` does not move the
+fingerprint; it shows within the 30-second cache.
 
 In a handler, take `TenantScope` (holds no connection) or `Tenant` (holds
 one connection for the request):

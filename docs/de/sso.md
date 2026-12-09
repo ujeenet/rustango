@@ -260,12 +260,9 @@ Imports von `crate::admin::sso::{build_provider, ResolvedSso, …}` und
 werden. Seit 0.58 hat `rustango_sso_providers` eine Spalte `allow_email_link`,
 und es gibt eine Tabelle `rustango_sso_links`; `makemigrations` erzeugt beides.
 
-Die E-Mail, die das optionale Verknüpfen per E-Mail abgleicht, ist die `email`-Spalte. Beim
-Tenant-`User`-Modell hängt sie am Feature **`sso`** (in 0.49 von `admin-sso`
-weggezogen, sodass reine Member-SSO-Builds die Spalte trotzdem erhalten); das
-nackte `AdminUser.email` bleibt hinter `admin-sso`. Das Aktivieren oder
-Deaktivieren des Features gibt eine `AddColumn` / `DropColumn`-Migration für
-diese Spalte aus.
+Die E-Mail, die das optionale Verknüpfen per E-Mail abgleicht, ist die `email`-Spalte
+des Tenant-`User` und des nackten `AdminUser`. Seit 0.95 haben beide sie in jedem
+Build, sodass das Ein- oder Ausschalten von `sso` oder `admin-sso` das Schema nie ändert.
 
 ## Wie es funktioniert
 

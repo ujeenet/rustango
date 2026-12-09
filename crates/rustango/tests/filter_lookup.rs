@@ -325,7 +325,7 @@ fn unknown_suffix_errors_at_compile() {
     use rustango::core::QueryError;
     let r = Post::objects().filter("status__nope", "draft").compile();
     match r {
-        Err(QueryError::UnknownLookup { field, suffix }) => {
+        Err(QueryError::UnknownLookup { field, suffix, .. }) => {
             assert_eq!(field, "status");
             assert_eq!(suffix, "nope");
         }

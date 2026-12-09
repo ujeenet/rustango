@@ -96,13 +96,12 @@
 //!
 //! ```ignore
 //! ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
-//!     .permissions(ViewSetPerms {
-//!         list:     vec!["post.view"],
-//!         retrieve: vec!["post.view"],
-//!         create:   vec!["post.add"],
-//!         update:   vec!["post.change"],
-//!         destroy:  vec!["post.delete"],
-//!     })
+//!     .permissions(ViewSetPerms::default()
+//!         .with_list(vec!["post.view".into()])
+//!         .with_retrieve(vec!["post.view".into()])
+//!         .with_create(vec!["post.add".into()])
+//!         .with_update(vec!["post.change".into()])
+//!         .with_destroy(vec!["post.delete".into()]))
 //!     .router("/api/posts", pool.clone())
 //! ```
 

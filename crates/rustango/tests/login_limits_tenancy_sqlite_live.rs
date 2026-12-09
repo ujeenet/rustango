@@ -23,7 +23,7 @@ use rustango::auth::principal::CurrentUser;
 use rustango::auth::user::User;
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
+use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
     ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, AuthError, ModelBackend,
 };
@@ -87,7 +87,7 @@ fn tenant_of(env: &Env) -> rustango::tenancy::extractors::Tenant<sqlx::Sqlite> {
         _ => unreachable!("sqlite tenant"),
     };
     let org = rustango::testkit::org_with(|o| {
-        o.id = Auto::Set(env.org_id);
+        o.id = rustango::sql::Auto::Set(env.org_id);
         o.slug = env.slug.clone();
     });
     rustango::tenancy::extractors::Tenant::for_test_sqlite(org, sq)
@@ -191,12 +191,12 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
         rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![9u8; 32]),
     );
 
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: pools.clone(),
-        resolver: ChainResolver::new().push(FixedResolver(org)),
-        session_secret: secret.clone(),
-        operator_secret: secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        pools.clone(),
+        ChainResolver::new().push(FixedResolver(org)),
+        secret.clone(),
+        secret.clone(),
+    ));
     let mut cfg = rustango::tenancy::auth_routes::Config::default()
         .with_session_secret(Some(b"login_limits_jwt_secret_32_bytes!!".to_vec()));
     jwt_cfg(&mut cfg);
@@ -258,13 +258,11 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
 
 impl Env {
     async fn user(&self, name: &str) -> i64 {
-        let mut u = User {
-            username: name.to_owned(),
-            password_hash: rustango::auth::passwords::hash(PASS).unwrap(),
-            // No permission tables here; a superuser skips the lookup.
-            is_superuser: true,
-            ..rustango::testkit::user()
-        };
+        let mut u = rustango::testkit::user();
+        u.username = name.to_owned();
+        u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+        // No permission tables here; a superuser skips the lookup.
+        u.is_superuser = true;
         u.insert(&self.tenant).await.expect("seed user");
         u.id.get().copied().unwrap()
     }
@@ -1478,19 +1476,17 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     let boss = unique("boss");
     env.user(&boss).await;
     let ann = unique("ann");
-    let mut u = User {
-        username: ann.clone(),
-        password_hash: rustango::auth::passwords::hash(PASS).unwrap(),
-        is_superuser: false,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = ann.clone();
+    u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+    u.is_superuser = false;
     u.insert(&env.tenant).await.unwrap();
     let ann_id = u.id.get().copied().unwrap();
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(&env.tenant)
         .await
         .unwrap();
     let mut policy = SsoTenantPolicy {
-        id: Auto::default(),
+        id: rustango::sql::Auto::default(),
         name: "default".into(),
         access_denied_message: None,
         password_login: "on".into(),
@@ -1597,12 +1593,10 @@ async fn sso_only_refuses_the_reset_into_variants() {
     let env = boot().await;
     let tenant = tenant_of(&env);
     let ann = unique("ann-into");
-    let mut u = User {
-        username: ann.clone(),
-        password_hash: rustango::auth::passwords::hash(PASS).unwrap(),
-        is_superuser: false,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = ann.clone();
+    u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+    u.is_superuser = false;
     u.insert(&env.tenant).await.unwrap();
     let ann_id = u.id.get().copied().unwrap();
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(&env.tenant)
@@ -1613,7 +1607,7 @@ async fn sso_only_refuses_the_reset_into_variants() {
         old.delete(&env.tenant).await.unwrap();
     }
     let mut policy = SsoTenantPolicy {
-        id: Auto::default(),
+        id: rustango::sql::Auto::default(),
         name: "default".into(),
         access_denied_message: None,
         password_login: "on".into(),

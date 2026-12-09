@@ -864,9 +864,7 @@ mod generation_tests {
 
         let before = generation(&pool).await.expect("generation");
 
-        let Pool::Sqlite(sq) = &pool else {
-            unreachable!("sqlite-only test")
-        };
+        let sq = pool.as_sqlite().expect("sqlite-only test");
         sqlx::query("UPDATE rustango_orgs SET active = 0 WHERE slug = 'acme'")
             .execute(sq)
             .await
@@ -896,9 +894,7 @@ mod generation_tests {
         add_org(&pool, "aaa", "aaa.app.test").await;
         add_org(&pool, "bbb", "bbb.app.test").await;
 
-        let Pool::Sqlite(sq) = &pool else {
-            unreachable!("sqlite-only test")
-        };
+        let sq = pool.as_sqlite().expect("sqlite-only test");
         sqlx::query("UPDATE rustango_orgs SET active = 0 WHERE slug = 'bbb'")
             .execute(sq)
             .await

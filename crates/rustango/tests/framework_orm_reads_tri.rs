@@ -62,13 +62,13 @@ fn unique(prefix: &str) -> String {
 async fn emit(pool: &Pool, table: &'static str, pk: &str, op: AuditOp, source: AuditSource) {
     audit::emit_one(
         pool,
-        &PendingEntry {
-            entity_table: table,
-            entity_pk: pk.into(),
-            operation: op,
+        &PendingEntry::new(
+            table,
+            pk.into(),
+            op,
             source,
-            changes: serde_json::json!({ "pk": pk }),
-        },
+            serde_json::json!({ "pk": pk }),
+        ),
     )
     .await
     .expect("emit");
@@ -129,10 +129,8 @@ async fn audit_facets_count_and_order(pool: &Pool) {
 }
 
 async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
-    let mut u = rustango::auth::User {
-        username: unique("ormb1u"),
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = unique("ormb1u");
     u.insert(pool).await.expect("user");
     let uid = *u.id.get().expect("pk");
     for n in names {

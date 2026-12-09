@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 /// The identifier tenant users type on the sign-in form, Basic auth and
-/// `/auth/login`. `Email` needs the `sso` feature, which adds the column.
+/// `/auth/login`. `Email` needs the `sso` feature.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]

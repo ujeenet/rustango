@@ -367,13 +367,13 @@ pub(crate) async fn emit_truncated(
                     serde_json::json!({ "bulk": "truncate", "cascade_from": table, "set": column }),
                 ),
             };
-            entries.push(PendingEntry {
-                entity_table: r.schema.table,
-                entity_pk: String::new(),
+            entries.push(PendingEntry::new(
+                r.schema.table,
+                String::new(),
                 operation,
-                source: super::current_source(),
+                super::current_source(),
                 changes,
-            });
+            ));
         }
     }
     emit_many_tx(tx, &entries).await

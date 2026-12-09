@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};
 use rustango::auth::permissions::UserId;
-use rustango::auth::user::User;
 use rustango::core::tenant::TenantSlug;
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
@@ -61,10 +60,8 @@ fn parts_at(token: &str, addr: std::net::SocketAddr) -> Parts {
 }
 
 async fn seed_user(pool: &Pool, name: &str) -> i64 {
-    let mut u = User {
-        username: name.to_owned(),
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = name.to_owned();
     u.insert(pool).await.expect("seed user");
     *u.id.get().unwrap()
 }

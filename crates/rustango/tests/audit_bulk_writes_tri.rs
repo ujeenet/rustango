@@ -469,12 +469,14 @@ async fn seed_many(pool: &Pool, n: i64) {
 /// An audit batch past the bind cap is split, not rejected.
 async fn large_audit_batch_is_chunked(pool: &Pool) {
     let entries: Vec<_> = (0..OVER_BIND_CAP)
-        .map(|i| audit::PendingEntry {
-            entity_table: ITEM,
-            entity_pk: i.to_string(),
-            operation: audit::AuditOp::Create,
-            source: audit::AuditSource::System,
-            changes: serde_json::json!({}),
+        .map(|i| {
+            audit::PendingEntry::new(
+                ITEM,
+                i.to_string(),
+                audit::AuditOp::Create,
+                audit::AuditSource::System,
+                serde_json::json!({}),
+            )
         })
         .collect();
     audit::emit_many(pool, &entries).await.expect("emit");

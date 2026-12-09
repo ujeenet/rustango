@@ -91,11 +91,10 @@ fn no_path_builds_tenant_pools_while_ignoring_the_override() {
     // behaviour is `manage::tests::sqlite_tenancy_verbs_honour_with_tenant_pools`.
     // This text check passed while the SQLite/MySQL arms ignored it (#1914).
 
-    // Both tenancy serve arms, which go through `Builder::from_pool`.
+    // The one tenancy serve path, which goes through `Builder::from_pool`.
     let applied = src.matches("builder.tenant_pools(cfg)").count();
     assert_eq!(
-        applied, 2,
-        "expected both `runserver_tenancy` arms (postgres and non-postgres) to \
-         apply the tenant pool override; found {applied}"
+        applied, 1,
+        "expected `runserver_tenancy` to apply the tenant pool override; found {applied}"
     );
 }

@@ -108,10 +108,11 @@ Un tenant sin host, sin prefijo de ruta y sin puerto es **inalcanzable**, y
 se rechaza: en `create-tenant`, en la consola y en una edición que cambie el
 enrutado.
 
-Los resultados se cachean 30 segundos. Otro servidor ve un cambio en
-`rustango_orgs` dentro de dos consultas de huella
-(`RUSTANGO_HOST_GEN_CHECK_SECS`, 5 segundos por defecto), y nunca después
-de la caché de 30 segundos.
+Los resultados se cachean 30 segundos. Otro servidor ve un tenant añadido,
+borrado, suspendido o reactivado dentro de dos consultas de huella
+(`RUSTANGO_HOST_GEN_CHECK_SECS`, 5 segundos por defecto). Un cambio en
+`host_pattern`, `database_url` o `schema_name` no mueve la huella; se ve
+tras la caché de 30 segundos.
 
 En un handler, usa `TenantScope` (no retiene conexión) o `Tenant` (retiene
 una conexión durante la petición):

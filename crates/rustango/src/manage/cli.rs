@@ -76,10 +76,7 @@ async fn boot_migrate_v2(
     }
     // A stopped run never opens the gate; the process exits non-zero.
     match report.stopped {
-        Some(why) => Err(crate::migrate::MigrateError::Validation(format!(
-            "{}: {why}",
-            crate::migrate::v2::run::STOPPED
-        ))),
+        Some(why) => Err(crate::migrate::MigrateError::Stopped(why)),
         None => Ok(()),
     }
 }
@@ -1724,9 +1721,9 @@ impl Cli {
 
     /// The per-request span and the access log.
     ///
-    /// Called from the `assemble_app` serving paths. The two
-    /// `runserver_tenancy` variants do **not** call this: they hand
-    /// their router to `server::Builder`, which merges the tenant admin
+    /// Called from the `assemble_app` serving paths.
+    /// `runserver_tenancy` does **not** call this: it hands
+    /// its router to `server::Builder`, which merges the tenant admin
     /// in afterwards and dispatches the operator console on a sibling
     /// branch, so a layer applied here would reach neither. Those paths
     /// pass [`Self::access_log_layer`] to `Builder::observability`,
@@ -1908,19 +1905,43 @@ impl Cli {
         Ok(())
     }
 
-    // v0.38 — `server::Builder` is the multi-tenant PG runserver
-    // (TenantPools + schema-mode dispatch + operator console). Gated
-    // to PG today; sqlite/mysql apps with `tenancy` get a friendly
-    // runtime error pointing at `DatabasePools<DB>` + plain
-    // `axum::serve`. The non-PG runserver_tenancy fallback below
-    // mirrors that for symmetry.
-    #[cfg(all(feature = "tenancy", feature = "postgres"))]
-    async fn runserver_tenancy(mut self) -> Result<(), Box<dyn std::error::Error>> {
+    /// The tenancy server on the registry the database URL names. Its
+    /// backend comes from the scheme, as for every tenancy verb, so a
+    /// feature another crate turns on cannot change it.
+    #[cfg(feature = "tenancy")]
+    async fn runserver_tenancy(self) -> Result<(), Box<dyn std::error::Error>> {
+        let url =
+            crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
+                format!(
+                    "{e} — tenancy needs the registry's URL (e.g. `postgres://…`, \
+                 `mysql://…` or `sqlite:./var/registry.db`), or build the server \
+                 yourself with `Builder::from_pool`."
+                )
+                .into()
+            })?;
+        // Lazy: only the scheme is read here, and a URL for a backend this
+        // build lacks names the feature instead of timing out.
+        match open_registry(&url, true).await? {
+            #[cfg(feature = "postgres")]
+            crate::sql::Pool::Postgres(_) => self.runserver_tenancy_on::<sqlx::Postgres>(url).await,
+            #[cfg(feature = "mysql")]
+            crate::sql::Pool::Mysql(_) => self.runserver_tenancy_on::<sqlx::MySql>(url).await,
+            #[cfg(feature = "sqlite")]
+            crate::sql::Pool::Sqlite(_) => self.runserver_tenancy_on::<sqlx::Sqlite>(url).await,
+        }
+    }
+
+    /// [`Self::runserver_tenancy`] on a `DB` registry at `registry_url`.
+    /// Schema-mode tenants need Postgres; on the others they are refused
+    /// at request time.
+    #[cfg(feature = "tenancy")]
+    async fn runserver_tenancy_on<DB: crate::tenancy::TenantDb>(
+        mut self,
+        registry_url: String,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         // Taken before `self` is picked apart below, so the hook still
-        // runs on this path too (#1409) — the tenancy server drains via
-        // its own `shutdown_signal`, and dropping the hook here would
-        // have left `on_shutdown` working on one path and silently not
-        // on the other.
+        // runs on this path too (#1409): the tenancy server drains via
+        // its own `shutdown_signal`.
         let on_shutdown = self.on_shutdown.take();
         // A v2 project migrates its registry and fleet before it serves (8.3).
         // It waits on a live holder's heartbeat, never a flat lock timeout (6.11).
@@ -1961,96 +1982,13 @@ impl Cli {
         // merged with the tenant admin and dispatched beside the
         // operator console, and layers applied now would reach neither.
         // The builder applies them to the outermost router instead.
-        let mut builder = crate::server::Builder::from_env().await?.api(api);
-        if let Some(apex) = self.apex.take() {
-            builder = builder.with_apex(apex);
-        }
-        builder = self.tenancy_builder(builder, outer);
-        if self.health_endpoints {
-            builder = builder.with_health();
-        }
-        if let Some(dir) = self.provisioning_dir.clone() {
-            builder = builder.with_tenant_provisioning(dir);
-        }
-        for (prefix, files) in self.static_dirs {
-            builder = builder.with_static_files(prefix, files);
-        }
-        if let Some(routes) = self.routes {
-            builder = builder.routes(routes);
-        }
-        if let Some(r) = self.secrets.clone() {
-            builder = builder.secrets(r);
-        }
-        if self.require_sealed_secrets {
-            builder = builder.require_sealed_secrets();
-        }
-        // #1456 — same reason as the dispatch path above.
-        if let Some(cfg) = self.tenant_pools.clone() {
-            builder = builder.tenant_pools(cfg);
-        }
-        let hooks = (self.seed.take(), self.before_serve.take());
-        serve_tenancy(builder, &self.bind, fleet_boot, hooks).await?;
-        run_shutdown_hook(on_shutdown).await;
-        Ok(())
-    }
-
-    #[cfg(all(feature = "tenancy", not(feature = "postgres")))]
-    async fn runserver_tenancy(mut self) -> Result<(), Box<dyn std::error::Error>> {
-        // v0.38 slice 24 — `server::Builder<DB>` is generic. On non-PG
-        // single-backend builds, `DefaultTenantDb` resolves to whichever
-        // sqlx backend the feature flags picked (sqlite first, mysql
-        // otherwise). Database-mode tenants work out of the box;
-        // schema-mode tenants return `TenancyError::Validation` at
-        // request time (schema-mode is PG-only by language).
-        let on_shutdown = self.on_shutdown.take();
-        // A v2 project migrates its registry and fleet before it serves (8.3).
-        // It waits on a live holder's heartbeat, never a flat lock timeout (6.11).
-        let fleet_boot = match self.boot_migrate() {
-            BootMigrate::Run { .. }
-                if matches!(
-                    crate::migrate::ProjectEngine::of_project(&self.migrations_dir)?,
-                    crate::migrate::ProjectEngine::V2 { .. }
-                ) =>
-            {
-                Some((self.migrations_dir.clone(), self.boot_fleet_options()))
-            }
-            _ => None,
-        };
-        // `take` rather than a move: `mount_observability` below needs
-        // `&self`, and moving the field out would partially move `self`.
-        let api = std::mem::take(&mut self.api);
-        #[cfg(feature = "_http_layers")]
-        let api = if self.welcome_page {
-            try_mount_welcome(api)
-        } else {
-            api
-        };
-        #[cfg(feature = "csrf")]
-        let api = match self.csrf_layer() {
-            Some(layer) => api.layer(layer),
-            None => api,
-        };
-        // Inside CORS; the builder catches the admin and console routes (#1541).
-        let api = crate::panic_guard::catch_panics(api);
-        #[cfg(feature = "config")]
-        let settings = self.settings_for_layers.as_ref();
-        #[cfg(feature = "config")]
-        let (api, outer) = apply_settings_layers_or_warn(api, settings);
-        #[cfg(not(feature = "config"))]
-        let outer = None;
-        // Not `mount_observability` — see the dispatch path above. The
-        // builder applies these to the outermost router.
         let apex_flag = self.apex.take();
         let apex = apex_flag
             .clone()
             .unwrap_or_else(crate::tenancy::server::apex_domain);
-        let (registry, registry_url) = env_registry().await?;
-        let mut builder = crate::server::Builder::<crate::tenancy::DefaultTenantDb>::from_pool(
-            registry,
-            registry_url,
-            apex,
-        )
-        .api(api);
+        let registry = DB::connect_registry(&registry_url).await?;
+        let mut builder =
+            crate::server::Builder::<DB>::from_pool(registry, registry_url, apex).api(api);
         if let Some(apex) = apex_flag {
             builder = builder.with_apex(apex);
         }
@@ -2112,48 +2050,6 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
             }
             builder.serve(bind).await
         }
-    }
-}
-
-/// The registry pool for a SQLite/MySQL tenancy `runserver`, from the
-/// environment's database URL, with the framework's connect setup.
-#[cfg(all(feature = "tenancy", not(feature = "postgres")))]
-async fn env_registry(
-) -> Result<(sqlx::Pool<crate::tenancy::DefaultTenantDb>, String), Box<dyn std::error::Error>> {
-    let url = crate::env::database_url_from_env().map_err(|e| -> Box<dyn std::error::Error> {
-        format!(
-            "{e} — sqlite/mysql tenancy projects need an explicit registry URL \
-             (e.g. `sqlite:./var/registry.db` or `mysql://…`), or build the \
-             server yourself with `Builder::from_pool`."
-        )
-        .into()
-    })?;
-    let registry = registry_at(&url).await?;
-    Ok((registry, url))
-}
-
-/// The registry pool at `url`. The typed connect skips the scheme dispatch, so a URL
-/// for a backend this build lacks would time out; the dispatcher names the feature.
-#[cfg(all(feature = "tenancy", not(feature = "postgres")))]
-async fn registry_at(
-    url: &str,
-) -> Result<sqlx::Pool<crate::tenancy::DefaultTenantDb>, Box<dyn std::error::Error>> {
-    use crate::tenancy::TenantDb as _;
-    open_registry(url, true).await?;
-    Ok(crate::tenancy::DefaultTenantDb::connect_registry(url).await?)
-}
-
-#[cfg(all(test, feature = "tenancy", not(feature = "postgres")))]
-mod registry_scheme_tests {
-    #[tokio::test]
-    async fn a_url_for_a_backend_this_build_lacks_names_the_feature() {
-        let err = super::registry_at("postgres://u:p@127.0.0.1:1/db")
-            .await
-            .expect_err("no postgres feature");
-        assert!(
-            err.to_string().contains("`postgres` Cargo feature"),
-            "{err}"
-        );
     }
 }
 
@@ -2734,6 +2630,47 @@ fn admin_title_setting(s: &crate::config::Settings) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The tenancy runserver opens the registry by its URL scheme, so a
+    /// SQLite registry serves on a build with `postgres` on too.
+    #[cfg(all(feature = "tenancy", feature = "sqlite"))]
+    #[tokio::test]
+    async fn tenancy_runserver_opens_the_registry_by_its_scheme() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = tmp.path().join("registry.db");
+        let mut env = crate::error::test_env::lock();
+        env.set("DATABASE_URL", format!("sqlite:{}?mode=rwc", db.display()));
+        let err = Cli::new()
+            .tenancy()
+            .migrations_dir(tmp.path().join("migrations"))
+            .migrate_on_boot(false)
+            .bind("not-an-address")
+            .run_with_args(vec!["runserver".into()])
+            .await
+            .expect_err("the bind address is invalid");
+        assert!(db.exists(), "the registry was not opened as SQLite: {err}");
+    }
+
+    /// A registry URL for a backend this build lacks names the feature
+    /// instead of timing out.
+    #[cfg(all(feature = "tenancy", not(feature = "postgres")))]
+    #[tokio::test]
+    async fn tenancy_runserver_names_a_missing_backend_feature() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut env = crate::error::test_env::lock();
+        env.set("DATABASE_URL", "postgres://u:p@127.0.0.1:1/db");
+        let err = Cli::new()
+            .tenancy()
+            .migrations_dir(tmp.path().join("migrations"))
+            .migrate_on_boot(false)
+            .run_with_args(vec!["runserver".into()])
+            .await
+            .expect_err("no postgres feature");
+        assert!(
+            err.to_string().contains("`postgres` Cargo feature"),
+            "{err}"
+        );
+    }
+
     /// Code beats the setting; on by default, with a bounded lock wait.
     #[test]
     fn boot_migrate_can_be_turned_off_and_waits_bounded() {
@@ -3010,6 +2947,10 @@ mod tests {
         assert!(
             e.to_string().starts_with(crate::migrate::v2::run::STOPPED),
             "{e}"
+        );
+        assert!(
+            matches!(e, crate::migrate::MigrateError::Stopped(_)),
+            "{e:?}"
         );
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         boot_migrate_v2(&pool, &dir, stop, BOOT_STALE_AFTER)

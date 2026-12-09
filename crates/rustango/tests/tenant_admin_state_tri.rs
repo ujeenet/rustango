@@ -176,12 +176,10 @@ impl Tenant {
     }
 
     async fn user(&self, is_superuser: bool) -> User {
-        let mut user = User {
-            username: unique("u"),
-            is_superuser,
-            password_hash: rustango::auth::passwords::hash(PASSWORD).unwrap(),
-            ..rustango::testkit::user()
-        };
+        let mut user = rustango::testkit::user();
+        user.username = unique("u");
+        user.is_superuser = is_superuser;
+        user.password_hash = rustango::auth::passwords::hash(PASSWORD).unwrap();
         user.insert(&self.db).await.expect("seed user");
         user
     }

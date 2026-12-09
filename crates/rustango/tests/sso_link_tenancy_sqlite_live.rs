@@ -470,13 +470,11 @@ impl Env {
     }
 
     async fn user_in(&self, t: usize, name: &str, email: &str, superuser: bool) -> i64 {
-        let mut u = User {
-            username: name.into(),
-            password_hash: "x".into(),
-            email: Some(email.into()),
-            is_superuser: superuser,
-            ..rustango::testkit::user()
-        };
+        let mut u = rustango::testkit::user();
+        u.username = name.into();
+        u.password_hash = "x".into();
+        u.email = Some(email.into());
+        u.is_superuser = superuser;
         u.insert(&self.tenants[t].pool).await.unwrap();
         u.id.get().copied().unwrap()
     }
@@ -1774,12 +1772,12 @@ async fn member_domain_rule_refuses_before_provisioning() {
     env.tenant_provider("corp", false).await;
     env.set_policy("corp", "allowed_email_domains", "client.org")
         .await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -1918,12 +1916,12 @@ async fn member_refusals_look_like_no_account() {
     env.tenant_provider("corp", false).await;
     env.set_policy("corp", "allowed_email_domains", "client.org")
         .await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx));
     let page = |sub: &'static str, email: &'static str| {
@@ -2592,12 +2590,12 @@ async fn member_callback_signs_in_by_link_only() {
     let env = boot().await;
     let ann = env.user("ann", "ann@example.com", false).await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     // #2560: the default refuses an unknown email.
     let strict = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx.clone()));
@@ -2670,12 +2668,12 @@ async fn member_sso_under_a_path_prefix_keeps_the_prefix() {
         .remove(0);
     org.path_prefix = Some("/acme".into());
     org.save(&registry).await.unwrap();
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(PathPrefixResolver),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(PathPrefixResolver),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -2812,12 +2810,12 @@ async fn sso_sign_ins_fire_the_auth_signals() {
     );
 
     // Member SSO: the default refuses a stranger; provisioning signs in.
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let host = env.tenants[0].host.clone();
     let strict = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx.clone()));
@@ -3077,12 +3075,12 @@ async fn member_sso_failures_have_an_error_status_and_no_store() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx));
     let host = env.tenants[0].host.clone();
@@ -3141,13 +3139,11 @@ async fn tenant_settings(env: &Env, password_login: &str, default_provider: Opti
 impl Env {
     /// A tenant 0 user with a real password.
     async fn password_user(&self, name: &str, superuser: bool) -> i64 {
-        let mut u = User {
-            username: name.into(),
-            password_hash: rustango::auth::passwords::hash("pw-123456789").unwrap(),
-            email: Some(format!("{name}@example.com")),
-            is_superuser: superuser,
-            ..rustango::testkit::user()
-        };
+        let mut u = rustango::testkit::user();
+        u.username = name.into();
+        u.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+        u.email = Some(format!("{name}@example.com"));
+        u.is_superuser = superuser;
         u.insert(self.pool()).await.unwrap();
         u.id.get().copied().unwrap()
     }
@@ -3365,12 +3361,12 @@ async fn the_member_session_ttl_is_the_shortest() {
     let env = boot().await;
     env.tenant_provider("corp", false).await;
     set_number(env.pool(), "corp", "session_ttl_secs", 900).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -3836,12 +3832,12 @@ async fn the_member_landing_is_sealed_at_begin() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -3936,12 +3932,12 @@ async fn a_replayed_callback_is_refused_on_member_and_bare_admin() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let members = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -4507,12 +4503,12 @@ async fn member_sso_ignores_the_landing_rules() {
     let env = boot().await;
     env.tenant_provider("corp", false).await;
     landing_rule(env.pool(), 0, "any", None, None, "/__admin/home").await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -4538,12 +4534,12 @@ async fn the_default_member_router_serves_a_sqlite_tenant() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router(MemberAuthConfig::default().with_auto_provision(true))
         .layer(axum::Extension(ctx));
     env.idp.assert("sub-dflt", "dflt@example.com");

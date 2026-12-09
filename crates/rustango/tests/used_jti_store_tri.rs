@@ -15,51 +15,53 @@ fn now() -> i64 {
 /// The first `mark_used` wins; every later one is a replay.
 async fn a_token_id_is_spent_once(pool: &Pool) {
     let store = DbJtiStore::new(pool.clone());
-    assert!(!store.is_used("a").await);
-    assert!(store.mark_used("a", now() + 60).await);
-    assert!(!store.mark_used("a", now() + 60).await, "a replay");
-    assert!(store.is_used("a").await);
+    assert!(!store.is_used("a").await.unwrap());
+    assert!(store.mark_used("a", now() + 60).await.unwrap());
+    assert!(!store.mark_used("a", now() + 60).await.unwrap(), "a replay");
+    assert!(store.is_used("a").await.unwrap());
     // Another store on the same database sees it: a restart or a replica.
-    assert!(DbJtiStore::new(pool.clone()).is_used("a").await);
-    assert!(!store.is_used("b").await);
+    assert!(DbJtiStore::new(pool.clone()).is_used("a").await.unwrap());
+    assert!(!store.is_used("b").await.unwrap());
 }
 
 /// One lookup answers for several ids: any spent one counts.
 async fn any_used_checks_every_id_in_one_lookup(pool: &Pool) {
     let store = DbJtiStore::new(pool.clone());
-    assert!(store.mark_used("fam:f", now() + 60).await);
-    assert!(store.any_used(&["a", "fam:f"]).await);
-    assert!(store.any_used(&["fam:f"]).await);
-    assert!(!store.any_used(&["a", "b"]).await);
-    assert!(!store.any_used(&[]).await);
+    assert!(store.mark_used("fam:f", now() + 60).await.unwrap());
+    assert!(store.any_used(&["a", "fam:f"]).await.unwrap());
+    assert!(store.any_used(&["fam:f"]).await.unwrap());
+    assert!(!store.any_used(&["a", "b"]).await.unwrap());
+    assert!(!store.any_used(&[]).await.unwrap());
 }
 
 /// Rows expired past the margin go on a store's first write; a row just
 /// expired stays, for a replica whose clock runs slower.
 async fn expired_ids_are_pruned_past_a_margin(pool: &Pool) {
     let store = DbJtiStore::new(pool.clone());
-    assert!(store.mark_used("old", now() - 400).await);
-    assert!(store.mark_used("recent", now() - 10).await);
+    assert!(store.mark_used("old", now() - 400).await.unwrap());
+    assert!(store.mark_used("recent", now() - 10).await.unwrap());
     // A fresh store (another process) prunes on its first write.
-    assert!(
-        DbJtiStore::new(pool.clone())
-            .mark_used("new", now() + 60)
-            .await
-    );
-    assert!(!store.is_used("old").await);
-    assert!(store.is_used("recent").await);
-    assert!(store.is_used("new").await);
+    assert!(DbJtiStore::new(pool.clone())
+        .mark_used("new", now() + 60)
+        .await
+        .unwrap());
+    assert!(!store.is_used("old").await.unwrap());
+    assert!(store.is_used("recent").await.unwrap());
+    assert!(store.is_used("new").await.unwrap());
     // `store` pruned on its first write; the next prune waits its interval.
-    assert!(store.mark_used("old2", now() - 400).await);
-    assert!(store.mark_used("later", now() + 60).await);
-    assert!(store.is_used("old2").await, "one prune per interval");
+    assert!(store.mark_used("old2", now() - 400).await.unwrap());
+    assert!(store.mark_used("later", now() + 60).await.unwrap());
+    assert!(
+        store.is_used("old2").await.unwrap(),
+        "one prune per interval"
+    );
 }
 
 /// An id longer than the column is refused, never truncated onto another.
 async fn an_overlong_id_is_refused(pool: &Pool) {
     let store = DbJtiStore::new(pool.clone());
     let long = "x".repeat(129);
-    assert!(!store.mark_used(&long, now() + 60).await);
+    assert!(!store.mark_used(&long, now() + 60).await.unwrap());
 }
 
 /// Two replicas refreshing one token at once: the insert picks one winner.
@@ -103,18 +105,24 @@ async fn forget(pool: &Pool, jti: &str) {
 async fn the_spent_cache_keeps_only_spent_ids(pool: &Pool) {
     let cached = DbJtiStore::new(pool.clone()).with_spent_cache(16);
     let other = DbJtiStore::new(pool.clone());
-    assert!(cached.mark_used("a", now() + 60).await);
-    assert!(!cached.is_used("b").await);
-    assert!(cached.is_used("a").await);
+    assert!(cached.mark_used("a", now() + 60).await.unwrap());
+    assert!(!cached.is_used("b").await.unwrap());
+    assert!(cached.is_used("a").await.unwrap());
     forget(pool, "a").await;
-    assert!(!other.is_used("a").await);
-    assert!(cached.is_used("a").await, "answered from the cache");
-    assert!(cached.any_used(&["x", "a"]).await);
-    assert!(other.mark_used("b", now() + 60).await);
-    assert!(cached.is_used("b").await, "a live answer was cached");
-    assert!(cached.any_used(&["b"]).await);
+    assert!(!other.is_used("a").await.unwrap());
+    assert!(
+        cached.is_used("a").await.unwrap(),
+        "answered from the cache"
+    );
+    assert!(cached.any_used(&["x", "a"]).await.unwrap());
+    assert!(other.mark_used("b", now() + 60).await.unwrap());
+    assert!(
+        cached.is_used("b").await.unwrap(),
+        "a live answer was cached"
+    );
+    assert!(cached.any_used(&["b"]).await.unwrap());
     forget(pool, "b").await;
-    assert!(cached.is_used("b").await);
+    assert!(cached.is_used("b").await.unwrap());
 }
 
 /// An id is cached until its row may be pruned, and never past capacity.
@@ -123,32 +131,35 @@ async fn the_spent_cache_is_bounded(pool: &Pool) {
     let small = DbJtiStore::new(pool.clone()).with_spent_cache(1);
     let other = DbJtiStore::new(pool.clone());
     // Rows go 300 s past `exp`: "old" is already past that, "soon" in 5 s.
-    assert!(other.mark_used("old", now() - 400).await);
-    assert!(other.mark_used("soon", now() - 295).await);
-    assert!(other.mark_used("a", now() + 60).await);
-    assert!(other.mark_used("c", now() + 60).await);
-    assert!(roomy.is_used("old").await);
-    assert!(roomy.is_used("soon").await);
-    assert!(small.any_used(&["a"]).await);
-    assert!(small.is_used("c").await);
+    assert!(other.mark_used("old", now() - 400).await.unwrap());
+    assert!(other.mark_used("soon", now() - 295).await.unwrap());
+    assert!(other.mark_used("a", now() + 60).await.unwrap());
+    assert!(other.mark_used("c", now() + 60).await.unwrap());
+    assert!(roomy.is_used("old").await.unwrap());
+    assert!(roomy.is_used("soon").await.unwrap());
+    assert!(small.any_used(&["a"]).await.unwrap());
+    assert!(small.is_used("c").await.unwrap());
     for jti in ["old", "soon", "a", "c"] {
         forget(pool, jti).await;
     }
-    assert!(!roomy.is_used("old").await, "past its prune time");
-    assert!(roomy.is_used("soon").await);
-    assert!(small.is_used("a").await);
-    assert!(!small.is_used("c").await, "over capacity");
+    assert!(!roomy.is_used("old").await.unwrap(), "past its prune time");
+    assert!(roomy.is_used("soon").await.unwrap());
+    assert!(small.is_used("a").await.unwrap());
+    assert!(!small.is_used("c").await.unwrap(), "over capacity");
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    assert!(!roomy.is_used("soon").await, "kept past its prune time");
+    assert!(
+        !roomy.is_used("soon").await.unwrap(),
+        "kept past its prune time"
+    );
 }
 
-/// A table that cannot be read counts every id as spent.
+/// A table that cannot be read is an error, which refuses the token.
 async fn a_missing_table_refuses_tokens(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "rustango_used_jti").await;
     let store = DbJtiStore::new(pool.clone());
-    assert!(store.is_used("a").await);
-    assert!(!store.mark_used("a", now() + 60).await);
-    assert!(store.any_used(&["a", "b"]).await);
+    assert!(store.is_used("a").await.is_err());
+    assert!(store.mark_used("a", now() + 60).await.is_err());
+    assert!(store.any_used(&["a", "b"]).await.is_err());
 }
 
 /// A lifecycle access token checked by `JwtBackend` ends on logout-all

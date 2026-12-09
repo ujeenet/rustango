@@ -96,15 +96,15 @@ fn app_bound(ns: &str, outer: Option<(AuthenticatedUser, TenantSlug)>) -> (Route
     let pools = Arc::new(
         DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(&template),
     );
-    let ctx = Arc::new(DatabaseTenantContext {
+    let ctx = Arc::new(DatabaseTenantContext::new(
         pools,
-        resolver: ChainResolver::new().push(HostOrPrefix),
-        session_secret: SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        registry: rustango::sql::Pool::Sqlite(
+        ChainResolver::new().push(HostOrPrefix),
+        SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
+        rustango::sql::Pool::Sqlite(
             sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
         ),
-    });
+    ));
     let vs = || ViewSet::for_model(Note::SCHEMA, &["id", "title"]).allow_anonymous();
     let users =
         || ViewSet::for_model(User::SCHEMA, &["id", "username", "is_superuser"]).allow_anonymous();
@@ -136,17 +136,13 @@ async fn tenant(url: &str) -> rustango::sql::Pool {
     rustango::testkit::create_tables_for::<Note>(&pool)
         .await
         .expect("notes");
-    let mut ann = rustango::auth::User {
-        username: "ann".into(),
-        password_hash: rustango::auth::passwords::hash("s3cret").expect("hash"),
-        is_superuser: true,
-        ..rustango::testkit::user()
-    };
+    let mut ann = rustango::testkit::user();
+    ann.username = "ann".into();
+    ann.password_hash = rustango::auth::passwords::hash("s3cret").expect("hash");
+    ann.is_superuser = true;
     ann.insert(&pool).await.expect("ann");
-    let mut bob = rustango::auth::User {
-        username: "bob".into(),
-        ..rustango::testkit::user()
-    };
+    let mut bob = rustango::testkit::user();
+    bob.username = "bob".into();
     bob.insert(&pool).await.expect("bob");
     let mut note = Note {
         id: Auto::default(),

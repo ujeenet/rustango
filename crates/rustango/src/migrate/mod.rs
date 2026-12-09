@@ -77,7 +77,8 @@ pub struct EmbeddedReport {
 /// ```
 ///
 /// # Errors
-/// An engine v1 entry, every v2 load error, a refusal, a failed unit, or
+/// [`MigrateError::V2`] for a v2 load error or refusal (its code says
+/// which), [`MigrateError::Stopped`] for a planned stop, a failed unit, or
 /// a lost lock.
 pub async fn migrate_embedded_v2(
     pool: &crate::sql::Pool,
@@ -85,10 +86,7 @@ pub async fn migrate_embedded_v2(
 ) -> Result<EmbeddedReport, MigrateError> {
     let r = v2::run::migrate_embedded(pool, folders, &v2::run::Options::default()).await?;
     if let Some(why) = r.stopped {
-        return Err(MigrateError::Validation(format!(
-            "{}: {why}",
-            v2::run::STOPPED
-        )));
+        return Err(MigrateError::Stopped(why));
     }
     Ok(EmbeddedReport {
         system: r.system,

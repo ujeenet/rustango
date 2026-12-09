@@ -179,24 +179,22 @@ fn app() -> Router {
     // The chain: HTTP Basic (ModelBackend) first, then Bearer API key.
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
 
-    let ctx = Arc::new(rustango::tenancy::extractors::DatabaseTenantContext {
-        pools: Arc::new(
+    let ctx = Arc::new(rustango::tenancy::extractors::DatabaseTenantContext::new(
+        Arc::new(
             rustango::tenancy::DatabasePools::<sqlx::Sqlite>::new(
                 rustango::core::tenant::BackendKind::Sqlite,
             )
             .with_url_template(SOLE_TENANT_URL),
         ),
-        resolver: rustango::tenancy::ChainResolver::new().push(SoleTenant),
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::ChainResolver::new().push(SoleTenant),
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"auth_backends_doc_secret_32byte!".to_vec(),
         ),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"auth_backends_doc_operator_32by!".to_vec(),
         ),
-        registry: Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        ),
-    });
+        Pool::Sqlite(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite")),
+    ));
 
     // `/admin` additionally needs the `post.add` permission. require_perm is
     // applied to the inner sub-router; require_auth wraps everything (outer),

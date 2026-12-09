@@ -8,7 +8,6 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::auth::permissions::{auto_create_permissions_pool, set_user_perm_pool, Permission};
-use rustango::auth::user::User;
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::orm::audit::{
     AuditLog, AuditOp, AuditSource, PendingEntry, DELETE_CODENAME as CLEAN, VIEW_CODENAME as VIEW,
@@ -231,12 +230,10 @@ impl Env {
 
     /// As [`Self::login`], plus the user's id.
     async fn login_as(&self, is_superuser: bool, perms: &[&str]) -> (String, i64) {
-        let mut user = User {
-            username: unique("u"),
-            is_superuser,
-            password_hash: rustango::auth::passwords::hash("pw-123456789").unwrap(),
-            ..rustango::testkit::user()
-        };
+        let mut user = rustango::testkit::user();
+        user.username = unique("u");
+        user.is_superuser = is_superuser;
+        user.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
         user.insert(&self.tenant).await.expect("seed user");
         let uid = user.id.get().copied().unwrap();
         for p in perms {
@@ -321,13 +318,13 @@ impl Env {
     async fn audit(&self, table: &'static str, pk: &str) {
         rustango::orm::audit::emit_one(
             &self.tenant,
-            &PendingEntry {
-                entity_table: table,
-                entity_pk: pk.to_owned(),
-                operation: AuditOp::Update,
-                source: AuditSource::System,
-                changes: serde_json::json!({ "marker": format!("{table}-{pk}") }),
-            },
+            &PendingEntry::new(
+                table,
+                pk.to_owned(),
+                AuditOp::Update,
+                AuditSource::System,
+                serde_json::json!({ "marker": format!("{table}-{pk}") }),
+            ),
         )
         .await
         .expect("emit audit");

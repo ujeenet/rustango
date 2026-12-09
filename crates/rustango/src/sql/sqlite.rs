@@ -7,7 +7,7 @@
 //! `LOWER(col) LIKE LOWER(?)`, and `IS DISTINCT FROM` becomes `IS`.
 //! The JSONB containment operators do not, because SQLite's json1
 //! extension uses functions rather than operators, so a query using
-//! one gets [`SqlError::OperatorNotSupportedInDialect`].
+//! one gets [`SqlError::OpNotSupportedInDialect`].
 
 use std::borrow::Cow;
 

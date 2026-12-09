@@ -48,9 +48,9 @@ enum ConnectFail {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PoolError {
-    /// `sqlx` couldn't connect (auth, host unreachable, schema bad…).
+    /// `sqlx` couldn't connect; branch on the diagnosis's `fault`.
     #[error("connect: {0}")]
-    Connect(String),
+    Connect(ConnectDiagnosis),
 
     /// URL didn't start with a recognized scheme (`postgres://`,
     /// `postgresql://`, `mysql://`, or `sqlite:`). Holds the scheme
@@ -263,13 +263,13 @@ impl Pool {
         Self::connect_inner(url, timeout)
             .await
             .map_err(|f| match f {
-                ConnectFail::Driver(d) => PoolError::Connect(d.to_string()),
+                ConnectFail::Driver(d) => PoolError::Connect(d),
                 ConnectFail::Pool(e) => e,
             })
     }
 
-    /// [`Self::connect_with_timeout`], but a failure comes back as a
-    /// [`ConnectDiagnosis`] instead of a string.
+    /// [`Self::connect_with_timeout`], but a failure comes back as a bare
+    /// [`ConnectDiagnosis`], even for a bad scheme.
     ///
     /// Use this when the caller needs to branch on the kind of
     /// fault, as a tenant pre-flight check or an operator console
@@ -653,7 +653,7 @@ impl Pool {
         tuned!(sqlx::postgres::PgPoolOptions::new())
             .connect(url)
             .await
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
     }
 
     /// [`Self::connect_postgres`] without dialling: the pool connects
@@ -665,7 +665,7 @@ impl Pool {
     pub fn connect_postgres_lazy(url: &str) -> Result<sqlx::PgPool, PoolError> {
         tuned!(sqlx::postgres::PgPoolOptions::new())
             .connect_lazy(url)
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
     }
 
     /// Connect to MySQL. [`Self::connect_postgres`] for MySQL.
@@ -674,8 +674,7 @@ impl Pool {
     /// As [`Self::connect`].
     #[cfg(feature = "mysql")]
     pub async fn connect_mysql(url: &str) -> Result<sqlx::MySqlPool, PoolError> {
-        let diagnose =
-            |e: sqlx::Error| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string());
+        let diagnose = |e: sqlx::Error| PoolError::Connect(ConnectDiagnosis::of(url, &e));
         tuned!(sqlx::mysql::MySqlPoolOptions::new())
             .connect_with(mysql_connect_options(url).map_err(diagnose)?)
             .await
@@ -689,7 +688,7 @@ impl Pool {
     #[cfg(feature = "mysql")]
     pub fn connect_mysql_lazy(url: &str) -> Result<sqlx::MySqlPool, PoolError> {
         let opts = mysql_connect_options(url)
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))?;
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
         Ok(tuned!(sqlx::mysql::MySqlPoolOptions::new()).connect_lazy_with(opts))
     }
 
@@ -705,7 +704,7 @@ impl Pool {
         tuned!(sqlx::sqlite::SqlitePoolOptions::new())
             .connect_with(opts)
             .await
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
     }
 
     /// [`Self::connect_sqlite`] without dialling.
@@ -1063,7 +1062,7 @@ pub(crate) fn sqlite_connect_options(
     use std::str::FromStr;
     let url_with_default = ensure_sqlite_rwc_default(url);
     let mut opts = sqlx::sqlite::SqliteConnectOptions::from_str(&url_with_default)
-        .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))?
+        .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
     if !url_with_default.contains(":memory:") && !url_with_default.contains("mode=memory") {

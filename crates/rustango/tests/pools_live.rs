@@ -822,12 +822,12 @@ impl rustango::tenancy::OrgResolver for FixedOrg {
 fn tenant_parts(pools: std::sync::Arc<TenantPools>, org: Org) -> axum::http::request::Parts {
     use rustango::auth::signed_cookie::SessionSecret;
     use rustango::tenancy::extractors::TenantContext;
-    let ctx = TenantContext::<sqlx::Postgres> {
+    let ctx = TenantContext::<sqlx::Postgres>::new(
         pools,
-        resolver: rustango::tenancy::ChainResolver::new().push(FixedOrg(org)),
-        session_secret: SessionSecret::from_bytes(vec![7; 32]),
-        operator_secret: SessionSecret::from_bytes(vec![8; 32]),
-    };
+        rustango::tenancy::ChainResolver::new().push(FixedOrg(org)),
+        SessionSecret::from_bytes(vec![7; 32]),
+        SessionSecret::from_bytes(vec![8; 32]),
+    );
     let mut parts = axum::http::Request::new(()).into_parts().0;
     parts.extensions.insert(std::sync::Arc::new(ctx));
     parts

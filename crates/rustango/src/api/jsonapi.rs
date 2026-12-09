@@ -1,4 +1,5 @@
-//! [JSON:API](https://jsonapi.org) v1.1 response shape adapter.
+//! A [JSON:API](https://jsonapi.org)-shaped resource envelope. Only the
+//! `data` / `included` / `meta` shapes; errors are not JSON:API (see below).
 //!
 //! Converts a flat `serde_json::Value` (typical output of
 //! [`crate::api::serializer`]) into the JSON:API envelope:

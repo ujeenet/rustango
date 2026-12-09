@@ -43,9 +43,8 @@ use std::sync::{Arc, PoisonError};
 
 /// Resolve an HTTP request to an [`Org`] from the registry.
 ///
-/// Implementations live in `rustango-tenancy::resolver` (built-ins)
-/// or in user crates (custom resolvers — JWT claims, API key
-/// prefixes, geo routing, etc.).
+/// Built-ins live in this module; apps add their own (JWT claims, API
+/// key prefixes, geo routing, etc.).
 ///
 /// `Ok(None)` means "no tenant matched"; the caller decides whether
 /// that's a 404 or a fallthrough (e.g. the apex hits the operator
@@ -134,6 +133,7 @@ macro_rules! shared_resolver {
 /// looks malformed. It does NOT auto-derive slugs from subdomains;
 /// `cargo run -- create-tenant <slug>` writes the full `host_pattern`
 /// to the Org row, and the resolver matches it verbatim.
+#[non_exhaustive]
 pub struct SubdomainResolver {
     pub apex_domain: String,
 }
@@ -216,6 +216,7 @@ impl SubdomainResolver {
 ///
 /// The apex never matches: a host row equal to it would hide the
 /// console's fallback and every path-prefix tenant.
+#[non_exhaustive]
 pub struct RegisteredHostResolver {
     pub apex_domain: String,
 }
@@ -774,6 +775,7 @@ impl ApexPathPrefixResolver {
 ///
 /// Not in [`ChainResolver::standard`]: push it yourself (#1856).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct HeaderResolver {
     pub header_name: HeaderName,
     allowed_slugs: Option<std::collections::HashSet<String>>,

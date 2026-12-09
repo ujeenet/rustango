@@ -26,6 +26,7 @@ use crate::tenancy::{
 /// What the [`Tenant`] extractor reads from request extensions.
 /// [`crate::server::Builder`] builds it once and clones the `Arc`
 /// into every request.
+#[non_exhaustive]
 pub struct TenantContext<DB: TenantDb = DefaultTenantDb> {
     pub pools: Arc<TenantPools<DB>>,
     pub resolver: ChainResolver,
@@ -35,6 +36,24 @@ pub struct TenantContext<DB: TenantDb = DefaultTenantDb> {
     pub session_secret: SessionSecret,
     /// Key that signs operator session cookies.
     pub operator_secret: SessionSecret,
+}
+
+impl<DB: TenantDb> TenantContext<DB> {
+    /// The context `server::Builder` builds; for a hand-assembled stack.
+    #[must_use]
+    pub fn new(
+        pools: Arc<TenantPools<DB>>,
+        resolver: ChainResolver,
+        session_secret: SessionSecret,
+        operator_secret: SessionSecret,
+    ) -> Self {
+        Self {
+            pools,
+            resolver,
+            session_secret,
+            operator_secret,
+        }
+    }
 }
 
 /// Takes the tenant's connection when a handler first asks for one.

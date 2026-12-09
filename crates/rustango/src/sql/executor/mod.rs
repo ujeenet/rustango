@@ -925,7 +925,7 @@ async fn raw_insert_id_tx(
 ///
 /// # Errors
 /// - [`ExecError::EmptyReturning`] when `query.returning` is empty.
-/// - [`SqlError::OperatorNotSupportedInDialect`](crate::sql::SqlError::OperatorNotSupportedInDialect)
+/// - [`SqlError::FeatureNotSupportedInDialect`](crate::sql::SqlError::FeatureNotSupportedInDialect)
 ///   when MySQL is asked for a multi-column RETURNING.
 /// - Validation, SQL-writing, or driver failures otherwise.
 pub async fn insert_returning_pool(
