@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- The mounted tenant lookup is a trait impl, not a registered hook: a build without it does not compile, so a request under a tenant can never read as global.
+
 ## [0.90.0] — 2026-12-05
 
 ### Added

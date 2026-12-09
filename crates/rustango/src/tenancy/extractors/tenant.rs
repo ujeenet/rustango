@@ -618,6 +618,41 @@ mod one_context_tests {
             "auth resolved `pg`, the handler got {got:?}"
         );
     }
+
+    /// Under either context kind the request reads as its tenant, never
+    /// `Global`: cache keys, limits and permission checks stay per tenant.
+    #[tokio::test]
+    async fn a_mounted_context_never_reads_as_global() {
+        use crate::core::tenant::{RequestTenant, TenantSlug};
+        let mut acme = org("acme");
+        acme.id = crate::sql::Auto::Set(7);
+        let full = sqlite_ctx("acme").await;
+        let full = Arc::new(TenantContext {
+            pools: full.pools.clone(),
+            resolver: ChainResolver::new().push(Fixed(acme.clone())),
+            session_secret: secret(),
+            operator_secret: secret(),
+        });
+        let db = Arc::new(DatabaseTenantContext::<sqlx::Sqlite> {
+            pools: Arc::new(DatabasePools::new(BackendKind::Sqlite)),
+            resolver: ChainResolver::new().push(Fixed(acme)),
+            session_secret: secret(),
+            operator_secret: secret(),
+            registry: crate::sql::Pool::connect("sqlite::memory:").await.unwrap(),
+        });
+        let mut on_full = parts();
+        on_full.extensions.insert(full);
+        let mut on_db = parts();
+        on_db.extensions.insert(db);
+        for (kind, mut p) in [("full", on_full), ("database", on_db)] {
+            assert!(!RequestTenant::unmounted(&p.extensions), "{kind}");
+            assert_eq!(
+                RequestTenant::resolve(&mut p).await,
+                RequestTenant::Tenant(TenantSlug::new(7, "acme")),
+                "{kind}"
+            );
+        }
+    }
 }
 
 /// The request's Org from the mounted context, as a rejection on failure.
