@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `DbJtiStore::with_spent_cache(capacity)` keeps ids read as spent in memory until their row may be pruned, so a revoked token presented again costs no query; a live answer is never cached. A `jti_store` bench measures the per-request check.
+
 ### Changed
 
 - `tenancy::create_api_key` takes a typed `UserId` instead of a raw `i64`.

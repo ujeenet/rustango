@@ -449,6 +449,10 @@ impl Cli {
     /// every backend, so handlers can pull it without managing state
     /// themselves. Under `Cli::tenancy` no pool is injected: handlers take
     /// the tenant's from the `Tenant` extractor.
+    ///
+    /// `Extension<sqlx::PgPool>` is no longer injected: a handler asking for
+    /// it answers 500 "Missing request extension". Extract
+    /// `Extension<rustango::sql::Pool>` and call `pool.as_postgres()`.
     #[must_use]
     pub fn api(mut self, router: Router) -> Self {
         self.api = router;

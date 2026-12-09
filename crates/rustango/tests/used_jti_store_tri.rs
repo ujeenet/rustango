@@ -87,6 +87,59 @@ async fn concurrent_refreshes_of_one_token_one_wins(pool: &Pool) {
     }
 }
 
+/// Drop `jti`'s row, as a prune would, so only a cache still knows it.
+async fn forget(pool: &Pool, jti: &str) {
+    let row = UsedJti {
+        jti: jti.to_owned(),
+        exp: 0,
+    };
+    row.delete(pool).await.expect("delete");
+}
+
+/// A spent id read once is answered from the cache; a live one is not
+/// cached, so a revocation on another replica shows at once.
+async fn the_spent_cache_keeps_only_spent_ids(pool: &Pool) {
+    let cached = DbJtiStore::new(pool.clone()).with_spent_cache(16);
+    let other = DbJtiStore::new(pool.clone());
+    assert!(cached.mark_used("a", now() + 60).await);
+    assert!(!cached.is_used("b").await);
+    assert!(cached.is_used("a").await);
+    forget(pool, "a").await;
+    assert!(!other.is_used("a").await);
+    assert!(cached.is_used("a").await, "answered from the cache");
+    assert!(cached.any_used(&["x", "a"]).await);
+    assert!(other.mark_used("b", now() + 60).await);
+    assert!(cached.is_used("b").await, "a live answer was cached");
+    assert!(cached.any_used(&["b"]).await);
+    forget(pool, "b").await;
+    assert!(cached.is_used("b").await);
+}
+
+/// An id is cached until its row may be pruned, and never past capacity.
+async fn the_spent_cache_is_bounded(pool: &Pool) {
+    let roomy = DbJtiStore::new(pool.clone()).with_spent_cache(16);
+    let small = DbJtiStore::new(pool.clone()).with_spent_cache(1);
+    let other = DbJtiStore::new(pool.clone());
+    // Rows go 300 s past `exp`: "old" is already past that, "soon" in 5 s.
+    assert!(other.mark_used("old", now() - 400).await);
+    assert!(other.mark_used("soon", now() - 295).await);
+    assert!(other.mark_used("a", now() + 60).await);
+    assert!(other.mark_used("c", now() + 60).await);
+    assert!(roomy.is_used("old").await);
+    assert!(roomy.is_used("soon").await);
+    assert!(small.any_used(&["a"]).await);
+    assert!(small.is_used("c").await);
+    for jti in ["old", "soon", "a", "c"] {
+        forget(pool, jti).await;
+    }
+    assert!(!roomy.is_used("old").await, "past its prune time");
+    assert!(roomy.is_used("soon").await);
+    assert!(small.is_used("a").await);
+    assert!(!small.is_used("c").await, "over capacity");
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert!(!roomy.is_used("soon").await, "kept past its prune time");
+}
+
 /// A table that cannot be read counts every id as spent.
 async fn a_missing_table_refuses_tokens(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "rustango_used_jti").await;
@@ -105,5 +158,7 @@ tri_dialect_test! {
         an_overlong_id_is_refused,
         concurrent_refreshes_of_one_token_one_wins,
         a_missing_table_refuses_tokens,
+        the_spent_cache_keeps_only_spent_ids,
+        the_spent_cache_is_bounded,
     ],
 }
