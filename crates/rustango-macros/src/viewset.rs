@@ -131,13 +131,15 @@ pub(crate) fn expand_viewset(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let update_lits = perms.update.iter().map(String::as_str);
         let destroy_lits = perms.destroy.iter().map(String::as_str);
         quote! {
-            .permissions(#root::__rt::viewset::ViewSetPerms {
-                list:     ::std::vec![ #(#list_lits.to_owned()),* ],
-                retrieve: ::std::vec![ #(#retrieve_lits.to_owned()),* ],
-                create:   ::std::vec![ #(#create_lits.to_owned()),* ],
-                update:   ::std::vec![ #(#update_lits.to_owned()),* ],
-                destroy:  ::std::vec![ #(#destroy_lits.to_owned()),* ],
-            })
+            // `ViewSetPerms` is non_exhaustive: a literal would not compile in the user's crate.
+            .permissions(
+                <#root::__rt::viewset::ViewSetPerms as ::core::default::Default>::default()
+                    .with_list(::std::vec![ #(#list_lits.to_owned()),* ])
+                    .with_retrieve(::std::vec![ #(#retrieve_lits.to_owned()),* ])
+                    .with_create(::std::vec![ #(#create_lits.to_owned()),* ])
+                    .with_update(::std::vec![ #(#update_lits.to_owned()),* ])
+                    .with_destroy(::std::vec![ #(#destroy_lits.to_owned()),* ])
+            )
         }
     };
 
