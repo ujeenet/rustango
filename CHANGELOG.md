@@ -8,6 +8,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `docs/stability.md`: the 1.0 stability promise — what semver covers, what is exempt, trait defaults, the axum/sqlx/Tera major rule and the MSRV policy.
 
+### Changed
+
+- Building the admin panics, naming each model and column, when `fieldsets` leave out a NOT NULL column with no default on a table it can add to; that create form could never save. It was a boot warning.
+
+### Fixed
+
+- `admin_demo`'s committed system chain matches the framework models again; CI now fails when a fresh-DB migrate writes into the `admin_demo` or `showcase` tree.
+
 ## [0.90.0] — 2026-12-05
 
 ### Added

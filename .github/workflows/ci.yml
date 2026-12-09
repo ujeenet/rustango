@@ -2110,6 +2110,16 @@ jobs:
       - name: Showcase unit tests
         working-directory: examples/showcase
         run: cargo test --locked --no-default-features --features ${{ matrix.backend }} --lib --bins
+      # A fresh-DB migrate must leave the committed chains as they are.
+      - name: System chain is committed
+        working-directory: examples/showcase
+        env:
+          DATABASE_URL: ${{ matrix.database_url }}
+        run: |
+          cargo run --locked --no-default-features --features ${{ matrix.backend }} --quiet -- migrate
+          cargo run --locked --no-default-features --features ${{ matrix.backend }} --quiet -- makemigrations
+          git status --porcelain -- system migrations
+          test -z "$(git status --porcelain -- system migrations)"
       - name: Install playwright + chromium
         working-directory: examples/showcase/e2e
         run: |
@@ -2277,6 +2287,7 @@ jobs:
             test_args: "-- --test-threads=1"
           - example: admin_demo
             migrate: true
+            chain_check: true
           # Authentication deep-dive docs (docs/auth-*.md). Its committed
           # migrations create `auth_users`; migrate them so they stay valid.
           - example: auth_demo

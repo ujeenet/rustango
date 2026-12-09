@@ -106,7 +106,7 @@ every knob:
         ordering           = "-published_at",
         list_per_page      = 10,
         date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, body, status | Publishing: author_id, published_at, view_count",
+        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
         actions            = "publish, archive",
     ),
     audit(track = "title, body, status"),
@@ -189,9 +189,9 @@ using tri-dialect date extraction (PostgreSQL `EXTRACT`, MySQL, SQLite `strftime
 (edit) render the form. `fieldsets` groups the inputs into titled sections;
 without it, all editable fields appear in one block.
 
-A create form that leaves out a required column (not null, no default) cannot
-save unless a hook sets the value. The admin logs a warning at boot that names
-such columns; it does not refuse to start.
+A create form that leaves out a required column (not null, no default) could
+never save, so building the admin panics and names the model and column. A
+`read_only` table is exempt.
 
 [![The Post change form grouped into Content and Publishing fieldsets, each field with the right input widget for its type](img/admin-fieldsets.png)](img/admin-fieldsets.png)
 

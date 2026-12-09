@@ -83,6 +83,9 @@ pub(crate) fn ungated_flag_lock() -> &'static tokio::sync::Mutex<()> {
 ///
 /// Takes anything that converts into [`Pool`], so a `PgPool`,
 /// `MySqlPool` or `SqlitePool` all work.
+///
+/// # Panics
+/// As [`Builder::build`].
 pub fn router(pool: impl Into<Pool>) -> Router {
     Builder::new(pool).build()
 }
@@ -724,6 +727,11 @@ impl Builder {
         self
     }
 
+    /// The admin router.
+    ///
+    /// # Panics
+    /// When a model it can add to has `fieldsets` that leave out a NOT NULL
+    /// column with no default: its create form could never save.
     pub fn build(mut self) -> Router {
         if self.config.session_secret.is_none() && !self.config.gated_upstream {
             UNGATED_ADMIN_BUILT.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -893,7 +901,14 @@ fn protected_routes(
     mount_view: &dyn Fn(&str) -> bool,
 ) -> Router {
     ROUTER_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    super::helpers::warn_omitted_required_columns();
+    super::helpers::refuse_omitted_required_columns(&|t| {
+        mount_view(t)
+            && match &source {
+                StateSource::Fixed(state) => state.can_add(t),
+                #[cfg(feature = "tenancy")]
+                StateSource::PerRequest => true,
+            }
+    });
     let audit_cleanup_path = format!("{audit_path}/cleanup");
     let routes = Router::new()
         .route("/", get(views::index))
