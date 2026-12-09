@@ -192,7 +192,7 @@ async fn alg_none_is_refused() {
 fn custom_claims_round_trip_through_a_standard_decoder() {
     let life = in_memory();
     let mut custom = serde_json::Map::new();
-    custom.insert("tenant".into(), serde_json::json!("acme"));
+    custom.insert("plan".into(), serde_json::json!("pro"));
     custom.insert("role".into(), serde_json::json!("editor"));
     custom.insert(
         "scopes".into(),
@@ -207,7 +207,7 @@ fn custom_claims_round_trip_through_a_standard_decoder() {
     let claims = rustango::auth::jwt::decode(&token, &secret()).expect("decodes as a standard JWT");
 
     assert_eq!(claims.get::<i64>("sub"), Some(42));
-    assert_eq!(claims.get::<String>("tenant").as_deref(), Some("acme"));
+    assert_eq!(claims.get::<String>("plan").as_deref(), Some("pro"));
     assert_eq!(claims.get::<String>("role").as_deref(), Some("editor"));
     assert_eq!(
         claims.get::<Vec<String>>("scopes"),
@@ -228,17 +228,14 @@ fn custom_claims_round_trip_through_a_standard_decoder() {
 async fn custom_claims_round_trip_through_the_issuer() {
     let life = in_memory();
     let mut custom = serde_json::Map::new();
-    custom.insert("tenant".into(), serde_json::json!("acme"));
+    custom.insert("plan".into(), serde_json::json!("pro"));
     custom.insert("scopes".into(), serde_json::json!(["a", "b"]));
 
     let token = life.issue_access_with(7, custom).expect("issue");
     let claims = life.verify_access(&token).await.expect("verify");
 
     assert_eq!(claims.sub, 7);
-    assert_eq!(
-        claims.get_custom::<String>("tenant").as_deref(),
-        Some("acme")
-    );
+    assert_eq!(claims.get_custom::<String>("plan").as_deref(), Some("pro"));
     assert_eq!(
         claims.get_custom::<Vec<String>>("scopes"),
         Some(vec!["a".to_owned(), "b".to_owned()])

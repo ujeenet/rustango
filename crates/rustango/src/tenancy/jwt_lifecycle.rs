@@ -6,6 +6,7 @@
 //! - **Token pairs**: short-lived access + long-lived refresh
 //! - **Token type claim** (`"typ": "access"` or `"typ": "refresh"`)
 //! - **JWT ID** (`"jti"`) for individual token revocation
+//! - **Issued-at** (`"iat"`), so `JwtBackend` ends a token on logout-all and on a password change
 //! - **Sliding refresh**: each `refresh()` issues a new pair (rotates jti)
 //! - **Revocations in the registry database** by default, shared by every replica
 //!
@@ -70,6 +71,8 @@ pub struct JwtClaims {
     pub sub: i64,
     /// Expiry — unix seconds.
     pub exp: i64,
+    /// Issued at — unix seconds; a token without one is refused.
+    pub iat: i64,
     /// JWT ID — unique per-token identifier (used for revocation).
     pub jti: String,
     /// Token type — `"access"` or `"refresh"`.
@@ -173,9 +176,59 @@ pub(crate) fn check_tenant_claims(
     }
 }
 
+/// Login-session claims `auth_routes` writes: password fingerprint, session start, family.
+pub(crate) const CLAIM_PWF: &str = "pwf";
+pub(crate) const CLAIM_SAT: &str = "sat";
+pub(crate) const CLAIM_FAM: &str = "fam";
+
+/// The claims every lifecycle token carries; [`JwtClaims`] holds them as fields.
+const STANDARD_CLAIMS: [&str; 5] = ["sub", "exp", "iat", "jti", "typ"];
+
 /// Reserved claim names — caller-supplied custom payloads cannot use
-/// these.
-pub const RESERVED_CLAIM_NAMES: &[&str] = &["sub", "exp", "jti", "typ"];
+/// these: the framework writes them and verifiers trust them.
+pub const RESERVED_CLAIM_NAMES: &[&str] = &[
+    "sub",
+    "exp",
+    "iat",
+    "jti",
+    "typ",
+    CLAIM_TENANT,
+    CLAIM_ORG_ID,
+    CLAIM_KIND,
+    CLAIM_PWF,
+    CLAIM_SAT,
+    CLAIM_FAM,
+];
+
+/// A token's custom payload: an app's, checked against
+/// [`RESERVED_CLAIM_NAMES`], or the framework's own, which may use them.
+pub(crate) struct CustomClaims(serde_json::Map<String, serde_json::Value>);
+
+impl CustomClaims {
+    /// An app's claims; a reserved name is refused.
+    pub(crate) fn checked(
+        custom: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Self, JwtIssueError> {
+        check_reserved(&custom, &[])?;
+        Ok(Self(custom))
+    }
+
+    /// Claims the framework wrote, or read back from a token it signed.
+    pub(crate) fn trusted(custom: serde_json::Map<String, serde_json::Value>) -> Self {
+        Self(custom)
+    }
+
+    /// Bind to `tenant`: its slug and org id.
+    fn for_tenant(mut self, tenant: &crate::core::tenant::TenantSlug) -> Self {
+        write_tenant_claims(&mut self.0, tenant);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_map(self) -> serde_json::Map<String, serde_json::Value> {
+        self.0
+    }
+}
 
 /// The JTI store did not record a revocation: the token stays valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -442,12 +495,12 @@ impl JwtLifecycle {
     }
 
     /// Issue an access+refresh pair with a custom claim payload embedded
-    /// in both tokens. Useful for putting `roles`, `tenant`, `email`, etc.
+    /// in both tokens. Useful for putting `roles`, `scope`, `email`, etc.
     /// directly in the JWT so verification doesn't need a DB lookup.
     ///
     /// # Errors
-    /// [`JwtIssueError::ReservedClaim`] if `custom` contains any of the
-    /// framework-reserved names: `sub`, `exp`, `jti`, `typ`.
+    /// [`JwtIssueError::ReservedClaim`] if `custom` uses a name in
+    /// [`RESERVED_CLAIM_NAMES`]; bind a tenant with [`Self::issue_pair_for_tenant`].
     ///
     /// # Example
     ///
@@ -455,7 +508,7 @@ impl JwtLifecycle {
     /// use serde_json::json;
     /// let pair = jwt.issue_pair_with(user_id, json!({
     ///     "roles": ["admin", "editor"],
-    ///     "tenant": "acme",
+    ///     "plan": "pro",
     /// }).as_object().unwrap().clone())?;
     /// ```
     pub fn issue_pair_with(
@@ -463,10 +516,30 @@ impl JwtLifecycle {
         user_id: i64,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<JwtTokenPair, JwtIssueError> {
-        check_reserved(&custom)?;
-        let access = self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, &custom);
-        let refresh = self.issue_token_inner(user_id, REFRESH_TYP, self.refresh_ttl_secs, &custom);
-        Ok(JwtTokenPair { access, refresh })
+        Ok(self.issue_pair_claims(user_id, &CustomClaims::checked(custom)?))
+    }
+
+    /// [`Self::issue_pair_with`] bound to `tenant`'s slug and org id, as
+    /// `JwtBackend` and `JwtAuth` require on a tenant route.
+    ///
+    /// # Errors
+    /// [`JwtIssueError::ReservedClaim`] as [`Self::issue_pair_with`].
+    pub fn issue_pair_for_tenant(
+        &self,
+        user_id: i64,
+        tenant: &crate::core::tenant::TenantSlug,
+        custom: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<JwtTokenPair, JwtIssueError> {
+        let claims = CustomClaims::checked(custom)?.for_tenant(tenant);
+        Ok(self.issue_pair_claims(user_id, &claims))
+    }
+
+    /// A pair carrying `custom` as given.
+    pub(crate) fn issue_pair_claims(&self, user_id: i64, custom: &CustomClaims) -> JwtTokenPair {
+        JwtTokenPair {
+            access: self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, custom),
+            refresh: self.issue_token_inner(user_id, REFRESH_TYP, self.refresh_ttl_secs, custom),
+        }
     }
 
     /// Issue a single access token with custom claims. Useful for
@@ -479,8 +552,26 @@ impl JwtLifecycle {
         user_id: i64,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<String, JwtIssueError> {
-        check_reserved(&custom)?;
-        Ok(self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, &custom))
+        Ok(self.issue_access_claims(user_id, &CustomClaims::checked(custom)?))
+    }
+
+    /// [`Self::issue_access_with`] bound to `tenant`'s slug and org id.
+    ///
+    /// # Errors
+    /// [`JwtIssueError::ReservedClaim`] if `custom` overlaps reserved names.
+    pub fn issue_access_for_tenant(
+        &self,
+        user_id: i64,
+        tenant: &crate::core::tenant::TenantSlug,
+        custom: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, JwtIssueError> {
+        let claims = CustomClaims::checked(custom)?.for_tenant(tenant);
+        Ok(self.issue_access_claims(user_id, &claims))
+    }
+
+    /// An access token carrying `custom` as given.
+    pub(crate) fn issue_access_claims(&self, user_id: i64, custom: &CustomClaims) -> String {
+        self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, custom)
     }
 
     /// Verify an access token. Returns the claims on success, `None` if
@@ -526,10 +617,8 @@ impl JwtLifecycle {
         // Rotate: redeem the old refresh, issue a new pair carrying the
         // same custom payload (preserves `scope` / `roles` / `tenant`).
         let claims = self.redeem_refresh(refresh_token).await?;
-        // Safe to unwrap — the custom claims came from a token we ourselves
-        // issued, so they can't contain reserved names (issue_pair_with
-        // already rejected those at original issuance).
-        self.issue_pair_with(claims.sub, claims.custom).ok()
+        // Signed here, so whatever it carries was checked or framework-written.
+        Some(self.issue_pair_claims(claims.sub, &CustomClaims::trusted(claims.custom)))
     }
 
     /// Like [`Self::refresh`] but lets the caller substitute a fresh
@@ -547,10 +636,19 @@ impl JwtLifecycle {
         refresh_token: &str,
         new_custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<Option<JwtTokenPair>, JwtIssueError> {
-        let Some(claims) = self.redeem_refresh(refresh_token).await else {
-            return Ok(None);
-        };
-        self.issue_pair_with(claims.sub, new_custom).map(Some)
+        // Checked before the old token is redeemed, so a refusal keeps it.
+        let custom = CustomClaims::checked(new_custom)?;
+        Ok(self.refresh_with_claims(refresh_token, &custom).await)
+    }
+
+    /// [`Self::refresh_with`] for claims the framework built.
+    pub(crate) async fn refresh_with_claims(
+        &self,
+        refresh_token: &str,
+        custom: &CustomClaims,
+    ) -> Option<JwtTokenPair> {
+        let claims = self.redeem_refresh(refresh_token).await?;
+        Some(self.issue_pair_claims(claims.sub, custom))
     }
 
     /// Revoke a token by adding its JTI to the blacklist. Subsequent
@@ -616,18 +714,16 @@ impl JwtLifecycle {
         user_id: i64,
         typ: &str,
         ttl_secs: i64,
-        custom: &serde_json::Map<String, serde_json::Value>,
+        custom: &CustomClaims,
     ) -> String {
-        let exp = chrono::Utc::now().timestamp() + ttl_secs;
+        // The clock `JwtBackend` compares `iat` against the user's stamps with.
+        let now = chrono::Utc::now().timestamp();
         let jti = random_jti();
-        let mut payload = serde_json::Map::new();
-        // Custom claims first — reserved claims set below CANNOT be
-        // overridden (defense-in-depth; check_reserved already ran).
-        for (k, v) in custom {
-            payload.insert(k.clone(), v.clone());
-        }
+        // Custom claims first — the standard claims set below CANNOT be overridden.
+        let mut payload = custom.0.clone();
         payload.insert("sub".into(), serde_json::Value::from(user_id));
-        payload.insert("exp".into(), serde_json::Value::from(exp));
+        payload.insert("exp".into(), serde_json::Value::from(now + ttl_secs));
+        payload.insert("iat".into(), serde_json::Value::from(now));
         payload.insert("jti".into(), serde_json::Value::String(jti));
         payload.insert("typ".into(), serde_json::Value::String(typ.into()));
 
@@ -733,17 +829,20 @@ impl JwtLifecycle {
         // Extract reserved claims first
         let sub = payload.get("sub")?.as_i64()?;
         let exp = payload.get("exp")?.as_i64()?;
+        // No `iat`, no tie to a session: logout-all could not end it.
+        let iat = payload.get("iat")?.as_i64()?;
         let jti = payload.get("jti")?.as_str()?.to_owned();
         let typ = payload.get("typ")?.as_str()?.to_owned();
 
-        // Whatever's left is the custom payload — strip the reserved keys
-        for reserved in RESERVED_CLAIM_NAMES {
-            payload.remove(*reserved);
+        // Whatever's left is the custom payload, framework claims included.
+        for standard in STANDARD_CLAIMS {
+            payload.remove(standard);
         }
 
         Some(JwtClaims {
             sub,
             exp,
+            iat,
             jti,
             typ,
             custom: payload,
@@ -794,11 +893,13 @@ pub(crate) fn random_jti() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Reject custom payloads that try to set framework-reserved claim names.
+/// Reject custom payloads that set a reserved claim name other than `owned`,
+/// the names the caller writes itself.
 pub(crate) fn check_reserved(
     custom: &serde_json::Map<String, serde_json::Value>,
+    owned: &[&str],
 ) -> Result<(), JwtIssueError> {
-    for reserved in RESERVED_CLAIM_NAMES {
+    for reserved in RESERVED_CLAIM_NAMES.iter().filter(|n| !owned.contains(n)) {
         if custom.contains_key(*reserved) {
             return Err(JwtIssueError::ReservedClaim((*reserved).to_owned()));
         }
@@ -1046,15 +1147,15 @@ mod tests {
         let pair = j
             .issue_pair_with(
                 42,
-                map(serde_json::json!({"roles": ["admin", "editor"], "tenant": "acme"})),
+                map(serde_json::json!({"roles": ["admin", "editor"], "plan": "pro"})),
             )
             .unwrap();
         let claims = j.verify_access(&pair.access).await.unwrap();
         assert_eq!(claims.sub, 42);
         let roles: Vec<String> = claims.get_custom("roles").unwrap();
         assert_eq!(roles, vec!["admin", "editor"]);
-        let tenant: String = claims.get_custom("tenant").unwrap();
-        assert_eq!(tenant, "acme");
+        let plan: String = claims.get_custom("plan").unwrap();
+        assert_eq!(plan, "pro");
     }
 
     #[tokio::test]
@@ -1078,6 +1179,66 @@ mod tests {
                 "should reject {reserved}"
             );
         }
+    }
+
+    /// Every name a verifier trusts is refused from an app's payload, on every issuing path.
+    #[tokio::test]
+    async fn claims_a_verifier_trusts_are_reserved() {
+        let j = jwt();
+        for name in ["iat", "tenant", "org_id", "kind", "pwf", "sat", "fam"] {
+            let custom = || map(serde_json::json!({ name: "x" }));
+            let refused = |r: Result<(), JwtIssueError>| matches!(r, Err(JwtIssueError::ReservedClaim(n)) if n == name);
+            assert!(refused(j.issue_pair_with(1, custom()).map(drop)), "{name}");
+            assert!(
+                refused(j.issue_access_with(1, custom()).map(drop)),
+                "{name}"
+            );
+            let pair = j.issue_pair(1);
+            assert!(
+                refused(j.refresh_with(&pair.refresh, custom()).await.map(drop)),
+                "{name}"
+            );
+        }
+    }
+
+    /// Both tokens carry `iat`, the second they were signed, so logout-all can end them.
+    #[test]
+    fn issued_tokens_carry_iat() {
+        let j = jwt();
+        let before = chrono::Utc::now().timestamp();
+        let pair = j.issue_pair(1);
+        let after = chrono::Utc::now().timestamp();
+        for token in [&pair.access, &pair.refresh] {
+            let iat = crate::auth::jwt::verify(token, j.secret.bytes())
+                .unwrap()
+                .into_map()
+                .get("iat")
+                .and_then(serde_json::Value::as_i64);
+            assert!(
+                iat.is_some_and(|t| (before..=after).contains(&t)),
+                "{iat:?}"
+            );
+        }
+    }
+
+    /// A token signed with no `iat` cannot be tied to a session: refused, refresh included.
+    #[tokio::test]
+    async fn a_token_without_iat_is_refused() {
+        let j = jwt();
+        let exp = chrono::Utc::now().timestamp() + 600;
+        let sign = |typ: &str| {
+            let payload = map(serde_json::json!({
+                "sub": 7, "exp": exp, "jti": random_jti(), "typ": typ,
+            }));
+            crate::auth::jwt::encode(
+                &crate::auth::jwt::Claims::from_map(payload),
+                j.secret.bytes(),
+            )
+            .unwrap()
+        };
+        assert!(j.verify_access(&sign("access")).await.is_none());
+        assert!(j.verify_refresh(&sign("refresh")).await.is_none());
+        assert!(j.refresh(&sign("refresh")).await.is_none());
     }
 
     #[tokio::test]

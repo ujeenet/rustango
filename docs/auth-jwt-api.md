@@ -107,9 +107,9 @@ server refuses to start. `Config` is `#[non_exhaustive]`: start from
 | `extra_claims` | `None` | hook that adds claims to both tokens at login and on every refresh |
 
 `extra_claims` gets a `ClaimsContext` (`user_id`, `username`, `is_superuser`,
-`tenant_slug`). Returning a reserved name (`sub`, `exp`, `jti`, `typ`, `kind`)
-fails the login with `500`; `tenant`, `pwf`, `sat` and `fam` are the router's
-own. With the `config` feature, `Config::with_jwt_settings(&settings.auth.jwt)`
+`tenant_slug`). Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `kind`)
+fails the login with `500`; `tenant`, `org_id`, `pwf`, `sat` and `fam` are the
+router's own. With the `config` feature, `Config::with_jwt_settings(&settings.auth.jwt)`
 reads `access_ttl_secs` and `refresh_ttl_secs` from `[auth.jwt]`; the
 `issuer` and `audience` keys there have no effect yet.
 
@@ -304,11 +304,14 @@ expired token never costs a round trip.
 
 ## Custom claims
 
-Embed `roles` / `tenant` / `scope` directly in the token so verification needs no
-DB lookup. Reserved names (`sub`, `exp`, `jti`, `typ`) are rejected:
+Embed `roles` / `scope` directly in the token so verification needs no DB
+lookup. The names the framework writes and trusts (`sub`, `exp`, `iat`, `jti`,
+`typ`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) are rejected with
+`JwtIssueError::ReservedClaim`. Bind a token to a tenant with
+`issue_pair_for_tenant(user_id, &tenant, custom)` or `issue_access_for_tenant`:
 
 ```rust
-let custom = serde_json::json!({ "roles": ["admin"], "tenant": "acme" })
+let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
     .as_object().unwrap().clone();
 let pair = jwt.issue_pair_with(99, custom)?;
 

@@ -259,9 +259,9 @@ async fn a_token_minted_on_tenant_a_is_refused_on_tenant_b() {
     let pool = pool().await;
     let life = in_memory();
     let backend = backend();
-    let mut bound = claims(&[("tenant", "acme")]);
-    bound.insert("org_id".into(), 1.into());
-    let token = life.issue_access_with(42, bound).unwrap();
+    let token = life
+        .issue_access_for_tenant(42, &TenantSlug::new(1, "acme"), claims(&[]))
+        .unwrap();
 
     assert_eq!(
         auth_on(&backend, &pool, &token, Some("acme")).await,
@@ -303,9 +303,17 @@ async fn an_agent_token_is_not_a_user_token() {
     let pool = pool().await;
     let life = in_memory();
     let backend = backend();
-    let token = life
-        .issue_access_with(42, claims(&[("tenant", "acme"), ("kind", "agent")]))
-        .unwrap();
+    // An app cannot mint one.
+    assert!(life
+        .issue_access_with(42, claims(&[("kind", "agent")]))
+        .is_err());
+    let mut agent = rustango::auth::jwt::Claims::new("42");
+    agent.set("sub", 42);
+    agent.set("exp", chrono::Utc::now().timestamp() + 60);
+    agent.set("kind", "agent");
+    agent.set("tenant", "acme");
+    agent.set("org_id", 1);
+    let token = rustango::auth::jwt::encode(&agent, &secret()).unwrap();
 
     assert_eq!(auth_on(&backend, &pool, &token, Some("acme")).await, None);
 }

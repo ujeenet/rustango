@@ -114,9 +114,9 @@ champs de `Config` :
 | `extra_claims` | `None` | hook qui ajoute des claims aux deux tokens au login et à chaque rafraîchissement |
 
 `extra_claims` reçoit un `ClaimsContext` (`user_id`, `username`,
-`is_superuser`, `tenant_slug`). Renvoyer un nom réservé (`sub`, `exp`, `jti`,
-`typ`, `kind`) fait échouer le login en `500` ; `tenant`, `pwf`, `sat` et `fam`
-appartiennent au routeur. Avec la fonctionnalité `config`,
+`is_superuser`, `tenant_slug`). Renvoyer un nom réservé (`sub`, `exp`, `iat`,
+`jti`, `typ`, `kind`) fait échouer le login en `500` ; `tenant`, `org_id`,
+`pwf`, `sat` et `fam` appartiennent au routeur. Avec la fonctionnalité `config`,
 `Config::with_jwt_settings(&settings.auth.jwt)` lit `access_ttl_secs` et
 `refresh_ttl_secs` depuis `[auth.jwt]` ; les clés `issuer` et `audience` y sont
 encore sans effet.
@@ -317,12 +317,15 @@ coûte donc aucun aller-retour.
 
 ## Claims personnalisés
 
-Intégrez `roles` / `tenant` / `scope` directement dans le token pour que la
-vérification ne nécessite aucune consultation de BD. Les noms réservés (`sub`,
-`exp`, `jti`, `typ`) sont rejetés :
+Intégrez `roles` / `scope` directement dans le token pour que la
+vérification ne nécessite aucune consultation de BD. Les noms que le framework
+écrit et auxquels il se fie (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`,
+`org_id`, `kind`, `pwf`, `sat`, `fam`) sont rejetés avec
+`JwtIssueError::ReservedClaim`. Pour lier un token à un tenant, utilisez
+`issue_pair_for_tenant(user_id, &tenant, custom)` ou `issue_access_for_tenant` :
 
 ```rust
-let custom = serde_json::json!({ "roles": ["admin"], "tenant": "acme" })
+let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
     .as_object().unwrap().clone();
 let pair = jwt.issue_pair_with(99, custom)?;
 

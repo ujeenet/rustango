@@ -149,6 +149,59 @@ async fn a_missing_table_refuses_tokens(pool: &Pool) {
     assert!(store.any_used(&["a", "b"]).await);
 }
 
+/// A lifecycle access token checked by `JwtBackend` ends on logout-all
+/// and on a password change: its `iat` meets the user's stamps.
+async fn a_lifecycle_token_ends_with_the_session(pool: &Pool) {
+    use rustango::tenancy::auth_backends::{AuthBackend as _, JwtBackend};
+    use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
+    use std::sync::Arc;
+    rustango::testkit::migrate_framework(pool)
+        .await
+        .expect("framework tables");
+    let mut user = rustango::testkit::user();
+    // Unique per run: the shared table keeps earlier runs' rows.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    user.username = format!("jwt_iat_{nanos}");
+    user.insert(pool).await.expect("user");
+    let id = *user.id.get().unwrap();
+    let store: Arc<dyn rustango::auth::jti_store::JtiStore> =
+        Arc::new(DbJtiStore::new(pool.clone()));
+    let backend = JwtBackend::new(vec![7; 32]).with_jti_store(Arc::clone(&store));
+    let access = JwtLifecycle::new(vec![7; 32])
+        .with_jti_store(store)
+        .issue_pair(id)
+        .access;
+    let auth = || async {
+        let (parts, ()) = axum::http::Request::builder()
+            .header("authorization", format!("Bearer {access}"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        backend
+            .authenticate(&parts, pool)
+            .await
+            .ok()
+            .flatten()
+            .map(|u| u.id)
+    };
+    assert_eq!(auth().await, Some(id));
+    // Logout-all stamps a cut-off past every session issued so far.
+    let cutoff = chrono::DateTime::from_timestamp(now() + 1, 0).unwrap();
+    for (revoked, changed) in [(Some(cutoff), None), (None, Some(cutoff))] {
+        user.sessions_revoked_at = revoked;
+        user.password_changed_at = changed;
+        user.save(pool).await.expect("save");
+        assert_eq!(
+            auth().await,
+            None,
+            "revoked={revoked:?} changed={changed:?}"
+        );
+    }
+}
+
 tri_dialect_test! {
     model: UsedJti,
     scenarios: [
@@ -160,5 +213,6 @@ tri_dialect_test! {
         a_missing_table_refuses_tokens,
         the_spent_cache_keeps_only_spent_ids,
         the_spent_cache_is_bounded,
+        a_lifecycle_token_ends_with_the_session,
     ],
 }

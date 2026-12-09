@@ -160,6 +160,8 @@ untouched.
 - `tenancy::create_api_key` takes a `UserId`, as the permission API does: pass `UserId::new(id)` or `user.user_id()?` instead of a raw `i64`.
 - **The old paths kept since 0.80.0 are removed.** Every root module the 0.80.0 regroup moved (`rustango::cors`, `rustango::jwt`, `rustango::test_client`, ...), `tenancy::{Org, TenantSlug, User, Principal, has_perm_pool, ...}`, `tenancy::{permissions, principal, request_tenant}`, `admin::object_permissions`, and `migrate::manage` no longer resolve. [Module moves in 0.80.0](#module-moves-in-0800) lists each old path and its new one; fix them with a find-and-replace.
 - Also removed: `auth::oauth2::ClientConfig` (use `http::reqwest::ClientConfig`) and `TenantPool::pool()` (use `TenantPools::acquire`, or `database()` for a database-mode tenant). Tracing targets keep their old names.
+- JWTs with no `iat` are refused: every `JwtLifecycle` token issued before 0.95.0 (access, refresh and MCP agent tokens) and `JwtBackend` tokens from before 0.61.8. Clients log in again; a refresh with an old refresh token gets a 401.
+- `JwtLifecycle::issue_pair_with` / `issue_access_with` / `refresh_with` refuse custom claims named `iat`, `tenant`, `org_id`, `kind`, `pwf`, `sat` or `fam`. Use `issue_pair_for_tenant` / `issue_access_for_tenant` for a tenant-bound token. `JwtClaims` has a new `iat` field: add it to struct literals.
 
 ## 0.90.0
 

@@ -738,7 +738,7 @@ pub(crate) async fn create_api_key_signed(
 // ------------------------------------------------------------------ JwtBackend
 
 /// HMAC-SHA256 signed JWT backend. The JWT payload is
-/// `{"sub": <user_id>, "exp": <unix_seconds>}`. Uses the same
+/// `{"sub": <user_id>, "exp": <unix_seconds>, "iat": <unix_seconds>}`. Uses the same
 /// [`SessionSecret`] as the admin session cookie.
 ///
 /// [`SessionSecret`]: super::operator_console::SessionSecret
@@ -757,8 +757,6 @@ pub struct JwtBackend {
     /// Revocation list consulted on every authentication: the request's
     /// registry by default, as [`JwtLifecycle`]'s, or [`JwtBackend::with_jti_store`].
     revocations: super::jwt_lifecycle::Revocations,
-    /// Set once this backend has warned about a token with no `iat`.
-    warned_legacy: std::sync::atomic::AtomicBool,
 }
 
 impl JwtBackend {
@@ -785,7 +783,6 @@ impl JwtBackend {
             revocations: super::jwt_lifecycle::Revocations::registry(
                 super::jwt_lifecycle::Holder::Backend,
             ),
-            warned_legacy: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -805,18 +802,6 @@ impl JwtBackend {
         self.revocations =
             super::jwt_lifecycle::Revocations::given(store, super::jwt_lifecycle::Holder::Backend);
         self
-    }
-
-    /// A token from before `iat` was stamped: it cannot be tied to a session.
-    fn warn_legacy_token(&self) {
-        use std::sync::atomic::Ordering;
-        if !self.warned_legacy.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                target: "rustango::tenancy",
-                "JwtBackend accepted a token with no `iat`: it survives logout-all and \
-                 password changes until it expires; reissue it"
-            );
-        }
     }
 
     /// Build from the operator-console session secret (convenient for
@@ -909,7 +894,7 @@ impl JwtBackend {
         crate::auth::jwt::encode(&claims, &self.secret).expect("JwtBackend key is >= 32 bytes")
     }
 
-    /// Verify and return `(sub, jti, login session)`: a three-segment HS256
+    /// Verify and return `(sub, jti, iat, login session)`: a three-segment HS256
     /// token from [`crate::auth::jwt`], the shape `JwtLifecycle` and [`Self::issue`] mint.
     ///
     /// **Refresh tokens are refused.** They carry `typ: "refresh"` and are
@@ -951,7 +936,8 @@ impl JwtBackend {
         Some(VerifiedClaims {
             sub,
             jti,
-            iat: payload.get("iat").and_then(serde_json::Value::as_i64),
+            // No `iat`, no tie to a session: logout-all could not end it.
+            iat: payload.get("iat")?.as_i64()?,
             session: super::auth_routes::RefreshSession::read(claims),
         })
     }
@@ -961,7 +947,7 @@ impl JwtBackend {
 struct VerifiedClaims {
     sub: i64,
     jti: Option<String>,
-    iat: Option<i64>,
+    iat: i64,
     /// The login-session claims, when the token carries them.
     session: Option<super::auth_routes::RefreshSession>,
 }
@@ -1040,8 +1026,8 @@ impl AuthBackend for JwtBackend {
 
         // A login token ends with its session, as on `require_bearer` (#2247).
         // Without session claims, `iat` still meets logout-all and password changes.
-        let admitted = match (session, iat) {
-            (Some(session), _) => {
+        let admitted = match session {
+            Some(session) => {
                 let check = super::auth_routes::SessionCheck {
                     pwf_secret: &self.pwf_secret,
                     // Checked with the `jti` above.
@@ -1050,16 +1036,12 @@ impl AuthBackend for JwtBackend {
                 };
                 session.admits(&check, &user).await
             }
-            (None, Some(iat)) => {
+            None => {
                 user.password_changed_at
                     .is_none_or(|ts| iat >= ts.timestamp())
                     && user
                         .sessions_revoked_at
                         .is_none_or(|ts| iat > ts.timestamp())
-            }
-            (None, None) => {
-                self.warn_legacy_token();
-                true
             }
         };
         if !admitted {
@@ -1600,9 +1582,10 @@ mod tests {
             super::super::auth_routes::RefreshSession::for_user(&backend.pwf_secret, &user);
         let mut claims = serde_json::Map::new();
         session.write(&mut claims);
-        let access = lifecycle
-            .issue_access_with(*user.id.get().unwrap(), claims)
-            .unwrap();
+        let access = lifecycle.issue_access_claims(
+            *user.id.get().unwrap(),
+            &super::super::jwt_lifecycle::CustomClaims::trusted(claims),
+        );
         assert!(bearer(&backend, &access, None, &pool)
             .await
             .unwrap()
@@ -1735,33 +1718,40 @@ mod tests {
         assert!(matches!(r, Err(AuthError::InvalidToken)), "{r:?}");
     }
 
-    /// A token minted before these claims still works until it expires, with one warning.
+    /// A token with no `iat` cannot be tied to a session, so it is refused.
     #[tokio::test]
-    async fn a_legacy_token_is_accepted_with_one_warning() {
-        let (pool, user) = jwt_user("jwt_legacy_token_warns").await;
+    async fn a_token_without_iat_is_refused() {
+        let (pool, user) = jwt_user("jwt_token_without_iat").await;
         let backend = test_backend();
         let legacy = backend.sign_payload(&serde_json::json!({
             "sub": *user.id.get().unwrap(),
             "exp": backend.exp(),
         }));
-        let buf = crate::testkit::CaptureWriter::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(buf.clone())
-            .with_ansi(false)
-            .finish();
-        let _g = tracing::subscriber::set_default(subscriber);
-        for _ in 0..2 {
-            assert!(bearer(&backend, &legacy, None, &pool)
-                .await
-                .unwrap()
-                .is_some());
+        let r = bearer(&backend, &legacy, None, &pool).await;
+        assert!(matches!(r, Err(AuthError::InvalidToken)), "{r:?}");
+    }
+
+    /// A lifecycle access token ends on logout-all and on a password change.
+    #[tokio::test]
+    async fn a_lifecycle_token_ends_with_the_session() {
+        let (pool, mut user) = jwt_user("jwt_lifecycle_ends_with_session").await;
+        let store = std::sync::Arc::new(crate::auth::jti_store::InMemoryJtiStore::new());
+        let backend = JwtBackend::new(vec![7u8; 32]).with_jti_store(store.clone());
+        let lifecycle =
+            super::super::jwt_lifecycle::JwtLifecycle::new(vec![7u8; 32]).with_jti_store(store);
+        let access = lifecycle.issue_pair(*user.id.get().unwrap()).access;
+        assert!(matches!(
+            bearer(&backend, &access, None, &pool).await,
+            Ok(Some(_))
+        ));
+        let later = chrono::Utc::now() + chrono::Duration::seconds(5);
+        for stamp in ["sessions_revoked_at", "password_changed_at"] {
+            user.sessions_revoked_at = (stamp == "sessions_revoked_at").then_some(later);
+            user.password_changed_at = (stamp == "password_changed_at").then_some(later);
+            user.save(&pool).await.unwrap();
+            let r = bearer(&backend, &access, None, &pool).await;
+            assert!(matches!(r, Err(AuthError::InvalidToken)), "{stamp}: {r:?}");
         }
-        assert_eq!(
-            buf.contents().matches("no `iat`").count(),
-            1,
-            "{}",
-            buf.contents()
-        );
     }
 
     /// Every token the backend issues can be revoked.

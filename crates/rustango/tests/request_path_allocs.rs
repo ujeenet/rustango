@@ -121,6 +121,7 @@ fn jwt_custom_claim_decodes_in_place() {
     let c = rustango::tenancy::jwt_lifecycle::JwtClaims {
         sub: 1,
         exp: 0,
+        iat: 0,
         jti: String::new(),
         typ: "access".into(),
         custom: serde_json::Map::from_iter([("tags".to_owned(), tags())]),

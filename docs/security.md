@@ -501,13 +501,13 @@ The two TTLs are also the defaults. `JwtLifecycle::new` panics when `secret` is 
 ```rust
 let pair = jwt.issue_pair_with(user_id, json!({
     "roles":  ["admin", "editor"],
-    "tenant": "acme",
+    "plan":   "pro",
     "scope":  "read:posts write:posts",
     "email":  "alice@example.com",
 }).as_object().unwrap().clone())?;
 ```
 
-"Claims" are the key/value facts you embed in the token (roles, tenant, and so on); the client sends them back and you read them without hitting the database. Reserved claim names (`sub`, `exp`, `jti`, `typ`) are used by the framework and can't appear in your custom claims — trying returns `JwtIssueError::ReservedClaim`.
+"Claims" are the key/value facts you embed in the token (roles, scope, and so on); the client sends them back and you read them without hitting the database. Reserved claim names (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) are written or trusted by the framework and can't appear in your custom claims — trying returns `JwtIssueError::ReservedClaim`. Bind a token to a tenant with `issue_pair_for_tenant(user_id, &tenant, custom)`.
 
 ### Verifying a token
 
@@ -516,7 +516,7 @@ let claims = jwt.verify_access(&access_token).await
     .ok_or(StatusCode::UNAUTHORIZED)?;
 
 let roles: Vec<String> = claims.get_custom("roles").unwrap_or_default();
-let tenant: String = claims.get_custom("tenant").unwrap_or_default();
+let plan: String = claims.get_custom("plan").unwrap_or_default();
 ```
 
 ### Refreshing a token (keeps your custom claims)
@@ -524,7 +524,7 @@ let tenant: String = claims.get_custom("tenant").unwrap_or_default();
 ```rust
 let new_pair = jwt.refresh(&refresh_token).await
     .ok_or(StatusCode::UNAUTHORIZED)?;
-// new_pair has the same roles + scope + tenant
+// new_pair has the same roles + scope + plan
 ```
 
 The old refresh token's JTI (its unique ID) is added to a blacklist so it can't be reused — this blocks replay attacks where a stolen old token is sent again. A refresh token is single use: of two refreshes of one token, even at the same time, the second gets `None`.
@@ -536,7 +536,7 @@ The old refresh token's JTI (its unique ID) is added to a blacklist so it can't 
 // Err on a reserved-claim collision, Ok(None) on an invalid/expired refresh.
 let new_pair = jwt.refresh_with(&refresh_token, json!({
     "roles": ["viewer"],     // role was demoted since login
-    "tenant": "acme",
+    "plan": "pro",
 }).as_object().unwrap().clone()).await?
     .ok_or(StatusCode::UNAUTHORIZED)?;
 ```

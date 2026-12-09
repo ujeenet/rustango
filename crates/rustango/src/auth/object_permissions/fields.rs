@@ -117,7 +117,6 @@ pub(crate) use lock_user_credentials;
 #[cfg(all(test, feature = "tenancy", any(feature = "mcp", feature = "admin-sso")))]
 mod tests {
     use super::*;
-    use crate::auth::object_permissions::has_hook;
 
     #[cfg(all(feature = "tenancy", feature = "mcp"))]
     #[test]
@@ -149,7 +148,10 @@ mod tests {
                 "{table}"
             );
             for action in ["change", "delete"] {
-                assert!(has_hook(table, action), "{table} {action}");
+                assert!(
+                    crate::auth::object_permissions::has_hook(table, action),
+                    "{table} {action}"
+                );
             }
         }
     }

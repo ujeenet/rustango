@@ -64,7 +64,7 @@ async fn logout_revokes_the_token() {
 #[tokio::test]
 async fn custom_claims_ride_in_the_token_and_survive_refresh() {
     let j = jwt();
-    let custom = serde_json::json!({ "roles": ["admin"], "tenant": "acme" })
+    let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
         .as_object()
         .unwrap()
         .clone();
@@ -80,7 +80,7 @@ async fn custom_claims_ride_in_the_token_and_survive_refresh() {
     // refresh_with() to re-evaluate permissions instead).
     let rotated = j.refresh(&pair.refresh).await.unwrap();
     let rc = j.verify_access(&rotated.access).await.unwrap();
-    assert_eq!(rc.get_custom::<String>("tenant").as_deref(), Some("acme"));
+    assert_eq!(rc.get_custom::<String>("plan").as_deref(), Some("pro"));
 }
 
 #[tokio::test]
