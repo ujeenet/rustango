@@ -261,15 +261,10 @@ async fn boot_with(permissions: bool) -> Env {
     );
     let readonly_console =
         rustango::tenancy::operator_console::router(registry.clone(), op_secret());
-    let mut op = Operator {
-        id: Auto::default(),
-        username: "op".into(),
-        password_hash: rustango::tenancy::password::hash("op-pass-123").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        "op",
+        rustango::tenancy::password::hash("op-pass-123").unwrap(),
+    );
     op.insert(&registry).await.unwrap();
 
     let [a, b]: [Tenant; 2] = tenants.try_into().ok().unwrap();
@@ -2494,14 +2489,12 @@ async fn real_admin_migrations_create_the_link_table() {
 // ---- member flow --------------------------------------------------------
 
 fn profile(sub: &str, email: &str) -> rustango::auth::oauth2::NormalizedUser {
-    rustango::auth::oauth2::NormalizedUser {
-        provider: "google".into(),
-        provider_user_id: sub.into(),
-        email: Some(email.into()),
-        email_verified: true,
-        name: None,
-        avatar_url: None,
-        raw: serde_json::json!({}),
+    {
+        let mut v = rustango::auth::oauth2::NormalizedUser::new("google", sub);
+        v.email = Some(email.into());
+        v.email_verified = true;
+        v.raw = serde_json::json!({});
+        v
     }
 }
 

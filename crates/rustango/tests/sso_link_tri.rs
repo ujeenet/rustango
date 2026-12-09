@@ -61,14 +61,12 @@ async fn setup(pool: &Pool) {
 }
 
 fn profile(sub: &str, email: &str) -> NormalizedUser {
-    NormalizedUser {
-        provider: "oidc".into(),
-        provider_user_id: sub.into(),
-        email: Some(email.into()),
-        email_verified: true,
-        name: None,
-        avatar_url: None,
-        raw: serde_json::json!({}),
+    {
+        let mut v = NormalizedUser::new("oidc", sub);
+        v.email = Some(email.into());
+        v.email_verified = true;
+        v.raw = serde_json::json!({});
+        v
     }
 }
 
@@ -669,43 +667,11 @@ async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
             ("free", true),
             ("off", false),
         ] {
-            SharedSsoProvider {
-                id: Auto::default(),
-                slug: slug.into(),
-                label: slug.into(),
-                kind: "oidc".into(),
-                // Not the tenant rows' issuer, so their shared-source link above is no match.
-                issuer_url: Some("https://shared.example".into()),
-                client_id: "cid".into(),
-                client_secret: Cast::new("s3cret".into()),
-                enabled: true,
-                sort_order: 0,
-                scopes: None,
-                allow_email_link: allow,
-                allowed_email_domains: None,
-                blocked_email_domains: None,
-                allowed_idp_tenants: None,
-                allowed_hosted_domains: None,
-                required_claims: serde_json::json!({}),
-                signup_mode: None,
-                default_roles: None,
-                role_map: serde_json::json!({}),
-                role_claims: None,
-                sync_roles_on_login: false,
-                username_from: "email_local".into(),
-                username_clash: "suffix".into(),
-                sync_profile: false,
-                allow_email_link_staff: false,
-                sso_only: false,
-                auto_deactivate_after_days: None,
-                session_ttl_secs: None,
-                superuser_session_ttl_secs: None,
-                created_at: Auto::default(),
-                updated_at: Auto::default(),
-            }
-            .insert(pool)
-            .await
-            .unwrap();
+            let mut p = SharedSsoProvider::new(slug, "oidc", "cid", "s3cret");
+            // Not the tenant rows' issuer, so their shared-source link above is no match.
+            p.issuer_url = Some("https://shared.example".into());
+            p.allow_email_link = allow;
+            p.insert(pool).await.unwrap();
         }
         // `corp` is the tenant's own enabled row, so the shared one is never
         // used here; the tenant's `off` row is disabled, so the shared one is.
@@ -836,42 +802,12 @@ async fn check_warns_about_risky_settings(pool: &Pool) {
             ("invited", Some("invite_only")),
             ("closed", None),
         ] {
-            SharedSsoProvider {
-                id: Auto::default(),
-                slug: slug.into(),
-                label: slug.into(),
-                kind: "oidc".into(),
-                issuer_url: Some("https://shared.example".into()),
-                client_id: "cid".into(),
-                client_secret: Cast::new("s3cret".into()),
-                enabled: true,
-                sort_order: 0,
-                scopes: None,
-                allow_email_link: slug == "closed",
-                allowed_email_domains: Some("example.com".into()),
-                blocked_email_domains: None,
-                allowed_idp_tenants: None,
-                allowed_hosted_domains: None,
-                required_claims: serde_json::json!({}),
-                signup_mode: signup.map(str::to_owned),
-                default_roles: None,
-                role_map: serde_json::json!({}),
-                role_claims: None,
-                sync_roles_on_login: false,
-                username_from: "email_local".into(),
-                username_clash: "suffix".into(),
-                sync_profile: false,
-                allow_email_link_staff: false,
-                sso_only: false,
-                auto_deactivate_after_days: None,
-                session_ttl_secs: None,
-                superuser_session_ttl_secs: None,
-                created_at: Auto::default(),
-                updated_at: Auto::default(),
-            }
-            .insert(pool)
-            .await
-            .unwrap();
+            let mut p = SharedSsoProvider::new(slug, "oidc", "cid", "s3cret");
+            p.issuer_url = Some("https://shared.example".into());
+            p.allow_email_link = slug == "closed";
+            p.allowed_email_domains = Some("example.com".into());
+            p.signup_mode = signup.map(str::to_owned);
+            p.insert(pool).await.unwrap();
         }
         assert_eq!(
             risks(shared_risks(pool).await.unwrap()),

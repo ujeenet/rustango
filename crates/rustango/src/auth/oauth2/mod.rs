@@ -125,6 +125,7 @@ impl OAuthError {
 /// `provider_user_id` is the stable key — email can change, names get
 /// edited, but the provider's user id is forever.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NormalizedUser {
     pub provider: String,
     pub provider_user_id: String,
@@ -136,8 +137,26 @@ pub struct NormalizedUser {
     pub raw: serde_json::Value,
 }
 
+impl NormalizedUser {
+    /// A user known only by `provider` and its stable `provider_user_id`;
+    /// set the profile fields after.
+    #[must_use]
+    pub fn new(provider: impl Into<String>, provider_user_id: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            provider_user_id: provider_user_id.into(),
+            email: None,
+            email_verified: false,
+            name: None,
+            avatar_url: None,
+            raw: serde_json::Value::Null,
+        }
+    }
+}
+
 /// Token bag returned by the provider's `/token` endpoint.
 #[derive(Clone, Deserialize, Serialize)]
+#[non_exhaustive]
 pub struct TokenResponse {
     pub access_token: String,
     #[serde(default)]
@@ -151,6 +170,21 @@ pub struct TokenResponse {
     pub id_token: Option<String>,
     #[serde(default)]
     pub scope: Option<String>,
+}
+
+impl TokenResponse {
+    /// A response carrying only `access_token`.
+    #[must_use]
+    pub fn new(access_token: impl Into<String>) -> Self {
+        Self {
+            access_token: access_token.into(),
+            refresh_token: None,
+            expires_in: None,
+            token_type: None,
+            id_token: None,
+            scope: None,
+        }
+    }
 }
 
 /// Redacted: the tokens are bearer credentials.
