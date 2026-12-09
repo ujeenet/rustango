@@ -42,6 +42,7 @@ struct Env {
     ctx: Arc<TenantContext<sqlx::Sqlite>>,
     /// The same registry and tenant, on pools handed the registry as a
     /// backend-erased pool, as a mixed-backend app builds them.
+    #[cfg_attr(not(feature = "mcp"), allow(dead_code))]
     split_ctx: Arc<TenantContext<sqlx::Sqlite>>,
     tenant: Pool,
     _dir: tempfile::TempDir,

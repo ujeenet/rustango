@@ -500,10 +500,10 @@ async fn tenancy(pool: &Pool) -> Tenancy {
     };
     // The console's own registry pool, so a test can break it alone.
     let console_pool = Pool::connect(&url).await.unwrap();
-    // Any backend's registry, as `with_registry` allows; the tenants are SQLite's.
-    let console_pools = Arc::new(TenantPools::<sqlx::Sqlite>::with_registry(
-        console_pool.clone(),
-    ));
+    // Its own registry pool on any backend, as `with_registry` allows.
+    let console_pools = Arc::new(
+        TenantPools::<rustango::tenancy::DefaultTenantDb>::with_registry(console_pool.clone()),
+    );
     let console = OperatorConsole::new(console_pools, op_secret.clone())
         .brand_storage(Arc::new(rustango::storage::LocalStorage::new(
             dir.path().join("brand"),
