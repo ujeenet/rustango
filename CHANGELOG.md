@@ -16,6 +16,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `JtiStoreError`: `JtiStore` methods return `Result`, so a store outage refuses tokens by type.
 - `TenancyError::{SchemaModeUnsupported, MissingDatabaseUrl, BackendMismatch, BadOrgRow}` and `SqlError::FeatureNotSupportedInDialect`.
 - Constructors for `TenantContext`, `DatabaseTenantContext`, `WebhookState`, `PendingEntry`, `ConflictClause::do_update` and the agent models.
+- `core::tenant::StoredValueCheck`, the result of `Org::check_stored_values`, can now be named.
 
 ### Changed
 
