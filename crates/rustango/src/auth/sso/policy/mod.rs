@@ -963,16 +963,16 @@ async fn audit_success(
     if let (Some(out), serde_json::Value::Object(more)) = (changes.as_object_mut(), extra) {
         out.extend(more);
     }
-    let entry = crate::orm::audit::PendingEntry {
-        entity_table: "rustango_sso_links",
-        entity_pk: format!("{}:{subject}", req.provider)
+    let entry = crate::orm::audit::PendingEntry::new(
+        "rustango_sso_links",
+        format!("{}:{subject}", req.provider)
             .chars()
             .take(255)
             .collect(),
-        operation: crate::orm::audit::AuditOp::Action,
-        source: crate::orm::audit::AuditSource::Custom(format!("sso:{}", req.surface.as_str())),
+        crate::orm::audit::AuditOp::Action,
+        crate::orm::audit::AuditSource::Custom(format!("sso:{}", req.surface.as_str())),
         changes,
-    };
+    );
     if let Err(e) = crate::orm::audit::emit_security(req.pool, &entry).await {
         tracing::error!(target: "rustango::sso", error = %e, event, "an SSO account change was NOT written to the audit log");
     }
@@ -1218,15 +1218,15 @@ pub(crate) async fn refuse(ctx: &RefusalContext<'_>, refusal: &Refusal) {
         rule = refusal.rule(),
         "sso refused: {refusal}"
     );
-    let entry = crate::orm::audit::PendingEntry {
-        entity_table: "rustango_sso_links",
-        entity_pk: format!("{}:{subject}", ctx.provider)
+    let entry = crate::orm::audit::PendingEntry::new(
+        "rustango_sso_links",
+        format!("{}:{subject}", ctx.provider)
             .chars()
             .take(255)
             .collect(),
-        operation: crate::orm::audit::AuditOp::Action,
-        source: crate::orm::audit::AuditSource::Custom(format!("sso:{}", ctx.surface.as_str())),
-        changes: serde_json::json!({
+        crate::orm::audit::AuditOp::Action,
+        crate::orm::audit::AuditSource::Custom(format!("sso:{}", ctx.surface.as_str())),
+        serde_json::json!({
             "event": "sso_refused",
             "rule": refusal.rule(),
             "detail": refusal.to_string(),
@@ -1234,7 +1234,7 @@ pub(crate) async fn refuse(ctx: &RefusalContext<'_>, refusal: &Refusal) {
             "subject": subject,
             "email": email,
         }),
-    };
+    );
     if recent_audit_rows(ctx.pool, entry.entity_table, &entry.entity_pk).await < MAX_REFUSAL_ROWS {
         if let Err(e) = crate::orm::audit::emit_security(ctx.pool, &entry).await {
             tracing::error!(target: "rustango::sso", error = %e, "an SSO refusal was NOT written to the audit log");

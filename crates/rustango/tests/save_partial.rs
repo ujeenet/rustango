@@ -55,7 +55,7 @@ async fn unknown_field_in_list_errors() {
     };
     let r = row.save_partial(&["title", "nope_field"], &pool).await;
     match r {
-        Err(rustango::sql::ExecError::Query(QueryError::UnknownField { model, field })) => {
+        Err(rustango::sql::ExecError::Query(QueryError::UnknownField { model, field, .. })) => {
             assert_eq!(model, "Post");
             assert_eq!(field, "nope_field");
         }

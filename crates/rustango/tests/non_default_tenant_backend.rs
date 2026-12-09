@@ -80,19 +80,19 @@ async fn boot() -> Env {
         .await
         .expect("migrate framework");
     let secret = SessionSecret::from_bytes(b"non-default-backend-secret-32b!!".to_vec());
-    let db_ctx = Arc::new(DatabaseTenantContext::<sqlx::Sqlite> {
-        pools: Arc::new(DatabasePools::new(BackendKind::Sqlite)),
-        resolver: ChainResolver::new().push(FixedResolver(org.clone())),
-        session_secret: secret.clone(),
-        operator_secret: secret.clone(),
-        registry: pools.registry_pool(),
-    });
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
+    let db_ctx = Arc::new(DatabaseTenantContext::<sqlx::Sqlite>::new(
+        Arc::new(DatabasePools::new(BackendKind::Sqlite)),
+        ChainResolver::new().push(FixedResolver(org.clone())),
+        secret.clone(),
+        secret.clone(),
+        pools.registry_pool(),
+    ));
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
         pools,
-        resolver: ChainResolver::new().push(FixedResolver(org)),
-        session_secret: secret.clone(),
-        operator_secret: secret,
-    });
+        ChainResolver::new().push(FixedResolver(org)),
+        secret.clone(),
+        secret,
+    ));
     Env {
         ctx,
         db_ctx,

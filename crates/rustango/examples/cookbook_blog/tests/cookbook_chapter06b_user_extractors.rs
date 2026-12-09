@@ -375,18 +375,18 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     }
     // `require_auth` takes no pool as of 0.57.11. The tenant context
     // below is what it reads instead, per request.
-    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext {
-        pools: std::sync::Arc::new(rustango::tenancy::TenantPools::new(
+    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext::new(
+        std::sync::Arc::new(rustango::tenancy::TenantPools::new(
             sqlx::PgPool::connect(&db).await.expect("registry pool"),
         )),
-        resolver: rustango::tenancy::ChainResolver::new().push(CookbookTenant),
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::ChainResolver::new().push(CookbookTenant),
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"cookbook_ch06b_session_32bytes!!".to_vec(),
         ),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"cookbook_ch06b_operator_32byte!!".to_vec(),
         ),
-    });
+    ));
     let app: Router = Router::new()
         .route("/profile", get(profile))
         .require_auth(backends)

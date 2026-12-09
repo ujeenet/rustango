@@ -219,12 +219,12 @@ async fn api_app(url: &str, backend: &str) -> axum::Router {
     let registry = rustango::sql::sqlx::Pool::<DefaultTenantDb>::connect(url)
         .await
         .expect("connect");
-    let ctx = std::sync::Arc::new(TenantContext {
-        pools: std::sync::Arc::new(TenantPools::new(registry.clone())),
-        resolver: ChainResolver::new().push(OneTenant(org)),
-        session_secret: SessionSecret::from_bytes(vec![1; 32]),
-        operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-    });
+    let ctx = std::sync::Arc::new(TenantContext::new(
+        std::sync::Arc::new(TenantPools::new(registry.clone())),
+        ChainResolver::new().push(OneTenant(org)),
+        SessionSecret::from_bytes(vec![1; 32]),
+        SessionSecret::from_bytes(vec![2; 32]),
+    ));
     let auth = JwtAuth::new(Config::default().with_session_secret(Some(vec![3; 32])));
     let state = super::urls::AppState {
         queues: std::sync::Arc::default(),

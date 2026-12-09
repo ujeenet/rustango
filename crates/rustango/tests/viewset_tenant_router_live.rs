@@ -160,12 +160,12 @@ async fn fixture(pool: sqlx::PgPool) -> (String, sqlx::PgPool, axum::Router) {
 /// Header-based resolver so the test doesn't need DNS — same shape
 /// tenant_admin_live.rs uses.
 fn tenant_ctx(pool: &sqlx::PgPool) -> Arc<TenantContext> {
-    Arc::new(TenantContext {
-        pools: Arc::new(TenantPools::new(pool.clone())),
-        resolver: ChainResolver::new().push(HeaderResolver::default()),
-        session_secret: SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-y".to_vec()),
-    })
+    Arc::new(TenantContext::new(
+        Arc::new(TenantPools::new(pool.clone())),
+        ChainResolver::new().push(HeaderResolver::default()),
+        SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec()),
+        SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-y".to_vec()),
+    ))
 }
 
 /// #2076 — one client's spent budget on one tenant leaves another's intact.

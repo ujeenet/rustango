@@ -243,10 +243,7 @@ async fn upsert_via_insert_query_with_do_update_works_on_sqlite() {
             SqlValue::from(false),
         ],
     )
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["title"],
-        update_columns: vec!["published"],
-    });
+    .on_conflict(ConflictClause::do_update(vec!["title"], vec!["published"]));
     rustango::sql::insert_pool(&pool, &q)
         .await
         .expect("first upsert");
@@ -260,10 +257,7 @@ async fn upsert_via_insert_query_with_do_update_works_on_sqlite() {
             SqlValue::from(true),
         ],
     )
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["title"],
-        update_columns: vec!["published"],
-    });
+    .on_conflict(ConflictClause::do_update(vec!["title"], vec!["published"]));
     rustango::sql::insert_pool(&pool, &q2)
         .await
         .expect("conflict upsert");

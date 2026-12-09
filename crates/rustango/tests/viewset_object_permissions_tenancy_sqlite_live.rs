@@ -96,15 +96,15 @@ fn app_bound(ns: &str, outer: Option<(AuthenticatedUser, TenantSlug)>) -> (Route
     let pools = Arc::new(
         DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(&template),
     );
-    let ctx = Arc::new(DatabaseTenantContext {
+    let ctx = Arc::new(DatabaseTenantContext::new(
         pools,
-        resolver: ChainResolver::new().push(HostOrPrefix),
-        session_secret: SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        registry: rustango::sql::Pool::Sqlite(
+        ChainResolver::new().push(HostOrPrefix),
+        SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
+        rustango::sql::Pool::Sqlite(
             sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
         ),
-    });
+    ));
     let vs = || ViewSet::for_model(Note::SCHEMA, &["id", "title"]).allow_anonymous();
     let users =
         || ViewSet::for_model(User::SCHEMA, &["id", "username", "is_superuser"]).allow_anonymous();

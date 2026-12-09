@@ -321,13 +321,13 @@ impl Env {
     async fn audit(&self, table: &'static str, pk: &str) {
         rustango::orm::audit::emit_one(
             &self.tenant,
-            &PendingEntry {
-                entity_table: table,
-                entity_pk: pk.to_owned(),
-                operation: AuditOp::Update,
-                source: AuditSource::System,
-                changes: serde_json::json!({ "marker": format!("{table}-{pk}") }),
-            },
+            &PendingEntry::new(
+                table,
+                pk.to_owned(),
+                AuditOp::Update,
+                AuditSource::System,
+                serde_json::json!({ "marker": format!("{table}-{pk}") }),
+            ),
         )
         .await
         .expect("emit audit");

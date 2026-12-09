@@ -443,13 +443,13 @@ async fn store_password(
 async fn audit_account(pool: &Pool, user: &AdminUser, action: &str) -> Result<(), MigrateError> {
     use crate::orm::audit::{AuditOp, AuditSource, PendingEntry};
     crate::orm::audit::ensure_table_pool(pool).await?;
-    let entry = PendingEntry {
-        entity_table: AdminUser::SCHEMA.table,
-        entity_pk: admin_id(user)?.to_string(),
-        operation: AuditOp::Action,
-        source: AuditSource::Custom("cli".into()),
-        changes: serde_json::json!({ "action": action }),
-    };
+    let entry = PendingEntry::new(
+        AdminUser::SCHEMA.table,
+        admin_id(user)?.to_string(),
+        AuditOp::Action,
+        AuditSource::Custom("cli".into()),
+        serde_json::json!({ "action": action }),
+    );
     crate::orm::audit::emit_one(pool, &entry).await?;
     Ok(())
 }

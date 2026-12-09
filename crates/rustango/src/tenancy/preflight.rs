@@ -40,6 +40,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What to check.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Preflight {
     pub timeout: Duration,
     /// Create and drop a table, proving this role can do what

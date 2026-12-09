@@ -49,13 +49,13 @@ async fn context() -> Arc<DatabaseTenantContext<sqlx::Sqlite>> {
 }
 
 async fn context_with(resolver: ChainResolver) -> Arc<DatabaseTenantContext<sqlx::Sqlite>> {
-    Arc::new(DatabaseTenantContext {
-        pools: Arc::new(DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)),
+    Arc::new(DatabaseTenantContext::new(
+        Arc::new(DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)),
         resolver,
-        session_secret: SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        registry: registry().await,
-    })
+        SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
+        registry().await,
+    ))
 }
 
 /// The page names the tenant it was rendered for, and counts renders.

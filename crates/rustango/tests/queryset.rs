@@ -78,26 +78,18 @@ fn objects_compiles_with_resolved_columns() {
 #[test]
 fn unknown_field_is_rejected_at_compile() {
     let err = User::objects().eq("nope", 1_i64).compile().unwrap_err();
-    assert_eq!(
-        err,
-        QueryError::UnknownField {
-            model: "User",
-            field: "nope".into()
-        }
+    assert!(
+        matches!(&err, QueryError::UnknownField { model, field, .. } if *model == "User" && *field == "nope"),
+        "{err:?}"
     );
 }
 
 #[test]
 fn type_mismatch_is_rejected_at_compile() {
     let err = User::objects().eq("name", 42_i64).compile().unwrap_err();
-    assert_eq!(
-        err,
-        QueryError::TypeMismatch {
-            model: "User",
-            field: "name".into(),
-            expected: FieldType::String,
-            actual: FieldType::I64,
-        }
+    assert!(
+        matches!(&err, QueryError::TypeMismatch { model, field, expected, actual, .. } if *model == "User" && *field == "name" && *expected == FieldType::String && *actual == FieldType::I64),
+        "{err:?}"
     );
 }
 
@@ -140,12 +132,9 @@ fn compile_delete_rejects_unknown_field() {
         .eq("nope", 1_i64)
         .compile_delete()
         .unwrap_err();
-    assert_eq!(
-        err,
-        QueryError::UnknownField {
-            model: "User",
-            field: "nope".into()
-        }
+    assert!(
+        matches!(&err, QueryError::UnknownField { model, field, .. } if *model == "User" && *field == "nope"),
+        "{err:?}"
     );
 }
 
@@ -185,12 +174,9 @@ fn update_builder_rejects_unknown_set_field() {
         .set("nope", 1_i64)
         .compile()
         .unwrap_err();
-    assert_eq!(
-        err,
-        QueryError::UnknownField {
-            model: "User",
-            field: "nope".into()
-        }
+    assert!(
+        matches!(&err, QueryError::UnknownField { model, field, .. } if *model == "User" && *field == "nope"),
+        "{err:?}"
     );
 }
 
@@ -201,14 +187,9 @@ fn update_builder_rejects_set_type_mismatch() {
         .set("name", 42_i64)
         .compile()
         .unwrap_err();
-    assert_eq!(
-        err,
-        QueryError::TypeMismatch {
-            model: "User",
-            field: "name".into(),
-            expected: FieldType::String,
-            actual: FieldType::I64,
-        }
+    assert!(
+        matches!(&err, QueryError::TypeMismatch { model, field, expected, actual, .. } if *model == "User" && *field == "name" && *expected == FieldType::String && *actual == FieldType::I64),
+        "{err:?}"
     );
 }
 

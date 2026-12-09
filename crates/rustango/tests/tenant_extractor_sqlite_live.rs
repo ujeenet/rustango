@@ -73,12 +73,12 @@ async fn tenant_sqlite_extractor_resolves_and_queries() {
 
     let resolver = ChainResolver::new().push(FixedResolver(fake_sqlite_org()));
 
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: Arc::new(pools),
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        Arc::new(pools),
         resolver,
-        session_secret: SessionSecret::from_bytes(b"test_tenant_session_secret_32by!".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"test_oper_session_secret____32b!".to_vec()),
-    });
+        SessionSecret::from_bytes(b"test_tenant_session_secret_32by!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_session_secret____32b!".to_vec()),
+    ));
 
     let app: Router =
         Router::new()

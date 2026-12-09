@@ -450,7 +450,7 @@ fn json_op_against_alias_still_rejected_at_compile() {
         )
         .compile();
     match r {
-        Err(rustango::core::QueryError::HavingOpNotSupported { alias, op }) => {
+        Err(rustango::core::QueryError::HavingOpNotSupported { alias, op, .. }) => {
             assert_eq!(alias, "max_status");
             assert_eq!(op, Op::JsonContains);
         }

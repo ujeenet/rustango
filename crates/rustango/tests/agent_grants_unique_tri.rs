@@ -52,7 +52,6 @@ async fn concurrent_grants_leave_one_row(pool: &Pool) {
 
 /// The key is in the schema, not just checked before the insert.
 async fn a_duplicate_grant_row_is_refused(pool: &Pool) {
-    use rustango::sql::Auto;
     let agent = create_agent_pool(pool, "bot2").await.unwrap();
     create_skill_pool(pool, "s2", "S2", "", "", &[])
         .await
@@ -68,19 +67,10 @@ async fn a_duplicate_grant_row_is_refused(pool: &Pool) {
         .copied()
         .unwrap();
     let agent_id = agent.agent.id.get().copied().unwrap();
-    let row = || AgentGrant {
-        id: Auto::default(),
-        agent_id,
-        skill_id,
-        data: serde_json::json!({}),
-    };
+    let row = || AgentGrant::new(agent_id, skill_id);
     row().insert(pool).await.unwrap();
     assert!(row().insert(pool).await.is_err());
-    let perm = || AgentSkillPermission {
-        id: Auto::default(),
-        skill_id,
-        permission_codename: "post.view".into(),
-    };
+    let perm = || AgentSkillPermission::new(skill_id, "post.view");
     perm().insert(pool).await.unwrap();
     assert!(perm().insert(pool).await.is_err());
 }

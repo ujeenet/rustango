@@ -133,13 +133,13 @@ impl Booted {
             extra.0.to_owned(),
             serde_json::Value::String(extra.1.to_owned()),
         );
-        let entry = rustango::orm::audit::PendingEntry {
-            entity_table: table,
-            entity_pk: pk.to_owned(),
-            operation: rustango::orm::audit::AuditOp::Action,
-            source: rustango::orm::audit::AuditSource::Custom(format!("operator:1:{verb}")),
-            changes: serde_json::Value::Object(changes),
-        };
+        let entry = rustango::orm::audit::PendingEntry::new(
+            table,
+            pk.to_owned(),
+            rustango::orm::audit::AuditOp::Action,
+            rustango::orm::audit::AuditSource::Custom(format!("operator:1:{verb}")),
+            serde_json::Value::Object(changes),
+        );
         rustango::orm::audit::emit_one(&self.registry, &entry)
             .await
             .expect("record an audit entry");

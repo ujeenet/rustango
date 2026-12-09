@@ -115,13 +115,13 @@ pub(crate) fn emit_audit_entry(cx: &ModelCtx) -> TokenStream2 {
                 &self,
                 operation: #root::__rt::audit::AuditOp,
             ) -> #root::__rt::audit::PendingEntry {
-                #root::__rt::audit::PendingEntry {
-                    entity_table: <Self as #root::__rt::core::Model>::SCHEMA.table,
-                    entity_pk: self.__rustango_audit_pk(),
+                #root::__rt::audit::PendingEntry::new(
+                    <Self as #root::__rt::core::Model>::SCHEMA.table,
+                    self.__rustango_audit_pk(),
                     operation,
-                    source: #root::__rt::audit::current_source(),
-                    changes: #root::__rt::audit::snapshot_changes(&self.__rustango_audit_pairs()),
-                }
+                    #root::__rt::audit::current_source(),
+                    #root::__rt::audit::snapshot_changes(&self.__rustango_audit_pairs()),
+                )
             }
 
             /// Audited bulk `UPDATE`, behind `Model::__rustango_audited_update`.

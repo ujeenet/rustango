@@ -48,6 +48,7 @@ use crate::tenancy::{session::SessionSecret, ChainResolver, DatabaseConn, Databa
 /// Postgres registry with SQLite tenants.
 ///
 /// Built once at boot and cloned into every request.
+#[non_exhaustive]
 pub struct DatabaseTenantContext<DB: TenantDb> {
     /// Tenant-data pools for this backend.
     pub pools: Arc<DatabasePools<DB>>,
@@ -60,6 +61,26 @@ pub struct DatabaseTenantContext<DB: TenantDb> {
     /// The registry pool, on any backend, so an all-SQLite stack
     /// needs no Postgres at all.
     pub registry: crate::sql::Pool,
+}
+
+impl<DB: TenantDb> DatabaseTenantContext<DB> {
+    /// The context a database-mode stack reads; built once at boot.
+    #[must_use]
+    pub fn new(
+        pools: Arc<DatabasePools<DB>>,
+        resolver: ChainResolver,
+        session_secret: SessionSecret,
+        operator_secret: SessionSecret,
+        registry: crate::sql::Pool,
+    ) -> Self {
+        Self {
+            pools,
+            resolver,
+            session_secret,
+            operator_secret,
+            registry,
+        }
+    }
 }
 
 /// Resolves the request's tenant from the registry, then hands the

@@ -60,13 +60,7 @@ async fn boot_with(policy: UrlPolicy) -> Booted {
 
     let provisioner = Provisioner::new(pools.clone(), url.clone(), migrations.path()).erased();
     let config = WebhookConfig::new(SECRET.to_vec(), "").with_url_policy(policy);
-    let app = router(
-        "/hooks/provision",
-        WebhookState {
-            config,
-            provisioner,
-        },
-    );
+    let app = router("/hooks/provision", WebhookState::new(config, provisioner));
 
     Booted {
         app,

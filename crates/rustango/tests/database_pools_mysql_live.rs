@@ -100,13 +100,13 @@ async fn tenant_extractor_reads_the_database_tenant_context() {
         return;
     };
     let secret = SessionSecret::from_bytes(b"mysql-tenant-extractor-secret-32".to_vec());
-    let ctx = Arc::new(DatabaseTenantContext::<sqlx::MySql> {
-        pools: Arc::new(DatabasePools::new(BackendKind::MySql)),
-        resolver: ChainResolver::new().push(FixedResolver(fake_mysql_org("acme", &url))),
-        session_secret: secret.clone(),
-        operator_secret: secret,
-        registry: Pool::Mysql(sqlx::MySqlPool::connect_lazy(&url).expect("registry")),
-    });
+    let ctx = Arc::new(DatabaseTenantContext::<sqlx::MySql>::new(
+        Arc::new(DatabasePools::new(BackendKind::MySql)),
+        ChainResolver::new().push(FixedResolver(fake_mysql_org("acme", &url))),
+        secret.clone(),
+        secret,
+        Pool::Mysql(sqlx::MySqlPool::connect_lazy(&url).expect("registry")),
+    ));
     let app = axum::Router::new()
         .route(
             "/",
