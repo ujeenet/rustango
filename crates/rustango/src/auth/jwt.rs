@@ -492,7 +492,7 @@ mod tests {
             assert!(
                 matches!(
                     decode_at_allowing_no_exp(&t, SECRET, 0),
-                    Err(JwtError::WeakKey)
+                    Err(JwtError::Decode(_))
                 ),
                 "exp={bad}"
             );
