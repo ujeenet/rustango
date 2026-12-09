@@ -8,7 +8,7 @@
 //! ```ignore
 //! use rustango::api::pagination::{LinkHeaderBuilder, PageInfo};
 //!
-//! let info = PageInfo { current_page: 2, total_pages: 5 };
+//! let info = PageInfo::new(2, 5);
 //! let link = LinkHeaderBuilder::new("/api/posts")
 //!     .with_page_info(info)
 //!     .build();
@@ -90,6 +90,17 @@ pub struct PageInfo {
     pub current_page: i64,
     /// Total number of pages (>= 1).
     pub total_pages: i64,
+}
+
+impl PageInfo {
+    /// Page `current_page` (1-based) of `total_pages`.
+    #[must_use]
+    pub const fn new(current_page: i64, total_pages: i64) -> Self {
+        Self {
+            current_page,
+            total_pages,
+        }
+    }
 }
 
 /// Builder for an RFC 5988 `Link` header.
