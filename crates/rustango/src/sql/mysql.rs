@@ -542,7 +542,9 @@ impl Dialect for MySql {
     fn ci_columns_sql(&self, table: &str) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             "SELECT CAST(COLUMN_NAME AS CHAR) FROM information_schema.COLUMNS \
-                  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
+                  WHERE (TABLE_SCHEMA, TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) \
                   AND RIGHT(COLLATION_NAME, 3) = '_ci' \
                   AND EXISTS (SELECT 1 FROM information_schema.COLLATIONS WHERE COLLATION_NAME \
                   IN ('utf8mb4_0900_as_cs', 'utf8mb4_uca1400_as_cs'))"
@@ -701,6 +703,15 @@ impl Dialect for MySql {
             .collect()
     }
 
+    /// `db.table` for a table in another database; the catalog queries
+    /// split it, and read `DATABASE()` when there is no dot.
+    fn catalog_table(&self, table: TableTarget<'_>) -> String {
+        match table.schema() {
+            Some(s) => format!("{s}.{}", table.table()),
+            None => table.table().to_owned(),
+        }
+    }
+
     fn referencing_tables_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT DISTINCT CAST(TABLE_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE \
@@ -713,7 +724,9 @@ impl Dialect for MySql {
     fn foreign_key_names_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(k.CONSTRAINT_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
-             WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? AND k.COLUMN_NAME = ? \
+             WHERE (k.TABLE_SCHEMA, k.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) AND k.COLUMN_NAME = ? \
              AND k.REFERENCED_TABLE_NAME IS NOT NULL AND NOT EXISTS (\
              SELECT 1 FROM information_schema.KEY_COLUMN_USAGE o \
              WHERE o.TABLE_SCHEMA = k.TABLE_SCHEMA AND o.TABLE_NAME = k.TABLE_NAME \
@@ -761,7 +774,9 @@ impl Dialect for MySql {
             "SELECT CAST(CONSTRAINT_NAME AS CHAR), CAST(COLUMN_NAME AS CHAR), \
              CAST(REFERENCED_TABLE_NAME AS CHAR) \
              FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
+             WHERE (TABLE_SCHEMA, TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) \
              AND REFERENCED_TABLE_NAME IS NOT NULL \
              ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION",
         )
@@ -770,7 +785,9 @@ impl Dialect for MySql {
     fn sole_leading_column_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(s.COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS s \
-             WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = ? AND s.INDEX_NAME = ? \
+             WHERE (s.TABLE_SCHEMA, s.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) AND s.INDEX_NAME = ? \
              AND s.SEQ_IN_INDEX = 1 AND NOT EXISTS (\
              SELECT 1 FROM information_schema.STATISTICS o \
              WHERE o.TABLE_SCHEMA = s.TABLE_SCHEMA AND o.TABLE_NAME = s.TABLE_NAME \
@@ -784,7 +801,9 @@ impl Dialect for MySql {
     fn composite_fks_needing_index_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(k.CONSTRAINT_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
-             WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? \
+             WHERE (k.TABLE_SCHEMA, k.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) \
              AND k.REFERENCED_TABLE_NAME IS NOT NULL AND k.ORDINAL_POSITION = 2 \
              AND NOT EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE f \
              WHERE f.TABLE_SCHEMA = k.TABLE_SCHEMA AND f.TABLE_NAME = k.TABLE_NAME \
@@ -824,7 +843,9 @@ impl Dialect for MySql {
     fn unique_index_names_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(s.INDEX_NAME AS CHAR) FROM information_schema.STATISTICS s \
-             WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = ? AND s.COLUMN_NAME = ? \
+             WHERE (s.TABLE_SCHEMA, s.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) AND s.COLUMN_NAME = ? \
              AND s.NON_UNIQUE = 0 AND s.INDEX_NAME <> 'PRIMARY' AND NOT EXISTS (\
              SELECT 1 FROM information_schema.STATISTICS o \
              WHERE o.TABLE_SCHEMA = s.TABLE_SCHEMA AND o.TABLE_NAME = s.TABLE_NAME \
@@ -835,7 +856,9 @@ impl Dialect for MySql {
     fn unique_columns_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(s.COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS s \
-             WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = ? AND s.NON_UNIQUE = 0 \
+             WHERE (s.TABLE_SCHEMA, s.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) AND s.NON_UNIQUE = 0 \
              AND s.INDEX_NAME <> 'PRIMARY' AND s.COLUMN_NAME IS NOT NULL \
              AND s.SUB_PART IS NULL AND NOT EXISTS (\
              SELECT 1 FROM information_schema.STATISTICS o \
@@ -851,7 +874,9 @@ impl Dialect for MySql {
              JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
              ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA \
              AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME \
-             WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? \
+             WHERE (k.TABLE_SCHEMA, k.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) \
              AND k.REFERENCED_TABLE_NAME IS NOT NULL AND NOT EXISTS (\
              SELECT 1 FROM information_schema.KEY_COLUMN_USAGE o \
              WHERE o.TABLE_SCHEMA = k.TABLE_SCHEMA AND o.TABLE_NAME = k.TABLE_NAME \

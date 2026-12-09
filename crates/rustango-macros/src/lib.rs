@@ -1201,16 +1201,6 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         }
     }
 
-    if let Some((_, span)) = &container.table_schema {
-        if container.managed {
-            return Err(syn::Error::new(
-                *span,
-                "`schema = \"…\"` needs `managed = false`: migrations do not create \
-                 or alter tables outside the connection's database",
-            ));
-        }
-    }
-
     let model_impl = model_impl_tokens(
         struct_name,
         &model_name,
@@ -9789,7 +9779,8 @@ fn parse_container_attrs(input: &DeriveInput) -> syn::Result<ContainerAttrs> {
             }
             if meta.path.is_ident("schema") {
                 // The database (MySQL) / schema holding the table, #2820:
-                //   #[rustango(table = "t", schema = "other_db", managed = false)]
+                //   #[rustango(table = "t", schema = "other_db")]
+                // A logical name when [tenancy.schema_aliases] is set.
                 let s: LitStr = meta.value()?.parse()?;
                 let name = s.value();
                 validate_sql_identifier(&name, "schema", s.span())?;

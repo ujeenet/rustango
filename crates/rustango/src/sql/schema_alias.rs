@@ -504,6 +504,9 @@ pub fn no_tenant_names() -> SchemaNames {
 
 // ---------------------------------------------------------------- per pool
 
+/// Most database names kept resolved at once.
+const CACHE_CAP: usize = 10_000;
+
 type Cache = RwLock<std::collections::HashMap<String, SchemaNames>>;
 
 fn cache() -> &'static Cache {
@@ -545,6 +548,25 @@ pub fn for_pool(pool: &Pool) -> SchemaNames {
     names_cached(&name)
 }
 
+/// Refuse a registry whose database name the rule matches: the registry
+/// must get the `on_no_match` names, never a tenant's.
+///
+/// # Errors
+/// The registry's name matches the pattern.
+pub fn check_registry(registry: &Pool) -> Result<(), SchemaAliasError> {
+    #[cfg(feature = "tenancy")]
+    if let (Some(rule), Some(name)) = (schema_alias_rule(), pool_target_name(registry)) {
+        if rule.matches(&name) {
+            return Err(SchemaAliasError::new(format!(
+                "the registry database `{name}` matches [tenancy.schema_aliases] pattern; \
+                 it would read a tenant's aliased schemas. Narrow the pattern"
+            )));
+        }
+    }
+    let _ = registry;
+    Ok(())
+}
+
 /// [`names_for`], cached by name.
 pub(crate) fn names_cached(name: &str) -> SchemaNames {
     if let Some(hit) = cache()
@@ -555,21 +577,16 @@ pub(crate) fn names_cached(name: &str) -> SchemaNames {
         return hit.clone();
     }
     let names = names_for(name);
-    cache()
+    let mut cache = cache()
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(name.to_owned(), names.clone());
-    names
-}
-
-/// Drop the cached names of `pool`'s database, when its pool goes.
-pub(crate) fn forget_pool(pool: &Pool) {
-    if let Some(name) = pool_target_name(pool) {
-        cache()
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&name);
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Keyed by name, so a new URL is a new entry and none goes stale;
+    // the cap only bounds a fleet of databases that come and go.
+    if cache.len() >= CACHE_CAP {
+        cache.clear();
     }
+    cache.insert(name.to_owned(), names.clone());
+    names
 }
 
 // ---------------------------------------------------------------- render context
@@ -583,7 +600,38 @@ thread_local! {
 tokio::task_local! {
     /// The task's tenant names: a tenant request, a `with_tenant` pass,
     /// a job or a tenant migration.
-    static AMBIENT: SchemaNames;
+    pub(crate) static AMBIENT: SchemaNames;
+}
+
+tokio::task_local! {
+    /// One request's slot, filled when its tenant's pool is resolved:
+    /// the extractor runs inside the handler, below the scope.
+    static REQUEST: Arc<std::sync::OnceLock<SchemaNames>>;
+}
+
+/// Run `fut` (one request) with an empty tenant slot. Nesting reuses
+/// the outer slot.
+pub async fn request_scope<F, T>(fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    if REQUEST.try_with(|_| ()).is_ok() {
+        return fut.await;
+    }
+    REQUEST.scope(Arc::new(std::sync::OnceLock::new()), fut).await
+}
+
+/// Fill the request's slot from its tenant's `pool`. Set once: one
+/// request, one tenant. No-op outside [`request_scope`].
+pub(crate) fn record_request(pool: &Pool) {
+    if !schema_aliases_configured() {
+        return;
+    }
+    let _ = REQUEST.try_with(|slot| {
+        if slot.get().is_none() {
+            let _ = slot.set(for_pool(pool));
+        }
+    });
 }
 
 /// Run `f` (a synchronous compile) with `names` for every aliased table
@@ -639,13 +687,19 @@ pub fn current_names() -> SchemaNames {
     if let Ok(n) = AMBIENT.try_with(Clone::clone) {
         return n;
     }
+    if let Some(n) = REQUEST.try_with(|s| s.get().cloned()).ok().flatten() {
+        return n;
+    }
     no_tenant_names()
 }
 
 /// The task's tenant names, if a scope set them.
 #[must_use]
 pub fn ambient_names() -> Option<SchemaNames> {
-    AMBIENT.try_with(Clone::clone).ok()
+    AMBIENT
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(|| REQUEST.try_with(|s| s.get().cloned()).ok().flatten())
 }
 
 /// Run `fut` with `names` as the task's tenant names, for queries on

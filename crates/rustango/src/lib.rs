@@ -1615,21 +1615,13 @@ pub use axum as __axum;
 ///
 /// `schema = "…"` names the database (`MySQL`) or schema holding a table that
 /// is not on the connection's own; queries then name it `schema.table`
-/// (#2820). Migrations never touch such a table, so it must be unmanaged:
+/// (#2820). With `[tenancy.schema_aliases]` set it is a logical name, and
+/// each tenant's rule picks the physical one. Migrations manage such a
+/// table only when that rule is set; otherwise mark it `managed = false`:
 ///
 /// ```
 /// #[derive(rustango::Model)]
 /// #[rustango(table = "doc_kinds", schema = "config_db", managed = false)]
-/// pub struct Kind {
-///     #[rustango(primary_key)]
-///     pub id: rustango::Auto<i64>,
-/// }
-/// # fn main() {}
-/// ```
-///
-/// ```compile_fail
-/// #[derive(rustango::Model)]
-/// #[rustango(table = "doc_kinds", schema = "config_db")]
 /// pub struct Kind {
 ///     #[rustango(primary_key)]
 ///     pub id: rustango::Auto<i64>,

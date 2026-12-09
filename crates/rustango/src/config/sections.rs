@@ -366,6 +366,47 @@ pub struct TenancySettings {
     /// `Cli::with_settings`; the `RUSTANGO_APEX_DOMAIN` env var wins
     /// over it, as `RUSTANGO_BIND` does over `[server] bind`.
     pub apex_domain: Option<String>,
+    /// Per-tenant names for `#[rustango(schema = "…")]`. Applied by
+    /// `Cli::with_settings`; see [`SchemaAliasSettings`].
+    pub schema_aliases: Option<SchemaAliasSettings>,
+}
+
+/// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
+/// mode: schema) name is matched against `pattern`, and every logical
+/// `schema = "…"` name is rendered from `map` with its named captures.
+///
+/// ```toml
+/// [tenancy.schema_aliases]
+/// pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+/// on_no_match = "error"
+/// [tenancy.schema_aliases.map]
+/// data_warehouse = "{prefix}_dw"
+/// ```
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SchemaAliasSettings {
+    /// A regex with named captures, matched against the whole name.
+    pub pattern: String,
+    /// What a database the pattern does not match gets: `"error"` (the
+    /// default; aliased queries fail) or `"logical"` (the logical names).
+    pub on_no_match: Option<String>,
+    /// Logical name to template; `{capture}` is replaced.
+    pub map: std::collections::BTreeMap<String, String>,
+}
+
+#[cfg(feature = "tenancy")]
+impl SchemaAliasSettings {
+    /// The checked rule.
+    ///
+    /// # Errors
+    /// A bad pattern, `on_no_match`, template or rendered name.
+    pub fn rule(&self) -> Result<crate::sql::SchemaAliasRule, crate::sql::SchemaAliasError> {
+        let on_no_match = match self.on_no_match.as_deref() {
+            Some(s) => crate::sql::OnNoMatch::parse(s)?,
+            None => crate::sql::OnNoMatch::default(),
+        };
+        crate::sql::SchemaAliasRule::new(&self.pattern, on_no_match, self.map.clone())
+    }
 }
 
 /// Which cache backend to build. User-wired: the framework builds no

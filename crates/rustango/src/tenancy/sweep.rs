@@ -169,7 +169,8 @@ where
     let pool = pools.scoped_pool_dyn(org).await?;
     // Bound to this pool: a write through any other pool records `system`.
     let scope = crate::audit::writing_to_tenant(org.slug.clone(), Some(&pool), f(pool.clone()));
-    Ok(scope.await)
+    // A bare connection inside `f` names the tenant's aliased schemas.
+    Ok(crate::sql::with_pool_schema_names(&pool, scope).await)
 }
 
 /// Run `f` once per active tenant, against that tenant's own pool.

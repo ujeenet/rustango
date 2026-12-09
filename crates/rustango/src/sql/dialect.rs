@@ -110,6 +110,12 @@ impl<'a> TableTarget<'a> {
         self.table
     }
 
+    /// The schema (MySQL: database) it is in, if named.
+    #[must_use]
+    pub fn schema(&self) -> Option<&'a str> {
+        self.schema
+    }
+
     /// `"schema"."table"`, or `"table"` with no schema.
     #[must_use]
     pub fn quoted<D: Dialect + ?Sized>(&self, d: &D) -> String {
@@ -570,7 +576,8 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     fn drop_foreign_key_sql(&self, table: TableTarget<'_>, name: &str) -> Option<String>;
 
     /// How a catalog query binds `table`: the qualified name on PG, whose
-    /// queries look it up with `to_regclass`; the bare name elsewhere.
+    /// queries look it up with `to_regclass`; `db.table` on MySQL when it
+    /// names a database; the bare name elsewhere.
     fn catalog_table(&self, table: TableTarget<'_>) -> String {
         table.table().to_owned()
     }

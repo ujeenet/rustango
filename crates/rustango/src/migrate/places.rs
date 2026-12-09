@@ -19,6 +19,9 @@ pub(crate) struct Places {
     /// The database's names, for a logical name no table carries now
     /// (the `from` of a move). `None` in a preview.
     names: Option<SchemaNames>,
+    /// The connection's own MySQL database: an FK from a sibling table
+    /// names its parent there, or MySQL looks in the sibling.
+    own: Option<&'static str>,
 }
 
 impl Places {
@@ -60,6 +63,12 @@ pub(crate) fn schema_of(table: &str) -> Option<&'static str> {
         .flatten()
 }
 
+/// The connection's own MySQL database while a migration with aliased
+/// tables runs; `None` otherwise.
+pub(crate) fn own_database() -> Option<&'static str> {
+    PLACES.try_with(|p| p.own).ok().flatten()
+}
+
 /// The physical name of `logical` in the running migration; the logical
 /// name itself in a preview; `None` (the connection's database) for `None`.
 ///
@@ -89,12 +98,13 @@ pub(crate) fn logical(snaps: &[&SchemaSnapshot]) -> Places {
     Places {
         by_table,
         names: None,
+        own: None,
     }
 }
 
-/// `true` while a migration with aliased tables runs.
-pub(crate) fn in_run() -> bool {
-    PLACES.try_with(|p| !p.by_table.is_empty()).unwrap_or(false)
+/// Run `f` with the logical names of `snaps` in place: a preview.
+pub(crate) fn preview<T>(snaps: &[&SchemaSnapshot], f: impl FnOnce() -> T) -> T {
+    PLACES.sync_scope(Arc::new(logical(snaps)), f)
 }
 
 /// The logical schema of every table in `snaps`, later snapshots first.
@@ -134,7 +144,11 @@ pub(crate) fn for_pool(pool: &Pool, snaps: &[&SchemaSnapshot]) -> Result<Places,
         )));
     }
     let names = crate::sql::schema_alias::for_pool(pool);
-    resolve(names, &logical)
+    let mut places = resolve(names, &logical)?;
+    if pool.dialect().kind() == crate::sql::DialectKind::Mysql {
+        places.own = crate::sql::schema_alias::pool_target_name(pool).map(|n| intern(&n));
+    }
+    Ok(places)
 }
 
 fn resolve(names: SchemaNames, logical: &HashMap<&str, &str>) -> Result<Places, MigrateError> {
@@ -148,6 +162,7 @@ fn resolve(names: SchemaNames, logical: &HashMap<&str, &str>) -> Result<Places, 
     Ok(Places {
         by_table,
         names: Some(names),
+        own: None,
     })
 }
 
@@ -229,22 +244,23 @@ pub(crate) async fn create_sibling(pool: &Pool, name: &str) -> Result<(), Migrat
     Ok(())
 }
 
+/// Run `f` with `pairs` (table, physical schema) placed, `own` as the
+/// connection's MySQL database and `names` for moves.
 #[cfg(test)]
-pub(crate) async fn with_places_for_test<F, T>(pairs: &[(&str, &str)], fut: F) -> T
-where
-    F: std::future::Future<Output = T>,
-{
+pub(crate) fn with_places_for_test<T>(
+    pairs: &[(&str, &str)],
+    own: Option<&str>,
+    names: Option<SchemaNames>,
+    f: impl FnOnce() -> T,
+) -> T {
     let by_table = pairs
         .iter()
         .map(|(t, p)| ((*t).to_owned(), intern(p)))
         .collect();
-    PLACES
-        .scope(
-            Arc::new(Places {
-                by_table,
-                names: None,
-            }),
-            fut,
-        )
-        .await
+    let places = Places {
+        by_table,
+        names,
+        own: own.map(intern),
+    };
+    PLACES.sync_scope(Arc::new(places), f)
 }

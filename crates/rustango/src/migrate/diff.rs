@@ -1132,7 +1132,13 @@ pub(crate) fn render_changes_split_for_empty(
 /// The quoted `REFERENCES` target, schema-qualified when `schema` is set.
 /// A registry model's table is shared, so it resolves through `search_path` (#1718).
 fn fk_target(dialect: &dyn crate::sql::Dialect, schema: Option<&str>, table: &str) -> String {
-    target(schema, table).quoted(dialect)
+    let at = target(schema, table);
+    // MySQL reads a bare `REFERENCES` in the child's database, which for a
+    // sibling table is not the connection's.
+    match (at.schema(), super::places::own_database()) {
+        (None, Some(own)) => crate::sql::TableTarget::in_schema(Some(own), table).quoted(dialect),
+        _ => at.quoted(dialect),
+    }
 }
 
 /// `table` in `schema`, unless it is a shared registry table. A table in

@@ -109,6 +109,9 @@ pub struct Report {
     pub schema_dropped: Option<String>,
     pub database_dropped: Option<String>,
     pub row_deleted: bool,
+    /// The sibling databases (Postgres: schemas) `[tenancy.schema_aliases]`
+    /// gave the tenant, dropped.
+    pub siblings_dropped: Vec<String>,
     /// Media objects deleted from storage before the purge.
     pub media_deleted: usize,
     /// `(disk, key)` of each media object left in storage: no disk
@@ -530,13 +533,48 @@ where
         Ok(checked) => checked,
         Err(e) => return rep.fail(Step::Check, e).await,
     };
+    let siblings = match check_siblings(pools, registry, org, id).await {
+        Ok(s) => s,
+        Err(e) => {
+            if let DropPlan::Server(s) = plan {
+                s.admin.close().await;
+            }
+            return rep.fail(Step::Check, e).await;
+        }
+    };
     rep.ok(Step::Check).await;
     let mut plan = plan;
-    let result = destroy(pools, registry, org, mode, id, &mut plan, report, rep).await;
+    let result = destroy(
+        pools, registry, org, mode, id, &mut plan, &siblings, report, rep,
+    )
+    .await;
     if let DropPlan::Server(s) = plan {
         s.admin.close().await;
     }
     result
+}
+
+/// The siblings the rule gave `org`, checked for a drop. Postgres
+/// schemas get the same refusals as the tenant's own schema.
+async fn check_siblings<DB: Database>(
+    pools: &TenantPools<DB>,
+    registry: &crate::sql::Pool,
+    org: &Org,
+    id: i64,
+) -> Result<Vec<String>, TenancyError>
+where
+    crate::sql::Pool: From<sqlx::Pool<DB>>,
+{
+    if !super::siblings::separate(org) {
+        return Ok(Vec::new());
+    }
+    let siblings = super::siblings::droppable(pools, registry, org).await?;
+    if org.storage_mode == StorageMode::Schema {
+        for s in &siblings {
+            refuse_shared_schema(registry, s, id).await?;
+        }
+    }
+    Ok(siblings)
 }
 
 async fn check_purge<DB: Database>(
@@ -748,6 +786,7 @@ async fn destroy<DB: Database>(
     mode: StorageMode,
     id: i64,
     plan: &mut DropPlan,
+    siblings: &[String],
     report: &mut Report,
     rep: &OpReporter<'_>,
 ) -> Result<(), TenancyError>
@@ -797,6 +836,10 @@ where
                 "DROP SCHEMA IF EXISTS {} CASCADE",
                 registry.dialect().quote_ident(&schema)
             );
+            if let Err(e) = super::siblings::drop_all(registry, siblings).await {
+                return rep.fail(Step::DropSchema, e).await;
+            }
+            report.siblings_dropped = siblings.to_vec();
             if let Err(e) = crate::sql::raw_execute_pool(registry, &sql, Vec::new()).await {
                 return rep.fail(Step::DropSchema, e.into()).await;
             }
@@ -808,7 +851,19 @@ where
             report.schema_dropped = Some(schema);
             rep.ok(Step::DropSchema).await;
         }
-        DropPlan::Server(s) => drop_server_database(s, report, rep).await?,
+        DropPlan::Server(s) => {
+            if !siblings.is_empty() {
+                let dropped = match s.admin.server_pool() {
+                    Some(pool) => super::siblings::drop_all(pool, siblings).await,
+                    None => Ok(()),
+                };
+                if let Err(e) = dropped {
+                    return rep.fail(Step::DropDatabase, e).await;
+                }
+                report.siblings_dropped = siblings.to_vec();
+            }
+            drop_server_database(s, report, rep).await?;
+        }
         #[cfg(feature = "postgres")]
         DropPlan::Brought(target) => {
             rep.started(Step::DropDatabase).await;
@@ -822,6 +877,21 @@ where
         }
         DropPlan::Left => {
             let url = pools.resolved_database_url(org).await?;
+            // The tenant's own login drops what the rule made for it.
+            #[cfg(feature = "mysql")]
+            if !siblings.is_empty() && org.backend_kind == BackendKind::MySql {
+                let dropped = async {
+                    let pool = super::siblings::connect_mysql(&url).await?;
+                    let r = super::siblings::drop_all(&pool, siblings).await;
+                    pool.close().await;
+                    r
+                }
+                .await;
+                if let Err(e) = dropped {
+                    return rep.fail(Step::DropDatabase, e).await;
+                }
+                report.siblings_dropped = siblings.to_vec();
+            }
             report.notes.push(format!(
                 "delete the tenant database at {} by hand — rustango did not create it, \
                  and dropping a brought `{}` database is not wired up",

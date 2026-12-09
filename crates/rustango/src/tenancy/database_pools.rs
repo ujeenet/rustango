@@ -97,6 +97,13 @@ impl<DB: Database> DatabaseConn<DB> {
     }
 }
 
+#[cfg(any(feature = "mysql", feature = "sqlite"))]
+impl<DB: Database> crate::sql::SchemaSource for DatabaseConn<DB> {
+    fn schema_names(&self) -> crate::sql::SchemaNames {
+        crate::sql::schema_alias::for_pool(self.pool.pool())
+    }
+}
+
 impl<DB: Database> std::ops::Deref for DatabaseConn<DB> {
     type Target = PoolConnection<DB>;
     fn deref(&self) -> &Self::Target {

@@ -262,13 +262,14 @@ async fn auth_middleware(
         Some(user) => {
             req.extensions_mut().insert(AuthenticatedUser::from(user));
             req.extensions_mut().insert(tenant);
-            next.run(req).await
+            // A bare connection in the handler names this tenant's schemas.
+            crate::sql::with_pool_schema_names(&pool, next.run(req)).await
         }
         None if state.required => crate::bearer::challenge(
             ApiError::unauthorized("authentication required").into_response(),
             sent,
         ),
-        None => next.run(req).await,
+        None => crate::sql::with_pool_schema_names(&pool, next.run(req)).await,
     }
 }
 

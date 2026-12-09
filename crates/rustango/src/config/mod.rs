@@ -50,7 +50,7 @@ pub use sections::{
     AdminSettings, AuditSettings, AuthSettings, BrandSettings, CacheSettings, DatabaseSettings,
     DiskSettings, ErrorsSettings, I18nSettings, JobsSettings, JwtSettings, LoggingSettings,
     MailSettings, McpSettings, MigrateSettings, RouteLimits, RoutesSettings, SecuritySettings,
-    ServerSettings, Settings, StorageSettings, TenancySettings,
+    SchemaAliasSettings, ServerSettings, Settings, StorageSettings, TenancySettings,
 };
 
 impl Settings {

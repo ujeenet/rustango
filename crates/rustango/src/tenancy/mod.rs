@@ -143,6 +143,7 @@ pub mod session;
 #[cfg(feature = "admin-sso")]
 pub(crate) mod sso;
 pub mod sweep;
+mod siblings;
 // v0.38 slice 24 — the operator console is tri-dialect: it runs on whichever backend `TenantPools<DB>` was
 // built with, schema-mode dispatch only fires on PG (by language),
 // and the inner admin uses the unified `crate::sql::Pool` enum.

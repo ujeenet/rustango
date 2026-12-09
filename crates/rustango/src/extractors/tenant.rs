@@ -342,6 +342,19 @@ impl<DB: Database> From<Tenant<DB>> for TenantScope {
     }
 }
 
+// `tenant_schema(&t, "dw")` for raw SQL in a handler.
+impl<DB: Database> crate::sql::SchemaSource for Tenant<DB> {
+    fn schema_names(&self) -> crate::sql::SchemaNames {
+        crate::sql::schema_alias::for_pool(&self.pool)
+    }
+}
+
+impl crate::sql::SchemaSource for TenantScope {
+    fn schema_names(&self) -> crate::sql::SchemaNames {
+        crate::sql::schema_alias::for_pool(&self.pool)
+    }
+}
+
 /// `Tenant::conn` for one backend.
 macro_rules! tenant_conn {
     ($feature:literal, $db:ty, $conn:ty, $variant:ident) => {
