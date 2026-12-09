@@ -235,6 +235,20 @@ and write its rows, but a file that creates, alters, drops or renames one is ref
 `adopt_column` takes over one column the same way, and its `indexes` list takes over indexes on it: each is verified if present and created if missing.
 The system apps run before your project, on their own ledger `__rustango_system_v2`.
 
+## Embedding
+
+`embed_migrations!` bakes one folder into the binary. Embed each app folder and apply them together; the run
+is `dbmigrate apply`'s: the system apps first, then every folder, and it returns an `EmbeddedReport`.
+
+```rust
+rustango::migrate::migrate_embedded_v2(&pool, &[
+    rustango::embed_migrations!("migrations"),
+    rustango::embed_migrations!("blog/migrations"),
+]).await?;
+```
+
+It migrates one database. Registry files are refused: a tenancy project migrates with `manage dbmigrate apply`.
+
 ## Switching from engine v1
 
 1. Bring every database to the engine v1 head with `manage migrate` on 0.71.0. It also repairs framework FKs that

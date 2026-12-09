@@ -234,6 +234,111 @@ async fn apply_rollback_reapply(b: B) {
     assert_eq!(columns(pool, "rv_author").await, ["id", "name", "bio"]);
 }
 
+/// `(stem, text)` entries, as `embed_migrations!` emits them.
+fn embedded(files: &[(&str, Value)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|(id, v)| ((*id).to_owned(), v.to_string()))
+        .collect()
+}
+
+fn entries(e: &[(String, String)]) -> Vec<(&str, &str)> {
+    e.iter().map(|(s, t)| (s.as_str(), t.as_str())).collect()
+}
+
+/// A `blog` app folder: one file making `rv_post`.
+fn blog() -> Vec<(String, String)> {
+    let post = json!({"op": "create_table", "v": 1, "table": {"name": "rv_post", "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false}]}});
+    let mut f = v2("0001_post", &[], json!([post]));
+    f["app"] = json!("blog");
+    embedded(&[("0001_post", f)])
+}
+
+/// An embedded run is the file run: the system chain first, then every
+/// app folder; a second run applies nothing.
+async fn embedded_runs_system_chain_and_apps(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let project = embedded(&[
+        ("0001_author", v2("0001_author", &[], json!([author()]))),
+        ("0002_bio", v2("0002_bio", &["0001_author"], add_bio())),
+    ]);
+    let blog = blog();
+    let folders = [entries(&project), entries(&blog)];
+    let folders: Vec<&[(&str, &str)]> = folders.iter().map(Vec::as_slice).collect();
+    let rep = crate::migrate::migrate_embedded_v2(pool, &folders)
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let mut applied = rep.applied.clone();
+    applied.sort();
+    assert_eq!(applied, ["0001_author", "0001_post", "0002_bio"], "{b:?}");
+    assert!(!rep.system.is_empty(), "{b:?}: the system chain ran first");
+    let sys: Vec<String> = Ledger::system()
+        .rows(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| format!("{}:{}", r.app, r.id))
+        .collect();
+    let mut want = rep.system.clone();
+    want.sort();
+    let mut sys = sys;
+    sys.sort();
+    assert_eq!(sys, want, "{b:?}");
+    // Every framework table the system chain recorded exists.
+    for f in super::super::system::files().unwrap() {
+        if !sys.contains(&format!("{}:{}", f.file.app, f.file.id)) {
+            continue;
+        }
+        for e in &f.file.operations {
+            if let Op::AdoptTable { table, .. } = &e.op {
+                assert!(
+                    !columns(pool, &table.name).await.is_empty(),
+                    "{b:?}: `{}` missing",
+                    table.name
+                );
+            }
+        }
+    }
+    assert_eq!(columns(pool, "rv_author").await, ["id", "name", "bio"]);
+    assert_eq!(columns(pool, "rv_post").await, ["id"]);
+    let again = crate::migrate::migrate_embedded_v2(pool, &folders)
+        .await
+        .unwrap();
+    assert!(again.system.is_empty() && again.applied.is_empty(), "{b:?}");
+}
+
+/// Refused before any write: a v1 entry, two apps in one folder, a
+/// registry file.
+async fn embedded_refusals_write_nothing(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let v1 = vec![(
+        "0001_initial".to_owned(),
+        r#"{"name": "0001_initial", "created_at": "", "snapshot": {"tables": []}, "forward": []}"#
+            .to_owned(),
+    )];
+    let mut mixed = embedded(&[("0001_author", v2("0001_author", &[], json!([author()])))]);
+    mixed.extend(blog());
+    let mut reg = v2("0001_reg", &[], json!([]));
+    reg["target"] = json!("registry");
+    let reg = embedded(&[("0001_reg", reg)]);
+    for (folder, want) in [
+        (&v1, "MV2-E017"),
+        (&mixed, "embed_migrations!"),
+        (&reg, "runs under tenancy"),
+    ] {
+        let e = entries(folder);
+        let err = crate::migrate::migrate_embedded_v2(pool, &[e.as_slice()])
+            .await
+            .expect_err("refused")
+            .to_string();
+        assert!(err.contains(want), "{b:?}: {err}");
+        untouched(pool, b).await;
+    }
+}
+
 /// An applied file edited on disk is refused; a rollback runs what ran,
 /// from the stored body, even with the file gone.
 async fn edited_file_and_stored_body(b: B) {
@@ -5592,6 +5697,8 @@ async fn a_waiter_finishes_a_killed_move(b: B) {
 
 per_backend!(
     apply_rollback_reapply,
+    embedded_runs_system_chain_and_apps,
+    embedded_refusals_write_nothing,
     edited_file_and_stored_body,
     crash_and_resume,
     runs_exclude_each_other,

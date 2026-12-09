@@ -119,35 +119,47 @@ pub(crate) fn system_project() -> Result<Project, LoadError> {
     })
 }
 
-/// Load `embed_migrations!` entries (`(stem, text)`) as one v2 folder.
+/// Load `embed_migrations!` folders (`(stem, text)` each), one app per
+/// folder as on disk.
 ///
 /// # Errors
 /// [`Code::Engine`] when an entry is not engine v2, and every file and
 /// graph error.
-pub(crate) fn load_embedded(entries: &[(&str, &str)]) -> Result<Project, LoadError> {
-    let folder = PathBuf::from("embedded");
-    let mut files = Vec::with_capacity(entries.len());
-    for (stem, text) in entries {
-        let path = folder.join(format!("{stem}.json"));
-        let engine = FileEngine::of(text);
-        if engine != FileEngine::V2 {
-            if engine == FileEngine::Unparsable {
-                load_file(&path, text)?;
+pub(crate) fn load_embedded(folders: &[&[(&str, &str)]]) -> Result<Project, LoadError> {
+    let mut raw = Vec::with_capacity(folders.len());
+    for (i, entries) in folders.iter().enumerate() {
+        let folder = PathBuf::from(format!("embedded/{i}"));
+        let mut files = Vec::with_capacity(entries.len());
+        for (stem, text) in *entries {
+            let path = folder.join(format!("{stem}.json"));
+            let engine = FileEngine::of(text);
+            if engine != FileEngine::V2 {
+                if engine == FileEngine::Unparsable {
+                    load_file(&path, text)?;
+                }
+                return Err(LoadError::new(
+                    Code::Engine,
+                    path.display().to_string(),
+                    "an engine v1 migration: embedded engine v2 migrations are all v2",
+                ));
             }
-            return Err(LoadError::new(
-                Code::Engine,
-                path.display().to_string(),
-                "an engine v1 migration: embedded engine v2 migrations are all v2",
-            ));
+            files.push(RawFile {
+                path,
+                text: (*text).to_owned(),
+                engine,
+            });
         }
-        files.push(RawFile {
-            path,
-            text: (*text).to_owned(),
-            engine,
-        });
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        raw.push((folder, files));
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    load_folders(vec![(folder, files)])
+    load_folders(raw).map_err(|mut e| {
+        if e.code == Code::AppLabel {
+            e.msg.push_str(
+                "; embed each app folder with its own `embed_migrations!` and pass them all",
+            );
+        }
+        e
+    })
 }
 
 /// Load already-read v2 folders: one app label per folder, then the graphs.

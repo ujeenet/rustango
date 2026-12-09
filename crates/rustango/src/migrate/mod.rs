@@ -42,21 +42,53 @@ pub mod sqlite_datetime;
 /// Migrations engine v2: data steps (`#[data_step]`) and their context.
 pub mod v2;
 
-/// Apply `embed_migrations!` entries of an engine v2 folder; returns the
-/// `<app>:<id>` of each migration applied. Engine v1 folders use
-/// [`migrate_embedded_pool`].
+/// What [`migrate_embedded_v2`] applied.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EmbeddedReport {
+    /// `<app>:<id>` of each framework system migration, run first.
+    pub system: Vec<String>,
+    /// The id of each project migration, in the order it ran.
+    pub applied: Vec<String>,
+    /// Data steps whose code changed after they ran, and long moves.
+    pub warnings: Vec<String>,
+}
+
+/// Apply an engine v2 project baked in with `embed_migrations!`, one call
+/// per app folder: the framework's system chain first, then every folder,
+/// as `manage dbmigrate apply` does. Engine v1 folders use
+/// [`migrate_embedded_pool`]; registry files (tenancy) are refused.
+///
+/// ```no_run
+/// # async fn boot(pool: &rustango::sql::Pool) -> Result<(), rustango::migrate::MigrateError> {
+/// # const MIGRATIONS: &[(&str, &str)] = &[];
+/// # const BLOG: &[(&str, &str)] = &[];
+/// // MIGRATIONS = embed_migrations!("migrations"), BLOG = embed_migrations!("blog/migrations")
+/// let report = rustango::migrate::migrate_embedded_v2(pool, &[MIGRATIONS, BLOG]).await?;
+/// println!("applied {:?}", report.applied);
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// # Errors
 /// An engine v1 entry, every v2 load error, a refusal, a failed unit, or
 /// a lost lock.
 pub async fn migrate_embedded_v2(
     pool: &crate::sql::Pool,
-    embedded: &[(&str, &str)],
-) -> Result<Vec<String>, MigrateError> {
-    v2::run::migrate_embedded(pool, embedded, &v2::run::Options::default())
-        .await
-        .map(|r| r.applied)
-        .map_err(MigrateError::from)
+    folders: &[&[(&str, &str)]],
+) -> Result<EmbeddedReport, MigrateError> {
+    let r = v2::run::migrate_embedded(pool, folders, &v2::run::Options::default()).await?;
+    if let Some(why) = r.stopped {
+        return Err(MigrateError::Validation(format!(
+            "{}: {why}",
+            v2::run::STOPPED
+        )));
+    }
+    Ok(EmbeddedReport {
+        system: r.system,
+        applied: r.applied,
+        warnings: r.warnings,
+    })
 }
 
 pub use diff::{

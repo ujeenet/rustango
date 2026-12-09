@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- `migrate::migrate_embedded_v2(pool, folders)` takes a slice of folders and returns `EmbeddedReport` (was one folder and `Vec<String>`): write `migrate_embedded_v2(&pool, &[EMBEDDED])` and read `report.applied`. It now runs the framework system chain first.
 - `admin::Builder::build()` and `admin::router()` panic when a model's `fieldsets` leave out a NOT NULL column with no default (a natural primary key included). Add the column to a fieldset, give it a default, make it nullable, or mark the table `read_only`.
 - `tenancy::create_api_key` takes a `UserId`, as the permission API does: pass `UserId::new(id)` or `user.user_id()?` instead of a raw `i64`.
 - **The old paths kept since 0.80.0 are removed.** Every root module the 0.80.0 regroup moved (`rustango::cors`, `rustango::jwt`, `rustango::test_client`, ...), `tenancy::{Org, TenantSlug, User, Principal, has_perm_pool, ...}`, `tenancy::{permissions, principal, request_tenant}`, `admin::object_permissions`, and `migrate::manage` no longer resolve. [Module moves in 0.80.0](#module-moves-in-0800) lists each old path and its new one; fix them with a find-and-replace.
