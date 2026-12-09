@@ -1022,13 +1022,13 @@ async fn totp_audit_as(
     source: crate::orm::audit::AuditSource,
     action: &str,
 ) {
-    let entry = crate::orm::audit::PendingEntry {
-        entity_table: AdminUser::SCHEMA.table,
-        entity_pk: user_id.to_string(),
-        operation: crate::orm::audit::AuditOp::Action,
+    let entry = crate::orm::audit::PendingEntry::new(
+        AdminUser::SCHEMA.table,
+        user_id.to_string(),
+        crate::orm::audit::AuditOp::Action,
         source,
-        changes: serde_json::json!({ "action": action }),
-    };
+        serde_json::json!({ "action": action }),
+    );
     if let Err(e) = crate::orm::audit::emit_security(&state.pool, &entry).await {
         tracing::warn!(target: "rustango::admin", error = %e, action, "totp audit entry");
     }

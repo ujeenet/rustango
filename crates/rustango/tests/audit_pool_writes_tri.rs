@@ -944,13 +944,13 @@ async fn emit_and_truncate_roll_back_with_the_callers_block(pool: &Pool) {
     let pk = note.id.get().expect("pk").to_string();
     let q = pool.clone();
     let res: Result<(), rustango::sql::ExecError> = rustango::atomic!(pool, |_tx| {
-        let entry = audit::PendingEntry {
-            entity_table: TABLE,
-            entity_pk: pk.clone(),
-            operation: audit::AuditOp::Update,
-            source: audit::AuditSource::System,
-            changes: serde_json::json!({}),
-        };
+        let entry = audit::PendingEntry::new(
+            TABLE,
+            pk.clone(),
+            audit::AuditOp::Update,
+            audit::AuditSource::System,
+            serde_json::json!({}),
+        );
         audit::emit_many(&q, &[entry.clone(), entry]).await?;
         Note::truncate(&q).await?;
         Err(rustango::sql::ExecError::Sql(

@@ -1004,14 +1004,14 @@ Llamar a ambas cadenas como `Coalesced` fuera de `Filtered`: `COALESCE(SUM(col) 
 | Característica | PG | MySQL | SQLite |
 |---|---|---|---|
 | `Count` / `Sum` / `Avg` / `Max` / `Min` / `CountDistinct` | ✓ | ✓ | ✓ |
-| `StdDev` / `StdDevPop` / `Variance` / `VariancePop` | ✓ | ✓ (8.0+) | ✗ `SqlError::AggregateNotSupported` |
+| `StdDev` / `StdDevPop` / `Variance` / `VariancePop` | ✓ | ✓ (8.0+) | ✗ `SqlError::AggregateNotSupportedInDialect` |
 | `.filter(...)` — `FILTER (WHERE …)` nativo | ✓ | ✗ reescrito | ✓ (3.30+) |
 | `.filter(...)` — fallback con `CASE WHEN` | — | ✓ `<agg>(CASE WHEN … THEN <arg> END)` | — |
 | `.default(...)` — `COALESCE` | ✓ | ✓ | ✓ |
 
 El writer aplica el cast int/float del dialecto (`::bigint`, `CAST(... AS SIGNED)`, etc.) alrededor de toda la expresión `FILTER` — `SUM(col)::bigint FILTER (...)` es un error de parseo de PG, así que la forma emitida es `(SUM(col) FILTER (...))::bigint`. La misma forma para `STDDEV_SAMP` / `VAR_SAMP` (devuelven NUMERIC en PG para entrada bigint).
 
-**SQLite + StdDev/Variance:** SQLite no tiene agregados estadísticos incorporados, así que el writer rechaza con `SqlError::AggregateNotSupported { aggregate, dialect: "sqlite" }`. Calcula la fórmula de varianza en código de aplicación si se necesitan estadísticas portables.
+**SQLite + StdDev/Variance:** SQLite no tiene agregados estadísticos incorporados, así que el writer rechaza con `SqlError::AggregateNotSupportedInDialect { aggregate, dialect: "sqlite" }`. Calcula la fórmula de varianza en código de aplicación si se necesitan estadísticas portables.
 
 ### Funciones de ventana
 

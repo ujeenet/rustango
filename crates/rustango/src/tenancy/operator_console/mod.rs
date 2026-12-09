@@ -2364,13 +2364,13 @@ async fn record_registry_audit(
         "operator action",
     );
 
-    let entry = crate::orm::audit::PendingEntry {
+    let entry = crate::orm::audit::PendingEntry::new(
         entity_table,
-        entity_pk: entity_pk.to_owned(),
-        operation: crate::orm::audit::AuditOp::Action,
-        source: crate::orm::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
-        changes: serde_json::Value::Object(changes),
-    };
+        entity_pk.to_owned(),
+        crate::orm::audit::AuditOp::Action,
+        crate::orm::audit::AuditSource::Custom(format!("operator:{operator_id}:{verb}")),
+        serde_json::Value::Object(changes),
+    );
     if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {
         // The action happened but was not recorded. Loud on purpose: a
         // trail with a silent hole in it is worse than a short one.

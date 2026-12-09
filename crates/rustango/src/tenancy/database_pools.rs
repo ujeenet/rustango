@@ -192,9 +192,8 @@ impl<DB: TenantDb> DatabasePools<DB> {
     /// pools are cached keyed on `slug`.
     ///
     /// # Errors
-    /// * [`TenancyError::Validation`] when `org.backend_kind` doesn't
-    ///   match this registry, `storage_mode` isn't `Database`, or
-    ///   `database_url` is missing.
+    /// * [`TenancyError::BackendMismatch`], [`TenancyError::SchemaModeUnsupported`]
+    ///   or [`TenancyError::MissingDatabaseUrl`] for a tenant this pool cannot serve.
     /// * [`TenancyError::Secrets`] when the database-URL reference
     ///   fails to resolve.
     /// * [`TenancyError::Driver`] for pool-build failure.
@@ -203,23 +202,18 @@ impl<DB: TenantDb> DatabasePools<DB> {
         // backend's pool for a mis-routed tenant.
         let want = org.backend_kind;
         if want != self.backend {
-            return Err(TenancyError::Validation(format!(
-                "org `{}` is configured for backend `{want}` \
-                 but this DatabasePools is serving `{}`. \
-                 The process boots one backend; route through the \
-                 matching server instance.",
-                org.slug, self.backend
-            )));
+            return Err(TenancyError::BackendMismatch {
+                slug: org.slug.clone(),
+                org: want,
+                serving: self.backend,
+            });
         }
 
         let mode = org.storage_mode;
         if mode != StorageMode::Database {
-            return Err(TenancyError::Validation(format!(
-                "org `{}` storage_mode is `{mode}` but DatabasePools \
-                 only supports database-mode. \
-                 (Schema-mode is Postgres-only — use TenantPools.)",
-                org.slug
-            )));
+            return Err(TenancyError::SchemaModeUnsupported {
+                slug: org.slug.clone(),
+            });
         }
 
         // Fast path, then one build per slug and source, as in `TenantPools`.
@@ -254,12 +248,9 @@ impl<DB: TenantDb> DatabasePools<DB> {
             None => match &self.url_template {
                 Some(tpl) => tpl.replace("{slug}", &org.slug),
                 None => {
-                    return Err(TenancyError::Validation(format!(
-                        "org `{}` is database-mode but has no database_url \
-                         and no url_template is configured on DatabasePools \
-                         (call `.with_url_template(...)` at boot)",
-                        org.slug
-                    )));
+                    return Err(TenancyError::MissingDatabaseUrl {
+                        slug: org.slug.clone(),
+                    });
                 }
             },
         };

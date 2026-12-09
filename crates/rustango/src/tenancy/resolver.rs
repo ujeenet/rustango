@@ -133,6 +133,7 @@ macro_rules! shared_resolver {
 /// looks malformed. It does NOT auto-derive slugs from subdomains;
 /// `cargo run -- create-tenant <slug>` writes the full `host_pattern`
 /// to the Org row, and the resolver matches it verbatim.
+#[non_exhaustive]
 pub struct SubdomainResolver {
     pub apex_domain: String,
 }
@@ -215,6 +216,7 @@ impl SubdomainResolver {
 ///
 /// The apex never matches: a host row equal to it would hide the
 /// console's fallback and every path-prefix tenant.
+#[non_exhaustive]
 pub struct RegisteredHostResolver {
     pub apex_domain: String,
 }
@@ -773,6 +775,7 @@ impl ApexPathPrefixResolver {
 ///
 /// Not in [`ChainResolver::standard`]: push it yourself (#1856).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct HeaderResolver {
     pub header_name: HeaderName,
     allowed_slugs: Option<std::collections::HashSet<String>>,

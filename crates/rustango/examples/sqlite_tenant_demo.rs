@@ -119,19 +119,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let resolver = ChainResolver::new().push(HostResolver);
 
-    let ctx = Arc::new(DatabaseTenantContext {
+    let ctx = Arc::new(DatabaseTenantContext::new(
         pools,
         resolver,
         // `RUSTANGO_SESSION_SECRET`, else random for this process. The demo
         // never signs operator sessions, so that key is throwaway.
-        session_secret: SessionSecret::from_env_or_random(),
-        operator_secret: SessionSecret::from_bytes(
+        SessionSecret::from_env_or_random(),
+        SessionSecret::from_bytes(
             rustango::crypto::random::get_random_token_urlsafe(48).into_bytes(),
         ),
         // v0.34 B.2 — the demo's registry is itself SQLite, proving
         // a pure-SQLite stack works end-to-end (no Postgres anywhere).
-        registry: rustango::sql::Pool::Sqlite(sqlx::SqlitePool::connect_lazy("sqlite::memory:")?),
-    });
+        rustango::sql::Pool::Sqlite(sqlx::SqlitePool::connect_lazy("sqlite::memory:")?),
+    ));
 
     let app: Router = Router::new()
         .route("/whoami", get(whoami))

@@ -62,13 +62,13 @@ fn unique(prefix: &str) -> String {
 async fn emit(pool: &Pool, table: &'static str, pk: &str, op: AuditOp, source: AuditSource) {
     audit::emit_one(
         pool,
-        &PendingEntry {
-            entity_table: table,
-            entity_pk: pk.into(),
-            operation: op,
+        &PendingEntry::new(
+            table,
+            pk.into(),
+            op,
             source,
-            changes: serde_json::json!({ "pk": pk }),
-        },
+            serde_json::json!({ "pk": pk }),
+        ),
     )
     .await
     .expect("emit");

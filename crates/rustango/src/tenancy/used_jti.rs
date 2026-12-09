@@ -3,7 +3,7 @@
 //!
 //! [`JtiStore`]: crate::auth::jti_store::JtiStore
 
-use crate::auth::jti_store::{JtiFuture, JtiStore};
+use crate::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};
 use crate::core::{Column, DeleteQuery, InsertQuery, Model as _};
 use crate::sql::{ExistsPool as _, Pool};
 
@@ -50,8 +50,8 @@ fn column<C: Column>(_: C) -> &'static str {
     C::COLUMN
 }
 
-/// [`JtiStore`] over [`UsedJti`] rows. A read or write error counts as
-/// "spent", so a database outage refuses tokens instead of replaying them.
+/// [`JtiStore`] over [`UsedJti`] rows. A read or write error comes back as
+/// `Err`, so a database outage refuses tokens instead of replaying them.
 #[derive(Clone)]
 pub struct DbJtiStore {
     pool: Pool,
@@ -128,9 +128,9 @@ impl DbJtiStore {
     /// Whether any of `keys` is spent, in one lookup. With a cache, the cache
     /// first, then a lookup that also reads `exp`, so an id is kept only while
     /// its row may exist; without, the cheaper `EXISTS`.
-    async fn spent(&self, keys: &[&str]) -> bool {
+    async fn spent(&self, keys: &[&str]) -> Result<bool, JtiStoreError> {
         if keys.is_empty() {
-            return false;
+            return Ok(false);
         }
         let qs =
             UsedJti::objects().where_(UsedJti::jti.is_in(keys.iter().map(|k| (*k).to_owned())));
@@ -146,10 +146,7 @@ impl DbJtiStore {
                     .is_some()
             }),
         };
-        found.unwrap_or_else(|e| {
-            tracing::error!(target: "rustango::tenancy", error = %e, "spent token lookup failed; refusing the token");
-            true
-        })
+        found.map_err(JtiStoreError::new)
     }
 
     /// Drop rows expired more than [`PRUNE_MARGIN_SECS`] ago, at most once
@@ -182,19 +179,23 @@ impl JtiStore for DbJtiStore {
     // Cost: one primary-key EXISTS on the registry per bearer or MCP request,
     // ~140 µs on local Postgres, ~13 µs on SQLite (bench `jti_store`). Only
     // "spent" may be cached (~120 ns a hit): a cached "not spent" would pass a revoked token.
-    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
+    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
         Box::pin(async move { self.spent(&[jti]).await })
     }
 
     // One lookup for a token id and its family, not one per key.
-    fn any_used<'a>(&'a self, jtis: &'a [&'a str]) -> JtiFuture<'a, bool> {
+    fn any_used<'a>(&'a self, jtis: &'a [&'a str]) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
         Box::pin(self.spent(jtis))
     }
 
-    fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {
+    fn mark_used<'a>(
+        &'a self,
+        jti: &'a str,
+        exp_unix: i64,
+    ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
         Box::pin(async move {
             if jti.len() > MAX_JTI_LEN {
-                return false;
+                return Ok(false);
             }
             self.prune().await;
             let insert = InsertQuery::new(
@@ -204,10 +205,7 @@ impl JtiStore for DbJtiStore {
             );
             crate::sql::insert_or_ignore(&self.pool, &insert)
                 .await
-                .unwrap_or_else(|e| {
-                    tracing::error!(target: "rustango::tenancy", error = %e, "could not record a spent token id");
-                    false
-                })
+                .map_err(JtiStoreError::new)
         })
     }
 }

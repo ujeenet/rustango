@@ -82,6 +82,7 @@ pub enum SweepError<E> {
 
 /// Per-tenant results of one sweep, in the order tenants were visited.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TenantSweep<T, E> {
     /// One entry per active tenant.
     pub outcomes: Vec<TenantOutcome<T, E>>,

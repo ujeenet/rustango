@@ -191,12 +191,12 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
         rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![9u8; 32]),
     );
 
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: pools.clone(),
-        resolver: ChainResolver::new().push(FixedResolver(org)),
-        session_secret: secret.clone(),
-        operator_secret: secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        pools.clone(),
+        ChainResolver::new().push(FixedResolver(org)),
+        secret.clone(),
+        secret.clone(),
+    ));
     let mut cfg = rustango::tenancy::auth_routes::Config::default()
         .with_session_secret(Some(b"login_limits_jwt_secret_32_bytes!!".to_vec()));
     jwt_cfg(&mut cfg);

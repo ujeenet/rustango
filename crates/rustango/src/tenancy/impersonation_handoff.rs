@@ -71,6 +71,9 @@ pub enum HandoffError {
     /// The `jti` has already been redeemed.
     #[error("handoff token already used")]
     AlreadyUsed,
+    /// The JTI store could not record the redemption. Answer 503.
+    #[error("handoff token store unavailable")]
+    StoreUnavailable,
 }
 
 impl From<SessionError> for HandoffError {
@@ -212,9 +215,9 @@ impl JtiBlacklist {
         Self { store }
     }
 
-    /// `true` if the jti was already marked used.
+    /// `true` if the jti was already marked used, or the store failed.
     pub async fn is_used(&self, jti: &str) -> bool {
-        self.store.is_used(jti).await
+        crate::auth::jti_store::or_closed(self.store.is_used(jti).await, true)
     }
 
     /// Check and record in one step. Gives `Err(AlreadyUsed)` if the
@@ -222,12 +225,16 @@ impl JtiBlacklist {
     /// prunes expired entries.
     ///
     /// # Errors
-    /// [`HandoffError::AlreadyUsed`] when the jti was already redeemed.
+    /// [`HandoffError::AlreadyUsed`] when the jti was already redeemed,
+    /// [`HandoffError::StoreUnavailable`] when the store failed.
     pub async fn mark_used(&self, jti: &str, exp: i64) -> Result<(), HandoffError> {
-        if self.store.mark_used(jti, exp).await {
-            Ok(())
-        } else {
-            Err(HandoffError::AlreadyUsed)
+        match self.store.mark_used(jti, exp).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(HandoffError::AlreadyUsed),
+            Err(e) => {
+                tracing::error!(target: "rustango::tenancy", error = %e, "handoff jti store failed");
+                Err(HandoffError::StoreUnavailable)
+            }
         }
     }
 
@@ -236,13 +243,20 @@ impl JtiBlacklist {
     #[must_use]
     pub async fn end_session(&self, sid: &str, exp: i64) -> bool {
         let key = Self::ended_key(sid);
-        // `false` from `mark_used` is also "already ended": ask again.
-        self.store.mark_used(&key, exp).await || self.store.is_used(&key).await
+        // `false` from `mark_used` is "already ended": it must read back.
+        match self.store.mark_used(&key, exp).await {
+            Ok(true) => true,
+            Ok(false) => crate::auth::jti_store::or_closed(self.store.is_used(&key).await, false),
+            Err(e) => {
+                tracing::error!(target: "rustango::tenancy", error = %e, "impersonation revoke failed");
+                false
+            }
+        }
     }
 
-    /// `true` once [`Self::end_session`] revoked `sid`.
+    /// `true` once [`Self::end_session`] revoked `sid`, or the store failed.
     pub async fn session_ended(&self, sid: &str) -> bool {
-        self.store.is_used(&Self::ended_key(sid)).await
+        crate::auth::jti_store::or_closed(self.store.is_used(&Self::ended_key(sid)).await, true)
     }
 
     /// The `:` keeps it apart from a handoff jti, which is base64url.
@@ -297,15 +311,24 @@ mod tests {
     struct Broken;
 
     impl crate::auth::jti_store::JtiStore for Broken {
-        fn is_used<'a>(&'a self, _: &'a str) -> crate::auth::jti_store::JtiFuture<'a, bool> {
-            Box::pin(async { false })
+        fn is_used<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
+            Box::pin(async { Err(crate::auth::jti_store::JtiStoreError::new("down")) })
         }
         fn mark_used<'a>(
             &'a self,
             _: &'a str,
             _: i64,
-        ) -> crate::auth::jti_store::JtiFuture<'a, bool> {
-            Box::pin(async { false })
+        ) -> crate::auth::jti_store::JtiFuture<
+            'a,
+            Result<bool, crate::auth::jti_store::JtiStoreError>,
+        > {
+            Box::pin(async { Err(crate::auth::jti_store::JtiStoreError::new("down")) })
         }
     }
 
@@ -316,7 +339,15 @@ mod tests {
         let exp = chrono::Utc::now().timestamp() + 60;
         let broken = JtiBlacklist::with_store(Arc::new(Broken));
         assert!(!broken.end_session("s1", exp).await);
-        assert!(!broken.session_ended("s1").await);
+        assert!(
+            broken.session_ended("s1").await,
+            "a failed store fails closed"
+        );
+        assert!(broken.is_used("j").await, "a failed store fails closed");
+        assert_eq!(
+            broken.mark_used("j", exp).await.unwrap_err(),
+            HandoffError::StoreUnavailable
+        );
         let ok = JtiBlacklist::new();
         assert!(ok.end_session("s1", exp).await);
         assert!(ok.end_session("s1", exp).await, "already ended counts");

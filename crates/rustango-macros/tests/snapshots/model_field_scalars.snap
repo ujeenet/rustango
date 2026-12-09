@@ -842,10 +842,12 @@ impl Scalars {
             let _col: &'static str = match _f {
                 "id" => {
                     return ::core::result::Result::Err(
-                        ::core::convert::Into::into(::rustango::__rt::core::QueryError::BulkUpdatePrimaryKey {
-                            model: _model_name,
-                            field: ::std::string::ToString::to_string(_f),
-                        }),
+                        ::core::convert::Into::into(
+                            ::rustango::__rt::core::QueryError::__bulk_update_primary_key(
+                                _model_name,
+                                ::std::string::ToString::to_string(_f),
+                            ),
+                        ),
                     );
                 }
                 "full_name" => "full_name",
@@ -857,10 +859,12 @@ impl Scalars {
                 "slug" => "slug",
                 _ => {
                     return ::core::result::Result::Err(
-                        ::core::convert::Into::into(::rustango::__rt::core::QueryError::UnknownField {
-                            model: _model_name,
-                            field: ::std::string::ToString::to_string(_f),
-                        }),
+                        ::core::convert::Into::into(
+                            ::rustango::__rt::core::QueryError::__unknown_field(
+                                _model_name,
+                                ::std::string::ToString::to_string(_f),
+                            ),
+                        ),
                     );
                 }
             };
@@ -1226,12 +1230,12 @@ impl Scalars {
                 _values,
             )
             .returning(::std::vec!["id", "doubled"])
-            .on_conflict(::rustango::__rt::core::ConflictClause::DoUpdate {
-                target: ::std::vec!["id"],
-                update_columns: ::std::vec![
-                    "full_name", "age", "code", "email", "token", "slug"
-                ],
-            })
+            .on_conflict(
+                ::rustango::__rt::core::ConflictClause::do_update(
+                    ::std::vec!["id"],
+                    ::std::vec!["full_name", "age", "code", "email", "token", "slug"],
+                ),
+            )
             .generated(_generated)
     }
     /// [`Self::delete`] on any [`#root::sql::SqlExecutor`]. An audited
@@ -1446,10 +1450,12 @@ impl Scalars {
                 }
                 ::core::option::Option::None => {
                     return ::core::result::Result::Err(
-                        ::rustango::__rt::sql::ExecError::Query(::rustango::__rt::core::QueryError::UnknownField {
-                            model: _schema.name,
-                            field: (*f).to_owned(),
-                        }),
+                        ::rustango::__rt::sql::ExecError::Query(
+                            ::rustango::__rt::core::QueryError::__unknown_field(
+                                _schema.name,
+                                (*f).to_owned(),
+                            ),
+                        ),
                     );
                 }
             }
@@ -1588,13 +1594,14 @@ impl Scalars {
     /// a queued task callback, or to re-sync stale UI state
     /// before re-saving.
     ///
-    /// Returns [`ExecError::Driver(sqlx::Error::RowNotFound)`]
-    /// when the primary key no longer matches any row (e.g.
+    /// Errors when the primary key no longer matches any row (e.g.
     /// the row was deleted concurrently).
     ///
     /// # Errors
-    /// As [`FetcherPool::fetch`]; also `RowNotFound` when
-    /// the PK no longer exists.
+    /// As [`FetcherPool::fetch`]; also a not-found error
+    /// ([`ExecError::is_not_found`]) when the PK no longer exists.
+    ///
+    /// [`ExecError::is_not_found`]: rustango::sql::ExecError::is_not_found
     ///
     /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
     pub async fn refresh_from_db(
@@ -1835,14 +1842,14 @@ impl Scalars {
         ::rustango::__rt::query::QuerySet::<Self>::default().last(pool).await
     }
     /// Throwing counterpart of [`Self::first`] —
-    /// errors with `RowNotFound` when the table is empty.
+    /// errors when the table is empty.
     /// Eloquent `Model::firstOrFail()` parity.
     ///
     /// # Errors
-    /// As [`Self::first`]; additionally
-    /// [`sqlx::Error::RowNotFound`] on empty tables.
+    /// As [`Self::first`]; additionally a not-found error
+    /// ([`ExecError::is_not_found`]) on empty tables.
     ///
-    /// [`sqlx::Error::RowNotFound`]: rustango::sql::sqlx::Error::RowNotFound
+    /// [`ExecError::is_not_found`]: rustango::sql::ExecError::is_not_found
     pub async fn first_or_fail(
         pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError> {
@@ -3397,17 +3404,15 @@ impl Scalars {
     /// [`Self::find`]. Eloquent `Model::findOrFail`
     /// parity.
     ///
-    /// Translates the miss into
-    /// [`ExecError::Driver`]\([`sqlx::Error::RowNotFound`])\)
-    /// so callers can `?`-bubble straight through the typical
-    /// `ExecError` error chain.
+    /// The miss is an [`ExecError`], so callers can `?`-bubble it;
+    /// check it with [`ExecError::is_not_found`].
     ///
     /// # Errors
-    /// As [`Self::find`]; additionally
-    /// [`sqlx::Error::RowNotFound`] when no row matches.
+    /// As [`Self::find`]; additionally a not-found error when no
+    /// row matches.
     ///
-    /// [`ExecError::Driver`]: rustango::sql::ExecError::Driver
-    /// [`sqlx::Error::RowNotFound`]: rustango::sql::sqlx::Error::RowNotFound
+    /// [`ExecError`]: rustango::sql::ExecError
+    /// [`ExecError::is_not_found`]: rustango::sql::ExecError::is_not_found
     pub async fn find_or_fail(
         pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
         pool: &::rustango::__rt::sql::Pool,
@@ -3434,13 +3439,13 @@ impl Scalars {
     ///
     /// Differs from [`Self::find_many`] in that this method
     /// requires every PK to resolve. If even one is missing,
-    /// the call surfaces `sqlx::Error::RowNotFound` (wrapped
-    /// in `ExecError::Driver`). A key counts as found when the
+    /// the call fails with a not-found error
+    /// (`ExecError::is_not_found`). A key counts as found when the
     /// database matches it to a row, so repeats and keys its
     /// collation folds together (`abc` / `ABC` on MySQL) pass.
     ///
     /// # Errors
-    /// As [`Self::find_many`], plus `RowNotFound` when a
+    /// As [`Self::find_many`], plus a not-found error when a
     /// requested PK matches no row.
     pub async fn find_many_or_fail<V>(
         pks: impl ::core::iter::IntoIterator<Item = V>,
@@ -3600,14 +3605,14 @@ impl Scalars {
         )
     }
     /// Fetch exactly one row matching `<col> = <val>`. Errors
-    /// when zero rows match (`ExecError::Driver(RowNotFound)`)
+    /// when zero rows match (`ExecError::is_not_found`)
     /// or more than one matches
     /// (`ExecError::Query(QueryError::Sql(MultipleRowsReturned))`).
     /// Eloquent `Model::sole($col, $val)` parity.
     ///
     /// # Errors
     /// As [`Self::where_`] plus the explicit
-    /// `RowNotFound` / `MultipleRowsReturned` cases above.
+    /// not-found / `MultipleRowsReturned` cases above.
     pub async fn sole(
         col: &str,
         val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,

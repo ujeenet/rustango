@@ -86,13 +86,13 @@ async fn legacy_audit_table(pool: &Pool) {
 }
 
 fn entry(pk: &str) -> rustango::orm::audit::PendingEntry {
-    rustango::orm::audit::PendingEntry {
-        entity_table: "post",
-        entity_pk: pk.to_owned(),
-        operation: rustango::orm::audit::AuditOp::Update,
-        source: rustango::orm::audit::AuditSource::Custom("guard".into()),
-        changes: serde_json::json!({"title": {"after": "x"}}),
-    }
+    rustango::orm::audit::PendingEntry::new(
+        "post",
+        pk.to_owned(),
+        rustango::orm::audit::AuditOp::Update,
+        rustango::orm::audit::AuditSource::Custom("guard".into()),
+        serde_json::json!({"title": {"after": "x"}}),
+    )
 }
 
 #[tokio::test]

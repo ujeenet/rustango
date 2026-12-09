@@ -44,7 +44,7 @@ fn usage(msg: impl std::fmt::Display) -> MigrateError {
 }
 
 fn load(e: LoadError) -> MigrateError {
-    MigrateError::Validation(e.to_string())
+    e.into()
 }
 
 fn run_err(e: super::run::RunError) -> MigrateError {
@@ -720,10 +720,9 @@ pub(crate) async fn apply<W: Write>(
     if let Some(why) = &report.stopped {
         writeln!(w, "{}: {why}", super::run::STOPPED).map_err(io)?;
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(MigrateError::Validation(format!(
-                "{}: a shutdown signal stopped the run",
-                super::run::STOPPED
-            )));
+            return Err(MigrateError::Stopped(
+                "a shutdown signal stopped the run".to_owned(),
+            ));
         }
     } else if !opts.dry_run && report.applied.is_empty() {
         writeln!(w, "Nothing to apply.").map_err(io)?;

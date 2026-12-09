@@ -267,19 +267,19 @@ query — no background flusher, no convergence window during which a revoked
 and native `async fn` in traits is not dyn-compatible):
 
 ```rust
-use rustango::auth::jti_store::{JtiFuture, JtiStore};
+use rustango::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};
 
 impl JtiStore for PgJtiStore {
-    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
-        Box::pin(async move { self.lookup(jti).await })
+    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+        Box::pin(async move { self.lookup(jti).await.map_err(JtiStoreError::new) })
     }
 
-    fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {
+    fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
         Box::pin(async move {
             // One conditional write — atomic, and immediately visible to every
             // replica. `INSERT … ON CONFLICT DO NOTHING` (or Redis `SET NX`);
             // never a read followed by a write.
-            self.insert_if_absent(jti, exp_unix).await
+            self.insert_if_absent(jti, exp_unix).await.map_err(JtiStoreError::new)
         })
     }
 }
@@ -287,6 +287,8 @@ impl JtiStore for PgJtiStore {
 
 `mark_used` MUST be atomic: concurrent callers for the same `jti` must see
 exactly one `true`, or the single-use refresh guarantee is gone.
+Return `Err` when the backend fails: the framework then refuses the token,
+so an outage never reads as "not revoked".
 Three more methods have defaults: `any_used` (one call for several ids; the
 default asks `is_used` for each, so a database store should override it with
 one query), `approx_size` (`None`, used by `blacklist_size`) and

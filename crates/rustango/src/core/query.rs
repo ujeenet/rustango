@@ -1351,10 +1351,22 @@ pub enum ConflictClause {
     /// every column in `update_columns`. `target` names the columns
     /// whose unique constraint defines the conflict, usually the PK
     /// or a `#[rustango(unique)]` column.
+    #[non_exhaustive]
     DoUpdate {
         target: Vec<&'static str>,
         update_columns: Vec<&'static str>,
     },
+}
+
+impl ConflictClause {
+    /// `ON CONFLICT (target) DO UPDATE SET` each of `update_columns`.
+    #[must_use]
+    pub fn do_update(target: Vec<&'static str>, update_columns: Vec<&'static str>) -> Self {
+        Self::DoUpdate {
+            target,
+            update_columns,
+        }
+    }
 }
 
 /// Compiled `INSERT` of a single row.
@@ -2012,7 +2024,7 @@ pub enum AggregateExpr {
     AnyValue(&'static str),
     /// `STDDEV_SAMP(column)` — sample standard deviation. Native on
     /// PG and MySQL 8+. SQLite has none, so the writer raises
-    /// [`crate::sql::SqlError::AggregateNotSupported`].
+    /// [`crate::sql::SqlError::AggregateNotSupportedInDialect`].
     StdDev(&'static str),
     /// `STDDEV_POP(column)` — population standard deviation. Same
     /// dialect support as [`StdDev`](AggregateExpr::StdDev).

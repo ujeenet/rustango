@@ -325,10 +325,10 @@ fn insert_on_conflict_do_update() {
             SqlValue::Bool(true),
         ],
     )
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["id"],
-        update_columns: vec!["name", "is_active"],
-    });
+    .on_conflict(ConflictClause::do_update(
+        vec!["id"],
+        vec!["name", "is_active"],
+    ));
     let stmt = pg().compile_insert(&query).unwrap();
     assert!(
         stmt.sql.contains(r#"ON CONFLICT ("id") DO UPDATE SET "name" = EXCLUDED."name", "is_active" = EXCLUDED."is_active""#),

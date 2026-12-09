@@ -97,16 +97,16 @@ fn build_app(ns: &str) -> Router {
 
     let resolver = ChainResolver::new().push(HostResolver);
 
-    let ctx = Arc::new(DatabaseTenantContext {
+    let ctx = Arc::new(DatabaseTenantContext::new(
         pools,
         resolver,
-        session_secret: SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
+        SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
         // Registry pool is itself SQLite — proves zero PG anywhere.
-        registry: rustango::sql::Pool::Sqlite(
+        rustango::sql::Pool::Sqlite(
             sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool"),
         ),
-    });
+    ));
 
     Router::new()
         .route("/whoami", get(handler))

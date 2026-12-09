@@ -149,15 +149,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Keys come from the environment, else random for this process: tokens
     // stay valid while it runs, and no key lives in the source.
     let jwt = Arc::new(JwtLifecycle::new(jwt_secret()));
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: pools.clone(),
-        resolver: ChainResolver::new().push(AcmeResolver { org }),
-        session_secret: SessionSecret::from_env_or_random(),
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        pools.clone(),
+        ChainResolver::new().push(AcmeResolver { org }),
+        SessionSecret::from_env_or_random(),
         // The demo never signs operator sessions; a throwaway key.
-        operator_secret: SessionSecret::from_bytes(
+        SessionSecret::from_bytes(
             rustango::crypto::random::get_random_token_urlsafe(48).into_bytes(),
         ),
-    });
+    ));
 
     let app: Router = Router::new()
         .nest("/mcp", rustango::mcp::tenant_router_authed(jwt))

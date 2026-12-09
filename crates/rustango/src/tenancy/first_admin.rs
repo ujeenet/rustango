@@ -440,17 +440,17 @@ fn is_same_admin(user: &User, admin: &FirstAdmin) -> bool {
 
 /// Record the creation in the registry's audit log. Never the link.
 async fn audit(registry: &crate::sql::Pool, org: &Org, admin: &CreatedAdmin) {
-    let entry = crate::orm::audit::PendingEntry {
-        entity_table: "rustango_users",
-        entity_pk: format!("{}:{}", org.slug, admin.user_id),
-        operation: crate::orm::audit::AuditOp::Create,
-        source: crate::orm::audit::AuditSource::Custom("provision:first_admin".to_owned()),
-        changes: serde_json::json!({
+    let entry = crate::orm::audit::PendingEntry::new(
+        "rustango_users",
+        format!("{}:{}", org.slug, admin.user_id),
+        crate::orm::audit::AuditOp::Create,
+        crate::orm::audit::AuditSource::Custom("provision:first_admin".to_owned()),
+        serde_json::json!({
             "tenant_slug": org.slug,
             "username": admin.username,
             "is_superuser": true,
         }),
-    };
+    );
     if let Err(e) = crate::orm::audit::emit_one(registry, &entry).await {
         tracing::error!(
             target: "rustango::tenancy::first_admin",

@@ -144,14 +144,14 @@ async fn fixture() -> Option<(String, sqlx::PgPool, axum::Router)> {
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let resolver = ChainResolver::new().push(HeaderResolver::default());
-    let ctx = Arc::new(TenantContext {
+    let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
-        session_secret: SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-y".to_vec()),
+        SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec()),
+        SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-y".to_vec()),
         // v0.30 unification: the registry pool now lives inside `pools`
         // (TenantPools); TenantContext no longer has a `registry` field.
-    });
+    ));
 
     // §9.116 / §9.116b — same builder chain that works for the static
     // `router(prefix, pool)` path, minus the pool. v0.30 unification:

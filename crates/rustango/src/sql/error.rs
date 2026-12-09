@@ -95,22 +95,13 @@ pub enum SqlError {
     #[error("`WhereExpr::Xor` with an empty branch list matches no rows; was that intentional?")]
     EmptyXorBranch,
 
-    /// `Dialect::compile_*` was called on a dialect whose query
-    /// compiler hasn't shipped yet.
-    #[error(
-        "{dialect} dialect query compilation is not implemented yet — \
-         lands in a future rustango v0.23.0 batch."
-    )]
+    /// A statement shape or setting this backend cannot run: `RETURNING`
+    /// on MySQL, a multi-statement write on a raw executor, `set_config`.
+    // Text kept from the operator variant it split from.
+    #[error("operator `{feature}` is not supported by the `{dialect}` dialect")]
     #[non_exhaustive]
-    DialectQueryCompilationNotImplemented { dialect: &'static str },
-
-    /// The IR has this operator but the active dialect has nothing
-    /// to write it as. The JSONB operators, for one, are
-    /// Postgres-only.
-    #[error("operator `{op}` is not supported by the `{dialect}` dialect")]
-    #[non_exhaustive]
-    OperatorNotSupportedInDialect {
-        op: &'static str,
+    FeatureNotSupportedInDialect {
+        feature: &'static str,
         dialect: &'static str,
     },
 
@@ -123,10 +114,8 @@ pub enum SqlError {
         dialect: &'static str,
     },
 
-    /// A [`crate::core::BinOp`] this backend cannot write. Only
-    /// `BitXor` on SQLite so far, which has the other bitwise
-    /// operators but not that one; `(a | b) - (a & b)` is the same
-    /// thing.
+    /// An operator or function this backend cannot write: the JSONB and
+    /// full-text operators off Postgres, `BitXor` on SQLite.
     #[error("operator `{op}` is not supported by the `{dialect}` dialect")]
     #[non_exhaustive]
     OpNotSupportedInDialect {
@@ -143,9 +132,8 @@ pub enum SqlError {
         dialect: &'static str,
     },
 
-    /// A Postgres-only aggregate such as `array_agg` or `jsonb_agg`
-    /// on another backend. MySQL's nearest equivalents differ enough
-    /// that they are not translated automatically, so branch on
+    /// An aggregate this backend lacks: a Postgres-only one such as
+    /// `array_agg` elsewhere, or a statistical one on SQLite. Branch on
     /// `pool.dialect().name()` yourself.
     #[error("aggregate `{aggregate}` is not supported by the `{dialect}` dialect")]
     #[non_exhaustive]
@@ -205,16 +193,6 @@ pub enum SqlError {
     /// after `ON`. [`Self::EmptyCaseWhenCondition`] for joins.
     #[error("JOIN `on` predicate must not be empty")]
     EmptyJoinOnCondition,
-
-    /// The active dialect does not have this aggregate. Only the
-    /// statistical ones on SQLite so far, which has none built in;
-    /// compute them in your own code instead.
-    #[error("aggregate `{aggregate}` is not supported by the `{dialect}` dialect")]
-    #[non_exhaustive]
-    AggregateNotSupported {
-        aggregate: &'static str,
-        dialect: &'static str,
-    },
 
     /// A badly nested `AggregateExpr`, such as a `Coalesced` inside
     /// a `Coalesced`. The [`crate::core::aggregates`] builders never

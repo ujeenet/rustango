@@ -171,7 +171,7 @@ pub fn any_value(column: &'static str) -> AggregateBuilder {
 
 /// `STDDEV_SAMP(column)` — sample standard deviation. Works on PG and
 /// MySQL 8+. SQLite has no stddev, so the writer returns
-/// `SqlError::AggregateNotSupported`.
+/// `SqlError::AggregateNotSupportedInDialect`.
 #[must_use]
 pub fn stddev(column: &'static str) -> AggregateBuilder {
     AggregateBuilder::new(AggregateExpr::StdDev(column))

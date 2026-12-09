@@ -23,8 +23,7 @@ fn back_to_migrate(e: TenancyError) -> MigrateError {
     match e {
         TenancyError::Migrate(e) => e,
         // The dispatcher wraps it again: one prefix, not two.
-        TenancyError::Validation(msg) => MigrateError::Validation(msg),
-        other => MigrateError::Validation(other.to_string()),
+        other => MigrateError::Validation(other.refusal().unwrap_or_else(|| other.to_string())),
     }
 }
 
@@ -531,10 +530,7 @@ async fn down_each<DB: TenantDb>(
                 )?,
                 Ok(None) => {}
                 Err(e) if dry => {
-                    let why = match e {
-                        TenancyError::Validation(m) => m,
-                        other => other.to_string(),
-                    };
+                    let why = e.refusal().unwrap_or_else(|| e.to_string());
                     writeln!(w, "tenant {slug}: refused: {why}")?;
                     refused.push(slug);
                 }

@@ -646,6 +646,18 @@ fn shared_error(e: &TenancyError) -> TenancyError {
     match e {
         TenancyError::Resolution(s) => TenancyError::Resolution(s.clone()),
         TenancyError::Validation(s) => TenancyError::Validation(s.clone()),
+        TenancyError::SchemaModeUnsupported { slug } => {
+            TenancyError::SchemaModeUnsupported { slug: slug.clone() }
+        }
+        TenancyError::MissingDatabaseUrl { slug } => {
+            TenancyError::MissingDatabaseUrl { slug: slug.clone() }
+        }
+        TenancyError::BackendMismatch { slug, org, serving } => TenancyError::BackendMismatch {
+            slug: slug.clone(),
+            org: *org,
+            serving: *serving,
+        },
+        TenancyError::BadOrgRow(row) => TenancyError::BadOrgRow(row.clone()),
         TenancyError::Busy => TenancyError::Busy,
         TenancyError::PoolBusy => TenancyError::PoolBusy,
         TenancyError::Secrets(SecretsError::NotFound(s)) => {
@@ -1284,15 +1296,9 @@ impl<DB: TenantDb> TenantPools<DB> {
     ) -> Result<Arc<sqlx::Pool<DB>>, TenancyError> {
         let mode = org.storage_mode;
         match mode {
-            StorageMode::Schema => Err(TenancyError::Validation(format!(
-                "org `{}` has `storage_mode = 'schema'` but TenantPools<{dbname}> is non-Postgres. \
-                 Schema-mode is a Postgres-only optimization (uses `SET search_path` — no \
-                 equivalent on MySQL/SQLite). Switch this org to `storage_mode = 'database'` and \
-                 set `database_url` to its dedicated database / file; isolation semantics are \
-                 equivalent.",
-                org.slug,
-                dbname = std::any::type_name::<DB>(),
-            ))),
+            StorageMode::Schema => Err(TenancyError::SchemaModeUnsupported {
+                slug: org.slug.clone(),
+            }),
             StorageMode::Database => self.pool_for_database_mode(org).await,
         }
     }
@@ -1539,16 +1545,16 @@ impl<DB: TenantDb> TenantPools<DB> {
     /// [`TenancyError::Validation`].
     ///
     /// # Errors
-    /// * [`TenancyError::Validation`] when `org.database_url` is `None`.
+    /// * [`TenancyError::MissingDatabaseUrl`] when `org.database_url` is `None`.
     /// * [`TenancyError::Secrets`] when the secret reference fails to
     ///   resolve.
     pub async fn resolved_database_url(&self, org: &Org) -> Result<String, TenancyError> {
-        let reference = org.database_url.as_deref().ok_or_else(|| {
-            TenancyError::Validation(format!(
-                "org `{}` has no `database_url` to resolve (schema mode?)",
-                org.slug
-            ))
-        })?;
+        let reference =
+            org.database_url
+                .as_deref()
+                .ok_or_else(|| TenancyError::MissingDatabaseUrl {
+                    slug: org.slug.clone(),
+                })?;
         self.resolve_secret(reference).await
     }
 
@@ -1651,12 +1657,12 @@ impl<DB: TenantDb> TenantPools<DB> {
             let resolve_start = std::time::Instant::now();
             // Resolve + connect outside the write lock so vault calls
             // don't block other tenants' lookups.
-            let reference = org.database_url.as_deref().ok_or_else(|| {
-                TenancyError::Validation(format!(
-                    "org `{}` is `storage_mode = database` but has no `database_url`",
-                    org.slug
-                ))
-            })?;
+            let reference =
+                org.database_url
+                    .as_deref()
+                    .ok_or_else(|| TenancyError::MissingDatabaseUrl {
+                        slug: org.slug.clone(),
+                    })?;
             let url = self.secrets.resolve(reference).await?;
             tracing::debug!(
                 target: "rustango::tenancy::pools",
@@ -1759,15 +1765,9 @@ impl<DB: TenantDb> TenantPools<DB> {
                         return Ok(crate::sql::Pool::Postgres(scoped));
                     }
                 }
-                Err(TenancyError::Validation(format!(
-                    "org `{}` has `storage_mode = 'schema'` but TenantPools<{dbname}> is \
-                     non-Postgres. Schema-mode is a Postgres-only optimization (uses \
-                     `SET search_path` — no equivalent on MySQL/SQLite). Switch this org to \
-                     `storage_mode = 'database'` and set `database_url` to its dedicated \
-                     database / file; isolation semantics are equivalent.",
-                    org.slug,
-                    dbname = std::any::type_name::<DB>(),
-                )))
+                Err(TenancyError::SchemaModeUnsupported {
+                    slug: org.slug.clone(),
+                })
             }
             StorageMode::Database => {
                 let pool = self.pool_for_database_mode(org).await?;

@@ -394,39 +394,9 @@ pub(super) async fn list(
 
 /// A new row with every column at its default.
 fn new_row(slug: String) -> SharedSsoProvider {
-    SharedSsoProvider {
-        id: crate::sql::Auto::Unset,
-        slug,
-        label: String::new(),
-        kind: String::new(),
-        issuer_url: None,
-        client_id: String::new(),
-        client_secret: crate::orm::casts::Cast::new(String::new()),
-        enabled: true,
-        sort_order: 0,
-        scopes: None,
-        allow_email_link: false,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: crate::sql::Auto::Unset,
-        updated_at: crate::sql::Auto::Unset,
-    }
+    let mut row = SharedSsoProvider::new(slug, "", "", "");
+    row.label = String::new();
+    row
 }
 
 pub(super) async fn create(

@@ -31,6 +31,7 @@ use crate::sql::{Auto, ExecError, Pool};
         readonly_fields = "secret_prefix, secret_hash, created_at, secret_rotated_at, data",
     )
 )]
+#[non_exhaustive]
 pub struct Agent {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -122,6 +123,7 @@ crate::register_admin_superuser_fields!(Agent, Change, [user_id]);
 /// Outcome of [`create_agent_pool`] / [`rotate_agent_secret_pool`] — the
 /// stored row plus the **one-time** full `prefix.secret` token to show the
 /// operator once (never recoverable afterward).
+#[non_exhaustive]
 pub struct AgentSecret {
     pub agent: Agent,
     /// `prefix.secret` — present this to the operator a single time.
@@ -352,6 +354,7 @@ pub async fn authenticate_agent_by_prefix_pool(
         ordering = "codename",
     )
 )]
+#[non_exhaustive]
 pub struct AgentSkill {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -382,9 +385,25 @@ pub struct AgentSkill {
     pub data: serde_json::Value,
 }
 
+impl AgentSkill {
+    /// An unsaved skill `codename` titled `name`; the text fields empty.
+    #[must_use]
+    pub fn new(codename: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: Auto::Unset,
+            codename: codename.into(),
+            name: name.into(),
+            description: String::new(),
+            instructions: String::new(),
+            data: serde_json::json!({}),
+        }
+    }
+}
+
 /// One tool name belonging to a skill.
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(table = "rustango_agent_skill_tools", app = "tenancy", access = "open")]
+#[non_exhaustive]
 pub struct AgentSkillTool {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -400,6 +419,18 @@ pub struct AgentSkillTool {
     pub tool_name: String,
 }
 
+impl AgentSkillTool {
+    /// An unsaved link from skill `skill_id` to the tool `tool_name`.
+    #[must_use]
+    pub fn new(skill_id: i64, tool_name: impl Into<String>) -> Self {
+        Self {
+            id: Auto::Unset,
+            skill_id,
+            tool_name: tool_name.into(),
+        }
+    }
+}
+
 /// A skill granted to an agent. `UNIQUE(agent_id, skill_id)`.
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(
@@ -409,6 +440,7 @@ pub struct AgentSkillTool {
     unique_together = "agent_id, skill_id",
     admin(list_display = "agent_id, skill_id", ordering = "agent_id")
 )]
+#[non_exhaustive]
 pub struct AgentGrant {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -428,6 +460,19 @@ pub struct AgentGrant {
     pub data: serde_json::Value,
 }
 
+impl AgentGrant {
+    /// An unsaved grant of skill `skill_id` to agent `agent_id`.
+    #[must_use]
+    pub fn new(agent_id: i64, skill_id: i64) -> Self {
+        Self {
+            id: Auto::Unset,
+            agent_id,
+            skill_id,
+            data: serde_json::json!({}),
+        }
+    }
+}
+
 /// Maps a skill to a user **permission codename**. A user-owned key is
 /// granted the skill (its tools + prompt + resources) when the owning user
 /// holds any mapped permission — so MCP capabilities follow the tenant's
@@ -441,6 +486,7 @@ pub struct AgentGrant {
     unique_together = "skill_id, permission_codename",
     admin(list_display = "skill_id, permission_codename", ordering = "skill_id")
 )]
+#[non_exhaustive]
 pub struct AgentSkillPermission {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -455,6 +501,18 @@ pub struct AgentSkillPermission {
     )]
     #[rustango(verbose_name = "Permission")]
     pub permission_codename: String,
+}
+
+impl AgentSkillPermission {
+    /// An unsaved permission `permission_codename` for skill `skill_id`.
+    #[must_use]
+    pub fn new(skill_id: i64, permission_codename: impl Into<String>) -> Self {
+        Self {
+            id: Auto::Unset,
+            skill_id,
+            permission_codename: permission_codename.into(),
+        }
+    }
 }
 
 /// Create a skill bundling `tools` (by name). `name`/`description`/
@@ -1335,6 +1393,7 @@ impl LiveAgent {
     app = "tenancy",
     access = "open"
 )]
+#[non_exhaustive]
 pub struct AgentSkillResource {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -1354,6 +1413,20 @@ pub struct AgentSkillResource {
     #[rustango(help_text = "The resource body in `text`, e.g. `{\"text\": \"...\"}`.")]
     #[rustango(verbose_name = "Data")]
     pub data: serde_json::Value,
+}
+
+impl AgentSkillResource {
+    /// An unsaved resource `resource_uri` of type `mime` for skill `skill_id`.
+    #[must_use]
+    pub fn new(skill_id: i64, resource_uri: impl Into<String>, mime: impl Into<String>) -> Self {
+        Self {
+            id: Auto::Unset,
+            skill_id,
+            resource_uri: resource_uri.into(),
+            mime: mime.into(),
+            data: serde_json::json!({}),
+        }
+    }
 }
 
 /// Attach a resource (uri + mime + text body) to a skill.

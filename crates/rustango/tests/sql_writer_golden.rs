@@ -311,10 +311,7 @@ fn cases() -> Vec<Case> {
         vec!["id", "slug", "views"],
         vec![1_i64.into(), "s".into(), 2_i64.into()],
     );
-    ins_conflict.on_conflict = Some(ConflictClause::DoUpdate {
-        target: vec!["id"],
-        update_columns: vec!["slug", "views"],
-    });
+    ins_conflict.on_conflict = Some(ConflictClause::do_update(vec!["id"], vec!["slug", "views"]));
     c.push((
         "insert_upsert",
         Box::new(move |d| d.compile_insert(&ins_conflict)),

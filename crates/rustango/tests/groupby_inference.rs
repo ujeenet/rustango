@@ -167,7 +167,7 @@ fn explicit_group_by_skips_shape_3_inference() {
 fn values_alone_without_aggregate_errors() {
     let r = Post::objects().values(&["author_id"]).compile();
     match r {
-        Err(QueryError::ValuesRequiresAggregate { cols }) => {
+        Err(QueryError::ValuesRequiresAggregate { cols, .. }) => {
             assert_eq!(cols, vec!["author_id"]);
         }
         other => panic!("expected ValuesRequiresAggregate, got: {other:?}"),

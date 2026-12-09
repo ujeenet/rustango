@@ -678,9 +678,9 @@ pub(super) async fn scoped_tenant<DB: TenantDb>(
             #[cfg(not(feature = "postgres"))]
             {
                 let _ = registry_url;
-                Err(TenancyError::Validation(format!(
-                    "tenant `{slug}` is schema-mode but `postgres` feature is off"
-                )))
+                Err(TenancyError::SchemaModeUnsupported {
+                    slug: slug.to_owned(),
+                })
             }
         }
         StorageMode::Database => {

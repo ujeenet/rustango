@@ -809,10 +809,7 @@ async fn upsert_reports_the_updated_row(pool: &Pool) {
         vec![SqlValue::from("a"), SqlValue::from("A2")],
     )
     .returning(vec!["id"])
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["slug"],
-        update_columns: vec!["title"],
-    });
+    .on_conflict(ConflictClause::do_update(vec!["slug"], vec!["title"]));
     let r = rustango::sql::insert_returning_pool(pool, &q)
         .await
         .expect("upsert");
@@ -1372,10 +1369,7 @@ async fn upsert_never_updates_a_row_of_another_unique_key(pool: &Pool) {
             SqlValue::from("changed"),
         ],
     )
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["email"],
-        update_columns: vec!["note"],
-    });
+    .on_conflict(ConflictClause::do_update(vec!["email"], vec!["note"]));
     let r = rustango::sql::insert_pool(pool, &q).await;
     assert!(r.is_err(), "a username clash is not an email conflict");
     let bob: Vec<Account> = Account::objects()
