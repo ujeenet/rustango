@@ -228,6 +228,19 @@ fn every_framework_table_has_a_system_app_id() {
     );
 }
 
+/// No framework table is placed, so every shipped file stays format 1 and
+/// op v 1: an older release in a rolling deploy reads them all.
+#[test]
+fn shipped_system_files_are_format_1() {
+    for (app, _, text) in FILES {
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(v["format"], 1, "{app}");
+        for op in v["operations"].as_array().unwrap() {
+            assert_eq!(op["v"], 1, "{app}: {op}");
+        }
+    }
+}
+
 /// Every shipped file loads and the whole system project replays.
 #[test]
 fn shipped_system_files_load() {

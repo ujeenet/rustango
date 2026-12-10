@@ -170,8 +170,14 @@ pub async fn at(pool: &Pool, dir: &Path, app: &str, step_id: &str) -> Result<Ste
     let mut externs = State::default();
     externs.externs.clone_from(&state.externs);
     let tables = super::run::fk_order(&state, &externs, "testing").map_err(|e| e.to_string())?;
-    for u in
-        super::render::render_install(&externs, &tables, "testing", b).map_err(|e| e.to_string())?
+    for u in super::render::render_install(
+        &externs,
+        &tables,
+        "testing",
+        b,
+        super::render::Place::Logical,
+    )
+    .map_err(|e| e.to_string())?
     {
         for s in &u.sql {
             crate::sql::raw_execute_pool(s, Vec::new(), pool)

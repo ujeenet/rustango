@@ -240,7 +240,7 @@ pub(crate) fn squash(
     let idx = crate::migrate::file::extract_index(to).unwrap_or(0);
     let id = format!("{idx:04}_squash");
     let mut body = json!({
-        "engine": 2, "format": super::format::FORMAT, "kind": "checkpoint", "id": id, "app": app,
+        "engine": 2, "kind": "checkpoint", "id": id, "app": app,
         "target": target.as_str(), "parents": [], "replaces": replaces, "state": doc,
         "operations": kept,
         "description": format!("Squashed `{from}`..`{to}`. Rollback stops here."),
@@ -264,11 +264,9 @@ pub(crate) fn squash(
         return Err(err(Code::Io, path.display().to_string(), "the file exists"));
     }
     let before = super::load::replay(&project)?.states.remove(&target);
-    std::fs::write(
-        &path,
-        format!("{}\n", serde_json::to_string_pretty(&body).expect("json")),
-    )
-    .map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
+    let text = super::format::text(&mut body, &path.display().to_string())?;
+    std::fs::write(&path, text)
+        .map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
     // Self-check: the project with the checkpoint replays to the same tip.
     let check = load_project(dir).and_then(|p| super::load::replay(&p));
     let mut memo = HashMemo::default();

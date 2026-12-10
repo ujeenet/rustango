@@ -61,9 +61,6 @@ async fn boot_migrate_v2(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     stale_after: std::time::Duration,
 ) -> Result<(), crate::migrate::MigrateError> {
-    crate::migrate::v2::cli::refuse_aliased(
-        &crate::migrate::snapshot::SchemaSnapshot::from_registry(),
-    )?;
     let opts = crate::migrate::v2::run::Options {
         stop: Some(stop),
         stale_after: Some(stale_after),

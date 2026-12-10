@@ -66,7 +66,9 @@ fn placeholders_quote_per_dialect_and_number_binds() {
         ),
     ];
     for (b, sql) in want {
-        let units = super::super::render::render_project(&p, b).unwrap();
+        let units =
+            super::super::render::render_project(&p, b, super::super::render::Place::Logical)
+                .unwrap();
         let data: Vec<_> = units[0]
             .1
             .iter()
@@ -164,7 +166,12 @@ fn a_batch_walks_one_unique_ordered_column() {
     let ok = json!({"up": up.clone(), "binds": [],
         "batch": {"table": "user", "key": "id", "size": 10}});
     let p = load(json!([users(), data(ok)])).unwrap();
-    let units = super::super::render::render_project(&p, Backend::Postgres).unwrap();
+    let units = super::super::render::render_project(
+        &p,
+        Backend::Postgres,
+        super::super::render::Place::Logical,
+    )
+    .unwrap();
     let u = units[0].1.iter().find(|u| u.batch.is_some()).unwrap();
     assert!(u.sql[0].contains("{{batch_range}}"), "{:?}", u.sql);
     let bad = |batch: Value| json!({"up": up.clone(), "binds": [], "batch": batch});

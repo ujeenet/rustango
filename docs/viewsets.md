@@ -568,9 +568,16 @@ For a **read-only** resource (list + retrieve only), add `read_only`:
 ViewSet::for_model(Post::SCHEMA, &["id", "title"]).read_only() // builder
 ```
 
-There's no per-verb toggle beyond read-only. For "everything except delete",
-mount the ViewSet and override the one route with your own handler (see
-[Custom actions](#custom-actions-beyond-crud)).
+To leave out single write actions, call `.without(..)` on the builder. The
+dropped verb is not mounted (it answers `405`) and is missing from the OpenAPI
+document. `Update` covers both PUT and PATCH.
+
+```rust
+use rustango::api::viewset::WriteAction;
+
+// everything except DELETE
+ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
+```
 
 ---
 

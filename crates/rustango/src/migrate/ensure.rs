@@ -587,6 +587,18 @@ pub(super) async fn has_duplicate_keys(
     predicate: Option<&str>,
     folded: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
+    let at = crate::sql::TableTarget::bare(table);
+    has_duplicate_keys_at(pool, at, columns, predicate, folded).await
+}
+
+/// [`has_duplicate_keys`] on a table in a named schema.
+pub(super) async fn has_duplicate_keys_at(
+    pool: &Pool,
+    table: crate::sql::TableTarget<'_>,
+    columns: &[&str],
+    predicate: Option<&str>,
+    folded: Option<&str>,
+) -> Result<bool, sqlx::Error> {
     let q = |n: &str| pool.dialect().quote_ident(n);
     let mut not_null: Vec<String> = columns
         .iter()
@@ -608,7 +620,7 @@ pub(super) async fn has_duplicate_keys(
     let sql = format!(
         "SELECT COUNT(*) FROM (SELECT 1 AS one FROM {} WHERE {} GROUP BY {} \
          HAVING COUNT(*) > 1 LIMIT 1) AS probe",
-        q(table),
+        table.quoted(pool.dialect()),
         not_null.join(" AND "),
         cols.join(", "),
     );

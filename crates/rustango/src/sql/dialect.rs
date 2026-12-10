@@ -687,8 +687,11 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// trailing options, the JSON array of columns `ON DELETE SET NULL (..)`
     /// names or NULL)`. A schema is NULL for the migrating one. What a key
     /// change that the FKs refuse drops and adds back; `None` where none does.
+    /// `siblings`: other databases whose FKs count (MySQL); empty reads only
+    /// the connection's own, the fast catalog path.
     #[doc(hidden)]
-    fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
+    fn moved_foreign_keys_sql(&self, siblings: &[&str]) -> Option<Cow<'static, str>> {
+        let _ = siblings;
         None
     }
 
@@ -783,26 +786,31 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Statements that empty `tables` in any order, run in one
     /// transaction. Default (SQLite): FK checks deferred to `COMMIT`.
     #[doc(hidden)]
-    fn clear_tables_sql(&self, tables: &[&str]) -> Vec<String> {
+    fn clear_tables_sql(&self, tables: &[TableTarget<'_>]) -> Vec<String> {
         self.defer_foreign_keys_sql()
             .map(str::to_owned)
             .into_iter()
             .chain(
                 tables
                     .iter()
-                    .map(|t| format!("DELETE FROM {}", self.quote_ident(t))),
+                    .map(|t| format!("DELETE FROM {}", t.quoted(self))),
             )
             .collect()
     }
 
-    /// Query for the tables with an FK to one table, binding `(table)`, for a
-    /// cascading truncate. `None` where `TRUNCATE … CASCADE` finds them (PG).
+    /// Query for the tables with an FK to one table, binding its
+    /// [`Self::catalog_table`], for a cascading truncate: `(schema, table)`
+    /// rows, the schema NULL for the connection's own. `None` where
+    /// `TRUNCATE … CASCADE` finds them (PG). `siblings` as in
+    /// [`Self::moved_foreign_keys_sql`].
     #[doc(hidden)]
-    fn referencing_tables_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
+    fn referencing_tables_sql(&self, siblings: &[&str]) -> Option<Cow<'static, str>> {
+        let _ = siblings;
+        Some(Cow::Borrowed(
+            "SELECT DISTINCT CAST(NULL AS TEXT), m.name FROM sqlite_master m, \
+             pragma_foreign_key_list(m.name) f \
              WHERE m.type = 'table' AND f.\"table\" = ? COLLATE NOCASE",
-        )
+        ))
     }
 
     /// Statements that truncate `table`. `Plain` is a `DELETE`, so each FK's
@@ -812,15 +820,15 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         &self,
         table: &str,
         mode: crate::sql::TruncateMode,
-        referencing: &[String],
+        referencing: &[TableTarget<'_>],
     ) -> Vec<String> {
         match mode {
             crate::sql::TruncateMode::Plain => {
                 vec![format!("DELETE FROM {}", self.quote_ident(table))]
             }
             crate::sql::TruncateMode::Cascade => {
-                let mut tables = vec![table];
-                tables.extend(referencing.iter().map(String::as_str));
+                let mut tables = vec![TableTarget::bare(table)];
+                tables.extend_from_slice(referencing);
                 self.clear_tables_sql(&tables)
             }
         }

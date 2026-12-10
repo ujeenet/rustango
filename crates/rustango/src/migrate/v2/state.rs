@@ -456,6 +456,11 @@ pub(crate) struct FkDef {
 pub(crate) struct TableState {
     pub(crate) name: String,
     pub(crate) scope: Target,
+    /// The logical `schema = "…"` of a table in another database (MySQL)
+    /// or schema (Postgres); `None` is the own one. Absent when `None`, so
+    /// older hashes and files stay as they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) schema: Option<String>,
     pub(crate) columns: Vec<ColumnDef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) indexes: Vec<IndexDef>,
@@ -544,6 +549,9 @@ pub(crate) enum ExternOwner {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExternTable {
     pub(crate) table: String,
+    /// As [`TableState::schema`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) schema: Option<String>,
     pub(crate) columns: Vec<ExternColumn>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) unique_sets: Vec<Vec<String>>,
@@ -663,6 +671,14 @@ impl HashMemo {
     }
 }
 
+/// The logical schema of each placed table and extern in `s`.
+pub(crate) fn logical_schemas(s: &State) -> Vec<String> {
+    let tables = s.tables.values().filter_map(|t| t.schema.clone());
+    tables
+        .chain(s.externs.values().filter_map(|e| e.schema.clone()))
+        .collect()
+}
+
 /// PG's name for a constraint or sequence: `<name1>_<name2>_<label>`, each
 /// part cut to fit 63 bytes, then a counter on the label until free
 /// (PG `makeObjectName` / `ChooseRelationName`).
@@ -753,6 +769,7 @@ mod tests {
         TableState {
             name: "t".into(),
             scope: Target::Tenant,
+            schema: None,
             columns: vec![],
             indexes: vec![],
             checks: vec![],
@@ -843,6 +860,7 @@ mod tests {
                 Arc::from("e"),
                 Arc::new(ExternTable {
                     table: "e".into(),
+                    schema: None,
                     columns: cols,
                     unique_sets: sets,
                     owner: ExternOwner::System,

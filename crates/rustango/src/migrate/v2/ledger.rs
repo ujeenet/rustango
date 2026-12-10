@@ -54,8 +54,8 @@ impl PartialEq<RowState> for ReadState {
     }
 }
 
-/// Stamped on every row write of a state or plan: an older release that
-/// cannot read the row names it.
+/// Stamped with each plan a row gets: the release that wrote the plan,
+/// which an older release that cannot read it names.
 const ENGINE: &str = env!("CARGO_PKG_VERSION");
 
 /// One ledger row, as the runner reads it.
@@ -76,8 +76,16 @@ pub(crate) struct Row {
     /// The DDL session of `started_unit`, reaped before its probe (6.5);
     /// undecoded like the plan ([`Row::ddl_session`]).
     pub(crate) session: Option<Stored>,
-    /// The release that last wrote the row's state or plan.
+    /// The release that wrote the row's plan; a takeover or state change
+    /// keeps it, so a plan is refused only by a release older than its writer.
     pub(crate) engine_version: String,
+}
+
+/// `(major, minor)` of a release version; `None` when it does not parse,
+/// which never counts as newer.
+fn minor_of(version: &str) -> Option<(u64, u64)> {
+    let mut parts = version.split('.').map(str::parse::<u64>);
+    Some((parts.next()?.ok()?, parts.next()?.ok()?))
 }
 
 /// A row's JSON column as stored: an older release reads past what a
@@ -97,8 +105,13 @@ impl Row {
     /// The frozen unit plan.
     ///
     /// # Errors
-    /// A plan a newer release wrote, naming that release.
+    /// A plan a newer release wrote, naming that release. A newer minor
+    /// release is refused even when the plan decodes: its additive fields
+    /// (a probe's schema) would be dropped silently.
     pub(crate) fn units(&self) -> Result<Vec<Unit>, MigrateError> {
+        if minor_of(&self.engine_version) > minor_of(ENGINE) {
+            return Err(self.newer("plan"));
+        }
         self.decode("plan", &self.unit_plan)
     }
 
@@ -134,10 +147,19 @@ impl Row {
 
     /// The refusal for a part of this row only a newer release reads.
     pub(crate) fn newer(&self, what: &str) -> MigrateError {
+        // `engine_version` names the plan's writer, not the state's.
+        let by = if what.starts_with("plan") {
+            format!("was written by rustango {}, which", self.engine_version)
+        } else {
+            format!(
+                "comes from a newer release (its plan was written by rustango {}), which",
+                self.engine_version
+            )
+        };
         MigrateError::Validation(format!(
-            "the ledger's {what} of `{}:{}` was written by rustango {}, which rustango {} cannot \
-             read; upgrade rustango to resume, roll back or prune over this migration",
-            self.app, self.id, self.engine_version, ENGINE,
+            "the ledger's {what} of `{}:{}` {by} rustango {ENGINE} cannot read; upgrade \
+             rustango to resume, roll back or prune over this migration",
+            self.app, self.id,
         ))
     }
 }
@@ -233,6 +255,7 @@ fn table(name: &str, columns: Vec<ColumnDef>) -> TableState {
     TableState {
         name: name.into(),
         scope: Target::Tenant,
+        schema: None,
         columns,
         indexes: Vec::new(),
         checks: Vec::new(),
@@ -1344,19 +1367,18 @@ impl Ledger {
         new: &str,
     ) -> Result<(), MigrateError> {
         let sql = format!(
-            "UPDATE {} SET run_id = {}, engine_version = {}, heartbeat_at = {}, \
-             error_class = NULL, \
+            "UPDATE {} SET run_id = {}, heartbeat_at = {}, error_class = NULL, \
              state = CASE WHEN state = 'rolling_back' THEN state ELSE 'running' END \
              WHERE app = {} AND id = {} AND run_id = {}",
             self.qt(pool),
             p(pool, 1),
-            p(pool, 2),
             pool.dialect().utc_now_sql(),
+            p(pool, 2),
             p(pool, 3),
             p(pool, 4),
-            p(pool, 5),
         );
-        let binds = vec![s(new), s(ENGINE), s(key.0), s(key.1), s(old)];
+        // `engine_version` names the plan's writer: a takeover keeps it.
+        let binds = vec![s(new), s(key.0), s(key.1), s(old)];
         let n = raw_execute_pool(&sql, binds, pool).await?;
         fenced(n)
     }
@@ -1508,7 +1530,7 @@ impl Ledger {
             String::new()
         };
         let sql = format!(
-            "UPDATE {} SET state = {}, engine_version = {}, error_class = {}{finished} \
+            "UPDATE {} SET state = {}, error_class = {}{finished} \
              WHERE app = {} AND id = {} AND run_id = {}",
             self.qt(pool),
             p(pool, 1),
@@ -1516,13 +1538,11 @@ impl Ledger {
             p(pool, 3),
             p(pool, 4),
             p(pool, 5),
-            p(pool, 6),
         );
         let n = raw_execute_pool(
             &sql,
             vec![
                 s(state.as_str()),
-                s(ENGINE),
                 error_class.map_or(SqlValue::Null, s),
                 s(key.0),
                 s(key.1),
@@ -2077,5 +2097,122 @@ mod tests {
             );
         }
         super::refuse_server("8.0.46").unwrap();
+    }
+
+    /// A plan from a newer minor release is refused even when it decodes;
+    /// this release's, a patch's and an unparsable version's are read.
+    #[test]
+    fn a_plan_from_a_newer_minor_release_is_refused() {
+        let row = |engine: &str| super::Row {
+            app: "project".into(),
+            id: "0001_a".into(),
+            checksum: String::new(),
+            applied_body: String::new(),
+            state: super::ReadState::Known(super::RowState::Running),
+            unit_plan: super::Stored::plan(&[]),
+            pos: 0,
+            started_unit: None,
+            run_id: String::new(),
+            error_class: None,
+            session: None,
+            engine_version: engine.into(),
+        };
+        let (major, minor) = super::minor_of(super::ENGINE).unwrap();
+        let next = format!("{major}.{}.0", minor + 1);
+        let e = row(&next).units().unwrap_err().to_string();
+        assert!(e.contains(&next) && e.contains("upgrade"), "{e}");
+        row(&format!("{major}.{minor}.99")).units().unwrap();
+        row(super::ENGINE).units().unwrap();
+        row("").units().unwrap();
+    }
+
+    /// Plans 0.90.0 froze in the ledger (a MySQL run: every probe kind and
+    /// a batch) still decode, and write back byte for byte.
+    #[test]
+    fn unit_plans_from_0_90_decode_and_round_trip() {
+        use super::super::render::{Expect, Unit};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/formats/v0.90.0/ledger");
+        let mut kinds = std::collections::BTreeSet::new();
+        let mut batched = false;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let units: Vec<Unit> = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(
+                serde_json::to_string(&units).unwrap(),
+                text,
+                "{}",
+                path.display()
+            );
+            batched |= units.iter().any(|u| u.batch.is_some());
+            for e in units.iter().flat_map(|u| u.probe.iter().flatten()) {
+                let v = serde_json::to_value(e).unwrap();
+                kinds.insert(v["expect"].as_str().unwrap().to_owned());
+                // An old probe names no schema: the own database.
+                assert!(v.get("schema").is_none(), "{v}");
+                let _: Expect = serde_json::from_value(v).unwrap();
+            }
+        }
+        assert!(batched, "no batched unit");
+        for k in [
+            "table", "column", "no_column", "index", "no_index", "check", "no_check", "fk",
+            "no_fk", "no_table", "sql", "idempotent",
+        ] {
+            assert!(kinds.contains(k), "no `{k}` probe in {kinds:?}");
+        }
+    }
+}
+
+/// A takeover or a state change keeps the plan writer's version, so a
+/// release that wrote a plan resumes it after a newer one touched the row.
+#[cfg(all(test, feature = "sqlite"))]
+mod plan_writer {
+    use super::{Ledger, RowState};
+    use crate::sql::Pool;
+
+    #[tokio::test]
+    async fn claim_and_state_keep_the_plan_writers_version() {
+        let pool: Pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap()
+            .into();
+        let ledger = Ledger::default_names();
+        ledger.ensure(&pool).await.unwrap();
+        let key = ("project", "0001_a");
+        ledger
+            .insert(
+                &pool,
+                key,
+                "c",
+                "{}",
+                RowState::Running,
+                &[],
+                "r1",
+                ("h", None),
+                false,
+            )
+            .await
+            .unwrap();
+        // The plan of an older release of this minor, as one that crashed left it.
+        let older = "0.0.1";
+        crate::sql::raw_execute_pool(
+            &format!("UPDATE {} SET engine_version = '{older}'", ledger.qt(&pool)),
+            Vec::new(),
+            &pool,
+        )
+        .await
+        .unwrap();
+        ledger.claim(&pool, key, "r1", "r2").await.unwrap();
+        ledger
+            .set_state(&pool, key, "r2", RowState::Failed, Some("x"))
+            .await
+            .unwrap();
+        let row = ledger.rows(&pool).await.unwrap().remove(0);
+        assert_eq!(row.engine_version, older);
+        row.units().unwrap();
     }
 }

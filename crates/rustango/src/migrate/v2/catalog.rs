@@ -5,7 +5,7 @@
 //! Catalog SQL is per backend by nature, like `inspectdb`.
 
 use super::norm::{self, Tok};
-use super::render::snapshot;
+use super::render::{snapshot, TableRef};
 use super::state::ColumnDef;
 use crate::core::SqlValue;
 use crate::sql::{raw_query_pool, DialectKind, Pool};
@@ -74,6 +74,9 @@ pub struct LiveFk {
     pub name: Option<String>,
     pub columns: Vec<String>,
     pub ref_table: String,
+    /// The parent's schema (MySQL: database); `None` when it is the
+    /// connection's own.
+    pub ref_schema: Option<String>,
     pub ref_columns: Vec<String>,
     /// SQL token; `RESTRICT` and `NO ACTION` stay distinct here.
     pub on_delete: String,
@@ -97,15 +100,41 @@ impl From<norm::TokenizeError> for CatalogError {
     }
 }
 
-/// Read `table` from the pool's current schema/database; `None` when absent.
+impl From<&str> for TableRef {
+    fn from(t: &str) -> Self {
+        Self::own(t)
+    }
+}
+
+impl From<&String> for TableRef {
+    fn from(t: &String) -> Self {
+        Self::own(t.as_str())
+    }
+}
+
+impl From<&TableRef> for TableRef {
+    fn from(t: &TableRef) -> Self {
+        t.clone()
+    }
+}
+
+/// Read a table where `at` says: a bare name in the pool's current
+/// schema/database, a placed one in its schema; `None` when absent.
 ///
 /// # Errors
 /// Driver failures, or SQLite DDL text that does not parse.
-pub async fn read_table(pool: &Pool, table: &str) -> Result<Option<LiveTable>, CatalogError> {
+pub(crate) async fn read_table(
+    pool: &Pool,
+    at: impl Into<TableRef>,
+) -> Result<Option<LiveTable>, CatalogError> {
+    let at = at.into();
     match pool.dialect().kind() {
-        DialectKind::Postgres => pg::read(pool, table).await,
-        DialectKind::Mysql => my::read(pool, table).await,
-        DialectKind::Sqlite => lite::read(pool, table).await,
+        DialectKind::Postgres => pg::read(pool, &at).await,
+        DialectKind::Mysql => my::read(pool, &at).await,
+        DialectKind::Sqlite if at.schema.is_some() => Err(CatalogError(format!(
+            "SQLite has one schema: `{at}` cannot be read"
+        ))),
+        DialectKind::Sqlite => lite::read(pool, &at.table).await,
         #[allow(unreachable_patterns)]
         other => Err(CatalogError(format!("no catalog reader for {other:?}"))),
     }
@@ -125,8 +154,24 @@ fn t(s: &str) -> Vec<SqlValue> {
 mod pg {
     use super::*;
 
-    const OID: &str = "(SELECT c.oid FROM pg_class c WHERE c.relname = $1 \
-        AND c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p'))";
+    /// The table's oid as a subquery, and its binds: `$1` the table, `$2`
+    /// its schema when placed (a schema that does not exist finds nothing).
+    fn oid(at: &TableRef) -> (String, Vec<SqlValue>) {
+        let ns = if at.schema.is_some() {
+            "to_regnamespace($2)"
+        } else {
+            "current_schema()::regnamespace"
+        };
+        let mut binds = t(&at.table);
+        binds.extend(at.schema.as_deref().map(|s| SqlValue::from(s.to_owned())));
+        (
+            format!(
+                "(SELECT c.oid FROM pg_class c WHERE c.relname = $1 \
+                 AND c.relnamespace = {ns} AND c.relkind IN ('r', 'p'))"
+            ),
+            binds,
+        )
+    }
 
     fn action(sql_col: &str) -> String {
         format!(
@@ -135,9 +180,15 @@ mod pg {
         )
     }
 
-    pub(super) async fn read(pool: &Pool, table: &str) -> Result<Option<LiveTable>, CatalogError> {
+    pub(super) async fn read(
+        pool: &Pool,
+        at: &TableRef,
+    ) -> Result<Option<LiveTable>, CatalogError> {
+        let (oid, binds) = oid(at);
+        let t = |_: &str| binds.clone();
+        let table = at.table.as_str();
         let head: Vec<(Option<String>,)> = raw_query_pool(
-            &format!("SELECT obj_description(o.oid, 'pg_class') FROM (SELECT {OID} AS oid) o WHERE o.oid IS NOT NULL"),
+            &format!("SELECT obj_description(o.oid, 'pg_class') FROM (SELECT {oid} AS oid) o WHERE o.oid IS NOT NULL"),
             t(table),
             pool,
         )
@@ -155,7 +206,7 @@ mod pg {
                  col_description(a.attrelid, a.attnum), \
                  CASE WHEN a.attidentity <> '' OR pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%' THEN 1 ELSE 0 END::int8 \
                  FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
-                 WHERE a.attrelid = {OID} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
+                 WHERE a.attrelid = {oid} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
             ),
             t(table),
             pool,
@@ -190,7 +241,7 @@ mod pg {
                  EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid \
                     AND k.conrelid = i.indrelid AND k.contype IN ('u', 'p', 'x'))::int::int8 \
                  FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_am am ON am.oid = ic.relam \
-                 WHERE i.indrelid = {OID} ORDER BY 1"
+                 WHERE i.indrelid = {oid} ORDER BY 1"
             ),
             t(table),
             pool,
@@ -217,7 +268,7 @@ mod pg {
         let checks: Vec<(String, String, i64)> = raw_query_pool(
             &format!(
                 "SELECT conname::text, pg_get_expr(conbin, conrelid), convalidated::int::int8 FROM pg_constraint \
-                 WHERE conrelid = {OID} AND contype = 'c' ORDER BY 1"
+                 WHERE conrelid = {oid} AND contype = 'c' ORDER BY 1"
             ),
             t(table),
             pool,
@@ -231,7 +282,17 @@ mod pg {
                 validated: v == 1,
             })
             .collect();
-        let fks: Vec<(String, Option<String>, String, Option<String>, String, String, i64)> = raw_query_pool(
+        type FkRow = (
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            String,
+            String,
+            i64,
+            Option<String>,
+        );
+        let fks: Vec<FkRow> = raw_query_pool(
             &format!(
                 "SELECT c.conname::text, \
                  (SELECT string_agg(a.attname::text, chr(31) ORDER BY k.ord) FROM unnest(c.conkey) WITH ORDINALITY k(n, ord) \
@@ -239,9 +300,11 @@ mod pg {
                  r.relname::text, \
                  (SELECT string_agg(a.attname::text, chr(31) ORDER BY k.ord) FROM unnest(c.confkey) WITH ORDINALITY k(n, ord) \
                     JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.n), \
-                 {}, {}, c.convalidated::int::int8 \
+                 {}, {}, c.convalidated::int::int8, \
+                 CASE WHEN rn.nspname = current_schema() THEN NULL ELSE rn.nspname::text END \
                  FROM pg_constraint c JOIN pg_class r ON r.oid = c.confrelid \
-                 WHERE c.conrelid = {OID} AND c.contype = 'f' ORDER BY 1",
+                 JOIN pg_namespace rn ON rn.oid = r.relnamespace \
+                 WHERE c.conrelid = {oid} AND c.contype = 'f' ORDER BY 1",
                 action("c.confdeltype"),
                 action("c.confupdtype")
             ),
@@ -252,10 +315,11 @@ mod pg {
         let fks = fks
             .into_iter()
             .map(
-                |(name, cols, ref_table, ref_cols, on_delete, on_update, v)| LiveFk {
+                |(name, cols, ref_table, ref_cols, on_delete, on_update, v, ref_schema)| LiveFk {
                     name: Some(name),
                     columns: split(cols),
                     ref_table,
+                    ref_schema,
                     ref_columns: split(ref_cols),
                     on_delete,
                     on_update,
@@ -284,13 +348,32 @@ mod pg {
 mod my {
     use super::*;
 
-    const WHERE: &str = "TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?";
+    /// `<prefix>TABLE_SCHEMA = … AND <prefix>TABLE_NAME = ?` for `at`, and
+    /// its binds in text order.
+    pub(super) fn place(at: &TableRef, prefix: &str) -> (String, Vec<SqlValue>) {
+        match &at.schema {
+            Some(s) => (
+                format!("{prefix}TABLE_SCHEMA = ? AND {prefix}TABLE_NAME = ?"),
+                vec![SqlValue::from(s.clone()), SqlValue::from(at.table.clone())],
+            ),
+            None => (
+                format!("{prefix}TABLE_SCHEMA = DATABASE() AND {prefix}TABLE_NAME = ?"),
+                t(&at.table),
+            ),
+        }
+    }
 
-    pub(super) async fn read(pool: &Pool, table: &str) -> Result<Option<LiveTable>, CatalogError> {
+    pub(super) async fn read(
+        pool: &Pool,
+        at: &TableRef,
+    ) -> Result<Option<LiveTable>, CatalogError> {
+        let (here, binds) = place(at, "");
+        let t = |_: &str| binds.clone();
+        let table = at.table.as_str();
         let head: Vec<(String, String)> = raw_query_pool(
             &format!(
                 "SELECT CAST(TABLE_COMMENT AS CHAR), CAST(VERSION() AS CHAR) \
-                 FROM information_schema.TABLES WHERE {WHERE}"
+                 FROM information_schema.TABLES WHERE {here}"
             ),
             t(table),
             pool,
@@ -324,7 +407,7 @@ mod my {
                 "SELECT CAST(COLUMN_NAME AS CHAR), CAST(COLUMN_TYPE AS CHAR), CAST(DATA_TYPE AS CHAR), \
                  CAST(IS_NULLABLE AS CHAR), CAST(COLUMN_DEFAULT AS CHAR), CAST(EXTRA AS CHAR), \
                  CAST(GENERATION_EXPRESSION AS CHAR), CAST(COLUMN_COMMENT AS CHAR) \
-                 FROM information_schema.COLUMNS WHERE {WHERE} ORDER BY ORDINAL_POSITION"
+                 FROM information_schema.COLUMNS WHERE {here} ORDER BY ORDINAL_POSITION"
             ),
             t(table),
             pool,
@@ -359,7 +442,7 @@ mod my {
             &format!(
                 "SELECT CAST(INDEX_NAME AS CHAR), CAST(NON_UNIQUE AS SIGNED), CAST(COLUMN_NAME AS CHAR), \
                  {expression}, CAST(INDEX_TYPE AS CHAR) \
-                 FROM information_schema.STATISTICS WHERE {WHERE} ORDER BY INDEX_NAME, SEQ_IN_INDEX"
+                 FROM information_schema.STATISTICS WHERE {here} ORDER BY INDEX_NAME, SEQ_IN_INDEX"
             ),
             t(table),
             pool,
@@ -391,7 +474,8 @@ mod my {
                 "SELECT CAST(tc.CONSTRAINT_NAME AS CHAR), CAST(cc.CHECK_CLAUSE AS CHAR), {enforced} \
                  FROM information_schema.TABLE_CONSTRAINTS tc JOIN information_schema.CHECK_CONSTRAINTS cc \
                    ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
-                 WHERE tc.TABLE_SCHEMA = DATABASE() AND tc.TABLE_NAME = ? AND tc.CONSTRAINT_TYPE = 'CHECK' ORDER BY 1"
+                 WHERE {tc} AND tc.CONSTRAINT_TYPE = 'CHECK' ORDER BY 1",
+                tc = place(at, "tc.").0
             ),
             t(table),
             pool,
@@ -405,21 +489,35 @@ mod my {
                 validated: enforced == 1,
             })
             .collect();
-        let fk_rows: Vec<(String, String, String, String, String, String)> = raw_query_pool(
-            "SELECT CAST(k.CONSTRAINT_NAME AS CHAR), CAST(k.COLUMN_NAME AS CHAR), \
-             CAST(k.REFERENCED_TABLE_NAME AS CHAR), CAST(k.REFERENCED_COLUMN_NAME AS CHAR), \
-             CAST(r.DELETE_RULE AS CHAR), CAST(r.UPDATE_RULE AS CHAR) \
-             FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
-               ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
-               AND r.TABLE_NAME = k.TABLE_NAME \
-             WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? \
-             ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
+        type FkRow = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+        );
+        let fk_rows: Vec<FkRow> = raw_query_pool(
+            &format!(
+                "SELECT CAST(k.CONSTRAINT_NAME AS CHAR), CAST(k.COLUMN_NAME AS CHAR), \
+                 CAST(k.REFERENCED_TABLE_NAME AS CHAR), CAST(k.REFERENCED_COLUMN_NAME AS CHAR), \
+                 CAST(r.DELETE_RULE AS CHAR), CAST(r.UPDATE_RULE AS CHAR), \
+                 CAST(CASE WHEN k.REFERENCED_TABLE_SCHEMA = DATABASE() THEN NULL \
+                   ELSE k.REFERENCED_TABLE_SCHEMA END AS CHAR) \
+                 FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
+                   ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
+                   AND r.TABLE_NAME = k.TABLE_NAME \
+                 WHERE {k} \
+                 ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
+                k = place(at, "k.").0
+            ),
             t(table),
             pool,
         )
         .await?;
         let mut fks: Vec<LiveFk> = Vec::new();
-        for (name, col, rt, rc, on_delete, on_update) in fk_rows {
+        for (name, col, rt, rc, on_delete, on_update, ref_schema) in fk_rows {
             if let Some(fk) = fks
                 .last_mut()
                 .filter(|f| f.name.as_deref() == Some(name.as_str()))
@@ -432,6 +530,7 @@ mod my {
                 name: Some(name),
                 columns: vec![col],
                 ref_table: rt,
+                ref_schema,
                 ref_columns: vec![rc],
                 on_delete,
                 on_update,
@@ -578,6 +677,7 @@ mod lite {
                     name: None,
                     columns: vec![from],
                     ref_table: rt,
+                    ref_schema: None,
                     ref_columns: vec![to.unwrap_or_default()],
                     on_delete,
                     on_update,
@@ -1049,12 +1149,12 @@ mod tests {
 ///
 /// # Errors
 /// Driver failures.
-pub(crate) async fn estimate_rows(pool: &Pool, table: &str) -> Result<Option<i64>, CatalogError> {
+pub(crate) async fn estimate_rows(pool: &Pool, at: &TableRef) -> Result<Option<i64>, CatalogError> {
     Ok(match pool.dialect().kind() {
         DialectKind::Postgres => {
             let rows: Vec<(Option<i64>,)> = raw_query_pool(
                 "SELECT CAST(reltuples AS BIGINT) FROM pg_class WHERE oid = to_regclass($1)",
-                vec![SqlValue::from(table.to_owned())],
+                vec![SqlValue::from(at.quoted(pool.dialect()))],
                 pool,
             )
             .await?;
@@ -1064,19 +1164,105 @@ pub(crate) async fn estimate_rows(pool: &Pool, table: &str) -> Result<Option<i64
                 .filter(|n| *n >= 0)
         }
         DialectKind::Mysql => {
+            let (here, binds) = my::place(at, "");
             let rows: Vec<(Option<i64>,)> = raw_query_pool(
-                "SELECT CAST(TABLE_ROWS AS SIGNED) FROM information_schema.TABLES \
-                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
-                vec![SqlValue::from(table.to_owned())],
+                &format!(
+                    "SELECT CAST(TABLE_ROWS AS SIGNED) FROM information_schema.TABLES WHERE {here}"
+                ),
+                binds,
                 pool,
             )
             .await?;
             rows.into_iter().next().and_then(|r| r.0)
         }
         DialectKind::Sqlite => {
-            let sql = format!("SELECT COUNT(*) FROM {}", pool.dialect().quote_ident(table));
+            let sql = format!("SELECT COUNT(*) FROM {}", at.quoted(pool.dialect()));
             let rows: Vec<(i64,)> = raw_query_pool(&sql, Vec::new(), pool).await?;
             rows.into_iter().next().map(|r| r.0)
         }
     })
+}
+
+/// Whether a table is where `at` says.
+///
+/// # Errors
+/// Driver failures.
+pub(crate) async fn table_exists(pool: &Pool, at: &TableRef) -> Result<bool, sqlx::Error> {
+    match &at.schema {
+        None => crate::migrate::try_table_exists_here(pool, &at.table).await,
+        Some(s) => crate::migrate::runner::try_table_exists_in(pool, s, &at.table).await,
+    }
+}
+
+/// Which of `names` are taken in schema (MySQL: database) `schema`, where
+/// they must be unique: PG relations (tables, indexes, sequences), MySQL
+/// tables and CHECK and FK constraint names. SQLite: none.
+///
+/// # Errors
+/// Driver failures.
+pub(crate) async fn taken_in(
+    pool: &Pool,
+    schema: &str,
+    names: &[String],
+) -> Result<Vec<String>, CatalogError> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let d = pool.dialect();
+    let mut binds = vec![SqlValue::from(schema.to_owned())];
+    let mut list = String::new();
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 {
+            list.push_str(", ");
+        }
+        binds.push(SqlValue::from(n.clone()));
+        d.push_placeholder(&mut list, i + 2);
+    }
+    let sql = match d.kind() {
+        // A table's row type takes its name in `pg_type` too.
+        DialectKind::Postgres => format!(
+            "SELECT c.relname::text FROM pg_class c WHERE c.relnamespace = to_regnamespace($1) \
+             AND c.relname IN ({list}) \
+             UNION SELECT t.typname::text FROM pg_type t \
+             WHERE t.typnamespace = to_regnamespace($1) AND t.typname IN ({list}) ORDER BY 1"
+        ),
+        DialectKind::Mysql => {
+            // Two IN lists: the names bind twice, in text order.
+            let more: Vec<SqlValue> = binds[1..].to_vec();
+            binds.push(SqlValue::from(schema.to_owned()));
+            binds.extend(more);
+            format!(
+                "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.TABLES \
+                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ({list}) \
+                 UNION SELECT CAST(CONSTRAINT_NAME AS CHAR) FROM information_schema.TABLE_CONSTRAINTS \
+                 WHERE CONSTRAINT_SCHEMA = ? AND CONSTRAINT_TYPE IN ('CHECK', 'FOREIGN KEY') \
+                 AND CONSTRAINT_NAME IN ({list}) ORDER BY 1"
+            )
+        }
+        _ => return Ok(Vec::new()),
+    };
+    let rows: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// MySQL: the triggers on `at`, which `RENAME TABLE` cannot take into
+/// another database. Empty elsewhere.
+///
+/// # Errors
+/// Driver failures.
+pub(crate) async fn triggers_on(pool: &Pool, at: &TableRef) -> Result<Vec<String>, CatalogError> {
+    if pool.dialect().kind() != DialectKind::Mysql {
+        return Ok(Vec::new());
+    }
+    let (schema, mut binds) = match &at.schema {
+        Some(s) => ("?", vec![SqlValue::from(s.clone())]),
+        None => ("DATABASE()", Vec::new()),
+    };
+    binds.push(SqlValue::from(at.table.clone()));
+    let sql = format!(
+        "SELECT CAST(TRIGGER_NAME AS CHAR) FROM information_schema.TRIGGERS \
+         WHERE EVENT_OBJECT_SCHEMA = {schema} AND EVENT_OBJECT_TABLE = ? ORDER BY 1"
+    );
+    let rows: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
 }

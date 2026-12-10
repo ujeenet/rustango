@@ -170,7 +170,7 @@ fn s2_budgets_on_2000_files() {
     for b in Backend::ALL {
         let started = Instant::now();
         let project = load_project(&dir).unwrap();
-        let units = render_project(&project, b).unwrap();
+        let units = render_project(&project, b, super::render::Place::Logical).unwrap();
         renders.push((b, started.elapsed()));
         // The fixture's repeated widenings to 80 are no-op alters: they render
         // nothing. Statements, not units: PG and SQLite merge schema units.

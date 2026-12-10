@@ -132,6 +132,52 @@ async fn v2_files_from_0_80_apply() {
     v2_files_apply("v0.80.0").await;
 }
 
+fn read_file(dir: &Path, name: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+}
+
+/// 0.95.0 placed tables: a schema'd `create_table` and the `was` of a
+/// dropped table are op v 2 in format-1 files, a move and a placed squash
+/// are format 2. They load, and SQLite refuses them by code as the run
+/// loads them, before any write: never a decode error.
+#[tokio::test]
+async fn v2_placed_files_from_0_95_load_and_sqlite_refuses_them() {
+    let dir = copy_of("v0.95.0", "v2");
+    let initial = read_file(&dir, "0001_initial.json");
+    assert_eq!(initial["format"], 1);
+    let fact = initial["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["table"]["name"] == "fmt_fact")
+        .expect("fmt_fact");
+    assert_eq!(
+        (&fact["v"], &fact["table"]["schema"]),
+        (&json!(2), &json!("data_warehouse"))
+    );
+    let moved = read_file(&dir, "0002_moved.json");
+    assert_eq!(moved["format"], 2);
+    let kinds: Vec<&str> = moved["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["op"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["drop_table", "move_table"]);
+    let squash = read_file(&dir, "0002_squash.json");
+    assert_eq!(squash["format"], 2);
+    assert_eq!(
+        squash["state"]["tables"]["fmt_moved"]["schema"],
+        "data_warehouse"
+    );
+
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let err = manage(&pool, &dir, &["dbmigrate", "apply"])
+        .await
+        .expect_err("SQLite holds one schema");
+    assert!(err.contains("MV2-E035"), "{err}");
+}
+
 /// A file from a newer release says "upgrade rustango", not a serde error.
 #[tokio::test]
 async fn v2_file_from_a_newer_release_says_upgrade() {

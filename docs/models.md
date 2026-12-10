@@ -605,6 +605,8 @@ Limits:
 - **No `truncate`.** `Model::truncate` and `truncate_cascade` return
   `ExecError::QualifiedTableUnsupported` instead of emptying a
   same-named table in the connection's database. This stays with a rule.
+  On MySQL, `truncate_cascade` on a tenant table also empties its child
+  tables in the sibling databases.
 - M2M junction tables live in the tenant's own database.
 - The connection's login needs rights on the other database (MySQL:
   for example `GRANT ALL ON `deep\_%`.*`).

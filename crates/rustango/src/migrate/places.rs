@@ -1,10 +1,10 @@
 //! Where a managed `schema = "…"` table lives while a migration runs.
 //!
 //! Migration files hold logical names only: a table's `schema` in the
-//! snapshot. The runner resolves them for the database it migrates and
-//! keeps the answer in a task-local while the migration's DDL is written
-//! and run, so `diff::target` and the catalog reads name the physical
-//! database (Postgres: schema).
+//! snapshot. Engine v2 resolves them through one [`Placement`] per
+//! database run. Engine v1 keeps its answer in a task-local while a
+//! migration's DDL is written and run, so `diff::target` and the catalog
+//! reads name the physical database (Postgres: schema).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -16,14 +16,12 @@ use crate::sql::{Pool, SchemaNames};
 /// Where one database run puts aliased tables: the run's names and the
 /// connection's own database (Postgres: schema).
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 pub(crate) struct Placement {
     names: SchemaNames,
     own: Own,
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 enum Own {
     /// The tenant the names were resolved for: its database, or its schema
     /// in schema mode. Never stored twice.
@@ -33,7 +31,6 @@ enum Own {
     Read(String),
 }
 
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 impl Placement {
     /// The one constructor, from the pool the run uses: names from its
     /// tenant tag, so the run and its queries agree; the own name read once
@@ -42,7 +39,13 @@ impl Placement {
     /// # Errors
     /// A connection on no database; driver errors.
     pub(crate) async fn for_run(pool: &Pool) -> Result<Self, MigrateError> {
-        let names = crate::sql::schema_alias::for_pool(pool);
+        let mut names = crate::sql::schema_alias::for_pool(pool);
+        // No rule: a tenant's placed table would be one literal schema for all.
+        if !crate::sql::schema_alias::schema_aliases_configured()
+            && matches!(pool.role(), Some(crate::sql::PoolRole::Tenant(_)))
+        {
+            names = SchemaNames::refused(crate::sql::schema_alias::Refusal::NeedsRule);
+        }
         if names.is_mapped() && tenant_is_own(pool) {
             return Ok(Self {
                 names,
@@ -67,6 +70,8 @@ impl Placement {
         })
     }
 
+    /// The run's names; siblings are made from them.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn names(&self) -> &SchemaNames {
         &self.names
     }
@@ -81,15 +86,40 @@ impl Placement {
 
     /// Whether the own name is the tenant's name the rule matched, which
     /// its siblings share a namespace with.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn own_is_tenant(&self) -> bool {
         matches!(self.own, Own::Tenant)
+    }
+
+    /// Where a table at `logical` lives: `None` for the own database
+    /// (Postgres: schema), also when the rule maps the name onto it.
+    ///
+    /// # Errors
+    /// As [`SchemaNames::physical`].
+    pub(crate) fn physical(
+        &self,
+        logical: Option<&str>,
+    ) -> Result<Option<String>, crate::sql::SchemaAliasError> {
+        let Some(logical) = logical else {
+            return Ok(None);
+        };
+        let p = self.names.physical(logical)?;
+        Ok((p != self.own()).then(|| p.to_owned()))
+    }
+
+    /// Hand-made names for a pure render: `own` read from no connection.
+    #[cfg(test)]
+    pub(crate) fn for_test(names: SchemaNames, own: &str) -> Self {
+        Self {
+            names,
+            own: Own::Read(own.to_owned()),
+        }
     }
 }
 
 /// Whether `pool`'s tenant name is where its tables live: a MySQL
 /// database or a Postgres schema. A Postgres database tenant's tables are
 /// in a schema of that database.
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 fn tenant_is_own(pool: &Pool) -> bool {
     use crate::sql::TenantPlace;
     match pool.role() {
@@ -175,6 +205,19 @@ pub(crate) fn schema_of(table: &str) -> Option<&'static str> {
         .flatten()
 }
 
+/// The running migration's sibling databases (Postgres: schemas), not the
+/// connection's own; empty outside a run or with no aliased table.
+#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
+pub(crate) fn sibling_databases() -> Vec<&'static str> {
+    PLACES
+        .try_with(|p| {
+            let mut out = p.physical();
+            out.retain(|s| Some(*s) != p.own);
+            out
+        })
+        .unwrap_or_default()
+}
+
 /// The connection's own MySQL database while a migration with aliased
 /// tables runs; `None` otherwise.
 pub(crate) fn own_database() -> Option<&'static str> {
@@ -258,6 +301,28 @@ fn logical_tables<'a>(snaps: &[&'a SchemaSnapshot]) -> HashMap<&'a str, &'a str>
     out
 }
 
+/// With no rule installed, the refusal for `tables` (name, logical
+/// schema): every tenant would share one literal schema. `None` with a
+/// rule or no table.
+pub(crate) fn needs_rule<'a>(tables: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<String> {
+    if crate::sql::schema_alias::schema_aliases_configured() {
+        return None;
+    }
+    let mut tables: Vec<String> = tables
+        .into_iter()
+        .map(|(t, s)| format!("`{t}` (schema `{s}`)"))
+        .collect();
+    if tables.is_empty() {
+        return None;
+    }
+    tables.sort();
+    Some(format!(
+        "migrations manage {}: {}",
+        tables.join(", "),
+        crate::sql::schema_alias::NEEDS_RULE
+    ))
+}
+
 /// Resolve every aliased table of `snaps` for `pool`.
 ///
 /// # Errors
@@ -269,17 +334,8 @@ pub(crate) fn for_pool(pool: &Pool, snaps: &[&SchemaSnapshot]) -> Result<Places,
     if logical.is_empty() {
         return Ok(Places::default());
     }
-    if !crate::sql::schema_alias::schema_aliases_configured() {
-        let mut tables: Vec<String> = logical
-            .iter()
-            .map(|(t, s)| format!("`{t}` (schema `{s}`)"))
-            .collect();
-        tables.sort();
-        return Err(MigrateError::Validation(format!(
-            "migrations manage {} in another database, which needs \
-             [tenancy.schema_aliases]: configure it, or mark the model `managed = false`",
-            tables.join(", ")
-        )));
+    if let Some(msg) = needs_rule(logical.iter().map(|(t, s)| (*t, *s))) {
+        return Err(MigrateError::Validation(msg));
     }
     let names = crate::sql::schema_alias::for_pool(pool);
     let mut places = resolve(names, &logical)?;
@@ -329,28 +385,38 @@ pub(crate) async fn ensure_siblings(pool: &Pool, places: &Places) -> Result<(), 
         if own.as_deref() == Some(name) {
             continue;
         }
-        create_sibling(pool, &SiblingName::new(name)?).await?;
+        let _created = create_sibling(pool, &SiblingName::new(name)?).await?;
     }
     Ok(())
+}
+
+/// Whether `name` exists on `pool`'s server.
+///
+/// # Errors
+/// Driver errors; SQLite is refused.
+pub(crate) async fn sibling_exists(pool: &Pool, name: &SiblingName) -> Result<bool, MigrateError> {
+    let Some(exists) = name.exists_sql(pool.dialect()) else {
+        return Err(MigrateError::Validation(
+            "schema aliases need MySQL or Postgres; SQLite is not supported".into(),
+        ));
+    };
+    let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
+    Ok(found.first().is_some_and(|(n,)| *n > 0))
 }
 
 /// Create `name` on `pool`'s server unless it exists, so a login that may
 /// use but not create it still runs. MySQL takes the connection
 /// database's utf8mb4 collation.
 ///
+/// `true` when this call created it.
+///
 /// # Errors
 /// Driver errors; SQLite is refused.
-pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<(), MigrateError> {
-    let d = pool.dialect();
-    let (Some(exists), Some(_)) = (name.exists_sql(d), name.create_sql(d, None)) else {
-        return Err(MigrateError::Validation(
-            "schema aliases need MySQL or Postgres; SQLite is not supported".into(),
-        ));
-    };
-    let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
-    if found.first().is_some_and(|(n,)| *n > 0) {
-        return Ok(());
+pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<bool, MigrateError> {
+    if sibling_exists(pool, name).await? {
+        return Ok(false);
     }
+    let d = pool.dialect();
     let collation = match d.default_collation_sql() {
         Some(sql) => {
             let rows: Vec<(Option<String>,)> =
@@ -365,7 +431,7 @@ pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<()
     let sql = name.create_sql(d, collation.as_ref()).unwrap_or_default();
     crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
     tracing::info!(target: "rustango::migrate", database = %name, "sibling database ready");
-    Ok(())
+    Ok(true)
 }
 
 /// Run `f` with `pairs` (table, physical schema) placed, `own` as the
@@ -474,7 +540,7 @@ pub(crate) async fn record(pool: &Pool, places: &Places) -> Result<(), MigrateEr
 mod tests {
     use super::super::diff::{render_changes_split_with_dialect, SchemaChange};
     use super::super::SchemaSnapshot;
-    use super::with_places_for_test;
+    use super::{sibling_databases, with_places_for_test};
     use crate::sql::{Dialect, SchemaNames};
 
     /// `facts` in the `warehouse` sibling with an FK to the tenant's own
@@ -651,6 +717,24 @@ mod tests {
             let all = b.immediate.join("\n");
             assert!(!all.contains("deep_"), "{all}");
         }
+    }
+
+    /// The FK lookups read the run's siblings: none outside a run, never
+    /// the connection's own database.
+    #[test]
+    fn sibling_databases_are_the_runs_minus_its_own() {
+        assert!(sibling_databases().is_empty());
+        let got = with_places_for_test(
+            &[
+                ("facts", "acme_dw"),
+                ("tags", "acme_dw"),
+                ("notes", "acme_web"),
+            ],
+            Some("acme_web"),
+            None,
+            sibling_databases,
+        );
+        assert_eq!(got, ["acme_dw"]);
     }
 
     #[test]

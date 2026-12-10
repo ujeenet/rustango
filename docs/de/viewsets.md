@@ -573,9 +573,16 @@ Für eine **schreibgeschützte** Ressource (nur list + retrieve) füge `read_onl
 ViewSet::for_model(Post::SCHEMA, &["id", "title"]).read_only() // builder
 ```
 
-Es gibt keinen Umschalter pro Verb außer read_only. Für „alles außer Löschen"
-binde das ViewSet ein und überschreibe die eine Route mit deinem eigenen Handler (siehe
-[Eigene Aktionen](#eigene-aktionen-jenseits-von-crud)).
+Um einzelne Schreibaktionen wegzulassen, rufe `.without(..)` am Builder auf. Das
+weggelassene Verb wird nicht eingebunden (es antwortet mit `405`) und fehlt im
+OpenAPI-Dokument. `Update` deckt PUT und PATCH ab.
+
+```rust
+use rustango::api::viewset::WriteAction;
+
+// alles außer DELETE
+ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
+```
 
 ---
 

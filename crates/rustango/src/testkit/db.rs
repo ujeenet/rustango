@@ -199,7 +199,11 @@ pub async fn truncate_tables(pool: &Pool, tables: &[&str]) -> Result<(), ExecErr
     }
     // A test reset commits on its own.
     let mut tx = own_transaction(pool).await?;
-    for sql in pool.dialect().clear_tables_sql(tables) {
+    let tables: Vec<crate::sql::TableTarget<'_>> = tables
+        .iter()
+        .map(|t| crate::sql::TableTarget::bare(t))
+        .collect();
+    for sql in pool.dialect().clear_tables_sql(&tables) {
         raw_execute_tx(&sql, Vec::new(), &mut tx).await?;
     }
     tx.commit().await?;

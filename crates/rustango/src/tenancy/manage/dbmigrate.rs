@@ -157,7 +157,9 @@ async fn apply<DB: TenantDb>(
     let (mut fo, plan) = fleet_flags(args)?;
     if plan {
         let mut refused = 0;
-        for (label, planned) in fleet::plan_fleet(f.pools, dir, f.registry_url, &fo).await? {
+        // Boxed: the fleet futures are large in debug builds.
+        let planned = Box::pin(fleet::plan_fleet(f.pools, dir, f.registry_url, &fo)).await?;
+        for (label, planned) in planned {
             writeln!(w, "-- {label}")?;
             match planned {
                 Ok(lines) if lines.is_empty() => writeln!(w, "nothing to apply")?,
@@ -182,7 +184,7 @@ async fn apply<DB: TenantDb>(
     // SIGTERM or Ctrl-C: each tenant finishes its unit in flight, then it stops (6.11).
     let on_signal = crate::server::shutdown::StopOnSignal::listen();
     fo.stop = Some(on_signal.flag());
-    let report = fleet::run_fleet(f.pools, dir, f.registry_url, &fo).await?;
+    let report = Box::pin(fleet::run_fleet(f.pools, dir, f.registry_url, &fo)).await?;
     drop(on_signal);
     writeln!(
         w,
