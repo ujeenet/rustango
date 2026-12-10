@@ -192,6 +192,9 @@ pub(crate) enum Refusal {
     /// The request's tenant pool was not looked up yet.
     #[cfg(feature = "tenancy")]
     Unresolved,
+    /// An untagged pool on a tenant's schema or database.
+    #[cfg(all(feature = "tenancy", any(feature = "postgres", feature = "mysql")))]
+    Untagged,
     /// The rule rendered a bad name for this tenant.
     #[cfg(feature = "tenancy")]
     Rendered(SchemaAliasError),
@@ -228,6 +231,12 @@ impl Refusal {
                 reason: "the request's tenant pool was not looked up yet: take the connection \
                          from the `Tenant` extractor, or run the query on the tenant's pool",
             },
+            #[cfg(all(feature = "tenancy", any(feature = "postgres", feature = "mysql")))]
+            Self::Untagged => SchemaAliasError::Unsupported {
+                logical,
+                reason: "this pool sits on a tenant's schema or database but was not opened \
+                         by `TenantPools`, so its tenant is unknown: use the tenant's pool",
+            },
             #[cfg(feature = "tenancy")]
             Self::Rendered(e) => e.clone(),
         }
@@ -242,6 +251,16 @@ impl SchemaNames {
 
     pub(crate) fn refused(why: Refusal) -> Self {
         Self(Inner::Refused(Arc::new(why)))
+    }
+
+    /// `true` for a tenant name the rule's pattern does not match.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    fn misses_pattern(&self) -> bool {
+        #[cfg(feature = "tenancy")]
+        if let Inner::Refused(r) = &self.0 {
+            return matches!(**r, Refusal::NoMatch { .. });
+        }
+        false
     }
 
     /// Names given by hand: `tenant`'s logical to physical map. For tests
@@ -437,15 +456,28 @@ impl SchemaAliasRule {
     /// The names for a tenant whose database (Postgres schema mode: its
     /// schema) is `tenant`.
     pub(crate) fn resolve(&self, tenant: &str) -> SchemaNames {
-        let Some(caps) = self.pattern.captures(tenant) else {
-            return match self.no_tenant {
-                NoTenant::Logical => SchemaNames::logical(),
-                NoTenant::Error => SchemaNames::refused(Refusal::NoMatch {
-                    tenant: tenant.to_owned(),
-                    pattern: self.pattern.as_str().to_owned(),
-                }),
-            };
-        };
+        self.render(tenant).unwrap_or_else(|| match self.no_tenant {
+            NoTenant::Logical => SchemaNames::logical(),
+            NoTenant::Error => self.no_match(tenant),
+        })
+    }
+
+    /// [`Self::resolve`] for a known tenant: a name the pattern misses is
+    /// refused whatever `no_tenant` says.
+    pub(crate) fn resolve_tenant(&self, tenant: &str) -> SchemaNames {
+        self.render(tenant).unwrap_or_else(|| self.no_match(tenant))
+    }
+
+    fn no_match(&self, tenant: &str) -> SchemaNames {
+        SchemaNames::refused(Refusal::NoMatch {
+            tenant: tenant.to_owned(),
+            pattern: self.pattern.as_str().to_owned(),
+        })
+    }
+
+    /// `tenant`'s names, or `None` when the pattern misses it.
+    fn render(&self, tenant: &str) -> Option<SchemaNames> {
+        let caps = self.pattern.captures(tenant)?;
         let mut names = BTreeMap::new();
         for (logical, parts) in &self.map {
             let mut physical = String::new();
@@ -458,14 +490,14 @@ impl SchemaAliasRule {
                 }
             }
             if let Err(e) = check_identifier(&physical, "physical name") {
-                return SchemaNames::refused(Refusal::Rendered(e));
+                return Some(SchemaNames::refused(Refusal::Rendered(e)));
             }
             names.insert(logical.clone(), physical);
         }
-        SchemaNames(Inner::Mapped(Arc::new(Mapped {
+        Some(SchemaNames(Inner::Mapped(Arc::new(Mapped {
             tenant: tenant.to_owned(),
             names,
-        })))
+        }))))
     }
 
     /// The names with no tenant (the registry, the apex, a CLI verb):
@@ -597,13 +629,9 @@ pub(crate) fn schema_aliases_configured() -> bool {
 
 /// The names `tenant` (a database or schema name) gets under the
 /// installed rule. With no rule: logical.
+#[cfg(feature = "tenancy")]
 pub(crate) fn names_for(tenant: &str) -> SchemaNames {
-    #[cfg(feature = "tenancy")]
-    if let Some(rule) = schema_alias_rule() {
-        return rule.resolve(tenant);
-    }
-    let _ = tenant;
-    SchemaNames::logical()
+    schema_alias_rule().map_or_else(SchemaNames::logical, |rule| rule.resolve(tenant))
 }
 
 /// The names with no tenant: the installed rule's `no_tenant`.
@@ -630,8 +658,12 @@ fn cache() -> &'static Cache {
 /// The database (Postgres schema mode: the schema) `pool` runs in, as the
 /// rule sees it. `None` on SQLite.
 pub(crate) fn pool_target_name(pool: &Pool) -> Option<String> {
-    if let Some(super::PoolRole::Tenant(place)) = pool.role() {
-        return Some(place.name().to_owned());
+    let tagged = pool.with_role(|r| match r {
+        Some(super::PoolRole::Tenant(place)) => Some(place.name().to_owned()),
+        _ => None,
+    });
+    if tagged.is_some() {
+        return tagged;
     }
     match pool {
         #[cfg(feature = "postgres")]
@@ -644,7 +676,8 @@ pub(crate) fn pool_target_name(pool: &Pool) -> Option<String> {
 }
 
 /// The names queries through `pool` use: a tenant's pool resolves from its
-/// schema or database, cached per name; any other pool gets `no_tenant`.
+/// schema or database, cached per name; the registry gets `no_tenant`, and
+/// so does an untagged pool unless it sits on a tenant's place.
 pub(crate) fn for_pool(pool: &Pool) -> SchemaNames {
     if !schema_aliases_configured() {
         return SchemaNames::logical();
@@ -652,25 +685,81 @@ pub(crate) fn for_pool(pool: &Pool) -> SchemaNames {
     if pool.dialect().kind() == super::DialectKind::Sqlite {
         return SchemaNames::refused(Refusal::Unsupported(SQLITE_UNSUPPORTED));
     }
-    match pool.role() {
+    pool.with_role(|role| match role {
         Some(super::PoolRole::Tenant(place)) => names_for_tenant(place.name()),
-        Some(super::PoolRole::Registry) | None => no_tenant_names(),
-    }
+        Some(super::PoolRole::Registry) => no_tenant_names(),
+        None => untagged_names(pool),
+    })
 }
 
-/// The names of the tenant whose schema or database is `name`. A tenant
-/// the pattern does not match is refused, whatever `no_tenant` says.
-pub(crate) fn names_for_tenant(name: &str) -> SchemaNames {
-    #[cfg(feature = "tenancy")]
-    if let Some(rule) = schema_alias_rule() {
-        if !rule.matches(name) {
-            return SchemaNames::refused(Refusal::NoMatch {
-                tenant: name.to_owned(),
-                pattern: rule.pattern.as_str().to_owned(),
-            });
+/// An untagged pool on a schema or database the rule matches is a tenant's
+/// pool that lost its tag (new connect options): refused, not `no_tenant`.
+fn untagged_names(pool: &Pool) -> SchemaNames {
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    {
+        let on_tenant = |name: &str| !names_for_tenant(name).misses_pattern();
+        let tenant = match pool {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => {
+                let o = p.connect_options();
+                let schema = o.get_options().and_then(options_search_path);
+                schema.as_deref().is_some_and(on_tenant) || o.get_database().is_some_and(on_tenant)
+            }
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => p.connect_options().get_database().is_some_and(on_tenant),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(_) => false,
+        };
+        if tenant {
+            #[cfg(feature = "tenancy")]
+            return SchemaNames::refused(Refusal::Untagged);
         }
     }
-    names_cached(name)
+    let _ = pool;
+    no_tenant_names()
+}
+
+/// The first `search_path` schema a PG startup-options string sets.
+#[cfg(feature = "postgres")]
+fn options_search_path(options: &str) -> Option<String> {
+    let at = options.find("search_path=")? + "search_path=".len();
+    let mut value = String::new();
+    let mut chars = options[at..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => value.push(chars.next()?),
+            ' ' => break,
+            c => value.push(c),
+        }
+    }
+    first_path_entry(&value, "")
+}
+
+/// The names of the tenant whose schema or database is `name`, cached by
+/// name. A tenant the pattern does not match is refused, whatever
+/// `no_tenant` says. A hit is one read lock: no regex, no allocation.
+pub(crate) fn names_for_tenant(name: &str) -> SchemaNames {
+    if let Some(hit) = cache()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(name)
+    {
+        return hit.clone();
+    }
+    #[cfg(feature = "tenancy")]
+    let names = schema_alias_rule().map_or_else(SchemaNames::logical, |r| r.resolve_tenant(name));
+    #[cfg(not(feature = "tenancy"))]
+    let names = SchemaNames::logical();
+    let mut cache = cache()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Keyed by name, so a new URL is a new entry and none goes stale;
+    // the cap only bounds a fleet of databases that come and go.
+    if cache.len() >= CACHE_CAP {
+        cache.clear();
+    }
+    cache.insert(name.to_owned(), names.clone());
+    names
 }
 
 /// Refuse a registry whose database name the rule matches: the registry
@@ -693,26 +782,52 @@ pub(crate) fn check_registry(registry: &Pool) -> Result<(), SchemaAliasError> {
     Ok(())
 }
 
-/// [`names_for`], cached by name.
-pub(crate) fn names_cached(name: &str) -> SchemaNames {
-    if let Some(hit) = cache()
+/// What a registry's bare connection reports as its place: MySQL its
+/// database, Postgres its first `search_path` schema (`public` by default).
+#[cfg(feature = "tenancy")]
+fn registry_places() -> &'static RwLock<std::collections::HashSet<String>> {
+    static PLACES: std::sync::OnceLock<RwLock<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    PLACES.get_or_init(Default::default)
+}
+
+/// Remember `registry`'s place, so its bare connections get `no_tenant`.
+#[cfg(feature = "tenancy")]
+pub(crate) fn note_registry(registry: &Pool) {
+    let place = match registry {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => Some(
+            p.connect_options()
+                .get_options()
+                .and_then(options_search_path)
+                .unwrap_or_else(|| "public".to_owned()),
+        ),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(p) => p.connect_options().get_database().map(str::to_owned),
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => None,
+    };
+    let Some(place) = place else {
+        return;
+    };
+    registry_places()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(place);
+}
+
+/// The names a bare connection on `place` uses: `no_tenant` on a
+/// registry's place, else the tenant's.
+fn names_for_place(place: &str) -> SchemaNames {
+    #[cfg(feature = "tenancy")]
+    if registry_places()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(name)
+        .contains(place)
     {
-        return hit.clone();
+        return no_tenant_names();
     }
-    let names = names_for(name);
-    let mut cache = cache()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Keyed by name, so a new URL is a new entry and none goes stale;
-    // the cap only bounds a fleet of databases that come and go.
-    if cache.len() >= CACHE_CAP {
-        cache.clear();
-    }
-    cache.insert(name.to_owned(), names.clone());
-    names
+    names_for_tenant(place)
 }
 
 // ---------------------------------------------------------------- render context
@@ -738,6 +853,8 @@ pub(crate) enum Seed {
     /// The dispatched tenant, through the request's one pool for it,
     /// filled on first lookup.
     Tenant(Arc<tokio::sync::OnceCell<Pool>>),
+    /// The dispatched schema-mode tenant: its schema, known with no pool.
+    Schema(String),
     /// Scoped to two tenants: refused.
     Refused,
 }
@@ -748,6 +865,7 @@ impl Seed {
         match (self, other) {
             (Self::NoTenant, Self::NoTenant) => true,
             (Self::Tenant(a), Self::Tenant(b)) => Arc::ptr_eq(a, b),
+            (Self::Schema(a), Self::Schema(b)) => a == b,
             _ => false,
         }
     }
@@ -758,6 +876,7 @@ impl Seed {
             Self::Tenant(pool) => pool
                 .get()
                 .map_or_else(|| SchemaNames::refused(Refusal::Unresolved), for_pool),
+            Self::Schema(schema) => names_for_tenant(schema),
             Self::Refused => SchemaNames::refused(Refusal::TwoTenants),
         }
     }
@@ -1035,7 +1154,7 @@ where
     let (name, path, user) = rows.into_iter().next().unwrap_or_default();
     let name = name.ok_or_else(|| unsupported("the connection is on no database"))?;
     if let Some(path) = path {
-        if first_path_entry(&path, user.as_deref().unwrap_or_default()).as_deref() != Some(&name) {
+        if !path_leads_with(&path, user.as_deref().unwrap_or_default(), &name) {
             return Err(unsupported(
                 "the connection's first search_path schema does not exist, so queries fall \
                  through to the next one",
@@ -1043,7 +1162,23 @@ where
             .into());
         }
     }
-    Ok(names_cached(&name).physical(logical)?.to_owned())
+    Ok(names_for_place(&name).physical(logical)?.to_owned())
+}
+
+/// `true` when `path` puts `name` first. A leading `$user` with no schema
+/// of its own is skipped, as the server does: that is no fall-through.
+fn path_leads_with(path: &str, user: &str, name: &str) -> bool {
+    if first_path_entry(path, user).as_deref() == Some(name) {
+        return true;
+    }
+    let rest = path.trim_start();
+    let rest = rest
+        .strip_prefix("\"$user\"")
+        .or_else(|| rest.strip_prefix("$user"));
+    rest.and_then(|r| r.trim_start().strip_prefix(','))
+        .and_then(|r| first_path_entry(r, user))
+        .as_deref()
+        == Some(name)
 }
 
 /// The schema a `search_path` setting names first, unquoted; `"$user"` is
@@ -1340,6 +1475,53 @@ mod connection_names {
         );
     }
 
+    /// A pool opened by hand on a tenant's database or schema has no tag:
+    /// refused, never the `no_tenant` names.
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn an_untagged_pool_on_a_tenants_place_is_refused() {
+        let _r = warehouse(NoTenant::Logical).await;
+        assert!(
+            matches!(
+                dw(&for_pool(&mysql(A, None))),
+                Err(SchemaAliasError::Unsupported { .. })
+            ),
+            "an untagged pool on a tenant's database took the no_tenant names"
+        );
+        #[cfg(feature = "postgres")]
+        {
+            let pg = |schema: Option<&str>| {
+                let mut o: sqlx::postgres::PgConnectOptions =
+                    "postgres://u@127.0.0.1:1/registry".parse().unwrap();
+                if let Some(s) = schema {
+                    o = o.options([("search_path", s)]);
+                }
+                Pool::Postgres(sqlx::PgPool::connect_lazy_with(o))
+            };
+            assert!(dw(&for_pool(&pg(Some(A)))).is_err());
+            assert_eq!(dw(&for_pool(&pg(Some("public")))).unwrap(), "warehouse");
+            assert_eq!(dw(&for_pool(&pg(None))).unwrap(), "warehouse");
+        }
+    }
+
+    /// A bare connection reports its place: the registry's gets `no_tenant`,
+    /// an off-pattern one is refused even under `logical`.
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn a_bare_connections_place_is_the_registry_or_a_tenant() {
+        let _r = warehouse(NoTenant::Logical).await;
+        note_registry(&mysql("alias_reg", None));
+        assert_eq!(dw(&names_for_place("alias_reg")).unwrap(), "warehouse");
+        assert!(
+            matches!(
+                dw(&names_for_place("legacy")),
+                Err(SchemaAliasError::NoMatch { .. })
+            ),
+            "an off-pattern schema on a bare connection read the shared one"
+        );
+        assert_eq!(dw(&names_for_place(A)).unwrap(), "deep_aaaaaaaaaaaa_dw");
+    }
+
     #[tokio::test]
     async fn a_bare_statement_with_no_scope_is_refused() {
         let _r = warehouse(NoTenant::Logical).await;
@@ -1365,13 +1547,16 @@ mod connection_names {
             c
         };
         let a = cell(A);
-        // Looking up another tenant's pool changes nothing.
-        let names = request_scope(Seed::Tenant(Arc::clone(&a)), async {
-            let _other = for_pool(&mysql(B, tenant(B)));
-            current_names()
+        // Another tenant's pool keeps its own names; bare ones stay the seed's.
+        let (other, names) = request_scope(Seed::Tenant(Arc::clone(&a)), async {
+            (for_pool(&mysql(B, tenant(B))), current_names())
         })
         .await;
+        assert_eq!(dw(&other).unwrap(), "deep_bbbbbbbbbbbb_dw");
         assert_eq!(dw(&names).unwrap(), "deep_aaaaaaaaaaaa_dw");
+        // A schema tenant's seed is its schema, with no pool behind it.
+        let schema = request_scope(Seed::Schema(B.to_owned()), async { current_names() }).await;
+        assert_eq!(dw(&schema).unwrap(), "deep_bbbbbbbbbbbb_dw");
         // The same seed again keeps it; another tenant's refuses both.
         let (same, second) = request_scope(Seed::Tenant(Arc::clone(&a)), async {
             let same = request_scope(Seed::Tenant(Arc::clone(&a)), async { current_names() }).await;
@@ -1404,6 +1589,16 @@ mod connection_names {
             .await
             .unwrap();
         assert_eq!(dw(&names).unwrap(), "deep_aaaaaaaaaaaa_dw");
+    }
+
+    /// The default `"$user", public` on a login with no schema of its own
+    /// is on `public`; a missing tenant schema still falls through.
+    #[test]
+    fn a_missing_user_schema_is_skipped_as_the_server_does() {
+        assert!(path_leads_with("\"$user\", public", "bob", "public"));
+        assert!(path_leads_with("$user, public", "bob", "public"));
+        assert!(path_leads_with("\"$user\", public", "bob", "bob"));
+        assert!(!path_leads_with("\"acme\", public", "bob", "public"));
     }
 
     #[test]

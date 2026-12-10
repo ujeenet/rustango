@@ -769,6 +769,7 @@ impl<DB: TenantDb> TenantPools<DB> {
 
     fn from_registry(registry: crate::sql::Pool, secrets: TenantSecrets) -> Self {
         registry.tag(crate::sql::PoolRole::Registry);
+        crate::sql::schema_alias::note_registry(&registry);
         Self {
             registry,
             config: TenantPoolsConfig::default(),

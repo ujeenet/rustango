@@ -321,6 +321,8 @@ async fn flow() {
         root: MySqlPool::connect(&root).await.unwrap(),
     };
     reset(&env).await;
+    // The server's own databases (and other suites'), left out below.
+    let before = env.databases().await;
     tenant_login(&env).await;
     install("{prefix}_dw");
 
@@ -749,16 +751,9 @@ async fn flow() {
     assert!(dbs.contains(&D1.to_owned()), "{dbs:?}");
 
     // Nothing was made outside `deep_*` and the registry.
-    let system = [
-        "information_schema",
-        "mysql",
-        "performance_schema",
-        "sys",
-        "alias_registry",
-    ];
     for d in env.databases().await {
         assert!(
-            d.starts_with("deep_") || system.contains(&d.as_str()),
+            d.starts_with("deep_") || d == "alias_registry" || before.contains(&d),
             "unexpected database {d}"
         );
     }

@@ -1532,15 +1532,12 @@ pub(crate) fn tag_tenant_database(pool: &Pool) {
     }
 }
 
-fn role_of<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) -> Option<PoolRole> {
-    role_of_options(&pool.connect_options())
-}
-
-fn role_of_options<T>(opts: &std::sync::Arc<T>) -> Option<PoolRole> {
+/// `f` of the role `opts`' pool was tagged with, under the lock: no clone.
+fn with_role_of<T, R>(opts: &std::sync::Arc<T>, f: impl FnOnce(Option<&PoolRole>) -> R) -> R {
     let roles = roles()
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    roles.get(&options_key(opts)).map(|(_, r)| r.clone())
+    f(roles.get(&options_key(opts)).map(|(_, r)| r))
 }
 
 impl Pool {
@@ -1558,14 +1555,20 @@ impl Pool {
     }
 
     /// What this pool serves, when it was tagged.
+    #[cfg(test)]
     pub(crate) fn role(&self) -> Option<PoolRole> {
+        self.with_role(|r| r.cloned())
+    }
+
+    /// `f` of this pool's role, read in place: the per-statement path.
+    pub(crate) fn with_role<R>(&self, f: impl FnOnce(Option<&PoolRole>) -> R) -> R {
         match self {
             #[cfg(feature = "postgres")]
-            Pool::Postgres(p) => role_of(p),
+            Pool::Postgres(p) => with_role_of(&p.connect_options(), f),
             #[cfg(feature = "mysql")]
-            Pool::Mysql(p) => role_of(p),
+            Pool::Mysql(p) => with_role_of(&p.connect_options(), f),
             #[cfg(feature = "sqlite")]
-            Pool::Sqlite(p) => role_of(p),
+            Pool::Sqlite(p) => with_role_of(&p.connect_options(), f),
         }
     }
 }
@@ -1635,10 +1638,10 @@ pub(crate) fn pg_dial_host(o: &sqlx::postgres::PgConnectOptions) -> std::borrow:
 /// The schema `opts`' pool was tagged with, if it is a schema tenant's.
 #[cfg(feature = "postgres")]
 fn schema_scope(opts: &std::sync::Arc<sqlx::postgres::PgConnectOptions>) -> Option<String> {
-    match role_of_options(opts)? {
-        PoolRole::Tenant(TenantPlace::Schema(s)) => Some(s),
+    with_role_of(opts, |r| match r? {
+        PoolRole::Tenant(TenantPlace::Schema(s)) => Some(s.clone()),
         _ => None,
-    }
+    })
 }
 
 #[cfg(test)]
