@@ -22,6 +22,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `#[rustango(schema = "…")]` puts a model on a table in another database (MySQL) or schema (Postgres). `[tenancy.schema_aliases]` makes it a logical name each tenant resolves (`pattern`, `no_tenant`, `map`); `sql::tenant_schema` / `tenant_schema_on` give the physical name for raw SQL, refusals are a typed `SchemaAliasError`, and `migrate::downgrade_plan` prints a rollback without running it. The rule matches whole names, every template uses every capture, it is installed once per process, and one table name takes one schema. Engine v1 only for now.
 - Registry table `rustango_tenant_siblings` records which tenant owns each database (Postgres: schema) a schema-alias rule names, one owner per name and server by unique index. Sibling names are lowercase.
 - MySQL tenants made on a saved server get their sibling databases at create: claimed, created by the admin, granted to the tenant login on that exact name. `TenancyError::SiblingRights` refuses a login that cannot migrate a sibling, at create and before a run.
+- `create-tenant` refuses a tenant whose own or sibling name is shared, the registry's, claimed by another tenant, or (schema mode) another tenant's schema, before anything is made. `purge-tenant` drops only the siblings the tenant claimed, never a shared one, keeps the Postgres guards, and removes the claims with the tenant row.
 
 ### Changed
 
@@ -63,6 +64,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - MySQL: a column retype finds FKs to it from sibling databases, and `truncate_cascade` empties child tables there, instead of failing with 3780 or leaving dangling rows.
+- A server create refuses a sibling that exists already instead of claiming it, grants the sibling to the tenant login's own account only, and its rollback drops only the siblings it made. Sibling rights read as unknown under MySQL `partial_revokes`.
 - A pair from `JwtLifecycle::refresh` or `refresh_with` keeps the login's `iat`, so logout-all and a password change now end a refreshed chain. Before, each refresh stamped a new `iat`, and a refresh token kept working after logout-all.
 - serde_json 1.0.157 or newer is required: older versions have published advisories (RawValue validation, stack overflow on deep input, non-UTF-8 error text).
 - `migrate_embedded_v2` runs the framework's system chain first, as `dbmigrate apply` does, and takes one `embed_migrations!` folder per app; it left framework tables uncreated. It returns an `EmbeddedReport`.

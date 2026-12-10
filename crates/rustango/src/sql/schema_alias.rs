@@ -543,6 +543,7 @@ impl SchemaAliasRule {
 
     /// The names for a tenant whose database (Postgres schema mode: its
     /// schema) is `tenant`.
+    #[cfg(test)]
     pub(crate) fn resolve(&self, tenant: &str) -> SchemaNames {
         self.render(tenant).unwrap_or_else(|| match self.no_tenant {
             NoTenant::Logical => SchemaNames::logical(),

@@ -1585,6 +1585,34 @@ impl CheckedRequest {
         }
     }
 
+    /// Where the new tenant's own and sibling names go, for the collision
+    /// check; `None` on SQLite or for a URL naming no database.
+    fn names(&self, registry: &crate::sql::Pool) -> Option<super::siblings::NewTenant> {
+        use super::siblings::{NewTenant, ServerPlace};
+        let slug = self.request.slug.clone();
+        let mysql = self.backend == BackendKind::MySql;
+        let (place, own, schema_mode) = match &self.source {
+            CheckedSource::Schema => (
+                ServerPlace::of_pool(registry)?,
+                schema_name_for(&self.request)?,
+                true,
+            ),
+            CheckedSource::Url(u) => (
+                ServerPlace::of_url(&u.resolved)?,
+                super::db_identity::url_database(&u.resolved)?,
+                false,
+            ),
+            CheckedSource::Server(s) => (ServerPlace::of_server(s, &slug)?, slug.clone(), false),
+        };
+        Some(NewTenant {
+            slug,
+            place,
+            own,
+            claim_own: mysql || schema_mode,
+            schema_mode,
+        })
+    }
+
     /// Reach the tenant's own database before anything is written. `Ok`
     /// when there is none. Shared by every create path.
     pub(crate) async fn preflight(&self) -> Result<(), TenancyError> {
@@ -1647,11 +1675,15 @@ pub(crate) async fn checked_request(
             "{clash} is already used by another tenant"
         )));
     }
-    Ok(CheckedRequest {
+    let checked = CheckedRequest {
         request: normalized,
         backend,
         source,
-    })
+    };
+    if let Some(new) = checked.names(registry) {
+        super::siblings::check_unique(registry, &new).await?;
+    }
+    Ok(checked)
 }
 
 /// The saved server `name`, refused unless it is active, on `backend`,
@@ -2328,8 +2360,10 @@ fn injected_failure(_: ProvisionStep) -> Result<(), TenancyError> {
 pub(super) struct RolledBack {
     database: crate::sql::DatabaseName,
     login: Option<crate::sql::LoginName>,
-    /// The sibling databases the run created.
-    siblings: Vec<String>,
+    /// The sibling databases the run created and dropped again.
+    siblings_dropped: Vec<String>,
+    /// The ones it created and could not drop.
+    siblings_left: Vec<String>,
     dropped: bool,
     row_removed: bool,
 }
@@ -2341,12 +2375,16 @@ impl RolledBack {
             Some(l) => format!("database `{}` and login `{l}`", self.database),
             None => format!("database `{}`", self.database),
         };
-        if !self.siblings.is_empty() {
+        if !self.siblings_dropped.is_empty() {
             what.push_str(&format!(
                 " (with siblings `{}`)",
-                self.siblings.join("`, `")
+                self.siblings_dropped.join("`, `")
             ));
         }
+        let what = match self.siblings_left.as_slice() {
+            [] => what,
+            left => format!("{what} (siblings `{}` remain)", left.join("`, `")),
+        };
         match (self.dropped, self.row_removed) {
             (true, true) => format!("the new {what} were dropped and the tenant removed"),
             (true, false) => format!(
@@ -2879,12 +2917,8 @@ impl ServerDatabase {
         let mut undone = RolledBack {
             database: self.created.database.clone(),
             login: self.created.login.as_ref().map(|l| l.name().clone()),
-            siblings: self
-                .siblings
-                .created
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
+            siblings_dropped: Vec::new(),
+            siblings_left: Vec::new(),
             dropped: false,
             row_removed: false,
         };
@@ -2892,12 +2926,19 @@ impl ServerDatabase {
             // Its pool holds sessions in the database about to go.
             pools.close_tenant(&org.slug).await;
         }
+        // Only what this run made: a sibling that was there stays.
+        let created = &self.siblings.created;
         let siblings = match self.admin.server_pool() {
-            Some(pool) if !undone.siblings.is_empty() => {
-                super::siblings::drop_all(pool, &undone.siblings).await
+            Some(pool) if !created.is_empty() => {
+                super::siblings::drop_all(pool, created, &mut undone.siblings_dropped).await
             }
             _ => Ok(()),
         };
+        undone.siblings_left = created
+            .iter()
+            .map(ToString::to_string)
+            .filter(|s| !undone.siblings_dropped.contains(s))
+            .collect();
         let dropped = match siblings {
             Ok(()) => self.admin.roll_back(self.created).await.map_err(Into::into),
             Err(e) => Err(e),
