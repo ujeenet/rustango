@@ -29,7 +29,7 @@ async fn login_issues_a_pair_and_the_token_types_are_distinct() {
         .await
         .expect("access verifies");
     assert_eq!(claims.sub, 42);
-    assert_eq!(claims.typ, "access");
+    assert_eq!(claims.typ, rustango::tenancy::jwt_lifecycle::TokenType::Access);
 
     // An access token is rejected where a refresh is required, and vice versa —
     // so a stolen short-lived access token can't be used to mint new ones.

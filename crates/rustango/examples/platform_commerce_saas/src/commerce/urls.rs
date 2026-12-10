@@ -219,7 +219,7 @@ fn account() -> Router<AppState> {
         .route(
             "/api/v1/account",
             get(|CurrentUser(u): CurrentUser| async move {
-                Json(serde_json::json!({ "user": u.map(|u| u.username) }))
+                Json(serde_json::json!({ "user": u.map(|u| u.username().to_owned()) }))
             }),
         )
         .require_auth(backends)
