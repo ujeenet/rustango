@@ -239,7 +239,7 @@ pub(crate) use executor::bind_pg;
 pub(crate) use executor::bind_sqlite;
 /// Raw runners for a statement already checked when it was built.
 pub(crate) use executor::{raw_execute_stmt_tx, raw_query_stmt};
-pub use foreign_key::ForeignKey;
+pub use foreign_key::{ForeignKey, __FkField};
 pub use m2m::{GenericM2MManager, M2MManager};
 pub use mysql::MySql;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]

@@ -1291,7 +1291,7 @@ let comments = Comment::objects()
     .fetch(&pool).await?;
 ```
 
-`select_related` resolves FK fields at compile-of-queryset time. The `ForeignKey<T>` field on the parent goes from `Unloaded(pk)` to `Loaded { pk, value }`.
+`select_related` resolves FK fields at compile-of-queryset time. The `ForeignKey<T>` field on each row comes back loaded: `value()` returns the parent.
 
 For reverse FKs (parent.children), use the macro-generated `_set` method:
 
@@ -1307,7 +1307,7 @@ For a list of parents, `fetch_with_prefetch_related` loads a many-to-many (`m2m(
 
 - The parent keys go in one `IN` list, bound as one value: a PostgreSQL array, a JSON array on MySQL and SQLite. Keys no such list holds (dates, decimals, SQLite UUIDs) bind one each and split into batches past the bind limit (65,535 on MySQL, 32,766 on SQLite).
 - A many-to-many joins its through table, so a tag shared by many posts comes back once under each post. Integer, `String` and `Uuid` keys all work.
-- A reverse FK keys on the relation's `self_pk_column`, so children pointing at a unique column (`ForeignKey<Shop, String>` with `on = "code"`) group correctly.
+- A reverse FK keys on the relation's `self_pk_column`, so children pointing at a unique column (`ForeignKey<Shop, String, rustango::col!(Shop::code)>`) group correctly.
 - An unknown name is `QueryError::UnknownField`; asking for the wrong child model is `ExecError::PrefetchTargetMismatch`.
 
 To prefetch by FK field instead of relation name, pass the child's typed FK column, which must point at the parent model: `fetch_with_prefetch(Author::objects(), Post::author, &pool)`, or its name, `"author"`.
@@ -1800,25 +1800,26 @@ let count = rows.first().map(|r| r.0).unwrap_or(0);
 
 ## Lazy FK loading
 
-A foreign key starts out holding just the related id (`Unloaded`), and you fetch the full related row only when you ask for it. `match` on the `ForeignKey` to handle both states, or call `.get(&pool)` to load it on demand. For a whole batch, use `select_related` (above) to preload them in one query and skip the per-row fetch.
+A foreign key starts out holding just the related key, and you fetch the full related row only when you ask for it. `key()` is always there; `value()` is `Some` once the row is loaded. Call `.get(&pool)` to load it on demand. For a whole batch, use `select_related` (above) to preload them in one query and skip the per-row fetch.
 
 ```rust
-use rustango::sql::ForeignKey;
-
 let mut comment = Comment::objects().find_or_fail(1, &pool).await?;
 
-// FK starts Unloaded — just the PK. `Loaded` is a struct variant
-// `{ pk, value }`; `value` is a `Box<Post>`.
-match &comment.post {
-    ForeignKey::Unloaded(pk) => println!("post id = {pk}"),
-    ForeignKey::Loaded { pk, value } => println!("post = {}", value.title),
+// A fetched FK holds just the key; `value()` is `Some` once loaded.
+match comment.post.value() {
+    Some(post) => println!("post = {}", post.title),
+    None => println!("post id = {}", comment.post.key()),
 }
 
 // Force-load
-let post = comment.post.get(&pool).await?;     // fetches if Unloaded
+let post = comment.post.get(&pool).await?;     // fetches if not loaded yet
 ```
 
-`get` takes the multi-backend `&Pool`, and `get_on(executor)` takes a connection or transaction.
+`get` takes the multi-backend `&Pool`, and `get_on(executor)` takes a connection or transaction. `ForeignKey::new(key)` (or `key.into()`) builds an unloaded reference; `ForeignKey::from_parent(row)` a loaded one, keyed by the row (an unsaved row is an error).
+
+Two foreign keys are equal when their keys are equal, loaded or not; `Hash` uses the key too.
+
+A foreign key to a unique column that is not the primary key names that column in its type. Use the Rust field name: `ForeignKey<Country, String, rustango::col!(Country::code)>`. The key type must be the column's type (`i32` for an `i32` key); anything else is a compile error at the model.
 
 Use `select_related("author")` on the queryset to pre-load a batch.
 

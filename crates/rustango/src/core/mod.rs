@@ -32,9 +32,10 @@ pub use case::{case, value, CaseBuilder};
 #[doc(hidden)]
 pub use column::OrderKey;
 pub use column::{
-    Column, ColumnOf, ColumnRef, ForeignKeyOf, ForeignKeyValue, IntoModelExpr, IntoOrderBy,
-    IntoWindowOrder, ModelExpr, RelatedField, TypedAssignment, TypedExpr, TypedFieldList,
-    TypedFilter, TypedNullsOrder, TypedOrder,
+    Column, ColumnOf, ColumnRef, FkTarget, ForeignKeyOf, ForeignKeyValue, IntoModelExpr,
+    IntoOrderBy, IntoWindowOrder, ModelExpr, Pk, RelatedField, TypedAssignment, TypedExpr,
+    TypedFieldList, TypedFilter, TypedNullsOrder, TypedOrder, __ColumnGet, __FieldCol,
+    __FieldKey, __PkKey,
 };
 pub use error::{BoundedDmlReason, QueryError};
 pub use expr::{BinOp, CaseBranch, Expr, JsonPathStep, ScalarFn, VectorMetric, F};

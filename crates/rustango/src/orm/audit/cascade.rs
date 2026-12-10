@@ -647,7 +647,7 @@ mod tx_source_tests {
         Shelf { id: 1 }.insert(pool).await.unwrap();
         let mut book = Book {
             id: 1,
-            shelf: crate::sql::ForeignKey::unloaded(1_i64),
+            shelf: crate::sql::ForeignKey::new(1_i64),
             title: "b".into(),
         };
         book.insert(pool).await.unwrap();

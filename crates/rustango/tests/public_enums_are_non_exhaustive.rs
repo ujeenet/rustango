@@ -18,8 +18,8 @@ const CLOSED: &[(&str, &str)] = &[
         "two-state value wrapper users and the derive match on",
     ),
     (
-        "src/sql/foreign_key.rs:ForeignKey",
-        "value wrapper the derive and users match on",
+        "src/core/column.rs:Pk",
+        "uninhabited marker type",
     ),
     (
         "src/orm/casts/encrypted.rs:EncryptedString",

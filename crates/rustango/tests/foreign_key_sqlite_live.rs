@@ -5,7 +5,7 @@
 //!
 //! Setup: two models (`Author`, `Post`) where `Post.author` is a
 //! `ForeignKey<Author>`. Insert one Author, then a Post with an
-//! `Unloaded` FK pointing at the Author's PK. Call `get` and
+//! unloaded FK pointing at the Author's PK. Call `get` and
 //! assert the parent row is materialized + cached.
 
 #![cfg(feature = "sqlite")]
@@ -81,11 +81,11 @@ async fn foreign_key_get_pool_resolves_parent_on_sqlite() {
     let mut post = Post {
         id: Auto::default(),
         title: "On the Analytical Engine".to_owned(),
-        author: ForeignKey::unloaded(author_id),
+        author: ForeignKey::new(author_id),
     };
     post.insert(&pool).await.expect("insert post");
 
-    // FK starts Unloaded.
+    // FK starts unloaded.
     assert!(!post.author.is_loaded());
 
     // get_pool resolves + caches.
@@ -108,7 +108,7 @@ async fn foreign_key_get_pool_errors_on_missing_target() {
     let mut post = Post {
         id: Auto::default(),
         title: "Orphan".to_owned(),
-        author: ForeignKey::unloaded(9999),
+        author: ForeignKey::new(9999),
     };
     post.insert(&pool).await.expect("insert orphan post");
 

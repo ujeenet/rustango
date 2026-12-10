@@ -102,7 +102,7 @@ async fn seed(pool: &Pool) -> (i64, i64) {
         let mut a = Article {
             id: Auto::default(),
             title: title.into(),
-            author: ForeignKey::unloaded(fk),
+            author: ForeignKey::new(fk),
         };
         a.save(pool).await.unwrap();
     }
@@ -114,7 +114,7 @@ async fn seed(pool: &Pool) -> (i64, i64) {
         let mut c = Comment {
             id: Auto::default(),
             body: body.into(),
-            author: ForeignKey::unloaded(fk),
+            author: ForeignKey::new(fk),
         };
         c.save(pool).await.unwrap();
     }

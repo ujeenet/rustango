@@ -170,8 +170,8 @@ async fn uuid_fk_loads_through_select_related(pool: &Pool) {
     seed_tokens(pool).await;
     let mut grant = Grant {
         id: Auto::default(),
-        token: ForeignKey::unloaded(ID),
-        backup: Some(ForeignKey::unloaded(PARENT)),
+        token: ForeignKey::new(ID),
+        backup: Some(ForeignKey::new(PARENT)),
     };
     grant.insert(pool).await.expect("insert grant");
     let rows: Vec<Grant> = Grant::objects()
@@ -179,8 +179,8 @@ async fn uuid_fk_loads_through_select_related(pool: &Pool) {
         .fetch(pool)
         .await
         .expect("fetch grants");
-    assert_eq!(rows[0].token.pk(), ID);
-    assert_eq!(rows[0].backup.as_ref().map(ForeignKey::pk), Some(PARENT));
+    assert_eq!(*rows[0].token.key(), ID);
+    assert_eq!(rows[0].backup.as_ref().map(|fk| *fk.key()), Some(PARENT));
     let token = rows[0].token.value().expect("token loaded");
     assert_eq!(token.parent, Some(PARENT), "{}", pool.dialect().name());
 }

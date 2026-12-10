@@ -39,8 +39,7 @@ pub struct Country {
 pub struct City {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(on = "num")]
-    pub country: ForeignKey<Country>,
+    pub country: ForeignKey<Country, i64, rustango::col!(Country::num)>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -191,7 +190,7 @@ async fn fk_targets_a_renamed_pk_column(pool: &Pool) {
     .expect("acct");
     Txn {
         id: 1,
-        acct: ForeignKey::unloaded(7),
+        acct: ForeignKey::new(7),
     }
     .insert(pool)
     .await
@@ -211,7 +210,7 @@ async fn seed_city(pool: &Pool) {
         .expect("country");
     City {
         id: 1,
-        country: ForeignKey::unloaded(100),
+        country: ForeignKey::new(100),
     }
     .insert(pool)
     .await
@@ -228,7 +227,7 @@ async fn select_related_keeps_the_fk_key(pool: &Pool) {
         .expect("fetch");
     let fk = &rows[0].country;
     assert_eq!(fk.value().map(|c| c.id), Some(1));
-    assert_eq!(fk.pk(), 100, "the FK still holds the referenced key");
+    assert_eq!(*fk.key(), 100, "the FK still holds the referenced key");
 }
 
 /// The reverse helper matches children on the `on` column, not the parent's PK.
@@ -276,7 +275,7 @@ async fn seed_long(pool: &Pool) {
     .expect("parent");
     LongChild {
         id: 1,
-        a_rather_long_foreign_key_field_name_here: ForeignKey::unloaded(1),
+        a_rather_long_foreign_key_field_name_here: ForeignKey::new(1),
     }
     .insert(pool)
     .await

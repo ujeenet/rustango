@@ -12,7 +12,7 @@
 //! either calls `.get(&pool).await?` or `.select_related("...")` on
 //! the parent first.
 //!
-//! No DB needed for this chapter — uses `ForeignKey::loaded(pk, value)`
+//! No DB needed for this chapter — uses `ForeignKey::from_parent(value)`
 //! to inject the parent directly.
 //!
 //! NOTE on the local `Author` definition: the `Model` derive emits
@@ -99,7 +99,7 @@ fn nested_serializer_pulls_parent_via_value_when_loaded() {
     let comment = Comment {
         id: Auto::Set(1),
         body: "first comment".into(),
-        author: ForeignKey::loaded(7, parent.clone()),
+        author: ForeignKey::from_parent(parent.clone()).expect("saved parent"),
     };
 
     let s = CommentSerializer::from_model(&comment);
@@ -121,7 +121,7 @@ fn nested_serializer_falls_back_when_fk_unloaded_by_default() {
     let comment = Comment {
         id: Auto::Set(1),
         body: "no-prefetch".into(),
-        author: ForeignKey::unloaded(7),
+        author: ForeignKey::new(7),
     };
     let s = CommentSerializer::from_model(&comment);
     // No panic. Author is the Default value.
@@ -140,7 +140,7 @@ fn nested_strict_serializer_panics_when_fk_unloaded() {
     let comment = Comment {
         id: Auto::Set(1),
         body: "bad".into(),
-        author: ForeignKey::unloaded(7),
+        author: ForeignKey::new(7),
     };
     let _ = CommentSerializerStrict::from_model(&comment);
 }
@@ -152,7 +152,7 @@ fn nested_strict_works_when_fk_loaded() {
     let comment = Comment {
         id: Auto::Set(1),
         body: "loaded ok".into(),
-        author: ForeignKey::loaded(7, parent),
+        author: ForeignKey::from_parent(parent).expect("saved parent"),
     };
     let s = CommentSerializerStrict::from_model(&comment);
     assert_eq!(s.author.name, "ada");

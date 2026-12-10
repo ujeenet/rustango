@@ -69,7 +69,7 @@ fn nested_and_slug_read_a_loaded_nullable_relation() {
         id: Auto::Set(7),
         name: "ada".into(),
     };
-    let s = NoteSerializer::from_model(&note(Some(ForeignKey::loaded(7, ada))));
+    let s = NoteSerializer::from_model(&note(Some(ForeignKey::from_parent(ada).expect("saved parent"))));
     assert_eq!(s.author.unwrap().name, "ada");
     assert_eq!(s.author_name.as_deref(), Some("ada"));
 }
@@ -83,7 +83,7 @@ fn nested_and_slug_are_null_on_a_null_relation() {
 
 #[test]
 fn nested_and_slug_default_on_unloaded() {
-    let s = NoteSerializer::from_model(&note(Some(ForeignKey::unloaded(7))));
+    let s = NoteSerializer::from_model(&note(Some(ForeignKey::new(7))));
     assert_eq!(s.author.unwrap().name, "");
     assert_eq!(s.author_name.as_deref(), Some(""));
 }
@@ -94,7 +94,7 @@ fn strict_nested_renders_a_null_row_in_a_list_as_null() {
         id: Auto::Set(7),
         name: "ada".into(),
     };
-    let rows = [note(Some(ForeignKey::loaded(7, ada))), note(None)];
+    let rows = [note(Some(ForeignKey::from_parent(ada).expect("saved parent"))), note(None)];
     let v = StrictNoteSerializer::many_to_value(&rows);
     assert_eq!(v[0]["author"]["name"], "ada");
     assert_eq!(v[1]["author"], serde_json::Value::Null);
@@ -103,7 +103,7 @@ fn strict_nested_renders_a_null_row_in_a_list_as_null() {
 #[test]
 #[should_panic(expected = "requires `model.author` to be loaded")]
 fn strict_nested_panics_on_an_unloaded_relation() {
-    let _ = StrictNoteSerializer::from_model(&note(Some(ForeignKey::unloaded(7))));
+    let _ = StrictNoteSerializer::from_model(&note(Some(ForeignKey::new(7))));
 }
 
 #[derive(Form, Debug, PartialEq)]

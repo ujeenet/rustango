@@ -435,7 +435,7 @@ mod advanced_attrs {
         let comment = V044Comment {
             id: Auto::Set(1),
             body: "hi".into(),
-            author: ForeignKey::loaded(7, parent),
+            author: ForeignKey::from_parent(parent).expect("saved parent"),
         };
         let s = CommentSerializer::from_model(&comment);
         assert_eq!(s.body, "hi");
@@ -450,7 +450,7 @@ mod advanced_attrs {
         let comment = V044Comment {
             id: Auto::Set(1),
             body: "hi".into(),
-            author: ForeignKey::unloaded(7),
+            author: ForeignKey::new(7),
         };
         let s = CommentSerializer::from_model(&comment);
         assert_eq!(s.body, "hi");
@@ -491,12 +491,12 @@ mod advanced_attrs {
             V044Comment {
                 id: Auto::Set(1),
                 body: "first".into(),
-                author: ForeignKey::unloaded(1),
+                author: ForeignKey::new(1),
             },
             V044Comment {
                 id: Auto::Set(2),
                 body: "second".into(),
-                author: ForeignKey::unloaded(1),
+                author: ForeignKey::new(1),
             },
         ];
         s.set_recent_comments(&comments);
@@ -523,7 +523,7 @@ mod advanced_attrs {
         let c = V044Comment {
             id: Auto::Set(1),
             body: "hi".into(),
-            author: ForeignKey::loaded(7, parent),
+            author: ForeignKey::from_parent(parent).expect("saved parent"),
         };
         let s = CommentWithAuthorSlug::from_model(&c);
         assert_eq!(s.body, "hi");
@@ -535,7 +535,7 @@ mod advanced_attrs {
         let c = V044Comment {
             id: Auto::Set(1),
             body: "hi".into(),
-            author: ForeignKey::unloaded(7),
+            author: ForeignKey::new(7),
         };
         let s = CommentWithAuthorSlug::from_model(&c);
         assert_eq!(s.author_name, "");

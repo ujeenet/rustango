@@ -362,9 +362,13 @@ pub enum ExecError {
     },
 
     /// A write keyed on the primary key of a row never saved (#2467).
-    #[error("{}", super::auto::UnsavedRow { table: *table })]
+    #[error("{}", super::auto::UnsavedRow { table: *table, column: *column })]
     #[non_exhaustive]
-    UnsavedRow { table: &'static str },
+    UnsavedRow {
+        table: &'static str,
+        /// The key column read, `""` for the primary key.
+        column: &'static str,
+    },
 
     /// A pool query inside a migration data step: a step writes only
     /// through its own unit, never through the app's pools.
@@ -420,16 +424,6 @@ pub enum ExecError {
         /// `ForeignKey<T, K>` shapes — `K`'s `Into<SqlValue>` lowering
         /// drives the rendering in `ForeignKey::get_on`.
         pk: String,
-    },
-
-    /// FKs to one model name different `on` columns, so a bare key cannot
-    /// say which one it holds.
-    #[error("foreign keys to `{table}` name different `on` columns ({columns}); the key cannot say which it holds")]
-    #[non_exhaustive]
-    AmbiguousForeignKeyTarget {
-        table: &'static str,
-        /// Comma-separated candidate columns.
-        columns: String,
     },
 
     /// Prefetch needs the parent column a child FK points at (`on`), and
@@ -507,7 +501,10 @@ impl From<super::schema_alias::SchemaAliasError> for ExecError {
 
 impl From<super::auto::UnsavedRow> for ExecError {
     fn from(e: super::auto::UnsavedRow) -> Self {
-        Self::UnsavedRow { table: e.table }
+        Self::UnsavedRow {
+            table: e.table,
+            column: e.column,
+        }
     }
 }
 

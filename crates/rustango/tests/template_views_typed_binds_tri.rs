@@ -50,8 +50,8 @@ pub struct Tag {
 pub struct Pin {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(max_length = 64, on = "code")]
-    pub tag: ForeignKey<Tag, String>,
+    #[rustango(max_length = 64)]
+    pub tag: ForeignKey<Tag, String, rustango::col!(Tag::code)>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -513,7 +513,7 @@ async fn fk_display_binds_the_target_pk_type(pool: &Pool) {
     tag.insert(pool).await.expect("tag");
     let mut pin = Pin {
         id: Auto::Unset,
-        tag: ForeignKey::unloaded(UUID_A.to_owned()),
+        tag: ForeignKey::new(UUID_A.to_owned()),
     };
     pin.insert(pool).await.expect("pin");
     let (status, body) = send(pool, Method::GET, "/pins", "").await;

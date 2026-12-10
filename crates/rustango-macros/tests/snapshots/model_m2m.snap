@@ -3294,6 +3294,17 @@ pub mod __rustango_cols_Post {
         const COLUMN: &'static str = "id";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
+    impl ::rustango::__rt::core::__ColumnGet for id_col {
+        fn __get(model: &super::Post) -> &Auto<i64> {
+            &model.id
+        }
+    }
+}
+impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Post {
+    type Col = __rustango_cols_Post::id_col;
+}
+impl ::rustango::__rt::core::__PkKey for Post {
+    type Col = __rustango_cols_Post::id_col;
 }
 impl Post {
     pub fn tags_m2m(&self) -> ::rustango::__rt::sql::M2MManager {

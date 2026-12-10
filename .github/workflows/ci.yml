@@ -1733,6 +1733,7 @@ jobs:
           binary(=orm_relations_tri) |
           binary(=prefetch_related_tri) |
           binary(=orm_relation_edges_tri) |
+          binary(=fk_target_column_tri) |
           binary(=orm_query_edges_tri) |
           binary(=orm_query_shapes_tri) |
           binary(=orm_flavours_tri) |

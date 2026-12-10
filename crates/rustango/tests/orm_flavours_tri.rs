@@ -78,7 +78,7 @@ async fn seed(pool: &Pool) -> [i64; 2] {
     for (a, category, views, likes, score) in rows {
         let mut p = Post {
             id: Auto::Unset,
-            author: ForeignKey::unloaded(ids[a]),
+            author: ForeignKey::new(ids[a]),
             category,
             views,
             likes,

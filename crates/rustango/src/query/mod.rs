@@ -1010,14 +1010,14 @@ impl<T: Model> QuerySet<T> {
     /// same query. Pass the typed column (`Post::author`; only a
     /// `ForeignKey` column compiles) or the field path on `T`
     /// (`"author"`, `"author__country"`). `fetch_on` then returns rows
-    /// whose `ForeignKey<Parent>` is already `Loaded`, from a single
+    /// whose `ForeignKey<Parent>` is already loaded, from a single
     /// query, with no N+1.
     ///
     /// ```ignore
     /// let posts: Vec<Post> = Post::objects()
     ///     .select_related(Post::author)
     ///     .fetch_on(conn).await?;
-    /// // post.author is ForeignKey::Loaded { pk, value }
+    /// // post.author.value() is Some(author)
     /// ```
     ///
     /// Calls compose: each adds another `LEFT JOIN` to the same SELECT.

@@ -143,7 +143,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             p.id.get().copied().unwrap(),
             p.title,
             p.views,
-            p.author_id.pk(),
+            *p.author_id.key(),
         );
     }
 
