@@ -470,7 +470,7 @@ above; this is the complete list, including advanced/PostgreSQL-specific ones.
 | `fk_composite(...)` / `generic_fk(...)` | spec | composite FK / generic (content-type) FK |
 | `m2m(...)` / `generic_m2m(...)` | spec | many-to-many / generic many-to-many relation |
 | `managed` | `true` / `false` | `false` = the table is yours; migrations skip it |
-| `schema` | `"other_db"` | the table is in another database (MySQL) or schema on the same server; queries name it `other_db.table`. Needs `managed = false`; see [Tables in another database](#tables-in-another-database) |
+| `schema` | `"other_db"` | the table is in another database (MySQL) or schema on the same server; queries name it `other_db.table`. With `[tenancy.schema_aliases]` it is a logical name each tenant resolves; see [Tables in another database](#tables-in-another-database) |
 | `view` | flag | the model reads a database view |
 | `permissions` | flag / `true` / `false` | opt in to (or out of) the generated permissions |
 | `extra_permissions` | `"codename:Label, …"` | extra permission codenames |
@@ -501,18 +501,68 @@ permissions work on it like on any other model. Columns keep the bare
 under its own name. Postgres reads `schema` as a schema and SQLite as an
 attached database, with the same SQL.
 
+Without a rule the name is fixed: every tenant reads the same
+`entity_config`. That suits deployments where each tenant's server has
+the same database names.
+
+#### Per-tenant names: `[tenancy.schema_aliases]`
+
+When each tenant has its own siblings (`deep_<hex>_web` next to
+`deep_<hex>_dw`), make `schema` a logical name and give the rule that
+turns a tenant's database name into the physical one:
+
+```toml
+[tenancy.schema_aliases]
+pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+on_no_match = "error"          # or "logical"
+[tenancy.schema_aliases.map]
+data_warehouse = "{prefix}_dw"
+```
+
+```rust
+#[derive(Model)]
+#[rustango(table = "facts", schema = "data_warehouse")]   // managed: migrations create it
+pub struct Fact { /* … */ }
+```
+
+The rule is matched against the database the query's connection is in
+(Postgres schema mode: the tenant's schema). Tenant `deep_0123456789ab_web`
+reads `deep_0123456789ab_dw`.`facts`; another tenant reads its own. Querysets,
+`select_related`, relation filters, inserts, updates, deletes, bulk writes,
+ViewSets, the admin and permissions all resolve it, and so do transactions
+and connections taken from a tenant pool, `with_tenant` / `for_each_tenant`,
+jobs and the scheduler (the job context carries the tenant). Names are
+resolved once per database name and cached.
+
+- `on_no_match`: a database the pattern does not match (the registry, a
+  tool's own pool) gets an error on any aliased query with `"error"`, the
+  logical name with `"logical"`. Boot refuses a registry whose database
+  name matches the pattern.
+- Checked at startup (`Cli::with_settings`, or `install_schema_aliases`
+  in code): the pattern compiles, every `{name}` is a named capture, the
+  templates and logical names are identifiers, and every logical name a
+  model uses is in the map. Rendered names are checked per tenant.
+- With no `[tenancy.schema_aliases]` nothing changes: `schema` is the
+  literal name.
+- Raw SQL: `rustango::sql::tenant_schema(&pool, "data_warehouse")` gives
+  the physical name for a pool, transaction, `PoolConn`, `Tenant`,
+  `TenantScope` or `SchemaNames`; `tenant_schema(&CurrentTask, …)` reads the
+  task's tenant; `tenant_schema_on(&mut conn, …)` asks the connection.
+- **Managed tables** need the rule: migrations create, alter and drop
+  them in the physical database (see [migrations](migrations.md#tables-in-another-database)).
+  Without a rule, a managed model with `schema` is refused when migrations
+  run; mark it `managed = false` instead.
+- **SQLite** is not supported with a rule: an aliased query fails with a
+  clear error.
+
 Limits:
 
-- **Unmanaged only.** Migrations neither create nor diff a table outside
-  the connection's database, so `schema` without `managed = false` does
-  not compile.
-- **Fixed, not per tenant.** The name is the same for every tenant. It
-  suits deployments where each tenant's server has the same database
-  names; it is not a way to route tenants.
 - **No `truncate`.** `Model::truncate` and `truncate_cascade` return
   `ExecError::QualifiedTableUnsupported` instead of emptying a
-  same-named table in the connection's database.
-- The connection's login needs rights on the other database.
+  same-named table in the connection's database. This stays with a rule.
+- M2M junction tables live in the tenant's own database.
+- The connection's login needs rights on the other database (MySQL:
+  for example `GRANT ALL ON `deep\_%`.*`).
 
 ### Field-level (on a field)
 
