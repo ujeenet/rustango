@@ -16,14 +16,14 @@ use crate::sql::{Pool, SchemaNames};
 /// Where one database run puts aliased tables: the run's names and the
 /// connection's own database (Postgres: schema).
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)] // called by the migration runners once they prepare siblings
 pub(crate) struct Placement {
     names: SchemaNames,
     own: Own,
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)] // called by the migration runners once they prepare siblings
 enum Own {
     /// The tenant the names were resolved for: its database, or its schema
     /// in schema mode. Never stored twice.
@@ -33,7 +33,7 @@ enum Own {
     Read(String),
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)] // called by the migration runners once they prepare siblings
 impl Placement {
     /// The one constructor, from the pool the run uses: names from its
     /// tenant tag, so the run and its queries agree; the own name read once
@@ -89,7 +89,7 @@ impl Placement {
 /// Whether `pool`'s tenant name is where its tables live: a MySQL
 /// database or a Postgres schema. A Postgres database tenant's tables are
 /// in a schema of that database.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)] // called by the migration runners once they prepare siblings
 fn tenant_is_own(pool: &Pool) -> bool {
     use crate::sql::TenantPlace;
     match pool.role() {

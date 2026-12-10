@@ -1760,9 +1760,11 @@ pub(crate) mod test_rule {
 mod connection_names {
     use super::test_rule::warehouse;
     use super::*;
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
     use crate::sql::{PoolRole, TenantPlace};
 
     const A: &str = "deep_aaaaaaaaaaaa_web";
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
     const B: &str = "deep_bbbbbbbbbbbb_web";
 
     fn dw(n: &SchemaNames) -> Result<&str, SchemaAliasError> {

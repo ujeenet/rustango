@@ -261,10 +261,10 @@ pub(crate) fn separate(org: &Org) -> bool {
 /// logical name under `no_tenant = "logical"`, and the schemas (MySQL: the
 /// database) the registry reads.
 #[derive(Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)] // called by the migration runners once they prepare siblings
 pub(crate) struct Taken(BTreeMap<String, &'static str>);
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)] // called by the migration runners once they prepare siblings
 impl Taken {
     /// # Errors
     /// Driver errors reading the registry's schemas.
@@ -435,7 +435,7 @@ async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyE
 /// [`SchemaAliasError::RuleChanged`], [`SchemaAliasError::Collision`]
 /// (a taken name, another tenant's claim or schema), a sibling name the
 /// rule renders badly, driver errors.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)] // called by the migration runners once they prepare siblings
 pub(crate) async fn prepare(
     registry: &Pool,
     org: &Org,
@@ -508,7 +508,7 @@ pub(crate) async fn prepare(
 /// # Errors
 /// [`SchemaAliasError::Collision`], [`SchemaAliasError::RuleChanged`],
 /// driver errors.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)] // called by the migration runners once they prepare siblings
 pub(crate) async fn backfill<DB: TenantDb>(
     pools: &TenantPools<DB>,
     taken: &Taken,
