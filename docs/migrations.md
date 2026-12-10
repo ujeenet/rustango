@@ -207,8 +207,8 @@ tenant; the runner resolves it for the database it migrates.
   touches an aliased table, the runner runs `CREATE DATABASE IF NOT EXISTS`
   with the tenant database's charset and collation (Postgres:
   `CREATE SCHEMA IF NOT EXISTS`), outside any transaction, with the
-  migrating login. `create-tenant` checks that login may create them and
-  says which it may not.
+  migrating login. `create-tenant` checks that login may create and
+  migrate them and says which it may not.
 - **DDL is qualified** with the physical names: `CREATE TABLE`, `ALTER`,
   indexes, `DROP`, and FKs both ways. On MySQL an FK from a sibling table
   names its parent in the tenant database, since MySQL would otherwise look

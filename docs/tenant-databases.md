@@ -350,13 +350,17 @@ point the saved server at the new host with `edit-db-server`.
   `add-db-server`, `test-db-server` and the console warn, and creating a
   tenant fails when the new login signs in. MariaDB is not affected.
 - Dual passwords need MySQL 8.0.14+; MariaDB rotates without them.
-- With `[tenancy.schema_aliases]` tenant migrations create the sibling
-  databases with the tenant's own login, so it needs `CREATE` on them,
-  for example `GRANT ALL ON `deep\_%`.* TO 'tenant'@'%'`. `create-tenant`
-  with `--database-url` checks this first and names the siblings it may not
-  create (a right held only through a role is not read). A saved server's
-  provisioning does not create siblings or grant on them: its database names
-  use hyphens, which a sibling name may not.
+- With `[tenancy.schema_aliases]` tenant migrations create and migrate the
+  sibling databases with the tenant's own login, so it needs `SELECT`,
+  `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` and
+  `REFERENCES` on each, for example `GRANT ALL ON `deep\_%`.* TO 'tenant'@'%'`.
+  `create-tenant` with `--database-url` checks this first and prints the
+  `GRANT` for each sibling it may not use (a right held only through a role
+  is not read). On a saved server, `create-tenant` claims and creates the
+  siblings with the admin login and grants the new login those rights on
+  each exact name (`_` escaped, so `deep_a_dw` never covers `deepxa_dw`).
+  A hyphenated slug the rule matches is refused: a sibling name holds
+  only lowercase letters, digits and `_`.
 
 ## Local development with Docker
 

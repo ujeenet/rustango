@@ -2817,7 +2817,15 @@ impl ServerDatabase {
         let Some(login) = &self.created.login else {
             return Ok(());
         };
-        if crate::sql::schema_alias::schema_alias_rule().is_none() || !siblings::separate(org) {
+        // Postgres: the tenant login creates its own schemas when it migrates.
+        let mysql = self
+            .admin
+            .server_pool()
+            .is_some_and(|p| p.dialect().kind() == crate::sql::DialectKind::Mysql);
+        if !mysql
+            || crate::sql::schema_alias::schema_alias_rule().is_none()
+            || !siblings::separate(org)
+        {
             return Ok(());
         }
         let Some(pool) = self.admin.connect_to(&self.created.database).await? else {
