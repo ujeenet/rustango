@@ -234,6 +234,13 @@ async fn schema_tenants_stay_apart() {
     let t1 = target(&f.pools(), &f.org("t1").await, &f.db.url)
         .await
         .unwrap();
+    // The step pool is the tenant's, so its schema aliases name `s_t1`.
+    assert_eq!(
+        t1.pool().await.role(),
+        Some(crate::sql::PoolRole::Tenant(
+            crate::sql::TenantPlace::Schema("s_t1".into())
+        ))
+    );
     // The tenant's path is its schema alone: a registry table, named bare,
     // fails loudly instead of falling through to `public` (decision 1).
     let orgs = {
@@ -693,6 +700,24 @@ async fn db_mode_tenants_stay_apart<DB: TenantDb>(
         .unwrap()
         .remove(0);
     let t0 = target(&pools, &d0, &registry_url).await.unwrap();
+    // Each step pool is the tenant's; SQLite has no schema aliases to name.
+    let step = t0.pool().await;
+    let want = (kind != crate::core::tenant::BackendKind::Sqlite).then(|| {
+        let db = tenants[0]
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .split('?')
+            .next()
+            .unwrap();
+        crate::sql::PoolRole::Tenant(crate::sql::TenantPlace::Database(db.to_owned()))
+    });
+    assert_eq!(step.role(), want);
+    step.close().await;
+    assert_eq!(
+        pools.registry_pool().role(),
+        Some(crate::sql::PoolRole::Registry)
+    );
     let back = super::tenant_opts(&t0);
     assert_eq!(
         run::downgrade(&t0.pool().await, &dir, 1, &back)

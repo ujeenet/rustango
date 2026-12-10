@@ -246,6 +246,36 @@ mod rules {
         assert!(read("guess").is_err());
     }
 
+    /// An `IN` list's bind room is the same under any names, so the
+    /// generated `find_many` / `where_in` / `destroy` split keys with no
+    /// tenant scope around them.
+    #[tokio::test]
+    async fn in_list_batches_need_no_tenant_scope() {
+        let _rule = super::RULE_LOCK.lock().await;
+        rustango::tenancy::install_schema_aliases(Some(
+            rule(&[("warehouse", "{prefix}_dw")]).unwrap(),
+        ))
+        .unwrap();
+        #[cfg(feature = "postgres")]
+        let url = "postgres://u@127.0.0.1:1/x";
+        #[cfg(all(not(feature = "postgres"), feature = "mysql"))]
+        let url = "mysql://u@127.0.0.1:1/x";
+        #[cfg(all(not(feature = "postgres"), not(feature = "mysql")))]
+        let url = "sqlite::memory:";
+        let pool = rustango::sql::Pool::connect_lazy(url).unwrap();
+        let batches = rustango::sql::__rustango_in_batches::<super::Fact>(
+            vec![rustango::core::SqlValue::from(1_i64)],
+            &pool,
+        );
+        let one = rustango::sql::__rustango_one_in_list::<super::Fact>(
+            vec![rustango::core::SqlValue::from(1_i64)],
+            &pool,
+        );
+        rustango::tenancy::install_schema_aliases(None).unwrap();
+        assert!(batches.is_ok(), "{batches:?}");
+        assert!(one.is_ok(), "{one:?}");
+    }
+
     #[test]
     fn a_model_name_the_map_lacks_is_refused_at_install() {
         let _rule = super::RULE_LOCK.blocking_lock();

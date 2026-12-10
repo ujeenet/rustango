@@ -132,7 +132,7 @@ impl TaskContext {
             names: stored
                 .schema_tenant
                 .as_deref()
-                .map(crate::sql::schema_alias::names_cached),
+                .map(crate::sql::schema_alias::names_for_tenant),
         }
     }
 
@@ -208,7 +208,8 @@ impl Inherited {
             source_tenant: grab(&crate::orm::audit::SOURCE_TENANT),
             write_tenant: grab(&crate::orm::audit::WRITE_TENANT),
             offset: active_override(),
-            names: grab(&crate::sql::schema_alias::AMBIENT),
+            // A request's names may sit in its slot, not in `AMBIENT`.
+            names: crate::sql::schema_alias::ambient_names(),
             #[cfg(feature = "signals")]
             quiet: grab(&crate::orm::signals::SUPPRESS_SIGNALS),
             #[cfg(feature = "_http_layers")]

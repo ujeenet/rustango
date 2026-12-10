@@ -261,10 +261,20 @@ fn other_login(url: &str, m: &MigratorLogin) -> Result<Option<String>, TenancyEr
 }
 
 /// A pool of two on the tenant database at `url` for one step, as `login`
-/// when given. A migrator's path on PG is pinned, so names never resolve
-/// through a schema the tenant login can create.
-#[allow(clippy::unused_async)]
+/// when given, tagged as the tenant's. A migrator's path on PG is pinned, so
+/// names never resolve through a schema the tenant login can create.
 async fn connect_step(
+    url: &str,
+    login: Option<&MigratorLogin>,
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::sql::Pool, TenancyError> {
+    let pool = open_step(url, login, timeout).await?;
+    crate::sql::tag_tenant_database(&pool);
+    Ok(pool)
+}
+
+#[allow(clippy::unused_async)]
+async fn open_step(
     url: &str,
     login: Option<&MigratorLogin>,
     timeout: Option<std::time::Duration>,
@@ -354,21 +364,16 @@ async fn schema_only_pool(
     path: &super::pools::TenantSearchPath,
     timeout: std::time::Duration,
 ) -> Result<sqlx::PgPool, TenancyError> {
-    let path = path.set_sql();
-    Ok(sqlx::postgres::PgPoolOptions::new()
+    let options = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
-        .acquire_timeout(timeout)
-        .after_connect(move |conn, _| {
-            let path = path.clone();
-            Box::pin(async move {
-                use sqlx::Executor as _;
-                conn.execute(crate::sql::audited::raw_sql(path))
-                    .await
-                    .map(drop)
-            })
-        })
-        .connect(registry_url)
-        .await?)
+        .acquire_timeout(timeout);
+    path.connect(
+        registry_url.parse()?,
+        options,
+        None,
+        super::pools::Apply::OnConnect,
+    )
+    .await
 }
 
 /// Schemas the engine owns in the registry database, which no tenant may use.

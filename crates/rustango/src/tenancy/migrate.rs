@@ -1417,6 +1417,13 @@ mod schema_pool_tests {
             .await
             .expect("current_schema");
         assert_eq!(current.0, a, "search_path not applied");
+        // Tagged as tenant `a`'s, which names its schema aliases.
+        assert_eq!(
+            pa.role(),
+            Some(crate::sql::PoolRole::Tenant(
+                crate::sql::TenantPlace::Schema(a.clone())
+            ))
+        );
         let keys = [registry.scope_key(), pa.scope_key(), pb.scope_key()];
         assert_eq!(pa.clone().scope_key(), keys[1], "a clone keeps its scope");
         pa.close().await;

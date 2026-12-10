@@ -219,6 +219,8 @@ pub(crate) async fn sibling_rights(
     let pool = Pool::connect_diagnosed(url, timeout)
         .await
         .map_err(|d| TenancyError::Validation(d.summary()))?;
+    // The tenant's database: its names, as its own pools will have them.
+    crate::sql::tag_tenant_database(&pool);
     let result = async {
         let names = crate::sql::schema_alias::for_pool(&pool);
         let own = crate::sql::schema_alias::pool_target_name(&pool);

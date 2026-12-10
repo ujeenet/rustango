@@ -120,8 +120,6 @@ impl<'a> MountedTenantContext<'a> {
             self.lookup(org),
         ))
         .await?;
-        // Bare connections later in the request name this tenant's schemas.
-        crate::sql::schema_alias::record_request(&pool);
         Ok(pool)
     }
 

@@ -24,6 +24,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - New `regex` dependency, pulled in by `tenancy`.
+- Schema aliases take the tenant from the connection: `TenantPools` tags each tenant pool it builds (schema and database mode), a `&mut TenantConn` names its tenant on every backend, and a request names only the tenant it was dispatched to. A tenant the pattern does not match is refused; a bare connection outside any tenant scope refuses an aliased table.
+- The Postgres `SqlExecutor` impls are `&PgPool`, `&mut PgConnection` and `&mut PgListener`, not every sqlx executor; a `&PgPool` names its tenant's schemas.
 - `tenancy::create_api_key` takes a typed `UserId` instead of a raw `i64`.
 - The operator console is built with one builder, `OperatorConsole::new(pools, secret)` plus `.read_only()`, `.provisioner(p)`, `.impersonation(..)` and `.brand_storage(s)`; the registry comes from the pools.
 - `TenantPools` has one accessor per need, each refusing a tenant in maintenance: `registry()`, `scoped_pool(org)` (now a `sql::Pool` on every backend), `acquire(org)` and `ddl_pool(org)`. `acquire` used to skip the maintenance check.

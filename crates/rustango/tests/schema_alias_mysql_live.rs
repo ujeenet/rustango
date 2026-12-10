@@ -7,12 +7,9 @@
 //! join and FKs both ways, a job under tenant context, the raw helper,
 //! rollback and its plan, a changed rule, and purge.
 //!
-//! Skips unless these are set:
-//! - `MYSQL_ALIAS_URL`: the registry, e.g. `mysql://reg:regpw@127.0.0.1:33419/alias_registry`
-//! - `MYSQL_ALIAS_TENANT_URL`: the tenant login with no database,
-//!   e.g. `mysql://tenant:tenpw@127.0.0.1:33419`
-//! - `MYSQL_ALIAS_ROOT_URL`: to look at every database, e.g.
-//!   `mysql://root:rootpw@127.0.0.1:33419/mysql`
+//! Skips without `MYSQL_TEST_URL`, whose login must create databases and
+//! logins: it is the registry's and looks at every database; the test makes
+//! the tenant login `sal_tenant`.
 
 #![cfg(all(feature = "mysql", feature = "tenancy"))]
 
@@ -107,12 +104,37 @@ struct Env {
     root: MySqlPool,
 }
 
+/// The registry URL, the tenant login's URL with no database, and the admin URL.
 fn env() -> Option<(String, String, String)> {
+    let admin = rustango::testkit::matrix::Backend::MySql.admin_url("schema_aliases_on_mysql")?;
+    let (base, rest) = admin
+        .rsplit_once('/')
+        .expect("MYSQL_TEST_URL names a database");
+    let query = rest
+        .split_once('?')
+        .map(|(_, q)| format!("?{q}"))
+        .unwrap_or_default();
+    let host = base.rsplit_once('@').map_or(base, |(_, h)| h);
+    let host = host.trim_start_matches("mysql://");
     Some((
-        std::env::var("MYSQL_ALIAS_URL").ok()?,
-        std::env::var("MYSQL_ALIAS_TENANT_URL").ok()?,
-        std::env::var("MYSQL_ALIAS_ROOT_URL").ok()?,
+        format!("{base}/alias_registry{query}"),
+        format!("mysql://{TENANT_LOGIN}:{TENANT_PASSWORD}@{host}"),
+        admin,
     ))
+}
+
+const TENANT_LOGIN: &str = "sal_tenant";
+const TENANT_PASSWORD: &str = "sal_tenant_pw";
+
+/// The tenant login: every `deep_*` database, nothing else.
+async fn tenant_login(env: &Env) {
+    for sql in [
+        format!("DROP USER IF EXISTS '{TENANT_LOGIN}'@'%'"),
+        format!("CREATE USER '{TENANT_LOGIN}'@'%' IDENTIFIED BY '{TENANT_PASSWORD}'"),
+        format!("GRANT ALL PRIVILEGES ON `deep\\_%`.* TO '{TENANT_LOGIN}'@'%'"),
+    ] {
+        env.root_exec(&sql).await;
+    }
 }
 
 impl Env {
@@ -293,7 +315,6 @@ fn schema_aliases_on_mysql() {
 
 async fn flow() {
     let Some((registry, tenant, root)) = env() else {
-        eprintln!("MYSQL_ALIAS_* unset; skipping");
         return;
     };
     let env = Env {
@@ -302,6 +323,7 @@ async fn flow() {
         root: MySqlPool::connect(&root).await.unwrap(),
     };
     reset(&env).await;
+    tenant_login(&env).await;
     install("{prefix}_dw");
 
     let dir = tempfile::tempdir().unwrap();

@@ -588,11 +588,15 @@ impl Pool {
     #[cfg(all(feature = "postgres", feature = "sse"))]
     pub(crate) fn pg_schema_scope(pg: &sqlx::PgPool) -> String {
         let o = pg.connect_options();
-        format!(
-            "{}|{}",
-            o.get_options().unwrap_or_default(),
-            schema_scope(&o).unwrap_or_default()
-        )
+        let options = o.get_options().unwrap_or_default();
+        // A `search_path` option already tells the schema apart: the tag part
+        // stays empty there, as before tenant pools were tagged.
+        let tag = if options.contains("search_path") {
+            None
+        } else {
+            schema_scope(&o)
+        };
+        format!("{options}|{}", tag.unwrap_or_default())
     }
 
     /// Borrow as a `PgPool` for code that needs Postgres itself.
@@ -1449,28 +1453,121 @@ mod tuning_tests {
     }
 }
 
-/// Pools whose `search_path` comes from a `SET` on connect, keyed by their
-/// shared connect options (not a pool clone, which would keep it open), with
-/// that schema. A dead entry's `Weak` keeps the address from reuse.
-#[cfg(feature = "postgres")]
-type SchemaScopes = Vec<(std::sync::Weak<sqlx::postgres::PgConnectOptions>, String)>;
-
-#[cfg(feature = "postgres")]
-fn schema_scopes() -> &'static std::sync::RwLock<SchemaScopes> {
-    static SCOPES: std::sync::OnceLock<std::sync::RwLock<SchemaScopes>> =
-        std::sync::OnceLock::new();
-    SCOPES.get_or_init(Default::default)
+/// What a pool serves. Tenant pools are tagged where they are built; a
+/// pool nobody tagged is not a tenant's.
+// Only tenancy builds tag pools; without it every pool reads as untagged.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PoolRole {
+    /// A tenant's pool, on its own schema or database.
+    Tenant(TenantPlace),
+    /// The registry's pool.
+    Registry,
 }
 
-/// Record that `pool` runs in `schema`, for [`Pool::scope_key`].
-#[cfg(all(feature = "postgres", feature = "tenancy"))]
-pub(crate) fn tag_schema_scope(pool: &sqlx::PgPool, schema: &str) {
+/// Where a tenant's rows live: the name its schema aliases resolve from.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TenantPlace {
+    /// A Postgres schema-mode tenant: its schema in the registry database.
+    #[cfg(feature = "postgres")]
+    Schema(String),
+    /// A database-mode tenant: its database.
+    Database(String),
+}
+
+impl TenantPlace {
+    /// The schema or database name.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Schema(n) => n,
+            Self::Database(n) => n,
+        }
+    }
+}
+
+/// Each tagged pool's role, keyed by the address of its shared connect
+/// options (not a pool clone, which would keep it open). The `Weak` keeps
+/// the address from reuse while its entry stands.
+type Roles =
+    std::collections::HashMap<usize, (std::sync::Weak<dyn std::any::Any + Send + Sync>, PoolRole)>;
+
+fn roles() -> &'static std::sync::RwLock<Roles> {
+    static ROLES: std::sync::OnceLock<std::sync::RwLock<Roles>> = std::sync::OnceLock::new();
+    ROLES.get_or_init(Default::default)
+}
+
+fn options_key<T>(opts: &std::sync::Arc<T>) -> usize {
+    std::sync::Arc::as_ptr(opts).addr()
+}
+
+/// Record that `pool` serves `role`; a later tag of the same pool wins.
+#[cfg(feature = "tenancy")]
+pub(crate) fn tag_role<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, role: PoolRole) {
     let opts = pool.connect_options();
-    let mut scopes = schema_scopes()
+    let weak: std::sync::Weak<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::downgrade(&opts) as std::sync::Weak<_>;
+    let mut roles = roles()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    scopes.retain(|(w, _)| w.strong_count() > 0);
-    scopes.push((std::sync::Arc::downgrade(&opts), schema.to_owned()));
+    roles.retain(|_, (w, _)| w.strong_count() > 0);
+    roles.insert(options_key(&opts), (weak, role));
+}
+
+/// Tag `pool` as a database-mode tenant's: the database its options name.
+/// SQLite has no schema aliases, so its pools stay untagged.
+#[cfg(feature = "tenancy")]
+pub(crate) fn tag_tenant_database(pool: &Pool) {
+    let db = match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => p.connect_options().get_database().map(str::to_owned),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(p) => p.connect_options().get_database().map(str::to_owned),
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => None,
+    };
+    if let Some(db) = db {
+        pool.tag(PoolRole::Tenant(TenantPlace::Database(db)));
+    }
+}
+
+fn role_of<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) -> Option<PoolRole> {
+    role_of_options(&pool.connect_options())
+}
+
+fn role_of_options<T>(opts: &std::sync::Arc<T>) -> Option<PoolRole> {
+    let roles = roles()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    roles.get(&options_key(opts)).map(|(_, r)| r.clone())
+}
+
+impl Pool {
+    /// Record that this pool serves `role`.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn tag(&self, role: PoolRole) {
+        match self {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => tag_role(p, role),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => tag_role(p, role),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => tag_role(p, role),
+        }
+    }
+
+    /// What this pool serves, when it was tagged.
+    pub(crate) fn role(&self) -> Option<PoolRole> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => role_of(p),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => role_of(p),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => role_of(p),
+        }
+    }
 }
 
 /// Each live PG options' dial host, by address: reading `hostaddr` builds a
@@ -1535,22 +1632,13 @@ pub(crate) fn pg_dial_host(o: &sqlx::postgres::PgConnectOptions) -> std::borrow:
     }
 }
 
-/// The schema `pool` was tagged with (a schema-mode tenant), if any.
-#[cfg(feature = "postgres")]
-pub(crate) fn pg_schema_tag(pool: &sqlx::PgPool) -> Option<String> {
-    schema_scope(&pool.connect_options())
-}
-
-/// The schema `opts`' pool was tagged with, if any.
+/// The schema `opts`' pool was tagged with, if it is a schema tenant's.
 #[cfg(feature = "postgres")]
 fn schema_scope(opts: &std::sync::Arc<sqlx::postgres::PgConnectOptions>) -> Option<String> {
-    let scopes = schema_scopes()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    scopes
-        .iter()
-        .find(|(w, _)| std::ptr::eq(w.as_ptr(), std::sync::Arc::as_ptr(opts)))
-        .map(|(_, s)| s.clone())
+    match role_of_options(opts)? {
+        PoolRole::Tenant(TenantPlace::Schema(s)) => Some(s),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1577,6 +1665,38 @@ mod tests {
         assert_eq!(
             host("postgres://u@x/t?host=/var/run/postgresql&hostaddr=10.0.0.5"),
             "/var/run/postgresql"
+        );
+    }
+
+    /// Tagging a pool keeps the SSE scope string of 0.90.0: a `search_path`
+    /// option alone tells schemas apart; a `SET`-on-connect pool adds its tag.
+    #[cfg(all(feature = "postgres", feature = "sse", feature = "tenancy"))]
+    #[tokio::test]
+    async fn tagging_keeps_the_sse_scope_stable() {
+        let base: sqlx::postgres::PgConnectOptions =
+            "postgres://u@127.0.0.1:1/reg".parse().unwrap();
+        let tenant = |schema: &str| PoolRole::Tenant(TenantPlace::Schema(schema.to_owned()));
+        let startup =
+            sqlx::PgPool::connect_lazy_with(base.clone().options([("search_path", "\"acme\"")]));
+        let before = Pool::pg_schema_scope(&startup);
+        tag_role(&startup, tenant("acme"));
+        assert_eq!(Pool::pg_schema_scope(&startup), before);
+        let set_form = sqlx::PgPool::connect_lazy_with(base.clone());
+        tag_role(&set_form, tenant("acme"));
+        assert_eq!(Pool::pg_schema_scope(&set_form), "|acme");
+        let db_tenant = sqlx::PgPool::connect_lazy_with(base);
+        tag_role(
+            &db_tenant,
+            PoolRole::Tenant(TenantPlace::Database("reg".into())),
+        );
+        assert_eq!(Pool::pg_schema_scope(&db_tenant), "|");
+        // Two schema tenants on one `SET`-form base still key apart.
+        let other =
+            sqlx::PgPool::connect_lazy_with("postgres://u@127.0.0.1:1/reg".parse().unwrap());
+        tag_role(&other, tenant("globex"));
+        assert_ne!(
+            Pool::Postgres(set_form).scope_key(),
+            Pool::Postgres(other).scope_key()
         );
     }
 

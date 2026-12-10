@@ -1,0 +1,493 @@
+//! Schema aliases follow the connection on a live server: two Postgres
+//! schema tenants and two MySQL database tenants each name their own
+//! sibling through every pool and connection the framework hands out, an
+//! off-pattern tenant is refused, and a request names only the tenant it was
+//! dispatched to. SQLite tenants have no aliases.
+//!
+//! The Postgres arm skips without `DATABASE_URL`, the MySQL arm without
+//! `MYSQL_TEST_URL`; both logins must create databases.
+
+#![cfg(all(feature = "tenancy", feature = "testkit"))]
+
+use rustango::core::tenant::Org;
+use rustango::sql::{
+    raw_execute_pool, raw_query_pool, tenant_schema, Auto, CurrentTask, FetcherPool as _, Pool,
+};
+use rustango::tenancy::{NoTenant, SchemaAliasRule, TenantDb, TenantPools, TenantPoolsConfig};
+use rustango::Model;
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+#[path = "support/scratch_db.rs"]
+mod scratch_db;
+
+/// In each tenant's `warehouse` sibling.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "sat_facts", schema = "warehouse")]
+pub struct Fact {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 50)]
+    pub label: String,
+    /// MySQL reads it back after an upsert.
+    #[rustango(auto_now_add)]
+    pub created: Auto<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The rule is process-wide: one test at a time installs it.
+static RULE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Removes the rule when the test ends, even on a panic.
+struct Installed(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
+
+impl Drop for Installed {
+    fn drop(&mut self) {
+        let _ = rustango::tenancy::install_schema_aliases(None);
+    }
+}
+
+async fn install(no_tenant: NoTenant) -> Installed {
+    let guard = RULE_LOCK.lock().await;
+    let rule = SchemaAliasRule::new(
+        r"^(?P<prefix>sat[0-9]+[ab])_web$",
+        no_tenant,
+        [("warehouse", "{prefix}_dw")],
+    )
+    .expect("rule");
+    rustango::tenancy::install_schema_aliases(Some(rule)).expect("install");
+    Installed(guard)
+}
+
+/// Tenant `t`'s own name and its sibling: `sat<pid><t>_web`, `sat<pid><t>_dw`.
+fn names(t: char) -> (String, String) {
+    let pid = std::process::id();
+    (format!("sat{pid}{t}_web"), format!("sat{pid}{t}_dw"))
+}
+
+fn fact(label: &str) -> Fact {
+    Fact {
+        id: Auto::default(),
+        label: label.to_owned(),
+        created: Auto::default(),
+    }
+}
+
+fn org(
+    slug: &str,
+    storage: &str,
+    backend: &str,
+    url: Option<String>,
+    schema: Option<String>,
+) -> Org {
+    let mut o = Org::new(slug.to_owned());
+    o.storage_mode = storage.parse().unwrap();
+    o.backend_kind = backend.parse().unwrap();
+    o.database_url = url;
+    o.schema_name = schema;
+    o.host_pattern = Some(format!("{slug}.localhost"));
+    o
+}
+
+async fn migrate_registry<DB: TenantDb>(pools: &TenantPools<DB>, url: &str) {
+    let migrations = tempfile::tempdir().unwrap();
+    let mut buf: Vec<u8> = Vec::new();
+    rustango::tenancy::manage::run_with_writer(
+        pools,
+        url,
+        migrations.path(),
+        vec!["migrate-registry".to_owned()],
+        &mut buf,
+    )
+    .await
+    .expect("migrate-registry");
+}
+
+fn labels(rows: &[Fact]) -> Vec<String> {
+    let mut l: Vec<String> = rows.iter().map(|f| f.label.clone()).collect();
+    l.sort();
+    l
+}
+
+/// The labels in `table`, read by the admin.
+async fn stored(admin: &Pool, table: &str) -> Vec<String> {
+    let rows: Vec<(String,)> = raw_query_pool(
+        &format!("SELECT label FROM {table} ORDER BY label"),
+        vec![],
+        admin,
+    )
+    .await
+    .unwrap();
+    rows.into_iter().map(|r| r.0).collect()
+}
+
+/// `url` pointed at database `db`.
+#[cfg(feature = "mysql")]
+fn on_db(url: &str, db: &str) -> String {
+    let (base, rest) = url.rsplit_once('/').unwrap();
+    let query = rest.split_once('?').map(|(_, q)| format!("?{q}"));
+    format!("{base}/{db}{}", query.unwrap_or_default())
+}
+
+// ------------------------------------------------------------------ Postgres
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_schema_tenants_name_their_own_siblings() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) = Backend::Postgres.admin_url("pg_schema_tenants_name_their_own_siblings")
+    else {
+        return;
+    };
+    let _rule = install(NoTenant::Error).await;
+    rustango::testkit::reset_org_cache();
+    let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
+    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
+        .await
+        .unwrap();
+    let reg = Pool::from(raw.clone());
+    let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
+    let pools = TenantPools::new(raw.clone()).config(cfg.clone());
+    migrate_registry(&pools, db.url()).await;
+    let mut orgs = Vec::new();
+    for t in ['a', 'b'] {
+        let (own, dw) = names(t);
+        for sql in [
+            format!("CREATE SCHEMA \"{own}\""),
+            format!("CREATE SCHEMA \"{dw}\""),
+            format!(
+                "CREATE TABLE \"{dw}\".sat_facts (id BIGSERIAL PRIMARY KEY, \
+                 label VARCHAR(50) NOT NULL, created TIMESTAMPTZ NOT NULL)"
+            ),
+        ] {
+            raw_execute_pool(&sql, vec![], &reg).await.unwrap();
+        }
+        let mut o = org(&format!("t{t}"), "schema", "postgres", None, Some(own));
+        o.insert(&reg).await.unwrap();
+        orgs.push(o);
+    }
+    let (a_dw, b_dw) = (names('a').1, names('b').1);
+
+    // The cached query pool: names and rows in each tenant's own sibling.
+    for (o, dw, label) in [(&orgs[0], &a_dw, "a1"), (&orgs[1], &b_dw, "b1")] {
+        let pool = pools.scoped_pool(o).await.unwrap();
+        assert_eq!(tenant_schema("warehouse", &pool).unwrap(), *dw);
+        fact(label).insert(&pool).await.unwrap();
+    }
+    assert_eq!(stored(&reg, &format!("\"{a_dw}\".sat_facts")).await, ["a1"]);
+    assert_eq!(stored(&reg, &format!("\"{b_dw}\".sat_facts")).await, ["b1"]);
+
+    // A raw `&PgPool` names its tenant through its tag.
+    let pool_a = pools.scoped_pool(&orgs[0]).await.unwrap();
+    let rows = Fact::objects()
+        .fetch_on(pool_a.as_postgres().unwrap())
+        .await
+        .expect("a raw PgPool names its tenant");
+    assert_eq!(labels(&rows), ["a1"]);
+
+    // A held connection names itself; a bare one outside any scope is refused.
+    let mut conn = pools.acquire(&orgs[1]).await.unwrap();
+    assert_eq!(tenant_schema("warehouse", &conn).unwrap(), b_dw);
+    let rows = Fact::objects()
+        .fetch_on(&mut conn)
+        .await
+        .expect("the held connection names tenant b");
+    assert_eq!(labels(&rows), ["b1"]);
+    fact("b2").insert_on(&mut conn).await.unwrap();
+    assert!(
+        Fact::objects().fetch_on(&mut **conn).await.is_err(),
+        "a bare connection with no scope took a guess"
+    );
+    // The server says which schema a bare connection is on.
+    assert_eq!(
+        rustango::sql::tenant_schema_on("warehouse", &mut **conn)
+            .await
+            .unwrap(),
+        b_dw
+    );
+    drop(conn);
+    assert_eq!(
+        stored(&reg, &format!("\"{b_dw}\".sat_facts")).await,
+        ["b1", "b2"]
+    );
+
+    // Uncached: a registry connection on the tenant's path, and the
+    // transaction its insert opens, still name the tenant.
+    rustango::testkit::reset_org_cache();
+    let uncached =
+        TenantPools::new(raw.clone()).config(cfg.clone().with_max_cached_scoped_pools(0));
+    let mut conn = uncached.acquire(&orgs[0]).await.unwrap();
+    assert_eq!(tenant_schema("warehouse", &conn).unwrap(), a_dw);
+    fact("a2").insert_on(&mut conn).await.unwrap();
+    assert_eq!(
+        labels(&Fact::objects().fetch_on(&mut conn).await.unwrap()),
+        ["a1", "a2"]
+    );
+    drop(conn);
+    assert_eq!(
+        stored(&reg, &format!("\"{a_dw}\".sat_facts")).await,
+        ["a1", "a2"]
+    );
+
+    // The DDL pool logs in as the registry on the tenant's schema.
+    let with_roles = TenantPools::new(raw.clone())
+        .config(cfg.with_schema_tenant_roles(true))
+        .tenant_role_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7; 32],
+        ));
+    let ddl = with_roles.ddl_pool(&orgs[1]).await.unwrap();
+    assert_eq!(tenant_schema("warehouse", &ddl).unwrap(), b_dw);
+    ddl.close().await;
+
+    // The registry gets `no_tenant`, here refused.
+    assert!(tenant_schema("warehouse", &pools.registry_pool()).is_err());
+    raw.close().await;
+}
+
+// ------------------------------------------------------------------ MySQL
+
+/// The registry and the tenant databases of one MySQL test.
+#[cfg(feature = "mysql")]
+struct MyFleet {
+    admin_url: String,
+    admin: Pool,
+    registry: scratch_db::ScratchDb,
+    pools: TenantPools<rustango::sql::sqlx::MySql>,
+    raw: rustango::sql::sqlx::MySqlPool,
+    _dbs: Vec<scratch_db::ScratchDb>,
+}
+
+#[cfg(feature = "mysql")]
+impl MyFleet {
+    async fn new(test: &str) -> Option<Self> {
+        use rustango::testkit::matrix::Backend;
+        let admin_url = Backend::MySql.admin_url(test)?;
+        rustango::testkit::reset_org_cache();
+        let registry = scratch_db::ScratchDb::create(&admin_url, "rustango_sat").await;
+        let raw = rustango::sql::sqlx::MySqlPool::connect(registry.url())
+            .await
+            .unwrap();
+        let pools = TenantPools::new(raw.clone());
+        migrate_registry(&pools, registry.url()).await;
+        Some(Self {
+            admin: Pool::connect(&admin_url).await.unwrap(),
+            admin_url,
+            registry,
+            pools,
+            raw,
+            _dbs: Vec::new(),
+        })
+    }
+
+    /// A database-mode tenant on database `own`, with `sibling` beside it.
+    async fn tenant(&mut self, slug: &str, own: &str, sibling: Option<&str>) -> Org {
+        self._dbs
+            .push(scratch_db::ScratchDb::named(&self.admin_url, own).await);
+        if let Some(dw) = sibling {
+            self._dbs
+                .push(scratch_db::ScratchDb::named(&self.admin_url, dw).await);
+            let sql = format!(
+                "CREATE TABLE `{dw}`.sat_facts (id BIGINT AUTO_INCREMENT PRIMARY KEY, \
+                 label VARCHAR(50) NOT NULL, created DATETIME(6) NOT NULL)"
+            );
+            raw_execute_pool(&sql, vec![], &self.admin).await.unwrap();
+        }
+        let url = on_db(&self.admin_url, own);
+        let mut o = org(slug, "database", "mysql", Some(url), None);
+        o.insert(&self.pools.registry_pool()).await.unwrap();
+        o
+    }
+
+    async fn two(&mut self) -> (Org, Org) {
+        let (a, a_dw) = names('a');
+        let (b, b_dw) = names('b');
+        (
+            self.tenant("ta", &a, Some(&a_dw)).await,
+            self.tenant("tb", &b, Some(&b_dw)).await,
+        )
+    }
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_database_tenants_name_their_own_siblings() {
+    use rustango::sql::with_schema_names;
+    let _rule = install(NoTenant::Error).await;
+    let Some(mut f) = MyFleet::new("mysql_database_tenants_name_their_own_siblings").await else {
+        return;
+    };
+    let (ta, tb) = f.two().await;
+    let (a_dw, b_dw) = (names('a').1, names('b').1);
+
+    for (o, dw, label) in [(&ta, &a_dw, "a1"), (&tb, &b_dw, "b1")] {
+        let pool = f.pools.scoped_pool(o).await.unwrap();
+        assert_eq!(tenant_schema("warehouse", &pool).unwrap(), *dw);
+        fact(label).insert(&pool).await.unwrap();
+    }
+    assert_eq!(
+        stored(&f.admin, &format!("`{a_dw}`.sat_facts")).await,
+        ["a1"]
+    );
+    assert_eq!(
+        stored(&f.admin, &format!("`{b_dw}`.sat_facts")).await,
+        ["b1"]
+    );
+
+    // An upsert reads its `auto_now_add` back from the sibling it wrote,
+    // on the pool and in a transaction, with no scope around it.
+    let pool_a = f.pools.scoped_pool(&ta).await.unwrap();
+    let mut up = fact("a-up");
+    up.upsert(&pool_a)
+        .await
+        .expect("upsert read-back names the sibling");
+    assert!(up.created.get().is_some());
+    let mut pc = pool_a.acquire().await.unwrap();
+    let mut tx = pc.begin().await.unwrap();
+    let mut up_tx = fact("a-up-tx");
+    up_tx
+        .upsert_on(&mut tx)
+        .await
+        .expect("the transaction's read-back names the sibling");
+    tx.commit().await.unwrap();
+    drop(pc);
+    assert_eq!(
+        stored(&f.admin, &format!("`{a_dw}`.sat_facts")).await,
+        ["a-up", "a-up-tx", "a1"]
+    );
+
+    // A held connection names itself.
+    let mut conn = f.pools.acquire(&tb).await.unwrap();
+    assert_eq!(tenant_schema("warehouse", &conn).unwrap(), b_dw);
+    assert_eq!(
+        labels(&Fact::objects().fetch_on(&mut conn).await.unwrap()),
+        ["b1"]
+    );
+    drop(conn);
+
+    // A's temp-table connection reads A's sibling inside B's scope.
+    let b_names =
+        rustango::sql::SchemaSource::schema_names(&f.pools.scoped_pool(&tb).await.unwrap());
+    let conn_a = f.pools.acquire(&ta).await.unwrap();
+    let mut temp = rustango::sql::TempConn::open(conn_a).await.unwrap();
+    let rows = with_schema_names(b_names, async { Fact::objects().fetch_on(&mut temp).await })
+        .await
+        .unwrap();
+    assert_eq!(labels(&rows), ["a-up", "a-up-tx", "a1"]);
+    assert_eq!(tenant_schema("warehouse", &temp).unwrap(), a_dw);
+    temp.finish().await.unwrap();
+
+    // The DDL pool is the tenant's too.
+    let ddl = f.pools.ddl_pool(&ta).await.unwrap();
+    assert_eq!(tenant_schema("warehouse", &ddl).unwrap(), a_dw);
+    assert!(tenant_schema("warehouse", &f.pools.registry_pool()).is_err());
+    let _ = &f.registry;
+    f.raw.close().await;
+}
+
+/// A tenant whose database the pattern does not match is refused, even
+/// under `no_tenant = "logical"`: it never shares the logical database.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn an_off_pattern_mysql_tenant_is_refused() {
+    let _rule = install(NoTenant::Logical).await;
+    let Some(mut f) = MyFleet::new("an_off_pattern_mysql_tenant_is_refused").await else {
+        return;
+    };
+    let legacy = format!("sat{}legacy", std::process::id());
+    let o = f.tenant("legacy", &legacy, None).await;
+    let pool = f.pools.scoped_pool(&o).await.unwrap();
+    let err = tenant_schema("warehouse", &pool).expect_err("an off-pattern tenant got names");
+    assert!(err.to_string().contains(&legacy), "{err}");
+    assert!(Fact::objects().fetch(&pool).await.is_err());
+    // The registry is not a tenant: `logical` applies to it.
+    assert_eq!(
+        tenant_schema("warehouse", &f.pools.registry_pool()).unwrap(),
+        "warehouse"
+    );
+    f.raw.close().await;
+}
+
+/// A request names its dispatched tenant for bare connections; looking up
+/// another tenant's pool or connection in it changes nothing.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_request_names_only_its_dispatched_tenant() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use std::sync::Arc;
+    use tower::ServiceExt as _;
+    let _rule = install(NoTenant::Error).await;
+    let Some(mut f) = MyFleet::new("a_request_names_only_its_dispatched_tenant").await else {
+        return;
+    };
+    let (_ta, tb) = f.two().await;
+    let builder = rustango::server::Builder::from_pool(
+        f.raw.clone(),
+        f.registry.url().to_owned(),
+        "localhost",
+    );
+    let pools = builder.pools().clone();
+    let other = Arc::new(tb);
+    let route = axum::routing::get(move || {
+        let (pools, other) = (pools.clone(), other.clone());
+        async move {
+            // Another tenant first: its pool and connection.
+            let pool_b = pools.scoped_pool(&other).await.unwrap();
+            let conn_b = pools.acquire(&other).await.unwrap();
+            let bare = tenant_schema("warehouse", &CurrentTask).unwrap_or_else(|e| e.to_string());
+            format!(
+                "{bare}|{}|{}",
+                tenant_schema("warehouse", &pool_b).unwrap(),
+                tenant_schema("warehouse", &conn_b).unwrap()
+            )
+        }
+    });
+    let app = builder
+        .api(axum::Router::new().route("/names", route))
+        .into_router()
+        .await
+        .expect("assemble");
+    let req = Request::builder()
+        .uri("/names")
+        .header("host", "ta.localhost")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+        .await
+        .unwrap();
+    let (a_dw, b_dw) = (names('a').1, names('b').1);
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        format!("{a_dw}|{b_dw}|{b_dw}"),
+        "a bare connection in tenant a's request did not name tenant a"
+    );
+    f.raw.close().await;
+}
+
+// ------------------------------------------------------------------ SQLite
+
+/// SQLite has no sibling databases: an aliased model is refused, never
+/// read from a guessed file.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_tenants_refuse_aliased_models() {
+    let _rule = install(NoTenant::Logical).await;
+    rustango::testkit::reset_org_cache();
+    let tmp = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
+    let raw = rustango::sql::sqlx::SqlitePool::connect(&url)
+        .await
+        .unwrap();
+    let pools = TenantPools::new(raw.clone());
+    migrate_registry(&pools, &url).await;
+    let (own, _) = names('a');
+    let db = format!(
+        "sqlite://{}?mode=rwc",
+        tmp.path().join(format!("{own}.db")).display()
+    );
+    let mut o = org("ta", "database", "sqlite", Some(db), None);
+    o.insert(&pools.registry_pool()).await.unwrap();
+    let pool = pools.scoped_pool(&o).await.unwrap();
+    let err = tenant_schema("warehouse", &pool).expect_err("SQLite named a sibling");
+    assert!(err.to_string().contains("SQLite"), "{err}");
+    raw.close().await;
+}

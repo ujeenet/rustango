@@ -281,7 +281,12 @@ pub fn __rustango_dedupe_by_pk<T: HasPkValue>(rows: Vec<T>) -> Vec<T> {
 
 /// Binds left for an `IN` list beside the ones `base` already carries.
 fn bind_room(dialect: &dyn Dialect, base: &SelectQuery) -> Result<usize, ExecError> {
-    let carried = dialect.compile_select(base)?.params().len();
+    // Only the bind count matters: names cannot change it.
+    let carried = crate::sql::compile_with_names(crate::sql::SchemaNames::logical(), || {
+        dialect.compile_select(base)
+    })?
+    .params()
+    .len();
     Ok(dialect.max_bind_params().saturating_sub(carried))
 }
 
@@ -1062,7 +1067,7 @@ async fn insert_mysql_auto_id(
         let i = query.columns.iter().position(|c| *c == pk.column)?;
         Some(query.values[i].clone())
     });
-    let stmt = crate::sql::schema_alias::render_in(names, || {
+    let stmt = crate::sql::schema_alias::render_in(names.clone(), || {
         super::mysql::DIALECT.compile_insert_auto_id(query)
     })?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
@@ -1086,7 +1091,10 @@ async fn insert_mysql_auto_id(
         )),
     );
     select.projection = Some(extra);
-    let stmt = super::mysql::DIALECT.compile_select(&select)?;
+    // The read-back names the row the INSERT wrote, in the same database.
+    let stmt = crate::sql::schema_alias::render_in(names, || {
+        super::mysql::DIALECT.compile_select(&select)
+    })?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
         crate::sql::audited::query(stmt.sql);
     let q = bind_my(q, stmt.params, held)?;
@@ -2253,25 +2261,35 @@ pub(crate) async fn count_stmt_on<'c, E: SqlExecutor<'c>>(
     Ok(counts.first().copied().ok_or(sqlx::Error::RowNotFound)?)
 }
 
-/// The first column of `row` as an optional string.
-pub(crate) fn first_opt_string(row: RowRef<'_>) -> Result<Option<String>, sqlx::Error> {
-    fn cell<R>(row: &R) -> Result<Option<String>, sqlx::Error>
+/// Up to the first three columns of `row` as optional strings; missing ones are `None`.
+pub(crate) fn three_opt_strings(row: RowRef<'_>) -> Result<OptStrings, sqlx::Error> {
+    fn cells<R>(row: &R) -> Result<OptStrings, sqlx::Error>
     where
         R: sqlx::Row,
         usize: sqlx::ColumnIndex<R>,
         Option<String>: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     {
-        row.try_get(0)
+        let at = |i: usize| -> Result<Option<String>, sqlx::Error> {
+            if i < row.len() {
+                row.try_get(i)
+            } else {
+                Ok(None)
+            }
+        };
+        Ok((at(0)?, at(1)?, at(2)?))
     }
     match row {
         #[cfg(feature = "postgres")]
-        RowRef::Postgres(r) => cell(r),
+        RowRef::Postgres(r) => cells(r),
         #[cfg(feature = "mysql")]
-        RowRef::Mysql(r) => cell(r),
+        RowRef::Mysql(r) => cells(r),
         #[cfg(feature = "sqlite")]
-        RowRef::Sqlite(r) => cell(r),
+        RowRef::Sqlite(r) => cells(r),
     }
 }
+
+/// What [`three_opt_strings`] reads.
+pub(crate) type OptStrings = (Option<String>, Option<String>, Option<String>);
 
 /// Run one statement on `exec`, decoding row by row, refused on an
 /// `atomic` transaction the server already ended. Counted here, so every
