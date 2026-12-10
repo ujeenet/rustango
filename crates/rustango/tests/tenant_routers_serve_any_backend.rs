@@ -9,7 +9,23 @@
 use std::path::Path;
 
 /// `(file, line text, why)` allowed to name a fixed backend.
-const ALLOWED: &[(&str, &str, &str)] = &[];
+const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "tenancy/extractors/tenant.rs",
+        "impl Tenant<sqlx::Postgres> {",
+        "per-backend impl; the SQLite and MySQL twins sit beside it",
+    ),
+    (
+        "tenancy/extractors/tenant.rs",
+        "FromRequestParts<S> for Tenant<sqlx::Postgres>",
+        "per-backend extractor; the SQLite and MySQL twins sit beside it",
+    ),
+    (
+        "tenancy/extractors/mounted.rs",
+        "TenantContext<sqlx::Postgres>",
+        "the Postgres arm of the any-backend dispatcher",
+    ),
+];
 
 /// Code that pins a handler or router to one backend.
 const PINNED: &[&str] = &[
