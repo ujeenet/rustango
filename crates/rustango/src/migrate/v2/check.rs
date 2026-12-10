@@ -461,9 +461,10 @@ async fn batch_findings(
             }
             if let (Some(pool), Some(placement)) = (pool, &placement) {
                 let schema = logical.get(&(fi, b.table.clone())).cloned().flatten();
-                let schema = placement
-                    .physical(schema.as_deref())
-                    .map_err(|e| LoadError::new(super::Code::AliasRule, &at, e.to_string()))?;
+                // A name this database cannot place (the registry's) has no rows here.
+                let Ok(schema) = placement.physical(schema.as_deref()) else {
+                    continue;
+                };
                 let table = super::render::TableRef {
                     table: b.table.clone(),
                     schema,
