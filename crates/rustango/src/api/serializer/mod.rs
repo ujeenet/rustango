@@ -152,7 +152,7 @@ pub trait LoadedRelation {
     ) -> Self::Field<V>;
 }
 
-impl<T, K> LoadedRelation for crate::sql::ForeignKey<T, K> {
+impl<T, K, On> LoadedRelation for crate::sql::ForeignKey<T, K, On> {
     type Target = T;
     type Field<V> = V;
     fn render<V>(&self, map: impl FnOnce(&T) -> V, unloaded: impl FnOnce() -> V) -> V {

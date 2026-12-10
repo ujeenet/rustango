@@ -1,7 +1,7 @@
 #![cfg(feature = "postgres")]
 //! Live test for slice 9.0d — `Post::objects().select_related("author").fetch_on()`
 //! emits ONE SQL query with a LEFT JOIN and decodes both the post and
-//! the author into `Post { author: ForeignKey::Loaded { ... } }`.
+//! the author into `post.author.value()`.
 //!
 //! Skipped silently when `DATABASE_URL` is unset.
 
@@ -112,12 +112,12 @@ async fn select_related_loads_fk_target_in_one_query() {
         let mut p = Post {
             id: Auto::default(),
             title: title.into(),
-            author: ForeignKey::unloaded(author_pk),
+            author: ForeignKey::new(author_pk),
         };
         p.save(&pool.clone().into()).await.unwrap();
     }
 
-    // Fetch with select_related: every post's `author` FK is Loaded
+    // Fetch with select_related: every post's `author` FK is loaded
     // — no follow-up query.
     let posts: Vec<Post> = Post::objects()
         .select_related("author")
@@ -128,11 +128,11 @@ async fn select_related_loads_fk_target_in_one_query() {
     for p in &posts {
         assert!(
             p.author.is_loaded(),
-            "post `{}` should have Loaded author; was Unloaded",
+            "post `{}` should have a loaded author",
             p.title
         );
-        let author = p.author.value().expect("just asserted Loaded");
-        let expected_name = if p.author.pk() == ada_pk {
+        let author = p.author.value().expect("just asserted loaded");
+        let expected_name = if *p.author.key() == ada_pk {
             "Ada"
         } else {
             "Grace"

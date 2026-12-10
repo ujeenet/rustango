@@ -41,17 +41,16 @@ pub(crate) fn loaded_reuse_tokens(
     receiver: &TokenStream2,
     load: &TokenStream2,
 ) -> TokenStream2 {
-    let root = rustango_root();
     let field_ident = &rel.field_ident;
-    let pattern = if rel.nullable {
-        quote!(::core::option::Option::Some(#root::__rt::sql::ForeignKey::Loaded { value: __loaded, .. }))
+    let loaded = if rel.nullable {
+        quote!(#receiver.#field_ident.as_mut().and_then(|__fk| __fk.__value_mut()))
     } else {
-        quote!(#root::__rt::sql::ForeignKey::Loaded { value: __loaded, .. })
+        quote!(#receiver.#field_ident.__value_mut())
     };
     quote! {
-        if let #pattern = &mut #receiver.#field_ident {
+        if let ::core::option::Option::Some(__loaded) = #loaded {
             if let ::core::option::Option::Some(__r) = __rest {
-                let _ = #load(&mut **__loaded, row, __r, &__next_alias)?;
+                let _ = #load(__loaded, row, __r, &__next_alias)?;
             }
             return ::core::result::Result::Ok(true);
         }
@@ -59,21 +58,18 @@ pub(crate) fn loaded_reuse_tokens(
 }
 
 /// Store the decoded `_parent` on the FK field, keeping the key the row
-/// holds: with `on = <unique column>` it is not the parent's PK.
+/// holds: with a `col!` target it is not the parent's PK.
 pub(crate) fn loaded_assign_tokens(rel: &FkRelation, receiver: &TokenStream2) -> TokenStream2 {
-    let root = rustango_root();
     let field_ident = &rel.field_ident;
     if rel.nullable {
         quote! {
             if let ::core::option::Option::Some(__fk) = &mut #receiver.#field_ident {
-                let _pk = ::core::clone::Clone::clone(__fk.pk_ref());
-                *__fk = #root::__rt::sql::ForeignKey::loaded(_pk, _parent);
+                __fk.__set_loaded(_parent);
             }
         }
     } else {
         quote! {
-            let _pk = ::core::clone::Clone::clone(#receiver.#field_ident.pk_ref());
-            #receiver.#field_ident = #root::__rt::sql::ForeignKey::loaded(_pk, _parent);
+            #receiver.#field_ident.__set_loaded(_parent);
         }
     }
 }
@@ -81,7 +77,7 @@ pub(crate) fn loaded_assign_tokens(rel: &FkRelation, receiver: &TokenStream2) ->
 /// Emit `impl LoadRelated for #StructName` — slice 9.0d. Pattern-
 /// matches `field_name` against the model's FK fields and, for a
 /// match, decodes the FK target via the parent's macro-generated
-/// `__rustango_from_aliased_row`, and stores `ForeignKey::Loaded` on
+/// `__rustango_from_aliased_row`, and caches it on the `ForeignKey` on
 /// `self` under the key the row already holds.
 ///
 /// Always emitted (with empty arms for FK-less models, which
@@ -285,11 +281,11 @@ pub(crate) fn fk_pk_access_impl_tokens(
                 quote! {
                     #fk_col => self.#field_ident
                         .as_ref()
-                        .map(|fk| #root::__rt::sql::ForeignKey::pk(fk)),
+                        .map(|fk| *fk.key()),
                 }
             } else {
                 quote! {
-                    #fk_col => ::core::option::Option::Some(self.#field_ident.pk()),
+                    #fk_col => ::core::option::Option::Some(*self.#field_ident.key()),
                 }
             }
         } else {
@@ -319,14 +315,14 @@ pub(crate) fn fk_pk_access_impl_tokens(
                 #fk_col => self.#field_ident
                     .as_ref()
                     .map(|fk| ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
-                        #root::__rt::sql::ForeignKey::pk(fk)
+                        ::core::clone::Clone::clone(fk.key())
                     )),
             }
         } else {
             quote! {
                 #fk_col => ::core::option::Option::Some(
                     ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
-                        self.#field_ident.pk()
+                        ::core::clone::Clone::clone(self.#field_ident.key())
                     )
                 ),
             }

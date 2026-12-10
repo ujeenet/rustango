@@ -355,7 +355,7 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail", max_length = 254)]
 ///     pub email: String,
-///     #[rustango(max_length = 8, on = "code")]
+///     #[rustango(max_length = 8)]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}
@@ -372,7 +372,7 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail", max_length = 254)]
 ///     pub email: String,
-///     #[rustango(max_length = 8, on = "code")]
+///     #[rustango(max_length = 8)]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}
@@ -389,7 +389,7 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail", max_length = 254)]
 ///     pub email: String,
-///     #[rustango(max_length = 8, on = "code")]
+///     #[rustango(max_length = 8)]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}
@@ -406,7 +406,7 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail")]
 ///     pub email: String,
-///     #[rustango(max_length = 8, on = "code")]
+///     #[rustango(max_length = 8)]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}
@@ -423,7 +423,6 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail", max_length = 254)]
 ///     pub email: String,
-///     #[rustango(on = "code")]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}

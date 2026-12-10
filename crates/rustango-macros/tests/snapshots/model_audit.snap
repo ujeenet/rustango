@@ -3905,6 +3905,11 @@ pub mod __rustango_cols_Audited {
         const COLUMN: &'static str = "id";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
+    impl ::rustango::__rt::core::__ColumnGet for id_col {
+        fn __get(model: &super::Audited) -> &Auto<i64> {
+            &model.id
+        }
+    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct title_col;
     impl ::rustango::__rt::core::Column for title_col {
@@ -3913,6 +3918,11 @@ pub mod __rustango_cols_Audited {
         const NAME: &'static str = "title";
         const COLUMN: &'static str = "title";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::String;
+    }
+    impl ::rustango::__rt::core::__ColumnGet for title_col {
+        fn __get(model: &super::Audited) -> &String {
+            &model.title
+        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct body_col;
@@ -3923,6 +3933,23 @@ pub mod __rustango_cols_Audited {
         const COLUMN: &'static str = "body";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::String;
     }
+    impl ::rustango::__rt::core::__ColumnGet for body_col {
+        fn __get(model: &super::Audited) -> &String {
+            &model.body
+        }
+    }
+}
+impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Audited {
+    type Col = __rustango_cols_Audited::id_col;
+}
+impl ::rustango::__rt::core::__FieldCol<15722393318163439657u64> for Audited {
+    type Col = __rustango_cols_Audited::title_col;
+}
+impl ::rustango::__rt::core::__FieldCol<14793735007222968981u64> for Audited {
+    type Col = __rustango_cols_Audited::body_col;
+}
+impl ::rustango::__rt::core::__PkKey for Audited {
+    type Col = __rustango_cols_Audited::id_col;
 }
 ::rustango::__rt::core::inventory::submit! {
     ::rustango::__rt::core::ModelEntry::new(< Audited as ::rustango::__rt::core::Model >

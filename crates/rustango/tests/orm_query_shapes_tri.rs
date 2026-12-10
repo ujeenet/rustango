@@ -81,7 +81,7 @@ async fn seed(pool: &Pool) {
             pattern: pattern.into(),
             grp,
             rank,
-            author: ForeignKey::unloaded(author),
+            author: ForeignKey::new(author),
         }
         .insert(pool)
         .await

@@ -99,7 +99,7 @@ async fn order_by_descending_published_at() {
         let mut p = Post {
             id: Auto::default(),
             title: title.into(),
-            author: ForeignKey::unloaded(a_pk),
+            author: ForeignKey::new(a_pk),
             published_at: now - chrono::Duration::hours(hours_ago),
         };
         p.save(&pool.clone().into()).await.unwrap();
@@ -146,7 +146,7 @@ async fn annotate_count_children_groups_per_parent() {
         let mut p = Post {
             id: Auto::default(),
             title: "x".into(),
-            author: ForeignKey::unloaded(fk),
+            author: ForeignKey::new(fk),
             published_at: now,
         };
         p.save(&pool.clone().into()).await.unwrap();
@@ -201,7 +201,7 @@ async fn annotate_count_children_on_works_against_acquired_connection() {
         let mut p = Post {
             id: Auto::default(),
             title: "x".into(),
-            author: ForeignKey::unloaded(fk),
+            author: ForeignKey::new(fk),
             published_at: now,
         };
         p.save(&pool.clone().into()).await.unwrap();

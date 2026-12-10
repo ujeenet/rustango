@@ -1228,7 +1228,7 @@ for post in &posts {
 }
 ```
 
-`select_related` résout les champs FK au moment de la compilation du queryset. Le champ `ForeignKey<T>` du parent passe de `Unloaded(pk)` à `Loaded { pk, value }`.
+`select_related` résout les champs FK au moment de la compilation du queryset. Le champ `ForeignKey<T>` de chaque ligne revient chargé : `value()` renvoie le parent.
 
 Pour les FK inverses (parent.children), utilisez la méthode `_set` générée par la macro :
 
@@ -1244,7 +1244,7 @@ Pour une liste de parents, `fetch_with_prefetch_related` charge par son nom une 
 
 - Les clés des parents vont dans une seule liste `IN`, liée comme une seule valeur : un tableau PostgreSQL, un tableau JSON sur MySQL et SQLite. Les clés qu'une telle liste ne contient pas (dates, décimaux, UUID sous SQLite) sont liées une par une et découpées en lots au-delà de la limite de binds (65 535 sur MySQL, 32 766 sur SQLite).
 - Un many-to-many joint sa table de liaison, donc un tag partagé par de nombreux posts revient une fois sous chaque post. Les clés entières, `String` et `Uuid` fonctionnent toutes.
-- Une FK inverse s'indexe sur le `self_pk_column` de la relation, donc des enfants pointant vers une colonne unique (`ForeignKey<Shop, String>` avec `on = "code"`) sont groupés correctement.
+- Une FK inverse s'indexe sur le `self_pk_column` de la relation, donc des enfants pointant vers une colonne unique (`ForeignKey<Shop, String, rustango::col!(Shop::code)>`) sont groupés correctement.
 - Un nom inconnu donne `QueryError::UnknownField` ; demander le mauvais modèle enfant donne `ExecError::PrefetchTargetMismatch`.
 
 Pour précharger par champ FK plutôt que par nom de relation, `fetch_with_prefetch(Author::objects(), "author", &pool)` fonctionne toujours de la même façon.
@@ -1724,23 +1724,28 @@ let count = rows.first().map(|r| r.0).unwrap_or(0);
 
 ## Chargement paresseux des clés étrangères
 
-Une clé étrangère commence par ne détenir que l'id lié (`Unloaded`), et vous ne récupérez la ligne liée complète que lorsque vous la demandez (chargement paresseux). Faites un `match` sur la `ForeignKey` pour gérer les deux états, ou appelez `.get(&pool)` pour la charger à la demande. Pour tout un lot, utilisez `select_related` (ci-dessus) afin de les précharger en une seule requête et de sauter la récupération par ligne.
+Une clé étrangère commence par ne détenir que la clé liée, et vous ne récupérez la ligne liée complète que lorsque vous la demandez (chargement paresseux). `key()` est toujours là ; `value()` vaut `Some` une fois la ligne chargée. Appelez `.get(&pool)` pour la charger à la demande. Pour tout un lot, utilisez `select_related` (ci-dessus) afin de les précharger en une seule requête et de sauter la récupération par ligne.
 
 ```rust
 let mut post = Post::objects().find_or_fail(1, &pool).await?;
 
-// FK starts Unloaded — just the PK. `Loaded` is a struct variant
-// `{ pk, value }`; `value` is a `Box<Author>`.
-match &post.author {
-    ForeignKey::Unloaded(pk) => println!("author id = {pk}"),
-    ForeignKey::Loaded { pk, value } => println!("author = {}", value.name),
+// A fetched FK holds just the key; `value()` is `Some` once loaded.
+match post.author.value() {
+    Some(author) => println!("author = {}", author.name),
+    None => println!("author id = {}", post.author.key()),
 }
 
 // Force-load
-let author = post.author.get(&pool).await?;     // fetches if Unloaded
+let author = post.author.get(&pool).await?;     // fetches if not loaded yet
 ```
 
 `get` prend le `&Pool` multi-backend, et `get_on(executor)` prend une connexion ou une transaction.
+
+`ForeignKey::new(key)` (ou `key.into()`) construit une référence non chargée, `ForeignKey::from_parent(row)` une référence chargée, avec la clé de la ligne (une ligne non enregistrée est une erreur).
+
+Deux clés étrangères sont égales quand leurs clés le sont, chargées ou non ; `Hash` n'utilise aussi que la clé.
+
+Une clé étrangère vers une colonne unique qui n'est pas la clé primaire nomme cette colonne dans son type. Utilisez le nom du champ Rust : `ForeignKey<Country, String, rustango::col!(Country::code)>`. Le type de clé doit correspondre à la colonne (une colonne `i32` accepte aussi la clé `i64` par défaut) ; sinon c'est une erreur de compilation sur le modèle.
 
 Utilisez `select_related("author")` sur le queryset pour précharger un lot.
 

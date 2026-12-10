@@ -859,24 +859,21 @@ mod b_a8613729 {
     }
 }
 
-// use rustango::sql::ForeignKey;
-mod b_07c1d631 {
+// let mut comment = Comment::objects().find_or_fail(1, &pool).await?;
+mod b_4ef47962 {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
-            use rustango::sql::ForeignKey;
-
             let mut comment = Comment::objects().find_or_fail(1, &pool).await?;
 
-            // FK starts Unloaded — just the PK. `Loaded` is a struct variant
-            // `{ pk, value }`; `value` is a `Box<Post>`.
-            match &comment.post {
-                ForeignKey::Unloaded(pk) => println!("post id = {pk}"),
-                ForeignKey::Loaded { pk, value } => println!("post = {}", value.title),
+            // A fetched FK holds just the key; `value()` is `Some` once loaded.
+            match comment.post.value() {
+                Some(post) => println!("post = {}", post.title),
+                None => println!("post id = {}", comment.post.key()),
             }
 
             // Force-load
-            let post = comment.post.get(&pool).await?;     // fetches if Unloaded
+            let post = comment.post.get(&pool).await?;     // fetches if not loaded yet
         };
         Ok(())
     }

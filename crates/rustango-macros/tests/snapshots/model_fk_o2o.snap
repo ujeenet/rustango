@@ -46,12 +46,9 @@ impl ::rustango::__rt::core::Model for Comment {
                             relation: ::core::option::Option::Some(
                                 ::rustango::__rt::core::Relation::fk(
                                     <Post as ::rustango::__rt::core::Model>::SCHEMA.table,
-                                    match <Post as ::rustango::__rt::core::Model>::SCHEMA
-                                        .pk_column()
-                                    {
-                                        ::core::option::Option::Some(c) => c,
-                                        ::core::option::Option::None => "id",
-                                    },
+                                    <ForeignKey<
+                                        Post,
+                                    > as ::rustango::__rt::sql::__FkField>::COLUMN,
                                 ),
                             ),
                             max_length: ::core::option::Option::None,
@@ -86,7 +83,12 @@ impl ::rustango::__rt::core::Model for Comment {
                             nullable: true,
                             primary_key: false,
                             relation: ::core::option::Option::Some(
-                                ::rustango::__rt::core::Relation::fk("snap_comment", "id"),
+                                ::rustango::__rt::core::Relation::fk(
+                                    "snap_comment",
+                                    <Option<
+                                        ForeignKey<Comment>,
+                                    > as ::rustango::__rt::sql::__FkField>::COLUMN,
+                                ),
                             ),
                             max_length: ::core::option::Option::None,
                             min: ::core::option::Option::None,
@@ -3605,14 +3607,10 @@ impl ::rustango::__rt::sql::LoadRelated for Comment {
                     <Post as ::rustango::__rt::core::Model>::SCHEMA,
                     alias,
                 )?;
-                if let ::rustango::__rt::sql::ForeignKey::Loaded {
-                    value: __loaded,
-                    ..
-                } = &mut self.post
-                {
+                if let ::core::option::Option::Some(__loaded) = self.post.__value_mut() {
                     if let ::core::option::Option::Some(__r) = __rest {
                         let _ = ::rustango::__rt::sql::LoadRelated::__rustango_load_related(
-                            &mut **__loaded,
+                            __loaded,
                             row,
                             __r,
                             &__next_alias,
@@ -3629,8 +3627,7 @@ impl ::rustango::__rt::sql::LoadRelated for Comment {
                         &__next_alias,
                     )?;
                 }
-                let _pk = ::core::clone::Clone::clone(self.post.pk_ref());
-                self.post = ::rustango::__rt::sql::ForeignKey::loaded(_pk, _parent);
+                self.post.__set_loaded(_parent);
                 ::core::result::Result::Ok(true)
             }
             "parent" => {
@@ -3642,13 +3639,14 @@ impl ::rustango::__rt::sql::LoadRelated for Comment {
                     <Comment as ::rustango::__rt::core::Model>::SCHEMA,
                     alias,
                 )?;
-                if let ::core::option::Option::Some(
-                    ::rustango::__rt::sql::ForeignKey::Loaded { value: __loaded, .. },
-                ) = &mut self.parent
+                if let ::core::option::Option::Some(__loaded) = self
+                    .parent
+                    .as_mut()
+                    .and_then(|__fk| __fk.__value_mut())
                 {
                     if let ::core::option::Option::Some(__r) = __rest {
                         let _ = ::rustango::__rt::sql::LoadRelated::__rustango_load_related(
-                            &mut **__loaded,
+                            __loaded,
                             row,
                             __r,
                             &__next_alias,
@@ -3669,8 +3667,7 @@ impl ::rustango::__rt::sql::LoadRelated for Comment {
                     )?;
                 }
                 if let ::core::option::Option::Some(__fk) = &mut self.parent {
-                    let _pk = ::core::clone::Clone::clone(__fk.pk_ref());
-                    *__fk = ::rustango::__rt::sql::ForeignKey::loaded(_pk, _parent);
+                    __fk.__set_loaded(_parent);
                 }
                 ::core::result::Result::Ok(true)
             }
@@ -3682,61 +3679,54 @@ impl ::rustango::__rt::sql::LoadRelated for Comment {
     Comment, | __self, row, field_name, alias, __rest, __next_alias | { "post" => {
     ::rustango::__rt::sql::__rustango_require_join(row, < Post as
     ::rustango::__rt::core::Model > ::SCHEMA, alias,) ?; if let
-    ::rustango::__rt::sql::ForeignKey::Loaded { value : __loaded, .. } = & mut __self
-    .post { if let ::core::option::Option::Some(__r) = __rest { let _ =
-    ::rustango::__rt::sql::LoadRelatedMy::__rustango_load_related_my(& mut * * __loaded,
-    row, __r, & __next_alias) ?; } return ::core::result::Result::Ok(true); } let mut
-    _parent : Post = < Post > ::__rustango_from_aliased_my_row(row, alias) ?; if let
+    ::core::option::Option::Some(__loaded) = __self.post.__value_mut() { if let
+    ::core::option::Option::Some(__r) = __rest { let _ =
+    ::rustango::__rt::sql::LoadRelatedMy::__rustango_load_related_my(__loaded, row, __r,
+    & __next_alias) ?; } return ::core::result::Result::Ok(true); } let mut _parent :
+    Post = < Post > ::__rustango_from_aliased_my_row(row, alias) ?; if let
     ::core::option::Option::Some(__r) = __rest { let _ =
     ::rustango::__rt::sql::LoadRelatedMy::__rustango_load_related_my(& mut _parent, row,
-    __r, & __next_alias,) ?; } let _pk = ::core::clone::Clone::clone(__self.post
-    .pk_ref()); __self.post = ::rustango::__rt::sql::ForeignKey::loaded(_pk, _parent);
+    __r, & __next_alias,) ?; } __self.post.__set_loaded(_parent);
     ::core::result::Result::Ok(true) } "parent" => { if __self.parent.is_none() { return
     ::core::result::Result::Ok(false); }
     ::rustango::__rt::sql::__rustango_require_join(row, < Comment as
     ::rustango::__rt::core::Model > ::SCHEMA, alias,) ?; if let
-    ::core::option::Option::Some(::rustango::__rt::sql::ForeignKey::Loaded { value :
-    __loaded, .. }) = & mut __self.parent { if let ::core::option::Option::Some(__r) =
-    __rest { let _ = ::rustango::__rt::sql::LoadRelatedMy::__rustango_load_related_my(&
-    mut * * __loaded, row, __r, & __next_alias) ?; } return
-    ::core::result::Result::Ok(true); } let mut _parent : Comment = < Comment >
-    ::__rustango_from_aliased_my_row(row, alias) ?; if let
+    ::core::option::Option::Some(__loaded) = __self.parent.as_mut().and_then(| __fk |
+    __fk.__value_mut()) { if let ::core::option::Option::Some(__r) = __rest { let _ =
+    ::rustango::__rt::sql::LoadRelatedMy::__rustango_load_related_my(__loaded, row, __r,
+    & __next_alias) ?; } return ::core::result::Result::Ok(true); } let mut _parent :
+    Comment = < Comment > ::__rustango_from_aliased_my_row(row, alias) ?; if let
     ::core::option::Option::Some(__r) = __rest { let _ =
     ::rustango::__rt::sql::LoadRelatedMy::__rustango_load_related_my(& mut _parent, row,
     __r, & __next_alias,) ?; } if let ::core::option::Option::Some(__fk) = & mut __self
-    .parent { let _pk = ::core::clone::Clone::clone(__fk.pk_ref()); * __fk =
-    ::rustango::__rt::sql::ForeignKey::loaded(_pk, _parent); }
-    ::core::result::Result::Ok(true) } }
+    .parent { __fk.__set_loaded(_parent); } ::core::result::Result::Ok(true) } }
 );
 ::rustango::__rt::__impl_sqlite_load_related!(
     Comment, | __self, row, field_name, alias, __rest, __next_alias | { "post" => {
     ::rustango::__rt::sql::__rustango_require_join(row, < Post as
     ::rustango::__rt::core::Model > ::SCHEMA, alias,) ?; if let
-    ::rustango::__rt::sql::ForeignKey::Loaded { value : __loaded, .. } = & mut __self
-    .post { if let ::core::option::Option::Some(__r) = __rest { let _ =
-    ::rustango::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(& mut * *
-    __loaded, row, __r, & __next_alias) ?; } return ::core::result::Result::Ok(true); }
-    let mut _parent : Post = < Post > ::__rustango_from_aliased_sqlite_row(row, alias) ?;
-    if let ::core::option::Option::Some(__r) = __rest { let _ =
+    ::core::option::Option::Some(__loaded) = __self.post.__value_mut() { if let
+    ::core::option::Option::Some(__r) = __rest { let _ =
+    ::rustango::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(__loaded,
+    row, __r, & __next_alias) ?; } return ::core::result::Result::Ok(true); } let mut
+    _parent : Post = < Post > ::__rustango_from_aliased_sqlite_row(row, alias) ?; if let
+    ::core::option::Option::Some(__r) = __rest { let _ =
     ::rustango::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(& mut
-    _parent, row, __r, & __next_alias,) ?; } let _pk = ::core::clone::Clone::clone(__self
-    .post.pk_ref()); __self.post = ::rustango::__rt::sql::ForeignKey::loaded(_pk,
-    _parent); ::core::result::Result::Ok(true) } "parent" => { if __self.parent.is_none()
-    { return ::core::result::Result::Ok(false); }
+    _parent, row, __r, & __next_alias,) ?; } __self.post.__set_loaded(_parent);
+    ::core::result::Result::Ok(true) } "parent" => { if __self.parent.is_none() { return
+    ::core::result::Result::Ok(false); }
     ::rustango::__rt::sql::__rustango_require_join(row, < Comment as
     ::rustango::__rt::core::Model > ::SCHEMA, alias,) ?; if let
-    ::core::option::Option::Some(::rustango::__rt::sql::ForeignKey::Loaded { value :
-    __loaded, .. }) = & mut __self.parent { if let ::core::option::Option::Some(__r) =
-    __rest { let _ =
-    ::rustango::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(& mut * *
-    __loaded, row, __r, & __next_alias) ?; } return ::core::result::Result::Ok(true); }
-    let mut _parent : Comment = < Comment > ::__rustango_from_aliased_sqlite_row(row,
-    alias) ?; if let ::core::option::Option::Some(__r) = __rest { let _ =
+    ::core::option::Option::Some(__loaded) = __self.parent.as_mut().and_then(| __fk |
+    __fk.__value_mut()) { if let ::core::option::Option::Some(__r) = __rest { let _ =
+    ::rustango::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(__loaded,
+    row, __r, & __next_alias) ?; } return ::core::result::Result::Ok(true); } let mut
+    _parent : Comment = < Comment > ::__rustango_from_aliased_sqlite_row(row, alias) ?;
+    if let ::core::option::Option::Some(__r) = __rest { let _ =
     ::rustango::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(& mut
     _parent, row, __r, & __next_alias,) ?; } if let ::core::option::Option::Some(__fk) =
-    & mut __self.parent { let _pk = ::core::clone::Clone::clone(__fk.pk_ref()); * __fk =
-    ::rustango::__rt::sql::ForeignKey::loaded(_pk, _parent); }
-    ::core::result::Result::Ok(true) } }
+    & mut __self.parent { __fk.__set_loaded(_parent); } ::core::result::Result::Ok(true)
+    } }
 );
 impl ::rustango::__rt::sql::HasPkValue for Comment {
     fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {
@@ -3792,10 +3782,8 @@ impl ::rustango::__rt::sql::FkPkAccess for Comment {
     #[allow(unused_variables)]
     fn __rustango_fk_pk(&self, field_name: &str) -> ::core::option::Option<i64> {
         match field_name {
-            "post" => ::core::option::Option::Some(self.post.pk()),
-            "parent" => {
-                self.parent.as_ref().map(|fk| ::rustango::__rt::sql::ForeignKey::pk(fk))
-            }
+            "post" => ::core::option::Option::Some(*self.post.key()),
+            "parent" => self.parent.as_ref().map(|fk| *fk.key()),
             _ => ::core::option::Option::None,
         }
     }
@@ -3809,7 +3797,7 @@ impl ::rustango::__rt::sql::FkPkAccess for Comment {
                 ::core::option::Option::Some(
                     ::core::convert::Into::<
                         ::rustango::__rt::core::SqlValue,
-                    >::into(self.post.pk()),
+                    >::into(::core::clone::Clone::clone(self.post.key())),
                 )
             }
             "parent" => {
@@ -3817,7 +3805,7 @@ impl ::rustango::__rt::sql::FkPkAccess for Comment {
                     .as_ref()
                     .map(|fk| ::core::convert::Into::<
                         ::rustango::__rt::core::SqlValue,
-                    >::into(::rustango::__rt::sql::ForeignKey::pk(fk)))
+                    >::into(::core::clone::Clone::clone(fk.key())))
             }
             _ => ::core::option::Option::None,
         }
@@ -3900,6 +3888,11 @@ pub mod __rustango_cols_Comment {
         const COLUMN: &'static str = "id";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
+    impl ::rustango::__rt::core::__ColumnGet for id_col {
+        fn __get(model: &super::Comment) -> &Auto<i64> {
+            &model.id
+        }
+    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct post_col;
     impl ::rustango::__rt::core::Column for post_col {
@@ -3908,6 +3901,11 @@ pub mod __rustango_cols_Comment {
         const NAME: &'static str = "post";
         const COLUMN: &'static str = "post";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
+    }
+    impl ::rustango::__rt::core::__ColumnGet for post_col {
+        fn __get(model: &super::Comment) -> &ForeignKey<Post> {
+            &model.post
+        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct parent_col;
@@ -3918,6 +3916,11 @@ pub mod __rustango_cols_Comment {
         const COLUMN: &'static str = "parent";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
+    impl ::rustango::__rt::core::__ColumnGet for parent_col {
+        fn __get(model: &super::Comment) -> &Option<ForeignKey<Comment>> {
+            &model.parent
+        }
+    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct author_id_col;
     impl ::rustango::__rt::core::Column for author_id_col {
@@ -3926,6 +3929,11 @@ pub mod __rustango_cols_Comment {
         const NAME: &'static str = "author_id";
         const COLUMN: &'static str = "author_id";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
+    }
+    impl ::rustango::__rt::core::__ColumnGet for author_id_col {
+        fn __get(model: &super::Comment) -> &Option<i64> {
+            &model.author_id
+        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct profile_id_col;
@@ -3936,6 +3944,29 @@ pub mod __rustango_cols_Comment {
         const COLUMN: &'static str = "profile_id";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
+    impl ::rustango::__rt::core::__ColumnGet for profile_id_col {
+        fn __get(model: &super::Comment) -> &i64 {
+            &model.profile_id
+        }
+    }
+}
+impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Comment {
+    type Col = __rustango_cols_Comment::id_col;
+}
+impl ::rustango::__rt::core::__FieldCol<10101548734087531847u64> for Comment {
+    type Col = __rustango_cols_Comment::post_col;
+}
+impl ::rustango::__rt::core::__FieldCol<7371339085820260189u64> for Comment {
+    type Col = __rustango_cols_Comment::parent_col;
+}
+impl ::rustango::__rt::core::__FieldCol<3160957353358223494u64> for Comment {
+    type Col = __rustango_cols_Comment::author_id_col;
+}
+impl ::rustango::__rt::core::__FieldCol<5613472054261770734u64> for Comment {
+    type Col = __rustango_cols_Comment::profile_id_col;
+}
+impl ::rustango::__rt::core::__PkKey for Comment {
+    type Col = __rustango_cols_Comment::id_col;
 }
 impl Post {
     ///Fetch every `Comment` whose `post` foreign key points at this row. Single SQL query — `SELECT … FROM <Comment table> WHERE post = $1` — generated from the FK declaration on `Comment::post`. Composes with further `Comment::objects()` filters via direct queryset use.

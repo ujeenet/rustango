@@ -28,6 +28,9 @@ mod gated {
         #[rgo(max_length = 120)]
         pub title: String,
         pub author: rgo::sql::ForeignKey<Author>,
+        /// `col!` expands through the renamed crate too.
+        #[rgo(max_length = 80, related_name = "+")]
+        pub author_name: rgo::sql::ForeignKey<Author, String, rgo::col!(Author::name)>,
     }
 
     #[cfg(feature = "serializer")]
@@ -48,6 +51,10 @@ mod gated {
             assert!(matches!(
                 Post::SCHEMA.field("author").unwrap().relation,
                 Some(rgo::core::Relation::Fk { .. })
+            ));
+            assert!(matches!(
+                Post::SCHEMA.field("author_name").unwrap().relation,
+                Some(rgo::core::Relation::Fk { on: "name", .. })
             ));
         }
 

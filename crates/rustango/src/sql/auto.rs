@@ -63,6 +63,14 @@ pub enum Auto<T> {
     Set(T),
 }
 
+/// An unset `Auto` has no key yet, so a FK can't point at it.
+impl<T: Clone> crate::core::__FieldKey for Auto<T> {
+    type Key = T;
+    fn __key(&self) -> Option<T> {
+        self.get().cloned()
+    }
+}
+
 impl<T: serde::Serialize> serde::Serialize for Auto<T> {
     fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
         match self {

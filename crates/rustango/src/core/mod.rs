@@ -29,7 +29,10 @@ mod value;
 pub mod window;
 
 pub use case::{case, value, CaseBuilder};
-pub use column::{Column, TypedAssignment, TypedExpr, TypedFieldList, TypedFilter};
+pub use column::{
+    Column, FkTarget, Pk, TypedAssignment, TypedExpr, TypedFieldList, TypedFilter, __ColumnGet,
+    __FieldCol, __FieldKey, __PkKey,
+};
 pub use error::{BoundedDmlReason, QueryError};
 pub use expr::{BinOp, CaseBranch, Expr, JsonPathStep, ScalarFn, VectorMetric, F};
 pub use field_type::{ArrayElem, FieldType, RangeElem};

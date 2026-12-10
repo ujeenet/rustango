@@ -47,6 +47,7 @@ pub(crate) fn rustango_root() -> TokenStream2 {
     }
 }
 
+mod col;
 mod data_step;
 mod embed;
 mod form;
@@ -268,6 +269,20 @@ pub fn embed_static(input: TokenStream) -> TokenStream {
     expand_embed_static(input.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
+}
+
+/// The column type of `Model::field`, for the `On` parameter of a foreign
+/// key to a unique column that is not the primary key:
+///
+/// ```ignore
+/// country: ForeignKey<Country, String, rustango::col!(Country::code)>,
+/// ```
+///
+/// Name the Rust field, not the SQL column. A misspelt field or a key type
+/// that does not fit the column is a compile error.
+#[proc_macro]
+pub fn col(input: TokenStream) -> TokenStream {
+    col::expand_col(input.into()).into()
 }
 
 /// `Q!()` — `Model.field__lookup = value` filter syntax, resolved at

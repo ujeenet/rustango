@@ -167,6 +167,39 @@ mod field_attr_tests {
         assert!(expand(&input).is_ok());
     }
 
+    /// `on` on a `ForeignKey` field is refused, naming the type to write.
+    #[test]
+    fn on_on_a_foreign_key_field_shows_the_col_type() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[rustango(table = "c")]
+            struct Child {
+                #[rustango(primary_key)] id: i64,
+                #[rustango(max_length = 8, on = "code")] shop: Option<ForeignKey<Shop, String>>,
+            }
+        };
+        let err = expand(&input).expect_err("refused").to_string();
+        assert!(
+            err.contains("`ForeignKey<Shop, String, rustango::col!(Shop::code)>`"),
+            "{err}"
+        );
+    }
+
+    /// `col!` and the derive hash a field name the same way, `r#` or not.
+    #[test]
+    fn col_macro_and_derive_agree_on_the_field_hash() {
+        use crate::util::parse::field_col_hash;
+        let col = crate::col::expand_col(quote::quote!(Item::r#type)).to_string();
+        let hash = field_col_hash("type");
+        assert!(col.contains(&format!("{hash}u64")), "{col}");
+        let derived = expand(&syn::parse_quote! {
+            #[rustango(table = "i")]
+            struct Item { #[rustango(primary_key)] id: i64, r#type: String }
+        })
+        .unwrap()
+        .to_string();
+        assert!(derived.contains(&format!("__FieldCol < {hash}u64 > for Item")), "{derived}");
+    }
+
     /// The same for `fk = "…"` / `o2o = "…"` on a plain column.
     #[test]
     fn set_null_needs_a_nullable_fk_column() {

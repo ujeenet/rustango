@@ -524,7 +524,7 @@ async fn lists_and_bulk_actions_skip_hidden_rows(pool: &Pool) {
     for id in [ids[0], ids[2]] {
         let mut p = Pin {
             id: Auto::default(),
-            note: ForeignKey::unloaded(id),
+            note: ForeignKey::new(id),
         };
         p.insert(pool).await.expect("seed pin");
     }
@@ -604,7 +604,7 @@ async fn a_form_fk_to_a_hidden_target_is_refused(pool: &Pool) {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let pins = Pin::objects().fetch(pool).await.expect("fetch");
     assert_eq!(pins.len(), 1);
-    assert_eq!(pins[0].note.pk(), ids[1], "a refused FK was written");
+    assert_eq!(*pins[0].note.key(), ids[1], "a refused FK was written");
 }
 
 /// A hooked bulk action matches a UUID key stored as other text.
@@ -906,7 +906,7 @@ async fn a_set_null_delete_runs_the_child_change_hook(pool: &Pool) {
         let id = post_with(pool, &[]).await;
         let mut m = Mark {
             id: Auto::default(),
-            post: Some(ForeignKey::unloaded(id)),
+            post: Some(ForeignKey::new(id)),
             title: title.to_owned(),
         };
         m.insert(pool).await.expect("seed mark");
@@ -925,7 +925,7 @@ async fn a_set_null_delete_runs_the_child_change_hook(pool: &Pool) {
         .await
         .expect("marks")
         .into_iter()
-        .map(|m| m.post.map(|p| p.pk()))
+        .map(|m| m.post.map(ForeignKey::into_key))
         .collect();
     posts.sort();
     assert_eq!(posts, [None, Some(ids[0])]);
@@ -941,7 +941,7 @@ async fn post_with(pool: &Pool, replies: &[&str]) -> i64 {
     for t in replies {
         let mut r = Reply {
             id: Auto::default(),
-            post: ForeignKey::unloaded(id),
+            post: ForeignKey::new(id),
             title: (*t).to_owned(),
         };
         r.insert(pool).await.expect("seed reply");

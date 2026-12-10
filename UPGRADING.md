@@ -155,6 +155,16 @@ untouched.
 
 ## Unreleased
 
+- **`ForeignKey` is a struct, not an enum.** Old → new, no alias:
+  - `ForeignKey::Unloaded(k)` / `ForeignKey::unloaded(k)` → `ForeignKey::new(k)` (or `k.into()`).
+  - `ForeignKey::loaded(k, row)` → `ForeignKey::from_parent(row)?`: the key comes from the row, and an unsaved row is `Err(Unsaved)`.
+  - `fk.pk()` → `*fk.key()` (or `fk.key().clone()`); `fk.pk_ref()` → `fk.key()`; `into_key()` is new.
+  - `match fk { Unloaded(k) => .., Loaded { value, .. } => .. }` → `match fk.value() { Some(v) => .., None => fk.key() }`.
+  - `#[rustango(on = "code")] f: ForeignKey<T, String>` → `f: ForeignKey<T, String, rustango::col!(T::code)>`. Name the Rust field, not the SQL column. `on` stays for raw `fk = "table"` fields. The schema is unchanged, so no migration.
+  - `ExecError::AmbiguousForeignKeyTarget` is removed: every FK names its column now.
+- **`==` on a `ForeignKey` compares keys only (silent).** A loaded and an unloaded FK to one row are now equal, and so are models deriving `PartialEq` / `Hash` that hold them. Assert `is_loaded()` or `value()` where a test relied on the old difference.
+- A FK key type must fit its target column: `ForeignKey<User, String>` to an `i64` primary key no longer compiles. An `i64` key to an `i32` column still does. A target model without a primary key needs `col!`.
+- `ForeignKey::default()` stays (key `K::default()`, unloaded) for `#[derive(Serializer)]`; it points at nothing.
 - **Pool last, everywhere in `rustango::sql`.** `insert_pool`, `update_pool`, `delete_pool`, `count_rows_pool`, `bulk_insert_pool`, `bulk_update_pool`, `select_rows_pool`, `select_one_row_pool`, `fetch_aggregate_pool`, `fetch_dates_pool`, `explain_pool`, `raw_execute_pool`, `run_ddl_idempotent`, `truncate`, `select_rows_as_json`, the `fetch_values_*` helpers, and the `_tx` / `_on` forms now take the pool, transaction or executor as the last argument: `raw_execute_pool(sql, binds, &pool)`, `insert_tx(&query, &mut tx)`. `atomic(pool, |tx| ..)` keeps its closure last.
 - **More `_pool` suffixes dropped (no alias).** The pool is the bare name; `_on` / `_tx` stay the executor forms. Old → new:
   - `auth::permissions`: `ensure_tables_pool`, `has_perm_pool`, `create_role_pool`, `get_or_create_role_pool`, `has_any_perm_pool`, `has_all_perms_pool`, `user_roles_pool`, `grant_role_perm_pool`, `revoke_role_perm_pool`, `assign_role_pool`, `remove_role_pool`, `set_user_perm_pool`, `clear_user_perm_pool`, `user_roles_qs_pool`, `user_permissions_pool`, `auto_create_permissions_pool`, `seed_reserved_codename_pool`, and `*_for_model_pool` (`has_perm_for_model`, `grant_role_perm_for_model`, `revoke_role_perm_for_model`, `set_user_perm_for_model`, `clear_user_perm_for_model`): drop `_pool`.

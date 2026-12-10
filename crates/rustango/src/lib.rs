@@ -356,6 +356,10 @@ pub use rustango_macros::main;
 /// More derive examples are on [`core::Model`].
 pub use rustango_macros::Model;
 
+/// `col!(Model::field)` — the target column of a `ForeignKey` that does
+/// not point at the primary key. See [`sql::ForeignKey`].
+pub use rustango_macros::col;
+
 /// `#[derive(TextEnum)]` — an enum field stored as text. See
 /// [`core::text_enum`]; the trait is [`core::TextEnum`].
 pub use rustango_macros::TextEnum;

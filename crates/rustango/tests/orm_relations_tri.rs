@@ -101,8 +101,7 @@ pub struct Dated {
 pub struct DatedKid {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(on = "day")]
-    pub dated: ForeignKey<Dated, chrono::NaiveDate>,
+    pub dated: ForeignKey<Dated, chrono::NaiveDate, rustango::col!(Dated::day)>,
 }
 
 /// A parent whose children point at its unique `code`, not its pk.
@@ -126,8 +125,8 @@ pub struct Shop {
 pub struct Item {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(max_length = 16, on = "code")]
-    pub shop: ForeignKey<Shop, String>,
+    #[rustango(max_length = 16)]
+    pub shop: ForeignKey<Shop, String, rustango::col!(Shop::code)>,
 }
 
 /// Points at any model through a generic FK.
@@ -432,8 +431,8 @@ async fn seed_articles(pool: &Pool) {
     Profile {
         id: 1,
         bio: "bio".into(),
-        country: Some(ForeignKey::unloaded(1)),
-        agency: Some(ForeignKey::unloaded(2)),
+        country: Some(ForeignKey::new(1)),
+        agency: Some(ForeignKey::new(2)),
     }
     .insert(pool)
     .await
@@ -441,13 +440,13 @@ async fn seed_articles(pool: &Pool) {
     Editor {
         id: 1,
         name: "Ada".into(),
-        profile: ForeignKey::unloaded(1),
-        agency: Some(ForeignKey::unloaded(1)),
+        profile: ForeignKey::new(1),
+        agency: Some(ForeignKey::new(1)),
     }
     .insert(pool)
     .await
     .expect("editor");
-    for (id, editor) in [(1, None), (2, Some(ForeignKey::unloaded(1)))] {
+    for (id, editor) in [(1, None), (2, Some(ForeignKey::new(1)))] {
         Article {
             id,
             title: format!("a{id}"),
@@ -605,7 +604,7 @@ async fn null_fk_on_a_deeper_hop(pool: &Pool) {
     Editor {
         id: 2,
         name: "Bo".into(),
-        profile: ForeignKey::unloaded(2),
+        profile: ForeignKey::new(2),
         agency: None,
     }
     .insert(pool)
@@ -614,7 +613,7 @@ async fn null_fk_on_a_deeper_hop(pool: &Pool) {
     Article {
         id: 3,
         title: "a3".into(),
-        editor: Some(ForeignKey::unloaded(2)),
+        editor: Some(ForeignKey::new(2)),
     }
     .insert(pool)
     .await
@@ -673,7 +672,7 @@ async fn bare_columns_qualified_under_joins(pool: &Pool) {
         Shift {
             id,
             at: at(when),
-            crew: Some(ForeignKey::unloaded(1)),
+            crew: Some(ForeignKey::new(1)),
         }
         .insert(pool)
         .await
@@ -696,7 +695,7 @@ async fn filter_joins_project_nothing(pool: &Pool) {
     Editor {
         id: 2,
         name: "Ada".into(),
-        profile: ForeignKey::unloaded(1),
+        profile: ForeignKey::new(1),
         agency: None,
     }
     .insert(pool)
@@ -706,7 +705,7 @@ async fn filter_joins_project_nothing(pool: &Pool) {
         Article {
             id,
             title: "dup".into(),
-            editor: Some(ForeignKey::unloaded(id - 2)),
+            editor: Some(ForeignKey::new(id - 2)),
         }
         .insert(pool)
         .await
@@ -1151,7 +1150,7 @@ async fn expanded_prefetch_past_the_bind_cap(pool: &Pool) {
     for (id, at) in [(1, 0), (2, KEYS - 1)] {
         DatedKid {
             id,
-            dated: ForeignKey::unloaded(day(at)),
+            dated: ForeignKey::new(day(at)),
         }
         .insert(pool)
         .await
@@ -1182,7 +1181,7 @@ async fn ordered_union_of_select_related(pool: &Pool) {
     for (id, row) in [(2, 1), (4, 2), (6, 1)] {
         Child {
             id,
-            row: ForeignKey::unloaded(row),
+            row: ForeignKey::new(row),
         }
         .insert(pool)
         .await
@@ -1208,7 +1207,7 @@ async fn prefetch_past_the_bind_cap(pool: &Pool) {
     for (id, row) in [(1, 0), (2, ROWS - 1)] {
         Child {
             id,
-            row: ForeignKey::unloaded(row),
+            row: ForeignKey::new(row),
         }
         .insert(pool)
         .await
@@ -1246,7 +1245,7 @@ async fn prefetch_fills_every_copy_of_a_parent(pool: &Pool) {
     for id in [1, 2] {
         Child {
             id,
-            row: ForeignKey::unloaded(1),
+            row: ForeignKey::new(1),
         }
         .insert(pool)
         .await
@@ -1296,7 +1295,7 @@ async fn reverse_has_helpers_follow_self_pk_column(pool: &Pool) {
     for (id, code) in [(10, "a"), (11, "a"), (12, "b")] {
         Item {
             id,
-            shop: ForeignKey::unloaded(code.to_owned()),
+            shop: ForeignKey::new(code.to_owned()),
         }
         .insert(pool)
         .await
@@ -1339,7 +1338,7 @@ async fn prefetch_matches_an_fk_on_a_unique_column(pool: &Pool) {
     for (id, code) in [(10, "a"), (11, "a"), (12, "b")] {
         Item {
             id,
-            shop: ForeignKey::unloaded(code.to_owned()),
+            shop: ForeignKey::new(code.to_owned()),
         }
         .insert(pool)
         .await
@@ -1376,7 +1375,7 @@ async fn prefetch_soft_past_the_bind_cap(pool: &Pool) {
     for (id, row) in [(1, 9), (2, 69_999)] {
         Child {
             id,
-            row: ForeignKey::unloaded(row),
+            row: ForeignKey::new(row),
         }
         .insert(pool)
         .await
@@ -1384,7 +1383,7 @@ async fn prefetch_soft_past_the_bind_cap(pool: &Pool) {
     }
     let keys: Vec<i64> = (0..70_000).collect();
     let grouped =
-        rustango::orm::contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| c.row.pk())
+        rustango::orm::contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| *c.row.key())
             .await
             .expect("prefetch_soft batches its IN list");
     assert_eq!(grouped.get(&9).map(Vec::len), Some(1));

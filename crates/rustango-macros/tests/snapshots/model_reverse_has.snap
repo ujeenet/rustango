@@ -3293,6 +3293,17 @@ pub mod __rustango_cols_RhPost {
         const COLUMN: &'static str = "id";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
+    impl ::rustango::__rt::core::__ColumnGet for id_col {
+        fn __get(model: &super::RhPost) -> &Auto<i64> {
+            &model.id
+        }
+    }
+}
+impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for RhPost {
+    type Col = __rustango_cols_RhPost::id_col;
+}
+impl ::rustango::__rt::core::__PkKey for RhPost {
+    type Col = __rustango_cols_RhPost::id_col;
 }
 impl RhPost {
     ///Eloquent `$model->comments` accessor — returns a `QuerySet<Comment>` filtered to rows whose `post_id` matches this `RhPost` instance's `id`. **Chainable**: compose `.filter()` / `.order_by()` / `.limit()` etc. on top, then call `.fetch(&pool)` (the QuerySet trait method) when done. For the simple "fetch all" hot path with no further composition, prefer the bare-name `comments_fetch(&pool)` companion.

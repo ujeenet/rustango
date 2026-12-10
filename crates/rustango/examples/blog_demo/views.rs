@@ -18,7 +18,7 @@ pub async fn list_articles(mut tenant: Tenant) -> Result<Json<serde_json::Value>
                 "id":           p.id.get().copied().unwrap_or(0),
                 "title":        &p.title,
                 "body":         &p.body,
-                "author_id":    p.author_id.pk(),
+                "author_id":    *p.author_id.key(),
                 "published_at": p.published_at.to_rfc3339(),
             })
         })
@@ -46,7 +46,7 @@ pub async fn get_article(
         "id":           post.id.get().copied().unwrap_or(0),
         "title":        &post.title,
         "body":         &post.body,
-        "author_id":    post.author_id.pk(),
+        "author_id":    *post.author_id.key(),
         "published_at": post.published_at.to_rfc3339(),
     })))
 }

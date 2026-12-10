@@ -162,7 +162,7 @@ async fn crud_join_and_refusals_hit_the_qualified_table() {
     let mut item = Item {
         id: Auto::default(),
         title: "first".into(),
-        kind: ForeignKey::unloaded(org_id),
+        kind: ForeignKey::new(org_id),
     };
     item.save(&pool).await.unwrap();
     let items: Vec<Item> = Item::objects()

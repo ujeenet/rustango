@@ -800,3 +800,110 @@ impl_typed_field_list_tuple!(
     (A, B, C, D, E, F, G, H, I, J, K),
     (A, B, C, D, E, F, G, H, I, J, K, L),
 );
+
+// ============================================================ FK targets
+
+/// The column a `ForeignKey<T, K, On>` points at, chosen by its `On` type:
+/// [`Pk`] (the default) or a column type from `rustango::col!(T::field)`.
+///
+/// `#[derive(Model)]` writes every impl this needs; a key type `K` the
+/// target column can't widen into is a compile error at the model.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a column of `{T}` that a `{K}` key can point at",
+    note = "the key type must match the target column (an `i32` column also takes an `i64` key)"
+)]
+pub trait FkTarget<T, K>: 'static {
+    /// Rust field name of the target column.
+    const FIELD: &'static str;
+    /// SQL name of the target column.
+    const COLUMN: &'static str;
+    /// Type of the target column; an integer key is fitted to its width.
+    const FIELD_TYPE: super::FieldType;
+    /// The key `value` holds in the target column; `None` while unsaved.
+    fn key_of(value: &T) -> Option<K>;
+}
+
+/// `On` for a foreign key to its target's primary key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Pk {}
+
+impl<T: __PkKey, K> FkTarget<T, K> for Pk
+where
+    T::Col: FkTarget<T, K>,
+{
+    const FIELD: &'static str = <T::Col as FkTarget<T, K>>::FIELD;
+    const COLUMN: &'static str = <T::Col as FkTarget<T, K>>::COLUMN;
+    const FIELD_TYPE: super::FieldType = <T::Col as FkTarget<T, K>>::FIELD_TYPE;
+    fn key_of(value: &T) -> Option<K> {
+        <T::Col as FkTarget<T, K>>::key_of(value)
+    }
+}
+
+impl<C: __ColumnGet, K> FkTarget<C::Model, K> for C
+where
+    C::Value: __FieldKey,
+    <C::Value as __FieldKey>::Key: Into<K>,
+{
+    const FIELD: &'static str = C::NAME;
+    const COLUMN: &'static str = C::COLUMN;
+    const FIELD_TYPE: super::FieldType = C::FIELD_TYPE;
+    fn key_of(value: &C::Model) -> Option<K> {
+        __FieldKey::__key(C::__get(value)).map(Into::into)
+    }
+}
+
+/// The model's primary-key column. Written by `#[derive(Model)]`.
+#[doc(hidden)]
+pub trait __PkKey: Model {
+    type Col: __ColumnGet<Model = Self>;
+}
+
+/// Reads a column's field off its model. Written by `#[derive(Model)]`.
+#[doc(hidden)]
+pub trait __ColumnGet: Column {
+    fn __get(model: &Self::Model) -> &Self::Value;
+}
+
+/// `<Model as __FieldCol<{hash of field name}>>::Col` is that field's column
+/// type; `rustango::col!` expands to it. Written by `#[derive(Model)]`.
+#[doc(hidden)]
+pub trait __FieldCol<const H: u64> {
+    type Col;
+}
+
+/// The key a field value holds, for the field types a FK can point at.
+#[doc(hidden)]
+pub trait __FieldKey {
+    type Key;
+    fn __key(&self) -> Option<Self::Key>;
+}
+
+macro_rules! field_key_scalar {
+    ($($t:ty),* $(,)?) => {$(
+        impl __FieldKey for $t {
+            type Key = $t;
+            fn __key(&self) -> Option<$t> {
+                Some(self.clone())
+            }
+        }
+    )*};
+}
+field_key_scalar!(
+    i16,
+    i32,
+    i64,
+    bool,
+    f32,
+    f64,
+    String,
+    uuid::Uuid,
+    chrono::NaiveDate,
+    chrono::DateTime<chrono::Utc>,
+);
+
+impl<V: __FieldKey> __FieldKey for Option<V> {
+    type Key = V::Key;
+    fn __key(&self) -> Option<V::Key> {
+        self.as_ref().and_then(V::__key)
+    }
+}

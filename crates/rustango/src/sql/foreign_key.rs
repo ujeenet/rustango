@@ -1,204 +1,294 @@
-//! `ForeignKey<T, K>` — lazy-loaded parent reference, generic over
-//! the parent's primary-key type `K` (defaults to `i64`).
+//! `ForeignKey<T, K, On>` — lazy-loaded parent reference.
 //!
-//! `#[derive(Model)] struct Post { author: ForeignKey<User>, … }` —
-//! the same shape that's been working since v0.7. The generic `K`
-//! parameter (default `i64`) lets the same wrapper carry non-integer
-//! PKs:
+//! `K` is the key type (default `i64`); `On` names the target column:
+//! [`Pk`] (default) or `rustango::col!(Target::field)` for a unique column.
 //!
 //! ```ignore
 //! #[derive(Model)]
 //! struct Comment {
 //!     #[rustango(primary_key)] id: Auto<i64>,
-//!     // String FK to users.user_uuid (parent's PK is String)
-//!     user_uuid: ForeignKey<User, String>,
-//!     body: String,
+//!     author: ForeignKey<User>,                                  // users.id
+//!     country: ForeignKey<Country, String, rustango::col!(Country::code)>,
 //! }
 //! ```
 //!
-//! State machine:
+//! A fetched row holds only the key; `.get(&pool)` loads and caches the
+//! parent, `select_related` fills it in the same query. Writes always use
+//! the key. Equality and hashing compare keys only.
 //!
-//! * Just-fetched rows hold `ForeignKey::Unloaded(pk)` — sqlx's
-//!   `Decode` impl reads the column and builds this variant.
-//! * After the first `.get(&pool)`, the variant becomes
-//!   `ForeignKey::Loaded { pk, value }` with the parent cached in a
-//!   `Box<T>`. Subsequent `.get()` calls are zero-cost (no SQL).
-//!
-//! On the write path, `ForeignKey<T, K>` lowers to `K`'s `SqlValue`
-//! variant regardless of state — matches the column's declared type.
-//!
-//! Supported `K` values:
-//! `i32`, `i64`, `String`, `Uuid`, `chrono::DateTime<Utc>`,
-//! `chrono::NaiveDate`, `bool`, `f32`, `f64`. Anything that implements
-//! `Into<SqlValue> + Clone + sqlx::Decode + sqlx::Type` works.
-//!
-//! Limitations:
-//! * The FK references the target's PK column unless the field sets
-//!   `#[rustango(on = "user_uuid")]`. The value does not carry `on`, so
-//!   `get` picks among two FKs to one target by the key's type, and
-//!   refuses when both columns have that type.
+//! Supported `K`: `i16`, `i32`, `i64`, `String`, `Uuid`, `bool`, `f32`,
+//! `f64`, `chrono::NaiveDate`, `chrono::DateTime<Utc>`. An `i32` target
+//! column also takes an `i64` key.
 
-use crate::core::SqlValue;
-use crate::core::{Model, Op};
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
+
+use crate::core::{FkTarget, Model, Op, Pk, SqlValue};
 use crate::query::QuerySet;
 
 use super::ExecError;
 
 /// Lazy-loaded reference to a parent row. See module docs.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ForeignKey<T, K = i64> {
-    /// Just-deserialized state — only the PK is known.
-    Unloaded(K),
-    /// Resolved state — the parent row is cached on the field.
-    Loaded {
-        /// Carried alongside the value so writes can grab the PK
-        /// without inspecting `T` (whose PK could be `Auto<…>` or a
-        /// plain field).
-        pk: K,
-        value: Box<T>,
-    },
+///
+/// The key type must fit the target column, checked at the model. The
+/// first block compiles; a `String` key to an `i64` primary key, an `i64`
+/// key to a text column, and `on = "…"` on a `ForeignKey` field do not.
+/// ```
+/// # #[derive(Clone, rustango::Model)] #[rustango(table = "doc_country")]
+/// # pub struct Country {
+/// #     #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>,
+/// #     #[rustango(max_length = 2, unique)] pub code: String,
+/// # }
+/// #[derive(Clone, rustango::Model)]
+/// #[rustango(table = "doc_city")]
+/// pub struct City {
+///     #[rustango(primary_key)]
+///     pub id: rustango::sql::Auto<i64>,
+///     #[rustango(related_name = "+")]
+///     pub country: rustango::sql::ForeignKey<Country>,
+///     #[rustango(max_length = 2)]
+///     pub country_code: rustango::sql::ForeignKey<Country, String, rustango::col!(Country::code)>,
+/// }
+/// # fn main() {}
+/// ```
+/// ```compile_fail,E0277
+/// # #[derive(Clone, rustango::Model)] #[rustango(table = "doc_country")]
+/// # pub struct Country {
+/// #     #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>,
+/// #     #[rustango(max_length = 2, unique)] pub code: String,
+/// # }
+/// #[derive(Clone, rustango::Model)]
+/// #[rustango(table = "doc_city")]
+/// pub struct City {
+///     #[rustango(primary_key)]
+///     pub id: rustango::sql::Auto<i64>,
+///     pub country: rustango::sql::ForeignKey<Country, String>,
+/// }
+/// # fn main() {}
+/// ```
+/// ```compile_fail,E0277
+/// # #[derive(Clone, rustango::Model)] #[rustango(table = "doc_country")]
+/// # pub struct Country {
+/// #     #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>,
+/// #     #[rustango(max_length = 2, unique)] pub code: String,
+/// # }
+/// #[derive(Clone, rustango::Model)]
+/// #[rustango(table = "doc_city")]
+/// pub struct City {
+///     #[rustango(primary_key)]
+///     pub id: rustango::sql::Auto<i64>,
+///     pub country_code: rustango::sql::ForeignKey<Country, i64, rustango::col!(Country::code)>,
+/// }
+/// # fn main() {}
+/// ```
+/// ```compile_fail
+/// # #[derive(Clone, rustango::Model)] #[rustango(table = "doc_country")]
+/// # pub struct Country {
+/// #     #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>,
+/// #     #[rustango(max_length = 2, unique)] pub code: String,
+/// # }
+/// #[derive(Clone, rustango::Model)]
+/// #[rustango(table = "doc_city")]
+/// pub struct City {
+///     #[rustango(primary_key)]
+///     pub id: rustango::sql::Auto<i64>,
+///     #[rustango(max_length = 2, on = "code")]
+///     pub country_code: rustango::sql::ForeignKey<Country, String>,
+/// }
+/// # fn main() {}
+/// ```
+pub struct ForeignKey<T, K = i64, On = Pk> {
+    key: K,
+    cached: Option<Box<T>>,
+    _on: PhantomData<fn() -> On>,
 }
 
-impl<T, K> ForeignKey<T, K> {
-    /// Construct from a known PK without loading. Equivalent to
-    /// `pk.into()`.
-    #[must_use]
-    pub fn unloaded(pk: K) -> Self {
-        Self::Unloaded(pk)
-    }
+/// [`ForeignKey::from_parent`] got a parent whose target column is not set
+/// yet (an unsaved `Auto` key). Save the parent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the parent row has no key yet; save it first")]
+#[non_exhaustive]
+pub struct Unsaved;
 
-    /// Construct from an already-loaded parent. Caller supplies the
-    /// PK explicitly because `ForeignKey<T, K>` does not assume a
-    /// fixed shape for `T`'s PK field.
+impl<T, K, On> ForeignKey<T, K, On> {
+    /// A reference to the row whose target column holds `key`, not loaded.
+    /// Same as `key.into()`.
     #[must_use]
-    pub fn loaded(pk: K, value: T) -> Self {
-        Self::Loaded {
-            pk,
-            value: Box::new(value),
+    pub fn new(key: K) -> Self {
+        Self {
+            key,
+            cached: None,
+            _on: PhantomData,
         }
     }
 
-    /// `true` once `.get()` (or `loaded()`) has populated the cache.
+    /// The key the FK column holds, loaded or not.
+    #[must_use]
+    pub fn key(&self) -> &K {
+        &self.key
+    }
+
+    /// Consume and return the key.
+    #[must_use]
+    pub fn into_key(self) -> K {
+        self.key
+    }
+
+    /// `true` once `.get()` or `select_related` has cached the parent.
     #[must_use]
     pub fn is_loaded(&self) -> bool {
-        matches!(self, Self::Loaded { .. })
+        self.cached.is_some()
     }
 
     /// Borrow the cached parent if loaded.
     #[must_use]
     pub fn value(&self) -> Option<&T> {
-        match self {
-            Self::Loaded { value, .. } => Some(value),
-            Self::Unloaded(_) => None,
-        }
+        self.cached.as_deref()
     }
 
     /// Consume and yield the cached parent if loaded.
     #[must_use]
     pub fn into_value(self) -> Option<T> {
-        match self {
-            Self::Loaded { value, .. } => Some(*value),
-            Self::Unloaded(_) => None,
-        }
+        self.cached.map(|v| *v)
     }
 
-    /// Borrow the PK regardless of state. Cheap, no-clone variant of
-    /// [`Self::pk`] for callers that just want to peek.
-    #[must_use]
-    pub fn pk_ref(&self) -> &K {
-        match self {
-            Self::Unloaded(pk) | Self::Loaded { pk, .. } => pk,
+    /// Cache a parent decoded from the row that holds this key. Derive only:
+    /// the join matched it, so the key is not compared again (MySQL's
+    /// collation can match keys that differ in case).
+    #[doc(hidden)]
+    pub fn __set_loaded(&mut self, value: T) {
+        self.cached = Some(Box::new(value));
+    }
+
+    /// Mutable access to the cached parent, for nested `select_related`.
+    #[doc(hidden)]
+    pub fn __value_mut(&mut self) -> Option<&mut T> {
+        self.cached.as_deref_mut()
+    }
+}
+
+impl<T, K, On: FkTarget<T, K>> ForeignKey<T, K, On> {
+    /// A loaded reference to `value`, keyed by its target column.
+    ///
+    /// # Errors
+    /// [`Unsaved`] when that column has no value yet (an unsaved `Auto`).
+    pub fn from_parent(value: T) -> Result<Self, Unsaved> {
+        let key = On::key_of(&value).ok_or(Unsaved)?;
+        Ok(Self {
+            key,
+            cached: Some(Box::new(value)),
+            _on: PhantomData,
+        })
+    }
+}
+
+/// `FkTarget` of a FK field type, for `#[derive(Model)]`'s schema and the
+/// compile-time check that `K` fits the target column.
+#[doc(hidden)]
+pub trait __FkField {
+    const COLUMN: &'static str;
+}
+
+impl<T, K, On: FkTarget<T, K>> __FkField for ForeignKey<T, K, On> {
+    const COLUMN: &'static str = On::COLUMN;
+}
+
+impl<F: __FkField> __FkField for Option<F> {
+    const COLUMN: &'static str = F::COLUMN;
+}
+
+impl<T, K: Clone, On> crate::core::__FieldKey for ForeignKey<T, K, On> {
+    type Key = K;
+    fn __key(&self) -> Option<K> {
+        Some(self.key.clone())
+    }
+}
+
+impl<T: fmt::Debug, K: fmt::Debug, On> fmt::Debug for ForeignKey<T, K, On> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ForeignKey")
+            .field("key", &self.key)
+            .field("value", &self.cached)
+            .finish()
+    }
+}
+
+impl<T: Clone, K: Clone, On> Clone for ForeignKey<T, K, On> {
+    fn clone(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            cached: self.cached.clone(),
+            _on: PhantomData,
         }
     }
 }
 
-impl<T, K: Clone> ForeignKey<T, K> {
-    /// The PK regardless of state. Returns by clone — cheap for the
-    /// integer PK types most apps use, and small allocation for
-    /// `String`/`Uuid`. Use [`Self::pk_ref`] if you need a borrow.
-    #[must_use]
-    pub fn pk(&self) -> K {
-        self.pk_ref().clone()
+/// By key only: a loaded and an unloaded reference to one row are equal.
+impl<T, K: PartialEq, On> PartialEq for ForeignKey<T, K, On> {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
     }
 }
 
-/// Serialize as the PK regardless of loaded/unloaded state. Lets
-/// audited models include FK columns in `audit(track = "...")` and
-/// have the audit JSON record the parent's PK without forcing every
-/// FK target to also derive `Serialize`.
-impl<T, K: serde::Serialize> serde::Serialize for ForeignKey<T, K> {
+impl<T, K: Eq, On> Eq for ForeignKey<T, K, On> {}
+
+impl<T, K: Hash, On> Hash for ForeignKey<T, K, On> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key.hash(state);
+    }
+}
+
+/// Serialize as the key regardless of load state, so audit JSON records
+/// the parent's key without the target deriving `Serialize`.
+impl<T, K: serde::Serialize, On> serde::Serialize for ForeignKey<T, K, On> {
     fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
-        self.pk_ref().serialize(ser)
+        self.key.serialize(ser)
     }
 }
 
-/// The mirror of [`ForeignKey`]'s `Serialize`: reads the PK and
-/// produces an `Unloaded` reference (#1454).
-///
-/// Together the two make a foreign-key column round-trip through JSON
-/// as its key, which is what a REST client sends.
-///
-/// Without this, `#[derive(Serializer)]` could not carry a foreign-key
-/// column **at all**: a serializer field must match its model field's
-/// type, the derive requires `DeserializeOwned` for the write path, and
-/// `ForeignKey` did not implement it. There was no spelling that
-/// compiled — `pub customer_id: i64` failed on the type mismatch and
-/// `pub customer_id: ForeignKey<Customer>` failed on the missing
-/// bounds. Any model with a relation had to give up serializers
-/// entirely for that column.
-impl<'de, T, K: serde::Deserialize<'de>> serde::Deserialize<'de> for ForeignKey<T, K> {
+/// Reads the key, unloaded: a FK column round-trips through JSON as its
+/// key, which is what a REST client sends.
+impl<'de, T, K: serde::Deserialize<'de>, On> serde::Deserialize<'de> for ForeignKey<T, K, On> {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        K::deserialize(de).map(Self::Unloaded)
+        K::deserialize(de).map(Self::new)
     }
 }
 
-/// A placeholder, not a valid reference (#1454).
+/// A placeholder (key `K::default()`), not a valid reference.
 ///
-/// `#[derive(Serializer)]` derives `Default` on the serializer struct
-/// and uses it for `write_only` / `skip` fields and as the starting
-/// point for deserialization, so every field type needs it. The value
-/// this produces — an `Unloaded` holding `K::default()`, i.e. key 0 for
-/// the usual `i64` — points at nothing and is expected to be
-/// overwritten by `from_model` or by deserialization before it is used.
-///
-/// It is deliberately *not* a way to construct a reference: writing a
-/// row whose FK column is still the default would insert key 0 and
-/// violate the foreign-key constraint, which is the loud failure you
-/// want rather than a silent bad row.
-impl<T, K: Default> Default for ForeignKey<T, K> {
+/// `#[derive(Serializer)]` needs `Default` on every field type and
+/// overwrites it before use. Writing a row that still holds it inserts
+/// key 0 and fails the FK constraint loudly.
+impl<T, K: Default, On> Default for ForeignKey<T, K, On> {
     fn default() -> Self {
-        Self::Unloaded(K::default())
+        Self::new(K::default())
     }
 }
 
-impl<T, K> From<K> for ForeignKey<T, K> {
-    fn from(pk: K) -> Self {
-        Self::Unloaded(pk)
+impl<T, K, On> From<K> for ForeignKey<T, K, On> {
+    fn from(key: K) -> Self {
+        Self::new(key)
     }
 }
 
-/// Always lowers to the PK regardless of state. Saves & inserts of
-/// the *child's* row only need the FK column value, not the loaded
-/// parent object.
-impl<T, K: Clone + Into<SqlValue>> From<ForeignKey<T, K>> for SqlValue {
-    fn from(fk: ForeignKey<T, K>) -> Self {
-        match fk {
-            ForeignKey::Unloaded(k) | ForeignKey::Loaded { pk: k, .. } => k.into(),
-        }
+/// Always the key: writes of the child's row need only the FK column.
+impl<T, K: Into<SqlValue>, On> From<ForeignKey<T, K, On>> for SqlValue {
+    fn from(fk: ForeignKey<T, K, On>) -> Self {
+        fk.key.into()
     }
 }
 
-/// `ForeignKey<T, K>` decodes from the underlying column type into
-/// the `Unloaded` variant. The lazy-load happens later via `.get()`.
+/// Decodes the key column, unloaded; `.get()` loads the parent later.
 #[cfg(feature = "postgres")]
-impl<'r, T, K> sqlx::Decode<'r, sqlx::Postgres> for ForeignKey<T, K>
+impl<'r, T, K, On> sqlx::Decode<'r, sqlx::Postgres> for ForeignKey<T, K, On>
 where
     K: sqlx::Decode<'r, sqlx::Postgres>,
 {
     fn decode(
         value: <sqlx::Postgres as sqlx::Database>::ValueRef<'r>,
     ) -> Result<Self, sqlx::error::BoxDynError> {
-        Ok(Self::Unloaded(<K as sqlx::Decode<sqlx::Postgres>>::decode(
+        Ok(Self::new(<K as sqlx::Decode<sqlx::Postgres>>::decode(
             value,
         )?))
     }
@@ -208,7 +298,7 @@ where
 /// emits whatever column type the FK field's declared type maps to,
 /// so this matches by construction.
 #[cfg(feature = "postgres")]
-impl<T, K> sqlx::Type<sqlx::Postgres> for ForeignKey<T, K>
+impl<T, K, On> sqlx::Type<sqlx::Postgres> for ForeignKey<T, K, On>
 where
     K: sqlx::Type<sqlx::Postgres>,
 {
@@ -225,18 +315,18 @@ where
 /// `FlatScalar`, which owns the MySQL cell rules (a `Uuid` key is
 /// `CHAR(36)` text there, #1733).
 #[cfg(feature = "mysql")]
-impl<'r, T, K: super::FlatScalar> sqlx::Decode<'r, sqlx::MySql> for ForeignKey<T, K> {
+impl<'r, T, K: super::FlatScalar, On> sqlx::Decode<'r, sqlx::MySql> for ForeignKey<T, K, On> {
     fn decode(
         value: <sqlx::MySql as sqlx::Database>::ValueRef<'r>,
     ) -> Result<Self, sqlx::error::BoxDynError> {
-        Ok(Self::Unloaded(K::from_cell(<K::Cell as sqlx::Decode<
+        Ok(Self::new(K::from_cell(<K::Cell as sqlx::Decode<
             sqlx::MySql,
         >>::decode(value)?)))
     }
 }
 
 #[cfg(feature = "mysql")]
-impl<T, K: super::FlatScalar> sqlx::Type<sqlx::MySql> for ForeignKey<T, K> {
+impl<T, K: super::FlatScalar, On> sqlx::Type<sqlx::MySql> for ForeignKey<T, K, On> {
     fn type_info() -> sqlx::mysql::MySqlTypeInfo {
         <K::Cell as sqlx::Type<sqlx::MySql>>::type_info()
     }
@@ -250,21 +340,21 @@ impl<T, K: super::FlatScalar> sqlx::Type<sqlx::MySql> for ForeignKey<T, K> {
 /// Postgres + MySQL impls so `#[derive(Model)]` types with
 /// `ForeignKey<T>` fields satisfy `FromRow<SqliteRow>`.
 #[cfg(feature = "sqlite")]
-impl<'r, T, K> sqlx::Decode<'r, sqlx::Sqlite> for ForeignKey<T, K>
+impl<'r, T, K, On> sqlx::Decode<'r, sqlx::Sqlite> for ForeignKey<T, K, On>
 where
     K: sqlx::Decode<'r, sqlx::Sqlite>,
 {
     fn decode(
         value: <sqlx::Sqlite as sqlx::Database>::ValueRef<'r>,
     ) -> Result<Self, sqlx::error::BoxDynError> {
-        Ok(Self::Unloaded(<K as sqlx::Decode<sqlx::Sqlite>>::decode(
+        Ok(Self::new(<K as sqlx::Decode<sqlx::Sqlite>>::decode(
             value,
         )?))
     }
 }
 
 #[cfg(feature = "sqlite")]
-impl<T, K> sqlx::Type<sqlx::Sqlite> for ForeignKey<T, K>
+impl<T, K, On> sqlx::Type<sqlx::Sqlite> for ForeignKey<T, K, On>
 where
     K: sqlx::Type<sqlx::Sqlite>,
 {
@@ -277,244 +367,126 @@ where
     }
 }
 
-/// The field a `ForeignKey<T, K>` key matches: the one `on` column the
-/// registered FKs to `T` name, else `T`'s PK when none names one. When they
-/// name several, the one whose type fits `key` (an `i64` key picks the PK
-/// over a text `code`); a key that fits more than one is refused.
-///
-/// # Errors
-/// [`ExecError::AmbiguousForeignKeyTarget`] when `key` fits several columns.
-fn target_field<T: Model, K: Clone + Into<SqlValue> + 'static>(
-    key: &K,
-) -> Result<&'static crate::core::FieldSchema, ExecError> {
-    use std::any::TypeId;
-    use std::collections::HashMap;
-    use std::sync::{OnceLock, PoisonError, RwLock};
-    // Per target table and key type; the inventory is fixed for the process.
-    type Cache = RwLock<HashMap<(&'static str, TypeId), &'static str>>;
-    static FIELDS: OnceLock<Cache> = OnceLock::new();
-    let pk = T::SCHEMA
-        .primary_key()
-        .ok_or(ExecError::MissingPrimaryKey {
-            table: T::SCHEMA.table,
-        })?;
-    let cache = FIELDS.get_or_init(RwLock::default);
-    let slot = (T::SCHEMA.table, TypeId::of::<K>());
-    let cached = cache
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&slot)
-        .copied();
-    let name = match cached {
-        Some(name) => name,
-        None => {
-            let key_type = key.clone().into().field_type();
-            let name = match on_field_for(T::SCHEMA, key_type)? {
-                Some(f) => f.name,
-                None => pk.name,
-            };
-            cache
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(slot, name);
-            name
-        }
-    };
-    Ok(T::SCHEMA.field(name).unwrap_or(pk))
-}
-
-/// The field of the `on` column a key of `key_type` matches among those the
-/// registered FKs to `target` name; `None` when no FK exists.
-fn on_field_for(
-    target: &'static crate::core::ModelSchema,
-    key_type: Option<crate::core::FieldType>,
-) -> Result<Option<&'static crate::core::FieldSchema>, ExecError> {
-    use crate::core::Relation;
-    let mut cols: Vec<&'static str> = inventory::iter::<crate::core::ModelEntry>
-        .into_iter()
-        .flat_map(|e| e.schema.fields)
-        .filter_map(|f| match f.relation {
-            Some(Relation::Fk { to, on } | Relation::O2O { to, on }) if to == target.table => {
-                Some(on)
-            }
-            _ => None,
-        })
-        .collect();
-    cols.sort_unstable();
-    cols.dedup();
-    if let [one] = cols.as_slice() {
-        return Ok(target.field_by_column(one));
-    }
-    let fits: Vec<&'static crate::core::FieldSchema> = cols
-        .iter()
-        .filter_map(|c| target.field_by_column(c))
-        .filter(|f| key_type.is_some_and(|k| same_kind(k, f.ty)))
-        .collect();
-    match (cols.as_slice(), fits.as_slice()) {
-        ([], _) => Ok(None),
-        (_, [one]) => Ok(Some(*one)),
-        _ => Err(ExecError::AmbiguousForeignKeyTarget {
-            table: target.table,
-            columns: cols.join(", "),
-        }),
-    }
-}
-
-/// Integer widths count as one kind: an `i64` key may hold an `i32` PK.
-fn same_kind(a: crate::core::FieldType, b: crate::core::FieldType) -> bool {
-    use crate::core::FieldType::{I16, I32, I64};
-    a == b || (matches!(a, I16 | I32 | I64) && matches!(b, I16 | I32 | I64))
-}
-
-impl<T, K> ForeignKey<T, K>
+impl<T, K, On> ForeignKey<T, K, On>
 where
     T: Model + crate::sql::DecodeModel,
     K: Clone + Into<SqlValue> + Send + Sync + 'static,
+    On: FkTarget<T, K>,
 {
-    /// Resolve the parent row on a [`crate::sql::SqlExecutor`] and cache
-    /// it on the field, e.g. on a tenant connection whose `search_path`
-    /// is already set.
-    ///
-    /// The key matches the `on` column of the FKs to `T`, or `T`'s PK
-    /// when none names one; among several, the one the key's type fits.
-    ///
-    /// # Errors
-    /// [`ExecError::ForeignKeyTargetMissing`] when no target row has the
-    /// PK, [`ExecError::AmbiguousForeignKeyTarget`] when the key's type fits
-    /// several `on` columns of FKs to `T`, [`ExecError::MissingPrimaryKey`], or the
-    /// fetch's own errors.
-    pub async fn get_on<'c, E: crate::sql::SqlExecutor<'c>>(
-        &mut self,
-        executor: E,
-    ) -> Result<&T, ExecError> {
-        if matches!(self, Self::Unloaded(_)) {
-            let pk = self.pk_ref().clone();
-            let target = target_field::<T, K>(&pk)?;
-            let mut rows: Vec<T> = QuerySet::<T>::new()
-                .filter_op(target.name, Op::Eq, pk.clone())
-                .fetch_on(executor)
-                .await?;
-            let value = rows.pop().ok_or_else(|| {
-                // Render the missing PK using its `Into<SqlValue>` shape
-                // so error messages stay readable for non-integer keys.
-                let sv: SqlValue = pk.clone().into();
-                ExecError::ForeignKeyTargetMissing {
-                    table: T::SCHEMA.table,
-                    pk: sv.to_display_string(),
-                }
-            })?;
-            *self = Self::Loaded {
-                pk,
-                value: Box::new(value),
-            };
-        }
-        match self {
-            Self::Loaded { value, .. } => Ok(value),
-            Self::Unloaded(_) => unreachable!("just transitioned to Loaded above"),
-        }
-    }
-}
-
-// ============================================================ tri-dialect get
-
-/// FK resolution on any backend the [`crate::sql::Pool`] carries. Bounds
-/// mirror [`crate::sql::FetcherPool`], which every `#[derive(Model)]` target meets.
-impl<T, K> ForeignKey<T, K>
-where
-    T: Model + crate::sql::DecodeModel,
-    K: Clone + Into<SqlValue> + Send + Sync + 'static,
-{
-    /// Resolve the parent row on `pool` and cache it on the field,
-    /// through [`crate::sql::FetcherPool::fetch`].
+    /// Load the parent on `pool` and cache it on the field.
     ///
     /// # Errors
     /// As [`Self::get_on`].
     pub async fn get(&mut self, pool: &crate::sql::Pool) -> Result<&T, ExecError> {
-        use crate::sql::FetcherPool as _;
-        if matches!(self, Self::Unloaded(_)) {
-            let pk = self.pk_ref().clone();
-            let target = target_field::<T, K>(&pk)?;
-            let mut rows: Vec<T> = QuerySet::<T>::new()
-                .filter_op(target.name, Op::Eq, pk.clone())
-                .fetch(pool)
-                .await?;
-            let value = rows.pop().ok_or_else(|| {
-                let sv: SqlValue = pk.clone().into();
-                ExecError::ForeignKeyTargetMissing {
+        self.get_on(pool).await
+    }
+
+    /// Load the parent on a [`crate::sql::SqlExecutor`] (e.g. a tenant
+    /// connection whose `search_path` is set) and cache it on the field.
+    /// A loaded FK returns the cache without SQL.
+    ///
+    /// # Errors
+    /// [`ExecError::ForeignKeyTargetMissing`] when no target row holds the
+    /// key, or the fetch's own errors.
+    pub async fn get_on<'c, E: crate::sql::SqlExecutor<'c>>(
+        &mut self,
+        executor: E,
+    ) -> Result<&T, ExecError> {
+        let value = match self.cached.take() {
+            Some(value) => value,
+            None => {
+                // An `i64` key may point at an `i32` column.
+                let key = Into::<SqlValue>::into(self.key.clone()).fit_integer(On::FIELD_TYPE);
+                let mut rows: Vec<T> = QuerySet::<T>::new()
+                    .filter_op(On::FIELD, Op::Eq, key.clone())
+                    .fetch_on(executor)
+                    .await?;
+                let value = rows.pop().ok_or_else(|| ExecError::ForeignKeyTargetMissing {
                     table: T::SCHEMA.table,
-                    pk: sv.to_display_string(),
-                }
-            })?;
-            *self = Self::Loaded {
-                pk,
-                value: Box::new(value),
-            };
-        }
-        match self {
-            Self::Loaded { value, .. } => Ok(value),
-            Self::Unloaded(_) => unreachable!("just transitioned to Loaded above"),
-        }
+                    pk: key.to_display_string(),
+                })?;
+                Box::new(value)
+            }
+        };
+        Ok(&**self.cached.insert(value))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
-    fn unloaded_constructor_and_pk_accessor() {
-        let fk: ForeignKey<()> = ForeignKey::unloaded(42);
-        assert_eq!(fk.pk(), 42);
+    fn new_holds_the_key_unloaded() {
+        let fk: ForeignKey<()> = ForeignKey::new(42);
+        assert_eq!(*fk.key(), 42);
         assert!(!fk.is_loaded());
         assert!(fk.value().is_none());
+        assert_eq!(fk.into_key(), 42);
     }
 
     #[test]
-    fn loaded_constructor_caches_value() {
-        let fk = ForeignKey::loaded(7_i64, "alice".to_string());
-        assert_eq!(fk.pk(), 7);
+    fn set_loaded_caches_value_and_keeps_key() {
+        let mut fk: ForeignKey<String> = ForeignKey::new(7);
+        fk.__set_loaded("alice".to_string());
+        assert_eq!(*fk.key(), 7);
         assert!(fk.is_loaded());
         assert_eq!(fk.value(), Some(&"alice".to_string()));
+        assert_eq!(fk.into_value(), Some("alice".to_string()));
     }
 
     #[test]
-    fn from_i64_yields_unloaded() {
+    fn from_k_yields_unloaded() {
         let fk: ForeignKey<()> = 99_i64.into();
-        match fk {
-            ForeignKey::Unloaded(pk) => assert_eq!(pk, 99),
-            ForeignKey::Loaded { .. } => panic!("expected Unloaded"),
-        }
+        assert_eq!(*fk.key(), 99);
+        assert!(!fk.is_loaded());
     }
 
     #[test]
-    fn into_sqlvalue_gives_i64_in_either_state() {
-        let unloaded: ForeignKey<()> = ForeignKey::unloaded(1_i64);
-        let loaded = ForeignKey::loaded(2_i64, ());
+    fn into_sqlvalue_gives_the_key_in_either_state() {
+        let unloaded: ForeignKey<()> = ForeignKey::new(1_i64);
+        let mut loaded: ForeignKey<()> = ForeignKey::new(2_i64);
+        loaded.__set_loaded(());
         assert!(matches!(SqlValue::from(unloaded), SqlValue::I64(1)));
         assert!(matches!(SqlValue::from(loaded), SqlValue::I64(2)));
     }
 
     #[test]
-    fn into_value_consumes_when_loaded() {
-        let loaded = ForeignKey::loaded(3_i64, 100_u32);
-        assert_eq!(loaded.into_value(), Some(100));
-        let unloaded: ForeignKey<u32> = ForeignKey::unloaded(4_i64);
+    fn into_value_is_none_when_unloaded() {
+        let unloaded: ForeignKey<u32> = ForeignKey::new(4_i64);
         assert_eq!(unloaded.into_value(), None);
     }
 
-    // ----- Non-i64 PK shapes -----
-
+    /// Load state never changes equality or hash: both compare the key.
     #[test]
-    fn string_pk_unloaded_round_trip() {
-        let fk: ForeignKey<(), String> = ForeignKey::unloaded("alice-uuid".to_owned());
-        assert_eq!(fk.pk_ref(), "alice-uuid");
-        assert_eq!(fk.pk(), "alice-uuid");
-        assert!(!fk.is_loaded());
+    fn eq_and_hash_compare_the_key_only() {
+        let a: ForeignKey<String> = ForeignKey::new(5);
+        let mut b: ForeignKey<String> = ForeignKey::new(5);
+        b.__set_loaded("bob".into());
+        let c: ForeignKey<String> = ForeignKey::new(6);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        let set: HashSet<_> = [a, b, c].into_iter().collect();
+        assert_eq!(set.len(), 2);
     }
 
     #[test]
-    fn string_pk_lowers_to_sqlvalue_string() {
-        let fk: ForeignKey<(), String> = ForeignKey::unloaded("k".to_owned());
+    fn serde_round_trips_the_key_unloaded() {
+        let mut fk: ForeignKey<String> = ForeignKey::new(3);
+        fk.__set_loaded("x".into());
+        assert_eq!(serde_json::to_string(&fk).unwrap(), "3");
+        let back: ForeignKey<String> = serde_json::from_str("3").unwrap();
+        assert_eq!(back, fk);
+        assert!(!back.is_loaded());
+    }
+
+    // ----- Non-i64 key shapes -----
+
+    #[test]
+    fn string_key_lowers_to_sqlvalue_string() {
+        let fk: ForeignKey<(), String> = ForeignKey::new("k".to_owned());
+        assert_eq!(fk.key(), "k");
         match SqlValue::from(fk) {
             SqlValue::String(s) => assert_eq!(s, "k"),
             other => panic!("expected SqlValue::String, got {other:?}"),
@@ -522,19 +494,13 @@ mod tests {
     }
 
     #[test]
-    fn uuid_pk_round_trip() {
+    fn uuid_key_round_trip() {
         let id = uuid::Uuid::nil();
-        let fk: ForeignKey<(), uuid::Uuid> = ForeignKey::unloaded(id);
-        assert_eq!(fk.pk(), id);
+        let fk: ForeignKey<(), uuid::Uuid> = ForeignKey::new(id);
+        assert_eq!(*fk.key(), id);
         match SqlValue::from(fk) {
             SqlValue::Uuid(u) => assert_eq!(u, id),
             other => panic!("expected SqlValue::Uuid, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn from_string_yields_unloaded() {
-        let fk: ForeignKey<(), String> = "x".to_owned().into();
-        assert!(matches!(fk, ForeignKey::Unloaded(ref s) if s == "x"));
     }
 }

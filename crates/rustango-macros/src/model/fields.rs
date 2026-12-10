@@ -2,9 +2,10 @@
 
 use crate::model::attrs::field::{parse_field_attrs, FieldAttrs};
 use crate::rustango_root;
-use crate::util::parse::ident_name;
+use crate::util::parse::{ident_name, replace_self};
 use crate::util::types::{
-    auto_inner_type, cast_type, detect_type, option_inner, DetectedKind, DetectedType,
+    auto_inner_type, cast_type, detect_type, generic_pair, option_inner, DetectedKind,
+    DetectedType,
 };
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
@@ -161,7 +162,7 @@ pub(crate) fn collect_fields(
     table: &str,
     struct_name: &syn::Ident,
 ) -> syn::Result<CollectedFields> {
-    let model = OwnModel::of(named, table, struct_name);
+    let model = OwnModel::of(table, struct_name);
     let root = rustango_root();
     let cap = named.named.len();
     let mut out = CollectedFields {
@@ -597,29 +598,15 @@ pub(crate) struct FieldInfo<'a> {
 }
 
 /// The model a field belongs to, so a `ForeignKey<Self>` can name its own
-/// table and key as literals: `Self::SCHEMA` inside `SCHEMA` is a const cycle.
+/// table as a literal: `Self::SCHEMA` inside `SCHEMA` is a const cycle.
 pub(crate) struct OwnModel<'a> {
     table: &'a str,
     name: &'a syn::Ident,
-    /// The primary key's column, if a field declares one.
-    pk_column: Option<String>,
 }
 
 impl<'a> OwnModel<'a> {
-    fn of(named: &syn::FieldsNamed, table: &'a str, name: &'a syn::Ident) -> Self {
-        let pk_column = named.named.iter().find_map(|f| {
-            let attrs = parse_field_attrs(f).ok()?;
-            attrs.primary_key.then(|| {
-                attrs
-                    .column
-                    .unwrap_or_else(|| f.ident.as_ref().map(ident_name).unwrap_or_default())
-            })
-        });
-        Self {
-            table,
-            name,
-            pk_column,
-        }
+    fn of(table: &'a str, name: &'a syn::Ident) -> Self {
+        Self { table, name }
     }
 
     /// `ForeignKey<Self>` or `ForeignKey<TheModel>`.
@@ -1323,37 +1310,31 @@ pub(crate) fn relation_tokens(
                  remove the `fk = \"…\"` / `o2o = \"…\"` attribute.",
             ));
         }
-        if model.is_self(inner) {
-            let on = attrs
-                .on
-                .clone()
-                .or_else(|| model.pk_column.clone())
-                .ok_or_else(|| {
-                    syn::Error::new_spanned(
-                        inner,
-                        "a self-referencing `ForeignKey<Self>` needs a `#[rustango(primary_key)]` \
-                         field, or `on = \"<column>\"`",
-                    )
-                })?;
-            return Ok(quote! {
-                ::core::option::Option::Some(#root::__rt::core::Relation::fk(#table, #on))
-            });
+        if let Some(on) = attrs.on.as_deref() {
+            return Err(syn::Error::new_spanned(
+                field,
+                format!(
+                    "`on` does not apply to a `ForeignKey` field; name the target column in its type: \
+                     `ForeignKey<{inner}, {key}, rustango::col!({inner}::{on})>` (the field name, not the SQL column)",
+                    inner = quote!(#inner),
+                    key = fk_key_type(&field.ty),
+                ),
+            ));
         }
-        // No `on`: the target's PK column, which may be renamed.
-        let on = match attrs.on.as_deref() {
-            Some(on) => quote!(#on),
-            None => quote! {
-                match <#inner as #root::__rt::core::Model>::SCHEMA.pk_column() {
-                    ::core::option::Option::Some(c) => c,
-                    ::core::option::Option::None => "id",
-                }
-            },
+        // The column comes from the field type's `On`; reading it is also
+        // the check that `K` fits that column.
+        // The schema sits in a nested `const`, where `Self` is not in scope.
+        let field_ty = &field.ty;
+        let ty = replace_self(quote!(#field_ty), model.name);
+        let on = quote!(<#ty as #root::__rt::sql::__FkField>::COLUMN);
+        // `Self::SCHEMA` inside its own initializer would be a cycle.
+        let to = if model.is_self(inner) {
+            quote!(#table)
+        } else {
+            quote!(<#inner as #root::__rt::core::Model>::SCHEMA.table)
         };
         return Ok(quote! {
-            ::core::option::Option::Some(#root::__rt::core::Relation::fk(
-                <#inner as #root::__rt::core::Model>::SCHEMA.table,
-                #on,
-            ))
+            ::core::option::Option::Some(#root::__rt::core::Relation::fk(#to, #on))
         });
     }
     match (&attrs.fk, &attrs.o2o) {
@@ -1390,6 +1371,20 @@ pub(crate) fn relation_tokens(
             Ok(quote!(::core::option::Option::None))
         }
     }
+}
+
+/// `K` of a `ForeignKey<T, K>` field (or its `Option`), for error text.
+fn fk_key_type(ty: &Type) -> String {
+    let ty = option_inner(ty).unwrap_or(ty);
+    let key = match ty {
+        Type::Path(TypePath { path, qself: None }) => path
+            .segments
+            .last()
+            .and_then(|last| generic_pair(ty, &last.arguments, "ForeignKey").ok())
+            .and_then(|(_, key)| key),
+        _ => None,
+    };
+    key.map_or_else(|| "i64".to_owned(), |k| quote!(#k).to_string())
 }
 
 /// The one place a field's kind is decided: a `text_enum` field is text
