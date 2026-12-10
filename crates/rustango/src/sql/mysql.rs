@@ -111,28 +111,39 @@ pub static DIALECT: &MySql = &MySql;
 impl MySql {
     /// `user`@`host`, both identifier-quoted.
     fn account(&self, login: &Login) -> String {
+        self.grantee(&login.account())
+    }
+
+    /// `user`@`host`, both identifier-quoted; no host is `%`.
+    fn grantee(&self, account: &ServerAccount) -> String {
         format!(
             "{}@{}",
-            self.quote_ident(login.name().as_str()),
-            self.quote_ident(login.host())
+            self.quote_ident(&account.user),
+            self.quote_ident(account.host.as_deref().unwrap_or("%"))
         )
     }
 
-    /// `GRANT … ON <target>.* TO login`. A backtick does not escape `_`
+    /// `GRANT … ON <target>.* TO account`. A backtick does not escape `_`
     /// there; the target's `\_` does, so only that database is granted.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn grant_sibling_sql(
         &self,
         target: &GrantTarget,
         rights: SiblingRights,
-        login: &Login,
+        to: &ServerAccount,
     ) -> String {
         format!(
             "GRANT {} ON {}.* TO {}",
-            rights.privileges(),
+            rights.privileges().join(", "),
             self.quote_ident(target.as_pattern()),
-            self.account(login)
+            self.grantee(to)
         )
+    }
+
+    /// The hosts of every account named `user`, binding `(user)`.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    pub(crate) fn account_hosts_sql(&self) -> &'static str {
+        "SELECT CAST(Host AS CHAR) FROM mysql.user WHERE User = ?"
     }
 }
 
@@ -794,7 +805,7 @@ impl Dialect for MySql {
     }
 
     /// MariaDB ignores the `SET_VAR` hint and takes `SET STATEMENT` instead.
-    fn clear_tables_sql(&self, tables: &[&str]) -> Vec<String> {
+    fn clear_tables_sql(&self, tables: &[TableTarget<'_>]) -> Vec<String> {
         tables
             .iter()
             .map(|t| {
@@ -805,7 +816,7 @@ impl Dialect for MySql {
                 }
                 .write(&mut sql);
                 sql.push_str(" DELETE /*+ SET_VAR(foreign_key_checks=0) */ FROM ");
-                sql.push_str(&self.quote_ident(t));
+                sql.push_str(&t.quoted(self));
                 sql
             })
             .collect()
@@ -820,11 +831,14 @@ impl Dialect for MySql {
         }
     }
 
+    /// A child in any database: a sibling's FK to a table here counts.
     fn referencing_tables_sql(&self) -> Option<&'static str> {
         Some(
-            "SELECT DISTINCT CAST(TABLE_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_SCHEMA = DATABASE() \
-             AND REFERENCED_TABLE_NAME = ?",
+            "SELECT DISTINCT CAST(NULLIF(k.TABLE_SCHEMA, DATABASE()) AS CHAR), \
+             CAST(k.TABLE_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
+             WHERE (k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q)",
         )
     }
 
@@ -844,24 +858,30 @@ impl Dialect for MySql {
 
     /// The derived table binds each parameter once, in text order. It sits
     /// inside the `EXISTS`: MariaDB 11.4 rejects an outer derived table there.
+    /// The table may be `db.table`; an FK from or to another database (a
+    /// sibling) is found too, and names that database.
     fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
         Some(
-            "SELECT CAST(NULL AS CHAR), CAST(k.TABLE_NAME AS CHAR), CAST(k.CONSTRAINT_NAME AS CHAR), \
-             CAST(k.COLUMN_NAME AS CHAR), CAST(NULL AS CHAR), CAST(k.REFERENCED_TABLE_NAME AS CHAR), \
+            "SELECT CAST(NULLIF(k.TABLE_SCHEMA, DATABASE()) AS CHAR), CAST(k.TABLE_NAME AS CHAR), \
+             CAST(k.CONSTRAINT_NAME AS CHAR), CAST(k.COLUMN_NAME AS CHAR), \
+             CAST(NULLIF(k.REFERENCED_TABLE_SCHEMA, DATABASE()) AS CHAR), \
+             CAST(k.REFERENCED_TABLE_NAME AS CHAR), \
              CAST(k.REFERENCED_COLUMN_NAME AS CHAR), CAST(r.DELETE_RULE AS CHAR), \
              CAST(r.UPDATE_RULE AS CHAR), '', '', CAST(NULL AS CHAR) \
              FROM information_schema.KEY_COLUMN_USAGE k \
              JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
              ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME \
              AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
-             WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() \
+             WHERE k.REFERENCED_TABLE_NAME IS NOT NULL \
              AND EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE m \
-             JOIN (SELECT ? AS t, ? AS c, ? AS s) p \
+             JOIN (SELECT IF(LOCATE('.', q.n) > 0, SUBSTRING_INDEX(q.n, '.', 1), DATABASE()) AS d, \
+             SUBSTRING_INDEX(q.n, '.', -1) AS t, q.c FROM (SELECT ? AS n, ? AS c, ? AS s) q) p \
              WHERE m.TABLE_SCHEMA = k.TABLE_SCHEMA AND m.TABLE_NAME = k.TABLE_NAME \
              AND m.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
-             AND ((m.TABLE_NAME = p.t AND m.COLUMN_NAME = p.c) \
-             OR (m.REFERENCED_TABLE_NAME = p.t AND m.REFERENCED_COLUMN_NAME = p.c))) \
-             ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
+             AND ((m.TABLE_SCHEMA = p.d AND m.TABLE_NAME = p.t AND m.COLUMN_NAME = p.c) \
+             OR (m.REFERENCED_TABLE_SCHEMA = p.d AND m.REFERENCED_TABLE_NAME = p.t \
+             AND m.REFERENCED_COLUMN_NAME = p.c))) \
+             ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
         )
     }
 
@@ -1676,7 +1696,7 @@ mod tests {
     #[test]
     fn clear_tables_drops_fk_checks_on_both_servers() {
         assert_eq!(
-            MySql.clear_tables_sql(&["t"]),
+            MySql.clear_tables_sql(&[TableTarget::bare("t")]),
             [
                 "/*!80000  */ /*M! SET STATEMENT foreign_key_checks=0 FOR */ \
               DELETE /*+ SET_VAR(foreign_key_checks=0) */ FROM `t`"

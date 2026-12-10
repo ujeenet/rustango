@@ -340,8 +340,8 @@ impl Dialect for Postgres {
         out
     }
 
-    fn clear_tables_sql(&self, tables: &[&str]) -> Vec<String> {
-        let quoted: Vec<String> = tables.iter().map(|t| self.quote_ident(t)).collect();
+    fn clear_tables_sql(&self, tables: &[TableTarget<'_>]) -> Vec<String> {
+        let quoted: Vec<String> = tables.iter().map(|t| t.quoted(self)).collect();
         vec![format!(
             "TRUNCATE TABLE {} RESTART IDENTITY CASCADE",
             quoted.join(", ")
@@ -358,7 +358,7 @@ impl Dialect for Postgres {
         &self,
         table: &str,
         mode: crate::sql::TruncateMode,
-        _referencing: &[String],
+        _referencing: &[TableTarget<'_>],
     ) -> Vec<String> {
         let quoted = self.quote_ident(table);
         match mode {

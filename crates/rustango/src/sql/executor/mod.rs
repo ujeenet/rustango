@@ -20,6 +20,7 @@ use super::Dialect;
 use super::ExecError;
 #[cfg(feature = "postgres")]
 use super::Postgres;
+use super::TableTarget;
 
 /// Reads the PK stored in a model's `ForeignKey` fields by name, so
 /// prefetch can group children under the right parent. The `Model`
@@ -2047,17 +2048,28 @@ pub enum TruncateMode {
     Cascade,
 }
 
-/// The tables with an FK to `table`, transitively, from the catalog.
-async fn referencing_tables(tx: &mut PoolTx<'_>, table: &str) -> Result<Vec<String>, ExecError> {
+/// The tables with an FK to `table`, transitively, from the catalog, as
+/// `(schema, table)`: a schema for one in another database (MySQL).
+async fn referencing_tables(
+    tx: &mut PoolTx<'_>,
+    table: &str,
+) -> Result<Vec<(Option<String>, String)>, ExecError> {
     let Some(sql) = tx.dialect().referencing_tables_sql() else {
         return Ok(Vec::new());
     };
-    let mut seen = vec![table.to_owned()];
-    let mut frontier = vec![table.to_owned()];
-    while let Some(parent) = frontier.pop() {
-        let rows: Vec<(String,)> = raw_query_tx(sql, vec![SqlValue::String(parent)], tx).await?;
-        for (child,) in rows {
-            if !seen.iter().any(|t| t.eq_ignore_ascii_case(&child)) {
+    let same = |a: &(Option<String>, String), b: &(Option<String>, String)| {
+        a.0 == b.0 && a.1.eq_ignore_ascii_case(&b.1)
+    };
+    let mut seen = vec![(None, table.to_owned())];
+    let mut frontier = seen.clone();
+    while let Some((schema, parent)) = frontier.pop() {
+        let at = tx
+            .dialect()
+            .catalog_table(TableTarget::in_schema(schema.as_deref(), &parent));
+        let rows: Vec<(Option<String>, String)> =
+            raw_query_tx(sql, vec![SqlValue::String(at)], tx).await?;
+        for child in rows {
+            if !seen.iter().any(|t| same(t, &child)) {
                 seen.push(child.clone());
                 frontier.push(child);
             }
@@ -2105,6 +2117,10 @@ pub(crate) async fn truncate_tx(
         TruncateMode::Cascade => referencing_tables(tx, table).await?,
     };
     let before = crate::orm::audit::cascade::truncate_counts(tx, table, mode).await?;
+    let referencing: Vec<TableTarget<'_>> = referencing
+        .iter()
+        .map(|(s, t)| TableTarget::in_schema(s.as_deref(), t))
+        .collect();
     let mut affected = 0;
     for sql in tx.dialect().truncate_sql(table, mode, &referencing) {
         affected = execute_tx(tx, &sql, BindParams::default())

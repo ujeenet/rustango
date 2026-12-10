@@ -224,7 +224,7 @@ gelaufen ist. Gut zu wissen, bevor du ein grünes Ergebnis als Abdeckung liest.
 |---|---:|---|
 | *(keine)* | 237 | Nichts — eine In-Memory- oder temporäre Datei-SQLite. Laufen immer. |
 | `DATABASE_URL` | 218 | Ein erreichbarer PostgreSQL-Server. |
-| `MYSQL_TEST_URL` | 148 | Ein erreichbarer MySQL-8+-Server. **Nicht** `DATABASE_URL`. |
+| `MYSQL_TEST_URL` | 149 | Ein erreichbarer MySQL-8+-Server. **Nicht** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Ein erreichbares Redis. |
 
 Eine Suite, die zwei Variablen liest, wird unter beiden gezählt, die Spalte

@@ -16,14 +16,14 @@ use crate::sql::{Pool, SchemaNames};
 /// Where one database run puts aliased tables: the run's names and the
 /// connection's own database (Postgres: schema).
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(crate) struct Placement {
     names: SchemaNames,
     own: Own,
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 enum Own {
     /// The tenant the names were resolved for: its database, or its schema
     /// in schema mode. Never stored twice.
@@ -33,7 +33,7 @@ enum Own {
     Read(String),
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 impl Placement {
     /// The one constructor, from the pool the run uses: names from its
     /// tenant tag, so the run and its queries agree; the own name read once
@@ -89,7 +89,7 @@ impl Placement {
 /// Whether `pool`'s tenant name is where its tables live: a MySQL
 /// database or a Postgres schema. A Postgres database tenant's tables are
 /// in a schema of that database.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 fn tenant_is_own(pool: &Pool) -> bool {
     use crate::sql::TenantPlace;
     match pool.role() {
@@ -329,7 +329,7 @@ pub(crate) async fn ensure_siblings(pool: &Pool, places: &Places) -> Result<(), 
         if own.as_deref() == Some(name) {
             continue;
         }
-        create_sibling(pool, &SiblingName::new(name)?).await?;
+        let _created = create_sibling(pool, &SiblingName::new(name)?).await?;
     }
     Ok(())
 }
@@ -338,9 +338,11 @@ pub(crate) async fn ensure_siblings(pool: &Pool, places: &Places) -> Result<(), 
 /// use but not create it still runs. MySQL takes the connection
 /// database's utf8mb4 collation.
 ///
+/// `true` when this call created it.
+///
 /// # Errors
 /// Driver errors; SQLite is refused.
-pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<(), MigrateError> {
+pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<bool, MigrateError> {
     let d = pool.dialect();
     let (Some(exists), Some(_)) = (name.exists_sql(d), name.create_sql(d, None)) else {
         return Err(MigrateError::Validation(
@@ -349,7 +351,7 @@ pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<()
     };
     let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
     if found.first().is_some_and(|(n,)| *n > 0) {
-        return Ok(());
+        return Ok(false);
     }
     let collation = match d.default_collation_sql() {
         Some(sql) => {
@@ -365,7 +367,7 @@ pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<()
     let sql = name.create_sql(d, collation.as_ref()).unwrap_or_default();
     crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
     tracing::info!(target: "rustango::migrate", database = %name, "sibling database ready");
-    Ok(())
+    Ok(true)
 }
 
 /// Run `f` with `pairs` (table, physical schema) placed, `own` as the

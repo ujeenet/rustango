@@ -4259,7 +4259,16 @@ impl MoveFks {
         use crate::sql::TableTarget;
         let (mut drops, mut readds) = (Vec::new(), Vec::new());
         let mut back = self.back.clone();
-        for fk in LiveFk::from_rows(rows) {
+        for mut fk in LiveFk::from_rows(rows) {
+            // A table the run places in a sibling is the run's own: it takes
+            // the migration's renames and drops, and `target` qualifies it.
+            let placed = |nsp: &mut Option<String>, table: &str| {
+                if nsp.is_some() && nsp.as_deref() == super::places::schema_of(table) {
+                    *nsp = None;
+                }
+            };
+            placed(&mut fk.schema, &fk.table);
+            placed(&mut fk.to_schema, &fk.to);
             let single = fk.columns.len() == 1;
             let own = single
                 && fk.schema.is_none()
@@ -4329,7 +4338,10 @@ impl MoveFks {
                 at(&fk.schema, &table),
                 dialect.quote_ident(&fk.name),
                 cols(&columns),
-                at(&fk.to_schema, &to),
+                match &fk.to_schema {
+                    Some(_) => at(&fk.to_schema, &to),
+                    None => super::diff::fk_target(dialect, schema, &to),
+                },
                 cols(&to_columns),
                 fk.matching,
                 on_delete,

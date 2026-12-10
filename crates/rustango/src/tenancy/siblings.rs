@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
-use crate::sql::server::SiblingName;
+use crate::sql::server::{SiblingName, SiblingRights};
 use crate::sql::FetcherPool as _;
 use crate::sql::{Pool, SchemaAliasError};
 
@@ -261,10 +261,8 @@ pub(crate) fn separate(org: &Org) -> bool {
 /// logical name under `no_tenant = "logical"`, and the schemas (MySQL: the
 /// database) the registry reads.
 #[derive(Debug, Default)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Taken(BTreeMap<String, &'static str>);
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Taken {
     /// # Errors
     /// Driver errors reading the registry's schemas.
@@ -427,21 +425,40 @@ async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyE
     }
 }
 
+/// The login `prepare` grants each per-tenant sibling to on MySQL, and
+/// what it may do there. Postgres grants through the tenant's role.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SiblingGrant<'a> {
+    pub(crate) login: &'a str,
+    pub(crate) rights: SiblingRights,
+}
+
+/// What [`prepare`] made.
+#[derive(Debug, Default)]
+pub(crate) struct Prepared {
+    /// The siblings it created; ones already there are not listed.
+    pub(crate) created: Vec<SiblingName>,
+}
+
 /// Before `org`'s run on `tenant`, outside any transaction: refuse a
-/// changed rule, claim new names, then create the siblings. Nothing is
-/// created unless every name is claimed for `org`.
+/// changed rule or a login without rights on the siblings, claim new
+/// names, create the siblings, then grant them to `grant` on MySQL.
+/// Nothing is written unless every check passes, and nothing is created
+/// unless every name is claimed for `org`. `done` collects the siblings
+/// created, also when a later step fails.
 ///
 /// # Errors
 /// [`SchemaAliasError::RuleChanged`], [`SchemaAliasError::Collision`]
 /// (a taken name, another tenant's claim or schema), a sibling name the
-/// rule renders badly, driver errors.
-#[cfg_attr(not(test), allow(dead_code))]
+/// rule renders badly, [`TenancyError::SiblingRights`], driver errors.
 pub(crate) async fn prepare(
     registry: &Pool,
     org: &Org,
     tenant: &Pool,
     placement: &crate::migrate::places::Placement,
     taken: &Taken,
+    grant: Option<SiblingGrant<'_>>,
+    done: &mut Prepared,
 ) -> Result<(), TenancyError> {
     let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
         return Ok(());
@@ -463,6 +480,9 @@ pub(crate) async fn prepare(
     for w in &wants {
         taken.check(&w.physical)?;
     }
+    super::rights::RightsReport::for_siblings(tenant, &siblings, SiblingRights::Migrate)
+        .await?
+        .require("the migrating login cannot create or migrate the tenant's siblings")?;
     // Schema mode: a schema tenant created before its claim still owns its schema.
     #[cfg(feature = "postgres")]
     if matches!(
@@ -493,8 +513,62 @@ pub(crate) async fn prepare(
     )
     .await?;
     for s in &siblings {
-        crate::migrate::places::create_sibling(tenant, s).await?;
+        if crate::migrate::places::create_sibling(tenant, s).await? {
+            done.created.push(s.clone());
+        }
     }
+    match grant {
+        Some(grant) => grant_siblings(tenant, &siblings, grant).await,
+        None => Ok(()),
+    }
+}
+
+/// MySQL: `grant.rights` on each of `siblings` to every account of
+/// `grant.login`, the grant escaped to that one database.
+async fn grant_siblings(
+    pool: &Pool,
+    siblings: &[SiblingName],
+    grant: SiblingGrant<'_>,
+) -> Result<(), TenancyError> {
+    if siblings.is_empty() || pool.dialect().kind() != crate::sql::DialectKind::Mysql {
+        return Ok(());
+    }
+    let d = crate::sql::MySql;
+    let hosts: Vec<(String,)> = crate::sql::raw_query_pool(
+        d.account_hosts_sql(),
+        vec![crate::core::SqlValue::from(grant.login.to_owned())],
+        pool,
+    )
+    .await?;
+    if hosts.is_empty() {
+        return Err(TenancyError::Validation(format!(
+            "login `{}` has no account on this server, so its siblings cannot be granted to it",
+            grant.login
+        )));
+    }
+    for (host,) in hosts {
+        let to = crate::sql::ServerAccount {
+            user: grant.login.to_owned(),
+            host: Some(host),
+        };
+        for s in siblings {
+            let sql = d.grant_sibling_sql(&s.grant_target(), grant.rights, &to);
+            crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Forget `slug`'s claims: its tenant row is being removed.
+///
+/// # Errors
+/// Driver errors.
+pub(crate) async fn forget_claims(registry: &Pool, slug: &str) -> Result<(), TenancyError> {
+    let claims = TenantSibling::objects()
+        .where_(TenantSibling::org_slug.eq(slug.to_owned()))
+        .compile_delete()
+        .map_err(crate::sql::ExecError::from)?;
+    crate::sql::delete_pool(&claims, registry).await?;
     Ok(())
 }
 

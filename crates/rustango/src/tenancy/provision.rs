@@ -990,6 +990,12 @@ async fn provision_on_server<DB: TenantDb>(
     db.attach(&registry, org_id).await;
     registered(org_id, rep).await;
 
+    if let Err(e) = db.prepare_siblings(&registry, &org).await {
+        let failed: Result<ProvisionOutcome, _> = rep.fail(ProvisionStep::Grant, e).await;
+        let undone = db.roll_back(pools, Some(&org), rep).await;
+        return failed.map_err(|e| with_undone(e, &undone));
+    }
+
     match migrate_and_activate(pools, registry_url, dir, request, &org, rep).await {
         Ok(outcome) if !matches!(outcome.migrations, MigrationsOutcome::Failed(_)) => {
             db.keep().await;
@@ -1602,21 +1608,9 @@ impl CheckedRequest {
         if !self.request.preflight.probe_writes {
             return Ok(());
         }
-        // Migrations create the sibling databases with this login.
+        // Migrations create and migrate the sibling databases with this login.
         let rights = preflight::sibling_rights(url, self.request.preflight.timeout).await?;
-        let blocked: Vec<&str> = rights
-            .iter()
-            .filter(|r| r.blocked())
-            .map(|r| r.name.as_str())
-            .collect();
-        if !blocked.is_empty() {
-            return Err(TenancyError::Validation(format!(
-                "the tenant's login may not create its sibling databases ({}): grant it \
-                 CREATE on them, or create them first",
-                blocked.join(", ")
-            )));
-        }
-        Ok(())
+        rights.require("the tenant's login cannot use its sibling databases")
     }
 }
 
@@ -2308,6 +2302,8 @@ pub(super) struct ServerDatabase {
     admin: super::server_admin::ServerAdmin,
     created: super::server_admin::Created,
     record: super::TenantDatabase,
+    /// The sibling databases this run created, not ones already there.
+    siblings: super::siblings::Prepared,
 }
 
 /// Fail the named step on purpose, so tests reach rollback paths no live
@@ -2332,6 +2328,8 @@ fn injected_failure(_: ProvisionStep) -> Result<(), TenancyError> {
 pub(super) struct RolledBack {
     database: crate::sql::DatabaseName,
     login: Option<crate::sql::LoginName>,
+    /// The sibling databases the run created.
+    siblings: Vec<String>,
     dropped: bool,
     row_removed: bool,
 }
@@ -2339,10 +2337,16 @@ pub(super) struct RolledBack {
 impl RolledBack {
     /// For an error message. Names only, never the URL.
     pub(super) fn describe(&self) -> String {
-        let what = match &self.login {
+        let mut what = match &self.login {
             Some(l) => format!("database `{}` and login `{l}`", self.database),
             None => format!("database `{}`", self.database),
         };
+        if !self.siblings.is_empty() {
+            what.push_str(&format!(
+                " (with siblings `{}`)",
+                self.siblings.join("`, `")
+            ));
+        }
         match (self.dropped, self.row_removed) {
             (true, true) => format!("the new {what} were dropped and the tenant removed"),
             (true, false) => format!(
@@ -2627,6 +2631,7 @@ impl ServerDatabase {
                 admin,
                 created,
                 record,
+                siblings: super::siblings::Prepared::default(),
             }),
             Err(e) => {
                 admin.close().await;
@@ -2800,6 +2805,40 @@ impl ServerDatabase {
         }
     }
 
+    /// MySQL: the rule's siblings for the new database, claimed for `org`,
+    /// created with the admin login and granted to the tenant login, which
+    /// migrates them. The tenant login could not create them itself.
+    pub(super) async fn prepare_siblings(
+        &mut self,
+        registry: &crate::sql::Pool,
+        org: &Org,
+    ) -> Result<(), TenancyError> {
+        use super::siblings::{self, SiblingGrant};
+        let Some(login) = &self.created.login else {
+            return Ok(());
+        };
+        if crate::sql::schema_alias::schema_alias_rule().is_none() || !siblings::separate(org) {
+            return Ok(());
+        }
+        let Some(pool) = self.admin.connect_to(&self.created.database).await? else {
+            return Ok(());
+        };
+        crate::sql::tag_tenant_database(&pool);
+        let grant = SiblingGrant {
+            login: login.name().as_str(),
+            rights: crate::sql::server::SiblingRights::Migrate,
+        };
+        let done = &mut self.siblings;
+        let r = async {
+            let placement = crate::migrate::places::Placement::for_run(&pool).await?;
+            let taken = siblings::Taken::build(registry).await?;
+            siblings::prepare(registry, org, &pool, &placement, &taken, Some(grant), done).await
+        }
+        .await;
+        pool.close().await;
+        r
+    }
+
     /// The run succeeded: keep everything.
     pub(super) async fn keep(self) {
         self.admin.close().await;
@@ -2819,6 +2858,12 @@ impl ServerDatabase {
         let mut undone = RolledBack {
             database: self.created.database.clone(),
             login: self.created.login.as_ref().map(|l| l.name().clone()),
+            siblings: self
+                .siblings
+                .created
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             dropped: false,
             row_removed: false,
         };
@@ -2826,7 +2871,16 @@ impl ServerDatabase {
             // Its pool holds sessions in the database about to go.
             pools.close_tenant(&org.slug).await;
         }
-        let dropped = self.admin.roll_back(self.created).await;
+        let siblings = match self.admin.server_pool() {
+            Some(pool) if !undone.siblings.is_empty() => {
+                super::siblings::drop_all(pool, &undone.siblings).await
+            }
+            _ => Ok(()),
+        };
+        let dropped = match siblings {
+            Ok(()) => self.admin.roll_back(self.created).await.map_err(Into::into),
+            Err(e) => Err(e),
+        };
         self.admin.close().await;
         if let Err(e) = dropped {
             tracing::error!(
@@ -2845,7 +2899,10 @@ impl ServerDatabase {
         }
         undone.dropped = true;
         let tenant_row = match org {
-            Some(org) => match super::decommission::remove_org_row(&registry, org).await {
+            Some(org) => match super::siblings::forget_claims(&registry, &org.slug)
+                .await
+                .and(super::decommission::remove_org_row(&registry, org).await)
+            {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     // Never leave a resumable row pointing at a dropped database.

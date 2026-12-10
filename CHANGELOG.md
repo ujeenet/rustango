@@ -21,6 +21,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `core::tenant::StoredValueCheck`, the result of `Org::check_stored_values`, can now be named.
 - `#[rustango(schema = "…")]` puts a model on a table in another database (MySQL) or schema (Postgres). `[tenancy.schema_aliases]` makes it a logical name each tenant resolves (`pattern`, `no_tenant`, `map`); `sql::tenant_schema` / `tenant_schema_on` give the physical name for raw SQL, refusals are a typed `SchemaAliasError`, and `migrate::downgrade_plan` prints a rollback without running it. The rule matches whole names, every template uses every capture, it is installed once per process, and one table name takes one schema. Engine v1 only for now.
 - Registry table `rustango_tenant_siblings` records which tenant owns each database (Postgres: schema) a schema-alias rule names, one owner per name and server by unique index. Sibling names are lowercase.
+- MySQL tenants made on a saved server get their sibling databases at create: claimed, created by the admin, granted to the tenant login on that exact name. `TenancyError::SiblingRights` refuses a login that cannot migrate a sibling, at create and before a run.
 
 ### Changed
 
@@ -61,6 +62,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- MySQL: a column retype finds FKs to it from sibling databases, and `truncate_cascade` empties child tables there, instead of failing with 3780 or leaving dangling rows.
 - A pair from `JwtLifecycle::refresh` or `refresh_with` keeps the login's `iat`, so logout-all and a password change now end a refreshed chain. Before, each refresh stamped a new `iat`, and a refresh token kept working after logout-all.
 - serde_json 1.0.157 or newer is required: older versions have published advisories (RawValue validation, stack overflow on deep input, non-UTF-8 error text).
 - `migrate_embedded_v2` runs the framework's system chain first, as `dbmigrate apply` does, and takes one `embed_migrations!` folder per app; it left framework tables uncreated. It returns an `EmbeddedReport`.
