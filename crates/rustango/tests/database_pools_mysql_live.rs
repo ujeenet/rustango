@@ -211,7 +211,7 @@ async fn orm_queries_run_on_a_tenant_connection() {
         "CREATE TABLE dbt_fetch_on_item (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)",
         "INSERT INTO dbt_fetch_on_item (id, n) VALUES (1, 10), (2, 20)",
     ] {
-        rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .unwrap();
     }
@@ -234,7 +234,7 @@ async fn orm_queries_run_on_a_tenant_connection() {
         1
     );
     drop(conn);
-    rustango::sql::raw_execute_pool(&pool, "DROP TABLE dbt_fetch_on_item", Vec::new())
+    rustango::sql::raw_execute_pool("DROP TABLE dbt_fetch_on_item", Vec::new(), &pool)
         .await
         .unwrap();
 }

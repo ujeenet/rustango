@@ -62,7 +62,7 @@ async fn pool_cached_on_repeat_acquire() {
     let org = fake_sqlite_org("acme");
 
     let first = pools.scoped_pool(&org).await.expect("first acquire");
-    rustango::sql::raw_execute_pool(&first, "CREATE TABLE marker (id INTEGER)", Vec::new())
+    rustango::sql::raw_execute_pool("CREATE TABLE marker (id INTEGER)", Vec::new(), &first)
         .await
         .unwrap();
     let second = pools.scoped_pool(&org).await.expect("second acquire");
@@ -123,7 +123,7 @@ async fn invalidate_drops_cached_pool() {
     let org = fake_sqlite_org("acme");
 
     let first = pools.scoped_pool(&org).await.expect("first build");
-    rustango::sql::raw_execute_pool(&first, "CREATE TABLE marker (id INTEGER)", Vec::new())
+    rustango::sql::raw_execute_pool("CREATE TABLE marker (id INTEGER)", Vec::new(), &first)
         .await
         .unwrap();
     pools.invalidate(&org.slug).await;
@@ -156,7 +156,7 @@ async fn url_template_substitutes_slug_for_orgs_without_explicit_url() {
         .expect("beta acquire via template");
 
     // Different orgs → different pools (cache is per slug).
-    rustango::sql::raw_execute_pool(&acme_pool, "CREATE TABLE marker (id INTEGER)", Vec::new())
+    rustango::sql::raw_execute_pool("CREATE TABLE marker (id INTEGER)", Vec::new(), &acme_pool)
         .await
         .unwrap();
     assert!(
@@ -228,7 +228,7 @@ async fn orm_queries_run_on_a_tenant_connection() {
         "CREATE TABLE dbt_fetch_on_item (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)",
         "INSERT INTO dbt_fetch_on_item (id, n) VALUES (1, 10), (2, 20)",
     ] {
-        rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .unwrap();
     }
