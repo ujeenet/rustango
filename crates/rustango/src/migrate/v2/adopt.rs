@@ -214,7 +214,6 @@ fn checkpoint(
     b: Backend,
     at: &str,
 ) -> Result<serde_json::Value, LoadError> {
-    refuse_aliased(snap, at)?;
     // The v1 baseline folds framework tables to today's models; the ones
     // this chain touched come from its own last snapshot.
     let touched: Vec<crate::migrate::snapshot::TableSnapshot> = prior
@@ -244,28 +243,6 @@ fn checkpoint(
         "operations": [],
         "description": "Switched from engine v1. Rollback stops here.",
     }))
-}
-
-/// v2 state has no `schema` yet: adopting would move aliased tables into
-/// the own database on the next apply.
-fn refuse_aliased(snap: &SchemaSnapshot, at: &str) -> Result<(), LoadError> {
-    let aliased: Vec<&str> = snap
-        .tables
-        .iter()
-        .filter(|t| t.schema.is_some())
-        .map(|t| t.name.as_str())
-        .collect();
-    if aliased.is_empty() {
-        return Ok(());
-    }
-    Err(err(
-        Code::Unsupported,
-        at,
-        format!(
-            "tables in another database ({}) need engine v1: engine v2 cannot adopt them yet",
-            aliased.join(", ")
-        ),
-    ))
 }
 
 /// Decision 4: a tenant table with an FK to a registry table cannot be

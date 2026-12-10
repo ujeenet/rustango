@@ -86,8 +86,15 @@ fn a_thousand_tenants_at_distinct_sets_plan_within_budget() {
                 target: Target::Tenant,
                 registry: None,
             };
-            let (units, after) =
-                render_file(&state, &f.file, &f.at, &ctx, Backend::Postgres).unwrap();
+            let (units, after) = render_file(
+                &state,
+                &f.file,
+                &f.at,
+                &ctx,
+                Backend::Postgres,
+                super::super::render::Place::Logical,
+            )
+            .unwrap();
             statements += units.iter().map(|u| u.sql.len()).sum::<usize>();
             state = after;
         }

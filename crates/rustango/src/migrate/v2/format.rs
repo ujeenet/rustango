@@ -735,7 +735,6 @@ const NOT_ENABLED: [&str; 7] = [
 const ENVELOPE: [&str; 4] = ["v", "tx", "label", "allow"];
 
 impl Op {
-    /// Whether the op places a table in a named schema: a `schema` on a
     /// Whether this op is a `move_table`, or declares one nested: a kind
     /// an older reader does not know (format 2).
     pub(crate) fn moves(&self) -> bool {
@@ -748,6 +747,7 @@ impl Op {
         }
     }
 
+    /// Whether the op places a table in a named schema: a `schema` on a
     /// table it defines or holds, a nested op that does, or a move.
     pub(crate) fn places(&self) -> bool {
         match self {

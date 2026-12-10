@@ -247,8 +247,8 @@ tenant; the runner resolves it for the database it migrates.
   `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
 - Without a rule, migrations refuse a managed `schema` model; mark it
   `managed = false`. `apply_all` (the model-walk bootstrap) refuses
-  it either way, and so does migrations engine v2 (`dbmigrate`): schema
-  aliases need engine v1.
+  it either way. Migrations engine v2 (`dbmigrate`) places it like
+  engine v1; SQLite refuses a file that places a table.
 
 ## Upgrading to 0.51.2
 

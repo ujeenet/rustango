@@ -16,14 +16,12 @@ use crate::sql::{Pool, SchemaNames};
 /// Where one database run puts aliased tables: the run's names and the
 /// connection's own database (Postgres: schema).
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 pub(crate) struct Placement {
     names: SchemaNames,
     own: Own,
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 enum Own {
     /// The tenant the names were resolved for: its database, or its schema
     /// in schema mode. Never stored twice.
@@ -33,7 +31,6 @@ enum Own {
     Read(String),
 }
 
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 impl Placement {
     /// The one constructor, from the pool the run uses: names from its
     /// tenant tag, so the run and its queries agree; the own name read once
@@ -84,12 +81,36 @@ impl Placement {
     pub(crate) fn own_is_tenant(&self) -> bool {
         matches!(self.own, Own::Tenant)
     }
+
+    /// Where a table at `logical` lives: `None` for the own database
+    /// (Postgres: schema), also when the rule maps the name onto it.
+    ///
+    /// # Errors
+    /// As [`SchemaNames::physical`].
+    pub(crate) fn physical(
+        &self,
+        logical: Option<&str>,
+    ) -> Result<Option<String>, crate::sql::SchemaAliasError> {
+        let Some(logical) = logical else {
+            return Ok(None);
+        };
+        let p = self.names.physical(logical)?;
+        Ok((p != self.own()).then(|| p.to_owned()))
+    }
+
+    /// Hand-made names for a pure render: `own` read from no connection.
+    #[cfg(test)]
+    pub(crate) fn for_test(names: SchemaNames, own: &str) -> Self {
+        Self {
+            names,
+            own: Own::Read(own.to_owned()),
+        }
+    }
 }
 
 /// Whether `pool`'s tenant name is where its tables live: a MySQL
 /// database or a Postgres schema. A Postgres database tenant's tables are
 /// in a schema of that database.
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 fn tenant_is_own(pool: &Pool) -> bool {
     use crate::sql::TenantPlace;
     match pool.role() {

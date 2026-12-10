@@ -38,10 +38,18 @@ pub use step::{
 // What `#[data_step]` submits, and a diagnostic; not public API.
 #[doc(hidden)]
 pub use step::{leaked_bytes, DataStep};
+#[cfg(all(
+    test,
+    feature = "tenancy",
+    any(feature = "postgres", feature = "mysql")
+))]
+mod alias_live_tests;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
 pub(crate) mod perf_tests;
+#[cfg(test)]
+mod render_alias_tests;
 #[cfg(test)]
 mod render_live_tests;
 #[cfg(test)]
@@ -133,6 +141,9 @@ pub enum Code {
     /// A placed model the schema-alias rule refuses: a logical name it does
     /// not map, or a managed tenant model or an FK on a shared name.
     AliasRule,
+    /// A table moved or created in another schema whose names live objects
+    /// there already hold.
+    NameClash,
 }
 
 impl Code {
@@ -176,6 +187,7 @@ impl Code {
             Self::FrameworkTable => "MV2-E034",
             Self::Placement => "MV2-E035",
             Self::AliasRule => "MV2-E036",
+            Self::NameClash => "MV2-E037",
             Self::FkType => "MV2-E3780",
             Self::CheckColumn => "MV2-E3959",
         }

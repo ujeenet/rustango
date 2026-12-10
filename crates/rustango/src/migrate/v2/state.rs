@@ -671,6 +671,14 @@ impl HashMemo {
     }
 }
 
+/// The logical schema of each placed table and extern in `s`.
+pub(crate) fn logical_schemas(s: &State) -> Vec<String> {
+    let tables = s.tables.values().filter_map(|t| t.schema.clone());
+    tables
+        .chain(s.externs.values().filter_map(|e| e.schema.clone()))
+        .collect()
+}
+
 /// PG's name for a constraint or sequence: `<name1>_<name2>_<label>`, each
 /// part cut to fit 63 bytes, then a counter on the label until free
 /// (PG `makeObjectName` / `ChooseRelationName`).

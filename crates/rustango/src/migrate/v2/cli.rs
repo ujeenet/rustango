@@ -233,11 +233,6 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
             check.await?;
         }
     }
-    // Every database verb, so no run places an aliased table in the own
-    // database; `squash` only writes a file, which keeps each `schema`.
-    if !pool_free(args) && verb != "squash" {
-        refuse_aliased(&crate::migrate::snapshot::SchemaSnapshot::from_registry())?;
-    }
     // A typo is refused, never ignored; the fleet parses its own verbs.
     if let Some(spec) = flags_of(verb, route, rest) {
         crate::cli_args::parse(rest, spec)?;
@@ -927,9 +922,6 @@ async fn check<W: Write>(
             ));
         }
     }
-    for (_, snapshot) in &models {
-        refuse_aliased(snapshot)?;
-    }
     let online = (!args.iter().any(|a| a == "--offline")).then_some(pool);
     let models = super::check::Models {
         folders: models,
@@ -1021,7 +1013,8 @@ pub(crate) async fn drift_lines(
         registry: None,
     };
     let state = hist.state_before(hist.len(), &ctx).map_err(load)?;
-    let found = super::probe::drift(pool, &state)
+    let placement = crate::migrate::places::Placement::for_run(pool).await?;
+    let found = super::probe::drift(pool, &state, super::render::Place::Run(&placement))
         .await
         .map_err(|e| MigrateError::Validation(e.to_string()))?;
     Ok(Some(found.iter().map(ToString::to_string).collect()))
@@ -1051,14 +1044,27 @@ fn sql<W: Write>(
         .iter()
         .position(|f| f.file.id == id && app.is_none_or(|a| a == f.file.app))
         .ok_or_else(|| usage(format!("no migration `{target}`")))?;
+    // Logical names: no connection says where each schema is.
+    let mut logical: Vec<String> = Vec::new();
+    super::load::replay_with(&project, |_, i, st| {
+        if i == idx {
+            logical = super::state::logical_schemas(st);
+        }
+    })
+    .map_err(load)?;
+    let places = super::render::Place::Logical.describe(logical.iter().map(String::as_str));
     for b in list {
-        let units = super::render::render_project(&project, b).map_err(load)?;
+        let units = super::render::render_project(&project, b, super::render::Place::Logical)
+            .map_err(load)?;
         let mine = units
             .into_iter()
             .find(|(i, _)| *i == idx)
             .map(|(_, u)| u)
             .unwrap_or_default();
         writeln!(w, "-- {} on {}", target, b.as_str()).map_err(io)?;
+        if let Some(p) = &places {
+            writeln!(w, "{p}").map_err(io)?;
+        }
         write!(w, "{}", super::render::golden(&mine)).map_err(io)?;
     }
     Ok(())
@@ -1091,23 +1097,3 @@ fn adopt<W: Write>(pool: &Pool, dir: &Path, w: &mut W) -> Result<(), MigrateErro
 #[cfg(all(test, feature = "sqlite"))]
 #[path = "cli_tests.rs"]
 mod tests;
-
-/// Engine v2 does not place tables in another database: a managed model
-/// with `schema = "…"` needs engine v1.
-pub(crate) fn refuse_aliased(models: &crate::migrate::SchemaSnapshot) -> Result<(), MigrateError> {
-    let aliased: Vec<&str> = models
-        .tables
-        .iter()
-        .filter(|t| t.schema.is_some())
-        .map(|t| t.name.as_str())
-        .collect();
-    if aliased.is_empty() {
-        return Ok(());
-    }
-    Err(MigrateError::Validation(format!(
-        "schema aliases need engine v1: engine v2 does not manage tables in \
-         another database ({}); use `makemigrations` / `migrate`, or mark the \
-         models `managed = false`",
-        aliased.join(", ")
-    )))
-}

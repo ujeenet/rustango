@@ -59,7 +59,7 @@ pub(crate) async fn check(
     let project = super::load::load_project(dir)?;
     super::load::replay(&project)?;
     for &b in backends {
-        super::render::render_project(&project, b)?;
+        super::render::render_project(&project, b, super::render::Place::Logical)?;
     }
     let mut out = Vec::new();
     // Every default and fill the chain writes, with the column it is for,
@@ -413,7 +413,33 @@ async fn batch_findings(
         Some(pool) => applied_files(pool).await?,
         None => Default::default(),
     };
-    for f in &project.files {
+    // Where each batched table is: its file's state, then this database's names.
+    let mut logical: std::collections::HashMap<(usize, String), Option<String>> =
+        std::collections::HashMap::new();
+    let placement = match pool {
+        Some(pool) => {
+            super::load::replay_with(project, |_, i, st| {
+                for env in &project.files[i].file.operations {
+                    if let Op::DataSql { batch: Some(b), .. }
+                    | Op::DataRust { batch: Some(b), .. } = &env.op
+                    {
+                        let schema = st
+                            .tables
+                            .get(b.table.as_str())
+                            .and_then(|t| t.schema.clone());
+                        logical.insert((i, b.table.clone()), schema);
+                    }
+                }
+            })?;
+            Some(
+                crate::migrate::places::Placement::for_run(pool)
+                    .await
+                    .map_err(|e| LoadError::new(super::Code::Io, "placement", e.to_string()))?,
+            )
+        }
+        None => None,
+    };
+    for (fi, f) in project.files.iter().enumerate() {
         let applied = done.contains(&(f.file.app.clone(), f.file.id.clone()));
         for (i, env) in f.file.operations.iter().enumerate() {
             let (Op::DataSql { batch: Some(b), .. } | Op::DataRust { batch: Some(b), .. }) =
@@ -433,8 +459,16 @@ async fn batch_findings(
                     ),
                 });
             }
-            if let Some(pool) = pool {
-                let est = super::catalog::estimate_rows(pool, &b.table)
+            if let (Some(pool), Some(placement)) = (pool, &placement) {
+                let schema = logical.get(&(fi, b.table.clone())).cloned().flatten();
+                let schema = placement
+                    .physical(schema.as_deref())
+                    .map_err(|e| LoadError::new(super::Code::AliasRule, &at, e.to_string()))?;
+                let table = super::render::TableRef {
+                    table: b.table.clone(),
+                    schema,
+                };
+                let est = super::catalog::estimate_rows(pool, &table)
                     .await
                     .map_err(|e| LoadError::new(super::Code::Io, &at, e.to_string()))?;
                 if let Some(n) = est.filter(|n| u64::try_from(*n).unwrap_or(0) > LONG_MOVE_ROWS) {

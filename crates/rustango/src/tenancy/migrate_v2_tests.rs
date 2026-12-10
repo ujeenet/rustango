@@ -5124,3 +5124,185 @@ async fn mariadb_is_refused_before_the_grant_check() {
     );
     pool.close().await;
 }
+
+/// Whether database (Postgres: schema) `name` exists on `pool`'s server.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn sibling_exists(pool: &Pool, name: &str) -> bool {
+    let sib = crate::sql::server::SiblingName::new(name).unwrap();
+    let n: Vec<(i64,)> = crate::sql::raw_query_stmt(sib.exists_sql(pool.dialect()).unwrap(), pool)
+        .await
+        .unwrap();
+    n[0].0 > 0
+}
+
+/// A tenant the rule matches: its plan names the place, the fleet claims
+/// and makes its sibling and puts the placed table there. A changed rule
+/// then refuses the run before the new sibling exists.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn a_placed_table_goes_to_the_tenants_sibling<DB: TenantDb>(
+    admin: &str,
+    kind: crate::core::tenant::BackendKind,
+) {
+    use crate::sql::schema_alias::{test_rule, NoTenant, SchemaAliasRule};
+    let r = Scratch::create(admin, "alr").await;
+    let rule = test_rule::warehouse(NoTenant::Error).await;
+    let hex = format!("{:012x}", u64::from(std::process::id()) * 1000 + 700);
+    let (own, dw, wh) = (
+        format!("deep_{hex}_web"),
+        format!("deep_{hex}_dw"),
+        format!("deep_{hex}_wh"),
+    );
+    let a = Pool::connect(admin).await.unwrap();
+    let d = a.dialect();
+    let force = if kind == crate::core::tenant::BackendKind::Postgres {
+        " WITH (FORCE)"
+    } else {
+        ""
+    };
+    let drop_all = || async {
+        for n in [&own, &dw, &wh] {
+            let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(n));
+            raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
+        }
+    };
+    drop_all().await;
+    let sql = format!("CREATE DATABASE {}", d.quote_ident(&own));
+    raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
+    let (base, _) = admin.rsplit_once('/').unwrap();
+    let tenant_url = format!("{base}/{own}");
+
+    let raw = sqlx::Pool::<DB>::connect(&r.url).await.unwrap();
+    let registry = DB::into_pool(raw.clone());
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap();
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = "al".into();
+        o.display_name = "al".into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = kind;
+        o.database_url = Some(tenant_url.clone());
+        o.schema_name = None;
+        o.host_pattern = None;
+        o.port = None;
+        o.path_prefix = None;
+    });
+    org.insert(&registry).await.unwrap();
+    put(
+        &dir,
+        "0001_far",
+        &file(
+            "0001_far",
+            &[],
+            "tenant",
+            json!([{"op": "create_table", "v": 2, "table": {"name": "al_far",
+                "scope": "tenant", "schema": "warehouse", "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        ),
+    );
+
+    let plan = plan_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap();
+    let (_, tenant_plan) = plan.iter().find(|(n, _)| n == "tenant al").unwrap();
+    let first = tenant_plan.as_ref().unwrap().first().cloned();
+    assert_eq!(first, Some(format!("-- places: warehouse = {dw}")));
+    let rep = run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let tenant = Pool::connect(&tenant_url).await.unwrap();
+    let at = |schema: Option<&str>| crate::migrate::v2::render::TableRef {
+        table: "al_far".into(),
+        schema: schema.map(str::to_owned),
+    };
+    use crate::migrate::v2::catalog::table_exists;
+    assert!(table_exists(&tenant, &at(Some(&dw))).await.unwrap());
+    assert!(!table_exists(&tenant, &at(None)).await.unwrap());
+    use crate::sql::FetcherPool as _;
+    let claimed: Vec<String> = super::super::siblings::TenantSibling::objects()
+        .fetch(&registry)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.org_slug == "al")
+        .map(|c| c.physical)
+        .collect();
+    assert!(claimed.contains(&dw), "{claimed:?}");
+
+    // The rule now names another sibling: refused, nothing made.
+    drop(rule);
+    let _rule = test_rule::install(
+        SchemaAliasRule::new(
+            r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+            NoTenant::Error,
+            [("warehouse", "{prefix}_wh")],
+        )
+        .unwrap(),
+    )
+    .await;
+    put(
+        &dir,
+        "0002_m",
+        &file(
+            "0002_m",
+            &["0001_far"],
+            "tenant",
+            json!([{"op": "add_column", "v": 1, "table": "al_far",
+                    "column": {"column": "m", "ty": "i32", "nullable": true}}]),
+        ),
+    );
+    let e = run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            TenancyError::SchemaAlias(crate::sql::SchemaAliasError::RuleChanged { .. })
+        ),
+        "{e:?}"
+    );
+    assert!(!sibling_exists(&tenant, &wh).await, "no new sibling");
+    let live = crate::migrate::v2::catalog::read_table(&tenant, &at(Some(&dw)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!live.columns.iter().any(|c| c.name == "m"));
+    tenant.close().await;
+    registry.close().await;
+    drop_all().await;
+    a.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_placed_table_goes_to_the_tenants_sibling_postgres() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    a_placed_table_goes_to_the_tenants_sibling::<sqlx::Postgres>(
+        &admin,
+        crate::core::tenant::BackendKind::Postgres,
+    )
+    .await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_placed_table_goes_to_the_tenants_sibling_mysql() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    a_placed_table_goes_to_the_tenants_sibling::<sqlx::MySql>(
+        &admin,
+        crate::core::tenant::BackendKind::MySql,
+    )
+    .await;
+}

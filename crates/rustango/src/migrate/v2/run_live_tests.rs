@@ -1501,7 +1501,12 @@ async fn example_a_upgrade_downgrade_fresh(b: B) {
     // SQLite runs Example A as 3 units: add, data, rebuild.
     if b == B::Lite {
         let p = super::super::load::load_project(&dir).unwrap();
-        let units = super::super::render::render_project(&p, Backend::Sqlite).unwrap();
+        let units = super::super::render::render_project(
+            &p,
+            Backend::Sqlite,
+            super::super::render::Place::Logical,
+        )
+        .unwrap();
         let kinds: Vec<UnitKind> = units[1].1.iter().map(|u| u.kind).collect();
         assert_eq!(kinds, [UnitKind::Tx, UnitKind::Data, UnitKind::Rebuild]);
     }
@@ -2537,7 +2542,9 @@ async fn drift_sees_a_constraint_kind(b: B) {
     state
         .tables
         .insert("rv_author".into(), std::sync::Arc::new(t));
-    let diff = super::super::probe::drift(pool, &state).await.unwrap();
+    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
+        .await
+        .unwrap();
     assert!(diff.iter().any(|m| m.what == "constraint"), "{diff:?}");
 }
 
@@ -2575,7 +2582,9 @@ async fn drift_sees_an_fk_on_update(b: B) {
     );
     let p = super::super::load::load_project(&dir).unwrap();
     let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
-    let diff = super::super::probe::drift(pool, &state).await.unwrap();
+    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
+        .await
+        .unwrap();
     assert!(
         diff.iter().any(|m| m.what == "on_update"),
         "{b:?}: {diff:?}"
@@ -6673,7 +6682,9 @@ async fn random_ops_render_to_their_state(b: B) {
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let p = super::super::load::load_project(&dir).unwrap();
     let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
-    let diff = super::super::probe::drift(pool, &state).await.unwrap();
+    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
+        .await
+        .unwrap();
     assert!(diff.is_empty(), "{b:?}: {diff:?}");
     let back = Options {
         accept_data_loss: true,
@@ -6749,7 +6760,9 @@ async fn portable_defaults_render_per_backend(b: B) {
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let p = super::super::load::load_project(&dir).unwrap();
     let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
-    let diff = super::super::probe::drift(pool, &state).await.unwrap();
+    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
+        .await
+        .unwrap();
     assert!(diff.is_empty(), "{b:?}: {diff:?}");
     raw_execute_pool("INSERT INTO pd_t (id) VALUES (1)", Vec::new(), pool)
         .await
@@ -6807,7 +6820,9 @@ async fn v1_framework_tables_adopt_cleanly(b: B) {
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let state = framework_state(b);
     assert!(!state.tables.is_empty());
-    let diff = super::super::probe::drift(pool, &state).await.unwrap();
+    let diff = super::super::probe::drift(pool, &state, super::super::render::Place::Logical)
+        .await
+        .unwrap();
     let list: Vec<String> = diff.iter().map(ToString::to_string).collect();
     assert!(
         list.is_empty(),

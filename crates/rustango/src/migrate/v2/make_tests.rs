@@ -238,10 +238,10 @@ fn a_v1_project_is_refused_with_the_adopt_pointer() {
     assert!(e.msg.contains("manage dbmigrate adopt"), "{e}");
 }
 
-/// v2 state has no `schema` yet, so `adopt` refuses a table in another
-/// database and writes nothing.
+/// `adopt` keeps a table's `schema` in its checkpoint (format 2), and the
+/// chain then matches the models.
 #[test]
-fn adopt_refuses_a_table_in_another_database() {
+fn adopt_keeps_a_table_in_another_database() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
@@ -249,10 +249,23 @@ fn adopt_refuses_a_table_in_another_database() {
     ]}))
     .unwrap();
     crate::migrate::make::make_migrations_from(&dir, &m, None).unwrap();
-    let e = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap_err();
-    assert_eq!(e.code, Code::Unsupported, "{e}");
-    assert!(e.msg.contains("mk_far"), "{e}");
-    assert!(!dir.join("0002_adopt.json").exists());
+    let report = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap();
+    let cp = report
+        .written
+        .iter()
+        .map(|p| read_json(p))
+        .find(|v| v["kind"] == "checkpoint")
+        .expect("a checkpoint");
+    assert_eq!(cp["format"], 2, "{cp:#}");
+    assert_eq!(
+        cp["state"]["tables"]["mk_far"]["schema"], "warehouse",
+        "{cp:#}"
+    );
+    let pg = MakeOptions {
+        backends: vec![Backend::Postgres],
+        ..MakeOptions::default()
+    };
+    assert!(make(&dir, &dir, &m, &pg).unwrap().is_none());
 }
 
 /// After `adopt` the chain matches the models it came from, on each backend.
@@ -601,6 +614,7 @@ fn a_partial_index_is_skipped_where_it_cannot_be_built() {
     super::super::render::render_project(
         &super::super::load::load_project(&dir).unwrap(),
         Backend::Mysql,
+        super::super::render::Place::Logical,
     )
     .unwrap();
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());

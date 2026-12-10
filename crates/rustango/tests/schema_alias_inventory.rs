@@ -1,13 +1,13 @@
-//! Refusals over the whole model inventory: one table name takes one
-//! schema, and engine v2 refuses a managed model in another database on
-//! every database verb and at boot.
+//! The whole model inventory: one table name takes one schema; engine v2
+//! runs beside a managed model in another database, and SQLite refuses a
+//! file that places one.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
 use rustango::sql::{Auto, SchemaAliasError};
 use rustango::Model;
 
-/// Managed, in the tenant's `warehouse` sibling: engine v2 cannot place it.
+/// Managed, in the tenant's `warehouse` sibling.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "sai_far", schema = "warehouse")]
 pub struct Far {
@@ -47,82 +47,82 @@ fn install_refuses_one_table_in_two_schemas() {
     );
 }
 
-/// A v2 project: one empty migration.
-fn v2_project(root: &std::path::Path) -> std::path::PathBuf {
+/// A v2 project: one migration with `ops`.
+fn v2_project(root: &std::path::Path, ops: &str) -> std::path::PathBuf {
     let dir = root.join("migrations");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("0001_initial.json"),
-        r#"{"app": "project", "engine": 2, "format": 1, "id": "0001_initial", "target": "tenant",
-            "operations": []}"#,
+        format!(
+            r#"{{"app": "project", "engine": 2, "format": 1, "id": "0001_initial",
+                "target": "tenant", "operations": {ops}}}"#
+        ),
     )
     .unwrap();
     dir
 }
 
+async fn dbmigrate(
+    pool: &rustango::sql::Pool,
+    dir: &std::path::Path,
+    verb: &str,
+) -> Result<(), String> {
+    rustango::manage::migrate::run_with_writer(
+        pool,
+        dir,
+        ["dbmigrate".to_owned(), verb.to_owned()],
+        &mut Vec::new(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// A model in another database no longer blocks engine v2: the files
+/// decide where tables go.
 #[tokio::test]
-async fn engine_v2_apply_refuses_a_model_in_another_database() {
+async fn engine_v2_runs_beside_a_model_in_another_database() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = v2_project(tmp.path());
+    let dir = v2_project(tmp.path(), "[]");
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
     let pool = rustango::sql::Pool::connect(&url).await.unwrap();
     for verb in ["apply", "status"] {
-        let e = rustango::manage::migrate::run_with_writer(
-            &pool,
-            &dir,
-            ["dbmigrate".to_owned(), verb.to_owned()],
-            &mut Vec::new(),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-        assert!(
-            e.contains("schema aliases need engine v1") && e.contains("sai_far"),
-            "{verb}: {e}"
-        );
+        dbmigrate(&pool, &dir, verb)
+            .await
+            .unwrap_or_else(|e| panic!("{verb}: {e}"));
     }
 }
 
-#[cfg(all(feature = "runserver", feature = "config"))]
-#[test]
-fn engine_v2_boot_refuses_a_model_in_another_database() {
+/// SQLite holds one schema: a file that places a table is refused before
+/// any statement.
+#[tokio::test]
+async fn engine_v2_refuses_a_placed_file_on_sqlite() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = v2_project(tmp.path());
-    let mut s = rustango::config::Settings::default();
-    s.database.url = Some(format!(
-        "sqlite:{}?mode=rwc",
-        tmp.path().join("db.sqlite").display()
-    ));
-    // `Cli`'s serve future is not `Send`: a runtime of its own.
-    let e = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(60),
-                rustango::manage::Cli::new()
-                    .with_settings(&s)
-                    .bind("127.0.0.1:0")
-                    .migrations_dir(dir)
-                    .run_with_args(vec!["runserver".into()]),
-            )
-            .await
-        })
-        .expect("boot must refuse, not serve")
-        .unwrap_err()
-        .to_string();
-    assert!(
-        e.contains("schema aliases need engine v1") && e.contains("sai_far"),
-        "{e}"
+    let dir = v2_project(
+        tmp.path(),
+        r#"[{"op": "create_table", "v": 2, "table": {"name": "sai_far", "scope": "tenant",
+            "schema": "warehouse", "fields": [{"column": "id", "ty": "i64",
+            "primary_key": true, "nullable": false}]}}]"#,
     );
+    let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
+    let pool = rustango::sql::Pool::connect(&url).await.unwrap();
+    let e = dbmigrate(&pool, &dir, "apply").await.unwrap_err();
+    assert!(e.contains("MV2-E035"), "{e}");
+    let lite = rustango::sql::sqlx::SqlitePool::connect(&url)
+        .await
+        .unwrap();
+    let tables: Vec<(String,)> =
+        rustango::sql::sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'sai_far'")
+            .fetch_all(&lite)
+            .await
+            .unwrap();
+    assert!(tables.is_empty());
 }
 
-/// Fleet boot runs the registry and every tenant without the verb router.
+/// Fleet boot runs the registry and every tenant beside it too.
 #[tokio::test]
-async fn engine_v2_fleet_refuses_a_model_in_another_database() {
+async fn engine_v2_fleet_runs_beside_a_model_in_another_database() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = v2_project(tmp.path());
+    let dir = v2_project(tmp.path(), "[]");
     let url = format!(
         "sqlite:{}?mode=rwc",
         tmp.path().join("reg.sqlite").display()
@@ -130,15 +130,9 @@ async fn engine_v2_fleet_refuses_a_model_in_another_database() {
     let pool = rustango::sql::sqlx::SqlitePool::connect(&url)
         .await
         .unwrap();
-    let e =
-        rustango::server::Builder::<rustango::sql::sqlx::Sqlite>::from_pool(pool, url, "localhost")
-            .migrate(&dir)
-            .await
-            .err()
-            .expect("the fleet run must refuse")
-            .to_string();
-    assert!(
-        e.contains("schema aliases need engine v1") && e.contains("sai_far"),
-        "{e}"
-    );
+    rustango::server::Builder::<rustango::sql::sqlx::Sqlite>::from_pool(pool, url, "localhost")
+        .migrate(&dir)
+        .await
+        .map(drop)
+        .unwrap_or_else(|e| panic!("{e}"));
 }

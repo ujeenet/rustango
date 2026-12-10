@@ -2331,7 +2331,7 @@ pub(crate) async fn try_table_exists_here(
     not(any(feature = "mysql", feature = "postgres")),
     allow(unused_variables, clippy::unused_async)
 )]
-async fn try_table_exists_in(
+pub(crate) async fn try_table_exists_in(
     pool: &crate::sql::Pool,
     schema: &str,
     table: &str,
