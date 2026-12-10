@@ -176,6 +176,55 @@ impl Caller {
     }
 }
 
+/// A tenant route's signed-in user, with the row when the session cookie read it.
+#[cfg(feature = "tenancy")]
+pub(crate) struct SignedIn {
+    pub(crate) caller: Caller,
+    pub(crate) row: Option<crate::auth::User>,
+}
+
+#[cfg(feature = "tenancy")]
+impl Caller {
+    /// The caller on a route serving `org`: an auth layer's user, else the
+    /// session cookie's. The session user is handed on as an
+    /// `AuthenticatedUser`, so the handler's `Principal` is that user.
+    ///
+    /// # Errors
+    /// As [`Self::on_tenant`]; `Unavailable` when the session read failed.
+    pub(crate) async fn signed_in(
+        parts: &mut Parts,
+        org: &crate::core::tenant::Org,
+    ) -> Result<Option<SignedIn>, Outcome> {
+        if let Some(caller) = Self::on_tenant(parts, org)? {
+            return Ok(Some(SignedIn { caller, row: None }));
+        }
+        let row = crate::tenancy::extractors::SessionUser::read_for(parts, org)
+            .await
+            .map_err(Outcome::Unavailable)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let Ok(authed) = crate::auth::AuthenticatedUser::of(&row) else {
+            return Ok(None);
+        };
+        let caller = Self {
+            id: authed.id(),
+            is_superuser: authed.is_superuser(),
+        };
+        // An agent or a custom `Principal` stays the handler's identity.
+        if crate::auth::Principal::from_parts(parts).is_none() {
+            if let Some(tenant) = crate::core::tenant::TenantSlug::of(org) {
+                parts.extensions.insert(tenant);
+                parts.extensions.insert(authed);
+            }
+        }
+        Ok(Some(SignedIn {
+            caller,
+            row: Some(row),
+        }))
+    }
+}
+
 /// Whether the request came through tenant routing: a dispatched org, a
 /// mounted tenant context, or any marker but `Global`. Its users are a
 /// tenant's, never a fixed pool's.
