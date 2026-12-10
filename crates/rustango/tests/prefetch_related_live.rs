@@ -114,7 +114,7 @@ async fn prefetch_groups_children_under_parents() {
         let mut p = Post {
             id: Auto::default(),
             title: title.into(),
-            author: ForeignKey::unloaded(fk),
+            author: ForeignKey::new(fk),
         };
         p.save(&pool.clone().into()).await.unwrap();
     }
@@ -138,7 +138,7 @@ async fn prefetch_groups_children_under_parents() {
     for (parent, kids) in &groups {
         let parent_pk = parent.id.get().copied().unwrap();
         for k in kids {
-            assert_eq!(k.author.pk(), parent_pk);
+            assert_eq!(*k.author.key(), parent_pk);
         }
     }
 }
@@ -175,7 +175,7 @@ async fn on_reads_are_counted_and_stay_flat() {
         let mut p = Post {
             id: Auto::default(),
             title: format!("{name} post"),
-            author: ForeignKey::unloaded(a.id.get().copied().unwrap()),
+            author: ForeignKey::new(a.id.get().copied().unwrap()),
         };
         p.save(&pool.clone().into()).await.unwrap();
     }

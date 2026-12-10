@@ -76,7 +76,7 @@ async fn sum_of_a_decimal_column_is_a_decimal_on_sqlite() {
     let mut leaf = Category {
         id: Auto::Unset,
         name: "leaf".into(),
-        parent: Some(ForeignKey::unloaded(*root.id.get().unwrap())),
+        parent: Some(ForeignKey::new(*root.id.get().unwrap())),
         origin: None,
     };
     leaf.insert(&pool).await.unwrap();

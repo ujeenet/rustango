@@ -517,7 +517,7 @@ async fn nested_in_wraps_once(pool: &Pool) {
     for id in [1, 2, 3] {
         Child {
             id,
-            item: ForeignKey::unloaded(id),
+            item: ForeignKey::new(id),
         }
         .insert(pool)
         .await
@@ -608,7 +608,7 @@ async fn join_dml_is_refused(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Child>(pool).await;
     Child {
         id: 1,
-        item: ForeignKey::unloaded(1_i64),
+        item: ForeignKey::new(1_i64),
     }
     .insert(pool)
     .await

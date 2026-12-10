@@ -369,7 +369,7 @@ async fn select_related_on_renamed_fk_column_loads_parent_on_sqlite() {
         .await
         .expect("fetch select_related");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].author.pk(), alice);
+    assert_eq!(*rows[0].author.key(), alice);
     assert_eq!(
         rows[0].author.value().map(|a| a.name.as_str()),
         Some("Alice"),

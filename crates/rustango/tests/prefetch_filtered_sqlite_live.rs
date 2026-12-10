@@ -86,7 +86,7 @@ async fn seed(pool: &Pool) -> (i64, i64) {
             title: title.into(),
             published,
             created,
-            author: ForeignKey::unloaded(fk),
+            author: ForeignKey::new(fk),
         };
         p.save(pool).await.unwrap();
     }

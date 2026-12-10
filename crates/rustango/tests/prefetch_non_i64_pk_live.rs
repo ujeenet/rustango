@@ -97,7 +97,7 @@ async fn fetch_with_prefetch_groups_children_under_string_pk_parents() {
     ] {
         let mut d = StrDoc {
             id: Auto::default(),
-            tenant: ForeignKey::Unloaded(slug.to_owned()),
+            tenant: ForeignKey::new(slug.to_owned()),
             title: title.into(),
         };
         d.insert(&pool.clone().into()).await.unwrap();

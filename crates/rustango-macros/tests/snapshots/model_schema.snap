@@ -3105,6 +3105,17 @@ pub mod __rustango_cols_Far {
         const COLUMN: &'static str = "id";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
+    impl ::rustango::__rt::core::__ColumnGet for id_col {
+        fn __get(model: &super::Far) -> &i64 {
+            &model.id
+        }
+    }
+}
+impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Far {
+    type Col = __rustango_cols_Far::id_col;
+}
+impl ::rustango::__rt::core::__PkKey for Far {
+    type Col = __rustango_cols_Far::id_col;
 }
 ::rustango::__rt::core::inventory::submit! {
     ::rustango::__rt::core::ModelEntry::new(< Far as ::rustango::__rt::core::Model >

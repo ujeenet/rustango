@@ -496,20 +496,20 @@ async fn flow() {
             id: Auto::default(),
             label: format!("{who}-fact"),
             amount: n,
-            owner: ForeignKey::unloaded(*o.id.get().unwrap()),
+            owner: ForeignKey::new(*o.id.get().unwrap()),
         };
         f.insert(pool).await.unwrap();
         let mut note = Note {
             id: Auto::default(),
             body: format!("{who}-note"),
-            fact: ForeignKey::unloaded(*f.id.get().unwrap()),
+            fact: ForeignKey::new(*f.id.get().unwrap()),
             extra: None,
         };
         note.insert(pool).await.unwrap();
         let mut tag = Tag {
             id: Auto::default(),
             name: format!("{who}-tag"),
-            note: ForeignKey::unloaded(*note.id.get().unwrap()),
+            note: ForeignKey::new(*note.id.get().unwrap()),
         };
         tag.insert(pool).await.unwrap();
         // Update and delete in the sibling.
@@ -524,7 +524,7 @@ async fn flow() {
             id: Auto::default(),
             label: "gone".into(),
             amount: 0,
-            owner: ForeignKey::unloaded(*o.id.get().unwrap()),
+            owner: ForeignKey::new(*o.id.get().unwrap()),
         };
         extra.insert(pool).await.unwrap();
         extra.delete(pool).await.unwrap();
@@ -565,7 +565,7 @@ async fn flow() {
         id: Auto::default(),
         label: "orphan".into(),
         amount: 1,
-        owner: ForeignKey::unloaded(999_999),
+        owner: ForeignKey::new(999_999),
     };
     assert!(
         bad.clone().insert(&p1).await.is_err(),

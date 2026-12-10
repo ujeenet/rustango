@@ -297,7 +297,9 @@ en el campo si quieres el sufijo. Los querysets toman el nombre del campo: `filt
 `order_by`, `distinct_on` (ver [Nombres de campo y de columna](orm.md#nombres-de-campo-y-de-columna)).
 
 `ForeignKey<T>` toma por defecto `i64` como tipo de clave; si la PK del padre es de un
-tipo distinto, nómbralo: `ForeignKey<User, String>`. Un modelo puede apuntar a sí mismo:
+tipo distinto, nómbralo: `ForeignKey<User, String>`. Para apuntar a una columna
+única que no es la PK, nómbrala como tercer parámetro, con el nombre del campo Rust:
+`ForeignKey<Country, String, rustango::col!(Country::code)>`. Un modelo puede apuntar a sí mismo:
 `parent: Option<ForeignKey<Self>>` (o su propio nombre). Uno-a-uno usa `#[rustango(o2o = "parent_table")]`;
 muchos-a-muchos es una tabla separada — consulta
 [Recetario del ORM → Muchos-a-muchos](orm.md#muchos-a-muchos). Carga de forma anticipada las

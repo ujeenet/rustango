@@ -62,8 +62,8 @@ pub struct TmpLine {
 fn line(id: i64, row: i64, item: i64) -> TmpLine {
     TmpLine {
         id,
-        row: ForeignKey::unloaded(row),
-        item: ForeignKey::unloaded(item),
+        row: ForeignKey::new(row),
+        item: ForeignKey::new(item),
     }
 }
 

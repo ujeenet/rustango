@@ -139,7 +139,7 @@ async fn seeded(pool: &Pool) {
     for (id, author, price, pages) in [(1, 1, 10.75, 100), (2, 1, 0.5, 200), (3, 2, 3.0, 300)] {
         Book {
             id,
-            author: ForeignKey::unloaded(author),
+            author: ForeignKey::new(author),
             price,
             pages,
         }
@@ -155,7 +155,7 @@ async fn renamed_fk_column_loads_on_every_path(pool: &Pool) {
     for (id, writer) in [(1, 1), (2, 2), (3, 1)] {
         RenamedFkBook {
             id,
-            writer: ForeignKey::unloaded(writer),
+            writer: ForeignKey::new(writer),
         }
         .insert(pool)
         .await
@@ -201,7 +201,7 @@ async fn raw_ident_fk_loads_on_every_path(pool: &Pool) {
     for (id, author) in [(1, 1), (2, 2), (3, 1)] {
         RawFkBook {
             id,
-            r#ref: ForeignKey::unloaded(author),
+            r#ref: ForeignKey::new(author),
         }
         .insert(pool)
         .await

@@ -63,7 +63,7 @@ async fn seed_parent_and_child(pool: &Pool) {
     p.insert(pool).await.expect("parent");
     let mut c = Child {
         id: Auto::default(),
-        parent: ForeignKey::unloaded(p.id.get().copied().expect("pk")),
+        parent: ForeignKey::new(p.id.get().copied().expect("pk")),
     };
     c.insert(pool).await.expect("child");
 }

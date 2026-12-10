@@ -238,7 +238,7 @@ fn author(id: i64, name: &str, role: &str) -> Author {
 fn book(id: i64, author: i64, title: &str, gone: bool) -> Book {
     Book {
         id,
-        author: ForeignKey::unloaded(author),
+        author: ForeignKey::new(author),
         title: title.into(),
         deleted_at: gone.then(Utc::now),
     }
@@ -792,8 +792,8 @@ async fn entries(pool: &Pool) {
     ] {
         Entry {
             id,
-            author: ForeignKey::unloaded(a),
-            cat: cat.map(ForeignKey::unloaded),
+            author: ForeignKey::new(a),
+            cat: cat.map(ForeignKey::new),
             views,
             amount: dec(amount),
         }

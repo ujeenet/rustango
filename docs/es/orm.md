@@ -1228,7 +1228,7 @@ for post in &posts {
 }
 ```
 
-`select_related` resuelve los campos FK en el momento de compilación del queryset. El campo `ForeignKey<T>` del padre pasa de `Unloaded(pk)` a `Loaded { pk, value }`.
+`select_related` resuelve los campos FK en el momento de compilación del queryset. El campo `ForeignKey<T>` de cada fila vuelve cargado: `value()` devuelve el padre.
 
 Para FKs inversas (parent.children), usa el método `_set` generado por la macro:
 
@@ -1244,7 +1244,7 @@ Para una lista de padres, `fetch_with_prefetch_related` carga por nombre una rel
 
 - Las claves de los padres van en una sola lista `IN`, enlazada como un solo valor: un array de PostgreSQL, un array JSON en MySQL y SQLite. Las claves que esa lista no admite (fechas, decimales, UUID en SQLite) se enlazan una a una y se dividen en lotes al superar el límite de binds (65.535 en MySQL, 32.766 en SQLite).
 - Una muchos-a-muchos une su tabla intermedia, así que una etiqueta compartida por muchos posts vuelve una vez bajo cada post. Funcionan claves enteras, `String` y `Uuid`.
-- Una FK inversa se indexa por el `self_pk_column` de la relación, así que los hijos que apuntan a una columna única (`ForeignKey<Shop, String>` con `on = "code"`) se agrupan correctamente.
+- Una FK inversa se indexa por el `self_pk_column` de la relación, así que los hijos que apuntan a una columna única (`ForeignKey<Shop, String, rustango::col!(Shop::code)>`) se agrupan correctamente.
 - Un nombre desconocido es `QueryError::UnknownField`; pedir el modelo hijo equivocado es `ExecError::PrefetchTargetMismatch`.
 
 Para precargar por campo FK en lugar de por nombre de relación, `fetch_with_prefetch(Author::objects(), "author", &pool)` sigue funcionando igual.
@@ -1724,23 +1724,28 @@ let count = rows.first().map(|r| r.0).unwrap_or(0);
 
 ## Carga perezosa de FK
 
-Una foreign key empieza conteniendo solo el id relacionado (`Unloaded`), y traes la fila relacionada completa solo cuando la pides (carga perezosa). Haz `match` sobre el `ForeignKey` para manejar ambos estados, o llama a `.get(&pool)` para cargarlo bajo demanda. Para un lote entero, usa `select_related` (arriba) para precargarlos en una consulta y saltarte el fetch por fila.
+Una foreign key empieza conteniendo solo la clave relacionada, y traes la fila relacionada completa solo cuando la pides (carga perezosa). `key()` siempre está; `value()` es `Some` cuando la fila está cargada. Llama a `.get(&pool)` para cargarla bajo demanda. Para un lote entero, usa `select_related` (arriba) para precargarlos en una consulta y saltarte el fetch por fila.
 
 ```rust
 let mut post = Post::objects().find_or_fail(1, &pool).await?;
 
-// FK starts Unloaded — just the PK. `Loaded` is a struct variant
-// `{ pk, value }`; `value` is a `Box<Author>`.
-match &post.author {
-    ForeignKey::Unloaded(pk) => println!("author id = {pk}"),
-    ForeignKey::Loaded { pk, value } => println!("author = {}", value.name),
+// A fetched FK holds just the key; `value()` is `Some` once loaded.
+match post.author.value() {
+    Some(author) => println!("author = {}", author.name),
+    None => println!("author id = {}", post.author.key()),
 }
 
 // Force-load
-let author = post.author.get(&pool).await?;     // fetches if Unloaded
+let author = post.author.get(&pool).await?;     // fetches if not loaded yet
 ```
 
 `get` toma el `&Pool` multi-backend, y `get_on(executor)` toma una conexión o transacción.
+
+`ForeignKey::new(key)` (o `key.into()`) crea una referencia sin cargar, `ForeignKey::from_parent(row)` una cargada, con la clave de la fila (una fila sin guardar es un error).
+
+Dos foreign keys son iguales cuando sus claves lo son, cargadas o no; `Hash` también usa solo la clave.
+
+Una foreign key a una columna única que no es la clave primaria nombra esa columna en su tipo. Usa el nombre del campo Rust: `ForeignKey<Country, String, rustango::col!(Country::code)>`. El tipo de clave debe ser el de la columna (`i32` para una clave `i32`); si no, es un error de compilación en el modelo.
 
 Usa `select_related("author")` sobre el queryset para precargar un lote.
 

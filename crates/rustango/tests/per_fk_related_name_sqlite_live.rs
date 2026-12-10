@@ -93,8 +93,8 @@ async fn per_fk_related_name_disambiguates_two_fks_to_same_parent() {
         let mut c = Comment {
             id: Auto::default(),
             body: body.into(),
-            author: ForeignKey::unloaded(author_pk),
-            reviewer: ForeignKey::unloaded(reviewer_pk),
+            author: ForeignKey::new(author_pk),
+            reviewer: ForeignKey::new(reviewer_pk),
         };
         c.save(&pool).await.unwrap();
     }

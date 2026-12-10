@@ -297,6 +297,8 @@ am Feld, wenn du das Suffix willst. Querysets nehmen den Feldnamen: `filter("aut
 
 `ForeignKey<T>` setzt seinen Schlüsseltyp standardmäßig auf `i64`; wenn der PK des
 Elternobjekts einen anderen Typ hat, benenne ihn: `ForeignKey<User, String>`.
+Für eine Unique-Spalte statt des PK nenne sie als dritten Parameter, mit dem
+Rust-Feldnamen: `ForeignKey<Country, String, rustango::col!(Country::code)>`.
 Ein Model kann auf sich selbst zeigen: `parent: Option<ForeignKey<Self>>` (oder der eigene Name).
 Eins-zu-eins verwendet `#[rustango(o2o = "parent_table")]`; viele-zu-viele ist eine separate Tabelle —
 siehe [ORM-Kochbuch → Viele-zu-viele](orm.md#many-to-many). Lade verwandte Zeilen eager
