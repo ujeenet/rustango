@@ -273,10 +273,7 @@ pub fn embed_static(input: TokenStream) -> TokenStream {
 
 /// The column type of `Model::field`, for the `On` parameter of a foreign
 /// key to a unique column that is not the primary key:
-///
-/// ```ignore
-/// country: ForeignKey<Country, String, rustango::col!(Country::code)>,
-/// ```
+/// `country: ForeignKey<Country, String, rustango::col!(Country::code)>`.
 ///
 /// Name the Rust field, not the SQL column. A misspelt field or a key type
 /// that does not fit the column is a compile error.
