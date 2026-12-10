@@ -894,8 +894,9 @@ fn refuse_aliased(models: &crate::migrate::SchemaSnapshot) -> Result<(), Migrate
         return Ok(());
     }
     Err(MigrateError::Validation(format!(
-        "engine v2 does not manage tables in another database ({}); use \
-         `makemigrations` / `migrate`, or mark the models `managed = false`",
+        "schema aliases need engine v1: engine v2 does not manage tables in \
+         another database ({}); use `makemigrations` / `migrate`, or mark the \
+         models `managed = false`",
         aliased.join(", ")
     )))
 }

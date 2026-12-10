@@ -25,9 +25,11 @@ pub mod invert;
 pub mod make;
 // The migrate CLI dispatcher. `manage::run` takes a `&crate::sql::Pool`
 // and routes each verb to its companion in `crate::migrate::runner`.
-pub mod manage;
 /// Watching a migration run while it happens: the observer the
 /// progress-reporting entry points take.
+#[cfg(feature = "mysql")]
+mod journal;
+pub mod manage;
 mod places;
 pub mod progress;
 mod rebuild;
@@ -94,7 +96,7 @@ pub use runner::migrate_pool_with_ledger_fake_initial_with_progress;
 pub use runner::migrate_pool_with_progress;
 pub use runner::{applied_set_pool_with_ledger, migrate_to_pool_with_ledger};
 #[cfg(feature = "tenancy")]
-pub(crate) use runner::{rollback_pool, ApplyOrder, Rollback};
+pub(crate) use runner::{rollback_pool, rollback_previews, ApplyOrder, Rollback};
 // Ungated like the fn itself: a caller list here drifts from the callers' gates.
 #[cfg(feature = "tenancy")]
 pub(crate) use runner::applied_or_empty;
@@ -115,9 +117,9 @@ pub(crate) use runner::{LockHeld, Signals};
 // Always on: entry points that work on PG, MySQL and SQLite through the
 // `Pool` enum, plus the inventory and builder surface.
 pub use runner::{
-    applied_set_pool, apply_all_pool, downgrade_pool, drop_all_pool, ensure_ledger_pool,
-    migrate_dry_run_pool, migrate_embedded_pool, migrate_pool, migrate_to_pool, registered_models,
-    sqlmigrate_one, unapply_force_pool, unapply_pool, with_lock_timeout, Builder, MigrationPreview,
-    LEDGER_TABLE,
+    applied_set_pool, apply_all_pool, downgrade_plan_pool, downgrade_pool, drop_all_pool,
+    ensure_ledger_pool, migrate_dry_run_pool, migrate_embedded_pool, migrate_pool, migrate_to_pool,
+    registered_models, sqlmigrate_one, unapply_force_pool, unapply_pool, with_lock_timeout,
+    Builder, MigrationPreview, LEDGER_TABLE,
 };
 pub use snapshot::{FieldSnapshot, IndexSnapshot, RelationSnapshot, SchemaSnapshot, TableSnapshot};

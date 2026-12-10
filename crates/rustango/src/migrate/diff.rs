@@ -1875,11 +1875,10 @@ fn render_changes_split_inner(
                     crate::sql::TableTarget::in_schema(s.or(schema), table).quoted(dialect)
                 };
                 match dialect.kind() {
-                    DialectKind::Mysql => out.immediate.push(format!(
-                        "RENAME TABLE {} TO {}",
-                        at(from),
-                        at(to)
-                    )),
+                    DialectKind::Mysql => {
+                        out.immediate
+                            .push(format!("RENAME TABLE {} TO {}", at(from), at(to)));
+                    }
                     DialectKind::Postgres => {
                         let Some(dest) = to.or(schema) else {
                             return Err(format!(
@@ -3131,6 +3130,7 @@ mod sql_type_tests {
                 .collect(),
             composite_fks: Vec::new(),
             db_table_comment: None,
+            schema: None,
         };
         let prev = SchemaSnapshot {
             tables: vec![
@@ -3286,6 +3286,7 @@ mod sql_type_tests {
             }],
             composite_fks: vec![],
             db_table_comment: None,
+            schema: None,
         };
         SchemaSnapshot {
             tables: vec![uniq("a_b", "c"), uniq("a", "b_c")],
@@ -3353,6 +3354,7 @@ mod sql_type_tests {
                 ],
                 composite_fks: vec![],
                 db_table_comment: None,
+                schema: None,
             }],
             ..SchemaSnapshot::default()
         };
@@ -3388,6 +3390,7 @@ mod sql_type_tests {
             }],
             composite_fks: vec![],
             db_table_comment: None,
+            schema: None,
         };
         child.fields.insert(0, fs("i64", true));
         let snap = SchemaSnapshot {
@@ -3450,6 +3453,7 @@ mod sql_type_tests {
             }],
             composite_fks: vec![],
             db_table_comment: None,
+            schema: None,
         };
         let snap = SchemaSnapshot {
             tables: vec![child],
@@ -3492,6 +3496,7 @@ mod sql_type_tests {
                 ],
                 composite_fks: vec![],
                 db_table_comment: None,
+                schema: None,
             }],
             ..SchemaSnapshot::default()
         }
@@ -3619,6 +3624,7 @@ mod sql_type_tests {
                 ],
                 composite_fks: vec![],
                 db_table_comment: None,
+                schema: None,
             }],
             ..SchemaSnapshot::default()
         }

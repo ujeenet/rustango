@@ -311,3 +311,21 @@ fn help_lists_the_dbmigrate_verbs() {
         .unwrap();
     assert!(String::from_utf8(out).unwrap().contains("dbmigrate <verb>"));
 }
+
+#[test]
+fn engine_v2_refuses_models_in_another_database() {
+    let models: crate::migrate::SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "cl_local", "model": "Local", "fields": []},
+        {"name": "cl_far", "model": "Far", "fields": [], "schema": "warehouse"}
+    ]}))
+    .unwrap();
+    let err = refuse_aliased(&models).unwrap_err().to_string();
+    assert!(err.contains("schema aliases need engine v1"), "{err}");
+    assert!(err.contains("cl_far") && !err.contains("cl_local"), "{err}");
+
+    let plain: crate::migrate::SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "cl_local", "model": "Local", "fields": []}
+    ]}))
+    .unwrap();
+    assert!(refuse_aliased(&plain).is_ok());
+}
