@@ -14,6 +14,7 @@ Ein als deprecated markiertes Element bleibt bis zum nächsten Major-Release. In
 
 - Jedes öffentliche Element, das du über einen dokumentierten Pfad erreichst: Typen, Funktionen, Traits, Makros und ihre Signaturen.
 - Derive- und Attribut-Makros: die Attribute, die sie annehmen, und der Code, den sie dich schreiben lassen.
+- Beide ORM-Varianten ([ORM-Leitfaden](orm.md#strikte-und-lockere-variante)). Strikt: die typisierten Spaltenkonstanten und ihre `Column`-Methoden (`eq`, `set`, `set_expr`, `f`, `asc`, `desc`, …), `TypedFilter`, `TypedExpr`, `TypedAssignment`, `TypedOrder`, `TypedNullsOrder`, `ModelExpr` und die Traits, die die Builder nehmen (`IntoOrderBy`, `IntoWindowOrder`, `IntoModelExpr`, `ColumnRef`, `ColumnOf`, `RelatedField`, `ForeignKeyOf`, `ForeignKeyValue`). Ein strikter Aufruf, der kompiliert, kompiliert weiter, und eine Spalte des falschen Models scheitert weiter. Locker: die String-Formen (`filter("title__icontains", ..)`, `order_by(&[("id", true)])`, `F("col")`) und der `QueryError`, den sie liefern.
 - Feature-Namen. Ein Feature wird in einem Minor nie umbenannt oder entfernt. Sein Inhalt kann wachsen.
 - Formate, die du speicherst oder sendest: Session- und Signed-Cookie-Formate, das Passwort-Hash-Format, das Migrationsdatei-Format, die Ledger-Tabellen der Migrationen.
 - Das JSON eines ViewSets: die Listen-Hüllen (Seite, Cursor, limit/offset), die `error`-Codes und der HTTP-Status, auf den jeder abbildet. Ein Cursor-Token aus einem älteren 1.x-Release wird weiter angenommen. Eine Antwort kann neue Schlüssel bekommen.

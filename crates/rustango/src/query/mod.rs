@@ -117,6 +117,23 @@ enum PendingOrderItem {
     Random,
 }
 
+impl From<crate::core::OrderKey<'_>> for PendingOrderItem {
+    fn from(key: crate::core::OrderKey<'_>) -> Self {
+        match key {
+            crate::core::OrderKey::Name { name, desc } => Self::Field {
+                name: name.to_owned(),
+                desc,
+                nulls: crate::core::NullsOrder::Default,
+            },
+            crate::core::OrderKey::Typed { field, desc, nulls } => Self::Field {
+                name: field.to_owned(),
+                desc,
+                nulls,
+            },
+        }
+    }
+}
+
 /// Filter accumulator entry. Keeps insertion order across string-keyed and
 /// typed filter calls. Each entry adds one node to the final
 /// `WhereExpr::And` clause.
@@ -552,32 +569,34 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Append `ORDER BY` columns.
+    /// Append `ORDER BY` columns. Calls compose: later ones append
+    /// after earlier ones.
     ///
-    /// Each entry is a `(field_name, desc)` pair naming a Rust-side
-    /// field on the model. The schema check runs at `compile()` time.
-    /// Calls compose: later ones append after earlier ones.
+    /// Strict: typed keys, checked at build time, with optional NULL
+    /// placement. Relaxed: `(field_name, desc)` pairs, checked at
+    /// `compile()`. See [`IntoOrderBy`](crate::core::IntoOrderBy).
     ///
-    /// ```ignore
-    /// let posts = Post::objects()
-    ///     .order_by(&[("published_at", true)])  // newest first
-    ///     .fetch_on(conn).await?;
-    /// ```
-    ///
-    /// To sort by multiple columns:
-    ///
-    /// ```ignore
-    /// .order_by(&[("category", false), ("published_at", true)])
+    /// ```no_run
+    /// # #[derive(rustango::Model)]
+    /// # #[rustango(table = "doc_ob_post")]
+    /// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub category: i64,
+    /// #     pub published_at: Option<chrono::DateTime<chrono::Utc>> }
+    /// # fn demo() {
+    /// use rustango::core::Column as _;
+    /// let newest = Post::objects().order_by(Post::published_at.desc().nulls_last());
+    /// let two_keys = Post::objects().order_by([Post::category.asc(), Post::published_at.desc()]);
+    /// let relaxed = Post::objects().order_by(&[("category", false), ("published_at", true)]);
+    /// # }
+    /// # fn main() {}
     /// ```
     #[must_use]
-    pub fn order_by(mut self, items: &[(&str, bool)]) -> Self {
-        for (field, desc) in items {
-            self.order_by.push(PendingOrderItem::Field {
-                name: (*field).to_owned(),
-                desc: *desc,
-                nulls: crate::core::NullsOrder::Default,
-            });
-        }
+    pub fn order_by<'n>(mut self, items: impl crate::core::IntoOrderBy<'n, T>) -> Self {
+        self.order_by.extend(
+            items
+                .into_order_keys()
+                .into_iter()
+                .map(PendingOrderItem::from),
+        );
         self
     }
 
@@ -595,17 +614,10 @@ impl<T: Model> QuerySet<T> {
     /// Pass an empty slice, `.reorder(&[])`, to clear every sort key,
     /// like Eloquent's `reorder()` with no arguments.
     #[must_use]
-    pub fn reorder(mut self, items: &[(&str, bool)]) -> Self {
+    pub fn reorder<'n>(mut self, items: impl crate::core::IntoOrderBy<'n, T>) -> Self {
         self.order_by.clear();
         self.reversed = false;
-        for (field, desc) in items {
-            self.order_by.push(PendingOrderItem::Field {
-                name: (*field).to_owned(),
-                desc: *desc,
-                nulls: crate::core::NullsOrder::Default,
-            });
-        }
-        self
+        self.order_by(items)
     }
 
     /// Shortcut for `ORDER BY <col> DESC`. Appends to the existing
@@ -727,7 +739,8 @@ impl<T: Model> QuerySet<T> {
     /// ```
     ///
     /// Composes with `.order_by(...)`: entries from both methods appear
-    /// in the `ORDER BY` clause in **registration order**.
+    /// in the `ORDER BY` clause in **registration order**. The strict
+    /// form is `.order_by(Post::published_at.desc().nulls_last())`.
     #[must_use]
     pub fn order_by_with_nulls(
         mut self,
@@ -743,17 +756,17 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Append an `ORDER BY` item over any [`Expr`], such as
-    /// `lower(F("title"))`, `case(...)` or `F("a") + F("b")`.
+    /// Append an `ORDER BY` item over an expression: `Post::a.f() +
+    /// Post::b.f()`, `lower(F("title"))`, `case(...)`. A column of
+    /// another model does not compile; see
+    /// [`IntoModelExpr`](crate::core::IntoModelExpr).
     ///
     /// `desc = true` gives `DESC`. NULL placement follows the dialect
     /// default; use [`Self::order_by_expr_with_nulls`] to pin it.
-    ///
-    /// [`Expr`]: crate::core::Expr
     #[must_use]
-    pub fn order_by_expr(mut self, expr: impl Into<crate::core::Expr>, desc: bool) -> Self {
+    pub fn order_by_expr(mut self, expr: impl crate::core::IntoModelExpr<T>, desc: bool) -> Self {
         self.order_by.push(PendingOrderItem::Expr {
-            expr: expr.into(),
+            expr: expr.into_model_expr(),
             desc,
             nulls: crate::core::NullsOrder::Default,
         });
@@ -868,12 +881,12 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     pub fn order_by_expr_with_nulls(
         mut self,
-        expr: impl Into<crate::core::Expr>,
+        expr: impl crate::core::IntoModelExpr<T>,
         desc: bool,
         nulls: crate::core::NullsOrder,
     ) -> Self {
         self.order_by.push(PendingOrderItem::Expr {
-            expr: expr.into(),
+            expr: expr.into_model_expr(),
             desc,
             nulls,
         });
@@ -994,24 +1007,25 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Load a `ForeignKey<Parent>` field with a `LEFT JOIN`, in the
-    /// same query. Pass the field name on `T`, not the
-    /// FK column or the parent table. `fetch_on` then returns rows
+    /// same query. Pass the typed column (`Post::author`; only a
+    /// `ForeignKey` column compiles) or the field path on `T`
+    /// (`"author"`, `"author__country"`). `fetch_on` then returns rows
     /// whose `ForeignKey<Parent>` is already `Loaded`, from a single
     /// query, with no N+1.
     ///
     /// ```ignore
     /// let posts: Vec<Post> = Post::objects()
-    ///     .select_related("author")
+    ///     .select_related(Post::author)
     ///     .fetch_on(conn).await?;
     /// // post.author is ForeignKey::Loaded { pk, value }
     /// ```
     ///
     /// Calls compose: each adds another `LEFT JOIN` to the same SELECT.
-    /// The schema check — field exists, is an FK, target has a primary
-    /// key — runs at `compile()` time.
+    /// For a path, the schema check — field exists, is an FK, target has
+    /// a primary key — runs at `compile()` time.
     #[must_use]
-    pub fn select_related(mut self, field: impl Into<String>) -> Self {
-        self.select_related.push(field.into());
+    pub fn select_related(mut self, field: impl crate::core::RelatedField<T>) -> Self {
+        self.select_related.push(field.related_name());
         self
     }
 
@@ -2440,7 +2454,10 @@ impl<T: Model> UpdateBuilder<T> {
         self
     }
 
-    /// Append a typed `SET column = value` from a [`Column`](crate::core::Column).
+    /// Append a typed `SET` from a [`Column`](crate::core::Column):
+    /// `Post::status.set("archived")` or
+    /// `Post::views.set_expr(Post::views.f() + 1)`. Another model's
+    /// assignment does not compile.
     #[must_use]
     pub fn set_typed(mut self, assignment: TypedAssignment<T>) -> Self {
         self.set
@@ -2448,8 +2465,9 @@ impl<T: Model> UpdateBuilder<T> {
         self
     }
 
-    /// Append a `SET field = <expression>` — the [`Expr`]-shaped form
-    /// that powers `F()` column references and arithmetic:
+    /// Append a `SET field = <expression>` — the relaxed form, with the
+    /// field named by string. The strict form is
+    /// `.set_typed(Post::views.set_expr(Post::views.f() + 1))`.
     ///
     /// ```ignore
     /// // Atomic counter increment, no read-modify-write race:
@@ -2460,17 +2478,17 @@ impl<T: Model> UpdateBuilder<T> {
     ///     .execute(&pool).await?;
     /// ```
     ///
-    /// Accepts a bare [`F`](crate::core::F), a literal (anything that
-    /// `Into<SqlValue>`), or a full arithmetic tree.
+    /// Accepts an [`F`](crate::core::F), a literal, an arithmetic tree,
+    /// or a column of `T`; see [`IntoModelExpr`](crate::core::IntoModelExpr).
     #[must_use]
     pub fn set_expr(
         mut self,
         field: impl Into<String>,
-        expr: impl Into<crate::core::Expr>,
+        expr: impl crate::core::IntoModelExpr<T>,
     ) -> Self {
         self.set.push(PendingAssignment::RawExpr(RawExprAssignment {
             field: field.into(),
-            value: expr.into(),
+            value: expr.into_model_expr(),
         }));
         self
     }
@@ -3820,7 +3838,7 @@ pub struct AggregateBuilder<T: Model> {
     /// into the predicate or ORDER item.
     aliases: Vec<(std::borrow::Cow<'static, str>, AggregateExpr)>,
     having: Option<WhereExpr>,
-    order_by: Vec<(&'static str, bool)>,
+    order_by: Vec<crate::core::OrderKey<'static>>,
     limit: Option<i64>,
     offset: Option<i64>,
     /// First builder-time validation error, surfaced from `compile()`.
@@ -3845,14 +3863,15 @@ enum Grouping {
 }
 
 impl<T: Model> AggregateBuilder<T> {
-    /// Add a `GROUP BY` field (a column name works too). Call multiple times to group by more.
+    /// Add a `GROUP BY` field: a typed column of `T` (`Post::author`),
+    /// or a field or column name. Call multiple times to group by more.
     ///
     /// An explicit `.group_by(...)` always wins. Paired with
     /// [`Self::values`], the explicit list reaches the writer while
     /// the values list still drives the SELECT projection.
     #[must_use]
-    pub fn group_by(mut self, column: &'static str) -> Self {
-        self.group_by.push(column);
+    pub fn group_by(mut self, column: impl crate::core::ColumnOf<'static, T>) -> Self {
+        self.group_by.push(column.field_name());
         self
     }
 
@@ -4185,11 +4204,12 @@ impl<T: Model> AggregateBuilder<T> {
         self
     }
 
-    /// Add `ORDER BY` keys: an annotation alias, a field or column name, or a
-    /// joined `alias.col`. An unknown name fails `compile()`. `desc = true` → DESC.
+    /// Add `ORDER BY` keys: typed columns of `T` (`Post::views.desc()`),
+    /// or by name an annotation alias, a field or column, or a joined
+    /// `alias.col`. An unknown name fails `compile()`. `desc = true` → DESC.
     #[must_use]
-    pub fn order_by(mut self, items: &[(&'static str, bool)]) -> Self {
-        self.order_by.extend_from_slice(items);
+    pub fn order_by(mut self, items: impl crate::core::IntoOrderBy<'static, T>) -> Self {
+        self.order_by.extend(items.into_order_keys());
         self
     }
 
@@ -4276,13 +4296,26 @@ impl<T: Model> AggregateBuilder<T> {
         let order_join_cols: Vec<&'static str> = self
             .order_by
             .iter()
-            .map(|(c, _)| *c)
-            .filter(|c| c.contains('.'))
+            .filter_map(|k| match k {
+                crate::core::OrderKey::Name { name, .. } if name.contains('.') => Some(*name),
+                _ => None,
+            })
             .collect();
         let order_by = self
             .order_by
             .into_iter()
-            .map(|(col, desc)| {
+            .map(|key| {
+                let (col, desc) = match key {
+                    crate::core::OrderKey::Name { name, desc } => (name, desc),
+                    // A typed column is never an alias or a joined name.
+                    crate::core::OrderKey::Typed { field, desc, nulls } => {
+                        return Ok(crate::core::OrderItem::column_with_nulls(
+                            model.resolve_column(field)?,
+                            desc,
+                            nulls,
+                        ));
+                    }
+                };
                 Ok(match (alias_for(col), col.split_once('.')) {
                     (Some(agg), _) => crate::core::OrderItem::expr(
                         crate::core::Expr::Aggregate(Box::new(agg)),

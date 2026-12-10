@@ -603,12 +603,16 @@ impl From<SqlValue> for Expr {
 /// Generate `From<$primitive> for Expr` for each primitive that
 /// already has `Into<SqlValue>`. A blanket
 /// `impl<T: Into<SqlValue>> From<T> for Expr` would clash with
-/// `From<SqlValue> for Expr`, so they are listed one by one.
+/// `From<SqlValue> for Expr`, so they are listed one by one. A literal
+/// fits the typed expression slots of every model too.
 macro_rules! expr_from_primitive {
     ($($t:ty),+ $(,)?) => {
         $(
             impl From<$t> for Expr {
                 fn from(v: $t) -> Self { Self::Literal(SqlValue::from(v)) }
+            }
+            impl<M: super::Model> super::column::IntoModelExpr<M> for $t {
+                fn into_model_expr(self) -> Expr { self.into() }
             }
         )+
     };

@@ -69,20 +69,17 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("orm.md", "5d2abf75", "let author_posts = author.post_set(&pool).await?;"),
     ("orm.md", "6de0b562", "// Outer .order_by() / .limit() / .offset() / .select_for_update()"),
     ("orm.md", "7ceb5218", "let tag_ids: Vec<i64> = post.tags_m2m().all(&pool).await?;"),
-    ("orm.md", "83077892", "// Bulk INSERT — rows FIRST (a `&mut [Self]`), executor/pool second."),
     ("orm.md", "447a7d9d", "use rustango::orm::audit::{with_source, AuditSource};"),
     ("orm.md", "861e148c", "use rustango::core::{Expr, Op, SqlValue, WhereExpr};"),
     ("orm.md", "a0231746", "use sqlx::sqlite::SqliteConnectOptions;"),
     ("orm.md", "aee99193", "use rustango::core::{Op, SqlValue};"),
-    ("orm.md", "c2aca856", "use rustango::core::Column as _;"),
     ("orm.md", "ceb8de63", "post.save_partial_typed((Post::title, Post::slug), &pool).await?;"),
-    ("orm.md", "d91565ef", "let posts = Post::objects()"),
     ("orm.md", "ee6e61e1", "// Page-number — page 2 of 50-row pages = LIMIT 50 OFFSET 50."),
     ("orm.md", "f0c6d25d", "// .only(...) — fetch only the named columns."),
 ];
 
 /// The size of [`KNOWN_FAILING`]. It may only go down.
-const KNOWN_FAILING_MAX: usize = 63;
+const KNOWN_FAILING_MAX: usize = 60;
 
 struct Page {
     name: &'static str,

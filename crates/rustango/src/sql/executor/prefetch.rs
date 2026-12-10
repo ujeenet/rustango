@@ -20,20 +20,22 @@ use futures_util::FutureExt as _;
 
 /// Fetch parents and their children in two round trips, on any backend,
 /// and stitch each child onto its parent via [`FkPkAccess`]. Every
-/// `#[derive(Model)]` type meets the [`DecodeModel`] bound.
+/// `#[derive(Model)]` type meets the [`DecodeModel`] bound. `child_fk`
+/// is the child's typed FK column (`Post::author`, which must point at
+/// `P`) or its field name (`"author"`).
 ///
 /// # Errors
 /// [`ExecError`] for schema, SQL-writing, or driver failures.
 pub async fn fetch_with_prefetch<P, C>(
     parent_qs: crate::query::QuerySet<P>,
-    child_fk_column: &'static str,
+    child_fk: impl crate::core::ForeignKeyOf<C, P>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + FkPkAccess,
 {
-    fetch_with_prefetch_on(parent_qs, child_fk_column, pool).await
+    fetch_with_prefetch_on(parent_qs, child_fk, pool).await
 }
 
 /// [`fetch_with_prefetch`] on a [`ReusableExecutor`]: an open
@@ -43,7 +45,7 @@ where
 /// As [`fetch_with_prefetch`].
 pub async fn fetch_with_prefetch_on<P, C, E>(
     parent_qs: crate::query::QuerySet<P>,
-    child_fk_column: &'static str,
+    child_fk: impl crate::core::ForeignKeyOf<C, P>,
     exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -53,7 +55,7 @@ where
 {
     filtered_on(
         parent_qs,
-        child_fk_column,
+        child_fk.fk_field(),
         crate::query::QuerySet::<C>::new(),
         exec,
     )
@@ -95,7 +97,7 @@ where
 /// parents exceed one `IN` list and `child_qs` has a limit or offset.
 pub async fn fetch_with_prefetch_filtered<P, C>(
     parent_qs: crate::query::QuerySet<P>,
-    child_fk_column: &'static str,
+    child_fk: impl crate::core::ForeignKeyOf<C, P>,
     child_qs: crate::query::QuerySet<C>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
@@ -103,7 +105,7 @@ where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + FkPkAccess,
 {
-    filtered_on(parent_qs, child_fk_column, child_qs, pool).await
+    filtered_on(parent_qs, child_fk.fk_field(), child_qs, pool).await
 }
 
 /// [`fetch_with_prefetch_filtered`] on any [`ReusableExecutor`].

@@ -29,7 +29,13 @@ mod value;
 pub mod window;
 
 pub use case::{case, value, CaseBuilder};
-pub use column::{Column, TypedAssignment, TypedExpr, TypedFieldList, TypedFilter};
+#[doc(hidden)]
+pub use column::OrderKey;
+pub use column::{
+    Column, ColumnOf, ColumnRef, ForeignKeyOf, ForeignKeyValue, IntoModelExpr, IntoOrderBy,
+    IntoWindowOrder, ModelExpr, RelatedField, TypedAssignment, TypedExpr, TypedFieldList,
+    TypedFilter, TypedNullsOrder, TypedOrder,
+};
 pub use error::{BoundedDmlReason, QueryError};
 pub use expr::{BinOp, CaseBranch, Expr, JsonPathStep, ScalarFn, VectorMetric, F};
 pub use field_type::{ArrayElem, FieldType, RangeElem};

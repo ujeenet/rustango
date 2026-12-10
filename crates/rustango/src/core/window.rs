@@ -65,6 +65,7 @@
 use super::expr::Expr;
 use super::query::{AggregateExpr, OrderClause};
 use super::SqlValue;
+use super::{ColumnRef, IntoWindowOrder};
 
 /// Which window function to emit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,22 +210,18 @@ impl WindowBuilder {
         }
     }
 
-    /// Add a `PARTITION BY` field (a column name works too). Call it again
-    /// for more; they keep call order. Resolved by `AggregateBuilder::compile`.
-    pub fn partition_by(mut self, column: &'static str) -> Self {
-        self.inner.partition_by.push(column);
+    /// Add a `PARTITION BY` column: a typed column (`Post::status`), or a
+    /// field or column name. Call it again for more; they keep call
+    /// order. Resolved by `AggregateBuilder::compile`.
+    pub fn partition_by(mut self, column: impl ColumnRef) -> Self {
+        self.inner.partition_by.push(column.column_ref());
         self
     }
 
-    /// Add `ORDER BY` columns. `desc = true` emits `DESC`. Later
-    /// calls append after earlier ones.
-    pub fn order_by(mut self, items: &[(&'static str, bool)]) -> Self {
-        for (col, desc) in items {
-            self.inner.order_by.push(OrderClause {
-                column: col,
-                desc: *desc,
-            });
-        }
+    /// Add `ORDER BY` keys: `Post::day.desc()` or `&[("day", true)]`.
+    /// Later calls append after earlier ones.
+    pub fn order_by(mut self, items: impl IntoWindowOrder) -> Self {
+        self.inner.order_by.extend(items.into_window_order());
         self
     }
 
@@ -289,8 +286,11 @@ pub fn ntile(buckets: i64) -> WindowBuilder {
 /// previous row. `default = None` omits the third argument, so an
 /// out-of-range row gives NULL.
 #[must_use]
-pub fn lag(column: &'static str, offset: i64, default: Option<SqlValue>) -> WindowBuilder {
-    let mut args = vec![Expr::Column(column), Expr::Literal(SqlValue::I64(offset))];
+pub fn lag(column: impl ColumnRef, offset: i64, default: Option<SqlValue>) -> WindowBuilder {
+    let mut args = vec![
+        Expr::Column(column.column_ref()),
+        Expr::Literal(SqlValue::I64(offset)),
+    ];
     if let Some(d) = default {
         args.push(Expr::Literal(d));
     }
@@ -300,8 +300,11 @@ pub fn lag(column: &'static str, offset: i64, default: Option<SqlValue>) -> Wind
 /// `LEAD(<column>, <offset>, <default>) OVER (…)` — value from the
 /// row `offset` rows after the current row.
 #[must_use]
-pub fn lead(column: &'static str, offset: i64, default: Option<SqlValue>) -> WindowBuilder {
-    let mut args = vec![Expr::Column(column), Expr::Literal(SqlValue::I64(offset))];
+pub fn lead(column: impl ColumnRef, offset: i64, default: Option<SqlValue>) -> WindowBuilder {
+    let mut args = vec![
+        Expr::Column(column.column_ref()),
+        Expr::Literal(SqlValue::I64(offset)),
+    ];
     if let Some(d) = default {
         args.push(Expr::Literal(d));
     }
@@ -311,15 +314,18 @@ pub fn lead(column: &'static str, offset: i64, default: Option<SqlValue>) -> Win
 /// `FIRST_VALUE(<column>) OVER (…)` — value of `column` from the
 /// first row of the partition/frame.
 #[must_use]
-pub fn first_value(column: &'static str) -> WindowBuilder {
-    WindowBuilder::new(WindowFn::FirstValue, vec![Expr::Column(column)])
+pub fn first_value(column: impl ColumnRef) -> WindowBuilder {
+    WindowBuilder::new(
+        WindowFn::FirstValue,
+        vec![Expr::Column(column.column_ref())],
+    )
 }
 
 /// `LAST_VALUE(<column>) OVER (…)` — value of `column` from the
 /// last row of the partition/frame.
 #[must_use]
-pub fn last_value(column: &'static str) -> WindowBuilder {
-    WindowBuilder::new(WindowFn::LastValue, vec![Expr::Column(column)])
+pub fn last_value(column: impl ColumnRef) -> WindowBuilder {
+    WindowBuilder::new(WindowFn::LastValue, vec![Expr::Column(column.column_ref())])
 }
 
 /// `SUM(<column>) OVER (…)` — a running or partitioned total.
@@ -329,27 +335,27 @@ pub fn last_value(column: &'static str) -> WindowBuilder {
 /// ORDER BY keys share the same total. Add `.frame(...)` to get `ROWS`
 /// framing instead.
 #[must_use]
-pub fn sum_over(column: &'static str) -> WindowBuilder {
-    WindowBuilder::new(WindowFn::Sum, vec![Expr::Column(column)])
+pub fn sum_over(column: impl ColumnRef) -> WindowBuilder {
+    WindowBuilder::new(WindowFn::Sum, vec![Expr::Column(column.column_ref())])
 }
 
 /// `AVG(<column>) OVER (…)` — partitioned / running mean. Same framing
 /// note as [`sum_over`].
 #[must_use]
-pub fn avg_over(column: &'static str) -> WindowBuilder {
-    WindowBuilder::new(WindowFn::Avg, vec![Expr::Column(column)])
+pub fn avg_over(column: impl ColumnRef) -> WindowBuilder {
+    WindowBuilder::new(WindowFn::Avg, vec![Expr::Column(column.column_ref())])
 }
 
 /// `MIN(<column>) OVER (…)` — partitioned / running minimum.
 #[must_use]
-pub fn min_over(column: &'static str) -> WindowBuilder {
-    WindowBuilder::new(WindowFn::Min, vec![Expr::Column(column)])
+pub fn min_over(column: impl ColumnRef) -> WindowBuilder {
+    WindowBuilder::new(WindowFn::Min, vec![Expr::Column(column.column_ref())])
 }
 
 /// `MAX(<column>) OVER (…)` — partitioned / running maximum.
 #[must_use]
-pub fn max_over(column: &'static str) -> WindowBuilder {
-    WindowBuilder::new(WindowFn::Max, vec![Expr::Column(column)])
+pub fn max_over(column: impl ColumnRef) -> WindowBuilder {
+    WindowBuilder::new(WindowFn::Max, vec![Expr::Column(column.column_ref())])
 }
 
 /// `COUNT(*) OVER (…)` — partitioned / running row count. For
@@ -362,8 +368,8 @@ pub fn count_over() -> WindowBuilder {
 /// `COUNT(<column>) OVER (…)` — partitioned / running count of
 /// non-NULL `column` values.
 #[must_use]
-pub fn count_column_over(column: &'static str) -> WindowBuilder {
-    WindowBuilder::new(WindowFn::Count, vec![Expr::Column(column)])
+pub fn count_column_over(column: impl ColumnRef) -> WindowBuilder {
+    WindowBuilder::new(WindowFn::Count, vec![Expr::Column(column.column_ref())])
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ Un elemento deprecado se queda hasta la siguiente versión mayor. Nunca se elimi
 
 - Todo elemento público al que llegas por una ruta documentada: tipos, funciones, traits, macros y sus firmas.
 - Las macros derive y de atributo: los atributos que aceptan y el código que te hacen escribir.
+- Las dos variantes del ORM ([guía del ORM](orm.md#variantes-estricta-y-flexible)). Estricta: las constantes de columna tipadas y sus métodos de `Column` (`eq`, `set`, `set_expr`, `f`, `asc`, `desc`, …), `TypedFilter`, `TypedExpr`, `TypedAssignment`, `TypedOrder`, `TypedNullsOrder`, `ModelExpr`, y los traits que toman los builders (`IntoOrderBy`, `IntoWindowOrder`, `IntoModelExpr`, `ColumnRef`, `ColumnOf`, `RelatedField`, `ForeignKeyOf`, `ForeignKeyValue`). Una llamada estricta que compila sigue compilando, y una columna del modelo equivocado sigue fallando. Flexible: las formas con strings (`filter("title__icontains", ..)`, `order_by(&[("id", true)])`, `F("col")`) y el `QueryError` que devuelven.
 - Los nombres de features. Una feature nunca se renombra ni se elimina en una menor. Su contenido puede crecer.
 - Los formatos que guardas o envías: formatos de sesión y de cookie firmada, formato del hash de contraseñas, formato de los archivos de migración, tablas del registro de migraciones.
 - El JSON que envía un ViewSet: los sobres de lista (página, cursor, limit/offset), los códigos `error` y el estado HTTP que corresponde a cada uno. Un token de cursor de una versión 1.x anterior se sigue aceptando. Una respuesta puede ganar claves nuevas.

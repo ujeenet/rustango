@@ -106,6 +106,12 @@ impl From<Point> for crate::core::Expr {
     }
 }
 
+impl<M: crate::core::Model> crate::core::IntoModelExpr<M> for Point {
+    fn into_model_expr(self) -> crate::core::Expr {
+        self.into()
+    }
+}
+
 // ---- serde: a plain `{ "x", "y", "srid" }` object -------------------
 
 impl serde::Serialize for Point {

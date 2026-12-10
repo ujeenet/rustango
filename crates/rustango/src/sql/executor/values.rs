@@ -1018,17 +1018,22 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     }
 
     /// `SELECT SUM(col)` over the matching rows, or `Ok(None)` when
-    /// none match. `Model::sum` is this over the default queryset.
+    /// none match. `col` is a typed column (`Post::views`) or a field
+    /// name. `Model::sum` is this over the default queryset.
     ///
     /// # Errors
     /// As [`crate::sql::fetch_aggregate_pool`], plus
     /// `ExecError::Query(QueryError::UnknownField)` when the model
     /// has no such column.
-    pub async fn sum<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
+    pub async fn sum<U>(
+        self,
+        col: impl crate::core::ColumnOf<'_, T>,
+        pool: &Pool,
+    ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Sum, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Sum, pool)
             .await
     }
 
@@ -1073,11 +1078,15 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     ///
     /// # Errors
     /// As [`Self::sum`].
-    pub async fn avg<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
+    pub async fn avg<U>(
+        self,
+        col: impl crate::core::ColumnOf<'_, T>,
+        pool: &Pool,
+    ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Avg, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Avg, pool)
             .await
     }
 
@@ -1085,11 +1094,15 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     ///
     /// # Errors
     /// As [`Self::sum`].
-    pub async fn min<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
+    pub async fn min<U>(
+        self,
+        col: impl crate::core::ColumnOf<'_, T>,
+        pool: &Pool,
+    ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Min, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Min, pool)
             .await
     }
 
@@ -1097,11 +1110,15 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     ///
     /// # Errors
     /// As [`Self::sum`].
-    pub async fn max<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
+    pub async fn max<U>(
+        self,
+        col: impl crate::core::ColumnOf<'_, T>,
+        pool: &Pool,
+    ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Max, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Max, pool)
             .await
     }
 

@@ -14,6 +14,7 @@ A deprecated item stays until the next major release. It is never removed in a m
 
 - Every public item you can reach through a documented path: types, functions, traits, macros, and their signatures.
 - Derive and attribute macros: the attributes they accept and the code they make you write.
+- Both ORM flavours ([ORM guide](orm.md#strict-and-relaxed-flavours)). Strict: the typed column constants and their `Column` methods (`eq`, `set`, `set_expr`, `f`, `asc`, `desc`, …), `TypedFilter`, `TypedExpr`, `TypedAssignment`, `TypedOrder`, `TypedNullsOrder`, `ModelExpr`, and the traits the builders take (`IntoOrderBy`, `IntoWindowOrder`, `IntoModelExpr`, `ColumnRef`, `ColumnOf`, `RelatedField`, `ForeignKeyOf`, `ForeignKeyValue`). A strict call that compiles keeps compiling, and a column of the wrong model keeps failing. Relaxed: the string forms (`filter("title__icontains", ..)`, `order_by(&[("id", true)])`, `F("col")`) and the `QueryError` they return.
 - Feature names. A feature is never renamed or removed in a minor. A feature's contents can grow.
 - Wire formats you store or send: session and signed-cookie formats, password hash format, migration file format, the migration ledger tables.
 - The JSON a ViewSet sends: the list envelopes (page, cursor, limit/offset), the `error` codes and the HTTP status each maps to. A cursor token from an older 1.x release is still accepted. New keys can be added to a response.
