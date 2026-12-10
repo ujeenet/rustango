@@ -1555,7 +1555,6 @@ impl Pool {
     }
 
     /// What this pool serves, when it was tagged.
-    #[cfg(test)]
     pub(crate) fn role(&self) -> Option<PoolRole> {
         self.with_role(|r| r.cloned())
     }

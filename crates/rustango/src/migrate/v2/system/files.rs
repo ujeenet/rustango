@@ -20,6 +20,7 @@
     ("rustango_tenancy_org_registry", "0001_initial", include_str!("rustango_tenancy_org_registry/0001_initial.json")),
     ("rustango_tenancy_permissions", "0001_initial", include_str!("rustango_tenancy_permissions/0001_initial.json")),
     ("rustango_tenancy_provision_store_registry", "0001_initial", include_str!("rustango_tenancy_provision_store_registry/0001_initial.json")),
+    ("rustango_tenancy_siblings_registry", "0001_initial", include_str!("rustango_tenancy_siblings_registry/0001_initial.json")),
     ("rustango_tenancy_sso_registry", "0001_initial", include_str!("rustango_tenancy_sso_registry/0001_initial.json")),
     ("rustango_tenancy_used_jti_registry", "0001_initial", include_str!("rustango_tenancy_used_jti_registry/0001_initial.json")),
 ]

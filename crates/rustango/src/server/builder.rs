@@ -909,6 +909,7 @@ impl<DB: TenantDb> Builder<DB> {
         }
         #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        crate::sql::schema_alias::check_table_schemas()?;
         crate::sql::schema_alias::check_registry(&self.pools.registry_pool())?;
         if self.atomic_requests.is_some() {
             check_atomic_requests(self.pools.pool_config(), schema_tenants::<DB>())?;

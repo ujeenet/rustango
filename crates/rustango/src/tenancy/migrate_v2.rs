@@ -376,8 +376,7 @@ async fn schema_only_pool(
     .await
 }
 
-/// Schemas the engine owns in the registry database, which no tenant may use.
-pub(crate) const ENGINE_SCHEMAS: &[&str] = &[crate::migrate::v2::render::EXTENSIONS_SCHEMA];
+pub(crate) use crate::migrate::v2::render::ENGINE_SCHEMAS;
 
 /// A stored tenant schema named as one the engine owns is refused (8.2);
 /// provisioning refuses the name up front.
@@ -530,6 +529,10 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
     registry_url: &str,
     fo: &FleetOptions,
 ) -> Result<FleetReport, TenancyError> {
+    // Fleet boot does not pass the verb router's refusal.
+    crate::migrate::v2::cli::refuse_aliased(
+        &crate::migrate::snapshot::SchemaSnapshot::from_registry(),
+    )?;
     let registry = pools.registry_pool();
     let lock = run::LockWait::new(fo.stop.as_deref());
     let stopped = || {

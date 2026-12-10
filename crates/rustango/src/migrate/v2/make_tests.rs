@@ -238,6 +238,23 @@ fn a_v1_project_is_refused_with_the_adopt_pointer() {
     assert!(e.msg.contains("manage dbmigrate adopt"), "{e}");
 }
 
+/// v2 state has no `schema` yet, so `adopt` refuses a table in another
+/// database and writes nothing.
+#[test]
+fn adopt_refuses_a_table_in_another_database() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "mk_far", "model": "MkFar", "fields": [id()], "schema": "warehouse"},
+    ]}))
+    .unwrap();
+    crate::migrate::make::make_migrations_from(&dir, &m, None).unwrap();
+    let e = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap_err();
+    assert_eq!(e.code, Code::Unsupported, "{e}");
+    assert!(e.msg.contains("mk_far"), "{e}");
+    assert!(!dir.join("0002_adopt.json").exists());
+}
+
 /// After `adopt` the chain matches the models it came from, on each backend.
 #[test]
 fn after_adopt_the_models_match() {

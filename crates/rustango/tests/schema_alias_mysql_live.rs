@@ -93,7 +93,9 @@ fn install(template: &str) {
         [("warehouse", template)],
     )
     .expect("rule");
-    rustango::tenancy::install_schema_aliases(Some(rule)).expect("install");
+    // Set once per process; the test swaps rules to play a rule change.
+    rustango::testkit::reset_schema_aliases();
+    rustango::tenancy::install_schema_aliases(rule).expect("install");
 }
 
 struct Env {
@@ -321,7 +323,7 @@ async fn flow() {
         root: MySqlPool::connect(&root).await.unwrap(),
     };
     reset(&env).await;
-    // The server's own databases (and other suites'), left out below.
+    // A shared server holds other suites' databases: only new ones count.
     let before = env.databases().await;
     tenant_login(&env).await;
     install("{prefix}_dw");

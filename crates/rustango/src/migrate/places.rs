@@ -10,7 +10,97 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{MigrateError, SchemaSnapshot};
+use crate::sql::server::SiblingName;
 use crate::sql::{Pool, SchemaNames};
+
+/// Where one database run puts aliased tables: the run's names and the
+/// connection's own database (Postgres: schema).
+#[derive(Debug, Clone)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Placement {
+    names: SchemaNames,
+    own: Own,
+}
+
+#[derive(Debug, Clone)]
+#[cfg_attr(not(test), allow(dead_code))]
+enum Own {
+    /// The tenant the names were resolved for: its database, or its schema
+    /// in schema mode. Never stored twice.
+    Tenant,
+    /// Read from the connection: no tenant, or a Postgres database-mode
+    /// tenant, whose tables are in a schema of its database.
+    Read(String),
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Placement {
+    /// The one constructor, from the pool the run uses: names from its
+    /// tenant tag, so the run and its queries agree; the own name read once
+    /// when the tag does not give it.
+    ///
+    /// # Errors
+    /// A connection on no database; driver errors.
+    pub(crate) async fn for_run(pool: &Pool) -> Result<Self, MigrateError> {
+        let names = crate::sql::schema_alias::for_pool(pool);
+        if names.is_mapped() && tenant_is_own(pool) {
+            return Ok(Self {
+                names,
+                own: Own::Tenant,
+            });
+        }
+        let d = pool.dialect();
+        let own = match d.own_schema_sql() {
+            Some(sql) => {
+                let rows: Vec<(Option<String>,)> =
+                    crate::sql::raw_query_pool(sql, Vec::new(), pool).await?;
+                rows.into_iter().next().and_then(|(n,)| n).ok_or_else(|| {
+                    MigrateError::Validation("the connection is on no database".into())
+                })?
+            }
+            // SQLite: one database per connection, `main`.
+            None => "main".to_owned(),
+        };
+        Ok(Self {
+            names,
+            own: Own::Read(own),
+        })
+    }
+
+    pub(crate) fn names(&self) -> &SchemaNames {
+        &self.names
+    }
+
+    /// The connection's own database (Postgres: schema).
+    pub(crate) fn own(&self) -> &str {
+        match &self.own {
+            Own::Tenant => self.names.tenant().unwrap_or_default(),
+            Own::Read(n) => n,
+        }
+    }
+
+    /// Whether the own name is the tenant's name the rule matched, which
+    /// its siblings share a namespace with.
+    pub(crate) fn own_is_tenant(&self) -> bool {
+        matches!(self.own, Own::Tenant)
+    }
+}
+
+/// Whether `pool`'s tenant name is where its tables live: a MySQL
+/// database or a Postgres schema. A Postgres database tenant's tables are
+/// in a schema of that database.
+#[cfg_attr(not(test), allow(dead_code))]
+fn tenant_is_own(pool: &Pool) -> bool {
+    use crate::sql::TenantPlace;
+    match pool.role() {
+        #[cfg(feature = "postgres")]
+        Some(crate::sql::PoolRole::Tenant(TenantPlace::Schema(_))) => true,
+        Some(crate::sql::PoolRole::Tenant(TenantPlace::Database(_))) => {
+            pool.dialect().kind() == crate::sql::DialectKind::Mysql
+        }
+        _ => false,
+    }
+}
 
 /// The physical schema of each aliased table of one migration.
 #[derive(Debug, Default)]
@@ -225,8 +315,7 @@ where
 }
 
 /// Create every database (Postgres: schema) `places` names, if missing.
-/// MySQL copies the connection database's charset and collation. Runs
-/// outside any transaction: `CREATE DATABASE` commits on MySQL.
+/// Runs outside any transaction: `CREATE DATABASE` commits on MySQL.
 ///
 /// # Errors
 /// Driver errors, such as a login without the right to create them.
@@ -240,67 +329,43 @@ pub(crate) async fn ensure_siblings(pool: &Pool, places: &Places) -> Result<(), 
         if own.as_deref() == Some(name) {
             continue;
         }
-        create_sibling(pool, name).await?;
+        create_sibling(pool, &SiblingName::new(name)?).await?;
     }
     Ok(())
 }
 
-/// `CREATE DATABASE IF NOT EXISTS` (MySQL, with the connection database's
-/// charset and collation) or `CREATE SCHEMA IF NOT EXISTS` (Postgres).
+/// Create `name` on `pool`'s server unless it exists, so a login that may
+/// use but not create it still runs. MySQL takes the connection
+/// database's utf8mb4 collation.
 ///
 /// # Errors
 /// Driver errors; SQLite is refused.
-#[cfg_attr(
-    not(any(feature = "mysql", feature = "postgres")),
-    allow(clippy::unused_async)
-)]
-pub(crate) async fn create_sibling(pool: &Pool, name: &str) -> Result<(), MigrateError> {
-    crate::sql::schema_alias::check_identifier(name, "sibling database")?;
+pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<(), MigrateError> {
     let d = pool.dialect();
-    match pool {
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(my) => {
-            let (charset, collation): (String, String) = sqlx::query_as(
-                "SELECT CAST(DEFAULT_CHARACTER_SET_NAME AS CHAR), \
-                 CAST(DEFAULT_COLLATION_NAME AS CHAR) \
-                 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()",
-            )
-            .fetch_one(my)
-            .await?;
-            let ok = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-            if !ok(&charset) || !ok(&collation) {
-                return Err(MigrateError::Validation(format!(
-                    "unexpected charset `{charset}` / collation `{collation}`"
-                )));
-            }
-            let sql = format!(
-                "CREATE DATABASE IF NOT EXISTS {} CHARACTER SET {charset} COLLATE {collation}",
-                d.quote_ident(name)
-            );
-            crate::sql::audited::query(sql).execute(my).await?;
-            sibling_ready(name);
-            Ok(())
-        }
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(pg) => {
-            let sql = format!("CREATE SCHEMA IF NOT EXISTS {}", d.quote_ident(name));
-            crate::sql::audited::query(sql).execute(pg).await?;
-            sibling_ready(name);
-            Ok(())
-        }
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => {
-            let _ = d;
-            Err(MigrateError::Validation(
-                "schema aliases need MySQL or Postgres; SQLite is not supported".into(),
-            ))
-        }
+    let (Some(exists), Some(_)) = (name.exists_sql(d), name.create_sql(d, None)) else {
+        return Err(MigrateError::Validation(
+            "schema aliases need MySQL or Postgres; SQLite is not supported".into(),
+        ));
+    };
+    let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
+    if found.first().is_some_and(|(n,)| *n > 0) {
+        return Ok(());
     }
-}
-
-#[cfg(any(feature = "mysql", feature = "postgres"))]
-fn sibling_ready(name: &str) {
-    tracing::info!(target: "rustango::migrate", database = name, "sibling database ready");
+    let collation = match d.default_collation_sql() {
+        Some(sql) => {
+            let rows: Vec<(Option<String>,)> =
+                crate::sql::raw_query_pool(sql, Vec::new(), pool).await?;
+            rows.into_iter()
+                .next()
+                .and_then(|(c,)| c)
+                .and_then(|c| crate::sql::server::Collation::new(c).ok())
+        }
+        None => None,
+    };
+    let sql = name.create_sql(d, collation.as_ref()).unwrap_or_default();
+    crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
+    tracing::info!(target: "rustango::migrate", database = %name, "sibling database ready");
+    Ok(())
 }
 
 /// Run `f` with `pairs` (table, physical schema) placed, `own` as the

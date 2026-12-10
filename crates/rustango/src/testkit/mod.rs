@@ -100,3 +100,11 @@ pub mod settings;
 /// [`db::with_rollback`] runs an async closure in a transaction that
 /// always rolls back, so one test's writes never reach the next.
 pub mod db;
+
+/// Remove the installed `[tenancy.schema_aliases]` rule and its cached
+/// names, so a test can install another. Outside tests a process has one
+/// rule. Hold your suite's rule mutex around it; semver-exempt.
+#[cfg(all(any(test, feature = "testkit"), feature = "tenancy"))]
+pub fn reset_schema_aliases() {
+    crate::sql::schema_alias::uninstall_for_tests();
+}

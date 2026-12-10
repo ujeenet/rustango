@@ -212,7 +212,7 @@ pub(crate) async fn ensure(
     ];
     // The same rows in each sibling schema `[tenancy.schema_aliases]` gave
     // the tenant; one not made yet gets them when `ensure` runs again.
-    for sib in crate::sql::schema_alias::names_for(schema).siblings() {
+    for sib in crate::sql::schema_alias::names_cached(schema).siblings() {
         let made: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
         )

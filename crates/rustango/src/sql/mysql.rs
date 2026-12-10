@@ -14,7 +14,10 @@ use crate::core::{
 };
 
 use super::dialect::{datetime_bucket_mask, ListBind};
-use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
+use super::server::{
+    AdminRight, Collation, DatabaseName, GrantTarget, Login, LoginPassword, ServerAccount,
+    SiblingRights,
+};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_count, write_delete, write_insert,
     write_insert_select, write_select, write_update, Sql,
@@ -112,6 +115,23 @@ impl MySql {
             "{}@{}",
             self.quote_ident(login.name().as_str()),
             self.quote_ident(login.host())
+        )
+    }
+
+    /// `GRANT … ON <target>.* TO login`. A backtick does not escape `_`
+    /// there; the target's `\_` does, so only that database is granted.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn grant_sibling_sql(
+        &self,
+        target: &GrantTarget,
+        rights: SiblingRights,
+        login: &Login,
+    ) -> String {
+        format!(
+            "GRANT {} ON {}.* TO {}",
+            rights.privileges(),
+            self.quote_ident(target.as_pattern()),
+            self.account(login)
         )
     }
 }
@@ -630,6 +650,14 @@ impl Dialect for MySql {
                 .to_owned(),
             [table.to_owned()],
         ))
+    }
+
+    fn own_schema_sql(&self) -> Option<&'static str> {
+        Some("SELECT DATABASE()")
+    }
+
+    fn default_schemas_sql(&self) -> Option<&'static str> {
+        Some("SELECT DATABASE()")
     }
 
     // Columns inherit it, and a `_ci` one makes `=` and `unique` ignore

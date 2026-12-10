@@ -564,10 +564,24 @@ resolved once per database name and cached.
   tool's own pool) gets an error on any aliased query with `"error"`, the
   logical name with `"logical"`. Boot refuses a registry whose database
   name matches the pattern.
+- The pattern matches the whole name: `deep_0123456789ab_web_old` does
+  not match the pattern above, with or without `^` and `$`.
+- A template with captures must use every named capture of the pattern,
+  so two tenants never get one name. A template with no capture is one
+  name all tenants share. A tenant whose name leaves a capture empty is
+  refused.
+- No shared name, and with `no_tenant = "logical"` no map key, may match
+  the pattern: a tenant's own database could have that name.
+- One table name takes one schema: two models on one table with
+  different `schema` values are refused at startup and by the
+  migration commands.
 - Checked at startup (`Cli::with_settings`, or
   `rustango::tenancy::install_schema_aliases` with a `SchemaAliasRule` in code): the pattern compiles, every `{name}` is a named capture, the
   templates and logical names are identifiers, and every logical name a
   model uses is in the map. Rendered names are checked per tenant.
+- The rule is installed once per process; a second install is refused.
+  Do not change the rule after tenants exist: their siblings keep the
+  names the old rule gave them.
 - With no `[tenancy.schema_aliases]` nothing changes: `schema` is the
   literal name.
 - Raw SQL: `rustango::sql::tenant_schema("data_warehouse", &pool)` gives

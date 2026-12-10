@@ -1027,6 +1027,20 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// One row, one text column: the schema (MySQL: database) unqualified
+    /// names land in. `NULL` when the connection is on none.
+    #[doc(hidden)]
+    fn own_schema_sql(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Rows of one text column: every schema a connection reads by default,
+    /// and every extension's schema. Names a tenant must not take.
+    #[doc(hidden)]
+    fn default_schemas_sql(&self) -> Option<&'static str> {
+        None
+    }
+
     /// A one-row, one-column query converting a time to a named zone; a
     /// NULL cell means `trunc_with_tz` returns NULL. `None` where it cannot.
     #[doc(hidden)]

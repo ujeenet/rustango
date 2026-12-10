@@ -144,7 +144,7 @@ fn folded_canonical(path: &std::path::Path) -> Option<std::path::PathBuf> {
 
 /// The database a server URL names, as its driver reads it; `None` when
 /// unreadable or another backend.
-fn url_database(url: &str) -> Option<String> {
+pub(crate) fn url_database(url: &str) -> Option<String> {
     match BackendKind::of_url(url)? {
         #[cfg(feature = "postgres")]
         BackendKind::Postgres => url

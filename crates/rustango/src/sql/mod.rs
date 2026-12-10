@@ -248,7 +248,6 @@ pub(crate) use pool::tag_role;
 pub(crate) use pool::tag_tenant_database;
 pub(crate) use pool::PoolId;
 pub(crate) use pool::PoolRole;
-#[cfg(any(test, all(feature = "postgres", feature = "tenancy")))]
 pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};

@@ -110,6 +110,18 @@ use crate::sql::{Dialect, ExecError, PoolConn};
 /// # fn main() {}
 /// ```
 ///
+/// nor another database or schema:
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(temporary, table = "tmp_doc_row", schema = "warehouse")]
+/// pub struct Row {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+/// }
+/// # fn main() {}
+/// ```
+///
 /// A real table cannot hold a foreign key to it:
 ///
 /// ```compile_fail

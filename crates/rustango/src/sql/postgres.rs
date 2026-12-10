@@ -64,6 +64,19 @@ impl Dialect for Postgres {
         "NOW()".to_owned()
     }
 
+    /// The first path schema that exists; never NULL.
+    fn own_schema_sql(&self) -> Option<&'static str> {
+        Some("SELECT current_schema()::text")
+    }
+
+    fn default_schemas_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT unnest(current_schemas(false))::text UNION \
+             SELECT n.nspname::text FROM pg_catalog.pg_extension e \
+             JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace",
+        )
+    }
+
     // PostgreSQL drops any constraint — CHECK, FOREIGN KEY, UNIQUE —
     // through the one ANSI spelling, and supports `IF EXISTS` on it, so
     // both of these are idempotent and identical. MySQL needs

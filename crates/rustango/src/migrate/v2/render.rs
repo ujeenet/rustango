@@ -635,6 +635,9 @@ struct Render<'a> {
 /// Where extensions live under tenancy (8.2).
 pub(crate) const EXTENSIONS_SCHEMA: &str = "extensions";
 
+/// Schemas the engine owns in the registry database, which no tenant may use.
+pub(crate) const ENGINE_SCHEMAS: &[&str] = &[EXTENSIONS_SCHEMA];
+
 fn q(d: &dyn Dialect, s: &str) -> String {
     d.quote_ident(s)
 }
