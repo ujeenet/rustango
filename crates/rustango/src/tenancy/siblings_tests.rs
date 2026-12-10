@@ -503,3 +503,71 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
     tenant.close().await;
     reset().await;
 }
+
+// ---------------------------------------------------------------- removal
+
+/// The tenant row and its claims go in one transaction: a failed claim
+/// delete keeps the row, a failed row delete keeps the claims.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_claim_never_outlives_its_tenant_row() {
+    use crate::tenancy::org_host::OrgHost;
+    use crate::tenancy::provision_store::ProvisioningRun;
+    let pool: Pool = sqlx::SqlitePool::connect("sqlite::memory:")
+        .await
+        .unwrap()
+        .into();
+    use crate::testkit::create_tables_for as create;
+    create::<Org>(&pool).await.unwrap();
+    create::<TenantSibling>(&pool).await.unwrap();
+    create::<OrgHost>(&pool).await.unwrap();
+    create::<ProvisioningRun>(&pool).await.unwrap();
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = "gone".into();
+    });
+    org.insert(&pool).await.unwrap();
+    sibling("gone", "db:3306", Some("dw"), "gone_dw")
+        .insert(&pool)
+        .await
+        .unwrap();
+    let exec = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            crate::sql::raw_execute_pool(sql, Vec::new(), &pool)
+                .await
+                .unwrap()
+        }
+    };
+    let state = || async {
+        let orgs = Org::objects().fetch(&pool).await.unwrap().len();
+        (orgs, claims(&pool).await.len())
+    };
+
+    exec(
+        "CREATE TRIGGER no_claim_delete BEFORE DELETE ON rustango_tenant_siblings \
+          BEGIN SELECT RAISE(ABORT, 'claims stay'); END",
+    )
+    .await;
+    crate::tenancy::decommission::remove_org_row(&pool, &org)
+        .await
+        .unwrap_err();
+    assert_eq!(state().await, (1, 1), "the row went without its claims");
+    exec("DROP TRIGGER no_claim_delete").await;
+
+    exec(
+        "CREATE TRIGGER no_org_delete BEFORE DELETE ON rustango_orgs \
+          BEGIN SELECT RAISE(ABORT, 'org stays'); END",
+    )
+    .await;
+    crate::tenancy::decommission::remove_org_row(&pool, &org)
+        .await
+        .unwrap_err();
+    assert_eq!(state().await, (1, 1), "the claims went without the row");
+    exec("DROP TRIGGER no_org_delete").await;
+
+    crate::tenancy::decommission::remove_org_row(&pool, &org)
+        .await
+        .unwrap();
+    assert_eq!(state().await, (0, 0));
+}

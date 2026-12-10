@@ -562,17 +562,16 @@ async fn grant_siblings(
     Ok(())
 }
 
-/// Forget `slug`'s claims: its tenant row is being removed.
+/// The delete of `slug`'s claims, for the transaction that removes its
+/// tenant row.
 ///
 /// # Errors
-/// Driver errors.
-pub(crate) async fn forget_claims(registry: &Pool, slug: &str) -> Result<(), TenancyError> {
-    let claims = TenantSibling::objects()
+/// The query does not compile.
+pub(crate) fn forget_claims(slug: &str) -> Result<crate::core::DeleteQuery, TenancyError> {
+    Ok(TenantSibling::objects()
         .where_(TenantSibling::org_slug.eq(slug.to_owned()))
         .compile_delete()
-        .map_err(crate::sql::ExecError::from)?;
-    crate::sql::delete_pool(&claims, registry).await?;
-    Ok(())
+        .map_err(crate::sql::ExecError::from)?)
 }
 
 /// Claim every tenant's names in one pass, before any tenant runs: a name

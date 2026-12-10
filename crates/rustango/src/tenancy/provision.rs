@@ -2907,10 +2907,7 @@ impl ServerDatabase {
         }
         undone.dropped = true;
         let tenant_row = match org {
-            Some(org) => match super::siblings::forget_claims(&registry, &org.slug)
-                .await
-                .and(super::decommission::remove_org_row(&registry, org).await)
-            {
+            Some(org) => match super::decommission::remove_org_row(&registry, org).await {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     // Never leave a resumable row pointing at a dropped database.

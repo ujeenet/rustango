@@ -32,7 +32,7 @@ use super::SchemaName;
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
 use crate::sql::DialectKind;
-use crate::sql::{FetcherPool as _, UpdaterPool as _};
+use crate::sql::FetcherPool as _;
 use crate::tenancy::TenantDb;
 
 /// Caches whose tenant keys a purge deletes.
@@ -1022,7 +1022,8 @@ async fn drop_server_database(
     Ok(())
 }
 
-/// Delete `org`'s row, its extra hosts first, and unlink its runs.
+/// Delete `org`'s row with its sibling claims and extra hosts, and unlink
+/// its runs, in one transaction: a claim never outlives its tenant.
 pub(crate) async fn remove_org_row(
     registry: &crate::sql::Pool,
     org: &Org,
@@ -1032,28 +1033,37 @@ pub(crate) async fn remove_org_row(
         .get()
         .copied()
         .ok_or_else(|| TenancyError::Validation("Org row has no PK".into()))?;
+    let claims = super::siblings::forget_claims(&org.slug)?;
     // Extra hosts first: their FK has no ON DELETE, so the Org delete
     // fails while any remain (#1930).
     let hosts = OrgHost::objects()
         .where_(OrgHost::org_id.eq(id))
         .compile_delete()
         .map_err(crate::sql::ExecError::from)?;
-    crate::sql::delete_pool(&hosts, registry).await?;
-    super::invalidate_host_cache();
     // Runs keep their history but forget the Org, so a later Org that
     // reuses the id cannot look like the one they left half-made.
-    super::provision_store::ProvisioningRun::objects()
+    let runs = super::provision_store::ProvisioningRun::objects()
         .where_(super::provision_store::ProvisioningRun::org_id.eq(Some(id)))
         .update()
         .set("org_id", None::<i64>)
-        .execute(registry)
-        .await?;
-    let deleted = org.clone().delete(registry).await?;
-    if deleted == 0 {
+        .compile()
+        .map_err(crate::sql::ExecError::from)?;
+    let row = Org::objects()
+        .where_(Org::id.eq(id))
+        .compile_delete()
+        .map_err(crate::sql::ExecError::from)?;
+    let mut tx = crate::sql::own_transaction(registry).await?;
+    crate::sql::delete_tx(&claims, &mut tx).await?;
+    crate::sql::delete_tx(&hosts, &mut tx).await?;
+    crate::sql::update_tx(&runs, &mut tx).await?;
+    if crate::sql::delete_tx(&row, &mut tx).await? == 0 {
+        tx.rollback().await?;
         return Err(TenancyError::Validation(format!(
             "no Org row deleted for id {id} — race condition?"
         )));
     }
+    tx.commit().await?;
+    super::invalidate_host_cache();
     super::invalidate_org_cache();
     Ok(())
 }
