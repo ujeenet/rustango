@@ -461,9 +461,10 @@ fn tenancy_and_auth_docs_match_the_code() {
             "with_schema_tenant_roles =>",
         ),
         (
-            "database_pool_for_org",
-            "-> Result<Arc<sqlx::Pool<DB>>, TenancyError>",
+            "all three refuse a tenant in maintenance",
+            "pub async fn ddl_pool(",
         ),
+        ("TenantPools::url_template", "pub fn url_template("),
         ("tab or line break", "holds a tab or line break"),
     ] {
         assert!(tenancy.contains(doc), "tenancy.md no longer says `{doc}`");

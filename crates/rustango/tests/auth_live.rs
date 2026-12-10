@@ -235,8 +235,8 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     .unwrap();
 
     // Authenticate on the tenant's schema-scoped pool.
-    let org = lookup_org(pools.registry(), &slug).await;
-    let scoped = rustango::sql::Pool::Postgres(pools.scoped_pool(&org).await.unwrap());
+    let org = lookup_org(pools.registry().as_postgres().unwrap(), &slug).await;
+    let scoped = pools.scoped_pool(&org).await.unwrap();
     let auth = authenticate_user(&scoped, &user, "hunter2").await.unwrap();
     assert!(auth.is_some(), "right password should authenticate");
     let u = auth.unwrap();
@@ -321,8 +321,8 @@ async fn hard_wall_operator_credential_does_not_authenticate_against_tenant() {
     // After: create-tenant refuses a schema that exists (#2394).
     create_users_in_schema(&pool, &slug).await;
 
-    let org = lookup_org(pools.registry(), &slug).await;
-    let scoped = rustango::sql::Pool::Postgres(pools.scoped_pool(&org).await.unwrap());
+    let org = lookup_org(pools.registry().as_postgres().unwrap(), &slug).await;
+    let scoped = pools.scoped_pool(&org).await.unwrap();
     // Operator's exact username + password — should NOT authenticate
     // as a tenant user (the hard wall).
     let auth = authenticate_user(&scoped, &op_user, "secret")

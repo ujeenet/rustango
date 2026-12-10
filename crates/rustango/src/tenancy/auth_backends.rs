@@ -1075,9 +1075,8 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn a_default_backend_sees_revocations_in_the_registry() {
-        use crate::core::tenant::BackendKind;
-        use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, ChainResolver, DatabasePools};
+        use crate::tenancy::extractors::TenantContext;
+        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         let key = vec![7u8; 32];
         let pool = Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::create_tables_for::<crate::auth::User>(&pool)
@@ -1089,14 +1088,11 @@ mod tests {
         let mut user = crate::testkit::user();
         user.insert(&pool).await.unwrap();
         let id = *user.id.get().unwrap();
-        let ctx = std::sync::Arc::new(DatabaseTenantContext {
-            pools: std::sync::Arc::new(DatabasePools::<crate::sql::sqlx::Sqlite>::new(
-                BackendKind::Sqlite,
-            )),
+        let ctx = std::sync::Arc::new(TenantContext {
+            pools: std::sync::Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone())),
             resolver: ChainResolver::new(),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-            registry: pool.clone(),
         });
         let backend = JwtBackend::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
             key.clone(),

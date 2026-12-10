@@ -12,7 +12,7 @@ use axum::http::{header, Request, StatusCode};
 use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
 use rustango::tenancy::admin::TenantAdminBuilder;
-use rustango::tenancy::operator_console::{router_full, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::{branding, HeaderResolver, TenantPools};
 use tower::ServiceExt as _;
 
@@ -320,15 +320,13 @@ async fn console() -> (axum::Router, tempfile::TempDir) {
     let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
         tmp.path().join("brand"),
     ));
-    let console = router_full(
-        pool,
-        None,
-        None,
+    let console = OperatorConsole::new(
+        Arc::new(TenantPools::new(pool.clone())),
         SessionSecret::from_env_or_random(),
-        storage,
-        None,
-        "/_impersonation_handoff".into(),
-    );
+    )
+    .read_only()
+    .brand_storage(storage)
+    .router();
     (axum::Router::new().nest(PREFIX, console), tmp)
 }
 

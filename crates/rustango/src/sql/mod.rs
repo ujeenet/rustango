@@ -36,8 +36,6 @@ mod compiled;
 /// Turning a driver's connect failure into something an operator can
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
-#[cfg(feature = "tenancy")]
-pub(crate) mod database_conn;
 mod dialect;
 mod error;
 pub(crate) mod executor;
@@ -45,6 +43,8 @@ mod foreign_key;
 mod geometry;
 mod hstore;
 pub mod m2m;
+#[cfg(feature = "tenancy")]
+pub(crate) mod tenant_conn;
 // The hidden `__impl_*!` / `__text_column_impls!` macros the derives emit.
 mod macros;
 #[doc(hidden)]

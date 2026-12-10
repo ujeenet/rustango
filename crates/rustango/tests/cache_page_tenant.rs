@@ -15,11 +15,11 @@ use axum::{Extension, Router};
 use http_body_util::BodyExt as _;
 use rustango::cache::page::CachePageLayer;
 use rustango::cache::InMemoryCache;
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::extractors::DatabaseTenantContext;
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, DatabasePools, HeaderResolver, OrgResolver, TenancyError,
+    session::SessionSecret, ChainResolver, HeaderResolver, OrgResolver, TenancyError, TenantPools,
 };
 use tower::ServiceExt as _;
 
@@ -44,17 +44,22 @@ async fn registry() -> Pool {
     pool
 }
 
-async fn context() -> Arc<DatabaseTenantContext<sqlx::Sqlite>> {
+async fn context() -> Arc<TenantContext<sqlx::Sqlite>> {
     context_with(ChainResolver::standard("app.test").push(HeaderResolver::default())).await
 }
 
-async fn context_with(resolver: ChainResolver) -> Arc<DatabaseTenantContext<sqlx::Sqlite>> {
-    Arc::new(DatabaseTenantContext::new(
-        Arc::new(DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)),
+async fn context_with(resolver: ChainResolver) -> Arc<TenantContext<sqlx::Sqlite>> {
+    Arc::new(TenantContext::new(
+        Arc::new(TenantPools::new(
+            registry()
+                .await
+                .as_sqlite()
+                .expect("a SQLite registry")
+                .clone(),
+        )),
         resolver,
         SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
         SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        registry().await,
     ))
 }
 
@@ -160,7 +165,7 @@ impl OrgResolver for TestResolver {
     }
 }
 
-fn app_with(hits: Arc<AtomicU32>, ctx: Arc<DatabaseTenantContext<sqlx::Sqlite>>) -> Router {
+fn app_with(hits: Arc<AtomicU32>, ctx: Arc<TenantContext<sqlx::Sqlite>>) -> Router {
     page(hits)
         .layer(CachePageLayer::new(Arc::new(InMemoryCache::new())))
         .layer(Extension(ctx))
@@ -318,7 +323,7 @@ async fn a_reused_slug_does_not_get_the_purged_tenants_page() {
     use rustango::sql::FetcherPool as _;
     let hits = Arc::new(AtomicU32::new(0));
     let ctx = context().await;
-    let registry = ctx.registry.clone();
+    let registry = ctx.pools.registry_pool();
     let app = page(hits.clone())
         .layer(CachePageLayer::new(Arc::new(InMemoryCache::new())))
         .layer(Extension(ctx));

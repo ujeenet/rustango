@@ -8,10 +8,14 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx::{self, Row};
-use rustango::tenancy::DatabasePools;
+use rustango::tenancy::TenantPools;
 use tempfile::TempDir;
+
+fn pools() -> TenantPools<sqlx::Sqlite> {
+    TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy registry"))
+}
 
 fn fake_sqlite_org(slug: &str) -> Org {
     rustango::testkit::org_with(|o| {
@@ -31,22 +35,21 @@ async fn template_creates_per_tenant_file_on_disk() {
         "sqlite:{}/{{slug}}.db?mode=rwc",
         dir.path().to_string_lossy()
     );
-    let pools: DatabasePools<sqlx::Sqlite> =
-        DatabasePools::new(BackendKind::Sqlite).with_url_template(&template);
+    let pools = pools().url_template(&template);
 
     let acme = fake_sqlite_org("acme");
     let beta = fake_sqlite_org("beta");
 
     // Acquire + write a marker row in each tenant's DB.
     for org in [&acme, &beta] {
-        let pool = pools.pool_for_org(org).await.expect("acquire");
+        let pool = pools.scoped_pool(org).await.expect("acquire");
         sqlx::query("CREATE TABLE marker (slug TEXT NOT NULL)")
-            .execute(pool.pool())
+            .execute(pool.as_sqlite().unwrap())
             .await
             .expect("create table");
         sqlx::query("INSERT INTO marker (slug) VALUES (?)")
             .bind(&org.slug)
-            .execute(pool.pool())
+            .execute(pool.as_sqlite().unwrap())
             .await
             .expect("insert");
     }
@@ -68,27 +71,24 @@ async fn template_creates_per_tenant_file_on_disk() {
     pools.invalidate("acme").await;
     pools.invalidate("beta").await;
 
-    let acme_pool = pools.pool_for_org(&acme).await.expect("re-acquire acme");
+    let acme_pool = pools.scoped_pool(&acme).await.expect("re-acquire acme");
     let row = sqlx::query("SELECT slug FROM marker")
-        .fetch_one(acme_pool.pool())
+        .fetch_one(acme_pool.as_sqlite().unwrap())
         .await
         .expect("read acme marker");
     let slug: String = row.try_get("slug").expect("slug");
     assert_eq!(slug, "acme");
 
-    let beta_pool = pools.pool_for_org(&beta).await.expect("re-acquire beta");
+    let beta_pool = pools.scoped_pool(&beta).await.expect("re-acquire beta");
     let row = sqlx::query("SELECT slug FROM marker")
-        .fetch_one(beta_pool.pool())
+        .fetch_one(beta_pool.as_sqlite().unwrap())
         .await
         .expect("read beta marker");
     let slug: String = row.try_get("slug").expect("slug");
     assert_eq!(slug, "beta");
 }
 
-/// `DatabasePools` evicts past the cap like `TenantPools` does. It
-/// carried its own copy of the refuse-on-full policy — "same policy
-/// as TenantPools for consistency", said the comment — and was missed
-/// when that policy changed (#1527).
+/// File tenants evict past the cap instead of refusing (#1527).
 #[tokio::test]
 async fn cache_evicts_the_idle_tenant_instead_of_refusing() {
     let dir = TempDir::new().expect("tempdir");
@@ -97,19 +97,17 @@ async fn cache_evicts_the_idle_tenant_instead_of_refusing() {
         dir.path().to_string_lossy()
     );
     let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_database_pools(2);
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite)
-        .with_url_template(&template)
-        .config(cfg);
+    let pools = pools().url_template(&template).config(cfg);
 
     for n in 0..2 {
         pools
-            .pool_for_org(&fake_sqlite_org(&format!("t{n}")))
+            .scoped_pool(&fake_sqlite_org(&format!("t{n}")))
             .await
             .expect("fill to cap");
     }
     // Touch t0 so t1 is the idle one.
     pools
-        .pool_for_org(&fake_sqlite_org("t0"))
+        .scoped_pool(&fake_sqlite_org("t0"))
         .await
         .expect("touch t0");
 
@@ -117,7 +115,7 @@ async fn cache_evicts_the_idle_tenant_instead_of_refusing() {
     // returned the same error forever.
     for _ in 0..3 {
         pools
-            .pool_for_org(&fake_sqlite_org("t2"))
+            .scoped_pool(&fake_sqlite_org("t2"))
             .await
             .expect("tenant past the cap must still be served");
     }
@@ -128,24 +126,24 @@ async fn cache_evicts_the_idle_tenant_instead_of_refusing() {
 async fn cached_pool_follows_a_database_url_change() {
     let dir = TempDir::new().expect("tempdir");
     let url = |name: &str| format!("sqlite:{}/{name}.db?mode=rwc", dir.path().to_string_lossy());
-    let pools: DatabasePools<sqlx::Sqlite> = DatabasePools::new(BackendKind::Sqlite);
+    let pools = pools();
     let mut org = fake_sqlite_org("moved");
     for name in ["old", "new"] {
         org.database_url = Some(url(name));
-        let pool = pools.pool_for_org(&org).await.expect("pool");
+        let pool = pools.scoped_pool(&org).await.expect("pool");
         sqlx::query("CREATE TABLE IF NOT EXISTS marker (name TEXT NOT NULL)")
-            .execute(pool.pool())
+            .execute(pool.as_sqlite().unwrap())
             .await
             .unwrap();
         sqlx::query("INSERT INTO marker (name) VALUES (?)")
             .bind(name)
-            .execute(pool.pool())
+            .execute(pool.as_sqlite().unwrap())
             .await
             .unwrap();
     }
-    let pool = pools.pool_for_org(&org).await.expect("pool");
+    let pool = pools.scoped_pool(&org).await.expect("pool");
     let rows = sqlx::query("SELECT name FROM marker")
-        .fetch_all(pool.pool())
+        .fetch_all(pool.as_sqlite().unwrap())
         .await
         .unwrap();
     let names: Vec<String> = rows.iter().map(|r| r.get("name")).collect();

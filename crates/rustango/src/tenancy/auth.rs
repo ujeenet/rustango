@@ -390,7 +390,7 @@ pub(crate) async fn check_operator_password(
 /// * Schema-mode (PG-only by language): a short-lived `PgPool` whose
 ///   `after_connect` set `search_path` to the tenant's schema —
 ///   typically built via
-///   [`super::TenantPools::scoped_pool_dyn`].
+///   [`super::TenantPools::scoped_pool`].
 ///
 /// Same return semantics as [`authenticate_operator`]: `Ok(None)`
 /// for unknown user, wrong password, or inactive row; `Ok(Some(_))`

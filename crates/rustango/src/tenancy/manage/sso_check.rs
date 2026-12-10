@@ -120,7 +120,7 @@ async fn one_tenant<DB: TenantDb>(
     org: &Org,
     #[cfg_attr(not(feature = "admin-sso"), allow(unused_variables))] shared: &Shared,
 ) -> TenantFindings {
-    let tenant = match pools.scoped_pool_dyn(org).await {
+    let tenant = match pools.scoped_pool(org).await {
         Ok(p) => p,
         // A refusal (a missing schema, say) names no secret; not `{e}`: a
         // secrets error can echo the database URL into CI logs.

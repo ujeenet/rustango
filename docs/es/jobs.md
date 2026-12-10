@@ -672,7 +672,7 @@ Esa única decisión es la que hace seguro cada modo:
 | Modo | Dónde vive `rustango_jobs` | Por qué un worker permanece acotado |
 |---|---|---|
 | `database` | dentro de la propia base de datos / archivo SQLite del tenant | las filas de otro tenant no están en la tabla que consulta el worker — las lecturas entre tenants no son expresables |
-| `schema` (PG) | en el esquema del tenant | `scoped_pool_dyn` devuelve un pool con `search_path` incorporado en sus **connect options**, no un `SET` por request — así cada checkout queda acotado durante toda la vida del pool, incluido un worker que viva días |
+| `schema` (PG) | en el esquema del tenant | `scoped_pool` devuelve un pool con `search_path` incorporado en sus **connect options**, no un `SET` por request — así cada checkout queda acotado durante toda la vida del pool, incluido un worker que viva días |
 
 Construye las colas en el arranque, una por tenant activo:
 
@@ -697,7 +697,7 @@ let orgs: Vec<Org> = Org::objects()
 
 let mut queues = Vec::new();
 for org in orgs {
-    let pool = pools.scoped_pool_dyn(&org).await?;   // scoped for its lifetime
+    let pool = pools.scoped_pool(&org).await?;   // scoped for its lifetime
     DatabaseJobQueue::ensure_table(&pool).await?;
 
     let queue = Arc::new(

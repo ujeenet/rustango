@@ -1,5 +1,5 @@
 //! Multi-tenant SQLite demo — minimal end-to-end wiring of a
-//! database-per-tenant stack (`DatabaseTenantContext<Sqlite>`), queried
+//! database-per-tenant stack (`TenantContext<Sqlite>`), queried
 //! through the ORM on the `TenantScope` extractor's tenant pool.
 //!
 //! Runs without external state: the registry is a lazy in-memory
@@ -11,7 +11,7 @@
 //!
 //! ```bash
 //! cargo run --example sqlite_tenant_demo \
-//!     --features=admin,postgres,runserver,tenancy,sqlite,template_views
+//!     --features=runtime,tenancy,sqlite
 //! curl -H "Host: acme.localhost" http://localhost:8090/whoami
 //! # → acme: 1 post(s)
 //! curl -H "Host: beta.localhost" http://localhost:8090/whoami
@@ -30,11 +30,11 @@ use axum::extract::Request;
 use axum::middleware;
 use axum::routing::get;
 use axum::Router;
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Auto, CounterPool as _};
-use rustango::tenancy::extractors::{DatabaseTenantContext, TenantScope};
+use rustango::tenancy::extractors::{TenantContext, TenantScope};
 use rustango::tenancy::{
-    operator_console::SessionSecret, ChainResolver, DatabasePools, OrgResolver, TenancyError,
+    operator_console::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
 
 /// Resolver that maps `Host: <slug>.localhost` to a synthetic Org
@@ -108,18 +108,20 @@ async fn whoami(t: TenantScope) -> Result<String, (axum::http::StatusCode, Strin
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The registry is itself SQLite: a pure-SQLite stack, no Postgres anywhere.
+    let registry = sqlx::SqlitePool::connect_lazy("sqlite::memory:")?;
     let pools = Arc::new(
-        DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)
+        TenantPools::new(registry)
             // `{slug}` expansion produces a unique in-memory DB per
             // tenant (`file:` + `cache=shared` keeps the connection
             // pool's checkouts pointed at the SAME in-memory DB so
             // writes persist across pool acquires).
-            .with_url_template("sqlite:file:demo_{slug}?mode=memory&cache=shared"),
+            .url_template("sqlite:file:demo_{slug}?mode=memory&cache=shared"),
     );
 
     let resolver = ChainResolver::new().push(HostResolver);
 
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
         // `RUSTANGO_SESSION_SECRET`, else random for this process. The demo
@@ -128,9 +130,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         SessionSecret::from_bytes(
             rustango::crypto::random::get_random_token_urlsafe(48).into_bytes(),
         ),
-        // v0.34 B.2 — the demo's registry is itself SQLite, proving
-        // a pure-SQLite stack works end-to-end (no Postgres anywhere).
-        rustango::sql::Pool::Sqlite(sqlx::SqlitePool::connect_lazy("sqlite::memory:")?),
     ));
 
     let app: Router = Router::new()

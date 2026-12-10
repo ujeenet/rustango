@@ -711,18 +711,21 @@ mod tx_source_tests {
     /// `delete_on` through a database-mode tenant connection out of `pool`.
     async fn delete_on_tenant_conn(pool: &Pool) {
         #[cfg(any(feature = "mysql", feature = "sqlite"))]
-        use crate::tenancy::DatabaseConn;
+        use crate::tenancy::TenantConn;
         #[cfg(any(feature = "mysql", feature = "sqlite"))]
-        let qs = Shelf::objects().filter("id", 1_i64);
+        let (qs, id) = (
+            Shelf::objects().filter("id", 1_i64),
+            crate::sql::PoolId::of(pool),
+        );
         match pool {
             #[cfg(feature = "mysql")]
             Pool::Mysql(p) => {
-                let mut conn = DatabaseConn::new(p.acquire().await.unwrap(), pool);
+                let mut conn = TenantConn::database(p.acquire().await.unwrap(), id);
                 qs.delete_on(&mut conn).await.unwrap();
             }
             #[cfg(feature = "sqlite")]
             Pool::Sqlite(p) => {
-                let mut conn = DatabaseConn::new(p.acquire().await.unwrap(), pool);
+                let mut conn = TenantConn::database(p.acquire().await.unwrap(), id);
                 qs.delete_on(&mut conn).await.unwrap();
             }
             #[allow(unreachable_patterns)]

@@ -40,8 +40,8 @@
 //! * `GET  /`                    — welcome page (rustango image + intro)
 //! * `GET  /operators`           — list of operators (read-only)
 //! * `GET  /orgs`                — list of orgs (read-only)
-//! * `GET  /orgs/{slug}/edit`    — edit form (only when built with [`router_with_pools`])
-//! * `POST /orgs/{slug}/edit`    — submit edit (only when built with [`router_with_pools`])
+//! * `GET  /orgs/{slug}/edit`    — edit form (not on a [`OperatorConsole::read_only`] console)
+//! * `POST /orgs/{slug}/edit`    — submit edit (not on a [`OperatorConsole::read_only`] console)
 //! * `GET  /__static__/rustango.png` — embedded asset
 //!
 //! Creating tenants and operators still runs through the `Cli` verbs:
@@ -54,15 +54,16 @@
 //! ## Wiring
 //!
 //! ```ignore
-//! let console = crate::tenancy::operator_console::router(
-//!     registry.clone(),
+//! let console = crate::tenancy::operator_console::OperatorConsole::new(
+//!     pools.clone(),
 //!     SessionSecret::from_env_or_random(),
-//! );
+//! )
+//! .router();
 //! let app = axum::Router::new().merge(console);
 //! ```
 
 /// Tenant creation from the console, and its progress view.
-/// Mounted only by [`router_with_provisioning`].
+/// Mounted only with [`OperatorConsole::provisioner`].
 mod audit;
 mod db_servers;
 mod decommission;
@@ -124,12 +125,12 @@ struct ConsoleState {
     /// Pool cache. When `Some`, the `/orgs/{slug}/edit` routes are
     /// mounted: rotating `database_url` must drop that org's cached
     /// `TenantPool` so the next request rebuilds against the new URL.
-    /// With `None` (the [`router`] entry point) the console is read-only.
+    /// With `None` ([`OperatorConsole::read_only`]) the console is read-only.
     pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
     /// When `Some`, the console can **create** tenants — see
     /// [`provisioning`]. Kept apart from `pools` because creating a
     /// tenant takes a database URL and connects to it, so a deployment
-    /// opts in through [`router_with_provisioning`] instead of getting
+    /// opts in through [`OperatorConsole::provisioner`] instead of getting
     /// it along with the edit routes.
     provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
     session_secret: Arc<SessionSecret>,
@@ -407,156 +408,6 @@ impl OpBrand {
     }
 }
 
-/// [`router_with_pools`] plus the routes that **create** tenants:
-/// `GET`/`POST /orgs/new`, `POST /orgs/test-connection`, and the
-/// provisioning run view with its SSE stream.
-///
-/// It is a separate constructor, not a flag, because creating a tenant
-/// takes a database URL from a form and connects to it. A deployment
-/// says yes to that on purpose.
-///
-/// Build the provisioner with
-/// [`crate::tenancy::provision::Provisioner::new`], which closes over
-/// the pools, the registry URL and the migrations directory:
-///
-/// ```ignore
-/// let provisioner = tenancy::provision::Provisioner::new(
-///     pools.clone(), registry_url.clone(), "migrations",
-/// ).erased();
-/// let console = operator_console::router_with_provisioning(
-///     registry, pools.into_invalidator(), provisioner, secret,
-/// );
-/// ```
-///
-/// ## Authorization
-///
-/// Any operator who can reach the console can use these routes. There
-/// is no per-operator permission model; the choice of router *is* the
-/// authorization. [`router`] is read-only, [`router_with_pools`] can
-/// edit, this one can also create tenants.
-#[must_use]
-pub fn router_with_provisioning(
-    registry: impl Into<crate::sql::Pool>,
-    pools: Arc<dyn crate::tenancy::TenantPoolInvalidator>,
-    provisioner: Arc<dyn crate::tenancy::provision::TenantProvisioner>,
-    secret: SessionSecret,
-) -> Router {
-    router_inner(
-        registry.into(),
-        Some(pools),
-        Some(provisioner),
-        secret,
-        branding::default_brand_storage(),
-        None,
-        default_tenant_handoff_url(),
-    )
-}
-
-/// Build the read-only operator-console `axum::Router`. Mount it at the
-/// apex host, at the root or nested under a path prefix.
-///
-/// Use [`router_with_pools`] to let operators edit org config (display
-/// name, host pattern, port, path prefix, active flag, `database_url`)
-/// from the UI. That variant needs a [`TenantPools`] handle so it can
-/// evict the cached pool when `database_url` changes.
-///
-/// Brand uploads go to [`branding::default_brand_storage`]. For S3, R2,
-/// B2, MinIO or a CDN-fronted bucket, use [`router_with_brand_storage`].
-#[must_use]
-pub fn router(registry: impl Into<crate::sql::Pool>, secret: SessionSecret) -> Router {
-    router_inner(
-        registry.into(),
-        None,
-        None,
-        secret,
-        branding::default_brand_storage(),
-        None,
-        default_tenant_handoff_url(),
-    )
-}
-
-/// Like [`router`], but also exposes `GET`/`POST /orgs/{slug}/edit`.
-/// The supplied pools handle evicts the cached pool when `database_url`
-/// changes, so fixing a stale connection URL needs no redeploy.
-#[must_use]
-pub fn router_with_pools(
-    registry: impl Into<crate::sql::Pool>,
-    pools: Arc<dyn crate::tenancy::TenantPoolInvalidator>,
-    secret: SessionSecret,
-) -> Router {
-    router_inner(
-        registry.into(),
-        Some(pools),
-        None,
-        secret,
-        branding::default_brand_storage(),
-        None,
-        default_tenant_handoff_url(),
-    )
-}
-
-/// Like [`router_with_pools`], plus operator-as-superuser tenant
-/// impersonation. Pass the same `tenant_session_secret` your
-/// `TenantAdminBuilder` uses, or the handoff token will not verify.
-///
-/// The handoff goes through a URL token, not a cookie: the console
-/// mints a signed token and redirects to
-/// `<sub>.<apex><tenant_handoff_url>?token=<...>`; the tenant admin
-/// redeems it and sets a host-scoped cookie. No impersonation cookie is
-/// set on the operator-console origin.
-///
-/// `Server::Builder::serve` calls this for you. Other mount points swap
-/// `router_with_pools` for this variant.
-#[must_use]
-pub fn router_with_impersonation(
-    registry: impl Into<crate::sql::Pool>,
-    pools: Arc<dyn crate::tenancy::TenantPoolInvalidator>,
-    secret: SessionSecret,
-    brand_storage: BoxedStorage,
-    tenant_session_secret: SessionSecret,
-    tenant_handoff_url: String,
-) -> Router {
-    router_inner(
-        registry.into(),
-        Some(pools),
-        None,
-        secret,
-        brand_storage,
-        Some(tenant_session_secret),
-        tenant_handoff_url,
-    )
-}
-
-/// Like [`router`], but takes any [`BoxedStorage`] for brand assets:
-/// `S3Storage` (AWS, R2, B2, MinIO), a `LocalStorage` with
-/// `with_base_url` behind a CDN, or your own `Storage` impl.
-///
-/// If the backend returns a URL from `Storage::url`, `<img src>` points
-/// straight at it. Otherwise the built-in
-/// `/__brand__/{slug}/{filename}` handler serves the file.
-///
-/// `pools = Some(...)` mounts the org-edit and brand-upload routes;
-/// `None` keeps the console read-only.
-#[must_use]
-pub fn router_with_brand_storage(
-    registry: impl Into<crate::sql::Pool>,
-    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
-    secret: SessionSecret,
-    brand_storage: BoxedStorage,
-) -> Router {
-    router_inner(
-        registry.into(),
-        pools,
-        None,
-        secret,
-        brand_storage,
-        None,
-        default_tenant_handoff_url(),
-    )
-}
-
-/// Handoff URL used by the constructors that do not take one.
-/// Same value as [`super::routes::RouteConfig`]'s default.
 /// The signed-in operator's id; an unsaved row is a `500`, never operator `0`.
 fn operator_id(op: &auth::Operator) -> Result<i64, Response<Body>> {
     op.id.require().map_err(unsaved_response)
@@ -595,87 +446,131 @@ pub(crate) fn withheld_in(
     format!("{what} ({body})")
 }
 
-fn default_tenant_handoff_url() -> String {
-    super::routes::RouteConfig::default().impersonation_handoff_url
-}
-
-/// Every knob at once. The named constructors above are shorthands
-/// over this one; use it for a combination they do not cover, such as
-/// impersonation **and** provisioning together.
+/// The operator console, configured: build with [`OperatorConsole::new`],
+/// mount [`OperatorConsole::router`] at the apex host, at the root or
+/// nested under a path prefix.
 ///
-/// `pools` unlocks the edit routes, `provisioner` the create routes and
-/// `tenant_session_secret` impersonation. `None` leaves those routes
-/// unmounted.
+/// ```ignore
+/// let console = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+///     .provisioner(provisioner)
+///     .impersonation(tenant_session_secret, "/_impersonation_handoff")
+///     .router();
+/// ```
+///
+/// ## Authorization
+///
+/// Any operator who can reach the console can use every route it mounts.
+/// There is no per-operator permission model; what the console is built
+/// with *is* the authorization: [`Self::read_only`] mounts no edit routes,
+/// the default edits org config, and [`Self::provisioner`] also creates
+/// tenants.
 #[must_use]
-pub fn router_full(
-    registry: impl Into<crate::sql::Pool>,
-    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
+pub struct OperatorConsole {
+    registry: crate::sql::Pool,
+    pools: Arc<dyn crate::tenancy::TenantPoolInvalidator>,
+    edit: bool,
     provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
     secret: SessionSecret,
     brand_storage: BoxedStorage,
     tenant_session_secret: Option<SessionSecret>,
-    tenant_handoff_url: String,
-) -> Router {
-    router_inner(
-        registry.into(),
-        pools,
-        provisioner,
-        secret,
-        brand_storage,
-        tenant_session_secret,
-        tenant_handoff_url,
-    )
+    routes: super::routes::RouteConfig,
 }
 
-/// [`router_full`] without its own access log, for `server::Builder` when
-/// it mounts observability itself; one line per request.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn router_full_unlogged(
-    registry: crate::sql::Pool,
-    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
-    provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
-    secret: SessionSecret,
-    brand_storage: BoxedStorage,
-    tenant_session_secret: Option<SessionSecret>,
-    tenant_handoff_url: String,
-    tenant_login_url: String,
-    operator_session_ttl: std::time::Duration,
-) -> Router {
-    router_unlogged(
-        registry,
-        pools,
-        provisioner,
-        secret,
-        brand_storage,
-        tenant_session_secret,
-        tenant_handoff_url,
-        tenant_login_url,
-        operator_session_ttl,
-    )
-}
+impl OperatorConsole {
+    /// A console on `pools`' registry, signing operator sessions with
+    /// `secret`. It edits org config (display name, host pattern, port,
+    /// path prefix, active flag, `database_url`); `pools` evicts a cached
+    /// pool when `database_url` changes, so a fixed URL needs no redeploy.
+    pub fn new<DB: crate::tenancy::TenantDb>(
+        pools: Arc<TenantPools<DB>>,
+        secret: SessionSecret,
+    ) -> Self {
+        Self {
+            registry: pools.registry_pool(),
+            pools,
+            edit: true,
+            provisioner: None,
+            secret,
+            brand_storage: branding::default_brand_storage(),
+            tenant_session_secret: None,
+            routes: super::routes::RouteConfig::default(),
+        }
+    }
 
-fn router_inner(
-    registry: crate::sql::Pool,
-    pools: Option<Arc<dyn crate::tenancy::TenantPoolInvalidator>>,
-    provisioner: Option<Arc<dyn crate::tenancy::provision::TenantProvisioner>>,
-    secret: SessionSecret,
-    brand_storage: BoxedStorage,
-    tenant_session_secret: Option<SessionSecret>,
-    tenant_handoff_url: String,
-) -> Router {
-    use crate::middleware::access_log::AccessLogRouterExt as _;
-    router_unlogged(
-        registry,
-        pools,
-        provisioner,
-        secret,
-        brand_storage,
-        tenant_session_secret,
-        tenant_handoff_url,
-        super::routes::RouteConfig::default().login_url,
-        super::routes::RouteConfig::default().operator_session_ttl,
-    )
-    .access_log(access_log_layer())
+    /// Mount no route that changes an org: lists, audit log and the
+    /// operator's own account only. Impersonation needs the edit routes,
+    /// so it is off too.
+    pub fn read_only(mut self) -> Self {
+        self.edit = false;
+        self
+    }
+
+    /// Also mount the routes that **create** tenants: `GET`/`POST
+    /// /orgs/new`, `POST /orgs/test-connection` and the provisioning run
+    /// view with its SSE stream. Opt-in, because creating a tenant takes a
+    /// database URL from a form and connects to it. Build `provisioner`
+    /// with [`crate::tenancy::provision::Provisioner::new`].
+    pub fn provisioner(
+        mut self,
+        provisioner: Arc<dyn crate::tenancy::provision::TenantProvisioner>,
+    ) -> Self {
+        self.provisioner = Some(provisioner);
+        self
+    }
+
+    /// Let an operator enter a tenant admin as its superuser.
+    /// `tenant_session_secret` must be the one the tenant admin uses, or the
+    /// handoff token will not verify. The console mints a signed token and
+    /// redirects to `<sub>.<apex><handoff_url>?token=<...>`, where the tenant
+    /// admin redeems it; no cookie is set on the console's origin.
+    pub fn impersonation(
+        mut self,
+        tenant_session_secret: SessionSecret,
+        handoff_url: impl Into<String>,
+    ) -> Self {
+        self.tenant_session_secret = Some(tenant_session_secret);
+        self.routes.impersonation_handoff_url = handoff_url.into();
+        self
+    }
+
+    /// Store brand uploads in `storage` instead of
+    /// [`branding::default_brand_storage`]: `S3Storage` (AWS, R2, B2,
+    /// MinIO), a `LocalStorage` behind a CDN, or your own `Storage`. When it
+    /// returns a URL from `Storage::url`, `<img src>` points straight at it;
+    /// otherwise `/__brand__/{slug}/{filename}` serves the file.
+    pub fn brand_storage(mut self, storage: BoxedStorage) -> Self {
+        self.brand_storage = storage;
+        self
+    }
+
+    /// The tenant login URL and operator session lifetime of `routes`.
+    pub(crate) fn routes(mut self, routes: &super::routes::RouteConfig) -> Self {
+        self.routes.login_url = routes.login_url.clone();
+        self.routes.operator_session_ttl = routes.operator_session_ttl;
+        self
+    }
+
+    /// The console's router, with its own access log.
+    pub fn router(self) -> Router {
+        use crate::middleware::access_log::AccessLogRouterExt as _;
+        self.router_unlogged().access_log(access_log_layer())
+    }
+
+    /// [`Self::router`] without its access log, for `server::Builder` when
+    /// it mounts observability itself; one line per request.
+    pub(crate) fn router_unlogged(self) -> Router {
+        router_unlogged(
+            self.registry,
+            self.edit.then_some(self.pools),
+            self.provisioner,
+            self.secret,
+            self.brand_storage,
+            self.tenant_session_secret,
+            self.routes.impersonation_handoff_url,
+            self.routes.login_url,
+            self.routes.operator_session_ttl,
+        )
+    }
 }
 
 /// The console's own access log. `next` is redacted because the login
@@ -1869,7 +1764,7 @@ async fn change_password_submit(
     let new_hash = match super::password::hash_async(&form.new_password).await {
         Ok(h) => h,
         Err(super::TenancyError::Busy) => {
-            return crate::auth::login_throttle::LoginRefused::Busy.into_response()
+            return crate::auth::login_throttle::LoginRefused::Busy.into_response();
         }
         Err(e) => {
             return redir_err(&withheld_in(
@@ -1877,7 +1772,7 @@ async fn change_password_submit(
                 "operator_console::change_password",
                 "Could not hash the password",
                 &e,
-            ))
+            ));
         }
     };
     match crate::auth::passwords::store_password_change(
@@ -2165,7 +2060,7 @@ async fn org_edit_form(
     ctx.insert("notice", &q.notice);
     // v0.27.8 — show the "Open admin as superuser →"
     // form only when the operator console was wired with a
-    // tenant session secret (i.e. via `router_with_impersonation`).
+    // tenant session secret (i.e. via `OperatorConsole::impersonation`).
     // An inactive tenant refuses impersonation, so no button for it.
     ctx.insert(
         "impersonate_enabled",
@@ -2459,7 +2354,7 @@ async fn org_edit_branding(
                 return redirect_with_error(
                     &slug,
                     &withheld("operator_console::branding", &slug, "Upload failed", &e),
-                )
+                );
             }
         }
     }
@@ -2766,7 +2661,13 @@ mod flash_tests {
 
     async fn login_page(query: &str) -> String {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let app = super::router(pool, super::SessionSecret::from_bytes(vec![3; 32]));
+        let pools = crate::tenancy::TenantPools::new(pool.as_sqlite().unwrap().clone());
+        let app = super::OperatorConsole::new(
+            std::sync::Arc::new(pools),
+            super::SessionSecret::from_bytes(vec![3; 32]),
+        )
+        .read_only()
+        .router();
         let req = Request::get(format!("/login?{query}"))
             .body(Body::empty())
             .unwrap();
@@ -2781,7 +2682,13 @@ mod flash_tests {
     #[tokio::test]
     async fn console_pages_are_no_store() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        let app = super::router(pool, super::SessionSecret::from_bytes(vec![3; 32]));
+        let pools = crate::tenancy::TenantPools::new(pool.as_sqlite().unwrap().clone());
+        let app = super::OperatorConsole::new(
+            std::sync::Arc::new(pools),
+            super::SessionSecret::from_bytes(vec![3; 32]),
+        )
+        .read_only()
+        .router();
         for path in ["/login", "/orgs"] {
             let req = Request::get(path).body(Body::empty()).unwrap();
             let resp = app.clone().oneshot(req).await.unwrap();
@@ -3202,17 +3109,13 @@ mod session_lifetime_tests {
         };
         op.insert(&pool).await.unwrap();
         let secret = SessionSecret::from_bytes(b"operator-console-ttl-secret-32b!".to_vec());
-        let app = router_full_unlogged(
-            pool,
-            None,
-            None,
-            secret.clone(),
-            crate::tenancy::branding::default_brand_storage(),
-            None,
-            "/_impersonation_handoff".into(),
-            "/login".into(),
-            std::time::Duration::from_secs(60),
-        );
+        let pools = Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone()));
+        let mut routes = crate::tenancy::RouteConfig::default();
+        routes.operator_session_ttl = std::time::Duration::from_secs(60);
+        let app = OperatorConsole::new(pools, secret.clone())
+            .read_only()
+            .routes(&routes)
+            .router_unlogged();
         let now = chrono::Utc::now().timestamp();
         let status = |signed_in_ago: i64| {
             let payload = SessionPayload {

@@ -148,7 +148,7 @@ impl PoolConn {
     }
 
     /// `conn`, checked out of the pool `pool` names.
-    #[cfg(feature = "tenancy")]
+    #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "sqlite")))]
     pub(crate) fn from_parts(conn: PooledConn, pool: crate::sql::PoolId) -> Self {
         Self {
             conn,
@@ -158,7 +158,7 @@ impl PoolConn {
     }
 
     /// The driver connection and its pool.
-    #[cfg(feature = "tenancy")]
+    #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "sqlite")))]
     pub(crate) fn into_parts(self) -> (PooledConn, crate::sql::PoolId) {
         (self.conn, self.pool)
     }
@@ -1263,26 +1263,26 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
     }
 }
 
-// A `DatabaseTenant` connection, so `fetch_on(t.conn())` works on every backend.
-macro_rules! database_conn_executor {
+// A held tenant connection, so `fetch_on(&mut conn)` works on MySQL and SQLite too.
+macro_rules! tenant_conn_executor {
     ($feature:literal, $db:ty, $rows:ident, $exec:ident, $variant:ident, $dialect:path) => {
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl sealed::Reusable for &mut crate::sql::database_conn::DatabaseConn<$db> {}
+        impl sealed::Reusable for &mut crate::sql::tenant_conn::TenantConn<$db> {}
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl ReusableExecutor for &mut crate::sql::database_conn::DatabaseConn<$db> {
+        impl ReusableExecutor for &mut crate::sql::tenant_conn::TenantConn<$db> {
             type Exec<'a>
-                = &'a mut crate::sql::database_conn::DatabaseConn<$db>
+                = &'a mut crate::sql::tenant_conn::TenantConn<$db>
             where
                 Self: 'a;
 
-            fn again(&mut self) -> &mut crate::sql::database_conn::DatabaseConn<$db> {
+            fn again(&mut self) -> &mut crate::sql::tenant_conn::TenantConn<$db> {
                 self
             }
         }
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl<'c> sealed::Sealed<'c> for &'c mut crate::sql::database_conn::DatabaseConn<$db> {}
+        impl<'c> sealed::Sealed<'c> for &'c mut crate::sql::tenant_conn::TenantConn<$db> {}
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl<'c> SqlExecutor<'c> for &'c mut crate::sql::database_conn::DatabaseConn<$db> {
+        impl<'c> SqlExecutor<'c> for &'c mut crate::sql::tenant_conn::TenantConn<$db> {
             fn dialect(&self) -> &'static dyn Dialect {
                 $dialect
             }
@@ -1388,7 +1388,7 @@ macro_rules! database_conn_executor {
     };
 }
 
-database_conn_executor!(
+tenant_conn_executor!(
     "mysql",
     sqlx::MySql,
     my_rows,
@@ -1396,7 +1396,7 @@ database_conn_executor!(
     Mysql,
     crate::sql::mysql::DIALECT
 );
-database_conn_executor!(
+tenant_conn_executor!(
     "sqlite",
     sqlx::Sqlite,
     sq_rows,

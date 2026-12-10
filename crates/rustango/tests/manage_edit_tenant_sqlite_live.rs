@@ -565,7 +565,7 @@ async fn purge_closes_the_tenant_pool() {
     .await
     .expect("create");
     let org = b.org("acme").await;
-    let pool = b.pools.database_pool_for_org(&org).await.expect("pool");
+    let pool = b.pools.scoped_pool(&org).await.expect("pool");
     let files = || std::fs::read_dir(&dir).unwrap().count();
     assert!(files() > 0, "the tenant has a file");
     b.run(&[
@@ -577,7 +577,10 @@ async fn purge_closes_the_tenant_pool() {
     ])
     .await
     .expect("purge");
-    assert!(pool.is_closed(), "the cached pool stayed open");
+    assert!(
+        pool.as_sqlite().unwrap().is_closed(),
+        "the cached pool stayed open"
+    );
     assert_eq!(files(), 0, "the tenant's file survived");
 }
 
@@ -610,7 +613,7 @@ async fn purge_finishes_while_a_connection_is_held() {
     .await
     .expect("create");
     let org = b.org("acme").await;
-    let pool = b.pools.database_pool_for_org(&org).await.expect("pool");
+    let pool = b.pools.scoped_pool(&org).await.expect("pool");
     let held = pool.acquire().await.expect("held connection");
     let purge = b.run(&[
         "purge-tenant",

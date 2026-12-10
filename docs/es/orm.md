@@ -1821,8 +1821,8 @@ Los tenants en modo esquema comparten la base de datos del registro, así que pa
 del tenant en modo esquema, la base de datos del tenant en modo base de datos
 (SQLite, MySQL o Postgres). Todos los métodos de pool funcionan sobre él, escrituras
 incluidas. Un handler que solo usa el pool debería tomar `TenantScope`, que no
-retiene ninguna conexión hasta la primera consulta. El `t.conn()` del extractor
-`DatabaseTenant` retiene una conexión y acepta cualquier método `_on`.
+retiene ninguna conexión hasta la primera consulta. Una conexión de
+`t.pool().acquire()` retiene una conexión y acepta cualquier método `_on`.
 
 Por ejemplo `post.insert(t.pool())` y `Post::objects().count(t.pool())`;
 el ejemplo `sqlite_tenant_demo` hace exactamente eso.

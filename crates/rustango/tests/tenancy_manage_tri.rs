@@ -185,7 +185,7 @@ impl Env {
 
     /// `org`'s applied project migrations.
     async fn applied(&self, org: &Org) -> std::collections::HashSet<String> {
-        let pool = typed!(self.registry, p => p.scoped_pool_dyn(org).await.expect("tenant pool"));
+        let pool = typed!(self.registry, p => p.scoped_pool(org).await.expect("tenant pool"));
         rustango::migrate::applied_set(&pool).await.expect("ledger")
     }
 
@@ -1336,7 +1336,7 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
     let opts = env.tenant_opts("cast").await;
     env.create(&dir, "mt-cast", opts).await.expect("tenant");
     let org = env.org("mt-cast").await.expect("org");
-    let tenant = typed!(env.registry, p => p.scoped_pool_dyn(&org).await.expect("tenant pool"));
+    let tenant = typed!(env.registry, p => p.scoped_pool(&org).await.expect("tenant pool"));
     let ddl = typed!(env.registry, p => p.ddl_pool(&org).await.expect("tenant DDL pool"));
     fresh_table::<Patient>(&ddl).await;
     fresh_table::<Vault>(&env.registry).await;
@@ -1735,7 +1735,9 @@ async fn migrate_leaves_a_read_only_app_folder_alone(pool: &Pool) {
         for d in [&blog, &app] {
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        eprintln!("SKIPPED migrate_leaves_a_read_only_app_folder_alone: 0555 does not stop this user writing");
+        eprintln!(
+            "SKIPPED migrate_leaves_a_read_only_app_folder_alone: 0555 does not stop this user writing"
+        );
         return;
     }
     let res = env.run_out(&dir, &["migrate"]).await;

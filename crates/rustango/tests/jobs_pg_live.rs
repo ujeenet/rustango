@@ -31,7 +31,7 @@ async fn pool() -> Option<PgPool> {
         .await
         .expect("connect to DATABASE_URL");
     // Reset the table between runs so tests are deterministic.
-    PgJobQueue::ensure_table(&pool)
+    PgJobQueue::ensure_table(&rustango::sql::Pool::Postgres(pool.clone()))
         .await
         .expect("ensure rustango_jobs");
     sqlx::query("DELETE FROM rustango_jobs")
@@ -178,9 +178,12 @@ async fn reclaim_stuck_jobs_resets_lock() {
     .await
     .unwrap();
 
-    let reclaimed = PgJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(60))
-        .await
-        .unwrap();
+    let reclaimed = PgJobQueue::reclaim_stuck_jobs(
+        &rustango::sql::Pool::Postgres(pool.clone()),
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
     assert_eq!(reclaimed, 1);
 
     let still_locked: i64 =

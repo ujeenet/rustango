@@ -4,6 +4,7 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin-sso"))]
 #![allow(irrefutable_let_patterns)]
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -254,13 +255,19 @@ async fn boot_with(permissions: bool) -> Env {
     .build();
     let op_secret =
         || rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![9u8; 32]);
-    let console = rustango::tenancy::operator_console::router_with_pools(
-        registry.clone(),
-        pools.clone(),
+    let console = OperatorConsole::new(pools.clone(), op_secret()).router();
+    let readonly_console = OperatorConsole::new(
+        Arc::new(TenantPools::new(
+            registry
+                .clone()
+                .as_sqlite()
+                .expect("a SQLite registry")
+                .clone(),
+        )),
         op_secret(),
-    );
-    let readonly_console =
-        rustango::tenancy::operator_console::router(registry.clone(), op_secret());
+    )
+    .read_only()
+    .router();
     let mut op = Operator::new(
         "op",
         rustango::auth::passwords::hash("op-pass-123").unwrap(),

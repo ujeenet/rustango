@@ -14,7 +14,7 @@ use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::admin::TenantAdminBuilder;
-use rustango::tenancy::operator_console::{router_with_pools, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::{branding, HeaderResolver, TenantPools};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
@@ -118,7 +118,7 @@ async fn seed_and_login(pool: &sqlx::PgPool) -> (axum::Router, String, String, S
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let secret = SessionSecret::from_env_or_random();
-    let app = router_with_pools(pool.clone(), pools.clone(), secret);
+    let app = OperatorConsole::new(pools.clone(), secret).router();
 
     // POST /login → cookie. Required to authenticate the upload.
     let login_form = format!(

@@ -24,7 +24,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
-use rustango::tenancy::operator_console::{router, router_with_provisioning, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
@@ -95,12 +95,9 @@ async fn boot() -> Booted {
     org.insert(&registry).await.expect("seed org");
 
     let provisioner = Provisioner::new(pools.clone(), url.clone(), migrations.path()).erased();
-    let app = router_with_provisioning(
-        registry.clone(),
-        pools.clone(),
-        provisioner,
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .router();
 
     let login = app
         .clone()
@@ -545,7 +542,18 @@ async fn the_edit_page_links_to_the_hosts_page() {
 async fn a_read_only_console_does_not_mount_the_routes() {
     let _g = cache_lock().lock().await;
     let b = boot().await;
-    let read_only = router(b.registry.clone(), SessionSecret::from_env_or_random());
+    let read_only = OperatorConsole::new(
+        Arc::new(TenantPools::new(
+            b.registry
+                .clone()
+                .as_sqlite()
+                .expect("a SQLite registry")
+                .clone(),
+        )),
+        SessionSecret::from_env_or_random(),
+    )
+    .read_only()
+    .router();
 
     let resp = read_only
         .oneshot(

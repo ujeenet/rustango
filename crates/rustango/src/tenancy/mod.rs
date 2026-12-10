@@ -44,7 +44,7 @@
 // schema-mode dispatch (where many tenants share one PG database
 // via `SET search_path`) is a Postgres-only optimization; on non-PG
 // backends, a schema-mode org returns `TenancyError::SchemaModeUnsupported`
-// from `TenantPools<DB>::scoped_pool_dyn` with a message pointing
+// from `TenantPools<DB>::scoped_pool` with a message pointing
 // the user at database-mode.
 #[cfg(feature = "admin")]
 /// Seals the erased tenant handles; not public API.
@@ -67,7 +67,6 @@ pub mod auth_backends;
 pub mod auth_routes;
 pub mod bootstrap;
 pub mod branding;
-pub mod database_pools;
 mod db_identity;
 /// Saved database servers that tenant databases are provisioned on.
 pub mod db_server;
@@ -177,7 +176,6 @@ pub use auth_backends::{
     AuthError, AuthUser, BoxedBackend, JwtBackend, ModelBackend,
 };
 pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
-pub use database_pools::{DatabaseConn, DatabasePool, DatabasePools};
 pub use db_server::{
     DbServer, DbServerError, DbServerSpec, PasswordChange, TenantDatabase, TlsMode,
 };
@@ -190,13 +188,18 @@ pub use login::{email_gaps, EmailGaps};
 pub use member_auth::{member_sso_router, CurrentMember, MemberAuthConfig, MEMBER_COOKIE};
 pub use middleware::RouterAuthExt;
 pub use migrate::{
-    migrate_one_tenant, migrate_registry, migrate_registry_pool, migrate_tenants_db,
-    migrate_tenants_db_with_progress, migrate_tenants_dyn, migrate_tenants_dyn_with_progress,
-    Chain, TenantMigrationEvent, TenantMigrationObserver, TenantMigrationOutcome,
-    TenantMigrationReport,
+    migrate_one_tenant, migrate_tenants, Chain, MigrateOptions, TenantMigrationEvent,
+    TenantMigrationObserver, TenantMigrationOutcome, TenantMigrationReport,
 };
+// Engine v1 runners: `migrate_tenants` picks the engine.
+#[doc(hidden)]
+pub use migrate::{
+    migrate_registry, migrate_registry_pool, migrate_tenants_db, migrate_tenants_db_with_progress,
+    migrate_tenants_dyn, migrate_tenants_dyn_with_progress,
+};
+#[doc(hidden)]
 #[cfg(feature = "postgres")]
-pub use migrate::{migrate_tenants, migrate_tenants_with_progress};
+pub use migrate::{migrate_tenants_pg, migrate_tenants_with_progress};
 #[cfg(feature = "totp")]
 pub use operator_totp::OperatorTotp;
 pub use org_host::{
@@ -210,8 +213,8 @@ pub(crate) use pools::build_database_pool;
 #[cfg(all(test, feature = "postgres"))]
 pub(crate) use pools::scoped_pool_options;
 pub use pools::{
-    DefaultTenantDb, NoSchemaPool, PrewarmReport, TenantConn, TenantDb, TenantPool,
-    TenantPoolInvalidator, TenantPools, TenantPoolsConfig,
+    DefaultTenantDb, PrewarmReport, TenantConn, TenantDb, TenantPoolInvalidator, TenantPools,
+    TenantPoolsConfig,
 };
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use resolver::prefix_looked_up;

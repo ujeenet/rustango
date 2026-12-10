@@ -127,7 +127,7 @@ impl Env {
     }
 
     async fn tenant_pool(&self, org: &Org) -> Pool {
-        typed!(self.registry, p => p.scoped_pool_dyn(org).await.expect("tenant pool"))
+        typed!(self.registry, p => p.scoped_pool(org).await.expect("tenant pool"))
     }
 }
 

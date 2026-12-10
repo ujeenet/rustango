@@ -26,8 +26,8 @@
 //! `#[derive(Model)]` available under tenant subdomains. If you need
 //! per-model allow-lists, custom resolver chains, operator routes that
 //! mutate, or arbitrary middleware, hand-roll your binary using
-//! `operator_console::router` + `admin::TenantAdminBuilder` directly
-//! (`examples/multitenant_demo.rs` shows the full shape).
+//! `operator_console::OperatorConsole` + `admin::TenantAdminBuilder` directly
+//! (see [`crate::server::Builder`] for how the framework wires them).
 
 /// Defaults for `manage run-server`. All fields are env-overridable;
 /// the struct is exposed so programmatic callers can tweak them.

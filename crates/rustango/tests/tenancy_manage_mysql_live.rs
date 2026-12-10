@@ -138,7 +138,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
 
     // Verify rustango_orgs exists. Pull its DDL via information_schema
     // and verify it carries MySQL-flavored types, not PG-only ones.
-    let inner = pools.registry_inner();
+    let inner = pools.registry().as_mysql().unwrap();
     // CAST to CHAR so sqlx decodes into String — `information_schema`'s
     // COLUMN_TYPE has a binary collation on MySQL 8, which sqlx surfaces
     // as `SQL type BLOB` and rejects against a Rust `String` target.

@@ -15,7 +15,7 @@
 //!
 //! 1. The resolver runs against the request parts and the registry.
 //! 2. No tenant means 404.
-//! 3. Otherwise `TenantPools::scoped_pool_dyn` gives a pool for that
+//! 3. Otherwise `TenantPools::scoped_pool` gives a pool for that
 //!    tenant. Database-mode tenants reuse a cached pool. Schema-mode
 //!    Postgres tenants get a short-lived pool with `search_path`
 //!    already set, dropped when the request ends.
@@ -68,7 +68,7 @@ use crate::storage::BoxedStorage;
 /// `TenantAdminBuilder<sqlx::MySql>` work too.
 ///
 /// Schema mode is Postgres-only: on another backend
-/// `TenantPools::scoped_pool_dyn` rejects a schema-mode tenant, so
+/// `TenantPools::scoped_pool` rejects a schema-mode tenant, so
 /// that arm is never reached.
 pub struct TenantAdminBuilder<DB: TenantDb = DefaultTenantDb> {
     pools: Arc<TenantPools<DB>>,
@@ -407,7 +407,7 @@ async fn handle_request<DB: TenantDb>(
     routes: &super::routes::RouteConfig,
 ) -> Response {
     // v0.38 — `registry_url` is unused now that schema-mode pool
-    // construction lives on `TenantPools<Postgres>::scoped_pool_dyn`.
+    // construction lives on `TenantPools<Postgres>::scoped_pool`.
     // Kept in the signature so the published `TenantAdminBuilder::new`
     // contract is unchanged.
     let _ = registry_url;
@@ -449,7 +449,7 @@ async fn handle_request<DB: TenantDb>(
     // `search_path` already set; a database-mode tenant gets a cheap
     // clone of its cached pool. Schema mode on another backend errors.
     // The request's stored pool when the dispatcher resolved this org.
-    let lookup = pools.scoped_pool_dyn(&org);
+    let lookup = pools.scoped_pool(&org);
     let pool = match crate::core::tenant::RequestPool::get_or_lookup(
         &parts.extensions,
         &org,
@@ -459,7 +459,7 @@ async fn handle_request<DB: TenantDb>(
     {
         Ok(p) => p,
         Err(super::TenancyError::Maintenance { .. }) => {
-            return super::TenancyError::maintenance_response()
+            return super::TenancyError::maintenance_response();
         }
         Err(e) => {
             // Before the session check, and the text can name the tenant DB host.
@@ -1778,7 +1778,7 @@ async fn change_password_submit(
     let form: ChangePasswordSubmitForm = match serde_urlencoded::from_bytes(&bytes) {
         Ok(f) => f,
         Err(_) => {
-            return (StatusCode::BAD_REQUEST, "malformed change-password form").into_response()
+            return (StatusCode::BAD_REQUEST, "malformed change-password form").into_response();
         }
     };
     let redir_err = |msg: &str| -> Response {
@@ -1848,7 +1848,7 @@ async fn change_password_submit(
     let new_hash = match super::password::hash_async(&form.new_password).await {
         Ok(h) => h,
         Err(super::TenancyError::Busy) => {
-            return crate::auth::login_throttle::LoginRefused::Busy.into_response()
+            return crate::auth::login_throttle::LoginRefused::Busy.into_response();
         }
         Err(e) => {
             // The hasher's text stays in the log, not the redirect URL (#2021).

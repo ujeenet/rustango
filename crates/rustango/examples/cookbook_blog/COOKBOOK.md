@@ -1568,7 +1568,7 @@ pointers on those sections.
 * §5.71 schema-per-tenant — `create_tenant_if_missing(...)` creates a
   PG schema named after the slug + INSERTs the `Org` row + applies
   tenant-scoped migrations.
-* §5.73 `TenantPools::pool_for_org(&org)` — returns a tenant-scoped
+* §5.73 `TenantPools::scoped_pool(&org)` — returns a tenant-scoped
   pool whose `search_path` lands on the tenant's schema.
 * §5.74 `tenancy::migrate_registry / migrate_tenants` — registry-
   scoped vs tenant-scoped migration passes.
@@ -1684,7 +1684,7 @@ Also exposes session TTLs (`tenant_session_ttl`, `operator_session_ttl` (at most
 
 **When**: Customer support — operator needs to reproduce a tenant-side bug; admin maintenance — fix a malformed model row in a tenant DB; onboarding — sanity-check a freshly-provisioned tenant before handing it over.
 
-**API**: [`tenancy::tenant_console::TenantSessionPayload::impersonation`](../../src/tenancy/tenant_console.rs); [`operator_console::router_with_impersonation`](../../src/tenancy/operator_console/mod.rs); [`admin::Builder::impersonated_by`](../../src/admin/urls.rs).
+**API**: [`tenancy::tenant_console::TenantSessionPayload::impersonation`](../../src/tenancy/tenant_console.rs); [`operator_console::OperatorConsole::impersonation`](../../src/tenancy/operator_console/mod.rs); [`admin::Builder::impersonated_by`](../../src/admin/urls.rs).
 
 **Recipe**: enabled automatically by `server::Builder` when both an operator session secret and a tenant session secret are configured. The operator-side form posts to `/orgs/{slug}/impersonate`; the response sets a slug-pinned tenant cookie with TTL `RouteConfig::impersonation_ttl` (default 1h), which `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS` overrides; a value that is not a whole number of seconds of at least 1 stops the server at boot. The cookie payload carries an `imp` field (operator user id) — distinguishable from native tenant sessions and audit-logged into `rustango_audit_log` on issue. Clicking "End impersonation" in the banner clears the cookie.
 

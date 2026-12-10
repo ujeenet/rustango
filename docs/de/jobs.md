@@ -680,7 +680,7 @@ Diese eine Entscheidung ist es, die jeden Modus sicher macht:
 | Modus | Wo `rustango_jobs` liegt | Warum ein Worker gescoped bleibt |
 |---|---|---|
 | `database` | in der eigenen Datenbank / SQLite-Datei des Tenants | die Zeilen eines anderen Tenants stehen nicht in der Tabelle, die der Worker abfragt — Cross-Tenant-Lesezugriffe sind nicht ausdrückbar |
-| `schema` (PG) | im Schema des Tenants | `scoped_pool_dyn` liefert einen Pool, in dessen **Connect-Options** `search_path` eingebacken ist, statt eines `SET` pro Request — jeder Checkout ist also für die gesamte Lebensdauer des Pools gescoped, auch bei einem Worker, der tagelang läuft |
+| `schema` (PG) | im Schema des Tenants | `scoped_pool` liefert einen Pool, in dessen **Connect-Options** `search_path` eingebacken ist, statt eines `SET` pro Request — jeder Checkout ist also für die gesamte Lebensdauer des Pools gescoped, auch bei einem Worker, der tagelang läuft |
 
 Baue die Queues beim Boot, eine pro aktivem Tenant:
 
@@ -705,7 +705,7 @@ let orgs: Vec<Org> = Org::objects()
 
 let mut queues = Vec::new();
 for org in orgs {
-    let pool = pools.scoped_pool_dyn(&org).await?;   // scoped for its lifetime
+    let pool = pools.scoped_pool(&org).await?;   // scoped for its lifetime
     DatabaseJobQueue::ensure_table(&pool).await?;
 
     let queue = Arc::new(

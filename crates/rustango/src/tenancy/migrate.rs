@@ -31,7 +31,7 @@
 //!   also reaches `public` (see `TenantSearchPath`).
 //!
 //! * **Database mode** — the runner uses the tenant's dedicated
-//!   pool (built lazily through [`TenantPools::pool_for_org`]). The
+//!   pool (built lazily, as [`TenantPools::scoped_pool`]'s). The
 //!   ledger lives at `public.__rustango_migrations__` in the tenant's
 //!   own database — single-schema, no `search_path` dance.
 //!
@@ -63,6 +63,8 @@ use crate::tenancy::TenantDb;
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct TenantMigrationReport {
+    /// Registry migrations newly applied, by name ([`migrate_tenants`] only).
+    pub registry: Vec<String>,
     /// One entry per tenant, in the order they were processed.
     pub tenants: Vec<TenantMigrationOutcome>,
 }
@@ -78,7 +80,46 @@ impl TenantMigrationReport {
                 error: Some(row.into()),
             })
             .collect();
-        Self { tenants }
+        Self {
+            registry: Vec::new(),
+            tenants,
+        }
+    }
+
+    /// A v2 fleet run's report. Its per-tenant errors are text by then.
+    fn from_fleet(fleet: super::migrate_v2::FleetReport) -> Self {
+        let tenants = fleet
+            .tenants
+            .into_iter()
+            .map(|t| TenantMigrationOutcome {
+                slug: t.slug,
+                applied: t.applied.into_iter().map(named_only).collect(),
+                error: t
+                    .error
+                    .or(t.error_class)
+                    .map(|e| TenancyError::Migrate(MigrateError::Validation(e))),
+            })
+            .collect();
+        Self {
+            registry: fleet.registry,
+            tenants,
+        }
+    }
+
+    /// The plan and each tenant's result, for an observer of a run that
+    /// streamed no events.
+    fn replay(&self, observer: &dyn TenantMigrationObserver) {
+        let total = self.tenants.len();
+        observer.on_event(TenantMigrationEvent::Planned { tenants: total });
+        for (i, t) in self.tenants.iter().enumerate() {
+            observer.on_event(TenantMigrationEvent::TenantFinished {
+                slug: t.slug.clone(),
+                index: i + 1,
+                total,
+                applied: t.applied.len(),
+                error: t.error.as_ref().map(ToString::to_string),
+            });
+        }
     }
 
     /// `true` when every tenant migrated cleanly.
@@ -321,6 +362,7 @@ impl ScopedProject {
 /// A database error.
 /// v0.38 — generic over the registry backend. Routes through the
 /// tri-dialect [`migrate_registry_pool`].
+#[doc(hidden)]
 pub async fn migrate_registry<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
@@ -340,6 +382,7 @@ pub async fn migrate_registry<DB: TenantDb>(
 ///
 /// # Errors
 /// As [`crate::migrate::migrate`].
+#[doc(hidden)]
 pub async fn migrate_registry_pool(
     registry: &crate::sql::Pool,
     dir: &Path,
@@ -447,25 +490,83 @@ pub(crate) async fn migrate_registry_to(
     }))
 }
 
-/// Apply tenant-scoped pending migrations to every active org.
-///
-/// Walks `Org::objects().where_(active = true)`, resolves each
-/// tenant's storage, and applies every `scope == Tenant` migration
-/// from `dir` to that tenant's ledger. Per-tenant atomicity (each
-/// migration in its own tx by default); per-tenant failure isolation
-/// (one tenant's bad migration doesn't block the rest).
-///
-/// `registry_url` is the connection string used to spin up the
-/// short-lived per-tenant pools for schema-mode tenants. Database-mode
-/// tenants use the cached pool from [`TenantPools`] directly; the URL
-/// is only needed for schema mode.
+/// How [`migrate_tenants`] runs.
+#[derive(Default)]
+#[non_exhaustive]
+pub struct MigrateOptions<'a> {
+    registry_url: Option<String>,
+    observer: Option<&'a dyn TenantMigrationObserver>,
+}
+
+impl<'a> MigrateOptions<'a> {
+    /// No registry URL, no observer.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The registry's connection URL. Only schema-mode tenants need it:
+    /// their migration pools log in as the registry.
+    #[must_use]
+    pub fn registry_url(mut self, url: impl Into<String>) -> Self {
+        self.registry_url = Some(url.into());
+        self
+    }
+
+    /// Report progress to `observer`. Engine v1 streams every event; engine v2
+    /// reports the plan and each tenant's result once the fleet run ends.
+    /// **The observer must not block**; see [`crate::migrate::progress`].
+    #[must_use]
+    pub fn observer(mut self, observer: &'a dyn TenantMigrationObserver) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+}
+
+/// Migrate the registry, then every tenant, with the engine the project in
+/// `dir` uses: engine v2's fleet run, or engine v1's registry and tenant
+/// passes. One tenant's failure is reported, not returned.
 ///
 /// # Errors
-/// Walking the Org table or building the scoped subset can short-
-/// circuit; returns `Err` in those cases. Per-tenant errors are
-/// captured in the [`TenantMigrationReport`] without aborting.
+/// The registry chain, a refusal before any write (engine v2: a blocker,
+/// another unfinished fleet plan), or reading the orgs.
+pub async fn migrate_tenants<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    dir: &Path,
+    opts: MigrateOptions<'_>,
+) -> Result<TenantMigrationReport, TenancyError> {
+    let url = opts.registry_url.as_deref().unwrap_or_default();
+    if matches!(
+        crate::migrate::ProjectEngine::of_project(dir)?,
+        crate::migrate::ProjectEngine::V2 { .. }
+    ) {
+        let fleet = super::migrate_v2::run_fleet(
+            pools,
+            dir,
+            url,
+            &super::migrate_v2::FleetOptions::default(),
+        )
+        .await?;
+        let report = TenantMigrationReport::from_fleet(fleet);
+        if let Some(observer) = opts.observer {
+            report.replay(observer);
+        }
+        return Ok(report);
+    }
+    let registry = migrate_registry(pools, dir).await?;
+    let mut report = migrate_tenants_dyn_with_progress(pools, dir, url, opts.observer).await?;
+    report.registry = registry.into_iter().map(|m| m.name).collect();
+    Ok(report)
+}
+
+/// Engine v1 only: every tenant on a Postgres registry, schema tenants
+/// included. [`migrate_tenants`] is the entry point.
+///
+/// # Errors
+/// As [`migrate_tenants`].
+#[doc(hidden)]
 #[cfg(feature = "postgres")]
-pub async fn migrate_tenants(
+pub async fn migrate_tenants_pg(
     pools: &TenantPools,
     dir: &Path,
     registry_url: &str,
@@ -484,6 +585,7 @@ pub async fn migrate_tenants(
 /// # Errors
 /// As [`migrate_tenants`].
 #[cfg(feature = "postgres")]
+#[doc(hidden)]
 pub async fn migrate_tenants_with_progress(
     pools: &TenantPools,
     dir: &Path,
@@ -589,20 +691,14 @@ async fn migrate_tenants_opts(
     Ok(report)
 }
 
-/// v0.38 — tri-dialect counterpart of [`migrate_tenants`]. Walks
-/// active orgs from the registry (any backend) and applies
-/// tenant-scoped migrations. Schema-mode tenants are rejected
-/// (schema-mode is PG-only by language); database-mode tenants
-/// migrate against their per-tenant pool via
-/// [`TenantPools::database_acquire`].
-///
-/// `_registry_url` is accepted for API symmetry with
-/// [`migrate_tenants`] but unused on this path — database-mode
-/// migrations don't need to spin up a schema-scoped pool.
+/// Engine v1 only: every active database-mode tenant, on any backend;
+/// schema-mode tenants are refused. [`migrate_tenants`] is the entry point.
+/// `_registry_url` is unused.
 ///
 /// # Errors
 /// Walking the Org table can short-circuit; per-tenant errors are
 /// captured in the [`TenantMigrationReport`] without aborting.
+#[doc(hidden)]
 pub async fn migrate_tenants_db<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
@@ -625,6 +721,7 @@ pub async fn migrate_tenants_db<DB: TenantDb>(
 /// # Errors
 /// As [`migrate_tenants_db`]. Per-tenant failures are reported in the
 /// returned [`TenantMigrationReport`], not as an error.
+#[doc(hidden)]
 pub async fn migrate_tenants_db_with_progress<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
@@ -886,6 +983,7 @@ async fn normalise_datetimes_quietly(pool: &crate::sql::Pool, scope: &str) {
 ///
 /// # Errors
 /// As [`migrate_tenants`] / [`migrate_tenants_db`].
+#[doc(hidden)]
 pub async fn migrate_tenants_dyn<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
@@ -904,6 +1002,7 @@ pub async fn migrate_tenants_dyn<DB: TenantDb>(
 ///
 /// # Errors
 /// As [`migrate_tenants`] / [`migrate_tenants_db`].
+#[doc(hidden)]
 pub async fn migrate_tenants_dyn_with_progress<DB: TenantDb>(
     pools: &TenantPools<DB>,
     dir: &Path,
@@ -1058,18 +1157,9 @@ async fn run_for_one_tenant(
             Ok(applied)
         }
         StorageMode::Database => {
-            let tenant_pool = pools.pool_for_org(org).await?;
             // System-app migrations before user migrations (issue #1171).
-            let dbpool: crate::sql::Pool = tenant_pool
-                .database()
-                .ok_or_else(|| {
-                    TenancyError::Validation(format!(
-                        "org `{}` is database-mode but resolved to a schema pool",
-                        org.slug
-                    ))
-                })?
-                .clone()
-                .into();
+            let dbpool: crate::sql::Pool =
+                (*pools.database_pool_for_org(org).await?).clone().into();
             let applied = migrate_with_system(
                 &dbpool,
                 chain,

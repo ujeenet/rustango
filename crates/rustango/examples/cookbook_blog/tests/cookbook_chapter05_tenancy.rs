@@ -145,7 +145,7 @@ async fn provision_two_tenants_then_resolve_and_lazy_pool() {
             .await
             .unwrap()
             .expect("acme org");
-        let _tenant_pool = pools.pool_for_org(&acme).await.expect("tenant pool");
+        let _tenant_pool = pools.scoped_pool(&acme).await.expect("tenant pool");
     }
 
     cleanup_tenants(&registry, &["cookbook-acme", "cookbook-globex"]).await;

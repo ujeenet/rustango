@@ -13,7 +13,7 @@ use axum::http::{Request, StatusCode};
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, FetcherPool as _};
-use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::{Operator, TenantPools};
 use tower::ServiceExt;
@@ -67,14 +67,11 @@ async fn boot() -> Booted {
 
     let provisioner = Provisioner::new(pools.clone(), url.clone(), migrations.path()).erased();
     let secret = SessionSecret::from_env_or_random();
-    let app =
-        router_with_provisioning(registry.clone(), pools.clone(), provisioner, secret.clone());
+    let app = OperatorConsole::new(pools.clone(), secret.clone())
+        .provisioner(provisioner)
+        .router();
     // Without a provisioner a purge runs inline and reports by redirect.
-    let direct = rustango::tenancy::operator_console::router_with_pools(
-        registry.clone(),
-        pools.clone(),
-        secret,
-    );
+    let direct = OperatorConsole::new(pools.clone(), secret).router();
 
     let login = app
         .clone()

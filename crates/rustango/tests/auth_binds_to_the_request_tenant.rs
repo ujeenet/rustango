@@ -18,12 +18,12 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use rustango::auth::principal::CurrentUser;
-use rustango::core::tenant::{BackendKind, Org};
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
-use rustango::tenancy::extractors::DatabaseTenantContext;
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, DatabasePools, OrgResolver, RouterAuthExt, TenancyError,
+    session::SessionSecret, ChainResolver, OrgResolver, RouterAuthExt, TenancyError, TenantPools,
 };
 use tower::ServiceExt as _;
 
@@ -130,16 +130,14 @@ fn build_app(ns: &str) -> (Router, String) {
 fn build_app_with(ns: &str, perm: Option<&'static str>) -> (Router, String) {
     let template = format!("sqlite:file:xtenant_{ns}_{{slug}}?mode=memory&cache=shared");
     let pools = Arc::new(
-        DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(&template),
+        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(&template),
     );
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         pools,
         ChainResolver::new().push(HostResolver),
         SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
         SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        ),
     ));
 
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
@@ -251,16 +249,14 @@ impl OrgResolver for PortSlugResolver {
 fn port_app(ns: &str) -> (Router, String) {
     let template = format!("sqlite:file:xtenant_{ns}_{{slug}}?mode=memory&cache=shared");
     let pools = Arc::new(
-        DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(&template),
+        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(&template),
     );
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         pools,
         ChainResolver::new().push(PortSlugResolver),
         SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
         SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        ),
     ));
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
     let app = Router::new()
@@ -400,16 +396,14 @@ async fn alpha_without_perm_tables(ns: &str) -> (Router, String, rustango::sql::
 async fn a_viewset_permission_read_error_is_a_503() {
     let (_, template, _alpha) = alpha_without_perm_tables("vsperm").await;
     let pools = Arc::new(
-        DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(&template),
+        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(&template),
     );
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         pools,
         ChainResolver::new().push(HostResolver),
         SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
         SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        ),
     ));
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
     use rustango::core::Model as _;
@@ -461,16 +455,14 @@ async fn a_decorator_permission_read_error_is_a_503() {
     );
     let cookie = format!("{COOKIE_NAME}={}", encode(&secret, &payload));
     let pools = Arc::new(
-        DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(&template),
+        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(&template),
     );
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         pools,
         ChainResolver::new().push(HostResolver),
         secret,
         SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        ),
     ));
     use rustango::auth::decorators::{permission_required, permission_required_or_403};
     let app = Router::new()
@@ -506,16 +498,16 @@ async fn optional_auth_leaves_no_backend_scope_behind() {
         format!("{}/{}", tenant.is_some(), ip.is_some())
     }
     let template = "sqlite:file:xtenant_optscope_{slug}?mode=memory&cache=shared";
-    let ctx = Arc::new(DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         Arc::new(
-            DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(template),
+            TenantPools::new(
+                sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
+            )
+            .url_template(template),
         ),
         ChainResolver::new().push(HostResolver),
         SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
         SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        ),
     ));
     let _alpha = tenant_db(&template.replace("{slug}", "alpha"), None).await;
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];

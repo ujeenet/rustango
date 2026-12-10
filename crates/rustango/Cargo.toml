@@ -469,7 +469,7 @@ sso = ["oauth2", "casts", "dep:ring"]
 # disk and serve them via the tenancy router.
 tenancy = [
     # v0.38 — `tenancy` no longer implies `postgres`. Database-per-tenant
-    # mode (`DatabasePools<DB>`, since v0.33) works on Postgres, MySQL,
+    # mode (`TenantPools<DB>`) works on Postgres, MySQL,
     # and SQLite alike. Schema-mode tenancy is still Postgres-only by
     # language semantics (uses `SET search_path`); the framework's
     # tenancy/migrate + tenancy/pools code paths keep their
@@ -734,15 +734,13 @@ name              = "gfk_demo"
 path              = "examples/gfk_demo/main.rs"
 required-features = ["sqlite", "admin", "runserver"]
 
-# Multi-tenant SQLite demo (v0.33) — wires the DatabaseTenant<Sqlite>
-# extractor for per-tenant-file SQLite databases. Pairs with the
-# `database_pools_sqlite_*_live.rs` tests; this is the manual-running
-# shape downstream apps consume until the Cli builder lands.
-# Also requires postgres for the operator_console types it imports.
+# Multi-tenant SQLite demo — wires `TenantContext<Sqlite>` with a URL
+# template for per-tenant SQLite databases. Pairs with the
+# `database_pools_sqlite_*_live.rs` tests.
 [[example]]
 name              = "sqlite_tenant_demo"
 path              = "examples/sqlite_tenant_demo.rs"
-required-features = ["sqlite", "tenancy", "runtime", "postgres"]
+required-features = ["sqlite", "tenancy", "runtime"]
 
 # Row copies on read paths; in-memory SQLite.
 [[bench]]

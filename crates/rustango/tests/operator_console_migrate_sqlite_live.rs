@@ -11,7 +11,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, FetcherPool as _};
-use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::provision_store::{self as store, ProvisioningRun, RunKind, RunState};
 use rustango::tenancy::{Operator, TenantPools};
@@ -63,12 +63,9 @@ async fn boot() -> Booted {
     op.insert(&registry).await.expect("seed operator");
 
     let provisioner = Provisioner::new(pools.clone(), url.clone(), migrations.path()).erased();
-    let app = router_with_provisioning(
-        registry.clone(),
-        pools.clone(),
-        provisioner,
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .router();
 
     let login = app
         .clone()

@@ -77,8 +77,8 @@ async fn evict<DB: TenantDb>(
     let (own, other): (Vec<&Org>, Vec<&Org>) = orgs
         .iter()
         .partition(|o| host.starts_with(&format!("{}.", o.slug)));
-    pools.scoped_pool_dyn(other[0]).await.unwrap();
-    let fresh = pools.scoped_pool_dyn(own[0]).await.unwrap();
+    pools.scoped_pool(other[0]).await.unwrap();
+    let fresh = pools.scoped_pool(own[0]).await.unwrap();
     let evicted = !in_atomic(&fresh);
     let mut resp = next.run(req).await;
     resp.headers_mut()

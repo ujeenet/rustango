@@ -17,7 +17,7 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::sql::{sqlx, FetcherPool as _};
-use rustango::tenancy::operator_console::{router, router_with_provisioning, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::{Operator, TenantPools};
 use tower::ServiceExt;
@@ -76,8 +76,9 @@ async fn boot() -> Booted {
 
     let provisioner = Provisioner::new(pools.clone(), url.clone(), migrations.path()).erased();
     let secret = SessionSecret::from_env_or_random();
-    let app =
-        router_with_provisioning(registry.clone(), pools.clone(), provisioner, secret.clone());
+    let app = OperatorConsole::new(pools.clone(), secret.clone())
+        .provisioner(provisioner)
+        .router();
 
     let login = app
         .clone()
@@ -859,7 +860,18 @@ async fn a_read_only_console_lists_but_does_not_manage() {
     // The same secret, so the existing cookie is valid here and the
     // test measures which routes are mounted rather than which key
     // signed the session.
-    let read_only = router(b.registry.clone(), b.secret.clone());
+    let read_only = OperatorConsole::new(
+        Arc::new(TenantPools::new(
+            b.registry
+                .clone()
+                .as_sqlite()
+                .expect("a SQLite registry")
+                .clone(),
+        )),
+        b.secret.clone(),
+    )
+    .read_only()
+    .router();
 
     let listing = read_only
         .clone()

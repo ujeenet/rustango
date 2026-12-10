@@ -141,6 +141,7 @@ async fn fixture() -> Option<(String, sqlx::PgPool, axum::Router)> {
         .expect("tenant DDL pool");
     fresh_author_table(ddl.as_postgres().expect("schema tenants are Postgres")).await;
     let tenant_pool = pools_for_init.scoped_pool(&org).await.expect("tenant pool");
+    let tenant_pool = tenant_pool.as_postgres().expect("schema tenants are Postgres").clone();
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let resolver = ChainResolver::new().push(HeaderResolver::default());

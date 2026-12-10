@@ -21,7 +21,8 @@ use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::auth_backends::{
     create_api_key, ensure_api_keys_table, ApiKeyBackend, AuthBackend, ModelBackend,
 };
-use rustango::tenancy::RouterAuthExt;
+use rustango::tenancy::extractors::TenantContext;
+use rustango::tenancy::{RouterAuthExt, TenantPools};
 use tower::ServiceExt;
 
 /// Minimal base64 (standard alphabet) so we can build a Basic-auth header
@@ -179,12 +180,12 @@ fn app() -> Router {
     // The chain: HTTP Basic (ModelBackend) first, then Bearer API key.
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
 
-    let ctx = Arc::new(rustango::tenancy::extractors::DatabaseTenantContext::new(
+    let ctx = Arc::new(TenantContext::new(
         Arc::new(
-            rustango::tenancy::DatabasePools::<sqlx::Sqlite>::new(
-                rustango::core::tenant::BackendKind::Sqlite,
+            TenantPools::new(
+                sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
             )
-            .with_url_template(SOLE_TENANT_URL),
+            .url_template(SOLE_TENANT_URL),
         ),
         rustango::tenancy::ChainResolver::new().push(SoleTenant),
         rustango::tenancy::session::SessionSecret::from_bytes(
@@ -193,7 +194,6 @@ fn app() -> Router {
         rustango::tenancy::session::SessionSecret::from_bytes(
             b"auth_backends_doc_operator_32by!".to_vec(),
         ),
-        Pool::Sqlite(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite")),
     ));
 
     // `/admin` additionally needs the `post.add` permission. require_perm is

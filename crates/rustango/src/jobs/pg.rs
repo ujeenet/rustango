@@ -87,8 +87,6 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-#[cfg(feature = "postgres")]
-use sqlx::PgPool;
 use tokio::sync::{Mutex, Notify};
 
 use super::{

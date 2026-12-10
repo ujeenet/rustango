@@ -16,7 +16,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
-use rustango::tenancy::operator_console::{router, router_with_pools, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
 
@@ -77,13 +77,20 @@ async fn boot(edit: bool) -> Booted {
     }
 
     let app = if edit {
-        router_with_pools(
-            registry.clone(),
-            pools.clone(),
+        OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random()).router()
+    } else {
+        OperatorConsole::new(
+            Arc::new(TenantPools::new(
+                registry
+                    .clone()
+                    .as_sqlite()
+                    .expect("a SQLite registry")
+                    .clone(),
+            )),
             SessionSecret::from_env_or_random(),
         )
-    } else {
-        router(registry.clone(), SessionSecret::from_env_or_random())
+        .read_only()
+        .router()
     };
 
     let login = app

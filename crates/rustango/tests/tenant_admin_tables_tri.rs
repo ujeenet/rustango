@@ -187,21 +187,21 @@ async fn database_mode_tenant_admin(backend: Backend) {
             let pools = rustango::tenancy::TenantPools::new(pg.clone());
             let r = rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await;
             assert!(r.expect("tenants").all_ok());
-            pools.scoped_pool_dyn(&org).await.unwrap()
+            pools.scoped_pool(&org).await.unwrap()
         }
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => {
             let pools = rustango::tenancy::TenantPools::new(my.clone());
             let r = rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await;
             assert!(r.expect("tenants").all_ok());
-            pools.scoped_pool_dyn(&org).await.unwrap()
+            pools.scoped_pool(&org).await.unwrap()
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => {
             let pools = rustango::tenancy::TenantPools::new(sq.clone());
             let r = rustango::tenancy::migrate_tenants_db(&pools, &dir, "").await;
             assert!(r.expect("tenants").all_ok());
-            pools.scoped_pool_dyn(&org).await.unwrap()
+            pools.scoped_pool(&org).await.unwrap()
         }
         _ => unreachable!("unhandled variant"),
     };
@@ -415,11 +415,11 @@ async fn schema_mode_tenant_admin() {
     org.insert(&registry).await.unwrap();
     let pg = registry.as_postgres().expect("a Postgres pool");
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
-    let report = rustango::tenancy::migrate_tenants(&pools, &dir, &registry_url)
+    let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
         .await
         .expect("tenants");
     assert!(report.all_ok(), "{report:?}");
-    let tenant = pools.scoped_pool_dyn(&org).await.unwrap();
+    let tenant = pools.scoped_pool(&org).await.unwrap();
     assert_passkeys_on_tenant_only(&tenant, &registry).await;
     let router = tenant_admin(tenant);
     let listed = assert_listed_tables_exist(&router, "schema-mode tenant admin").await;
@@ -471,12 +471,12 @@ async fn schema_mode_passkeys_stay_per_tenant() {
         orgs.push(org);
     }
     let pools = rustango::tenancy::TenantPools::new(registry.as_postgres().unwrap().clone());
-    let report = rustango::tenancy::migrate_tenants(&pools, &dir, &registry_url)
+    let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
         .await
         .expect("tenants");
     assert!(report.all_ok(), "{report:?}");
-    let a = pools.scoped_pool_dyn(&orgs[0]).await.unwrap();
-    let b = pools.scoped_pool_dyn(&orgs[1]).await.unwrap();
+    let a = pools.scoped_pool(&orgs[0]).await.unwrap();
+    let b = pools.scoped_pool(&orgs[1]).await.unwrap();
     rustango::auth::passkey::register(&a, 7, "cred-a", vec![1, 2, 3], 0, "laptop")
         .await
         .expect("enroll on tenant a");
