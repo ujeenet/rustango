@@ -736,6 +736,18 @@ const ENVELOPE: [&str; 4] = ["v", "tx", "label", "allow"];
 
 impl Op {
     /// Whether the op places a table in a named schema: a `schema` on a
+    /// Whether this op is a `move_table`, or declares one nested: a kind
+    /// an older reader does not know (format 2).
+    pub(crate) fn moves(&self) -> bool {
+        match self {
+            Self::MoveTable { .. } => true,
+            Self::RawSql { .. } | Self::StateOnly { .. } => {
+                self.nested("").is_ok_and(|ops| ops.iter().any(Self::moves))
+            }
+            _ => false,
+        }
+    }
+
     /// table it defines or holds, a nested op that does, or a move.
     pub(crate) fn places(&self) -> bool {
         match self {
@@ -831,11 +843,7 @@ impl File {
     /// The lowest `format` that holds this file: 2 for a new op kind
     /// (`move_table`) or a placed checkpoint state.
     pub(crate) fn min_format(&self) -> u64 {
-        let moves = self
-            .operations
-            .iter()
-            .any(|e| matches!(e.op, Op::MoveTable { .. }));
-        if moves || self.state_places() {
+        if self.operations.iter().any(|e| e.op.moves()) || self.state_places() {
             2
         } else {
             1
@@ -1700,8 +1708,9 @@ mod tests {
             }
             kinds.insert(op["op"].as_str().unwrap().to_owned());
         }
-        // Every kind `decode` takes from a file.
-        let all = [
+        // Every kind a file holds; a new variant fails to compile in `slot`
+        // until it is listed here and given test ops.
+        const ALL: [&str; 26] = [
             "create_table",
             "drop_table",
             "rename_table",
@@ -1729,7 +1738,63 @@ mod tests {
             "data_sql",
             "data_rust",
         ];
-        assert_eq!(kinds, all.iter().map(|k| (*k).to_owned()).collect());
+        // `None`: built by the runner, never read from a file.
+        fn slot(op: &Op) -> Option<usize> {
+            Some(match op {
+                Op::CreateTable { .. } => 0,
+                Op::DropTable { .. } => 1,
+                Op::RenameTable { .. } => 2,
+                Op::MoveTable { .. } => 3,
+                Op::AlterTableComment { .. } => 4,
+                Op::AdoptTable { .. } => 5,
+                Op::AddColumn { .. } => 6,
+                Op::AdoptColumn { .. } => 7,
+                Op::DropColumn { .. } => 8,
+                Op::RenameColumn { .. } => 9,
+                Op::AlterColumn { .. } => 10,
+                Op::AddFk { .. } => 11,
+                Op::DropFk { .. } => 12,
+                Op::AddCompositeFk { .. } => 13,
+                Op::DropCompositeFk { .. } => 14,
+                Op::AddIndex { .. } => 15,
+                Op::DropIndex { .. } => 16,
+                Op::RenameIndex { .. } => 17,
+                Op::AddCheck { .. } => 18,
+                Op::DropCheck { .. } => 19,
+                Op::RawSql { .. } => 20,
+                Op::StateOnly { .. } => 21,
+                Op::CreateExtension { .. } => 22,
+                Op::ExternTable { .. } => 23,
+                Op::DataSql { .. } => 24,
+                Op::DataRust { .. } => 25,
+                Op::ArchiveRestore { .. } | Op::CreateAdopted { .. } | Op::ArchiveDrop { .. } => {
+                    return None
+                }
+            })
+        }
+        let mut hit = [false; ALL.len()];
+        for op in plain_ops().into_iter().chain(placed_ops()) {
+            let body = stamped(vec![op.clone()], None);
+            let f = decode(&body, "f.json").unwrap();
+            let n = slot(&f.operations[0].op).expect("a file op");
+            assert_eq!(ALL[n], op["op"], "{op}");
+            hit[n] = true;
+        }
+        assert_eq!(kinds, ALL.iter().map(|k| (*k).to_owned()).collect());
+        assert!(hit.iter().all(|h| *h), "every kind has a test op");
+    }
+
+    /// A `move_table` declared inside `raw_sql.state` or `state_only.ops`
+    /// is a kind an older reader lacks too: format 2.
+    #[test]
+    fn a_nested_move_is_format_2() {
+        let mv = json!({"op": "move_table", "table": "t", "from": null, "to": "dw"});
+        let raw = json!({"op": "raw_sql", "id": "r", "up": {"any": "SELECT 1"},
+            "state": [mv.clone()]});
+        let only = json!({"op": "state_only", "reason": "x", "ops": [mv]});
+        for op in [raw, only] {
+            assert_eq!(stamped(vec![op.clone()], None)["format"], 2, "{op}");
+        }
     }
 
     /// A checkpoint is format 2 only when its state holds a placed table.

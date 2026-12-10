@@ -76,7 +76,8 @@ pub(crate) struct Row {
     /// The DDL session of `started_unit`, reaped before its probe (6.5);
     /// undecoded like the plan ([`Row::ddl_session`]).
     pub(crate) session: Option<Stored>,
-    /// The release that last wrote the row's state or plan.
+    /// The release that wrote the row's plan; a takeover or state change
+    /// keeps it, so a plan is refused only by a release older than its writer.
     pub(crate) engine_version: String,
 }
 
@@ -1357,19 +1358,18 @@ impl Ledger {
         new: &str,
     ) -> Result<(), MigrateError> {
         let sql = format!(
-            "UPDATE {} SET run_id = {}, engine_version = {}, heartbeat_at = {}, \
-             error_class = NULL, \
+            "UPDATE {} SET run_id = {}, heartbeat_at = {}, error_class = NULL, \
              state = CASE WHEN state = 'rolling_back' THEN state ELSE 'running' END \
              WHERE app = {} AND id = {} AND run_id = {}",
             self.qt(pool),
             p(pool, 1),
-            p(pool, 2),
             pool.dialect().utc_now_sql(),
+            p(pool, 2),
             p(pool, 3),
             p(pool, 4),
-            p(pool, 5),
         );
-        let binds = vec![s(new), s(ENGINE), s(key.0), s(key.1), s(old)];
+        // `engine_version` names the plan's writer: a takeover keeps it.
+        let binds = vec![s(new), s(key.0), s(key.1), s(old)];
         let n = raw_execute_pool(&sql, binds, pool).await?;
         fenced(n)
     }
@@ -1521,7 +1521,7 @@ impl Ledger {
             String::new()
         };
         let sql = format!(
-            "UPDATE {} SET state = {}, engine_version = {}, error_class = {}{finished} \
+            "UPDATE {} SET state = {}, error_class = {}{finished} \
              WHERE app = {} AND id = {} AND run_id = {}",
             self.qt(pool),
             p(pool, 1),
@@ -1529,13 +1529,11 @@ impl Ledger {
             p(pool, 3),
             p(pool, 4),
             p(pool, 5),
-            p(pool, 6),
         );
         let n = raw_execute_pool(
             &sql,
             vec![
                 s(state.as_str()),
-                s(ENGINE),
                 error_class.map_or(SqlValue::Null, s),
                 s(key.0),
                 s(key.1),
@@ -2117,5 +2115,57 @@ mod tests {
         row(&format!("{major}.{minor}.99")).units().unwrap();
         row(super::ENGINE).units().unwrap();
         row("").units().unwrap();
+    }
+}
+
+/// A takeover or a state change keeps the plan writer's version, so a
+/// release that wrote a plan resumes it after a newer one touched the row.
+#[cfg(all(test, feature = "sqlite"))]
+mod plan_writer {
+    use super::{Ledger, RowState};
+    use crate::sql::Pool;
+
+    #[tokio::test]
+    async fn claim_and_state_keep_the_plan_writers_version() {
+        let pool: Pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap()
+            .into();
+        let ledger = Ledger::default_names();
+        ledger.ensure(&pool).await.unwrap();
+        let key = ("project", "0001_a");
+        ledger
+            .insert(
+                &pool,
+                key,
+                "c",
+                "{}",
+                RowState::Running,
+                &[],
+                "r1",
+                ("h", None),
+                false,
+            )
+            .await
+            .unwrap();
+        // The plan of an older release of this minor, as one that crashed left it.
+        let older = "0.0.1";
+        crate::sql::raw_execute_pool(
+            &format!("UPDATE {} SET engine_version = '{older}'", ledger.qt(&pool)),
+            Vec::new(),
+            &pool,
+        )
+        .await
+        .unwrap();
+        ledger.claim(&pool, key, "r1", "r2").await.unwrap();
+        ledger
+            .set_state(&pool, key, "r2", RowState::Failed, Some("x"))
+            .await
+            .unwrap();
+        let row = ledger.rows(&pool).await.unwrap().remove(0);
+        assert_eq!(row.engine_version, older);
+        row.units().unwrap();
     }
 }

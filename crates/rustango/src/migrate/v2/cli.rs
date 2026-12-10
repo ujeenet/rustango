@@ -885,7 +885,7 @@ pub(crate) async fn status_lines(
                         state: ReadState::Newer(raw),
                         ..
                     },
-                ) => format!(" (state `{raw}`, written by rustango {})", r.engine_version),
+                ) => format!(" (state `{raw}`, plan from rustango {})", r.engine_version),
                 _ => String::new(),
             };
             out.push(format!("[{mark}] {}:{}{note}", f.app, f.id));

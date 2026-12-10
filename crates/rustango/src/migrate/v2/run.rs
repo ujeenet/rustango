@@ -2086,8 +2086,8 @@ impl Runner<'_> {
             }
             for (r, raw) in newer {
                 self.warnings.push(format!(
-                    "`{}:{}` is in state `{raw}`, written by rustango {}: this binary leaves it \
-                     alone",
+                    "`{}:{}` is in state `{raw}`, its plan from rustango {}: this binary leaves \
+                     it alone",
                     r.app, r.id, r.engine_version
                 ));
             }
