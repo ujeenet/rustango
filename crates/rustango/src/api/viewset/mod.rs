@@ -1242,8 +1242,14 @@ impl ViewSet {
     /// answers 405, and it is missing from the OpenAPI document. Repeat to
     /// drop more; list and retrieve stay.
     ///
-    /// ```ignore
-    /// ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
+    /// ```no_run
+    /// # use rustango::api::viewset::{ViewSet, WriteAction};
+    /// # use rustango::core::Model as _;
+    /// # #[derive(rustango::Model)] #[rustango(table = "post")]
+    /// # pub struct Post { #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>, pub title: String }
+    /// # fn main() {
+    /// ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy);
+    /// # }
     /// ```
     #[must_use]
     pub fn without(mut self, action: WriteAction) -> Self {
