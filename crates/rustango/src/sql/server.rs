@@ -233,10 +233,9 @@ pub(crate) enum SiblingRights {
     /// Create it and migrate its tables: the login that runs migrations.
     Migrate,
     /// Read and write rows: a per-tenant sibling, when another login migrates.
-    #[allow(dead_code)]
     Rows,
     /// Read rows: a shared sibling.
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     Read,
 }
 

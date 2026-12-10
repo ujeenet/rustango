@@ -347,14 +347,22 @@ fn claim_row(org: &Org, place: &ServerPlace, w: Want) -> TenantSibling {
 }
 
 /// Insert `rows` in one transaction. A name another tenant claimed first
-/// refuses them all, naming that tenant.
+/// refuses them all, naming that tenant; the same claims made by a
+/// concurrent run of the same tenant are fine.
 async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyError> {
     if rows.is_empty() {
         return Ok(());
     }
-    let keys: Vec<(String, String, String)> = rows
+    let keys: Vec<(String, String, String, Option<String>)> = rows
         .iter()
-        .map(|r| (r.place.clone(), r.physical.clone(), r.org_slug.clone()))
+        .map(|r| {
+            (
+                r.place.clone(),
+                r.physical.clone(),
+                r.org_slug.clone(),
+                r.logical.clone(),
+            )
+        })
         .collect();
     let pool = registry.clone();
     let inserted = crate::sql::atomic(registry, move |_| {
@@ -368,7 +376,18 @@ async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyE
         Ok(()) => Ok(()),
         Err(e) if e.is_unique_violation() => {
             let held: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
-            let other = keys.iter().find_map(|(place, physical, slug)| {
+            let mine = keys.iter().all(|(place, physical, slug, logical)| {
+                held.iter().any(|h| {
+                    &h.place == place
+                        && &h.physical == physical
+                        && &h.org_slug == slug
+                        && &h.logical == logical
+                })
+            });
+            if mine {
+                return Ok(());
+            }
+            let other = keys.iter().find_map(|(place, physical, slug, _)| {
                 held.iter()
                     .find(|h| &h.place == place && &h.physical == physical && &h.org_slug != slug)
                     .map(|h| (physical.clone(), h.org_slug.clone()))
@@ -383,9 +402,9 @@ async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyE
     }
 }
 
-/// The account `prepare` grants each per-tenant sibling to on MySQL, and
-/// what it may do there: that `user@host` only, never another host's
-/// account of the same user. Postgres grants through the tenant's role.
+/// The login `prepare` grants each per-tenant sibling to, and what it may
+/// do there: on MySQL that `user@host` only, never another host's account
+/// of the same user; on Postgres the role (`host` is `None`).
 #[derive(Debug, Clone)]
 pub(crate) struct SiblingGrant {
     pub(crate) to: crate::sql::ServerAccount,
@@ -396,7 +415,6 @@ pub(crate) struct SiblingGrant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Existing {
     /// A run: the tenant's earlier run made it.
-    #[allow(dead_code)] // the migration runners adopt their own siblings
     Adopt,
     /// A new tenant: one that exists is someone else's (a leftover, or
     /// another app's), so it is refused before anything is claimed.
@@ -412,7 +430,8 @@ pub(crate) struct Prepared {
 
 /// Before `org`'s run on `tenant`, outside any transaction: refuse a
 /// changed rule or a login without rights on the siblings, claim new
-/// names, create the siblings, then grant them to `grant` on MySQL.
+/// names, create the siblings, then grant them to `grant` (Postgres: the
+/// shared schemas read-only too).
 /// Nothing is written unless every check passes, and nothing is created
 /// unless every name is claimed for `org`. `done` collects the siblings
 /// created, also when a later step fails.
@@ -499,7 +518,7 @@ pub(crate) async fn prepare(
         }
     }
     match grant {
-        Some(grant) => grant_siblings(tenant, &siblings, grant).await,
+        Some(grant) => grant_siblings(tenant, &rule, &siblings, &grant).await,
         None => Ok(()),
     }
 }
@@ -512,20 +531,54 @@ fn exists_already(s: &SiblingName) -> TenancyError {
     .into()
 }
 
-/// MySQL: `grant.rights` on each of `siblings` to `grant.to`, the grant
-/// escaped to that one database.
+/// `grant.rights` on each of `siblings` to `grant.to`: MySQL escapes the
+/// grant to that one database; Postgres also gives the shared schemas
+/// that exist read-only (MySQL operators grant those).
 async fn grant_siblings(
     pool: &Pool,
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
     siblings: &[SiblingName],
-    grant: SiblingGrant,
+    grant: &SiblingGrant,
 ) -> Result<(), TenancyError> {
-    if siblings.is_empty() || pool.dialect().kind() != crate::sql::DialectKind::Mysql {
-        return Ok(());
+    let mut stmts: Vec<String> = Vec::new();
+    match pool.dialect().kind() {
+        crate::sql::DialectKind::Mysql => {
+            let d = crate::sql::MySql;
+            stmts.extend(
+                siblings
+                    .iter()
+                    .map(|s| d.grant_sibling_sql(&s.grant_target(), grant.rights, &grant.to)),
+            );
+        }
+        #[cfg(feature = "postgres")]
+        crate::sql::DialectKind::Postgres => {
+            use super::schema_role::sibling_grants;
+            for s in siblings {
+                stmts.extend(sibling_grants(s.as_str(), &grant.to.user, grant.rights));
+            }
+            for name in rule.shared() {
+                let made = match SiblingName::new(name) {
+                    Ok(s) => crate::migrate::places::sibling_exists(pool, &s).await?,
+                    Err(_) => false,
+                };
+                if made {
+                    stmts.extend(sibling_grants(name, &grant.to.user, SiblingRights::Read));
+                }
+            }
+        }
+        _ => {}
     }
-    let d = crate::sql::MySql;
-    for s in siblings {
-        let sql = d.grant_sibling_sql(&s.grant_target(), grant.rights, &grant.to);
-        crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
+    let _ = rule;
+    for sql in &stmts {
+        crate::sql::raw_execute_pool(sql, Vec::new(), pool)
+            .await
+            .map_err(|e| {
+                TenancyError::Validation(format!(
+                    "could not give `{}` its rights on the tenant's siblings ({e}): the \
+                     migrating login needs them WITH GRANT OPTION",
+                    grant.to.user
+                ))
+            })?;
     }
     Ok(())
 }

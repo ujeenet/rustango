@@ -136,3 +136,69 @@ async fn engine_v2_fleet_runs_beside_a_model_in_another_database() {
         .map(drop)
         .unwrap_or_else(|e| panic!("{e}"));
 }
+
+/// Boot runs engine v2 and serves beside a managed model in another
+/// database: the files decide where tables go.
+#[cfg(all(feature = "runserver", feature = "config"))]
+#[test]
+fn engine_v2_boot_migrates_and_serves_beside_a_placed_model() {
+    use std::io::{Read as _, Write as _};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = v2_project(
+        tmp.path(),
+        r#"[{"op": "create_table", "v": 1, "table": {"name": "sai_near", "scope": "tenant",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]"#,
+    );
+    let db = tmp.path().join("db.sqlite");
+    let mut s = rustango::config::Settings::default();
+    s.database.url = Some(format!("sqlite:{}?mode=rwc", db.display()));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // `Cli`'s serve future is not `Send`: a thread and runtime of its own.
+    std::thread::spawn(move || {
+        let r = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(
+                rustango::manage::Cli::new()
+                    .with_settings(&s)
+                    .bind(format!("127.0.0.1:{port}"))
+                    .migrations_dir(dir)
+                    .run_with_args(vec!["runserver".into()]),
+            );
+        let _ = tx.send(r.map_err(|e| e.to_string()));
+    });
+    let served = (0..600).any(|_| {
+        if let Ok(r) = rx.try_recv() {
+            panic!("boot ended instead of serving: {r:?}");
+        }
+        let answered = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok_and(|mut c| {
+            let _ = c.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let mut buf = [0u8; 12];
+            c.read_exact(&mut buf).is_ok() && buf.starts_with(b"HTTP/1.1")
+        });
+        if !answered {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        answered
+    });
+    assert!(served, "boot did not serve within 60s");
+    let tables: Vec<(String,)> = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let url = format!("sqlite:{}", db.display());
+            let lite = rustango::sql::sqlx::SqlitePool::connect(&url).await.unwrap();
+            rustango::sql::sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'sai_near'")
+                .fetch_all(&lite)
+                .await
+                .unwrap()
+        });
+    assert_eq!(tables.len(), 1, "boot serves only once migrated");
+}

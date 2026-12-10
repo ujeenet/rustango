@@ -1163,6 +1163,29 @@ async fn make_refuses_what_the_schema_alias_rule_cannot_serve() {
     make(&dir, &dir, &m, &opts()).unwrap().unwrap();
 }
 
+/// Under tenancy with no rule, make refuses a placed tenant model: every
+/// tenant would share one literal schema. Without tenancy it is that schema.
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn make_under_tenancy_refuses_a_placed_model_without_a_rule() {
+    let _norule = crate::sql::schema_alias::test_rule::LOCK.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let m = placed(Some("data_warehouse"), None, false);
+    let tenancy = MakeOptions {
+        tenancy: true,
+        ..opts()
+    };
+    let e = make(&dir, &dir, &m, &tenancy).unwrap_err();
+    assert_eq!(e.code, Code::AliasRule, "{e}");
+    assert!(
+        e.msg.contains("mk_far") && e.msg.contains("[tenancy.schema_aliases]"),
+        "{e}"
+    );
+    assert!(!dir.exists(), "nothing is written");
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+}
+
 /// The 0.95.0 placed fixture replays, through its squash and through the
 /// chain it replaces: `fmt_fact` and `fmt_moved` in `data_warehouse`,
 /// `fmt_gone` dropped.

@@ -1,10 +1,10 @@
 //! Where a managed `schema = "…"` table lives while a migration runs.
 //!
 //! Migration files hold logical names only: a table's `schema` in the
-//! snapshot. The runner resolves them for the database it migrates and
-//! keeps the answer in a task-local while the migration's DDL is written
-//! and run, so `diff::target` and the catalog reads name the physical
-//! database (Postgres: schema).
+//! snapshot. Engine v2 resolves them through one [`Placement`] per
+//! database run. Engine v1 keeps its answer in a task-local while a
+//! migration's DDL is written and run, so `diff::target` and the catalog
+//! reads name the physical database (Postgres: schema).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -39,7 +39,13 @@ impl Placement {
     /// # Errors
     /// A connection on no database; driver errors.
     pub(crate) async fn for_run(pool: &Pool) -> Result<Self, MigrateError> {
-        let names = crate::sql::schema_alias::for_pool(pool);
+        let mut names = crate::sql::schema_alias::for_pool(pool);
+        // No rule: a tenant's placed table would be one literal schema for all.
+        if !crate::sql::schema_alias::schema_aliases_configured()
+            && matches!(pool.role(), Some(crate::sql::PoolRole::Tenant(_)))
+        {
+            names = SchemaNames::refused(crate::sql::schema_alias::Refusal::NeedsRule);
+        }
         if names.is_mapped() && tenant_is_own(pool) {
             return Ok(Self {
                 names,
@@ -295,6 +301,28 @@ fn logical_tables<'a>(snaps: &[&'a SchemaSnapshot]) -> HashMap<&'a str, &'a str>
     out
 }
 
+/// With no rule installed, the refusal for `tables` (name, logical
+/// schema): every tenant would share one literal schema. `None` with a
+/// rule or no table.
+pub(crate) fn needs_rule<'a>(tables: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<String> {
+    if crate::sql::schema_alias::schema_aliases_configured() {
+        return None;
+    }
+    let mut tables: Vec<String> = tables
+        .into_iter()
+        .map(|(t, s)| format!("`{t}` (schema `{s}`)"))
+        .collect();
+    if tables.is_empty() {
+        return None;
+    }
+    tables.sort();
+    Some(format!(
+        "migrations manage {}: {}",
+        tables.join(", "),
+        crate::sql::schema_alias::NEEDS_RULE
+    ))
+}
+
 /// Resolve every aliased table of `snaps` for `pool`.
 ///
 /// # Errors
@@ -306,17 +334,8 @@ pub(crate) fn for_pool(pool: &Pool, snaps: &[&SchemaSnapshot]) -> Result<Places,
     if logical.is_empty() {
         return Ok(Places::default());
     }
-    if !crate::sql::schema_alias::schema_aliases_configured() {
-        let mut tables: Vec<String> = logical
-            .iter()
-            .map(|(t, s)| format!("`{t}` (schema `{s}`)"))
-            .collect();
-        tables.sort();
-        return Err(MigrateError::Validation(format!(
-            "migrations manage {} in another database, which needs \
-             [tenancy.schema_aliases]: configure it, or mark the model `managed = false`",
-            tables.join(", ")
-        )));
+    if let Some(msg) = needs_rule(logical.iter().map(|(t, s)| (*t, *s))) {
+        return Err(MigrateError::Validation(msg));
     }
     let names = crate::sql::schema_alias::for_pool(pool);
     let mut places = resolve(names, &logical)?;

@@ -5306,3 +5306,235 @@ async fn a_placed_table_goes_to_the_tenants_sibling_mysql() {
     )
     .await;
 }
+
+/// Under a separate migrator, the tenant's own login gets rows in the
+/// sibling the run made, and nothing more; on Postgres it reads a shared
+/// schema that exists and writes nothing there.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn a_tenant_login_gets_rows_in_its_sibling<DB: TenantDb>(
+    admin: &str,
+    kind: crate::core::tenant::BackendKind,
+) {
+    use crate::core::tenant::BackendKind;
+    use crate::sql::schema_alias::{test_rule, NoTenant, SchemaAliasRule};
+    let pg = kind == BackendKind::Postgres;
+    let mut r = Scratch::create(admin, "alg").await;
+    let hex = format!("{:012x}", u64::from(std::process::id()) * 1000 + 710);
+    let (own, dw, shared) = (
+        format!("deep_{hex}_web"),
+        format!("deep_{hex}_dw"),
+        format!("al_shared_{hex}"),
+    );
+    let _rule = test_rule::install(
+        SchemaAliasRule::new(
+            r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+            NoTenant::Error,
+            [("warehouse", "{prefix}_dw"), ("lookup", shared.as_str())],
+        )
+        .unwrap(),
+    )
+    .await;
+    let login = format!("rv8t_{}", std::process::id());
+    r.roles.push(login.clone());
+    let a = Pool::connect(admin).await.unwrap();
+    let d = a.dialect();
+    let force = if pg { " WITH (FORCE)" } else { "" };
+    let drop_all = || async {
+        for n in [&own, &dw] {
+            let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(n));
+            raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
+        }
+    };
+    drop_all().await;
+    let sql = format!("CREATE DATABASE {}", d.quote_ident(&own));
+    raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
+    let (scheme_user, rest) = admin.split_once("://").unwrap().1.split_once('@').unwrap();
+    let (mig_user, mig_pw) = scheme_user.split_once(':').unwrap();
+    let host = rest.split_once('/').unwrap().0;
+    let scheme = admin.split_once("://").unwrap().0;
+    let tenant_url = format!("{scheme}://{login}:pw@{host}/{own}");
+    let (base, _) = admin.rsplit_once('/').unwrap();
+    let as_admin = Pool::connect(&format!("{base}/{own}")).await.unwrap();
+    let setup: Vec<String> = if pg {
+        vec![
+            format!("CREATE ROLE {login} LOGIN PASSWORD 'pw'"),
+            format!("REVOKE ALL ON DATABASE {own} FROM PUBLIC"),
+            format!("GRANT CONNECT ON DATABASE {own} TO {login}"),
+            format!("CREATE SCHEMA {shared}"),
+            format!("CREATE TABLE {shared}.lk (id int)"),
+            format!("INSERT INTO {shared}.lk VALUES (1)"),
+        ]
+    } else {
+        vec![format!("CREATE USER '{login}'@'%' IDENTIFIED BY 'pw'")]
+    };
+    for sql in &setup {
+        raw_execute_pool(sql, Vec::new(), &as_admin).await.unwrap();
+    }
+
+    let raw = sqlx::Pool::<DB>::connect(&r.url).await.unwrap();
+    let registry = DB::into_pool(raw.clone());
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let fo = FleetOptions {
+        migrator: Some(MigratorLogin {
+            user: mig_user.to_owned(),
+            password: mig_pw.to_owned(),
+        }),
+        ..FleetOptions::default()
+    };
+    run_fleet(&pools, &dir, &r.url, &fo).await.unwrap();
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = "alg".into();
+        o.display_name = "alg".into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = kind;
+        o.database_url = Some(tenant_url.clone());
+        o.schema_name = None;
+        o.host_pattern = None;
+        o.port = None;
+        o.path_prefix = None;
+    });
+    org.insert(&registry).await.unwrap();
+    put(
+        &dir,
+        "0001_far",
+        &file(
+            "0001_far",
+            &[],
+            "tenant",
+            json!([{"op": "create_table", "v": 2, "table": {"name": "al_far",
+                "scope": "tenant", "schema": "warehouse", "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        ),
+    );
+    let rep = run_fleet(&pools, &dir, &r.url, &fo).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+
+    let tenant = Pool::connect(&tenant_url).await.unwrap();
+    let far = format!("{}.al_far", d.quote_ident(&dw));
+    raw_execute_pool(&format!("INSERT INTO {far} (id) VALUES (1)"), Vec::new(), &tenant)
+        .await
+        .expect("the tenant login writes rows in its sibling");
+    assert_eq!(count(&tenant, &format!("SELECT COUNT(*) FROM {far}")).await, 1);
+    let planted = format!("CREATE TABLE {}.planted (id int)", d.quote_ident(&dw));
+    let e = raw_execute_pool(&planted, Vec::new(), &tenant)
+        .await
+        .expect_err("rows only");
+    assert!(e.to_string().contains("denied"), "{e}");
+    if pg {
+        assert_eq!(count(&tenant, &format!("SELECT COUNT(*) FROM {shared}.lk")).await, 1);
+        let e = raw_execute_pool(&format!("INSERT INTO {shared}.lk VALUES (2)"), Vec::new(), &tenant)
+            .await
+            .expect_err("a shared schema is read-only");
+        assert!(e.to_string().contains("denied"), "{e}");
+    }
+    tenant.close().await;
+    as_admin.close().await;
+    registry.close().await;
+    drop_all().await;
+    a.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_tenant_login_gets_rows_in_its_sibling_postgres() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    a_tenant_login_gets_rows_in_its_sibling::<sqlx::Postgres>(
+        &admin,
+        crate::core::tenant::BackendKind::Postgres,
+    )
+    .await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_tenant_login_gets_rows_in_its_sibling_mysql() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    a_tenant_login_gets_rows_in_its_sibling::<sqlx::MySql>(
+        &admin,
+        crate::core::tenant::BackendKind::MySql,
+    )
+    .await;
+}
+
+/// Under tenancy with no rule a placed tenant table is refused: every
+/// tenant would share one literal schema, here one that exists.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_placed_table_without_a_rule_is_refused_postgres() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    let _norule = crate::sql::schema_alias::test_rule::LOCK.lock().await;
+    let (r, t) = (
+        Scratch::create(&admin, "anr").await,
+        Scratch::create(&admin, "ant").await,
+    );
+    let tenant = Pool::connect(&t.url).await.unwrap();
+    raw_execute_pool("CREATE SCHEMA warehouse", Vec::new(), &tenant)
+        .await
+        .unwrap();
+    let raw = sqlx::PgPool::connect(&r.url).await.unwrap();
+    let registry: Pool = raw.clone().into();
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap();
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = "anr".into();
+        o.display_name = "anr".into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = crate::core::tenant::BackendKind::Postgres;
+        o.database_url = Some(t.url.clone());
+        o.schema_name = None;
+        o.host_pattern = None;
+        o.port = None;
+        o.path_prefix = None;
+    });
+    org.insert(&registry).await.unwrap();
+    put(
+        &dir,
+        "0001_far",
+        &file(
+            "0001_far",
+            &[],
+            "tenant",
+            json!([{"op": "create_table", "v": 2, "table": {"name": "al_far",
+                "scope": "tenant", "schema": "warehouse", "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        ),
+    );
+    // Refused before the run, or as the tenant's failure.
+    let msg = match run_fleet(&pools, &dir, &r.url, &FleetOptions::default()).await {
+        Err(e) => e.to_string(),
+        Ok(rep) => format!(
+            "{:?}",
+            rep.failed().filter_map(|o| o.error.clone()).collect::<Vec<_>>()
+        ),
+    };
+    assert!(msg.contains("[tenancy.schema_aliases]"), "{msg}");
+    assert_eq!(
+        count(
+            &tenant,
+            "SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'warehouse' AND tablename = 'al_far'"
+        )
+        .await,
+        0
+    );
+    tenant.close().await;
+    registry.close().await;
+}

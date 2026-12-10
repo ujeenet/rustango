@@ -345,6 +345,124 @@ async fn a_move_keeps_fks_both_ways(b: Backend) {
     t.close().await;
 }
 
+/// A probe that waits for a reverse data step reads its table where it is
+/// by then: `al_near` moved away in 0003 is home again when 0002's NOT NULL
+/// comes back.
+async fn a_late_rollback_probe_reads_the_table_where_it_is(b: Backend) {
+    let Some(t) = Tenant::new(b, "a_late_rollback_probe_reads_the_table_where_it_is").await else {
+        return;
+    };
+    let dir = t.dir();
+    put(
+        &dir,
+        "0001_near",
+        &[],
+        json!([{"op": "create_table", "v": 1, "table": {"name": "al_near", "scope": "tenant",
+            "fields": [id(), {"column": "m", "ty": "i32", "nullable": false}]}}]),
+    );
+    put(
+        &dir,
+        "0002_relax",
+        &["0001_near"],
+        json!([
+            {"op": "alter_column", "v": 1, "table": "al_near", "column": "m",
+             "changes": {"nullable": {"from": false, "to": true}}},
+            {"op": "data_sql", "v": 1, "id": "clear_m",
+             "tables": {"read": ["al_near"], "write": ["al_near.m"]},
+             "up": {"any": "UPDATE {{t:al_near}} SET {{c:m}} = NULL WHERE {{c:m}} = 0"},
+             "down": {"any": "UPDATE {{t:al_near}} SET {{c:m}} = 0 WHERE {{c:m}} IS NULL"}}
+        ]),
+    );
+    put(
+        &dir,
+        "0003_away",
+        &["0002_relax"],
+        json!([{"op": "move_table", "v": 2, "table": "al_near", "from": null,
+                "to": "warehouse"}]),
+    );
+    t.run(&Options::default()).await.unwrap();
+    assert_eq!(t.at("al_near").await, (true, false));
+    let near = t.far("al_near").quoted(t.pool.dialect());
+    t.exec(&format!("INSERT INTO {near} (id, m) VALUES (1, NULL)")).await;
+    let back = downgrade(&t.pool, &dir, 2, &Options::default())
+        .await
+        .unwrap();
+    assert_eq!(back.rolled_back, ["0003_away", "0002_relax"]);
+    assert_eq!(t.at("al_near").await, (false, true));
+    let live = read_table(&t.pool, &TableRef::own("al_near"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(live.columns.iter().any(|c| c.name == "m" && !c.nullable), "{live:?}");
+    t.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_late_rollback_probe_reads_the_table_where_it_is_postgres() {
+    a_late_rollback_probe_reads_the_table_where_it_is(Backend::Postgres).await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_late_rollback_probe_reads_the_table_where_it_is_mysql() {
+    a_late_rollback_probe_reads_the_table_where_it_is(Backend::MySql).await;
+}
+
+/// MySQL cannot `RENAME TABLE` a table with triggers into another
+/// database: the move is refused before any statement.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_move_of_a_table_with_triggers_is_refused_mysql() {
+    let Some(t) = Tenant::new(Backend::MySql, "a_move_of_a_table_with_triggers_is_refused").await
+    else {
+        return;
+    };
+    let dir = t.dir();
+    put(&dir, "0001_near", &[], json!([near()]));
+    t.run(&Options::default()).await.unwrap();
+    t.exec("CREATE TRIGGER al_near_tg BEFORE INSERT ON al_near FOR EACH ROW SET NEW.id = NEW.id")
+        .await;
+    put(
+        &dir,
+        "0002_away",
+        &["0001_near"],
+        json!([{"op": "move_table", "v": 2, "table": "al_near", "from": null,
+                "to": "warehouse"}]),
+    );
+    let r = t.run(&Options::default()).await;
+    let msg = format!("{r:?}");
+    assert_eq!(code(r), Code::NameClash);
+    assert!(msg.contains("al_near_tg"), "{msg}");
+    assert_eq!(t.at("al_near").await, (false, true), "nothing moved");
+    t.close().await;
+}
+
+/// Postgres: a type in the sibling holding the table's name blocks its row
+/// type, so the move is refused before any statement.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_type_named_like_the_table_refuses_the_move_postgres() {
+    let Some(t) = Tenant::new(Backend::Postgres, "a_type_named_like_the_table_refuses").await else {
+        return;
+    };
+    let dir = t.dir();
+    put(&dir, "0001_near", &[], json!([near()]));
+    t.run(&Options::default()).await.unwrap();
+    let dw = t.pool.dialect().quote_ident(&t.dw);
+    t.exec(&format!("CREATE TYPE {dw}.al_near AS ENUM ('x')")).await;
+    put(
+        &dir,
+        "0002_away",
+        &["0001_near"],
+        json!([{"op": "move_table", "v": 2, "table": "al_near", "from": null,
+                "to": "warehouse"}]),
+    );
+    assert_eq!(code(t.run(&Options::default()).await), Code::NameClash);
+    assert_eq!(t.at("al_near").await, (false, true), "nothing moved");
+    t.close().await;
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn placed_tables_apply_resume_and_roll_back_postgres() {

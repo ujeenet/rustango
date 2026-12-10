@@ -241,11 +241,22 @@ fn refused(code: Code, at: &str, msg: impl Into<String>) -> RunError {
 
 /// `-- places: …` for a plan: each logical schema the run's chains hold,
 /// with this database's physical name.
+/// Where a rollback probe reads each table.
+type ProbeAt = std::collections::BTreeMap<String, TableRef>;
+
+/// A rollback probe that runs after earlier reverse units: its forward op,
+/// what it checks, and where its tables are by then.
+type Late = (usize, super::preflight::Need, ProbeAt);
+
 fn plan_places(
     project: &Project,
     placement: &Placement,
     opts: &Options,
 ) -> Result<Option<String>, RunError> {
+    // Nothing placed: no header, and no replay per database.
+    if !project.files.iter().any(|f| f.file.places()) {
+        return Ok(None);
+    }
     let states = super::load::replay_with(project, |_, _, _| {})?;
     let logical: Vec<String> = opts
         .chains()
@@ -2865,6 +2876,26 @@ impl Runner<'_> {
                 }
                 _ => None,
             };
+            if let Op::MoveTable { table, .. } = &env.op {
+                let from = place_of(self.place(), &st, table, &at)?;
+                let moves = from != place_of(self.place(), &after, table, &at)?;
+                let triggers = if moves {
+                    super::catalog::triggers_on(self.pool, &from).await?
+                } else {
+                    Vec::new()
+                };
+                if !triggers.is_empty() {
+                    return Err(refused(
+                        Code::NameClash,
+                        &at,
+                        format!(
+                            "`{table}` has triggers ({}), which MySQL cannot move to another \
+                             database: drop them, run again, then create them there",
+                            triggers.join(", ")
+                        ),
+                    ));
+                }
+            }
             if let Some((schema, table, with_table)) = target {
                 if let Some(ts) = after.tables.get(table) {
                     let names = clash_names(self.b, ts, with_table);
@@ -4240,8 +4271,9 @@ impl Runner<'_> {
         }
         let mut plan: Vec<(&Row, Vec<Unit>)> = Vec::new();
         let mut in_effect_ops: Vec<usize> = Vec::new();
-        // Each reverse file, the forward op of each of its ops, its plan entry.
-        let mut downs: Vec<(File, Vec<usize>, usize)> = Vec::new();
+        // Each reverse file, the forward op of each of its ops, its plan
+        // entry, and the state it starts from.
+        let mut downs: Vec<(File, Vec<usize>, usize, State)> = Vec::new();
         for &idx in &chosen {
             let row = hist.rows[idx];
             let at = format!("ledger:{}:{}", row.app, row.id);
@@ -4294,30 +4326,27 @@ impl Runner<'_> {
                 // From here on a reverse unit names the forward op it undoes.
                 u.op = fwd_op;
             }
-            downs.push((down, of, plan.len()));
+            downs.push((down, of, plan.len(), after));
             plan.push((row, units));
             in_effect_ops.push(file.operations.len());
         }
         // Data probes before any statement (7.1 step 6): every hit is a
         // blocker; a probe an earlier reverse data step may fix runs after it.
         let mut hits = Vec::new();
-        let mut late: Vec<Vec<(usize, super::preflight::Need)>> = vec![Vec::new(); plan.len()];
-        let mut probe_at = std::collections::BTreeMap::new();
+        let mut late: Vec<Vec<Late>> = vec![Vec::new(); plan.len()];
         if !downs.is_empty() {
             let now = hist.state_before(hist.len(), &self.ctx())?;
             let ops: Vec<&OpEnvelope> = downs.iter().flat_map(|d| &d.0.operations).collect();
-            let at: Vec<(usize, usize)> = downs
+            // Each op's plan entry, forward op, reverse file and place in it.
+            let at: Vec<(usize, usize, usize, usize)> = downs
                 .iter()
-                .flat_map(|(_, of, p)| of.iter().map(move |&o| (*p, o)))
+                .enumerate()
+                .flat_map(|(d, (_, of, p, _))| {
+                    of.iter().enumerate().map(move |(k, &o)| (*p, o, d, k))
+                })
                 .collect();
             let planned = super::preflight::checkable(&ops, &now);
-            let all: Vec<super::preflight::Need> = planned
-                .now
-                .iter()
-                .chain(planned.later.iter().map(|(_, n)| n))
-                .cloned()
-                .collect();
-            probe_at = super::preflight::places(&all, self.place(), &now)
+            let probe_at = super::preflight::places(&planned.now, self.place(), &now)
                 .map_err(|e| refused(Code::AliasRule, "rollback plan", e.to_string()))?;
             hits = super::preflight::probe(self.pool, &planned.now, &probe_at).await?;
             blockers.extend(
@@ -4327,8 +4356,22 @@ impl Runner<'_> {
                     .map(|why| refused(Code::Blocked, "rollback plan", why)),
             );
             for (i, need) in planned.later {
-                let (p, fwd) = at[i];
-                late[p].push((fwd, need));
+                let (p, fwd, d, k) = at[i];
+                // A late probe reads its tables where they are when it runs:
+                // after the reverse ops before it (a rename, a move).
+                let (down, _, _, after) = &downs[d];
+                let mut st = after.clone();
+                let mut created: Vec<&str> = Vec::new();
+                for (j, env) in down.operations[..k].iter().enumerate() {
+                    let op_at = format!("rollback plan#/operations/{j}");
+                    apply(&mut st, &env.op, &op_at, &self.ctx(), &created)?;
+                    if let Op::CreateTable { table, .. } = &env.op {
+                        created.push(&table.name);
+                    }
+                }
+                let places = super::preflight::places(std::slice::from_ref(&need), self.place(), &st)
+                    .map_err(|e| refused(Code::AliasRule, "rollback plan", e.to_string()))?;
+                late[p].push((fwd, need, places));
             }
         }
         if blockers.len() == 1 && hits.is_empty() {
@@ -4367,8 +4410,7 @@ impl Runner<'_> {
         let mut done = Vec::new();
         // A half-finished rollback finishes first, from its frozen plan.
         for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
-            self.finish_rollback(row, &row.units()?, None, &[], &probe_at)
-                .await?;
+            self.finish_rollback(row, &row.units()?, None, &[]).await?;
             done.push(row.id.clone());
         }
         for (((row, units), ops), late) in plan.into_iter().zip(in_effect_ops).zip(late) {
@@ -4398,23 +4440,21 @@ impl Runner<'_> {
                 started_unit: None,
                 ..row.clone()
             };
-            self.finish_rollback(&mine, &units, Some(0), &late, &probe_at)
-                .await?;
+            self.finish_rollback(&mine, &units, Some(0), &late).await?;
             done.push(row.id.clone());
         }
         Ok(done)
     }
 
     /// Run a rollback's units from `from`, or, for a cut-off one, from where
-    /// its probe says, then drop its row. Each `late` need (forward op, need)
-    /// is probed right before the first reverse unit of that op.
+    /// its probe says, then drop its row. Each `late` need is probed right
+    /// before the first reverse unit of its forward op.
     async fn finish_rollback(
         &mut self,
         row: &Row,
         units: &[Unit],
         from: Option<usize>,
-        late: &[(usize, super::preflight::Need)],
-        probe_at: &std::collections::BTreeMap<String, TableRef>,
+        late: &[Late],
     ) -> Result<(), RunError> {
         let k = (row.app.as_str(), row.id.as_str());
         let at = match from {
@@ -4430,27 +4470,27 @@ impl Runner<'_> {
                 .await?;
         }
         let mut from = self.take_resume(k, at).await?;
-        let mut probes: Vec<(usize, &super::preflight::Need)> = late
+        let mut probes: Vec<(usize, &super::preflight::Need, &ProbeAt)> = late
             .iter()
             // Reverse units run newest op first: an op's units start at the
             // first unit of it or of an older op (none: after the last).
-            .map(|(op, n)| {
+            .map(|(op, n, at)| {
                 (
                     units
                         .iter()
                         .position(|u| u.op <= *op)
                         .unwrap_or(units.len()),
                     n,
+                    at,
                 )
             })
-            .filter(|(p, _)| *p >= from)
+            .filter(|(p, _, _)| *p >= from)
             .collect();
-        probes.sort_by_key(|(p, _)| *p);
-        for (p, need) in probes {
+        probes.sort_by_key(|(p, _, _)| *p);
+        for (p, need, at) in probes {
             self.run_units(k, &units[..p], from).await?;
             from = p;
-            let hits =
-                super::preflight::probe(self.pool, std::slice::from_ref(need), probe_at).await?;
+            let hits = super::preflight::probe(self.pool, std::slice::from_ref(need), at).await?;
             if let Some(h) = hits.first() {
                 return Err(refused(
                     Code::Blocked,

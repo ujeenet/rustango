@@ -110,6 +110,16 @@ async fn a_second_org_cannot_claim_a_name(b: Backend) {
         "{e:?}"
     );
     assert!(claims(&pool).await.iter().all(|c| c.0 != "c"));
+    // The same claims from a concurrent run of the same tenant are fine.
+    claim(
+        &pool,
+        vec![
+            sibling("a", "db:3306", None, "acme_web"),
+            sibling("a", "db:3306", Some("dw"), "acme_dw"),
+        ],
+    )
+    .await
+    .unwrap();
 }
 
 #[cfg(feature = "sqlite")]
