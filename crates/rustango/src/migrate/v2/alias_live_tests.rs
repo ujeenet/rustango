@@ -421,8 +421,14 @@ async fn a_move_of_a_table_with_triggers_is_refused_mysql() {
     let dir = t.dir();
     put(&dir, "0001_near", &[], json!([near()]));
     t.run(&Options::default()).await.unwrap();
-    t.exec("CREATE TRIGGER al_near_tg BEFORE INSERT ON al_near FOR EACH ROW SET NEW.id = NEW.id")
-        .await;
+    // Not in the prepared protocol: a plain query.
+    let Pool::Mysql(my) = &t.pool else {
+        unreachable!("a MySQL tenant")
+    };
+    sqlx::raw_sql("CREATE TRIGGER al_near_tg BEFORE INSERT ON al_near FOR EACH ROW SET NEW.id = NEW.id")
+        .execute(my)
+        .await
+        .unwrap();
     put(
         &dir,
         "0002_away",

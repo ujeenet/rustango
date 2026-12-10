@@ -150,8 +150,11 @@ fn engine_v2_boot_migrates_and_serves_beside_a_placed_model() {
             "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]"#,
     );
     let db = tmp.path().join("db.sqlite");
+    let url = format!("sqlite:{}?mode=rwc", db.display());
+    // The env beats settings: a live run's DATABASE_URL must not leak in.
+    std::env::set_var("DATABASE_URL", &url);
     let mut s = rustango::config::Settings::default();
-    s.database.url = Some(format!("sqlite:{}?mode=rwc", db.display()));
+    s.database.url = Some(url);
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -167,27 +170,29 @@ fn engine_v2_boot_migrates_and_serves_beside_a_placed_model() {
             .block_on(
                 rustango::manage::Cli::new()
                     .with_settings(&s)
+                    .with_health()
                     .bind(format!("127.0.0.1:{port}"))
                     .migrations_dir(dir)
                     .run_with_args(vec!["runserver".into()]),
             );
         let _ = tx.send(r.map_err(|e| e.to_string()));
     });
-    let served = (0..600).any(|_| {
+    // Boot binds first and answers `/ready` 503 until it has migrated.
+    let ready = (0..600).any(|_| {
         if let Ok(r) = rx.try_recv() {
             panic!("boot ended instead of serving: {r:?}");
         }
-        let answered = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok_and(|mut c| {
-            let _ = c.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let ok = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok_and(|mut c| {
+            let _ = c.write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
             let mut buf = [0u8; 12];
-            c.read_exact(&mut buf).is_ok() && buf.starts_with(b"HTTP/1.1")
+            c.read_exact(&mut buf).is_ok() && buf.starts_with(b"HTTP/1.1 200")
         });
-        if !answered {
+        if !ok {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        answered
+        ok
     });
-    assert!(served, "boot did not serve within 60s");
+    assert!(ready, "boot was not ready within 60s");
     let tables: Vec<(String,)> = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
