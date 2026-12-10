@@ -109,8 +109,28 @@ impl Tenant {
     }
 }
 
+/// Drop `names`; MySQL on one connection with FK checks off, as an FK
+/// may cross from either database to the other.
 async fn drop_dbs(admin: &str, names: &[&str]) {
     let a = Pool::connect(admin).await.unwrap();
+    #[cfg(feature = "mysql")]
+    let a = match a {
+        Pool::Mysql(p) => {
+            p.close().await;
+            let one = sqlx::mysql::MySqlPoolOptions::new()
+                .max_connections(1)
+                .connect(admin)
+                .await
+                .unwrap();
+            let one = Pool::Mysql(one);
+            raw_execute_pool("SET FOREIGN_KEY_CHECKS = 0", Vec::new(), &one)
+                .await
+                .unwrap();
+            one
+        }
+        #[allow(unreachable_patterns)]
+        other => other,
+    };
     let d = a.dialect();
     let force = if d.kind() == crate::sql::DialectKind::Postgres {
         " WITH (FORCE)"
@@ -153,6 +173,7 @@ fn far() -> Value {
             {"column": "n", "ty": "i32", "nullable": true},
             {"column": "near_id", "ty": "i64", "nullable": true,
              "fk": {"to": "al_near", "on": "id", "name": "al_far_near_fk"}}]},
+        "checks": [{"name": "al_far_n_pos", "expr": "n > 0"}],
         "indexes": [{"name": "al_far_n_idx", "columns": ["n"]},
                     {"name": "al_far_near_idx", "columns": ["near_id"]}]})
 }
@@ -201,7 +222,7 @@ async fn placed_tables_apply_resume_and_roll_back(b: Backend) {
             {"op": "add_column", "v": 1, "table": "al_far",
              "column": {"column": "m", "ty": "i32", "nullable": true}},
             {"op": "add_index", "v": 1, "table": "al_far", "name": "al_far_m_idx",
-             "columns": ["m"]}
+             "columns": ["m"], "unique": true}
         ]),
     );
     let crash = |c| Options {
@@ -228,10 +249,19 @@ async fn placed_tables_apply_resume_and_roll_back(b: Backend) {
     assert!(live.indexes.iter().any(|i| i.name == "al_far_m_idx"));
     t.no_drift().await;
 
-    let back = downgrade(&t.pool, &dir, 2, &Options::default())
+    // Its rollback puts the unique index back: the row probe reads the sibling.
+    put(
+        &dir,
+        "0003_drop",
+        &["0002_m"],
+        json!([{"op": "drop_index", "v": 1, "table": "al_far", "name": "al_far_m_idx",
+                "was": {"name": "al_far_m_idx", "columns": ["m"], "unique": true}}]),
+    );
+    t.run(&Options::default()).await.unwrap();
+    let back = downgrade(&t.pool, &dir, 3, &Options::default())
         .await
         .unwrap();
-    assert_eq!(back.rolled_back, ["0002_m", "0001_far"]);
+    assert_eq!(back.rolled_back, ["0003_drop", "0002_m", "0001_far"]);
     assert_eq!(t.at("al_far").await, (false, false));
     assert_eq!(t.at("al_near").await, (false, false));
     t.close().await;
@@ -265,11 +295,8 @@ async fn a_move_keeps_fks_both_ways(b: Backend) {
     if pg {
         t.exec("CREATE TABLE al_far_pkey (x int)").await;
     } else {
-        t.exec(
-            "CREATE TABLE al_other (id int PRIMARY KEY, x int, \
-             CONSTRAINT al_far_near_fk FOREIGN KEY (x) REFERENCES al_other (id))",
-        )
-        .await;
+        t.exec("CREATE TABLE al_other (x int, CONSTRAINT al_far_n_pos CHECK (x > 0))")
+            .await;
     }
     put(
         &dir,

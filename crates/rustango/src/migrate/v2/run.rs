@@ -4302,6 +4302,7 @@ impl Runner<'_> {
         // blocker; a probe an earlier reverse data step may fix runs after it.
         let mut hits = Vec::new();
         let mut late: Vec<Vec<(usize, super::preflight::Need)>> = vec![Vec::new(); plan.len()];
+        let mut probe_at = std::collections::BTreeMap::new();
         if !downs.is_empty() {
             let now = hist.state_before(hist.len(), &self.ctx())?;
             let ops: Vec<&OpEnvelope> = downs.iter().flat_map(|d| &d.0.operations).collect();
@@ -4310,7 +4311,15 @@ impl Runner<'_> {
                 .flat_map(|(_, of, p)| of.iter().map(move |&o| (*p, o)))
                 .collect();
             let planned = super::preflight::checkable(&ops, &now);
-            hits = super::preflight::probe(self.pool, &planned.now).await?;
+            let all: Vec<super::preflight::Need> = planned
+                .now
+                .iter()
+                .chain(planned.later.iter().map(|(_, n)| n))
+                .cloned()
+                .collect();
+            probe_at = super::preflight::places(&all, self.place(), &now)
+                .map_err(|e| refused(Code::AliasRule, "rollback plan", e.to_string()))?;
+            hits = super::preflight::probe(self.pool, &planned.now, &probe_at).await?;
             blockers.extend(
                 planned
                     .stuck
@@ -4358,7 +4367,8 @@ impl Runner<'_> {
         let mut done = Vec::new();
         // A half-finished rollback finishes first, from its frozen plan.
         for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
-            self.finish_rollback(row, &row.units()?, None, &[]).await?;
+            self.finish_rollback(row, &row.units()?, None, &[], &probe_at)
+                .await?;
             done.push(row.id.clone());
         }
         for (((row, units), ops), late) in plan.into_iter().zip(in_effect_ops).zip(late) {
@@ -4388,7 +4398,8 @@ impl Runner<'_> {
                 started_unit: None,
                 ..row.clone()
             };
-            self.finish_rollback(&mine, &units, Some(0), &late).await?;
+            self.finish_rollback(&mine, &units, Some(0), &late, &probe_at)
+                .await?;
             done.push(row.id.clone());
         }
         Ok(done)
@@ -4403,6 +4414,7 @@ impl Runner<'_> {
         units: &[Unit],
         from: Option<usize>,
         late: &[(usize, super::preflight::Need)],
+        probe_at: &std::collections::BTreeMap<String, TableRef>,
     ) -> Result<(), RunError> {
         let k = (row.app.as_str(), row.id.as_str());
         let at = match from {
@@ -4437,7 +4449,8 @@ impl Runner<'_> {
         for (p, need) in probes {
             self.run_units(k, &units[..p], from).await?;
             from = p;
-            let hits = super::preflight::probe(self.pool, std::slice::from_ref(need)).await?;
+            let hits =
+                super::preflight::probe(self.pool, std::slice::from_ref(need), probe_at).await?;
             if let Some(h) = hits.first() {
                 return Err(refused(
                     Code::Blocked,

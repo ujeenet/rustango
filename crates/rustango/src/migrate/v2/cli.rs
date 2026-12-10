@@ -254,9 +254,10 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
         ("check", Route::Single(pool)) if rest.iter().any(|a| a == "--drift") => {
             drift(pool, dir, rest, w).await
         }
-        ("apply", Route::Fleet(f)) => f.apply(dir, rest, w).await,
-        ("down", Route::Fleet(f)) => f.down(dir, rest, w).await,
-        ("status", Route::Fleet(f)) => f.status(dir, rest, w).await,
+        // Boxed: the fleet futures are large in debug builds.
+        ("apply", Route::Fleet(f)) => Box::pin(f.apply(dir, rest, w)).await,
+        ("down", Route::Fleet(f)) => Box::pin(f.down(dir, rest, w)).await,
+        ("status", Route::Fleet(f)) => Box::pin(f.status(dir, rest, w)).await,
         ("check", Route::Fleet(f)) if rest.iter().any(|a| a == "--drift") => {
             f.drift(dir, rest, w).await
         }

@@ -563,7 +563,7 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
             },
         }
     };
-    match lock.unless_stopped(wait).await {
+    match lock.unless_stopped(Box::pin(wait)).await {
         Some(r) => r?,
         None => Err(stopped()),
     }
@@ -826,7 +826,7 @@ async fn fleet_work<DB: TenantDb>(
     }
     // Every tenant's names claimed before any tenant runs (the claims
     // table is the registry chain's).
-    super::siblings::backfill(pools, &taken).await?;
+    Box::pin(super::siblings::backfill(pools, &taken)).await?;
     let registry_applied = run::applied_ids(registry, &reg)
         .await
         .map_err(migrate_err)?;
@@ -1656,14 +1656,21 @@ impl Fleet<'_> {
         let placement = Placement::for_run(pool)
             .await
             .map_err(|e| ("driver", e.to_string()))?;
-        super::siblings::prepare(self.registry, &t.org, pool, &placement, self.taken)
-            .await
-            .map_err(|e| match e {
-                TenancyError::SchemaAlias(_) => {
-                    (crate::migrate::v2::Code::AliasRule.as_str(), e.to_string())
-                }
-                e => ("driver", e.to_string()),
-            })?;
+        // Boxed: the fleet future is large in debug builds.
+        Box::pin(super::siblings::prepare(
+            self.registry,
+            &t.org,
+            pool,
+            &placement,
+            self.taken,
+        ))
+        .await
+        .map_err(|e| match e {
+            TenancyError::SchemaAlias(_) => {
+                (crate::migrate::v2::Code::AliasRule.as_str(), e.to_string())
+            }
+            e => ("driver", e.to_string()),
+        })?;
         Ok(placement)
     }
 

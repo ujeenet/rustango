@@ -1530,7 +1530,7 @@ impl Render<'_> {
             .iter()
             .filter(|i| !skipped(i, self.b) && !i.constraint)
         {
-            sql.push(create_index(d, &t.name, ix, false));
+            sql.push(create_index(d, &q(d, &t.name), ix, false));
         }
         vec![Unit {
             op: 0,
