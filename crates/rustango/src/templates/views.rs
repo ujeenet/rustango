@@ -114,7 +114,7 @@ fn row_scope(model: &'static ModelSchema, parts: &Parts) -> Vec<WhereExpr> {
     #[cfg(not(feature = "admin"))]
     {
         let _ = parts;
-        crate::orm::soft_delete::visible_scope(model)
+        model.global_scope_exprs(&[])
     }
 }
 

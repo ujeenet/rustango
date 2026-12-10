@@ -5,7 +5,7 @@
 use axum::http::request::Parts;
 
 use super::{Hooks, Verdict};
-use crate::core::{CountQuery, ModelSchema, SelectQuery, WhereExpr};
+use crate::core::{CountQuery, GlobalScope, ModelSchema, SelectQuery, WhereExpr};
 use crate::sql::{ExecError, PoolTx};
 
 pub(crate) use crate::orm::audit::cascade::Cascaded;
@@ -37,7 +37,8 @@ pub(crate) async fn cascade_refusal(
         if denied.contains(&(child.table, how)) {
             return Ok(Some((child.table, how)));
         }
-        let mut scope = child.global_scope_exprs(&[]);
+        // A trashed child still goes with its parent: judge it, don't hide it.
+        let mut scope = child.global_scope_exprs(&[GlobalScope::SOFT_DELETE]);
         scope.extend(hooks.scope_where(child.table, parts));
         if scope.is_empty() && !hooks.judges(child.table, Some(how.perm())) {
             continue;

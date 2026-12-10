@@ -165,7 +165,7 @@ impl Hooks {
         model: &'static crate::core::ModelSchema,
         parts: &Parts,
     ) -> Vec<crate::core::WhereExpr> {
-        let mut all = crate::orm::soft_delete::visible_scope(model);
+        let mut all = model.global_scope_exprs(&[]);
         let scopes = self.scope_filters(model.table, parts);
         all.extend(scopes.into_iter().map(crate::core::WhereExpr::Predicate));
         all
