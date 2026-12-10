@@ -171,21 +171,20 @@ async fn verify_writes(pool: &Pool, url: &str) -> Result<(), ConnectDiagnosis> {
 /// One sibling database (Postgres: schema) `[tenancy.schema_aliases]`
 /// gives a tenant, as its login sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SiblingRight {
+pub(crate) struct SiblingRight {
     /// The physical name.
-    pub name: String,
+    pub(crate) name: String,
     /// It exists already.
-    pub exists: bool,
+    pub(crate) exists: bool,
     /// The login may create it: MySQL `CREATE` globally or on a matching
     /// database pattern; Postgres `CREATE` on the database. `None` when
     /// the server would not say.
-    pub can_create: Option<bool>,
+    pub(crate) can_create: Option<bool>,
 }
 
 impl SiblingRight {
     /// A migration would fail to create it.
-    #[must_use]
-    pub fn blocked(&self) -> bool {
+    pub(crate) fn blocked(&self) -> bool {
         !self.exists && self.can_create == Some(false)
     }
 }
@@ -197,8 +196,8 @@ impl SiblingRight {
 ///
 /// # Errors
 /// The connection, or a catalog read, fails; the rule refuses the
-/// database (no match under `on_no_match = "error"`).
-pub async fn sibling_rights(
+/// database (no match under `no_tenant = "error"`).
+pub(crate) async fn sibling_rights(
     url: &str,
     timeout: Duration,
 ) -> Result<Vec<SiblingRight>, crate::tenancy::TenancyError> {
@@ -225,10 +224,7 @@ pub async fn sibling_rights(
         let own = crate::sql::schema_alias::pool_target_name(&pool);
         let mut out = Vec::new();
         for l in logical {
-            let name = names
-                .physical(l)
-                .map_err(|e| TenancyError::Validation(e.to_string()))?
-                .to_owned();
+            let name = names.physical(l)?.to_owned();
             if own.as_deref() == Some(name.as_str()) {
                 continue;
             }

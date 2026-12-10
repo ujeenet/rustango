@@ -139,8 +139,7 @@ impl<'a> PoolTx<'a> {
 
     /// The physical names for `schema = "…"` on this transaction: its
     /// pool's.
-    #[must_use]
-    pub fn schema_names(&self) -> crate::sql::SchemaNames {
+    pub(crate) fn schema_names(&self) -> crate::sql::SchemaNames {
         crate::sql::schema_alias::for_pool(self.pool.pool())
     }
 

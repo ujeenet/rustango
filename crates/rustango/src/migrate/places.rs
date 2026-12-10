@@ -172,7 +172,7 @@ fn logical_tables<'a>(snaps: &[&'a SchemaSnapshot]) -> HashMap<&'a str, &'a str>
 ///
 /// # Errors
 /// An aliased table with no rule installed, or names the rule refuses
-/// for this database (no match under `on_no_match = "error"`, a logical
+/// for this database (no match under `no_tenant = "error"`, a logical
 /// name the map lacks, SQLite).
 pub(crate) fn for_pool(pool: &Pool, snaps: &[&SchemaSnapshot]) -> Result<Places, MigrateError> {
     let logical = logical_tables(snaps);
@@ -203,9 +203,7 @@ fn resolve(names: SchemaNames, logical: &HashMap<&str, &str>) -> Result<Places, 
     let mut by_table = HashMap::new();
     let mut pairs = BTreeMap::new();
     for (table, schema) in logical {
-        let physical = names
-            .physical(schema)
-            .map_err(|e| MigrateError::Validation(format!("table `{table}`: {e}")))?;
+        let physical = names.physical(schema)?;
         by_table.insert((*table).to_owned(), intern(physical));
         pairs.insert((*schema).to_owned(), intern(physical));
     }
@@ -257,8 +255,7 @@ pub(crate) async fn ensure_siblings(pool: &Pool, places: &Places) -> Result<(), 
     allow(clippy::unused_async)
 )]
 pub(crate) async fn create_sibling(pool: &Pool, name: &str) -> Result<(), MigrateError> {
-    crate::sql::schema_alias::check_identifier(name, "sibling database")
-        .map_err(|e| MigrateError::Validation(e.to_string()))?;
+    crate::sql::schema_alias::check_identifier(name, "sibling database")?;
     let d = pool.dialect();
     match pool {
         #[cfg(feature = "mysql")]
@@ -392,8 +389,7 @@ pub(crate) async fn record(pool: &Pool, places: &Places) -> Result<(), MigrateEr
     for (l, p) in &places.logical {
         // Both are checked identifiers: no quote can reach the literal.
         crate::sql::schema_alias::check_identifier(l, "logical name")
-            .and_then(|()| crate::sql::schema_alias::check_identifier(p, "physical name"))
-            .map_err(|e| MigrateError::Validation(e.to_string()))?;
+            .and_then(|()| crate::sql::schema_alias::check_identifier(p, "physical name"))?;
         let sql = match d.kind() {
             crate::sql::DialectKind::Mysql => format!(
                 "INSERT INTO {RECORD_TABLE} (logical, physical) VALUES ('{l}', '{p}') \

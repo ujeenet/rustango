@@ -195,6 +195,64 @@ Avant qu'une migration n'ajoute un index unique ou une colonne unique à une tab
 
 ---
 
+## Tables dans une autre base de données
+
+Un modèle géré avec `#[rustango(schema = "data_warehouse")]` et une règle
+`[tenancy.schema_aliases]` (voir [Modèles](models.md)) est migré comme
+n'importe quel autre modèle. Le fichier garde le nom **logique**
+(`"schema": "data_warehouse"` sur la table), si bien qu'un seul fichier sert
+chaque tenant ; le runner le résout pour la base qu'il migre.
+
+- **Les bases sœurs sont créées d'abord.** Avant une migration qui touche
+  une table avec alias, le runner exécute `CREATE DATABASE IF NOT EXISTS`
+  avec le jeu de caractères et la collation de la base du tenant
+  (Postgres : `CREATE SCHEMA IF NOT EXISTS`), hors de toute transaction,
+  avec le login qui migre. `create-tenant` vérifie que ce login peut les
+  créer et indique celles qu'il ne peut pas.
+- **Le DDL est qualifié** avec les noms physiques : `CREATE TABLE`,
+  `ALTER`, index, `DROP` et FK dans les deux sens. Sur MySQL, une FK
+  depuis une table sœur nomme sa table parente dans la base du tenant, car
+  MySQL chercherait sinon dans la sœur. Les FK sont ajoutées une fois toutes
+  les tables créées, comme toujours.
+- **Déplacer** une table vers une sœur ou hors d'elle (changer `schema`)
+  est une opération `SetTableSchema` : MySQL `RENAME TABLE`, Postgres
+  `ALTER TABLE … SET SCHEMA`.
+- **Le rollback** (`downgrade`, `migrate <target>`) qualifie son DDL
+  inverse avec les mêmes noms. Il supprime des tables, jamais une base
+  sœur : une sœur vidée reste jusqu'à la purge du tenant.
+- **Les plans montrent les deux noms.** `migrate --dry-run`,
+  `downgrade --plan` (aussi `downgrade --tenant <slug> --plan` sous
+  tenancy) et `sqlmigrate` commencent une migration avec tables à alias par
+  `-- schema aliases: data_warehouse = deep_0123456789ab_dw` (`sqlmigrate`,
+  qui n'a pas de base, montre le nom logique).
+- **Les migrations à moitié exécutées se terminent.** MySQL valide chaque
+  instruction DDL seule, donc une migration sur deux bases peut échouer à
+  mi-chemin. Les instructions validées sont enregistrées dans
+  `rustango_migrate_journal` dans la base du tenant ; relancer `migrate`
+  (ou `create-tenant --resume`) les saute et continue, sans "already
+  exists" et sans exécuter deux fois une étape de données. La table
+  disparaît une fois la migration enregistrée. Seules les migrations qui
+  touchent des tables à alias sont journalisées, et une FK échangée sous
+  `LOCK TABLES` ne l'est pas. Un tel échec est `MigrateError::Resumable`
+  (les autres migrations à moitié exécutées restent `PartiallyApplied`).
+- **Une règle modifiée est détectée.** Chaque base enregistre les noms
+  physiques avec lesquels elle a été migrée dans `rustango_schema_aliases`.
+  Si le motif ou la table de correspondance change, ou si la base est
+  renommée, de sorte qu'un nom diffère, migrate refuse avant de créer quoi
+  que ce soit et nomme les deux. Restaurez la règle, ou déplacez les tables
+  et mettez à jour cette table. Faire tourner l'URL d'un tenant vers la même
+  base ne change rien.
+- **Un tenant migré avant la règle** fonctionne : sa première migration
+  avec alias crée les sœurs et l'enregistrement.
+- **Idempotent** : `create-tenant --resume` et `migrate` sur les tenants
+  peuvent être relancés à tout moment. L'échec d'un tenant n'arrête jamais
+  les autres ; le rapport nomme le tenant et ses bases :
+  `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
+- Sans règle, les migrations refusent un modèle `schema` géré ;
+  marquez-le `managed = false`. `apply_all` (le bootstrap par modèles) le
+  refuse dans tous les cas, tout comme le moteur de migrations v2
+  (`dbmigrate`) : les alias de schéma exigent le moteur v1.
+
 ## Mise à niveau vers 0.51.2
 
 > **Les 0.51.0 et 0.51.1 ont été retirées (yanked)** — la réconciliation qu'elles promettaient ne s'est jamais

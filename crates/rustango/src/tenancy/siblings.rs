@@ -62,7 +62,7 @@ pub(crate) async fn droppable<DB: TenantDb>(
     registry: &crate::sql::Pool,
     org: &Org,
 ) -> Result<Vec<String>, TenancyError> {
-    let Some(rule) = crate::sql::schema_alias_rule() else {
+    let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
         return Ok(Vec::new());
     };
     let Some(own) = tenant_name(pools, org).await? else {
@@ -76,19 +76,21 @@ pub(crate) async fn droppable<DB: TenantDb>(
     if siblings.is_empty() {
         return Ok(siblings);
     }
-    let refuse = |why: String| {
-        Err(TenancyError::Validation(format!(
-            "refusing to drop this tenant's sibling databases — {why}"
-        )))
+    let taken = |name: &str, with: String| {
+        Err(crate::sql::SchemaAliasError::Collision {
+            name: name.to_owned(),
+            with,
+        }
+        .into())
     };
     if let Some(registry_name) = crate::sql::schema_alias::pool_target_name(registry) {
         if siblings.contains(&registry_name) {
-            return refuse(format!("`{registry_name}` is the registry's"));
+            return taken(&registry_name, "the registry".to_owned());
         }
     }
     for s in &siblings {
         if rule.matches(s) {
-            return refuse(format!("`{s}` matches the tenant pattern itself"));
+            return taken(s, "the tenant pattern".to_owned());
         }
     }
     let id = org.id.get().copied();
@@ -97,18 +99,19 @@ pub(crate) async fn droppable<DB: TenantDb>(
         let Ok(Some(name)) = tenant_name(pools, other).await else {
             // Unresolvable: it cannot be ruled out.
             if other.storage_mode == StorageMode::Database {
-                return refuse(format!(
-                    "cannot resolve tenant `{}`'s database to rule out a shared sibling",
+                return Err(TenancyError::Validation(format!(
+                    "refusing to drop this tenant's sibling databases — cannot resolve tenant \
+                     `{}`'s database to rule out a shared sibling",
                     other.slug
-                ));
+                )));
             }
             continue;
         };
         let theirs = rule.resolve(&name);
-        let mut taken: Vec<&str> = theirs.siblings();
-        taken.push(name.as_str());
-        if let Some(s) = siblings.iter().find(|s| taken.contains(&s.as_str())) {
-            return refuse(format!("tenant `{}` uses `{s}` too", other.slug));
+        let mut in_use: Vec<&str> = theirs.siblings();
+        in_use.push(name.as_str());
+        if let Some(s) = siblings.iter().find(|s| in_use.contains(&s.as_str())) {
+            return taken(s, format!("tenant `{}`", other.slug));
         }
     }
     Ok(siblings)
@@ -126,8 +129,7 @@ pub(crate) async fn drop_all(
     }
     let d = pool.dialect();
     for s in siblings {
-        crate::sql::schema_alias::check_identifier(s, "sibling database")
-            .map_err(|e| TenancyError::Validation(e.to_string()))?;
+        crate::sql::schema_alias::check_identifier(s, "sibling database")?;
         let sql = match d.kind() {
             crate::sql::DialectKind::Mysql => {
                 format!("DROP DATABASE IF EXISTS {}", d.quote_ident(s))
@@ -154,8 +156,7 @@ pub(crate) async fn drop_all(
 async fn drop_mysql(pool: &sqlx::MySqlPool, siblings: &[String]) -> Result<(), TenancyError> {
     use sqlx::Connection as _;
     for s in siblings {
-        crate::sql::schema_alias::check_identifier(s, "sibling database")
-            .map_err(|e| TenancyError::Validation(e.to_string()))?;
+        crate::sql::schema_alias::check_identifier(s, "sibling database")?;
     }
     let mut conn = pool.acquire().await?.detach();
     let r = async {

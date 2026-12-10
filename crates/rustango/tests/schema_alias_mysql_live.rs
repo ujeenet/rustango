@@ -90,13 +90,13 @@ const D1: &str = "deep_aaaaaaaaaaaa_dw";
 const D2: &str = "deep_bbbbbbbbbbbb_dw";
 
 fn install(template: &str) {
-    let rule = rustango::sql::SchemaAliasRule::new(
+    let rule = rustango::tenancy::SchemaAliasRule::new(
         r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
-        rustango::sql::OnNoMatch::Error,
+        rustango::tenancy::NoTenant::Error,
         [("warehouse", template)],
     )
     .expect("rule");
-    rustango::sql::install_schema_aliases(Some(rule)).expect("install");
+    rustango::tenancy::install_schema_aliases(Some(rule)).expect("install");
 }
 
 struct Env {
@@ -450,8 +450,8 @@ async fn flow() {
     // --- CRUD through querysets on each tenant's pool
     let p1 = tenant_pool(&pools, "t1").await;
     let p2 = tenant_pool(&pools, "t2").await;
-    assert_eq!(rustango::sql::tenant_schema(&p1, "warehouse").unwrap(), D1);
-    assert_eq!(rustango::sql::tenant_schema(&p2, "warehouse").unwrap(), D2);
+    assert_eq!(rustango::sql::tenant_schema("warehouse", &p1).unwrap(), D1);
+    assert_eq!(rustango::sql::tenant_schema("warehouse", &p2).unwrap(), D2);
     for (pool, who, n) in [(&p1, "one", 3_i64), (&p2, "two", 5)] {
         let mut o = Owner {
             id: Auto::default(),
@@ -589,11 +589,11 @@ async fn flow() {
     let pool_for_job = p2.clone();
     let (helper, raw_label) = tokio::spawn(ctx.install(async move {
         let helper =
-            rustango::sql::tenant_schema(&rustango::sql::CurrentTask, "warehouse").unwrap();
+            rustango::sql::tenant_schema("warehouse", &rustango::sql::CurrentTask).unwrap();
         // A pooled connection: names come from its database.
         let mut conn = pool_for_job.acquire().await.unwrap();
         let facts = Fact::objects().fetch_on(&mut conn).await.unwrap();
-        let on = rustango::sql::tenant_schema_on(&mut conn, "warehouse")
+        let on = rustango::sql::tenant_schema_on("warehouse", &mut conn)
             .await
             .unwrap();
         assert_eq!(on, D2);

@@ -423,39 +423,55 @@ pub struct TenancySettings {
 /// ```toml
 /// [tenancy.schema_aliases]
 /// pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
-/// on_no_match = "error"
+/// no_tenant = "error"
 /// [tenancy.schema_aliases.map]
 /// data_warehouse = "{prefix}_dw"
 /// ```
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct SchemaAliasSettings {
     /// A regex with named captures, matched against the whole name.
     pub pattern: String,
-    /// What a database the pattern does not match gets: `"error"` (the
-    /// default; aliased queries fail) or `"logical"` (the logical names).
-    pub on_no_match: Option<String>,
+    /// What aliased queries get with no tenant: `"error"` (the default;
+    /// they fail) or `"logical"` (the logical names).
+    pub no_tenant: crate::sql::schema_alias::NoTenant,
     /// Logical name to template; `{capture}` is replaced.
     pub map: std::collections::BTreeMap<String, String>,
 }
 
-#[cfg(feature = "tenancy")]
 impl SchemaAliasSettings {
+    /// Settings for `pattern`, with `no_tenant = "error"` and an empty map.
+    #[must_use]
+    pub fn new(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            ..Self::default()
+        }
+    }
+
     /// The checked rule.
-    ///
-    /// # Errors
-    /// A bad pattern, `on_no_match`, template or rendered name.
-    pub fn rule(&self) -> Result<crate::sql::SchemaAliasRule, crate::sql::SchemaAliasError> {
-        let on_no_match = match self.on_no_match.as_deref() {
-            Some(s) => crate::sql::OnNoMatch::parse(s)?,
-            None => crate::sql::OnNoMatch::default(),
-        };
-        crate::sql::SchemaAliasRule::new(&self.pattern, on_no_match, self.map.clone())
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn rule(
+        &self,
+    ) -> Result<crate::sql::schema_alias::SchemaAliasRule, crate::sql::SchemaAliasError> {
+        crate::sql::schema_alias::SchemaAliasRule::new(
+            &self.pattern,
+            self.no_tenant,
+            self.map.clone(),
+        )
     }
 }
 
+with_setters!(SchemaAliasSettings {
+    with_pattern => pattern: String,
+    with_no_tenant => no_tenant: crate::sql::schema_alias::NoTenant,
+    with_map => map: std::collections::BTreeMap<String, String>,
+});
+
 with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
+    with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
 });
 
 /// Which cache backend to build. User-wired: the framework builds no

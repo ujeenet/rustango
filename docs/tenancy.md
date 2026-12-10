@@ -364,7 +364,7 @@ tenant database `deep_0123456789ab_web` reads `deep_0123456789ab_dw`. Every
 query through a tenant pool, transaction or connection uses that tenant's
 names; so do `with_tenant`, `for_each_tenant`, jobs and the scheduler, and
 handlers given a bare connection by the `Tenant` extractor (the server opens
-one slot per request for them). The registry gets the `on_no_match` names.
+one slot per request for them). The registry gets the `no_tenant` names.
 Migrations create the siblings and their tables (see
 [migrations](migrations.md#tables-in-another-database)); a purge drops them
 (see [tenant databases](tenant-databases.md#6-purge-a-tenant)). MySQL uses

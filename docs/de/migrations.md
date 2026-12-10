@@ -195,6 +195,66 @@ Bevor eine Migration einer bestehenden Tabelle einen Unique-Index oder eine Uniq
 
 ---
 
+## Tabellen in einer anderen Datenbank
+
+Ein verwaltetes Modell mit `#[rustango(schema = "data_warehouse")]` und einer
+`[tenancy.schema_aliases]`-Regel (siehe [Modelle](models.md)) wird wie jedes
+andere Modell migriert. Die Datei behält den **logischen** Namen
+(`"schema": "data_warehouse"` an der Tabelle), sodass eine Datei jedem
+Tenant dient; der Runner löst ihn für die Datenbank auf, die er migriert.
+
+- **Geschwister-Datenbanken werden zuerst angelegt.** Vor einer Migration,
+  die eine Tabelle mit Alias berührt, führt der Runner
+  `CREATE DATABASE IF NOT EXISTS` mit Zeichensatz und Collation der
+  Tenant-Datenbank aus (Postgres: `CREATE SCHEMA IF NOT EXISTS`), außerhalb
+  jeder Transaktion, mit dem migrierenden Login. `create-tenant` prüft, ob
+  dieser Login sie anlegen darf, und nennt die, die er nicht darf.
+- **DDL wird qualifiziert** mit den physischen Namen: `CREATE TABLE`,
+  `ALTER`, Indizes, `DROP` und FKs in beide Richtungen. Auf MySQL nennt ein
+  FK aus einer Geschwister-Tabelle seine Eltern-Tabelle in der
+  Tenant-Datenbank, da MySQL sonst im Geschwister suchen würde. FKs werden
+  wie immer erst angelegt, wenn alle Tabellen existieren.
+- **Verschieben** einer Tabelle in ein Geschwister oder heraus (Ändern von
+  `schema`) ist eine `SetTableSchema`-Operation: MySQL `RENAME TABLE`,
+  Postgres `ALTER TABLE … SET SCHEMA`.
+- **Rollback** (`downgrade`, `migrate <target>`) qualifiziert seine
+  Umkehr-DDL mit denselben Namen. Er löscht Tabellen, nie eine
+  Geschwister-Datenbank: ein geleertes Geschwister bleibt, bis der Tenant
+  gelöscht wird.
+- **Pläne zeigen beide Namen.** `migrate --dry-run`, `downgrade --plan`
+  (unter Tenancy auch `downgrade --tenant <slug> --plan`) und `sqlmigrate`
+  beginnen eine Migration mit Alias-Tabellen mit
+  `-- schema aliases: data_warehouse = deep_0123456789ab_dw` (`sqlmigrate`,
+  das keine Datenbank hat, zeigt den logischen Namen).
+- **Halb gelaufene Migrationen werden fertig.** MySQL committet jede
+  DDL-Anweisung einzeln, also kann eine Migration über zwei Datenbanken
+  mittendrin scheitern. Die committeten Anweisungen werden in
+  `rustango_migrate_journal` in der Tenant-Datenbank gespeichert; ein
+  erneutes `migrate` (oder `create-tenant --resume`) überspringt sie und
+  macht weiter, ohne "already exists" und ohne einen Datenschritt doppelt.
+  Die Tabelle verschwindet, sobald die Migration aufgezeichnet ist. Nur
+  Migrationen, die Alias-Tabellen berühren, werden protokolliert, und ein
+  unter `LOCK TABLES` getauschter FK nicht. Ein solcher Fehler ist
+  `MigrateError::Resumable` (andere halb gelaufene Migrationen bleiben
+  `PartiallyApplied`).
+- **Eine geänderte Regel wird erkannt.** Jede Datenbank speichert die
+  physischen Namen, mit denen sie migriert wurde, in
+  `rustango_schema_aliases`. Ändern sich Muster oder Map, oder wird die
+  Datenbank umbenannt, sodass ein Name abweicht, verweigert migrate vor
+  jedem Anlegen und nennt beide. Stelle die Regel wieder her, oder
+  verschiebe die Tabellen und aktualisiere diese Tabelle. Eine Rotation der
+  Tenant-URL auf dieselbe Datenbank ändert nichts.
+- **Ein vor der Regel migrierter Tenant** funktioniert: seine erste
+  Alias-Migration legt die Geschwister und den Eintrag an.
+- **Idempotent**: `create-tenant --resume` und `migrate` über Tenants
+  können jederzeit erneut laufen. Ein scheiternder Tenant stoppt die
+  anderen nie; der Bericht nennt den Tenant und seine Datenbanken:
+  `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
+- Ohne Regel verweigern Migrationen ein verwaltetes `schema`-Modell;
+  markiere es mit `managed = false`. `apply_all` (der Modell-Bootstrap)
+  verweigert es in jedem Fall, ebenso Migrations-Engine v2 (`dbmigrate`):
+  Schema-Aliase brauchen Engine v1.
+
 ## Upgrade auf 0.51.2
 
 > **0.51.0 und 0.51.1 wurden zurückgezogen (yanked)** — die Reconciliation, die sie versprachen, feuerte nie

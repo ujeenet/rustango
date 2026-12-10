@@ -66,7 +66,7 @@ pub mod query_counter;
 mod range;
 mod reserved;
 /// Per-tenant physical names for `#[rustango(schema = "…")]`.
-pub mod schema_alias;
+pub(crate) mod schema_alias;
 /// Validated names for tenant database and login DDL.
 pub mod server;
 mod sqlite;
@@ -108,11 +108,9 @@ pub use geometry::{Point, SRID_WGS84};
 pub use hstore::HStore;
 pub use range::Range;
 pub use schema_alias::{
-    compile_with_names, tenant_schema, tenant_schema_on, with_pool_schema_names, with_schema_names,
-    CurrentTask, OnNoMatch, SchemaAliasError, SchemaNames, SchemaSource,
+    compile_with_names, tenant_schema, tenant_schema_on, with_schema_names, CurrentTask,
+    SchemaAliasError, SchemaNames, SchemaSource,
 };
-#[cfg(feature = "tenancy")]
-pub use schema_alias::{install_schema_aliases, schema_alias_rule, SchemaAliasRule};
 pub use server::{
     AdminRight, Collation, DatabaseName, InvalidName, Login, LoginName, LoginPassword,
     ServerAccount,

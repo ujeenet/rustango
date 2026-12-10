@@ -540,7 +540,7 @@ turns a tenant's database name into the physical one:
 ```toml
 [tenancy.schema_aliases]
 pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
-on_no_match = "error"          # or "logical"
+no_tenant = "error"            # or "logical"
 [tenancy.schema_aliases.map]
 data_warehouse = "{prefix}_dw"
 ```
@@ -560,20 +560,21 @@ and connections taken from a tenant pool, `with_tenant` / `for_each_tenant`,
 jobs and the scheduler (the job context carries the tenant). Names are
 resolved once per database name and cached.
 
-- `on_no_match`: a database the pattern does not match (the registry, a
+- `no_tenant`: a database the pattern does not match (the registry, a
   tool's own pool) gets an error on any aliased query with `"error"`, the
   logical name with `"logical"`. Boot refuses a registry whose database
   name matches the pattern.
-- Checked at startup (`Cli::with_settings`, or `install_schema_aliases`
-  in code): the pattern compiles, every `{name}` is a named capture, the
+- Checked at startup (`Cli::with_settings`, or
+  `rustango::tenancy::install_schema_aliases` with a `SchemaAliasRule` in code): the pattern compiles, every `{name}` is a named capture, the
   templates and logical names are identifiers, and every logical name a
   model uses is in the map. Rendered names are checked per tenant.
 - With no `[tenancy.schema_aliases]` nothing changes: `schema` is the
   literal name.
-- Raw SQL: `rustango::sql::tenant_schema(&pool, "data_warehouse")` gives
+- Raw SQL: `rustango::sql::tenant_schema("data_warehouse", &pool)` gives
   the physical name for a pool, transaction, `PoolConn`, `Tenant`,
-  `TenantScope` or `SchemaNames`; `tenant_schema(&CurrentTask, …)` reads the
-  task's tenant; `tenant_schema_on(&mut conn, …)` asks the connection.
+  `TenantScope` or `SchemaNames`; `tenant_schema(…, &CurrentTask)` reads the
+  task's tenant; `tenant_schema_on(…, &mut conn)` asks the connection.
+  A refusal is a typed `SchemaAliasError`.
 - **Managed tables** need the rule: migrations create, alter and drop
   them in the physical database (see [migrations](migrations.md#tables-in-another-database)).
   Without a rule, a managed model with `schema` is refused when migrations

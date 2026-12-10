@@ -246,7 +246,7 @@ tenant; the runner resolves it for the database it migrates.
   the report names the tenant and its databases:
   `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
 - Without a rule, migrations refuse a managed `schema` model; mark it
-  `managed = false`. `apply_all_pool` (the model-walk bootstrap) refuses
+  `managed = false`. `apply_all` (the model-walk bootstrap) refuses
   it either way, and so does migrations engine v2 (`dbmigrate`): schema
   aliases need engine v1.
 

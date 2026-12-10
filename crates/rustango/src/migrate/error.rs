@@ -28,6 +28,10 @@ pub enum MigrateError {
     /// [`drop_all`]: super::runner::drop_all
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
+    /// A `schema = "…"` name that cannot be given or a sibling that cannot
+    /// be made (`[tenancy.schema_aliases]`).
+    #[error(transparent)]
+    SchemaAlias(#[from] crate::sql::SchemaAliasError),
     /// Another run held the migrate lock longer than
     /// [`with_lock_timeout`](super::with_lock_timeout) allowed.
     #[error("another run held the migrate lock for over {0:?}; nothing was applied")]

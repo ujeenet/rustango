@@ -1,4 +1,4 @@
-//! `#[rustango(schema = "…")]` (#2820): a model on a table outside the
+//! `#[rustango(schema = "…")]`: a model on a table outside the
 //! connection's database is named `<schema>.<table>` wherever the table is
 //! the FROM, JOIN or DML target, and only there. Columns keep the bare
 //! `<table>.<column>` form: a qualified table is still exposed under its

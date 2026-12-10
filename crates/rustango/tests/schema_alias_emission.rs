@@ -7,8 +7,11 @@ use rustango::core::{
     Assignment, BulkInsertQuery, BulkUpdateQuery, Column as _, DeleteQuery, InsertQuery,
     Model as _, SqlValue, UpdateQuery, WhereExpr,
 };
-use rustango::sql::{compile_with_names, Auto, Dialect, ForeignKey, SchemaNames};
+use rustango::sql::{compile_with_names, Auto, CurrentTask, Dialect, ForeignKey, SchemaNames};
 use rustango::Model;
+
+/// Held by every test that reads or installs the process-wide rule.
+static RULE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A managed table in the tenant's `warehouse` sibling.
 #[derive(Model, Debug, Clone)]
@@ -171,11 +174,14 @@ fn a_logical_name_the_names_lack_is_an_error_not_a_guess() {
     }
 }
 
-/// No rule installed (this test binary installs none): the logical name
-/// is the physical one, as before.
+/// No rule installed: the logical name is the physical one, as before.
 #[test]
 fn with_no_rule_the_logical_name_is_used() {
-    assert!(!rustango::sql::schema_alias::schema_aliases_configured());
+    let _rule = RULE_LOCK.blocking_lock();
+    assert_eq!(
+        rustango::sql::tenant_schema("warehouse", &CurrentTask).unwrap(),
+        "warehouse"
+    );
     for (d, q) in dialects() {
         let compiled = Fact::objects().compile().unwrap();
         let sql = d.compile_select(&compiled).unwrap().sql;
@@ -190,56 +196,28 @@ fn with_no_rule_the_logical_name_is_used() {
 fn the_raw_helper_reads_the_same_names() {
     let names = tenant(1);
     assert_eq!(
-        rustango::sql::tenant_schema(&names, "warehouse").unwrap(),
+        rustango::sql::tenant_schema("warehouse", &names).unwrap(),
         "deep_000000000001_dw"
     );
-    assert!(rustango::sql::tenant_schema(&names, "nope").is_err());
-    assert_eq!(
-        rustango::sql::tenant_schema(&SchemaNames::logical(), "warehouse").unwrap(),
-        "warehouse"
-    );
+    assert!(rustango::sql::tenant_schema("nope", &names).is_err());
 }
 
 #[cfg(feature = "tenancy")]
 mod rules {
-    use rustango::sql::{OnNoMatch, SchemaAliasRule};
+    use rustango::tenancy::{NoTenant, SchemaAliasRule};
 
     fn rule(map: &[(&str, &str)]) -> Result<SchemaAliasRule, String> {
         SchemaAliasRule::new(
             r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
-            OnNoMatch::Error,
+            NoTenant::Error,
             map.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
         )
         .map_err(|e| e.to_string())
     }
 
     #[test]
-    fn two_tenants_render_their_own_names() {
-        let r = rule(&[("warehouse", "{prefix}_dw")]).unwrap();
-        let a = r.resolve("deep_aaaaaaaaaaaa_web");
-        let b = r.resolve("deep_bbbbbbbbbbbb_web");
-        assert_eq!(a.physical("warehouse").unwrap(), "deep_aaaaaaaaaaaa_dw");
-        assert_eq!(b.physical("warehouse").unwrap(), "deep_bbbbbbbbbbbb_dw");
-    }
-
-    #[test]
-    fn no_match_follows_on_no_match() {
-        let r = rule(&[("warehouse", "{prefix}_dw")]).unwrap();
-        let refused = r.resolve("registry");
-        assert!(refused.physical("warehouse").is_err());
-        let logical = SchemaAliasRule::new(
-            r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
-            OnNoMatch::Logical,
-            [("warehouse", "{prefix}_dw")],
-        )
-        .unwrap()
-        .resolve("registry");
-        assert_eq!(logical.physical("warehouse").unwrap(), "warehouse");
-    }
-
-    #[test]
     fn a_bad_pattern_is_refused() {
-        let e = SchemaAliasRule::new("^(deep", OnNoMatch::Error, [("w", "x")]).unwrap_err();
+        let e = SchemaAliasRule::new("^(deep", NoTenant::Error, [("w", "x")]).unwrap_err();
         assert!(e.to_string().contains("pattern"), "{e}");
     }
 
@@ -255,23 +233,37 @@ mod rules {
         assert!(e.contains("warehouse"), "{e}");
     }
 
+    #[cfg(feature = "config")]
     #[test]
-    fn on_no_match_takes_only_its_two_words() {
-        assert_eq!(OnNoMatch::parse("logical").unwrap(), OnNoMatch::Logical);
-        assert!(OnNoMatch::parse("guess").is_err());
+    fn no_tenant_takes_only_its_two_words() {
+        use rustango::config::SchemaAliasSettings;
+        let read = |no_tenant: &str| {
+            serde_json::from_value::<SchemaAliasSettings>(serde_json::json!({
+                "pattern": "^x$", "no_tenant": no_tenant
+            }))
+        };
+        assert_eq!(read("logical").unwrap().no_tenant, NoTenant::Logical);
+        assert!(read("guess").is_err());
     }
 
     #[test]
     fn a_model_name_the_map_lacks_is_refused_at_install() {
+        let _rule = super::RULE_LOCK.blocking_lock();
         // `Fact` uses `warehouse`; the map has only `other`.
-        let e = rule(&[("other", "{prefix}_o")])
-            .unwrap()
-            .check_models()
-            .unwrap_err();
+        let e = rustango::tenancy::install_schema_aliases(Some(
+            rule(&[("other", "{prefix}_o")]).unwrap(),
+        ))
+        .unwrap_err();
         assert!(e.to_string().contains("warehouse"), "{e}");
-        rule(&[("warehouse", "{prefix}_dw")])
-            .unwrap()
-            .check_models()
-            .unwrap();
+        assert_eq!(
+            rustango::sql::tenant_schema("warehouse", &super::CurrentTask).unwrap(),
+            "warehouse",
+            "a refused rule installs nothing"
+        );
+        rustango::tenancy::install_schema_aliases(Some(
+            rule(&[("warehouse", "{prefix}_dw")]).unwrap(),
+        ))
+        .unwrap();
+        rustango::tenancy::install_schema_aliases(None).unwrap();
     }
 }

@@ -928,7 +928,7 @@ impl Cli {
         if let Some(aliases) = &s.tenancy.schema_aliases {
             let installed = aliases
                 .rule()
-                .and_then(|rule| crate::sql::install_schema_aliases(Some(rule)));
+                .and_then(|rule| crate::tenancy::install_schema_aliases(Some(rule)));
             if let Err(e) = installed {
                 self.settings_error = Some(crate::config::ConfigError::Shape(
                     <toml::de::Error as serde::de::Error>::custom(e.to_string()),

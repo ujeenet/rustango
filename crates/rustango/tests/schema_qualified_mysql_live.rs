@@ -1,4 +1,4 @@
-//! `#[rustango(schema = "…")]` against a real MySQL server (#2820): a model
+//! `#[rustango(schema = "…")]` against a real MySQL server: a model
 //! on a table in a second database, reached through a pool whose default
 //! database is another one.
 //!
@@ -9,7 +9,7 @@
 //!
 //! Activated by `MYSQL_TEST_URL` (e.g.
 //! `mysql://rustango:rustango@127.0.0.1:3406/rustango_test`). Unset is a
-//! skip; set-but-unreachable panics (#1440). The user needs `CREATE` on
+//! skip; set-but-unreachable panics. The user needs `CREATE` on
 //! `*.*` for the second database, which `docker/mysql-init` and CI grant.
 //!
 //!   docker compose up -d mysql

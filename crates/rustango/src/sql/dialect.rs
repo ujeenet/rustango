@@ -111,8 +111,7 @@ impl<'a> TableTarget<'a> {
     }
 
     /// The schema (MySQL: database) it is in, if named.
-    #[must_use]
-    pub fn schema(&self) -> Option<&'a str> {
+    pub(crate) fn schema(&self) -> Option<&'a str> {
         self.schema
     }
 
