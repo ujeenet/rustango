@@ -1,0 +1,1 @@
+[{"op":0,"kind":"data","sql":["UPDATE `g_child` SET `n` = 0 WHERE {{batch_range}}"],"probe":null,"batch":{"table":"g_child","key":"id","key_ty":"i64","size":100}}]

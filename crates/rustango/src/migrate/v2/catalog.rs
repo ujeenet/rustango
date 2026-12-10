@@ -1219,9 +1219,12 @@ pub(crate) async fn taken_in(
         d.push_placeholder(&mut list, i + 2);
     }
     let sql = match d.kind() {
+        // A table's row type takes its name in `pg_type` too.
         DialectKind::Postgres => format!(
             "SELECT c.relname::text FROM pg_class c WHERE c.relnamespace = to_regnamespace($1) \
-             AND c.relname IN ({list}) ORDER BY 1"
+             AND c.relname IN ({list}) \
+             UNION SELECT t.typname::text FROM pg_type t \
+             WHERE t.typnamespace = to_regnamespace($1) AND t.typname IN ({list}) ORDER BY 1"
         ),
         DialectKind::Mysql => {
             // Two IN lists: the names bind twice, in text order.
@@ -1238,6 +1241,28 @@ pub(crate) async fn taken_in(
         }
         _ => return Ok(Vec::new()),
     };
+    let rows: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
+/// MySQL: the triggers on `at`, which `RENAME TABLE` cannot take into
+/// another database. Empty elsewhere.
+///
+/// # Errors
+/// Driver failures.
+pub(crate) async fn triggers_on(pool: &Pool, at: &TableRef) -> Result<Vec<String>, CatalogError> {
+    if pool.dialect().kind() != DialectKind::Mysql {
+        return Ok(Vec::new());
+    }
+    let (schema, mut binds) = match &at.schema {
+        Some(s) => ("?", vec![SqlValue::from(s.clone())]),
+        None => ("DATABASE()", Vec::new()),
+    };
+    binds.push(SqlValue::from(at.table.clone()));
+    let sql = format!(
+        "SELECT CAST(TRIGGER_NAME AS CHAR) FROM information_schema.TRIGGERS \
+         WHERE EVENT_OBJECT_SCHEMA = {schema} AND EVENT_OBJECT_TABLE = ? ORDER BY 1"
+    );
     let rows: Vec<(String,)> = raw_query_pool(&sql, binds, pool).await?;
     Ok(rows.into_iter().map(|r| r.0).collect())
 }

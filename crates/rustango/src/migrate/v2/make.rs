@@ -196,6 +196,16 @@ pub(crate) fn make(
     if tenancy {
         refuse_registry_fks(models, &at)?;
     }
+    if tenancy {
+        let tenant = models.filtered_to_scope(crate::core::ModelScope::Tenant);
+        let placed = tenant
+            .tables
+            .iter()
+            .filter_map(|t| t.schema.as_deref().map(|s| (t.name.as_str(), s)));
+        if let Some(msg) = crate::migrate::places::needs_rule(placed) {
+            return Err(err(Code::AliasRule, &at, msg));
+        }
+    }
     #[cfg(feature = "tenancy")]
     if let Some(rule) = crate::sql::schema_alias::schema_alias_rule() {
         let tenant = if tenancy {

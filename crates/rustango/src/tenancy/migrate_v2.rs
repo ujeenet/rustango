@@ -81,6 +81,19 @@ impl Target {
     fn as_migrator(&self) -> bool {
         matches!(self.conn, Conn::Migrator { .. })
     }
+
+    /// Rows in the tenant's siblings for its own login, when another login
+    /// migrates: the Postgres role, or on MySQL the `user@'%'` account a
+    /// server create makes (an account of another host is never granted).
+    fn sibling_grant(&self) -> Option<super::siblings::SiblingGrant> {
+        self.role.as_ref().map(|role| super::siblings::SiblingGrant {
+            to: crate::sql::ServerAccount {
+                user: role.clone(),
+                host: None,
+            },
+            rights: crate::sql::server::SiblingRights::Rows,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -798,10 +811,11 @@ async fn fleet_work<DB: TenantDb>(
     let expected = run::registry_after(registry, project, &reg)
         .await
         .map_err(migrate_err)?;
-    let taken = super::siblings::Taken::build(registry).await?;
+    // Planning claims nothing: the taken set is read after the registry chain.
+    let none = super::siblings::Taken::default();
     let planning = Fleet {
         registry,
-        taken: &taken,
+        taken: &none,
         project,
         registry_applied: &expected,
         run_id: &report.run_id,
@@ -825,7 +839,8 @@ async fn fleet_work<DB: TenantDb>(
         return Ok(());
     }
     // Every tenant's names claimed before any tenant runs (the claims
-    // table is the registry chain's).
+    // table is the registry chain's, as are the schemas the taken set reads).
+    let taken = super::siblings::Taken::build(registry).await?;
     Box::pin(super::siblings::backfill(pools, &taken)).await?;
     let registry_applied = run::applied_ids(registry, &reg)
         .await
@@ -1656,6 +1671,7 @@ impl Fleet<'_> {
         let placement = Placement::for_run(pool)
             .await
             .map_err(|e| ("driver", e.to_string()))?;
+        let grant = t.sibling_grant();
         // Boxed: the fleet future is large in debug builds.
         Box::pin(super::siblings::prepare(
             self.registry,
@@ -1663,6 +1679,9 @@ impl Fleet<'_> {
             pool,
             &placement,
             self.taken,
+            super::siblings::Existing::Adopt,
+            grant,
+            &mut super::siblings::Prepared::default(),
         ))
         .await
         .map_err(|e| match e {

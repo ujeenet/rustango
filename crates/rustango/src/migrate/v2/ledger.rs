@@ -54,8 +54,8 @@ impl PartialEq<RowState> for ReadState {
     }
 }
 
-/// Stamped on every row write of a state or plan: an older release that
-/// cannot read the row names it.
+/// Stamped with each plan a row gets: the release that wrote the plan,
+/// which an older release that cannot read it names.
 const ENGINE: &str = env!("CARGO_PKG_VERSION");
 
 /// One ledger row, as the runner reads it.
@@ -147,10 +147,19 @@ impl Row {
 
     /// The refusal for a part of this row only a newer release reads.
     pub(crate) fn newer(&self, what: &str) -> MigrateError {
+        // `engine_version` names the plan's writer, not the state's.
+        let by = if what.starts_with("plan") {
+            format!("was written by rustango {}, which", self.engine_version)
+        } else {
+            format!(
+                "comes from a newer release (its plan was written by rustango {}), which",
+                self.engine_version
+            )
+        };
         MigrateError::Validation(format!(
-            "the ledger's {what} of `{}:{}` was written by rustango {}, which rustango {} cannot \
-             read; upgrade rustango to resume, roll back or prune over this migration",
-            self.app, self.id, self.engine_version, ENGINE,
+            "the ledger's {what} of `{}:{}` {by} rustango {ENGINE} cannot read; upgrade \
+             rustango to resume, roll back or prune over this migration",
+            self.app, self.id,
         ))
     }
 }
@@ -2115,6 +2124,44 @@ mod tests {
         row(&format!("{major}.{minor}.99")).units().unwrap();
         row(super::ENGINE).units().unwrap();
         row("").units().unwrap();
+    }
+
+    /// Plans 0.90.0 froze in the ledger (a MySQL run: every probe kind and
+    /// a batch) still decode, and write back byte for byte.
+    #[test]
+    fn unit_plans_from_0_90_decode_and_round_trip() {
+        use super::super::render::{Expect, Unit};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/formats/v0.90.0/ledger");
+        let mut kinds = std::collections::BTreeSet::new();
+        let mut batched = false;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let units: Vec<Unit> = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(
+                serde_json::to_string(&units).unwrap(),
+                text,
+                "{}",
+                path.display()
+            );
+            batched |= units.iter().any(|u| u.batch.is_some());
+            for e in units.iter().flat_map(|u| u.probe.iter().flatten()) {
+                let v = serde_json::to_value(e).unwrap();
+                kinds.insert(v["expect"].as_str().unwrap().to_owned());
+                // An old probe names no schema: the own database.
+                assert!(v.get("schema").is_none(), "{v}");
+                let _: Expect = serde_json::from_value(v).unwrap();
+            }
+        }
+        assert!(batched, "no batched unit");
+        for k in [
+            "table", "column", "no_column", "index", "no_index", "check", "no_check", "fk",
+            "no_fk", "no_table", "sql", "idempotent",
+        ] {
+            assert!(kinds.contains(k), "no `{k}` probe in {kinds:?}");
+        }
     }
 }
 

@@ -7,6 +7,9 @@
 //! runs into a fresh dir, `--features aliases` then `--features aliases_moved`
 //! (placed models, a move, a drop and a squash), and the `v1` dir from one
 //! run with `--features aliases_v1` (a placed model in engine v1 files).
+//! 0.90.0 and later: `ledger/` comes from a run with `--features ledger`
+//! and `MYSQL_URL` set to an empty scratch database (MySQL probes every
+//! DDL unit, so its plans hold most `expect` kinds).
 #![allow(deprecated)]
 
 use std::collections::HashMap;
@@ -93,8 +96,10 @@ use rustango::migrate::file::{CallbackOp, Migration, Operation};
 async fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("out dir"));
 
-    #[cfg(not(feature = "payloads"))]
+    #[cfg(not(any(feature = "payloads", feature = "ledger")))]
     migrations(&out).await;
+    #[cfg(feature = "ledger")]
+    ledger(&out).await;
     #[cfg(feature = "payloads")]
     payloads(&out);
 }
@@ -123,10 +128,81 @@ async fn migrations(out: &Path) {
     manage(&pool, &v1, &["makemigrations"]).await;
 }
 
+/// The ledger's frozen unit plans after a run on MySQL, one row per file.
+#[cfg(feature = "ledger")]
+async fn ledger(out: &Path) {
+    use serde_json::json;
+    let url = std::env::var("MYSQL_URL").expect("MYSQL_URL: an empty scratch database");
+    let pool = Pool::connect(&url).await.unwrap();
+    let dir = out.join("ledger-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |id: &str, parents: &[&str], ops: serde_json::Value| {
+        json!({"engine": 2, "format": 1, "id": id, "app": "project", "parents": parents,
+               "target": "tenant", "operations": ops})
+    };
+    let name = json!({"column": "name", "ty": "string", "max_length": 50, "nullable": true});
+    let extra = json!({"column": "extra", "ty": "i32", "nullable": true});
+    let fk = json!({"to": "g_parent", "on": "id", "name": "g_child_parent_fk"});
+    let index = json!({"name": "g_child_name_idx", "columns": ["name"]});
+    put(&dir, "0001_tables.json", &file("0001_tables", &[], json!([
+        {"op": "create_table", "v": 1, "table": {"name": "g_parent", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}},
+        {"op": "create_table", "v": 1, "table": {"name": "g_child", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false},
+            {"column": "parent_id", "ty": "i64", "nullable": true},
+            name.clone(),
+            {"column": "n", "ty": "i32", "nullable": true}]}},
+        {"op": "create_table", "v": 1, "table": {"name": "g_gone", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])));
+    put(&dir, "0002_add.json", &file("0002_add", &["0001_tables"], json!([
+        {"op": "add_column", "v": 1, "table": "g_child", "column": extra.clone()},
+        {"op": "add_index", "v": 1, "table": "g_child", "name": "g_child_name_idx",
+         "columns": ["name"]},
+        {"op": "add_index", "v": 1, "table": "g_child", "name": "g_child_parent_idx",
+         "columns": ["parent_id"]},
+        {"op": "add_fk", "v": 1, "table": "g_child", "column": "parent_id", "fk": fk.clone()},
+        {"op": "add_check", "v": 1, "table": "g_child", "name": "g_child_n_ck", "expr": "n >= 0"},
+        {"op": "raw_sql", "v": 1, "id": "raw_sql_probe", "tx": "autocommit",
+         "probe": {"sql": {"any": "SELECT 1 FROM g_parent WHERE id = 0"}},
+         "up": {"any": "INSERT INTO g_parent (id) VALUES (0)"},
+         "down": {"any": "DELETE FROM g_parent WHERE id = 0"}, "state": []},
+        {"op": "raw_sql", "v": 1, "id": "raw_idem", "tx": "autocommit",
+         "probe": {"idempotent": true},
+         "up": {"any": "UPDATE g_parent SET id = id WHERE id = 0"},
+         "down": {"any": "UPDATE g_parent SET id = id WHERE id = 0"}, "state": []}])));
+    put(&dir, "0003_batch.json", &file("0003_batch", &["0002_add"], json!([
+        {"op": "data_sql", "v": 1, "id": "fill_n", "tables": {"read": ["g_child"], "write": ["g_child.n"]},
+         "up": {"any": "UPDATE {{t:g_child}} SET {{c:n}} = 0 WHERE {{batch_range}}"},
+         "batch": {"table": "g_child", "key": "id", "size": 100},
+         "down": {"any": "UPDATE {{t:g_child}} SET {{c:n}} = NULL WHERE {{batch_range}}"}}])));
+    put(&dir, "0004_drop.json", &file("0004_drop", &["0003_batch"], json!([
+        {"op": "drop_check", "v": 1, "table": "g_child", "name": "g_child_n_ck", "was": "n >= 0"},
+        {"op": "drop_fk", "v": 1, "table": "g_child", "column": "parent_id", "was": fk},
+        {"op": "drop_index", "v": 1, "table": "g_child", "name": "g_child_name_idx", "was": index},
+        {"op": "drop_column", "v": 1, "table": "g_child", "column": "extra", "was": extra},
+        {"op": "drop_table", "v": 1, "table": "g_gone", "was": {"name": "g_gone", "scope": "tenant",
+            "pg_pkey": "g_gone_pkey", "columns": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])));
+    manage(&pool, &dir, &["dbmigrate", "apply"]).await;
+    let rows: Vec<(String, String)> = rustango::sql::raw_query_pool(
+        "SELECT CAST(id AS CHAR), CAST(unit_plan AS CHAR) FROM __rustango_migrations_v2 ORDER BY seq",
+        Vec::new(),
+        &pool,
+    )
+    .await
+    .unwrap();
+    let l = out.join("ledger");
+    std::fs::create_dir_all(&l).unwrap();
+    for (id, plan) in rows {
+        std::fs::write(l.join(format!("{id}.unit_plan.json")), plan).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[cfg(all(
     not(feature = "payloads"),
     not(feature = "aliases"),
-    not(feature = "aliases_v1")
+    not(feature = "aliases_v1"),
+    not(feature = "ledger")
 ))]
 async fn migrations(out: &Path) {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();

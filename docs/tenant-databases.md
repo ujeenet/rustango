@@ -261,12 +261,13 @@ in-memory SQLite database has nothing to drop.
 [`[tenancy.schema_aliases]`](models.md#per-tenant-names-tenancyschema_aliases),
 a purge also drops the siblings the rule gives the tenant: MySQL
 `DROP DATABASE IF EXISTS`, Postgres schema mode `DROP SCHEMA … CASCADE`
-(database mode: they go with the database). Only names the rule renders for
-this tenant are dropped, never its own database or the registry's. `check`
-refuses when another tenant renders the same name (as its own database or a
-sibling), when a sibling matches the pattern itself, or when another
-database-mode tenant's URL cannot be read to rule that out; in schema mode
-each sibling schema gets the same checks as the tenant's own. A brought
+(database mode: they go with the database). Only the siblings the tenant
+claimed in `rustango_tenant_siblings` are dropped; a name the rule gives it
+that it has not claimed yet is claimed first. `check` refuses when another
+tenant claimed one of them, when a claim names a shared or registry name,
+or when the rule now gives another name than the one claimed; in schema
+mode each sibling schema gets the same checks as the tenant's own (another
+tenant's schema, objects outside it). The claims go with the tenant row. A brought
 MySQL database is still left in place, but its siblings are dropped through
 the tenant's own login. A recorded MySQL database's siblings are dropped by
 the server's admin. The report lists them in `siblings_dropped`.
@@ -350,13 +351,20 @@ point the saved server at the new host with `edit-db-server`.
   `add-db-server`, `test-db-server` and the console warn, and creating a
   tenant fails when the new login signs in. MariaDB is not affected.
 - Dual passwords need MySQL 8.0.14+; MariaDB rotates without them.
-- With `[tenancy.schema_aliases]` tenant migrations create the sibling
-  databases with the tenant's own login, so it needs `CREATE` on them,
-  for example `GRANT ALL ON `deep\_%`.* TO 'tenant'@'%'`. `create-tenant`
-  with `--database-url` checks this first and names the siblings it may not
-  create (a right held only through a role is not read). A saved server's
-  provisioning does not create siblings or grant on them: its database names
-  use hyphens, which a sibling name may not.
+- With `[tenancy.schema_aliases]` tenant migrations create and migrate the
+  sibling databases with the tenant's own login, so it needs `SELECT`,
+  `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` and
+  `REFERENCES` on each, for example `GRANT ALL ON `deep\_%`.* TO 'tenant'@'%'`.
+  `create-tenant` with `--database-url` checks this first and prints the
+  `GRANT` for each sibling it may not use (a right held only through a role
+  is not read). On a saved server, `create-tenant` claims and creates the
+  siblings with the admin login and grants the new login those rights on
+  each exact name (`_` escaped, so `deep_a_dw` never covers `deepxa_dw`),
+  for the login's own account only. A sibling that exists already is
+  refused. Any create refuses a tenant whose own or sibling name another
+  tenant claimed, before anything is made.
+  A hyphenated slug the rule matches is refused: a sibling name holds
+  only lowercase letters, digits and `_`.
 
 ## Local development with Docker
 

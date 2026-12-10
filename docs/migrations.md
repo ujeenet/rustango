@@ -207,8 +207,8 @@ tenant; the runner resolves it for the database it migrates.
   touches an aliased table, the runner runs `CREATE DATABASE IF NOT EXISTS`
   with the tenant database's charset and collation (Postgres:
   `CREATE SCHEMA IF NOT EXISTS`), outside any transaction, with the
-  migrating login. `create-tenant` checks that login may create them and
-  says which it may not.
+  migrating login. `create-tenant` checks that login may create and
+  migrate them and says which it may not.
 - **DDL is qualified** with the physical names: `CREATE TABLE`, `ALTER`,
   indexes, `DROP`, and FKs both ways. On MySQL an FK from a sibling table
   names its parent in the tenant database, since MySQL would otherwise look
@@ -248,7 +248,9 @@ tenant; the runner resolves it for the database it migrates.
 - Without a rule, migrations refuse a managed `schema` model; mark it
   `managed = false`. `apply_all` (the model-walk bootstrap) refuses
   it either way. Migrations engine v2 (`dbmigrate`) places it like
-  engine v1; SQLite refuses a file that places a table.
+  engine v1 under a rule; without one, a tenancy project's `make` and
+  tenant runs refuse it the same way. SQLite refuses a file that places
+  a table.
 
 ## Upgrading to 0.51.2
 

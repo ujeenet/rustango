@@ -1205,6 +1205,11 @@ impl<'a> At<'a> {
         self.schema
     }
 
+    /// The migration's placed tables, if any.
+    pub(crate) fn placed(self) -> Option<&'a super::places::Placed> {
+        self.placed
+    }
+
     /// The same places with no run schema: a name the backend resolves itself.
     pub(crate) fn placed_only(self) -> Self {
         Self::new(None, self.placed)

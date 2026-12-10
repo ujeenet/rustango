@@ -763,12 +763,16 @@ async fn flow() {
     assert!(!dbs.contains(&D2.to_owned()), "{dbs:?}");
     assert!(dbs.contains(&D1.to_owned()), "{dbs:?}");
 
-    // Nothing was made outside `deep_*` and the registry.
+    // Nothing was made outside `deep_*` and the registry. Other suites make
+    // databases meanwhile: only names this suite could make count.
+    let ours = |d: &str| d.contains("warehouse") || d.contains("deep") || d.starts_with("alias");
     for d in env.databases().await {
-        assert!(
-            d.starts_with("deep_") || d == "alias_registry" || before.contains(&d),
-            "unexpected database {d}"
-        );
+        if ours(&d) && !before.contains(&d) {
+            assert!(
+                d.starts_with("deep_") || d == "alias_registry",
+                "unexpected database {d}"
+            );
+        }
     }
     for t in env.tables("alias_registry").await {
         assert!(

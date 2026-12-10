@@ -279,7 +279,14 @@ async fn prepare_siblings(
     }
     let placement = crate::migrate::places::Placement::for_run(pool).await?;
     Box::pin(super::siblings::prepare(
-        registry, org, pool, &placement, taken,
+        registry,
+        org,
+        pool,
+        &placement,
+        taken,
+        super::siblings::Existing::Adopt,
+        None,
+        &mut super::siblings::Prepared::default(),
     ))
     .await
 }

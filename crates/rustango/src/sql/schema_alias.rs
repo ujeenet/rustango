@@ -233,7 +233,15 @@ pub(crate) enum Refusal {
     /// The rule rendered a bad name for this tenant.
     #[cfg(feature = "tenancy")]
     Rendered(SchemaAliasError),
+    /// A tenant's migration run with no rule installed.
+    NeedsRule,
 }
+
+/// Why a managed table in another database needs a rule: under tenancy,
+/// every tenant would share one literal schema.
+pub(crate) const NEEDS_RULE: &str = "a managed table in another database needs \
+                                     [tenancy.schema_aliases]: configure it, or mark the model \
+                                     `managed = false`";
 
 impl Refusal {
     fn error(&self, logical: &str) -> SchemaAliasError {
@@ -274,6 +282,10 @@ impl Refusal {
             },
             #[cfg(feature = "tenancy")]
             Self::Rendered(e) => e.clone(),
+            Self::NeedsRule => SchemaAliasError::Unsupported {
+                logical,
+                reason: NEEDS_RULE,
+            },
         }
     }
 }
@@ -543,6 +555,7 @@ impl SchemaAliasRule {
 
     /// The names for a tenant whose database (Postgres schema mode: its
     /// schema) is `tenant`.
+    #[cfg(test)]
     pub(crate) fn resolve(&self, tenant: &str) -> SchemaNames {
         self.render(tenant).unwrap_or_else(|| match self.no_tenant {
             NoTenant::Logical => SchemaNames::logical(),
@@ -631,16 +644,19 @@ impl SchemaAliasRule {
             .map(|(l, _)| l.as_str())
     }
 
+    /// The physical names every tenant shares.
+    pub(crate) fn shared(&self) -> impl Iterator<Item = &str> {
+        self.map.values().filter_map(|e| match e {
+            Entry::Shared(name) => Some(name.as_str()),
+            Entry::PerTenant(_) => None,
+        })
+    }
+
     /// Names that are no one tenant's: every shared name, and with
     /// `no_tenant = "logical"` every logical name, which the registry uses.
     pub(crate) fn not_per_tenant(&self) -> impl Iterator<Item = &str> {
         let logical = (self.no_tenant == NoTenant::Logical).then_some(self.map.keys());
-        self.map
-            .values()
-            .filter_map(|e| match e {
-                Entry::Shared(name) => Some(name.as_str()),
-                Entry::PerTenant(_) => None,
-            })
+        self.shared()
             .chain(logical.into_iter().flatten().map(String::as_str))
     }
 
