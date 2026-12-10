@@ -5,9 +5,8 @@
 //! one; here the `Tenant` extractor supplies the request's own.
 
 use axum::response::Html;
-use rustango::tenancy::extractors::Tenant;
 use rustango::sql::FetcherPool as _;
-use rustango::tenancy::DefaultTenantDb;
+use rustango::tenancy::extractors::Tenant;
 
 use super::models::Product;
 
@@ -24,7 +23,7 @@ use super::models::Product;
 /// went unnoticed while it was false: for several commits this app
 /// carried the `cache-redis` feature, ran a Redis container, and cached
 /// nothing at all.
-pub async fn storefront(t: Tenant<DefaultTenantDb>) -> Html<String> {
+pub async fn storefront(t: Tenant<crate::Db>) -> Html<String> {
     let products = Product::objects()
         .filter("active", true)
         .order_by(&[("sku", false)])

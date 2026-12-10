@@ -18,8 +18,9 @@
 use std::sync::Arc;
 
 use platform_commerce_saas::commerce::supervisor;
+use platform_commerce_saas::Db;
 use rustango::sql::Pool;
-use rustango::tenancy::{DefaultTenantDb, TenantPools};
+use rustango::tenancy::TenantPools;
 
 #[rustango::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,19 +30,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "missing env var 'DATABASE_URL'. Set it in your shell, or copy '.env.example' to '.env'."
     })?;
 
-    // `TenantPools` needs the typed pool; `DefaultTenantDb` is whichever
+    // `TenantPools` needs the typed pool; `Db` is whichever
     // backend this build selected. A tenancy build's registry dialect is
     // fixed at compile time, which is why the soak ships one SaaS image
     // per dialect.
-    let typed = rustango::sql::sqlx::Pool::<DefaultTenantDb>::connect(&url).await?;
+    let typed = rustango::sql::sqlx::Pool::<Db>::connect(&url).await?;
     let registry = Pool::from(typed.clone());
     // The same sizing the server uses (#1456). Read from the library so
     // the two cannot disagree: a worker tier sized differently from the
     // web tier is how a fleet exhausts a database while every process
     // looks correctly configured on its own.
-    let pools = Arc::new(
-        TenantPools::<DefaultTenantDb>::new(typed).config(supervisor::pool_config_from_env()),
-    );
+    let pools = Arc::new(TenantPools::<Db>::new(typed).config(supervisor::pool_config_from_env()));
 
     let queues = supervisor::boot(&registry, &pools)
         .await

@@ -15,7 +15,10 @@ use std::sync::Arc;
 
 use rustango::auth::passwords as password;
 use rustango::core::tenant::StorageMode;
-use rustango::sql::{sqlx::PgPool, Auto, ForeignKey};
+use rustango::sql::{
+    sqlx::{self, PgPool},
+    Auto, ForeignKey,
+};
 use rustango::tenancy::{
     manage::api::{
         create_operator_if_missing, create_tenant_if_missing, create_user_if_missing,
@@ -30,7 +33,7 @@ pub const TENANT_SLUG: &str = "acme";
 const MIGRATIONS_DIR: &str = "crates/rustango/examples/blog_demo/migrations";
 
 pub async fn run(
-    pools: Arc<TenantPools>,
+    pools: Arc<TenantPools<sqlx::Postgres>>,
     _registry: PgPool,
     registry_url: String,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

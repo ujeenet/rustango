@@ -72,6 +72,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The old paths kept since the 0.80.0 module regroup: the root aliases (`rustango::cors`, `rustango::jwt`, ...), `tenancy::{Org, TenantSlug, User, Principal, ...}`, `tenancy::{permissions, principal, request_tenant}`, `admin::object_permissions`, `migrate::manage`, `auth::oauth2::ClientConfig` and `TenantPool::pool()`. UPGRADING lists each new path.
 - The duplicate database-mode stack: `DatabasePools`, `DatabaseTenant`, `DatabaseTenantContext`, `DatabaseTenantRejection`, `DatabasePool` and `DatabaseConn`. `TenantPools` with `url_template` and `TenantContext` do the same.
 - The six `operator_console::router*` constructors, the PG-only `TenantPools::{scoped_pool, pool_for_org}` returning `PgPool` / `TenantPool`, `database_pool_for_org`, `database_acquire`, `registry_inner`, `scoped_pool_dyn`, and `TenantPool` / `NoSchemaPool` / `TenantDb::SchemaPool`.
+- `DefaultTenantDb` and the default `DB` parameter on `Tenant`, `TenantContext`, `TenantPools`, `TenantConn`, `TenantAdminBuilder` and `Builder`: name the backend or take `TenantScope`.
 
 ### Fixed
 

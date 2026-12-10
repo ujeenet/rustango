@@ -30,7 +30,7 @@ use std::time::Duration;
 use rustango::core::tenant::Org;
 use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::tenancy::{DefaultTenantDb, TenantPools};
+use rustango::tenancy::TenantPools;
 
 use super::jobs;
 
@@ -127,7 +127,7 @@ impl QueueMap {
 /// Build and start a queue for one tenant. Idempotent by slug.
 async fn ensure_queue(
     map: &QueueMap,
-    pools: &TenantPools<DefaultTenantDb>,
+    pools: &TenantPools<crate::Db>,
     org: &Org,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if map.contains(&org.slug) {
@@ -195,7 +195,7 @@ pub fn retired_slugs(running: &[String], active: &[String]) -> Vec<String> {
 ///
 /// Drain first, then evict: shutting the queue down lets in-flight jobs
 /// finish on a pool that is still open. The reverse order kills them.
-async fn retire_queue(map: &QueueMap, pools: &TenantPools<DefaultTenantDb>, slug: &str) {
+async fn retire_queue(map: &QueueMap, pools: &TenantPools<crate::Db>, slug: &str) {
     let Some(q) = map.remove(slug) else {
         return;
     };
@@ -211,7 +211,7 @@ async fn retire_queue(map: &QueueMap, pools: &TenantPools<DefaultTenantDb>, slug
 /// Build queues for every currently-active tenant.
 pub async fn boot(
     registry: &Pool,
-    pools: &TenantPools<DefaultTenantDb>,
+    pools: &TenantPools<crate::Db>,
 ) -> Result<Arc<QueueMap>, Box<dyn std::error::Error + Send + Sync>> {
     let map = Arc::new(QueueMap::default());
     let orgs: Vec<Org> = Org::objects()
@@ -240,7 +240,7 @@ pub async fn boot(
 pub fn spawn_refresh(
     map: Arc<QueueMap>,
     registry: Pool,
-    pools: Arc<TenantPools<DefaultTenantDb>>,
+    pools: Arc<TenantPools<crate::Db>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(15));

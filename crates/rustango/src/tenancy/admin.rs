@@ -54,7 +54,7 @@ use tracing::warn;
 
 use super::branding;
 use super::operator_console::flash;
-use super::pools::{DefaultTenantDb, TenantPools};
+use super::pools::TenantPools;
 use super::resolver::OrgResolver;
 use super::tenant_console::{self, TenantSessionPayload};
 use crate::core::tenant::Org;
@@ -70,7 +70,7 @@ use crate::storage::BoxedStorage;
 /// Schema mode is Postgres-only: on another backend
 /// `TenantPools::scoped_pool` rejects a schema-mode tenant, so
 /// that arm is never reached.
-pub struct TenantAdminBuilder<DB: TenantDb = DefaultTenantDb> {
+pub struct TenantAdminBuilder<DB: TenantDb> {
     pools: Arc<TenantPools<DB>>,
     registry_url: String,
     resolver: Arc<dyn OrgResolver>,

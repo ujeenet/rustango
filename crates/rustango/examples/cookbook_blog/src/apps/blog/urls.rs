@@ -13,14 +13,14 @@ use axum::routing::get;
 use axum::Router;
 
 use rustango::forms::{csrf, ModelFormFor};
-use rustango::sql::Auto;
+use rustango::sql::{sqlx::Postgres, Auto};
 use rustango::tenancy::extractors::{SessionUser, Tenant};
 use std::collections::HashMap;
 
 use super::models::Author;
 
 /// Tenant-scoped list.
-async fn list(mut tenant: Tenant) -> Result<Json<Vec<AuthorOut>>, (StatusCode, String)> {
+async fn list(mut tenant: Tenant<Postgres>) -> Result<Json<Vec<AuthorOut>>, (StatusCode, String)> {
     let rows: Vec<Author> = Author::objects()
         .order_by(&[("id", false)])
         .fetch_on(tenant.conn().await.map_err(rustango::server_error)?)
@@ -30,7 +30,7 @@ async fn list(mut tenant: Tenant) -> Result<Json<Vec<AuthorOut>>, (StatusCode, S
 }
 
 async fn retrieve(
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     Path(id): Path<i64>,
 ) -> Result<Json<AuthorOut>, (StatusCode, String)> {
     let row: Vec<Author> = Author::objects()
@@ -157,7 +157,7 @@ async fn show_new_form(SessionUser(user): SessionUser, headers: HeaderMap) -> Re
 async fn submit_new_form(
     SessionUser(user): SessionUser,
     headers: HeaderMap,
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     axum::Form(form): axum::Form<HashMap<String, String>>,
 ) -> Response {
     if user.is_none() {
@@ -191,7 +191,7 @@ async fn submit_new_form(
 async fn show_edit_form(
     SessionUser(user): SessionUser,
     headers: HeaderMap,
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     Path(id): Path<i64>,
 ) -> Result<Response, (StatusCode, String)> {
     if user.is_none() {
@@ -212,7 +212,7 @@ async fn show_edit_form(
 async fn submit_edit_form(
     SessionUser(user): SessionUser,
     headers: HeaderMap,
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     Path(id): Path<i64>,
     axum::Form(form): axum::Form<HashMap<String, String>>,
 ) -> Response {

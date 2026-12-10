@@ -762,7 +762,7 @@ async fn extensions(pool: &PgPool) -> Vec<String> {
 // is the test runner.
 #[allow(dead_code)]
 fn _force_use_arc() {
-    let _: Option<Arc<TenantPools>> = None;
+    let _: Option<Arc<TenantPools<rustango::sql::sqlx::Postgres>>> = None;
 }
 
 /// An extension the target has but another role owns cannot be moved by
@@ -937,7 +937,7 @@ async fn movable_tenant(pool: &PgPool, slug: &str, src_url: &str) {
 }
 
 async fn move_into_schema(
-    pools: &TenantPools,
+    pools: &TenantPools<rustango::sql::sqlx::Postgres>,
     registry_url: &str,
     slug: &str,
     schema: &str,
