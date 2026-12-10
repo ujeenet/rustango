@@ -47,7 +47,6 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("COOKBOOK.md", "b090bc44", "use rustango::core::{Filter, Op, SqlValue, WhereExpr};"),
     ("COOKBOOK.md", "bb85f197", "#[rustango("),
     ("COOKBOOK.md", "bd955c96", "#[derive(Model)]"),
-    ("COOKBOOK.md", "c6640b53", "// Find-or-default in one call. Returns (row, exists: bool) so"),
     ("COOKBOOK.md", "cc7e33a1", "#[derive(Model)]"),
     ("COOKBOOK.md", "d9300ef9", "ensure_seeded(&pool).await?;"),
     ("COOKBOOK.md", "e70be996", "#[rustango(table = \"post\", get_latest_by = \"-created_at\")]"),
@@ -83,7 +82,7 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
 ];
 
 /// The size of [`KNOWN_FAILING`]. It may only go down.
-const KNOWN_FAILING_MAX: usize = 64;
+const KNOWN_FAILING_MAX: usize = 63;
 
 struct Page {
     name: &'static str,
