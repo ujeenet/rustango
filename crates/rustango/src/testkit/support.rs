@@ -202,7 +202,7 @@ pub async fn migrate_framework(pool: &Pool) -> Result<(), MigrateError> {
 /// Anything [`crate::tenancy::migrate_one_tenant`] raises.
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub async fn migrate_schema_tenant(
-    pools: &crate::tenancy::TenantPools,
+    pools: &crate::tenancy::TenantPools<crate::sql::sqlx::Postgres>,
     org: &crate::core::tenant::Org,
     registry_url: &str,
 ) -> Result<(), crate::tenancy::TenancyError> {
@@ -219,7 +219,7 @@ pub async fn migrate_schema_tenant(
 /// As [`migrate_schema_tenant`].
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub async fn migrate_schema(
-    pools: &crate::tenancy::TenantPools,
+    pools: &crate::tenancy::TenantPools<crate::sql::sqlx::Postgres>,
     schema: &str,
     registry_url: &str,
 ) -> Result<(), crate::tenancy::TenancyError> {

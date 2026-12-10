@@ -842,7 +842,10 @@ impl rustango::tenancy::OrgResolver for FixedOrg {
 }
 
 /// Request parts carrying a `TenantContext` that resolves `org`.
-fn tenant_parts(pools: std::sync::Arc<TenantPools>, org: Org) -> axum::http::request::Parts {
+fn tenant_parts(
+    pools: std::sync::Arc<TenantPools<rustango::sql::sqlx::Postgres>>,
+    org: Org,
+) -> axum::http::request::Parts {
     use rustango::auth::signed_cookie::SessionSecret;
     use rustango::tenancy::extractors::TenantContext;
     let ctx = TenantContext::<sqlx::Postgres>::new(

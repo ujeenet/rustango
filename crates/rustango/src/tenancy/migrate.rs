@@ -602,7 +602,7 @@ pub async fn migrate_tenants<DB: TenantDb>(
 #[doc(hidden)]
 #[cfg(feature = "postgres")]
 pub async fn migrate_tenants_pg(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     dir: &Path,
     registry_url: &str,
 ) -> Result<TenantMigrationReport, TenancyError> {
@@ -622,7 +622,7 @@ pub async fn migrate_tenants_pg(
 #[cfg(feature = "postgres")]
 #[doc(hidden)]
 pub async fn migrate_tenants_with_progress(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     dir: &Path,
     registry_url: &str,
     observer: &dyn TenantMigrationObserver,
@@ -632,7 +632,7 @@ pub async fn migrate_tenants_with_progress(
 
 #[cfg(feature = "postgres")]
 async fn migrate_tenants_opts(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     dir: &Path,
     registry_url: &str,
     observer: Option<&dyn TenantMigrationObserver>,
@@ -1118,7 +1118,7 @@ async fn warn_hidden_public_passkeys(registry: &crate::sql::Pool, slug: &str, sc
 
 #[cfg(feature = "postgres")]
 async fn run_for_one_tenant(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     org: &Org,
     project: &ScopedProject,
     chain: &crate::migrate::make::SystemChain,

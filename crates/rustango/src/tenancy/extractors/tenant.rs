@@ -1,8 +1,8 @@
 //! The `Tenant<DB>` extractor: it finds the request's tenant and
 //! gives the handler a connection scoped to it.
 //!
-//! `DB` defaults to Postgres when it is built, else SQLite, then MySQL
-//! (`DefaultTenantDb`), so a plain `Tenant` means `Tenant<DefaultTenantDb>`.
+//! `DB` has no default: name the backend (`Tenant<sqlx::Postgres>`), or take
+//! `TenantScope`, which holds no connection and fits any backend.
 //!
 //! **Schema mode is Postgres-only**, because it relies on
 //! `SET search_path`. `Tenant<sqlx::Postgres>` handles both schema
@@ -20,14 +20,14 @@ use crate::core::tenant::Org;
 use crate::sql::sqlx;
 use crate::tenancy::TenantDb;
 use crate::tenancy::{
-    session::SessionSecret, ChainResolver, DefaultTenantDb, TenancyError, TenantConn, TenantPools,
+    session::SessionSecret, ChainResolver, TenancyError, TenantConn, TenantPools,
 };
 
 /// What the [`Tenant`] extractor reads from request extensions.
 /// [`crate::server::Builder`] builds it once and clones the `Arc`
 /// into every request.
 #[non_exhaustive]
-pub struct TenantContext<DB: TenantDb = DefaultTenantDb> {
+pub struct TenantContext<DB: TenantDb> {
     pub pools: Arc<TenantPools<DB>>,
     pub resolver: ChainResolver,
     /// Key that signs tenant session cookies. Set by
@@ -102,17 +102,17 @@ impl<DB: TenantDb> TenantConnCell<DB> {
 }
 
 /// Finds the request's tenant and gives the handler a connection
-/// scoped to it. `DB` defaults to Postgres when it is built, else SQLite,
-/// then MySQL, so `fn handler(t: Tenant)` means `Tenant<DefaultTenantDb>`.
+/// scoped to it. `DB` has no default: write `Tenant<sqlx::Postgres>` (or
+/// `Sqlite` / `MySql`), or take `TenantScope` to stay backend-free.
 /// Borrow the connection with [`Tenant::conn`] for ORM calls.
 ///
 /// ```ignore
-/// pub async fn my_handler(mut t: Tenant) -> Result<Json<Vec<Post>>, StatusCode> {
+/// pub async fn my_handler(mut t: Tenant<sqlx::Postgres>) -> Result<Json<Vec<Post>>, StatusCode> {
 ///     let posts = Post::objects().fetch_on(t.conn().await?).await?;
 ///     Ok(Json(posts))
 /// }
 /// ```
-pub struct Tenant<DB: TenantDb = DefaultTenantDb> {
+pub struct Tenant<DB: TenantDb> {
     pub org: Org,
     conn: TenantConnCell<DB>,
     /// The tenant's pool, with the backend type erased. It is always

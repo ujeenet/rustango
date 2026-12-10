@@ -85,7 +85,7 @@ fn args_vec(parts: &[&str]) -> Vec<String> {
 }
 
 async fn run(
-    pools: &TenantPools,
+    pools: &TenantPools<rustango::sql::sqlx::Postgres>,
     url: &str,
     dir: &std::path::Path,
     parts: &[&str],

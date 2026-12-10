@@ -1877,9 +1877,10 @@ Jeder Filteraufruf wird per AND mit allen vorhergehenden verknüpft; mische Stri
 In einer Multi-Tenant-App führe jede Abfrage gegen die Verbindung des aktuellen Mandanten aus statt gegen den geteilten Pool. Hol dir eine Per-Request-Verbindung und übergib sie an `fetch_on` (das jeden Datenbank-Executor akzeptiert) statt an `fetch` (das immer `&pool` verwendet).
 
 ```rust
+use rustango::sql::sqlx::Postgres;
 use rustango::tenancy::extractors::Tenant;
 
-async fn handler(mut t: Tenant) -> Result<...> {
+async fn handler(mut t: Tenant<Postgres>) -> Result<...> {
     let conn = t.conn().await?; // &mut PgConnection for this tenant
     let posts = Post::objects().fetch_on(&mut *conn).await?;
     Ok(...)

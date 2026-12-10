@@ -1,10 +1,13 @@
 use axum::{extract::Path, http::StatusCode, response::Json};
 use rustango::http::api_errors::ApiError;
+use rustango::sql::sqlx::Postgres;
 use rustango::tenancy::extractors::Tenant;
 
 use crate::models::{Author, Post};
 
-pub async fn list_articles(mut tenant: Tenant) -> Result<Json<serde_json::Value>, ApiError> {
+pub async fn list_articles(
+    mut tenant: Tenant<Postgres>,
+) -> Result<Json<serde_json::Value>, ApiError> {
     let posts: Vec<Post> = Post::objects()
         .order_by(&[("published_at", true)])
         .fetch_on(tenant.conn().await.map_err(db_error)?)
@@ -30,7 +33,7 @@ pub async fn list_articles(mut tenant: Tenant) -> Result<Json<serde_json::Value>
 }
 
 pub async fn get_article(
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     use rustango::core::Column as _;
@@ -51,7 +54,9 @@ pub async fn get_article(
     })))
 }
 
-pub async fn list_authors(mut tenant: Tenant) -> Result<Json<serde_json::Value>, ApiError> {
+pub async fn list_authors(
+    mut tenant: Tenant<Postgres>,
+) -> Result<Json<serde_json::Value>, ApiError> {
     let authors: Vec<Author> = Author::objects()
         .order_by(&[("name", false)])
         .fetch_on(tenant.conn().await.map_err(db_error)?)

@@ -155,6 +155,16 @@ untouched.
 
 ## Unreleased
 
+- **`DefaultTenantDb` and the default `DB` parameter are gone.** `Tenant`, `TenantContext`, `TenantPools`, `TenantConn`, `TenantAdminBuilder` and `Builder` no longer default to Postgres (else SQLite, else MySQL), so enabling `postgres` in one crate cannot change what `Tenant` means in another. Name the backend, or take the backend-free `TenantScope`:
+  ```rust
+  // before
+  async fn handler(mut t: Tenant) -> .. {}
+  fn pools() -> Arc<TenantPools> { .. }
+  // after
+  async fn handler(mut t: Tenant<sqlx::Postgres>) -> .. {}   // or Sqlite / MySql
+  fn pools() -> Arc<TenantPools<sqlx::Postgres>> { .. }
+  ```
+  `TenantPools::new(pool)`, `TenantContext { .. }` and `Builder::from_env()` still infer the backend. `rustango::tenancy::DefaultTenantDb` is removed: use the backend type. Adding a default back later is additive; removing one after 1.0 would be a major change.
 - **Strict ORM flavour: some parameters became traits.** Code that passes a string keeps building. `order_by` / `reorder` (queryset and aggregate) take `impl IntoOrderBy`: `&[(&str, bool)]`, `&[..; N]`, `&Vec`, `&&[..]`, `&Box<[..]>` and `&Cow<[..]>` of those pairs still work; any other type that only derefs to the slice (`&mut Vec`, `&Rc<[..]>`) needs `.as_slice()` or `&*x`. A window's `order_by` takes `impl IntoWindowOrder`: `&[..]`, `&[..; N]` or `&Vec` of `(&'static str, bool)`; pass anything else as `.as_slice()`. `select_related` takes `impl RelatedField<T>` (`&str`, `String`, `&String`, `Box<str>` or `Cow<str>`); from a generic `impl Into<String>`, pass `x.into()` as a `String`. `set_expr`, `eq_expr` and the other `*_expr`, and `order_by_expr` take `impl IntoModelExpr<M>` instead of `impl Into<Expr>`: `F`, `Expr`, literals, `case()` and window builders still work; wrap your own `Into<Expr>` type in `Expr::from(..)`. The aggregate and window column arguments take `impl ColumnRef`; `group_by` and the queryset `sum` / `avg` / `min` / `max` take `impl ColumnOf` (`&str`, `&String`, `&Box<str>`, `&Cow<str>` or a typed column); `fetch_with_prefetch*` takes `impl ForeignKeyOf<C, P>`.
 - **`ForeignKey` is a struct, not an enum.** Old → new, no alias:
   - `ForeignKey::Unloaded(k)` / `ForeignKey::unloaded(k)` → `ForeignKey::new(k)` (or `k.into()`).

@@ -13,6 +13,14 @@ use rustango::admin::AdminUser;
 use rustango::auth::user::User;
 use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
+
+/// The console's pools type only needs some compiled backend; the registry pool picks the real one.
+#[cfg(feature = "postgres")]
+type AnyBackend = sqlx::Postgres;
+#[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
+type AnyBackend = sqlx::Sqlite;
+#[cfg(all(not(feature = "postgres"), not(feature = "sqlite")))]
+type AnyBackend = sqlx::MySql;
 use rustango::tenancy::member_auth::{decode, logout, mint_cookie};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::TenantDb;
@@ -501,9 +509,9 @@ async fn tenancy(pool: &Pool) -> Tenancy {
     // The console's own registry pool, so a test can break it alone.
     let console_pool = Pool::connect(&url).await.unwrap();
     // Its own registry pool on any backend, as `with_registry` allows.
-    let console_pools = Arc::new(
-        TenantPools::<rustango::tenancy::DefaultTenantDb>::with_registry(console_pool.clone()),
-    );
+    let console_pools = Arc::new(TenantPools::<AnyBackend>::with_registry(
+        console_pool.clone(),
+    ));
     let console = OperatorConsole::new(console_pools, op_secret.clone())
         .brand_storage(Arc::new(rustango::storage::LocalStorage::new(
             dir.path().join("brand"),

@@ -13,6 +13,7 @@ use axum::routing::get;
 use axum::Router;
 
 use rustango::core::Column as _;
+use rustango::sql::sqlx::Postgres;
 use rustango::tenancy::extractors::{SessionUser, Tenant};
 
 use crate::models::AppUser;
@@ -40,7 +41,7 @@ impl From<AppUser> for UserOut {
 
 async fn lookup(
     SessionUser(me): SessionUser,
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     Path(username): Path<String>,
 ) -> Result<Json<UserOut>, (StatusCode, String)> {
     // A user directory is for signed-in tenant users only.

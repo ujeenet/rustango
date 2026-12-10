@@ -255,7 +255,7 @@ pub struct PrewarmReport {
     pub skipped_cap: usize,
 }
 
-pub use crate::sql::tenant_conn::{DefaultTenantDb, TenantConn};
+pub use crate::sql::tenant_conn::TenantConn;
 
 mod sealed {
     pub trait Sealed {}
@@ -607,7 +607,7 @@ pub const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// from the registry pool. `DB` is the tenants' backend; the registry may be
 /// on another ([`Self::with_registry`]). Database-mode methods work on every
 /// backend; schema mode needs Postgres for both and is refused elsewhere.
-pub struct TenantPools<DB: TenantDb = DefaultTenantDb> {
+pub struct TenantPools<DB: TenantDb> {
     /// On any backend: a SQLite or MySQL fleet may keep a Postgres registry.
     registry: crate::sql::Pool,
     config: TenantPoolsConfig,

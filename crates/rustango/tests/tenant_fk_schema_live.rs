@@ -32,12 +32,16 @@ async fn cross_schema_fks(pool: &sqlx::PgPool, schema: &str) -> Vec<String> {
 }
 
 /// Pools on the registry login, for DDL a tenant role may not run.
-fn shared_login(registry: &sqlx::PgPool) -> TenantPools {
+fn shared_login(registry: &sqlx::PgPool) -> TenantPools<rustango::sql::sqlx::Postgres> {
     TenantPools::new(registry.clone())
         .config(rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false))
 }
 
-async fn run(pools: &TenantPools, url: &str, parts: &[&str]) -> Result<(), String> {
+async fn run(
+    pools: &TenantPools<rustango::sql::sqlx::Postgres>,
+    url: &str,
+    parts: &[&str],
+) -> Result<(), String> {
     let mut buf = Vec::new();
     let dir = std::env::temp_dir();
     let args = rustango::testkit::routed_args(parts);
@@ -364,7 +368,12 @@ async fn unmigrated_schema_tenant(
     prefix: &str,
     slug: &str,
     extensions: &[&str],
-) -> Option<(ScratchDb, sqlx::PgPool, TenantPools, Org)> {
+) -> Option<(
+    ScratchDb,
+    sqlx::PgPool,
+    TenantPools<rustango::sql::sqlx::Postgres>,
+    Org,
+)> {
     let admin_url = std::env::var("DATABASE_URL").ok()?;
     let db = ScratchDb::create(&admin_url, prefix).await;
     let url = db.url().to_owned();

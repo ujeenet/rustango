@@ -7,7 +7,7 @@
 //! 1. `.tenant_router(prefix)` replaces `.router(prefix, pool)` —
 //!    the ViewSet resolves the tenant's pool per request instead of
 //!    closing over one.
-//! 2. The hand-written handlers take `Tenant<DefaultTenantDb>` and read
+//! 2. The hand-written handlers take `Tenant<crate::Db>` and read
 //!    `t.pool()` / `t.org.slug` rather than carrying a pool and a fixed
 //!    slug in state.
 //! 3. The ViewSets and hand-written writes need a Bearer token from
@@ -42,7 +42,6 @@ use rustango::sql::UpdaterPool as _;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
 use rustango::tenancy::extractors::{SessionUser, Tenant};
-use rustango::tenancy::DefaultTenantDb;
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
@@ -241,7 +240,7 @@ pub fn payments(auth: &JwtAuth, cache: rustango::cache::BoxedCache) -> Router<Ap
 }
 
 async fn payment(
-    t: Tenant<DefaultTenantDb>,
+    t: Tenant<crate::Db>,
     Extension(user): Extension<AuthenticatedUser>,
     body: Json<serde_json::Value>,
 ) -> Result<axum::response::Response, (StatusCode, String)> {
@@ -251,7 +250,7 @@ async fn payment(
 
 /// 403 unless `user` holds the order change codename on this tenant.
 async fn may_change_orders(
-    t: &Tenant<DefaultTenantDb>,
+    t: &Tenant<crate::Db>,
     user: &AuthenticatedUser,
 ) -> Result<(), (StatusCode, String)> {
     let codename = rustango::auth::permissions::codename_for::<Order>("change");
@@ -278,23 +277,41 @@ fn probe_routes() -> Router<AppState> {
         )
         .route("/_soak/service-token", get(probes::service_token))
         .route("/_soak/whoami", get(whoami))
-        .route("/_soak/webhooks/probe", post(|Json(b): Json<serde_json::Value>| probes::webhook_probe(b)))
+        .route(
+            "/_soak/webhooks/probe",
+            post(|Json(b): Json<serde_json::Value>| probes::webhook_probe(b)),
+        )
         .route(
             "/_soak/hook-sink/{nonce}",
             get(|Path(n): Path<String>| probes::hook_sink_count(n))
                 .post(|Path(n): Path<String>| probes::hook_sink_hit(n)),
         )
-        .route("/_soak/scopes/seed", post(|t: Tenant<DefaultTenantDb>| async move { probes::scopes_seed(t.pool()).await }))
+        .route(
+            "/_soak/scopes/seed",
+            post(|t: Tenant<crate::Db>| async move { probes::scopes_seed(t.pool()).await }),
+        )
         .route("/_soak/scopes/row/{pk}", get(scopes_row))
-        .route("/_soak/scopes/shortcuts", post(|t: Tenant<DefaultTenantDb>| async move { probes::scopes_shortcuts(t.pool()).await }))
-        .route("/_soak/audit/probe", post(|t: Tenant<DefaultTenantDb>| async move { probes::audit_probe(t.pool()).await }))
-        .route("/_soak/dml/bounded", post(|t: Tenant<DefaultTenantDb>| async move { probes::dml_bounded(t.pool()).await }))
-        .route("/_soak/dml/atomic", post(|t: Tenant<DefaultTenantDb>| async move { probes::dml_atomic(t.pool()).await }))
+        .route(
+            "/_soak/scopes/shortcuts",
+            post(|t: Tenant<crate::Db>| async move { probes::scopes_shortcuts(t.pool()).await }),
+        )
+        .route(
+            "/_soak/audit/probe",
+            post(|t: Tenant<crate::Db>| async move { probes::audit_probe(t.pool()).await }),
+        )
+        .route(
+            "/_soak/dml/bounded",
+            post(|t: Tenant<crate::Db>| async move { probes::dml_bounded(t.pool()).await }),
+        )
+        .route(
+            "/_soak/dml/atomic",
+            post(|t: Tenant<crate::Db>| async move { probes::dml_atomic(t.pool()).await }),
+        )
         .route("/_soak/dbcache", post(dbcache))
         .route("/_soak/sso/seed", post(sso_seed))
 }
 
-async fn scopes_row(t: Tenant<DefaultTenantDb>, Path(pk): Path<i64>) -> ProbeResult {
+async fn scopes_row(t: Tenant<crate::Db>, Path(pk): Path<i64>) -> ProbeResult {
     probes::scopes_row(t.pool(), pk).await
 }
 
@@ -306,7 +323,7 @@ async fn dbcache(State(st): State<AppState>, Json(b): Json<serde_json::Value>) -
 
 /// Who the tenant session cookie belongs to, via `SessionUser`, which
 /// must resolve on every backend.
-async fn whoami(t: Tenant<DefaultTenantDb>, user: SessionUser) -> Json<serde_json::Value> {
+async fn whoami(t: Tenant<crate::Db>, user: SessionUser) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "tenant": t.org.slug,
         "user": user.0.map(|u| u.username),
@@ -315,7 +332,7 @@ async fn whoami(t: Tenant<DefaultTenantDb>, user: SessionUser) -> Json<serde_jso
 
 /// SSO providers against the soak's fake IdP, and emails on the three
 /// SSO users `bootstrap.sh` created. Idempotent.
-async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
+async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
     use rustango::auth::sso::SsoProvider;
     use rustango::auth::User;
     use rustango::sql::{Auto, FetcherPool as _};
@@ -585,7 +602,7 @@ fn inventory() -> Router {
 /// honest response.
 async fn confirm_order(
     State(st): State<AppState>,
-    t: Tenant<DefaultTenantDb>,
+    t: Tenant<crate::Db>,
     Extension(user): Extension<AuthenticatedUser>,
     Path(id): Path<i64>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
@@ -633,10 +650,7 @@ async fn confirm_order(
 /// header it sent: the resolver caches negative results for 30s, so
 /// "the tenant I meant" and "the tenant I got" can differ for a minute
 /// after provisioning.
-async fn soak_info(
-    State(st): State<AppState>,
-    t: Tenant<DefaultTenantDb>,
-) -> Json<serde_json::Value> {
+async fn soak_info(State(st): State<AppState>, t: Tenant<crate::Db>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "app": "platform_commerce_saas",
         "tenancy": "multi",
@@ -655,10 +669,7 @@ async fn soak_info(
     }))
 }
 
-async fn soak_jobs(
-    State(st): State<AppState>,
-    t: Tenant<DefaultTenantDb>,
-) -> Json<serde_json::Value> {
+async fn soak_jobs(State(st): State<AppState>, t: Tenant<crate::Db>) -> Json<serde_json::Value> {
     let slug = t.org.slug.clone();
     let pending = match st.queues.get(&slug) {
         Some(q) => Some(q.pending_count().await),

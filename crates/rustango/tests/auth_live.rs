@@ -63,7 +63,7 @@ async fn pool() -> Option<sqlx::PgPool> {
 }
 
 async fn run(
-    pools: &TenantPools,
+    pools: &TenantPools<rustango::sql::sqlx::Postgres>,
     url: &str,
     parts: &[&str],
 ) -> Result<(), rustango::tenancy::TenancyError> {

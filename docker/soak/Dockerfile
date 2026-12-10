@@ -14,9 +14,9 @@
 # features at once and picks the dialect at run time from
 # `DATABASE_URL`'s scheme — so one image covers the tri-dialect matrix.
 #
-# `platform_commerce_saas` cannot. `DefaultTenantDb` resolves to
-# `sqlx::Postgres` whenever the `postgres` feature is on, so a tenancy
-# build's *registry* dialect is fixed at compile time. Hence one SaaS
+# `platform_commerce_saas` cannot. Its tenant extractors name one backend
+# type (`Db` in its `lib.rs`), so a tenancy build's *registry* dialect is
+# fixed at compile time. Hence one SaaS
 # image per dialect, each built with exactly one backend feature.
 #
 # ## Why not the generated Dockerfile

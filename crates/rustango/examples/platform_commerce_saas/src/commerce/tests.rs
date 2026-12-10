@@ -209,14 +209,14 @@ async fn api_app(url: &str, backend: &str) -> axum::Router {
     use rustango::tenancy::auth_routes::{Config, JwtAuth};
     use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::session::SessionSecret;
-    use rustango::tenancy::{ChainResolver, DefaultTenantDb, TenantPools};
+    use rustango::tenancy::{ChainResolver, TenantPools};
 
     let mut org = Org::new("acme");
     org.id = rustango::sql::Auto::Set(1);
     org.display_name = "Acme".into();
     org.backend_kind = backend.parse().expect("a backend kind");
     org.database_url = Some(url.to_owned());
-    let registry = rustango::sql::sqlx::Pool::<DefaultTenantDb>::connect(url)
+    let registry = rustango::sql::sqlx::Pool::<crate::Db>::connect(url)
         .await
         .expect("connect");
     let ctx = std::sync::Arc::new(TenantContext::new(
@@ -325,11 +325,10 @@ async fn order_writes_need_the_change_codename() {
         return;
     };
     let _cleanup = cleanup(&url);
-    let pool: rustango::sql::Pool =
-        rustango::sql::sqlx::Pool::<rustango::tenancy::DefaultTenantDb>::connect(&url)
-            .await
-            .expect("connect")
-            .into();
+    let pool: rustango::sql::Pool = rustango::sql::sqlx::Pool::<crate::Db>::connect(&url)
+        .await
+        .expect("connect")
+        .into();
     let users = rustango::migrate::ddl::create_table_if_not_exists_sql_with_dialect(
         pool.dialect(),
         rustango::auth::User::SCHEMA,
