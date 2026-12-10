@@ -34,6 +34,7 @@ The CHANGELOG carries the full ticket index for each release.
 
 ## Table of contents
 
+- [Strict and relaxed flavours](#strict-and-relaxed-flavours)
 - [Querying](#querying)
 - [Computed values & database functions](#computed-values--database-functions)
 - [Aggregations](#aggregations)
@@ -53,6 +54,29 @@ The CHANGELOG carries the full ticket index for each release.
 - [Performance tips](#performance-tips)
 
 ---
+
+## Strict and relaxed flavours
+
+The ORM has two flavours, and both stay supported.
+
+- **Strict** — typed column constants such as `Post::status`. The compiler checks the field, the value type and the model. Use it in app code; this guide shows it first.
+- **Relaxed** — field names as strings such as `"status"`. They are checked when the queryset compiles (`.compile()` or the first fetch) and fail with `QueryError::UnknownField`. Use it where the field is only known at run time: admin, generic CRUD, filters and sorts from a request.
+
+| Task | Strict (checked at build time) | Relaxed (checked at `.compile()`) |
+|---|---|---|
+| Filter | `.where_(Post::status.eq("draft"))` | `.filter("status", "draft")` |
+| Update | `.set_typed(Post::status.set("archived"))` | `.set("status", "archived")` |
+| Update from columns | `.set_typed(Post::views.set_expr(Post::views.f() + 1))` | `.set_expr("views", F("views") + 1)` |
+| Compare columns | `Post::views.gt_expr(Post::likes.f() * 2)` | `Post::views.gt_expr(F("likes") * 2)` |
+| Order | `.order_by(Post::published_at.desc().nulls_last())` | `.order_by(&[("published_at", true)])` |
+| Order by expression | `.order_by_expr(Post::a.f() + Post::b.f(), true)` | `.order_by_expr(F("a") + F("b"), true)` |
+| Relations | `.select_related(Post::author)`, `fetch_with_prefetch(qs, Post::author, &pool)` | `.select_related("author")`, `fetch_with_prefetch(qs, "author", &pool)` |
+| Aggregates | `sum(Post::views)`, `.group_by(Post::author)`, `.sum::<i64>(Post::views, &pool)` | `sum("views")`, `.group_by("author")`, `.sum::<i64>("views", &pool)` |
+| Windows | `.partition_by(Post::author).order_by(Post::views.desc())` | `.partition_by("author").order_by(&[("views", true)])` |
+
+A strict call takes only its own model's columns: `Post::objects().order_by(Author::name.asc())` and `Post::views.set_expr(Author::id.f())` do not compile, and `select_related` takes only a `ForeignKey` column. `F("col")` names the SQL column and mixes into a strict expression. The model check stops at builders that take a plain `Expr` (`funcs::lower`, `case()`) and at the aggregate and window builders, which check the column but not the model.
+
+Relaxed only: `values(...)`, `values_dict` / `only` / `defer`, `distinct_on`, `"author__name"` lookups across relations, and prefetching a many-to-many or reverse relation by name.
 
 ## Querying
 
@@ -78,7 +102,7 @@ let recent_drafts = Post::objects()
     .where_(Post::status.eq("draft"))
     .where_(Post::author_id.eq(42))
     .where_(Post::deleted_at.is_null())
-    .order_by(&[("created_at", true)])        // true = DESC
+    .order_by(Post::created_at.desc())
     .limit(20)
     .fetch(&pool).await?;
 
@@ -129,14 +153,18 @@ filter takes the enum, not a string: `Post::stage.eq(Stage::Live)`,
 
 ### Sorting results
 
-Sort rows by one or more columns, by an expression, or with explicit control over where NULLs land. Beyond the basic `.order_by(&[("col", desc)])`, you get three extra dimensions:
+Sort rows by one or more columns, by an expression, or with explicit control over where NULLs land. `Post::col.asc()` / `.desc()` give a typed key; `.order_by` takes one, an array of them, or the relaxed `&[("col", desc)]`:
 
 ```rust
 use rustango::core::funcs::lower;
 use rustango::core::{F, NullsOrder};
 
-// 1. Plain field + ASC/DESC (back-compat — implicit NULLS handling
-//    differs between dialects; see the dialect note below).
+// 1. Plain field + ASC/DESC — implicit NULLS handling differs between
+//    dialects; see the dialect note below.
+Post::objects()
+    .order_by([Post::published_at.desc(), Post::id.asc()])
+    .fetch(&pool).await?;
+// Relaxed: the same by name, checked at `.compile()`.
 Post::objects()
     .order_by(&[("published_at", true), ("id", false)])
     .fetch(&pool).await?;
@@ -146,15 +174,22 @@ Post::objects()
 //    emulates with an `<col> IS NULL` pre-sort term so the on-wire
 //    ordering matches PG/SQLite.
 Post::objects()
+    .order_by(Post::score.desc().nulls_last())
+    .fetch(&pool).await?;
+Post::objects()
     .order_by_with_nulls(&[("score", true, NullsOrder::Last)])
     .fetch(&pool).await?;
 
-// 3. Arbitrary Expr in the ORDER BY position — case-insensitive
+// 3. Any expression in the ORDER BY position — case-insensitive
 //    title sort via `LOWER(title)`, computed sort keys via
-//    `case() / when() / value()`, arithmetic via `F("a") + F("b")`.
+//    `case() / when() / value()`, arithmetic over columns.
+Post::objects()
+    .order_by_expr(lower(Post::title.f()), false)
+    .order_by_expr_with_nulls(Post::score.f() + 1_i64, true, NullsOrder::Last)
+    .fetch(&pool).await?;
+// Relaxed: `F("col")` names the column instead.
 Post::objects()
     .order_by_expr(lower(F("title")), false)
-    .order_by_expr_with_nulls(F("score") + 1_i64, true, NullsOrder::Last)
     .fetch(&pool).await?;
 ```
 
@@ -166,13 +201,13 @@ Post::objects()
 | SQLite | NULLS LAST | NULLS FIRST |
 | MySQL | NULLs first (smallest-value semantics) | NULLs last |
 
-Use `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)` to pin the placement; otherwise the database's native default applies. On MySQL the writer emits `<col> IS NULL <asc|desc>` ahead of the actual sort to emulate; the emitted SQL has two ORDER BY terms per pinned column but the semantic matches PG/SQLite.
+Use `.nulls_first()` / `.nulls_last()` on a typed key, or `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)`, to pin the placement; otherwise the database's native default applies. On MySQL the writer emits `<col> IS NULL <asc|desc>` ahead of the actual sort to emulate; the emitted SQL has two ORDER BY terms per pinned column but the semantic matches PG/SQLite.
 
-**Chain composition.** `.order_by(...)`, `.order_by_with_nulls(...)`, and `.order_by_expr(...)` accumulate into one unified list in **registration order**. `.reorder(&[...])` clears every prior order-by call. `.flip_order_by()` inverts every direction AND swaps `NullsOrder::First` ↔ `NullsOrder::Last` so the "NULLs at the same end" semantic survives an inversion (for explicit `First` / `Last`; the dialect-default behavior under `Default` still tracks direction).
+**Chain composition.** `.order_by(...)`, `.order_by_with_nulls(...)`, and `.order_by_expr(...)` accumulate into one unified list in **registration order**. `.reorder(...)` takes the same keys and clears every prior order-by call. `.flip_order_by()` inverts every direction AND swaps `NullsOrder::First` ↔ `NullsOrder::Last` so the "NULLs at the same end" semantic survives an inversion (for explicit `First` / `Last`; the dialect-default behavior under `Default` still tracks direction).
 
 ### Field names and column names
 
-`filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` and a window's `partition_by` / `order_by` take the Rust field name: `author` for `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by` and the window keys also take the column name, as they did before. An unknown name is `QueryError::UnknownField` at `compile()`. `aggregate().order_by` also takes an annotation alias or a joined `alias.col`.
+A typed column (`Post::author`) needs neither name. In the relaxed form, `filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` and a window's `partition_by` / `order_by` take the Rust field name: `author` for `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by` and the window keys also take the column name, as they did before. An unknown name is `QueryError::UnknownField` at `compile()`. `aggregate().order_by` also takes an annotation alias or a joined `alias.col`.
 
 ### Random ordering
 
@@ -539,13 +574,21 @@ Let the database compute things instead of pulling rows into the app, mutating t
 
 ### Atomic increments (no read-modify-write race)
 
-The classic counter bug — fetch a row, bump a field, save — loses updates when two requests run at once. `F("col") + 1` collapses the round-trip into a single `UPDATE`, so the database holds the row lock for you:
+The classic counter bug — fetch a row, bump a field, save — loses updates when two requests run at once. `Post::view_count.f() + 1` collapses the round-trip into a single `UPDATE`, so the database holds the row lock for you. `Column::set_expr` builds the typed assignment and `set_typed` adds it; `Column::set(value)` is the plain-value form:
 
 ```rust
 use rustango::core::F;
 use rustango::sql::UpdaterPool as _;
 
 let post_id: i64 = 42;
+Post::objects()
+    .eq("id", post_id)
+    .update()
+    .set_typed(Post::view_count.set_expr(Post::view_count.f() + 1_i64))
+    .set_typed(Post::status.set("popular"))
+    .execute(&pool).await?;
+
+// Relaxed: the field by name and `F("col")`, checked at `.compile()`.
 Post::objects()
     .eq("id", post_id)
     .update()
@@ -559,24 +602,25 @@ Supported operators: `+ - * / %` plus `& | ^ << >>` (bitwise; XOR on SQLite emit
 
 ### Comparing two columns in a filter
 
-Filter on one column against another, not against a literal — e.g. `Reservation start_date < end_date` to sanity-check a row, or `Inventory available > reserved` to find rows with capacity:
+Filter on one column against another, not against a literal — e.g. `Reservation start_date < end_date` to sanity-check a row, or `Inventory available > reserved` to find rows with capacity. The right side can be a column of the same model, bare or in arithmetic:
 
 ```rust
-use rustango::core::Column as _;
+use rustango::core::{Column as _, F};
 
-// `start_date < end_date` for every selected row.
-let valid = Reservation::objects()
-    .where_(Reservation::start_date.lt_expr(F("end_date")))
+// `views > view_count * 2`; a column of another model does not compile.
+let hot = Post::objects()
+    .where_(Post::views.gt_expr(Post::view_count.f() * 2_i64))
+    .where_(Post::view_count.lt_expr(Post::views))
     .fetch(&pool).await?;
 
-// Combine with literal predicates.
-let oversold = Inventory::objects()
-    .where_(Inventory::available.lt_expr(F("reserved")))
-    .where_(Inventory::active.eq(true))
+// Relaxed: `F("col")` names the right-hand column. Combine with literal predicates.
+let oversold = Post::objects()
+    .where_(Post::views.lt_expr(F("view_count")))
+    .where_(Post::is_active.eq(true))
     .fetch(&pool).await?;
 ```
 
-The `*_expr` family — `eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gte_expr` — mirrors the literal `eq`, `ne`, … methods but takes any `impl Into<Expr>` on the right side: bare column refs (`F("col")`), arithmetic (`F("price") * 2`), or function results (next section).
+The `*_expr` family — `eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gte_expr` — mirrors the literal `eq`, `ne`, … methods but takes an expression on the right side: a column of the same model (`Post::views`, `Post::views.f() * 2`), a column ref by name (`F("col")`, `F("price") * 2`), or a function result (next section).
 
 ### Scalar functions — text, math, NULL handling
 
@@ -897,22 +941,30 @@ let n = Post::objects()
     .where_(Post::status.eq("published"))
     .count(&pool).await?;
 
-// SUM / AVG / MIN / MAX — string column name; each returns Option<U>
-// (None when the filtered result set is empty).
-let total_views = Post::objects().sum::<i64>("view_count", &pool).await?;
-let avg_views = Post::objects().avg::<f64>("view_count", &pool).await?;
+// SUM / AVG / MIN / MAX — a typed column or its field name; each
+// returns Option<U> (None when the filtered result set is empty).
+let total_views = Post::objects().sum::<i64>(Post::view_count, &pool).await?;
+let avg_views = Post::objects().avg::<f64>(Post::view_count, &pool).await?;
 let max_views = Post::objects().max::<i64>("view_count", &pool).await?;
 
-// Annotate + GROUP BY (the GROUP BY is inferred)
+// Annotate + GROUP BY
 use rustango::core::aggregates::{count_all, sum};
 
-// "Posts per author" — `.values()` lists the GROUP BY columns.
-let by_author = Sale::objects()
+// "Views per author" — typed group and aggregate columns.
+let by_author = Post::objects()
+    .aggregate()
+    .group_by(Post::author_id)
+    .annotate("views", sum(Post::view_count).into())
+    .order_by(Post::author_id.asc())
+    .compile()?;
+let rows = rustango::sql::fetch_aggregate_dict(&by_author, &pool).await?;
+// rows: Vec<HashMap<String, SqlValue>> — { author_id: 1, views: 30 }, …
+
+// Relaxed: "posts per author", `.values()` lists the GROUP BY columns.
+let per_author = Sale::objects()
     .values(&["author_id"])
     .annotate("n", count_all().into())
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&by_author, &pool).await?;
-// rows: Vec<HashMap<String, SqlValue>> — { author_id: 1, n: 3 }, …
 ```
 
 ### How GROUP BY is inferred
@@ -997,7 +1049,7 @@ let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
 | `stddev(col)` / `stddev_pop(col)` | `STDDEV_SAMP` / `STDDEV_POP` |
 | `variance(col)` / `variance_pop(col)` | `VAR_SAMP` / `VAR_POP` |
 
-Each returns an `AggregateBuilder` with two chainable modifiers:
+`col` is a typed column (`sum(Post::view_count)`) or the SQL column name (`sum("view_count")`). Each returns an `AggregateBuilder` with two chainable modifiers:
 
 - `.filter(predicate)` — wrap in `FILTER (WHERE predicate)`. The predicate is any `WhereExpr` (typed `.eq()` / `.and()` / raw `WhereExpr::Or(...)`), so it composes the same way as a normal WHERE.
 - `.default(value)` — wrap in `COALESCE(..., value)` so an empty queryset returns the default instead of `NULL`.
@@ -1059,18 +1111,19 @@ let q = Event::objects()
     )
     .compile()?;
 
-// Stable row index per group for "show me row N" pagination.
+// Stable row index per group for "show me row N" pagination, with
+// typed columns throughout.
 let q = Post::objects()
     .aggregate()
-    .group_by("id")
-    .group_by("status")
-    .group_by("created_at")
-    .annotate("_a", max("id").into())
+    .group_by(Post::id)
+    .group_by(Post::status)
+    .group_by(Post::created_at)
+    .annotate("_a", max(Post::id).into())
     .annotate(
         "rn",
         row_number()
-            .partition_by("status")
-            .order_by(&[("created_at", true)])
+            .partition_by(Post::status)
+            .order_by(Post::created_at.desc())
             .into(),
     )
     .compile()?;
@@ -1097,8 +1150,8 @@ let q = Post::objects()
 
 Each returns a `WindowBuilder` with three chainable modifiers:
 
-- `.partition_by("col")` — append a `PARTITION BY` column. Call multiple times for multi-column partitioning.
-- `.order_by(&[("col", desc)])` — append `ORDER BY` columns (`desc = true` → DESC).
+- `.partition_by(Post::col)` or `.partition_by("col")` — append a `PARTITION BY` column. Call multiple times for multi-column partitioning.
+- `.order_by(Post::col.desc())` or `.order_by(&[("col", desc)])` — append `ORDER BY` columns (`desc = true` → DESC). A window has no NULL placement, so `.nulls_last()` keys are refused here at build time.
 - `.frame(WindowFrame::rows(start, end))` — set the optional `ROWS`/`RANGE` frame clause. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
 
 The builder lowers via `Into<AggregateExpr>` so window functions compose with `annotate()`. `Into<Expr>` is also implemented (the IR-level slot for window expressions), but **every backend **Rustango** supports restricts window functions to the `SELECT` list and `ORDER BY` clause of a query** — they cannot appear in `WHERE` / `HAVING` / `GROUP BY` / `UPDATE SET` / `JOIN ON` / `RETURNING`. The writer doesn't gate emission on this, so `set_expr("col", row_number())` compiles to SQL the database rejects at execute. Build window expressions through `annotate()`; reach for a subquery if you need to feed a window result into a WHERE filter or an UPDATE.
@@ -1220,17 +1273,22 @@ SQL semantic is unchanged (the same row counts come back), but `stmt.params().le
 
 ## Joins & preloading related rows
 
-Pull a foreign-key target along with the main row in a single query, so you don't fire one extra query per row (the N+1 problem). `.select_related("author")` joins the related table and reads it in the same round trip. A `ForeignKey<T>` field then arrives already populated instead of needing a separate lookup.
+Pull a foreign-key target along with the main row in a single query, so you don't fire one extra query per row (the N+1 problem). `.select_related(Comment::post)` joins the related table and reads it in the same round trip; only a `ForeignKey` column compiles there. A `ForeignKey<T>` field then arrives already populated instead of needing a separate lookup.
 
 ```rust
-let posts = Post::objects()
-    .select_related("author")              // JOIN posts.author -> authors.id
+let comments = Comment::objects()
+    .select_related(Comment::post)         // JOIN comment.post -> post.id
     .fetch(&pool).await?;
-
-for post in &posts {
-    let author = post.author.value().unwrap();   // already loaded, no DB round-trip
-    println!("{} by {}", post.title, author.name);
+for comment in &comments {
+    let post = comment.post.value().unwrap();    // already loaded
+    println!("{}", post.title);
 }
+
+// Relaxed: the field path, checked at `.compile()`; it also follows
+// several hops (`"post__author"`).
+let comments = Comment::objects()
+    .select_related("post")
+    .fetch(&pool).await?;
 ```
 
 `select_related` resolves FK fields at compile-of-queryset time. The `ForeignKey<T>` field on each row comes back loaded: `value()` returns the parent.
@@ -1252,7 +1310,7 @@ For a list of parents, `fetch_with_prefetch_related` loads a many-to-many (`m2m(
 - A reverse FK keys on the relation's `self_pk_column`, so children pointing at a unique column (`ForeignKey<Shop, String, rustango::col!(Shop::code)>`) group correctly.
 - An unknown name is `QueryError::UnknownField`; asking for the wrong child model is `ExecError::PrefetchTargetMismatch`.
 
-To prefetch by FK field instead of relation name, `fetch_with_prefetch(Author::objects(), "author", &pool)` still works the same way.
+To prefetch by FK field instead of relation name, pass the child's typed FK column, which must point at the parent model: `fetch_with_prefetch(Author::objects(), Post::author, &pool)`, or its name, `"author"`.
 
 ### Filtering and counting through relations
 
@@ -1431,26 +1489,36 @@ It returns `SaveIf::Saved`, or `SaveIf::Stale` when the row moved on (or is gone
 
 **Assignments that read other columns.** `.update().set_expr("x", F("y")).set_expr("y", F("x"))` reads the old values on PostgreSQL and SQLite, so it swaps. MySQL applies `SET` left to right, so the ORM orders the assignments to read old values there, and refuses one it cannot order: two expressions that read each other's columns, such as this swap, fail with "UPDATE SET expressions that read each other's columns (a swap)" and write nothing.
 
-Insert, update, or delete many rows in one statement instead of one per row. The `as _` import brings a trait's methods into scope without naming the trait directly.
+Insert, update, or delete many rows in one statement instead of one per row. The `as _` import brings a trait's methods into scope without naming the trait directly. A bulk update takes typed assignments with `set_typed`:
 
 ```rust
-// Bulk INSERT — rows FIRST (a `&mut [Self]`), executor/pool second.
-let mut rows = [p1, p2, p3];
-Post::bulk_insert_on(&mut rows, &pool).await?;
+use rustango::sql::UpdaterPool as _;
 
-// Bulk UPDATE — applies the same set to every matched row. `.set`
-// takes a string column name.
+// Bulk UPDATE — the same set for every matched row. `Post::status.set`
+// checks the field and the value type at build time.
+Post::objects()
+    .where_(Post::status.eq("draft"))
+    .update()
+    .set_typed(Post::status.set("archived"))
+    .set_typed(Post::view_count.set(0_i64))
+    .execute(&pool).await?;
+
+// Relaxed: `.set` takes the field name, checked at `.compile()`.
+let thirty_days_ago = chrono::Utc::now() - chrono::Duration::days(30);
 Post::objects()
     .where_(Post::status.eq("draft"))
     .where_(Post::created_at.lt(thirty_days_ago))
     .update()
     .set("status", "archived")
-    .execute_on(&pool).await?;
+    .execute(&pool).await?;
+
+// Bulk INSERT — rows first (a `&mut [Self]`), the pool second.
+let mut rows: Vec<Post> = Vec::new(); // the posts to write
+Post::bulk_insert(&mut rows, &pool).await?;
 
 // Bulk DELETE
-Post::objects()
-    .where_(Post::deleted_at.is_not_null())
-    .delete_on(&pool).await?;
+let stale = Post::objects().where_(Post::deleted_at.is_not_null()).compile_delete()?;
+rustango::sql::delete_pool(&stale, &pool).await?;
 ```
 
 ---
@@ -1782,7 +1850,7 @@ Post::objects().filter_op("author_id", Op::Eq, SqlValue::I64(42));
 Post::objects().where_(Post::author_id.eq(42));
 ```
 
-**Convention:** typed in app code, `field__lookup` strings in admin / generic CRUD code, `filter_op` only when you've already computed an `Op` (e.g. from a request parser), HTTP query for the public API surface.
+**Convention:** typed in app code, `field__lookup` strings in admin / generic CRUD code, `filter_op` only when you've already computed an `Op` (e.g. from a request parser), HTTP query for the public API surface. Ordering, updates, expressions, relations and aggregates follow the same split; [Strict and relaxed flavours](#strict-and-relaxed-flavours) has the table.
 
 ### Supported lookup suffixes
 
