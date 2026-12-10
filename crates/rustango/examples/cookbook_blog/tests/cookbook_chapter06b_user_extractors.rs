@@ -363,9 +363,9 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     async fn profile(CurrentUser(user): CurrentUser) -> axum::response::Response {
         match user {
             Some(u) => axum::Json(serde_json::json!({
-                "id": u.id,
-                "username": u.username,
-                "is_superuser": u.is_superuser,
+                "id": u.id().get(),
+                "username": u.username(),
+                "is_superuser": u.is_superuser(),
             }))
             .into_response(),
             // Unreachable when require_auth is in the stack, but kept

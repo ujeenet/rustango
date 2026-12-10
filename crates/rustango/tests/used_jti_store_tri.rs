@@ -79,7 +79,9 @@ async fn concurrent_refreshes_of_one_token_one_wins(pool: &Pool) {
         )
     };
     for round in 0..5 {
-        let refresh = replica().issue_pair(round).refresh;
+        let refresh = replica()
+            .issue_pair(rustango::auth::UserId::new(round))
+            .refresh;
         let tasks: Vec<_> = (0..8)
             .map(|_| {
                 let (jwt, token) = (replica(), refresh.clone());
@@ -190,7 +192,7 @@ async fn a_lifecycle_token_ends_with_the_session(pool: &Pool) {
         vec![7; 32],
     ))
     .with_jti_store(store)
-    .issue_pair(id)
+    .issue_pair(rustango::auth::UserId::new(id))
     .access;
     let auth = || async {
         let (parts, ()) = axum::http::Request::builder()
@@ -203,7 +205,7 @@ async fn a_lifecycle_token_ends_with_the_session(pool: &Pool) {
             .await
             .ok()
             .flatten()
-            .map(|u| u.id)
+            .map(|u| u.id().get())
     };
     assert_eq!(auth().await, Some(id));
     // Logout-all stamps a cut-off past every session issued so far.

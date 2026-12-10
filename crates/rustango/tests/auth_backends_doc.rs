@@ -134,7 +134,7 @@ async fn user_id(pool: &Pool, username: &str) -> i64 {
 async fn profile(CurrentUser(user): CurrentUser) -> axum::response::Response {
     use axum::response::IntoResponse;
     match user {
-        Some(u) => format!("hello {}", u.username).into_response(),
+        Some(u) => format!("hello {}", u.username()).into_response(),
         None => StatusCode::UNAUTHORIZED.into_response(),
     }
 }

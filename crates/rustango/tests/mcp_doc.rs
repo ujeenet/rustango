@@ -150,7 +150,7 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     );
     let token = issue_agent_token(
         &jwt,
-        agent_id,
+        rustango::auth::AgentId::new(agent_id),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
@@ -199,7 +199,7 @@ async fn ungranted_agent_sees_nothing_and_is_refused() {
     // An agent with NO grants — fail-closed: empty tool list, calls refused.
     let agent = McpAgent {
         org_id: 1,
-        agent_id: 1,
+        agent_id: rustango::auth::AgentId::new(1),
         tenant: "acme".into(),
         skills: vec![],
         tools: vec![],

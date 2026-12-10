@@ -50,10 +50,12 @@
 //!
 //! ## Scope
 //!
-//! Every gate here reads `SessionUser`, so they need the `tenancy`
-//! feature and session cookies. Apps on JWT or basic auth should
-//! write their own gate and reuse [`redirect_to_login`] and
-//! [`safe_next`].
+//! Every gate here admits the user an auth layer proved (`require_auth`
+//! with Basic, Bearer or your own backend), else the tenant session
+//! cookie's, so they need the `tenancy` feature. A session user reaches
+//! the handler as its `Principal`. Agent tokens, admin sessions and
+//! impersonation cookies never pass. Hand-written gates can reuse
+//! [`redirect_to_login`] and [`safe_next`].
 //!
 //! [`redirect_to_login`]: crate::auth::decorators::redirect_to_login
 //! [`safe_next`]: crate::auth::decorators::safe_next
@@ -114,8 +116,8 @@ impl From<String> for LoginRequiredConfig {
 /// keeping the original URL in `?next=`. Pass a [`LoginRequiredConfig`]
 /// to name another redirect field.
 ///
-/// "Anonymous" means `SessionUser` resolved to `None`: no session
-/// cookie, or a cookie for a different tenant.
+/// "Anonymous" means no auth-layer user and no session user: no
+/// credential, or one for a different tenant.
 ///
 /// See the module docs for wiring and login-handler examples.
 #[cfg(feature = "tenancy")]
@@ -196,16 +198,13 @@ async fn handle_user_passes_test<F>(
 where
     F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
-    use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    if let Some(u) = user.0.as_ref() {
-        if pred(u) {
-            let req = Request::from_parts(parts, body);
-            return next.run(req).await;
+    match gate_user(&mut parts, true).await {
+        Ok(Some(u)) if u.row.as_ref().is_some_and(|row| pred(row)) => {
+            return next.run(Request::from_parts(parts, body)).await;
         }
+        Err(refused) => return refused,
+        _ => {}
     }
     // Anonymous, or the predicate said no: redirect to login.
     let original = next_target(&parts);
@@ -256,20 +255,17 @@ async fn handle_user_passes_test_or_403<F>(pred: Arc<F>, req: Request<Body>, nex
 where
     F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
-    use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    match user.0.as_ref() {
+    let row = match gate_user(&mut parts, true).await {
+        Ok(user) => user.and_then(|u| u.row),
+        Err(refused) => return refused,
+    };
+    match row {
         None => Response::builder()
             .status(StatusCode::UNAUTHORIZED)
             .body(Body::empty())
             .expect("401 + empty body is always valid"),
-        Some(u) if pred(u) => {
-            let req = Request::from_parts(parts, body);
-            next.run(req).await
-        }
+        Some(u) if pred(&u) => next.run(Request::from_parts(parts, body)).await,
         Some(_) => Response::builder()
             .status(StatusCode::FORBIDDEN)
             .body(Body::empty())
@@ -476,26 +472,15 @@ async fn handle_permission_required(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    let Some(u) = user.0.as_ref() else {
-        // Anonymous: redirect to login with ?next=.
-        let original = next_target(&parts);
-        return redirect_to_login(&cfg.login_url, &cfg.redirect_field, &original);
-    };
-    let uid = match u.user_id().ok() {
-        Some(id) => id,
-        None => {
-            // A session pointing at an unsaved user is a framework
-            // bug. Fail with 500 rather than guess.
-            return Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Body::empty())
-                .expect("500 + empty body is always valid");
+    let uid = match gate_user(&mut parts, false).await {
+        Ok(Some(u)) => u.caller.id,
+        Ok(None) => {
+            // Anonymous: redirect to login with ?next=.
+            let original = next_target(&parts);
+            return redirect_to_login(&cfg.login_url, &cfg.redirect_field, &original);
         }
+        Err(refused) => return refused,
     };
     let tenant = match tenant_scope(&mut parts).await {
         Ok(t) => t,
@@ -513,6 +498,63 @@ async fn handle_permission_required(
         .status(StatusCode::FORBIDDEN)
         .body(Body::empty())
         .expect("403 + empty body is always valid")
+}
+
+/// The gate's signed-in user, with its active `User` row when `row` asks
+/// for it. An unresolved tenant or a failed read signs nobody in; `Err`
+/// refuses a credential bound to another tenant.
+#[cfg(feature = "tenancy")]
+async fn gate_user(
+    parts: &mut axum::http::request::Parts,
+    row: bool,
+) -> Result<Option<crate::auth::access::SignedIn>, Response> {
+    use crate::auth::access::{Caller, Outcome};
+    let Some(Ok(Some(org))) =
+        crate::tenancy::middleware::request_org(parts, &parts.extensions).await
+    else {
+        return Ok(None);
+    };
+    let mut user = match Caller::signed_in(parts, &org).await {
+        Ok(Some(user)) => user,
+        Ok(None) | Err(Outcome::Unavailable(_)) => return Ok(None),
+        Err(refused) => {
+            return Err(refused.refusal().unwrap_or_else(|| {
+                Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .body(Body::empty())
+                    .expect("403 + empty body is always valid")
+            }))
+        }
+    };
+    if row && user.row.is_none() {
+        user.row = user_row(parts, &org, user.caller.id).await;
+        if user.row.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(user))
+}
+
+/// `id`'s row in `org`, if it is active.
+#[cfg(feature = "tenancy")]
+async fn user_row(
+    parts: &axum::http::request::Parts,
+    org: &crate::core::tenant::Org,
+    id: crate::core::UserId,
+) -> Option<crate::auth::User> {
+    use crate::core::Column as _;
+    use crate::sql::FetcherPool as _;
+    let pool = crate::tenancy::middleware::request_pool(&parts.extensions, org)
+        .await?
+        .ok()?;
+    crate::auth::User::objects()
+        .where_(crate::auth::User::id.eq(id.get()))
+        .fetch(&pool)
+        .await
+        .ok()?
+        .into_iter()
+        .next()
+        .filter(|u| u.active)
 }
 
 /// The tenant pool the perm engine reads, on any backend. An unresolved
@@ -549,28 +591,17 @@ async fn handle_permission_required_or_403(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    let Some(u) = user.0.as_ref() else {
-        // Anonymous: 401 means "sign in first".
-        return Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .body(Body::empty())
-            .expect("401 + empty body is always valid");
-    };
-    let uid = match u.user_id().ok() {
-        Some(id) => id,
-        None => {
-            // A session pointing at an unsaved user is a framework
-            // bug. Fail with 500 rather than guess.
+    let uid = match gate_user(&mut parts, false).await {
+        Ok(Some(u)) => u.caller.id,
+        Ok(None) => {
+            // Anonymous: 401 means "sign in first".
             return Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .status(StatusCode::UNAUTHORIZED)
                 .body(Body::empty())
-                .expect("500 + empty body is always valid");
+                .expect("401 + empty body is always valid");
         }
+        Err(refused) => return refused,
     };
     let tenant = match tenant_scope(&mut parts).await {
         Ok(t) => t,
@@ -596,16 +627,11 @@ async fn handle_login_required(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    use axum::extract::FromRequestParts as _;
-    // Run the SessionUser extractor by hand: as a `from_fn` argument
-    // it would need `FromRequest`, not just `FromRequestParts`.
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    if user.0.is_some() {
-        let req = Request::from_parts(parts, body);
-        return next.run(req).await;
+    match gate_user(&mut parts, false).await {
+        Ok(Some(_)) => return next.run(Request::from_parts(parts, body)).await,
+        Err(refused) => return refused,
+        Ok(None) => {}
     }
     // Anonymous: build the 302 target from the original URL.
     let original = next_target(&parts);

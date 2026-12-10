@@ -933,7 +933,7 @@ fn decode_session_user(
         return (None, None);
     };
     match tenant_console::decode(&cfg.secret, &tenant, &cookie_value) {
-        Ok(p) => (Some(p.uid), None),
+        Ok(p) => (p.user_id().map(crate::core::UserId::get), None),
         Err(_) => (None, None),
     }
 }
@@ -961,7 +961,7 @@ async fn validate_session(
     // An impersonation cookie from the operator console grants tenant
     // superuser. Re-check on every request that the operator still
     // exists, is active and has the same password.
-    if let Some(operator_id) = payload.imp {
+    if let Some(operator_id) = payload.impersonated_by() {
         // No `sid` means a pre-#2038 cookie that no logout can revoke.
         let Some(sid) = payload.sid.as_deref() else {
             return SessionCheck::Anonymous;
@@ -1006,11 +1006,11 @@ async fn validate_session(
             _ => SessionCheck::Anonymous,
         };
     }
-    // v0.38 — route through ORM `User::objects().fetch` so the
-    // same body runs on PG / MySQL / SQLite. Identifier quoting +
-    // placeholders are handled by the dialect emitter.
+    let Some(uid) = payload.user_id() else {
+        return SessionCheck::Anonymous;
+    };
     let users: Vec<super::auth::User> = match super::auth::User::objects()
-        .where_(super::auth::User::id.eq(payload.uid))
+        .where_(super::auth::User::id.eq(uid.get()))
         .fetch(tenant_pool)
         .await
     {
@@ -1044,7 +1044,7 @@ async fn validate_session(
     }
     SessionCheck::Authenticated {
         actor: SessionActor::User {
-            id: payload.uid,
+            id: uid.get(),
             username: user.username,
             is_superuser: user.is_superuser,
             sessions_revoked_at: user.sessions_revoked_at,
@@ -1413,7 +1413,7 @@ fn user_session_cookie(
     ttl_secs: i64,
 ) -> HeaderValue {
     let mut payload = TenantSessionPayload::new(
-        uid,
+        crate::core::UserId::new(uid),
         tenant,
         ttl_secs,
         super::session::PasswordFingerprint::of(secret, &user.password_hash),
@@ -1601,11 +1601,13 @@ async fn end_impersonation_session(headers: &HeaderMap, cfg: &TenantSessionConfi
         return;
     };
     if let Ok(TenantSessionPayload {
-        imp: Some(_),
         sid: Some(sid),
         exp,
         ..
     }) = tenant_console::decode(&cfg.secret, &tenant, &value)
+        .ok()
+        .filter(TenantSessionPayload::is_impersonation)
+        .ok_or(())
     {
         if !cfg.jti.end_session(&sid, exp).await {
             // The cookie is still cleared, but a copy works until `exp`.

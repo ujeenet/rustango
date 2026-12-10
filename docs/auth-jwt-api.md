@@ -155,7 +155,7 @@ let pair = jwt.issue_pair(user_id);
 
 // Authenticated request: verify the access token.
 match jwt.verify_access(&access).await {
-    Some(claims) => { /* claims.sub is the user id */ }
+    Some(claims) => { /* claims.user_id_in(scope)? is the UserId */ }
     None => { /* 401: invalid, expired, revoked, or wrong type */ }
 }
 ```
@@ -172,7 +172,7 @@ a refresh token and vice versa, so a stolen short-lived access token can't be
 used to mint new ones:
 
 ```rust
-let pair = jwt.issue_pair(42);
+let pair = jwt.issue_pair(UserId::new(42));
 assert!(jwt.verify_refresh(&pair.access).await.is_none());
 assert!(jwt.verify_access(&pair.refresh).await.is_none());
 ```
@@ -186,7 +186,7 @@ old refresh token's JTI — sliding expiry with single-use refresh tokens (repla
 of the old one is rejected):
 
 ```rust
-let pair = jwt.issue_pair(7);
+let pair = jwt.issue_pair(UserId::new(7));
 let rotated = jwt.refresh(&pair.refresh).await.expect("refresh ok");
 assert_ne!(pair.access, rotated.access);
 assert!(jwt.refresh(&pair.refresh).await.is_none());   // old refresh is now dead
@@ -215,7 +215,7 @@ Each token carries a unique `jti`. `revoke` adds it to a blacklist so subsequent
 expired token, and it returns `false` for a token it cannot verify:
 
 ```rust
-let pair = jwt.issue_pair(1);
+let pair = jwt.issue_pair(UserId::new(1));
 assert!(jwt.revoke(&pair.access).await);
 assert!(jwt.verify_access(&pair.access).await.is_none());
 ```
@@ -253,7 +253,7 @@ let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));
 let a = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let b = JwtLifecycle::new(secret).with_jti_store(Arc::clone(&shared));
 
-let pair = a.issue_pair(5);
+let pair = a.issue_pair(UserId::new(5));
 a.revoke(&pair.access).await;
 assert!(b.verify_access(&pair.access).await.is_none());   // B sees A's revocation
 ```

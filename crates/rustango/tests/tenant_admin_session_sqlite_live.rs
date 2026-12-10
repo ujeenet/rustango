@@ -180,7 +180,7 @@ async fn a_password_change_in_the_login_second_ends_a_tenant_admin_session() {
     let uid = user.id.get().copied().unwrap();
 
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -691,7 +691,7 @@ async fn the_tenant_admin_names_itself_one_way_and_takes_the_org_color() {
     user.password_hash = rustango::auth::passwords::hash("brand-password-1").unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let login = TenantSessionPayload::new(
-        user.id.get().copied().unwrap(),
+        user.user_id().unwrap(),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -1079,7 +1079,7 @@ async fn a_short_new_password_is_refused_by_the_tenant_admin() {
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -1133,7 +1133,7 @@ async fn tenant_pages_pass_a_strict_csp() {
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -1529,7 +1529,7 @@ async fn a_tenant_action_gets_the_tenant_tx_rows_user_and_org() {
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),

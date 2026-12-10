@@ -24,7 +24,7 @@ use axum::{
     Router,
 };
 
-use super::session::{self, AdminSession, SESSION_COOKIE};
+use super::session::{self, SESSION_COOKIE};
 use super::urls::AppState;
 use super::user::AdminUser;
 use crate::auth::sso::link::{signal_refused, Account, AccountLookup, EmailLookup};
@@ -346,7 +346,7 @@ async fn mint_session(
         crate::auth::signed_cookie::PasswordFingerprint::of(secret, &user.password_hash);
     let cookie_value = session::encode_for(
         secret,
-        AdminSession::new(uid, user.username.clone(), user.is_superuser),
+        session::CookieUser::new(uid, user.username.clone(), user.is_superuser),
         &auth_hash,
         user.sessions_revoked_at,
         ttl_secs,

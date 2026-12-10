@@ -219,7 +219,7 @@ fn account() -> Router<AppState> {
         .route(
             "/api/v1/account",
             get(|CurrentUser(u): CurrentUser| async move {
-                Json(serde_json::json!({ "user": u.map(|u| u.username) }))
+                Json(serde_json::json!({ "user": u.map(|u| u.username().to_owned()) }))
             }),
         )
         .require_auth(backends)
@@ -255,7 +255,7 @@ async fn may_change_orders(
     user: &AuthenticatedUser,
 ) -> Result<(), (StatusCode, String)> {
     let codename = rustango::auth::permissions::codename_for::<Order>("change");
-    let uid = rustango::auth::permissions::UserId::new(user.id);
+    let uid = user.id();
     let allowed = rustango::auth::permissions::has_perm(uid, &codename, t.pool())
         .await
         .map_err(rustango::server_error)?;

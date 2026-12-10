@@ -574,13 +574,18 @@ fn principal_fields(h: &mut KeyHasher, parts: &Parts) -> bool {
         h.field(b"anonymous");
         return false;
     };
-    h.field(match p.kind {
+    h.field(match p.kind() {
+        PrincipalKind::Agent(_) => b"agent",
         PrincipalKind::User => b"user",
-        PrincipalKind::Agent => b"agent",
     });
-    h.field(&p.user_id.to_le_bytes());
-    h.opt(p.agent_id.map(i64::to_le_bytes).as_ref().map(|b| &b[..]));
-    h.opt(p.tenant.as_deref().map(str::as_bytes));
+    h.field(&p.user_id().get().to_le_bytes());
+    h.opt(
+        p.agent_id()
+            .map(|a| a.get().to_le_bytes())
+            .as_ref()
+            .map(|b| &b[..]),
+    );
+    h.opt(p.tenant_slug().map(|t| t.slug.as_bytes()));
     true
 }
 
@@ -1113,7 +1118,7 @@ mod tests {
                     .and_then(|s| s.parse::<i64>().ok());
                 if let Some(id) = user {
                     req.extensions_mut()
-                        .insert(Principal::user(id, false, None));
+                        .insert(Principal::user(crate::core::UserId::new(id)));
                 }
                 next.run(req).await
             }),
@@ -1663,7 +1668,7 @@ mod tests {
                     .and_then(|(id, slug)| Some(TenantSlug::new(id.parse().ok()?, slug)));
                 if let Some(id) = user {
                     req.extensions_mut()
-                        .insert(Principal::user(id, false, None));
+                        .insert(Principal::user(crate::core::UserId::new(id)));
                 }
                 if let Some(t) = org {
                     req.extensions_mut().insert(t);

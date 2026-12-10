@@ -646,7 +646,11 @@ impl Env {
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| panic!("no session cookie; location {to:?}"));
-        Ok(decode(&self.secret, &tenant.bound, &session).unwrap().uid)
+        Ok(decode(&self.secret, &tenant.bound, &session)
+            .unwrap()
+            .user_id()
+            .expect("a user session")
+            .get())
     }
 
     async fn sso(&self, slug: &str, sub: &str, email: &str) -> Result<i64, String> {
@@ -674,7 +678,7 @@ impl Env {
     /// POST a tenant admin form as user `uid`; the response status.
     async fn admin_post(&self, uid: i64, path: &str, form: &str) -> StatusCode {
         let payload = TenantSessionPayload::new(
-            uid,
+            rustango::auth::UserId::new(uid),
             &self.tenants[0].bound,
             3600,
             PasswordFingerprint::of(&self.secret, "x"),
@@ -3353,7 +3357,7 @@ async fn the_tenant_session_ttl_is_the_shortest() {
         .unwrap()
         .trim_start_matches(&format!("{COOKIE_NAME}="));
     let p = decode(&env.secret, &env.tenants[0].bound, value).unwrap();
-    assert_eq!(p.uid, ann);
+    assert_eq!(p.user_id().map(rustango::auth::UserId::get), Some(ann));
     let left = p.exp - chrono::Utc::now().timestamp();
     assert!((590..=600).contains(&left), "{left}");
 }
@@ -3500,7 +3504,7 @@ async fn a_password_change_keeps_the_session_expiry() {
         .remove(0)
         .password_hash;
     let payload = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.tenants[0].bound,
         600,
         PasswordFingerprint::of(&env.secret, &hash),
@@ -3699,8 +3703,9 @@ async fn tenant_console_sso_works_on_its_host_and_under_its_prefix() {
         assert_eq!(
             decode(&env.secret, &env.tenants[0].bound, &value)
                 .unwrap()
-                .uid,
-            ann,
+                .user_id()
+                .map(rustango::auth::UserId::get),
+            Some(ann),
             "{host}"
         );
     }
@@ -4067,8 +4072,9 @@ async fn secure_flow_cookies_take_the_host_prefix_only_on_the_own_host() {
         assert_eq!(
             decode(&env.secret, &env.tenants[0].bound, &value)
                 .unwrap()
-                .uid,
-            ann,
+                .user_id()
+                .map(rustango::auth::UserId::get),
+            Some(ann),
             "{host}"
         );
     }

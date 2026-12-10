@@ -1098,19 +1098,17 @@ async fn bearer_in(
         return unauthorized("invalid or expired token");
     };
 
-    let Some(id) = user.id.get().copied() else {
+    let (Ok(authed), Some(tenant)) = (
+        crate::auth::AuthenticatedUser::of(&user),
+        crate::core::tenant::TenantSlug::of(&t.org),
+    ) else {
         return unauthorized("invalid or expired token");
     };
-    req.extensions_mut().insert(crate::auth::AuthenticatedUser {
-        id,
-        username: user.username.clone(),
-        is_superuser: user.is_superuser,
-    });
-    req.extensions_mut().insert(crate::auth::Principal::user(
-        id,
-        user.is_superuser,
-        Some(t.org.slug.clone()),
-    ));
+    let principal = crate::auth::Principal::user(authed.id())
+        .superuser(authed.is_superuser())
+        .tenant(tenant);
+    req.extensions_mut().insert(authed);
+    req.extensions_mut().insert(principal);
     next.run(req).await
 }
 
@@ -1620,7 +1618,7 @@ mod tests {
             ..Config::default()
         };
         let jwt = cfg.build_jwt();
-        let pair = jwt.issue_pair(1);
+        let pair = jwt.issue_pair(crate::core::UserId::new(1));
 
         // Revoking goes through the store we installed. Against the
         // default in-memory store this counter stays at 0.
@@ -1997,7 +1995,7 @@ mod tests {
                 backend
                     .authenticate(&parts, pool)
                     .await
-                    .map(|u| u.map(|u| u.id))
+                    .map(|u| u.map(|u| u.id().get()))
             }
         };
         let pair = |user: &crate::auth::User| issue_login_pair(&auth, user, id, &tenant()).unwrap();
@@ -2192,7 +2190,7 @@ mod tests {
         };
         assert!(cfg.session_secret.as_ref().unwrap().len() >= 32);
         let jwt = cfg.build_jwt();
-        let token = jwt.issue_pair(42);
+        let token = jwt.issue_pair(crate::core::UserId::new(42));
         let claims = jwt
             .verify_access(&token.access)
             .await

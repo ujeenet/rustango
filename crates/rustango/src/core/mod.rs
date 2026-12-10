@@ -17,6 +17,7 @@ mod expr;
 mod field_type;
 pub mod fts;
 pub mod funcs;
+mod identity;
 pub mod joins;
 mod query;
 mod schema;
@@ -40,6 +41,7 @@ pub use column::{
 pub use error::{BoundedDmlReason, QueryError};
 pub use expr::{BinOp, CaseBranch, Expr, JsonPathStep, ScalarFn, VectorMetric, F};
 pub use field_type::{ArrayElem, FieldType, RangeElem};
+pub use identity::{AgentId, UserId};
 pub(crate) use query::check_value_type;
 pub use query::{
     escape_like, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery, BulkUpdateQuery,

@@ -14,8 +14,8 @@ result.
 > see the [glossary](glossary.md).
 
 > **Source:** `rustango::tenancy::auth_backends` (`AuthBackend`, `ModelBackend`,
-> `ApiKeyBackend`, `JwtBackend`, `AuthUser`, `AuthError`) and
-> `rustango::tenancy::RouterAuthExt`, `rustango::auth::CurrentUser` — behind the `tenancy`
+> `ApiKeyBackend`, `JwtBackend`, `AuthError`) and
+> `rustango::tenancy::RouterAuthExt`, `rustango::auth::{AuthenticatedUser, CurrentUser}` — behind the `tenancy`
 > feature.
 >
 > **Runnable version:** every snippet is copied from
@@ -117,22 +117,23 @@ nothing: logout writes to one and verification reads the other. See
 [revocation and the JTI store](auth-jwt-api.md#revocation-and-the-jti-store).
 
 Write a custom backend by implementing the trait (one async method that inspects
-the request `Parts` and returns `Option<AuthUser>`):
+the request `Parts` and returns `Option<AuthenticatedUser>`):
 
 ```rust
 use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
 use axum::http::request::Parts;
 use rustango::sql::Pool;
-use rustango::tenancy::auth_backends::{AuthBackend, AuthError, AuthUser};
+use rustango::auth::AuthenticatedUser;
+use rustango::tenancy::auth_backends::{AuthBackend, AuthError};
 
 struct HeaderBackend;
 
 #[async_trait]
 impl AuthBackend for HeaderBackend {
     async fn authenticate(&self, parts: &Parts, _pool: &Pool)
-        -> Result<Option<AuthUser>, AuthError>
+        -> Result<Option<AuthenticatedUser>, AuthError>
     {
-        // ...inspect parts.headers, return Some(AuthUser{..}) or Ok(None)
+        // ...inspect parts.headers, return Some(AuthenticatedUser::new(id, username)) or Ok(None)
         Ok(None)
     }
 }
@@ -195,7 +196,7 @@ use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {
-        Some(u) => format!("hello {}", u.username).into_response(),
+        Some(u) => format!("hello {}", u.username()).into_response(),
         None    => StatusCode::UNAUTHORIZED.into_response(),
     }
 }

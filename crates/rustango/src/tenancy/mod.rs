@@ -175,7 +175,7 @@ pub use auth::{
 };
 pub use auth_backends::{
     create_api_key, ensure_api_keys_table, set_api_key_secret, ApiKeyBackend, AuthBackend,
-    AuthError, AuthUser, BoxedBackend, JwtBackend, ModelBackend,
+    AuthError, BoxedBackend, JwtBackend, ModelBackend,
 };
 pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
 pub use db_server::{

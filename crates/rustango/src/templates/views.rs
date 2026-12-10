@@ -764,10 +764,9 @@ async fn view_outcome(
             let t = crate::tenancy::extractors::TenantScope::from_request_parts(parts, &())
                 .await
                 .map_err(IntoResponse::into_response)?;
-            let caller = match Caller::on_tenant(parts, &t.org) {
-                Ok(None) => session_caller(parts).await,
-                decided => decided,
-            };
+            let caller = Caller::signed_in(parts, &t.org)
+                .await
+                .map(|s| s.map(|s| s.caller));
             (caller, t.pool().clone())
         }
     };
@@ -787,22 +786,6 @@ async fn view_outcome(
         }
     }
     Ok(outcome)
-}
-
-/// The session cookie's user; a failed read is an outage (503), not anonymous.
-#[cfg(feature = "tenancy")]
-async fn session_caller(
-    parts: &Parts,
-) -> Result<Option<crate::auth::access::Caller>, crate::auth::access::Outcome> {
-    let user = crate::tenancy::extractors::SessionUser::read(parts)
-        .await
-        .map_err(crate::auth::access::Outcome::Unavailable)?;
-    Ok(user.and_then(|u| {
-        Some(crate::auth::access::Caller {
-            id: *u.id.get()?,
-            is_superuser: u.is_superuser,
-        })
-    }))
 }
 
 /// Only `allow_anonymous` exists without `tenancy`, and it skips the gate.

@@ -174,9 +174,7 @@ impl TestClient {
     ) -> &Self {
         use crate::tenancy::tenant_console;
         let mut payload = tenant_console::TenantSessionPayload::new(
-            user.id
-                .get()
-                .copied()
+            user.user_id()
                 .expect("force_login_tenant_user needs a saved user row"),
             tenant,
             ttl_secs,
@@ -1793,7 +1791,7 @@ mod tests {
 
         let cookie = c.cookie(COOKIE_NAME).expect("session cookie present");
         let payload = decode(&secret, &acme(), &cookie).expect("cookie decodes");
-        assert_eq!(payload.uid, 42);
+        assert_eq!(payload.user_id(), Some(crate::core::UserId::new(42)));
         assert_eq!(payload.slug, "acme");
         assert!(!payload.is_impersonation());
     }

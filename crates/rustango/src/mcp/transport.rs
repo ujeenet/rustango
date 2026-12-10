@@ -81,7 +81,11 @@ pub(crate) async fn handle_message(
                     .and_then(|p| p.get("requestId"))
                     .map(jsonrpc_id_string),
             ) {
-                super::progress::cancel(&ctx.agent.tenant_binding(), ctx.agent.agent_id, &rid);
+                super::progress::cancel(
+                    &ctx.agent.tenant_binding(),
+                    ctx.agent.agent_id.get(),
+                    &rid,
+                );
             }
         }
         return StatusCode::ACCEPTED.into_response();
@@ -184,8 +188,8 @@ impl Liveness {
         }
         crate::tenancy::agent_token_still_valid(
             &self.pool,
-            agent.agent_id,
-            agent.user_id,
+            agent.agent_id.get(),
+            agent.user_id.map(crate::core::UserId::get),
             &agent.secret_prefix,
         )
         .await
@@ -202,7 +206,7 @@ fn open_capped(
     shutdown: crate::server::shutdown::Shutdown,
 ) -> Response {
     let scope = agent.tenant_binding().namespace();
-    let Some(slot) = StreamSlot::acquire(&scope, agent.agent_id, caps) else {
+    let Some(slot) = StreamSlot::acquire(&scope, agent.agent_id.get(), caps) else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             "too many open notification streams",
@@ -377,7 +381,7 @@ fn agent_sse(
             };
             match received {
                 Ok(frame) => {
-                    if super::notifications::frame_visible(&frame, &tenant, agent.agent_id) {
+                    if super::notifications::frame_visible(&frame, &tenant, agent.agent_id.get()) {
                         yield Ok::<Event, std::convert::Infallible>(Event::default().data(frame.body));
                     }
                     // Frames for anyone else are dropped.
@@ -494,7 +498,7 @@ mod tests {
         recheck: Duration,
     ) -> Response {
         let scope = agent.tenant_binding().namespace();
-        let slot = StreamSlot::acquire(&scope, agent.agent_id, NO_CAP).unwrap();
+        let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
         agent_sse(live, agent, token, recheck, slot, Shutdown::default())
     }
 
@@ -529,13 +533,13 @@ mod tests {
     async fn the_handler_refuses_past_the_cap() {
         let (pool, mut agent, _, _) = world(jwt(), false).await;
         // Its own agent id: parallel tests hold streams for the shared one.
-        agent.agent_id = i64::MAX - 443;
+        agent.agent_id = crate::core::AgentId::new(i64::MAX - 443);
         let caps = StreamCaps {
             per_agent: 1,
             per_tenant: 0,
         };
         let scope = agent.tenant_binding().namespace();
-        let held = StreamSlot::acquire(&scope, agent.agent_id, caps).unwrap();
+        let held = StreamSlot::acquire(&scope, agent.agent_id.get(), caps).unwrap();
         let live = Liveness {
             pool,
             registry: None,
@@ -601,7 +605,7 @@ mod tests {
         let (pool, agent, token, _) = world(jwt(), false).await;
         let (stop, on_stop) = tokio::sync::watch::channel(());
         let scope = agent.tenant_binding().namespace();
-        let slot = StreamSlot::acquire(&scope, agent.agent_id, NO_CAP).unwrap();
+        let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
         let resp = agent_sse(
             Liveness {
                 pool,
@@ -637,7 +641,7 @@ mod tests {
         let (pool, agent, token, _) = world(jwt(), false).await;
         let own = agent.tenant_binding();
         let heir = crate::core::tenant::TenantSlug::new(own.org_id + 1, own.slug.clone());
-        let agent_id = agent.agent_id;
+        let agent_id = agent.agent_id.get();
         let mut body = open(pool, agent, token, Duration::from_secs(3600)).into_body();
         super::super::notifications::notify_tools_list_changed(&heir, Some(agent_id));
         super::super::notifications::notify_resources_list_changed(&own, None);

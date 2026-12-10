@@ -640,7 +640,7 @@ impl ViewSetFilter for OwnedBy {
         let Some(principal) = crate::auth::Principal::from_parts(parts) else {
             return vec![match_nothing(schema)];
         };
-        if self.superuser_sees_all && principal.is_superuser {
+        if self.superuser_sees_all && principal.is_superuser() {
             return Vec::new();
         }
         let Some(field) = schema.field(self.column) else {
@@ -656,7 +656,7 @@ impl ViewSetFilter for OwnedBy {
         vec![WhereExpr::Predicate(Filter {
             column: field.column,
             op: Op::Eq,
-            value: SqlValue::from(principal.user_id),
+            value: SqlValue::from(principal.user_id()),
         })]
     }
 
@@ -669,10 +669,10 @@ impl ViewSetFilter for OwnedBy {
         let Some(principal) = crate::auth::Principal::from_parts(parts) else {
             return vec![WritePin::Deny];
         };
-        if self.superuser_sees_all && principal.is_superuser {
+        if self.superuser_sees_all && principal.is_superuser() {
             return Vec::new();
         }
-        vec![WritePin::field(self.column, principal.user_id)]
+        vec![WritePin::field(self.column, principal.user_id())]
     }
 }
 
@@ -2131,12 +2131,9 @@ fn superuser_only_fields(
     write: crate::core::WriteKind,
     parts: &axum::http::request::Parts,
 ) -> Vec<&'static str> {
+    // A superuser of the tenant this request was routed to, not of any tenant.
     #[cfg(feature = "tenancy")]
-    if parts
-        .extensions
-        .get::<crate::auth::AuthenticatedUser>()
-        .is_some_and(|u| u.is_superuser)
-    {
+    if crate::auth::object_permissions::is_superuser(parts) {
         return Vec::new();
     }
     #[cfg(feature = "admin")]
@@ -6318,11 +6315,9 @@ mod credential_owner_tests {
     fn parts(superuser: Option<bool>) -> axum::http::request::Parts {
         let (mut p, ()) = axum::http::Request::new(()).into_parts();
         if let Some(s) = superuser {
-            p.extensions.insert(crate::auth::AuthenticatedUser {
-                id: 7,
-                username: "u".into(),
-                is_superuser: s,
-            });
+            p.extensions.insert(
+                crate::auth::AuthenticatedUser::new(crate::core::UserId::new(7), "u").superuser(s),
+            );
         }
         p
     }

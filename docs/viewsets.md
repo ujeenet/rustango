@@ -937,11 +937,11 @@ working on the next request, not when the token expires), and inserts both
 use rustango::auth::{OptionalPrincipal, Principal};
 
 async fn mine(principal: Principal) -> String {          // 401 when absent
-    format!("user {}", principal.user_id)
+    format!("user {}", principal.user_id())
 }
 
 async fn home(OptionalPrincipal(who): OptionalPrincipal) -> String {
-    who.map_or("anonymous".into(), |p| format!("user {}", p.user_id))
+    who.map_or("anonymous".into(), |p| format!("user {}", p.user_id()))
 }
 ```
 
@@ -980,7 +980,7 @@ impl ViewSetFilter for OwnerFilter {
         vec![WhereExpr::Predicate(Filter::new(
             schema.field("owner_id").expect("owner_id").column,
             Op::Eq,
-            SqlValue::from(principal.user_id),
+            SqlValue::from(principal.user_id()),
         ))]
     }
 }

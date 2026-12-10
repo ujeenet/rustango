@@ -149,7 +149,7 @@ async fn a_jti_store_outage_fails_closed() {
         rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
     )
     .with_jti_store(Arc::new(Down));
-    let pair = jwt.issue_pair(7);
+    let pair = jwt.issue_pair(rustango::auth::UserId::new(7));
     assert!(jwt.verify_access(&pair.access).await.is_none(), "access");
     assert!(jwt.refresh(&pair.refresh).await.is_none(), "refresh");
 }
