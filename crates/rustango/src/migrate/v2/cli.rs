@@ -361,6 +361,7 @@ fn make<W: Write>(
             crate::migrate::snapshot::SchemaSnapshot::from_registry(),
         ),
     };
+    refuse_aliased(&models)?;
     match super::make::make(dir, &folder, &models, &opts).map_err(load)? {
         None => writeln!(w, "No changes detected.").map_err(io),
         Some(made) if opts.dry_run => Err(MigrateError::Validation(format!(
@@ -922,6 +923,9 @@ async fn check<W: Write>(
             ));
         }
     }
+    for (_, snapshot) in &models {
+        refuse_aliased(snapshot)?;
+    }
     let online = (!args.iter().any(|a| a == "--offline")).then_some(pool);
     let models = super::check::Models {
         folders: models,
@@ -1083,3 +1087,23 @@ fn adopt<W: Write>(pool: &Pool, dir: &Path, w: &mut W) -> Result<(), MigrateErro
 #[cfg(all(test, feature = "sqlite"))]
 #[path = "cli_tests.rs"]
 mod tests;
+
+/// Engine v2 does not place tables in another database: a managed model
+/// with `schema = "…"` needs engine v1.
+fn refuse_aliased(models: &crate::migrate::SchemaSnapshot) -> Result<(), MigrateError> {
+    let aliased: Vec<&str> = models
+        .tables
+        .iter()
+        .filter(|t| t.schema.is_some())
+        .map(|t| t.name.as_str())
+        .collect();
+    if aliased.is_empty() {
+        return Ok(());
+    }
+    Err(MigrateError::Validation(format!(
+        "schema aliases need engine v1: engine v2 does not manage tables in \
+         another database ({}); use `makemigrations` / `migrate`, or mark the \
+         models `managed = false`",
+        aliased.join(", ")
+    )))
+}

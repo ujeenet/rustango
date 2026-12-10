@@ -195,6 +195,61 @@ Before a migration adds a unique index or a unique column to an existing table, 
 
 ---
 
+## Tables in another database
+
+A managed model with `#[rustango(schema = "data_warehouse")]` and a
+[`[tenancy.schema_aliases]`](models.md#per-tenant-names-tenancyschema_aliases)
+rule is migrated like any other model. The file keeps the **logical**
+name (`"schema": "data_warehouse"` on the table), so one file serves every
+tenant; the runner resolves it for the database it migrates.
+
+- **Sibling databases are created first.** Before a migration that
+  touches an aliased table, the runner runs `CREATE DATABASE IF NOT EXISTS`
+  with the tenant database's charset and collation (Postgres:
+  `CREATE SCHEMA IF NOT EXISTS`), outside any transaction, with the
+  migrating login. `create-tenant` checks that login may create them and
+  says which it may not.
+- **DDL is qualified** with the physical names: `CREATE TABLE`, `ALTER`,
+  indexes, `DROP`, and FKs both ways. On MySQL an FK from a sibling table
+  names its parent in the tenant database, since MySQL would otherwise look
+  in the sibling. FKs are added after every table exists, as always.
+- **Moving** a table into or out of a sibling (changing `schema`) is a
+  `SetTableSchema` op: MySQL `RENAME TABLE`, Postgres `ALTER TABLE … SET
+  SCHEMA`.
+- **Rollback** (`downgrade`, `migrate <target>`) qualifies its reverse
+  DDL with the same names. It drops tables, never a sibling database: an
+  emptied sibling stays until the tenant is purged.
+- **Plans show both names.** `migrate --dry-run`, `downgrade --plan`
+  (also `downgrade --tenant <slug> --plan` under tenancy) and `sqlmigrate`
+  start a migration with aliased tables with
+  `-- schema aliases: data_warehouse = deep_0123456789ab_dw` (`sqlmigrate`,
+  which has no database, shows the logical name).
+- **Half-run migrations finish.** MySQL commits each DDL statement on
+  its own, so a migration over two databases can fail halfway. The
+  statements that committed are saved in `rustango_migrate_journal` in the
+  tenant database; running `migrate` again (or `create-tenant --resume`)
+  skips them and goes on, with no "already exists" and no data op run
+  twice. The table goes once the migration is recorded. Only migrations
+  that touch aliased tables are journaled, and an FK swapped under
+  `LOCK TABLES` is not. Such a failure is `MigrateError::Resumable`
+  (other half-run migrations stay `PartiallyApplied`).
+- **A changed rule is caught.** Each database records the physical names
+  it was migrated with in `rustango_schema_aliases`. If the pattern or map
+  changes, or the database is renamed, so that a name differs, migrate
+  refuses before creating anything and names both. Restore the rule, or
+  move the tables and update that table. Rotating a tenant's URL to the
+  same database changes nothing.
+- **A tenant migrated before the rule** works: its first aliased
+  migration creates the siblings and the record.
+- **Idempotent**: `create-tenant --resume` and `migrate` across tenants
+  can run again at any point. One tenant failing never stops the others;
+  the report names the tenant and its databases:
+  `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
+- Without a rule, migrations refuse a managed `schema` model; mark it
+  `managed = false`. `apply_all_pool` (the model-walk bootstrap) refuses
+  it either way, and so does migrations engine v2 (`dbmigrate`): schema
+  aliases need engine v1.
+
 ## Upgrading to 0.51.2
 
 > **0.51.0 and 0.51.1 were yanked** — the reconcile they promised never

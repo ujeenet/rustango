@@ -909,6 +909,7 @@ impl<DB: TenantDb> Builder<DB> {
         }
         #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        crate::sql::schema_alias::check_registry(&self.pools.registry_pool())?;
         if self.atomic_requests.is_some() {
             check_atomic_requests(self.pools.pool_config(), schema_tenants::<DB>())?;
         }
@@ -1065,6 +1066,12 @@ impl<DB: TenantDb> Builder<DB> {
             Some(router) => router.layer(Extension(ctx.clone())).merge(admin_routes),
             None => admin_routes,
         };
+        // A slot the tenant extractors fill with the tenant's schema names.
+        let tenant_app = tenant_app.layer(axum::middleware::from_fn(
+            |req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
+                crate::sql::schema_alias::request_scope(next.run(req))
+            },
+        ));
         // A path-prefix tenant lives at `<apex>/<prefix>`: its admin paths
         // under the prefix, the rest to the same tenant app.
         let prefixed = build_admin_routes(&tenant_admin, &self.routes.under_prefix("/{prefix}"));

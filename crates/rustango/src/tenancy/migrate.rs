@@ -78,6 +78,7 @@ impl TenantMigrationReport {
                 slug: row.slug.clone(),
                 applied: Vec::new(),
                 error: Some(row.into()),
+                databases: Vec::new(),
             })
             .collect();
         Self {
@@ -98,6 +99,7 @@ impl TenantMigrationReport {
                     .error
                     .or(t.error_class)
                     .map(|e| TenancyError::Migrate(MigrateError::Validation(e))),
+                databases: Vec::new(),
             })
             .collect();
         Self {
@@ -243,6 +245,25 @@ pub struct TenantMigrationOutcome {
     /// continues regardless. The operator dashboard / CI step
     /// should surface this.
     pub error: Option<TenancyError>,
+    /// The physical databases (Postgres: schemas) the tenant's
+    /// migrations write: its own, then the siblings
+    /// `[tenancy.schema_aliases]` gives it. Empty with no rule.
+    pub databases: Vec<String>,
+}
+
+/// [`TenantMigrationOutcome::databases`] for `org`; empty when its
+/// name cannot be read.
+async fn tenant_databases<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Vec<String> {
+    if !crate::sql::schema_alias::schema_aliases_configured() {
+        return Vec::new();
+    }
+    let Ok(Some(own)) = super::siblings::tenant_name(pools, org).await else {
+        return Vec::new();
+    };
+    let names = crate::sql::schema_alias::names_for(&own);
+    let mut out = vec![own.clone()];
+    out.extend(names.siblings().into_iter().map(str::to_owned));
+    out
 }
 
 /// Apply `chain`'s `scope` steps and the project chain via `project` to
@@ -650,6 +671,7 @@ async fn migrate_tenants_opts(
                 total,
             });
         }
+        let databases = tenant_databases(pools, org).await;
         let outcome =
             run_for_one_tenant(pools, org, &project, &chain, registry_url, observer).await;
         if let Some(observer) = observer {
@@ -671,6 +693,7 @@ async fn migrate_tenants_opts(
             Err(e) => warn!(
                 target: "rustango::tenancy",
                 slug = %org.slug,
+                databases = %databases.join(", "),
                 error = %e,
                 "tenant migration failed; continuing with remaining tenants"
             ),
@@ -680,11 +703,13 @@ async fn migrate_tenants_opts(
                 slug: org.slug.clone(),
                 applied,
                 error: None,
+                databases,
             },
             Err(error) => TenantMigrationOutcome {
                 slug: org.slug.clone(),
                 applied: Vec::new(),
                 error: Some(error),
+                databases,
             },
         });
     }
@@ -837,6 +862,7 @@ async fn migrate_tenants_db_opts<DB: TenantDb>(
                 total,
             });
         }
+        let databases = tenant_databases(pools, org).await;
         let outcome = run_for_one_tenant_db(pools, org, &project, &chain, observer).await;
         if let Some(observer) = observer {
             observer.on_event(TenantMigrationEvent::TenantFinished {
@@ -857,6 +883,7 @@ async fn migrate_tenants_db_opts<DB: TenantDb>(
             Err(e) => warn!(
                 target: "rustango::tenancy",
                 slug = %org.slug,
+                databases = %databases.join(", "),
                 error = %e,
                 "tenant migration failed; continuing with remaining tenants"
             ),
@@ -866,11 +893,13 @@ async fn migrate_tenants_db_opts<DB: TenantDb>(
                 slug: org.slug.clone(),
                 applied,
                 error: None,
+                databases,
             },
             Err(error) => TenantMigrationOutcome {
                 slug: org.slug.clone(),
                 applied: Vec::new(),
                 error: Some(error),
+                databases,
             },
         });
     }

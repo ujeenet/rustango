@@ -540,7 +540,7 @@ async fn replace(
     // SQLite has no row lock: take its write lock at BEGIN instead.
     let mut tx = crate::sql::write_tx(pool).await?;
     for lock in locks {
-        let stmt = pool.dialect().compile_select(&lock)?;
+        let stmt = pool.render(|d| d.compile_select(&lock))?;
         super::executor::raw_execute_stmt_tx(&mut tx, stmt).await?;
     }
     let mut old = SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(owner.clone()));

@@ -278,6 +278,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         struct_name,
         &model_name,
         &table,
+        container.table_schema.as_ref().map(|(s, _)| s.as_str()),
         display.as_deref(),
         app_label.as_deref(),
         container.admin.as_ref(),

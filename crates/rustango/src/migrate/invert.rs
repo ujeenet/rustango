@@ -206,6 +206,13 @@ fn invert_one(
             }
             Ok(Operation::Schema(SchemaChange::CreateTable(t.clone())))
         }
+        Operation::Schema(SchemaChange::SetTableSchema { table, from, to }) => {
+            Ok(Operation::Schema(SchemaChange::SetTableSchema {
+                table: table.clone(),
+                from: to.clone(),
+                to: from.clone(),
+            }))
+        }
         Operation::Schema(SchemaChange::AddColumn { table, column }) => {
             Ok(Operation::Schema(SchemaChange::DropColumn {
                 table: table.clone(),

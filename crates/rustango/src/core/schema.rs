@@ -884,6 +884,17 @@ impl M2MRelation {
 pub struct ModelSchema {
     pub name: &'static str,
     pub table: &'static str,
+    /// The database (`MySQL`) or schema (`Postgres`; `SQLite`: an attached
+    /// database) holding `table`, from `#[rustango(schema = "…")]`.
+    /// `None` means the connection's default, which is every model
+    /// before this existed. When set, every query names the table
+    /// `<schema>.<table>`; columns stay `<table>.<column>`, since a
+    /// qualified table is still exposed under its bare name.
+    ///
+    /// The qualifier is fixed: it is not resolved per tenant. Only
+    /// `managed = false` models may set it, because migrations neither
+    /// diff nor create tables outside the connection's database.
+    pub table_schema: Option<&'static str>,
     pub fields: &'static [FieldSchema],
     pub display: Option<&'static str>,
     /// App label from `#[rustango(app = "blog")]`. When `None`,
@@ -1214,6 +1225,7 @@ impl ModelSchema {
         Self {
             name,
             table,
+            table_schema: None,
             fields: &[],
             display: None,
             app_label: None,
@@ -1884,6 +1896,34 @@ impl ModelSchema {
 /// # fn main() {}
 /// ```
 ///
+/// `schema = "…"` names the database (`MySQL`) or schema holding a table that
+/// is not on the connection's own; queries then name it `schema.table`.
+/// With `[tenancy.schema_aliases]` set it is a logical name, and each
+/// tenant's rule picks the physical one. Migrations manage such a table only
+/// when that rule is set; otherwise mark it `managed = false`:
+///
+/// ```
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_kinds", schema = "config_db", managed = false)]
+/// pub struct Kind {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A schema name follows the table-name rule, `[A-Za-z_][A-Za-z0-9_]*`:
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_kinds", schema = "config-db", managed = false)]
+/// pub struct Kind {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+/// }
+/// # fn main() {}
+/// ```
+///
 /// `save_if` takes one of the model's own typed columns and a value of its type:
 ///
 /// ```no_run
@@ -2342,6 +2382,7 @@ impl FieldSchema {
 pub struct ModelSchemaParts {
     pub name: &'static str,
     pub table: &'static str,
+    pub table_schema: Option<&'static str>,
     pub fields: &'static [FieldSchema],
     pub display: Option<&'static str>,
     pub app_label: Option<&'static str>,
@@ -2384,6 +2425,7 @@ impl ModelSchema {
         let ModelSchemaParts {
             name,
             table,
+            table_schema,
             fields,
             display,
             app_label,
@@ -2429,6 +2471,7 @@ impl ModelSchema {
         Self {
             name,
             table,
+            table_schema,
             fields,
             display,
             app_label,

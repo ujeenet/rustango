@@ -114,7 +114,15 @@ impl<'a> MountedTenantContext<'a> {
     /// `org`'s data pool from this context: the request's stored pool when
     /// `org` is the dispatched org, so every lookup in a request agrees.
     pub(crate) async fn pool_for(self, ext: &Extensions, org: &Org) -> Result<Pool, TenancyError> {
-        crate::core::tenant::RequestPool::get_or_lookup(ext, org, self.lookup(org)).await
+        let pool = Box::pin(crate::core::tenant::RequestPool::get_or_lookup(
+            ext,
+            org,
+            self.lookup(org),
+        ))
+        .await?;
+        // Bare connections later in the request name this tenant's schemas.
+        crate::sql::schema_alias::record_request(&pool);
+        Ok(pool)
     }
 
     async fn lookup(self, org: &Org) -> Result<Pool, TenancyError> {

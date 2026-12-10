@@ -136,6 +136,7 @@ pub mod routes;
 mod schema_name;
 mod secrets;
 pub mod session;
+mod siblings;
 /// Per-`Org` SSO (OpenID Connect / social OAuth) login for the tenant
 /// admin — the `admin-sso` feature. Reuses `crate::admin::sso`.
 #[cfg(feature = "admin-sso")]

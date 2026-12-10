@@ -1323,6 +1323,7 @@ fn auto_name(changes: &[SchemaChange], is_first: bool) -> String {
         [SchemaChange::RenameTable { old_name, new_name }] => {
             format!("rename_{old_name}_to_{new_name}")
         }
+        [SchemaChange::SetTableSchema { table, .. }] => format!("move_{table}"),
         [SchemaChange::RenameColumn {
             table,
             old_column,
@@ -1673,6 +1674,7 @@ mod tests {
             }],
             composite_fks: vec![],
             db_table_comment: None,
+            schema: None,
         }
     }
 

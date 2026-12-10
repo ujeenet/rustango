@@ -576,3 +576,21 @@ async fn an_id_two_apps_have_is_refused_by_the_cli() {
     let out = cli(&pool, &dir, &["dbmigrate", "status"]).await.unwrap();
     assert_eq!(out, "[X] aa:0001_x\n[ ] bb:0001_x\n");
 }
+
+#[test]
+fn engine_v2_refuses_models_in_another_database() {
+    let models: crate::migrate::SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "cl_local", "model": "Local", "fields": []},
+        {"name": "cl_far", "model": "Far", "fields": [], "schema": "warehouse"}
+    ]}))
+    .unwrap();
+    let err = refuse_aliased(&models).unwrap_err().to_string();
+    assert!(err.contains("schema aliases need engine v1"), "{err}");
+    assert!(err.contains("cl_far") && !err.contains("cl_local"), "{err}");
+
+    let plain: crate::migrate::SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "cl_local", "model": "Local", "fields": []}
+    ]}))
+    .unwrap();
+    assert!(refuse_aliased(&plain).is_ok());
+}

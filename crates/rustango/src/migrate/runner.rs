@@ -409,6 +409,23 @@ fn bootstrap_models() -> Vec<&'static ModelSchema> {
         .collect()
 }
 
+/// The bootstrap walk writes bare table names, so a managed model in
+/// another database (`schema = "…"`) goes through `migrate` instead.
+fn refuse_aliased_bootstrap(what: &str) -> Result<(), MigrateError> {
+    let aliased: Vec<&str> = bootstrap_models()
+        .into_iter()
+        .filter(|m| m.table_schema.is_some())
+        .map(|m| m.table)
+        .collect();
+    if aliased.is_empty() {
+        return Ok(());
+    }
+    Err(MigrateError::Validation(format!(
+        "{what} cannot manage tables in another database ({}); use `migrate`",
+        aliased.join(", ")
+    )))
+}
+
 /// `CREATE INDEX` for the declared indexes of `models`, `unique_together`
 /// included, as the migration writer renders them. One that cannot be built
 /// fails the run, as `migrate` does: a skipped unique index enforces nothing.
@@ -456,6 +473,7 @@ async fn create_bootstrap_indexes(
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
 pub async fn apply_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+    refuse_aliased_bootstrap("apply_all")?;
     for model in bootstrap_models() {
         ddl::check_on_delete(pool.dialect(), model).map_err(MigrateError::Validation)?;
     }
@@ -521,6 +539,7 @@ pub async fn apply_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
 pub async fn drop_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+    refuse_aliased_bootstrap("drop_all")?;
     let dialect = pool.dialect();
     // Cascade only emitted for PG — MySQL parses it as syntax error.
     let cascade = dialect.kind() == crate::sql::DialectKind::Postgres;
@@ -753,6 +772,21 @@ fn preview_migration(
     dialect: &dyn crate::sql::Dialect,
     ledger: &str,
 ) -> Result<MigrationPreview, MigrateError> {
+    super::places::preview(&[before, &mig.snapshot], || {
+        let mut p = preview_migration_here(mig, before, dialect, ledger)?;
+        if let Some(line) = super::places::describe_current() {
+            p.statements.insert(0, line);
+        }
+        Ok(p)
+    })
+}
+
+fn preview_migration_here(
+    mig: &Migration,
+    before: &SchemaSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+    ledger: &str,
+) -> Result<MigrationPreview, MigrateError> {
     let mut statements = Vec::new();
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut live = LiveFks::new(before);
@@ -827,9 +861,8 @@ fn preview_schema_op(
     // The runner looks these names up live; this is the name it has then.
     if let (Some(fk), Some(_)) = (&step.drop_fks, dialect.foreign_key_names_sql()) {
         if let Some(name) = live.take(&fk.table, &fk.column) {
-            statements.extend(
-                dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&fk.table), &name),
-            );
+            statements
+                .extend(dialect.drop_foreign_key_sql(super::diff::target(None, &fk.table), &name));
         }
     }
     // A key change moves the FKs apply finds in the catalog; these are the
@@ -847,7 +880,7 @@ fn preview_schema_op(
             }
             if let Some(name) = live.take(&t, &c) {
                 statements
-                    .extend(dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&t), &name));
+                    .extend(dialect.drop_foreign_key_sql(super::diff::target(None, &t), &name));
                 if !mv.back.iter().any(|(col, _)| *col == ends) {
                     moved.extend(
                         super::diff::column_fk_sql(after, &ends.0, &ends.1, dialect, None)
@@ -864,7 +897,7 @@ fn preview_schema_op(
     if let (Some(u), Some(_)) = (&step.drop_unique, dialect.unique_index_names_sql()) {
         let name = ddl::unique_constraint_name(&u.table, &u.column);
         statements
-            .extend(dialect.drop_unique_index_sql(crate::sql::TableTarget::bare(&u.table), &name));
+            .extend(dialect.drop_unique_index_sql(super::diff::target(None, &u.table), &name));
     }
     // An index's FK, as apply finds it: by the index's first column, when no
     // other index (declared, UNIQUE or the PK) starts with it at this op.
@@ -927,7 +960,7 @@ fn preview_schema_op(
     statements.extend(drops);
     // Apply finds these by their columns; this is the usual name.
     statements.extend(step.drop_composite_fks.iter().filter_map(|fk| {
-        dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&fk.table), &fk.usual_name())
+        dialect.drop_foreign_key_sql(super::diff::target(None, &fk.table), &fk.usual_name())
     }));
     statements.extend(step.batch.immediate);
     if let Some(retry) = &step.retry {
@@ -1465,6 +1498,28 @@ async fn reconcile_and_apply(
     ledger: &str,
     fake_initial: bool,
 ) -> Result<Outcome, MigrateError> {
+    let before = snapshot_before(all, mig)?;
+    let places = super::places::for_pool(pool, &[&before, &mig.snapshot])?;
+    super::places::check_recorded(pool, &places).await?;
+    super::places::ensure_siblings(pool, &places).await?;
+    super::places::record(pool, &places).await?;
+    super::places::scope(
+        places,
+        reconcile_and_apply_here(pool, all, done, mig, applied, ledger, fake_initial),
+    )
+    .await
+}
+
+/// [`reconcile_and_apply`] once the aliased tables are placed.
+async fn reconcile_and_apply_here(
+    pool: &crate::sql::Pool,
+    all: &[Migration],
+    done: &HashSet<String>,
+    mig: &Migration,
+    applied: &HashSet<String>,
+    ledger: &str,
+    fake_initial: bool,
+) -> Result<Outcome, MigrateError> {
     match reconcile(pool, mig, applied, fake_initial).await? {
         ReconcileAction::Fake => {
             fake_apply_pool(pool, mig, ledger).await?;
@@ -1962,12 +2017,11 @@ pub(crate) async fn preview_pending(
             ReconcileAction::RunOutside(existing) => outside_tables(&mig, &existing),
             ReconcileAction::RunWithout(made) => made.without(&mig),
         };
-        out.push(preview_migration(
-            &effective,
-            &before,
-            pool.dialect(),
-            ledger,
-        )?);
+        // A preview for this database names its physical siblings.
+        let places = super::places::for_pool(pool, &[&before, &effective.snapshot])?;
+        out.push(super::places::with_places(places, || {
+            preview_migration(&effective, &before, pool.dialect(), ledger)
+        })?);
     }
     Ok(out)
 }
@@ -2241,6 +2295,10 @@ pub(crate) async fn try_table_exists_here(
     pool: &crate::sql::Pool,
     table: &str,
 ) -> Result<bool, sqlx::Error> {
+    // An aliased table of the running migration lives in its sibling.
+    if let Some(schema) = super::places::schema_of(table) {
+        return try_table_exists_in(pool, schema, table).await;
+    }
     Ok(match pool {
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => pg_table_exists(pg, None, table).await?,
@@ -2265,6 +2323,36 @@ pub(crate) async fn try_table_exists_here(
             .await?
                 > 0
         }
+    })
+}
+
+/// Whether `table` exists in the database (Postgres: schema) `schema`.
+#[cfg_attr(
+    not(any(feature = "mysql", feature = "postgres")),
+    allow(unused_variables, clippy::unused_async)
+)]
+async fn try_table_exists_in(
+    pool: &crate::sql::Pool,
+    schema: &str,
+    table: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(match pool {
+        #[cfg(feature = "postgres")]
+        crate::sql::Pool::Postgres(pg) => pg_table_exists(pg, Some(schema), table).await?,
+        #[cfg(feature = "mysql")]
+        crate::sql::Pool::Mysql(my) => {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM information_schema.tables \
+                 WHERE table_schema = ? AND table_name = ?",
+            )
+            .bind(schema)
+            .bind(table)
+            .fetch_one(my)
+            .await?
+                > 0
+        }
+        #[cfg(feature = "sqlite")]
+        crate::sql::Pool::Sqlite(_) => false,
     })
 }
 
@@ -3213,9 +3301,8 @@ impl IndexFks {
                     }
                 }
             };
-            drops.extend(
-                dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&self.table), name),
-            );
+            drops
+                .extend(dialect.drop_foreign_key_sql(super::diff::target(None, &self.table), name));
             readds.extend(readd);
         }
         (drops, readds)
@@ -3247,9 +3334,7 @@ impl IndexFks {
         }
         let drops = names
             .iter()
-            .filter_map(|n| {
-                dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&self.table), n)
-            })
+            .filter_map(|n| dialect.drop_foreign_key_sql(super::diff::target(None, &self.table), n))
             .collect();
         match fate {
             FkFate::Readd(sql) => (drops, Some(sql.to_owned())),
@@ -4808,15 +4893,17 @@ async fn mysql_index_fks(
     ) else {
         return Ok((Vec::new(), Vec::new()));
     };
+    // `db.table` for a table in a sibling database.
+    let table = dialect.catalog_table(super::diff::target(None, &ix.table));
     let lead: Option<String> = sqlx::query_scalar(lead_sql)
-        .bind(&ix.table)
+        .bind(&table)
         .bind(&ix.index)
         .fetch_optional(&mut *conn)
         .await?;
     let (mut drops, mut readds) = (Vec::new(), Vec::new());
     if let Some(column) = lead {
         let names: Vec<String> = sqlx::query_scalar(names_sql)
-            .bind(&ix.table)
+            .bind(&table)
             .bind(&column)
             .fetch_all(&mut *conn)
             .await?;
@@ -4825,7 +4912,7 @@ async fn mysql_index_fks(
         readds.extend(r);
     }
     let names: Vec<String> = sqlx::query_scalar(composite_sql)
-        .bind(&ix.table)
+        .bind(&table)
         .bind(&ix.index)
         .bind(&ix.index)
         .fetch_all(&mut *conn)
@@ -4834,7 +4921,7 @@ async fn mysql_index_fks(
         Vec::new()
     } else {
         let rows = sqlx::query_as(columns_sql)
-            .bind(&ix.table)
+            .bind(&table)
             .fetch_all(&mut *conn)
             .await?;
         CatalogFk::from_rows(rows)
@@ -4877,6 +4964,64 @@ async fn atomic_mysql(
     after: &SchemaSnapshot,
     schema: Option<&str>,
     ledger: LedgerWrite<'_>,
+) -> Result<(), MigrateError> {
+    // Across databases a half-run migration is journaled, so the next
+    // run finishes it rather than replaying it.
+    let direction = match ledger {
+        LedgerWrite::Insert(_) => "up",
+        LedgerWrite::Delete(_) => "down",
+    };
+    let mut journal = if super::places::active() {
+        super::journal::Journal::load(my, name, direction).await?
+    } else {
+        super::journal::Journal::off()
+    };
+    let ran = atomic_mysql_run(my, name, ops, before, after, schema, ledger, &mut journal).await;
+    match ran {
+        Ok(()) => {
+            if let Err(e) = journal.clear(my, name).await {
+                tracing::warn!(target: "rustango::migrate", migration = name, error = %e, "could not clear the migration journal");
+            }
+            Ok(())
+        }
+        Err(MigrateError::PartiallyApplied {
+            migration,
+            applied,
+            total,
+            ddl_applied,
+            source,
+        }) if journal.is_on() => match journal.save(my, name, direction).await {
+            Ok(()) => Err(MigrateError::Resumable {
+                migration,
+                ddl_applied,
+                source,
+            }),
+            Err(e) => {
+                tracing::warn!(target: "rustango::migrate", migration = name, error = %e, "could not save the migration journal");
+                Err(MigrateError::PartiallyApplied {
+                    migration,
+                    applied,
+                    total,
+                    ddl_applied,
+                    source,
+                })
+            }
+        },
+        other => other,
+    }
+}
+
+#[cfg(feature = "mysql")]
+#[allow(clippy::too_many_arguments)]
+async fn atomic_mysql_run(
+    my: &sqlx::MySqlPool,
+    name: &str,
+    ops: &[Operation],
+    before: &SchemaSnapshot,
+    after: &SchemaSnapshot,
+    schema: Option<&str>,
+    ledger: LedgerWrite<'_>,
+    journal: &mut super::journal::Journal,
 ) -> Result<(), MigrateError> {
     // Refused before any DDL commits.
     if let Some(Operation::Callback(c)) = ops.iter().find(|op| matches!(op, Operation::Callback(_)))
@@ -4950,42 +5095,58 @@ async fn atomic_mysql(
                 // that fails halfway has still left the
                 // earlier ones applied.
                 for stmt in stmts {
+                    // Committed by an earlier run that failed later.
+                    if journal.skip(&stmt) {
+                        continue;
+                    }
                     // DDL that fails to parse does not commit;
                     // commit first so the count holds either way.
                     if !ddl_sent {
                         tx.commit().await?;
+                        journal.committed();
                         // Committed now: a failed `begin` must say so.
                         ddl_sent = true;
                         tx = my.begin().await.map_err(|e| stuck!(e))?;
                     }
-                    crate::sql::audited::query(stmt)
+                    crate::sql::audited::query(stmt.clone())
                         .execute(&mut *tx)
                         .await
                         .map_err(|e| stuck!(e))?;
+                    journal.ran_ddl(&stmt);
                     ddl_applied += 1;
                 }
                 deferred_fks.extend(step.batch.deferred_fks);
             }
             Operation::Data(d) => {
-                sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(d.sql.clone()))
-                    .await
-                    .map_err(|e| stuck!(e))?;
+                if !journal.skip(&d.sql) {
+                    sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(d.sql.clone()))
+                        .await
+                        .map_err(|e| stuck!(e))?;
+                    journal.ran_data(&d.sql);
+                }
             }
             Operation::Callback(c) => return Err(callback_in_atomic(name, c)),
         }
         applied += 1;
     }
     for stmt in deferred_fks {
-        crate::sql::audited::query(stmt)
+        if journal.skip(&stmt) {
+            continue;
+        }
+        crate::sql::audited::query(stmt.clone())
             .execute(&mut *tx)
             .await
             .map_err(|e| stuck!(e))?;
+        journal.ran_ddl(&stmt);
     }
     while let Some(stmt) = dropped.next() {
-        crate::sql::audited::query(stmt)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| stuck!(e))?;
+        if !journal.skip(&stmt) {
+            crate::sql::audited::query(stmt.clone())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| stuck!(e))?;
+            journal.ran_ddl(&stmt);
+        }
         dropped.restored();
     }
     match ledger {
@@ -5630,6 +5791,70 @@ pub async fn downgrade_with_ledger(
     Ok(plan.unapply.into_iter().map(|(_, m)| m).collect())
 }
 
+/// The SQL [`downgrade`] would run, head first, without running it.
+/// Aliased tables show the physical names this database resolves; a
+/// rollback drops tables, never a sibling database.
+///
+/// # Errors
+/// As [`downgrade`], before anything is written.
+pub async fn downgrade_plan(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    steps: usize,
+) -> Result<Vec<MigrationPreview>, MigrateError> {
+    file::v1_folder(dir)?;
+    if steps == 0 {
+        return Ok(Vec::new());
+    }
+    rollback_previews(
+        pool,
+        &[dir.to_path_buf()],
+        Rollback::Steps(steps),
+        LEDGER_TABLE,
+    )
+    .await
+}
+
+/// The SQL of `rollback` over `dirs` on `pool`, head first, unrun.
+pub(crate) async fn rollback_previews(
+    pool: &crate::sql::Pool,
+    dirs: &[std::path::PathBuf],
+    rollback: Rollback<'_>,
+    ledger: &str,
+) -> Result<Vec<MigrationPreview>, MigrateError> {
+    let order = ApplyOrder::read(pool, ledger).await?;
+    let plan = rollback.plan(dirs, &order)?;
+    let mut applied = applied_set_with_ledger(pool, ledger).await?;
+    let mut out = Vec::new();
+    for (d, target) in &plan.unapply {
+        let all = file::list_dir(d)?;
+        let prev = prev_snapshot(&all, target, d)?;
+        let inverted = invert_migration(target, &prev)?;
+        let places = super::places::for_pool(pool, &[&prev, &target.snapshot])?;
+        let after = super::make::rollback_snapshot(&all, &applied, target, prev);
+        let down = Migration {
+            forward: inverted,
+            snapshot: after,
+            ..target.clone()
+        };
+        let mut p = super::places::with_places(places, || {
+            preview_migration(&down, &target.snapshot, pool.dialect(), ledger)
+        })?;
+        let insert = format!("INSERT INTO {ledger} ");
+        for s in &mut p.statements {
+            if s.starts_with(&insert) {
+                *s = format!(
+                    "DELETE FROM {ledger} WHERE name = '{}'",
+                    target.name.replace('\'', "''")
+                );
+            }
+        }
+        applied.remove(&target.name);
+        out.push(p);
+    }
+    Ok(out)
+}
+
 /// What a rollback unapplies from a ledger.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Rollback<'a> {
@@ -5994,13 +6219,19 @@ async fn unapply_locked_pool(
     let prev_snapshot = prev_snapshot(&all, &target, dir)?;
 
     let inverted = invert_migration(&target, &prev_snapshot)?;
+    let places = super::places::for_pool(pool, &[&prev_snapshot, &target.snapshot])?;
     let after = super::make::rollback_snapshot(&all, &applied, &target, prev_snapshot);
 
-    if target.atomic {
-        unapply_atomic_pool(pool, &target, &inverted, &after, ledger).await?;
-    } else {
-        unapply_nonatomic_pool(pool, &target, &inverted, &after, ledger).await?;
-    }
+    super::places::check_recorded(pool, &places).await?;
+    super::places::ensure_siblings(pool, &places).await?;
+    super::places::scope(places, async {
+        if target.atomic {
+            unapply_atomic_pool(pool, &target, &inverted, &after, ledger).await
+        } else {
+            unapply_nonatomic_pool(pool, &target, &inverted, &after, ledger).await
+        }
+    })
+    .await?;
 
     Ok(target)
 }

@@ -133,6 +133,13 @@ impl PoolConn {
         }
     }
 
+    /// The physical names for `schema = "…"` on this connection: its
+    /// pool's.
+    #[must_use]
+    pub fn schema_names(&self) -> crate::sql::SchemaNames {
+        crate::sql::schema_alias::for_pool(self.pool.pool())
+    }
+
     /// Close the connection on drop instead of returning it to the pool, so
     /// session state set on it cannot reach the next borrower. sqlx never
     /// resets it, and a reset would also undo an `after_connect` setup.
@@ -301,6 +308,23 @@ impl Guard {
 pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     #[doc(hidden)]
     fn dialect(&self) -> &'static dyn Dialect;
+
+    /// The physical names for `schema = "…"`, when this executor knows
+    /// its database; `None` takes the task's.
+    #[doc(hidden)]
+    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        None
+    }
+
+    /// Compile with this executor's schema names.
+    #[doc(hidden)]
+    fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
+        let d = self.dialect();
+        if !crate::sql::schema_alias::schema_aliases_configured() {
+            return f(d);
+        }
+        crate::sql::schema_alias::render_in(self.schema_names(), || f(d))
+    }
 
     #[doc(hidden)]
     fn guard(&self) -> Result<Guard, ExecError> {
@@ -703,6 +727,10 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
         Pool::dialect(self)
     }
 
+    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        Some(crate::sql::schema_alias::for_pool(self))
+    }
+
     fetch_rows_or_count!(me => me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -869,6 +897,10 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         PoolConn::dialect(self)
     }
 
+    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        Some(PoolConn::schema_names(self))
+    }
+
     fetch_rows_or_count!(me => &mut *me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -985,6 +1017,10 @@ impl<'c> sealed::Sealed<'c> for &'c mut PoolTx<'_> {}
 impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
     fn dialect(&self) -> &'static dyn Dialect {
         PoolTx::dialect(self)
+    }
+
+    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        Some(PoolTx::schema_names(self))
     }
 
     fetch_rows_or_count!(me => &mut *me);
@@ -1219,7 +1255,8 @@ impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E
     {
         Box::pin(async move {
             let row =
-                super::pg_insert_returning(self, &NO_TEMPS, std::borrow::Cow::Owned(query)).await?;
+                super::pg_insert_returning(self, &NO_TEMPS, std::borrow::Cow::Owned(query), None)
+                    .await?;
             Ok(InsertReturningPool::PgRow(row))
         })
     }
@@ -1285,6 +1322,10 @@ macro_rules! tenant_conn_executor {
         impl<'c> SqlExecutor<'c> for &'c mut crate::sql::tenant_conn::TenantConn<$db> {
             fn dialect(&self) -> &'static dyn Dialect {
                 $dialect
+            }
+
+            fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+                Some(crate::sql::schema_alias::for_pool(self.pool_id().pool()))
             }
 
             fetch_rows_or_count!(me => &mut *me);

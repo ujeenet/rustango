@@ -79,6 +79,24 @@ pub enum MigrateError {
         source: Box<sqlx::Error>,
     },
 
+    /// Like [`Self::PartiallyApplied`], but the committed statements
+    /// were recorded: running `migrate` again finishes the migration
+    /// and skips what already ran.
+    #[error(
+        "migration `{migration}` stopped after committing {ddl_applied} DDL statement(s) \
+         (MySQL cannot undo them). They were recorded, so running `migrate` again (or \
+         `create-tenant … --resume`) finishes the migration without replaying them.\n\
+         Cause: {source}"
+    )]
+    Resumable {
+        /// The migration that stopped.
+        migration: String,
+        /// DDL statements committed before the failure.
+        ddl_applied: usize,
+        /// The driver error that stopped it.
+        source: Box<sqlx::Error>,
+    },
+
     /// Migration files written for engine v2, which the engine v1 verbs
     /// and runners do not run.
     #[error(

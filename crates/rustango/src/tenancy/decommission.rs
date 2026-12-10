@@ -111,6 +111,9 @@ pub struct Report {
     pub schema_dropped: Option<String>,
     pub database_dropped: Option<String>,
     pub row_deleted: bool,
+    /// The sibling databases (Postgres: schemas) `[tenancy.schema_aliases]`
+    /// gave the tenant, dropped.
+    pub siblings_dropped: Vec<String>,
     /// Media objects deleted from storage before the purge.
     pub media_deleted: usize,
     /// `(disk, key)` of each media object left in storage: no disk
@@ -526,16 +529,51 @@ async fn purge<DB: TenantDb>(
         Ok(checked) => checked,
         Err(e) => return rep.fail(Step::Check, e).await,
     };
+    let siblings = match check_siblings(pools, registry, org, id).await {
+        Ok(s) => s,
+        Err(e) => {
+            close_plan(plan).await;
+            return rep.fail(Step::Check, e).await;
+        }
+    };
     rep.ok(Step::Check).await;
     let mut plan = plan;
-    let result = destroy(pools, registry, org, mode, id, &mut plan, report, rep).await;
+    let result = destroy(
+        pools, registry, org, mode, id, &mut plan, &siblings, report, rep,
+    )
+    .await;
+    close_plan(plan).await;
+    result
+}
+
+/// Close the connections a drop plan holds.
+async fn close_plan(plan: DropPlan) {
     match plan {
         DropPlan::Server(s) => s.admin.close().await,
         #[cfg(feature = "mysql")]
         DropPlan::BroughtElsewhere(BroughtDrop::Server { pool, .. }) => pool.close().await,
         _ => {}
     }
-    result
+}
+
+/// The siblings the rule gave `org`, checked for a drop. Postgres
+/// schemas get the same refusals as the tenant's own schema.
+async fn check_siblings<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry: &crate::sql::Pool,
+    org: &Org,
+    id: i64,
+) -> Result<Vec<String>, TenancyError> {
+    if !super::siblings::separate(org) {
+        return Ok(Vec::new());
+    }
+    let siblings = super::siblings::droppable(pools, registry, org).await?;
+    if org.storage_mode == StorageMode::Schema {
+        for s in &siblings {
+            refuse_shared_schema(registry, s, id).await?;
+        }
+    }
+    Ok(siblings)
 }
 
 async fn check_purge<DB: TenantDb>(
@@ -800,6 +838,7 @@ async fn destroy<DB: TenantDb>(
     mode: StorageMode,
     id: i64,
     plan: &mut DropPlan,
+    siblings: &[String],
     report: &mut Report,
     rep: &OpReporter<'_>,
 ) -> Result<(), TenancyError> {
@@ -839,6 +878,10 @@ async fn destroy<DB: TenantDb>(
         DropPlan::None(schema) => {
             rep.started(Step::DropSchema).await;
             let sql = schema.drop_sql(super::SchemaDrop::IfExistsCascade);
+            if let Err(e) = super::siblings::drop_all(registry, siblings).await {
+                return rep.fail(Step::DropSchema, e).await;
+            }
+            report.siblings_dropped = siblings.to_vec();
             if let Err(e) = crate::sql::raw_execute_pool(&sql, Vec::new(), registry).await {
                 return rep.fail(Step::DropSchema, e.into()).await;
             }
@@ -850,7 +893,19 @@ async fn destroy<DB: TenantDb>(
             report.schema_dropped = Some(schema.as_str().to_owned());
             rep.ok(Step::DropSchema).await;
         }
-        DropPlan::Server(s) => drop_server_database(s, report, rep).await?,
+        DropPlan::Server(s) => {
+            if !siblings.is_empty() {
+                let dropped = match s.admin.server_pool() {
+                    Some(pool) => super::siblings::drop_all(pool, siblings).await,
+                    None => Ok(()),
+                };
+                if let Err(e) = dropped {
+                    return rep.fail(Step::DropDatabase, e).await;
+                }
+                report.siblings_dropped = siblings.to_vec();
+            }
+            drop_server_database(s, report, rep).await?;
+        }
         #[cfg(feature = "postgres")]
         DropPlan::Brought(target) => {
             rep.started(Step::DropDatabase).await;
@@ -865,6 +920,14 @@ async fn destroy<DB: TenantDb>(
         #[cfg(any(feature = "mysql", feature = "sqlite"))]
         DropPlan::BroughtElsewhere(target) => {
             rep.started(Step::DropDatabase).await;
+            // The tenant's own login drops what the rule made for it.
+            #[cfg(feature = "mysql")]
+            if let (false, BroughtDrop::Server { pool, .. }) = (siblings.is_empty(), &*target) {
+                if let Err(e) = super::siblings::drop_all(pool, siblings).await {
+                    return rep.fail(Step::DropDatabase, e).await;
+                }
+                report.siblings_dropped = siblings.to_vec();
+            }
             if let Err(e) = target.drop().await {
                 return rep.fail(Step::DropDatabase, e).await;
             }

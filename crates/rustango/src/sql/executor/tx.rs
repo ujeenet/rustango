@@ -137,6 +137,19 @@ impl<'a> PoolTx<'a> {
         &self.pool
     }
 
+    /// The physical names for `schema = "…"` on this transaction: its
+    /// pool's.
+    #[must_use]
+    pub fn schema_names(&self) -> crate::sql::SchemaNames {
+        crate::sql::schema_alias::for_pool(self.pool.pool())
+    }
+
+    /// Compile with this transaction's schema names.
+    pub(crate) fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
+        let d = self.dialect();
+        crate::sql::schema_alias::render_on(self.pool.pool(), || f(d))
+    }
+
     /// Commit this transaction. Consumes the wrapper.
     ///
     /// # Errors

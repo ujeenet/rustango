@@ -29,8 +29,11 @@ pub(crate) mod handwritten;
 pub(crate) mod inspectdb;
 #[doc(hidden)]
 pub mod invert;
+#[cfg(feature = "mysql")]
+mod journal;
 #[doc(hidden)]
 pub mod make;
+mod places;
 /// Watching a migration run while it happens: the observer the
 /// progress-reporting entry points take.
 pub mod progress;
@@ -136,7 +139,7 @@ pub use runner::migrate_with_progress;
 #[doc(hidden)]
 pub use runner::{applied_set_with_ledger, migrate_to_with_ledger};
 #[cfg(feature = "tenancy")]
-pub(crate) use runner::{rollback_pool, ApplyOrder, Rollback};
+pub(crate) use runner::{rollback_pool, rollback_previews, ApplyOrder, Rollback};
 // Ungated like the fn itself: a caller list here drifts from the callers' gates.
 #[cfg(feature = "tenancy")]
 pub(crate) use runner::applied_or_empty;
@@ -161,9 +164,9 @@ pub(crate) use runner::{LockHeld, Signals};
 // Always on: entry points that work on PG, MySQL and SQLite through the
 // `Pool` enum, plus the inventory and builder surface.
 pub use runner::{
-    applied_set, apply_all, downgrade, drop_all, ensure_ledger, migrate, migrate_dry_run,
-    migrate_embedded, migrate_to, unapply, unapply_force, with_lock_timeout, Builder,
-    MigrationPreview, LEDGER_TABLE,
+    applied_set, apply_all, downgrade, downgrade_plan, drop_all, ensure_ledger, migrate,
+    migrate_dry_run, migrate_embedded, migrate_to, unapply, unapply_force, with_lock_timeout,
+    Builder, MigrationPreview, LEDGER_TABLE,
 };
 #[doc(hidden)]
 pub use runner::{registered_models, sqlmigrate_one};

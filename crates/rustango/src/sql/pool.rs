@@ -489,6 +489,12 @@ impl Pool {
         }
     }
 
+    /// Compile with this pool's schema names (`schema = "…"`).
+    pub(crate) fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
+        let d = self.dialect();
+        super::schema_alias::render_on(self, || f(d))
+    }
+
     /// The [`Dialect`] for this pool's backend. Use it to ask about
     /// identifier quoting, placeholder shape and the rest without
     /// caring which backend is underneath.
@@ -1527,6 +1533,12 @@ pub(crate) fn pg_dial_host(o: &sqlx::postgres::PgConnectOptions) -> std::borrow:
         Some((_, addr)) => addr.into_owned().into(),
         None => host.into(),
     }
+}
+
+/// The schema `pool` was tagged with (a schema-mode tenant), if any.
+#[cfg(feature = "postgres")]
+pub(crate) fn pg_schema_tag(pool: &sqlx::PgPool) -> Option<String> {
+    schema_scope(&pool.connect_options())
 }
 
 /// The schema `opts`' pool was tagged with, if any.

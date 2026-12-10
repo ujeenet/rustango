@@ -922,6 +922,28 @@ impl Cli {
             crate::tenancy::server::set_apex_domain_setting(apex);
         }
 
+        // `[tenancy.schema_aliases]`: checked against the models now, so a
+        // bad rule stops boot rather than the first query.
+        #[cfg(feature = "tenancy")]
+        if let Some(aliases) = &s.tenancy.schema_aliases {
+            let installed = aliases
+                .rule()
+                .and_then(|rule| crate::sql::install_schema_aliases(Some(rule)));
+            if let Err(e) = installed {
+                self.settings_error = Some(crate::config::ConfigError::Shape(
+                    <toml::de::Error as serde::de::Error>::custom(e.to_string()),
+                ));
+            }
+        }
+        #[cfg(not(feature = "tenancy"))]
+        if s.tenancy.schema_aliases.is_some() {
+            self.settings_error = Some(crate::config::ConfigError::Shape(
+                <toml::de::Error as serde::de::Error>::custom(
+                    "[tenancy.schema_aliases] needs rustango's `tenancy` feature",
+                ),
+            ));
+        }
+
         // Pool sizing + timeouts, applied by every pool this process
         // opens. Process-wide and first-call-wins, like the cookie
         // policy below, because the pools it tunes are built later by
