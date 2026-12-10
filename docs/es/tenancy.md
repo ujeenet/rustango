@@ -325,6 +325,56 @@ arrancar (`[server] migrate_on_boot = false` lo desactiva). Uno del motor v1
 nunca migra al arrancar: ejecuta `migrate` como paso del despliegue. La
 consola puede migrar un tenant; `migrate-tenants` no acepta slug.
 
+### Bases de datos hermanas por tenant
+
+Un modelo con `#[rustango(schema = "data_warehouse")]` puede vivir en una base de
+datos junto a la de cada tenant, nombrada por tenant mediante
+`[tenancy.schema_aliases]`:
+
+```toml
+[tenancy.schema_aliases]
+pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+no_tenant = "error"                       # o "logical"
+[tenancy.schema_aliases.map]
+data_warehouse = "{prefix}_dw"           # por tenant: usa cada captura
+reference = "shared_reference"           # compartido: sin captura
+```
+
+La base de datos de tenant `deep_0123456789ab_web` lee `deep_0123456789ab_dw`.
+Toda consulta por un pool, transacción o conexión de tenant usa los nombres de
+ese tenant; también `with_tenant`, `for_each_tenant`, los jobs y el scheduler, y
+los handlers a los que el extractor `Tenant` da una conexión desnuda (el
+servidor abre un slot por petición para ellos). El registry recibe los nombres
+`no_tenant`. MySQL usa bases hermanas, Postgres esquemas; SQLite no está
+soportado.
+
+- **Las hermanas por tenant** (una plantilla con captura) contienen modelos
+  gestionados o no. Las migraciones las crean con sus tablas (ver
+  [migraciones](migrations.md) y
+  [motor v2](migrations-v2.md#tablas-en-otra-base-de-datos)); una purga las
+  borra (ver [bases de tenant](tenant-databases.md)).
+- **Las hermanas compartidas** (un nombre sin captura) son una sola base de
+  datos para todos los tenants, así que cada tenant ve las mismas filas. Solo
+  contienen modelos no gestionados (`managed = false`): nada las migra, crea o
+  borra, y el motor v2 rechaza una FK hacia ellas.
+- **Reclamaciones.** La tabla del registry `rustango_tenant_siblings` registra qué
+  tenant posee cada nombre (también su propia base) en cada servidor, un dueño por
+  nombre mediante un índice único. La purga, los permisos y la comprobación de la
+  regla se guían por esas reclamaciones, nunca por lo que la regla da hoy. Las
+  reclamaciones de un tenant las hace su primera ejecución de migración, o la
+  primera ejecución de flota para todos. Los nombres de hermanas son minúsculas,
+  dígitos y `_`.
+- **Permisos en Postgres.** El rol de un tenant recibe `USAGE` en cada uno de sus
+  esquemas hermanos por tenant, permisos de filas (`SELECT`, `INSERT`, `UPDATE`,
+  `DELETE`) sobre sus tablas y las secuencias, y privilegios por defecto para las
+  tablas creadas después. Un esquema compartido recibe solo `USAGE` y `SELECT`.
+  Las migraciones los refrescan con los demás permisos del rol. Los permisos de
+  MySQL están en [bases de tenant](tenant-databases.md#notas-sobre-mysql).
+- **Cambiar la regla** para tenants existentes no está soportado: el operador no
+  debe hacerlo. La comprobación de reclamaciones rechaza una ejecución cuyos
+  nombres difieren de los reclamados. No hay ningún comando para aceptar nombres
+  nuevos.
+
 ## Credenciales y cachés se atan al id de la org
 
 Un slug puede volver. Purga `acme` y crea un `acme` nuevo: tiene una fila

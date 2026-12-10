@@ -1066,7 +1066,7 @@ pub fn render_changes_split(
     // v0.38 — PG-default for back-compat. The migration runner's
     // per-pool apply paths route through `render_changes_split_with_dialect`
     // with the live `&dyn Dialect` so the emitted DDL matches the
-    // backend executing it (slice 30 fix — bootstrap CREATE TABLE was
+    // backend executing it (bootstrap CREATE TABLE was
     // emitting `BIGSERIAL` / `TIMESTAMPTZ` on SQLite, which SQLite
     // accepts as NUMERIC affinity columns but then rejects NULL
     // inserts because `BIGSERIAL` doesn't carry the SQLite-specific

@@ -27,6 +27,7 @@ voir [Multi-tenancy](tenancy.md).
 - [Sauvegarde et restauration](#sauvegarde-et-restauration)
 - [Notes PostgreSQL](#notes-postgresql)
 - [Notes MySQL](#notes-mysql)
+- [Changer la règle](#changer-la-règle)
 - [Développement local avec Docker](#développement-local-avec-docker)
 
 ## Avant de commencer
@@ -266,6 +267,23 @@ d'abord : la base du registre, une base que l'URL d'un autre tenant désigne
 étrangère. Le login de l'URL doit avoir le droit de la supprimer. Une base SQLite
 en mémoire n'a rien à supprimer.
 
+**Bases sœurs.** Avec
+`[tenancy.schema_aliases]`, une purge supprime aussi les sœurs que la règle donne
+au tenant : MySQL `DROP DATABASE IF EXISTS`, Postgres en mode schéma
+`DROP SCHEMA … CASCADE` (mode base : elles partent avec la base). Seules les
+sœurs que le tenant a revendiquées dans `rustango_tenant_siblings` sont
+supprimées, avant la ligne du tenant ; un nom que la règle lui donne et qu'il n'a
+pas encore revendiqué est d'abord revendiqué. Une sœur partagée n'est jamais
+revendiquée ni supprimée. `check` refuse quand un autre tenant en a revendiqué
+une, quand une revendication nomme un nom partagé ou celui du registry, ou quand
+la règle donne maintenant un autre nom que celui revendiqué ; en mode schéma,
+chaque schéma sœur subit les mêmes contrôles que le schéma du tenant (schéma d'un
+autre tenant, objets extérieurs). Une base MySQL apportée reste en place, mais
+ses sœurs sont supprimées par le login propre du tenant. Les sœurs d'une base
+MySQL enregistrée sont supprimées par l'admin du serveur. Le rapport les liste
+dans `siblings_dropped`. Les revendications partent dans la transaction qui
+supprime la ligne du tenant : une purge échouée les conserve.
+
 `migrate-tenant-storage` depuis une base enregistrée supprime son
 enregistrement avec le déplacement. L'ancienne base et son login restent sur le
 serveur ; la commande les nomme, à supprimer à la main une fois le nouvel
@@ -355,6 +373,38 @@ le serveur enregistré vers le nouvel hôte avec `edit-db-server`.
   échoue quand le nouveau login se connecte. MariaDB n'est pas concernée.
 - Les doubles mots de passe demandent MySQL 8.0.14+ ; MariaDB fait la rotation
   sans eux.
+- Avec `[tenancy.schema_aliases]`, les migrations de tenant créent et migrent
+  les bases sœurs avec le login propre du tenant, qui a donc besoin de `SELECT`,
+  `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` et
+  `REFERENCES` sur chacune, par exemple
+  ``GRANT ALL ON `deep\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Accordez le nom
+  exact : un préfixe comme `` `deep\_%` `` donnerait aussi à ce login les sœurs
+  de tous les autres tenants. Sur un serveur enregistré, `create-tenant`
+  revendique et crée les sœurs avec le login admin et accorde ces droits au
+  nouveau login sur chaque nom exact (`_` échappé, si bien que `deep_a_dw` ne
+  couvre jamais `deepxa_dw`) ; une sœur déjà existante est refusée. Toute
+  création refuse un tenant dont le nom propre ou un nom de sœur est revendiqué
+  par un autre tenant, avant de rien créer. Un slug avec trait d'union que la
+  règle reconnaît est refusé : un nom de sœur ne contient que des minuscules,
+  des chiffres et `_`.
+- Les sœurs partagées (un nom sans capture) qui existent reçoivent seulement
+  `SELECT`, pour chaque login de tenant : elles contiennent des modèles non
+  gérés, et chaque tenant voit les mêmes lignes. Elles ne sont jamais créées ni
+  supprimées. Une sœur par tenant reçoit `SELECT`, `INSERT`, `UPDATE`, `DELETE`
+  et les autres droits de migration. Les droits vont au seul compte `user@'%'`
+  du login et sont rejoués à chaque exécution de tenant, sur les noms que le
+  tenant a revendiqués.
+
+## Changer la règle
+
+Changer `[tenancy.schema_aliases]` pour des tenants existants n'est pas pris en
+charge : l'opérateur ne doit pas le faire. Les revendications de
+`rustango_tenant_siblings` gardent les noms donnés à chaque tenant, et une
+exécution dont les noms diffèrent est refusée avant de créer ou d'accorder quoi
+que ce soit ; l'erreur nomme le nom revendiqué et le nouveau. Rétablissez la
+règle. Aucune commande n'accepte de nouveaux noms. Ajouter une entrée de map pour
+un nouveau nom logique est correct : un nom sans revendication est nouveau. Une
+purge refuse la même différence.
 
 ## Développement local avec Docker
 

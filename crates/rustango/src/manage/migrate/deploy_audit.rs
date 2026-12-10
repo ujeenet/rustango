@@ -246,7 +246,7 @@ pub(crate) fn login_store_audit(
         .push(crate::auth::login_throttle::PROCESS_LOCAL_NOTE.into());
 }
 
-/// `manage check --deploy` settings-side audit (#87 slice 4) —
+/// `manage check --deploy` settings-side audit —
 /// loads `Settings::load_from_env()` and flags dev-defaults left in
 /// the prod tier. Pure function over the loaded settings + resolved
 /// tier, no env-var poking.
@@ -623,7 +623,7 @@ pub fn settings_audit_check(
         }
     }
 
-    // v0.36 slice 9 — backend × tenancy alignment check. Schema-mode
+    // Backend × tenancy alignment check. Schema-mode
     // tenancy uses `SET search_path` which only Postgres supports.
     // Flag config files that pair a non-PG backend with tenancy.
     if let Some(backend) = settings.database.resolved_backend() {
@@ -641,7 +641,7 @@ pub fn settings_audit_check(
         }
     }
 
-    // v0.36 slice 7+10 — [admin] section deploy audit. The new
+    // [admin] section deploy audit. The new
     // settings-driven admin Builder reads these in
     // `admin::Builder::from_settings`; flag dev-defaults left in prod.
     let admin = &settings.admin;

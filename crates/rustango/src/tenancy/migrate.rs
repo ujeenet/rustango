@@ -1,8 +1,7 @@
 //! Scoped migration runners — registry vs tenant.
 //!
 //! Migration files carry a `scope: registry | tenant` field
-//! ([`rustango::migrate::MigrationScope`]); slice 1 added the field,
-//! slice 3 (this module) wires it into routing.
+//! ([`rustango::migrate::MigrationScope`]); this module routes on it.
 //!
 //! ## Registry migrations
 //!
@@ -459,7 +458,7 @@ async fn registry_after_migrate(registry: &crate::sql::Pool) -> Result<(), Tenan
     // catalog — the operator console's audit log + permissions UI
     // consult it to resolve `entity_table` strings back to a stable
     // per-model identifier. Bi-dialect via
-    // `contenttypes::ensure_seeded` (v0.34 slice 1).
+    // `contenttypes::ensure_seeded`.
     if let Err(e) = crate::orm::contenttypes::ensure_seeded(registry).await {
         tracing::warn!(
             target: "rustango::tenancy",

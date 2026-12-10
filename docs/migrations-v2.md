@@ -19,7 +19,7 @@ More pages on engine v2:
 
 | Verb | What it does |
 |---|---|
-| `make [name]` | Writes the next file from your models. Contract ops (drops, renames, NOT NULL on an existing column) go in a second `phase: contract` file. |
+| `make [name]` | Writes the next file from your models. Contract ops (drops, renames, moves, NOT NULL on an existing column) go in a second `phase: contract` file. |
 | `apply [<id>]` | Applies pending files, resuming a run that stopped. With an id, applies that file and its ancestors (parents, `depends_on`) only. `--plan` prints the SQL and runs nothing. |
 | `down [N]` / `down --to <id>` | Rolls back the last N files, or the descendants of `<id>`. Planned in full before anything runs; `--plan` prints that plan and runs nothing. |
 | `status` | Lists applied, pending and partial files. |
@@ -234,6 +234,33 @@ and write its rows, but a file that creates, alters, drops or renames one is ref
 `adopt_table` takes over an existing table: it verifies the full definition and runs no DDL, or creates the table on a fresh database. See [a table you made by hand](migrations-v2-adopt.md).
 `adopt_column` takes over one column the same way, and its `indexes` list takes over indexes on it: each is verified if present and created if missing.
 The system apps run before your project, on their own ledger `__rustango_system_v2`.
+
+## Tables in another database
+
+A model with `#[rustango(schema = "data_warehouse")]` and a
+[`[tenancy.schema_aliases]`](models.md#per-tenant-names-tenancyschema_aliases)
+rule is placed: `make` writes `"schema": "data_warehouse"` on its `create_table`, the **logical** name, so one file
+serves every tenant. Changing a model's `schema` writes a [`move_table`](migrations-v2-operations.md#move_table).
+
+- **Format stamps.** A file stays `format` 1 and its ops `v` 1 unless it needs more: an op with a `schema` is `v` 2,
+  and a file with a `move_table` or a placed squash checkpoint is `format` 2. An older release refuses those with
+  "upgrade rustango"; every other file is unchanged.
+- **Each tenant's run** claims the tenant's names in `rustango_tenant_siblings`, creates its siblings, grants them
+  and then runs; the first fleet run claims every tenant's names before any tenant runs. See
+  [multi-tenancy](tenancy.md#per-tenant-sibling-databases).
+- **Plans.** `apply --plan` and `down --plan` print `-- places: data_warehouse = deep_0123456789ab_dw` per database,
+  then the SQL with the physical names. Resume probes look where each unit wrote, even if the rule changed since.
+- **A changed rule is refused** before any write: the run's names must equal the claimed ones. Changing the rule for
+  existing tenants is not supported: the operator must not do it, and no verb accepts new names. The tenant's
+  report shows `MV2-E036`.
+- **`adopt`** keeps a table's `schema` from the engine v1 snapshot.
+- Refusals:
+
+| Code | When |
+|---|---|
+| `MV2-E035` | A file that places a table (or moves one), loaded for a SQLite database, or an `every_database` file that does. |
+| `MV2-E036` | A placed model the rule cannot serve: a `schema` its map lacks, a managed model on a shared name, an FK into a shared name, or a tenancy project with no rule. |
+| `MV2-E037` | A `create_table` or `move_table` into a schema that already holds a name it needs (the table; on Postgres its key, sequence and indexes; on MySQL its checks and FKs), or a MySQL move of a table with triggers. Refused before any statement. |
 
 ## Embedding
 
