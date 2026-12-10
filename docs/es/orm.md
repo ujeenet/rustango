@@ -1691,15 +1691,21 @@ pub struct Post {
 Uso:
 
 ```rust
+let mut post = Post::find_or_fail(1, &pool).await?;
 post.soft_delete(&pool).await?;        // sets deleted_at = NOW()
 post.restore(&pool).await?;            // sets deleted_at = NULL
 post.force_delete(&pool).await?;       // real DELETE
 
-// Default queries DO include soft-deleted rows. Filter explicitly:
-let live = Post::objects().where_(Post::deleted_at.is_null()).fetch(&pool).await?;
+let live = Post::objects().fetch(&pool).await?;                  // soft-deleted rows hidden
+let all = Post::objects().with_trashed().fetch(&pool).await?;    // every row
+let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted rows only
 ```
 
-Estos reciben el `&Pool` y funcionan en los tres backends; `soft_delete_on` / `restore_on` son las formas executor, en todos los backends (para pasar una transacción). El botón "Delete" del admin borra en suave cualquier modelo que tenga la columna. Las consultas por defecto siguen incluyendo filas borradas en suave, pero ya no hace falta escribir el filtro a mano: `.active()` las excluye, `.only_trashed()` devuelve solo esas y `.with_trashed()` es un marcador que expresa la intención y no cambia nada — no deshace un `.active()` previo. Para excluirlas por defecto, declara un global scope — `#[rustango(global_scope(name = "live", apply = live_only))]`, donde `live_only()` devuelve el filtro `deleted_at IS NULL` — y desactívalo por consulta con `.without_global_scope("live")`.
+Estos reciben el `&Pool` y funcionan en los tres backends; `soft_delete_on` / `restore_on` son las formas executor, en todos los backends (para pasar una transacción). El botón "Delete" del admin borra en suave cualquier modelo que tenga la columna.
+
+Un modelo con borrado lógico oculta por defecto sus filas borradas en cada consulta. La columna añade un global scope implícito llamado `"soft_delete"` (`GlobalScope::SOFT_DELETE`), así que la regla es la de los global scopes: se aplica a todo `QuerySet` — fetch, `count`, `exists`, agregados, `update` y `delete` masivos —, a los atajos de `Model` construidos sobre uno (`all`, `find`, `count`, `destroy`, `delete_where`, …) y a los filtros y conteos de relación hacia el modelo (`where_has`, `annotate_count`, un accesor de relación inversa, los hijos precargados). `.with_trashed()` lo levanta, `.only_trashed()` deja solo las filas borradas, y `.active()` vuelve a poner el filtro incluso tras `.without_global_scopes()`; gana la última de las tres llamadas. `.without_global_scope("soft_delete")` y `.without_global_scopes()` también lo levantan.
+
+Las lecturas que parten de una fila que ya tienes siguen viendo una fila borrada: los métodos de instancia por clave primaria (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), el `get` de una `ForeignKey` directa y `select_related`. El admin, el `ViewSet` y las vistas de plantilla ocultan las filas borradas igual.
 
 Los global scopes se aplican a todo `QuerySet` y a los atajos de `Model` construidos sobre uno (`count`, `exists`, `destroy`, `delete_where`, …). No se aplican a `Model::truncate`, que vacía toda la tabla, ni a los métodos de instancia por clave primaria (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): esos actúan sobre la fila que ya tienes.
 

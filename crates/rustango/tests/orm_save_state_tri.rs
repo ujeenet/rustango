@@ -45,7 +45,12 @@ async fn new_entry(pool: &Pool, title: &str) -> Entry {
 
 async fn stored(pool: &Pool, e: &Entry) -> Entry {
     let id = e.id.get().copied().expect("id");
-    let rows: Vec<Entry> = Entry::objects().filter("id", id).fetch(pool).await.unwrap();
+    let rows: Vec<Entry> = Entry::objects()
+        .with_trashed()
+        .filter("id", id)
+        .fetch(pool)
+        .await
+        .unwrap();
     rows.into_iter().next().expect("row")
 }
 

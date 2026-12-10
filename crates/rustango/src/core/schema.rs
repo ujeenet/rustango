@@ -1122,8 +1122,9 @@ pub struct ModelSchema {
     ///
     /// Set them with repeated
     /// `#[rustango(global_scope(name = "...", apply = fn_path))]`,
-    /// where `fn_path` names a `fn() -> WhereExpr` in scope. Use them
-    /// for soft-delete hiding and tenant isolation.
+    /// where `fn_path` names a `fn() -> WhereExpr` in scope. A
+    /// `#[rustango(soft_delete)]` model also gets the implicit
+    /// [`GlobalScope::SOFT_DELETE`] scope, which is not listed here.
     ///
     /// `ViewSet` and the template views apply them too. The admin does
     /// not, so staff can reach every row; narrow it with
@@ -1169,6 +1170,10 @@ pub struct GlobalScope {
 }
 
 impl GlobalScope {
+    /// Name of the implicit scope that hides the trashed rows of a
+    /// `#[rustango(soft_delete)]` model; `QuerySet::with_trashed` lifts it.
+    pub const SOFT_DELETE: &'static str = "soft_delete";
+
     /// A scope named `name` whose filter `apply` builds.
     #[must_use]
     pub const fn new(name: &'static str, apply: fn() -> crate::core::WhereExpr) -> Self {
@@ -1177,17 +1182,33 @@ impl GlobalScope {
 }
 
 impl ModelSchema {
-    /// Every global scope's filter, minus the scopes named in `skip`.
+    /// Every global scope's filter, the implicit soft-delete one last,
+    /// minus the scopes named in `skip`.
     pub(crate) fn global_scope_exprs(&self, skip: &[&str]) -> Vec<crate::core::WhereExpr> {
-        self.global_scopes
+        let mut all: Vec<_> = self
+            .global_scopes
             .iter()
             .filter(|s| !skip.contains(&s.name))
             .map(|s| (s.apply)())
-            .collect()
+            .collect();
+        if !skip.contains(&GlobalScope::SOFT_DELETE) {
+            all.extend(self.liveness(false).map(crate::core::WhereExpr::Predicate));
+        }
+        all
     }
 
-    /// `where_clause` ANDed with every global scope. For queries built
-    /// straight from the schema rather than through a `QuerySet`.
+    /// `<col> IS NULL` (live) or `IS NOT NULL` (trashed) on the
+    /// `#[rustango(soft_delete)]` column; `None` without one.
+    pub(crate) fn liveness(&self, trashed: bool) -> Option<crate::core::Filter> {
+        Some(crate::core::Filter {
+            column: self.soft_delete_column?,
+            op: crate::core::Op::IsNull,
+            value: crate::core::SqlValue::Bool(!trashed),
+        })
+    }
+
+    /// `where_clause` ANDed with every global scope, soft delete included.
+    /// For queries built straight from the schema rather than through a `QuerySet`.
     #[must_use]
     pub fn with_global_scopes(
         &self,

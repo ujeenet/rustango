@@ -430,6 +430,7 @@ mod admin_views {
 
     async fn stamp(pool: &Pool, pk: i64) -> Option<chrono::DateTime<chrono::Utc>> {
         AdminDoc::objects()
+            .with_trashed()
             .filter("id", pk)
             .fetch(pool)
             .await
