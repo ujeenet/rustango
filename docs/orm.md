@@ -1713,6 +1713,8 @@ A soft-delete model hides its soft-deleted rows from every query by default. The
 
 Lookups that start from a row you already hold still see a soft-deleted row: the instance methods keyed by the primary key (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), a forward `ForeignKey`'s `get` and `select_related`. The admin, the `ViewSet` and the template views hide soft-deleted rows the same way.
 
+A find-or-create (`get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms, `find_or_insert`) that finds no live row but a soft-deleted one returns `ExecError::SoftDeleted` and writes nothing, so it never duplicates or overwrites that row. Restore it, or look it up with `.with_trashed()`.
+
 Global scopes apply to every `QuerySet` and to the `Model` shortcuts built on one (`count`, `sum`, `avg`, `min`, `max`, `destroy`, `delete_where`, …). They do not apply to `Model::truncate`, which empties the whole table, or to the instance methods keyed by the primary key (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): those act on the row you already hold.
 
 ---

@@ -495,11 +495,13 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
         }
     }
 
-    /// [`Self::find_or_new`] that also saves the `fallback` row. Two
-    /// concurrent misses can both insert: rely on a unique constraint.
+    /// [`Self::find_or_new`] that also saves the `fallback` row, through
+    /// [`get_or_create`](crate::sql::get_or_create): a soft-deleted row
+    /// with key `pk` is refused, never duplicated or overwritten.
     ///
     /// # Errors
-    /// As [`Self::find`] and `save`.
+    /// As [`Self::find`] and `save`; [`ExecError::SoftDeleted`] when the
+    /// row with key `pk` is soft-deleted.
     fn find_or_insert<F>(
         pk: impl Into<SqlValue>,
         pool: &Pool,
