@@ -5279,10 +5279,7 @@ fn write_rel_correlation(
     b.read_outer(b.scope_stack.len());
     // A self relation must not hide the outer row.
     let alias = (table == outer_table).then_some(SELF_ALIAS);
-    let schema = crate::core::ModelEntry::for_table(table)
-        .and_then(|e| e.schema.table_schema)
-        .map_or(TableSchema::Own, TableSchema::Logical);
-    b.write_table_in(schema, table, alias);
+    b.write_table_in(schema_of_table(table), table, alias);
     let base_table = table;
     let table = alias.unwrap_or(table);
     b.sql.push_str(" WHERE ");
@@ -6306,6 +6303,13 @@ pub(crate) fn compile_select_with_child_count(
     b.finish()
 }
 
+/// Where a table known only by name lives: its model's `schema = "…"`, if any.
+fn schema_of_table(table: &str) -> TableSchema<'static> {
+    crate::core::ModelEntry::for_table(table)
+        .and_then(|e| e.schema.table_schema)
+        .map_or(TableSchema::Own, TableSchema::Logical)
+}
+
 /// The children a SELECT counts per row: `child_table.fk_column = parent.parent_pk`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChildCount {
@@ -6319,9 +6323,11 @@ pub(crate) struct ChildCount {
 fn write_child_count(b: &mut Sql<'_>, parent: &str, child: ChildCount) {
     const CHILD: &str = "__rustango_child";
     b.sql.push_str(", (SELECT COUNT(*) FROM ");
-    b.write_ident(child.child_table);
-    b.sql.push_str(" AS ");
-    b.write_ident(CHILD);
+    b.write_table_in(
+        schema_of_table(child.child_table),
+        child.child_table,
+        Some(CHILD),
+    );
     b.sql.push_str(" WHERE ");
     b.write_ident(CHILD);
     b.sql.push('.');

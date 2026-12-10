@@ -21,6 +21,7 @@ fn is_system_database(name: &str) -> bool {
 
 /// A Postgres schema no tenant may own: `pg_*`, `information_schema`, the
 /// registry's `public` and the engine's own schemas.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 fn is_reserved_schema(name: &str) -> bool {
     name.starts_with("pg_")
         || name == "information_schema"
@@ -125,6 +126,7 @@ impl SiblingName {
     /// # Errors
     /// [`SchemaAliasError::BadSiblingName`](super::SchemaAliasError::BadSiblingName)
     /// or [`SchemaAliasError::Reserved`](super::SchemaAliasError::Reserved).
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn new(name: &str) -> Result<Self, super::SchemaAliasError> {
         let legal = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
         let first = name.as_bytes().first().copied();
@@ -151,6 +153,7 @@ impl SiblingName {
 
     /// `CREATE DATABASE IF NOT EXISTS` in utf8mb4 (MySQL) or `CREATE SCHEMA
     /// IF NOT EXISTS` (Postgres); `None` on SQLite.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn create_sql(
         &self,
         d: &dyn super::Dialect,
@@ -183,6 +186,7 @@ impl SiblingName {
     }
 
     /// One row, one count: whether the database (Postgres: schema) exists.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn exists_sql(&self, d: &dyn super::Dialect) -> Option<super::CompiledStatement> {
         let sql = match d.kind() {
             super::DialectKind::Mysql => {
@@ -200,7 +204,7 @@ impl SiblingName {
     }
 
     /// The name as a MySQL grant reads it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn grant_target(&self) -> GrantTarget {
         GrantTarget(self.0.replace('_', "\\_"))
     }
@@ -219,28 +223,42 @@ impl fmt::Display for SiblingName {
 pub(crate) struct GrantTarget(String);
 
 impl GrantTarget {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn as_pattern(&self) -> &str {
         &self.0
     }
 }
 
-/// What a tenant login may do in a sibling.
+/// What a login may do in a sibling. A grant hands out these privileges
+/// and a rights check asks for the same ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(crate) enum SiblingRights {
-    /// Read and write rows: a per-tenant sibling.
+    /// Create it and migrate its tables: the login that runs migrations.
+    Migrate,
+    /// Read and write rows: a per-tenant sibling, when another login migrates.
     Rows,
     /// Read rows: a shared sibling.
     Read,
 }
 
 impl SiblingRights {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn privileges(self) -> &'static str {
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    pub(crate) fn privileges(self) -> &'static [&'static str] {
         match self {
-            Self::Rows => "SELECT, INSERT, UPDATE, DELETE",
-            Self::Read => "SELECT",
+            Self::Migrate => &[
+                "SELECT",
+                "INSERT",
+                "UPDATE",
+                "DELETE",
+                "CREATE",
+                "DROP",
+                "ALTER",
+                "INDEX",
+                "REFERENCES",
+            ],
+            Self::Rows => &["SELECT", "INSERT", "UPDATE", "DELETE"],
+            Self::Read => &["SELECT"],
         }
     }
 }
@@ -334,6 +352,14 @@ impl Login {
     #[must_use]
     pub fn host(&self) -> &str {
         &self.host
+    }
+
+    /// The account as a server names it.
+    pub(crate) fn account(&self) -> ServerAccount {
+        ServerAccount {
+            user: self.name.as_str().to_owned(),
+            host: Some(self.host.clone()),
+        }
     }
 }
 
@@ -479,6 +505,8 @@ pub enum AdminRight {
     Grant,
     /// Create a schema in the current database.
     CreateSchema,
+    /// Create and migrate one sibling database of a schema-alias rule.
+    Sibling,
 }
 
 /// A login as its server names it. `host` is MySQL's account host.
@@ -617,13 +645,18 @@ mod tests {
             like(b"acme_dw", b"acmexdw"),
             "LIKE treats a bare `_` as a wildcard"
         );
+        let acme = login("acme").account();
         assert_eq!(
-            MySql.grant_sibling_sql(&t, SiblingRights::Rows, &login("acme")),
+            MySql.grant_sibling_sql(&t, SiblingRights::Rows, &acme),
             r"GRANT SELECT, INSERT, UPDATE, DELETE ON `acme\_dw`.* TO `acme`@`%`"
         );
         assert_eq!(
-            MySql.grant_sibling_sql(&t, SiblingRights::Read, &login("acme")),
+            MySql.grant_sibling_sql(&t, SiblingRights::Read, &acme),
             r"GRANT SELECT ON `acme\_dw`.* TO `acme`@`%`"
+        );
+        assert_eq!(
+            MySql.grant_sibling_sql(&t, SiblingRights::Migrate, &acme),
+            r"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES ON `acme\_dw`.* TO `acme`@`%`"
         );
     }
 

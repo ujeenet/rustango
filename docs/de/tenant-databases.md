@@ -28,6 +28,7 @@ Wie die zwei Speichermodi, Pools und Routing zusammenpassen, steht unter
 - [Backup und Wiederherstellung](#backup-und-wiederherstellung)
 - [Hinweise zu PostgreSQL](#hinweise-zu-postgresql)
 - [Hinweise zu MySQL](#hinweise-zu-mysql)
+- [Die Regel ändern](#die-regel-ändern)
 - [Lokale Entwicklung mit Docker](#lokale-entwicklung-mit-docker)
 
 ## Bevor du anfängst
@@ -268,6 +269,24 @@ nennt (geprüft am laufenden Server bzw. an der Datei), und auf Postgres eine fr
 Sitzung. Der Login der URL braucht das Recht, sie zu löschen. Eine
 In-Memory-SQLite-Datenbank hat nichts zu löschen.
 
+**Geschwister-Datenbanken.** Mit
+`[tenancy.schema_aliases]` löscht ein Purge auch die Geschwister, die die Regel dem
+Tenant gibt: MySQL `DROP DATABASE IF EXISTS`, Postgres im Schema-Modus
+`DROP SCHEMA … CASCADE` (Datenbank-Modus: sie gehen mit der Datenbank). Nur die
+Geschwister, die der Tenant in `rustango_tenant_siblings` beansprucht hat, werden
+gelöscht, vor der Tenant-Zeile; ein Name, den die Regel ihm gibt und den er noch
+nicht beansprucht hat, wird zuerst beansprucht. Ein geteiltes Geschwister wird nie
+beansprucht und nie gelöscht. `check` lehnt ab, wenn ein anderer Tenant einen von
+ihnen beansprucht hat, wenn ein Claim einen geteilten oder den Registry-Namen
+nennt oder wenn die Regel inzwischen einen anderen Namen als den beanspruchten
+ergibt; im Schema-Modus bekommt jedes Geschwister-Schema dieselben Prüfungen wie
+das eigene Schema des Tenants (Schema eines anderen Tenants, Objekte außerhalb).
+Eine mitgebrachte MySQL-Datenbank bleibt bestehen, ihre Geschwister aber werden
+über den eigenen Login des Tenants gelöscht. Die Geschwister einer erfassten
+MySQL-Datenbank löscht der Admin des Servers. Der Bericht listet sie in
+`siblings_dropped`. Die Claims verschwinden in der Transaktion, die die
+Tenant-Zeile entfernt, ein fehlgeschlagener Purge behält sie also.
+
 `migrate-tenant-storage` weg von einer erfassten Datenbank löscht deren
 Eintrag mit dem Umzug. Die alte Datenbank und ihr Login bleiben auf dem Server;
 der Befehl nennt beide, damit du sie von Hand löschst, sobald der neue Ort läuft.
@@ -359,6 +378,38 @@ neuen Host.
   `add-db-server`, `test-db-server` und die Konsole, und das Anlegen eines Tenants
   scheitert, sobald sich der neue Login anmeldet. MariaDB ist nicht betroffen.
 - Doppelte Passwörter brauchen MySQL 8.0.14+; MariaDB rotiert ohne sie.
+- Mit `[tenancy.schema_aliases]` legen Tenant-Migrationen die Geschwister-
+  Datenbanken mit dem eigenen Login des Tenants an und migrieren sie, er braucht
+  also `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`,
+  `INDEX` und `REFERENCES` auf jeder, zum Beispiel
+  ``GRANT ALL ON `deep\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Vergib den
+  genauen Namen: Ein Präfix wie `` `deep\_%` `` gäbe diesem Login auch die
+  Geschwister aller anderen Tenants. Auf einem gespeicherten Server beansprucht
+  und legt `create-tenant` die Geschwister mit dem Admin-Login an und vergibt
+  dem neuen Login diese Rechte auf jeden genauen Namen (`_` maskiert, sodass
+  `deep_a_dw` nie `deepxa_dw` abdeckt); ein bereits vorhandenes Geschwister
+  wird abgelehnt. Jedes Anlegen lehnt einen Tenant ab, dessen eigener oder
+  Geschwister-Name von einem anderen Tenant beansprucht ist, bevor etwas
+  angelegt wird. Ein Slug mit Bindestrich, den die Regel trifft, wird
+  abgelehnt: Ein Geschwister-Name enthält nur Kleinbuchstaben, Ziffern und `_`.
+- Geteilte Geschwister (ein Name ohne Capture), die existieren, bekommen
+  für jeden Tenant-Login nur `SELECT`: Sie enthalten nicht verwaltete Modelle, und
+  jeder Tenant sieht dieselben Zeilen. Sie werden nie angelegt oder gelöscht.
+  Ein Geschwister pro Tenant bekommt `SELECT`, `INSERT`, `UPDATE`, `DELETE`
+  und die übrigen Migrationsrechte. Die Rechte gehen nur an das Konto
+  `user@'%'` des Logins und laufen bei jedem Tenant-Lauf erneut, auf den Namen,
+  die der Tenant beansprucht hat.
+
+## Die Regel ändern
+
+Das Ändern von `[tenancy.schema_aliases]` für bestehende Tenants wird nicht
+unterstützt: Der Operator darf es nicht tun. Die Claims in
+`rustango_tenant_siblings` halten die Namen fest, die jeder Tenant bekam, und
+ein Lauf, dessen Namen davon abweichen, wird abgelehnt, bevor er etwas anlegt
+oder vergibt; der Fehler nennt den beanspruchten und den neuen Namen. Stell die
+Regel wieder her. Es gibt keinen Befehl, neue Namen zu akzeptieren. Ein neuer
+Map-Eintrag für einen neuen logischen Namen ist in Ordnung: Ein Name ohne Claim
+ist neu. Ein Purge lehnt denselben Unterschied ab.
 
 ## Lokale Entwicklung mit Docker
 

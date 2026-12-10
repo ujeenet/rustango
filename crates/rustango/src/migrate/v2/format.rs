@@ -14,12 +14,14 @@ use super::state::{
 };
 use super::{Code, LoadError};
 
-/// The highest file `format` this release reads, and the one it writes.
-/// A new top-level key or op kind bumps it; older readers then say "upgrade".
-pub(crate) const FORMAT: u64 = 1;
-/// The highest op `v` this release reads and writes (the same for every op
-/// today). A new op field bumps it and reads as `#[serde(default)]` below it.
-pub(crate) const OP_VERSION: u64 = 1;
+/// The highest file `format` this release reads. A new top-level key or op
+/// kind bumps it; older readers then say "upgrade". Writers stamp the lowest
+/// one the file needs ([`stamp`]): 2 for `move_table` or a placed checkpoint.
+pub(crate) const FORMAT: u64 = 2;
+/// The highest op `v` this release reads. A new op field bumps it and reads
+/// as `#[serde(default)]` below it. Writers stamp the lowest one each op
+/// needs: 2 once it names a schema.
+pub(crate) const OP_VERSION: u64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -70,7 +72,6 @@ pub(crate) struct Allow {
 struct Header {
     #[allow(dead_code)]
     engine: u64,
-    #[allow(dead_code)]
     format: u64,
     #[serde(default)]
     kind: Kind,
@@ -266,6 +267,9 @@ impl InlineFk {
 pub(crate) struct TableDef {
     pub(crate) name: String,
     pub(crate) scope: Target,
+    /// The logical schema of a table in another database or schema (v 2).
+    #[serde(default)]
+    pub(crate) schema: Option<String>,
     pub(crate) fields: Vec<Field>,
     #[serde(default)]
     pub(crate) comment: Option<String>,
@@ -521,6 +525,12 @@ pub(crate) enum Op {
         from: String,
         to: String,
     },
+    /// Move a table to another logical schema; `None` is the own one.
+    MoveTable {
+        table: String,
+        from: Option<String>,
+        to: Option<String>,
+    },
     AlterTableComment {
         table: String,
         from: Option<String>,
@@ -641,6 +651,8 @@ pub(crate) enum Op {
     },
     ExternTable {
         table: String,
+        #[serde(default)]
+        schema: Option<String>,
         columns: Vec<ExternColumn>,
         #[serde(default)]
         unique_sets: Vec<Vec<String>>,
@@ -723,6 +735,66 @@ const NOT_ENABLED: [&str; 7] = [
 const ENVELOPE: [&str; 4] = ["v", "tx", "label", "allow"];
 
 impl Op {
+    /// Whether this op is a `move_table`, or declares one nested: a kind
+    /// an older reader does not know (format 2).
+    pub(crate) fn moves(&self) -> bool {
+        match self {
+            Self::MoveTable { .. } => true,
+            Self::RawSql { .. } | Self::StateOnly { .. } => {
+                self.nested("").is_ok_and(|ops| ops.iter().any(Self::moves))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the op places a table in a named schema: a `schema` on a
+    /// table it defines or holds, a nested op that does, or a move.
+    pub(crate) fn places(&self) -> bool {
+        match self {
+            Self::CreateTable { table, .. }
+            | Self::AdoptTable { table, .. }
+            | Self::CreateAdopted { table, .. } => table.schema.is_some(),
+            Self::DropTable { was, .. } => was.schema.is_some(),
+            Self::ExternTable { schema, .. } => schema.is_some(),
+            Self::MoveTable { .. } => true,
+            // A nested op that does not decode fails the load elsewhere.
+            Self::RawSql { .. } | Self::StateOnly { .. } => self
+                .nested("")
+                .is_ok_and(|ops| ops.iter().any(Self::places)),
+            Self::RenameTable { .. }
+            | Self::AlterTableComment { .. }
+            | Self::AddColumn { .. }
+            | Self::AdoptColumn { .. }
+            | Self::DropColumn { .. }
+            | Self::RenameColumn { .. }
+            | Self::AlterColumn { .. }
+            | Self::AddFk { .. }
+            | Self::DropFk { .. }
+            | Self::AddCompositeFk { .. }
+            | Self::DropCompositeFk { .. }
+            | Self::AddIndex { .. }
+            | Self::DropIndex { .. }
+            | Self::RenameIndex { .. }
+            | Self::AddCheck { .. }
+            | Self::DropCheck { .. }
+            | Self::CreateExtension { .. }
+            | Self::DataSql { .. }
+            | Self::DataRust { .. }
+            | Self::ArchiveRestore { .. }
+            | Self::ArchiveDrop { .. } => false,
+        }
+    }
+
+    /// The lowest `v` that holds this op: 2 once it names a schema, so an
+    /// older reader says "upgrade" instead of "unknown field".
+    pub(crate) fn min_version(&self) -> u64 {
+        if self.places() {
+            2
+        } else {
+            1
+        }
+    }
+
     /// Nested state ops of `raw_sql` and `state_only`, decoded.
     pub(crate) fn nested(&self, at: &str) -> Result<Vec<Op>, LoadError> {
         let (key, raw) = match self {
@@ -752,6 +824,79 @@ impl Op {
             })
             .collect()
     }
+}
+
+impl File {
+    /// Whether the file places a table in a named schema: an op that does,
+    /// or a checkpoint state holding a placed table.
+    pub(crate) fn places(&self) -> bool {
+        self.operations.iter().any(|e| e.op.places()) || self.state_places()
+    }
+
+    fn state_places(&self) -> bool {
+        self.state.as_ref().is_some_and(|d| {
+            d.tables.values().any(|t| t.schema.is_some())
+                || d.externs.values().any(|e| e.schema.is_some())
+        })
+    }
+
+    /// The lowest `format` that holds this file: 2 for a new op kind
+    /// (`move_table`) or a placed checkpoint state.
+    pub(crate) fn min_format(&self) -> u64 {
+        if self.operations.iter().any(|e| e.op.moves()) || self.state_places() {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+/// Stamp `body`, a file a writer made, with the lowest `format` and op `v`
+/// its content needs: the one place every writer sets them, so a file
+/// without a schema stays readable by older releases.
+///
+/// # Errors
+/// The body does not decode as a v2 file.
+pub(crate) fn stamp(body: &mut Value, at: &str) -> Result<File, LoadError> {
+    if let Some(ops) = body.get_mut("operations").and_then(Value::as_array_mut) {
+        for (i, op) in ops.iter_mut().enumerate() {
+            stamp_op(op, &format!("{at}#/operations/{i}"))?;
+        }
+    }
+    body["format"] = Value::from(FORMAT);
+    let file = decode(body, at)?;
+    body["format"] = Value::from(file.min_format());
+    Ok(file)
+}
+
+/// `body` [`stamp`]ed, as a file's text: pretty JSON and a newline.
+///
+/// # Errors
+/// As [`stamp`].
+pub(crate) fn text(body: &mut Value, at: &str) -> Result<String, LoadError> {
+    stamp(body, at)?;
+    Ok(format!(
+        "{}\n",
+        serde_json::to_string_pretty(body).expect("json")
+    ))
+}
+
+/// One op's `v`, nested state ops first.
+fn stamp_op(op: &mut Value, at: &str) -> Result<(), LoadError> {
+    let key = match op.get("op").and_then(Value::as_str) {
+        Some("raw_sql") => "state",
+        Some("state_only") => "ops",
+        _ => "",
+    };
+    if let Some(nested) = op.get_mut(key).and_then(Value::as_array_mut) {
+        for (i, n) in nested.iter_mut().enumerate() {
+            stamp_op(n, &format!("{at}/{key}/{i}"))?;
+        }
+    }
+    op["v"] = Value::from(OP_VERSION);
+    let env = decode_op(op, at)?;
+    op["v"] = Value::from(env.op.min_version());
+    Ok(())
 }
 
 /// Decode a file's raw value.
@@ -840,6 +985,18 @@ pub(crate) fn decode(raw: &Value, at: &str) -> Result<File, LoadError> {
         irreversible_below: header.irreversible_below,
         operations,
     };
+    // Stamped lower than its content needs: an older reader would fail on
+    // the content instead of saying "upgrade".
+    if header.format < file.min_format() {
+        return Err(LoadError::new(
+            Code::File,
+            format!("{at}#/format"),
+            format!(
+                "this file needs `format` {}: it moves a table or holds a placed checkpoint",
+                file.min_format()
+            ),
+        ));
+    }
     validate(&file, at)?;
     Ok(file)
 }
@@ -929,6 +1086,7 @@ fn decode_op(v: &Value, at: &str) -> Result<OpEnvelope, LoadError> {
         }
         LoadError::new(Code::File, at, msg)
     };
+    let stamped = obj.get("v").and_then(Value::as_u64).unwrap_or(0);
     let op = if kind == "add_index" {
         payload.remove("op");
         let table = payload.remove("table");
@@ -949,6 +1107,13 @@ fn decode_op(v: &Value, at: &str) -> Result<OpEnvelope, LoadError> {
     } else {
         serde_json::from_value(Value::Object(payload)).map_err(bad)?
     };
+    if stamped < op.min_version() {
+        return Err(LoadError::new(
+            Code::File,
+            format!("{at}/v"),
+            format!("`{kind}` names a schema: it needs `v` {}", op.min_version()),
+        ));
+    }
     Ok(OpEnvelope {
         op,
         tx: tx.map(|t| typed(t, &format!("{at}/tx"))).transpose()?,
@@ -965,6 +1130,14 @@ fn validate(file: &File, at: &str) -> Result<(), LoadError> {
     verified_noops(file, at)?;
     if file.target == Target::Tenant {
         tenant_sql_stays_home(file, at)?;
+    }
+    if file.target == Target::EveryDatabase && file.places() {
+        return Err(LoadError::new(
+            Code::Placement,
+            at,
+            "an `every_database` file runs on each configured database as it is: it cannot \
+             place a table in a named schema",
+        ));
     }
     let checkpoint = file.kind == Kind::Checkpoint;
     if !checkpoint && (file.state.is_some() || file.base.is_some()) {
@@ -1265,6 +1438,7 @@ pub(crate) fn op_name(op: &Op) -> &'static str {
         Op::CreateTable { .. } => "create_table",
         Op::DropTable { .. } => "drop_table",
         Op::RenameTable { .. } => "rename_table",
+        Op::MoveTable { .. } => "move_table",
         Op::AlterTableComment { .. } => "alter_table_comment",
         Op::AdoptTable { .. } => "adopt_table",
         Op::CreateAdopted { .. } => "adopt_table",
@@ -1400,13 +1574,285 @@ mod tests {
     #[test]
     fn newer_format_and_op_version_say_upgrade() {
         let mut v = file(json!([]));
-        v["format"] = json!(2);
+        v["format"] = json!(FORMAT + 1);
         v["new_key"] = json!(true);
         let e = decode(&v, "f.json").unwrap_err();
         assert_eq!(e.code, Code::Newer);
         assert!(e.msg.contains("upgrade rustango"), "{e}");
-        let v = file(json!([{"op": "add_check", "v": 2, "table": "t"}]));
+        let v = file(json!([{"op": "add_check", "v": OP_VERSION + 1, "table": "t"}]));
         assert_eq!(code(&v), Code::Newer);
+    }
+
+    const ID: &str = r#"{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}"#;
+
+    fn id_col() -> Value {
+        serde_json::from_str(ID).unwrap()
+    }
+
+    /// `create_table.table`, placed when `schema` is given.
+    fn table_def(schema: Option<&str>) -> Value {
+        let mut t = json!({"name": "t", "scope": "tenant", "fields": [id_col()]});
+        if let Some(s) = schema {
+            t["schema"] = json!(s);
+        }
+        t
+    }
+
+    /// A replayed table, as `drop_table.was` and checkpoints hold it.
+    fn table_state(schema: Option<&str>) -> Value {
+        let mut t = json!({"name": "t", "scope": "tenant", "columns": [id_col()]});
+        if let Some(s) = schema {
+            t["schema"] = json!(s);
+        }
+        t
+    }
+
+    /// One op of every kind a file holds, none naming a schema.
+    fn plain_ops() -> Vec<Value> {
+        let c = json!({"column": "c", "ty": "i64", "nullable": true});
+        let fk = json!({"name": "f", "to": "p", "on": "id"});
+        let cfk = json!({"name": "f", "columns": ["a", "b"], "to": "p", "on": ["x", "y"]});
+        vec![
+            json!({"op": "create_table", "table": table_def(None)}),
+            json!({"op": "drop_table", "table": "t", "was": table_state(None)}),
+            json!({"op": "rename_table", "from": "t", "to": "u"}),
+            json!({"op": "alter_table_comment", "table": "t", "from": null, "to": "x"}),
+            json!({"op": "adopt_table", "table": table_def(None)}),
+            json!({"op": "add_column", "table": "t", "column": c}),
+            json!({"op": "adopt_column", "table": "t", "column": c}),
+            json!({"op": "drop_column", "table": "t", "column": "c", "was": c}),
+            json!({"op": "rename_column", "table": "t", "from": "c", "to": "d"}),
+            json!({"op": "alter_column", "table": "t", "column": "c",
+                   "changes": {"nullable": {"from": true, "to": false}}}),
+            json!({"op": "add_fk", "table": "t", "column": "c", "fk": fk}),
+            json!({"op": "drop_fk", "table": "t", "column": "c", "was": fk}),
+            json!({"op": "add_composite_fk", "table": "t", "fk": cfk}),
+            json!({"op": "drop_composite_fk", "table": "t", "was": cfk}),
+            json!({"op": "add_index", "table": "t", "name": "i", "columns": ["c"]}),
+            json!({"op": "drop_index", "table": "t", "name": "i",
+                   "was": {"name": "i", "columns": ["c"]}}),
+            json!({"op": "rename_index", "table": "t", "from": "i", "to": "j"}),
+            json!({"op": "add_check", "table": "t", "name": "k", "expr": "c > 0"}),
+            json!({"op": "drop_check", "table": "t", "name": "k", "was": "c > 0"}),
+            json!({"op": "raw_sql", "id": "r", "up": {"any": "SELECT 1"},
+                   "state": [{"op": "create_table", "table": table_def(None)}]}),
+            json!({"op": "state_only", "reason": "x",
+                   "ops": [{"op": "create_table", "table": table_def(None)}]}),
+            json!({"op": "create_extension", "name": "citext"}),
+            json!({"op": "extern_table", "table": "e", "owner": "system",
+                   "columns": [{"name": "id", "ty": "i64"}]}),
+            json!({"op": "data_sql", "id": "d_v1", "tables": {"write": ["t.c"]},
+                   "up": {"any": "UPDATE {{t:t}} SET {{c:c}} = 1"},
+                   "down": {"any": "UPDATE {{t:t}} SET {{c:c}} = 0"}}),
+            json!({"op": "data_rust", "id": "r_v1", "tables": {"write": ["t"]}, "down": "rust"}),
+        ]
+    }
+
+    /// The same kinds where one can name a schema, placed.
+    fn placed_ops() -> Vec<Value> {
+        let dw = Some("data_warehouse");
+        vec![
+            json!({"op": "create_table", "table": table_def(dw)}),
+            json!({"op": "adopt_table", "table": table_def(dw)}),
+            json!({"op": "drop_table", "table": "t", "was": table_state(dw)}),
+            json!({"op": "extern_table", "table": "e", "owner": "unmanaged",
+                   "schema": "data_warehouse", "columns": [{"name": "id", "ty": "i64"}]}),
+            json!({"op": "move_table", "table": "t", "from": null, "to": "data_warehouse"}),
+            json!({"op": "raw_sql", "id": "r", "up": {"any": "SELECT 1"},
+                   "state": [{"op": "create_table", "table": table_def(dw)}]}),
+            json!({"op": "state_only", "reason": "x",
+                   "ops": [{"op": "create_table", "table": table_def(dw)}]}),
+        ]
+    }
+
+    fn stamped(ops: Vec<Value>, state: Option<Value>) -> Value {
+        let mut body = json!({"engine": 2, "id": "0001_a", "app": "project",
+                              "target": "tenant", "operations": ops});
+        if let Some(s) = state {
+            body["kind"] = json!("checkpoint");
+            body["base"] = json!({"legacy": "0001_x", "state_sha256": "00"});
+            body["state"] = s;
+        }
+        stamp(&mut body, "f.json").unwrap_or_else(|e| panic!("{e}\n{body:#}"));
+        body
+    }
+
+    /// The one stamp writes the lowest version: v 1 and format 1 for every
+    /// op kind without a schema; v 2 for each that names one (nested ops,
+    /// `was` and `move_table` included); format 2 only for a move.
+    #[test]
+    fn every_op_kind_is_stamped_with_the_lowest_version_it_needs() {
+        let mut kinds = std::collections::BTreeSet::new();
+        for op in plain_ops() {
+            let body = stamped(vec![op.clone()], None);
+            assert_eq!(body["format"], 1, "{op}");
+            assert_eq!(body["operations"][0]["v"], 1, "{op}");
+            if let Some(nested) = body["operations"][0]
+                .get("state")
+                .or_else(|| body["operations"][0].get("ops"))
+            {
+                assert_eq!(nested[0]["v"], 1, "{op}");
+            }
+            kinds.insert(op["op"].as_str().unwrap().to_owned());
+        }
+        for op in placed_ops() {
+            let body = stamped(vec![op.clone()], None);
+            let moves = op["op"] == "move_table";
+            assert_eq!(body["format"], if moves { 2 } else { 1 }, "{op}");
+            assert_eq!(body["operations"][0]["v"], 2, "{op}");
+            if let Some(nested) = body["operations"][0]
+                .get("state")
+                .or_else(|| body["operations"][0].get("ops"))
+            {
+                assert_eq!(nested[0]["v"], 2, "{op}");
+            }
+            kinds.insert(op["op"].as_str().unwrap().to_owned());
+        }
+        // Every kind a file holds; a new variant fails to compile in `slot`
+        // until it is listed here and given test ops.
+        const ALL: [&str; 26] = [
+            "create_table",
+            "drop_table",
+            "rename_table",
+            "move_table",
+            "alter_table_comment",
+            "adopt_table",
+            "add_column",
+            "adopt_column",
+            "drop_column",
+            "rename_column",
+            "alter_column",
+            "add_fk",
+            "drop_fk",
+            "add_composite_fk",
+            "drop_composite_fk",
+            "add_index",
+            "drop_index",
+            "rename_index",
+            "add_check",
+            "drop_check",
+            "raw_sql",
+            "state_only",
+            "create_extension",
+            "extern_table",
+            "data_sql",
+            "data_rust",
+        ];
+        // `None`: built by the runner, never read from a file.
+        fn slot(op: &Op) -> Option<usize> {
+            Some(match op {
+                Op::CreateTable { .. } => 0,
+                Op::DropTable { .. } => 1,
+                Op::RenameTable { .. } => 2,
+                Op::MoveTable { .. } => 3,
+                Op::AlterTableComment { .. } => 4,
+                Op::AdoptTable { .. } => 5,
+                Op::AddColumn { .. } => 6,
+                Op::AdoptColumn { .. } => 7,
+                Op::DropColumn { .. } => 8,
+                Op::RenameColumn { .. } => 9,
+                Op::AlterColumn { .. } => 10,
+                Op::AddFk { .. } => 11,
+                Op::DropFk { .. } => 12,
+                Op::AddCompositeFk { .. } => 13,
+                Op::DropCompositeFk { .. } => 14,
+                Op::AddIndex { .. } => 15,
+                Op::DropIndex { .. } => 16,
+                Op::RenameIndex { .. } => 17,
+                Op::AddCheck { .. } => 18,
+                Op::DropCheck { .. } => 19,
+                Op::RawSql { .. } => 20,
+                Op::StateOnly { .. } => 21,
+                Op::CreateExtension { .. } => 22,
+                Op::ExternTable { .. } => 23,
+                Op::DataSql { .. } => 24,
+                Op::DataRust { .. } => 25,
+                Op::ArchiveRestore { .. } | Op::CreateAdopted { .. } | Op::ArchiveDrop { .. } => {
+                    return None
+                }
+            })
+        }
+        let mut hit = [false; ALL.len()];
+        for op in plain_ops().into_iter().chain(placed_ops()) {
+            let body = stamped(vec![op.clone()], None);
+            let f = decode(&body, "f.json").unwrap();
+            let n = slot(&f.operations[0].op).expect("a file op");
+            assert_eq!(ALL[n], op["op"], "{op}");
+            hit[n] = true;
+        }
+        assert_eq!(kinds, ALL.iter().map(|k| (*k).to_owned()).collect());
+        assert!(hit.iter().all(|h| *h), "every kind has a test op");
+    }
+
+    /// A `move_table` declared inside `raw_sql.state` or `state_only.ops`
+    /// is a kind an older reader lacks too: format 2.
+    #[test]
+    fn a_nested_move_is_format_2() {
+        let mv = json!({"op": "move_table", "table": "t", "from": null, "to": "dw"});
+        let raw = json!({"op": "raw_sql", "id": "r", "up": {"any": "SELECT 1"},
+            "state": [mv.clone()]});
+        let only = json!({"op": "state_only", "reason": "x", "ops": [mv]});
+        for op in [raw, only] {
+            assert_eq!(stamped(vec![op.clone()], None)["format"], 2, "{op}");
+        }
+    }
+
+    /// A checkpoint is format 2 only when its state holds a placed table.
+    #[test]
+    fn a_checkpoint_is_format_2_only_with_a_placed_state() {
+        let plain = stamped(vec![], Some(json!({"tables": {"t": table_state(None)}})));
+        assert_eq!(plain["format"], 1);
+        let placed = json!({"tables": {"t": table_state(Some("data_warehouse"))}});
+        assert_eq!(stamped(vec![], Some(placed))["format"], 2);
+        let ext = json!({"tables": {}, "externs": {"e": {"table": "e", "schema": "data_warehouse",
+            "owner": "unmanaged", "columns": [{"name": "id", "ty": "i64"}]}}});
+        assert_eq!(stamped(vec![], Some(ext))["format"], 2);
+    }
+
+    /// A stamp below what the content needs fails the load: an older
+    /// reader would fail on the content instead of saying "upgrade".
+    #[test]
+    fn a_stamp_below_the_content_is_refused() {
+        let op = |v: u64| json!({"op": "create_table", "v": v, "table": table_def(Some("dw"))});
+        let e = decode(&file(json!([op(1)])), "f.json").unwrap_err();
+        assert_eq!(
+            (e.code, e.at.as_str()),
+            (Code::File, "f.json#/operations/0/v"),
+            "{e}"
+        );
+        decode(&file(json!([op(2)])), "f.json").unwrap();
+        // A nested op is held to its own stamp.
+        let raw = |nested: u64, outer: u64| {
+            json!({"op": "raw_sql", "v": outer, "id": "r",
+            "up": {"any": "SELECT 1"}, "state": [op(nested)]})
+        };
+        assert_eq!(code(&file(json!([raw(1, 2)]))), Code::File);
+        assert_eq!(code(&file(json!([raw(2, 1)]))), Code::File);
+        decode(&file(json!([raw(2, 2)])), "f.json").unwrap();
+        let mv = json!({"op": "move_table", "v": 2, "table": "t", "from": null, "to": "dw"});
+        let e = decode(&file(json!([mv.clone()])), "f.json").unwrap_err();
+        assert_eq!(
+            (e.code, e.at.as_str()),
+            (Code::File, "f.json#/format"),
+            "{e}"
+        );
+        let mut two = file(json!([mv]));
+        two["format"] = json!(2);
+        decode(&two, "f.json").unwrap();
+    }
+
+    /// An `every_database` file runs as it is on each database: no schema.
+    #[test]
+    fn an_every_database_file_cannot_place_a_table() {
+        let mut v = file(json!([{"op": "create_table", "v": 2, "table": {
+            "name": "t", "scope": "every_database", "schema": "dw", "fields": [id_col()]}}]));
+        v["target"] = json!("every_database");
+        assert_eq!(code(&v), Code::Placement);
+        v["operations"][0]["table"]
+            .as_object_mut()
+            .unwrap()
+            .remove("schema");
+        decode(&v, "f.json").unwrap();
     }
 
     #[test]

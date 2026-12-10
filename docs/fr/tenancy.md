@@ -330,6 +330,57 @@ Un serveur tenancy moteur v2 migre le registre et chaque tenant au démarrage
 migre jamais au démarrage : lancez `migrate` comme étape de déploiement. La
 console peut migrer un seul tenant ; `migrate-tenants` ne prend pas de slug.
 
+### Bases sœurs par tenant
+
+Un modèle avec `#[rustango(schema = "data_warehouse")]` peut vivre dans une base
+à côté de celle de chaque tenant, nommée par tenant par
+`[tenancy.schema_aliases]` :
+
+```toml
+[tenancy.schema_aliases]
+pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+no_tenant = "error"                       # ou "logical"
+[tenancy.schema_aliases.map]
+data_warehouse = "{prefix}_dw"           # par tenant : utilise chaque capture
+reference = "shared_reference"           # partagé : aucune capture
+```
+
+La base de tenant `deep_0123456789ab_web` lit `deep_0123456789ab_dw`. Toute
+requête passant par un pool, une transaction ou une connexion de tenant utilise
+les noms de ce tenant ; de même `with_tenant`, `for_each_tenant`, les jobs et le
+scheduler, et les handlers à qui l'extracteur `Tenant` donne une connexion nue
+(le serveur ouvre un slot par requête pour eux). Le registry reçoit les noms
+`no_tenant`. MySQL utilise des bases sœurs, Postgres des schémas ; SQLite n'est
+pas pris en charge.
+
+- **Les sœurs par tenant** (un template avec capture) contiennent des modèles
+  gérés ou non. Les migrations les créent avec leurs tables (voir
+  [migrations](migrations.md) et
+  [moteur v2](migrations-v2.md#tables-dans-une-autre-base-de-données)) ; une
+  purge les supprime (voir [bases de tenant](tenant-databases.md)).
+- **Les sœurs partagées** (un nom sans capture) sont une seule base pour tous
+  les tenants : chaque tenant voit donc les mêmes lignes. Elles ne contiennent
+  que des modèles non gérés (`managed = false`) : rien ne les migre, crée ou
+  supprime, et le moteur v2 refuse une FK vers elles.
+- **Revendications.** La table de registry `rustango_tenant_siblings`
+  enregistre quel tenant possède chaque nom (sa propre base aussi) sur chaque
+  serveur, un propriétaire par nom grâce à un index unique. La purge, les droits
+  et la vérification de la règle s'appuient sur ces revendications, jamais sur
+  ce que la règle donne aujourd'hui. Les revendications d'un tenant sont faites
+  par sa première exécution de migration, ou par la première exécution de flotte
+  pour tous les tenants. Les noms de sœurs sont des minuscules, des chiffres et
+  `_`.
+- **Droits sur Postgres.** Le rôle d'un tenant reçoit `USAGE` sur chacun de ses
+  schémas sœurs par tenant, des droits de lignes (`SELECT`, `INSERT`, `UPDATE`,
+  `DELETE`) sur leurs tables et séquences, et des privilèges par défaut pour les
+  tables créées ensuite. Un schéma partagé reçoit seulement `USAGE` et
+  `SELECT`. Les migrations les rafraîchissent avec les autres droits du rôle.
+  Les droits MySQL sont dans [bases de tenant](tenant-databases.md#notes-mysql).
+- **Changer la règle** pour des tenants existants n'est pas pris en charge :
+  l'opérateur ne doit pas le faire. La vérification des revendications refuse
+  une exécution dont les noms diffèrent des noms revendiqués. Aucune commande
+  n'accepte de nouveaux noms.
+
 ## Identifiants et caches liés à l'id de l'org
 
 Un slug peut revenir. Purgez `acme`, puis créez un nouvel `acme` : il a une

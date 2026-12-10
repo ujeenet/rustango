@@ -1,29 +1,24 @@
-//! Where a managed `schema = "…"` table lives while a migration runs.
-//!
-//! Migration files hold logical names only: a table's `schema` in the
-//! snapshot. The runner resolves them for the database it migrates and
-//! keeps the answer in a task-local while the migration's DDL is written
-//! and run, so `diff::target` and the catalog reads name the physical
-//! database (Postgres: schema).
+//! Where a managed `schema = "…"` table lives, for both engines: one
+//! database run's [`Placement`], a render's [`Place`], and an engine v1
+//! migration's [`Placed`] tables. Each is passed explicitly, so no emitter
+//! reads names from ambient state.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashMap;
 
 use super::{MigrateError, SchemaSnapshot};
+#[cfg(feature = "tenancy")]
 use crate::sql::server::SiblingName;
-use crate::sql::{Pool, SchemaNames};
+use crate::sql::{Dialect, Pool, SchemaAliasError, SchemaNames};
 
 /// Where one database run puts aliased tables: the run's names and the
 /// connection's own database (Postgres: schema).
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 pub(crate) struct Placement {
     names: SchemaNames,
     own: Own,
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 enum Own {
     /// The tenant the names were resolved for: its database, or its schema
     /// in schema mode. Never stored twice.
@@ -33,7 +28,6 @@ enum Own {
     Read(String),
 }
 
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 impl Placement {
     /// The one constructor, from the pool the run uses: names from its
     /// tenant tag, so the run and its queries agree; the own name read once
@@ -42,7 +36,13 @@ impl Placement {
     /// # Errors
     /// A connection on no database; driver errors.
     pub(crate) async fn for_run(pool: &Pool) -> Result<Self, MigrateError> {
-        let names = crate::sql::schema_alias::for_pool(pool);
+        let mut names = crate::sql::schema_alias::for_pool(pool);
+        // No rule: a tenant's placed table would be one literal schema for all.
+        if !crate::sql::schema_alias::schema_aliases_configured()
+            && matches!(pool.role(), Some(crate::sql::PoolRole::Tenant(_)))
+        {
+            names = SchemaNames::refused(crate::sql::schema_alias::Refusal::NeedsRule);
+        }
         if names.is_mapped() && tenant_is_own(pool) {
             return Ok(Self {
                 names,
@@ -67,6 +67,8 @@ impl Placement {
         })
     }
 
+    /// The run's names; siblings are made from them.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn names(&self) -> &SchemaNames {
         &self.names
     }
@@ -81,15 +83,40 @@ impl Placement {
 
     /// Whether the own name is the tenant's name the rule matched, which
     /// its siblings share a namespace with.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn own_is_tenant(&self) -> bool {
         matches!(self.own, Own::Tenant)
+    }
+
+    /// Where a table at `logical` lives: `None` for the own database
+    /// (Postgres: schema), also when the rule maps the name onto it.
+    ///
+    /// # Errors
+    /// As [`SchemaNames::physical`].
+    pub(crate) fn physical(
+        &self,
+        logical: Option<&str>,
+    ) -> Result<Option<String>, crate::sql::SchemaAliasError> {
+        let Some(logical) = logical else {
+            return Ok(None);
+        };
+        let p = self.names.physical(logical)?;
+        Ok((p != self.own()).then(|| p.to_owned()))
+    }
+
+    /// Hand-made names for a pure render: `own` read from no connection.
+    #[cfg(test)]
+    pub(crate) fn for_test(names: SchemaNames, own: &str) -> Self {
+        Self {
+            names,
+            own: Own::Read(own.to_owned()),
+        }
     }
 }
 
 /// Whether `pool`'s tenant name is where its tables live: a MySQL
 /// database or a Postgres schema. A Postgres database tenant's tables are
 /// in a schema of that database.
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 fn tenant_is_own(pool: &Pool) -> bool {
     use crate::sql::TenantPlace;
     match pool.role() {
@@ -102,150 +129,162 @@ fn tenant_is_own(pool: &Pool) -> bool {
     }
 }
 
-/// The physical schema of each aliased table of one migration.
-#[derive(Debug, Default)]
-pub(crate) struct Places {
-    by_table: HashMap<String, &'static str>,
-    /// The database's names, for a logical name no table carries now
-    /// (the `from` of a move). `None` in a preview.
-    names: Option<SchemaNames>,
-    /// The connection's own MySQL database: an FK from a sibling table
-    /// names its parent there, or MySQL looks in the sibling.
-    own: Option<&'static str>,
-    /// Each logical name in use, with its physical one.
-    logical: BTreeMap<String, &'static str>,
+/// What the offline render writes for the own database, which only a
+/// connection names.
+const OWN: &str = "<own>";
+
+/// Where a render puts placed tables (`schema = "…"`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Place<'a> {
+    /// The logical names as files write them: `sql <id>`, `sqlmigrate`.
+    Logical,
+    /// One database run's physical names.
+    Run(&'a Placement),
 }
 
-impl Places {
-    /// `-- schema aliases: logical = physical, …`, for a preview; `None`
-    /// with no aliased table.
-    pub(crate) fn describe(&self) -> Option<String> {
-        if self.logical.is_empty() {
-            return None;
+impl Place<'_> {
+    /// The physical schema of a table at `logical`; `None` is the own one.
+    ///
+    /// # Errors
+    /// A name the rule refuses for this database.
+    pub(crate) fn schema(&self, logical: Option<&str>) -> Result<Option<String>, SchemaAliasError> {
+        match self {
+            Self::Logical => Ok(logical.map(str::to_owned)),
+            Self::Run(p) => p.physical(logical),
         }
-        let pairs: Vec<String> = self
-            .logical
-            .iter()
-            .map(|(l, p)| {
-                if l == p {
-                    format!("{l} (logical; each tenant's rule names the database)")
-                } else {
-                    format!("{l} = {p}")
-                }
-            })
-            .collect();
-        Some(format!("-- schema aliases: {}", pairs.join(", ")))
     }
 
-    /// The physical names, sorted, without repeats.
-    pub(crate) fn physical(&self) -> Vec<&'static str> {
-        let mut out: Vec<&'static str> = self.by_table.values().copied().collect();
+    /// The own database's name, for a statement that must spell it.
+    pub(crate) fn own(&self) -> &str {
+        match self {
+            Self::Logical => OWN,
+            Self::Run(p) => p.own(),
+        }
+    }
+
+    /// `-- places: …` for a plan's header: each logical name in `logical`
+    /// with its physical one; `None` with none.
+    pub(crate) fn describe<'n>(
+        &self,
+        logical: impl IntoIterator<Item = &'n str>,
+    ) -> Option<String> {
+        let mut names: Vec<&str> = logical.into_iter().collect();
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            return None;
+        }
+        let pairs: Vec<String> = match self {
+            Self::Logical => return Some("-- places: logical".to_owned()),
+            Self::Run(_) => names
+                .iter()
+                .map(|l| match self.schema(Some(l)) {
+                    Ok(Some(p)) => format!("{l} = {p}"),
+                    Ok(None) => format!("{l} = {}", self.own()),
+                    Err(e) => format!("{l} refused ({e})"),
+                })
+                .collect(),
+        };
+        Some(format!("-- places: {}", pairs.join(", ")))
+    }
+}
+
+/// One engine v1 migration's placed tables, resolved once through a
+/// [`Place`]: v1 emitters and catalog reads take it as an argument.
+#[derive(Debug)]
+pub(crate) struct Placed {
+    /// Each placed table outside the own database (Postgres: schema).
+    tables: HashMap<String, String>,
+    own: String,
+    header: String,
+}
+
+impl Placed {
+    /// The tables `snaps` place, where `place` puts them; `None` when none
+    /// is placed, so v1 DDL stays as it was.
+    ///
+    /// # Errors
+    /// A name the rule refuses here, or any placed table on SQLite.
+    pub(crate) fn new(
+        place: Place<'_>,
+        snaps: &[&SchemaSnapshot],
+        dialect: &dyn Dialect,
+    ) -> Result<Option<Self>, SchemaAliasError> {
+        let logical = logical_tables(snaps);
+        let Some(first) = logical.values().min() else {
+            return Ok(None);
+        };
+        if dialect.kind() == crate::sql::DialectKind::Sqlite {
+            return Err(SchemaAliasError::Unsupported {
+                logical: (*first).to_owned(),
+                reason: crate::sql::schema_alias::SQLITE_UNSUPPORTED,
+            });
+        }
+        let mut tables = HashMap::new();
+        for (table, schema) in &logical {
+            if let Some(physical) = place.schema(Some(schema))? {
+                tables.insert((*table).to_owned(), physical);
+            }
+        }
+        Ok(Some(Self {
+            tables,
+            own: place.own().to_owned(),
+            header: place
+                .describe(logical.values().copied())
+                .unwrap_or_default(),
+        }))
+    }
+
+    /// As [`Self::new`] for a run, which refuses placed tables where no
+    /// rule names them per tenant: they would land in one literal schema.
+    ///
+    /// # Errors
+    /// As [`Self::new`]; [`MigrateError::Validation`] when a rule is needed.
+    pub(crate) fn for_run(
+        placement: &Placement,
+        snaps: &[&SchemaSnapshot],
+        dialect: &dyn Dialect,
+    ) -> Result<Option<Self>, MigrateError> {
+        if dialect.kind() != crate::sql::DialectKind::Sqlite && placement.names.needs_rule() {
+            if let Some(msg) = rule_refusal(logical_tables(snaps)) {
+                return Err(MigrateError::Validation(msg));
+            }
+        }
+        Ok(Self::new(Place::Run(placement), snaps, dialect)?)
+    }
+
+    /// The physical schema of `table`; `None` for the own one.
+    pub(crate) fn schema_of(&self, table: &str) -> Option<&str> {
+        self.tables.get(table).map(String::as_str)
+    }
+
+    /// The own database, which a MySQL FK from a placed table spells.
+    pub(crate) fn own(&self) -> &str {
+        &self.own
+    }
+    /// The siblings this migration writes in, never the own database.
+    #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
+    pub(crate) fn siblings(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = self.tables.values().map(String::as_str).collect();
         out.sort_unstable();
         out.dedup();
         out
     }
-}
 
-tokio::task_local! {
-    static PLACES: Arc<Places>;
-}
-
-/// A physical name kept for the life of the process: DDL targets borrow
-/// it. Bounded by tenants times logical names.
-fn intern(name: &str) -> &'static str {
-    static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let mut set = NAMES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(hit) = set.get(name) {
-        return hit;
-    }
-    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
-    set.insert(leaked);
-    leaked
-}
-
-/// The physical schema of `table` for the DDL being written; `None`
-/// outside a migration run, or for a table in the connection's database.
-pub(crate) fn schema_of(table: &str) -> Option<&'static str> {
-    PLACES
-        .try_with(|p| p.by_table.get(table).copied())
-        .ok()
-        .flatten()
-}
-
-/// The connection's own MySQL database while a migration with aliased
-/// tables runs; `None` otherwise.
-pub(crate) fn own_database() -> Option<&'static str> {
-    PLACES.try_with(|p| p.own).ok().flatten()
-}
-
-/// The physical name of `logical` in the running migration; the logical
-/// name itself in a preview; `None` (the connection's database) for `None`.
-///
-/// # Errors
-/// As [`SchemaNames::physical`].
-pub(crate) fn physical_of(logical: Option<&str>) -> Result<Option<&'static str>, String> {
-    let Some(logical) = logical else {
-        return Ok(None);
-    };
-    let names = PLACES.try_with(|p| p.names.clone()).ok().flatten();
-    match names {
-        Some(n) => n
-            .physical(logical)
-            .map(|p| Some(intern(p)))
-            .map_err(|e| e.to_string()),
-        None => Ok(Some(intern(logical))),
+    /// `-- places: …`, the first line of a preview.
+    pub(crate) fn header(&self) -> &str {
+        &self.header
     }
 }
 
-/// The logical names of `snaps`' aliased tables, unresolved: what a
-/// preview (`sqlmigrate`, `--dry-run`) shows.
-pub(crate) fn logical(snaps: &[&SchemaSnapshot]) -> Places {
-    let tables = logical_tables(snaps);
-    let logical = tables
-        .values()
-        .map(|s| ((*s).to_owned(), intern(s)))
-        .collect();
-    let by_table = tables
-        .into_iter()
-        .map(|(t, s)| (t.to_owned(), intern(s)))
-        .collect();
-    Places {
-        by_table,
-        names: None,
-        own: None,
-        logical,
-    }
+/// Whether any table of `snaps` is placed.
+pub(crate) fn any_placed(snaps: &[&SchemaSnapshot]) -> bool {
+    snaps
+        .iter()
+        .any(|s| s.tables.iter().any(|t| t.schema.is_some()))
 }
 
-/// Run `f` with the logical names of `snaps` in place: a preview. A
-/// preview for a database ([`with_places`]) keeps its physical names.
-pub(crate) fn preview<T>(snaps: &[&SchemaSnapshot], f: impl FnOnce() -> T) -> T {
-    if PLACES.try_with(|_| ()).is_ok() {
-        return f();
-    }
-    PLACES.sync_scope(Arc::new(logical(snaps)), f)
-}
-
-/// Run the synchronous `f` (a preview's rendering) with `places`.
-pub(crate) fn with_places<T>(places: Places, f: impl FnOnce() -> T) -> T {
-    PLACES.sync_scope(Arc::new(places), f)
-}
-
-/// [`Places::describe`] of the places in scope.
-pub(crate) fn describe_current() -> Option<String> {
-    PLACES.try_with(|p| p.describe()).ok().flatten()
-}
-
-/// `true` while a migration with aliased tables runs.
-#[cfg_attr(not(feature = "mysql"), allow(dead_code))]
-pub(crate) fn active() -> bool {
-    PLACES.try_with(|p| !p.by_table.is_empty()).unwrap_or(false)
-}
-
-/// The logical schema of every table in `snaps`, later snapshots first.
+/// The logical schema of every placed table in `snaps`, later snapshots first.
 fn logical_tables<'a>(snaps: &[&'a SchemaSnapshot]) -> HashMap<&'a str, &'a str> {
     let mut out = HashMap::new();
     for snap in snaps.iter().rev() {
@@ -258,99 +297,67 @@ fn logical_tables<'a>(snaps: &[&'a SchemaSnapshot]) -> HashMap<&'a str, &'a str>
     out
 }
 
-/// Resolve every aliased table of `snaps` for `pool`.
+/// With no rule installed, the refusal for `tables` (name, logical
+/// schema): every tenant would share one literal schema. `None` with a
+/// rule or no table.
+pub(crate) fn needs_rule<'a>(
+    tables: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<String> {
+    if crate::sql::schema_alias::schema_aliases_configured() {
+        return None;
+    }
+    rule_refusal(tables)
+}
+
+/// The needs-a-rule refusal for `tables` (name, logical schema); `None`
+/// with no table.
+fn rule_refusal<'a>(tables: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<String> {
+    let mut tables: Vec<String> = tables
+        .into_iter()
+        .map(|(t, s)| format!("`{t}` (schema `{s}`)"))
+        .collect();
+    if tables.is_empty() {
+        return None;
+    }
+    tables.sort();
+    Some(format!(
+        "migrations manage {}: {}",
+        tables.join(", "),
+        crate::sql::schema_alias::NEEDS_RULE
+    ))
+}
+
+/// Whether `name` exists on `pool`'s server.
 ///
 /// # Errors
-/// An aliased table with no rule installed, or names the rule refuses
-/// for this database (no match under `no_tenant = "error"`, a logical
-/// name the map lacks, SQLite).
-pub(crate) fn for_pool(pool: &Pool, snaps: &[&SchemaSnapshot]) -> Result<Places, MigrateError> {
-    let logical = logical_tables(snaps);
-    if logical.is_empty() {
-        return Ok(Places::default());
-    }
-    if !crate::sql::schema_alias::schema_aliases_configured() {
-        let mut tables: Vec<String> = logical
-            .iter()
-            .map(|(t, s)| format!("`{t}` (schema `{s}`)"))
-            .collect();
-        tables.sort();
-        return Err(MigrateError::Validation(format!(
-            "migrations manage {} in another database, which needs \
-             [tenancy.schema_aliases]: configure it, or mark the model `managed = false`",
-            tables.join(", ")
-        )));
-    }
-    let names = crate::sql::schema_alias::for_pool(pool);
-    let mut places = resolve(names, &logical)?;
-    if pool.dialect().kind() == crate::sql::DialectKind::Mysql {
-        places.own = crate::sql::schema_alias::pool_target_name(pool).map(|n| intern(&n));
-    }
-    Ok(places)
-}
-
-fn resolve(names: SchemaNames, logical: &HashMap<&str, &str>) -> Result<Places, MigrateError> {
-    let mut by_table = HashMap::new();
-    let mut pairs = BTreeMap::new();
-    for (table, schema) in logical {
-        let physical = names.physical(schema)?;
-        by_table.insert((*table).to_owned(), intern(physical));
-        pairs.insert((*schema).to_owned(), intern(physical));
-    }
-    Ok(Places {
-        by_table,
-        names: Some(names),
-        own: None,
-        logical: pairs,
-    })
-}
-
-/// Run `fut` with `places` as the running migration's.
-pub(crate) async fn scope<F, T>(places: Places, fut: F) -> T
-where
-    F: std::future::Future<Output = T>,
-{
-    // Set even when empty, so a run never reads an outer one's.
-    PLACES.scope(Arc::new(places), fut).await
-}
-
-/// Create every database (Postgres: schema) `places` names, if missing.
-/// Runs outside any transaction: `CREATE DATABASE` commits on MySQL.
-///
-/// # Errors
-/// Driver errors, such as a login without the right to create them.
-pub(crate) async fn ensure_siblings(pool: &Pool, places: &Places) -> Result<(), MigrateError> {
-    let physical = places.physical();
-    if physical.is_empty() {
-        return Ok(());
-    }
-    let own = crate::sql::schema_alias::pool_target_name(pool);
-    for name in physical {
-        if own.as_deref() == Some(name) {
-            continue;
+/// Driver errors; SQLite is refused.
+#[cfg(feature = "tenancy")]
+pub(crate) async fn sibling_exists(pool: &Pool, name: &SiblingName) -> Result<bool, MigrateError> {
+    let Some(exists) = name.exists_sql(pool.dialect()) else {
+        return Err(SchemaAliasError::Unsupported {
+            logical: name.to_string(),
+            reason: crate::sql::schema_alias::SQLITE_UNSUPPORTED,
         }
-        create_sibling(pool, &SiblingName::new(name)?).await?;
-    }
-    Ok(())
+        .into());
+    };
+    let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
+    Ok(found.first().is_some_and(|(n,)| *n > 0))
 }
 
 /// Create `name` on `pool`'s server unless it exists, so a login that may
 /// use but not create it still runs. MySQL takes the connection
 /// database's utf8mb4 collation.
 ///
+/// `true` when this call created it.
+///
 /// # Errors
 /// Driver errors; SQLite is refused.
-pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<(), MigrateError> {
-    let d = pool.dialect();
-    let (Some(exists), Some(_)) = (name.exists_sql(d), name.create_sql(d, None)) else {
-        return Err(MigrateError::Validation(
-            "schema aliases need MySQL or Postgres; SQLite is not supported".into(),
-        ));
-    };
-    let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
-    if found.first().is_some_and(|(n,)| *n > 0) {
-        return Ok(());
+#[cfg(feature = "tenancy")]
+pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<bool, MigrateError> {
+    if sibling_exists(pool, name).await? {
+        return Ok(false);
     }
+    let d = pool.dialect();
     let collation = match d.default_collation_sql() {
         Some(sql) => {
             let rows: Vec<(Option<String>,)> =
@@ -365,116 +372,14 @@ pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<()
     let sql = name.create_sql(d, collation.as_ref()).unwrap_or_default();
     crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
     tracing::info!(target: "rustango::migrate", database = %name, "sibling database ready");
-    Ok(())
-}
-
-/// Run `f` with `pairs` (table, physical schema) placed, `own` as the
-/// connection's MySQL database and `names` for moves.
-#[cfg(test)]
-pub(crate) fn with_places_for_test<T>(
-    pairs: &[(&str, &str)],
-    own: Option<&str>,
-    names: Option<SchemaNames>,
-    f: impl FnOnce() -> T,
-) -> T {
-    let by_table = pairs
-        .iter()
-        .map(|(t, p)| ((*t).to_owned(), intern(p)))
-        .collect();
-    let places = Places {
-        by_table,
-        names,
-        own: own.map(intern),
-        logical: BTreeMap::new(),
-    };
-    PLACES.sync_scope(Arc::new(places), f)
-}
-
-/// Where a database records the physical names it was migrated with.
-pub(crate) const RECORD_TABLE: &str = "rustango_schema_aliases";
-
-/// Refuse when this database was migrated with other physical names than
-/// the rule gives now: the pattern or map changed, or the database was
-/// moved or renamed. Nothing is created first, so a changed rule never
-/// leaves new empty siblings behind.
-///
-/// # Errors
-/// A recorded name that differs; driver errors.
-pub(crate) async fn check_recorded(pool: &Pool, places: &Places) -> Result<(), MigrateError> {
-    if places.names.is_none() || places.logical.is_empty() {
-        return Ok(());
-    }
-    if !super::runner::try_table_exists_here(pool, RECORD_TABLE).await? {
-        return Ok(());
-    }
-    let rows: Vec<(String, String)> = crate::sql::raw_query_pool(
-        &format!("SELECT logical, physical FROM {RECORD_TABLE}"),
-        Vec::new(),
-        pool,
-    )
-    .await?;
-    let changed: Vec<String> = rows
-        .iter()
-        .filter_map(|(l, was)| {
-            let now = places.logical.get(l)?;
-            (*now != was.as_str()).then(|| format!("{l}: migrated as `{was}`, now `{now}`"))
-        })
-        .collect();
-    if changed.is_empty() {
-        return Ok(());
-    }
-    let db = crate::sql::schema_alias::pool_target_name(pool).unwrap_or_default();
-    Err(MigrateError::Validation(format!(
-        "database `{db}` was migrated with other [tenancy.schema_aliases] names ({}). \
-         The pattern or map changed, or the database was renamed. Nothing was created. \
-         Restore the rule, or move those tables to the new databases and update \
-         `{RECORD_TABLE}` to match",
-        changed.join("; ")
-    )))
-}
-
-/// Record the physical names this database is migrated with.
-///
-/// # Errors
-/// Driver errors.
-pub(crate) async fn record(pool: &Pool, places: &Places) -> Result<(), MigrateError> {
-    if places.names.is_none() || places.logical.is_empty() {
-        return Ok(());
-    }
-    let d = pool.dialect();
-    crate::sql::raw_execute_pool(
-        &format!(
-            "CREATE TABLE IF NOT EXISTS {RECORD_TABLE} (logical VARCHAR(64) NOT NULL PRIMARY KEY, \
-             physical VARCHAR(64) NOT NULL)"
-        ),
-        Vec::new(),
-        pool,
-    )
-    .await?;
-    for (l, p) in &places.logical {
-        // Both are checked identifiers: no quote can reach the literal.
-        crate::sql::schema_alias::check_identifier(l, "logical name")
-            .and_then(|()| crate::sql::schema_alias::check_identifier(p, "physical name"))?;
-        let sql = match d.kind() {
-            crate::sql::DialectKind::Mysql => format!(
-                "INSERT INTO {RECORD_TABLE} (logical, physical) VALUES ('{l}', '{p}') \
-                 ON DUPLICATE KEY UPDATE physical = VALUES(physical)"
-            ),
-            _ => format!(
-                "INSERT INTO {RECORD_TABLE} (logical, physical) VALUES ('{l}', '{p}') \
-                 ON CONFLICT (logical) DO UPDATE SET physical = EXCLUDED.physical"
-            ),
-        };
-        crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
-    }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::diff::{render_changes_split_with_dialect, SchemaChange};
     use super::super::SchemaSnapshot;
-    use super::with_places_for_test;
+    use super::{Place, Placed, Placement};
     use crate::sql::{Dialect, SchemaNames};
 
     /// `facts` in the `warehouse` sibling with an FK to the tenant's own
@@ -527,15 +432,20 @@ mod tests {
         .unwrap()
     }
 
+    fn placement(n: u8) -> Placement {
+        Placement::for_test(names(n), &format!("deep_{n}_web"))
+    }
+
     #[cfg(any(feature = "mysql", feature = "postgres"))]
     /// All statements of `changes` for tenant `n` on `d`.
     fn render(d: &dyn Dialect, n: u8, changes: &[SchemaChange]) -> Vec<String> {
-        let own = (d.kind() == crate::sql::DialectKind::Mysql).then(|| format!("deep_{n}_web"));
-        let dw = format!("deep_{n}_dw");
-        with_places_for_test(&[("facts", &dw)], own.as_deref(), Some(names(n)), || {
-            let b = render_changes_split_with_dialect(changes, &snap(), d).unwrap();
-            b.immediate.into_iter().chain(b.deferred_fks).collect()
-        })
+        let p = placement(n);
+        let placed = Placed::new(Place::Run(&p), &[&snap()], d).unwrap();
+        assert!(placed.is_some());
+        let at = super::super::diff::At::new(None, placed.as_ref());
+        let b =
+            super::super::diff::render_changes_split_in_schema(changes, &snap(), d, at).unwrap();
+        b.immediate.into_iter().chain(b.deferred_fks).collect()
     }
 
     #[cfg(feature = "mysql")]
@@ -598,37 +508,12 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
-    fn a_move_between_databases_renames_on_mysql_and_sets_schema_on_postgres() {
-        let mv = [SchemaChange::SetTableSchema {
-            table: "facts".into(),
-            from: None,
-            to: Some("warehouse".into()),
-        }];
-        #[cfg(feature = "mysql")]
-        {
-            let all = render(&crate::sql::MySql, 1, &mv).join("\n");
-            assert!(
-                all.contains("RENAME TABLE `facts` TO `deep_1_dw`.`facts`"),
-                "{all}"
-            );
-        }
-        #[cfg(feature = "postgres")]
-        {
-            let all = render(&crate::sql::Postgres, 1, &mv).join("\n");
-            assert!(
-                all.contains(r#"ALTER TABLE "facts" SET SCHEMA "deep_1_dw""#),
-                "{all}"
-            );
-        }
-        #[cfg(feature = "sqlite")]
-        {
-            let d = &crate::sql::Sqlite;
-            let err = with_places_for_test(&[("facts", "deep_1_dw")], None, Some(names(1)), || {
-                render_changes_split_with_dialect(&mv, &snap(), d).unwrap_err()
-            });
-            assert!(err.to_lowercase().contains("sqlite"), "{err}");
-        }
+    fn a_placed_table_is_refused_on_sqlite() {
+        let p = placement(1);
+        let err = Placed::new(Place::Run(&p), &[&snap()], &crate::sql::Sqlite).unwrap_err();
+        assert!(err.to_string().to_lowercase().contains("sqlite"), "{err}");
     }
 
     /// Outside a run nothing is qualified that the model does not name.
@@ -653,12 +538,105 @@ mod tests {
         }
     }
 
+    /// The FK lookups read the migration's siblings, never the own database.
+    #[cfg(any(feature = "mysql", feature = "postgres"))]
+    #[test]
+    fn siblings_are_the_placed_schemas_minus_the_own() {
+        #[cfg(feature = "postgres")]
+        let d = &crate::sql::Postgres;
+        #[cfg(not(feature = "postgres"))]
+        let d = &crate::sql::MySql;
+        let p = placement(1);
+        let placed = Placed::new(Place::Run(&p), &[&snap()], d).unwrap();
+        assert_eq!(placed.unwrap().siblings(), ["deep_1_dw"]);
+    }
+
+    /// An offline MySQL preview names `<own>` only as an FK target, so the
+    /// statements on own tables can be pasted.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn a_mysql_preview_spells_own_tables_bare() {
+        let d = &crate::sql::MySql;
+        let placed = Placed::new(Place::Logical, &[&snap()], d).unwrap();
+        let at = super::super::diff::At::new(None, placed.as_ref());
+        let notes = vec![
+            change(serde_json::json!({ "AddColumn": { "table": "notes", "column": "fact_id" } })),
+            change(
+                serde_json::json!({ "CreateIndex": { "name": "notes_fact_idx",
+                "table": "notes", "columns": ["fact_id"], "unique": false } }),
+            ),
+            SchemaChange::DropTable("notes".into()),
+        ];
+        let mut all = notes;
+        all.extend(changes());
+        let b = super::super::diff::render_changes_split_in_schema(&all, &snap(), d, at).unwrap();
+        let all: Vec<String> = b.immediate.into_iter().chain(b.deferred_fks).collect();
+        let all = all.join("\n");
+        assert!(all.contains("ALTER TABLE `notes` ADD"), "{all}");
+        assert!(all.contains("ON `notes`"), "{all}");
+        assert!(all.contains("DROP TABLE `notes`"), "{all}");
+        assert!(
+            !all.contains("TABLE `<own>`") && !all.contains("ON `<own>`"),
+            "{all}"
+        );
+        assert!(all.contains("REFERENCES `<own>`.`users`"), "{all}");
+        assert!(all.contains("CREATE TABLE `warehouse`.`facts`"), "{all}");
+    }
+
+    /// A run with no rule for its tenant, or logical names under a rule,
+    /// refuses placed tables instead of making one literal schema.
+    #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "postgres")))]
+    #[tokio::test]
+    async fn a_run_refuses_placed_tables_without_per_tenant_names() {
+        use crate::sql::schema_alias::{test_rule, NoTenant, Refusal};
+        #[cfg(feature = "postgres")]
+        let d = &crate::sql::Postgres;
+        #[cfg(not(feature = "postgres"))]
+        let d = &crate::sql::MySql;
+        let refused = |p: &Placement| {
+            let e = Placed::for_run(p, &[&snap()], d).unwrap_err().to_string();
+            assert!(e.contains("`facts` (schema `warehouse`)"), "{e}");
+            assert!(e.contains("managed = false"), "{e}");
+        };
+        let tenant = Placement::for_test(SchemaNames::refused(Refusal::NeedsRule), "deep_1_web");
+        refused(&tenant);
+        let logical = Placement::for_test(SchemaNames::logical(), "plain");
+        {
+            let _rule = test_rule::warehouse(NoTenant::Logical).await;
+            refused(&logical);
+        }
+        // No rule and no tenant: the literal schema, as before.
+        let _norule = test_rule::LOCK.lock().await;
+        assert!(Placed::for_run(&logical, &[&snap()], d).unwrap().is_some());
+        assert!(Placed::for_run(&placement(1), &[&snap()], d)
+            .unwrap()
+            .is_some());
+    }
+
+    #[cfg(any(feature = "mysql", feature = "postgres"))]
     #[test]
     fn describe_names_logical_and_physical() {
-        let p = super::logical(&[&snap()]);
-        assert_eq!(
-            p.describe().unwrap(),
-            "-- schema aliases: warehouse (logical; each tenant's rule names the database)"
+        #[cfg(feature = "postgres")]
+        let d = &crate::sql::Postgres;
+        #[cfg(not(feature = "postgres"))]
+        let d = &crate::sql::MySql;
+        let logical = Placed::new(Place::Logical, &[&snap()], d).unwrap().unwrap();
+        assert_eq!(logical.header(), "-- places: logical");
+        let p = placement(1);
+        let run = Placed::new(Place::Run(&p), &[&snap()], d).unwrap().unwrap();
+        assert_eq!(run.header(), "-- places: warehouse = deep_1_dw");
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn nothing_placed_is_none() {
+        let mut plain = snap();
+        plain.tables.iter_mut().for_each(|t| t.schema = None);
+        let p = placement(1);
+        assert!(
+            Placed::new(Place::Run(&p), &[&plain], &crate::sql::Postgres)
+                .unwrap()
+                .is_none()
         );
     }
 }

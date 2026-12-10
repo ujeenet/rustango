@@ -137,7 +137,12 @@ async fn verify(pool: &Pool, name: &str, before: &State, after: &State) {
     let b = backend(pool);
     for (t, ts) in &after.tables {
         let table = Box::new((**ts).clone());
-        probe(pool, &[Expect::Table { table }])
+        let table_expect = Expect::Table {
+            table,
+            schema: None,
+            parents: std::collections::BTreeMap::new(),
+        };
+        probe(pool, &[table_expect])
             .await
             .unwrap_or_else(|m| panic!("{name} {}: table {t}: {m}", b.as_str()));
         if b == Backend::Postgres {
@@ -163,7 +168,7 @@ async fn verify(pool: &Pool, name: &str, before: &State, after: &State) {
         .filter(|t| !after.tables.contains_key(*t))
     {
         let gone = [Expect::NoTable {
-            table: t.to_string(),
+            table: super::render::TableRef::own(t.to_string()),
         }];
         probe(pool, &gone)
             .await

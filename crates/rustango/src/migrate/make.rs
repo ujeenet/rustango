@@ -419,6 +419,7 @@ fn plan_scoped(
     }
 
     refuse_unkeyed_composite_fks(&prev_snapshot, current)?;
+    refuse_moved_tables(&prev_snapshot, current)?;
     let changes = detect_changes(&prev_snapshot, current);
     if changes.is_empty() {
         return Ok(None);
@@ -448,6 +449,27 @@ fn plan_scoped(
         snapshot: current.clone(),
         forward: changes.into_iter().map(Operation::Schema).collect(),
     }))
+}
+
+/// A table whose `schema = "…"` changed would need a move, which only
+/// engine v2 writes; without this the change would be silently lost.
+fn refuse_moved_tables(
+    prev: &SchemaSnapshot,
+    current: &SchemaSnapshot,
+) -> Result<(), MigrateError> {
+    let moved = current.tables.iter().find_map(|t| {
+        prev.table(&t.name)
+            .filter(|p| p.schema != t.schema)
+            .map(|p| (t, p))
+    });
+    match moved {
+        Some((t, p)) => Err(MigrateError::MovedTable {
+            table: t.name.clone(),
+            from: p.schema.clone(),
+            to: t.schema.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// A composite FK must point at a primary or unique key; catch it here,
@@ -622,6 +644,7 @@ pub(crate) fn plan_system_step(
             unsupported.join("\n  - "),
         )));
     }
+    refuse_moved_tables(&prev_snapshot, &current)?;
     let mut changes = detect_changes(&prev_snapshot, &current);
     let repairs = on_delete_repairs(&prior_scoped, &current, &changes);
     let only_repairs = changes.is_empty() && !repairs.is_empty();
@@ -906,6 +929,7 @@ fn plan_from(
     }
 
     refuse_unkeyed_composite_fks(&prev_snapshot, current)?;
+    refuse_moved_tables(&prev_snapshot, current)?;
     let changes = detect_changes(&prev_snapshot, current);
     if changes.is_empty() {
         return Ok(None);
@@ -1324,7 +1348,6 @@ fn auto_name(changes: &[SchemaChange], is_first: bool) -> String {
         [SchemaChange::RenameTable { old_name, new_name }] => {
             format!("rename_{old_name}_to_{new_name}")
         }
-        [SchemaChange::SetTableSchema { table, .. }] => format!("move_{table}"),
         [SchemaChange::RenameColumn {
             table,
             old_column,

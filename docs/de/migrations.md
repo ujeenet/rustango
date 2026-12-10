@@ -203,57 +203,55 @@ andere Modell migriert. Die Datei behält den **logischen** Namen
 (`"schema": "data_warehouse"` an der Tabelle), sodass eine Datei jedem
 Tenant dient; der Runner löst ihn für die Datenbank auf, die er migriert.
 
-- **Geschwister-Datenbanken werden zuerst angelegt.** Vor einer Migration,
-  die eine Tabelle mit Alias berührt, führt der Runner
-  `CREATE DATABASE IF NOT EXISTS` mit Zeichensatz und Collation der
-  Tenant-Datenbank aus (Postgres: `CREATE SCHEMA IF NOT EXISTS`), außerhalb
-  jeder Transaktion, mit dem migrierenden Login. `create-tenant` prüft, ob
-  dieser Login sie anlegen darf, und nennt die, die er nicht darf.
+- **Geschwister-Datenbanken legen Tenant-Läufe an.** Vor dem Lauf eines
+  Tenants (`migrate`, `migrate-tenants`, `create-tenant`) beansprucht der
+  Runner dessen Namen in der Registry, legt seine Geschwister mit `CREATE
+  DATABASE IF NOT EXISTS` an (Postgres: `CREATE SCHEMA IF NOT EXISTS`),
+  außerhalb jeder Transaktion, und vergibt die Rechte (siehe
+  [Tenant-Datenbanken](tenant-databases.md#hinweise-zu-mysql)). Ein Lauf
+  außerhalb von Tenancy legt nichts an: Leg die Datenbank selbst an.
 - **DDL wird qualifiziert** mit den physischen Namen: `CREATE TABLE`,
   `ALTER`, Indizes, `DROP` und FKs in beide Richtungen. Auf MySQL nennt ein
   FK aus einer Geschwister-Tabelle seine Eltern-Tabelle in der
   Tenant-Datenbank, da MySQL sonst im Geschwister suchen würde. FKs werden
   wie immer erst angelegt, wenn alle Tabellen existieren.
-- **Verschieben** einer Tabelle in ein Geschwister oder heraus (Ändern von
-  `schema`) ist eine `SetTableSchema`-Operation: MySQL `RENAME TABLE`,
-  Postgres `ALTER TABLE … SET SCHEMA`.
+- **Eine Tabelle zieht nicht um.** Ändert man `schema` an einem Modell, dessen
+  Tabelle in einer früheren Migration steht, verweigert `makemigrations` das
+  mit `MigrateError::MovedTable`, das beide Orte nennt. Engine v1 verschiebt
+  nie eine Tabelle zwischen Datenbanken. Behalte das `schema`, oder stell das
+  Projekt auf [Engine v2](migrations-v2.md) um (`manage dbmigrate adopt`),
+  dessen Operation `move_table` das übernimmt.
 - **Rollback** (`downgrade`, `migrate <target>`) qualifiziert seine
   Umkehr-DDL mit denselben Namen. Er löscht Tabellen, nie eine
   Geschwister-Datenbank: ein geleertes Geschwister bleibt, bis der Tenant
   gelöscht wird.
-- **Pläne zeigen beide Namen.** `migrate --dry-run`, `downgrade --plan`
-  (unter Tenancy auch `downgrade --tenant <slug> --plan`) und `sqlmigrate`
-  beginnen eine Migration mit Alias-Tabellen mit
-  `-- schema aliases: data_warehouse = deep_0123456789ab_dw` (`sqlmigrate`,
-  das keine Datenbank hat, zeigt den logischen Namen).
-- **Halb gelaufene Migrationen werden fertig.** MySQL committet jede
-  DDL-Anweisung einzeln, also kann eine Migration über zwei Datenbanken
-  mittendrin scheitern. Die committeten Anweisungen werden in
-  `rustango_migrate_journal` in der Tenant-Datenbank gespeichert; ein
-  erneutes `migrate` (oder `create-tenant --resume`) überspringt sie und
-  macht weiter, ohne "already exists" und ohne einen Datenschritt doppelt.
-  Die Tabelle verschwindet, sobald die Migration aufgezeichnet ist. Nur
-  Migrationen, die Alias-Tabellen berühren, werden protokolliert, und ein
-  unter `LOCK TABLES` getauschter FK nicht. Ein solcher Fehler ist
-  `MigrateError::Resumable` (andere halb gelaufene Migrationen bleiben
-  `PartiallyApplied`).
-- **Eine geänderte Regel wird erkannt.** Jede Datenbank speichert die
-  physischen Namen, mit denen sie migriert wurde, in
-  `rustango_schema_aliases`. Ändern sich Muster oder Map, oder wird die
-  Datenbank umbenannt, sodass ein Name abweicht, verweigert migrate vor
-  jedem Anlegen und nennt beide. Stelle die Regel wieder her, oder
-  verschiebe die Tabellen und aktualisiere diese Tabelle. Eine Rotation der
-  Tenant-URL auf dieselbe Datenbank ändert nichts.
-- **Ein vor der Regel migrierter Tenant** funktioniert: seine erste
-  Alias-Migration legt die Geschwister und den Eintrag an.
+- **Pläne zeigen beide Namen.** `migrate --dry-run` und `downgrade --plan`
+  (unter Tenancy auch `downgrade --tenant <slug> --plan`) beginnen eine
+  Migration mit platzierten Tabellen mit
+  `-- places: data_warehouse = deep_0123456789ab_dw`; `sqlmigrate`, das keine
+  Datenbank hat, zeigt `-- places: logical`.
+- **Halb gelaufene Migrationen** werden nicht fortgesetzt. MySQL committet
+  jede DDL-Anweisung einzeln, also kann eine Migration über zwei Datenbanken
+  mittendrin scheitern. Wie bei jeder Engine-v1-Migration auf MySQL ist der
+  Fehler `MigrateError::PartiallyApplied`: Bring die Datenbank von Hand auf
+  den Stand der Migration, dann `migrate --fake`. Engine v2 setzt stattdessen
+  fort.
+- **Keine Namen pro Tenant, kein Lauf.** Ein Tenant-Lauf ohne installierte
+  Regel oder unter `no_tenant = "logical"` wird vor jedem DDL abgelehnt: Alle
+  Tenants würden eine wörtliche Datenbank teilen. Konfiguriere die Regel, oder
+  markiere das Modell mit `managed = false`. Dasselbe gilt für `apply_all`
+  (den Modell-Bootstrap), der ein verwaltetes `schema`-Modell in jedem Fall
+  ablehnt.
+- **Eine geänderte Regel wird abgelehnt.** Die Registry speichert die Namen,
+  mit denen jeder Tenant migriert wurde, und ein Lauf mit abweichenden Namen
+  hält an, bevor er etwas anlegt. Die Regel wird nie geändert, sobald Tenants
+  existieren (siehe [Tenant-Datenbanken](tenant-databases.md#die-regel-ändern)).
 - **Idempotent**: `create-tenant --resume` und `migrate` über Tenants
   können jederzeit erneut laufen. Ein scheiternder Tenant stoppt die
   anderen nie; der Bericht nennt den Tenant und seine Datenbanken:
   `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
-- Ohne Regel verweigern Migrationen ein verwaltetes `schema`-Modell;
-  markiere es mit `managed = false`. `apply_all` (der Modell-Bootstrap)
-  verweigert es in jedem Fall, ebenso Migrations-Engine v2 (`dbmigrate`):
-  Schema-Aliase brauchen Engine v1.
+- Geteilte Geschwister (ein Map-Eintrag ohne Capture) enthalten nur
+  nicht verwaltete Modelle: keine Migration legt sie an.
 
 ## Upgrade auf 0.51.2
 

@@ -2,8 +2,8 @@
 //! `warehouse` tables live in their own sibling databases.
 //!
 //! The tenant login may touch `deep\_%` only. Covers create-tenant (with
-//! a mid-migration failure and `--resume`), migrate across tenants with
-//! one failing, CRUD through querysets and a ViewSet, a cross-database
+//! a mid-migration failure, a repair and `--resume`), migrate across tenants
+//! with one failing, CRUD through querysets and a ViewSet, a cross-database
 //! join and FKs both ways, a job under tenant context, the raw helper,
 //! rollback and its plan, a changed rule, and purge.
 //!
@@ -175,6 +175,18 @@ impl Env {
         )
         .bind(db)
         .bind(table)
+        .fetch_all(&self.root)
+        .await
+        .unwrap()
+    }
+
+    /// The sibling names the registry holds claimed for `slug`.
+    async fn claims(&self, slug: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT CAST(physical AS CHAR) FROM alias_registry.rustango_tenant_siblings \
+             WHERE org_slug = ? AND logical IS NOT NULL",
+        )
+        .bind(slug)
         .fetch_all(&self.root)
         .await
         .unwrap()
@@ -398,8 +410,9 @@ async fn flow() {
     assert!(t1_tables.contains(&"sal_notes".to_owned()));
     assert!(t1_tables.contains(&"sal_owners".to_owned()));
     assert!(!t1_tables.contains(&"sal_facts".to_owned()));
-    assert!(t1_tables.contains(&"rustango_schema_aliases".to_owned()));
-    assert!(!t1_tables.contains(&"rustango_migrate_journal".to_owned()));
+    // Claimed in the registry; the tenant keeps no record table of its own.
+    assert!(!t1_tables.contains(&"rustango_schema_aliases".to_owned()));
+    assert_eq!(env.claims("t1").await, [D1]);
     assert!(env
         .columns(D1, "sal_facts")
         .await
@@ -424,7 +437,7 @@ async fn flow() {
     .await
     .expect_err("t2 fails at the gate");
     eprintln!("t2 first try: {err}");
-    assert!(err.contains("without replaying"), "{err}");
+    assert!(err.contains("failed after committing"), "{err}");
     assert!(
         env.columns(D2, "sal_facts")
             .await
@@ -435,11 +448,9 @@ async fn flow() {
         .columns(T2, "sal_notes")
         .await
         .contains(&"late".to_owned()));
-    assert!(env
-        .tables(T2)
-        .await
-        .contains(&"rustango_migrate_journal".to_owned()));
-    // Resume after the fix: no "Duplicate column" from replaying the sibling's ALTER.
+    // Repair: undo the committed column and add the gate, then resume.
+    env.root_exec(&format!("ALTER TABLE `{D2}`.sal_facts DROP COLUMN late"))
+        .await;
     rustango::testkit::sql::query(format!("CREATE TABLE `{T2}`.sal_gate (n INT)"))
         .execute(&admin)
         .await
@@ -468,10 +479,7 @@ async fn flow() {
         .await
         .contains(&"late".to_owned()));
     assert_eq!(env.count(T2, "sal_gate").await, 1, "the data op ran once");
-    assert!(!env
-        .tables(T2)
-        .await
-        .contains(&"rustango_migrate_journal".to_owned()));
+    assert_eq!(env.claims("t2").await, [D2]);
 
     // --- CRUD through querysets on each tenant's pool
     let p1 = tenant_pool(&pools, "t1").await;
@@ -704,6 +712,9 @@ async fn flow() {
             .contains(&"late".to_owned()),
         "t1 re-applied 0002, 0003"
     );
+    // Repair t1 by hand: undo its committed column, add the gate, rerun.
+    env.root_exec(&format!("ALTER TABLE `{D1}`.sal_facts DROP COLUMN later"))
+        .await;
     rustango::testkit::sql::query(format!("CREATE TABLE `{T1}`.sal_gate2 (n INT)"))
         .execute(&admin)
         .await
@@ -728,7 +739,7 @@ async fn flow() {
         .await
         .expect_err("changed rule");
     eprintln!("changed rule: {err}");
-    assert!(err.contains("migrated with other"), "{err}");
+    assert!(err.contains("was claimed as"), "{err}");
     assert!(
         !env.databases().await.iter().any(|d| d.ends_with("_wh")),
         "no new empty sibling"
@@ -752,12 +763,16 @@ async fn flow() {
     assert!(!dbs.contains(&D2.to_owned()), "{dbs:?}");
     assert!(dbs.contains(&D1.to_owned()), "{dbs:?}");
 
-    // Nothing was made outside `deep_*` and the registry.
+    // Nothing was made outside `deep_*` and the registry. Other suites make
+    // databases meanwhile: only names this suite could make count.
+    let ours = |d: &str| d.contains("warehouse") || d.contains("deep") || d.starts_with("alias");
     for d in env.databases().await {
-        assert!(
-            d.starts_with("deep_") || d == "alias_registry" || before.contains(&d),
-            "unexpected database {d}"
-        );
+        if ours(&d) && !before.contains(&d) {
+            assert!(
+                d.starts_with("deep_") || d == "alias_registry",
+                "unexpected database {d}"
+            );
+        }
     }
     for t in env.tables("alias_registry").await {
         assert!(

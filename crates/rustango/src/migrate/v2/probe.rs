@@ -6,7 +6,7 @@
 
 use super::catalog::{read_table, CatalogError, LiveColumn, LiveFk, LiveIndex, LiveTable};
 use super::norm::{self, DefaultCtx};
-use super::render::{snapshot, Expect};
+use super::render::{snapshot, Expect, Place, TableRef};
 use super::state::{Backend, CheckDef, ColumnDef, FkDef, IndexDef, State, TableState};
 use crate::sql::{DialectKind, Pool};
 
@@ -141,10 +141,20 @@ async fn one(pool: &Pool, e: &Expect) -> Result<Verdict, CatalogError> {
         names: Names::Exact,
     };
     Ok(match e {
-        Expect::Table { table } => match read_table(pool, &table.name).await? {
-            None => Verdict::Absent,
-            Some(live) => verdict(c.table(table, &live).await?),
-        },
+        Expect::Table {
+            table,
+            schema,
+            parents,
+        } => {
+            let at = TableRef {
+                table: table.name.clone(),
+                schema: schema.clone(),
+            };
+            match read_table(pool, &at).await? {
+                None => Verdict::Absent,
+                Some(live) => verdict(c.table(table, &live, parents).await?),
+            }
+        }
         Expect::NoTable { table } => match read_table(pool, table).await? {
             None => Verdict::Present,
             Some(_) => Verdict::Absent,
@@ -217,8 +227,8 @@ async fn one(pool: &Pool, e: &Expect) -> Result<Verdict, CatalogError> {
             Some(l) if l.checks.iter().any(|k| k.name.as_deref() == Some(name)) => Verdict::Absent,
             _ => Verdict::Present,
         },
-        Expect::Fk { table, fk } => match read_table(pool, table).await? {
-            Some(l) if c.find_fk(&l, fk).is_some() => verdict(c.fk(&l, fk)),
+        Expect::Fk { table, fk, parent } => match read_table(pool, table).await? {
+            Some(l) if c.find_fk(&l, fk).is_some() => verdict(c.fk(&l, fk, parent.as_deref())),
             _ => Verdict::Absent,
         },
         Expect::NoFk { table, name } => match read_table(pool, table).await? {
@@ -275,7 +285,11 @@ async fn one(pool: &Pool, e: &Expect) -> Result<Verdict, CatalogError> {
 ///
 /// # Errors
 /// Catalog read failures.
-pub(crate) async fn drift(pool: &Pool, state: &State) -> Result<Vec<Mismatch>, CatalogError> {
+pub(crate) async fn drift(
+    pool: &Pool,
+    state: &State,
+    place: Place<'_>,
+) -> Result<Vec<Mismatch>, CatalogError> {
     let c = Cmp {
         pool,
         d: pool.dialect().kind(),
@@ -283,12 +297,25 @@ pub(crate) async fn drift(pool: &Pool, state: &State) -> Result<Vec<Mismatch>, C
     };
     let mut out = Vec::new();
     for t in state.tables.values() {
-        match read_table(pool, &t.name).await? {
-            None => out.push(mm(&t.name, "table", "present", "absent")),
-            Some(live) => out.extend(c.table(t, &live).await?),
+        let (at, parents) = placed(place, state, t)?;
+        match read_table(pool, &at).await? {
+            None => out.push(mm(&at.to_string(), "table", "present", "absent")),
+            Some(live) => out.extend(c.table(t, &live, &parents).await?),
         }
     }
     Ok(out)
+}
+
+/// Where `place` puts `t`, and its FK parents outside the own schema.
+fn placed(
+    place: Place<'_>,
+    state: &State,
+    t: &TableState,
+) -> Result<(TableRef, std::collections::BTreeMap<String, String>), CatalogError> {
+    let err = |e: crate::sql::SchemaAliasError| CatalogError(e.to_string());
+    let at = place.of(state, &t.name).map_err(err)?;
+    let parents = super::render::parents_of(place, state, t).map_err(err)?;
+    Ok((at, parents))
 }
 
 /// What the per-database switch renames to the checkpoint's name.
@@ -302,9 +329,13 @@ pub(crate) enum Renamed {
 /// An object found by shape under another name than the checkpoint's.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Rename {
-    pub(crate) table: String,
+    pub(crate) table: TableRef,
     pub(crate) old: String,
     pub(crate) to: Renamed,
+    /// An FK's `REFERENCES` target as the statement names it.
+    pub(crate) refs: String,
+    /// An FK's parent schema, for the probe; `None` is the own one.
+    pub(crate) parent: Option<String>,
 }
 
 /// Objects of `state` the catalog holds under another name. Unnamed ones
@@ -312,7 +343,11 @@ pub(crate) struct Rename {
 ///
 /// # Errors
 /// Catalog read failures.
-pub(crate) async fn renames(pool: &Pool, state: &State) -> Result<Vec<Rename>, CatalogError> {
+pub(crate) async fn renames(
+    pool: &Pool,
+    state: &State,
+    place: Place<'_>,
+) -> Result<Vec<Rename>, CatalogError> {
     let c = Cmp {
         pool,
         d: pool.dialect().kind(),
@@ -321,8 +356,29 @@ pub(crate) async fn renames(pool: &Pool, state: &State) -> Result<Vec<Rename>, C
     let b = super::state::Backend::of(c.d);
     let mut out = Vec::new();
     for t in state.tables.values() {
-        let Some(live) = read_table(pool, &t.name).await? else {
+        let (at, _) = placed(place, state, t)?;
+        let Some(live) = read_table(pool, &at).await? else {
             continue;
+        };
+        let rename = |old: String, to: Renamed| -> Result<Rename, CatalogError> {
+            let (refs, parent) = match &to {
+                Renamed::Fk(f) => {
+                    let err = |e: crate::sql::SchemaAliasError| CatalogError(e.to_string());
+                    (
+                        super::render::refs_of(pool.dialect(), place, state, &at, &f.to)
+                            .map_err(err)?,
+                        place.of(state, &f.to).map_err(err)?.schema,
+                    )
+                }
+                _ => (String::new(), None),
+            };
+            Ok(Rename {
+                table: at.clone(),
+                old,
+                to,
+                refs,
+                parent,
+            })
         };
         for ix in t.indexes.iter().filter(|i| !i.skipped_on.contains(&b)) {
             if live.indexes.iter().any(|l| l.name == ix.name) {
@@ -331,11 +387,7 @@ pub(crate) async fn renames(pool: &Pool, state: &State) -> Result<Vec<Rename>, C
             if let Some(l) = live.indexes.iter().find(|l| {
                 !l.primary && !l.name.starts_with("sqlite_autoindex") && c.same_index(l, ix)
             }) {
-                out.push(Rename {
-                    table: t.name.clone(),
-                    old: l.name.clone(),
-                    to: Renamed::Index(ix.clone()),
-                });
+                out.push(rename(l.name.clone(), Renamed::Index(ix.clone()))?);
             }
         }
         for k in &t.checks {
@@ -352,11 +404,7 @@ pub(crate) async fn renames(pool: &Pool, state: &State) -> Result<Vec<Rename>, C
                 if c.expr_eq(&live, super::catalog::ExprKind::Check, &sql, &l.expr)
                     .await?
                 {
-                    out.push(Rename {
-                        table: t.name.clone(),
-                        old: name.clone(),
-                        to: Renamed::Check(k.clone()),
-                    });
+                    out.push(rename(name.clone(), Renamed::Check(k.clone()))?);
                     break;
                 }
             }
@@ -366,11 +414,7 @@ pub(crate) async fn renames(pool: &Pool, state: &State) -> Result<Vec<Rename>, C
                 continue;
             }
             if let Some(name) = c.find_fk(&live, f).and_then(|l| l.name.clone()) {
-                out.push(Rename {
-                    table: t.name.clone(),
-                    old: name,
-                    to: Renamed::Fk(f.clone()),
-                });
+                out.push(rename(name, Renamed::Fk(f.clone()))?);
             }
         }
     }
@@ -397,7 +441,14 @@ struct Cmp<'a> {
 }
 
 impl Cmp<'_> {
-    async fn table(&self, t: &TableState, live: &LiveTable) -> Result<Vec<Mismatch>, CatalogError> {
+    /// `t` against `live`; `parents` holds each FK parent's schema outside
+    /// the own one.
+    async fn table(
+        &self,
+        t: &TableState,
+        live: &LiveTable,
+        parents: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Vec<Mismatch>, CatalogError> {
         let mut out = Vec::new();
         if self.d != DialectKind::Sqlite && t.comment != live.comment {
             out.push(mm(
@@ -423,7 +474,7 @@ impl Cmp<'_> {
             out.extend(self.check(live, k).await?);
         }
         for f in &t.fks {
-            out.extend(self.fk(live, f));
+            out.extend(self.fk(live, f, parents.get(&f.to).map(String::as_str)));
         }
         let wanted: Vec<&IndexDef> = t
             .indexes
@@ -707,7 +758,9 @@ impl Cmp<'_> {
             })
     }
 
-    fn fk(&self, live: &LiveTable, f: &FkDef) -> Vec<Mismatch> {
+    /// `f` against the catalog; `parent`, the parent's placed schema, is
+    /// compared when set: an FK to a same-named table elsewhere is drift.
+    fn fk(&self, live: &LiveTable, f: &FkDef, parent: Option<&str>) -> Vec<Mismatch> {
         let Some(l) = self.find_fk(live, f) else {
             return vec![mm(&f.name, "FK", "present", "absent")];
         };
@@ -720,12 +773,19 @@ impl Cmp<'_> {
                 l.columns.join(","),
             ));
         }
-        if f.to != l.ref_table || f.on != l.ref_columns {
+        let placed_elsewhere = parent.is_some() && parent != l.ref_schema.as_deref();
+        if f.to != l.ref_table || f.on != l.ref_columns || placed_elsewhere {
+            let at =
+                |s: Option<&str>, t: &str| s.map_or_else(|| t.to_owned(), |s| format!("{s}.{t}"));
             out.push(mm(
                 &f.name,
                 "FK target",
-                format!("{}({})", f.to, f.on.join(",")),
-                format!("{}({})", l.ref_table, l.ref_columns.join(",")),
+                format!("{}({})", at(parent, &f.to), f.on.join(",")),
+                format!(
+                    "{}({})",
+                    at(l.ref_schema.as_deref(), &l.ref_table),
+                    l.ref_columns.join(",")
+                ),
             ));
         }
         let (w, g) = (

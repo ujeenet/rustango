@@ -233,7 +233,15 @@ pub(crate) enum Refusal {
     /// The rule rendered a bad name for this tenant.
     #[cfg(feature = "tenancy")]
     Rendered(SchemaAliasError),
+    /// A tenant's migration run with no rule installed.
+    NeedsRule,
 }
+
+/// Why a managed table in another database needs a rule: under tenancy,
+/// every tenant would share one literal schema.
+pub(crate) const NEEDS_RULE: &str = "a managed table in another database needs \
+                                     [tenancy.schema_aliases]: configure it, or mark the model \
+                                     `managed = false`";
 
 impl Refusal {
     fn error(&self, logical: &str) -> SchemaAliasError {
@@ -274,6 +282,10 @@ impl Refusal {
             },
             #[cfg(feature = "tenancy")]
             Self::Rendered(e) => e.clone(),
+            Self::NeedsRule => SchemaAliasError::Unsupported {
+                logical,
+                reason: NEEDS_RULE,
+            },
         }
     }
 }
@@ -350,6 +362,16 @@ impl SchemaNames {
     #[must_use]
     pub fn is_mapped(&self) -> bool {
         matches!(self.0, Inner::Mapped(_))
+    }
+
+    /// `true` when a managed placed table cannot be made here: a tenant
+    /// with no rule, or `no_tenant = "logical"` names under one.
+    pub(crate) fn needs_rule(&self) -> bool {
+        match &self.0 {
+            Inner::Refused(r) => matches!(**r, Refusal::NeedsRule),
+            Inner::Logical => schema_aliases_configured(),
+            Inner::Mapped(_) => false,
+        }
     }
 
     /// `true` when every aliased name is refused.
@@ -543,6 +565,7 @@ impl SchemaAliasRule {
 
     /// The names for a tenant whose database (Postgres schema mode: its
     /// schema) is `tenant`.
+    #[cfg(test)]
     pub(crate) fn resolve(&self, tenant: &str) -> SchemaNames {
         self.render(tenant).unwrap_or_else(|| match self.no_tenant {
             NoTenant::Logical => SchemaNames::logical(),
@@ -613,6 +636,16 @@ impl SchemaAliasRule {
         }
     }
 
+    /// `true` when the map has `logical`.
+    pub(crate) fn maps(&self, logical: &str) -> bool {
+        self.map.contains_key(logical)
+    }
+
+    /// `true` when `logical` is one shared name for every tenant.
+    pub(crate) fn is_shared(&self, logical: &str) -> bool {
+        matches!(self.map.get(logical), Some(Entry::Shared(_)))
+    }
+
     /// The logical names each tenant gets a name of its own for.
     pub(crate) fn per_tenant(&self) -> impl Iterator<Item = &str> {
         self.map
@@ -621,16 +654,19 @@ impl SchemaAliasRule {
             .map(|(l, _)| l.as_str())
     }
 
+    /// The physical names every tenant shares.
+    pub(crate) fn shared(&self) -> impl Iterator<Item = &str> {
+        self.map.values().filter_map(|e| match e {
+            Entry::Shared(name) => Some(name.as_str()),
+            Entry::PerTenant(_) => None,
+        })
+    }
+
     /// Names that are no one tenant's: every shared name, and with
     /// `no_tenant = "logical"` every logical name, which the registry uses.
     pub(crate) fn not_per_tenant(&self) -> impl Iterator<Item = &str> {
         let logical = (self.no_tenant == NoTenant::Logical).then_some(self.map.keys());
-        self.map
-            .values()
-            .filter_map(|e| match e {
-                Entry::Shared(name) => Some(name.as_str()),
-                Entry::PerTenant(_) => None,
-            })
+        self.shared()
             .chain(logical.into_iter().flatten().map(String::as_str))
     }
 
@@ -700,7 +736,7 @@ fn parse_template(logical: &str, template: &str) -> Result<Vec<Part>, SchemaAlia
 
 static CONFIGURED: AtomicBool = AtomicBool::new(false);
 
-const SQLITE_UNSUPPORTED: &str =
+pub(crate) const SQLITE_UNSUPPORTED: &str =
     "schema aliases need MySQL (sibling databases) or Postgres (schemas); SQLite is not supported";
 
 #[cfg(feature = "tenancy")]
@@ -827,6 +863,7 @@ fn cache() -> &'static Cache {
 
 /// The database (Postgres schema mode: the schema) `pool` runs in, as the
 /// rule sees it. `None` on SQLite.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(crate) fn pool_target_name(pool: &Pool) -> Option<String> {
     let tagged = pool.with_role(|r| match r {
         Some(super::PoolRole::Tenant(place)) => Some(place.name().to_owned()),

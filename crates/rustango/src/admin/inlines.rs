@@ -685,7 +685,7 @@ fn stringify_pk(value: &serde_json::Value) -> String {
     }
 }
 
-// ============================================================ Editable rendering (slice 2)
+// ============================================================ Editable rendering
 
 /// One editable inline panel for the `form.html` template. Mirrors
 /// [`InlinePanel`] but each cell carries pre-rendered `<input>`
@@ -1120,7 +1120,7 @@ fn render_prefixed_input(
         .replacen(&target_id, &new_id, 1)
 }
 
-// ============================================================ POST processing (slice 2)
+// ============================================================ POST processing
 
 /// Child rows an inline may show: inside the queryset hooks and passing
 /// the child's `view` object-permission hook (#1717). `None` parts (the
@@ -2333,7 +2333,7 @@ async fn admit_written(
 // ============================================================ Editable generic rendering (issue #243)
 
 /// As [`render_form_for_parent`] but for generic inlines (#243).
-/// Mirrors slice 2's editable shape — hidden child PK + DELETE box
+/// Mirrors the editable inline shape — hidden child PK + DELETE box
 /// on existing rows, `extra` blank rows below — except the WHERE
 /// uses the parent's ContentType id + PK pair.
 ///

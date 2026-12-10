@@ -14,7 +14,7 @@ chaque opération qu'un fichier peut contenir, avec ses champs et un exemple. Po
 
 | Champ | Signification |
 |---|---|
-| `engine`, `format` | `2` et `1`. Un `format` supérieur est refusé avec « upgrade rustango ». |
+| `engine`, `format` | `2` et `1` ; `format` vaut `2` pour un fichier avec un `move_table` ou un checkpoint placé. Un `format` supérieur est refusé avec « upgrade rustango ». |
 | `id` | `<NNNN>_<slug>` : quatre chiffres ou plus, puis un slug en minuscules d'au plus 50 octets. Il doit être égal au nom du fichier sans `.json`. Le slug n'est jamais `auto`. |
 | `app` | Le label de l'app : un par dossier, et chaque label dans un seul dossier. |
 | `target` | `tenant` (par défaut), `registry`, `every_database` ou `database`. Voir [le moteur v2](migrations-v2.md). Un fichier `database` nomme aussi `"database"`. |
@@ -29,7 +29,7 @@ chaque opération qu'un fichier peut contenir, avec ses champs et un exemple. Po
 
 Les nombres d'un fichier sont des entiers. Écrivez un décimal sous forme de chaîne.
 
-Chaque opération porte `"op"` et `"v": 1` (un `v` supérieur est refusé avec « upgrade rustango »). Deux clés facultatives vont avec n'importe quelle
+Chaque opération porte `"op"` et `"v"`, 1 sauf si elle place une table (`schema`, `move_table`) : alors 2. Un `v` supérieur est refusé avec « upgrade rustango ». Deux clés facultatives vont avec n'importe quelle
 opération. `allow` vaut `[{"code": "MV2-E028", "reason": "..."}]` et fait taire cette vérification pour l'opération ; `MV2-W010` (un
 déplacement par lots s'exécute en ligne) l'accepte aussi. `tx` : `"autocommit"` (seulement sur `raw_sql`) exécute l'opération hors transaction ;
 `"own"` la sort de la transaction qu'elle partagerait avec ses voisines. Les opérations de données s'exécutent toujours
@@ -69,7 +69,7 @@ de type sont `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `string`, `datetime`, `d
  "checks": [{"name": "gift_card_balance_ok", "column": "balance_cents", "min": 0}]}
 ```
 
-`indexes` et `checks` ont les mêmes formes que `add_index` et `add_check` plus bas. Une FK demande un index dont les
+`"schema": "data_warehouse"` à côté de `name` met la table dans une autre base (Postgres : un schéma) par son nom logique ; voir [tables dans une autre base de données](migrations-v2.md#tables-dans-une-autre-base-de-données). `indexes` et `checks` ont les mêmes formes que `add_index` et `add_check` plus bas. Une FK demande un index dont les
 premières colonnes sont celles de la FK (`MV2-E012`). L'annulation supprime la table avec ses lignes.
 
 ### drop_table
@@ -98,6 +98,14 @@ Quand une table part et qu'une autre partageant une colonne arrive, `make` refus
 des deux : `make --rename coupon:discount` écrit cette opération et garde les lignes, `--no-rename` écrit `drop_table` et
 `create_table`. Les FK qui pointent vers la table la suivent. Sur PostgreSQL, la séquence associée est renommée ; les
 contraintes de clé primaire, unique, check et FK gardent leurs anciens noms, et `make` les garde aussi.
+
+### move_table
+
+```json
+{"op": "move_table", "v": 2, "table": "facts", "from": null, "to": "data_warehouse"}
+```
+
+Déplace une table entre schémas logiques ; `null` est la base propre du tenant. `from` doit être l'endroit où se trouve la table. Les lignes, clés, index et FK suivent. MySQL exécute `RENAME TABLE` (sa propre unité, donc une exécution interrompue reprend par sonde) ; Postgres exécute `ALTER TABLE … SET SCHEMA`. SQLite la refuse (`MV2-E035`). C'est une opération contract, comme un renommage, et l'annulation échange `from` et `to`. Avant son exécution, le schéma cible est vérifié pour les noms que la table apporte (`MV2-E037`), et une table MySQL avec triggers est refusée : supprimez-les, déplacez, recréez-les.
 
 ### alter_table_comment
 

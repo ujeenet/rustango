@@ -107,6 +107,41 @@ async fn v1_files_from_0_80_load_and_apply() {
     v1_files_load_and_apply("v0.80.0").await;
 }
 
+/// 0.95.0 engine v1 files with a placed table carry the additive
+/// `TableSnapshot.schema`: they load, and SQLite refuses them with the
+/// typed alias error before any table is made, never a decode error.
+#[tokio::test]
+async fn v1_placed_files_from_0_95_load_and_sqlite_refuses_them() {
+    let dir = copy_of("v0.95.0", "v1");
+    let path = dir.join("0001_initial.json");
+    let mig = rustango::migrate::file::load(&path).expect("loads");
+    let fact = mig.snapshot.table("fmt_fact").expect("fmt_fact");
+    assert_eq!(fact.schema.as_deref(), Some("data_warehouse"));
+    assert_eq!(
+        read_file(&dir, "0001_initial.json")["snapshot"]["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "fmt_fact")
+            .unwrap()["schema"],
+        "data_warehouse"
+    );
+
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let err = manage(&pool, &dir, &["migrate"])
+        .await
+        .expect_err("SQLite holds one database");
+    assert!(err.contains("SQLite"), "{err}");
+    let made: Vec<(String,)> = rustango::sql::raw_query_pool(
+        "SELECT name FROM sqlite_master WHERE name LIKE 'fmt_%'",
+        vec![],
+        &pool,
+    )
+    .await
+    .unwrap();
+    assert!(made.is_empty(), "{made:?}");
+}
+
 /// Engine v2 files apply and show as applied. (`check` would also compare
 /// them with this binary's models, which are not the generator's.)
 async fn v2_files_apply(tag: &str) {
@@ -130,6 +165,52 @@ async fn v2_files_from_0_71_apply() {
 #[tokio::test]
 async fn v2_files_from_0_80_apply() {
     v2_files_apply("v0.80.0").await;
+}
+
+fn read_file(dir: &Path, name: &str) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+}
+
+/// 0.95.0 placed tables: a schema'd `create_table` and the `was` of a
+/// dropped table are op v 2 in format-1 files, a move and a placed squash
+/// are format 2. They load, and SQLite refuses them by code as the run
+/// loads them, before any write: never a decode error.
+#[tokio::test]
+async fn v2_placed_files_from_0_95_load_and_sqlite_refuses_them() {
+    let dir = copy_of("v0.95.0", "v2");
+    let initial = read_file(&dir, "0001_initial.json");
+    assert_eq!(initial["format"], 1);
+    let fact = initial["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["table"]["name"] == "fmt_fact")
+        .expect("fmt_fact");
+    assert_eq!(
+        (&fact["v"], &fact["table"]["schema"]),
+        (&json!(2), &json!("data_warehouse"))
+    );
+    let moved = read_file(&dir, "0002_moved.json");
+    assert_eq!(moved["format"], 2);
+    let kinds: Vec<&str> = moved["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["op"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["drop_table", "move_table"]);
+    let squash = read_file(&dir, "0002_squash.json");
+    assert_eq!(squash["format"], 2);
+    assert_eq!(
+        squash["state"]["tables"]["fmt_moved"]["schema"],
+        "data_warehouse"
+    );
+
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let err = manage(&pool, &dir, &["dbmigrate", "apply"])
+        .await
+        .expect_err("SQLite holds one schema");
+    assert!(err.contains("MV2-E035"), "{err}");
 }
 
 /// A file from a newer release says "upgrade rustango", not a serde error.

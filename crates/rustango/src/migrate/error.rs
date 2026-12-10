@@ -83,22 +83,22 @@ pub enum MigrateError {
         source: Box<sqlx::Error>,
     },
 
-    /// Like [`Self::PartiallyApplied`], but the committed statements
-    /// were recorded: running `migrate` again finishes the migration
-    /// and skips what already ran.
+    /// A model's `schema = "…"` changed on an existing table: engine v1
+    /// never moves a table between databases; engine v2 does (`move_table`).
     #[error(
-        "migration `{migration}` stopped after committing {ddl_applied} DDL statement(s) \
-         (MySQL cannot undo them). They were recorded, so running `migrate` again (or \
-         `create-tenant … --resume`) finishes the migration without replaying them.\n\
-         Cause: {source}"
+        "`{table}` moves from {} to {}: engine v1 does not move a table between databases \
+         (Postgres: schemas). Keep its `schema`, or move the project to migrations engine v2 \
+         (`manage dbmigrate adopt`), which writes a `move_table`",
+        place(.from),
+        place(.to)
     )]
-    Resumable {
-        /// The migration that stopped.
-        migration: String,
-        /// DDL statements committed before the failure.
-        ddl_applied: usize,
-        /// The driver error that stopped it.
-        source: Box<sqlx::Error>,
+    #[non_exhaustive]
+    MovedTable {
+        table: String,
+        /// The logical schema it had; `None` is the connection's own.
+        from: Option<String>,
+        /// The logical schema it has now.
+        to: Option<String>,
     },
 
     /// Migration files written for engine v2, which the engine v1 verbs
@@ -181,6 +181,14 @@ pub enum MigrateError {
     Stopped(String),
 }
 crate::sql::from_driver!(MigrateError, Driver);
+
+/// A logical schema as [`MigrateError::MovedTable`] prints it.
+fn place(schema: &Option<String>) -> String {
+    schema.as_deref().map_or_else(
+        || "the connection's own database".to_owned(),
+        |s| format!("`{s}`"),
+    )
+}
 
 impl From<crate::sql::UnsavedRow> for MigrateError {
     fn from(e: crate::sql::UnsavedRow) -> Self {

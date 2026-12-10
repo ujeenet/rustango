@@ -11,6 +11,7 @@
 //! it silences nothing and costs 3.4x, because the no-op now succeeds
 //! and is binlogged.
 
+use super::diff::At;
 use crate::sql::{DialectKind, Pool};
 
 /// MySQL `ER_TABLE_EXISTS_ERROR`, `ER_DUP_KEYNAME`, `ER_FK_DUP_NAME`.
@@ -165,7 +166,8 @@ pub(crate) fn idempotent_ddl(
     dialect: &dyn crate::sql::Dialect,
 ) -> Result<Vec<String>, String> {
     let changes = super::detect_changes(&super::SchemaSnapshot::default(), snapshot);
-    let batch = super::diff::render_changes_split_in_schema(&changes, snapshot, dialect, None)?;
+    let batch =
+        super::diff::render_changes_split_in_schema(&changes, snapshot, dialect, At::default())?;
     Ok(as_run(
         batch.immediate.iter().chain(&batch.deferred_fks),
         dialect.kind(),
@@ -265,9 +267,13 @@ pub(crate) async fn apply_changes_idempotent_in(
     changes: &[super::SchemaChange],
     schema: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    let batch =
-        super::diff::render_changes_split_in_schema(changes, snapshot, pool.dialect(), schema)
-            .map_err(sqlx::Error::Protocol)?;
+    let batch = super::diff::render_changes_split_in_schema(
+        changes,
+        snapshot,
+        pool.dialect(),
+        At::in_schema(schema),
+    )
+    .map_err(sqlx::Error::Protocol)?;
     apply_batch(pool, &batch).await
 }
 
@@ -279,7 +285,24 @@ pub(crate) async fn live_columns(
     pool: &Pool,
     table: &str,
 ) -> Result<std::collections::HashSet<String>, super::MigrateError> {
-    Ok(live_column_types(pool, table).await?.into_keys().collect())
+    let schema = creation_schema(pool).await?.unwrap_or_default();
+    live_columns_in(pool, &schema, table).await
+}
+
+/// [`live_columns`] in `schema` (MySQL: database; `""` is the connection's).
+///
+/// # Errors
+/// Driver failures from the catalog read.
+pub(crate) async fn live_columns_in(
+    pool: &Pool,
+    schema: &str,
+    table: &str,
+) -> Result<std::collections::HashSet<String>, super::MigrateError> {
+    Ok(super::inspectdb::list_columns(pool, schema, table)
+        .await?
+        .into_iter()
+        .map(|c| c.name)
+        .collect())
 }
 
 /// [`live_columns`] with each column's lowercased backend type token
@@ -287,6 +310,7 @@ pub(crate) async fn live_columns(
 ///
 /// # Errors
 /// Driver failures from the catalog read.
+#[cfg(feature = "jobs-postgres")]
 pub(crate) async fn live_column_types(
     pool: &Pool,
     table: &str,
@@ -534,13 +558,18 @@ pub(crate) async fn plan_groups(
         } else {
             super::diff::render_changes_split_in_schema
         };
-        let batch = match render(group, snapshot, pool.dialect(), schema) {
+        let batch = match render(group, snapshot, pool.dialect(), At::in_schema(schema)) {
             // Only the runner can rebuild a table; say so rather than skip it.
             Ok(b) if b.rebuild.is_some() => Err("needs a table rebuild".to_owned()),
             r => r,
         };
         let retry = filled_table_retry(pool.dialect(), snapshot, group, |s| {
-            super::diff::render_changes_split_in_schema(group, s, pool.dialect(), schema)
+            super::diff::render_changes_split_in_schema(
+                group,
+                s,
+                pool.dialect(),
+                At::in_schema(schema),
+            )
         })
         .filter(|_| batch.is_ok() && !no_rows);
         out.push(Planned {
@@ -554,20 +583,20 @@ pub(crate) async fn plan_groups(
 
 /// Whether `table` has no rows.
 async fn is_empty(pool: &Pool, table: &str) -> Result<bool, sqlx::Error> {
-    has_no_values(pool, table, None).await
+    has_no_values(pool, crate::sql::TableTarget::bare(table), None).await
 }
 
 /// Whether `table` has no rows, or none with `column` set.
 pub(super) async fn has_no_values(
     pool: &Pool,
-    table: &str,
+    table: crate::sql::TableTarget<'_>,
     column: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     let q = |n: &str| pool.dialect().quote_ident(n);
     let filter = column.map_or(String::new(), |c| format!(" WHERE {} IS NOT NULL", q(c)));
     let sql = format!(
         "SELECT COUNT(*) FROM (SELECT 1 AS one FROM {}{filter} LIMIT 1) AS probe",
-        q(table)
+        table.quoted(pool.dialect())
     );
     let rows: Vec<(i64,)> = crate::sql::raw_query_pool(&sql, Vec::new(), pool)
         .await
@@ -580,9 +609,9 @@ pub(super) async fn has_no_values(
 
 /// Whether two rows of `table` share a non-NULL value of every `columns`;
 /// `folded` names a column compared lower-cased.
-pub(super) async fn has_duplicate_keys(
+pub(super) async fn has_duplicate_keys_at(
     pool: &Pool,
-    table: &str,
+    table: crate::sql::TableTarget<'_>,
     columns: &[&str],
     predicate: Option<&str>,
     folded: Option<&str>,
@@ -608,7 +637,7 @@ pub(super) async fn has_duplicate_keys(
     let sql = format!(
         "SELECT COUNT(*) FROM (SELECT 1 AS one FROM {} WHERE {} GROUP BY {} \
          HAVING COUNT(*) > 1 LIMIT 1) AS probe",
-        q(table),
+        table.quoted(pool.dialect()),
         not_null.join(" AND "),
         cols.join(", "),
     );
@@ -670,7 +699,12 @@ pub(super) fn filled_table_retry(
             field.default = Some(format!("'{now}'"));
             "added with a fixed DEFAULT: SQLite can't add `now()` to a table with rows"
         } else if super::diff::is_uuid_default(field) {
-            backfill = Some(super::diff::fill_nulls_sql(table, field, dialect, None));
+            backfill = Some(super::diff::fill_nulls_sql(
+                table,
+                field,
+                dialect,
+                At::default(),
+            ));
             field.default = None;
             field.nullable = true;
             "added nullable with no DEFAULT: SQLite can't add a UUID DEFAULT to a table with rows"

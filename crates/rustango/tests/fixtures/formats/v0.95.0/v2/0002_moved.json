@@ -1,0 +1,41 @@
+{
+  "app": "project",
+  "engine": 2,
+  "format": 2,
+  "id": "0002_moved",
+  "operations": [
+    {
+      "op": "drop_table",
+      "table": "fmt_gone",
+      "v": 2,
+      "was": {
+        "columns": [
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          }
+        ],
+        "name": "fmt_gone",
+        "pg_pkey": "fmt_gone_pkey",
+        "pg_sequence": "fmt_gone_id_seq",
+        "schema": "data_warehouse",
+        "scope": "tenant"
+      }
+    },
+    {
+      "from": null,
+      "op": "move_table",
+      "table": "fmt_moved",
+      "to": "data_warehouse",
+      "v": 2
+    }
+  ],
+  "parents": [
+    "0001_initial"
+  ],
+  "phase": "contract",
+  "target": "tenant"
+}
