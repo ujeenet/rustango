@@ -61,6 +61,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ForeignKey<T, K, On>` is a struct with private fields: `new`, `key`, `into_key`, `is_loaded`, `value`, `into_value`, `get`, `get_on` and `from_parent`. The `Unloaded` / `Loaded` variants, `unloaded`, `loaded`, `pk` and `pk_ref` are gone.
 - `ForeignKey` equality and hashing compare the key only, loaded or not.
 - A FK to a non-PK column names it in the type, `ForeignKey<Country, String, rustango::col!(Country::code)>`; `on = "…"` on a `ForeignKey` field is a compile error. A key type other than the target column's fails at the model.
+- `col!` names only a `primary_key` or `unique` field, and `FkTarget` is sealed. `from_parent` returns `UnsavedRow`, which now names the column it missed.
 - `ForeignKey::get` no longer scans the registry to guess the target column, so two FKs to one model on different columns both load. `ExecError::AmbiguousForeignKeyTarget` is gone.
 
 ### Removed

@@ -333,10 +333,10 @@ pub(crate) async fn store_password_change(
     old: &str,
     new: &str,
 ) -> Result<bool, crate::sql::ExecError> {
-    let id = id
-        .get()
-        .copied()
-        .ok_or(crate::sql::ExecError::UnsavedRow { table: model.table })?;
+    let id = id.get().copied().ok_or(crate::sql::ExecError::UnsavedRow {
+        table: model.table,
+        column: "",
+    })?;
     let q = rehash_update(model, id, old, new, Some(chrono::Utc::now()));
     Ok(crate::sql::update_pool(&q, pool).await? == 1)
 }

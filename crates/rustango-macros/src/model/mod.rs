@@ -542,7 +542,8 @@ pub(crate) fn column_const_tokens(
 
 /// Emit a hidden per-model module carrying one zero-sized type per field,
 /// each with a `Column` impl pointing back at the model, plus the
-/// `__FieldCol` / `__PkKey` impls `ForeignKey`'s `On` resolves through.
+/// `__FieldCol` / `__PkKey` impls `ForeignKey`'s `On` resolves through
+/// (key and unique fields only).
 pub(crate) fn column_module_tokens(
     module_ident: &syn::Ident,
     struct_name: &syn::Ident,
@@ -561,6 +562,15 @@ pub(crate) fn column_module_tokens(
         let name = &e.name;
         let column = &e.column;
         let field_type_tokens = &e.field_type_tokens;
+        let get = e.fk_target.then(|| {
+            quote! {
+                impl #root::__rt::core::__ColumnGet for #col_ty {
+                    fn __get(model: &super::#struct_name) -> &#value_ty {
+                        &model.#ident
+                    }
+                }
+            }
+        });
         quote! {
             #[derive(::core::clone::Clone, ::core::marker::Copy)]
             pub struct #col_ty;
@@ -573,14 +583,12 @@ pub(crate) fn column_module_tokens(
                 const FIELD_TYPE: #root::__rt::core::FieldType = #field_type_tokens;
             }
 
-            impl #root::__rt::core::__ColumnGet for #col_ty {
-                fn __get(model: &super::#struct_name) -> &#value_ty {
-                    &model.#ident
-                }
-            }
+            #get
         }
     });
-    let field_cols = entries.iter().map(|e| {
+    // Only a key or unique field can be a FK target, and only those are
+    // readable through `FkTarget`.
+    let field_cols = entries.iter().filter(|e| e.fk_target).map(|e| {
         let col_ty = column_type_ident(&e.ident);
         let hash = field_col_hash(&e.name);
         quote! {

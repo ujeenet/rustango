@@ -3416,17 +3416,9 @@ pub mod __rustango_cols_Session {
         const COLUMN: &'static str = "token";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::String;
     }
-    impl ::rustango::__rt::core::__ColumnGet for token_col {
-        fn __get(model: &super::Session) -> &String {
-            &model.token
-        }
-    }
 }
 impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Session {
     type Col = __rustango_cols_Session::id_col;
-}
-impl ::rustango::__rt::core::__FieldCol<2793552820659536210u64> for Session {
-    type Col = __rustango_cols_Session::token_col;
 }
 impl ::rustango::__rt::core::__PkKey for Session {
     type Col = __rustango_cols_Session::id_col;

@@ -12,9 +12,9 @@ use rustango::Model;
 pub struct Target {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(max_length = 20)]
+    #[rustango(max_length = 20, unique)]
     pub code: String,
-    #[rustango(max_length = 20)]
+    #[rustango(max_length = 20, unique)]
     pub slug: String,
 }
 
@@ -44,7 +44,7 @@ pub struct BySlug {
 pub struct Currency {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(max_length = 3)]
+    #[rustango(max_length = 3, unique)]
     pub code: String,
 }
 

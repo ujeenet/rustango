@@ -3209,17 +3209,9 @@ pub mod __rustango_cols_BigOrder {
         const COLUMN: &'static str = "total";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
-    impl ::rustango::__rt::core::__ColumnGet for total_col {
-        fn __get(model: &super::BigOrder) -> &i64 {
-            &model.total
-        }
-    }
 }
 impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for BigOrder {
     type Col = __rustango_cols_BigOrder::id_col;
-}
-impl ::rustango::__rt::core::__FieldCol<3300820206774538237u64> for BigOrder {
-    type Col = __rustango_cols_BigOrder::total_col;
 }
 impl ::rustango::__rt::core::__PkKey for BigOrder {
     type Col = __rustango_cols_BigOrder::id_col;

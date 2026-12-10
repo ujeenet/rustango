@@ -4063,11 +4063,6 @@ pub mod __rustango_cols_Scalars {
         const COLUMN: &'static str = "full_name";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::String;
     }
-    impl ::rustango::__rt::core::__ColumnGet for name_col {
-        fn __get(model: &super::Scalars) -> &String {
-            &model.name
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct age_col;
     impl ::rustango::__rt::core::Column for age_col {
@@ -4076,11 +4071,6 @@ pub mod __rustango_cols_Scalars {
         const NAME: &'static str = "age";
         const COLUMN: &'static str = "age";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I32;
-    }
-    impl ::rustango::__rt::core::__ColumnGet for age_col {
-        fn __get(model: &super::Scalars) -> &i32 {
-            &model.age
-        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct code_col;
@@ -4105,11 +4095,6 @@ pub mod __rustango_cols_Scalars {
         const COLUMN: &'static str = "email";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::String;
     }
-    impl ::rustango::__rt::core::__ColumnGet for email_col {
-        fn __get(model: &super::Scalars) -> &String {
-            &model.email
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct token_col;
     impl ::rustango::__rt::core::Column for token_col {
@@ -4118,11 +4103,6 @@ pub mod __rustango_cols_Scalars {
         const NAME: &'static str = "token";
         const COLUMN: &'static str = "token";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::String;
-    }
-    impl ::rustango::__rt::core::__ColumnGet for token_col {
-        fn __get(model: &super::Scalars) -> &String {
-            &model.token
-        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct doubled_col;
@@ -4133,11 +4113,6 @@ pub mod __rustango_cols_Scalars {
         const COLUMN: &'static str = "doubled";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I32;
     }
-    impl ::rustango::__rt::core::__ColumnGet for doubled_col {
-        fn __get(model: &super::Scalars) -> &i32 {
-            &model.doubled
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct slug_col;
     impl ::rustango::__rt::core::Column for slug_col {
@@ -4147,35 +4122,12 @@ pub mod __rustango_cols_Scalars {
         const COLUMN: &'static str = "slug";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::String;
     }
-    impl ::rustango::__rt::core::__ColumnGet for slug_col {
-        fn __get(model: &super::Scalars) -> &String {
-            &model.slug
-        }
-    }
 }
 impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Scalars {
     type Col = __rustango_cols_Scalars::id_col;
 }
-impl ::rustango::__rt::core::__FieldCol<14176396743819860870u64> for Scalars {
-    type Col = __rustango_cols_Scalars::name_col;
-}
-impl ::rustango::__rt::core::__FieldCol<16651413216827089244u64> for Scalars {
-    type Col = __rustango_cols_Scalars::age_col;
-}
 impl ::rustango::__rt::core::__FieldCol<843606417163895828u64> for Scalars {
     type Col = __rustango_cols_Scalars::code_col;
-}
-impl ::rustango::__rt::core::__FieldCol<1311787414694181895u64> for Scalars {
-    type Col = __rustango_cols_Scalars::email_col;
-}
-impl ::rustango::__rt::core::__FieldCol<2793552820659536210u64> for Scalars {
-    type Col = __rustango_cols_Scalars::token_col;
-}
-impl ::rustango::__rt::core::__FieldCol<17944826441602274468u64> for Scalars {
-    type Col = __rustango_cols_Scalars::doubled_col;
-}
-impl ::rustango::__rt::core::__FieldCol<7696373693962291038u64> for Scalars {
-    type Col = __rustango_cols_Scalars::slug_col;
 }
 impl ::rustango::__rt::core::__PkKey for Scalars {
     type Col = __rustango_cols_Scalars::id_col;

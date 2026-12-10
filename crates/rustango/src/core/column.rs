@@ -808,18 +808,26 @@ impl_typed_field_list_tuple!(
 ///
 /// `#[derive(Model)]` writes every impl this needs; a key type `K` other
 /// than the target column's is a compile error at the model (MySQL refuses
-/// a FK between integer widths).
+/// a FK between integer widths). Sealed: `get` and the joins must agree on
+/// the column.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a column of `{T}` that a `{K}` key can point at",
     note = "the key type must be the target column's type, e.g. `i32` for an `Auto<i32>` key"
 )]
-pub trait FkTarget<T, K>: 'static {
+pub trait FkTarget<T, K>: fk_sealed::Sealed + 'static {
     /// Rust field name of the target column.
     const FIELD: &'static str;
     /// SQL name of the target column.
     const COLUMN: &'static str;
-    /// The key `value` holds in the target column; `None` while unsaved.
+    /// The key `value` holds in the target column; `None` while unsaved or NULL.
+    #[doc(hidden)]
     fn key_of(value: &T) -> Option<K>;
+}
+
+mod fk_sealed {
+    pub trait Sealed {}
+    impl Sealed for super::Pk {}
+    impl<C: super::__ColumnGet> Sealed for C {}
 }
 
 /// `On` for a foreign key to its target's primary key.
@@ -861,8 +869,13 @@ pub trait __ColumnGet: Column {
 }
 
 /// `<Model as __FieldCol<{hash of field name}>>::Col` is that field's column
-/// type; `rustango::col!` expands to it. Written by `#[derive(Model)]`.
+/// type; `rustango::col!` expands to it. Written by `#[derive(Model)]` for
+/// key and `unique` fields only.
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no unique or primary-key field with that name",
+    note = "`col!(Model::field)` names a Rust field marked `primary_key` or `unique`"
+)]
 pub trait __FieldCol<const H: u64> {
     type Col;
 }
@@ -894,7 +907,11 @@ field_key_scalar!(
     String,
     uuid::Uuid,
     chrono::NaiveDate,
+    chrono::NaiveTime,
+    chrono::NaiveDateTime,
     chrono::DateTime<chrono::Utc>,
+    rust_decimal::Decimal,
+    Vec<u8>,
 );
 
 impl<V: __FieldKey> __FieldKey for Option<V> {

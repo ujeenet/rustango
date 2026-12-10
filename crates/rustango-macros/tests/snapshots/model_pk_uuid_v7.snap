@@ -3447,17 +3447,9 @@ pub mod __rustango_cols_Event {
         const COLUMN: &'static str = "payload";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::Json;
     }
-    impl ::rustango::__rt::core::__ColumnGet for payload_col {
-        fn __get(model: &super::Event) -> &serde_json::Value {
-            &model.payload
-        }
-    }
 }
 impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Event {
     type Col = __rustango_cols_Event::id_col;
-}
-impl ::rustango::__rt::core::__FieldCol<14967900074057001445u64> for Event {
-    type Col = __rustango_cols_Event::payload_col;
 }
 impl ::rustango::__rt::core::__PkKey for Event {
     type Col = __rustango_cols_Event::id_col;

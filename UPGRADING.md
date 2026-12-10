@@ -157,13 +157,16 @@ untouched.
 
 - **`ForeignKey` is a struct, not an enum.** Old → new, no alias:
   - `ForeignKey::Unloaded(k)` / `ForeignKey::unloaded(k)` → `ForeignKey::new(k)` (or `k.into()`).
-  - `ForeignKey::loaded(k, row)` → `ForeignKey::from_parent(row)?`: the key comes from the row, and an unsaved row is `Err(Unsaved)`.
+  - `ForeignKey::loaded(k, row)` → `ForeignKey::from_parent(row)?`: the key comes from the row; an unsaved row (or a NULL target column) is `Err(UnsavedRow)`, which converts into `ExecError`.
   - `fk.pk()` → `*fk.key()` (or `fk.key().clone()`); `fk.pk_ref()` → `fk.key()`; `into_key()` is new.
   - `match fk { Unloaded(k) => .., Loaded { value, .. } => .. }` → `match fk.value() { Some(v) => .., None => fk.key() }`.
   - `#[rustango(on = "code")] f: ForeignKey<T, String>` → `f: ForeignKey<T, String, rustango::col!(T::code)>`. Name the Rust field, not the SQL column. `on` stays for raw `fk = "table"` fields. The schema is unchanged, so no migration.
   - `ExecError::AmbiguousForeignKeyTarget` is removed: every FK names its column now.
+  - Your own impls over `ForeignKey<T, K>` must add the third parameter: `impl<T, K, On> MyTrait for ForeignKey<T, K, On>`.
+  - `col!` names only a `primary_key` or `unique` field; a FK to any other column no longer compiles. Mark the target column `unique`.
 - **`==` on a `ForeignKey` compares keys only (silent).** A loaded and an unloaded FK to one row are now equal, and so are models deriving `PartialEq` / `Hash` that hold them. Assert `is_loaded()` or `value()` where a test relied on the old difference.
 - A FK key type must be its target column's type: `ForeignKey<User, String>` to an `i64` primary key, or the default `ForeignKey<T>` (`i64`) to an `i32` primary key, no longer compiles; write `ForeignKey<T, i32>`. MySQL refuses a FK between integer widths anyway. A target model without a primary key needs `col!`.
+- `UnsavedRow` and `ExecError::UnsavedRow` have a new `column` field (`""` for the primary key).
 - `ForeignKey::default()` stays (key `K::default()`, unloaded) for `#[derive(Serializer)]`; it points at nothing.
 - **Pool last, everywhere in `rustango::sql`.** `insert_pool`, `update_pool`, `delete_pool`, `count_rows_pool`, `bulk_insert_pool`, `bulk_update_pool`, `select_rows_pool`, `select_one_row_pool`, `fetch_aggregate_pool`, `fetch_dates_pool`, `explain_pool`, `raw_execute_pool`, `run_ddl_idempotent`, `truncate`, `select_rows_as_json`, the `fetch_values_*` helpers, and the `_tx` / `_on` forms now take the pool, transaction or executor as the last argument: `raw_execute_pool(sql, binds, &pool)`, `insert_tx(&query, &mut tx)`. `atomic(pool, |tx| ..)` keeps its closure last.
 - **More `_pool` suffixes dropped (no alias).** The pool is the bare name; `_on` / `_tx` stay the executor forms. Old → new:

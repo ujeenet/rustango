@@ -5089,11 +5089,6 @@ pub mod __rustango_cols_Types {
         const COLUMN: &'static str = "a_i16";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I16;
     }
-    impl ::rustango::__rt::core::__ColumnGet for a_i16_col {
-        fn __get(model: &super::Types) -> &i16 {
-            &model.a_i16
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_i64_col;
     impl ::rustango::__rt::core::Column for a_i64_col {
@@ -5102,11 +5097,6 @@ pub mod __rustango_cols_Types {
         const NAME: &'static str = "a_i64";
         const COLUMN: &'static str = "a_i64";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
-    }
-    impl ::rustango::__rt::core::__ColumnGet for a_i64_col {
-        fn __get(model: &super::Types) -> &Option<i64> {
-            &model.a_i64
-        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_f32_col;
@@ -5117,11 +5107,6 @@ pub mod __rustango_cols_Types {
         const COLUMN: &'static str = "a_f32";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::F32;
     }
-    impl ::rustango::__rt::core::__ColumnGet for a_f32_col {
-        fn __get(model: &super::Types) -> &f32 {
-            &model.a_f32
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_f64_col;
     impl ::rustango::__rt::core::Column for a_f64_col {
@@ -5130,11 +5115,6 @@ pub mod __rustango_cols_Types {
         const NAME: &'static str = "a_f64";
         const COLUMN: &'static str = "a_f64";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::F64;
-    }
-    impl ::rustango::__rt::core::__ColumnGet for a_f64_col {
-        fn __get(model: &super::Types) -> &Option<f64> {
-            &model.a_f64
-        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_bool_col;
@@ -5145,11 +5125,6 @@ pub mod __rustango_cols_Types {
         const COLUMN: &'static str = "a_bool";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::Bool;
     }
-    impl ::rustango::__rt::core::__ColumnGet for a_bool_col {
-        fn __get(model: &super::Types) -> &bool {
-            &model.a_bool
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_text_col;
     impl ::rustango::__rt::core::Column for a_text_col {
@@ -5158,11 +5133,6 @@ pub mod __rustango_cols_Types {
         const NAME: &'static str = "a_text";
         const COLUMN: &'static str = "a_text";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::String;
-    }
-    impl ::rustango::__rt::core::__ColumnGet for a_text_col {
-        fn __get(model: &super::Types) -> &String {
-            &model.a_text
-        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_dt_col;
@@ -5173,11 +5143,6 @@ pub mod __rustango_cols_Types {
         const COLUMN: &'static str = "a_dt";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::DateTime;
     }
-    impl ::rustango::__rt::core::__ColumnGet for a_dt_col {
-        fn __get(model: &super::Types) -> &chrono::DateTime<chrono::Utc> {
-            &model.a_dt
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_date_col;
     impl ::rustango::__rt::core::Column for a_date_col {
@@ -5186,11 +5151,6 @@ pub mod __rustango_cols_Types {
         const NAME: &'static str = "a_date";
         const COLUMN: &'static str = "a_date";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::Date;
-    }
-    impl ::rustango::__rt::core::__ColumnGet for a_date_col {
-        fn __get(model: &super::Types) -> &chrono::NaiveDate {
-            &model.a_date
-        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_time_col;
@@ -5201,11 +5161,6 @@ pub mod __rustango_cols_Types {
         const COLUMN: &'static str = "a_time";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::Time;
     }
-    impl ::rustango::__rt::core::__ColumnGet for a_time_col {
-        fn __get(model: &super::Types) -> &Option<chrono::NaiveTime> {
-            &model.a_time
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_uuid_col;
     impl ::rustango::__rt::core::Column for a_uuid_col {
@@ -5214,11 +5169,6 @@ pub mod __rustango_cols_Types {
         const NAME: &'static str = "a_uuid";
         const COLUMN: &'static str = "a_uuid";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::Uuid;
-    }
-    impl ::rustango::__rt::core::__ColumnGet for a_uuid_col {
-        fn __get(model: &super::Types) -> &uuid::Uuid {
-            &model.a_uuid
-        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_json_col;
@@ -5229,11 +5179,6 @@ pub mod __rustango_cols_Types {
         const COLUMN: &'static str = "a_json";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::Json;
     }
-    impl ::rustango::__rt::core::__ColumnGet for a_json_col {
-        fn __get(model: &super::Types) -> &serde_json::Value {
-            &model.a_json
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_bytes_col;
     impl ::rustango::__rt::core::Column for a_bytes_col {
@@ -5242,11 +5187,6 @@ pub mod __rustango_cols_Types {
         const NAME: &'static str = "a_bytes";
         const COLUMN: &'static str = "a_bytes";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::Binary;
-    }
-    impl ::rustango::__rt::core::__ColumnGet for a_bytes_col {
-        fn __get(model: &super::Types) -> &Vec<u8> {
-            &model.a_bytes
-        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_tags_col;
@@ -5259,11 +5199,6 @@ pub mod __rustango_cols_Types {
             ::rustango::__rt::core::ArrayElem::Text,
         );
     }
-    impl ::rustango::__rt::core::__ColumnGet for a_tags_col {
-        fn __get(model: &super::Types) -> &Array<String> {
-            &model.a_tags
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_ints_col;
     impl ::rustango::__rt::core::Column for a_ints_col {
@@ -5274,11 +5209,6 @@ pub mod __rustango_cols_Types {
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::Array(
             ::rustango::__rt::core::ArrayElem::BigInt,
         );
-    }
-    impl ::rustango::__rt::core::__ColumnGet for a_ints_col {
-        fn __get(model: &super::Types) -> &Array<i64> {
-            &model.a_ints
-        }
     }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_span_col;
@@ -5291,11 +5221,6 @@ pub mod __rustango_cols_Types {
             ::rustango::__rt::core::RangeElem::Int,
         );
     }
-    impl ::rustango::__rt::core::__ColumnGet for a_span_col {
-        fn __get(model: &super::Types) -> &Range<i32> {
-            &model.a_span
-        }
-    }
     #[derive(::core::clone::Clone, ::core::marker::Copy)]
     pub struct a_hstore_col;
     impl ::rustango::__rt::core::Column for a_hstore_col {
@@ -5305,62 +5230,9 @@ pub mod __rustango_cols_Types {
         const COLUMN: &'static str = "a_hstore";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::HStore;
     }
-    impl ::rustango::__rt::core::__ColumnGet for a_hstore_col {
-        fn __get(model: &super::Types) -> &HStore {
-            &model.a_hstore
-        }
-    }
 }
 impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Types {
     type Col = __rustango_cols_Types::id_col;
-}
-impl ::rustango::__rt::core::__FieldCol<13678924448753597551u64> for Types {
-    type Col = __rustango_cols_Types::a_i16_col;
-}
-impl ::rustango::__rt::core::__FieldCol<13683709523358625698u64> for Types {
-    type Col = __rustango_cols_Types::a_i64_col;
-}
-impl ::rustango::__rt::core::__FieldCol<4625265331421677256u64> for Types {
-    type Col = __rustango_cols_Types::a_f32_col;
-}
-impl ::rustango::__rt::core::__FieldCol<4622437387514486239u64> for Types {
-    type Col = __rustango_cols_Types::a_f64_col;
-}
-impl ::rustango::__rt::core::__FieldCol<12358000653230601785u64> for Types {
-    type Col = __rustango_cols_Types::a_bool_col;
-}
-impl ::rustango::__rt::core::__FieldCol<2620937421632327882u64> for Types {
-    type Col = __rustango_cols_Types::a_text_col;
-}
-impl ::rustango::__rt::core::__FieldCol<1501190178130647897u64> for Types {
-    type Col = __rustango_cols_Types::a_dt_col;
-}
-impl ::rustango::__rt::core::__FieldCol<11366545805442209317u64> for Types {
-    type Col = __rustango_cols_Types::a_date_col;
-}
-impl ::rustango::__rt::core::__FieldCol<10146391926823685728u64> for Types {
-    type Col = __rustango_cols_Types::a_time_col;
-}
-impl ::rustango::__rt::core::__FieldCol<6891717634418920894u64> for Types {
-    type Col = __rustango_cols_Types::a_uuid_col;
-}
-impl ::rustango::__rt::core::__FieldCol<16446725672663927639u64> for Types {
-    type Col = __rustango_cols_Types::a_json_col;
-}
-impl ::rustango::__rt::core::__FieldCol<2106270519237689536u64> for Types {
-    type Col = __rustango_cols_Types::a_bytes_col;
-}
-impl ::rustango::__rt::core::__FieldCol<5219979500393162772u64> for Types {
-    type Col = __rustango_cols_Types::a_tags_col;
-}
-impl ::rustango::__rt::core::__FieldCol<57200734859247723u64> for Types {
-    type Col = __rustango_cols_Types::a_ints_col;
-}
-impl ::rustango::__rt::core::__FieldCol<2684413227001554013u64> for Types {
-    type Col = __rustango_cols_Types::a_span_col;
-}
-impl ::rustango::__rt::core::__FieldCol<7188676525269029804u64> for Types {
-    type Col = __rustango_cols_Types::a_hstore_col;
 }
 impl ::rustango::__rt::core::__PkKey for Types {
     type Col = __rustango_cols_Types::id_col;

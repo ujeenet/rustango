@@ -193,11 +193,40 @@ mod field_attr_tests {
         assert!(col.contains(&format!("{hash}u64")), "{col}");
         let derived = expand(&syn::parse_quote! {
             #[rustango(table = "i")]
-            struct Item { #[rustango(primary_key)] id: i64, r#type: String }
+            struct Item { #[rustango(primary_key)] id: i64, #[rustango(unique, max_length = 8)] r#type: String }
         })
         .unwrap()
         .to_string();
-        assert!(derived.contains(&format!("__FieldCol < {hash}u64 > for Item")), "{derived}");
+        assert!(
+            derived.contains(&format!("__FieldCol < {hash}u64 > for Item")),
+            "{derived}"
+        );
+    }
+
+    /// Only key and `unique` fields are FK targets, so only they can be read
+    /// through `FkTarget` (a plain `secret` field stays private).
+    #[test]
+    fn only_key_and_unique_fields_are_fk_targets() {
+        use crate::util::parse::field_col_hash;
+        let derived = expand(&syn::parse_quote! {
+            #[rustango(table = "i")]
+            struct Item {
+                #[rustango(primary_key)] id: i64,
+                #[rustango(unique, max_length = 8)] code: String,
+                secret: String,
+            }
+        })
+        .unwrap()
+        .to_string();
+        for (field, emitted) in [("id", true), ("code", true), ("secret", false)] {
+            let hash = field_col_hash(field);
+            assert_eq!(
+                derived.contains(&format!("__FieldCol < {hash}u64 > for Item")),
+                emitted,
+                "{field}"
+            );
+        }
+        assert_eq!(derived.matches("__ColumnGet for").count(), 2, "{derived}");
     }
 
     /// The same for `fk = "…"` / `o2o = "…"` on a plain column.

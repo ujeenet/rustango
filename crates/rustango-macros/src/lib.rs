@@ -275,8 +275,8 @@ pub fn embed_static(input: TokenStream) -> TokenStream {
 /// key to a unique column that is not the primary key:
 /// `country: ForeignKey<Country, String, rustango::col!(Country::code)>`.
 ///
-/// Name the Rust field, not the SQL column. A misspelt field or a key type
-/// that does not fit the column is a compile error.
+/// Name the Rust field, not the SQL column; it must be `primary_key` or
+/// `unique`. Any other field, a misspelling or a wrong key type is a compile error.
 #[proc_macro]
 pub fn col(input: TokenStream) -> TokenStream {
     col::expand_col(input.into()).into()

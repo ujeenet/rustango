@@ -4,8 +4,7 @@ use crate::model::attrs::field::{parse_field_attrs, FieldAttrs};
 use crate::rustango_root;
 use crate::util::parse::{ident_name, replace_self};
 use crate::util::types::{
-    auto_inner_type, cast_type, detect_type, generic_pair, option_inner, DetectedKind,
-    DetectedType,
+    auto_inner_type, cast_type, detect_type, generic_pair, option_inner, DetectedKind, DetectedType,
 };
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
@@ -25,6 +24,8 @@ pub(crate) struct ColumnEntry {
     pub(crate) field_type_tokens: TokenStream2,
     /// A bare or optional `Uuid` field; MySQL decodes it from text.
     pub(crate) uuid_column: bool,
+    /// Primary key or `unique`: a `ForeignKey` may point at it.
+    pub(crate) fk_target: bool,
 }
 
 pub(crate) struct CollectedFields {
@@ -254,6 +255,7 @@ pub(crate) fn collect_fields(
                 column: info.column.clone(),
                 field_type_tokens: info.field_type_tokens,
                 uuid_column: info.uuid_column,
+                fk_target: info.fk_target,
             });
             // #1028 — refresh the DB-computed value after insert on
             // RETURNING-capable backends. The column joins `returning_cols`
@@ -510,6 +512,7 @@ pub(crate) fn collect_fields(
             column: info.column.clone(),
             field_type_tokens: info.field_type_tokens,
             uuid_column: info.uuid_column,
+            fk_target: info.fk_target,
         });
     }
     Ok(out)
@@ -543,6 +546,8 @@ pub(crate) struct FieldInfo<'a> {
     from_aliased_row_init_my: TokenStream2,
     /// A bare or optional `Uuid` field.
     uuid_column: bool,
+    /// Primary key or `unique`.
+    fk_target: bool,
     /// Inner type from a `ForeignKey<T, K>` field, if any. The reverse-
     /// relation helper emit (`Author::<child>_set`) needs to know `T`
     /// to point the generated method at the right child model.
@@ -968,6 +973,7 @@ pub(crate) fn process_field<'a>(
         from_row_init_my,
         from_aliased_row_init_my,
         uuid_column,
+        fk_target: primary_key || attrs.unique,
         fk_inner: fk_inner.cloned(),
         fk_pk_kind: kind,
         nullable,

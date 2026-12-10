@@ -33,8 +33,9 @@ use super::ExecError;
 ///
 /// The key type must be the target column's, checked at the model. The
 /// first block compiles; a `String` key to an `i64` primary key, an `i64`
-/// key to a text column, `on = "…"` on a `ForeignKey` field, and the
-/// default `i64` key to an `i32` primary key do not.
+/// key to a text column, `on = "…"` on a `ForeignKey` field, the default
+/// `i64` key to an `i32` primary key, and `col!` on a column that is not
+/// `unique` do not.
 /// ```
 /// # #[derive(Clone, rustango::Model)] #[rustango(table = "doc_country")]
 /// # pub struct Country {
@@ -112,18 +113,27 @@ use super::ExecError;
 /// }
 /// # fn main() {}
 /// ```
+/// ```compile_fail,E0277
+/// # #[derive(Clone, rustango::Model)] #[rustango(table = "doc_country")]
+/// # pub struct Country {
+/// #     #[rustango(primary_key)] pub id: rustango::sql::Auto<i64>,
+/// #     #[rustango(max_length = 2)] pub code: String,
+/// # }
+/// #[derive(Clone, rustango::Model)]
+/// #[rustango(table = "doc_city")]
+/// pub struct City {
+///     #[rustango(primary_key)]
+///     pub id: rustango::sql::Auto<i64>,
+///     #[rustango(max_length = 2)]
+///     pub country_code: rustango::sql::ForeignKey<Country, String, rustango::col!(Country::code)>,
+/// }
+/// # fn main() {}
+/// ```
 pub struct ForeignKey<T, K = i64, On = Pk> {
     key: K,
     cached: Option<Box<T>>,
     _on: PhantomData<fn() -> On>,
 }
-
-/// [`ForeignKey::from_parent`] got a parent whose target column is not set
-/// yet (an unsaved `Auto` key). Save the parent first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the parent row has no key yet; save it first")]
-#[non_exhaustive]
-pub struct Unsaved;
 
 impl<T, K, On> ForeignKey<T, K, On> {
     /// A reference to the row whose target column holds `key`, not loaded.
@@ -182,13 +192,24 @@ impl<T, K, On> ForeignKey<T, K, On> {
     }
 }
 
-impl<T, K, On: FkTarget<T, K>> ForeignKey<T, K, On> {
+impl<T: Model, K, On: FkTarget<T, K>> ForeignKey<T, K, On> {
     /// A loaded reference to `value`, keyed by its target column.
     ///
     /// # Errors
-    /// [`Unsaved`] when that column has no value yet (an unsaved `Auto`).
-    pub fn from_parent(value: T) -> Result<Self, Unsaved> {
-        let key = On::key_of(&value).ok_or(Unsaved)?;
+    /// [`super::UnsavedRow`] when that column has no value: an unsaved
+    /// `Auto` key, or a NULL unique column.
+    pub fn from_parent(value: T) -> Result<Self, super::UnsavedRow> {
+        let table = T::SCHEMA.table;
+        let key = On::key_of(&value).ok_or_else(|| {
+            if T::SCHEMA.pk_column() == Some(On::COLUMN) {
+                super::UnsavedRow::primary_key(table)
+            } else {
+                super::UnsavedRow {
+                    table,
+                    column: On::COLUMN,
+                }
+            }
+        })?;
         Ok(Self {
             key,
             cached: Some(Box::new(value)),

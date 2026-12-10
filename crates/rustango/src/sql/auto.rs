@@ -13,25 +13,39 @@
 //! `From<T>` for ergonomics: `let mut u = User { id: Auto::default(), … };`
 //! or `let mut u = User { id: 42_i64.into(), … };`.
 
-/// A row's primary key was read before the row was saved.
+/// A row's key was read before the row was saved (or, for a unique
+/// column a foreign key points at, while that column is NULL).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UnsavedRow {
     /// The model's table, `""` when the reader did not name it.
     pub table: &'static str,
+    /// The key column read, `""` for the primary key.
+    pub column: &'static str,
 }
 
 impl UnsavedRow {
     /// Name the table, for the error message.
     #[must_use]
     pub fn in_table(self, table: &'static str) -> Self {
-        Self { table }
+        Self { table, ..self }
+    }
+
+    /// The primary key of a row in `table` is not set yet.
+    pub(crate) const fn primary_key(table: &'static str) -> Self {
+        Self { table, column: "" }
     }
 }
 
 impl std::fmt::Display for UnsavedRow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.table.is_empty() {
+        if !self.column.is_empty() {
+            write!(
+                f,
+                "`{}` row has no `{}` value (unsaved, or NULL); a foreign key needs one",
+                self.table, self.column
+            )
+        } else if self.table.is_empty() {
             f.write_str("row has no primary key yet; save it first")
         } else {
             write!(
@@ -174,7 +188,7 @@ impl<T> Auto<T> {
     {
         match self {
             Self::Set(v) => Ok(*v),
-            Self::Unset => Err(UnsavedRow { table: "" }),
+            Self::Unset => Err(UnsavedRow::primary_key("")),
         }
     }
 
@@ -420,18 +434,24 @@ mod require_tests {
     #[test]
     fn require_reads_a_set_key_and_refuses_an_unset_one() {
         assert_eq!(Auto::Set(7_i64).require(), Ok(7));
-        assert_eq!(Auto::<i64>::Unset.require(), Err(UnsavedRow { table: "" }));
+        assert_eq!(
+            Auto::<i64>::Unset.require(),
+            Err(UnsavedRow::primary_key(""))
+        );
     }
 
     #[test]
     fn the_error_converts_into_exec_error_keeping_its_table() {
-        let e: crate::sql::ExecError = UnsavedRow { table: "t" }.into();
+        let e: crate::sql::ExecError = UnsavedRow::primary_key("t").into();
         assert!(matches!(
             e,
-            crate::sql::ExecError::UnsavedRow { table: "t" }
+            crate::sql::ExecError::UnsavedRow {
+                table: "t",
+                column: ""
+            }
         ));
         assert!(e.to_string().contains("`t`"), "{e}");
-        assert!(UnsavedRow { table: "" }
+        assert!(UnsavedRow::primary_key("")
             .to_string()
             .starts_with("row has no"));
     }

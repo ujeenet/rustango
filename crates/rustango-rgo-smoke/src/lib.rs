@@ -16,7 +16,7 @@ mod gated {
     pub struct Author {
         #[rgo(primary_key)]
         pub id: Auto<i64>,
-        #[rgo(max_length = 80)]
+        #[rgo(max_length = 80, unique)]
         pub name: String,
     }
 

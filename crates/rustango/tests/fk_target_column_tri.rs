@@ -6,7 +6,7 @@
 
 use rustango::core::{Model as _, Relation};
 use rustango::migrate::{detect_changes, SchemaSnapshot};
-use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::sql::{Auto, ExecError, FetcherPool as _, ForeignKey, Pool};
 use rustango::{col, tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -78,6 +78,16 @@ pub struct Holder {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
     pub small: ForeignKey<Small, i32>,
+}
+
+/// A nullable unique column a FK can point at.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fkt_badge", app = "fkt")]
+pub struct Badge {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 20, unique)]
+    pub label: Option<String>,
 }
 
 /// What `ByCode` was before `On`: a raw FK naming the column. Never
@@ -303,4 +313,37 @@ fn eq_ignores_load_state() {
         ..target
     };
     assert!(ForeignKey::<Target>::from_parent(unsaved).is_err());
+}
+
+/// `from_parent` fails with `UnsavedRow`, which `?` turns into `ExecError`,
+/// and names the unique column when that column is NULL.
+#[test]
+fn from_parent_without_a_key_is_an_unsaved_row() {
+    fn by_label(b: Badge) -> Result<ForeignKey<Badge, String, col!(Badge::label)>, ExecError> {
+        Ok(ForeignKey::from_parent(b)?)
+    }
+    let err = by_label(Badge {
+        id: Auto::Set(1),
+        label: None,
+    })
+    .expect_err("NULL label");
+    assert!(
+        matches!(
+            err,
+            ExecError::UnsavedRow {
+                table: "fkt_badge",
+                column: "label",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("NULL"), "{err}");
+    let unsaved = ForeignKey::<Badge>::from_parent(Badge {
+        id: Auto::Unset,
+        label: Some("x".into()),
+    })
+    .expect_err("unsaved");
+    assert_eq!((unsaved.table, unsaved.column), ("fkt_badge", ""));
+    assert!(unsaved.to_string().contains("save it first"), "{unsaved}");
 }
