@@ -243,6 +243,54 @@ async fn pg_schema_tenants_name_their_own_siblings() {
     raw.close().await;
 }
 
+/// A bare connection on an off-pattern schema is refused even under
+/// `logical`; one on the registry's own schema gets `no_tenant`.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn an_off_pattern_pg_schema_is_refused_on_a_bare_connection() {
+    use rustango::testkit::matrix::Backend;
+    let test = "an_off_pattern_pg_schema_is_refused_on_a_bare_connection";
+    let Some(admin) = Backend::Postgres.admin_url(test) else {
+        return;
+    };
+    let _rule = install(NoTenant::Logical).await;
+    let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
+    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
+        .await
+        .unwrap();
+    let _pools = TenantPools::new(raw.clone());
+    let legacy = format!("sat{}legacy", std::process::id());
+    raw_execute_pool(
+        &format!("CREATE SCHEMA \"{legacy}\""),
+        vec![],
+        &Pool::from(raw.clone()),
+    )
+    .await
+    .unwrap();
+    let mut conn = raw.acquire().await.unwrap();
+    assert_eq!(
+        rustango::sql::tenant_schema_on("warehouse", &mut *conn)
+            .await
+            .unwrap(),
+        "warehouse"
+    );
+    drop(conn);
+    // A connection opened by hand on the off-pattern schema.
+    let opts: rustango::sql::sqlx::postgres::PgConnectOptions = db.url().parse().unwrap();
+    let on_legacy =
+        rustango::sql::sqlx::PgPool::connect_with(opts.options([("search_path", &legacy)]))
+            .await
+            .unwrap();
+    let mut conn = on_legacy.acquire().await.unwrap();
+    let err = rustango::sql::tenant_schema_on("warehouse", &mut *conn)
+        .await
+        .expect_err("an off-pattern schema read the shared one");
+    assert!(err.to_string().contains(&legacy), "{err}");
+    drop(conn);
+    on_legacy.close().await;
+    raw.close().await;
+}
+
 // ------------------------------------------------------------------ MySQL
 
 /// The registry and the tenant databases of one MySQL test.
@@ -406,8 +454,9 @@ async fn an_off_pattern_mysql_tenant_is_refused() {
     f.raw.close().await;
 }
 
-/// A request names its dispatched tenant for bare connections; looking up
-/// another tenant's pool or connection in it changes nothing.
+/// A request names its dispatched tenant for bare connections once a tenant
+/// extractor looked its pool up; another tenant's pool or connection in it
+/// changes nothing. With no extractor a database tenant is refused.
 #[cfg(feature = "mysql")]
 #[tokio::test]
 async fn a_request_names_only_its_dispatched_tenant() {
@@ -427,7 +476,7 @@ async fn a_request_names_only_its_dispatched_tenant() {
     );
     let pools = builder.pools().clone();
     let other = Arc::new(tb);
-    let route = axum::routing::get(move || {
+    let route = axum::routing::get(move |_scope: rustango::tenancy::extractors::TenantScope| {
         let (pools, other) = (pools.clone(), other.clone());
         async move {
             // Another tenant first: its pool and connection.
@@ -441,25 +490,43 @@ async fn a_request_names_only_its_dispatched_tenant() {
             )
         }
     });
+    let unlooked = axum::routing::get(|| async {
+        tenant_schema("warehouse", &CurrentTask).unwrap_or_else(|e| e.to_string())
+    });
     let app = builder
-        .api(axum::Router::new().route("/names", route))
+        .api(
+            axum::Router::new()
+                .route("/names", route)
+                .route("/unlooked", unlooked),
+        )
         .into_router()
         .await
         .expect("assemble");
-    let req = Request::builder()
-        .uri("/names")
-        .header("host", "ta.localhost")
-        .body(Body::empty())
-        .unwrap();
-    let res = app.oneshot(req).await.unwrap();
-    let body = axum::body::to_bytes(res.into_body(), 1 << 16)
-        .await
-        .unwrap();
+    let get = |path: &str| {
+        let req = Request::builder()
+            .uri(path)
+            .header("host", "ta.localhost")
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&body).into_owned()
+        }
+    };
     let (a_dw, b_dw) = (names('a').1, names('b').1);
     assert_eq!(
-        String::from_utf8_lossy(&body),
+        get("/names").await,
         format!("{a_dw}|{b_dw}|{b_dw}"),
         "a bare connection in tenant a's request did not name tenant a"
+    );
+    let unlooked = get("/unlooked").await;
+    assert!(
+        unlooked.contains("not looked up"),
+        "a database tenant was named with no pool lookup: {unlooked}"
     );
     f.raw.close().await;
 }

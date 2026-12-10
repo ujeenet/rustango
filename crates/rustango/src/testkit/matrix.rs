@@ -154,9 +154,16 @@ impl Backend {
     /// The server URL as configured, not the slot's database, for a test
     /// that creates databases of its own; `None` (SQLite too) prints the
     /// standard skip line for `test`'s arm.
+    ///
+    /// # Panics
+    /// When [`REQUIRE_LIVE_VAR`] names this backend and its URL is unset.
     #[must_use]
     pub fn admin_url(self, test: &str) -> Option<String> {
-        let url = self.env_var().and_then(|var| std::env::var(var).ok());
+        let url = match self {
+            Backend::Postgres => live_url("DATABASE_URL", "postgres"),
+            Backend::MySql => live_url("MYSQL_TEST_URL", "mysql"),
+            Backend::Sqlite => None,
+        };
         if url.is_none() {
             self.skip_arm(test);
         }

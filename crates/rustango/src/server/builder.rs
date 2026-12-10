@@ -1067,18 +1067,7 @@ impl<DB: TenantDb> Builder<DB> {
             Some(router) => router.layer(Extension(ctx.clone())).merge(admin_routes),
             None => admin_routes,
         };
-        // Bare connections in the request name the dispatched tenant's
-        // schemas, read from its stored pool; pool lookups write nothing.
-        let seed_pools = self.pools.clone();
-        let tenant_app = tenant_app.layer(axum::middleware::from_fn(
-            move |req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
-                let pools = seed_pools.clone();
-                async move {
-                    let seed = schema_seed(&pools, req.extensions()).await;
-                    crate::sql::schema_alias::request_scope(seed, next.run(req)).await
-                }
-            },
-        ));
+        let tenant_app = seeded(tenant_app);
         // A path-prefix tenant lives at `<apex>/<prefix>`: its admin paths
         // under the prefix, the rest to the same tenant app.
         let prefixed = build_admin_routes(&tenant_admin, &self.routes.under_prefix("/{prefix}"));
@@ -1088,15 +1077,7 @@ impl<DB: TenantDb> Builder<DB> {
             self.body_limit.clone(),
             self.request_timeout.clone(),
         );
-        // The app's own routes see the tenant-relative path (`/about`, not
-        // `/acme/about`); `OriginalUri` and `TenantPathPrefix` keep the prefix.
-        let prefix_app = prefixed.fallback_service(tower::service_fn({
-            let tenant_app = tenant_app.clone();
-            move |req: axum::http::Request<axum::body::Body>| {
-                let mut app = tenant_app.clone();
-                async move { app.as_service().oneshot(strip_tenant_prefix(req)).await }
-            }
-        }));
+        let prefix_app = prefix_app(prefixed, &tenant_app);
         let registry_pool = DB::into_pool(self.registry.clone());
         // Health too: a load balancer probes by IP, which resolves no tenant.
         let unresolved = self.unresolved.map(|r| {
@@ -1624,21 +1605,43 @@ pub(crate) async fn resolve(
     (axum::http::Request::from_parts(parts, body), resolution)
 }
 
-/// The request's schema-alias seed: the dispatched tenant. With a rule
-/// installed its pool is looked up here, once per request as the extractors
-/// would, so a bare connection can name it; a failed lookup leaves it
-/// unresolved (refused) for the extractors to report.
-async fn schema_seed<DB: TenantDb>(
-    pools: &TenantPools<DB>,
-    ext: &axum::http::Extensions,
-) -> crate::sql::schema_alias::Seed {
+/// The request's schema-alias seed: the dispatched tenant. A schema-mode
+/// tenant is named by its schema; a database-mode one by the pool its
+/// extractors look up, so a handler that takes none is refused.
+fn schema_seed(ext: &axum::http::Extensions) -> crate::sql::schema_alias::Seed {
     use crate::core::tenant::{DispatchedOrg, RequestPool};
-    if crate::sql::schema_alias::schema_aliases_configured() {
-        if let Some(org) = ext.get::<DispatchedOrg>().map(|d| Arc::clone(&d.0)) {
-            let _ = RequestPool::get_or_lookup(ext, &org, pools.scoped_pool(&org)).await;
-        }
+    if !crate::sql::schema_alias::schema_aliases_configured() {
+        return crate::sql::schema_alias::Seed::NoTenant;
     }
-    RequestPool::schema_seed(ext)
+    match ext.get::<DispatchedOrg>().and_then(|d| d.0.own_schema()) {
+        Some(schema) => crate::sql::schema_alias::Seed::Schema(schema.to_owned()),
+        None => RequestPool::schema_seed(ext),
+    }
+}
+
+/// A path-prefix tenant's app: its admin under the prefix, scoped like the
+/// tenant app, else the tenant app. The app's own routes see the
+/// tenant-relative path (`/about`, not `/acme/about`); `OriginalUri` and
+/// `TenantPathPrefix` keep the prefix.
+fn prefix_app(prefixed: Router, tenant_app: &Router) -> Router {
+    seeded(prefixed).fallback_service(tower::service_fn({
+        let tenant_app = tenant_app.clone();
+        move |req: axum::http::Request<axum::body::Body>| {
+            let mut app = tenant_app.clone();
+            async move { app.as_service().oneshot(strip_tenant_prefix(req)).await }
+        }
+    }))
+}
+
+/// `router` with each request scoped to its dispatched tenant, so bare
+/// connections in it name that tenant's schemas.
+fn seeded(router: Router) -> Router {
+    router.layer(axum::middleware::from_fn(
+        |req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
+            let seed = schema_seed(req.extensions());
+            crate::sql::schema_alias::request_scope(seed, next.run(req))
+        },
+    ))
 }
 
 /// `req` with its [`crate::core::tenant::TenantPathPrefix`] cut from the path:
@@ -2362,6 +2365,51 @@ mod strip_prefix_tests {
         assert_eq!(stripped("/acme", Some("/acme/")), "/");
         assert_eq!(stripped("/acme/", Some("/acme")), "/");
         assert_eq!(stripped("/acme/about", None), "/acme/about");
+    }
+}
+
+/// A path-prefix tenant's admin and app both run in its request scope; a
+/// schema tenant is named by its schema, with no pool looked up.
+#[cfg(test)]
+mod seed_tests {
+    use super::{prefix_app, seeded};
+    use crate::sql::schema_alias::{test_rule::warehouse, NoTenant};
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn a_prefix_tenants_admin_names_its_schema() {
+        let _r = warehouse(NoTenant::Error).await;
+        let names = || async {
+            crate::sql::tenant_schema("warehouse", &crate::sql::CurrentTask)
+                .unwrap_or_else(|e| e.to_string())
+        };
+        let admin = axum::Router::new().route("/{prefix}/admin", axum::routing::get(names));
+        let app = seeded(axum::Router::new().route("/about", axum::routing::get(names)));
+        let routed = prefix_app(admin, &app);
+        for path in ["/acme/admin", "/acme/about"] {
+            let mut req = Request::builder().uri(path).body(Body::empty()).unwrap();
+            let org = crate::testkit::org_with(|o| {
+                o.slug = "acme".into();
+                o.storage_mode = crate::core::tenant::StorageMode::Schema;
+                o.schema_name = Some("deep_aaaaaaaaaaaa_web".into());
+            });
+            crate::core::tenant::store_dispatched::<()>(
+                req.extensions_mut(),
+                Ok(Some(std::sync::Arc::new(org))),
+                Some("/acme"),
+            );
+            let res = routed.clone().oneshot(req).await.unwrap();
+            let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&body),
+                "deep_aaaaaaaaaaaa_dw",
+                "{path} did not name the dispatched schema tenant"
+            );
+        }
     }
 }
 

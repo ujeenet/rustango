@@ -1,7 +1,9 @@
 //! Claims, the taken set, `prepare` and the backfill.
 
 use super::*;
-use crate::sql::schema_alias::{test_rule, NoTenant, SchemaAliasRule};
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+use crate::sql::schema_alias::test_rule;
+use crate::sql::schema_alias::{NoTenant, SchemaAliasRule};
 use crate::testkit::matrix::{fresh_table, Backend};
 
 /// Each test here rewrites the claims table of its backend's database.

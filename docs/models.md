@@ -588,7 +588,9 @@ resolved once per database name and cached.
   the physical name for a pool, transaction, `PoolConn`, `Tenant`,
   `TenantScope` or `SchemaNames`; `tenant_schema(…, &CurrentTask)` reads the
   task's tenant; `tenant_schema_on(…, &mut conn)` asks the connection.
-  A refusal is a typed `SchemaAliasError`.
+  A refusal is a typed `SchemaAliasError`. A raw `&mut PgConnection`
+  inside another tenant's request takes the request's names: use
+  `&mut TenantConn` or the tenant's pool.
 - **Managed tables** need the rule: migrations create, alter and drop
   them in the physical database (see [migrations](migrations.md#tables-in-another-database)).
   Without a rule, a managed model with `schema` is refused when migrations
