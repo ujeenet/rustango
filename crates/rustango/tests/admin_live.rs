@@ -2418,7 +2418,7 @@ async fn user_defined_action_runs_via_register_action() {
                         .set("is_published", true)
                         .compile()
                         .map_err(|e| rustango::admin::AdminError::Internal(e.to_string()))?;
-                    rustango::sql::update_tx(ctx.tx(), &query).await?;
+                    rustango::sql::update_tx(&query, ctx.tx()).await?;
                     Ok(())
                 })
             },

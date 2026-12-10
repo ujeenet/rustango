@@ -559,10 +559,10 @@ By default the blacklist is a `DbJtiStore`: one `rustango_used_jti` table in the
 API keys let scripts and services authenticate without a username, password, or session — handy for machine-to-machine access. You generate a key, show it to the user once, and store only its prefix and hash.
 
 ```rust
-use rustango::auth::api_keys::{generate_key_async, verify_key_async, split_token};
+use rustango::auth::api_keys::{generate_key_async, split_token, verify_key_async, NewApiKey};
 
 // Issuance
-let (full_token, prefix, hash) = generate_key_async().await?;
+let NewApiKey { token: full_token, prefix, hash, .. } = generate_key_async().await?;
 // Format: {8-char hex prefix}.{32-char hex secret}
 // Show full_token to the user once. Store prefix + hash in your DB.
 
@@ -584,16 +584,16 @@ These keys work directly with the multi-tenancy `ApiKeyBackend` — both use the
 TOTP is the 6-digit code from an authenticator app — a second factor on top of the password. You generate a secret per user, show it as a QR code to enroll, then verify the code they type on each login. It follows the RFC 6238 standard.
 
 ```rust
-use rustango::auth::totp::{TotpSecret, otpauth_url, verify};
+use rustango::auth::totp::{TotpConfig, TotpSecret, otpauth_url, verify};
 
 // Enrollment
 let secret = TotpSecret::generate();                           // 20 random bytes
 user.totp_secret = secret.to_base32();                          // store in DB
-let qr_url = otpauth_url("MyApp", &user.email, &secret);        // encode as QR
+let qr_url = otpauth_url("MyApp", &user.email, &secret, TotpConfig::default()); // encode as QR
 
 // Verification on login
 let secret = TotpSecret::from_base32(&user.totp_secret).unwrap();
-if !verify(&secret, &user_supplied_code, 30, 6, 1) {            // 6 digits, ±30s drift
+if !verify(&secret, &user_supplied_code, TotpConfig::default()) { // 30 s steps, 6 digits, ±1 step
     return Err("bad TOTP code");
 }
 ```

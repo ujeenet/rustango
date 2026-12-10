@@ -54,7 +54,7 @@ impl Scratch {
         let name = format!("rv5_{tag}_{}_{n}", std::process::id());
         let a = Pool::connect(admin).await.unwrap();
         let sql = format!("CREATE DATABASE {}", a.dialect().quote_ident(&name));
-        raw_execute_pool(&a, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
         a.close().await;
         let (base, _) = admin.rsplit_once('/').unwrap();
         Self {
@@ -97,10 +97,10 @@ impl Drop for Scratch {
                     ""
                 };
                 let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(&name));
-                let _ = raw_execute_pool(&a, &sql, Vec::new()).await;
+                let _ = raw_execute_pool(&sql, Vec::new(), &a).await;
                 for r in roles {
                     let sql = format!("DROP ROLE IF EXISTS {}", d.quote_ident(&r));
-                    let _ = raw_execute_pool(&a, &sql, Vec::new()).await;
+                    let _ = raw_execute_pool(&sql, Vec::new(), &a).await;
                 }
                 a.close().await;
             });
@@ -222,9 +222,9 @@ async fn schema_tenants_stay_apart() {
     let reg = f.registry();
     for s in ["s_t1", "s_t2"] {
         raw_execute_pool(
-            &reg,
             &format!("INSERT INTO {s}.items (id, code) VALUES (1, 'a')"),
             Vec::new(),
+            &reg,
         )
         .await
         .unwrap();
@@ -337,9 +337,9 @@ async fn a_failed_tenant_does_not_stop_the_fleet() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t2.items (id, code) VALUES (99, 'secret-xyz')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -409,9 +409,9 @@ async fn max_failures_zero_stops_at_the_first() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t1.items (id, code) VALUES (99, 'dup')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -455,12 +455,12 @@ async fn a_blocker_in_one_tenant_refuses_all() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         &format!(
             "UPDATE s_t3.{} SET checksum = 'edited'",
             Ledger::default_names().table
         ),
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -590,7 +590,7 @@ async fn a_separate_migrator_role_runs_the_fleet() {
         // As the owner, so tenant roles cannot create objects (the role check).
         format!("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC", f.db.name),
     ] {
-        raw_execute_pool(&reg, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &reg).await.unwrap();
     }
     let (scheme, rest) = f.db.url.split_once("://").unwrap();
     let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
@@ -677,9 +677,9 @@ async fn db_mode_tenants_stay_apart<DB: TenantDb>(
     };
     for c in &conns {
         raw_execute_pool(
-            c,
             "INSERT INTO items (id, code) VALUES (1, 'a')",
             Vec::new(),
+            c,
         )
         .await
         .unwrap();
@@ -803,7 +803,7 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
     }
     // `bad` already holds a table named like the one the file creates.
     let bad = Pool::connect(&url("bad.db")).await.unwrap();
-    raw_execute_pool(&bad, "CREATE TABLE items (x INTEGER)", Vec::new())
+    raw_execute_pool("CREATE TABLE items (x INTEGER)", Vec::new(), &bad)
         .await
         .unwrap();
     bad.close().await;
@@ -853,7 +853,7 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
     assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
     // Fixed, and migrated by another process: it serves again, no restart.
     let bad = Pool::connect(&url("bad.db")).await.unwrap();
-    raw_execute_pool(&bad, "DROP TABLE items", Vec::new())
+    raw_execute_pool("DROP TABLE items", Vec::new(), &bad)
         .await
         .unwrap();
     bad.close().await;
@@ -1034,9 +1034,9 @@ async fn an_inactive_tenant_is_migrated() {
     f.with_orgs(&["t1", "t2"]).await;
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "UPDATE rustango_orgs SET active = FALSE WHERE slug = 't2'",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -1131,9 +1131,9 @@ async fn a_canary_failure_stops_the_fleet() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t3.items (id, code) VALUES (1, 'x')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -1206,9 +1206,9 @@ async fn contract_files_wait_for_every_expand_head() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t2.items (id, code) VALUES (1, 'x')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -1230,7 +1230,7 @@ async fn contract_files_wait_for_every_expand_head() {
     assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t1.items").await, 1);
     assert!(!exists_in(&reg, "s_t1", "gone").await, "contract ran early");
     // `--phase expand` with every tenant able: still no contract file.
-    raw_execute_pool(&reg, "DELETE FROM s_t2.items", Vec::new())
+    raw_execute_pool("DELETE FROM s_t2.items", Vec::new(), &reg)
         .await
         .unwrap();
     f.fleet(&FleetOptions {
@@ -1250,9 +1250,9 @@ async fn contract_files_wait_for_every_expand_head() {
     }
     // `--allow-mixed-heads`: t1 takes a contract file while t2 fails its expand.
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t2.items (id, code) VALUES (2, 'y')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -1304,7 +1304,7 @@ async fn an_unfinished_fleet_run_with_another_plan_refuses() {
              VALUES ('{id}', 'up', '{plan}', 'running', now())"
         )
     };
-    raw_execute_pool(&reg, &dead("dead1", "an-older-plan"), Vec::new())
+    raw_execute_pool(&dead("dead1", "an-older-plan"), Vec::new(), &reg)
         .await
         .unwrap();
     put(
@@ -1326,7 +1326,7 @@ async fn an_unfinished_fleet_run_with_another_plan_refuses() {
     .unwrap();
     assert!(exists_in(&reg, "s_t1", "items").await);
     let plan = run::plan_hash(&crate::migrate::v2::load::load_project(&f.dir()).unwrap());
-    raw_execute_pool(&reg, &dead("dead2", &plan), Vec::new())
+    raw_execute_pool(&dead("dead2", &plan), Vec::new(), &reg)
         .await
         .unwrap();
     f.fleet(&FleetOptions::default()).await.unwrap();
@@ -1592,7 +1592,7 @@ async fn a_tenancy_project_switches_and_behind_tenants_block() {
         format!("UPDATE {s}.{v1} SET name = '{to}' WHERE name = '{from}'")
     };
     for s in ["s_t2", "s_t3"] {
-        raw_execute_pool(&reg, &behind(s, "0003_total", "0003_x"), Vec::new())
+        raw_execute_pool(&behind(s, "0003_total", "0003_x"), Vec::new(), &reg)
             .await
             .unwrap();
     }
@@ -1611,7 +1611,7 @@ async fn a_tenancy_project_switches_and_behind_tenants_block() {
         "{msg}"
     );
     for s in ["s_t2", "s_t3"] {
-        raw_execute_pool(&reg, &behind(s, "0003_x", "0003_total"), Vec::new())
+        raw_execute_pool(&behind(s, "0003_x", "0003_total"), Vec::new(), &reg)
             .await
             .unwrap();
     }
@@ -2077,7 +2077,7 @@ async fn v2_tenant_runtime_path_leaves_public_out() {
     let rep = f.fleet(&FleetOptions::default()).await.unwrap();
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
     let reg = f.registry();
-    raw_execute_pool(&reg, "CREATE EXTENSION pg_trgm SCHEMA public", Vec::new())
+    raw_execute_pool("CREATE EXTENSION pg_trgm SCHEMA public", Vec::new(), &reg)
         .await
         .unwrap();
     let orgs = {
@@ -2114,7 +2114,7 @@ async fn extensions_move_to_their_own_schema() {
     };
     f.with_orgs(&["t1"]).await;
     let reg = f.registry();
-    raw_execute_pool(&reg, "CREATE EXTENSION citext", Vec::new())
+    raw_execute_pool("CREATE EXTENSION citext", Vec::new(), &reg)
         .await
         .unwrap();
     let ext = |name: &str| json!([{"op": "create_extension", "v": 1, "name": name}]);
@@ -2149,7 +2149,7 @@ async fn extensions_move_to_their_own_schema() {
         "CREATE TABLE junk.t (id INTEGER)",
         "CREATE EXTENSION pg_trgm SCHEMA junk",
     ] {
-        raw_execute_pool(&reg, sql, Vec::new()).await.unwrap();
+        raw_execute_pool(sql, Vec::new(), &reg).await.unwrap();
     }
     put(
         &f.dir(),
@@ -2172,7 +2172,7 @@ async fn extensions_move_to_their_own_schema() {
     );
     assert!(!exists_in(&reg, "s_t1", "other").await);
     // Missing.
-    raw_execute_pool(&reg, "DROP EXTENSION pg_trgm", Vec::new())
+    raw_execute_pool("DROP EXTENSION pg_trgm", Vec::new(), &reg)
         .await
         .unwrap();
     let e = f
@@ -2185,9 +2185,9 @@ async fn extensions_move_to_their_own_schema() {
         "{e}"
     );
     raw_execute_pool(
-        &reg,
         "CREATE EXTENSION pg_trgm SCHEMA extensions",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -2295,7 +2295,7 @@ async fn mysql_revoke_case(wide_case: bool) {
         format!("CREATE USER '{wide}'@'%' IDENTIFIED BY 'pw'"),
         format!("GRANT ALL ON `{}`.* TO '{wide}'@'%'", b.name),
     ] {
-        raw_execute_pool(&root, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
     a.roles.push(narrow.clone());
     b.roles.push(wide.clone());
@@ -2374,7 +2374,7 @@ async fn mysql_revoke_case(wide_case: bool) {
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
     // A login with no grant of its own can use the tables the migrator made.
     let as_narrow = Pool::connect(&tenant_url(&narrow, &a.name)).await.unwrap();
-    raw_execute_pool(&as_narrow, "INSERT INTO items (id) VALUES (7)", Vec::new())
+    raw_execute_pool("INSERT INTO items (id) VALUES (7)", Vec::new(), &as_narrow)
         .await
         .expect("the tenant login writes its rows");
     as_narrow.close().await;
@@ -2384,7 +2384,7 @@ async fn mysql_revoke_case(wide_case: bool) {
             "GRANT SELECT, INSERT, UPDATE, DELETE ON `{}`.`{t}` TO '{narrow}'@'%'",
             a.name
         );
-        raw_execute_pool(&root, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
     put(
         &dir,
@@ -2410,14 +2410,14 @@ async fn mysql_revoke_case(wide_case: bool) {
     .unwrap();
     assert!(read[0].0 >= 2);
     // A table a later migration added too.
-    raw_execute_pool(&as_tenant, "INSERT INTO more (id) VALUES (1)", Vec::new())
+    raw_execute_pool("INSERT INTO more (id) VALUES (1)", Vec::new(), &as_tenant)
         .await
         .expect("rows in a later table");
     for sql in [
         format!("UPDATE {} SET pos = pos", ledger.table),
         format!("DELETE FROM {}", ledger.events),
     ] {
-        let e = raw_execute_pool(&as_tenant, &sql, Vec::new())
+        let e = raw_execute_pool(&sql, Vec::new(), &as_tenant)
             .await
             .expect_err("revoked");
         assert!(e.to_string().contains("denied"), "{sql}: {e}");
@@ -2518,7 +2518,7 @@ async fn prune_waits_for_tenants<DB: TenantDb>(
             slugs[1]
         )
     };
-    raw_execute_pool(&reg, &set("bogus"), Vec::new())
+    raw_execute_pool(&set("bogus"), Vec::new(), &reg)
         .await
         .unwrap();
     let gate = prune_gate(pools, dir, dir, registry_url, "0003_squash")
@@ -2531,7 +2531,7 @@ async fn prune_waits_for_tenants<DB: TenantDb>(
         behind.iter().any(|b| b.ends_with("(unreadable)")),
         "{gate:?}"
     );
-    raw_execute_pool(&reg, &set(&was[0].0), Vec::new())
+    raw_execute_pool(&set(&was[0].0), Vec::new(), &reg)
         .await
         .unwrap();
     let gate = prune_gate(pools, dir, dir, registry_url, "0003_squash")
@@ -2903,9 +2903,9 @@ async fn a_no_op_fleet_is_cheap_per_tenant() {
     let all = run(8).await;
     assert!(all > 0, "the counter saw no statement");
     raw_execute_pool(
-        &f.registry(),
         "UPDATE rustango_orgs SET active = FALSE WHERE slug <> 't0'",
         Vec::new(),
+        &f.registry(),
     )
     .await
     .unwrap();
@@ -2948,7 +2948,7 @@ async fn pg_database_tenant_under_a_migrator_keeps_rows_only() {
         format!("GRANT ALL PRIVILEGES ON DATABASE {} TO {login}", a.name),
         format!("GRANT ALL ON SCHEMA public TO {login}"),
     ] {
-        raw_execute_pool(&root, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
     let (scheme_user, rest) = admin.split_once('@').unwrap();
     let user = scheme_user
@@ -3024,7 +3024,7 @@ async fn pg_database_tenant_under_a_migrator_keeps_rows_only() {
         "INSERT INTO items (id, code) VALUES (1, 'a')",
         "INSERT INTO more (id) VALUES (1)",
     ] {
-        raw_execute_pool(&as_tenant, sql, Vec::new()).await.unwrap();
+        raw_execute_pool(sql, Vec::new(), &as_tenant).await.unwrap();
     }
     assert!(
         count(
@@ -3040,7 +3040,7 @@ async fn pg_database_tenant_under_a_migrator_keeps_rows_only() {
         "CREATE SCHEMA planted".to_owned(),
         "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'".to_owned(),
     ] {
-        let e = raw_execute_pool(&as_tenant, &sql, Vec::new())
+        let e = raw_execute_pool(&sql, Vec::new(), &as_tenant)
             .await
             .expect_err("refused");
         assert!(e.to_string().contains("permission denied"), "{sql}: {e}");
@@ -3353,9 +3353,9 @@ async fn dbmigrate_routes_through_the_fleet<DB: TenantDb>(
     put(dir, "0003_drop_key", &contract);
     cli(&["dbmigrate", "apply"]).await.unwrap();
     raw_execute_pool(
-        &first.1,
         "INSERT INTO items (id, code) VALUES (1, 'dup'), (2, 'dup')",
         Vec::new(),
+        &first.1,
     )
     .await
     .unwrap();
@@ -3818,12 +3818,12 @@ async fn a_waiter_leaves_a_hung_fleet_holder<DB: TenantDb>(registry_url: String)
         .dialect()
         .quote_ident(crate::migrate::v2::ledger::FLEET_RUNS);
     raw_execute_pool(
-        &registry,
         &format!(
             "INSERT INTO {t} (run_id, direction, plan_hash, state, heartbeat_at, started_at) \
              VALUES ('hung', 'up', 'x', 'running', '2000-01-01 00:00:00', '2000-01-01 00:00:00')"
         ),
         Vec::new(),
+        &registry,
     )
     .await
     .unwrap();
@@ -3910,12 +3910,12 @@ async fn a_refused_fleet_run_writes_nothing() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         &format!(
             "INSERT INTO {FLEET_RUNS} (run_id, direction, plan_hash, state, started_at) \
              VALUES ('dead', 'up', 'another-plan', 'running', now())"
         ),
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -3947,20 +3947,20 @@ async fn a_refused_fleet_run_writes_nothing() {
     assert!(!has_table(&reg, "flags").await, "the registry chain ran");
     assert!(!schema_made("s_t2").await, "a tenant schema was made");
     raw_execute_pool(
-        &reg,
         &format!("DELETE FROM {FLEET_RUNS} WHERE run_id = 'dead'"),
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
     // A blocker in t1 (an edited applied file) refuses before the registry chain.
     raw_execute_pool(
-        &reg,
         &format!(
             "UPDATE s_t1.{} SET checksum = 'edited'",
             Ledger::default_names().table
         ),
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -4181,7 +4181,7 @@ async fn a_migrator_refuses_a_database_its_tenant_login_owns() {
         format!("ALTER DATABASE {} OWNER TO {login}", a.name),
         format!("GRANT {login} TO {mig}"),
     ] {
-        raw_execute_pool(&root, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
     root.close().await;
     let host = admin.split_once('@').unwrap().1.split_once('/').unwrap().0;
@@ -4260,9 +4260,9 @@ async fn a_rerun_fleet_down_stops_at_the_same_targets() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t2.items (id, code) VALUES (9, 'xx')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -4277,7 +4277,7 @@ async fn a_rerun_fleet_down_stops_at_the_same_targets() {
     let fives = |s: &str| format!("SELECT COUNT(*) FROM {s}.items WHERE id = 5");
     assert_eq!(count(&reg, &fives("s_t1")).await, 0);
     assert_eq!(count(&reg, &fives("s_t3")).await, 1);
-    raw_execute_pool(&reg, "DELETE FROM s_t2.items WHERE id = 9", Vec::new())
+    raw_execute_pool("DELETE FROM s_t2.items WHERE id = 9", Vec::new(), &reg)
         .await
         .unwrap();
     let (r, out) = tenancy_cli_out(&pools, &f.db.url, &f.dir(), &down).await;
@@ -4908,7 +4908,7 @@ async fn an_operator_reaches_a_tenant_in_maintenance() {
         return;
     };
     f.with_orgs(&["t1"]).await;
-    raw_execute_pool(&f.registry(), "CREATE SCHEMA s_t1", Vec::new())
+    raw_execute_pool("CREATE SCHEMA s_t1", Vec::new(), &f.registry())
         .await
         .unwrap();
     let pools = f.pools().config(crate::tenancy::TenantPoolsConfig {
@@ -5028,9 +5028,9 @@ async fn a_tenant_purged_during_the_run_is_not_recreated() {
     f.with_orgs(&["t1"]).await;
     let org = f.org("t1").await;
     raw_execute_pool(
-        &f.registry(),
         &format!("DELETE FROM {} WHERE slug = 't1'", Org::SCHEMA.table),
         Vec::new(),
+        &f.registry(),
     )
     .await
     .unwrap();

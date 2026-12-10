@@ -22,7 +22,7 @@ Recent releases added a batch of features that aren't yet woven into every secti
 
 - **`Q!` macro + `query::Q` runtime builder** — compile-time-safe filters. `User::objects().where_(Q!(User.email__icontains = "alice"))` fails to build on a typo'd field name. Runtime-composable variant for admin filter chips: `let q = rustango::query::Q::eq("active", true) & rustango::query::Q::gt("age", 18i64);`.
 - **`.distinct_on(&["author"])`** — PG native; portable window-function fallback on MySQL / SQLite. "Latest per group" patterns.
-- **`bulk_upsert_pool(rows, unique_fields, update_fields, &pool)`** — insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
+- **`bulk_upsert(rows, unique_fields, update_fields, &pool)`** — insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
 - **`explain_pool()`** — tri-dialect EXPLAIN. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
 - **DB function library** — `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`. Per-dialect emission with clear errors where SQLite lacks the function.
 - **Field types** — `rust_decimal::Decimal` (PG/MySQL native, SQLite via Decode shim), `chrono::NaiveTime`, `Vec<u8>` (`FieldType::Binary`) now accepted by `#[derive(Model)]` (v0.42).
@@ -376,7 +376,7 @@ Both `.rows_seen()` (cumulative count) and `.is_exhausted()` (post-drain flag) a
 
 ```rust
 let mut tx = rustango::sql::transaction_pool(&pool).await?;
-rustango::sql::raw_execute_tx(&mut tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![])
+rustango::sql::raw_execute_tx("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![], &mut tx)
     .await?;
 
 // Hand-loop LIMIT/OFFSET chunks against the tx with `.fetch_on(&mut tx)`,
@@ -545,11 +545,12 @@ The classic counter bug — fetch a row, bump a field, save — loses updates wh
 use rustango::core::F;
 use rustango::sql::UpdaterPool as _;
 
+let post_id: i64 = 42;
 Post::objects()
     .eq("id", post_id)
     .update()
     .set_expr("view_count", F("view_count") + 1_i64)
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 ```
 
 Tri-dialect: emits `views = ("views" + $1)` on PG, ``views = (`views` + ?)`` on MySQL, identical on SQLite. The arithmetic is parenthesized so nested operations stay unambiguous: `F("a") + F("b") * 2`.
@@ -592,12 +593,13 @@ use rustango::core::funcs::{lower, upper, concat, coalesce, trim, abs, round};
 use rustango::core::F;
 use rustango::sql::UpdaterPool as _;
 
+let id: i64 = 42;
 // Normalize on write.
 User::objects()
     .eq("id", id)
     .update()
     .set_expr("email", lower(trim(F("email"))))
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // Build a derived column from two FKs + a literal.
 User::objects()
@@ -606,7 +608,7 @@ User::objects()
         "display_name",
         concat([F("first").into(), " ".into(), F("last").into()]),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // First non-NULL fallback.
 User::objects()
@@ -615,7 +617,7 @@ User::objects()
         "label",
         coalesce([F("nickname").into(), F("username").into(), "anonymous".into()]),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // Function on the WHERE rhs.
 User::objects()
@@ -626,7 +628,7 @@ User::objects()
 Player::objects()
     .update()
     .set_expr("score_int", abs(round(F("score") * 100_f64)))
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 ```
 
 ### Tri-dialect behavior
@@ -669,12 +671,13 @@ use rustango::core::funcs::{
 };
 use rustango::core::F;
 
+let id: i64 = 42;
 // 1. Stamp server-side current time on write.
 Post::objects()
     .eq("id", id)
     .update()
     .set_expr("published_at", now())
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // 2. Extract year / month / weekday into denormalized indexable
 // columns so cohort + day-of-week queries are cheap.
@@ -683,7 +686,7 @@ Signup::objects()
     .set_expr("bucket_year", extract_year(F("created_at")))
     .set_expr("bucket_month", extract_month(F("created_at")))
     .set_expr("weekday", extract_weekday(F("created_at")))
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // 3. Filter on the stored bucket — typed integer comparison, uses
 // the index, portable across all three dialects.
@@ -715,7 +718,7 @@ Order::objects()
     .update()
     .set_expr("day_bucket", trunc_date(F("created_at")))     // DATE column on every backend
     .set_expr("month_bucket", trunc_month(F("created_at")))  // see caveat
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 // `month_bucket` should be `TIMESTAMPTZ` on PG and `VARCHAR(10)` /
 // `TEXT` on MySQL/SQLite — parse client-side when reading if you
 // need a typed `chrono::NaiveDate`.
@@ -764,7 +767,7 @@ Post::objects()
             .when(Post::status.eq("draft"), 2_i64)
             .default(99_i64),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 let ordered = Post::objects()
     .order_by(&[("priority", false), ("id", false)])
@@ -780,7 +783,7 @@ Post::objects()
             .when(Post::status.eq("draft"), lower(F("title")))
             .default(F("title")),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // AND / OR composition in the WHEN predicate.
 let viral = Post::status.eq("published").and(Post::views.gt(1_000_i64));
@@ -793,7 +796,7 @@ Post::objects()
             .when(Post::status.eq("published"), value("live"))
             .default(value("pending")),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 ```
 
 **Builder shape:**
@@ -908,7 +911,7 @@ let by_author = Sale::objects()
     .values(&["author_id"])
     .annotate("n", count_all().into())
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&pool, &by_author).await?;
+let rows = rustango::sql::fetch_aggregate_dict(&by_author, &pool).await?;
 // rows: Vec<HashMap<String, SqlValue>> — { author_id: 1, n: 3 }, …
 ```
 
@@ -980,7 +983,7 @@ let rows = Post::objects()
     .annotate("avg_pages", avg("pages").into())
     .annotate("page_stddev", stddev("pages").into())
     .compile()?;
-let result = rustango::sql::fetch_aggregate_dict(&pool, &rows).await?;
+let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
 ```
 
 **Builders** in `rustango::core::aggregates`:
@@ -1038,7 +1041,7 @@ let q = User::objects()
     )
     .order_by(&[("tenant_id", false), ("score", true)])
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&pool, &q).await?;
+let rows = rustango::sql::fetch_aggregate_dict(&q, &pool).await?;
 
 // Day-over-day delta via LAG with a default for the first row.
 let q = Event::objects()
@@ -1159,7 +1162,7 @@ let q = Post::objects()
     .filter("status",     Op::Eq, "published")
     .filter("post_count", Op::Gt, 10_i64)
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&pool, &q).await?;
+let rows = rustango::sql::fetch_aggregate_dict(&q, &pool).await?;
 ```
 
 Emits, on PG:
@@ -1249,7 +1252,7 @@ For a list of parents, `fetch_with_prefetch_related` loads a many-to-many (`m2m(
 - A reverse FK keys on the relation's `self_pk_column`, so children pointing at a unique column (`ForeignKey<Shop, String>` with `on = "code"`) group correctly.
 - An unknown name is `QueryError::UnknownField`; asking for the wrong child model is `ExecError::PrefetchTargetMismatch`.
 
-To prefetch by FK field instead of relation name, `fetch_with_prefetch_pool(Author::objects(), "author", &pool)` still works the same way.
+To prefetch by FK field instead of relation name, `fetch_with_prefetch(Author::objects(), "author", &pool)` still works the same way.
 
 ### Filtering and counting through relations
 
@@ -1399,9 +1402,9 @@ Internally lowers to `save_partial` — same audit narrowing, same `Auto::Unset`
 
 ### Saving only if nobody else did
 
-`save_partial` keeps another writer's fields, but the last writer still wins on a field both changed. When an edit must not land on top of one it never saw, keep a version column — an `updated_at` you set on every write, or an `auto_now` one — and save with `save_if(&pool, column, expected)`, where `column` is one of the model's typed columns and `expected` a value of its type. It writes only while `column` still holds `expected`, in the same `UPDATE`, so of two writers that read the same version exactly one gets through: read `let read = post.updated_at;`, change the fields and a new `updated_at`, then `post.save_if(&pool, Post::updated_at, read).await?`.
+`save_partial` keeps another writer's fields, but the last writer still wins on a field both changed. When an edit must not land on top of one it never saw, keep a version column — an `updated_at` you set on every write, or an `auto_now` one — and save with `save_if(column, expected, &pool)`, where `column` is one of the model's typed columns and `expected` a value of its type. It writes only while `column` still holds `expected`, in the same `UPDATE`, so of two writers that read the same version exactly one gets through: read `let read = post.updated_at;`, change the fields and a new `updated_at`, then `post.save_if(Post::updated_at, read, &pool).await?`.
 
-It returns the rows written: `0` means the row moved on (or is gone) and nothing was written — on an audited model, nothing is audited either. A `None` `expected` matches `IS NULL`. `save_if_on(executor, column, expected)` does the same on a connection or in a transaction; an audited model refuses it. An `Auto::Unset` PK is `RowNotFound`: there is no stored row to guard.
+It returns `SaveIf::Saved`, or `SaveIf::Stale` when the row moved on (or is gone) and nothing was written — on an audited model, nothing is audited either. A `None` `expected` matches `IS NULL`. `save_if_on(column, expected, executor)` does the same on a connection or in a transaction; an audited model refuses it. An `Auto::Unset` PK is `RowNotFound`: there is no stored row to guard.
 
 ---
 
@@ -1416,7 +1419,7 @@ It returns the rows written: `0` means the row moved on (or is gone) and nothing
 
 
 > **Pitfall — bulk ops skip per-row hooks.** `bulk_insert`, `bulk_update`, queryset
-> `.update().execute_pool()`, and set deletes (`delete_where`, `destroy`) run as
+> `.update().execute()`, and set deletes (`delete_where`, `destroy`) run as
 > set-based SQL: they do **not** fire signals or route through soft-delete.
 > `bulk_insert` and `bulk_update` still check each row's `choices`, `max_length`,
 > `min` / `max` and named validators, and write nothing when one fails. Drop to
@@ -1471,8 +1474,9 @@ On MySQL, `upsert` on a model whose key Rust fills (`default_uuid_v7`) and which
 To upsert on an arbitrary unique key, use the bulk helper — it takes the rows, the conflict-target columns, the columns to update on conflict, and the pool LAST:
 
 ```rust
+let post = Post::objects().find_or_fail(1, &pool).await?;
 // ON CONFLICT (external_id) DO UPDATE SET title = EXCLUDED.title
-Post::bulk_upsert_pool(
+Post::bulk_upsert(
     &[post],
     &["external_id"],          // conflict target (unique key)
     &["title"],                // columns to overwrite on conflict
@@ -1512,7 +1516,7 @@ b.save_tx(&mut tx).await?;
 tx.commit().await?;
 ```
 
-Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. Inside an `atomic` block on the same pool, `transaction_pool` returns `ExecError::InAtomic`: use a nested `atomic` to join the block, or `rustango::sql::own_transaction(&pool)` for work that must commit on its own. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` — and the hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&mut *tx.lock().await?, &q)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
+Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. Inside an `atomic` block on the same pool, `transaction_pool` returns `ExecError::InAtomic`: use a nested `atomic` to join the block, or `rustango::sql::own_transaction(&pool)` for work that must commit on its own. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` — and the hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&q, &mut *tx.lock().await?)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
 
 The [Transactions](transactions.md) guide covers `atomic` in full: what joins a block, failures per backend, isolation levels and settings (`atomic_with`), `get_or_create_tx` races, the `_on` forms, DDL and cancellation.
 
@@ -1669,15 +1673,16 @@ Audited rows an FK `on_delete = "cascade"` removes get a `delete` entry, read be
 Cleanup:
 
 ```rust
-rustango::orm::audit::cleanup_older_than_pool(&pool, 90).await?;  // delete > 90 days
-rustango::orm::audit::cleanup_keep_last_n_pool(&pool, 50).await?; // keep most recent 50/row
+rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
+rustango::orm::audit::cleanup_keep_last_n(&pool, 50).await?; // keep most recent 50/row
+```
 
-// CLI
+```bash
 manage audit-cleanup --days 90
 manage audit-cleanup --keep-last 50 --tenant acme
 ```
 
-The `_pool` helpers take `&Pool` and run on all three backends. The `audit-cleanup` verb trims the app's audit log. Under tenancy it trims the registry's log and every active tenant's; `--tenant <slug>` or `--registry` (both need the `tenancy` feature) narrows it, and an `N` of 0 or less needs `--yes`.
+The helpers take `&Pool` and run on all three backends. The `audit-cleanup` verb trims the app's audit log. Under tenancy it trims the registry's log and every active tenant's; `--tenant <slug>` or `--registry` (both need the `tenancy` feature) narrows it, and an `N` of 0 or less needs `--yes`.
 
 ---
 
@@ -1710,7 +1715,7 @@ sqlx::query("VACUUM").execute(db).await?;
 sqlx 0.9 takes a string literal as is. SQL text built at run time must be wrapped:
 `sqlx::query(sqlx::AssertSqlSafe(sql))`. Build only names into such text, and keep every value in a bind.
 
-For programmatic raw SQL within the **Rustango** query layer (tri-dialect; takes the SQL, a `Vec<SqlValue>` of binds, then the pool LAST, and returns `Vec<T>`). Its write twin takes the pool **first**: `raw_execute_pool(&pool, sql, binds)` returns the rows affected.
+For programmatic raw SQL within the **Rustango** query layer (tri-dialect; takes the SQL, a `Vec<SqlValue>` of binds, then the pool LAST, and returns `Vec<T>`). Its write twin takes the pool last too: `raw_execute_pool(sql, binds, &pool)` returns the rows affected.
 
 ```rust
 use rustango::sql::raw_query_pool;
@@ -1727,23 +1732,25 @@ let count = rows.first().map(|r| r.0).unwrap_or(0);
 
 ## Lazy FK loading
 
-A foreign key starts out holding just the related id (`Unloaded`), and you fetch the full related row only when you ask for it. `match` on the `ForeignKey` to handle both states, or call `.get_pool(&pool)` to load it on demand. For a whole batch, use `select_related` (above) to preload them in one query and skip the per-row fetch.
+A foreign key starts out holding just the related id (`Unloaded`), and you fetch the full related row only when you ask for it. `match` on the `ForeignKey` to handle both states, or call `.get(&pool)` to load it on demand. For a whole batch, use `select_related` (above) to preload them in one query and skip the per-row fetch.
 
 ```rust
-let mut post = Post::objects().find_or_fail(1, &pool).await?;
+use rustango::sql::ForeignKey;
+
+let mut comment = Comment::objects().find_or_fail(1, &pool).await?;
 
 // FK starts Unloaded — just the PK. `Loaded` is a struct variant
-// `{ pk, value }`; `value` is a `Box<Author>`.
-match &post.author {
-    ForeignKey::Unloaded(pk) => println!("author id = {pk}"),
-    ForeignKey::Loaded { pk, value } => println!("author = {}", value.name),
+// `{ pk, value }`; `value` is a `Box<Post>`.
+match &comment.post {
+    ForeignKey::Unloaded(pk) => println!("post id = {pk}"),
+    ForeignKey::Loaded { pk, value } => println!("post = {}", value.title),
 }
 
 // Force-load
-let author = post.author.get_pool(&pool).await?;     // fetches if Unloaded
+let post = comment.post.get(&pool).await?;     // fetches if Unloaded
 ```
 
-`get_pool` takes the multi-backend `&Pool`, and `get_on(executor)` takes a connection or transaction.
+`get` takes the multi-backend `&Pool`, and `get_on(executor)` takes a connection or transaction.
 
 Use `select_related("author")` on the queryset to pre-load a batch.
 
@@ -1928,7 +1935,7 @@ A quick checklist for keeping queries fast as the data grows:
 - **`select_related` for FK display in lists** — eliminates N+1 in admin/list views.
 - **`.limit()` / `fetch_paginated_on` instead of loading everything** — never load entire tables.
 - **Cursor pagination for huge tables** — skips `COUNT(*)` per page.
-- **`bulk_insert_on` or `bulk_upsert_pool` for batches** — single round trip vs N.
+- **`bulk_insert_on` or `bulk_upsert` for batches** — single round trip vs N.
 - **`upsert_on` for idempotent imports** — `ON CONFLICT` is faster than SELECT-then-INSERT.
 - **`transaction_pool` / `atomic` for related writes** — reduces commit overhead and keeps consistency.
 - **Cache hot reads** with `cache::get_or_set` — invalidate on `connect_post_save<T>(...)` signal handler.

@@ -12,8 +12,8 @@ oder vergleichen den Klartext niemals.
 > **Quelle:** `rustango::auth::passwords` (`hash`, `verify`, `verify_dummy`, ihre
 > `_async`-Formen, `Argon2Params`, `needs_rehash`, `strength_score`,
 > `StrengthIssue`) — hinter dem Feature `passwords`
-> (standardmäßig aktiviert: das Standard-Feature `admin` zieht es nach; auch in `batteries`). Für die in die Mandantenfähigkeit integrierten
-> Passwort-Hilfsfunktionen siehe `rustango::tenancy::password`.
+> (standardmäßig aktiviert: das Standard-Feature `admin` zieht es nach; auch in `batteries`). Mandantenbenutzer und Operatoren hashen
+> ebenfalls über dieses Modul, und `generate(length)` erzeugt ein zufälliges Passwort.
 >
 > **Ausführbare Version:** jeder Ausschnitt unten ist aus dem getesteten Beispiel
 > [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_passwords.rs)
@@ -322,10 +322,8 @@ Anmeldung:
 - `strength_score` ist eine Heuristik, keine Richtlinien-Engine — es wird
   `Summer2024!` nicht erkennen. Legen Sie für echte Stärkedurchsetzung eine
   Leak-Listen-Abfrage darüber.
-- Für mandantenfähige Anwendungen mit dem Benutzerspeicher des Frameworks
-  bevorzugen Sie `rustango::tenancy::password` (dasselbe argon2id, integriert in
-  das Benutzermodell des Mandanten). Dieses Modul ist die eigenständige Version
-  für Anwendungen, die ihre eigene User-Tabelle besitzen.
+- Mandantenfähige Anwendungen mit dem Benutzerspeicher des Frameworks nutzen
+  dasselbe Modul: Mandantenbenutzer und Operatoren speichern dieselben argon2id-Hashes.
 
 
 ---

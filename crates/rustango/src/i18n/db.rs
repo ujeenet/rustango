@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS "rustango_translations" (
 /// [`crate::sql::run_ddl_idempotent`] swallows. A refused collation upgrade
 /// only warns: the table keeps working, case-insensitively.
 pub async fn ensure_table_pool(pool: &Pool) -> Result<(), crate::sql::ExecError> {
-    crate::sql::run_ddl_idempotent(pool, &ddl(pool.dialect())).await?;
+    crate::sql::run_ddl_idempotent(&ddl(pool.dialect()), pool).await?;
     if refused(pool) {
         return Ok(());
     }
@@ -242,7 +242,7 @@ async fn case_sensitive_keys(pool: &Pool) -> Result<(), ExecError> {
             d.quote_ident(&column),
             d.cs_text_type(len),
         );
-        crate::sql::raw_execute_pool(pool, &sql, Vec::new()).await?;
+        crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
     }
     Ok(())
 }
@@ -314,7 +314,6 @@ async fn delete_ids(pool: &Pool, ids: &[i64]) -> Result<u64, ExecError> {
     let mut n = 0;
     for id in ids {
         n += crate::sql::delete_pool(
-            pool,
             &DeleteQuery {
                 model: Translation::SCHEMA,
                 where_clause: WhereExpr::and_predicates(vec![Filter {
@@ -323,6 +322,7 @@ async fn delete_ids(pool: &Pool, ids: &[i64]) -> Result<u64, ExecError> {
                     value: SqlValue::from(*id),
                 }]),
             },
+            pool,
         )
         .await?;
     }
@@ -359,7 +359,7 @@ pub async fn upsert_pool(
     // `updated_at` is in the DO UPDATE list: an upsert that lands on
     // the conflict branch is an edit, and the audit trail is the point
     // of the column.
-    Translation::bulk_upsert_pool(
+    Translation::bulk_upsert(
         &[row],
         &["locale", "key"],
         &["value", "updated_by", "updated_at"],
@@ -404,7 +404,7 @@ pub async fn seed_from_translator_pool(
         .collect();
     let n = rows.len();
     if n > 0 {
-        Translation::bulk_insert_or_ignore_pool(&rows, pool).await?;
+        Translation::bulk_insert_or_ignore(&rows, pool).await?;
     }
     Ok(n)
 }
@@ -420,7 +420,6 @@ pub async fn delete_key_pool(pool: &Pool, key: &str) -> Result<u64, ExecError> {
     use crate::core::Model as _; // brings `Translation::SCHEMA` into scope
     use crate::core::{DeleteQuery, Filter, Op, SqlValue, WhereExpr};
     crate::sql::delete_pool(
-        pool,
         &DeleteQuery {
             model: Translation::SCHEMA,
             where_clause: WhereExpr::and_predicates(vec![Filter {
@@ -429,6 +428,7 @@ pub async fn delete_key_pool(pool: &Pool, key: &str) -> Result<u64, ExecError> {
                 value: SqlValue::from(key),
             }]),
         },
+        pool,
     )
     .await
 }

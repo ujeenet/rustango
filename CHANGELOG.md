@@ -9,13 +9,16 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `docs/stability.md`: the 1.0 stability promise — what semver covers, what is exempt, trait defaults, the axum/sqlx/Tera major rule and the MSRV policy.
 - `DbJtiStore::with_spent_cache(capacity)` keeps ids read as spent in memory until their row may be pruned, so a revoked token presented again costs no query; a live answer is never cached. A `jti_store` bench measures the per-request check.
 - `JwtLifecycle::issue_pair_for_tenant` / `issue_access_for_tenant` mint tokens bound to a tenant's slug and org id, now that apps cannot set those claims.
+- `JwtLifecycle::issue_pair_for_user` / `issue_pair_for_tenant_user` stamp `iat` after the user's last logout-all, so `JwtBackend` accepts a pair minted in that second.
 - Constructors for the structs that became `#[non_exhaustive]`: `Operator::new`, `OrgHost::new`, `TenantDatabase::new`, `UsedJti::new`, `SharedSsoProvider::new`, `SchemaSnapshot::new`, `IndexSnapshot::new`, `Join::inner` / `left` / `new`, `WindowFrame::rows` / `range` / `new`, `PageInfo::new`, `NormalizedUser::new`, `TokenResponse::new`, the OpenAPI `Info` / `Server` / `Tag` / `License` / `MediaType` / `Header` constructors, and the other query IR structs' `new`.
 - `migrate::Builder::fake_initial(bool)` and `Builder::migrate_with_progress`, so the builder covers every v1 runner permutation.
+- `SessionSecret::try_from(bytes)` refuses a key under 32 bytes without panicking; `auth::passwords::generate(length)` makes a random password.
 - `auth::User::new(username, password_hash)` and `admin::AdminUser::new(username, password_hash)`.
 - `MigrateError::V2 { code, .. }` with a public `migrate::v2::Code`, and `MigrateError::Stopped`, so a caller can branch on an MV2 code or a resumable stop.
 - `JtiStoreError`: `JtiStore` methods return `Result`, so a store outage refuses tokens by type.
 - `TenancyError::{SchemaModeUnsupported, MissingDatabaseUrl, BackendMismatch, BadOrgRow}` and `SqlError::FeatureNotSupportedInDialect`.
 - Constructors for `TenantContext`, `WebhookState`, `PendingEntry`, `ConflictClause::do_update` and the agent models.
+- `core::tenant::StoredValueCheck`, the result of `Org::check_stored_values`, can now be named.
 
 ### Changed
 
@@ -32,6 +35,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The tenancy context and agent types, `PendingEntry`, `ProvisionPayload` and the `QueryError` / `ConflictClause::DoUpdate` struct variants are `#[non_exhaustive]`.
 - Docs name `ExecError::is_not_found()` as the stable "no row" check.
 - Building the admin panics, naming each model and column, when `fieldsets` leave out a NOT NULL column with no default on a table it can add to; that create form could never save. It was a boot warning.
+- Every DB call in `rustango::sql` takes the pool, transaction or executor last, and `save_if` / `save_if_on` too; `save_if` returns `SaveIf::Saved` or `SaveIf::Stale` instead of a row count.
+- `_pool` names with no bare sibling are gone: `bulk_upsert`, `bulk_insert_or_ignore`, `fetch_with_prefetch`, `UpdateBuilder::execute`, `ForeignKey::get`, `check_unique_together` (now on any reusable executor), and in `orm::audit` / `orm::fixtures` `ensure_table`, `fetch_for_entity`, `cleanup_older_than`, `cleanup_keep_last_n`, `load_into`, `load_all`.
+- `JwtBackend::new` and `JwtLifecycle::new` take a `SessionSecret`, so a short key cannot reach them; `member_auth::mint_cookie` returns `Err(UnsavedRow)` instead of panicking, and a short JWT key is `JwtError::WeakKey`.
+- Passkey `verify_registration` / `verify_authentication` take the user-verification policy, `Required` by default, and the options ask for `required` too; a touch-only key needs `UserVerification::Preferred`.
+- TOTP: `TotpSecret`'s bytes are private (`TryFrom<Vec<u8>>` enforces `MIN_SECRET_BYTES`), and the functions take a `TotpConfig`, which `otpauth_url` writes into the URL.
+- `api_keys::generate_key` returns a `NewApiKey { token, prefix, hash }` with a redacted `Debug`; `ApiVersion::as_str()` is `None` when no version was sent; the redirecting decorators take a `LoginRequiredConfig` or a login URL; `tenancy::password` is crate-private.
 - `User` and `AdminUser` have their `email` column in every build and are `#[non_exhaustive]`, so a dependency turning on `sso` or `admin-sso` no longer changes their fields or the schema. `create-user --email` works without `sso`.
 
 ### Removed
@@ -42,6 +51,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A pair from `JwtLifecycle::refresh` or `refresh_with` keeps the login's `iat`, so logout-all and a password change now end a refreshed chain. Before, each refresh stamped a new `iat`, and a refresh token kept working after logout-all.
 - serde_json 1.0.157 or newer is required: older versions have published advisories (RawValue validation, stack overflow on deep input, non-UTF-8 error text).
 - `migrate_embedded_v2` runs the framework's system chain first, as `dbmigrate apply` does, and takes one `embed_migrations!` folder per app; it left framework tables uncreated. It returns an `EmbeddedReport`.
 - `#[derive(ViewSet)]` with `permissions(...)` compiles in the app's crate again; it built `ViewSetPerms` with a struct literal, which its `#[non_exhaustive]` forbids outside rustango.
@@ -51,6 +61,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `JwtLifecycle` tokens carry `iat`, so `JwtBackend` ends them on logout-all and on a password change; a token with no `iat` is refused everywhere.
 - The tenancy `runserver` picks the registry's backend from the URL scheme, like every other tenancy command; with `postgres` on (a default feature) it opened a SQLite or MySQL registry as Postgres.
 - `RESERVED_CLAIM_NAMES` covers every claim a verifier trusts (`iat`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`); an app payload using one is refused at issue time.
+- `JwtLifecycle::refresh_with` keeps the token's tenant binding and session claims; it dropped them, so a tenant route refused the new pair.
+- `POST /api/auth/refresh` answers 503 with `Retry-After` when the JTI store fails a write, instead of a 401 that also ended the login's refresh chain.
 
 ## [0.90.0] — 2026-12-05
 

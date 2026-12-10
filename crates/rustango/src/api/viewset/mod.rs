@@ -425,7 +425,7 @@ where
         body: &'a Value,
     ) -> PatchCheck<'a> {
         Box::pin(async move {
-            let models = crate::sql::select_rows_tx_with_related::<S::Model>(tx, q).await?;
+            let models = crate::sql::select_rows_tx_with_related::<S::Model>(q, tx).await?;
             Ok(models
                 .first()
                 .map_or(Ok(()), |m| S::validate_patch(m, body)))
@@ -1544,11 +1544,11 @@ impl AcquiredConn {
         q: &SelectQuery,
         fields: &[&'static crate::core::FieldSchema],
     ) -> Result<Vec<Value>, crate::sql::ExecError> {
-        crate::sql::select_rows_as_json(&self.pool, q, fields).await
+        crate::sql::select_rows_as_json(q, fields, &self.pool).await
     }
 
     async fn count_rows(&mut self, q: &CountQuery) -> Result<i64, crate::sql::ExecError> {
-        crate::sql::count_rows_pool(&self.pool, q).await
+        crate::sql::count_rows_pool(q, &self.pool).await
     }
 
     async fn select_one_as_json(
@@ -1556,7 +1556,7 @@ impl AcquiredConn {
         q: &SelectQuery,
         fields: &[&'static crate::core::FieldSchema],
     ) -> Result<Option<Value>, crate::sql::ExecError> {
-        let mut rows = crate::sql::select_rows_as_json(&self.pool, q, fields).await?;
+        let mut rows = crate::sql::select_rows_as_json(q, fields, &self.pool).await?;
         Ok(rows.pop())
     }
 
@@ -1573,7 +1573,7 @@ impl AcquiredConn {
     where
         T: crate::sql::DecodeModel,
     {
-        crate::sql::select_rows_pool_with_related::<T>(&self.pool, q).await
+        crate::sql::select_rows_pool_with_related::<T>(q, &self.pool).await
     }
 
     /// Insert a row and return its primary key; audited models write a `create` row.
@@ -6326,7 +6326,7 @@ mod bulk_create_source_tests {
             .await
             .unwrap();
         crate::testkit::matrix::fresh_table::<Note>(&pool).await;
-        audit::ensure_table_pool(&pool).await.unwrap();
+        audit::ensure_table(&pool).await.unwrap();
         let app = super::ViewSet::for_model(<Note as crate::core::Model>::SCHEMA, &["id", "title"])
             .allow_anonymous()
             .router("/notes", pool.clone());
@@ -6346,7 +6346,7 @@ mod bulk_create_source_tests {
         .await;
         assert_eq!(status, StatusCode::CREATED);
         for pk in ["1", "2"] {
-            let rows = audit::fetch_for_entity_pool(&pool, "vs_bulk_src", pk)
+            let rows = audit::fetch_for_entity(&pool, "vs_bulk_src", pk)
                 .await
                 .unwrap();
             assert_eq!(rows.first().map(|e| e.source.as_str()), Some("user:7"));

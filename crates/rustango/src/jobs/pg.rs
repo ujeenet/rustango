@@ -506,7 +506,7 @@ impl PgJobQueue {
             DialectKind::Sqlite => create_jobs_table_sql_sqlite(pool.dialect()),
             DialectKind::Postgres => CREATE_JOBS_TABLE_SQL_PG.to_owned(),
         };
-        crate::sql::run_ddl_idempotent(pool, &ddl).await?;
+        crate::sql::run_ddl_idempotent(&ddl, pool).await?;
         // An older table lacks `context` (before 0.60.1) or
         // `queue_name` (before 0.61.2). Look first: on PG even a no-op
         // ADD COLUMN takes ACCESS EXCLUSIVE.
@@ -548,8 +548,8 @@ impl PgJobQueue {
                  ON rustango_jobs (name, unique_key)",
             )
         };
-        crate::sql::run_ddl_idempotent(pool, queue_idx).await?;
-        crate::sql::run_ddl_idempotent(pool, unique_idx).await
+        crate::sql::run_ddl_idempotent(queue_idx, pool).await?;
+        crate::sql::run_ddl_idempotent(unique_idx, pool).await
     }
 
     /// Wake a worker, after the commit when inside a block.
@@ -583,7 +583,7 @@ impl PgJobQueue {
             }
             crate::sql::atomic(&self.pool, move |tx| {
                 Box::pin(async move {
-                    crate::sql::raw_query_tx(&mut *tx.lock().await?, &sql, binds).await
+                    crate::sql::raw_query_tx(&sql, binds, &mut *tx.lock().await?).await
                 })
             })
             .await
@@ -657,7 +657,7 @@ impl PgJobQueue {
         let mut reclaimed = 0;
         for (id,) in ids {
             let binds = vec![SqlValue::I64(id), SqlValue::DateTime(cutoff)];
-            reclaimed += crate::sql::raw_execute_pool(pool, &sql, binds).await?;
+            reclaimed += crate::sql::raw_execute_pool(&sql, binds, pool).await?;
         }
         Ok(reclaimed)
     }
@@ -1268,7 +1268,7 @@ async fn heartbeat(pool: &Pool, worker_id: &str, id: i64) -> bool {
         d.placeholder(2),
     );
     let binds = vec![SqlValue::I64(id), SqlValue::String(worker_id.to_owned())];
-    match crate::sql::raw_execute_pool(pool, &sql, binds).await {
+    match crate::sql::raw_execute_pool(&sql, binds, pool).await {
         Ok(0) => {
             tracing::warn!(target: "rustango::jobs::pg", id, worker = worker_id, "job lease lost while running");
             false
@@ -1295,7 +1295,7 @@ async fn give_back_attempt(pool: &Pool, worker: &Worker, id: i64) {
         "attempt give-back",
         id,
         worker,
-        crate::sql::raw_execute_pool(pool, &sql, binds).await,
+        crate::sql::raw_execute_pool(&sql, binds, pool).await,
     );
 }
 
@@ -1307,7 +1307,7 @@ async fn release_worker_rows(pool: &Pool, worker_id: &str) {
         pool.dialect().placeholder(1),
     );
     let binds = vec![SqlValue::String(worker_id.to_owned())];
-    if let Err(e) = crate::sql::raw_execute_pool(pool, &sql, binds).await {
+    if let Err(e) = crate::sql::raw_execute_pool(&sql, binds, pool).await {
         tracing::error!(target: "rustango::jobs::pg", worker = worker_id, error = %e, "releasing an aborted job failed");
     }
 }
@@ -1323,7 +1323,7 @@ async fn unpick(pool: &Pool, worker: &Worker, id: i64) {
         d.placeholder(2),
     );
     let binds = vec![SqlValue::I64(id), SqlValue::String(worker.id.clone())];
-    if let Err(e) = crate::sql::raw_execute_pool(pool, &sql, binds).await {
+    if let Err(e) = crate::sql::raw_execute_pool(&sql, binds, pool).await {
         tracing::error!(target: "rustango::jobs::pg", id, worker = %worker.id, error = %e, "releasing an unrun job failed");
     }
 }
@@ -1355,7 +1355,7 @@ async fn finish_job(pool: &Pool, worker: &Worker, id: i64) {
         "delete",
         id,
         worker,
-        crate::sql::raw_execute_pool(pool, &sql, binds).await,
+        crate::sql::raw_execute_pool(&sql, binds, pool).await,
     );
 }
 
@@ -1391,7 +1391,7 @@ async fn schedule_retry(
         "retry",
         id,
         worker,
-        crate::sql::raw_execute_pool(pool, &sql, binds).await,
+        crate::sql::raw_execute_pool(&sql, binds, pool).await,
     );
 }
 
@@ -1599,11 +1599,7 @@ mod tests {
         let pool = Pool::Sqlite(sqlite);
         PgJobQueue::ensure_table_pool(&pool).await.expect("table");
         let due = Utc::now() - chrono::TimeDelta::hours(2);
-        crate::sql::raw_execute_pool(
-            &pool,
-            "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) VALUES ('j', '{}', 3, ?)",
-            vec![crate::core::SqlValue::DateTime(due)],
-        )
+        crate::sql::raw_execute_pool("INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) VALUES ('j', '{}', 3, ?)", vec![crate::core::SqlValue::DateTime(due)], &pool)
         .await
         .expect("insert");
         let hour = chrono::TimeDelta::hours(1);
@@ -1644,11 +1640,7 @@ mod tests {
         let pool = Pool::Sqlite(sqlite);
         PgJobQueue::ensure_table_pool(&pool).await.expect("table");
         let due = Utc::now() - chrono::TimeDelta::hours(1);
-        crate::sql::raw_execute_pool(
-            &pool,
-            "INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) VALUES ('j', '{}', 3, ?)",
-            vec![crate::core::SqlValue::DateTime(due)],
-        )
+        crate::sql::raw_execute_pool("INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) VALUES ('j', '{}', 3, ?)", vec![crate::core::SqlValue::DateTime(due)], &pool)
         .await
         .expect("insert");
         for round in 0..20 {

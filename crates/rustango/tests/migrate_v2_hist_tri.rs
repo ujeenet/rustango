@@ -119,7 +119,7 @@ async fn apply(pool: &Pool, old: &[TableSnapshot], new: &[TableSnapshot]) -> Vec
     let batch = render_changes_split_with_dialect(&changes, &new, pool.dialect()).expect("render");
     assert!(batch.rebuild.is_none(), "spike tables never rebuild");
     for sql in &batch.immediate {
-        rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+        rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
@@ -134,7 +134,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<S1Gaudited>(pool).await;
     fresh_table::<S1Parent>(pool).await;
     fresh_table::<S1Child>(pool).await;
-    audit::ensure_table_pool(pool).await.expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     rustango::testkit::create_tables(pool, &[TAGGABLES])
         .await
         .expect("taggables");
@@ -339,7 +339,7 @@ async fn hist_writes(pool: &Pool) {
 }
 
 async fn taggable_rows(pool: &Pool) -> i64 {
-    rustango::sql::count_rows_pool(pool, &CountQuery::from_select(SelectQuery::new(TAGGABLES)))
+    rustango::sql::count_rows_pool(&CountQuery::from_select(SelectQuery::new(TAGGABLES)), pool)
         .await
         .unwrap()
 }
@@ -529,7 +529,7 @@ async fn tenant_b(pool: &Pool) -> (Pool, Option<String>) {
                 "DROP SCHEMA IF EXISTS s1_tenant_b CASCADE",
                 "CREATE SCHEMA s1_tenant_b",
             ] {
-                rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+                rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
                     .await
                     .unwrap();
             }
@@ -549,7 +549,7 @@ async fn tenant_b(pool: &Pool) -> (Pool, Option<String>) {
             let drop = d.drop_database_sql(&dbn).unwrap();
             let create = d.create_database_sql(&dbn, None).unwrap();
             for sql in [drop.clone(), create] {
-                rustango::sql::raw_execute_pool(pool, &sql, Vec::new())
+                rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
                     .await
                     .unwrap();
             }
@@ -662,7 +662,7 @@ async fn hist_two_tenants_in_parallel_never_cross(pool: &Pool) {
     }
     b.close().await;
     if let Some(sql) = cleanup {
-        rustango::sql::raw_execute_pool(pool, &sql, Vec::new())
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
             .await
             .unwrap();
     }

@@ -58,9 +58,9 @@ async fn registry(column: &str, value: &str) -> Reg {
         org.insert(&pool).await.expect("insert org");
     }
     rustango::sql::raw_execute_pool(
-        &pool,
         &format!("UPDATE rustango_orgs SET {column} = '{value}' WHERE slug = 'bad'"),
         Vec::new(),
+        &pool,
     )
     .await
     .expect("corrupt the row");
@@ -103,9 +103,9 @@ async fn a_bad_row_fails_its_tenant_only() {
     // Not cached as a miss: still the decode error, then the fixed row.
     assert!(resolve(&reg.pool, "bad.app.test").await.is_err());
     rustango::sql::raw_execute_pool(
-        &reg.pool,
         "UPDATE rustango_orgs SET storage_mode = 'database' WHERE slug = 'bad'",
         Vec::new(),
+        &reg.pool,
     )
     .await
     .unwrap();
@@ -196,9 +196,9 @@ async fn cli_lists_checks_and_repairs_a_bad_row() {
     let _g = lock().lock().await;
     let reg = registry("storage_mode", "Database").await;
     rustango::sql::raw_execute_pool(
-        &reg.pool,
         "UPDATE rustango_orgs SET backend_kind = 'sqlite3' WHERE slug = 'good'",
         Vec::new(),
+        &reg.pool,
     )
     .await
     .unwrap();
@@ -252,17 +252,17 @@ async fn repair_to_schema_mode_refuses_a_claimed_schema() {
     let _g = lock().lock().await;
     let reg = registry("storage_mode", "Schema ").await;
     rustango::sql::raw_execute_pool(
-        &reg.pool,
         "UPDATE rustango_orgs SET backend_kind = 'postgres' WHERE slug = 'bad'",
         Vec::new(),
+        &reg.pool,
     )
     .await
     .unwrap();
     rustango::sql::raw_execute_pool(
-        &reg.pool,
         "UPDATE rustango_orgs SET storage_mode = 'schema', backend_kind = 'postgres', \
          schema_name = 'bad' WHERE slug = 'good'",
         Vec::new(),
+        &reg.pool,
     )
     .await
     .unwrap();

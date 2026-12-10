@@ -705,7 +705,7 @@ pub(crate) async fn run_statements(pool: &Pool, stmts: &[String]) -> Result<(), 
         let stmt = idempotent(stmt, dialect);
         // Errors below are caught: in a block each statement gets a savepoint.
         let run =
-            || crate::sql::caught(pool, crate::sql::raw_execute_pool(pool, &stmt, Vec::new()));
+            || crate::sql::caught(pool, crate::sql::raw_execute_pool(&stmt, Vec::new(), pool));
         let mut res = run().await;
         // A racer's committed row type also says 42710; once in, the retry sees its table.
         // Racing MySQL DDL can lose a deadlock: the statement was undone, so run it again.
@@ -789,7 +789,7 @@ mod tests {
             return;
         }
         let pool = crate::sql::Pool::connect(&url).await.expect("postgres");
-        let run = |sql: &'static str| crate::sql::raw_execute_pool(&pool, sql, Vec::new());
+        let run = |sql: &'static str| crate::sql::raw_execute_pool(sql, Vec::new(), &pool);
         run("DROP TABLE IF EXISTS ensure_type_clash").await.unwrap();
         run("DROP TYPE IF EXISTS ensure_type_clash").await.unwrap();
         run("CREATE TYPE ensure_type_clash AS ENUM ('a')")
@@ -971,7 +971,7 @@ mod tests {
             .await
             .expect("first run creates both");
         for t in ["a", "b"] {
-            crate::sql::raw_execute_pool(&pool, &format!("SELECT 1 FROM {t}"), Vec::new())
+            crate::sql::raw_execute_pool(&format!("SELECT 1 FROM {t}"), Vec::new(), &pool)
                 .await
                 .unwrap_or_else(|e| panic!("{t} was never created — deferred_fks skipped? {e}"));
         }

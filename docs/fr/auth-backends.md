@@ -73,14 +73,15 @@ exactement 8 caractères). Une valeur `Bearer` qui a la forme d'un JWT mais
 échoue à la vérification est un `401` ferme, pas un passage au backend suivant.
 `ModelBackend` compte les mots de passe faux par tenant, IP et nom d'utilisateur ;
 des essais répétés reçoivent `429`. Construisez `JwtBackend` avec un secret d'**au moins 32
-octets** (`JwtBackend::new(secret)` panique sinon) :
+octets** (il prend un `SessionSecret` ; `SessionSecret::try_from(bytes)` refuse une clé plus courte) :
 
 ```rust
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::auth_backends::JwtBackend;
 
 let backends: Vec<Arc<dyn AuthBackend>> = vec![
     Arc::new(ModelBackend),
-    Arc::new(JwtBackend::new(jwt_secret_at_least_32_bytes.to_vec())),
+    Arc::new(JwtBackend::new(SessionSecret::try_from(jwt_key_bytes)?)),
 ];
 ```
 
@@ -95,7 +96,8 @@ tokens de rafraîchissement — les deux sont identiques sur le fil à `typ` pr�
 donc un token de rafraîchissement présenté comme bearer serait une
 authentification valant des jours au lieu de quelques minutes. Ses tokens portent
 `iat` : ils prennent donc fin aussi au logout-all et au changement de mot de passe ;
-pour une route de tenant, émettez-les avec `issue_pair_for_tenant`. Un token sans
+pour une route de tenant, émettez-les avec `issue_pair_for_tenant`. Juste après un
+logout-all, émettez avec `issue_pair_for_user` / `issue_pair_for_tenant_user`. Un token sans
 `iat` est refusé.
 
 **La révocation est active par défaut.** Comme un `JwtLifecycle` par défaut,

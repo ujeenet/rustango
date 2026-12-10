@@ -296,7 +296,7 @@ async fn operator_cookie(console: &axum::Router, registry: &rustango::sql::Pool)
     let username = unique("op");
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
-        rustango::tenancy::password::hash("letmein").unwrap(),
+        rustango::auth::passwords::hash("letmein").unwrap(),
     );
     op.insert(registry).await.expect("seed operator");
     let login = console
@@ -790,7 +790,7 @@ async fn no_link_for_an_inactive_user() {
         .where_(User::username.eq("ann".to_owned()))
         .update()
         .set("active", false)
-        .execute_pool(&pool)
+        .execute(&pool)
         .await
         .unwrap();
     let err =

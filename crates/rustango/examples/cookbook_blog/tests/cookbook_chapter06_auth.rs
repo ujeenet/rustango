@@ -21,20 +21,30 @@ fn passwords_hash_and_verify_round_trip() {
 #[test]
 fn passwords_strength_score_flags_weak() {
     let issues = rustango::auth::passwords::strength_score("a");
-    assert!(!issues.is_empty(), "single-char password should flag at least one issue");
+    assert!(
+        !issues.is_empty(),
+        "single-char password should flag at least one issue"
+    );
     let strong = rustango::auth::passwords::strength_score("Sup3rL0ng!Passw0rd-2026");
-    assert!(strong.is_empty() || strong.len() < issues.len(),
-        "strong password should have fewer issues than `a`");
+    assert!(
+        strong.is_empty() || strong.len() < issues.len(),
+        "strong password should have fewer issues than `a`"
+    );
 }
 
 // §6.84 — API-key issuance: generate(), then verify the secret
 // against the stored hash.
 #[test]
 fn api_keys_issue_then_verify() {
-    let (token, prefix, hash) = rustango::auth::api_keys::generate_key().expect("generate");
+    let rustango::auth::api_keys::NewApiKey {
+        token,
+        prefix,
+        hash,
+        ..
+    } = rustango::auth::api_keys::generate_key().expect("generate");
     // The token format is `<prefix>.<secret>` — split surfaces both halves.
-    let (split_prefix, secret) = rustango::auth::api_keys::split_token(&token)
-        .expect("token splits into prefix + secret");
+    let (split_prefix, secret) =
+        rustango::auth::api_keys::split_token(&token).expect("token splits into prefix + secret");
     assert_eq!(split_prefix, prefix);
     assert!(rustango::auth::api_keys::verify_key(secret, &hash).unwrap());
     assert!(!rustango::auth::api_keys::verify_key("wrong-secret", &hash).unwrap());
@@ -62,7 +72,7 @@ fn jwt_round_trips_with_ttl_and_subject() {
 fn jwt_rejects_wrong_secret_and_tampered_token() {
     use rustango::auth::jwt::{decode, encode, Claims};
     let secret = b"correct-secret-32-bytes-or-more!!!!!!!!!!";
-    let other  = b"different-secret-32-bytes-or-more!!!!!!!!";
+    let other = b"different-secret-32-bytes-or-more!!!!!!!!";
     let token = encode(&Claims::new("alice"), secret).expect("encode");
 
     // Wrong secret rejected.
@@ -88,10 +98,10 @@ fn jwt_decode_at_rejects_expired_token() {
 // §6.78 / §6.79 — typed permission codename generator: `app.action_model`.
 #[test]
 fn permission_codename_for_model_resolves_app_action_model() {
-    use rustango::auth::permissions::codename_for;
     use cookbook_blog::apps::blog::models::Author;
+    use rustango::auth::permissions::codename_for;
     let view = codename_for::<Author>("view");
-    let add  = codename_for::<Author>("add");
+    let add = codename_for::<Author>("add");
     let change = codename_for::<Author>("change");
     let delete = codename_for::<Author>("delete");
 
@@ -99,9 +109,23 @@ fn permission_codename_for_model_resolves_app_action_model() {
     // The app label falls back to "project"
     // when the macro can't infer it from the module path; the model
     // name is the lowercased struct ident.
-    for (name, action) in [(&view, "view"), (&add, "add"), (&change, "change"), (&delete, "delete")] {
-        assert!(name.contains(action), "codename `{name}` should contain action `{action}`");
-        assert!(name.contains("author"), "codename `{name}` should contain model `author`");
-        assert!(name.contains('.'), "codename `{name}` should be {{app}}.{{action_model}}");
+    for (name, action) in [
+        (&view, "view"),
+        (&add, "add"),
+        (&change, "change"),
+        (&delete, "delete"),
+    ] {
+        assert!(
+            name.contains(action),
+            "codename `{name}` should contain action `{action}`"
+        );
+        assert!(
+            name.contains("author"),
+            "codename `{name}` should contain model `author`"
+        );
+        assert!(
+            name.contains('.'),
+            "codename `{name}` should be {{app}}.{{action_model}}"
+        );
     }
 }

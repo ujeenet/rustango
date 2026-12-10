@@ -5,13 +5,12 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rustango::auth::passwords as password;
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::migrate as rmig;
 use rustango::sql::sqlx;
-use rustango::tenancy::{
-    authenticate_operator_pool, authenticate_user_pool, manage, password, TenantPools,
-};
+use rustango::tenancy::{authenticate_operator_pool, authenticate_user_pool, manage, TenantPools};
 use tokio::sync::Mutex;
 
 /// Suite-wide lock. Every test in this file `rmig::drop_all` + `apply_all`
@@ -261,7 +260,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
             .update()
             .set("sessions_revoked_at", at)
             .set("password_changed_at", at)
-            .execute_pool(&scoped)
+            .execute(&scoped)
             .await
             .unwrap();
     }

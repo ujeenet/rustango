@@ -73,7 +73,7 @@ async fn setup() -> (Pool, i64) {
     // Each test re-seeds; drop what a previous one left behind.
     for t in ["rustango_users", "rustango_api_keys"] {
         let _ =
-            rustango::sql::raw_execute_pool(&pool, &format!("DROP TABLE IF EXISTS {t}"), vec![])
+            rustango::sql::raw_execute_pool(&format!("DROP TABLE IF EXISTS {t}"), vec![], &pool)
                 .await;
     }
     // rustango_users from `User::SCHEMA` (no hand-written DDL to drift).
@@ -102,7 +102,7 @@ async fn setup() -> (Pool, i64) {
 }
 
 async fn seed_user(pool: &Pool, username: &str, password: &str) {
-    let hash = rustango::tenancy::password::hash(password).expect("hash");
+    let hash = rustango::auth::passwords::hash(password).expect("hash");
     let Pool::Sqlite(sq) = pool else {
         unreachable!()
     };

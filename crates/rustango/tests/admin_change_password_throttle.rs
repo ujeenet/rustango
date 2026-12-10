@@ -132,10 +132,10 @@ async fn new_password_length_counts_characters_not_bytes() {
 async fn a_failed_update_hides_the_driver_error() {
     let (app, session, pool) = boot_with_pool("cpwdb").await;
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TRIGGER cpw_fail BEFORE UPDATE ON rustango_admin_users \
          BEGIN SELECT RAISE(ABORT, 'internal_constraint_q7Zx'); END",
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();

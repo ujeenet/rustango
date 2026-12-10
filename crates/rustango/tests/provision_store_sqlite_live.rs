@@ -487,7 +487,7 @@ async fn stale_running_runs_are_reaped() {
                 "started_at",
                 chrono::Utc::now() - chrono::Duration::hours(2),
             )
-            .execute_pool(&reg)
+            .execute(&reg)
             .await
             .unwrap();
     }
@@ -529,7 +529,7 @@ async fn a_reaped_run_is_not_flipped_back_by_its_task() {
             "started_at",
             chrono::Utc::now() - chrono::Duration::hours(2),
         )
-        .execute_pool(&reg)
+        .execute(&reg)
         .await
         .unwrap();
     assert_eq!(

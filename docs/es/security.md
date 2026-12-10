@@ -539,10 +539,10 @@ La lista negra en memoria por defecto (`InMemoryJtiStore`) limpia por sí sola l
 Las claves de API permiten que scripts y servicios se autentiquen sin nombre de usuario, contraseña o sesión — útil para el acceso máquina a máquina. Generas una clave, se la muestras al usuario una vez, y almacenas solo su prefijo y su hash.
 
 ```rust
-use rustango::auth::api_keys::{generate_key_async, verify_key_async, split_token};
+use rustango::auth::api_keys::{generate_key_async, split_token, verify_key_async, NewApiKey};
 
 // Issuance
-let (full_token, prefix, hash) = generate_key_async().await?;
+let NewApiKey { token: full_token, prefix, hash, .. } = generate_key_async().await?;
 // Format: {8-char hex prefix}.{32-char hex secret}
 // Show full_token to the user once. Store prefix + hash in your DB.
 
@@ -564,16 +564,16 @@ Estas claves funcionan directamente con el `ApiKeyBackend` de multi-tenencia —
 TOTP es el código de 6 dígitos de una aplicación autenticadora — un segundo factor sobre la contraseña. Generas un secreto por usuario, lo muestras como un código QR para inscribirse, y luego verificas el código que teclean en cada inicio de sesión. Sigue el estándar RFC 6238.
 
 ```rust
-use rustango::auth::totp::{TotpSecret, otpauth_url, verify};
+use rustango::auth::totp::{TotpConfig, TotpSecret, otpauth_url, verify};
 
 // Enrollment
 let secret = TotpSecret::generate();                           // 20 random bytes
 user.totp_secret = secret.to_base32();                          // store in DB
-let qr_url = otpauth_url("MyApp", &user.email, &secret);        // encode as QR
+let qr_url = otpauth_url("MyApp", &user.email, &secret, TotpConfig::default()); // encode as QR
 
 // Verification on login
 let secret = TotpSecret::from_base32(&user.totp_secret).unwrap();
-if !verify(&secret, &user_supplied_code, 30, 6, 1) {            // 6 digits, ±30s drift
+if !verify(&secret, &user_supplied_code, TotpConfig::default()) { // 30 s steps, 6 digits, ±1 step
     return Err("bad TOTP code");
 }
 ```

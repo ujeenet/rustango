@@ -14,9 +14,10 @@
 //! // In your handler:
 //! async fn me(version: ApiVersion) -> impl IntoResponse {
 //!     match version.as_str() {
-//!         "v1" => json!({"id": 1, "name": "Alice"}),
-//!         "v2" => json!({"id": 1, "displayName": "Alice"}),
-//!         _ => json!({"error": "unsupported version"}),
+//!         Some("v1") => json!({"id": 1, "name": "Alice"}),
+//!         Some("v2") => json!({"id": 1, "displayName": "Alice"}),
+//!         Some(_) => json!({"error": "unsupported version"}),
+//!         None => json!({"error": "no version sent"}),
 //!     }
 //! }
 //! ```
@@ -102,7 +103,7 @@ impl<S: Clone + Send + Sync + 'static> tower::Layer<Router<S>> for VersionLayerB
                 async move {
                     let (mut parts, body) = req.into_parts();
                     if let Some(v) = strategy.extract(&parts) {
-                        parts.extensions.insert(ApiVersion(v));
+                        parts.extensions.insert(ApiVersion(Some(v)));
                     }
                     let req = Request::from_parts(parts, body);
                     next.run(req).await
@@ -112,15 +113,16 @@ impl<S: Clone + Send + Sync + 'static> tower::Layer<Router<S>> for VersionLayerB
     }
 }
 
-/// The API version for this request. It is an empty string when the
-/// strategy found nothing, or when no strategy is mounted.
-#[derive(Debug, Clone)]
-pub struct ApiVersion(pub String);
+/// The API version for this request, read by the mounted [`VersionStrategy`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiVersion(Option<String>);
 
 impl ApiVersion {
+    /// The version sent, or `None` when the strategy found nothing or
+    /// no strategy is mounted.
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub fn as_str(&self) -> Option<&str> {
+        self.0.as_deref()
     }
 }
 
@@ -132,7 +134,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ApiVersion {
             .extensions
             .get::<ApiVersion>()
             .cloned()
-            .unwrap_or_else(|| ApiVersion(String::new())))
+            .unwrap_or(ApiVersion(None)))
     }
 }
 
@@ -207,6 +209,16 @@ mod tests {
         let s = VersionStrategy::Fixed("v1");
         let p = parts_with_uri("/anything");
         assert_eq!(s.extract(&p).as_deref(), Some("v1"));
+    }
+
+    #[tokio::test]
+    async fn extractor_is_none_without_a_version_and_keeps_an_empty_one() {
+        let mut p = parts_with_uri("/x");
+        let v = ApiVersion::from_request_parts(&mut p, &()).await.unwrap();
+        assert_eq!(v.as_str(), None);
+        p.extensions.insert(ApiVersion(Some(String::new())));
+        let v = ApiVersion::from_request_parts(&mut p, &()).await.unwrap();
+        assert_eq!(v.as_str(), Some(""));
     }
 
     #[test]

@@ -708,16 +708,9 @@ async fn migrate_tenants_opts(
     Ok(report)
 }
 
-/// v0.38 — tri-dialect counterpart of [`migrate_tenants`]. Walks
-/// active orgs from the registry (any backend) and applies
-/// tenant-scoped migrations. Schema-mode tenants are rejected
-/// (schema-mode is PG-only by language); database-mode tenants
-/// migrate against their per-tenant pool via
-/// [`TenantPools::database_acquire`].
-///
-/// `_registry_url` is accepted for API symmetry with
-/// [`migrate_tenants`] but unused on this path — database-mode
-/// migrations don't need to spin up a schema-scoped pool.
+/// Engine v1 only: every active database-mode tenant, on any backend;
+/// schema-mode tenants are refused. [`migrate_tenants`] is the entry point.
+/// `_registry_url` is unused.
 ///
 /// # Errors
 /// Walking the Org table can short-circuit; per-tenant errors are

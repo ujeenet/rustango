@@ -762,7 +762,7 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 
 Dasselbe „ein Worker ist kein Request"-Problem trifft auch *zeitbasierte*
 Arbeit, und die Sweep-Helfer des Frameworks sind die Stelle, an der es beißt:
-`MediaManager::purge_orphans`, `orm::audit::cleanup_older_than_pool` und
+`MediaManager::purge_orphans`, `orm::audit::cleanup_older_than` und
 `orm::prunable::prune_all` nehmen jeweils **einen Pool**, und jede Tabelle, die sie
 anfassen, ist pro Tenant. Ein Pool heißt ein Tenant — und ein Registry-Pool im
 Schema-Modus heißt nur `public`, während die Zeilen jedes Tenants anwachsen und

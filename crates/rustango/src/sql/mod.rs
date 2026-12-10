@@ -36,6 +36,8 @@ mod compiled;
 /// Turning a driver's connect failure into something an operator can
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
+#[cfg(feature = "tenancy")]
+pub(crate) mod database_conn;
 mod dialect;
 mod error;
 pub(crate) mod executor;
@@ -43,8 +45,6 @@ mod foreign_key;
 mod geometry;
 mod hstore;
 pub mod m2m;
-#[cfg(feature = "tenancy")]
-pub(crate) mod tenant_conn;
 // The hidden `__impl_*!` / `__text_column_impls!` macros the derives emit.
 mod macros;
 #[doc(hidden)]
@@ -145,20 +145,20 @@ pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict
 // The executor's entry points. `FetcherPool` & co are derive-implemented:
 // prefer `QuerySet<T>: FetcherPool<T>` as a bound.
 pub use executor::{
-    fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool, fetch_datetimes_pool,
-    fetch_paginated_pool, fetch_with_prefetch_filtered, fetch_with_prefetch_pool, get_or_create,
-    get_or_create_tx, in_atomic, insert_or_ignore, insert_pool, insert_tx, on_commit,
-    on_commit_pending, outside_atomic, own_transaction, raw_execute_pool, raw_execute_tx,
-    raw_query_pool, raw_query_tx, run_ddl_idempotent, select_one_row_as_json, select_one_row_pool,
-    select_rows_as_json, select_rows_pool, transaction_pool, try_get_flat, try_get_flat_my,
-    try_get_flat_scaled, try_get_flat_sqlite, update_or_create, update_or_create_tx, update_pool,
-    update_tx, write_transaction, AtomicOptions, AtomicTx, CounterPool, ExistsPool, ExplainFormat,
-    ExplainOptions, FetcherPool, FetcherTx, FlatScalar, Isolation, Page, PoolConn, PoolTx,
-    PooledConn, ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool,
-    __reverse_fk_key, __rustango_dedupe_by_pk, __rustango_delete_all_or_none,
-    __rustango_in_batches, __rustango_one_in_list, __rustango_require_join, atomic, atomic_with,
-    bulk_insert_pool, bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool,
-    delete_tx, explain_pool,
+    AtomicOptions, AtomicTx, CounterPool, ExistsPool, ExplainFormat, ExplainOptions, FetcherPool,
+    FetcherTx, FlatScalar, Isolation, Page, PoolConn, PoolTx, PooledConn, ReusableExecutor,
+    SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool, __reverse_fk_key,
+    __rustango_dedupe_by_pk, __rustango_delete_all_or_none, __rustango_in_batches,
+    __rustango_one_in_list, __rustango_require_join, atomic, atomic_with, bulk_insert_pool,
+    bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx,
+    explain_pool, fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool,
+    fetch_datetimes_pool, fetch_paginated_pool, fetch_with_prefetch, fetch_with_prefetch_filtered,
+    get_or_create, get_or_create_tx, in_atomic, insert_or_ignore, insert_pool, insert_tx,
+    on_commit, on_commit_pending, outside_atomic, own_transaction, raw_execute_pool,
+    raw_execute_tx, raw_query_pool, raw_query_tx, run_ddl_idempotent, select_one_row_as_json,
+    select_one_row_pool, select_rows_as_json, select_rows_pool, transaction_pool, try_get_flat,
+    try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite, update_or_create,
+    update_or_create_tx, update_pool, update_tx, write_transaction,
 };
 // Derive plumbing: related-row reads and the per-backend RETURNING row.
 #[doc(hidden)]
@@ -183,7 +183,7 @@ pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};
 pub(crate) use executor::{select_rows_as_json_with, CellDecode, OnBadCell};
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) use executor::{stored_key, stored_keys};
-pub use executor::{truncate, truncate_cascade, TruncateMode};
+pub use executor::{truncate, truncate_cascade, SaveIf, TruncateMode};
 // PG-typed back-compat surface gone (issue #270 / T1.8 waves 1–4):
 // the entire family of `_on` functions + `&PgPool` wrappers + the
 // `Fetcher`/`Counter`/`Updater`/`Deleter` extension traits is deleted
@@ -213,7 +213,7 @@ pub mod __macro_internals {
         insert_returning_on, update_on,
     };
     pub use super::executor::{refuse_unreadable_pk, returned_uuid};
-    pub use super::executor::{row_saved, write_tx, WriteTx};
+    pub use super::executor::{row_saved, save_if_outcome, write_tx, WriteTx};
 
     /// The clock for `auto_now*` and soft-delete stamps, cut to the
     /// microseconds every backend stores, so the copy kept on `self` equals the row.

@@ -370,11 +370,11 @@ pub(crate) async fn audit_cleanup_submit(
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(50)
                 .max(0);
-            let removed = crate::orm::audit::cleanup_keep_last_n_pool(&state.pool, keep)
+            let removed = crate::orm::audit::cleanup_keep_last_n(&state.pool, keep)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(target: "rustango::admin::audit",
-                        error = %e, "cleanup_keep_last_n_pool failed");
+                        error = %e, "cleanup_keep_last_n failed");
                     0
                 });
             (
@@ -393,11 +393,11 @@ pub(crate) async fn audit_cleanup_submit(
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(90)
                 .max(0);
-            let removed = crate::orm::audit::cleanup_older_than_pool(&state.pool, days)
+            let removed = crate::orm::audit::cleanup_older_than(&state.pool, days)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(target: "rustango::admin::audit",
-                        error = %e, "cleanup_older_than_pool failed");
+                        error = %e, "cleanup_older_than failed");
                     0
                 });
             (

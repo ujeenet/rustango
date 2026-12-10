@@ -118,7 +118,7 @@ where
         if let Some(run) = T::__rustango_audited_delete() {
             return run(pool, &query).await;
         }
-        delete_pool(pool, &query).await
+        delete_pool(&query, pool).await
     })
 }
 

@@ -405,7 +405,7 @@ async fn a_model_form_json_value_keeps_its_type(pool: &Pool) {
         serde_json::json!({"nickname": null, "flag": false, "qty": 3, "label": "x"}),
     ] {
         let mf = ModelFormFor::<Item>::from_json(&body).expect("valid");
-        rustango::sql::insert_pool(pool, &mf.into_insert_query())
+        rustango::sql::insert_pool(&mf.into_insert_query(), pool)
             .await
             .expect("insert");
     }

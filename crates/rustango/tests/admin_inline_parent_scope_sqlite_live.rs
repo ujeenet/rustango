@@ -59,12 +59,12 @@ async fn fresh_pool() -> Pool {
         r#"INSERT INTO "ips_parent" ("id", "name") VALUES (1, 'p1'), (2, 'p2')"#,
         r#"INSERT INTO "ips_child" ("id", "parent_id", "title") VALUES (1, 1, 'c1'), (2, 2, 'c2')"#,
     ] {
-        rustango::sql::raw_execute_pool(&pool, sql, Vec::new())
+        rustango::sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .expect("setup");
     }
     // Admin edits commit with their audit row (#2060).
-    rustango::orm::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table(&pool)
         .await
         .expect("audit table");
     pool
@@ -73,9 +73,9 @@ async fn fresh_pool() -> Pool {
 /// `(id, parent_id, title)` of every child, by id.
 async fn children(pool: &Pool) -> Vec<(i64, i64, String)> {
     let rows = rustango::sql::select_rows_as_json(
-        pool,
         &rustango::core::SelectQuery::new(IpsChild::SCHEMA),
         &IpsChild::SCHEMA.scalar_fields().collect::<Vec<_>>(),
+        pool,
     )
     .await
     .expect("select children");
@@ -95,9 +95,9 @@ async fn children(pool: &Pool) -> Vec<(i64, i64, String)> {
 
 async fn parent_name(pool: &Pool, id: i64) -> String {
     let row = rustango::sql::select_one_row_as_json(
-        pool,
         &rustango::core::SelectQuery::by_pk(IpsParent::SCHEMA, "id", SqlValue::I64(id)),
         &IpsParent::SCHEMA.scalar_fields().collect::<Vec<_>>(),
+        pool,
     )
     .await
     .expect("select parent")
@@ -270,7 +270,7 @@ fn not_locked(_parts: &axum::http::request::Parts, row: Option<&serde_json::Valu
 rustango::register_object_permission!("ips_child", "change", not_locked);
 
 async fn raw(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .expect("raw sql");
 }
@@ -329,9 +329,9 @@ async fn inline_rows_keep_superuser_only_fields() {
 
 async fn note_of(pool: &Pool, id: i64) -> Option<String> {
     let row = rustango::sql::select_one_row_as_json(
-        pool,
         &rustango::core::SelectQuery::by_pk(IpsChild::SCHEMA, "id", SqlValue::I64(id)),
         &IpsChild::SCHEMA.scalar_fields().collect::<Vec<_>>(),
+        pool,
     )
     .await
     .unwrap()

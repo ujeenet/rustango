@@ -111,8 +111,10 @@ async fn list_agents_returns_created() {
 
 fn jwt() -> Arc<JwtLifecycle> {
     Arc::new(
-        JwtLifecycle::new(b"test-secret-at-least-32-bytes-long!!".to_vec())
-            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+        JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"test-secret-at-least-32-bytes-long!!".to_vec(),
+        ))
+        .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
     )
 }
 

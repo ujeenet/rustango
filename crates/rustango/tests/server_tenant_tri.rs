@@ -479,7 +479,7 @@ async fn a_moved_tenant_is_refused_before_anything_changes(pool: &Pool) {
         .where_(Org::id.eq(org.id.get().copied().unwrap()))
         .update()
         .set("database_url", Some(moved))
-        .execute_pool(&env.registry)
+        .execute(&env.registry)
         .await
         .unwrap();
 
@@ -669,7 +669,7 @@ async fn a_replaced_admin_is_told_what_it_lacks(pool: &Pool) {
         .where_(TenantDatabase::org_slug.eq(a.clone()))
         .update()
         .set("server_name", "second")
-        .execute_pool(&env.registry)
+        .execute(&env.registry)
         .await
         .unwrap();
 
@@ -686,7 +686,7 @@ async fn a_replaced_admin_is_told_what_it_lacks(pool: &Pool) {
         .where_(TenantDatabase::org_slug.eq(a.clone()))
         .update()
         .set("server_name", "main")
-        .execute_pool(&env.registry)
+        .execute(&env.registry)
         .await
         .unwrap();
     env.clean(&[&a]).await;
@@ -705,7 +705,7 @@ impl Console {
         use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
         let mut op = rustango::tenancy::Operator::new(
             "op",
-            rustango::tenancy::password::hash("letmein").unwrap(),
+            rustango::auth::passwords::hash("letmein").unwrap(),
         );
         op.insert(&env.registry).await.expect("seed operator");
         let dir = env.dir("good");

@@ -633,7 +633,7 @@ mod store {
             .set("used_by", user_id)
             .compile()
             .map_err(|e| e.to_string())?;
-        let n = crate::sql::update_tx(tx, &query)
+        let n = crate::sql::update_tx(&query, tx)
             .await
             .map_err(|e| format!("use invite: {e}"))?;
         Ok(n == 1)
@@ -645,7 +645,7 @@ mod store {
             .filter("id", invite.id)
             .compile_delete()
         {
-            Ok(q) => crate::sql::delete_pool(pool, &q)
+            Ok(q) => crate::sql::delete_pool(&q, pool)
                 .await
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -755,7 +755,7 @@ mod store {
                 .set("password_hash", self.hash.clone())
                 .compile()
                 .map_err(bad)?;
-            crate::sql::update_tx(tx, &q).await.map_err(storage)?;
+            crate::sql::update_tx(&q, tx).await.map_err(storage)?;
             // Only ever later: a concurrent logout may have set a later cut-off.
             let now = chrono::Utc::now();
             for older in [
@@ -767,7 +767,7 @@ mod store {
                     .set("sessions_revoked_at", now)
                     .compile()
                     .map_err(bad)?;
-                crate::sql::update_tx(tx, &q).await.map_err(storage)?;
+                crate::sql::update_tx(&q, tx).await.map_err(storage)?;
             }
             let mut revoked = Revoked::default();
             if self.api_keys {
@@ -775,7 +775,7 @@ mod store {
                     .filter("user_id", user_id)
                     .compile_delete()
                     .map_err(bad)?;
-                revoked.api_keys = crate::sql::delete_tx(tx, &q).await.map_err(storage)?;
+                revoked.api_keys = crate::sql::delete_tx(&q, tx).await.map_err(storage)?;
             }
             #[cfg(feature = "passkey")]
             if self.passkeys {
@@ -783,7 +783,7 @@ mod store {
                     .filter("user_id", user_id)
                     .compile_delete()
                     .map_err(bad)?;
-                revoked.passkeys = crate::sql::delete_tx(tx, &q).await.map_err(storage)?;
+                revoked.passkeys = crate::sql::delete_tx(&q, tx).await.map_err(storage)?;
             }
             #[cfg(feature = "mcp")]
             if self.agents {
@@ -794,7 +794,7 @@ mod store {
                     .set("active", false)
                     .compile()
                     .map_err(bad)?;
-                revoked.agent_keys = crate::sql::update_tx(tx, &q).await.map_err(storage)?;
+                revoked.agent_keys = crate::sql::update_tx(&q, tx).await.map_err(storage)?;
             }
             Ok(revoked)
         }
@@ -1133,7 +1133,7 @@ mod store {
             }
         }
         if changed {
-            update.execute_pool(pool).await.map_err(storage)?;
+            update.execute(pool).await.map_err(storage)?;
         }
         Ok(())
     }

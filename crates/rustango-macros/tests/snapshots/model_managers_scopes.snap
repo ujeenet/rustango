@@ -188,14 +188,14 @@ impl Scoped {
         let _query = self.__rustango_insert_query();
         if _query.returning.is_empty() {
             return ::rustango::__rt::sql::__macro_internals::insert_owned_on(
-                    _executor,
                     _query,
+                    _executor,
                 )
                 .await;
         }
         let _row = ::rustango::__rt::sql::__macro_internals::insert_returning_on(
-                _executor,
                 _query,
+                _executor,
             )
             .await?;
         ::rustango::__rt::sql::apply_auto_pk(_row, self)
@@ -277,8 +277,8 @@ impl Scoped {
             )
             .returning(::std::vec!["id"]);
         let _returned = ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(
-                _executor,
                 _query,
+                _executor,
             )
             .await?;
         if _returned.is_empty() {
@@ -391,7 +391,7 @@ impl Scoped {
     /// # Errors
     /// Returns [`#root::sql::ExecError`] for validation,
     /// SQL-writing, or driver failures.
-    pub async fn bulk_upsert_pool(
+    pub async fn bulk_upsert(
         rows: &[Self],
         target: &[&'static str],
         update_cols: &[&'static str],
@@ -401,13 +401,13 @@ impl Scoped {
             return ::core::result::Result::Ok(());
         }
         let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
-        ::rustango::__rt::sql::bulk_insert_pool(pool, &_query).await
+        ::rustango::__rt::sql::bulk_insert_pool(&_query, pool).await
     }
-    /// [`Self::bulk_upsert_pool`] on a [`#root::sql::SqlExecutor`]. An
+    /// [`Self::bulk_upsert`] on a [`#root::sql::SqlExecutor`]. An
     /// audited model is refused.
     ///
     /// # Errors
-    /// As [`Self::bulk_upsert_pool`].
+    /// As [`Self::bulk_upsert`].
     pub async fn bulk_upsert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
         rows: &[Self],
         target: &[&'static str],
@@ -421,7 +421,7 @@ impl Scoped {
             return ::core::result::Result::Ok(());
         }
         let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
-        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query)
+        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
             .await
             .map(drop)
     }
@@ -450,13 +450,13 @@ impl Scoped {
     /// Tri-dialect `bulk_create(ignore_conflicts=True)` — silently
     /// skip rows that would violate a unique constraint. Issue
     /// #267 / T1.5. Same per-dialect dispatch as
-    /// [`Self::bulk_upsert_pool`] but with `ON CONFLICT … DO
+    /// [`Self::bulk_upsert`] but with `ON CONFLICT … DO
     /// NOTHING` (Postgres / SQLite) / `ON DUPLICATE KEY UPDATE
     /// <pivot> = <pivot>` (MySQL no-op write).
     ///
     /// # Errors
-    /// As [`Self::bulk_upsert_pool`].
-    pub async fn bulk_insert_or_ignore_pool(
+    /// As [`Self::bulk_upsert`].
+    pub async fn bulk_insert_or_ignore(
         rows: &[Self],
         pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
@@ -464,13 +464,13 @@ impl Scoped {
             return ::core::result::Result::Ok(());
         }
         let _query = Self::__rustango_bulk_ignore_query(rows)?;
-        ::rustango::__rt::sql::bulk_insert_pool(pool, &_query).await
+        ::rustango::__rt::sql::bulk_insert_pool(&_query, pool).await
     }
-    /// [`Self::bulk_insert_or_ignore_pool`] on a
+    /// [`Self::bulk_insert_or_ignore`] on a
     /// [`#root::sql::SqlExecutor`]. An audited model is refused.
     ///
     /// # Errors
-    /// As [`Self::bulk_insert_or_ignore_pool`].
+    /// As [`Self::bulk_insert_or_ignore`].
     pub async fn bulk_insert_or_ignore_on<
         '_c,
         _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
@@ -485,7 +485,7 @@ impl Scoped {
             return ::core::result::Result::Ok(());
         }
         let _query = Self::__rustango_bulk_ignore_query(rows)?;
-        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query)
+        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
             .await
             .map(drop)
     }
@@ -602,7 +602,7 @@ impl Scoped {
             _update_columns,
             _rows,
         );
-        ::rustango::__rt::sql::bulk_update_pool(pool, &_query).await
+        ::rustango::__rt::sql::bulk_update_pool(&_query, pool).await
     }
     /// [`Self::save`] on any [`#root::sql::SqlExecutor`]: a held
     /// `PoolConn`, a `PoolTx`, a tenant connection or a Postgres sqlx
@@ -644,7 +644,7 @@ impl Scoped {
                 ),
             ),
         );
-        ::rustango::__rt::sql::__macro_internals::update_on(_executor, &_query)
+        ::rustango::__rt::sql::__macro_internals::update_on(&_query, _executor)
             .await
             .and_then(::rustango::__rt::sql::__macro_internals::row_saved)
     }
@@ -659,10 +659,13 @@ impl Scoped {
         C: ::rustango::__rt::core::Column<Model = Self>,
     >(
         &mut self,
-        _executor: _E,
         column: C,
         expected: impl ::core::convert::Into<C::Value>,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        _executor: _E,
+    ) -> ::core::result::Result<
+        ::rustango::__rt::sql::SaveIf,
+        ::rustango::__rt::sql::ExecError,
+    > {
         ::rustango::__rt::sql::__macro_internals::refuse_audited::<
             Self,
         >("`save_if_on` cannot audit; use the `&Pool` method")?;
@@ -674,6 +677,7 @@ impl Scoped {
                 >::into(::core::convert::Into::<C::Value>::into(expected)),
             )
             .await
+            .map(::rustango::__rt::sql::__macro_internals::save_if_outcome)
     }
     #[doc(hidden)]
     pub async fn __rustango_save_if_exec<
@@ -687,7 +691,7 @@ impl Scoped {
         _expected: ::rustango::__rt::core::SqlValue,
     ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         let _query = self.__rustango_save_if_query(_column, _expected)?;
-        ::rustango::__rt::sql::__macro_internals::update_on(_executor, &_query).await
+        ::rustango::__rt::sql::__macro_internals::update_on(&_query, _executor).await
     }
     /// The save's `UPDATE`, keyed on the PK and on `C` holding `expected`.
     #[doc(hidden)]
@@ -777,14 +781,14 @@ impl Scoped {
         let _query = self.__rustango_upsert_query();
         if _query.returning.is_empty() {
             return ::rustango::__rt::sql::__macro_internals::insert_owned_on(
-                    _executor,
                     _query,
+                    _executor,
                 )
                 .await;
         }
         let _row = ::rustango::__rt::sql::__macro_internals::insert_returning_on(
-                _executor,
                 _query,
+                _executor,
             )
             .await?;
         ::rustango::__rt::sql::apply_auto_pk(_row, self)
@@ -855,7 +859,7 @@ impl Scoped {
                 ::rustango::__rt::core::SqlValue,
             >::into(::core::clone::Clone::clone(&self.id)),
         );
-        ::rustango::__rt::sql::__macro_internals::delete_on(_executor, &_query).await
+        ::rustango::__rt::sql::__macro_internals::delete_on(&_query, _executor).await
     }
     /// Delete the row identified by this instance's primary key
     /// against either backend. Equivalent to [`Self::delete`] but
@@ -913,7 +917,7 @@ impl Scoped {
             _columns,
             _values,
         );
-        let _result = ::rustango::__rt::sql::insert_or_ignore(pool, &_query).await;
+        let _result = ::rustango::__rt::sql::insert_or_ignore(&_query, pool).await;
         if !matches!(_result, ::core::result::Result::Ok(true)) {}
         _result
     }
@@ -932,18 +936,21 @@ impl Scoped {
     }
     /// [`Self::save`], but only while `column` still holds
     /// `expected` — the value read with the row, such as
-    /// `Post::updated_at`. `Ok(0)` when another write changed it
-    /// first, or the row is gone: nothing is written, and the
-    /// caller reloads. A `NULL` `expected` matches `IS NULL`.
+    /// `Post::updated_at`. `SaveIf::Stale` when another write
+    /// changed it first, or the row is gone: nothing is written,
+    /// and the caller reloads. A `NULL` `expected` matches `IS NULL`.
     ///
     /// # Errors
     /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
     pub async fn save_if<C: ::rustango::__rt::core::Column<Model = Self>>(
         &mut self,
-        pool: &::rustango::__rt::sql::Pool,
         column: C,
         expected: impl ::core::convert::Into<C::Value>,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::rustango::__rt::sql::SaveIf,
+        ::rustango::__rt::sql::ExecError,
+    > {
         self.__rustango_save_if_exec(
                 pool,
                 column,
@@ -952,6 +959,7 @@ impl Scoped {
                 >::into(::core::convert::Into::<C::Value>::into(expected)),
             )
             .await
+            .map(::rustango::__rt::sql::__macro_internals::save_if_outcome)
     }
     /// Save (UPDATE) only the listed Rust-side fields,
     /// leaving every other column untouched. Issue #66.
@@ -1052,7 +1060,7 @@ impl Scoped {
                 ),
             ),
         );
-        let _saved = { ::rustango::__rt::sql::update_pool(pool, &_query).await };
+        let _saved = { ::rustango::__rt::sql::update_pool(&_query, pool).await };
         _saved.and_then(::rustango::__rt::sql::__macro_internals::row_saved)
     }
     /// Typed-column counterpart of [`Self::save_partial`] —
@@ -1136,9 +1144,9 @@ impl Scoped {
     /// [`Self::decrement`]).
     ///
     /// # Errors
-    /// As [`UpdaterPool::execute_pool`].
+    /// As [`UpdaterPool::execute`].
     ///
-    /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
+    /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
     pub async fn increment(
         &self,
         col: &str,
@@ -1169,9 +1177,9 @@ impl Scoped {
     /// rollups.
     ///
     /// # Errors
-    /// As [`UpdaterPool::execute_pool`].
+    /// As [`UpdaterPool::execute`].
     ///
-    /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
+    /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
     pub async fn increment_each(
         col: &str,
         by: i64,
@@ -1221,7 +1229,7 @@ impl Scoped {
         let _query = ::rustango::__rt::sql::model_shortcuts::increment_all_query::<
             Self,
         >(col, by)?;
-        ::rustango::__rt::sql::update_pool(pool, &_query).await
+        ::rustango::__rt::sql::update_pool(&_query, pool).await
     }
     /// Internal: forward to
     /// [`#root::sql::model_shortcuts::resolve_col`].
@@ -1581,8 +1589,8 @@ impl Scoped {
         pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         ::rustango::__rt::sql::truncate(
-                pool,
                 <Self as ::rustango::__rt::core::Model>::SCHEMA,
+                pool,
             )
             .await
     }
@@ -1598,8 +1606,8 @@ impl Scoped {
         pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         ::rustango::__rt::sql::truncate_cascade(
-                pool,
                 <Self as ::rustango::__rt::core::Model>::SCHEMA,
+                pool,
             )
             .await
     }
@@ -1641,7 +1649,7 @@ impl Scoped {
         let mut _queries = ::std::vec::Vec::new();
         for _keys in ::rustango::__rt::sql::__rustango_in_batches::<
             Self,
-        >(pool, _values)? {
+        >(_values, pool)? {
             _queries
                 .push(
                     ::rustango::__rt::query::QuerySet::<Self>::default()
@@ -1653,7 +1661,7 @@ impl Scoped {
                         .compile_delete()?,
                 );
         }
-        ::rustango::__rt::sql::__rustango_delete_all_or_none(pool, _queries).await
+        ::rustango::__rt::sql::__rustango_delete_all_or_none(_queries, pool).await
     }
     /// Fetch every row where `<col> = <val>`. Eloquent
     /// `Model::where($col, $val)->get()` parity.
@@ -1718,7 +1726,7 @@ impl Scoped {
         let _key = ::std::format!("{}__in", col);
         let _batches = ::rustango::__rt::sql::__rustango_in_batches::<
             Self,
-        >(pool, _values)?;
+        >(_values, pool)?;
         let _split = _batches.len() > 1;
         let mut _rows = ::std::vec::Vec::new();
         for _keys in _batches {
@@ -1766,7 +1774,7 @@ impl Scoped {
         let _key = ::std::format!("{}__not_in", col);
         let _values = ::rustango::__rt::sql::__rustango_one_in_list::<
             Self,
-        >(pool, _values)?;
+        >(_values, pool)?;
         ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter(&_key, ::rustango::__rt::core::SqlValue::List(_values))
             .fetch(pool)
@@ -2380,12 +2388,12 @@ impl Scoped {
     /// parity.
     ///
     /// For multi-column updates drop into the queryset
-    /// builder: `Self::query().filter(...).update().set(...).set(...).execute_pool(&pool)`.
+    /// builder: `Self::query().filter(...).update().set(...).set(...).execute(&pool)`.
     ///
     /// # Errors
-    /// As [`UpdaterPool::execute_pool`].
+    /// As [`UpdaterPool::execute`].
     ///
-    /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
+    /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
     pub async fn update_where(
         where_col: &str,
         where_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
@@ -2398,7 +2406,7 @@ impl Scoped {
             .update()
             .set(set_col, set_val)
             .compile()?;
-        ::rustango::__rt::sql::update_pool(pool, &_query).await
+        ::rustango::__rt::sql::update_pool(&_query, pool).await
     }
     /// Bulk-delete — remove every row matching
     /// `where_col = where_val`. Returns affected row count.
@@ -2415,7 +2423,7 @@ impl Scoped {
         let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
             .filter_op(where_col, ::rustango::__rt::core::Op::Eq, where_val)
             .compile_delete()?;
-        ::rustango::__rt::sql::delete_pool(pool, &_query).await
+        ::rustango::__rt::sql::delete_pool(&_query, pool).await
     }
     /// Bulk-update — set `set_col = set_val` on EVERY row of
     /// this model's table. **No WHERE clause** — use with
@@ -2426,9 +2434,9 @@ impl Scoped {
     /// returned count is rows affected.
     ///
     /// # Errors
-    /// As [`UpdaterPool::execute_pool`].
+    /// As [`UpdaterPool::execute`].
     ///
-    /// [`UpdaterPool::execute_pool`]: rustango::sql::UpdaterPool::execute_pool
+    /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
     pub async fn update_all(
         set_col: &str,
         set_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
@@ -2438,7 +2446,7 @@ impl Scoped {
             .update()
             .set(set_col, set_val)
             .compile()?;
-        ::rustango::__rt::sql::update_pool(pool, &_query).await
+        ::rustango::__rt::sql::update_pool(&_query, pool).await
     }
     /// Fetch every row where `<col> NOT LIKE <pattern>`.
     /// Eloquent `Model::whereNotLike` parity. Pattern is
@@ -2843,7 +2851,7 @@ impl Scoped {
         let _key = ::std::format!("{}__in", ::core::stringify!(id));
         let _batches = ::rustango::__rt::sql::__rustango_in_batches::<
             Self,
-        >(pool, _values)?;
+        >(_values, pool)?;
         let _split = _batches.len() > 1;
         let mut _rows = ::std::vec::Vec::new();
         for _keys in _batches {

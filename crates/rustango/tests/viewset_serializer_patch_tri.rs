@@ -213,7 +213,7 @@ async fn patch_checks_the_row_it_overwrites(pool: &Pool) {
         vec![Assignment::new("lo", SqlValue::I64(8))],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
     );
-    rustango::sql::update_tx(&mut tx, &write)
+    rustango::sql::update_tx(&write, &mut tx)
         .await
         .expect("concurrent write");
     let app = plain(pool);

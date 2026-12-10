@@ -717,7 +717,7 @@ async fn reseal_covers_operator_totp(pool: &Pool) {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let code = totp::generate_at(&secret, now, 30, 6);
+        let code = totp::generate_at(&secret, now, Default::default());
         let page = body(c.post("/account/totp", &format!("totp_code={code}")).await).await;
         assert!(page.contains("now on"), "{page}");
         // A NULL `pending_secret` is not an odd row.
@@ -733,7 +733,7 @@ async fn reseal_covers_operator_totp(pool: &Pool) {
             .filter("confirmed", true)
             .update()
             .set("pending_secret", sealed[0].clone())
-            .execute_pool(&env.registry)
+            .execute(&env.registry)
             .await
             .expect("stage a re-enrollment");
 
@@ -784,10 +784,8 @@ enum Mode {
 }
 
 async fn seed_operator(env: &Env) {
-    let mut op = rustango::tenancy::Operator::new(
-        "op",
-        rustango::tenancy::password::hash("letmein").unwrap(),
-    );
+    let mut op =
+        rustango::tenancy::Operator::new("op", rustango::auth::passwords::hash("letmein").unwrap());
     op.insert(&env.registry).await.expect("seed operator");
 }
 
@@ -1140,7 +1138,7 @@ async fn reseal_covers_sso_client_secrets() {
          enabled, sort_order, allow_email_link, created_at, updated_at) VALUES ('g', 'G', \
          'google', 'cid', '{sealed}', 1, 0, 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
     );
-    rustango::sql::raw_execute_pool(&env.registry, &insert, Vec::new())
+    rustango::sql::raw_execute_pool(&insert, Vec::new(), &env.registry)
         .await
         .unwrap();
     std::env::set_var("RUSTANGO_SECRET_KEY_PREVIOUS", old);

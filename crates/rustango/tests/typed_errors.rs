@@ -145,8 +145,10 @@ impl JtiStore for Down {
 /// A store outage refuses tokens: an error never reads as "not revoked".
 #[tokio::test]
 async fn a_jti_store_outage_fails_closed() {
-    let jwt = rustango::tenancy::jwt_lifecycle::JwtLifecycle::new(vec![7; 32])
-        .with_jti_store(Arc::new(Down));
+    let jwt = rustango::tenancy::jwt_lifecycle::JwtLifecycle::new(
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
+    )
+    .with_jti_store(Arc::new(Down));
     let pair = jwt.issue_pair(7);
     assert!(jwt.verify_access(&pair.access).await.is_none(), "access");
     assert!(jwt.refresh(&pair.refresh).await.is_none(), "refresh");

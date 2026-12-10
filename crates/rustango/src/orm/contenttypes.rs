@@ -422,7 +422,7 @@ pub async fn fetch_row_as_json(
     let select_q =
         SelectQuery::by_pk(entry.schema, pk_field.column, pk.into()).with_global_scopes();
     let fields: Vec<&'static crate::core::FieldSchema> = entry.schema.scalar_fields().collect();
-    crate::sql::select_one_row_as_json(pool, &select_q, &fields).await
+    crate::sql::select_one_row_as_json(&select_q, &fields, pool).await
 }
 
 /// Tri-dialect counterpart of [`for_each_row_of_ct`] (v0.38). Iterates
@@ -471,7 +471,7 @@ where
             ..SelectQuery::new(entry.schema)
         }
         .with_global_scopes();
-        let rows = crate::sql::select_rows_as_json(pool, &select_q, &fields).await?;
+        let rows = crate::sql::select_rows_as_json(&select_q, &fields, pool).await?;
         if rows.is_empty() {
             break;
         }
@@ -816,7 +816,7 @@ pub async fn fetch_reverse_generic(
     }
     .with_global_scopes();
     let fields: Vec<&'static crate::core::FieldSchema> = child_schema.scalar_fields().collect();
-    crate::sql::select_rows_as_json(pool, &select_q, &fields).await
+    crate::sql::select_rows_as_json(&select_q, &fields, pool).await
 }
 
 /// Resolve `Parent`'s ContentType automatically and dispatch to
@@ -927,7 +927,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
             ..base.clone()
         };
         let fields = &fields;
-        async move { crate::sql::select_rows_as_json(pool, &select_q, fields).await }
+        async move { crate::sql::select_rows_as_json(&select_q, fields, pool).await }
     })
     .await?;
     // JSON rows are keyed by field name, not column.
@@ -973,7 +973,7 @@ pub async fn prefetch_reverse_generic_for<Parent: crate::core::Model>(
 /// the [`crate::sql::Pool`] enum — Postgres / MySQL / SQLite variants
 /// are picked at runtime from `pool.dialect().name()`.
 ///
-/// Mirrors the [`crate::orm::audit::ensure_table_pool`] pattern; this is
+/// Mirrors the [`crate::orm::audit::ensure_table`] pattern; this is
 /// the abstraction the framework's registry-bootstrap path should
 /// prefer over the PG-only [`ensure_table`].
 ///
@@ -1018,7 +1018,7 @@ pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::Exe
     // its own match-on-pool dispatch alongside an inline dup-index
     // arm; both collapse to one call.
     let combined = format!("{table_ddl}; {index_ddl}");
-    crate::sql::run_ddl_idempotent(pool, &combined).await
+    crate::sql::run_ddl_idempotent(&combined, pool).await
 }
 
 // #561 — `is_mysql_dup_index_error` is now consumed inside

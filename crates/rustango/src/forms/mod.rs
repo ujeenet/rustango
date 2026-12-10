@@ -1846,7 +1846,7 @@ mod dynamic_form_tests {
 /// // POST /posts { title: "hello", body: "world" }
 /// let mf: ModelFormFor<Post> = ModelForm::parse(&form_payload)?;
 /// let query = mf.into_insert_query();
-/// rustango::sql::insert_on(&pool, &query).await?;
+/// rustango::sql::insert_on(&query, &pool).await?;
 /// ```
 ///
 /// Skips server-assigned and generated columns. [`Self::from_json`]
@@ -2093,7 +2093,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
             let select = crate::core::SelectQuery::new(T::SCHEMA)
                 .where_clause(crate::core::WhereExpr::And(predicates));
             let hits =
-                crate::sql::count_rows_pool(pool, &crate::core::CountQuery::exists(select)).await;
+                crate::sql::count_rows_pool(&crate::core::CountQuery::exists(select), pool).await;
             match hits.map(|n| n > 0) {
                 Ok(true) => {
                     let label = idx.columns.join(", ");
@@ -2116,7 +2116,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
     // (continued)
 
     /// Convert into an [`crate::core::InsertQuery`] ready to feed
-    /// `sql::insert(&pool, &query)` or `sql::insert_pool(&pool, &query)`.
+    /// `sql::insert(&pool, &query)` or `sql::insert_pool(&query, &pool)`.
     ///
     /// Sets `returning = vec![]` and `on_conflict = None` — for
     /// upsert / RETURNING flows, build the InsertQuery yourself

@@ -91,7 +91,7 @@ async fn whoami(t: TenantScope) -> Result<String, (axum::http::StatusCode, Strin
         pool.dialect(),
         Post::SCHEMA,
     );
-    rustango::sql::raw_execute_pool(pool, &ddl, Vec::new())
+    rustango::sql::raw_execute_pool(&ddl, Vec::new(), pool)
         .await
         .map_err(rustango::server_error)?;
     let mut post = Post {

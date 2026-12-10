@@ -632,7 +632,7 @@ async fn an_existing_schema_is_not_adopted(pool: &Pool) {
     #[cfg(feature = "postgres")]
     {
         for sql in ["CREATE SCHEMA app", "CREATE TABLE app.keep (id INT)"] {
-            rustango::sql::raw_execute_pool(&env.registry, sql, Vec::new())
+            rustango::sql::raw_execute_pool(sql, Vec::new(), &env.registry)
                 .await
                 .unwrap();
         }
@@ -996,9 +996,9 @@ async fn schema_mode_data_verbs_skip_public(pool: &Pool) {
     let fixture = env.tmp.path().join("bob.json");
     std::fs::write(&fixture, b.trim()).unwrap();
     rustango::sql::raw_execute_pool(
-        &env.registry,
         "DROP TABLE mt_a.rustango_users CASCADE",
         Vec::new(),
+        &env.registry,
     )
     .await
     .unwrap();
@@ -1364,7 +1364,7 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
         vec!["ssn"],
         rows,
     );
-    rustango::sql::bulk_insert_pool(&tenant, &bulk)
+    rustango::sql::bulk_insert_pool(&bulk, &tenant)
         .await
         .expect("bulk insert patients");
     let lost = rustango::core::BulkInsertQuery::new(
@@ -1372,7 +1372,7 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
         vec!["ssn"],
         vec![vec![sealed("a-key-nobody-has-0123456789abcdef", "lost")]],
     );
-    rustango::sql::bulk_insert_pool(&tenant, &lost)
+    rustango::sql::bulk_insert_pool(&lost, &tenant)
         .await
         .expect("insert a lost row");
     let vault = Vault {

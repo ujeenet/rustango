@@ -127,8 +127,10 @@ async fn full_agent_loop() {
     assert_eq!(skills, vec!["greeter"]);
     assert_eq!(tools, vec!["echo"]);
     let jwt = Arc::new(
-        JwtLifecycle::new(b"e2e-secret-at-least-32-bytes-long!!".to_vec())
-            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+        JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"e2e-secret-at-least-32-bytes-long!!".to_vec(),
+        ))
+        .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
     );
     let token = issue_agent_token(
         &jwt,

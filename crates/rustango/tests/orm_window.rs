@@ -75,7 +75,7 @@ mod scenarios {
             "INSERT INTO d6win_score (id, tenant_id, player, points, day) VALUES (8, 2, 'frank', 50, '2026-01-01')",
             "INSERT INTO d6win_score (id, tenant_id, player, points, day) VALUES (9, 2, 'gina', 25, '2026-01-01')",
         ] {
-            raw_execute_pool(pool, sql, vec![]).await.expect("seed");
+            raw_execute_pool(sql, vec![], pool).await.expect("seed");
         }
     }
 

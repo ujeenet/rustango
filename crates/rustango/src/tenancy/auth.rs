@@ -287,7 +287,7 @@ impl PasswordVerified<User> {
                         &new,
                         None,
                     );
-                    let applied = crate::sql::update_on(&mut *conn, &q).await;
+                    let applied = crate::sql::update_on(&q, &mut *conn).await;
                     row.password_hash = crate::auth::passwords::rehash_applied(
                         applied,
                         model,

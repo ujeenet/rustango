@@ -69,7 +69,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Item>(pool).await;
     rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
     rustango::testkit::matrix::fresh_table::<Sku>(pool).await;
-    audit::ensure_table_pool(pool).await.expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     for table in [ITEM, TAG, SKU] {
         AuditLog::delete_where("entity_table", table, pool)
             .await
@@ -88,7 +88,7 @@ async fn ops(pool: &Pool, table: &str, operation: &str) -> i64 {
 
 /// The newest entry for one row.
 async fn latest(pool: &Pool, table: &str, pk: &str) -> audit::AuditEntry {
-    audit::fetch_for_entity_pool(pool, table, pk)
+    audit::fetch_for_entity(pool, table, pk)
         .await
         .expect("fetch audit rows")
         .into_iter()
@@ -268,7 +268,7 @@ async fn queryset_update_audits_each_row(pool: &Pool) {
         .filter("name", "b")
         .update()
         .set("score", 11_i64)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     assert_eq!(n, 2);
@@ -293,8 +293,8 @@ async fn unauditable_bulk_writes_are_refused(pool: &Pool) {
         );
     };
     if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
-        refused(Tag::bulk_insert_or_ignore_pool(&tags, pool).await);
-        refused(Tag::bulk_upsert_pool(&tags, &["slug"], &["label"], pool).await);
+        refused(Tag::bulk_insert_or_ignore(&tags, pool).await);
+        refused(Tag::bulk_upsert(&tags, &["slug"], &["label"], pool).await);
     }
     let pk_change = Tag::update_all("slug", "z", pool).await.map(|_| ());
     refused(pk_change);
@@ -309,7 +309,7 @@ fn tag(slug: &str, label: &str) -> Tag {
     }
 }
 
-/// `bulk_upsert_pool` / `bulk_insert_or_ignore_pool` audit each row they
+/// `bulk_upsert` / `bulk_insert_or_ignore` audit each row they
 /// wrote, as `create` or `update` (#1795).
 async fn conflict_bulk_inserts_audit_each_written_row(pool: &Pool) {
     if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
@@ -317,7 +317,7 @@ async fn conflict_bulk_inserts_audit_each_written_row(pool: &Pool) {
     }
     tag("a", "one").insert(pool).await.expect("seed");
     let rows = [tag("a", "uno"), tag("b", "two")];
-    Tag::bulk_upsert_pool(&rows, &["slug"], &["label"], pool)
+    Tag::bulk_upsert(&rows, &["slug"], &["label"], pool)
         .await
         .expect("upsert");
     assert_eq!(ops(pool, TAG, "create").await, 2);
@@ -331,7 +331,7 @@ async fn conflict_bulk_inserts_audit_each_written_row(pool: &Pool) {
 
     // `a` is skipped, `c` lands: only `c` is audited.
     let rows = [tag("a", "skipped"), tag("c", "three")];
-    Tag::bulk_insert_or_ignore_pool(&rows, pool)
+    Tag::bulk_insert_or_ignore(&rows, pool)
         .await
         .expect("insert or ignore");
     assert_eq!(ops(pool, TAG, "create").await, 3);
@@ -350,7 +350,7 @@ async fn bulk_upsert_on_unmatched_target_inserts_once(pool: &Pool) {
         name: name.into(),
         score: 1,
     };
-    Item::bulk_upsert_pool(&[item("x"), item("y")], &["id"], &["score"], pool)
+    Item::bulk_upsert(&[item("x"), item("y")], &["id"], &["score"], pool)
         .await
         .expect("upsert");
     assert_eq!(Item::objects().count(pool).await.unwrap(), 2);
@@ -461,7 +461,7 @@ async fn seed_many(pool: &Pool, n: i64) {
         vec!["name", "score"],
         rows,
     );
-    rustango::sql::bulk_insert_pool(pool, &query)
+    rustango::sql::bulk_insert_pool(&query, pool)
         .await
         .expect("seed");
 }
@@ -505,7 +505,7 @@ async fn bounded_update_writes_only_its_rows(pool: &Pool) {
         .limit(700)
         .update()
         .set("score", 100_000_i64)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     assert_eq!(n, 700);
@@ -648,7 +648,7 @@ mod cascade {
         fresh_table::<Rack>(pool).await;
         fresh_table::<Crate>(pool).await;
         fresh_table::<Note>(pool).await;
-        audit::ensure_table_pool(pool).await.expect("audit table");
+        audit::ensure_table(pool).await.expect("audit table");
         for t in [CRATE, NOTE] {
             AuditLog::delete_where("entity_table", t, pool)
                 .await

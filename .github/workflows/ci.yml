@@ -457,6 +457,9 @@ jobs:
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features postgres --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features mysql --lib
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # Ungated, and the reason is #1572: a test file that does not build was
   # merging green.
@@ -683,6 +686,9 @@ jobs:
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }}
           --partition count:${{ matrix.partition }}/5
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # Doctests, which nextest cannot run, plus the two `Decimal` runs that
   # need a build without `sqlite`. Same database as `postgres_test`.
@@ -1149,6 +1155,9 @@ jobs:
       # Build `tests/**` on every row: a test gated on a feature the row lacks
       # leaves dead code or a wrong `#![cfg]` that no other job sees (#2328).
       - run: cargo test -p rustango --no-default-features --features ${{ matrix.features }} --tests --no-run
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # Zero warnings for every feature: each feature alone on each backend, then
   # the all-features and default sets with every target. Rows in
@@ -1426,6 +1435,9 @@ jobs:
             --test orm_json_dates \
             --test orm_writes \
             --test orm_delta
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # Redis live suite. `cache-redis` is off by default, so until #1280
   # there was no Redis service here at all and nothing exercised
@@ -1880,6 +1892,9 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target-narrow
         run: cargo nextest run --profile live -p rustango --features mysql,testkit --test orm_core_counts_tri --test values_tri decimal
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # The other server jobs run one test at a time, so every test lands on
   # slot 0. This one runs suites on `Backend::pool` in parallel, so the
@@ -1966,6 +1981,9 @@ jobs:
           binary(=explain_pool_tri) |
           binary(=fixtures_mysql_live) |
           binary(=audit_mysql_live)'
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # PostGIS geometry live suite (#443). The regular `postgres_test` runs
   # against `pgvector/pgvector:pg16`, which has no PostGIS, so the

@@ -309,16 +309,18 @@ pub trait ModelSerializer: serde::Serialize + Sized {
 /// ```ignore
 /// use std::collections::HashMap;
 /// use rustango::core::SqlValue;
-/// use rustango::api::serializer::check_unique_together_pool;
+/// use rustango::api::serializer::check_unique_together;
 ///
 /// let mut values: HashMap<&'static str, SqlValue> = HashMap::new();
 /// values.insert("org_id", SqlValue::I64(self.org_id));
 /// values.insert("user_id", SqlValue::I64(self.user_id));
-/// check_unique_together_pool(&pool, Membership::SCHEMA, &values, None).await?;
+/// check_unique_together(Membership::SCHEMA, &values, None, &pool).await?;
 /// ```
 ///
 /// On an update, pass `exclude_pk = Some(&pk)` so the row being
 /// edited does not collide with itself. Pass `None` on an insert.
+/// `executor` is a `&Pool`, or an open `&mut PoolTx` to check inside
+/// the write's transaction.
 ///
 /// Partial unique indexes are skipped, because whether they conflict
 /// depends on a predicate this function does not evaluate.
@@ -326,13 +328,14 @@ pub trait ModelSerializer: serde::Serialize + Sized {
 /// # Errors
 /// A failed query returns `Err` rather than reporting "no
 /// collision".
-pub async fn check_unique_together_pool(
-    pool: &crate::sql::Pool,
+pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
     schema: &'static crate::core::ModelSchema,
     values: &std::collections::HashMap<&'static str, crate::core::SqlValue>,
     exclude_pk: Option<&crate::core::SqlValue>,
+    mut executor: E,
 ) -> Result<(), crate::forms::FormErrors> {
     use crate::core::{Filter, Op, SqlValue};
+    use futures_util::FutureExt as _;
 
     let mut errors = crate::forms::FormErrors::default();
 
@@ -384,13 +387,16 @@ pub async fn check_unique_together_pool(
                     .map(crate::core::WhereExpr::Predicate)
                     .collect(),
             ));
-        let hits = crate::sql::count_rows_pool(pool, &crate::core::CountQuery::exists(select))
-            .await
-            .map_err(|e| {
-                let mut errs = crate::forms::FormErrors::default();
-                errs.add_non_field(format!("unique_together check failed: {e}"));
-                errs
-            })?;
+        // Boxed: an `E::Exec` held across the `.await` would make the future not `Send`.
+        let hits =
+            crate::sql::count_rows_on(executor.again(), &crate::core::CountQuery::exists(select))
+                .boxed()
+                .await
+                .map_err(|e| {
+                    let mut errs = crate::forms::FormErrors::default();
+                    errs.add_non_field(format!("unique_together check failed: {e}"));
+                    errs
+                })?;
         if hits > 0 {
             errors.add_non_field(format!(
                 "The fields {} must be unique together.",

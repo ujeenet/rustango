@@ -27,7 +27,7 @@ pub struct Child {
 }
 
 async fn rollbacks(admin: &Pool, db: &str) -> i64 {
-    let _ = raw_execute_pool(admin, "SELECT pg_stat_clear_snapshot()", Vec::new()).await;
+    let _ = raw_execute_pool("SELECT pg_stat_clear_snapshot()", Vec::new(), admin).await;
     let sql = format!("SELECT xact_rollback FROM pg_stat_database WHERE datname = '{db}'");
     let rows: Vec<(i64,)> = raw_query_pool(&sql, Vec::new(), admin)
         .await
@@ -46,8 +46,8 @@ async fn bootstrap_rerun_fails_no_statement() {
     }
     let admin = Pool::connect(&url).await.expect("connect");
     let db = format!("rustango_erq_{}", std::process::id());
-    let _ = raw_execute_pool(&admin, &format!("DROP DATABASE IF EXISTS {db}"), Vec::new()).await;
-    raw_execute_pool(&admin, &format!("CREATE DATABASE {db}"), Vec::new())
+    let _ = raw_execute_pool(&format!("DROP DATABASE IF EXISTS {db}"), Vec::new(), &admin).await;
+    raw_execute_pool(&format!("CREATE DATABASE {db}"), Vec::new(), &admin)
         .await
         .expect("create database");
     let (base, _) = url.rsplit_once('/').expect("url has a database");
@@ -70,7 +70,7 @@ async fn bootstrap_rerun_fails_no_statement() {
             .await
             .expect("model tables");
     }
-    assert!(raw_execute_pool(&pool, "SELECT 1/0", Vec::new())
+    assert!(raw_execute_pool("SELECT 1/0", Vec::new(), &pool)
         .await
         .is_err());
     pool.close().await;
@@ -82,7 +82,7 @@ async fn bootstrap_rerun_fails_no_statement() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    let _ = raw_execute_pool(&admin, &format!("DROP DATABASE IF EXISTS {db}"), Vec::new()).await;
+    let _ = raw_execute_pool(&format!("DROP DATABASE IF EXISTS {db}"), Vec::new(), &admin).await;
     assert_eq!(
         seen,
         1,
@@ -103,7 +103,7 @@ async fn a_real_add_constraint_failure_still_surfaces() {
     }
     let pool = Pool::connect(&url).await.expect("connect");
     let drop = "DROP TABLE IF EXISTS erq_child, erq_parent";
-    raw_execute_pool(&pool, drop, Vec::new()).await.unwrap();
+    raw_execute_pool(drop, Vec::new(), &pool).await.unwrap();
     let models = [
         <Parent as rustango::core::Model>::SCHEMA,
         <Child as rustango::core::Model>::SCHEMA,
@@ -112,7 +112,7 @@ async fn a_real_add_constraint_failure_still_surfaces() {
         .await
         .expect("model tables");
     let unfk = r#"ALTER TABLE "erq_child" DROP CONSTRAINT "erq_child_parent_id_fkey""#;
-    raw_execute_pool(&pool, unfk, Vec::new()).await.unwrap();
+    raw_execute_pool(unfk, Vec::new(), &pool).await.unwrap();
     Child {
         id: 1,
         parent_id: 999,
@@ -121,7 +121,7 @@ async fn a_real_add_constraint_failure_still_surfaces() {
     .await
     .expect("orphan row");
     let err = rustango::testkit::create_tables(&pool, &models).await;
-    raw_execute_pool(&pool, drop, Vec::new()).await.unwrap();
+    raw_execute_pool(drop, Vec::new(), &pool).await.unwrap();
     let err = format!(
         "{:?}",
         err.expect_err("the FK over an orphan row must fail")

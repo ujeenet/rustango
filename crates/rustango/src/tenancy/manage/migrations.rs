@@ -997,9 +997,9 @@ async fn fake_apply_to_pool<W: Write>(
     };
     for name in names {
         let affected = rustango::sql::raw_execute_pool(
-            pool,
             &sql,
             vec![rustango::core::SqlValue::String(name.clone())],
+            pool,
         )
         .await
         .map_err(|e| {

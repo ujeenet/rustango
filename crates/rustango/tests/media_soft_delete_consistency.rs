@@ -152,10 +152,10 @@ async fn a_failed_purge_keeps_the_tag_links() {
     let m = seed(&mgr, None).await;
     mgr.tag(id_of(&m), &["kept"]).await.expect("tag");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TRIGGER fail_media_delete BEFORE DELETE ON rustango_media \
          BEGIN SELECT RAISE(ABORT, 'simulated failure'); END",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("install trigger");
@@ -350,11 +350,11 @@ async fn a_failed_collection_delete_orphans_nothing() {
     let inside = seed(&mgr, Some(cid)).await;
 
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TRIGGER fail_soft_delete \
          BEFORE UPDATE OF deleted_at ON rustango_media_collections \
          BEGIN SELECT RAISE(ABORT, 'simulated failure'); END",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("install trigger");
@@ -598,11 +598,11 @@ async fn a_failed_set_tags_leaves_the_old_tags_in_place() {
     // which is the realistic shape: the new tag exists, the link does
     // not.
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TRIGGER fail_link_insert \
          BEFORE INSERT ON rustango_media_tag_links \
          BEGIN SELECT RAISE(ABORT, 'simulated failure'); END",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("install trigger");
@@ -680,16 +680,16 @@ async fn purge_pending_leaves_a_finalized_row_alone() {
 
     // Both old enough for a zero cutoff; one has finalized.
     rustango::sql::raw_execute_pool(
-        &pool,
         "UPDATE rustango_media SET status = 'pending', uploaded_at = '2000-01-01 00:00:00'",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("age both rows");
     rustango::sql::raw_execute_pool(
-        &pool,
         "UPDATE rustango_media SET status = 'ready' WHERE id = ?",
         vec![rustango::core::SqlValue::I64(ready_id)],
+        &pool,
     )
     .await
     .expect("finalize one");
@@ -734,9 +734,9 @@ async fn purge_pending_does_not_strip_tags_from_a_surviving_row() {
     mgr.tag(ready_id, &["keep-me"]).await.expect("tag");
 
     rustango::sql::raw_execute_pool(
-        &pool,
         "UPDATE rustango_media SET status = 'ready', uploaded_at = '2000-01-01 00:00:00'",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("age and finalize");
@@ -770,9 +770,9 @@ async fn purge_pending_reclaims_links_of_rows_it_deletes() {
     mgr.tag(id, &["going"]).await.expect("tag");
 
     rustango::sql::raw_execute_pool(
-        &pool,
         "UPDATE rustango_media SET status = 'pending', uploaded_at = '2000-01-01 00:00:00'",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("age");
@@ -827,7 +827,7 @@ async fn purge_pending_stops_at_one_batch() {
              'pending','2000-01-01 00:00:00','{}')",
         );
     }
-    rustango::sql::raw_execute_pool(&pool, &sql, Vec::new())
+    rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
         .await
         .expect("seed a backlog");
 

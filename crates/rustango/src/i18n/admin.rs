@@ -593,7 +593,7 @@ mod tests {
     #[tokio::test]
     async fn editor_errors_hide_the_driver_text() {
         let pool = memory_pool().await;
-        crate::sql::raw_execute_pool(&pool, "DROP TABLE rustango_translations", Vec::new())
+        crate::sql::raw_execute_pool("DROP TABLE rustango_translations", Vec::new(), &pool)
             .await
             .unwrap();
         for res in [

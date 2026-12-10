@@ -300,7 +300,7 @@ async fn binder_refuses_temp_tables_off_their_connection(pool: &Pool) {
             .fetch(pool)
             .await,
     );
-    on_wrong_connection(rustango::sql::truncate(pool, TmpRow::SCHEMA).await);
+    on_wrong_connection(rustango::sql::truncate(TmpRow::SCHEMA, pool).await);
     let mut other = pool.acquire().await.unwrap();
     on_wrong_connection(QuerySet::<TmpRow>::new().fetch_on(&mut other).await);
     on_wrong_connection(TmpRow::bulk_insert_on(&[row(3, "c", 1)], &mut other).await);
@@ -351,20 +351,20 @@ async fn create_refusals(pool: &Pool) {
 async fn real_table_of_the_same_name(pool: &Pool) {
     let d = pool.dialect();
     let real = d.quote_ident(TmpRow::SCHEMA.table);
-    raw_execute_pool(pool, &format!("DROP TABLE IF EXISTS {real}"), vec![])
+    raw_execute_pool(&format!("DROP TABLE IF EXISTS {real}"), vec![], pool)
         .await
         .unwrap();
     raw_execute_pool(
-        pool,
         &format!("CREATE TABLE {real} (id BIGINT PRIMARY KEY, sku VARCHAR(32), qty INT)"),
         vec![],
+        pool,
     )
     .await
     .unwrap();
     raw_execute_pool(
-        pool,
         &format!("INSERT INTO {real} VALUES (7, 'r', 1)"),
         vec![],
+        pool,
     )
     .await
     .unwrap();
@@ -400,7 +400,7 @@ async fn real_table_of_the_same_name(pool: &Pool) {
         .await
         .unwrap();
     assert_eq!(rows, vec![(7,)], "the real table was touched");
-    raw_execute_pool(pool, &format!("DROP TABLE {real}"), vec![])
+    raw_execute_pool(&format!("DROP TABLE {real}"), vec![], pool)
         .await
         .unwrap();
 }

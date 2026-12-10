@@ -208,7 +208,7 @@ async fn a_login_upgrades_a_weak_hash(pool: &Pool) {
         .where_(User::username.eq(name.clone()))
         .update()
         .set("password_hash", WEAK)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     let verified = authenticate_user_pool(pool, &name, "pw-weak-hash")
@@ -256,7 +256,7 @@ async fn editing_a_user_keeps_or_rotates_the_password(pool: &Pool) {
     assert!(user_named(pool, &name).await.password_changed_at.is_some());
 
     // The audit log records the change, never the hash.
-    let log = rustango::orm::audit::fetch_for_entity_pool(pool, "rustango_users", &pk.to_string())
+    let log = rustango::orm::audit::fetch_for_entity(pool, "rustango_users", &pk.to_string())
         .await
         .unwrap();
     let text: Vec<String> = log.iter().map(|e| e.changes.to_string()).collect();
@@ -363,7 +363,7 @@ async fn admin_created_provider_secret_is_encrypted(pool: &Pool) {
         Op::Eq,
         slug.clone(),
     )));
-    let row = rustango::sql::select_one_row_as_json(pool, &query, &fields)
+    let row = rustango::sql::select_one_row_as_json(&query, &fields, pool)
         .await
         .unwrap()
         .expect("provider row");
@@ -388,9 +388,9 @@ async fn admin_created_provider_secret_is_encrypted(pool: &Pool) {
     assert!(!detail.contains(stored), "{detail}");
     // Sealed with this suite's key: no other suite sharing the table can open it.
     rustango::sql::raw_execute_pool(
-        pool,
         &format!("DELETE FROM rustango_shared_sso_providers WHERE id = {pk}"),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -671,7 +671,7 @@ async fn admin_keeps_the_last_active_operator(pool: &Pool) {
         .where_(Operator::active.eq(true))
         .update()
         .set_typed(Operator::active.set(false))
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     let (a_id, b_id) = (seed_operator(pool, &a).await, seed_operator(pool, &b).await);
@@ -732,7 +732,7 @@ async fn console_and_admin_race_keeps_one_active(pool: &Pool) {
             .where_(Operator::active.eq(true))
             .update()
             .set_typed(Operator::active.set(false))
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .unwrap();
         let (a, b) = (

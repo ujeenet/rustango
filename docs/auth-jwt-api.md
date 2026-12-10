@@ -54,7 +54,8 @@ pair. A wrong password, an unknown user and an inactive account all get the
 same `401 invalid credentials`, so the endpoint cannot list accounts. Logins
 share the rate limits and account lock of the tenant admin login: over the
 limit the answer is `429`, and `503` when password hashing is busy. `/me`
-answers `403` for an inactive account. Paths, TTLs, and the signing key are
+answers `403` for an inactive account. A refresh or logout the JTI store could not
+record answers `503` with `Retry-After`. Paths, TTLs, and the signing key are
 configurable via `Config`.
 
 ## Wiring it up
@@ -138,12 +139,13 @@ without the built-in HTTP shape:
 
 ```rust
 use rustango::auth::jti_store::InMemoryJtiStore;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use std::sync::Arc;
 
 // Outside `JwtAuth` a lifecycle needs a store, or it refuses every token.
 // InMemoryJtiStore is for one process; see the JTI store section below.
-let jwt = JwtLifecycle::new(secret_32_bytes)
+let jwt = JwtLifecycle::new(SessionSecret::try_from(key_bytes)?)
     .with_jti_store(Arc::new(InMemoryJtiStore::new()));
 
 // Login: issue the pair.
@@ -192,7 +194,8 @@ assert!(jwt.refresh(&pair.refresh).await.is_none());   // old refresh is now dea
 
 By default `refresh` **preserves** the token's custom claims. If permissions may
 have changed (role revoked, scope downgraded), use `refresh_with(token, new_claims)`
-to substitute a fresh payload while still blacklisting the old refresh JTI.
+to substitute a fresh payload while still blacklisting the old refresh JTI. The
+framework's own claims (tenant binding, session) carry over.
 
 `POST /api/auth/refresh` adds three checks: a password change since login ends the
 chain, no chain outlives `Config::refresh_absolute_ttl_secs` (30 days) from login, and

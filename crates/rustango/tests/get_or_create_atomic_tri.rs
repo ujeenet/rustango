@@ -462,7 +462,7 @@ async fn create_error_wins_over_a_failed_rollback(pool: &Pool) {
         |tx| {
             Box::pin(async move {
                 // Stands in for the server rolling the transaction back.
-                rustango::sql::raw_execute_tx(tx, "ROLLBACK", vec![]).await?;
+                rustango::sql::raw_execute_tx("ROLLBACK", vec![], tx).await?;
                 Err::<Note, _>(ExecError::Sql(rustango::sql::SqlError::EmptyInList))
             })
         },
@@ -488,9 +488,9 @@ async fn pg_repeatable_read_returns_the_unique_violation(pool: &Pool) {
     let other = other_pool(pool).await;
     let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
     rustango::sql::raw_execute_tx(
-        &mut tx,
         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
         vec![],
+        &mut tx,
     )
     .await
     .unwrap();

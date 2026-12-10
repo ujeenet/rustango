@@ -162,7 +162,7 @@ async fn orm_handler(t: rustango::tenancy::extractors::TenantScope) -> String {
         pool.dialect(),
         Post::SCHEMA,
     );
-    rustango::sql::raw_execute_pool(pool, &ddl, Vec::new())
+    rustango::sql::raw_execute_pool(&ddl, Vec::new(), pool)
         .await
         .expect("create");
     let mut post = Post {

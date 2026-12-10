@@ -138,7 +138,7 @@ async fn change_password_authenticated_get_renders_form() {
     });
     org.insert(&pool.clone().into()).await.unwrap();
     // Seed a user so validate_session can look it up.
-    let hash = rustango::tenancy::password::hash("old-pw-secret").unwrap();
+    let hash = rustango::auth::passwords::hash("old-pw-secret").unwrap();
     let user_id: i64 = sqlx::query_scalar(
         "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
          VALUES ('alice', $1, TRUE, TRUE, NOW()) RETURNING id",
@@ -224,7 +224,7 @@ async fn change_password_post_updates_stored_hash_when_current_matches() {
         o.path_prefix = None;
     });
     org.insert(&pool.clone().into()).await.unwrap();
-    let hash = rustango::tenancy::password::hash("old-pw-secret").unwrap();
+    let hash = rustango::auth::passwords::hash("old-pw-secret").unwrap();
     let user_id: i64 = sqlx::query_scalar(
         "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
          VALUES ('alice', $1, TRUE, TRUE, NOW()) RETURNING id",
@@ -283,8 +283,8 @@ async fn change_password_post_updates_stored_hash_when_current_matches() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(rustango::tenancy::password::verify("new-pw-secret", &stored).unwrap());
-    assert!(!rustango::tenancy::password::verify("old-pw-secret", &stored).unwrap());
+    assert!(rustango::auth::passwords::verify("new-pw-secret", &stored).unwrap());
+    assert!(!rustango::auth::passwords::verify("old-pw-secret", &stored).unwrap());
 
     rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
 }
@@ -314,7 +314,7 @@ async fn change_password_post_rejects_wrong_current() {
         o.path_prefix = None;
     });
     org.insert(&pool.clone().into()).await.unwrap();
-    let hash = rustango::tenancy::password::hash("real-current").unwrap();
+    let hash = rustango::auth::passwords::hash("real-current").unwrap();
     let user_id: i64 = sqlx::query_scalar(
         "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
          VALUES ('alice', $1, TRUE, TRUE, NOW()) RETURNING id",
@@ -379,7 +379,7 @@ async fn change_password_post_rejects_wrong_current() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(rustango::tenancy::password::verify("real-current", &stored).unwrap());
+    assert!(rustango::auth::passwords::verify("real-current", &stored).unwrap());
 
     rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
 }
@@ -416,7 +416,7 @@ async fn session_minted_before_password_rotation_is_rejected() {
         o.path_prefix = None;
     });
     org.insert(&pool.clone().into()).await.unwrap();
-    let hash = rustango::tenancy::password::hash("starting-pw").unwrap();
+    let hash = rustango::auth::passwords::hash("starting-pw").unwrap();
     let user_id: i64 = sqlx::query_scalar(
         "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
          VALUES ('alice', $1, TRUE, TRUE, NOW()) RETURNING id",

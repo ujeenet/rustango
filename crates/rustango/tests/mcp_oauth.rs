@@ -17,7 +17,9 @@ use tower::ServiceExt;
 
 async fn get(path: &str) -> (StatusCode, Value) {
     let app = rustango::mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(
-        b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+        ),
     )));
     let req = Request::builder()
         .method("GET")
@@ -56,7 +58,9 @@ async fn authorization_server_metadata_advertises_client_credentials() {
 #[tokio::test]
 async fn localhost_origin_uses_http() {
     let app = rustango::mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(
-        b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+        ),
     )));
     let req = Request::builder()
         .method("GET")
@@ -76,7 +80,9 @@ async fn localhost_origin_uses_http() {
 #[tokio::test]
 async fn metadata_urls_track_the_nest_prefix() {
     let mcp = rustango::mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(
-        b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+        ),
     )));
     let app = axum::Router::new().nest("/api/mcp", mcp);
 
@@ -115,7 +121,9 @@ async fn metadata_urls_track_the_nest_prefix() {
 #[tokio::test]
 async fn token_replies_are_never_stored() {
     let app = rustango::mcp::tenant_router_authed(Arc::new(JwtLifecycle::new(
-        b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"oauth-test-secret-thirty-two-bytes-min!!".to_vec(),
+        ),
     )));
     for (path, ctype, body) in [
         ("/token", "application/json", r#"{"name":"a","secret":"b"}"#),

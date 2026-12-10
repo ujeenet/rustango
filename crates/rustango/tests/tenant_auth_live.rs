@@ -97,7 +97,7 @@ async fn reset_users_table(pool: &sqlx::PgPool) {
 }
 
 async fn insert_user(pool: &sqlx::PgPool, username: &str, password: &str, is_superuser: bool) {
-    let hash = rustango::tenancy::password::hash(password).unwrap();
+    let hash = rustango::auth::passwords::hash(password).unwrap();
     sqlx::query(
         r#"INSERT INTO "rustango_users" (username, password_hash, is_superuser, active, created_at) VALUES ($1, $2, $3, true, NOW())"#,
     )
@@ -649,7 +649,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     let url = std::env::var("DATABASE_URL").unwrap();
     rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
     rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
-    rustango::orm::audit::ensure_table_pool(&pool.clone().into())
+    rustango::orm::audit::ensure_table(&pool.clone().into())
         .await
         .unwrap();
 
@@ -750,7 +750,7 @@ async fn admin_write_records_user_source_via_with_source_install() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
 
     // Audit entry must be attributed to alice.
-    let entries = rustango::orm::audit::fetch_for_entity_pool(
+    let entries = rustango::orm::audit::fetch_for_entity(
         &pool.clone().into(),
         "tenauth_widget",
         &widget_pk.to_string(),

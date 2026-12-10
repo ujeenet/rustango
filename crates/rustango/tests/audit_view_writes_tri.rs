@@ -38,7 +38,7 @@ const CSRF: &str = "audit-view-writes-csrf-token-audit-view-wr";
 
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
-    audit::ensure_table_pool(pool).await.expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     AuditLog::delete_where("entity_table", DOC, pool)
         .await
         .expect("clear audit rows");
@@ -276,7 +276,7 @@ mod sqlite_create {
     async fn viewset_create_audits_a_db_generated_uuid_pk() {
         let pool = rustango::testkit::matrix::sqlite_file_pool().await;
         rustango::testkit::matrix::fresh_table::<Tok>(&pool).await;
-        audit::ensure_table_pool(&pool).await.expect("audit table");
+        audit::ensure_table(&pool).await.expect("audit table");
         let app = ViewSet::for_model(Tok::SCHEMA, &["id", "name"])
             .allow_anonymous()
             .router("/toks", pool.clone());
@@ -391,7 +391,7 @@ mod admin_views {
 
     async fn setup(pool: &Pool) {
         rustango::testkit::matrix::fresh_table::<AdminDoc>(pool).await;
-        audit::ensure_table_pool(pool).await.expect("audit table");
+        audit::ensure_table(pool).await.expect("audit table");
         AuditLog::delete_where("entity_table", TABLE, pool)
             .await
             .expect("clear audit rows");
@@ -507,7 +507,7 @@ mod admin_views {
                         SqlValue::I64(c.pk.parse().unwrap()),
                     )),
                 );
-                rustango::sql::update_pool(&p, &q).await.expect("race");
+                rustango::sql::update_pool(&q, &p).await.expect("race");
             }
         });
         let status = post(&g, pool, &format!("/{TABLE}/{}", pks[0]), "title=a".into()).await;
@@ -604,11 +604,11 @@ mod admin_views {
     #[cfg(feature = "sqlite")]
     async fn seed_one(pool: &Pool, schema: &'static rustango::core::ModelSchema) -> i64 {
         let q = rustango::core::InsertQuery::new(schema, vec!["title"], vec!["a".into()]);
-        rustango::sql::insert_pool(pool, &q).await.expect("seed");
+        rustango::sql::insert_pool(&q, pool).await.expect("seed");
         let rows = rustango::sql::select_rows_as_json(
-            pool,
             &rustango::core::SelectQuery::new(schema),
             &schema.scalar_fields().collect::<Vec<_>>(),
+            pool,
         )
         .await
         .expect("read seed");
@@ -642,7 +642,7 @@ mod admin_views {
             "the edit committed without its audit row"
         );
 
-        audit::ensure_table_pool(&pool).await.expect("audit table");
+        audit::ensure_table(&pool).await.expect("audit table");
         let (status, body) = post_page(&g, &pool, &uri, "title=z").await;
         assert!(status.is_redirection(), "{status} {body}");
         assert_eq!(title().await, "z");
@@ -670,7 +670,7 @@ mod admin_views {
             "the create committed without its audit row"
         );
 
-        audit::ensure_table_pool(&pool).await.expect("audit table");
+        audit::ensure_table(&pool).await.expect("audit table");
         let (status, body) = post_page(&g, &pool, &uri, "title=z").await;
         assert!(status.is_redirection(), "{status} {body}");
         assert_eq!(rows().await, 1);

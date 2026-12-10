@@ -18,7 +18,7 @@ fn bearer_token_reads_the_header_like_the_built_in_logins() {
 #[tokio::test]
 async fn a_duplicate_is_a_unique_violation() {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
-    let run = |sql: &'static str| rustango::sql::raw_execute_pool(&pool, sql, Vec::new());
+    let run = |sql: &'static str| rustango::sql::raw_execute_pool(sql, Vec::new(), &pool);
     run("CREATE TABLE asu_user (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE)")
         .await
         .unwrap();

@@ -10,7 +10,7 @@
 //!     .where_(Post::id.eq(42))
 //!     .update()
 //!     .set("views", F("views") + 1)
-//!     .execute_pool(&pool).await?;
+//!     .execute(&pool).await?;
 //!
 //! // Column-vs-column filter.
 //! Reservation::objects()
@@ -627,7 +627,7 @@ expr_from_primitive! {
 /// glance that an argument is a column, not a string value:
 ///
 /// ```ignore
-/// .update().set("views", F("views") + 1).execute_pool(&pool).await?;
+/// .update().set("views", F("views") + 1).execute(&pool).await?;
 /// //              ^^^^^^^ column ref      ^^^ literal
 /// ```
 ///

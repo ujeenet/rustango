@@ -133,7 +133,7 @@ async fn seed_pending(mgr: &MediaManager, pool: &Pool) -> i64 {
             "uploaded_at",
             Utc.with_ymd_and_hms(2000, 1, 1, 0, 0, 0).unwrap(),
         )
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("age it");
     id
@@ -169,7 +169,7 @@ async fn storage_call_holds_no_lock(pool: &Pool) {
         .where_(Media::id.eq(id))
         .update()
         .set("original_filename", "renamed.txt")
-        .execute_pool(pool);
+        .execute(pool);
     let r = tokio::time::timeout(Duration::from_secs(3), write).await;
     gate.release.notify_one();
     assert!(
@@ -256,7 +256,7 @@ async fn a_pending_row_outlives_its_upload_url(pool: &Pool) {
             .where_(Media::id.eq(id))
             .update()
             .set("uploaded_at", Utc::now() - chrono::Duration::minutes(age))
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .expect("make it recent");
         assert_eq!(mgr.purge_pending(Duration::ZERO).await.expect("sweep"), 0);
@@ -301,7 +301,7 @@ async fn seed_orphans(pool: &Pool, total: usize) {
             ],
             rows,
         );
-        rustango::sql::bulk_insert_pool(pool, &q)
+        rustango::sql::bulk_insert_pool(&q, pool)
             .await
             .expect("seed orphans");
     }
@@ -405,7 +405,7 @@ async fn purge_deletes_only_a_generated_key(pool: &Pool) {
         .where_(Media::id.eq(id))
         .update()
         .set("storage_key", "victim/secret.png")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     let row = Media::objects()

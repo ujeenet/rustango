@@ -73,14 +73,15 @@ Ein `Bearer`-Wert in JWT-Form, der die Prüfung nicht besteht, ist ein hartes
 `401` und geht nicht an das nächste Backend. `ModelBackend` zählt falsche
 Passwörter pro Mandant, IP und Benutzername; wiederholtes Raten bekommt `429`.
 Konstruieren Sie `JwtBackend` mit einem Geheimnis von **mindestens 32 Byte**
-(`JwtBackend::new(secret)` panikt andernfalls):
+(es nimmt ein `SessionSecret`; `SessionSecret::try_from(bytes)` lehnt einen kürzeren Schlüssel ab):
 
 ```rust
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::auth_backends::JwtBackend;
 
 let backends: Vec<Arc<dyn AuthBackend>> = vec![
     Arc::new(ModelBackend),
-    Arc::new(JwtBackend::new(jwt_secret_at_least_32_bytes.to_vec())),
+    Arc::new(JwtBackend::new(SessionSecret::try_from(jwt_key_bytes)?)),
 ];
 ```
 
@@ -95,7 +96,8 @@ weist dessen Refresh-Token zurück — beide sind bis auf `typ` auf der Leitung
 identisch, ein als Bearer vorgelegter Refresh-Token wäre also ein
 Zugangsnachweis mit Tagen statt Minuten Lebensdauer. Seine Token tragen `iat` und
 enden darum auch mit Logout-all und Passwortwechsel; für eine Tenant-Route prägen Sie
-sie mit `issue_pair_for_tenant`. Ein Token ohne `iat` wird abgewiesen.
+sie mit `issue_pair_for_tenant`. Direkt nach einem Logout-all prägen Sie mit
+`issue_pair_for_user` / `issue_pair_for_tenant_user`. Ein Token ohne `iat` wird abgewiesen.
 
 **Widerruf ist standardmäßig an.** Wie ein standardmäßiges `JwtLifecycle` prüft
 `JwtBackend` die Registry des Tenant-Kontexts der Anfrage (ein indiziertes `EXISTS`

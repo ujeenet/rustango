@@ -873,7 +873,7 @@ async fn migrate_from_a_dir_without_system_restores_the_schema() {
         .await
         .unwrap();
     // #2016 — an index of a table that is still there is restored too.
-    // Not audit's: its `ensure_table_pool` recreates its own indexes.
+    // Not audit's: its `ensure_table` recreates its own indexes.
     let index: String = {
         let sys = first.parent().unwrap().join("system/migrations");
         let migs = rustango::migrate::file::list_dir(&sys).unwrap();

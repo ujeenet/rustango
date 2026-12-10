@@ -166,7 +166,7 @@ async fn move_waits_and_sees_the_deleted_collection(pool: &Pool) {
         .set("deleted_at", Utc::now())
         .compile()
         .expect("compile");
-    update_tx(&mut tx, &soft_delete).await.expect("soft-delete");
+    update_tx(&soft_delete, &mut tx).await.expect("soft-delete");
     tx.commit().await.expect("commit");
 
     let r = moving.await.unwrap();
@@ -187,7 +187,7 @@ async fn insert_waits_and_sees_the_deleted_collection(pool: &Pool) {
         .set("deleted_at", Utc::now())
         .compile()
         .expect("compile");
-    update_tx(&mut tx, &soft_delete).await.expect("soft-delete");
+    update_tx(&soft_delete, &mut tx).await.expect("soft-delete");
     let saving = tokio::spawn({
         let mgr = mgr.clone();
         async move { save_into(&mgr, Some(target)).await }
@@ -287,7 +287,7 @@ async fn create_waits_and_sees_the_deleted_parent(pool: &Pool) {
         .set("deleted_at", Utc::now())
         .compile()
         .expect("compile");
-    update_tx(&mut tx, &soft_delete).await.expect("soft-delete");
+    update_tx(&soft_delete, &mut tx).await.expect("soft-delete");
     tx.commit().await.expect("commit");
 
     let r = creating.await.unwrap();
@@ -358,7 +358,7 @@ async fn wide_subtree_is_chunked(pool: &Pool) {
         vec!["name", "slug", "parent_id", "description"],
         rows,
     );
-    bulk_insert_pool(pool, &q).await.expect("seed a wide level");
+    bulk_insert_pool(&q, pool).await.expect("seed a wide level");
     mgr.delete_collection(root).await.expect("chunked delete");
     let live = mgr.list_collections_paged(1000, 0).await.expect("list");
     assert!(live.is_empty(), "{} live after the delete", live.len());

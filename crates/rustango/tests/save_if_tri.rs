@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use rustango::orm::audit::AuditLog;
-use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, Pool};
+use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, Pool, SaveIf};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -44,7 +44,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Doc>(pool).await;
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
     rustango::testkit::matrix::fresh_table::<Card>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     AuditLog::delete_where("entity_table", "sif_card", pool)
@@ -85,11 +85,17 @@ async fn the_second_of_two_writers_is_refused(pool: &Pool) {
 
     a.title = "final".into();
     a.updated_at = Some(now() + chrono::Duration::seconds(1));
-    assert_eq!(a.save_if(pool, Doc::updated_at, read).await.unwrap(), 1);
+    assert_eq!(
+        a.save_if(Doc::updated_at, read, pool).await.unwrap(),
+        SaveIf::Saved
+    );
 
     b.pages = 9;
     b.updated_at = Some(now() + chrono::Duration::seconds(2));
-    assert_eq!(b.save_if(pool, Doc::updated_at, read).await.unwrap(), 0);
+    assert_eq!(
+        b.save_if(Doc::updated_at, read, pool).await.unwrap(),
+        SaveIf::Stale
+    );
 
     let stored = doc(pool, id).await;
     assert_eq!(stored.title, "final");
@@ -99,7 +105,10 @@ async fn the_second_of_two_writers_is_refused(pool: &Pool) {
     let mut b = stored;
     let read = b.updated_at;
     b.pages = 9;
-    assert_eq!(b.save_if(pool, Doc::updated_at, read).await.unwrap(), 1);
+    assert_eq!(
+        b.save_if(Doc::updated_at, read, pool).await.unwrap(),
+        SaveIf::Saved
+    );
     assert_eq!(doc(pool, id).await.pages, 9);
 }
 
@@ -113,14 +122,20 @@ async fn null_and_executor_forms(pool: &Pool) {
     };
     d.insert(pool).await.unwrap();
     d.updated_at = Some(now());
-    assert_eq!(d.save_if(pool, Doc::updated_at, None).await.unwrap(), 1);
+    assert_eq!(
+        d.save_if(Doc::updated_at, None, pool).await.unwrap(),
+        SaveIf::Saved
+    );
     let read = d.updated_at;
     d.pages = 2;
-    assert_eq!(d.save_if_on(pool, Doc::updated_at, None).await.unwrap(), 0);
+    assert_eq!(
+        d.save_if_on(Doc::updated_at, None, pool).await.unwrap(),
+        SaveIf::Stale
+    );
     let mut tx = rustango::sql::transaction_pool(pool).await.unwrap();
     assert_eq!(
-        d.save_if_on(&mut tx, Doc::updated_at, read).await.unwrap(),
-        1
+        d.save_if_on(Doc::updated_at, read, &mut tx).await.unwrap(),
+        SaveIf::Saved
     );
     tx.commit().await.unwrap();
     assert_eq!(doc(pool, d.id.get().copied().unwrap()).await.pages, 2);
@@ -134,7 +149,7 @@ async fn an_unsaved_row_is_not_found(pool: &Pool) {
         pages: 1,
         updated_at: None,
     };
-    let r = d.save_if(pool, Doc::updated_at, None).await;
+    let r = d.save_if(Doc::updated_at, None, pool).await;
     assert!(
         matches!(
             r,
@@ -163,11 +178,14 @@ async fn an_audited_refusal_writes_no_audit_row(pool: &Pool) {
 
     c.title = "two".into();
     c.updated_at = Some(now() + chrono::Duration::seconds(1));
-    assert_eq!(c.save_if(pool, Card::updated_at, read).await.unwrap(), 1);
+    assert_eq!(
+        c.save_if(Card::updated_at, read, pool).await.unwrap(),
+        SaveIf::Saved
+    );
     stale.title = "three".into();
     assert_eq!(
-        stale.save_if(pool, Card::updated_at, read).await.unwrap(),
-        0
+        stale.save_if(Card::updated_at, read, pool).await.unwrap(),
+        SaveIf::Stale
     );
 
     let after = AuditLog::objects()
@@ -191,8 +209,8 @@ async fn auto_now_guards_twice_without_reload(pool: &Pool) {
         let read = n.updated_at;
         n.body = body.into();
         assert_eq!(
-            n.save_if(pool, Note::updated_at, read).await.unwrap(),
-            1,
+            n.save_if(Note::updated_at, read, pool).await.unwrap(),
+            SaveIf::Saved,
             "{body}"
         );
         let stored = Note::objects()
@@ -221,9 +239,9 @@ async fn an_externally_stamped_row_still_guards(pool: &Pool) {
         "2026-01-01 10:00:00"
     };
     rustango::sql::raw_execute_pool(
-        pool,
         &format!("UPDATE sif_doc SET updated_at = '{stamp}' WHERE id = {id}"),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -231,12 +249,15 @@ async fn an_externally_stamped_row_still_guards(pool: &Pool) {
     let read = a.updated_at;
     assert!(read.is_some());
     a.pages = 5;
-    assert_eq!(a.save_if(pool, Doc::updated_at, read).await.unwrap(), 1);
+    assert_eq!(
+        a.save_if(Doc::updated_at, read, pool).await.unwrap(),
+        SaveIf::Saved
+    );
     // A stale second writer is still refused.
     a.pages = 6;
     assert_eq!(
-        a.save_if(pool, Doc::updated_at, Some(now())).await.unwrap(),
-        0
+        a.save_if(Doc::updated_at, Some(now()), pool).await.unwrap(),
+        SaveIf::Stale
     );
 }
 

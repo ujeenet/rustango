@@ -42,7 +42,7 @@ impl Drop for Db {
                     admin.dialect().quote_ident(&name)
                 );
                 // A session left open by a failed test must not hang the run.
-                let drop = raw_execute_pool(&admin, &sql, Vec::new());
+                let drop = raw_execute_pool(&sql, Vec::new(), &admin);
                 if tokio::time::timeout(Duration::from_secs(30), drop)
                     .await
                     .is_err()
@@ -94,9 +94,9 @@ async fn fresh(b: B) -> Option<Db> {
     );
     let a = Pool::connect(&admin).await.expect("admin");
     raw_execute_pool(
-        &a,
         &format!("CREATE DATABASE {}", a.dialect().quote_ident(&name)),
         Vec::new(),
+        &a,
     )
     .await
     .unwrap();
@@ -604,9 +604,9 @@ async fn adopt_switch_cases(b: B) {
         .await
         .unwrap();
     raw_execute_pool(
-        &drifted.pool,
         "ALTER TABLE ad_book ADD COLUMN stray INTEGER",
         Vec::new(),
+        &drifted.pool,
     )
     .await
     .unwrap();
@@ -661,9 +661,9 @@ async fn adopt_switch_cases(b: B) {
     // Unowned: the table exists, no v1 ledger.
     let unowned = fresh(b).await.unwrap();
     raw_execute_pool(
-        &unowned.pool,
         "CREATE TABLE ad_author (id INTEGER)",
         Vec::new(),
+        &unowned.pool,
     )
     .await
     .unwrap();
@@ -1190,9 +1190,9 @@ async fn adopt_table_verifies_or_creates(b: B) {
     assert_eq!(columns(pool, "at_t").await, ["id", "code"]);
     // A different definition: refused.
     raw_execute_pool(
-        pool,
         "ALTER TABLE at_t ADD COLUMN stray INTEGER",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -1268,7 +1268,7 @@ fn all_backends() -> super::super::make::MakeOptions {
 async fn insert(pool: &Pool, col: &str, v: i64) -> Result<(), crate::sql::ExecError> {
     let d = pool.dialect();
     let sql = format!("INSERT INTO rn_t ({}) VALUES ({v})", d.quote_ident(col));
-    raw_execute_pool(pool, &sql, Vec::new()).await.map(|_| ())
+    raw_execute_pool(&sql, Vec::new(), pool).await.map(|_| ())
 }
 
 /// min/max on `rank`, reserved on MySQL, in a three-backend project: the
@@ -1332,12 +1332,12 @@ async fn a_generic_pivot_applies_and_rolls_back(b: B) {
         columns(pool, "rg_taggables").await,
         ["taggable_id", "taggable_type", "tag_id"]
     );
-    raw_execute_pool(pool, "INSERT INTO rg_tag (id) VALUES (1)", Vec::new())
+    raw_execute_pool("INSERT INTO rg_tag (id) VALUES (1)", Vec::new(), pool)
         .await
         .unwrap();
     let link = "INSERT INTO rg_taggables (taggable_id, taggable_type, tag_id) VALUES (7, 3, 1)";
-    raw_execute_pool(pool, link, Vec::new()).await.unwrap();
-    raw_execute_pool(pool, link, Vec::new())
+    raw_execute_pool(link, Vec::new(), pool).await.unwrap();
+    raw_execute_pool(link, Vec::new(), pool)
         .await
         .expect_err("a link is stored once");
     downgrade(pool, &dir, 1, &opts()).await.unwrap();
@@ -1396,9 +1396,9 @@ fn rd_users() -> Value {
 async fn seed(pool: &Pool, n: i64) {
     for i in 1..=n {
         raw_execute_pool(
-            pool,
             &format!("INSERT INTO rd_user (id, name) VALUES ({i}, 'u{i}')"),
             Vec::new(),
+            pool,
         )
         .await
         .unwrap();
@@ -1591,9 +1591,9 @@ async fn a_swallowed_error_rolls_the_unit_back(b: B) {
     let Some(db) = fresh(b).await else { return };
     let pool = &db.pool;
     raw_execute_pool(
-        pool,
         "CREATE TABLE sw_t (id INTEGER PRIMARY KEY)",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -1671,7 +1671,7 @@ async fn the_escape_guard_refuses_pools(b: B) {
                     (
                         "raw_execute_pool",
                         refused(
-                            raw_execute_pool(&pool, "SELECT 1", Vec::new())
+                            raw_execute_pool("SELECT 1", Vec::new(), &pool)
                                 .await
                                 .map(drop),
                         ),
@@ -1716,7 +1716,7 @@ async fn the_escape_guard_refuses_pools(b: B) {
     drop(conn);
     assert!(r.is_ok(), "{r:?}");
     // Outside a step the pool works.
-    raw_execute_pool(&pool, "SELECT 1", Vec::new())
+    raw_execute_pool("SELECT 1", Vec::new(), &pool)
         .await
         .unwrap();
 }
@@ -1746,9 +1746,9 @@ async fn a_blocked_data_unit_times_out(b: B) {
     let mut hconn = holder.acquire().await.unwrap();
     let mut htx = hconn.begin().await.unwrap();
     crate::sql::raw_execute_tx(
-        &mut htx,
         "UPDATE rd_user SET name = 'held' WHERE id = 1",
         Vec::new(),
+        &mut htx,
     )
     .await
     .unwrap();
@@ -1978,9 +1978,9 @@ async fn from_a_newer_release(pool: &Pool, id: &str, state: Option<&str>, sessio
         set.push_str(&format!(", state = '{st}'"));
     }
     raw_execute_pool(
-        pool,
         &format!("UPDATE {t} SET {set} WHERE id = '{id}'"),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -1999,11 +1999,11 @@ fn names_the_newer_release(e: &RunError) {
 async fn in_a_newer_state(pool: &Pool, id: &str) {
     let t = pool.dialect().quote_ident(&Ledger::default_names().table);
     raw_execute_pool(
-        pool,
         &format!(
             "UPDATE {t} SET state = 'from_the_future', engine_version = '9.9.0' WHERE id = '{id}'"
         ),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -2238,23 +2238,23 @@ async fn rollback_is_planned_up_front(b: B) {
 async fn a_stale_sqlite_connection_drops_a_new_column() {
     let db = fresh(B::Lite).await.unwrap();
     let create = "CREATE TABLE rv_author (id INTEGER PRIMARY KEY, name TEXT)";
-    raw_execute_pool(&db.pool, create, Vec::new())
+    raw_execute_pool(create, Vec::new(), &db.pool)
         .await
         .unwrap();
     // This connection caches the schema without `bio`; another adds it.
     let mut stale = db.pool.acquire().await.unwrap();
     let mut tx = stale.begin().await.unwrap();
-    crate::sql::raw_execute_tx(&mut tx, "SELECT * FROM rv_author", Vec::new())
+    crate::sql::raw_execute_tx("SELECT * FROM rv_author", Vec::new(), &mut tx)
         .await
         .unwrap();
     tx.commit().await.unwrap();
     let other = Pool::connect(&db.url).await.unwrap();
     let add = "ALTER TABLE rv_author ADD COLUMN \"bio\" VARCHAR(80)";
-    raw_execute_pool(&other, add, Vec::new()).await.unwrap();
+    raw_execute_pool(add, Vec::new(), &other).await.unwrap();
     other.close().await;
     let mut tx = schema_tx(&mut stale).await.unwrap();
     let drop = "ALTER TABLE rv_author DROP COLUMN \"bio\"";
-    crate::sql::raw_execute_tx(&mut tx, drop, Vec::new())
+    crate::sql::raw_execute_tx(drop, Vec::new(), &mut tx)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -2323,9 +2323,9 @@ async fn an_invalid_index_left_by_a_drop_is_dropped_again(b: B) {
     migrate(pool, &dir, &crashing).await.expect_err("cut off");
     // What a killed CONCURRENTLY drop leaves: the index, invalid.
     let marked = raw_execute_pool(
-        pool,
         "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'rv_author_name_idx'::regclass",
         Vec::new(),
+        pool,
     )
     .await;
     if let Err(e) = marked {
@@ -2422,7 +2422,7 @@ async fn an_fk_over_orphan_rows_is_refused(b: B) {
         "INSERT INTO fo_child (id, parent_id) VALUES (1, 1)",
         "INSERT INTO fo_child (id, parent_id) VALUES (2, 99)",
     ] {
-        raw_execute_pool(pool, sql, Vec::new()).await.unwrap();
+        raw_execute_pool(sql, Vec::new(), pool).await.unwrap();
     }
     let fk = json!({"op": "add_fk", "v": 1, "table": "fo_child", "column": "parent_id",
         "fk": {"to": "fo_parent", "on": "id", "name": "fo_child_parent_fk"}});
@@ -2438,7 +2438,7 @@ async fn an_fk_over_orphan_rows_is_refused(b: B) {
         assert!(msg.contains("set `parent_id` to NULL"), "{msg}");
     }
     assert_eq!(count(pool, "SELECT COUNT(*) FROM fo_child").await, 2);
-    raw_execute_pool(pool, "DELETE FROM fo_child WHERE id = 2", Vec::new())
+    raw_execute_pool("DELETE FROM fo_child WHERE id = 2", Vec::new(), pool)
         .await
         .unwrap();
     migrate(pool, &dir, &opts()).await.unwrap();
@@ -2457,7 +2457,7 @@ async fn a_hand_made_table_names_adopt_table(b: B) {
     } else {
         "CREATE TABLE hm_card (id BIGINT PRIMARY KEY, code VARCHAR(50) NOT NULL)"
     };
-    raw_execute_pool(pool, ddl, Vec::new()).await.unwrap();
+    raw_execute_pool(ddl, Vec::new(), pool).await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     let table = |nullable: bool| {
@@ -2497,9 +2497,9 @@ async fn drift_sees_a_constraint_kind(b: B) {
     let (_root, dir) = author_only();
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "CREATE UNIQUE INDEX rv_author_name_key ON rv_author (name)",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -2530,18 +2530,18 @@ async fn drift_sees_an_fk_on_update(b: B) {
     let (_root, dir) = author_only();
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "CREATE TABLE ou_book (id BIGINT NOT NULL PRIMARY KEY, author_id BIGINT, \
          CONSTRAINT ou_book_author_id_fkey FOREIGN KEY (author_id) REFERENCES rv_author (id) \
          ON UPDATE CASCADE)",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
     raw_execute_pool(
-        pool,
         "CREATE INDEX ou_book_author_id_idx ON ou_book (author_id)",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -2690,9 +2690,9 @@ async fn a_dropped_run_frees_the_lock(b: B) {
     let mut hconn = holder.acquire().await.unwrap();
     let mut htx = hconn.begin().await.unwrap();
     crate::sql::raw_execute_tx(
-        &mut htx,
         "UPDATE rd_user SET name = 'held' WHERE id = 1",
         Vec::new(),
+        &mut htx,
     )
     .await
     .unwrap();
@@ -2891,9 +2891,9 @@ async fn st_project(pool: &Pool, ops: Value) -> (tempfile::TempDir, PathBuf) {
     migrate(pool, &dir, &opts()).await.unwrap();
     for n in ["a", "b"] {
         raw_execute_pool(
-            pool,
             &format!("INSERT INTO st_user (name) VALUES ('{n}')"),
             Vec::new(),
+            pool,
         )
         .await
         .unwrap();
@@ -3132,9 +3132,9 @@ async fn the_testing_helper_runs_a_step(b: B) {
         .await
         .unwrap();
     raw_execute_pool(
-        t.pool(),
         "INSERT INTO st_user (name) VALUES ('a')",
         Vec::new(),
+        t.pool(),
     )
     .await
     .unwrap();
@@ -3179,9 +3179,9 @@ async fn the_testing_helper_after_a_squash_and_in_parallel(b: B) {
     for t in [a, b2] {
         let t = t.unwrap_or_else(|e| panic!("{b:?}: {e}"));
         raw_execute_pool(
-            t.pool(),
             "INSERT INTO st_user (name) VALUES ('a')",
             Vec::new(),
+            t.pool(),
         )
         .await
         .unwrap();
@@ -3483,12 +3483,12 @@ async fn ed_project(pool: &Pool, ids: &[i64]) -> (tempfile::TempDir, PathBuf) {
     for chunk in ids.chunks(500) {
         let values: Vec<String> = chunk.iter().map(|i| format!("({i}, 's{i}')")).collect();
         raw_execute_pool(
-            pool,
             &format!(
                 "INSERT INTO ed_user (id, street) VALUES {}",
                 values.join(", ")
             ),
             Vec::new(),
+            pool,
         )
         .await
         .unwrap();
@@ -3669,9 +3669,9 @@ async fn a_string_key_advances_by_collation(b: B) {
     put(&dir, "0001_cw", &vs("0001_cw", &[], json!([table])));
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "INSERT INTO cw_t (code) VALUES ('a'), ('B'), ('c'), ('D')",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -3830,15 +3830,15 @@ async fn hold_author(b: B, url: &str, ms: u64) -> tokio::task::JoinHandle<()> {
         let mut tx = conn.begin().await.unwrap();
         if b == B::Pg {
             crate::sql::raw_execute_tx(
-                &mut tx,
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
                 Vec::new(),
+                &mut tx,
             )
             .await
             .unwrap();
         }
         let _: Vec<(i64,)> =
-            crate::sql::raw_query_tx(&mut tx, "SELECT COUNT(*) FROM rv_author", Vec::new())
+            crate::sql::raw_query_tx("SELECT COUNT(*) FROM rv_author", Vec::new(), &mut tx)
                 .await
                 .unwrap();
         held_tx.send(()).unwrap();
@@ -3895,7 +3895,7 @@ async fn a_dead_ddl_session_is_reaped_with_the_migrate_roles_rights(b: B) {
         ],
     };
     for sql in setup {
-        raw_execute_pool(admin, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), admin).await.unwrap();
     }
     let pool_a = Pool::connect(&as_user(&db.url, &ra, "pw")).await.unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -3908,7 +3908,7 @@ async fn a_dead_ddl_session_is_reaped_with_the_migrate_roles_rights(b: B) {
     migrate(&pool_a, &dir, &opts()).await.unwrap();
     if b == B::Pg {
         // One owner for both login roles: either may build indexes.
-        raw_execute_pool(admin, &format!("REASSIGN OWNED BY {ra} TO {g}"), Vec::new())
+        raw_execute_pool(&format!("REASSIGN OWNED BY {ra} TO {g}"), Vec::new(), admin)
             .await
             .unwrap();
     }
@@ -3979,7 +3979,7 @@ async fn a_dead_ddl_session_is_reaped_with_the_migrate_roles_rights(b: B) {
         B::Pg => format!("GRANT pg_signal_backend, pg_read_all_stats TO {rb}"),
         _ => format!("GRANT CONNECTION_ADMIN, PROCESS ON *.* TO {rb}"),
     };
-    raw_execute_pool(admin, &grant_sql, Vec::new())
+    raw_execute_pool(&grant_sql, Vec::new(), admin)
         .await
         .unwrap();
     let pool_b = Pool::connect(&as_user(&db.url, &rb, "pw")).await.unwrap();
@@ -4001,7 +4001,7 @@ async fn a_dead_ddl_session_is_reaped_with_the_migrate_roles_rights(b: B) {
         _ => vec![format!("DROP USER {ra}, {rb}")],
     };
     for sql in cleanup {
-        raw_execute_pool(admin, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), admin).await.unwrap();
     }
 }
 
@@ -4063,7 +4063,7 @@ async fn any_other_partial_is_refused_and_the_ledger_untouched(b: B) {
     };
     migrate(pool, &dir, &crashing).await.expect_err("cut off");
     // Someone built the index on the wrong column.
-    raw_execute_pool(pool, "CREATE INDEX rv_raw_ix ON rv_author (id)", Vec::new())
+    raw_execute_pool("CREATE INDEX rv_raw_ix ON rv_author (id)", Vec::new(), pool)
         .await
         .unwrap();
     let before = ledger_row(pool, "0002_ix").await;
@@ -4108,7 +4108,7 @@ async fn a_waiter_exits_when_the_holders_heartbeat_is_stale(b: B) {
             "UPDATE {} SET state = 'running', heartbeat_at = {when} WHERE id = '0002_bio'",
             Ledger::default_names().table
         );
-        async move { raw_execute_pool(pool, &sql, Vec::new()).await.unwrap() }
+        async move { raw_execute_pool(&sql, Vec::new(), pool).await.unwrap() }
     };
     let waiting = Options {
         stale_after: Some(Duration::from_secs(60)),
@@ -4182,13 +4182,13 @@ async fn hung_sqlite_holder(b: B) {
     };
     migrate(pool, &dir, &crashing).await.expect_err("crashed");
     raw_execute_pool(
-        pool,
         &format!(
             "UPDATE {} SET state = 'running', heartbeat_at = '2000-01-01 00:00:00' \
              WHERE id = '0002_bio'",
             Ledger::default_names().table
         ),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -4268,7 +4268,7 @@ async fn a_killed_lock_backend_stops_the_run_by_fencing(b: B) {
         }
     };
     if b == B::Pg {
-        raw_execute_pool(&db.pool, lock_backend, Vec::new())
+        raw_execute_pool(lock_backend, Vec::new(), &db.pool)
             .await
             .unwrap();
     } else {
@@ -4276,7 +4276,7 @@ async fn a_killed_lock_backend_stops_the_run_by_fencing(b: B) {
             .await
             .unwrap();
         assert_eq!(ids.len(), 1, "{ids:?}");
-        raw_execute_pool(&db.pool, &format!("KILL {}", ids[0].0), Vec::new())
+        raw_execute_pool(&format!("KILL {}", ids[0].0), Vec::new(), &db.pool)
             .await
             .unwrap();
     }
@@ -4319,10 +4319,10 @@ async fn a_lost_lock_stops_its_holder(b: B) {
     }
     if b == B::Pg {
         raw_execute_pool(
-            &db.pool,
             "SELECT pg_terminate_backend(pid) FROM pg_locks \
              WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()",
             Vec::new(),
+            &db.pool,
         )
         .await
         .unwrap();
@@ -4344,7 +4344,7 @@ async fn a_lost_lock_stops_its_holder(b: B) {
             holder[0].1.parse::<u64>().unwrap() >= 86_400,
             "the lock session can idle out: {holder:?}"
         );
-        raw_execute_pool(&db.pool, &format!("KILL {}", holder[0].0), Vec::new())
+        raw_execute_pool(&format!("KILL {}", holder[0].0), Vec::new(), &db.pool)
             .await
             .unwrap();
     }
@@ -4443,7 +4443,7 @@ async fn pool_sessions(pool: &Pool, n: usize) -> Vec<String> {
     let mut out = Vec::new();
     for mut c in conns {
         let mut tx = c.begin().await.unwrap();
-        let r: Vec<(String,)> = crate::sql::raw_query_tx(&mut tx, sql, Vec::new())
+        let r: Vec<(String,)> = crate::sql::raw_query_tx(sql, Vec::new(), &mut tx)
             .await
             .unwrap();
         tx.rollback().await.unwrap();
@@ -4514,10 +4514,10 @@ async fn a_long_move_warns_w011(b: B) {
     let ids: Vec<i64> = (1..=30).collect();
     let (_root, dir) = ed_project(pool, &ids).await;
     match b {
-        B::Pg => raw_execute_pool(pool, "ANALYZE ed_user", Vec::new())
+        B::Pg => raw_execute_pool("ANALYZE ed_user", Vec::new(), pool)
             .await
             .unwrap(),
-        B::My => raw_execute_pool(pool, "ANALYZE TABLE ed_user", Vec::new())
+        B::My => raw_execute_pool("ANALYZE TABLE ed_user", Vec::new(), pool)
             .await
             .unwrap(),
         B::Lite => 0,
@@ -4529,9 +4529,9 @@ async fn a_long_move_warns_w011(b: B) {
     );
     if b == B::Pg {
         raw_execute_pool(
-            pool,
             "UPDATE pg_class SET reltuples = 2000000 WHERE relname = 'ed_user'",
             Vec::new(),
+            pool,
         )
         .await
         .unwrap();
@@ -4542,7 +4542,7 @@ async fn a_long_move_warns_w011(b: B) {
             found.iter().any(|f| f.msg.contains("MV2-W011")),
             "{found:#?}"
         );
-        raw_execute_pool(pool, "ANALYZE ed_user", Vec::new())
+        raw_execute_pool("ANALYZE ed_user", Vec::new(), pool)
             .await
             .unwrap();
     }
@@ -4706,7 +4706,6 @@ async fn a_recycled_thread_id_is_never_killed(b: B) {
             statement: statement.clone(),
         };
         raw_execute_pool(
-            pool,
             &format!(
                 "UPDATE {} SET session = ? WHERE id = '0002_ix'",
                 Ledger::default_names().table
@@ -4714,6 +4713,7 @@ async fn a_recycled_thread_id_is_never_killed(b: B) {
             vec![crate::core::SqlValue::String(
                 serde_json::to_string(&forged).unwrap(),
             )],
+            pool,
         )
         .await
         .unwrap();
@@ -4747,9 +4747,9 @@ async fn nulls_written_since_block_the_rollback(b: B) {
     );
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "INSERT INTO rv_nn (id, name) VALUES (1, 'a'), (2, NULL)",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -4773,7 +4773,7 @@ async fn nulls_written_since_block_the_rollback(b: B) {
         .await
         .unwrap();
     assert!(!kinds.iter().any(|k| k == "rolled_back"), "{kinds:?}");
-    raw_execute_pool(pool, "UPDATE rv_nn SET name = 'b' WHERE id = 2", Vec::new())
+    raw_execute_pool("UPDATE rv_nn SET name = 'b' WHERE id = 2", Vec::new(), pool)
         .await
         .unwrap();
     assert_eq!(
@@ -4956,9 +4956,9 @@ async fn undo_restores_once(b: B, crash: Option<Crash>) {
     put(&dir, "0001_ud", &vs("0001_ud", &[], json!([create])));
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "INSERT INTO ud_t (id, tag) VALUES (1, 'a'), (2, 'a'), (3, 'a'), (4, 'a')",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -4993,16 +4993,16 @@ async fn undo_restores_once(b: B, crash: Option<Crash>) {
     );
     // Since then: a user edits row 2, the app creates row 200.
     raw_execute_pool(
-        pool,
         "UPDATE ud_t SET tag = 'user' WHERE id = 2",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
     raw_execute_pool(
-        pool,
         "INSERT INTO ud_t (id, tag) VALUES (200, 'app')",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -5185,7 +5185,7 @@ async fn a_verified_restore_rolls_back_a_drop(b: B) {
             {"column": "b", "ty": "string", "max_length": 20, "nullable": true}]}});
         put(&dir, "0001_rr", &v2("0001_rr", &[], json!([create])));
         migrate(pool, &dir, &opts()).await.unwrap();
-        raw_execute_pool(pool, "INSERT INTO rr_t (id, a) VALUES (1, 'x')", Vec::new())
+        raw_execute_pool("INSERT INTO rr_t (id, a) VALUES (1, 'x')", Vec::new(), pool)
             .await
             .unwrap();
         let mut copy = json!({"op": "data_sql", "v": 1, "id": "keep_a_v1",
@@ -5306,9 +5306,9 @@ async fn an_archived_drop_rolls_back_with_its_data(b: B) {
     put(&dir, "0001_ar", &v2("0001_ar", &[], json!([create])));
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "INSERT INTO ar_t (id, code) VALUES (1, 'a'), (2, 'b')",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -5323,16 +5323,16 @@ async fn an_archived_drop_rolls_back_with_its_data(b: B) {
     if b == B::Pg {
         // The estimate says 100M rows: refused before any statement.
         raw_execute_pool(
-            pool,
             "UPDATE pg_class SET reltuples = 100000000 WHERE relname = 'ar_t'",
             Vec::new(),
+            pool,
         )
         .await
         .unwrap();
         let e = migrate(pool, &dir, &opts()).await.expect_err("too big");
         assert!(e.to_string().contains("--accept-archive-size"), "{e}");
         assert_eq!(columns(pool, "ar_t").await, ["id", "code"]);
-        raw_execute_pool(pool, "ANALYZE ar_t", Vec::new())
+        raw_execute_pool("ANALYZE ar_t", Vec::new(), pool)
             .await
             .unwrap();
     }
@@ -5360,7 +5360,7 @@ async fn an_archived_drop_rolls_back_with_its_data(b: B) {
     assert!(columns(pool, &archive).await.is_empty());
     // A row added after the drop has no archived value: a blocker.
     migrate(pool, &dir, &opts()).await.unwrap();
-    raw_execute_pool(pool, "INSERT INTO ar_t (id) VALUES (3)", Vec::new())
+    raw_execute_pool("INSERT INTO ar_t (id) VALUES (3)", Vec::new(), pool)
         .await
         .unwrap();
     let e = downgrade(pool, &dir, 1, &opts())
@@ -5497,7 +5497,6 @@ async fn a_restart_or_accepted_failover_is_not_reaped(b: B) {
             statement,
         };
         raw_execute_pool(
-            pool,
             &format!(
                 "UPDATE {} SET session = ? WHERE id = '0002_ix'",
                 Ledger::default_names().table
@@ -5505,6 +5504,7 @@ async fn a_restart_or_accepted_failover_is_not_reaped(b: B) {
             vec![crate::core::SqlValue::String(
                 serde_json::to_string(&forged).unwrap(),
             )],
+            pool,
         )
         .await
         .unwrap();
@@ -5632,9 +5632,9 @@ async fn a_held_lock_is_retried(b: B) {
         let mut hconn = hp.acquire().await.unwrap();
         let mut htx = hconn.begin().await.unwrap();
         crate::sql::raw_execute_tx(
-            &mut htx,
             "UPDATE ed_user SET street = 'held' WHERE id = 3",
             Vec::new(),
+            &mut htx,
         )
         .await
         .unwrap();
@@ -5850,13 +5850,13 @@ async fn a_boot_waiter_waits_while_a_dead_row_is_taken_over(b: B) {
     let (root, dir) = author_only();
     crashed_bio(pool, &dir).await;
     raw_execute_pool(
-        pool,
         &format!(
             "UPDATE {} SET state = 'running', heartbeat_at = '2000-01-01 00:00:00' \
              WHERE id = '0002_bio'",
             Ledger::default_names().table
         ),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -5972,7 +5972,7 @@ async fn a_rebuild_keeps_triggers_and_views(b: B) {
         "CREATE TRIGGER rv_author_log AFTER INSERT ON rv_author \
          BEGIN INSERT INTO rv_log (name) VALUES (new.name); END",
     ] {
-        raw_execute_pool(pool, sql, Vec::new()).await.unwrap();
+        raw_execute_pool(sql, Vec::new(), pool).await.unwrap();
     }
     let check = |id: &str, parent: &str, name: &str, expr: &str| {
         v2(
@@ -5994,9 +5994,9 @@ async fn a_rebuild_keeps_triggers_and_views(b: B) {
         "the rebuild dropped the trigger"
     );
     raw_execute_pool(
-        pool,
         "CREATE VIEW rv_names AS SELECT name FROM rv_author",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -6014,9 +6014,9 @@ async fn a_rebuild_keeps_triggers_and_views(b: B) {
         .await
         .unwrap_or_else(|e| panic!("a view naming the table: {e}"));
     raw_execute_pool(
-        pool,
         "INSERT INTO rv_author (id, name) VALUES (1, 'a')",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -6146,9 +6146,9 @@ async fn a_column_archived_twice_gets_two_archives(b: B) {
     put(&dir, "0001_t", &v2("0001_t", &[], json!([create])));
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "INSERT INTO a2_t (id, code) VALUES (1, 'old')",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -6164,9 +6164,9 @@ async fn a_column_archived_twice_gets_two_archives(b: B) {
     );
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "UPDATE a2_t SET code = 'new' WHERE id = 1",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -6204,9 +6204,9 @@ async fn the_sqlite_sweep_runs_before_the_first_data_unit() {
     put(&dir, "0001_ev", &v2("0001_ev", &[], json!([ev])));
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "INSERT INTO sw_ev (id, at) VALUES (1, '2024-01-01 10:00:00')",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -6733,7 +6733,7 @@ async fn portable_defaults_render_per_backend(b: B) {
     let state = super::super::load::replay(&p).unwrap().states[&Target::Tenant].clone();
     let diff = super::super::probe::drift(pool, &state).await.unwrap();
     assert!(diff.is_empty(), "{b:?}: {diff:?}");
-    raw_execute_pool(pool, "INSERT INTO pd_t (id) VALUES (1)", Vec::new())
+    raw_execute_pool("INSERT INTO pd_t (id) VALUES (1)", Vec::new(), pool)
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     let n: Vec<(i64,)> = crate::sql::raw_query_pool(
@@ -6959,9 +6959,9 @@ async fn v1_repair_of_old_fks(b: B, pool: &Pool, root: &Path, fks: &[(String, St
     let before = fk_identities(pool, fks).await;
     let ledger = crate::migrate::runner::SYSTEM_LEDGER_TABLE;
     raw_execute_pool(
-        pool,
         &format!("DELETE FROM {ledger} WHERE name = '{}'", repair.name),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -7131,9 +7131,9 @@ async fn adopt_column_verifies_adds_or_refuses(b: B) {
     );
     migrate(&late.pool, &base_only, &opts()).await.unwrap();
     raw_execute_pool(
-        &late.pool,
         "ALTER TABLE ac_t ADD COLUMN email VARCHAR(254) NOT NULL DEFAULT ''",
         Vec::new(),
+        &late.pool,
     )
     .await
     .unwrap();
@@ -7244,9 +7244,9 @@ async fn adopt_column_indexes_verify_or_create(b: B) {
     put(&base_only, "0001_base", &v2("0001_base", &[], base.clone()));
     migrate(&late.pool, &base_only, &opts()).await.unwrap();
     raw_execute_pool(
-        &late.pool,
         "CREATE INDEX ai_t_ab ON ai_t (a, b)",
         Vec::new(),
+        &late.pool,
     )
     .await
     .unwrap();
@@ -7504,7 +7504,7 @@ async fn a_replaced_mysql_fk_holds_writes_off() {
              CONSTRAINT rl_c_p_id_fkey FOREIGN KEY (p_id) REFERENCES rl_p (id))",
             "INSERT INTO rl_p VALUES (1)",
         ] {
-            raw_execute_pool(pool, sql, Vec::new()).await.unwrap();
+            raw_execute_pool(sql, Vec::new(), pool).await.unwrap();
         }
         #[allow(irrefutable_let_patterns)] // One variant in MySQL-only builds.
         let crate::sql::Pool::Mysql(my) = pool
@@ -7538,9 +7538,9 @@ async fn a_replaced_mysql_fk_holds_writes_off() {
             .unwrap();
         checks_and_locks_back(&mut conn).await;
         let orphan = raw_execute_pool(
-            pool,
             "INSERT INTO rl_c (id, p_id) VALUES (8, 98)",
             Vec::new(),
+            pool,
         )
         .await;
         assert!(orphan.is_err(), "the FK is enforced again");
@@ -7631,7 +7631,7 @@ async fn a_squash_marker_rolls_back_what_follows(b: B) {
     assert_eq!(e.code(), Some(Code::Behind), "{e}");
     assert!(e.to_string().contains("last release of your app"), "{e}");
     assert_eq!(drift_of(&mid.pool).await, Some(Vec::new()), "{b:?}");
-    raw_execute_pool(&mid.pool, "ALTER TABLE sq_t3 DROP COLUMN c9", Vec::new())
+    raw_execute_pool("ALTER TABLE sq_t3 DROP COLUMN c9", Vec::new(), &mid.pool)
         .await
         .unwrap();
     assert!(
@@ -7690,9 +7690,9 @@ async fn rollback_preflight_sees_narrowing_and_partial_uniques(b: B) {
     );
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         "INSERT INTO pf_t (id, n, code) VALUES (1, 5000000000, 'a'), (2, 1, 'b'), (3, 2, 'b')",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -7952,15 +7952,15 @@ async fn a_composite_fk_applies_and_rolls_back(b: B) {
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
     raw_execute_pool(
-        pool,
         "INSERT INTO cf_child (id, pa, pb) VALUES (1, 7, 7)",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
     let e = downgrade(pool, &dir, 1, &opts()).await.unwrap_err();
     assert!(e.to_string().contains("point nowhere"), "{b:?}: {e}");
-    raw_execute_pool(pool, "DELETE FROM cf_child", Vec::new())
+    raw_execute_pool("DELETE FROM cf_child", Vec::new(), pool)
         .await
         .unwrap();
     downgrade(pool, &dir, 1, &opts()).await.unwrap();
@@ -8123,9 +8123,9 @@ async fn rollback_preflight_follows_renames_and_data_steps(b: B) {
     migrate(pool, &dir, &opts()).await.unwrap();
     let long = "x".repeat(120);
     raw_execute_pool(
-        pool,
         &format!("INSERT INTO pr_t (id, title) VALUES (1, '{long}')"),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -8136,7 +8136,7 @@ async fn rollback_preflight_follows_renames_and_data_steps(b: B) {
         assert!(e.to_string().contains("narrows back to 50"), "{e}");
     }
     assert_eq!(columns(pool, "pr_t").await, ["id", "title"], "nothing ran");
-    raw_execute_pool(pool, "DELETE FROM pr_t", Vec::new())
+    raw_execute_pool("DELETE FROM pr_t", Vec::new(), pool)
         .await
         .unwrap();
     downgrade(pool, &dir, 2, &opts()).await.unwrap();
@@ -8157,16 +8157,16 @@ async fn rollback_preflight_follows_renames_and_data_steps(b: B) {
     std::fs::remove_file(dir.join("0003_ren.json")).unwrap();
     migrate(pool, &dir, &opts()).await.unwrap();
     raw_execute_pool(
-        pool,
         &format!("INSERT INTO pr_d (id, code) VALUES (1, '{long}')"),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
     let e = downgrade(pool, &dir, 1, &opts()).await.unwrap_err();
     assert_eq!(e.code(), Some(Code::Blocked), "{b:?}: {e}");
     assert!(e.to_string().contains("narrows back to 50"), "{e}");
-    raw_execute_pool(pool, "UPDATE pr_d SET code = 'short'", Vec::new())
+    raw_execute_pool("UPDATE pr_d SET code = 'short'", Vec::new(), pool)
         .await
         .unwrap();
     downgrade(pool, &dir, 1, &opts())
@@ -8215,9 +8215,9 @@ async fn a_case_insensitive_rollback_probes_folded_duplicates(b: B) {
         return;
     }
     raw_execute_pool(
-        pool,
         "INSERT INTO ci_users (id, email) VALUES (1, 'A@x'), (2, 'a@x')",
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -8225,7 +8225,7 @@ async fn a_case_insensitive_rollback_probes_folded_duplicates(b: B) {
     assert_eq!(e.code(), Some(Code::Blocked), "{b:?}: {e}");
     assert!(e.to_string().contains("ci_users_email_key"), "{e}");
     assert_eq!(rows(pool).await.len(), 2, "nothing ran");
-    raw_execute_pool(pool, "DELETE FROM ci_users WHERE id = 2", Vec::new())
+    raw_execute_pool("DELETE FROM ci_users WHERE id = 2", Vec::new(), pool)
         .await
         .unwrap();
     downgrade(pool, &dir, 1, &opts())
@@ -8423,9 +8423,9 @@ async fn a_squash_over_an_existing_table_is_refused_before_any_write(b: B) {
     );
     super::super::squash::squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap();
     raw_execute_pool(
-        &db.pool,
         "CREATE TABLE su_b (id BIGINT PRIMARY KEY)",
         Vec::new(),
+        &db.pool,
     )
     .await
     .unwrap();
@@ -8446,17 +8446,17 @@ async fn a_sqlite_schema_unit_holds_the_write_lock_from_begin() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite:{}?mode=rwc", dir.path().join("lock.db").display());
     let pool = Pool::connect(&url).await.unwrap();
-    raw_execute_pool(&pool, "CREATE TABLE beat (n INTEGER)", Vec::new())
+    raw_execute_pool("CREATE TABLE beat (n INTEGER)", Vec::new(), &pool)
         .await
         .unwrap();
     let mut conn = pool.acquire().await.unwrap();
     let mut tx = super::schema_tx(&mut conn).await.unwrap();
     let writer = tokio::spawn({
         let pool = pool.clone();
-        async move { raw_execute_pool(&pool, "INSERT INTO beat VALUES (1)", Vec::new()).await }
+        async move { raw_execute_pool("INSERT INTO beat VALUES (1)", Vec::new(), &pool).await }
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
-    raw_execute_tx(&mut tx, "CREATE TABLE made (n INTEGER)", Vec::new())
+    raw_execute_tx("CREATE TABLE made (n INTEGER)", Vec::new(), &mut tx)
         .await
         .expect("the schema unit lost its write to a concurrent writer");
     tx.commit().await.unwrap();

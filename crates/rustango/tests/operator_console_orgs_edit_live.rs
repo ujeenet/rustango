@@ -80,7 +80,7 @@ async fn boot() -> Option<(axum::Router, String, sqlx::PgPool, String)> {
     // Seed an operator. Pre-hashed password = "letmein".
     let username = unique("op");
     let password = "letmein".to_owned();
-    let hash = rustango::tenancy::password::hash(&password).unwrap();
+    let hash = rustango::auth::passwords::hash(&password).unwrap();
     let mut op = rustango::tenancy::Operator::new(username.clone(), hash);
     op.created_at = now();
     op.insert(&pool.clone().into()).await.unwrap();

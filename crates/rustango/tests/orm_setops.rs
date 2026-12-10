@@ -41,7 +41,7 @@ mod scenarios {
             "INSERT INTO d6set_item (id, name, rnk, grp) VALUES (4, 'b1', 4, 'b')",
             "INSERT INTO d6set_item (id, name, rnk, grp) VALUES (5, 'b2', 5, 'b')",
         ] {
-            raw_execute_pool(pool, sql, vec![]).await.expect("seed");
+            raw_execute_pool(sql, vec![], pool).await.expect("seed");
         }
     }
 

@@ -167,7 +167,7 @@ async fn purge_deletes_the_tenants_media_objects() {
                 .where_(Org::slug.eq(slug))
                 .compile_delete()
                 .unwrap();
-            rustango::sql::delete_pool(&reg, &row).await.unwrap();
+            rustango::sql::delete_pool(&row, &reg).await.unwrap();
         }
     };
     let with_storage = || TenantPoolsConfig::default().with_media_storage(Some(storage.clone()));
@@ -301,7 +301,7 @@ async fn mysql_purge_sees_through_a_host_alias() {
                 .where_(Org::slug.eq(slug))
                 .compile_delete()
                 .unwrap();
-            rustango::sql::delete_pool(&pool, &row).await.unwrap();
+            rustango::sql::delete_pool(&row, &pool).await.unwrap();
         }
     };
     let exists = |db: String| {
@@ -362,7 +362,7 @@ async fn mysql_purge_sees_through_a_host_alias() {
         .where_(rustango::media::Media::storage_key.is_in(reg_keys))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&pool, &mine).await.unwrap();
+    rustango::sql::delete_pool(&mine, &pool).await.unwrap();
     for db in [&shared, &own] {
         rustango::testkit::sql::query(&format!("DROP DATABASE IF EXISTS `{db}`"))
             .execute(my)
@@ -386,7 +386,7 @@ async fn sqlite_purge_deletes_a_brought_file() {
     let file = dir.path().join("brought.db");
     let url = format!("sqlite://{}?mode=rwc", file.display());
     let tenant = Pool::connect(&url).await.unwrap();
-    rustango::sql::raw_execute_pool(&tenant, "CREATE TABLE t (id INTEGER)", Vec::new())
+    rustango::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), &tenant)
         .await
         .unwrap();
     tenant.close().await;
@@ -414,7 +414,7 @@ async fn sqlite_purge_deletes_a_brought_file() {
         .where_(Org::slug.eq(b))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&pool, &row).await.unwrap();
+    rustango::sql::delete_pool(&row, &pool).await.unwrap();
 
     let report = purge_on(&pool, &a).await.expect("purge");
     assert!(report.database_dropped.is_some(), "{:?}", report.notes);
@@ -540,7 +540,7 @@ async fn schema_purge_deletes_only_the_tenant_schemas_media() {
         .where_(rustango::media::Media::storage_key.is_in(public_keys))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&pool, &mine).await.unwrap();
+    rustango::sql::delete_pool(&mine, &pool).await.unwrap();
 }
 
 /// #2569 — database mode on Postgres deletes the tenant database's media.
@@ -819,9 +819,9 @@ async fn database_purge_sees_a_tenant_stored_under_a_backend_alias() {
     let b_id = *b.id.get().unwrap();
     // The ORM writes only stored names: an older row, behind it.
     rustango::sql::raw_execute_pool(
-        &pool,
         "UPDATE rustango_orgs SET backend_kind = 'pg' WHERE id = $1",
         vec![b_id.into()],
+        &pool,
     )
     .await
     .unwrap();
@@ -844,7 +844,7 @@ async fn database_purge_sees_a_tenant_stored_under_a_backend_alias() {
         .where_(Org::id.eq(b_id))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&pool, &others).await.unwrap();
+    rustango::sql::delete_pool(&others, &pool).await.unwrap();
     purge_on(&pool, &a.slug)
         .await
         .expect("purge once it is alone");

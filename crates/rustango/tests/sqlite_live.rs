@@ -55,11 +55,11 @@ async fn fresh_pool() -> Pool {
     let dialect = pool.dialect();
     assert_eq!(dialect.kind(), rustango::sql::DialectKind::Sqlite);
     let create = ddl::create_table_sql_with_dialect(dialect, LiveUser::SCHEMA);
-    rustango::sql::raw_execute_pool(&pool, &create, vec![])
+    rustango::sql::raw_execute_pool(&create, vec![], &pool)
         .await
         .expect("CREATE TABLE");
     for sql in ddl::create_constraints_sql_with_dialect(dialect, LiveUser::SCHEMA) {
-        rustango::sql::raw_execute_pool(&pool, &sql, vec![])
+        rustango::sql::raw_execute_pool(&sql, vec![], &pool)
             .await
             .expect("CREATE constraint");
     }

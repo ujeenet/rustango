@@ -270,7 +270,7 @@ async fn boot_with(permissions: bool) -> Env {
     .router();
     let mut op = Operator::new(
         "op",
-        rustango::tenancy::password::hash("op-pass-123").unwrap(),
+        rustango::auth::passwords::hash("op-pass-123").unwrap(),
     );
     op.insert(&registry).await.unwrap();
 
@@ -403,7 +403,7 @@ async fn set_policy(pool: &Pool, slug: &str, column: &'static str, value: &str) 
         .filter("slug", slug.to_owned())
         .update()
         .set(column, value.to_owned())
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
 }
@@ -415,14 +415,14 @@ async fn set_number(pool: &Pool, slug: &str, column: &'static str, value: i64) {
         .filter("slug", slug.to_owned())
         .update()
         .set(column, value)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
 }
 
 /// The rules of the `sso_refused` audit rows for `provider:subject`.
 async fn refused_rules(pool: &Pool, provider: &str, subject: &str) -> Vec<String> {
-    rustango::orm::audit::fetch_for_entity_pool(
+    rustango::orm::audit::fetch_for_entity(
         pool,
         "rustango_sso_links",
         &format!("{provider}:{subject}"),
@@ -883,17 +883,17 @@ async fn a_failing_user_read_keeps_the_link() {
     // Test-only DDL: the user table goes away, like a broken read.
     let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
     raw_execute_pool(
-        env.pool(),
         &rename("rustango_users", "users_away"),
         Vec::new(),
+        env.pool(),
     )
     .await
     .unwrap();
     assert!(env.sso("corp", "sub-ann", "ann@example.com").await.is_err());
     raw_execute_pool(
-        env.pool(),
         &rename("users_away", "rustango_users"),
         Vec::new(),
+        env.pool(),
     )
     .await
     .unwrap();
@@ -1586,10 +1586,10 @@ async fn a_failed_link_insert_leaves_no_member_behind() {
     let env = boot().await;
     // Test-only DDL: make every link insert fail.
     rustango::sql::raw_execute_pool(
-        env.pool(),
         "CREATE TRIGGER no_links BEFORE INSERT ON rustango_sso_links \
          BEGIN SELECT RAISE(ABORT, 'no links'); END",
         Vec::new(),
+        env.pool(),
     )
     .await
     .unwrap();
@@ -1676,7 +1676,7 @@ async fn real_tenant_migrations_create_the_link_table() {
 async fn idp_tenant_pinning_trusts_only_a_verified_id_token() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     let ann = env.user("ann", "ann@example.com", false).await;
@@ -1716,7 +1716,7 @@ async fn tenant_domain_rule_refuses_a_linked_user() {
     use rustango::auth::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(env.pool())
@@ -1773,7 +1773,7 @@ async fn member_domain_rule_refuses_before_provisioning() {
     use rustango::tenancy::{MemberAuthConfig, MEMBER_COOKIE};
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     env.tenant_provider("corp", false).await;
@@ -1847,7 +1847,7 @@ async fn tenant_console_signs_up_an_invitee_only() {
     use rustango::auth::sso::policy::SsoInvite;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     env.tenant_provider("corp", false).await;
@@ -2340,7 +2340,7 @@ async fn a_bare_admin_password_next_survives_the_totp_prompt() {
     assert!(!signed_in(&prompt));
     let html = body_of(prompt).await;
     assert!(html.contains(r#"name="next" value="/cms-admin""#), "{html}");
-    let code = rustango::auth::totp::generate(&device, 30, 6);
+    let code = rustango::auth::totp::generate(&device, Default::default());
     let done = bare_password_login(&app, &format!("&next=%2Fcms-admin&totp_code={code}")).await;
     assert!(signed_in(&done), "{}", location(&done));
     assert_eq!(location(&done), "/cms-admin");
@@ -2380,7 +2380,7 @@ async fn a_bare_admin_sso_next_survives_the_totp_step() {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(format!(
                 "_csrf=t&totp_code={}",
-                rustango::auth::totp::generate(&device, 30, 6)
+                rustango::auth::totp::generate(&device, Default::default())
             )))
             .unwrap(),
     )
@@ -2451,7 +2451,7 @@ async fn a_bare_admin_sso_login_owes_the_totp_code() {
         !signed_in(&submit(String::new(), "rustango_admin_sso_totp=forged.x".into()).await),
         "forged pending cookie"
     );
-    let code = rustango::auth::totp::generate(&device, 30, 6);
+    let code = rustango::auth::totp::generate(&device, Default::default());
     let done = submit(code, pending).await;
     assert!(signed_in(&done), "right code signs in");
     // The provider's lifetime survives the code step.
@@ -2927,17 +2927,17 @@ async fn upgrading_adds_the_framework_column_once() {
     .unwrap();
     // Test-only DDL: the old table had no such column.
     rustango::sql::raw_execute_pool(
-        &pool,
         "ALTER TABLE rustango_sso_providers DROP COLUMN allow_email_link",
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();
     // The strip above also took the tenant override's column of that name.
     rustango::sql::raw_execute_pool(
-        &pool,
         "ALTER TABLE rustango_sso_shared_overrides DROP COLUMN allow_email_link",
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();
@@ -3015,7 +3015,7 @@ async fn admin_written_links_get_the_key_and_stay_unique() {
 
 /// Audit sources recorded on the registry for `(table, pk)`.
 async fn audit_sources(env: &Env, table: &str, pk: &str) -> Vec<String> {
-    rustango::orm::audit::fetch_for_entity_pool(&env._pools.registry_pool(), table, pk)
+    rustango::orm::audit::fetch_for_entity(&env._pools.registry_pool(), table, pk)
         .await
         .unwrap()
         .into_iter()
@@ -3148,7 +3148,7 @@ impl Env {
     async fn password_user(&self, name: &str, superuser: bool) -> i64 {
         let mut u = rustango::testkit::user();
         u.username = name.into();
-        u.password_hash = rustango::tenancy::password::hash("pw-123456789").unwrap();
+        u.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
         u.email = Some(format!("{name}@example.com"));
         u.is_superuser = superuser;
         u.insert(self.pool()).await.unwrap();
@@ -3250,7 +3250,7 @@ async fn a_disabled_tenant_provider_never_falls_through_to_the_shared_one() {
         .filter("slug", "corp")
         .update()
         .set("enabled", false)
-        .execute_pool(env.pool())
+        .execute(env.pool())
         .await
         .unwrap();
     // Refused at the start: never sent to the shared provider's IdP.
@@ -3269,7 +3269,7 @@ async fn a_disabled_tenant_provider_never_falls_through_to_the_shared_one() {
 async fn sso_refusals_are_throttled_apart_from_passwords() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     env.password_user("ann", false).await;
@@ -3589,7 +3589,7 @@ async fn bare_admin_password_login_honours_sso_only() {
             .filter("slug", "corp")
             .update()
             .set("sso_only", true)
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .unwrap();
     }
@@ -3763,7 +3763,7 @@ async fn sso_login_page_pieces_keep_the_prefix() {
 async fn a_flow_completes_once_and_needs_its_nonce() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     let ann = env.user("ann", "ann@example.com", false).await;
@@ -4117,7 +4117,7 @@ async fn a_shared_override_row_tightens_the_tenant_console() {
     use rustango::auth::sso::policy::SsoSharedOverride;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     let ann = env.user("ann", "ann@example.com", false).await;
@@ -4422,7 +4422,7 @@ async fn landing_rules_lead_the_bare_admin_through_totp() {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(format!(
                 "_csrf=t&totp_code={}",
-                rustango::auth::totp::generate(&device, 30, 6)
+                rustango::auth::totp::generate(&device, Default::default())
             )))
             .unwrap(),
     )

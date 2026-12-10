@@ -60,7 +60,7 @@ async fn setup(pool: &Pool) {
     drop_table(pool, "sw_vault").await;
     fresh_table::<SafeBox>(pool).await;
     fresh_table::<Vault>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
 }
@@ -217,7 +217,7 @@ async fn forms_seal(pool: &Pool) {
     assert_sealed(pool, id, "plain-form-2", None).await;
 
     let typed = ModelFormFor::<Vault>::parse(&data(b, "typed", "plain-typed")).expect("parse");
-    rustango::sql::insert_pool(pool, &typed.into_insert_query())
+    rustango::sql::insert_pool(&typed.into_insert_query(), pool)
         .await
         .expect("typed insert");
     let id = vault_id(pool, "typed").await;

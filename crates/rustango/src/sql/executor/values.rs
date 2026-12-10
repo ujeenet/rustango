@@ -115,8 +115,8 @@ fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
 /// # Errors
 /// SQL compilation or driver failure.
 pub async fn fetch_values_dict(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
     fetch_values_dict_on(pool, query).await
 }
@@ -147,8 +147,8 @@ async fn fetch_values_dict_on<'c, E: SqlExecutor<'c>>(
 /// # Errors
 /// SQL compilation or driver failure.
 pub async fn fetch_aggregate_dict(
-    pool: &Pool,
     query: &AggregateQuery,
+    pool: &Pool,
 ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
     fetch_aggregate_dict_on(pool, query).await
 }
@@ -175,8 +175,8 @@ pub(super) async fn fetch_aggregate_dict_on<'c, E: SqlExecutor<'c>>(
 /// # Errors
 /// SQL compilation or driver failure.
 pub async fn fetch_values_list(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
     fetch_values_list_on(pool, query).await
 }
@@ -706,8 +706,8 @@ where
 /// SQL compilation or driver failure, including a decode error when
 /// `U` does not match the column's type or a bare `U` meets NULL.
 pub async fn fetch_values_flat<U: FlatScalar>(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<U>, ExecError> {
     fetch_values_flat_on(pool, query).await
 }
@@ -773,8 +773,8 @@ async fn fetch_aggregate_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
 /// SQL compilation or driver failure, including a decode error when
 /// `K` or `V` does not match its column's type.
 pub async fn fetch_values_pairs<K, V>(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<(K, V)>, ExecError>
 where
     K: FlatScalar,
@@ -811,7 +811,7 @@ impl<T: crate::core::Model> crate::query::ValuesQuerySet<T> {
         pool: &Pool,
     ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
         let q = self.compile()?;
-        fetch_values_dict(pool, &q).await
+        fetch_values_dict(&q, pool).await
     }
 }
 
@@ -848,7 +848,7 @@ impl<T: crate::core::Model> crate::query::AggregateBuilder<T> {
         pool: &Pool,
     ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
         let q = self.compile()?;
-        fetch_aggregate_dict(pool, &q).await
+        fetch_aggregate_dict(&q, pool).await
     }
 
     /// [`Self::fetch`] on a [`SqlExecutor`]. See
@@ -880,7 +880,7 @@ impl<T: crate::core::Model> crate::query::ValuesListQuerySet<T> {
     /// As [`crate::query::ValuesQuerySet::fetch`].
     pub async fn fetch(self, pool: &Pool) -> Result<Vec<Vec<SqlValue>>, ExecError> {
         let q = self.compile()?;
-        fetch_values_list(pool, &q).await
+        fetch_values_list(&q, pool).await
     }
 
     /// [`Self::fetch`] on a [`SqlExecutor`].
@@ -968,7 +968,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
         V: FlatScalar,
     {
         let q = self.values_list(&[key_col, value_col]).compile()?;
-        fetch_values_pairs::<K, V>(pool, &q).await
+        fetch_values_pairs::<K, V>(&q, pool).await
     }
 
     /// Read one column from the first matching row, or `None` when
@@ -1163,7 +1163,7 @@ where
     /// ```
     ///
     /// # Errors
-    /// As [`UpdaterPool::execute_pool`](crate::sql::UpdaterPool::execute_pool),
+    /// As [`UpdaterPool::execute`](crate::sql::UpdaterPool::execute),
     /// plus [`ExecError::Query`] with `QueryError::UnknownField` when
     /// `col` is not a declared field on `T`.
     pub async fn increment(self, col: &str, by: i64, pool: &Pool) -> Result<u64, ExecError> {
@@ -1173,7 +1173,7 @@ where
                 col,
                 crate::sql::model_shortcuts::add_signed_expr(col_static, by),
             )
-            .execute_pool(pool)
+            .execute(pool)
             .await
     }
 
@@ -1204,7 +1204,7 @@ impl<T: crate::core::Model> crate::query::ValuesFlatQuerySet<T> {
         U: FlatScalar,
     {
         let q = self.compile()?;
-        fetch_values_flat::<U>(pool, &q).await
+        fetch_values_flat::<U>(&q, pool).await
     }
 
     /// Return the first row's cell, or `None` when nothing matches.

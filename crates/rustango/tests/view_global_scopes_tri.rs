@@ -114,7 +114,7 @@ fn retag_action() -> BulkActionFn {
                 .filter("id__in", SqlValue::List(pks.to_vec()))
                 .update()
                 .set("tag", "m")
-                .execute_pool(pool)
+                .execute(pool)
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string())

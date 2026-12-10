@@ -158,12 +158,12 @@ async fn emit_tables(pool: &Pool, models: &[&'static ModelSchema]) -> Result<(),
     }
     for model in models {
         for sql in ddl::column_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     for model in models {
         for sql in ddl::table_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     emit_indexes(pool, models, None).await

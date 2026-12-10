@@ -211,10 +211,12 @@ fn the_guards_job_is_actually_ungated() {
 
     // `continue-on-error` does not stop the job running, but it stops
     // it mattering — which is the same thing for a guard.
-    // The one exception: skip only when this exact tree already passed.
+    // Allowed: skip only when this exact tree already passed, and a step
+    // that runs only after a failure (it reports, it cannot hide one).
     let dedupe = [
         "needs: already_green",
         "if: needs.already_green.outputs.skip != 'true'",
+        "if: failure()",
     ];
     let gates: Vec<&str> = ["needs:", "if:", "continue-on-error:"]
         .into_iter()

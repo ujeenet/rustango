@@ -56,7 +56,7 @@ async fn assert_expr_equals(p: &Pool, e: Expr, expected: SqlValue) {
     // Use explain_pool as a cheap way to assert the planner accepts the SQL.
     // (We don't fetch rows here — the fetch path needs the demo's FromRow
     // and the explain path proves emission is valid.)
-    let plan = explain_pool(p, &q, ExplainOptions::default())
+    let plan = explain_pool(&q, ExplainOptions::default(), p)
         .await
         .expect("explain SHOULD parse");
     assert!(!plan.is_empty(), "expected non-empty plan");

@@ -100,7 +100,7 @@ pub(crate) fn emit_bulk_insert(cx: &ModelCtx) -> TokenStream2 {
                 )
                 .returning(::std::vec![ #( #returning_cols ),* ]);
                 let _returned =
-                    #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query).await?;
+                    #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor).await?;
                 if _returned.is_empty() {
                     return ::core::result::Result::Ok(());
                 }
@@ -205,7 +205,7 @@ pub(crate) fn emit_bulk_insert(cx: &ModelCtx) -> TokenStream2 {
                     _columns,
                     _all_rows,
                 );
-                #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query)
+                #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
                     .await
                     .map(drop)
             }
@@ -244,14 +244,14 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> TokenStream2 {
         ..
     } = *cx;
     let root = &cx.root;
-    // Tri-dialect `bulk_upsert_pool` — issue #267 / T1.5. Always emitted
+    // Tri-dialect `bulk_upsert` — issue #267 / T1.5. Always emitted
     // (no postgres-feature gate); routes through the existing
     // `bulk_insert_pool` + per-dialect conflict writer. Its columns come
     // from `__rustango_bulk_rows`, as `bulk_insert`'s do.
     // Audited models audit each written row; MySQL, with no RETURNING,
     // is refused there (#1747, #1795).
     let run_conflict_bulk_insert = match (audited_fields.is_some(), primary_key.is_some()) {
-        (false, _) => quote!(#root::__rt::sql::bulk_insert_pool(pool, &_query).await),
+        (false, _) => quote!(#root::__rt::sql::bulk_insert_pool(&_query, pool).await),
         (true, true) => quote! {
             #root::__rt::audit::bulk_insert_with_audit::<Self>(pool, &_query, |_r: &Self, _op| {
                 _r.__rustango_audit_entry(_op)
@@ -298,7 +298,7 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> TokenStream2 {
             /// # Errors
             /// Returns [`#root::sql::ExecError`] for validation,
             /// SQL-writing, or driver failures.
-            pub async fn bulk_upsert_pool(
+            pub async fn bulk_upsert(
                 rows: &[Self],
                 target: &[&'static str],
                 update_cols: &[&'static str],
@@ -311,11 +311,11 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> TokenStream2 {
                 #run_conflict_bulk_insert
             }
 
-            /// [`Self::bulk_upsert_pool`] on a [`#root::sql::SqlExecutor`]. An
+            /// [`Self::bulk_upsert`] on a [`#root::sql::SqlExecutor`]. An
             /// audited model is refused.
             ///
             /// # Errors
-            /// As [`Self::bulk_upsert_pool`].
+            /// As [`Self::bulk_upsert`].
             pub async fn bulk_upsert_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 rows: &[Self],
                 target: &[&'static str],
@@ -327,7 +327,7 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> TokenStream2 {
                     return ::core::result::Result::Ok(());
                 }
                 let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
-                #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query).await.map(drop)
+                #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor).await.map(drop)
             }
 
             #[doc(hidden)]
@@ -356,13 +356,13 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> TokenStream2 {
             /// Tri-dialect `bulk_create(ignore_conflicts=True)` — silently
             /// skip rows that would violate a unique constraint. Issue
             /// #267 / T1.5. Same per-dialect dispatch as
-            /// [`Self::bulk_upsert_pool`] but with `ON CONFLICT … DO
+            /// [`Self::bulk_upsert`] but with `ON CONFLICT … DO
             /// NOTHING` (Postgres / SQLite) / `ON DUPLICATE KEY UPDATE
             /// <pivot> = <pivot>` (MySQL no-op write).
             ///
             /// # Errors
-            /// As [`Self::bulk_upsert_pool`].
-            pub async fn bulk_insert_or_ignore_pool(
+            /// As [`Self::bulk_upsert`].
+            pub async fn bulk_insert_or_ignore(
                 rows: &[Self],
                 pool: &#root::__rt::sql::Pool,
             ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
@@ -373,11 +373,11 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> TokenStream2 {
                 #run_conflict_bulk_insert
             }
 
-            /// [`Self::bulk_insert_or_ignore_pool`] on a
+            /// [`Self::bulk_insert_or_ignore`] on a
             /// [`#root::sql::SqlExecutor`]. An audited model is refused.
             ///
             /// # Errors
-            /// As [`Self::bulk_insert_or_ignore_pool`].
+            /// As [`Self::bulk_insert_or_ignore`].
             pub async fn bulk_insert_or_ignore_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                 rows: &[Self],
                 _executor: _E,
@@ -387,7 +387,7 @@ pub(crate) fn emit_bulk_upsert(cx: &ModelCtx) -> TokenStream2 {
                     return ::core::result::Result::Ok(());
                 }
                 let _query = Self::__rustango_bulk_ignore_query(rows)?;
-                #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_executor, _query).await.map(drop)
+                #root::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor).await.map(drop)
             }
 
             #[doc(hidden)]
@@ -427,7 +427,7 @@ pub(crate) fn emit_bulk_update(cx: &ModelCtx) -> TokenStream2 {
         })
         .await)
     } else {
-        quote!(#root::__rt::sql::bulk_update_pool(pool, &_query).await)
+        quote!(#root::__rt::sql::bulk_update_pool(&_query, pool).await)
     };
     match &fields.primary_key {
         None => quote! {},

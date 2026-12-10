@@ -440,9 +440,9 @@ async fn zero_max_attempts_runs_once(pool: &Pool) {
     assert_eq!(rows[0].0, 1, "stored as one run");
     // A row queued before the fix still holds 0.
     rustango::sql::raw_execute_pool(
-        pool,
         "UPDATE rustango_jobs SET max_attempts = 0",
         Vec::new(),
+        pool,
     )
     .await
     .expect("old row");
@@ -565,7 +565,7 @@ async fn a_row_out_of_attempts_is_dead_lettered_not_run(pool: &Pool) {
     })
     .await
     .unwrap();
-    rustango::sql::raw_execute_pool(pool, "UPDATE rustango_jobs SET attempt = 1", Vec::new())
+    rustango::sql::raw_execute_pool("UPDATE rustango_jobs SET attempt = 1", Vec::new(), pool)
         .await
         .expect("spend the attempts");
     q.start().await;
@@ -598,9 +598,9 @@ async fn a_dispatch_after_a_write_commits_with_its_block(pool: &Pool) {
     rustango::sql::atomic(pool, move |tx| {
         Box::pin(async move {
             rustango::sql::raw_execute_tx(
-                &mut *tx.lock().await?,
                 "UPDATE rustango_jobs SET attempt = attempt",
                 Vec::new(),
+                &mut *tx.lock().await?,
             )
             .await?;
             q.dispatch(&Tick { token: tok }).await.expect("dispatch");
@@ -864,7 +864,7 @@ async fn a_dead_workers_row_is_reclaimed_while_running(pool: &Pool) {
         "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'dead:w0'",
         pool.dialect().placeholder(1)
     );
-    rustango::sql::raw_execute_pool(pool, &sql, vec![SqlValue::DateTime(chrono::Utc::now())])
+    rustango::sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(chrono::Utc::now())], pool)
         .await
         .expect("lock as a dead worker");
     q.start().await;
@@ -888,7 +888,7 @@ async fn a_dead_workers_row_is_reclaimed_at_boot(pool: &Pool) {
         pool.dialect().placeholder(1)
     );
     let two_hours_ago = chrono::Utc::now() - chrono::Duration::hours(2);
-    rustango::sql::raw_execute_pool(pool, &sql, vec![SqlValue::DateTime(two_hours_ago)])
+    rustango::sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(two_hours_ago)], pool)
         .await
         .expect("lock as a dead worker");
     q.start().await;
@@ -1160,7 +1160,7 @@ async fn a_lost_lease_fires_the_stop_signal(pool: &Pool) {
                 d.placeholder(1)
             );
             let name = SqlValue::String(UntilLeaseLost::NAME.to_owned());
-            rustango::sql::raw_execute_pool(pool, &sql, vec![name]).await
+            rustango::sql::raw_execute_pool(&sql, vec![name], pool).await
         }
         Err(_) => Ok(0),
     };
@@ -1241,7 +1241,7 @@ impl Job for WriteNote {
 async fn note_setup(pool: &Pool) {
     use rustango::orm::audit::{self, AuditLog};
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    audit::ensure_table_pool(pool).await.expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     AuditLog::delete_where("entity_table", "jobs1229_note", pool)
         .await
         .expect("clear audit rows");
@@ -1284,7 +1284,7 @@ async fn ran_as(pool: &Pool, tok: &str) -> (String, i32) {
             .expect("fetch");
         if let Some(note) = notes.first() {
             let pk = note.id.get().expect("pk").to_string();
-            let rows = rustango::orm::audit::fetch_for_entity_pool(pool, "jobs1229_note", &pk)
+            let rows = rustango::orm::audit::fetch_for_entity(pool, "jobs1229_note", &pk)
                 .await
                 .expect("audit rows");
             if let Some(e) = rows.first() {
@@ -1318,9 +1318,9 @@ async fn a_database_job_runs_as_its_enqueuer(pool: &Pool) {
 async fn an_older_table_gets_the_column_from_ensure_table(pool: &Pool) {
     note_setup(pool).await;
     rustango::sql::raw_execute_pool(
-        pool,
         "ALTER TABLE rustango_jobs DROP COLUMN context",
         Vec::new(),
+        pool,
     )
     .await
     .expect("drop the column");
@@ -1355,7 +1355,7 @@ async fn a_wrong_typed_context_column_runs_as_system(pool: &Pool) {
         "ALTER TABLE rustango_jobs DROP COLUMN context",
         "ALTER TABLE rustango_jobs ADD COLUMN context INTEGER",
     ] {
-        rustango::sql::raw_execute_tx(&mut tx, sql, Vec::new())
+        rustango::sql::raw_execute_tx(sql, Vec::new(), &mut tx)
             .await
             .expect(sql);
     }
@@ -1379,9 +1379,9 @@ async fn ensure_table_does_not_wait_behind_a_reader(pool: &Pool) {
     }
     let mut reader = rustango::sql::transaction_pool(pool).await.expect("tx");
     rustango::sql::raw_execute_tx(
-        &mut reader,
         "SELECT COUNT(*) FROM rustango_jobs",
         Vec::new(),
+        &mut reader,
     )
     .await
     .expect("read");
@@ -1510,7 +1510,7 @@ async fn an_older_table_gets_the_queue_index(pool: &Pool) {
     };
     let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
     for sql in [drop_idx, "ALTER TABLE rustango_jobs DROP COLUMN queue_name"] {
-        rustango::sql::raw_execute_tx(&mut tx, sql, Vec::new())
+        rustango::sql::raw_execute_tx(sql, Vec::new(), &mut tx)
             .await
             .expect(sql);
     }
@@ -1705,7 +1705,7 @@ async fn an_older_table_gets_the_unique_column(pool: &Pool) {
         "DROP INDEX rustango_jobs_unique_idx"
     };
     for sql in [drop_idx, "ALTER TABLE rustango_jobs DROP COLUMN unique_key"] {
-        rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+        rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
             .await
             .expect(sql);
     }

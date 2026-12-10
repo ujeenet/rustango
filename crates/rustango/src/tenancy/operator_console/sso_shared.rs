@@ -632,7 +632,7 @@ pub(super) async fn set_email_link(
         .filter("id", id)
         .update()
         .set("allow_email_link", allow)
-        .execute_pool(&state.registry)
+        .execute(&state.registry)
         .await
     {
         Ok(1) => {

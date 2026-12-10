@@ -177,7 +177,7 @@ async fn every_codename_is_required() {
             SqlValue::DateTime(chrono::Utc::now()),
         ],
     );
-    rustango::sql::insert_pool(&pool, &user).await.unwrap();
+    rustango::sql::insert_pool(&user, &pool).await.unwrap();
     let app = |pool: Pool| {
         ViewSet::for_model(Note::SCHEMA, &["id", "title"])
             .read_only()

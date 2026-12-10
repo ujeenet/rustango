@@ -46,22 +46,22 @@ fn build_app(pool: Pool) -> axum::Router {
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE qh_post (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             title    TEXT NOT NULL,
             archived INTEGER NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO qh_post (id, title, archived) VALUES \
          (1, 'Visible Post', 0), \
          (2, 'Archived Post', 1)",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed");

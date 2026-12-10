@@ -43,23 +43,23 @@ const STRONG: &str = "brand-new-strong-password-7!";
 async fn pool_with_user() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "prp_users" (
             "id"            INTEGER PRIMARY KEY AUTOINCREMENT,
             "username"      TEXT NOT NULL,
             "password_hash" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "prp_users" ("username", "password_hash") VALUES (?, ?)"#,
         vec![
             SqlValue::String("alice".into()),
             SqlValue::String("OLD-HASH".into()),
         ],
+        &pool,
     )
     .await
     .expect("seed user");

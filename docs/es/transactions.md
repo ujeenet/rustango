@@ -429,7 +429,7 @@ let set_100 = BulkUpdateQuery::new(
         .map(|id| vec![SqlValue::from(*id), SqlValue::from(100_i64)])
         .collect(),
 );
-bulk_update_on(&mut tx, &set_100).await?;
+bulk_update_on(&set_100, &mut tx).await?;
 increment_one_on::<Account, _>("id", SqlValue::from(ids[0]), "balance", 5, &mut tx).await?;
 tx.commit().await?; // or drop `tx` to roll it all back
 ```

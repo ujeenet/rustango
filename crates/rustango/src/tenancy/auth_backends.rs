@@ -440,8 +440,8 @@ crate::register_admin_superuser_fields!(ApiKey, Change, [user_id]);
 
 /// Create the API keys table if missing, on every backend.
 ///
-/// Picks the per-dialect DDL constant based on `pool.dialect().name()`
-/// and runs each statement separately (sqlx's simple-prepare rejects
+/// Renders the DDL from `ApiKey::SCHEMA` for the pool's dialect and runs
+/// each statement separately (sqlx's simple-prepare rejects
 /// multi-statement strings).
 ///
 /// # Errors
@@ -675,7 +675,7 @@ async fn upgrade_api_key(pool: &Pool, key: &ApiKey, mac: &str) {
         .where_(ApiKey::id.eq(id))
         .update()
         .set("key_hash", mac.to_owned())
-        .execute_pool(pool)
+        .execute(pool)
         .await
     {
         tracing::warn!(target: "rustango::tenancy::auth_backends", error = %e, key_id = id, "could not upgrade an argon2 API key");
@@ -743,15 +743,11 @@ pub(crate) async fn create_api_key_signed(
 ///
 /// [`SessionSecret`]: super::operator_console::SessionSecret
 ///
-/// v0.38 — `from_session_secret` + the verify/issue impls depend on
-/// `operator_console::session::sign` which is PG-gated until slice 5.
-/// The backend struct + `new()` stay unconditional so projects can
-/// still register it (sqlite/mysql apps would build the secret bytes
-/// themselves until then).
+/// [`JwtBackend::new`] works on every backend; `from_session_secret`
+/// needs the `postgres` feature.
 pub struct JwtBackend {
-    secret: Vec<u8>,
-    /// Same key, for the login-session `pwf` claim (#2247).
-    pwf_secret: crate::auth::signed_cookie::SessionSecret,
+    /// Signs tokens and the login-session `pwf` claim.
+    secret: crate::auth::signed_cookie::SessionSecret,
     /// Token lifetime in seconds for tokens issued via [`JwtBackend::issue`].
     pub ttl_secs: i64,
     /// Revocation list consulted on every authentication: the request's
@@ -760,24 +756,11 @@ pub struct JwtBackend {
 }
 
 impl JwtBackend {
-    /// Build a backend from raw key bytes.
-    ///
-    /// # Panics
-    /// If `secret` is shorter than 32 bytes (audit N5). HMAC accepts any
-    /// key length, but a short/empty key is guessable and would let
-    /// anyone forge tokens — fail closed rather than sign/verify with a
-    /// weak key. Matches the 32-byte floor on `auth_routes::build_jwt`.
+    /// Build a backend on a validated key: `SessionSecret::try_from(bytes)`
+    /// refuses one under 32 bytes, which would let anyone forge tokens.
     #[must_use]
-    pub fn new(secret: Vec<u8>) -> Self {
-        // No `secret.len()` in the message — same reason as
-        // `JwtLifecycle::new`: a panic message reaches logs and crash
-        // reports, and the length of a key is information about it.
-        assert!(
-            secret.len() >= 32,
-            "JwtBackend signing key is too short; need >= 32 bytes (a shorter key is forgeable)",
-        );
+    pub fn new(secret: crate::auth::signed_cookie::SessionSecret) -> Self {
         Self {
-            pwf_secret: crate::auth::signed_cookie::SessionSecret::from_bytes(secret.clone()),
             secret,
             ttl_secs: 3600,
             revocations: super::jwt_lifecycle::Revocations::registry(
@@ -809,7 +792,7 @@ impl JwtBackend {
     #[cfg(feature = "postgres")]
     #[must_use]
     pub fn from_session_secret(s: &super::operator_console::SessionSecret) -> Self {
-        Self::new(s.key().to_vec())
+        Self::new(s.clone())
     }
 
     /// Issue a signed JWT for `user_id` valid for `self.ttl_secs`, with no
@@ -878,7 +861,7 @@ impl JwtBackend {
         // Past the logout stamp, like the session claims below.
         payload["iat"] = crate::auth::signed_cookie::issued_at(user.sessions_revoked_at).into();
         if let Some(claims) = payload.as_object_mut() {
-            super::auth_routes::RefreshSession::for_user(&self.pwf_secret, user).write(claims);
+            super::auth_routes::RefreshSession::for_user(&self.secret, user).write(claims);
         }
         Ok(payload)
     }
@@ -890,8 +873,8 @@ impl JwtBackend {
     fn sign_payload(&self, payload: &serde_json::Value) -> String {
         let claims =
             crate::auth::jwt::Claims::from_map(payload.as_object().cloned().unwrap_or_default());
-        // The one HS256 codec; the key length is asserted in `new`.
-        crate::auth::jwt::encode(&claims, &self.secret).expect("JwtBackend key is >= 32 bytes")
+        // The one HS256 codec; `SessionSecret` holds >= 32 bytes.
+        crate::auth::jwt::encode(&claims, self.secret.key()).expect("JwtBackend key is >= 32 bytes")
     }
 
     /// Verify and return `(sub, jti, iat, login session)`: a three-segment HS256
@@ -911,7 +894,7 @@ impl JwtBackend {
         scope: super::jwt_lifecycle::UserTokenScope<'_>,
     ) -> Option<VerifiedClaims> {
         let payload = serde_json::Value::Object(
-            crate::auth::jwt::verify(token, &self.secret)
+            crate::auth::jwt::verify(token, self.secret.key())
                 .ok()?
                 .into_map(),
         );
@@ -1029,7 +1012,7 @@ impl AuthBackend for JwtBackend {
         let admitted = match session {
             Some(session) => {
                 let check = super::auth_routes::SessionCheck {
-                    pwf_secret: &self.pwf_secret,
+                    pwf_secret: &self.secret,
                     // Checked with the `jti` above.
                     families: None,
                     cap_secs: None,
@@ -1111,7 +1094,9 @@ mod tests {
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
         });
-        let backend = JwtBackend::new(key.clone());
+        let backend = JwtBackend::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            key.clone(),
+        ));
         let check = |token: String| {
             let (backend, pool, ctx) = (&backend, &pool, ctx.clone());
             async move {
@@ -1129,7 +1114,9 @@ mod tests {
         };
         assert_eq!(check(backend.issue(id)).await.ok(), Some(Some(id)));
 
-        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(key);
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(
+            crate::auth::signed_cookie::SessionSecret::from_bytes(key),
+        );
         lifecycle.bind_registry(&pool);
         let access = lifecycle.issue_pair(id).access;
         assert_eq!(check(access.clone()).await.ok(), Some(Some(id)));
@@ -1138,7 +1125,9 @@ mod tests {
             matches!(check(access).await, Err(AuthError::InvalidToken)),
             "revoked"
         );
-        let unbound = JwtBackend::new(vec![7u8; 32]);
+        let unbound = JwtBackend::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ));
         let token = unbound.issue(id);
         let (parts, ()) = axum::http::Request::builder()
             .header("authorization", format!("Bearer {token}"))
@@ -1528,7 +1517,10 @@ mod tests {
 
     /// A backend with its own store, as no tenant context binds one here.
     fn test_backend() -> JwtBackend {
-        JwtBackend::new(vec![7u8; 32]).with_jti_store(std::sync::Arc::new(
+        JwtBackend::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
+        .with_jti_store(std::sync::Arc::new(
             crate::auth::jti_store::InMemoryJtiStore::new(),
         ))
     }
@@ -1583,11 +1575,15 @@ mod tests {
         use std::sync::atomic::Ordering;
         let (pool, user) = jwt_user("jwt_one_revocation_lookup").await;
         let store = std::sync::Arc::new(CountingStore::default());
-        let backend = JwtBackend::new(vec![7u8; 32]).with_jti_store(store.clone());
-        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(vec![7u8; 32])
-            .with_jti_store(store.clone());
-        let session =
-            super::super::auth_routes::RefreshSession::for_user(&backend.pwf_secret, &user);
+        let backend = JwtBackend::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
+        .with_jti_store(store.clone());
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(
+            crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7u8; 32]),
+        )
+        .with_jti_store(store.clone());
+        let session = super::super::auth_routes::RefreshSession::for_user(&backend.secret, &user);
         let mut claims = serde_json::Map::new();
         session.write(&mut claims);
         let access = lifecycle.issue_access_claims(
@@ -1744,9 +1740,14 @@ mod tests {
     async fn a_lifecycle_token_ends_with_the_session() {
         let (pool, mut user) = jwt_user("jwt_lifecycle_ends_with_session").await;
         let store = std::sync::Arc::new(crate::auth::jti_store::InMemoryJtiStore::new());
-        let backend = JwtBackend::new(vec![7u8; 32]).with_jti_store(store.clone());
-        let lifecycle =
-            super::super::jwt_lifecycle::JwtLifecycle::new(vec![7u8; 32]).with_jti_store(store);
+        let backend = JwtBackend::new(crate::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
+        .with_jti_store(store.clone());
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(
+            crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7u8; 32]),
+        )
+        .with_jti_store(store);
         let access = lifecycle.issue_pair(*user.id.get().unwrap()).access;
         assert!(matches!(
             bearer(&backend, &access, None, &pool).await,
@@ -1759,6 +1760,59 @@ mod tests {
             user.save(&pool).await.unwrap();
             let r = bearer(&backend, &access, None, &pool).await;
             assert!(matches!(r, Err(AuthError::InvalidToken)), "{stamp}: {r:?}");
+        }
+    }
+
+    /// A refreshed lifecycle pair keeps its login's `iat`, so logout-all ends the chain.
+    #[tokio::test]
+    async fn a_refreshed_lifecycle_pair_ends_with_the_session() {
+        let (pool, mut user) = jwt_user("jwt_lifecycle_refresh_ends").await;
+        let key = || crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7u8; 32]);
+        let store = std::sync::Arc::new(crate::auth::jti_store::InMemoryJtiStore::new());
+        let backend = JwtBackend::new(key()).with_jti_store(store.clone());
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(key()).with_jti_store(store);
+        let uid = *user.id.get().unwrap();
+        let (first, second) = (lifecycle.issue_pair(uid), lifecycle.issue_pair(uid));
+        user.sessions_revoked_at = Some(chrono::Utc::now());
+        user.save(&pool).await.unwrap();
+        // Refreshed in a later second than the logout-all stamp.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let refreshed = lifecycle.refresh(&first.refresh).await.expect("refresh");
+        let replaced = lifecycle
+            .refresh_with(&second.refresh, serde_json::Map::new())
+            .await
+            .unwrap()
+            .expect("refresh_with");
+        for (name, pair) in [("refresh", refreshed), ("refresh_with", replaced)] {
+            let r = bearer(&backend, &pair.access, None, &pool).await;
+            assert!(matches!(r, Err(AuthError::InvalidToken)), "{name}: {r:?}");
+        }
+    }
+
+    /// A lifecycle pair for `user` minted in the second a logout-all stamped is accepted.
+    #[tokio::test]
+    async fn a_lifecycle_pair_right_after_logout_all_is_accepted() {
+        let (pool, mut user) = jwt_user("jwt_lifecycle_after_logout_all").await;
+        let cutoff =
+            crate::auth::signed_cookie::logout_cutoff_at(None, chrono::Utc::now().timestamp());
+        user.sessions_revoked_at = Some(cutoff);
+        user.save(&pool).await.unwrap();
+        let key = || crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7u8; 32]);
+        let store = std::sync::Arc::new(crate::auth::jti_store::InMemoryJtiStore::new());
+        let backend = JwtBackend::new(key()).with_jti_store(store.clone());
+        let lifecycle = super::super::jwt_lifecycle::JwtLifecycle::new(key()).with_jti_store(store);
+        let none = serde_json::Map::new;
+        for (pair, tenant) in [
+            (lifecycle.issue_pair_for_user(&user, none()).unwrap(), None),
+            (
+                lifecycle
+                    .issue_pair_for_tenant_user(&user, &acme(), none())
+                    .unwrap(),
+                Some("acme"),
+            ),
+        ] {
+            let r = bearer(&backend, &pair.access, tenant, &pool).await;
+            assert!(matches!(r, Ok(Some(_))), "{tenant:?}: {r:?}");
         }
     }
 

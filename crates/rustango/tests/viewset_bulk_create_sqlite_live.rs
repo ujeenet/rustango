@@ -29,13 +29,13 @@ pub struct Widget {
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE bulk_widget (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             label    TEXT NOT NULL,
             priority INTEGER NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
@@ -131,7 +131,7 @@ async fn bulk_entry_with_invalid_field_rejects_whole_bulk_atomically() {
     );
     // Atomic-validate — the first entry must NOT have been inserted.
     let count =
-        rustango::sql::raw_execute_pool(&pool, "SELECT COUNT(*) FROM bulk_widget", Vec::new())
+        rustango::sql::raw_execute_pool("SELECT COUNT(*) FROM bulk_widget", Vec::new(), &pool)
             .await;
     assert!(count.is_ok());
     let sp = pool.as_sqlite().expect("test gated to sqlite");
@@ -243,13 +243,13 @@ async fn fk_check_past_the_bind_cap_is_split() {
     rustango::testkit::matrix::fresh_table::<Book>(&pool).await;
     // Seed in one statement; the ORM path is not under test here.
     rustango::sql::raw_execute_pool(
-        &pool,
         &format!(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {N}) \
              INSERT INTO bulk_shelf (id, deleted_at) SELECT i, CASE WHEN i = {N} \
              THEN '2024-01-01T00:00:00Z' END FROM n"
         ),
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed shelves");

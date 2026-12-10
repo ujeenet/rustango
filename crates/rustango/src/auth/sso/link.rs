@@ -353,7 +353,7 @@ pub async fn linked_user(
             .filter("id", id)
             .update()
             .set("key_sha256", want.clone())
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .map_err(|e| format!("repair key_sha256 of link {id}: {e}"))?;
         link.key_sha256 = want;
@@ -447,7 +447,7 @@ pub(crate) async fn touch(pool: &Pool, link: &SsoLink) {
         .filter("id", id)
         .update()
         .set("last_used_at", chrono::Utc::now())
-        .execute_pool(pool)
+        .execute(pool)
         .await
     {
         tracing::warn!(target: "rustango::sso", link_id = id, "last_used_at not stamped: {e}");
@@ -461,7 +461,7 @@ pub(crate) async fn drop_link(pool: &Pool, link: &SsoLink) -> Result<(), String>
         .filter("id", id)
         .compile_delete()
         .map_err(|e| e.to_string())?;
-    crate::sql::delete_pool(pool, &query)
+    crate::sql::delete_pool(&query, pool)
         .await
         .map(|_| ())
         .map_err(|e| format!("delete link {id}: {e}"))
@@ -509,7 +509,7 @@ impl UserLinks {
             .where_(SsoLink::user_id.is_in(ids))
             .where_(SsoLink::provider_source.is_in(self.0.iter().map(|s| s.as_str().to_owned())))
             .compile_delete()?;
-        crate::sql::delete_tx(tx, &query).await
+        crate::sql::delete_tx(&query, tx).await
     }
 }
 

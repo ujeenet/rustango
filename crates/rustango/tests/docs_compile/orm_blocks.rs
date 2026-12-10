@@ -192,12 +192,12 @@ mod b_1c685ce0 {
 }
 
 // let mut tx = rustango::sql::transaction_pool(&pool).await?;
-mod b_0f8894c6 {
+mod b_91abefb6 {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             let mut tx = rustango::sql::transaction_pool(&pool).await?;
-            rustango::sql::raw_execute_tx(&mut tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![])
+            rustango::sql::raw_execute_tx("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![], &mut tx)
                 .await?;
 
             // Hand-loop LIMIT/OFFSET chunks against the tx with `.fetch_on(&mut tx)`,
@@ -285,8 +285,144 @@ mod b_d84611b4 {
     }
 }
 
+// use rustango::core::F;
+mod b_3b3c4319 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::F;
+            use rustango::sql::UpdaterPool as _;
+
+            let post_id: i64 = 42;
+            Post::objects()
+                .eq("id", post_id)
+                .update()
+                .set_expr("view_count", F("view_count") + 1_i64)
+                .execute(&pool).await?;
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::funcs::{lower, upper, concat, coalesce, trim, abs, round};
+mod b_f728f8a9 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::funcs::{lower, upper, concat, coalesce, trim, abs, round};
+            use rustango::core::F;
+            use rustango::sql::UpdaterPool as _;
+
+            let id: i64 = 42;
+            // Normalize on write.
+            User::objects()
+                .eq("id", id)
+                .update()
+                .set_expr("email", lower(trim(F("email"))))
+                .execute(&pool).await?;
+
+            // Build a derived column from two FKs + a literal.
+            User::objects()
+                .update()
+                .set_expr(
+                    "display_name",
+                    concat([F("first").into(), " ".into(), F("last").into()]),
+                )
+                .execute(&pool).await?;
+
+            // First non-NULL fallback.
+            User::objects()
+                .update()
+                .set_expr(
+                    "label",
+                    coalesce([F("nickname").into(), F("username").into(), "anonymous".into()]),
+                )
+                .execute(&pool).await?;
+
+            // Function on the WHERE rhs.
+            User::objects()
+                .where_(User::email_norm.eq_expr(lower(F("email_norm"))))
+                .fetch(&pool).await?;
+
+            // Functions compose freely — `abs(round(F("score") * 100))` is one Expr.
+            Player::objects()
+                .update()
+                .set_expr("score_int", abs(round(F("score") * 100_f64)))
+                .execute(&pool).await?;
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::funcs::{
+mod b_ca68c24a {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::funcs::{
+                now, trunc_date, trunc_month,
+                extract_year, extract_month, extract_weekday,
+            };
+            use rustango::core::F;
+
+            let id: i64 = 42;
+            // 1. Stamp server-side current time on write.
+            Post::objects()
+                .eq("id", id)
+                .update()
+                .set_expr("published_at", now())
+                .execute(&pool).await?;
+
+            // 2. Extract year / month / weekday into denormalized indexable
+            // columns so cohort + day-of-week queries are cheap.
+            Signup::objects()
+                .update()
+                .set_expr("bucket_year", extract_year(F("created_at")))
+                .set_expr("bucket_month", extract_month(F("created_at")))
+                .set_expr("weekday", extract_weekday(F("created_at")))
+                .execute(&pool).await?;
+
+            // 3. Filter on the stored bucket — typed integer comparison, uses
+            // the index, portable across all three dialects.
+            let friday_signups = Signup::objects()
+                .where_(Signup::weekday.eq(5_i64))            // 5 = Friday (0=Sun)
+                .fetch(&pool).await?;
+
+            // 4. For range filters where you'd be tempted to write
+            // `created_at >= trunc_year(now())` directly: don't. The function
+            // builders for `Trunc*` return text on MySQL/SQLite (see caveats
+            // below), so a column-vs-trunc comparison in WHERE only behaves
+            // well on PG. Compute the boundary in Rust instead and pass it as a
+            // typed literal — works the same on every backend and uses the
+            // index on `created_at`:
+            use chrono::{Datelike, TimeZone};
+            use rustango::sql::UpdaterPool as _;
+            let this_year = chrono::Utc::now().year();
+            let year_start = chrono::Utc.with_ymd_and_hms(this_year, 1, 1, 0, 0, 0).unwrap();
+
+            let recent = Order::objects()
+                .where_(Order::created_at.gte(year_start))
+                .fetch(&pool).await?;
+
+            // 5. `Trunc*` shines on the *write* side. `trunc_date` is the
+            // one trunc-family builder with identical SQL on every dialect
+            // (`DATE(x)`) — handy for grouping by day without the type-divergence
+            // caveat the year/month variants carry.
+            Order::objects()
+                .update()
+                .set_expr("day_bucket", trunc_date(F("created_at")))     // DATE column on every backend
+                .set_expr("month_bucket", trunc_month(F("created_at")))  // see caveat
+                .execute(&pool).await?;
+            // `month_bucket` should be `TIMESTAMPTZ` on PG and `VARCHAR(10)` /
+            // `TEXT` on MySQL/SQLite — parse client-side when reading if you
+            // need a typed `chrono::NaiveDate`.
+        };
+        Ok(())
+    }
+}
+
 // use rustango::core::case::{case, value};
-mod b_63407b9b {
+mod b_cf05a45c {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
@@ -306,7 +442,7 @@ mod b_63407b9b {
                         .when(Post::status.eq("draft"), 2_i64)
                         .default(99_i64),
                 )
-                .execute_pool(&pool).await?;
+                .execute(&pool).await?;
 
             let ordered = Post::objects()
                 .order_by(&[("priority", false), ("id", false)])
@@ -322,7 +458,7 @@ mod b_63407b9b {
                         .when(Post::status.eq("draft"), lower(F("title")))
                         .default(F("title")),
                 )
-                .execute_pool(&pool).await?;
+                .execute(&pool).await?;
 
             // AND / OR composition in the WHEN predicate.
             let viral = Post::status.eq("published").and(Post::views.gt(1_000_i64));
@@ -335,7 +471,7 @@ mod b_63407b9b {
                         .when(Post::status.eq("published"), value("live"))
                         .default(value("pending")),
                 )
-                .execute_pool(&pool).await?;
+                .execute(&pool).await?;
         };
         Ok(())
     }
@@ -385,8 +521,41 @@ mod b_91153489 {
     }
 }
 
+// use rustango::sql::CounterPool as _;
+mod b_64f14e7b {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::sql::CounterPool as _;
+
+            // COUNT
+            let n = Post::objects()
+                .where_(Post::status.eq("published"))
+                .count(&pool).await?;
+
+            // SUM / AVG / MIN / MAX — string column name; each returns Option<U>
+            // (None when the filtered result set is empty).
+            let total_views = Post::objects().sum::<i64>("view_count", &pool).await?;
+            let avg_views = Post::objects().avg::<f64>("view_count", &pool).await?;
+            let max_views = Post::objects().max::<i64>("view_count", &pool).await?;
+
+            // Annotate + GROUP BY (the GROUP BY is inferred)
+            use rustango::core::aggregates::{count_all, sum};
+
+            // "Posts per author" — `.values()` lists the GROUP BY columns.
+            let by_author = Sale::objects()
+                .values(&["author_id"])
+                .annotate("n", count_all().into())
+                .compile()?;
+            let rows = rustango::sql::fetch_aggregate_dict(&by_author, &pool).await?;
+            // rows: Vec<HashMap<String, SqlValue>> — { author_id: 1, n: 3 }, …
+        };
+        Ok(())
+    }
+}
+
 // use rustango::core::aggregates::{avg, count, count_all, stddev, sum};
-mod b_5996fc88 {
+mod b_e510a83e {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
@@ -415,7 +584,68 @@ mod b_5996fc88 {
                 .annotate("avg_pages", avg("pages").into())
                 .annotate("page_stddev", stddev("pages").into())
                 .compile()?;
-            let result = rustango::sql::fetch_aggregate_dict(&pool, &rows).await?;
+            let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
+        };
+        Ok(())
+    }
+}
+
+// use rustango::core::aggregates::max;
+mod b_23fdd84a {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::core::aggregates::max;
+            use rustango::core::window::{lag, rank, row_number};
+
+            // "Rank users by score within each tenant" — the canonical
+            // integration target.
+            let q = User::objects()
+                .aggregate()
+                .group_by("id")
+                .group_by("tenant_id")
+                .group_by("name")
+                .group_by("score")
+                .annotate("_a", max("id").into())  // satisfies GROUP BY on the projection
+                .annotate(
+                    "tenant_rank",
+                    rank().partition_by("tenant_id").order_by(&[("score", true)]).into(),
+                )
+                .order_by(&[("tenant_id", false), ("score", true)])
+                .compile()?;
+            let rows = rustango::sql::fetch_aggregate_dict(&q, &pool).await?;
+
+            // Day-over-day delta via LAG with a default for the first row.
+            let q = Event::objects()
+                .aggregate()
+                .group_by("id")
+                .group_by("day")
+                .group_by("count")
+                .annotate("_a", max("id").into())
+                .annotate(
+                    "prev_count",
+                    lag("count", 1, Some(SqlValue::I64(0)))
+                        .partition_by("user_id")
+                        .order_by(&[("day", false)])
+                        .into(),
+                )
+                .compile()?;
+
+            // Stable row index per group for "show me row N" pagination.
+            let q = Post::objects()
+                .aggregate()
+                .group_by("id")
+                .group_by("status")
+                .group_by("created_at")
+                .annotate("_a", max("id").into())
+                .annotate(
+                    "rn",
+                    row_number()
+                        .partition_by("status")
+                        .order_by(&[("created_at", true)])
+                        .into(),
+                )
+                .compile()?;
         };
         Ok(())
     }
@@ -456,7 +686,7 @@ mod b_ea0ffc9d {
 }
 
 // use rustango::core::aggregates::count_all;
-mod b_bfbfc631 {
+mod b_d6407b2f {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
@@ -473,7 +703,7 @@ mod b_bfbfc631 {
                 .filter("status",     Op::Eq, "published")
                 .filter("post_count", Op::Gt, 10_i64)
                 .compile()?;
-            let rows = rustango::sql::fetch_aggregate_dict(&pool, &q).await?;
+            let rows = rustango::sql::fetch_aggregate_dict(&q, &pool).await?;
         };
         Ok(())
     }
@@ -527,6 +757,24 @@ mod b_7b010da5 {
     }
 }
 
+// let post = Post::objects().find_or_fail(1, &pool).await?;
+mod b_061057d6 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            let post = Post::objects().find_or_fail(1, &pool).await?;
+            // ON CONFLICT (external_id) DO UPDATE SET title = EXCLUDED.title
+            Post::bulk_upsert(
+                &[post],
+                &["external_id"],          // conflict target (unique key)
+                &["title"],                // columns to overwrite on conflict
+                &pool,
+            ).await?;
+        };
+        Ok(())
+    }
+}
+
 // #[derive(Model)]
 mod b_27f41daf {
     use crate::prelude::*;
@@ -549,6 +797,18 @@ mod b_b394cd47 {
         pub title: String,
         #[rustango(soft_delete)]
         pub deleted_at: Option<DateTime<Utc>>,
+    }
+}
+
+// rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
+mod b_595bf1c2 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
+            rustango::orm::audit::cleanup_keep_last_n(&pool, 50).await?; // keep most recent 50/row
+        };
+        Ok(())
     }
 }
 
@@ -594,6 +854,29 @@ mod b_a8613729 {
                 &pool,
             ).await?;
             let count = rows.first().map(|r| r.0).unwrap_or(0);
+        };
+        Ok(())
+    }
+}
+
+// use rustango::sql::ForeignKey;
+mod b_07c1d631 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            use rustango::sql::ForeignKey;
+
+            let mut comment = Comment::objects().find_or_fail(1, &pool).await?;
+
+            // FK starts Unloaded — just the PK. `Loaded` is a struct variant
+            // `{ pk, value }`; `value` is a `Box<Post>`.
+            match &comment.post {
+                ForeignKey::Unloaded(pk) => println!("post id = {pk}"),
+                ForeignKey::Loaded { pk, value } => println!("post = {}", value.title),
+            }
+
+            // Force-load
+            let post = comment.post.get(&pool).await?;     // fetches if Unloaded
         };
         Ok(())
     }

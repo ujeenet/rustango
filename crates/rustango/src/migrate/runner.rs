@@ -468,16 +468,16 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
     let dialect = pool.dialect();
     let models = bootstrap_models();
     if let Some(sql) = ddl::ci_text_extension_sql(dialect, &models) {
-        crate::sql::raw_execute_pool(pool, sql, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(sql, ::std::vec::Vec::new(), pool).await?;
     }
     for model in &models {
         let sql = ddl::create_table_sql_with_dialect(dialect, model);
-        crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
     }
     create_bootstrap_indexes(pool, &models).await?;
     for model in &models {
         for sql in ddl::create_constraints_sql_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     // #450 — post-hoc `COMMENT ON COLUMN` for dialects that need it
@@ -485,7 +485,7 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
     // SQLite returns an empty vec (no native column comments).
     for model in &models {
         for sql in ddl::column_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     // `db_table_comment` — same shape as column-level:
@@ -493,7 +493,7 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
     // CREATE TABLE, SQLite emits nothing.
     for model in &models {
         for sql in ddl::table_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     // #411 — post_migrate fires once after the bootstrap walk
@@ -532,7 +532,7 @@ pub async fn drop_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> 
     // may already be absent, and only PG can say `IF EXISTS` here.
     for model in &models {
         for sql in ddl::drop_constraints_sql_with_dialect(dialect, model) {
-            let drop = crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new());
+            let drop = crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool);
             let _ = crate::sql::caught(pool, drop).await;
         }
     }
@@ -540,7 +540,7 @@ pub async fn drop_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> 
     for model in &models {
         let sql =
             ddl::drop_table_sql_with_dialect(dialect, model, /* if_exists */ true, cascade);
-        crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
     }
     Ok(())
 }
@@ -1125,7 +1125,7 @@ async fn create_ledger_locked(pool: &crate::sql::Pool, ledger: &str) -> Result<(
          name VARCHAR(255) PRIMARY KEY, \
          applied_at {timestamp_col})"
     );
-    crate::sql::raw_execute_pool(pool, &create_sql, ::std::vec::Vec::new()).await?;
+    crate::sql::raw_execute_pool(&create_sql, ::std::vec::Vec::new(), pool).await?;
     Ok(())
 }
 
@@ -2405,9 +2405,9 @@ async fn fake_apply_pool(
         fake_statements(dialect, ledger, &dialect.placeholder(1))
     };
     crate::sql::raw_execute_pool(
-        pool,
         &insert,
         vec![crate::core::SqlValue::String(mig.name.clone())],
+        pool,
     )
     .await
     .map_err(|e| {
@@ -2422,9 +2422,9 @@ async fn fake_apply_pool(
     }
     for replaced in &mig.replaces {
         crate::sql::raw_execute_pool(
-            pool,
             &delete,
             vec![crate::core::SqlValue::String(replaced.clone())],
+            pool,
         )
         .await
         .map_err(|e| {
@@ -5472,20 +5472,20 @@ async fn apply_nonatomic_pool(
         }
     }
     for stmt in deferred_fks {
-        crate::sql::raw_execute_pool(pool, &stmt, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(&stmt, ::std::vec::Vec::new(), pool).await?;
     }
     while let Some(stmt) = dropped.next() {
-        crate::sql::raw_execute_pool(pool, &stmt, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(&stmt, ::std::vec::Vec::new(), pool).await?;
         dropped.restored();
     }
     let insert_sql = ledger_insert_sql(pool.dialect(), ledger);
     crate::sql::raw_execute_pool(
-        pool,
         &insert_sql,
         ::std::vec![
             crate::core::SqlValue::String(mig.name.clone()),
             crate::core::SqlValue::DateTime(chrono::Utc::now()),
         ],
+        pool,
     )
     .await?;
     Ok(())
@@ -6213,18 +6213,18 @@ async fn unapply_nonatomic_pool(
         }
     }
     for stmt in deferred_fks {
-        crate::sql::raw_execute_pool(pool, &stmt, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(&stmt, ::std::vec::Vec::new(), pool).await?;
     }
     while let Some(stmt) = dropped.next() {
-        crate::sql::raw_execute_pool(pool, &stmt, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(&stmt, ::std::vec::Vec::new(), pool).await?;
         dropped.restored();
     }
     let placeholder = pool.dialect().placeholder(1);
     let delete_sql = format!("DELETE FROM {ledger} WHERE name = {placeholder}");
     crate::sql::raw_execute_pool(
-        pool,
         &delete_sql,
         ::std::vec![crate::core::SqlValue::String(target.name.clone())],
+        pool,
     )
     .await?;
     Ok(())
@@ -6319,7 +6319,7 @@ mod tests {
     #[tokio::test]
     async fn sqlite_table_resolves_in_any_case() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::sql::raw_execute_pool(&pool, "CREATE TABLE CaseT (id INTEGER)", Vec::new())
+        crate::sql::raw_execute_pool("CREATE TABLE CaseT (id INTEGER)", Vec::new(), &pool)
             .await
             .unwrap();
         assert!(super::try_table_resolves(&pool, "caset").await.unwrap());

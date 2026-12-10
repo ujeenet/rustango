@@ -138,7 +138,7 @@ pub(crate) async fn normalise_sqlite_datetimes_in(
             SqlValue::String(SQLITE_DATETIME_FORMAT.to_owned()),
             SqlValue::String(SQLITE_CANONICAL_GLOB.to_owned()),
         ];
-        match crate::sql::raw_execute_pool(pool, &sql, binds).await {
+        match crate::sql::raw_execute_pool(&sql, binds, pool).await {
             Ok(n) if n > 0 => {
                 out.rows += n;
                 out.columns.push(format!("{table}.{column}"));

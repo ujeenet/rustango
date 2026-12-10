@@ -1368,7 +1368,7 @@ test result: ok. 17 passed; 0 failed; 0 ignored
   `Vec<HashMap<String, SqlValue>>` → `aggregate_count_and_sum`.
   Note the order: `fetch_aggregate_on` is **query-first** and takes any
   `SqlExecutor` (a `&Pool`, a held `PoolConn`, a `PoolTx`). The pool
-  form `rustango::sql::fetch_aggregate_dict(&pool, &q)` is
+  form `rustango::sql::fetch_aggregate_dict(&q, &pool)` is
   **pool-first**; that is what [`docs/orm.md`](../../../../docs/orm.md)
   uses. Reach for `_on` only when you need the aggregate on a specific
   connection or open transaction.
@@ -1759,7 +1759,7 @@ cargo run -- create-user acme alice --password Hunter2-alice-pw
 **API**:
 - [`tenancy::routes::RouteConfig::change_password_url`](../../src/tenancy/routes.rs) (default `/change-password`; `legacy()` → `/__change-password`).
 - [`admin::Builder::change_password_url`](../../src/admin/urls.rs) — surfaces the link in the standalone admin sidebar; tenant admin Builder threads it through automatically.
-- [`tenancy::password::generate(length)`](../../src/tenancy/password.rs) — `OsRng`-backed generator over a 58-character unambiguous alphabet (no `0/O`, `1/l/I`).
+- [`auth::passwords::generate(length)`](../../src/auth/passwords.rs) — `OsRng`-backed generator over a 58-character unambiguous alphabet (no `0/O`, `1/l/I`).
 
 **Recipe** (tenant admin):
 
@@ -1808,7 +1808,7 @@ test result: ok. 7 passed; 0 failed; 0 ignored
   `passwords::verify` round-trip + `strength_score` issue list.
   → `passwords_hash_and_verify_round_trip`,
   `passwords_strength_score_flags_weak`
-* §6.84 `api_keys::generate_key()` → `(token, prefix, hash)`.
+* §6.84 `api_keys::generate_key()` → `NewApiKey { token, prefix, hash }`.
   `split_token(token)` → `(prefix, secret)`. `verify_key(secret, hash)`.
   → `api_keys_issue_then_verify`
 * §6.85 `jwt::Claims::new(sub).issuer(...).audience(...).ttl(...)` →
@@ -2304,7 +2304,7 @@ let publish: BulkActionFn = Arc::new(|pool, pks| {
             .filter("id__in", SqlValue::List(pks))
             .update()
             .set("status", "published")
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .map(drop)
             .map_err(|e| e.to_string())
@@ -2788,14 +2788,14 @@ Every `_pool` executor function has a SQLite arm now. The
 | `SELECT COUNT(*)`             | `QuerySet::count` (`CounterPool`)            |
 | `WHERE col <op> v`            | `QuerySet::filter` (Eq/Gt/In/Like/ILike/Between) |
 | `ORDER BY` / `LIMIT`/ `OFFSET`| `QuerySet::order_by/limit/offset`            |
-| `INSERT …, …, …` batch        | `bulk_insert_pool(&pool, &BulkInsertQuery)`  |
+| `INSERT …, …, …` batch        | `bulk_insert_pool(&BulkInsertQuery, &pool)`  |
 | FK join (`select_related`)    | `QuerySet::select_related` (`LoadRelatedSqlite`) |
-| Parents + children prefetch   | `fetch_with_prefetch_pool`                   |
+| Parents + children prefetch   | `fetch_with_prefetch`                   |
 | Filtered/ordered prefetch     | `fetch_with_prefetch_filtered` (prefetch a narrowed child set) |
 | `BEGIN` / `COMMIT`            | `transaction_pool` → `TxConn::Sqlite(tx)`    |
 | `GROUP BY` + `MIN/MAX/AVG/SUM/COUNT` | `QuerySet::aggregate().compile()` + `fetch_aggregate_pool` |
 | Raw SQL (typed)               | `raw_query_pool::<T>(sql, binds, &pool)`     |
-| Raw SQL (rows affected)       | `raw_execute_pool(&pool, sql, binds)`        |
+| Raw SQL (rows affected)       | `raw_execute_pool(sql, binds, &pool)`        |
 
 > **Tip**: for a table-wide *scalar* aggregate — one row, `MIN(age)` over
 > the whole table — call `.values(&[])` before `.annotate(...)`.
@@ -2859,7 +2859,7 @@ async fn fresh_pool() -> Pool {
     let pool: Pool = sqlite.into();
     let dialect = pool.dialect();
     let sql = ddl::create_table_sql_with_dialect(dialect, MyModel::SCHEMA);
-    raw_execute_pool(&pool, &sql, vec![]).await.unwrap();
+    raw_execute_pool(&sql, vec![], &pool).await.unwrap();
     pool
 }
 ```
@@ -3431,7 +3431,7 @@ let m = manager.get(m.id.get().copied().unwrap()).await?.unwrap();
 
 The top-level `rustango::auth::permissions::*_for_model_pool<T>` typed
 helpers, `tenancy::auth::authenticate_user_pool`, and `fixtures::
-load_all_pool` / `Fixture::load_into_pool` all run on any backend.
+load_all` / `Fixture::load_into` all run on any backend.
 
 ### Tests covering this chapter
 

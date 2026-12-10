@@ -2,15 +2,15 @@
 //! real SQLite pool.
 //!
 //! Covers:
-//! - `audit::ensure_table_pool` bootstraps the SQLite shape
+//! - `audit::ensure_table` bootstraps the SQLite shape
 //! - `audit::emit_one_pool` writes through the Pool enum
 //! - `audit::emit_many_pool` writes a batch (per-row inside a tx on
 //!   sqlite — proves the fallback works)
-//! - `audit::fetch_for_entity_pool` decodes JSON `changes` from the
+//! - `audit::fetch_for_entity` decodes JSON `changes` from the
 //!   TEXT column via the dialect-agnostic JSON bridge
-//! - `audit::cleanup_older_than_pool` deletes by chrono-side cutoff
+//! - `audit::cleanup_older_than` deletes by chrono-side cutoff
 //!   (no `NOW() - INTERVAL`)
-//! - `audit::cleanup_keep_last_n_pool` window-function retention on
+//! - `audit::cleanup_keep_last_n` window-function retention on
 //!   SQLite 3.25+
 //!
 //! The audit module historically required Postgres; v0.37's first
@@ -21,8 +21,8 @@
 #![cfg(feature = "sqlite")]
 
 use rustango::orm::audit::{
-    self, cleanup_keep_last_n_pool, cleanup_older_than_pool, emit_many, emit_one,
-    ensure_table_pool, fetch_for_entity_pool, AuditOp, AuditSource, PendingEntry,
+    self, cleanup_keep_last_n, cleanup_older_than, emit_many, emit_one, ensure_table,
+    fetch_for_entity, AuditOp, AuditSource, PendingEntry,
 };
 use rustango::sql::Pool;
 use serde_json::json;
@@ -46,7 +46,7 @@ fn entry(table: &'static str, pk: &str, op: AuditOp, changes: serde_json::Value)
 #[tokio::test]
 async fn ensure_table_then_emit_one_then_fetch_round_trips() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.expect("create table");
+    ensure_table(&pool).await.expect("create table");
 
     let e = entry(
         "post",
@@ -56,9 +56,7 @@ async fn ensure_table_then_emit_one_then_fetch_round_trips() {
     );
     emit_one(&pool, &e).await.expect("emit_one");
 
-    let rows = fetch_for_entity_pool(&pool, "post", "1")
-        .await
-        .expect("fetch");
+    let rows = fetch_for_entity(&pool, "post", "1").await.expect("fetch");
     assert_eq!(rows.len(), 1);
     let r = &rows[0];
     assert_eq!(r.entity_table, "post");
@@ -72,7 +70,7 @@ async fn ensure_table_then_emit_one_then_fetch_round_trips() {
 #[tokio::test]
 async fn emit_many_writes_all_entries_in_one_tx() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
 
     let entries = vec![
         entry("post", "10", AuditOp::Create, json!({"v": 1})),
@@ -81,7 +79,7 @@ async fn emit_many_writes_all_entries_in_one_tx() {
     ];
     emit_many(&pool, &entries).await.expect("emit_many");
 
-    let rows = fetch_for_entity_pool(&pool, "post", "10").await.unwrap();
+    let rows = fetch_for_entity(&pool, "post", "10").await.unwrap();
     assert_eq!(rows.len(), 3);
     // Newest first: SoftDelete → Update → Create.
     assert_eq!(rows[0].operation, "soft_delete");
@@ -92,17 +90,15 @@ async fn emit_many_writes_all_entries_in_one_tx() {
 #[tokio::test]
 async fn fetch_for_entity_returns_empty_for_unknown_pk() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
-    let rows = fetch_for_entity_pool(&pool, "post", "no-such-pk")
-        .await
-        .unwrap();
+    ensure_table(&pool).await.unwrap();
+    let rows = fetch_for_entity(&pool, "post", "no-such-pk").await.unwrap();
     assert!(rows.is_empty());
 }
 
 #[tokio::test]
 async fn cleanup_older_than_clears_when_cutoff_zero() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     // Seed 5 rows with explicitly-old `occurred_at` so the test is
     // deterministic regardless of how fast emit + cleanup run back to
     // back. Bypassing `emit_one_pool`'s `CURRENT_TIMESTAMP` default
@@ -133,27 +129,27 @@ async fn cleanup_older_than_clears_when_cutoff_zero() {
     }
     // `cutoff_days = 0` → cutoff timestamp is "right now" → everything
     // (stamped 2020) is older, so the DELETE removes the lot.
-    let removed = cleanup_older_than_pool(&pool, 0).await.unwrap();
+    let removed = cleanup_older_than(&pool, 0).await.unwrap();
     assert_eq!(removed, 5);
 }
 
 /// #560 regression — SQLite's `CURRENT_TIMESTAMP` emits
 /// `"YYYY-MM-DD HH:MM:SS"` (space separator), but until the v0.43 fix
-/// `cleanup_older_than_pool` bound the chrono cutoff as an RFC3339
+/// `cleanup_older_than` bound the chrono cutoff as an RFC3339
 /// string `"YYYY-MM-DDTHH:MM:SSZ"`. SQLite compared those two as TEXT
 /// lex-by-byte, and space (0x20) sorts BEFORE T (0x54). So a row from
 /// `CURRENT_TIMESTAMP` later in the same calendar day as the cutoff
 /// was silently judged "older than" the cutoff and DELETEd.
 ///
 /// Reproduce by inserting a row at the very end of today's UTC day,
-/// then running `cleanup_older_than_pool(pool, 0)` — cutoff = now —
+/// then running `cleanup_older_than(pool, 0)` — cutoff = now —
 /// and assert the future-today row survives. Pre-fix this assertion
 /// failed deterministically; post-fix it passes.
 #[tokio::test]
 async fn cleanup_older_than_compares_apples_to_apples_on_sqlite() {
     use sqlx::Row as _;
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
 
     // Synthesize a row at the very end of today's UTC day (or tomorrow
     // if "now" is past 23:50 — pick a stamp safely after now).
@@ -196,7 +192,7 @@ async fn cleanup_older_than_compares_apples_to_apples_on_sqlite() {
     .unwrap();
 
     // cutoff_days = 0 → cutoff = now → only strictly-older rows go.
-    let removed = cleanup_older_than_pool(&pool, 0).await.unwrap();
+    let removed = cleanup_older_than(&pool, 0).await.unwrap();
     assert_eq!(
         removed, 0,
         "future row (stamp={stamp}) must survive `cutoff_days=0`; pre-fix this deleted it via space-vs-T lex compare"
@@ -216,7 +212,7 @@ async fn cleanup_older_than_compares_apples_to_apples_on_sqlite() {
 #[tokio::test]
 async fn cleanup_older_than_keeps_recent_rows() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     emit_one(
         &pool,
         &entry("post", "1", AuditOp::Create, json!({"hello": "world"})),
@@ -225,16 +221,16 @@ async fn cleanup_older_than_keeps_recent_rows() {
     .unwrap();
     // 7-day cutoff → just-written row is well within the keep
     // window → DELETE removes nothing.
-    let removed = cleanup_older_than_pool(&pool, 7).await.unwrap();
+    let removed = cleanup_older_than(&pool, 7).await.unwrap();
     assert_eq!(removed, 0);
-    let still = fetch_for_entity_pool(&pool, "post", "1").await.unwrap();
+    let still = fetch_for_entity(&pool, "post", "1").await.unwrap();
     assert_eq!(still.len(), 1);
 }
 
 #[tokio::test]
 async fn cleanup_keep_last_n_prunes_per_entity_history() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     // 4 revisions of post:1, 2 of post:2.
     for v in 1..=4 {
         emit_one(&pool, &entry("post", "1", AuditOp::Update, json!({"v": v})))
@@ -248,23 +244,23 @@ async fn cleanup_keep_last_n_prunes_per_entity_history() {
     }
     // Keep the latest 2 per (table, pk). post:1 loses 2 rows;
     // post:2 keeps both — total removed = 2.
-    let removed = cleanup_keep_last_n_pool(&pool, 2).await.unwrap();
+    let removed = cleanup_keep_last_n(&pool, 2).await.unwrap();
     assert_eq!(removed, 2);
 
-    let p1 = fetch_for_entity_pool(&pool, "post", "1").await.unwrap();
+    let p1 = fetch_for_entity(&pool, "post", "1").await.unwrap();
     assert_eq!(p1.len(), 2);
-    let p2 = fetch_for_entity_pool(&pool, "post", "2").await.unwrap();
+    let p2 = fetch_for_entity(&pool, "post", "2").await.unwrap();
     assert_eq!(p2.len(), 2);
 }
 
 #[tokio::test]
 async fn cleanup_keep_last_n_zero_clears_table() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     emit_one(&pool, &entry("post", "1", AuditOp::Create, json!({"v": 1})))
         .await
         .unwrap();
-    let removed = cleanup_keep_last_n_pool(&pool, 0).await.unwrap();
+    let removed = cleanup_keep_last_n(&pool, 0).await.unwrap();
     assert_eq!(removed, 1);
 }
 
@@ -273,7 +269,7 @@ async fn audit_log_table_quotes_identifiers_per_dialect() {
     // Sanity check that the helper-generated SQL actually runs
     // against the SQLite quoting shape (double-quoted identifiers).
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     // Empty-input emit_many is a no-op and shouldn't even talk to
     // the database.
     let _ = audit::emit_many(&pool, &[]).await.unwrap();
@@ -287,7 +283,7 @@ async fn audit_log_table_quotes_identifiers_per_dialect() {
 #[tokio::test]
 async fn list_pool_filters_by_entity_table() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     for (table, pk) in [("post", "1"), ("post", "2"), ("author", "5")] {
         emit_one(
             &pool,
@@ -307,7 +303,7 @@ async fn list_pool_filters_by_entity_table() {
 #[tokio::test]
 async fn list_pool_combines_multiple_filters() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     emit_one(
         &pool,
         &entry("post", "1", AuditOp::Create, serde_json::json!({"v": 1})),
@@ -341,7 +337,7 @@ async fn list_pool_combines_multiple_filters() {
 #[tokio::test]
 async fn list_pool_paginates() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     for i in 0..5 {
         emit_one(
             &pool,
@@ -365,7 +361,7 @@ async fn list_pool_paginates() {
 #[tokio::test]
 async fn facet_counts_returns_groupby() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     for (table, op) in [
         ("post", AuditOp::Create),
         ("post", AuditOp::Update),
@@ -389,7 +385,7 @@ async fn facet_counts_returns_groupby() {
 #[tokio::test]
 async fn facet_counts_rejects_non_allowlisted_column() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     let r = audit::facet_counts(&pool, "no_such_column").await;
     assert!(r.is_err(), "non-allowlisted column should be rejected");
 }
@@ -410,7 +406,7 @@ async fn facet_counts_rejects_non_allowlisted_column() {
 async fn the_retention_delete_uses_the_occurred_at_index() {
     use sqlx::Row as _;
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     let sq = pool.as_sqlite().expect("sqlite pool");
 
     // The renderer's own SQL, so this cannot drift from what runs.
@@ -455,7 +451,7 @@ async fn the_retention_delete_uses_the_occurred_at_index() {
 async fn a_fractional_legacy_row_after_the_cutoff_survives() {
     use sqlx::Row as _;
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     let sq = pool.as_sqlite().expect("sqlite pool");
 
     // The rows must be **later the same day** as the cutoff, not a
@@ -484,7 +480,7 @@ async fn a_fractional_legacy_row_after_the_cutoff_survives() {
 
     // Retention with cutoff = now. Every seeded row is tomorrow, so
     // nothing may go.
-    let removed = cleanup_older_than_pool(&pool, 0).await.unwrap();
+    let removed = cleanup_older_than(&pool, 0).await.unwrap();
     assert_eq!(
         removed, 0,
         "rows dated later today were deleted by a retention sweep with a \
@@ -506,22 +502,12 @@ async fn a_fractional_legacy_row_after_the_cutoff_survives() {
 #[tokio::test]
 async fn cleanup_older_than_huge_days_keeps_rows() {
     let pool = pool().await;
-    ensure_table_pool(&pool).await.unwrap();
+    ensure_table(&pool).await.unwrap();
     emit_one(&pool, &entry("post", "1", AuditOp::Create, json!({})))
         .await
         .unwrap();
     for days in [1_000_000, 200_000_000, i64::MAX] {
-        assert_eq!(
-            cleanup_older_than_pool(&pool, days).await.unwrap(),
-            0,
-            "{days}"
-        );
+        assert_eq!(cleanup_older_than(&pool, days).await.unwrap(), 0, "{days}");
     }
-    assert_eq!(
-        fetch_for_entity_pool(&pool, "post", "1")
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(fetch_for_entity(&pool, "post", "1").await.unwrap().len(), 1);
 }

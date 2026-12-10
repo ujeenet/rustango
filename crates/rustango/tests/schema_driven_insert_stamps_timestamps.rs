@@ -83,7 +83,6 @@ fn the_insert_collector_supplies_what_the_payload_cannot() {
 async fn a_schema_driven_insert_writes_canonical_text() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE schema_insert_stamp (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             label TEXT NOT NULL,
@@ -91,6 +90,7 @@ async fn a_schema_driven_insert_writes_canonical_text() {
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create with the legacy default");
@@ -100,7 +100,7 @@ async fn a_schema_driven_insert_writes_canonical_text() {
     let (columns, values): (Vec<_>, Vec<_>) = collected.into_iter().unzip();
     let query =
         rustango::core::InsertQuery::new(Note::SCHEMA, columns, values).returning(vec!["id"]);
-    rustango::sql::insert_returning_pool(&pool, &query)
+    rustango::sql::insert_returning_pool(&query, &pool)
         .await
         .expect("insert");
 
@@ -151,7 +151,6 @@ async fn a_schema_driven_insert_writes_canonical_text() {
 async fn the_newest_row_sorts_first() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE schema_insert_stamp (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             label TEXT NOT NULL,
@@ -159,6 +158,7 @@ async fn the_newest_row_sorts_first() {
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create with the legacy default");
@@ -166,8 +166,8 @@ async fn the_newest_row_sorts_first() {
     let collected = collect_insert_values(Note::SCHEMA, &form("new"), &[]).expect("collect");
     let (columns, values): (Vec<_>, Vec<_>) = collected.into_iter().unzip();
     rustango::sql::insert_returning_pool(
-        &pool,
         &rustango::core::InsertQuery::new(Note::SCHEMA, columns, values).returning(vec!["id"]),
+        &pool,
     )
     .await
     .expect("insert");
@@ -184,12 +184,12 @@ async fn the_newest_row_sorts_first() {
     .expect("read the fresh row");
     let same_day_midnight = format!("{}T00:00:00.000000+00:00", &stored[0].0[..10]);
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO schema_insert_stamp (label, created_at, updated_at) VALUES ('old', ?, ?)",
         vec![
             SqlValue::String(same_day_midnight.clone()),
             SqlValue::String(same_day_midnight),
         ],
+        &pool,
     )
     .await
     .expect("seed the swept row");

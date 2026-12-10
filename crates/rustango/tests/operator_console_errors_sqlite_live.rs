@@ -50,7 +50,7 @@ async fn boot() -> Booted {
     let password = "letmein";
     let mut op = rustango::tenancy::Operator::new(
         username.clone(),
-        rustango::tenancy::password::hash(password).unwrap(),
+        rustango::auth::passwords::hash(password).unwrap(),
     );
     op.insert(&registry).await.expect("seed operator");
 
@@ -254,7 +254,7 @@ async fn failed_operator_saves_withhold_the_driver_text() {
     let b = boot().await;
     let mut other = rustango::tenancy::Operator::new(
         format!("other-{}", UNIQ.fetch_add(1, Ordering::SeqCst)),
-        rustango::tenancy::password::hash("x").unwrap(),
+        rustango::auth::passwords::hash("x").unwrap(),
     );
     other
         .insert(&rustango::sql::Pool::from(b.raw.clone()))

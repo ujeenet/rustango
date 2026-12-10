@@ -91,13 +91,13 @@ fn build_app(pool: Pool) -> axum::Router {
 async fn pool_with_post() -> (Pool, String) {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "cfl_post" (
             "id"        INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"     TEXT NOT NULL,
             "author_id" INTEGER NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");

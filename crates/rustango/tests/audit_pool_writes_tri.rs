@@ -115,7 +115,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
     rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
     rustango::testkit::matrix::fresh_table::<Book>(pool).await;
-    audit::ensure_table_pool(pool).await.expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     for t in ["audit_secret_acct", "audit_secret_sealed"] {
         AuditLog::delete_where("entity_table", t, pool)
             .await
@@ -135,7 +135,7 @@ async fn audit_rows(pool: &Pool) -> i64 {
 }
 
 async fn entries(pool: &Pool, pk: &str) -> Vec<AuditEntry> {
-    audit::fetch_for_entity_pool(pool, TABLE, pk)
+    audit::fetch_for_entity(pool, TABLE, pk)
         .await
         .expect("fetch audit rows")
 }
@@ -296,7 +296,7 @@ async fn failed_pre_read_fails_the_save(pool: &Pool) {
         d.quote_ident("audit1907_stamp"),
         d.quote_ident("created_at")
     );
-    rustango::sql::raw_execute_pool(pool, &sql, Vec::new())
+    rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
         .await
         .expect("drop column");
     stamp.title = "new".into();
@@ -402,7 +402,7 @@ async fn save_waits_for_a_concurrent_writer(pool: &Pool) {
         .compile()
         .unwrap();
     let mut writer = rustango::sql::transaction_pool(pool).await.unwrap();
-    rustango::sql::update_tx(&mut writer, &update)
+    rustango::sql::update_tx(&update, &mut writer)
         .await
         .unwrap();
     let saver = {
@@ -439,7 +439,7 @@ async fn pg_macro_saves_queue_behind_each_other(pool: &Pool) {
             .compile()
             .unwrap();
         let mut writer = rustango::sql::transaction_pool(pool).await.unwrap();
-        rustango::sql::update_tx(&mut writer, &update)
+        rustango::sql::update_tx(&update, &mut writer)
             .await
             .unwrap();
         let savers: Vec<_> = ["one", "two"]
@@ -500,9 +500,9 @@ async fn pg_macro_save(pool: &Pool) {
     };
     stamp.insert(pool).await.expect("insert");
     rustango::sql::raw_execute_pool(
-        pool,
         r#"ALTER TABLE "audit1907_stamp" DROP COLUMN "created_at""#,
         Vec::new(),
+        pool,
     )
     .await
     .expect("drop column");
@@ -530,10 +530,10 @@ async fn pg_macro_save_retries_after_failed_commit(pool: &Pool) {
             return;
         };
         rustango::sql::raw_execute_pool(
-            pool,
             r#"ALTER TABLE "audit1675_note" ADD CONSTRAINT "audit_note_title_deferred"
                UNIQUE ("title") DEFERRABLE INITIALLY DEFERRED"#,
             Vec::new(),
+            pool,
         )
         .await
         .expect("deferred unique");
@@ -586,7 +586,7 @@ async fn pg_macro_atomic(pool: &Pool) {
     };
     let kept = insert_note(pool).await;
     // Refuse audit rows for this table only; other suites share the log.
-    let ddl = |sql: &'static str| rustango::sql::raw_execute_pool(pool, sql, Vec::new());
+    let ddl = |sql: &'static str| rustango::sql::raw_execute_pool(sql, Vec::new(), pool);
     ddl(r#"ALTER TABLE "rustango_audit_log" DROP CONSTRAINT IF EXISTS "audit_atomic_refuse""#)
         .await
         .unwrap();
@@ -881,7 +881,7 @@ async fn cascading_delete_waits_for_a_concurrent_writer(pool: &Pool) {
         .compile()
         .unwrap();
     let mut writer = rustango::sql::transaction_pool(pool).await.unwrap();
-    rustango::sql::update_tx(&mut writer, &update)
+    rustango::sql::update_tx(&update, &mut writer)
         .await
         .unwrap();
     let deleter = {

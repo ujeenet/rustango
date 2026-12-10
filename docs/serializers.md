@@ -362,20 +362,20 @@ stored row with those keys laid over it.
 ## Unique-together validation
 
 To check before saving that a candidate row won't collide on a multi-column
-unique index, call `check_unique_together_pool` (it takes a `rustango::sql::Pool`,
-so it works on every backend):
+unique index, call `check_unique_together` (it takes a `&Pool`, or an open
+`&mut PoolTx` to check inside the write's transaction, last; it works on every backend):
 
 ```rust
 use std::collections::HashMap;
 use rustango::core::SqlValue;
-use rustango::api::serializer::check_unique_together_pool;
+use rustango::api::serializer::check_unique_together;
 
 let mut values: HashMap<&'static str, SqlValue> = HashMap::new();
 values.insert("org_id",  SqlValue::I64(self.org_id));
 values.insert("user_id", SqlValue::I64(self.user_id));
 
 // None on insert; Some(&pk) on update so the row doesn't clash with itself.
-check_unique_together_pool(&pool, Membership::SCHEMA, &values, None).await?;
+check_unique_together(Membership::SCHEMA, &values, None, &pool).await?;
 ```
 
 It walks the model's declared multi-column unique indexes and returns

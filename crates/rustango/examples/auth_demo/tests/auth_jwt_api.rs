@@ -13,8 +13,10 @@ use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 
 fn jwt() -> JwtLifecycle {
     // No registry here, so the in-memory store is chosen explicitly.
-    JwtLifecycle::new(b"a-signing-secret-at-least-32-bytes-long!!".to_vec())
-        .with_jti_store(Arc::new(InMemoryJtiStore::new()))
+    JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        b"a-signing-secret-at-least-32-bytes-long!!".to_vec(),
+    ))
+    .with_jti_store(Arc::new(InMemoryJtiStore::new()))
 }
 
 #[tokio::test]
@@ -90,8 +92,14 @@ async fn revocation_is_visible_across_handles_via_a_shared_store() {
     // here two handles share one in-memory store to prove the wiring.
     let secret = b"shared-signing-secret-32-bytes-long-xx!!".to_vec();
     let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new());
-    let a = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
-    let b = JwtLifecycle::new(secret).with_jti_store(Arc::clone(&shared));
+    let a = JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret.clone(),
+    ))
+    .with_jti_store(Arc::clone(&shared));
+    let b = JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret,
+    ))
+    .with_jti_store(Arc::clone(&shared));
 
     let pair = a.issue_pair(5);
     assert!(b.verify_access(&pair.access).await.is_some());
