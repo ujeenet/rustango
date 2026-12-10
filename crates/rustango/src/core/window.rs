@@ -172,6 +172,26 @@ pub struct WindowExpr {
     pub partition_by: Vec<&'static str>,
     pub order_by: Vec<OrderClause>,
     pub frame: Option<WindowFrame>,
+    /// Which `partition_by` / `order_by` entries came from typed columns:
+    /// SQL columns already, so a field spelled the same must not win.
+    pub(crate) typed: TypedKeys,
+}
+
+/// Per-entry flags for [`WindowExpr`]; an entry past the end is a name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct TypedKeys {
+    partition: Vec<bool>,
+    order: Vec<bool>,
+}
+
+impl TypedKeys {
+    pub(crate) fn partition(&self, i: usize) -> bool {
+        self.partition.get(i).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn order(&self, i: usize) -> bool {
+        self.order.get(i).copied().unwrap_or(false)
+    }
 }
 
 impl WindowExpr {
@@ -184,6 +204,7 @@ impl WindowExpr {
             partition_by: Vec::new(),
             order_by: Vec::new(),
             frame: None,
+            typed: TypedKeys::default(),
         }
     }
 }
@@ -206,6 +227,7 @@ impl WindowBuilder {
                 partition_by: Vec::new(),
                 order_by: Vec::new(),
                 frame: None,
+                typed: TypedKeys::default(),
             },
         }
     }
@@ -213,15 +235,24 @@ impl WindowBuilder {
     /// Add a `PARTITION BY` column: a typed column (`Post::status`), or a
     /// field or column name. Call it again for more; they keep call
     /// order. Resolved by `AggregateBuilder::compile`.
-    pub fn partition_by(mut self, column: impl ColumnRef) -> Self {
-        self.inner.partition_by.push(column.column_ref());
+    pub fn partition_by<C: ColumnRef>(mut self, column: C) -> Self {
+        let w = &mut self.inner;
+        w.typed.partition.resize(w.partition_by.len(), false);
+        w.typed.partition.push(C::TYPED);
+        w.partition_by.push(column.column_ref());
         self
     }
 
     /// Add `ORDER BY` keys: `Post::day.desc()` or `&[("day", true)]`.
     /// Later calls append after earlier ones.
-    pub fn order_by(mut self, items: impl IntoWindowOrder) -> Self {
-        self.inner.order_by.extend(items.into_window_order());
+    pub fn order_by<O: IntoWindowOrder>(mut self, items: O) -> Self {
+        let w = &mut self.inner;
+        w.typed.order.resize(w.order_by.len(), false);
+        let keys = items.into_window_order();
+        w.typed
+            .order
+            .extend(std::iter::repeat_n(O::TYPED, keys.len()));
+        w.order_by.extend(keys);
         self
     }
 

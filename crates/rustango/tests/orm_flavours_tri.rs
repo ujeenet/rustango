@@ -38,10 +38,23 @@ pub struct Post {
     pub score: Option<i64>,
 }
 
+/// `rating` sits on column `score` next to a field named `score`.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "oflv_rank", app = "oflv")]
+pub struct Rank {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(column = "score")]
+    pub rating: i64,
+    #[rustango(column = "points")]
+    pub score: i64,
+}
+
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, Post::SCHEMA.table).await;
     rustango::testkit::matrix::fresh_table::<Author>(pool).await;
     rustango::testkit::matrix::fresh_table::<Post>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Rank>(pool).await;
 }
 
 /// Two authors; posts `(author, category, views, likes, score)`.
@@ -300,6 +313,138 @@ async fn typed_aggregate_group_by(pool: &Pool) {
     assert_eq!((strict, relaxed), (Some(150), Some(150)));
 }
 
+/// Typed window keys name a column, even when it is spelled like
+/// another field (`Rank::rating` is column `score`, not field `score`).
+async fn typed_window_keys_resolve_by_column(pool: &Pool) {
+    for (rating, score) in [(1, 2), (1, 1), (2, 2), (2, 1)] {
+        let mut r = Rank {
+            id: Auto::Unset,
+            rating,
+            score,
+        };
+        r.save(pool).await.expect("rank");
+    }
+    let ranks = |rn: rustango::core::window::WindowBuilder| async move {
+        let q = Rank::objects()
+            .aggregate()
+            .group_by(Rank::id)
+            .group_by(Rank::rating)
+            .group_by(Rank::score)
+            .annotate("_n", count(Rank::id).into())
+            .annotate("rn", rn.into())
+            .order_by(Rank::id.asc())
+            .compile()
+            .expect("window aggregate");
+        fetch_aggregate_dict(&q, pool)
+            .await
+            .expect("window rows")
+            .iter()
+            .map(|r| int(&r["rn"]))
+            .collect::<Vec<_>>()
+    };
+    let by_rating = row_number()
+        .partition_by(Rank::rating)
+        .order_by(Rank::id.asc());
+    assert_eq!(ranks(by_rating).await, [1, 2, 1, 2]);
+    let by_score = row_number()
+        .partition_by(Rank::score)
+        .order_by(Rank::id.asc());
+    assert_eq!(ranks(by_score).await, [1, 1, 2, 2]);
+    let ordered = row_number().order_by([Rank::rating.desc(), Rank::id.asc()]);
+    assert_eq!(ranks(ordered).await, [3, 4, 1, 2]);
+    // The relaxed names keep meaning the field: "score" is `points`.
+    let relaxed = row_number()
+        .partition_by("score")
+        .order_by(&[("id", false)]);
+    assert_eq!(ranks(relaxed).await, [1, 1, 2, 2]);
+}
+
+/// Aggregate `order_by` with a typed key and NULL placement.
+async fn typed_aggregate_order_nulls(pool: &Pool) {
+    seed(pool).await;
+    let scores = |order: rustango::core::TypedNullsOrder<Post>| async move {
+        let q = Post::objects()
+            .aggregate()
+            .group_by(Post::score)
+            .annotate("n", count(Post::id).into())
+            .order_by(order)
+            .compile()
+            .expect("aggregate");
+        fetch_aggregate_dict(&q, pool)
+            .await
+            .expect("rows")
+            .iter()
+            .map(|r| match &r["score_n"] {
+                rustango::core::SqlValue::Null => None,
+                v => Some(int(v)),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        scores(Post::score.desc().nulls_last()).await,
+        [Some(7), Some(5), Some(1), None]
+    );
+    assert_eq!(
+        scores(Post::score.asc().nulls_first()).await,
+        [None, Some(1), Some(5), Some(7)]
+    );
+}
+
+/// Runtime and borrowed name forms the string signatures took by deref.
+async fn relaxed_runtime_names(pool: &Pool) {
+    seed(pool).await;
+    let name = String::from("views");
+    let cow = std::borrow::Cow::Borrowed("views");
+    let boxed: Box<str> = "views".into();
+    assert_eq!(
+        Post::objects().sum::<i64>(&name, pool).await.expect("sum"),
+        Some(150)
+    );
+    assert_eq!(
+        Post::objects().max::<i64>(&cow, pool).await.expect("max"),
+        Some(50)
+    );
+    assert_eq!(
+        Post::objects().min::<i64>(&boxed, pool).await.expect("min"),
+        Some(10)
+    );
+
+    let keys: &[(&str, bool)] = &[("views", true)];
+    let boxed_keys: Box<[(&str, bool)]> = keys.into();
+    let cow_keys = std::borrow::Cow::Borrowed(keys);
+    let want = [50, 40, 30, 20, 10];
+    assert_eq!(
+        views_in_order(pool, Post::objects().order_by(&keys)).await,
+        want
+    );
+    assert_eq!(
+        views_in_order(pool, Post::objects().order_by(&boxed_keys)).await,
+        want
+    );
+    assert_eq!(
+        views_in_order(pool, Post::objects().order_by(&cow_keys)).await,
+        want
+    );
+
+    let window_keys = vec![("views_n", true)];
+    let q = Post::objects()
+        .aggregate()
+        .group_by(Post::id)
+        .group_by(Post::views)
+        .annotate("_n", count(Post::id).into())
+        .annotate("rn", row_number().order_by(&window_keys).into())
+        .order_by(Post::views.asc())
+        .compile()
+        .expect("window aggregate");
+    let rn: Vec<i64> = fetch_aggregate_dict(&q, pool)
+        .await
+        .expect("rows")
+        .iter()
+        .map(|r| int(&r["rn"]))
+        .collect();
+    assert_eq!(rn, [5, 4, 3, 2, 1]);
+}
+
 fn int(v: &rustango::core::SqlValue) -> i64 {
     use rustango::core::SqlValue;
     match v {
@@ -317,5 +462,8 @@ tri_dialect_test! {
         typed_f_in_update_and_filter,
         typed_relations,
         typed_aggregate_group_by,
+        typed_window_keys_resolve_by_column,
+        typed_aggregate_order_nulls,
+        relaxed_runtime_names,
     ],
 }

@@ -4464,12 +4464,22 @@ fn resolve_aggregate_expr_columns(
         }
         AggregateExpr::Coalesced { inner, .. } => resolve_aggregate_expr_columns(model, inner),
         // Field names or columns, rewritten to the columns the writer emits.
+        // A typed key is a column already: only check it is this model's.
         AggregateExpr::Window(w) => {
-            for col in &mut w.partition_by {
-                *col = model.resolve_column(col)?;
+            let resolve = |col: &'static str, typed: bool| match typed {
+                true => model.field_by_column(col).map(|f| f.column).ok_or_else(|| {
+                    QueryError::UnknownField {
+                        model: model.name,
+                        field: col.to_owned(),
+                    }
+                }),
+                false => model.resolve_column(col),
+            };
+            for (i, col) in w.partition_by.iter_mut().enumerate() {
+                *col = resolve(col, w.typed.partition(i))?;
             }
-            for o in &mut w.order_by {
-                o.column = model.resolve_column(o.column)?;
+            for (i, o) in w.order_by.iter_mut().enumerate() {
+                o.column = resolve(o.column, w.typed.order(i))?;
             }
             for arg in &w.args {
                 validate_expr_columns_in_model(model, arg)?;

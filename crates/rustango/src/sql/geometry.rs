@@ -106,6 +106,7 @@ impl From<Point> for crate::core::Expr {
     }
 }
 
+impl crate::core::column::seal::ModelExpr for Point {}
 impl<M: crate::core::Model> crate::core::IntoModelExpr<M> for Point {
     fn into_model_expr(self) -> crate::core::Expr {
         self.into()

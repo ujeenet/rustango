@@ -823,8 +823,9 @@ impl_typed_field_list_tuple!(
 // serves both flavours.
 
 /// Seals for the traits below: only rustango implements them.
-mod seal {
+pub(crate) mod seal {
     pub trait Order {}
+    pub trait ModelExpr {}
     pub trait WindowOrder {}
     pub trait ColumnRef {}
     pub trait ColumnOf {}
@@ -848,7 +849,7 @@ mod seal {
 /// # fn main() {}
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// # #[derive(rustango::Model)]
 /// # #[rustango(table = "doc_ord_post")]
 /// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub views: i64 }
@@ -966,12 +967,24 @@ impl<'n, M: Model, const N: usize> IntoOrderBy<'n, M> for &[(&'n str, bool); N] 
         IntoOrderBy::<M>::into_order_keys(self.as_slice())
     }
 }
-impl<'n> seal::Order for &Vec<(&'n str, bool)> {}
-impl<'n, M: Model> IntoOrderBy<'n, M> for &Vec<(&'n str, bool)> {
-    fn into_order_keys(self) -> Vec<OrderKey<'n>> {
-        IntoOrderBy::<M>::into_order_keys(self.as_slice())
-    }
+/// The borrowed forms `&[(&str, bool)]` took by deref.
+macro_rules! order_by_deref {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl<'n> seal::Order for &$ty {}
+        impl<'n, M: Model> IntoOrderBy<'n, M> for &$ty {
+            fn into_order_keys(self) -> Vec<OrderKey<'n>> {
+                IntoOrderBy::<M>::into_order_keys(&**self)
+            }
+        }
+    )+};
 }
+
+order_by_deref!(
+    Vec<(&'n str, bool)>,
+    &[(&'n str, bool)],
+    Box<[(&'n str, bool)]>,
+    std::borrow::Cow<'_, [(&'n str, bool)]>,
+);
 
 /// `IntoOrderBy` for a typed key alone, in an array and in a `Vec`.
 macro_rules! typed_order_by {
@@ -1018,7 +1031,7 @@ typed_order_by! {
 /// # fn main() {}
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// # #[derive(rustango::Model)]
 /// # #[rustango(table = "doc_wo_post")]
 /// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub score: Option<i64> }
@@ -1029,6 +1042,10 @@ typed_order_by! {
 /// # fn main() {}
 /// ```
 pub trait IntoWindowOrder: seal::WindowOrder {
+    /// The keys are SQL columns already: `compile()` must not read them
+    /// as field names again.
+    #[doc(hidden)]
+    const TYPED: bool = false;
     #[doc(hidden)]
     fn into_window_order(self) -> Vec<OrderClause>;
 }
@@ -1047,14 +1064,22 @@ impl<const N: usize> IntoWindowOrder for &[(&'static str, bool); N] {
         self.as_slice().into_window_order()
     }
 }
+impl seal::WindowOrder for &Vec<(&'static str, bool)> {}
+impl IntoWindowOrder for &Vec<(&'static str, bool)> {
+    fn into_window_order(self) -> Vec<OrderClause> {
+        self.as_slice().into_window_order()
+    }
+}
 impl<M: Model> seal::WindowOrder for TypedOrder<M> {}
 impl<M: Model> IntoWindowOrder for TypedOrder<M> {
+    const TYPED: bool = true;
     fn into_window_order(self) -> Vec<OrderClause> {
         vec![OrderClause::new(self.column, self.desc)]
     }
 }
 impl<M: Model, const N: usize> seal::WindowOrder for [TypedOrder<M>; N] {}
 impl<M: Model, const N: usize> IntoWindowOrder for [TypedOrder<M>; N] {
+    const TYPED: bool = true;
     fn into_window_order(self) -> Vec<OrderClause> {
         self.into_iter()
             .map(|o| OrderClause::new(o.column, o.desc))
@@ -1076,7 +1101,7 @@ impl<M: Model, const N: usize> IntoWindowOrder for [TypedOrder<M>; N] {
 /// # fn main() {}
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// # #[derive(rustango::Model)]
 /// # #[rustango(table = "doc_mx_post")]
 /// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub views: i64, pub likes: i64 }
@@ -1147,7 +1172,7 @@ impl<M: Model> From<ModelExpr<M>> for Expr {
 /// # fn main() {}
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// # #[derive(rustango::Model)]
 /// # #[rustango(table = "doc_ime_post")]
 /// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub views: i64, pub likes: i64 }
@@ -1160,17 +1185,19 @@ impl<M: Model> From<ModelExpr<M>> for Expr {
 /// # }
 /// # fn main() {}
 /// ```
-pub trait IntoModelExpr<M: Model> {
+pub trait IntoModelExpr<M: Model>: seal::ModelExpr {
     /// Lower to the untyped expression.
     fn into_model_expr(self) -> Expr;
 }
 
+impl<M: Model> seal::ModelExpr for ModelExpr<M> {}
 impl<M: Model> IntoModelExpr<M> for ModelExpr<M> {
     fn into_model_expr(self) -> Expr {
         self.inner
     }
 }
 
+impl<C: Column> seal::ModelExpr for C {}
 impl<C: Column> IntoModelExpr<C::Model> for C {
     fn into_model_expr(self) -> Expr {
         Expr::Column(C::COLUMN)
@@ -1182,6 +1209,7 @@ impl<C: Column> IntoModelExpr<C::Model> for C {
 /// in `sql/geometry.rs`.
 macro_rules! model_free_expr {
     ($($ty:ty),+ $(,)?) => {$(
+        impl seal::ModelExpr for $ty {}
         impl<M: Model> IntoModelExpr<M> for $ty {
             fn into_model_expr(self) -> Expr {
                 self.into()
@@ -1227,6 +1255,9 @@ model_expr_binop! {
 /// `lag`, `partition_by`, …): a SQL column name, or a typed column of
 /// any model, which gives its SQL column.
 pub trait ColumnRef: seal::ColumnRef {
+    /// A typed column: a window must not read it as a field name again.
+    #[doc(hidden)]
+    const TYPED: bool = false;
     #[doc(hidden)]
     fn column_ref(self) -> &'static str;
 }
@@ -1239,6 +1270,7 @@ impl ColumnRef for &'static str {
 }
 impl<C: Column> seal::ColumnRef for C {}
 impl<C: Column> ColumnRef for C {
+    const TYPED: bool = true;
     fn column_ref(self) -> &'static str {
         C::COLUMN
     }
@@ -1252,12 +1284,19 @@ pub trait ColumnOf<'a, M: Model>: seal::ColumnOf {
     fn field_name(self) -> &'a str;
 }
 
-impl seal::ColumnOf for &str {}
-impl<'a, M: Model> ColumnOf<'a, M> for &'a str {
-    fn field_name(self) -> &'a str {
-        self
-    }
+/// The names `&str` took by deref.
+macro_rules! column_of_name {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl seal::ColumnOf for &$ty {}
+        impl<'a, M: Model> ColumnOf<'a, M> for &'a $ty {
+            fn field_name(self) -> &'a str {
+                self
+            }
+        }
+    )+};
 }
+
+column_of_name!(str, String, Box<str>, std::borrow::Cow<'_, str>);
 impl<C: Column> seal::ColumnOf for C {}
 impl<C: Column> ColumnOf<'_, C::Model> for C {
     fn field_name(self) -> &'static str {
@@ -1298,7 +1337,7 @@ impl<V: ForeignKeyValue> ForeignKeyValue for Option<V> {
 /// # fn main() {}
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// # #[derive(rustango::Model, Clone)]
 /// # #[rustango(table = "doc_sr_author")]
 /// # pub struct Author { #[rustango(primary_key)] pub id: i64 }
@@ -1362,7 +1401,7 @@ where
 /// # fn main() {}
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// # #[derive(rustango::Model, Clone)]
 /// # #[rustango(table = "doc_fko_author")]
 /// # pub struct Author { #[rustango(primary_key)] pub id: i64 }

@@ -9,7 +9,7 @@
 
 pub mod aggregates;
 pub mod case;
-mod column;
+pub(crate) mod column;
 #[cfg(feature = "email")]
 pub(crate) mod email_address;
 mod error;

@@ -611,6 +611,7 @@ macro_rules! expr_from_primitive {
             impl From<$t> for Expr {
                 fn from(v: $t) -> Self { Self::Literal(SqlValue::from(v)) }
             }
+            impl super::column::seal::ModelExpr for $t {}
             impl<M: super::Model> super::column::IntoModelExpr<M> for $t {
                 fn into_model_expr(self) -> Expr { self.into() }
             }
