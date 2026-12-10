@@ -490,23 +490,6 @@ pub(crate) async fn migrate_registry_to(
     }))
 }
 
-/// Apply tenant-scoped pending migrations to every active org.
-///
-/// Walks `Org::objects().where_(active = true)`, resolves each
-/// tenant's storage, and applies every `scope == Tenant` migration
-/// from `dir` to that tenant's ledger. Per-tenant atomicity (each
-/// migration in its own tx by default); per-tenant failure isolation
-/// (one tenant's bad migration doesn't block the rest).
-///
-/// `registry_url` is the connection string used to spin up the
-/// short-lived per-tenant pools for schema-mode tenants. Database-mode
-/// tenants use the cached pool from [`TenantPools`] directly; the URL
-/// is only needed for schema mode.
-///
-/// # Errors
-/// Walking the Org table or building the scoped subset can short-
-/// circuit; returns `Err` in those cases. Per-tenant errors are
-/// captured in the [`TenantMigrationReport`] without aborting.
 /// How [`migrate_tenants`] runs.
 #[derive(Default)]
 #[non_exhaustive]
