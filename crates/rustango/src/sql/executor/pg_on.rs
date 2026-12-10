@@ -22,6 +22,7 @@ pub(crate) async fn pg_insert_returning<'c, E>(
     executor: E,
     held: &crate::sql::temp::Held,
     query: Cow<'_, InsertQuery>,
+    names: Option<crate::sql::SchemaNames>,
 ) -> Result<PgRow, ExecError>
 where
     E: sqlx::Executor<'c, Database = sqlx::Postgres>,
@@ -30,7 +31,7 @@ where
         return Err(ExecError::EmptyReturning);
     }
     query.validate()?;
-    let stmt = Postgres.compile_insert_cow(query)?;
+    let stmt = crate::sql::schema_alias::render_in(names, || Postgres.compile_insert_cow(query))?;
     let q: Query<'_, sqlx::Postgres, PgArguments> = crate::sql::audited::query(stmt.sql);
     let q = bind_pg(q, stmt.params, held)?;
     let row = q.fetch_one(executor).await?;

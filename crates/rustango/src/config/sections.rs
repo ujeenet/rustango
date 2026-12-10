@@ -411,10 +411,69 @@ pub struct TenancySettings {
     /// `Cli::with_settings`; the `RUSTANGO_APEX_DOMAIN` env var wins
     /// over it, as `RUSTANGO_BIND` does over `[server] bind`.
     pub apex_domain: Option<String>,
+    /// Per-tenant names for `#[rustango(schema = "…")]`. Applied by
+    /// `Cli::with_settings`; see [`SchemaAliasSettings`].
+    pub schema_aliases: Option<SchemaAliasSettings>,
 }
+
+/// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
+/// mode: schema) name is matched against `pattern`, and every logical
+/// `schema = "…"` name is rendered from `map` with its named captures.
+/// Installed once per process; do not change it after tenants exist.
+///
+/// ```toml
+/// [tenancy.schema_aliases]
+/// pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+/// no_tenant = "error"
+/// [tenancy.schema_aliases.map]
+/// data_warehouse = "{prefix}_dw"
+/// ```
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SchemaAliasSettings {
+    /// A regex with named captures, matched against the whole name.
+    pub pattern: String,
+    /// What aliased queries get with no tenant: `"error"` (the default;
+    /// they fail) or `"logical"` (the logical names).
+    pub no_tenant: super::NoTenant,
+    /// Logical name to template; `{capture}` is replaced. A template with
+    /// captures uses every one; one with none is a name all tenants share.
+    pub map: std::collections::BTreeMap<String, String>,
+}
+
+impl SchemaAliasSettings {
+    /// Settings for `pattern`, with `no_tenant = "error"` and an empty map.
+    #[must_use]
+    pub fn new(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The checked rule.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn rule(
+        &self,
+    ) -> Result<crate::sql::schema_alias::SchemaAliasRule, crate::sql::SchemaAliasError> {
+        crate::sql::schema_alias::SchemaAliasRule::new(
+            &self.pattern,
+            self.no_tenant,
+            self.map.clone(),
+        )
+    }
+}
+
+with_setters!(SchemaAliasSettings {
+    with_pattern => pattern: String,
+    with_no_tenant => no_tenant: super::NoTenant,
+    with_map => map: std::collections::BTreeMap<String, String>,
+});
 
 with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
+    with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
 });
 
 /// Which cache backend to build. User-wired: the framework builds no

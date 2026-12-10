@@ -59,6 +59,11 @@ pub enum SqlError {
     #[error("INSERT requires at least one column")]
     EmptyInsert,
 
+    /// A model's `schema` has no physical name here: see
+    /// [`crate::sql::SchemaNames::physical`].
+    #[error(transparent)]
+    SchemaAlias(#[from] super::schema_alias::SchemaAliasError),
+
     /// `InsertQuery.columns.len() != InsertQuery.values.len()`.
     #[error("INSERT columns ({columns}) and values ({values}) length mismatch")]
     #[non_exhaustive]
@@ -301,6 +306,17 @@ pub enum ExecError {
         reason: &'static str,
     },
 
+    /// An operation that cannot yet reach a table in another database or
+    /// schema (`#[rustango(schema = "…")]`), refused rather than run
+    /// against a same-named table in the connection's own database.
+    #[error("`{operation}` is not supported on `{schema}.{table}`, a table outside the connection's database")]
+    #[non_exhaustive]
+    QualifiedTableUnsupported {
+        operation: &'static str,
+        schema: &'static str,
+        table: &'static str,
+    },
+
     /// A plain truncate refused: rows in another table still reference it
     /// under an FK whose `ON DELETE` does not let them go.
     #[error("cannot truncate `{table}`: other rows still reference it; use `truncate_cascade` to empty those tables too")]
@@ -483,6 +499,12 @@ pub enum ExecError {
 }
 from_driver!(ExecError, Driver);
 
+impl From<super::schema_alias::SchemaAliasError> for ExecError {
+    fn from(e: super::schema_alias::SchemaAliasError) -> Self {
+        Self::Sql(SqlError::SchemaAlias(e))
+    }
+}
+
 impl From<super::auto::UnsavedRow> for ExecError {
     fn from(e: super::auto::UnsavedRow) -> Self {
         Self::UnsavedRow { table: e.table }
@@ -552,6 +574,18 @@ impl ExecError {
     #[must_use]
     pub fn __multiple_rows_returned(op: &'static str, table: &'static str, count: usize) -> Self {
         Self::MultipleRowsReturned { op, table, count }
+    }
+
+    pub(crate) fn qualified_table_unsupported(
+        operation: &'static str,
+        schema: &'static str,
+        table: &'static str,
+    ) -> Self {
+        Self::QualifiedTableUnsupported {
+            operation,
+            schema,
+            table,
+        }
     }
 
     /// A delete refused because other rows still point at the row.

@@ -453,7 +453,7 @@ async fn rows_as_json_on<'c, E: SqlExecutor<'c>>(
     fields: &[&'static crate::core::FieldSchema],
     decode: CellDecode,
 ) -> Result<Vec<serde_json::Value>, ExecError> {
-    let stmt = exec.dialect().compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     let joined = joined_columns(&query.joins);
     let joined = &joined;
     run_on(exec, &stmt.sql, stmt.params, move |row| {

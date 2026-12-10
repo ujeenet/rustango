@@ -210,6 +210,29 @@ pub(crate) async fn ensure(
         format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT EXECUTE ON FUNCTIONS TO {r}"),
         format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT USAGE ON TYPES TO {r}"),
     ];
+    // The same rows in each sibling schema `[tenancy.schema_aliases]` gave
+    // the tenant; one not made yet gets them when `ensure` runs again.
+    for sib in crate::sql::schema_alias::names_cached(schema).siblings() {
+        let made: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
+        )
+        .bind(sib)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !made {
+            continue;
+        }
+        let x = q(sib);
+        stmts.extend([
+            format!("GRANT USAGE ON SCHEMA {x} TO {r}"),
+            format!("GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA {x} TO {r}"),
+            format!("GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA {x} TO {r}"),
+            format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {x} GRANT {TABLE_RIGHTS} ON TABLES TO {r}"),
+            format!(
+                "ALTER DEFAULT PRIVILEGES IN SCHEMA {x} GRANT {SEQUENCE_RIGHTS} ON SEQUENCES TO {r}"
+            ),
+        ]);
+    }
     for ext in extension_schemas {
         let usable: bool = sqlx::query_scalar("SELECT has_schema_privilege($1, $2, 'USAGE')")
             .bind(&role.name)

@@ -1,0 +1,598 @@
+//! The sibling databases (Postgres: schemas) `[tenancy.schema_aliases]`
+//! gives a tenant: claimed in the registry, created before a run, found
+//! for purge, and dropped.
+
+use std::collections::BTreeMap;
+
+use crate::core::tenant::{BackendKind, Org, StorageMode};
+use crate::core::Column as _;
+use crate::sql::server::SiblingName;
+use crate::sql::FetcherPool as _;
+use crate::sql::{Pool, SchemaAliasError};
+
+use super::error::TenancyError;
+use super::pools::{TenantDb, TenantPools};
+
+/// Who owns a name on one server: the registry's record of each tenant's
+/// own database (Postgres schema mode: schema) and siblings. Purge and
+/// grants act on these rows, never on what the rule renders now.
+#[derive(crate::Model, Debug, Clone)]
+#[rustango(
+    table = "rustango_tenant_siblings",
+    app = "tenancy",
+    access = "never",
+    scope = "registry",
+    display = "physical",
+    unique_together = "place, physical",
+    unique_together = "org_slug, logical"
+)]
+#[non_exhaustive]
+pub struct TenantSibling {
+    #[rustango(primary_key)]
+    pub id: crate::sql::Auto<i64>,
+    #[rustango(max_length = 64)]
+    #[rustango(help_text = "Slug of the tenant that owns the name.")]
+    #[rustango(verbose_name = "Tenant slug")]
+    pub org_slug: String,
+    #[rustango(help_text = "The tenant, when its row has an id.")]
+    #[rustango(verbose_name = "Tenant")]
+    pub org_id: Option<i64>,
+    /// [`ServerPlace`]: where the name must be unique.
+    #[rustango(max_length = 255)]
+    #[rustango(help_text = "MySQL `host:port`; Postgres `host:port/database`.")]
+    #[rustango(verbose_name = "Place")]
+    pub place: String,
+    #[rustango(max_length = 63)]
+    #[rustango(help_text = "The model schema the name serves. Empty: the tenant's own name.")]
+    #[rustango(verbose_name = "Logical name")]
+    pub logical: Option<String>,
+    #[rustango(max_length = 63)]
+    #[rustango(help_text = "The database (Postgres: schema) name.")]
+    #[rustango(verbose_name = "Physical name")]
+    pub physical: String,
+    #[rustango(auto_now_add)]
+    #[rustango(help_text = "When the name was claimed. Set by the database.")]
+    #[rustango(verbose_name = "Created at")]
+    pub created_at: crate::sql::Auto<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Where a name must be unique: MySQL `host:port`, Postgres
+/// `host:port/database` (schemas live in one database).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct ServerPlace(String);
+
+impl ServerPlace {
+    /// `None` on SQLite, which has no siblings.
+    pub(crate) fn of_pool(pool: &Pool) -> Option<Self> {
+        match pool {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => Some(Self::of_pg(&p.connect_options())),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => Some(Self::of_mysql(&p.connect_options())),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(_) => None,
+        }
+    }
+
+    /// The place a tenant URL connects to; `None` when unreadable or SQLite.
+    pub(crate) fn of_url(url: &str) -> Option<Self> {
+        match BackendKind::of_url(url)? {
+            #[cfg(feature = "postgres")]
+            BackendKind::Postgres => url
+                .parse::<sqlx::postgres::PgConnectOptions>()
+                .ok()
+                .map(|o| Self::of_pg(&o)),
+            #[cfg(feature = "mysql")]
+            BackendKind::MySql => url
+                .parse::<sqlx::mysql::MySqlConnectOptions>()
+                .ok()
+                .map(|o| Self::of_mysql(&o)),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    fn of_pg(o: &sqlx::postgres::PgConnectOptions) -> Self {
+        let db = o.get_database().unwrap_or(o.get_username());
+        Self(format!(
+            "{}:{}/{db}",
+            crate::sql::pg_dial_host(o).to_ascii_lowercase(),
+            o.get_port()
+        ))
+    }
+
+    #[cfg(feature = "mysql")]
+    fn of_mysql(o: &sqlx::mysql::MySqlConnectOptions) -> Self {
+        match o.get_socket() {
+            Some(socket) => Self(socket.to_string_lossy().into_owned()),
+            None => Self(format!(
+                "{}:{}",
+                o.get_host().to_ascii_lowercase(),
+                o.get_port()
+            )),
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The database (schema mode: schema) name the rule reads for `org`.
+pub(crate) async fn tenant_name<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    org: &Org,
+) -> Result<Option<String>, TenancyError> {
+    if org.storage_mode == StorageMode::Schema {
+        return Ok(Some(org.effective_schema().to_owned()));
+    }
+    let url = pools.resolved_database_url(org).await?;
+    Ok(super::db_identity::url_database(&url))
+}
+
+/// The siblings `org` has under the installed rule, checked for a drop:
+/// each is a name the rule renders for `org` only, never its own
+/// database, the registry's, or another tenant's (its own or a sibling).
+///
+/// # Errors
+/// A sibling another tenant or the registry also has; a sibling the
+/// pattern itself matches (a tenant database).
+pub(crate) async fn droppable<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    registry: &crate::sql::Pool,
+    org: &Org,
+) -> Result<Vec<String>, TenancyError> {
+    let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
+        return Ok(Vec::new());
+    };
+    let Some(own) = tenant_name(pools, org).await? else {
+        return Ok(Vec::new());
+    };
+    let names = rule.resolve(&own);
+    if !names.is_mapped() {
+        return Ok(Vec::new());
+    }
+    let siblings: Vec<String> = names.siblings().into_iter().map(str::to_owned).collect();
+    if siblings.is_empty() {
+        return Ok(siblings);
+    }
+    let taken = |name: &str, with: String| {
+        Err(crate::sql::SchemaAliasError::Collision {
+            name: name.to_owned(),
+            with,
+        }
+        .into())
+    };
+    if let Some(registry_name) = crate::sql::schema_alias::pool_target_name(registry) {
+        if siblings.contains(&registry_name) {
+            return taken(&registry_name, "the registry".to_owned());
+        }
+    }
+    for s in &siblings {
+        if rule.matches(s) {
+            return taken(s, "the tenant pattern".to_owned());
+        }
+    }
+    let id = org.id.get().copied();
+    let others: Vec<Org> = Org::objects().fetch(registry).await?;
+    for other in others.iter().filter(|o| o.id.get().copied() != id) {
+        let Ok(Some(name)) = tenant_name(pools, other).await else {
+            // Unresolvable: it cannot be ruled out.
+            if other.storage_mode == StorageMode::Database {
+                return Err(TenancyError::Validation(format!(
+                    "refusing to drop this tenant's sibling databases — cannot resolve tenant \
+                     `{}`'s database to rule out a shared sibling",
+                    other.slug
+                )));
+            }
+            continue;
+        };
+        let theirs = rule.resolve(&name);
+        let mut in_use: Vec<&str> = theirs.siblings();
+        in_use.push(name.as_str());
+        if let Some(s) = siblings.iter().find(|s| in_use.contains(&s.as_str())) {
+            return taken(s, format!("tenant `{}`", other.slug));
+        }
+    }
+    Ok(siblings)
+}
+
+/// `DROP DATABASE IF EXISTS` (MySQL) or `DROP SCHEMA IF EXISTS … CASCADE`
+/// (Postgres) for each of `siblings`, on `pool`.
+pub(crate) async fn drop_all(pool: &Pool, siblings: &[String]) -> Result<(), TenancyError> {
+    let names = siblings
+        .iter()
+        .map(|s| SiblingName::new(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    #[cfg(feature = "mysql")]
+    if let Some(my) = pool.as_mysql() {
+        return drop_mysql(my, &names).await;
+    }
+    let d = pool.dialect();
+    for s in &names {
+        let sql = s.drop_sql(d).ok_or_else(|| {
+            TenancyError::Validation("SQLite has no sibling databases".to_owned())
+        })?;
+        crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
+        tracing::info!(target: "rustango::tenancy", sibling = %s, "dropped sibling");
+    }
+    Ok(())
+}
+
+/// MySQL: FKs between the tenant database and its siblings point both
+/// ways, so drop on one connection with FK checks off. The connection
+/// is closed afterwards, never returned to the pool with checks off.
+#[cfg(feature = "mysql")]
+async fn drop_mysql(pool: &sqlx::MySqlPool, siblings: &[SiblingName]) -> Result<(), TenancyError> {
+    use sqlx::Connection as _;
+    let d = crate::sql::MySql;
+    let mut conn = pool.acquire().await?.detach();
+    let r = async {
+        crate::sql::audited::query("SET FOREIGN_KEY_CHECKS = 0")
+            .execute(&mut conn)
+            .await?;
+        for s in siblings {
+            let sql = s.drop_sql(&d).unwrap_or_default();
+            crate::sql::audited::query(sql).execute(&mut conn).await?;
+            tracing::info!(target: "rustango::tenancy", sibling = %s, "dropped sibling");
+        }
+        Ok::<(), sqlx::Error>(())
+    }
+    .await;
+    let _ = conn.close().await;
+    r.map_err(Into::into)
+}
+
+/// Whether `org`'s backend keeps siblings apart from its database: MySQL
+/// always; Postgres only in schema mode (in database mode they are
+/// schemas inside the database a purge drops).
+pub(crate) fn separate(org: &Org) -> bool {
+    match org.backend_kind {
+        BackendKind::MySql => true,
+        BackendKind::Postgres => org.storage_mode == StorageMode::Schema,
+        BackendKind::Sqlite => false,
+    }
+}
+
+// ---------------------------------------------------------------- claims
+
+/// Names no tenant may own, built once per run: every shared name, every
+/// logical name under `no_tenant = "logical"`, and the schemas (MySQL: the
+/// database) the registry reads.
+#[derive(Debug, Default)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Taken(BTreeMap<String, &'static str>);
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl Taken {
+    /// # Errors
+    /// Driver errors reading the registry's schemas.
+    pub(crate) async fn build(registry: &Pool) -> Result<Self, TenancyError> {
+        let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
+            return Ok(Self::default());
+        };
+        let own: Vec<(Option<String>,)> = match registry.dialect().default_schemas_sql() {
+            Some(sql) => crate::sql::raw_query_pool(sql, Vec::new(), registry).await?,
+            None => Vec::new(),
+        };
+        Ok(Self::of(&rule, own.into_iter().filter_map(|(n,)| n)))
+    }
+
+    fn of(
+        rule: &crate::sql::schema_alias::SchemaAliasRule,
+        registry: impl IntoIterator<Item = String>,
+    ) -> Self {
+        let mut out = BTreeMap::new();
+        for n in rule.not_per_tenant() {
+            out.insert(
+                n.to_owned(),
+                "a shared or registry name of [tenancy.schema_aliases]",
+            );
+        }
+        for n in registry {
+            out.entry(n).or_insert("a schema the registry reads");
+        }
+        Self(out)
+    }
+
+    fn check(&self, name: &str) -> Result<(), SchemaAliasError> {
+        match self.0.get(name) {
+            Some(with) => Err(SchemaAliasError::Collision {
+                name: name.to_owned(),
+                with: (*with).to_owned(),
+            }),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A name a tenant needs claimed: `logical` `None` is its own name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Want {
+    logical: Option<String>,
+    physical: String,
+}
+
+/// What `names` needs claimed: the own name when it shares a namespace
+/// with the siblings (`claim_own`), then each per-tenant sibling.
+fn wanted(
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    names: &crate::sql::SchemaNames,
+    own: &str,
+    claim_own: bool,
+) -> Result<(Vec<Want>, Vec<SiblingName>), SchemaAliasError> {
+    let mut wants = Vec::new();
+    let mut siblings = Vec::new();
+    if claim_own {
+        wants.push(Want {
+            logical: None,
+            physical: own.to_owned(),
+        });
+    }
+    for logical in rule.per_tenant() {
+        let physical = names.physical(logical)?;
+        if claim_own && physical == own {
+            continue;
+        }
+        let sibling = SiblingName::new(physical)?;
+        wants.push(Want {
+            logical: Some(logical.to_owned()),
+            physical: sibling.as_str().to_owned(),
+        });
+        siblings.push(sibling);
+    }
+    Ok((wants, siblings))
+}
+
+/// The wants `claims` (one tenant's) lack. A logical name claimed as
+/// another name or place means the rule changed: refused.
+fn unclaimed(
+    place: &ServerPlace,
+    wants: &[Want],
+    claims: &[&TenantSibling],
+) -> Result<Vec<Want>, SchemaAliasError> {
+    let mut out = Vec::new();
+    for w in wants {
+        let Some(c) = claims.iter().find(|c| c.logical == w.logical) else {
+            out.push(w.clone());
+            continue;
+        };
+        if c.place == place.as_str() && c.physical == w.physical {
+            continue;
+        }
+        let (claimed, now) = if c.place == place.as_str() {
+            (c.physical.clone(), w.physical.clone())
+        } else {
+            (
+                format!("{} on {}", c.physical, c.place),
+                format!("{} on {}", w.physical, place.as_str()),
+            )
+        };
+        return Err(SchemaAliasError::RuleChanged {
+            logical: w.logical.clone().unwrap_or_else(|| "own".to_owned()),
+            claimed,
+            now,
+        });
+    }
+    Ok(out)
+}
+
+fn claim_row(org: &Org, place: &ServerPlace, w: Want) -> TenantSibling {
+    TenantSibling {
+        id: crate::sql::Auto::default(),
+        org_slug: org.slug.clone(),
+        org_id: org.id.get().copied(),
+        place: place.as_str().to_owned(),
+        logical: w.logical,
+        physical: w.physical,
+        created_at: crate::sql::Auto::default(),
+    }
+}
+
+/// Insert `rows` in one transaction. A name another tenant claimed first
+/// refuses them all, naming that tenant.
+async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let keys: Vec<(String, String, String)> = rows
+        .iter()
+        .map(|r| (r.place.clone(), r.physical.clone(), r.org_slug.clone()))
+        .collect();
+    let pool = registry.clone();
+    let inserted = crate::sql::atomic(registry, move |_| {
+        Box::pin(async move {
+            let mut rows = rows;
+            TenantSibling::bulk_insert(&mut rows, &pool).await
+        })
+    })
+    .await;
+    match inserted {
+        Ok(()) => Ok(()),
+        Err(e) if e.is_unique_violation() => {
+            let held: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
+            let other = keys.iter().find_map(|(place, physical, slug)| {
+                held.iter()
+                    .find(|h| &h.place == place && &h.physical == physical && &h.org_slug != slug)
+                    .map(|h| (physical.clone(), h.org_slug.clone()))
+            });
+            let (name, with) = other.map_or_else(
+                || (keys[0].1.clone(), "a concurrent claim".to_owned()),
+                |(n, slug)| (n, format!("tenant `{slug}`")),
+            );
+            Err(SchemaAliasError::Collision { name, with }.into())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Before `org`'s run on `tenant`, outside any transaction: refuse a
+/// changed rule, claim new names, then create the siblings. Nothing is
+/// created unless every name is claimed for `org`.
+///
+/// # Errors
+/// [`SchemaAliasError::RuleChanged`], [`SchemaAliasError::Collision`]
+/// (a taken name, another tenant's claim or schema), a sibling name the
+/// rule renders badly, driver errors.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn prepare(
+    registry: &Pool,
+    org: &Org,
+    tenant: &Pool,
+    placement: &crate::migrate::places::Placement,
+    taken: &Taken,
+) -> Result<(), TenancyError> {
+    let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
+        return Ok(());
+    };
+    let Some(place) = ServerPlace::of_pool(tenant).filter(|_| placement.names().is_mapped()) else {
+        return Ok(());
+    };
+    crate::sql::refuse_in_block(
+        tenant,
+        "siblings::prepare",
+        "`CREATE DATABASE` commits an open MySQL transaction",
+    )?;
+    let (wants, siblings) = wanted(
+        &rule,
+        placement.names(),
+        placement.own(),
+        placement.own_is_tenant(),
+    )?;
+    for w in &wants {
+        taken.check(&w.physical)?;
+    }
+    // Schema mode: a schema tenant created before its claim still owns its schema.
+    #[cfg(feature = "postgres")]
+    if matches!(
+        tenant.role(),
+        Some(crate::sql::PoolRole::Tenant(
+            crate::sql::TenantPlace::Schema(_)
+        ))
+    ) {
+        for s in &siblings {
+            if super::org_host::schema_claimed(registry, s.as_str(), org.id.get().copied()).await? {
+                return Err(SchemaAliasError::Collision {
+                    name: s.as_str().to_owned(),
+                    with: "another tenant's schema".to_owned(),
+                }
+                .into());
+            }
+        }
+    }
+    let claims: Vec<TenantSibling> = TenantSibling::objects()
+        .where_(TenantSibling::org_slug.eq(org.slug.clone()))
+        .fetch(registry)
+        .await?;
+    let mine: Vec<&TenantSibling> = claims.iter().collect();
+    let new = unclaimed(&place, &wants, &mine)?;
+    claim(
+        registry,
+        new.into_iter().map(|w| claim_row(org, &place, w)).collect(),
+    )
+    .await?;
+    for s in &siblings {
+        crate::migrate::places::create_sibling(tenant, s).await?;
+    }
+    Ok(())
+}
+
+/// Claim every tenant's names in one pass, before any tenant runs: a name
+/// two tenants render, or one the rule now renders differently, refuses
+/// the whole run before anything is written. Returns the claims added.
+///
+/// A tenant whose URL cannot be read or whose names the rule refuses is
+/// left to its own run, whose `prepare` refuses it.
+///
+/// # Errors
+/// [`SchemaAliasError::Collision`], [`SchemaAliasError::RuleChanged`],
+/// driver errors.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn backfill<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    taken: &Taken,
+) -> Result<usize, TenancyError> {
+    let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
+        return Ok(0);
+    };
+    let registry = pools.registry();
+    let registry_place = ServerPlace::of_pool(registry);
+    let claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
+    let mut owner: BTreeMap<(String, String), String> = claims
+        .iter()
+        .map(|c| ((c.place.clone(), c.physical.clone()), c.org_slug.clone()))
+        .collect();
+    let mut rows = Vec::new();
+    for org in Org::objects().fetch(registry).await? {
+        let Some((place, own, claim_own)) =
+            backfill_target(pools, &org, registry_place.as_ref()).await
+        else {
+            continue;
+        };
+        let names = crate::sql::schema_alias::names_for_tenant(&own);
+        if !names.is_mapped() {
+            continue;
+        }
+        let wants = match wanted(&rule, &names, &own, claim_own) {
+            Ok((wants, _)) => wants,
+            Err(e) => {
+                tracing::warn!(target: "rustango::tenancy", tenant = %org.slug, error = %e,
+                    "schema aliases: names not claimed; the tenant's run refuses them");
+                continue;
+            }
+        };
+        for w in &wants {
+            taken.check(&w.physical)?;
+        }
+        let mine: Vec<&TenantSibling> = claims.iter().filter(|c| c.org_slug == org.slug).collect();
+        for w in unclaimed(&place, &wants, &mine)? {
+            let key = (place.as_str().to_owned(), w.physical.clone());
+            if let Some(other) = owner.get(&key).filter(|o| **o != org.slug) {
+                return Err(SchemaAliasError::Collision {
+                    name: w.physical,
+                    with: format!("tenant `{other}`"),
+                }
+                .into());
+            }
+            owner.insert(key, org.slug.clone());
+            rows.push(claim_row(&org, &place, w));
+        }
+    }
+    let added = rows.len();
+    claim(registry, rows).await?;
+    Ok(added)
+}
+
+/// Where `org`'s names live, its own name, and whether that is claimed:
+/// read from the registry, no tenant connection. `None` when unknown.
+async fn backfill_target<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    org: &Org,
+    registry_place: Option<&ServerPlace>,
+) -> Option<(ServerPlace, String, bool)> {
+    if org.storage_mode == StorageMode::Schema {
+        return Some((
+            registry_place?.clone(),
+            org.effective_schema().to_owned(),
+            true,
+        ));
+    }
+    let url = match pools.resolved_database_url(org).await {
+        Ok(url) => url,
+        Err(e) => {
+            tracing::warn!(target: "rustango::tenancy", tenant = %org.slug, error = %e,
+                "schema aliases: tenant URL unreadable; its run claims its names");
+            return None;
+        }
+    };
+    let place = ServerPlace::of_url(&url)?;
+    let own = super::db_identity::url_database(&url)?;
+    // A Postgres database tenant's siblings are schemas inside its database.
+    let claim_own = BackendKind::of_url(&url) == Some(BackendKind::MySql);
+    Some((place, own, claim_own))
+}
+
+#[cfg(test)]
+#[path = "siblings_tests.rs"]
+mod tests;

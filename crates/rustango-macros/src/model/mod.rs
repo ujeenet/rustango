@@ -278,6 +278,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         struct_name,
         &model_name,
         &table,
+        container.table_schema.as_ref().map(|(s, _)| s.as_str()),
         display.as_deref(),
         app_label.as_deref(),
         container.admin.as_ref(),
@@ -455,6 +456,7 @@ pub(crate) fn check_temporary(
         ("soft_delete", soft_delete),
         ("generic_fk", !c.generic_fks.is_empty()),
         ("fk_composite", !c.composite_fks.is_empty()),
+        ("schema", c.table_schema.is_some()),
     ];
     if let Some((attr, _)) = clashes.iter().find(|(_, on)| *on) {
         return Err(syn::Error::new_spanned(

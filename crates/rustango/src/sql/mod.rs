@@ -65,6 +65,8 @@ mod postgres;
 pub mod query_counter;
 mod range;
 mod reserved;
+/// Per-tenant physical names for `#[rustango(schema = "…")]`.
+pub(crate) mod schema_alias;
 /// Validated names for tenant database and login DDL.
 pub mod server;
 mod sqlite;
@@ -105,6 +107,10 @@ pub(crate) use error::{Refusal, STILL_REFERENCED};
 pub use geometry::{Point, SRID_WGS84};
 pub use hstore::HStore;
 pub use range::Range;
+pub use schema_alias::{
+    compile_with_names, tenant_schema, tenant_schema_on, with_schema_names, CurrentTask,
+    SchemaAliasError, SchemaNames, SchemaSource,
+};
 pub use server::{
     AdminRight, Collation, DatabaseName, InvalidName, Login, LoginName, LoginPassword,
     ServerAccount,
@@ -237,8 +243,12 @@ pub use foreign_key::ForeignKey;
 pub use m2m::{GenericM2MManager, M2MManager};
 pub use mysql::MySql;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
-pub(crate) use pool::tag_schema_scope;
+pub(crate) use pool::tag_role;
+#[cfg(feature = "tenancy")]
+pub(crate) use pool::tag_tenant_database;
 pub(crate) use pool::PoolId;
+pub(crate) use pool::PoolRole;
+pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning};

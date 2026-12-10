@@ -60,6 +60,10 @@ pub(super) const APP_IDS: &[(&str, &str)] = &[
         "rustango_tenant_databases",
         "rustango_tenancy_db_server_registry",
     ),
+    (
+        "rustango_tenant_siblings",
+        "rustango_tenancy_siblings_registry",
+    ),
     ("rustango_used_jti", "rustango_tenancy_used_jti_registry"),
     ("rustango_user_permissions", "rustango_tenancy_permissions"),
     ("rustango_user_roles", "rustango_tenancy_permissions"),

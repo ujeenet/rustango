@@ -19,9 +19,14 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `TenancyError::{SchemaModeUnsupported, MissingDatabaseUrl, BackendMismatch, BadOrgRow}` and `SqlError::FeatureNotSupportedInDialect`.
 - Constructors for `TenantContext`, `WebhookState`, `PendingEntry`, `ConflictClause::do_update` and the agent models.
 - `core::tenant::StoredValueCheck`, the result of `Org::check_stored_values`, can now be named.
+- `#[rustango(schema = "…")]` puts a model on a table in another database (MySQL) or schema (Postgres). `[tenancy.schema_aliases]` makes it a logical name each tenant resolves (`pattern`, `no_tenant`, `map`); `sql::tenant_schema` / `tenant_schema_on` give the physical name for raw SQL, refusals are a typed `SchemaAliasError`, and `migrate::downgrade_plan` prints a rollback without running it. The rule matches whole names, every template uses every capture, it is installed once per process, and one table name takes one schema. Engine v1 only for now.
+- Registry table `rustango_tenant_siblings` records which tenant owns each database (Postgres: schema) a schema-alias rule names, one owner per name and server by unique index. Sibling names are lowercase.
 
 ### Changed
 
+- New `regex` dependency, pulled in by `tenancy`.
+- Schema aliases take the tenant from the connection: `TenantPools` tags each tenant pool it builds (schema and database mode), a `&mut TenantConn` names its tenant on every backend, and a request names only the tenant it was dispatched to. A tenant the pattern does not match is refused; a bare connection outside any tenant scope refuses an aliased table.
+- The Postgres `SqlExecutor` impls are `&PgPool`, `&mut PgConnection` and `&mut PgListener`, not every sqlx executor; a `&PgPool` names its tenant's schemas.
 - `tenancy::create_api_key` takes a typed `UserId` instead of a raw `i64`.
 - The operator console is built with one builder, `OperatorConsole::new(pools, secret)` plus `.read_only()`, `.provisioner(p)`, `.impersonation(..)` and `.brand_storage(s)`; the registry comes from the pools.
 - `TenantPools` has one accessor per need, each refusing a tenant in maintenance: `registry()`, `scoped_pool(org)` (now a `sql::Pool` on every backend), `acquire(org)` and `ddl_pool(org)`. `acquire` used to skip the maintenance check.

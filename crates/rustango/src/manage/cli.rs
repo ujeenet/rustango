@@ -61,6 +61,9 @@ async fn boot_migrate_v2(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     stale_after: std::time::Duration,
 ) -> Result<(), crate::migrate::MigrateError> {
+    crate::migrate::v2::cli::refuse_aliased(
+        &crate::migrate::snapshot::SchemaSnapshot::from_registry(),
+    )?;
     let opts = crate::migrate::v2::run::Options {
         stop: Some(stop),
         stale_after: Some(stale_after),
@@ -920,6 +923,28 @@ impl Cli {
         #[cfg(feature = "tenancy")]
         if let Some(apex) = s.tenancy.apex_domain.as_deref() {
             crate::tenancy::server::set_apex_domain_setting(apex);
+        }
+
+        // `[tenancy.schema_aliases]`: checked against the models now, so a
+        // bad rule stops boot rather than the first query.
+        #[cfg(feature = "tenancy")]
+        if let Some(aliases) = &s.tenancy.schema_aliases {
+            let installed = aliases
+                .rule()
+                .and_then(|rule| crate::tenancy::install_schema_aliases(rule));
+            if let Err(e) = installed {
+                self.settings_error = Some(crate::config::ConfigError::Shape(
+                    <toml::de::Error as serde::de::Error>::custom(e.to_string()),
+                ));
+            }
+        }
+        #[cfg(not(feature = "tenancy"))]
+        if s.tenancy.schema_aliases.is_some() {
+            self.settings_error = Some(crate::config::ConfigError::Shape(
+                <toml::de::Error as serde::de::Error>::custom(
+                    "[tenancy.schema_aliases] needs rustango's `tenancy` feature",
+                ),
+            ));
         }
 
         // Pool sizing + timeouts, applied by every pool this process

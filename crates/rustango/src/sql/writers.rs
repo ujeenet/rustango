@@ -21,6 +21,18 @@ use crate::core::{
 
 use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
 
+/// Where a FROM, JOIN or DML table name is qualified. A qualified table is
+/// still exposed under its bare name, so `<table>.<column>` stays as it is.
+#[derive(Clone, Copy)]
+enum TableSchema<'a> {
+    /// The connection's own: bare.
+    Own,
+    /// The dialect's temp-table schema, written as is.
+    Temp(&'a str),
+    /// A model's `schema = "…"`: a logical name the statement's names resolve.
+    Logical(&'a str),
+}
+
 /// The SQL buffer and bind list every writer appends to. It carries
 /// the [`Dialect`], so helpers can ask for the right quoting,
 /// placeholder and NULL cast without branching on the backend.
@@ -70,6 +82,10 @@ pub(super) struct Sql<'d> {
     temps: Vec<&'static str>,
     /// Reused for labels built from parts, so each skips an allocation.
     scratch: String,
+    /// Physical names for `schema = "…"`, read on the first one written.
+    names: Option<super::SchemaNames>,
+    /// The first schema name that had no physical name; `finish` fails on it.
+    alias_error: Option<super::SchemaAliasError>,
 }
 
 /// The FROM name of a correlated subquery over its enclosing query's
@@ -155,6 +171,8 @@ impl<'d> Sql<'d> {
             outer_reach: None,
             temps: Vec::new(),
             scratch: String::new(),
+            names: None,
+            alias_error: None,
         }
     }
 
@@ -178,6 +196,8 @@ impl<'d> Sql<'d> {
             outer_reach: None,
             temps: Vec::new(),
             scratch: String::new(),
+            names: None,
+            alias_error: None,
         }
     }
 
@@ -264,6 +284,24 @@ impl<'d> Sql<'d> {
         self.d.push_quoted_ident(&mut self.sql, name);
     }
 
+    /// The physical name of a model's logical `schema = "…"` under the
+    /// statement's schema names. A name that cannot be given fails the build.
+    fn write_physical_schema(&mut self, logical: &str) {
+        let names = self
+            .names
+            .get_or_insert_with(super::schema_alias::current_names);
+        match names.physical(logical) {
+            Ok(physical) => {
+                let physical = physical.to_owned();
+                self.write_ident(&physical);
+            }
+            Err(e) => {
+                self.alias_error.get_or_insert(e);
+                self.write_ident(logical);
+            }
+        }
+    }
+
     /// A column of the current scope, under its qualifier if one is set.
     fn write_scope_col(&mut self, col: &str) {
         let table = self.qualify_alias(col);
@@ -274,43 +312,55 @@ impl<'d> Sql<'d> {
     /// item goes through here, so MySQL knows which subqueries hit 1093.
     /// `alias` is written as ` AS <alias>`.
     fn write_table(&mut self, name: &str, alias: Option<&str>) {
-        self.write_table_in(None, name, alias);
+        self.write_table_in(TableSchema::Own, name, alias);
     }
 
-    /// [`Self::write_table`] for `model`'s table, temp tables included.
+    /// [`Self::write_table`] for `model`'s table, temp and aliased tables included.
     fn write_model_table(&mut self, model: &'static ModelSchema, alias: Option<&str>) {
-        let schema = self.temp_schema_of(model);
+        let schema = self.schema_of(model);
         self.write_table_in(schema, model.table, alias);
     }
 
     /// `model`'s table as an INSERT, UPDATE or DELETE target.
     pub(super) fn write_model_target(&mut self, model: &'static ModelSchema) {
-        let schema = self.temp_schema_of(model);
+        let schema = self.schema_of(model);
         self.write_in(schema, model.table);
     }
 
     /// The one place a model's table name is resolved: a temp table is
     /// recorded on the statement, for the binder's connection check, and
     /// qualified where the dialect can, so on any other connection it is
-    /// an error, never a real table of the same name.
-    fn temp_schema_of(&mut self, model: &'static ModelSchema) -> Option<&'static str> {
+    /// an error, never a real table of the same name. A `schema = "…"`
+    /// model is qualified with its physical schema.
+    fn schema_of(&mut self, model: &'static ModelSchema) -> TableSchema<'static> {
         if !model.temporary {
-            return None;
+            return model
+                .table_schema
+                .map_or(TableSchema::Own, TableSchema::Logical);
         }
         self.temps.push(model.table);
-        self.d.temp_schema()
+        self.d
+            .temp_schema()
+            .map_or(TableSchema::Own, TableSchema::Temp)
     }
 
-    /// `name`, under `schema` when given.
-    fn write_in(&mut self, schema: Option<&str>, name: &str) {
-        if let Some(schema) = schema {
-            self.write_ident(schema);
-            self.sql.push('.');
+    /// `name`, under `schema`.
+    fn write_in(&mut self, schema: TableSchema<'_>, name: &str) {
+        match schema {
+            TableSchema::Own => {}
+            TableSchema::Temp(schema) => {
+                self.write_ident(schema);
+                self.sql.push('.');
+            }
+            TableSchema::Logical(logical) => {
+                self.write_physical_schema(logical);
+                self.sql.push('.');
+            }
         }
         self.write_ident(name);
     }
 
-    fn write_table_in(&mut self, schema: Option<&str>, name: &str, alias: Option<&str>) {
+    fn write_table_in(&mut self, schema: TableSchema<'_>, name: &str, alias: Option<&str>) {
         let target = self.dml_target == Some(name);
         // A correlated derived table fails on MariaDB; a derived target does not.
         let derive = target && self.derive_dml_target == Some(self.scope_stack.len());
@@ -405,6 +455,9 @@ impl<'d> Sql<'d> {
     /// [`SqlError::ValueNotSupportedInDialect`] for a bind the dialect
     /// cannot take, as [`super::BindParams::check`] decides.
     pub(super) fn finish(mut self) -> Result<CompiledStatement, SqlError> {
+        if let Some(e) = self.alias_error.take() {
+            return Err(e.into());
+        }
         let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?
             .naming(std::mem::take(&mut self.temps));
         if self.group_concat {
@@ -5226,7 +5279,10 @@ fn write_rel_correlation(
     b.read_outer(b.scope_stack.len());
     // A self relation must not hide the outer row.
     let alias = (table == outer_table).then_some(SELF_ALIAS);
-    b.write_table(table, alias);
+    let schema = crate::core::ModelEntry::for_table(table)
+        .and_then(|e| e.schema.table_schema)
+        .map_or(TableSchema::Own, TableSchema::Logical);
+    b.write_table_in(schema, table, alias);
     let base_table = table;
     let table = alias.unwrap_or(table);
     b.sql.push_str(" WHERE ");

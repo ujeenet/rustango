@@ -1780,6 +1780,7 @@ jobs:
           (binary(=rustango) & test(/^migrate::v2::render_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::run::live_tests::/)) |
           (binary(=rustango) & test(/^tenancy::migrate_v2::tests::/)) |
+          (binary(=rustango) & test(/^tenancy::siblings::tests::/)) |
           (binary(=rustango) & test(/^migrate::chains::tests::regenerated_chain_refuses_column_drift$/)) |
           (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
           binary(=agent_grants_unique_tri) |
@@ -1818,6 +1819,7 @@ jobs:
           binary(=migrate_autodetect_tri) |
           binary(=migrate_runner_tri) |
           binary(=media_tags_mysql_live) |
+          binary(=schema_qualified_mysql_live) |
           binary(=media_collection_race_tri) |
           binary(=media_purge_tri) |
           binary(=media_listing_bounds_tri) |
@@ -1872,6 +1874,8 @@ jobs:
           -E 'binary(=server_tenant_tri) |
           binary(=tenant_database_tri) |
           binary(=tenant_provision_tri) |
+          binary(=schema_alias_mysql_live) |
+          binary(=schema_alias_tri) |
           binary(=i18n_admin_editor_tri)'
       # Builds the archive cannot stand in for, once per run. `--features
       # mysql` alone is the common config (#1277 needs both it and

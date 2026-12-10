@@ -257,6 +257,20 @@ one another tenant's URL names (checked on the live server or file), and, on
 Postgres, a foreign session. The URL's login needs the right to drop it. An
 in-memory SQLite database has nothing to drop.
 
+**Sibling databases.** With
+[`[tenancy.schema_aliases]`](models.md#per-tenant-names-tenancyschema_aliases),
+a purge also drops the siblings the rule gives the tenant: MySQL
+`DROP DATABASE IF EXISTS`, Postgres schema mode `DROP SCHEMA … CASCADE`
+(database mode: they go with the database). Only names the rule renders for
+this tenant are dropped, never its own database or the registry's. `check`
+refuses when another tenant renders the same name (as its own database or a
+sibling), when a sibling matches the pattern itself, or when another
+database-mode tenant's URL cannot be read to rule that out; in schema mode
+each sibling schema gets the same checks as the tenant's own. A brought
+MySQL database is still left in place, but its siblings are dropped through
+the tenant's own login. A recorded MySQL database's siblings are dropped by
+the server's admin. The report lists them in `siblings_dropped`.
+
 `migrate-tenant-storage` away from a recorded database deletes its record
 with the move. The old database and its login stay on the server; the command
 names both, to drop by hand once the new location is healthy.
@@ -336,6 +350,13 @@ point the saved server at the new host with `edit-db-server`.
   `add-db-server`, `test-db-server` and the console warn, and creating a
   tenant fails when the new login signs in. MariaDB is not affected.
 - Dual passwords need MySQL 8.0.14+; MariaDB rotates without them.
+- With `[tenancy.schema_aliases]` tenant migrations create the sibling
+  databases with the tenant's own login, so it needs `CREATE` on them,
+  for example `GRANT ALL ON `deep\_%`.* TO 'tenant'@'%'`. `create-tenant`
+  with `--database-url` checks this first and names the siblings it may not
+  create (a right held only through a role is not read). A saved server's
+  provisioning does not create siblings or grant on them: its database names
+  use hyphens, which a sibling name may not.
 
 ## Local development with Docker
 

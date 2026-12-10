@@ -909,6 +909,8 @@ impl<DB: TenantDb> Builder<DB> {
         }
         #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        crate::sql::schema_alias::check_table_schemas()?;
+        crate::sql::schema_alias::check_registry(&self.pools.registry_pool())?;
         if self.atomic_requests.is_some() {
             check_atomic_requests(self.pools.pool_config(), schema_tenants::<DB>())?;
         }
@@ -1065,6 +1067,18 @@ impl<DB: TenantDb> Builder<DB> {
             Some(router) => router.layer(Extension(ctx.clone())).merge(admin_routes),
             None => admin_routes,
         };
+        // Bare connections in the request name the dispatched tenant's
+        // schemas, read from its stored pool; pool lookups write nothing.
+        let seed_pools = self.pools.clone();
+        let tenant_app = tenant_app.layer(axum::middleware::from_fn(
+            move |req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
+                let pools = seed_pools.clone();
+                async move {
+                    let seed = schema_seed(&pools, req.extensions()).await;
+                    crate::sql::schema_alias::request_scope(seed, next.run(req)).await
+                }
+            },
+        ));
         // A path-prefix tenant lives at `<apex>/<prefix>`: its admin paths
         // under the prefix, the rest to the same tenant app.
         let prefixed = build_admin_routes(&tenant_admin, &self.routes.under_prefix("/{prefix}"));
@@ -1608,6 +1622,23 @@ pub(crate) async fn resolve(
     // Layers further in read this answer instead of resolving again.
     crate::core::tenant::store_dispatched(&mut parts.extensions, found, prefix.as_deref());
     (axum::http::Request::from_parts(parts, body), resolution)
+}
+
+/// The request's schema-alias seed: the dispatched tenant. With a rule
+/// installed its pool is looked up here, once per request as the extractors
+/// would, so a bare connection can name it; a failed lookup leaves it
+/// unresolved (refused) for the extractors to report.
+async fn schema_seed<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    ext: &axum::http::Extensions,
+) -> crate::sql::schema_alias::Seed {
+    use crate::core::tenant::{DispatchedOrg, RequestPool};
+    if crate::sql::schema_alias::schema_aliases_configured() {
+        if let Some(org) = ext.get::<DispatchedOrg>().map(|d| Arc::clone(&d.0)) {
+            let _ = RequestPool::get_or_lookup(ext, &org, pools.scoped_pool(&org)).await;
+        }
+    }
+    RequestPool::schema_seed(ext)
 }
 
 /// `req` with its [`crate::core::tenant::TenantPathPrefix`] cut from the path:

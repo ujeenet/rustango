@@ -116,6 +116,14 @@ pub enum SchemaChange {
         old_name: String,
         new_name: String,
     },
+    /// Move a table to another database (Postgres: schema): its model's
+    /// `schema = "…"` changed. `from` and `to` are logical names; `None`
+    /// is the connection's own database. The runner resolves them.
+    SetTableSchema {
+        table: String,
+        from: Option<String>,
+        to: Option<String>,
+    },
     /// Rename a column. Hand-authored, like `RenameTable`.
     RenameColumn {
         table: String,
@@ -257,6 +265,7 @@ impl SchemaChange {
             | Self::DropM2MTable { through: t }
             | Self::CreateM2MTable { through: t, .. }
             | Self::RenameTable { old_name: t, .. }
+            | Self::SetTableSchema { table: t, .. }
             | Self::AddColumn { table: t, .. }
             | Self::DropColumn { table: t, .. }
             | Self::AlterColumnType { table: t, .. }
@@ -414,6 +423,20 @@ pub fn detect_changes(prev: &SchemaSnapshot, current: &SchemaSnapshot) -> Vec<Sc
     for t in &current.tables {
         if prev.table(&t.name).is_none() {
             changes.push(SchemaChange::CreateTable(t.name.clone()));
+        }
+    }
+    // Tables whose `schema` changed move first, so later ops on them
+    // find them where the new snapshot puts them.
+    for t in &current.tables {
+        let Some(pt) = prev.table(&t.name) else {
+            continue;
+        };
+        if pt.schema != t.schema {
+            changes.push(SchemaChange::SetTableSchema {
+                table: t.name.clone(),
+                from: pt.schema.clone(),
+                to: t.schema.clone(),
+            });
         }
     }
     // New columns on existing tables.
@@ -1200,10 +1223,18 @@ pub(crate) fn sized_type_noop(
 /// The quoted `REFERENCES` target, schema-qualified when `schema` is set.
 /// A registry model's table is shared, so it resolves through `search_path` (#1718).
 fn fk_target(dialect: &dyn crate::sql::Dialect, schema: Option<&str>, table: &str) -> String {
-    target(schema, table).quoted(dialect)
+    let at = target(schema, table);
+    // MySQL reads a bare `REFERENCES` in the child's database, which for a
+    // sibling table is not the connection's.
+    match (at.schema(), super::places::own_database()) {
+        (None, Some(own)) => crate::sql::TableTarget::in_schema(Some(own), table).quoted(dialect),
+        _ => at.quoted(dialect),
+    }
 }
 
-/// `table` in `schema`, unless it is a shared registry table.
+/// `table` in `schema`, unless it is a shared registry table. A table in
+/// another database (`schema = "…"`) is in the physical one the running
+/// migration resolved.
 pub(crate) fn target<'a>(schema: Option<&'a str>, table: &'a str) -> crate::sql::TableTarget<'a> {
     in_table_schema(schema, table, table)
 }
@@ -1214,6 +1245,9 @@ fn in_table_schema<'a>(
     table: &str,
     name: &'a str,
 ) -> crate::sql::TableTarget<'a> {
+    if let Some(physical) = super::places::schema_of(table) {
+        return crate::sql::TableTarget::in_schema(Some(physical), name);
+    }
     let shared = || {
         crate::core::ModelEntry::for_table(table)
             .is_some_and(|e| e.schema.scope == crate::core::ModelScope::Registry)
@@ -1288,7 +1322,7 @@ fn alter_column_elsewhere(
             let modify = |f: &FieldSnapshot| {
                 format!(
                     "ALTER TABLE {} MODIFY COLUMN {}",
-                    dialect.quote_ident(table),
+                    fk_target(dialect, schema, table),
                     column_definition(f, dialect, DefaultText::Translate)
                 )
             };
@@ -1953,11 +1987,49 @@ fn render_changes_split_inner(
             // is four (#1606 review). A position that moves whenever an
             // arm is added does not belong in a comment.
             SchemaChange::RenameTable { old_name, new_name } => {
+                // MySQL moves a table renamed to a bare name into the
+                // connection's database, so a table elsewhere keeps its
+                // database; Postgres takes only a bare name.
+                let new = if dialect.kind() == DialectKind::Mysql {
+                    fk_target(dialect, schema, new_name)
+                } else {
+                    dialect.quote_ident(new_name)
+                };
                 out.immediate.push(format!(
-                    "ALTER TABLE {} RENAME TO {}",
+                    "ALTER TABLE {} RENAME TO {new}",
                     fk_target(dialect, schema, old_name),
-                    dialect.quote_ident(new_name),
                 ));
+            }
+            SchemaChange::SetTableSchema { table, from, to } => {
+                let from = super::places::physical_of(from.as_deref())?;
+                let to = super::places::physical_of(to.as_deref())?;
+                let at = |s: Option<&str>| {
+                    crate::sql::TableTarget::in_schema(s.or(schema), table).quoted(dialect)
+                };
+                match dialect.kind() {
+                    DialectKind::Mysql => {
+                        out.immediate
+                            .push(format!("RENAME TABLE {} TO {}", at(from), at(to)));
+                    }
+                    DialectKind::Postgres => {
+                        let Some(dest) = to.or(schema) else {
+                            return Err(format!(
+                                "moving `{table}` back to the connection's schema needs to know \
+                                 which one it is"
+                            ));
+                        };
+                        out.immediate.push(format!(
+                            "ALTER TABLE {} SET SCHEMA {}",
+                            at(from),
+                            dialect.quote_ident(dest)
+                        ));
+                    }
+                    DialectKind::Sqlite => {
+                        return Err(format!(
+                            "moving `{table}` to another schema: SQLite has none"
+                        ))
+                    }
+                }
             }
             SchemaChange::RenameColumn {
                 table,
@@ -2081,7 +2153,7 @@ fn render_changes_split_inner(
                     out.immediate.push(format!(
                         "DROP INDEX {} ON {}",
                         dialect.quote_ident(name),
-                        dialect.quote_ident(table),
+                        fk_target(dialect, schema, table),
                     ));
                     continue;
                 }
@@ -2346,7 +2418,7 @@ pub(super) fn create_table_sql_as(
     name: &str,
     dialect: &dyn crate::sql::Dialect,
 ) -> String {
-    let mut sql = format!("CREATE TABLE {} (", dialect.quote_ident(name));
+    let mut sql = format!("CREATE TABLE {} (", target(None, name).quoted(dialect));
     let mut first = true;
     for f in &t.fields {
         if !first {
@@ -2950,7 +3022,7 @@ fn add_column_backfilled(
         fill_nulls_sql(table, f, dialect, None),
         format!(
             "ALTER TABLE {} MODIFY COLUMN {} {} DEFAULT {value}{null}{}",
-            dialect.quote_ident(table),
+            fk_target(dialect, None, table),
             dialect.quote_ident(&f.column),
             sql_type_with_dialect(f, dialect),
             inline_comment(f, dialect),
@@ -2980,7 +3052,7 @@ fn add_column_then_not_null(
         add_column_sql(table, &bare, dialect, None),
         format!(
             "ALTER TABLE {} MODIFY COLUMN {} {} NOT NULL{}",
-            dialect.quote_ident(table),
+            fk_target(dialect, None, table),
             dialect.quote_ident(&f.column),
             sql_type_with_dialect(f, dialect),
             inline_comment(f, dialect),
@@ -3113,6 +3185,7 @@ mod sql_type_tests {
                 fields: vec![fs("i32", false)],
                 composite_fks: Vec::new(),
                 db_table_comment: None,
+                schema: None,
             }],
             ..Default::default()
         };
@@ -3150,6 +3223,7 @@ mod sql_type_tests {
                 fields: vec![fs("i32", false), nullable],
                 composite_fks: Vec::new(),
                 db_table_comment: None,
+                schema: None,
             }],
             ..Default::default()
         };
@@ -3187,6 +3261,7 @@ mod sql_type_tests {
             fields,
             composite_fks: Vec::new(),
             db_table_comment: None,
+            schema: None,
         };
         let prev = SchemaSnapshot {
             tables: vec![
@@ -3235,6 +3310,7 @@ mod sql_type_tests {
                 .collect(),
             composite_fks: Vec::new(),
             db_table_comment: None,
+            schema: None,
         };
         let prev = SchemaSnapshot {
             tables: vec![
@@ -3390,6 +3466,7 @@ mod sql_type_tests {
             }],
             composite_fks: vec![],
             db_table_comment: None,
+            schema: None,
         };
         SchemaSnapshot {
             tables: vec![uniq("a_b", "c"), uniq("a", "b_c")],
@@ -3457,6 +3534,7 @@ mod sql_type_tests {
                 ],
                 composite_fks: vec![],
                 db_table_comment: None,
+                schema: None,
             }],
             ..SchemaSnapshot::default()
         };
@@ -3492,6 +3570,7 @@ mod sql_type_tests {
             }],
             composite_fks: vec![],
             db_table_comment: None,
+            schema: None,
         };
         child.fields.insert(0, fs("i64", true));
         let snap = SchemaSnapshot {
@@ -3554,6 +3633,7 @@ mod sql_type_tests {
             }],
             composite_fks: vec![],
             db_table_comment: None,
+            schema: None,
         };
         let snap = SchemaSnapshot {
             tables: vec![child],
@@ -3596,6 +3676,7 @@ mod sql_type_tests {
                 ],
                 composite_fks: vec![],
                 db_table_comment: None,
+                schema: None,
             }],
             ..SchemaSnapshot::default()
         }
@@ -3723,6 +3804,7 @@ mod sql_type_tests {
                 ],
                 composite_fks: vec![],
                 db_table_comment: None,
+                schema: None,
             }],
             ..SchemaSnapshot::default()
         }

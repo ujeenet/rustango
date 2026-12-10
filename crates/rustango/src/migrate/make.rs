@@ -956,6 +956,7 @@ pub(crate) fn models_ahead_of(prior: &[Migration], scoped: bool) -> Result<bool,
 /// The registry checks every `makemigrations` runs: `--squash` runs them
 /// before it deletes the files it regenerates.
 pub(crate) fn check_models() -> Result<(), MigrateError> {
+    crate::sql::schema_alias::check_table_schemas()?;
     super::snapshot::check_registry_junctions()?;
     super::snapshot::check_relation_targets()
 }
@@ -1323,6 +1324,7 @@ fn auto_name(changes: &[SchemaChange], is_first: bool) -> String {
         [SchemaChange::RenameTable { old_name, new_name }] => {
             format!("rename_{old_name}_to_{new_name}")
         }
+        [SchemaChange::SetTableSchema { table, .. }] => format!("move_{table}"),
         [SchemaChange::RenameColumn {
             table,
             old_column,
@@ -1673,6 +1675,7 @@ mod tests {
             }],
             composite_fks: vec![],
             db_table_comment: None,
+            schema: None,
         }
     }
 

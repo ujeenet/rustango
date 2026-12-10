@@ -1179,7 +1179,7 @@ pub async fn save_one_with_audit(
     entry: &PendingEntry,
 ) -> Result<u64, crate::sql::ExecError> {
     query.validate()?;
-    let stmt = pool.dialect().compile_update(query)?;
+    let stmt = pool.render(|d| d.compile_update(query))?;
     let mut tx = crate::sql::write_tx(pool).await?;
     let affected = crate::sql::raw_execute_stmt_tx(&mut tx, stmt).await?;
     if affected > 0 {
@@ -1248,7 +1248,7 @@ pub(crate) async fn update_one_with_row_diff_tx(
     let stmt = if query.set.is_empty() {
         None
     } else {
-        Some(tx.dialect().compile_update(query)?)
+        Some(tx.render(|d| d.compile_update(query))?)
     };
     before.lock_mode = Some(crate::core::LockMode {
         silent_on_sqlite: true,
@@ -2035,11 +2035,13 @@ where
     }
     let mut tx = crate::sql::write_tx(pool).await?;
     // Small pages also keep SQLite's per-row CTE lookup cheap.
-    let stmts = crate::sql::compile_bulk_update_batches(
-        tx.dialect(),
-        std::borrow::Cow::Borrowed(query),
-        BULK_AUDIT_CHUNK,
-    )?;
+    let stmts = tx.render(|d| {
+        crate::sql::compile_bulk_update_batches(
+            d,
+            std::borrow::Cow::Borrowed(query),
+            BULK_AUDIT_CHUNK,
+        )
+    })?;
     let affected = crate::sql::execute_batches_tx(&mut tx, stmts).await?;
     // Each row is `[pk, …update cols]`.
     let pks: Vec<crate::core::SqlValue> = query
@@ -2221,8 +2223,10 @@ where
 {
     let _ = (&decode_before_pg, &decode_before_my, &decode_before_sqlite);
     update_query.validate()?;
-    let stmt = pool.dialect().compile_update(update_query)?;
-    let (before_sql, before_params) = pool.dialect().compile_select(before_query)?.into_parts();
+    let stmt = pool.render(|d| d.compile_update(update_query))?;
+    let (before_sql, before_params) = pool
+        .render(|d| d.compile_select(before_query))?
+        .into_parts();
     // SQLite's write lock at BEGIN: a deferred read-then-write fails at
     // once if another connection commits in between.
     let mut tx = crate::sql::write_tx(pool).await?;

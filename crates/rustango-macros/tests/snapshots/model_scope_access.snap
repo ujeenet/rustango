@@ -3,6 +3,7 @@ impl ::rustango::__rt::core::Model for Plan {
         ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
             name: "Plan",
             table: "snap_plan",
+            table_schema: ::core::option::Option::None,
             fields: {
                 const ITEMS: &[::rustango::__rt::core::FieldSchema] = &[
                     {

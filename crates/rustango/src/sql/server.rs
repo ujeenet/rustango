@@ -11,6 +11,23 @@ pub(crate) const PG_SYSTEM_DATABASES: &[&str] = &["postgres", "template0", "temp
 pub(crate) const MYSQL_SYSTEM_DATABASES: &[&str] =
     &["mysql", "information_schema", "performance_schema", "sys"];
 
+/// A system database of either server, as stored (lowercase).
+fn is_system_database(name: &str) -> bool {
+    PG_SYSTEM_DATABASES
+        .iter()
+        .chain(MYSQL_SYSTEM_DATABASES)
+        .any(|s| *s == name)
+}
+
+/// A Postgres schema no tenant may own: `pg_*`, `information_schema`, the
+/// registry's `public` and the engine's own schemas.
+fn is_reserved_schema(name: &str) -> bool {
+    name.starts_with("pg_")
+        || name == "information_schema"
+        || name == "public"
+        || crate::migrate::v2::render::ENGINE_SCHEMAS.contains(&name)
+}
+
 /// The Postgres database an admin connects to for server-level DDL:
 /// `CREATE`/`DROP DATABASE` cannot run inside the target database.
 #[cfg(feature = "postgres")]
@@ -40,11 +57,7 @@ impl BroughtDatabase {
                 "the tenant's database URL names no database".into(),
             ));
         }
-        if PG_SYSTEM_DATABASES
-            .iter()
-            .chain(MYSQL_SYSTEM_DATABASES)
-            .any(|s| *s == lower)
-        {
+        if is_system_database(&lower) {
             return Err(InvalidName(format!("`{name}` is a system database")));
         }
         Ok(Self(name.to_owned()))
@@ -80,11 +93,7 @@ impl DatabaseName {
                 "database name `{name}` may hold only lowercase letters, digits and inner hyphens"
             )));
         }
-        if PG_SYSTEM_DATABASES
-            .iter()
-            .chain(MYSQL_SYSTEM_DATABASES)
-            .any(|s| *s == name)
-        {
+        if is_system_database(&name) {
             return Err(InvalidName(format!(
                 "`{name}` is a system database and cannot belong to a tenant"
             )));
@@ -101,6 +110,138 @@ impl DatabaseName {
 impl fmt::Display for DatabaseName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// A sibling database (Postgres: schema) a schema-alias rule names:
+/// `[a-z0-9_]`, starting with a letter, at most 63 bytes, never a system
+/// or reserved name. Lowercase only, so `=` agrees on every MySQL
+/// `lower_case_table_names`. Unlike [`DatabaseName`] it may hold `_`, so a
+/// MySQL grant takes it only as a [`GrantTarget`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct SiblingName(String);
+
+impl SiblingName {
+    /// # Errors
+    /// [`SchemaAliasError::BadSiblingName`](super::SchemaAliasError::BadSiblingName)
+    /// or [`SchemaAliasError::Reserved`](super::SchemaAliasError::Reserved).
+    pub(crate) fn new(name: &str) -> Result<Self, super::SchemaAliasError> {
+        let legal = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+        let first = name.as_bytes().first().copied();
+        if name.len() > 63
+            || !first.is_some_and(|b| b.is_ascii_lowercase())
+            || !name.bytes().all(legal)
+        {
+            return Err(super::SchemaAliasError::BadSiblingName {
+                name: name.to_owned(),
+            });
+        }
+        if is_system_database(name) || is_reserved_schema(name) {
+            return Err(super::SchemaAliasError::Reserved {
+                name: name.to_owned(),
+            });
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// `CREATE DATABASE IF NOT EXISTS` in utf8mb4 (MySQL) or `CREATE SCHEMA
+    /// IF NOT EXISTS` (Postgres); `None` on SQLite.
+    pub(crate) fn create_sql(
+        &self,
+        d: &dyn super::Dialect,
+        collation: Option<&Collation>,
+    ) -> Option<String> {
+        let q = d.quote_ident(&self.0);
+        match d.kind() {
+            super::DialectKind::Mysql => {
+                let collate =
+                    collation.map_or_else(String::new, |c| format!(" COLLATE {}", c.as_str()));
+                Some(format!(
+                    "CREATE DATABASE IF NOT EXISTS {q} CHARACTER SET utf8mb4{collate}"
+                ))
+            }
+            super::DialectKind::Postgres => Some(format!("CREATE SCHEMA IF NOT EXISTS {q}")),
+            super::DialectKind::Sqlite => None,
+        }
+    }
+
+    /// `DROP DATABASE IF EXISTS` (MySQL) or `DROP SCHEMA IF EXISTS … CASCADE`
+    /// (Postgres); `None` on SQLite.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    pub(crate) fn drop_sql(&self, d: &dyn super::Dialect) -> Option<String> {
+        let q = d.quote_ident(&self.0);
+        match d.kind() {
+            super::DialectKind::Mysql => Some(format!("DROP DATABASE IF EXISTS {q}")),
+            super::DialectKind::Postgres => Some(format!("DROP SCHEMA IF EXISTS {q} CASCADE")),
+            super::DialectKind::Sqlite => None,
+        }
+    }
+
+    /// One row, one count: whether the database (Postgres: schema) exists.
+    pub(crate) fn exists_sql(&self, d: &dyn super::Dialect) -> Option<super::CompiledStatement> {
+        let sql = match d.kind() {
+            super::DialectKind::Mysql => {
+                "SELECT count(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?"
+            }
+            super::DialectKind::Postgres => {
+                "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname = $1"
+            }
+            super::DialectKind::Sqlite => return None,
+        };
+        Some(super::CompiledStatement::with_text(
+            sql.to_owned(),
+            [self.0.clone()],
+        ))
+    }
+
+    /// The name as a MySQL grant reads it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn grant_target(&self) -> GrantTarget {
+        GrantTarget(self.0.replace('_', "\\_"))
+    }
+}
+
+impl fmt::Display for SiblingName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A sibling as MySQL's `GRANT … ON db.*` reads it: `_` (a wildcard there)
+/// escaped, so the grant covers that one database. Only a [`SiblingName`]
+/// builds one, and it holds no `%`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GrantTarget(String);
+
+impl GrantTarget {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn as_pattern(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What a tenant login may do in a sibling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum SiblingRights {
+    /// Read and write rows: a per-tenant sibling.
+    Rows,
+    /// Read rows: a shared sibling.
+    Read,
+}
+
+impl SiblingRights {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn privileges(self) -> &'static str {
+        match self {
+            Self::Rows => "SELECT, INSERT, UPDATE, DELETE",
+            Self::Read => "SELECT",
+        }
     }
 }
 
@@ -380,6 +521,110 @@ mod tests {
             assert!(DatabaseName::new(bad).is_err(), "{bad:?} accepted");
         }
         assert!(DatabaseName::new("a".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn sibling_name_is_lowercase_and_never_reserved() {
+        for ok in ["acme_dw", "d1", "deep_0123456789ab_dw"] {
+            assert_eq!(SiblingName::new(ok).unwrap().as_str(), ok);
+        }
+        for bad in [
+            "",
+            "Acme_dw",
+            "1dw",
+            "_dw",
+            "a-b",
+            "a`b",
+            "a%b",
+            &"a".repeat(64),
+        ] {
+            assert!(
+                matches!(
+                    SiblingName::new(bad),
+                    Err(crate::sql::SchemaAliasError::BadSiblingName { .. })
+                ),
+                "{bad:?} accepted"
+            );
+        }
+        for reserved in [
+            "public",
+            "pg_temp",
+            "information_schema",
+            "extensions",
+            "mysql",
+            "postgres",
+        ] {
+            assert!(
+                matches!(
+                    SiblingName::new(reserved),
+                    Err(crate::sql::SchemaAliasError::Reserved { .. })
+                ),
+                "{reserved:?} accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn sibling_emitters_per_dialect() {
+        let s = SiblingName::new("acme_dw").unwrap();
+        let c = Collation::new("utf8mb4_0900_ai_ci").unwrap();
+        assert_eq!(
+            s.create_sql(&MySql, Some(&c)).unwrap(),
+            "CREATE DATABASE IF NOT EXISTS `acme_dw` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
+        );
+        assert_eq!(
+            s.create_sql(&Postgres, None).unwrap(),
+            r#"CREATE SCHEMA IF NOT EXISTS "acme_dw""#
+        );
+        assert_eq!(
+            s.drop_sql(&MySql).unwrap(),
+            "DROP DATABASE IF EXISTS `acme_dw`"
+        );
+        assert_eq!(
+            s.drop_sql(&Postgres).unwrap(),
+            r#"DROP SCHEMA IF EXISTS "acme_dw" CASCADE"#
+        );
+        assert!(s.create_sql(&Sqlite, None).is_none());
+        assert!(s.drop_sql(&Sqlite).is_none());
+        assert!(s.exists_sql(&Sqlite).is_none());
+    }
+
+    /// MySQL matches a `db.*` grant's name as LIKE does, `\` escaping.
+    fn like(pattern: &[u8], name: &[u8]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some((b'\\', rest)) => match rest.split_first() {
+                Some((c, r)) => name.first() == Some(c) && like(r, &name[1..]),
+                None => false,
+            },
+            Some((b'_', rest)) => !name.is_empty() && like(rest, &name[1..]),
+            Some((b'%', rest)) => (0..=name.len()).any(|i| like(rest, &name[i..])),
+            Some((c, rest)) => name.first() == Some(c) && like(rest, &name[1..]),
+        }
+    }
+
+    /// The escaped grant reaches its sibling only, not a name that differs
+    /// at a `_` (another tenant's database), as an unescaped one would.
+    #[test]
+    fn a_sibling_grant_reaches_no_underscore_variant() {
+        let t = SiblingName::new("acme_dw").unwrap().grant_target();
+        let p = t.as_pattern().as_bytes();
+        assert!(like(p, b"acme_dw"));
+        for other in ["acmexdw", "acme1dw", "acme_d", "acme_dwx"] {
+            assert!(!like(p, other.as_bytes()), "{other}");
+        }
+        assert!(
+            like(b"acme_dw", b"acmexdw"),
+            "LIKE treats a bare `_` as a wildcard"
+        );
+        assert_eq!(
+            MySql.grant_sibling_sql(&t, SiblingRights::Rows, &login("acme")),
+            r"GRANT SELECT, INSERT, UPDATE, DELETE ON `acme\_dw`.* TO `acme`@`%`"
+        );
+        assert_eq!(
+            MySql.grant_sibling_sql(&t, SiblingRights::Read, &login("acme")),
+            r"GRANT SELECT ON `acme\_dw`.* TO `acme`@`%`"
+        );
     }
 
     #[test]

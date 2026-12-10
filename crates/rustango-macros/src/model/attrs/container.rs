@@ -4,12 +4,17 @@ use crate::model::attrs::ordering::{
     parse_fieldset_list, parse_formfield_overrides, parse_ordering_list, parse_prepopulated_list,
     parse_together_attr, split_field_list,
 };
-use crate::util::parse::{parse_flag, unknown_key_error, validate_table_name};
+use crate::util::parse::{
+    parse_flag, unknown_key_error, validate_sql_identifier, validate_table_name,
+};
 use syn::{spanned::Spanned, DeriveInput, LitStr};
 
 #[allow(clippy::struct_excessive_bools)] // one flag per attribute key
 pub(crate) struct ContainerAttrs {
     pub(crate) table: Option<String>,
+    /// `#[rustango(schema = "…")]`: the database (`MySQL`) or schema
+    /// holding the table, when it is not the connection's.
+    pub(crate) table_schema: Option<(String, proc_macro2::Span)>,
     pub(crate) display: Option<(String, proc_macro2::Span)>,
     /// Explicit app label from `#[rustango(app = "blog")]`.
     /// Recorded on the emitted `ModelSchema.app_label`. When unset,
@@ -638,6 +643,7 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
         default_order: Vec::new(),
         is_view: false,
         managed: true,
+        table_schema: None,
         verbose_name: None,
         verbose_name_plural: None,
         base_manager_name: None,
@@ -1369,6 +1375,16 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 } else {
                     out.is_view = true;
                 }
+                return Ok(());
+            }
+            if meta.path.is_ident("schema") {
+                // The database (MySQL) / schema holding the table:
+                //   #[rustango(table = "t", schema = "other_db")]
+                // A logical name when [tenancy.schema_aliases] is set.
+                let s: LitStr = meta.value()?.parse()?;
+                let name = s.value();
+                validate_sql_identifier(&name, "schema", s.span())?;
+                out.table_schema = Some((name, s.span()));
                 return Ok(());
             }
             if meta.path.is_ident("managed") {
@@ -2299,6 +2315,7 @@ pub(crate) const CONTAINER_ATTR_KEYS: &[&str] = &[
     "permissions",
     "view",
     "managed",
+    "schema",
     "verbose_name",
     "verbose_name_plural",
     "db_table_comment",

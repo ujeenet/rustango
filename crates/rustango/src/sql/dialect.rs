@@ -110,6 +110,11 @@ impl<'a> TableTarget<'a> {
         self.table
     }
 
+    /// The schema (MySQL: database) it is in, if named.
+    pub(crate) fn schema(&self) -> Option<&'a str> {
+        self.schema
+    }
+
     /// `"schema"."table"`, or `"table"` with no schema.
     #[must_use]
     pub fn quoted<D: Dialect + ?Sized>(&self, d: &D) -> String {
@@ -660,7 +665,8 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     fn drop_foreign_key_sql(&self, table: TableTarget<'_>, name: &str) -> Option<String>;
 
     /// How a catalog query binds `table`: the qualified name on PG, whose
-    /// queries look it up with `to_regclass`; the bare name elsewhere.
+    /// queries look it up with `to_regclass`; `db.table` on MySQL when it
+    /// names a database; the bare name elsewhere.
     #[doc(hidden)]
     fn catalog_table(&self, table: TableTarget<'_>) -> String {
         table.table().to_owned()
@@ -1018,6 +1024,20 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// which `check --deploy` reads. `None` where text compares byte-wise.
     #[doc(hidden)]
     fn default_collation_sql(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// One row, one text column: the schema (MySQL: database) unqualified
+    /// names land in. `NULL` when the connection is on none.
+    #[doc(hidden)]
+    fn own_schema_sql(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Rows of one text column: every schema a connection reads by default,
+    /// and every extension's schema. Names a tenant must not take.
+    #[doc(hidden)]
+    fn default_schemas_sql(&self) -> Option<&'static str> {
         None
     }
 

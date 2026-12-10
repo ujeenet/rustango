@@ -754,7 +754,8 @@ pub(super) async fn downgrade<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    let steps: usize = if let Some(arg) = args.first() {
+    let plan_only = args.iter().any(|a| a == "--plan");
+    let steps: usize = if let Some(arg) = args.iter().find(|a| *a != "--plan") {
         arg.parse().map_err(|_| {
             MigrateError::Validation(format!(
                 "invalid step count: {arg} (expected a non-negative integer)"
@@ -763,6 +764,19 @@ pub(super) async fn downgrade<W: Write>(
     } else {
         1
     };
+    if plan_only {
+        let previews = runner::downgrade_plan(pool, dir, steps).await?;
+        if previews.is_empty() {
+            writeln!(w, "nothing to downgrade")?;
+        }
+        for p in &previews {
+            writeln!(w, "-- roll back {}", p.name)?;
+            for s in &p.statements {
+                writeln!(w, "{s};")?;
+            }
+        }
+        return Ok(());
+    }
     let touched = runner::downgrade(pool, dir, steps).await?;
     if touched.is_empty() {
         writeln!(w, "nothing to downgrade")?;

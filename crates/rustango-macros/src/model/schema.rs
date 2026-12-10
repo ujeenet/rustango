@@ -32,6 +32,7 @@ pub(crate) fn model_impl_tokens(
     struct_name: &syn::Ident,
     model_name: &str,
     table: &str,
+    table_schema: Option<&str>,
     display: Option<&str>,
     app_label: Option<&str>,
     admin: Option<&AdminAttrs>,
@@ -118,6 +119,7 @@ pub(crate) fn model_impl_tokens(
     let required_db_vendor_tokens = optional_str(required_db_vendor);
     let default_related_name_tokens = optional_str(default_related_name);
     let db_table_comment_tokens = optional_str(db_table_comment);
+    let table_schema_tokens = optional_str(table_schema);
     let get_latest_by_tokens = match get_latest_by {
         Some((col, desc)) => {
             quote!(::core::option::Option::Some((#col, #desc)))
@@ -364,6 +366,7 @@ pub(crate) fn model_impl_tokens(
                 #root::__rt::core::ModelSchema::from_parts(#root::__rt::core::ModelSchemaParts {
                     name: #model_name,
                     table: #table,
+                    table_schema: #table_schema_tokens,
                     fields: #fields_slice,
                     display: #display_tokens,
                     app_label: #app_label_tokens,

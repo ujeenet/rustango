@@ -168,3 +168,86 @@ async fn permission_errors_keep_their_type() {
     .expect_err("no tables");
     assert!(matches!(err, TenancyError::Exec(_)), "{err:?}");
 }
+
+/// Unmanaged, in another database: compiled and refused here, never run.
+#[derive(Model)]
+#[rustango(table = "te_far", schema = "warehouse", managed = false)]
+#[allow(dead_code)]
+pub struct Far {
+    #[rustango(primary_key)]
+    id: i64,
+}
+
+/// A `[tenancy.schema_aliases]` refusal names its kind, also through the
+/// crate's error types.
+#[test]
+fn schema_alias_refusals_are_typed() {
+    use rustango::sql::{compile_with_names, tenant_schema, SchemaAliasError, SchemaNames};
+    use rustango::tenancy::{NoTenant, SchemaAliasRule};
+
+    let bad = SchemaAliasRule::new("^(deep", NoTenant::Error, [("w", "x")]).unwrap_err();
+    assert!(
+        matches!(bad, SchemaAliasError::BadPattern { .. }),
+        "{bad:?}"
+    );
+    let unknown =
+        SchemaAliasRule::new(r"^(?P<p>x)$", NoTenant::Error, [("w", "{q}_dw")]).unwrap_err();
+    assert!(
+        matches!(&unknown, SchemaAliasError::UnknownCapture { capture, .. } if capture == "q"),
+        "{unknown:?}"
+    );
+    let template =
+        SchemaAliasRule::new(r"^(?P<p>x)$", NoTenant::Error, [("w", "{p}-dw")]).unwrap_err();
+    assert!(
+        matches!(template, SchemaAliasError::BadTemplate { .. }),
+        "{template:?}"
+    );
+    let name = SchemaNames::mapped("t1_web", [("w", "t1-dw")]).unwrap_err();
+    assert!(
+        matches!(name, SchemaAliasError::InvalidName { .. }),
+        "{name:?}"
+    );
+
+    let names = SchemaNames::mapped("t1_web", [("w", "t1_dw")]).unwrap();
+    let missing = tenant_schema("warehouse", &names).unwrap_err();
+    assert!(
+        matches!(&missing, SchemaAliasError::NoMapEntry { logical, tenant, .. }
+            if logical == "warehouse" && tenant == "t1_web"),
+        "{missing:?}"
+    );
+    let q = Far::objects().compile().unwrap();
+    let compiled = compile_with_names(names, || Sqlite.compile_select(&q)).unwrap_err();
+    assert!(
+        matches!(&compiled, SqlError::SchemaAlias(e) if *e == missing),
+        "{compiled:?}"
+    );
+    assert!(matches!(
+        TenancyError::from(missing.clone()),
+        TenancyError::SchemaAlias(_)
+    ));
+    assert!(matches!(
+        MigrateError::from(missing.clone()),
+        MigrateError::SchemaAlias(_)
+    ));
+    assert!(matches!(
+        ExecError::from(missing),
+        ExecError::Sql(SqlError::SchemaAlias(_))
+    ));
+}
+
+/// Truncate cannot name a table in another database: refused before any SQL.
+#[tokio::test]
+async fn truncate_refuses_a_table_in_another_database() {
+    let pool = memory().await;
+    let err = Far::truncate(&pool).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ExecError::QualifiedTableUnsupported {
+                operation: "truncate",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}

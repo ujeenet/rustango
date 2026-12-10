@@ -136,6 +136,7 @@ pub mod routes;
 mod schema_name;
 mod secrets;
 pub mod session;
+mod siblings;
 /// Per-`Org` SSO (OpenID Connect / social OAuth) login for the tenant
 /// admin — the `admin-sso` feature. Reuses `crate::admin::sso`.
 #[cfg(feature = "admin-sso")]
@@ -157,6 +158,7 @@ mod table_policy_tests;
 pub mod tenant_console;
 mod unresolved;
 pub mod used_jti;
+pub use crate::sql::schema_alias::{install_schema_aliases, NoTenant, SchemaAliasRule};
 #[cfg(feature = "mcp")]
 pub use agents::{
     add_skill_resource, agent_auth_state, agent_owner_is_active, agent_token_still_valid,

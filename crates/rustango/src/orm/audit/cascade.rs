@@ -433,7 +433,7 @@ async fn delete_chunk(
     seen: &mut HashSet<(&'static str, String)>,
 ) -> Result<u64, ExecError> {
     let pending = snapshot(tx, query, seen).await?;
-    let plan = crate::sql::compile_delete_plan(tx.dialect(), query)?;
+    let plan = tx.render(|d| crate::sql::compile_delete_plan(d, query))?;
     let affected = crate::sql::run_delete_statements_tx(tx, plan).await?;
     emit_set(tx, pending.set, seen).await?;
     emit_removed(tx, pending.removed).await?;

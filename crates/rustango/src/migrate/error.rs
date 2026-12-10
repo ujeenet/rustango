@@ -28,6 +28,10 @@ pub enum MigrateError {
     /// [`drop_all`]: super::runner::drop_all
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
+    /// A `schema = "…"` name that cannot be given or a sibling that cannot
+    /// be made (`[tenancy.schema_aliases]`).
+    #[error(transparent)]
+    SchemaAlias(#[from] crate::sql::SchemaAliasError),
     /// Another run held the migrate lock longer than
     /// [`with_lock_timeout`](super::with_lock_timeout) allowed.
     #[error("another run held the migrate lock for over {0:?}; nothing was applied")]
@@ -74,6 +78,24 @@ pub enum MigrateError {
         /// per statement, not per operation: one operation can render
         /// several, and each commits on its own. Can be zero when only
         /// data operations committed (#2151).
+        ddl_applied: usize,
+        /// The driver error that stopped it.
+        source: Box<sqlx::Error>,
+    },
+
+    /// Like [`Self::PartiallyApplied`], but the committed statements
+    /// were recorded: running `migrate` again finishes the migration
+    /// and skips what already ran.
+    #[error(
+        "migration `{migration}` stopped after committing {ddl_applied} DDL statement(s) \
+         (MySQL cannot undo them). They were recorded, so running `migrate` again (or \
+         `create-tenant … --resume`) finishes the migration without replaying them.\n\
+         Cause: {source}"
+    )]
+    Resumable {
+        /// The migration that stopped.
+        migration: String,
+        /// DDL statements committed before the failure.
         ddl_applied: usize,
         /// The driver error that stopped it.
         source: Box<sqlx::Error>,

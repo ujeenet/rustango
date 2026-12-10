@@ -38,6 +38,11 @@ pub enum TenancyError {
     #[error(transparent)]
     Exec(#[from] rustango::sql::ExecError),
 
+    /// A `schema = "…"` name that cannot be given, or a sibling database
+    /// (Postgres: schema) another owner has (`[tenancy.schema_aliases]`).
+    #[error(transparent)]
+    SchemaAlias(#[from] rustango::sql::SchemaAliasError),
+
     /// SQL or pool-management failure (raw sqlx error).
     #[error("{}", crate::sql::driver_message(.0))]
     Driver(sqlx::Error),

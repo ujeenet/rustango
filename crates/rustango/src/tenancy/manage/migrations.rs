@@ -187,7 +187,11 @@ fn write_tenant_report<W: Write>(
     )?;
     for o in &report.tenants {
         if let Some(err) = &o.error {
-            writeln!(w, "  ✗ {}: {err}", o.slug)?;
+            if o.databases.is_empty() {
+                writeln!(w, "  ✗ {}: {err}", o.slug)?;
+            } else {
+                writeln!(w, "  ✗ {} [{}]: {err}", o.slug, o.databases.join(", "))?;
+            }
         } else if o.applied.is_empty() {
             writeln!(w, "  · {}: up to date", o.slug)?;
         } else {
@@ -600,7 +604,8 @@ const DOWNGRADE_USAGE: &str =
     "downgrade [N | <target>] [--tenant <slug> | --all-tenants [--yes]]   roll back the last N \
      (default 1) applied migrations, or those of <target>'s folder applied after it: \
      registry-scoped, or tenant-scoped in one tenant / every active tenant. --all-tenants \
-     prints each tenant's plan; --yes runs it";
+     prints each tenant's plan; --yes runs it; --plan prints the SQL (physical names) \
+     and runs nothing";
 
 /// `downgrade [N]` on the registry ledger, or with `--tenant <slug>` /
 /// `--all-tenants` on the tenant ledgers, over that scope's files only.
@@ -623,7 +628,7 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
         &super::args::Spec {
             verb: "downgrade",
             usage: DOWNGRADE_USAGE,
-            switches: &["--all-tenants", "--yes"],
+            switches: &["--all-tenants", "--yes", "--plan"],
             valued: &["--tenant"],
             max_positionals: 1,
         },
@@ -714,15 +719,26 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
         }
     }
     let project = tenant_migrate::ScopedProject::of(dir, MigrationScope::Tenant).await?;
-    let run = !all || parsed.has("--yes");
+    let plan_sql = parsed.has("--plan");
+    let run = !plan_sql && (!all || parsed.has("--yes"));
     let mut failed = 0;
     for org in &orgs {
+        let mut sql_lines: Vec<String> = Vec::new();
         let step = async {
             let (pool, own) = pools.operator_pool_dyn(org).await?;
             let result = async {
                 let ledger = rustango::migrate::LEDGER_TABLE;
                 let order = crate::migrate::ApplyOrder::read_or_empty(&pool, ledger).await?;
                 let plan = rollback.plan(project.dirs(), &order)?;
+                if plan_sql && !plan.unapply.is_empty() {
+                    let previews =
+                        crate::migrate::rollback_previews(&pool, project.dirs(), rollback, ledger)
+                            .await?;
+                    for p in &previews {
+                        sql_lines.push(format!("-- {}: roll back {}", org.slug, p.name));
+                        sql_lines.extend(p.statements.iter().map(|s| format!("{s};")));
+                    }
+                }
                 // Chosen again under the lock: a migrate in between moves the plan.
                 let done = if !run || plan.unapply.is_empty() {
                     plan
@@ -741,6 +757,9 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
             result.map_err(TenancyError::Migrate)
         };
         let result = step.await;
+        for line in &sql_lines {
+            writeln!(w, "{line}")?;
+        }
         match &result {
             Ok((names, _)) if names.is_empty() => {
                 writeln!(w, "  · {}: nothing to downgrade", org.slug)?;

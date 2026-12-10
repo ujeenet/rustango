@@ -110,6 +110,18 @@ use crate::sql::{Dialect, ExecError, PoolConn};
 /// # fn main() {}
 /// ```
 ///
+/// nor another database or schema:
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(temporary, table = "tmp_doc_row", schema = "warehouse")]
+/// pub struct Row {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+/// }
+/// # fn main() {}
+/// ```
+///
 /// A real table cannot hold a foreign key to it:
 ///
 /// ```compile_fail
@@ -367,7 +379,8 @@ impl<C: TempHost> TempConn<C> {
         self.conn_ref().dialect()
     }
 
-    fn conn_ref(&self) -> &PoolConn {
+    /// The owned connection, read only.
+    pub(crate) fn conn_ref(&self) -> &PoolConn {
         self.conn
             .as_ref()
             .expect("a live TempConn holds its connection")
