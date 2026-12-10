@@ -564,16 +564,16 @@ Estas claves funcionan directamente con el `ApiKeyBackend` de multi-tenencia —
 TOTP es el código de 6 dígitos de una aplicación autenticadora — un segundo factor sobre la contraseña. Generas un secreto por usuario, lo muestras como un código QR para inscribirse, y luego verificas el código que teclean en cada inicio de sesión. Sigue el estándar RFC 6238.
 
 ```rust
-use rustango::auth::totp::{TotpSecret, otpauth_url, verify};
+use rustango::auth::totp::{TotpConfig, TotpSecret, otpauth_url, verify};
 
 // Enrollment
 let secret = TotpSecret::generate();                           // 20 random bytes
 user.totp_secret = secret.to_base32();                          // store in DB
-let qr_url = otpauth_url("MyApp", &user.email, &secret);        // encode as QR
+let qr_url = otpauth_url("MyApp", &user.email, &secret, TotpConfig::default()); // encode as QR
 
 // Verification on login
 let secret = TotpSecret::from_base32(&user.totp_secret).unwrap();
-if !verify(&secret, &user_supplied_code, 30, 6, 1) {            // 6 digits, ±30s drift
+if !verify(&secret, &user_supplied_code, TotpConfig::default()) { // 30 s steps, 6 digits, ±1 step
     return Err("bad TOTP code");
 }
 ```

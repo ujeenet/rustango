@@ -66,14 +66,14 @@ speichern wollen.
 ```rust
 use rustango::auth::api_keys::{generate_key, split_token, verify_key};
 
-// Bei der Erstellung: liefert (full_token, prefix, hash).
-let (token, prefix, hash) = generate_key()?;
-// → token  = "a1b2c3d4.<secret>"   dem Benutzer EINMAL zeigen
-// → prefix = "a1b2c3d4"            als Nachschlage-Schlüssel speichern
-// → hash   = "$argon2id$v=19$..."  statt des Secrets speichern
+// Bei der Erstellung: liefert `NewApiKey { token, prefix, hash }`.
+let key = generate_key()?;
+// → key.token  = "a1b2c3d4.<secret>"   dem Benutzer EINMAL zeigen
+// → key.prefix = "a1b2c3d4"            als Nachschlage-Schlüssel speichern
+// → key.hash   = "$argon2id$v=19$..."  statt des Secrets speichern
 
 // Bei einer eingehenden Anfrage: Token abrufen, Zeile per Präfix finden, verifizieren.
-let (prefix, secret) = split_token(&token).expect("well-formed token");
+let (prefix, secret) = split_token(&key.token).expect("well-formed token");
 let stored_hash = lookup_hash_by_prefix(prefix);     // Ihre Abfrage
 if verify_key(secret, &stored_hash)? {
     // authentifiziert

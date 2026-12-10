@@ -62,14 +62,14 @@ it when you want to store keys in your own schema.
 ```rust
 use rustango::auth::api_keys::{generate_key, split_token, verify_key};
 
-// At creation: returns (full_token, prefix, hash).
-let (token, prefix, hash) = generate_key()?;
-// → token  = "a1b2c3d4.<secret>"   show to the user ONCE
-// → prefix = "a1b2c3d4"            store as the lookup key
-// → hash   = "$argon2id$v=19$..."  store instead of the secret
+// At creation: a `NewApiKey { token, prefix, hash }`.
+let key = generate_key()?;
+// → key.token  = "a1b2c3d4.<secret>"   show to the user ONCE
+// → key.prefix = "a1b2c3d4"            store as the lookup key
+// → key.hash   = "$argon2id$v=19$..."  store instead of the secret
 
 // On an incoming request: pull the token, find the row by prefix, verify.
-let (prefix, secret) = split_token(&token).expect("well-formed token");
+let (prefix, secret) = split_token(&key.token).expect("well-formed token");
 let stored_hash = lookup_hash_by_prefix(prefix);     // your query
 if verify_key(secret, &stored_hash)? {
     // authenticated

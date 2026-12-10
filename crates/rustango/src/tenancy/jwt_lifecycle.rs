@@ -601,6 +601,12 @@ impl JwtLifecycle {
         self.issue_pair_at(user_id, chrono::Utc::now().timestamp(), custom)
     }
 
+    /// The pair that replaces a redeemed refresh token. It keeps the login's
+    /// `iat`, so logout-all and a password change still end the chain.
+    fn reissue(&self, redeemed: &JwtClaims, custom: &CustomClaims) -> JwtTokenPair {
+        self.issue_pair_at(redeemed.sub, redeemed.iat, custom)
+    }
+
     fn issue_pair_at(&self, user_id: i64, iat: i64, custom: &CustomClaims) -> JwtTokenPair {
         JwtTokenPair {
             access: self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, iat, custom),
@@ -689,9 +695,10 @@ impl JwtLifecycle {
     pub async fn refresh(&self, refresh_token: &str) -> Option<JwtTokenPair> {
         // Rotate: redeem the old refresh, issue a new pair carrying the
         // same custom payload (preserves `scope` / `roles` / `tenant`).
-        let claims = refused_on_store_error(self.redeem_refresh(refresh_token).await)?;
+        let mut claims = refused_on_store_error(self.redeem_refresh(refresh_token).await)?;
         // Signed here, so whatever it carries was checked or framework-written.
-        Some(self.issue_pair_claims(claims.sub, &CustomClaims::trusted(claims.custom)))
+        let custom = CustomClaims::trusted(std::mem::take(&mut claims.custom));
+        Some(self.reissue(&claims, &custom))
     }
 
     /// Like [`Self::refresh`] but lets the caller substitute a fresh
@@ -716,7 +723,7 @@ impl JwtLifecycle {
             return Ok(None);
         };
         let custom = custom.keeping_framework_claims(&claims.custom);
-        Ok(Some(self.issue_pair_claims(claims.sub, &custom)))
+        Ok(Some(self.reissue(&claims, &custom)))
     }
 
     /// [`Self::refresh_with`] for claims the framework built; `Ok(None)` for
@@ -727,7 +734,7 @@ impl JwtLifecycle {
         custom: &CustomClaims,
     ) -> Result<Option<JwtTokenPair>, JtiStoreError> {
         let claims = self.redeem_refresh(refresh_token).await?;
-        Ok(claims.map(|c| self.issue_pair_claims(c.sub, custom)))
+        Ok(claims.map(|c| self.reissue(&c, custom)))
     }
 
     /// Revoke a token by adding its JTI to the blacklist. Subsequent

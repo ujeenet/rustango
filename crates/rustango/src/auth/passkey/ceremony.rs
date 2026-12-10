@@ -272,7 +272,7 @@ impl<'a> RegistrationOptions<'a> {
         self
     }
 
-    /// Ask for user verification; check it with [`RegistrationOutcome::require`].
+    /// Ask for user verification; pass the same policy to [`verify_registration`].
     pub fn user_verification(mut self, policy: UserVerification) -> Self {
         self.user_verification = policy;
         self
@@ -360,7 +360,7 @@ impl<'a> AuthenticationOptions<'a> {
         self
     }
 
-    /// Ask for user verification; check it with [`AuthenticationOutcome::require`].
+    /// Ask for user verification; pass the same policy to [`verify_authentication`].
     pub fn user_verification(mut self, policy: UserVerification) -> Self {
         self.user_verification = policy;
         self

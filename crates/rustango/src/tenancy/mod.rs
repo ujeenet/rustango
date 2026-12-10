@@ -43,7 +43,7 @@
 // enum. Tenants in database-mode work on PG / MySQL / SQLite. The
 // schema-mode dispatch (where many tenants share one PG database
 // via `SET search_path`) is a Postgres-only optimization; on non-PG
-// backends, a schema-mode org returns `TenancyError::Validation`
+// backends, a schema-mode org returns `TenancyError::SchemaModeUnsupported`
 // from `TenantPools<DB>::scoped_pool_dyn` with a message pointing
 // the user at database-mode.
 #[cfg(feature = "admin")]
