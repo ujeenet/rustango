@@ -107,6 +107,7 @@ async fn schema_mode_pool_for_org_returns_schema_variant() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
     drop_schema(&pool, "acme_tp_t1").await;
+    create_schema(&pool, "acme_tp_t1").await;
 
     let acme = seed_org(
         &pool,
