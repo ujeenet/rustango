@@ -19,6 +19,7 @@ Ein als deprecated markiertes Element bleibt bis zum nächsten Major-Release. In
 - Formate, die du speicherst oder sendest: Session- und Signed-Cookie-Formate, das Passwort-Hash-Format, das Migrationsdatei-Format, die Ledger-Tabellen der Migrationen.
 - Das JSON eines ViewSets: die Listen-Hüllen (Seite, Cursor, limit/offset), die `error`-Codes und der HTTP-Status, auf den jeder abbildet. Ein Cursor-Token aus einem älteren 1.x-Release wird weiter angenommen. Eine Antwort kann neue Schlüssel bekommen.
 - CLI-Befehle und ihre Flags unter `manage` und `cargo rustango`.
+- Der Soft-Delete-Standard, eingefroren: Die Querysets eines `#[rustango(soft_delete)]`-Models und die darauf gebauten `Model`-Shortcuts blenden soft-gelöschte Zeilen aus, außer die Abfrage ruft `.with_trashed()` auf (oder hebt den Global Scope `"soft_delete"` auf). Lookups von einer Zeile, die du schon hast — die Instanzmethoden über den Primärschlüssel, ein Vorwärts-`ForeignKey`, `select_related` — sehen sie weiterhin. Siehe [Soft Delete](orm.md#soft-delete).
 
 ## Was nicht abgedeckt ist
 

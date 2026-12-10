@@ -16,6 +16,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::api::viewset::ViewSet;
 use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
+use rustango::orm::shortcuts::SoftDeleteShortcuts as _;
 use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
 use rustango::templates::views::BulkActionFn;
 use rustango::templates::views::{DeleteView, DetailView, ListView, UpdateView};

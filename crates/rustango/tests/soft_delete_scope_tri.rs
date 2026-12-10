@@ -6,9 +6,8 @@
 
 use chrono::{DateTime, Utc};
 use rustango::core::GlobalScope;
-use rustango::sql::{
-    Auto, CounterPool as _, ExistsPool as _, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _,
-};
+use rustango::prelude::*;
+use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -125,7 +124,8 @@ async fn count_exists_aggregate_follow_the_scope(pool: &Pool) {
     assert!(found.await.unwrap());
     let sum: Option<i64> = Post::objects().sum("score", pool).await.unwrap();
     assert_eq!(sum, Some(8));
-    assert_eq!(Post::max::<i64>("score", pool).await.unwrap(), Some(5));
+    let max: Option<i64> = Post::objects().max("score", pool).await.unwrap();
+    assert_eq!(max, Some(5));
     let all: Option<i64> = Post::objects()
         .with_trashed()
         .sum("score", pool)
@@ -145,14 +145,14 @@ async fn bulk_writes_skip_trashed_rows(pool: &Pool) {
     let trashed = rows[2].fresh(pool).await.unwrap().expect("trashed row");
     assert_eq!(trashed.score, 40, "a bulk update reached a trashed row");
 
-    let gone = rustango::sql::delete_pool(&Post::objects().compile_delete().unwrap(), pool);
-    assert_eq!(gone.await.unwrap(), 2);
+    let q = Post::objects().compile_delete().unwrap();
+    assert_eq!(rustango::sql::delete_pool(&q, pool).await.unwrap(), 2);
     assert_eq!(Post::objects().with_trashed().count(pool).await.unwrap(), 1);
     let q = Post::objects().with_trashed().compile_delete().unwrap();
     assert_eq!(rustango::sql::delete_pool(&q, pool).await.unwrap(), 1);
 }
 
-async fn keyed_lookups_still_see_a_trashed_row(pool: &Pool) {
+async fn instance_methods_see_a_trashed_row(pool: &Pool) {
     let rows = seed(pool).await;
     let mut trashed = rows[2].clone();
     let fresh = trashed.fresh(pool).await.unwrap().expect("fresh");
@@ -160,7 +160,10 @@ async fn keyed_lookups_still_see_a_trashed_row(pool: &Pool) {
     trashed.refresh_from_db(pool).await.unwrap();
     assert_eq!(trashed.increment("score", 2, pool).await.unwrap(), 1);
     assert_eq!(trashed.fresh(pool).await.unwrap().unwrap().score, 42);
+}
 
+async fn a_forward_fk_loads_a_trashed_parent(pool: &Pool) {
+    let rows = seed(pool).await;
     let mut c = Comment {
         id: Auto::default(),
         post: ForeignKey::new(pk(&rows[2])),
@@ -197,7 +200,8 @@ tri_dialect_test! {
         with_trashed_lifts_the_scope,
         count_exists_aggregate_follow_the_scope,
         bulk_writes_skip_trashed_rows,
-        keyed_lookups_still_see_a_trashed_row,
+        instance_methods_see_a_trashed_row,
+        a_forward_fk_loads_a_trashed_parent,
         relations_hide_trashed_children,
     ],
 }

@@ -429,7 +429,9 @@ where
             Some(value) => value,
             None => {
                 let key: SqlValue = self.key.clone().into();
+                // A key lookup, as `select_related`: a trashed parent still loads.
                 let mut rows: Vec<T> = QuerySet::<T>::new()
+                    .with_trashed()
                     .filter_op(On::FIELD, Op::Eq, key.clone())
                     .fetch_on(executor)
                     .await?;

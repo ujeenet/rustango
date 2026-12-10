@@ -100,7 +100,9 @@ fn increment_one<T: Model>(
     by: i64,
 ) -> Result<crate::query::UpdateBuilder<T>, ExecError> {
     let col_static = resolve_col::<T>(col)?;
+    // Keyed by a row the caller holds, so a trashed row is still written.
     Ok(QuerySet::<T>::default()
+        .with_trashed()
         .filter(pk_field, this_pk)
         .update()
         .set_expr(col, add_signed_expr(col_static, by)))

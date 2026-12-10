@@ -19,6 +19,7 @@ Un elemento deprecado se queda hasta la siguiente versión mayor. Nunca se elimi
 - Los formatos que guardas o envías: formatos de sesión y de cookie firmada, formato del hash de contraseñas, formato de los archivos de migración, tablas del registro de migraciones.
 - El JSON que envía un ViewSet: los sobres de lista (página, cursor, limit/offset), los códigos `error` y el estado HTTP que corresponde a cada uno. Un token de cursor de una versión 1.x anterior se sigue aceptando. Una respuesta puede ganar claves nuevas.
 - Los comandos CLI y sus opciones bajo `manage` y `cargo rustango`.
+- El comportamiento por defecto del borrado lógico, congelado: los querysets de un modelo `#[rustango(soft_delete)]` y los atajos de `Model` construidos sobre ellos ocultan las filas borradas, salvo que la consulta llame a `.with_trashed()` (o levante el global scope `"soft_delete"`). Las lecturas desde una fila que ya tienes — los métodos de instancia por clave primaria, una `ForeignKey` directa, `select_related` — las siguen viendo. Ver [Borrado lógico](orm.md#borrado-lógico-soft-delete).
 
 ## Qué no está cubierto
 

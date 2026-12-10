@@ -94,7 +94,7 @@ pub trait __InsertOrIgnore {
 ///
 /// The bulk writes are generated per model (audit, `Auto` read-back);
 /// the reads are thin wrappers over `QuerySet::<Self>::default()`, so a
-/// model's global scopes apply.
+/// model's global scopes apply and soft-deleted rows stay hidden.
 pub trait ModelShortcuts: __Sealed + Model + DecodeModel + Sync + Sized + 'static {
     /// Every row. Loads the whole table: page or stream large ones.
     ///

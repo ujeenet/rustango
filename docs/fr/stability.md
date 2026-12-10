@@ -19,6 +19,7 @@ Un élément déprécié reste jusqu'à la prochaine version majeure. Il n'est j
 - Les formats que vous stockez ou envoyez : formats de session et de cookie signé, format de hachage des mots de passe, format des fichiers de migration, tables du registre des migrations.
 - Le JSON envoyé par un ViewSet : les enveloppes de liste (page, curseur, limit/offset), les codes `error` et le statut HTTP associé à chacun. Un jeton de curseur d'une version 1.x antérieure reste accepté. Une réponse peut gagner de nouvelles clés.
 - Les commandes CLI et leurs options sous `manage` et `cargo rustango`.
+- Le comportement par défaut de la suppression logique, figé : les querysets d'un modèle `#[rustango(soft_delete)]` et les raccourcis de `Model` construits dessus masquent les lignes supprimées, sauf si la requête appelle `.with_trashed()` (ou lève le global scope `"soft_delete"`). Les lectures depuis une ligne que vous tenez — les méthodes d'instance indexées par la clé primaire, une `ForeignKey` directe, `select_related` — les voient toujours. Voir [Suppression logique](orm.md#suppression-logique).
 
 ## Ce qui n'est pas couvert
 
