@@ -1714,7 +1714,6 @@ async fn pg_values_decode_a_timestamp_without_zone() {
 #[cfg(feature = "postgres")]
 mod upsert_target_pg {
     use super::*;
-    use rustango::prelude::*;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(table = "orm_dialect_tri_tagged")]

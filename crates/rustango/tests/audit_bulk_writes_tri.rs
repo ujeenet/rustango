@@ -586,7 +586,6 @@ tri_dialect_test! {
 /// through non-audited tables and self-references, each row once.
 mod cascade {
     use super::*;
-    use rustango::prelude::*;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(table = "audit_casc_shelf", app = "audit1747")]

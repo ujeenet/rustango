@@ -357,7 +357,6 @@ mod serialized {
 mod admin_views {
     use super::*;
     use rustango::orm::signals::admin as sig;
-    use rustango::prelude::*;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(

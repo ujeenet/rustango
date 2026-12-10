@@ -640,7 +640,6 @@ async fn source_of_title(pool: &Pool, title: &str) -> Option<String> {
 mod ctx_jobs {
     use super::*;
     use rustango::jobs::{Job, JobError};
-    use rustango::prelude::*;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
