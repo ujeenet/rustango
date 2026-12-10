@@ -243,8 +243,13 @@ pub use foreign_key::ForeignKey;
 pub use m2m::{GenericM2MManager, M2MManager};
 pub use mysql::MySql;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
-pub(crate) use pool::tag_schema_scope;
+pub(crate) use pool::tag_role;
+#[cfg(feature = "tenancy")]
+pub(crate) use pool::tag_tenant_database;
 pub(crate) use pool::PoolId;
+pub(crate) use pool::PoolRole;
+#[cfg(any(test, all(feature = "postgres", feature = "tenancy")))]
+pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning};

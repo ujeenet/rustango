@@ -367,7 +367,8 @@ impl<C: TempHost> TempConn<C> {
         self.conn_ref().dialect()
     }
 
-    fn conn_ref(&self) -> &PoolConn {
+    /// The owned connection, read only.
+    pub(crate) fn conn_ref(&self) -> &PoolConn {
         self.conn
             .as_ref()
             .expect("a live TempConn holds its connection")

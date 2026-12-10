@@ -162,6 +162,16 @@ impl RequestPool {
         }
     }
 
+    /// The schema-alias seed for a request: the dispatched tenant through
+    /// its stored pool, else no tenant.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn schema_seed(ext: &Extensions) -> crate::sql::schema_alias::Seed {
+        match ext.get::<Self>() {
+            Some(s) => crate::sql::schema_alias::Seed::Tenant(std::sync::Arc::clone(&s.pool)),
+            None => crate::sql::schema_alias::Seed::NoTenant,
+        }
+    }
+
     /// Whether `ext` holds a stored pool.
     #[cfg(feature = "_axum")]
     pub(crate) fn stored(ext: &Extensions) -> bool {

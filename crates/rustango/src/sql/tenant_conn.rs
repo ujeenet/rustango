@@ -20,8 +20,9 @@ pub type DefaultTenantDb = sqlx::MySql;
 /// for database mode it comes from the tenant's dedicated pool.
 ///
 /// Implements `Deref` to the inner [`sqlx::pool::PoolConnection`] for
-/// use as a sqlx executor; `&mut TenantConn` runs the ORM's `_on` calls
-/// on MySQL and SQLite too (Postgres takes `&mut **conn`).
+/// use as a sqlx executor; `&mut TenantConn` runs the ORM's `_on` calls on
+/// every backend and names its tenant's aliased schemas, which a bare
+/// `&mut **conn` cannot.
 pub struct TenantConn<DB: Database = DefaultTenantDb> {
     /// `Option` only so [`Drop`] can move the connection into the
     /// reset task. It is `Some` for the whole observable lifetime.
@@ -33,7 +34,6 @@ pub struct TenantConn<DB: Database = DefaultTenantDb> {
     /// database-mode and non-PG paths, which need no reset.
     pub(crate) reset: Option<ResetFn<DB>>,
     /// The pool it came from, so audit rows written on it keep the tenant source.
-    #[cfg_attr(not(any(feature = "mysql", feature = "sqlite")), allow(dead_code))]
     pub(crate) pool: PoolId,
 }
 
@@ -57,9 +57,20 @@ impl<DB: Database> TenantConn<DB> {
         }
     }
 
-    #[cfg(any(feature = "mysql", feature = "sqlite"))]
     pub(crate) fn pool_id(&self) -> &PoolId {
         &self.pool
+    }
+
+    /// The names for `schema = "…"` on this connection: its schema's on a
+    /// schema tenant (its pool may be the registry's), else its pool's.
+    pub(crate) fn schema_names(&self) -> crate::sql::SchemaNames {
+        if !crate::sql::schema_alias::schema_aliases_configured() {
+            return crate::sql::SchemaNames::logical();
+        }
+        match &self.schema {
+            Some(schema) => crate::sql::schema_alias::names_for_tenant(schema),
+            None => crate::sql::schema_alias::for_pool(self.pool.pool()),
+        }
     }
 
     /// The driver connection and its pool, for a [`crate::sql::TempConn`].
@@ -76,6 +87,14 @@ impl<DB: Database> TenantConn<DB> {
     #[must_use]
     pub fn schema(&self) -> Option<&str> {
         self.schema.as_deref()
+    }
+}
+
+// `tenant_schema("dw", &conn)` for raw SQL on a held connection.
+impl<DB: Database> crate::sql::schema_alias::sealed::Sealed for TenantConn<DB> {}
+impl<DB: Database> crate::sql::SchemaSource for TenantConn<DB> {
+    fn schema_names(&self) -> crate::sql::SchemaNames {
+        TenantConn::schema_names(self)
     }
 }
 

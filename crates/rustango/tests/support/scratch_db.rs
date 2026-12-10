@@ -18,12 +18,26 @@ impl ScratchDb {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let name = format!("{prefix}_{}_{nanos}", std::process::id());
+        Self::named(
+            admin_url,
+            &format!("{prefix}_{}_{nanos}", std::process::id()),
+        )
+        .await
+    }
+
+    /// Creates `name` exactly, dropping a copy an earlier run left.
+    pub async fn named(admin_url: &str, name: &str) -> Self {
+        let name = name.to_owned();
         let admin = Pool::connect(admin_url).await.expect("connect admin");
-        let sql = format!("CREATE DATABASE {}", admin.dialect().quote_ident(&name));
-        rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin)
-            .await
-            .expect("create database");
+        let quoted = admin.dialect().quote_ident(&name);
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {quoted}"),
+            format!("CREATE DATABASE {quoted}"),
+        ] {
+            rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin)
+                .await
+                .expect("create database");
+        }
         admin.close().await;
         let (base, _) = admin_url.rsplit_once('/').expect("URL names a database");
         Self {

@@ -768,6 +768,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     fn from_registry(registry: crate::sql::Pool, secrets: TenantSecrets) -> Self {
+        registry.tag(crate::sql::PoolRole::Registry);
         Self {
             registry,
             config: TenantPoolsConfig::default(),
@@ -1847,9 +1848,7 @@ impl TenantPools<sqlx::Postgres> {
                 // Statements prepared under another `search_path` keep its
                 // result type: reused here they fail with 0A000.
                 sqlx::Connection::clear_cached_statements(&mut **tc).await?;
-                crate::sql::audited::query(path.set_sql())
-                    .execute(&mut **tc)
-                    .await?;
+                path.scope(&mut tc).await?;
                 Ok(tc)
             }
             TenantPool::Schema { schema, registry } => {
@@ -2027,14 +2026,11 @@ impl TenantPools<sqlx::Postgres> {
         schema: &str,
         max: u32,
     ) -> Result<(PgPool, bool), TenancyError> {
-        let base = (*registry.connect_options())
-            .clone()
-            .options([("search_path", path.startup_option()?)]);
+        let base = (*registry.connect_options()).clone();
+        let options = || scoped_pool_options(&self.config, max);
         let Some(role) = self.tenant_role(schema).await? else {
             return Ok((
-                scoped_pool_options(&self.config, max)
-                    .connect_with(base)
-                    .await?,
+                path.connect(base, options(), None, Apply::Startup).await?,
                 false,
             ));
         };
@@ -2043,17 +2039,18 @@ impl TenantPools<sqlx::Postgres> {
             super::schema_role::ensure(registry, &role, schema, &path.schemas[1..]).await?;
         }
         // Never reset the password here: two secrets would flip it back and forth.
-        let err = match scoped_pool_options(&self.config, max)
-            .connect_with(role.login(base.clone()))
+        let err = match path
+            .connect(base.clone(), options(), Some(&role), Apply::Startup)
             .await
         {
             Ok(pool) => return Ok((pool, false)),
-            Err(e) => e,
+            Err(TenancyError::Driver(e)) => e,
+            Err(e) => return Err(e),
         };
         if super::schema_role::is_bad_password(&err) {
             if let Some(previous) = self.previous_tenant_role(schema).await? {
-                if let Ok(pool) = scoped_pool_options(&self.config, max)
-                    .connect_with(previous.login(base))
+                if let Ok(pool) = path
+                    .connect(base, options(), Some(&previous), Apply::Startup)
                     .await
                 {
                     return Ok((pool, true));
@@ -2069,14 +2066,16 @@ impl TenantPools<sqlx::Postgres> {
         let schema = org.effective_schema();
         let registry = self.pg_registry(&org.slug)?;
         let path = TenantSearchPath::open(registry, schema, FallThrough::OpenPool, timeout).await?;
-        let opts = (*registry.connect_options())
-            .clone()
-            .options([("search_path", path.startup_option()?)]);
-        Ok(PgPoolOptions::new()
+        let options = PgPoolOptions::new()
             .max_connections(2)
-            .acquire_timeout(timeout)
-            .connect_with(opts)
-            .await?)
+            .acquire_timeout(timeout);
+        path.connect(
+            (*registry.connect_options()).clone(),
+            options,
+            None,
+            Apply::Startup,
+        )
+        .await
     }
 
     /// Use `secret` for tenant role passwords instead of reading
@@ -2355,8 +2354,65 @@ impl TenantSearchPath {
             .join(", ")
     }
 
-    pub(crate) fn set_sql(&self) -> String {
+    fn set_sql(&self) -> String {
         format!("SET search_path TO {}", self.list())
+    }
+
+    /// The tenant's schema: what its pools are tagged with.
+    fn place(&self) -> crate::sql::PoolRole {
+        crate::sql::PoolRole::Tenant(crate::sql::TenantPlace::Schema(self.schemas[0].clone()))
+    }
+
+    /// The one way to open a pool on this path, tagged as the tenant's:
+    /// `base` options (as `login` when given), set up as `apply` says.
+    pub(crate) async fn connect(
+        &self,
+        base: sqlx::postgres::PgConnectOptions,
+        options: PgPoolOptions,
+        login: Option<&super::schema_role::TenantRole>,
+        apply: Apply,
+    ) -> Result<PgPool, TenancyError> {
+        let base = match login {
+            Some(role) => role.login(base),
+            None => base,
+        };
+        let pool = match apply {
+            Apply::Startup => {
+                options
+                    .connect_with(base.options([("search_path", self.startup_option()?)]))
+                    .await?
+            }
+            Apply::OnConnect => {
+                let stmt: Arc<str> = Arc::from(self.set_sql());
+                options
+                    .after_connect(move |conn, _meta| {
+                        let stmt = Arc::clone(&stmt);
+                        Box::pin(async move {
+                            use sqlx::Executor as _;
+                            conn.execute(crate::sql::audited::raw_sql(stmt.to_string()))
+                                .await
+                                .map(drop)
+                        })
+                    })
+                    .connect_with(base)
+                    .await?
+            }
+        };
+        crate::sql::tag_role(&pool, self.place());
+        Ok(pool)
+    }
+
+    /// Put a held registry connection on this path, for the uncached
+    /// acquire: `conn` then names this tenant itself.
+    pub(crate) async fn scope(
+        &self,
+        conn: &mut crate::sql::tenant_conn::TenantConn<sqlx::Postgres>,
+    ) -> Result<(), TenancyError> {
+        crate::sql::audited::query(self.set_sql())
+            .execute(&mut ***conn)
+            .await?;
+        conn.schema = Some(self.schemas[0].clone());
+        Ok(())
     }
 
     /// The list as a startup option. sqlx escapes spaces and backslashes;
@@ -2532,20 +2588,19 @@ pub(crate) async fn connect_schema_scoped(
     acquire_timeout: std::time::Duration,
 ) -> Result<PgPool, TenancyError> {
     let path = probe_path(registry_url, schema, check, acquire_timeout).await?;
-    let stmt: Arc<str> = Arc::from(path.set_sql());
-    let pool = PgPoolOptions::new()
-        .max_connections(max)
-        .after_connect(move |conn, _meta| {
-            let stmt = Arc::clone(&stmt);
-            Box::pin(async move {
-                crate::sql::audited::query(stmt).execute(conn).await?;
-                Ok(())
-            })
-        })
-        .connect(registry_url)
-        .await?;
-    crate::sql::tag_schema_scope(&pool, schema);
-    Ok(pool)
+    let options = PgPoolOptions::new().max_connections(max);
+    path.connect(registry_url.parse()?, options, None, Apply::OnConnect)
+        .await
+}
+
+/// How [`TenantSearchPath::connect`] puts a connection on its path.
+#[cfg(feature = "postgres")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Apply {
+    /// A `search_path` startup option: no round trip per connection.
+    Startup,
+    /// A `SET` after connect, which PgBouncer's transaction mode accepts.
+    OnConnect,
 }
 
 /// Options of a schema-mode tenant pool.
@@ -2587,7 +2642,9 @@ pub(crate) async fn build_database_pool<DB: TenantDb>(
 ) -> Result<sqlx::Pool<DB>, TenancyError> {
     let opts = tenant_pool_options::<DB>(config, config.database_pool_max_connections, min);
     let url = ensure_sqlite_creates(url);
-    Ok(opts.connect_with(DB::connect_options(&url)?).await?)
+    let pool = opts.connect_with(DB::connect_options(&url)?).await?;
+    crate::sql::tag_tenant_database(&DB::into_pool(pool.clone()));
+    Ok(pool)
 }
 
 /// `url` with its `mode=` replaced by `rw`: open an existing file, never make one.
