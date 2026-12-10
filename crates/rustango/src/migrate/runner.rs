@@ -3690,7 +3690,7 @@ fn render_step(
         }
         _ if dialect.alters_by_rebuild() => rebuilt,
         // A retype renders, and moves its FKs, by the names at this op.
-        SC::AlterColumnType { table, .. } if dialect.moved_foreign_keys_sql().is_some() => {
+        SC::AlterColumnType { table, .. } if dialect.moved_foreign_keys_sql(&[]).is_some() => {
             Some(table.as_str())
         }
         _ => modified.filter(|_| dialect.modifies_whole_column()),
@@ -3758,7 +3758,7 @@ fn render_step(
         }),
         SC::AlterColumnType { table, column, .. }
         | SC::AlterColumnMaxLength { table, column, .. } => singles
-            .filter(|_| dialect.moved_foreign_keys_sql().is_some())
+            .filter(|_| dialect.moved_foreign_keys_sql(&[]).is_some())
             .zip(at_op)
             .map(|(singles, at)| {
                 Box::new(MoveFks::new(
@@ -4259,7 +4259,16 @@ impl MoveFks {
         use crate::sql::TableTarget;
         let (mut drops, mut readds) = (Vec::new(), Vec::new());
         let mut back = self.back.clone();
-        for fk in LiveFk::from_rows(rows) {
+        for mut fk in LiveFk::from_rows(rows) {
+            // A table the run places in a sibling is the run's own: it takes
+            // the migration's renames and drops, and `target` qualifies it.
+            let placed = |nsp: &mut Option<String>, table: &str| {
+                if nsp.is_some() && nsp.as_deref() == super::places::schema_of(table) {
+                    *nsp = None;
+                }
+            };
+            placed(&mut fk.schema, &fk.table);
+            placed(&mut fk.to_schema, &fk.to);
             let single = fk.columns.len() == 1;
             let own = single
                 && fk.schema.is_none()
@@ -4329,7 +4338,10 @@ impl MoveFks {
                 at(&fk.schema, &table),
                 dialect.quote_ident(&fk.name),
                 cols(&columns),
-                at(&fk.to_schema, &to),
+                match &fk.to_schema {
+                    Some(_) => at(&fk.to_schema, &to),
+                    None => super::diff::fk_target(dialect, schema, &to),
+                },
                 cols(&to_columns),
                 fk.matching,
                 on_delete,
@@ -4616,7 +4628,7 @@ fn rename_moves_fks(
     let Operation::Schema(change) = &ops[at] else {
         return false;
     };
-    dialect.moved_foreign_keys_sql().is_some()
+    dialect.moved_foreign_keys_sql(&[]).is_some()
         && renamed_fk_column(change, &ops[at + 1..], after, dialect).is_some()
 }
 
@@ -4772,8 +4784,10 @@ macro_rules! step_statements {
         // Looked up and dropped in the step's schema, not whatever `search_path` finds.
         let schema = step.schema.as_deref();
         let mut out = Vec::new();
-        if let (Some(mv), Some(sql)) = (&step.move_fks, dialect.moved_foreign_keys_sql()) {
-            let rows: Vec<LiveFkRow> = sqlx::query_as(sql)
+        // The run's sibling databases only: the whole server's catalog is slow.
+        let siblings = super::places::sibling_databases();
+        if let (Some(mv), Some(sql)) = (&step.move_fks, dialect.moved_foreign_keys_sql(&siblings)) {
+            let rows: Vec<LiveFkRow> = crate::sql::audited::query_as(sql)
                 .bind(dialect.catalog_table(super::diff::target(schema, &mv.table)))
                 .bind(&mv.column)
                 .bind(schema)

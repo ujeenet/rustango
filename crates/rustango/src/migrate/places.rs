@@ -199,6 +199,19 @@ pub(crate) fn schema_of(table: &str) -> Option<&'static str> {
         .flatten()
 }
 
+/// The running migration's sibling databases (Postgres: schemas), not the
+/// connection's own; empty outside a run or with no aliased table.
+#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
+pub(crate) fn sibling_databases() -> Vec<&'static str> {
+    PLACES
+        .try_with(|p| {
+            let mut out = p.physical();
+            out.retain(|s| Some(*s) != p.own);
+            out
+        })
+        .unwrap_or_default()
+}
+
 /// The connection's own MySQL database while a migration with aliased
 /// tables runs; `None` otherwise.
 pub(crate) fn own_database() -> Option<&'static str> {
@@ -353,28 +366,38 @@ pub(crate) async fn ensure_siblings(pool: &Pool, places: &Places) -> Result<(), 
         if own.as_deref() == Some(name) {
             continue;
         }
-        create_sibling(pool, &SiblingName::new(name)?).await?;
+        let _created = create_sibling(pool, &SiblingName::new(name)?).await?;
     }
     Ok(())
+}
+
+/// Whether `name` exists on `pool`'s server.
+///
+/// # Errors
+/// Driver errors; SQLite is refused.
+pub(crate) async fn sibling_exists(pool: &Pool, name: &SiblingName) -> Result<bool, MigrateError> {
+    let Some(exists) = name.exists_sql(pool.dialect()) else {
+        return Err(MigrateError::Validation(
+            "schema aliases need MySQL or Postgres; SQLite is not supported".into(),
+        ));
+    };
+    let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
+    Ok(found.first().is_some_and(|(n,)| *n > 0))
 }
 
 /// Create `name` on `pool`'s server unless it exists, so a login that may
 /// use but not create it still runs. MySQL takes the connection
 /// database's utf8mb4 collation.
 ///
+/// `true` when this call created it.
+///
 /// # Errors
 /// Driver errors; SQLite is refused.
-pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<(), MigrateError> {
-    let d = pool.dialect();
-    let (Some(exists), Some(_)) = (name.exists_sql(d), name.create_sql(d, None)) else {
-        return Err(MigrateError::Validation(
-            "schema aliases need MySQL or Postgres; SQLite is not supported".into(),
-        ));
-    };
-    let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
-    if found.first().is_some_and(|(n,)| *n > 0) {
-        return Ok(());
+pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<bool, MigrateError> {
+    if sibling_exists(pool, name).await? {
+        return Ok(false);
     }
+    let d = pool.dialect();
     let collation = match d.default_collation_sql() {
         Some(sql) => {
             let rows: Vec<(Option<String>,)> =
@@ -389,7 +412,7 @@ pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<()
     let sql = name.create_sql(d, collation.as_ref()).unwrap_or_default();
     crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
     tracing::info!(target: "rustango::migrate", database = %name, "sibling database ready");
-    Ok(())
+    Ok(true)
 }
 
 /// Run `f` with `pairs` (table, physical schema) placed, `own` as the
@@ -498,7 +521,7 @@ pub(crate) async fn record(pool: &Pool, places: &Places) -> Result<(), MigrateEr
 mod tests {
     use super::super::diff::{render_changes_split_with_dialect, SchemaChange};
     use super::super::SchemaSnapshot;
-    use super::with_places_for_test;
+    use super::{sibling_databases, with_places_for_test};
     use crate::sql::{Dialect, SchemaNames};
 
     /// `facts` in the `warehouse` sibling with an FK to the tenant's own
@@ -675,6 +698,24 @@ mod tests {
             let all = b.immediate.join("\n");
             assert!(!all.contains("deep_"), "{all}");
         }
+    }
+
+    /// The FK lookups read the run's siblings: none outside a run, never
+    /// the connection's own database.
+    #[test]
+    fn sibling_databases_are_the_runs_minus_its_own() {
+        assert!(sibling_databases().is_empty());
+        let got = with_places_for_test(
+            &[
+                ("facts", "acme_dw"),
+                ("tags", "acme_dw"),
+                ("notes", "acme_web"),
+            ],
+            Some("acme_web"),
+            None,
+            sibling_databases,
+        );
+        assert_eq!(got, ["acme_dw"]);
     }
 
     #[test]

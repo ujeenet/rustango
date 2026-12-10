@@ -43,6 +43,15 @@ pub enum TenancyError {
     #[error(transparent)]
     SchemaAlias(#[from] rustango::sql::SchemaAliasError),
 
+    /// A login lacks rights on the sibling databases (Postgres: schemas)
+    /// of `[tenancy.schema_aliases]`; the report names them and the grants.
+    #[error("tenancy validation: {}", .report.refusal(.subject))]
+    #[non_exhaustive]
+    SiblingRights {
+        subject: &'static str,
+        report: Box<super::rights::RightsReport>,
+    },
+
     /// SQL or pool-management failure (raw sqlx error).
     #[error("{}", crate::sql::driver_message(.0))]
     Driver(sqlx::Error),
@@ -165,7 +174,9 @@ impl TenancyError {
             Self::SchemaModeUnsupported { .. }
             | Self::MissingDatabaseUrl { .. }
             | Self::BackendMismatch { .. }
-            | Self::BadOrgRow(_) => {
+            | Self::BadOrgRow(_)
+            | Self::SchemaAlias(_)
+            | Self::SiblingRights { .. } => {
                 let text = self.to_string();
                 Some(
                     text.strip_prefix("tenancy validation: ")

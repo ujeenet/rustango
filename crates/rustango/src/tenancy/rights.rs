@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use crate::sql::server::{SiblingName, SiblingRights};
 use crate::sql::{AdminRight, Dialect, DialectKind, Pool, ServerAccount};
 
 use super::server_admin::PrivilegeReport;
@@ -46,6 +47,9 @@ pub enum RequiredRights {
     NewDatabase,
     /// A schema in the registry database, made with the registry's login.
     NewSchema,
+    /// The sibling databases (Postgres: schemas) a schema-alias rule gives
+    /// a tenant, made and migrated with the login a run uses.
+    Siblings,
 }
 
 impl RequiredRights {
@@ -53,7 +57,10 @@ impl RequiredRights {
     #[must_use]
     pub fn rights(self, backend: DialectKind) -> &'static [AdminRight] {
         match (self, backend) {
-            (Self::NewSchema, _) => &[AdminRight::CreateSchema],
+            (Self::NewSchema, _) | (Self::Siblings, DialectKind::Postgres) => {
+                &[AdminRight::CreateSchema]
+            }
+            (Self::Siblings, _) => &[AdminRight::Sibling],
             (Self::NewDatabase, DialectKind::Sqlite) => &[AdminRight::CreateDatabase],
             (Self::NewDatabase, _) => &[
                 AdminRight::CreateDatabase,
@@ -72,6 +79,8 @@ pub struct RightCheck {
     pub has: Has,
     /// What it lets the login do, with the backend's name for it.
     pub label: String,
+    /// The sibling an [`AdminRight::Sibling`] check is for, and the rights asked.
+    sibling: Option<(SiblingName, SiblingRights)>,
 }
 
 /// The rights one storage mode needs, each yes, no or unknown, and what
@@ -115,6 +124,7 @@ fn label(
             "create schemas in database `{}` (CREATE)",
             database.unwrap_or("?")
         ),
+        (AdminRight::Sibling, _) => "create and migrate a sibling database".into(),
     }
 }
 
@@ -151,6 +161,7 @@ impl RightsReport {
                 right,
                 has: has(right),
                 label: label(right, backend, database.as_deref(), dir_text.as_deref()),
+                sibling: None,
             })
             .collect();
         Self {
@@ -233,6 +244,80 @@ impl RightsReport {
         r
     }
 
+    /// What the login of `pool` may do in each of `siblings`: on MySQL the
+    /// `rights` on each one from `SHOW GRANTS`, on Postgres `CREATE` on the
+    /// database while one is missing. An unreadable answer is unknown, and
+    /// so is every MySQL answer under `partial_revokes`, whose `REVOKE`
+    /// lines and literal `_` are not read. MySQL roles are not read: a
+    /// right held only through a role reads as missing.
+    ///
+    /// # Errors
+    /// Driver errors other than an unreadable grant list.
+    pub(crate) async fn for_siblings(
+        pool: &Pool,
+        siblings: &[SiblingName],
+        rights: SiblingRights,
+    ) -> Result<Self, crate::sql::ExecError> {
+        let d = pool.dialect();
+        let backend = d.kind();
+        let mut r = Self::new(RequiredRights::Siblings, backend, None, None, |_| {
+            Has::Unknown
+        });
+        r.checks.clear();
+        match backend {
+            DialectKind::Mysql => {
+                if let Some(sql) = d.current_account_sql() {
+                    let rows: Option<Vec<(String,)>> =
+                        crate::sql::raw_query_pool(sql, Vec::new(), pool).await.ok();
+                    r.account = rows
+                        .and_then(|r| r.into_iter().next())
+                        .map(|(a,)| super::server_admin::split_account(&a, true));
+                }
+                let lines: Option<Vec<(String,)>> = match d.login_grants_sql() {
+                    Some(sql) if !partial_revokes(pool).await.unwrap_or(true) => {
+                        crate::sql::raw_query_pool(sql, Vec::new(), pool).await.ok()
+                    }
+                    _ => None,
+                };
+                let lines: Option<Vec<String>> =
+                    lines.map(|l| l.into_iter().map(|(l,)| l).collect());
+                for s in siblings {
+                    let has = lines.as_ref().map(|lines| {
+                        let held = super::server_admin::mysql_privileges_on(lines, s.as_str());
+                        rights
+                            .privileges()
+                            .iter()
+                            .all(|p| held.iter().any(|h| h.eq_ignore_ascii_case(p)))
+                    });
+                    r.checks.push(RightCheck {
+                        right: AdminRight::Sibling,
+                        has: Has::of(has.is_some(), has.unwrap_or(false)),
+                        label: format!("use `{s}` ({})", rights.privileges().join(", ")),
+                        sibling: Some((s.clone(), rights)),
+                    });
+                }
+            }
+            DialectKind::Postgres => {
+                let mut missing = false;
+                for s in siblings {
+                    let Some(stmt) = s.exists_sql(d) else {
+                        continue;
+                    };
+                    let n: Vec<(i64,)> = crate::sql::raw_query_stmt(stmt, pool).await?;
+                    missing |= n.first().is_none_or(|(n,)| *n == 0);
+                }
+                if missing {
+                    let schema = Self::for_new_schema(pool).await;
+                    r.account = schema.account;
+                    r.database = schema.database;
+                    r.checks = schema.checks;
+                }
+            }
+            DialectKind::Sqlite => {}
+        }
+        Ok(r)
+    }
+
     #[must_use]
     pub fn required(&self) -> RequiredRights {
         self.required
@@ -288,6 +373,7 @@ impl RightsReport {
                 format!("The registry's login `{u}` (DATABASE_URL)")
             }
             (RequiredRights::NewSchema, None) => "The registry's login (DATABASE_URL)".into(),
+            (RequiredRights::Siblings, None) => "The tenant's login".into(),
             (_, Some(u)) => format!("The login `{u}`"),
             (_, None) => "The admin login".into(),
         }
@@ -316,8 +402,13 @@ impl RightsReport {
             return Vec::new();
         }
         let missing: Vec<AdminRight> = self.missing().iter().map(|c| c.right).collect();
+        let siblings = self.missing().into_iter().filter_map(|c| {
+            let (s, rights) = c.sibling.as_ref()?;
+            Some(crate::sql::MySql.grant_sibling_sql(&s.grant_target(), *rights, account))
+        });
         d.grant_admin_rights_sql(account, self.database.as_deref(), &missing)
             .into_iter()
+            .chain(siblings)
             .map(|s| format!("{s};"))
             .collect()
     }
@@ -344,6 +435,9 @@ impl RightsReport {
                     "Point DATABASE_URL at a login that has it, or run as a superuser or the \
                      database owner:"
                 }
+                (RequiredRights::Siblings, _) => {
+                    "Grant the login these rights, or use a login that has them:"
+                }
                 (_, DialectKind::Mysql) => {
                     "Use an admin login such as root (with the generated docker-compose, use \
                      `root` as the server's admin login), or run as root:"
@@ -360,16 +454,17 @@ impl RightsReport {
         if self.is_ready() {
             return None;
         }
-        Some(match self.required {
-            RequiredRights::NewSchema => {
+        match self.required {
+            RequiredRights::NewSchema => Some(
                 "Or use database storage with an existing database (--mode database \
-                 --database-url on the CLI): nothing is created, so no rights are needed."
-            }
-            RequiredRights::NewDatabase => {
+                 --database-url on the CLI): nothing is created, so no rights are needed.",
+            ),
+            RequiredRights::NewDatabase => Some(
                 "Or use an existing database (\"Use an existing database URL\" in the console, \
-                 --database-url on the CLI): nothing is created, so no rights are needed."
-            }
-        })
+                 --database-url on the CLI): nothing is created, so no rights are needed.",
+            ),
+            RequiredRights::Siblings => None,
+        }
     }
 
     /// A note on rights the server would not report.
@@ -399,11 +494,34 @@ impl RightsReport {
         out
     }
 
+    /// `Ok` when ready, else [`TenancyError::SiblingRights`] led by `subject`.
+    ///
+    /// [`TenancyError::SiblingRights`]: super::TenancyError::SiblingRights
+    pub(crate) fn require(self, subject: &'static str) -> Result<(), super::TenancyError> {
+        if self.is_ready() {
+            return Ok(());
+        }
+        Err(super::TenancyError::SiblingRights {
+            subject,
+            report: Box::new(self),
+        })
+    }
+
     /// [`Self::refusal_lines`] as one text, a line each.
     #[must_use]
     pub fn refusal(&self, subject: &str) -> String {
         self.refusal_lines(subject).join("\n")
     }
+}
+
+/// Whether MySQL's `partial_revokes` is on; `false` where the server has
+/// no such setting (MariaDB), `None` when it cannot be read.
+async fn partial_revokes(pool: &Pool) -> Option<bool> {
+    let rows: Vec<(String, String)> =
+        crate::sql::raw_query_pool(crate::sql::MySql.partial_revokes_sql(), Vec::new(), pool)
+            .await
+            .ok()?;
+    Some(rows.iter().any(|(_, v)| v.eq_ignore_ascii_case("ON")))
 }
 
 #[cfg(test)]

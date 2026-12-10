@@ -1663,6 +1663,9 @@ impl Fleet<'_> {
             pool,
             &placement,
             self.taken,
+            super::siblings::Existing::Adopt,
+            None,
+            &mut super::siblings::Prepared::default(),
         ))
         .await
         .map_err(|e| match e {

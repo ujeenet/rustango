@@ -322,9 +322,18 @@ async fn prepare_claims_before_it_creates(b: Backend) {
         .insert(&registry)
         .await
         .unwrap();
-    let e = prepare(&registry, &org, &tenant, &placement, &taken)
-        .await
-        .unwrap_err();
+    let e = prepare(
+        &registry,
+        &org,
+        &tenant,
+        &placement,
+        &taken,
+        Existing::Adopt,
+        None,
+        &mut Prepared::default(),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::RuleChanged { now, .. }) if *now == dw),
         "{e:?}"
@@ -332,9 +341,18 @@ async fn prepare_claims_before_it_creates(b: Backend) {
     assert!(!exists().await, "a refused run creates no sibling");
 
     fresh_table::<TenantSibling>(&registry).await;
-    prepare(&registry, &org, &tenant, &placement, &taken)
-        .await
-        .unwrap();
+    prepare(
+        &registry,
+        &org,
+        &tenant,
+        &placement,
+        &taken,
+        Existing::Adopt,
+        None,
+        &mut Prepared::default(),
+    )
+    .await
+    .unwrap();
     assert!(exists().await);
     let mut want = vec![(
         "pa".to_owned(),
@@ -355,9 +373,18 @@ async fn prepare_claims_before_it_creates(b: Backend) {
         );
     }
     assert_eq!(claims(&registry).await, want);
-    prepare(&registry, &org, &tenant, &placement, &taken)
-        .await
-        .unwrap();
+    prepare(
+        &registry,
+        &org,
+        &tenant,
+        &placement,
+        &taken,
+        Existing::Adopt,
+        None,
+        &mut Prepared::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(claims(&registry).await, want, "a second run claims nothing");
     tenant.close().await;
     reset(vec![own, dw]).await;
@@ -373,4 +400,185 @@ async fn prepare_claims_before_it_creates_mysql() {
 #[tokio::test]
 async fn prepare_claims_before_it_creates_postgres() {
     prepare_claims_before_it_creates(Backend::Postgres).await;
+}
+
+/// A run whose login may not create or migrate the sibling is refused
+/// before any claim or database is written; with the escaped grant it runs.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
+    let _s = SERIAL.lock().await;
+    let b = Backend::MySql;
+    let Some(admin_url) = b.admin_url("prepare_refuses_a_login_without_sibling_rights") else {
+        return;
+    };
+    let Some(registry) = b.pool().await else {
+        return;
+    };
+    fresh_table::<TenantSibling>(&registry).await;
+    let _rule = test_rule::warehouse(NoTenant::Error).await;
+    let hex = format!("{:012x}", u64::from(std::process::id()) * 7907);
+    let (own, dw) = (format!("deep_{hex}_web"), format!("deep_{hex}_dw"));
+    let user = format!("pr{}", &hex[..10]);
+    let admin = Pool::connect(&admin_url).await.unwrap();
+    let exec = |sql: String| {
+        let admin = admin.clone();
+        async move {
+            crate::sql::raw_execute_pool(&sql, Vec::new(), &admin)
+                .await
+                .unwrap();
+        }
+    };
+    let reset = || async {
+        exec(format!("DROP DATABASE IF EXISTS `{own}`")).await;
+        exec(format!("DROP DATABASE IF EXISTS `{dw}`")).await;
+        exec(format!("DROP USER IF EXISTS `{user}`@`%`")).await;
+    };
+    reset().await;
+    exec(format!("CREATE DATABASE `{own}`")).await;
+    exec(format!("CREATE USER `{user}`@`%` IDENTIFIED BY 'pr_pw'")).await;
+    exec(format!("GRANT ALL PRIVILEGES ON `{own}`.* TO `{user}`@`%`")).await;
+    let (base, _) = admin_url.rsplit_once('/').unwrap();
+    let host = base.rsplit_once('@').unwrap().1;
+    let tenant = Pool::connect(&format!("mysql://{user}:pr_pw@{host}/{own}"))
+        .await
+        .unwrap();
+    crate::sql::tag_tenant_database(&tenant);
+    let org = crate::testkit::org_with(|o| o.slug = "pr".into());
+    let placement = crate::migrate::places::Placement::for_run(&tenant)
+        .await
+        .unwrap();
+    let taken = Taken::build(&registry).await.unwrap();
+    let sib = SiblingName::new(&dw).unwrap();
+    let exists = || async {
+        let n: Vec<(i64,)> =
+            crate::sql::raw_query_stmt(sib.exists_sql(admin.dialect()).unwrap(), &admin)
+                .await
+                .unwrap();
+        n[0].0 > 0
+    };
+
+    let e = prepare(
+        &registry,
+        &org,
+        &tenant,
+        &placement,
+        &taken,
+        Existing::Adopt,
+        None,
+        &mut Prepared::default(),
+    )
+    .await
+    .unwrap_err();
+    let TenancyError::SiblingRights { report, .. } = &e else {
+        panic!("{e:?}");
+    };
+    let text = e.to_string();
+    assert!(text.contains(&format!("`{dw}`")), "{text}");
+    assert!(
+        report
+            .fix_sql()
+            .iter()
+            .any(|s| s.contains(&format!("`deep\\_{hex}\\_dw`.*"))),
+        "{:?}",
+        report.fix_sql()
+    );
+    assert!(
+        claims(&registry).await.is_empty(),
+        "a refused run claims nothing"
+    );
+    assert!(!exists().await, "a refused run creates nothing");
+
+    let to = crate::sql::ServerAccount {
+        user: user.clone(),
+        host: Some("%".into()),
+    };
+    exec(crate::sql::MySql.grant_sibling_sql(&sib.grant_target(), SiblingRights::Migrate, &to))
+        .await;
+    let mut done = Prepared::default();
+    prepare(
+        &registry,
+        &org,
+        &tenant,
+        &placement,
+        &taken,
+        Existing::Adopt,
+        None,
+        &mut done,
+    )
+    .await
+    .unwrap();
+    assert!(exists().await);
+    assert_eq!(done.created, [sib.clone()]);
+    assert_eq!(claims(&registry).await.len(), 2);
+    tenant.close().await;
+    reset().await;
+}
+
+// ---------------------------------------------------------------- removal
+
+/// The tenant row and its claims go in one transaction: a failed claim
+/// delete keeps the row, a failed row delete keeps the claims.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_claim_never_outlives_its_tenant_row() {
+    use crate::tenancy::org_host::OrgHost;
+    use crate::tenancy::provision_store::ProvisioningRun;
+    let pool: Pool = sqlx::SqlitePool::connect("sqlite::memory:")
+        .await
+        .unwrap()
+        .into();
+    use crate::testkit::create_tables_for as create;
+    create::<Org>(&pool).await.unwrap();
+    create::<TenantSibling>(&pool).await.unwrap();
+    create::<OrgHost>(&pool).await.unwrap();
+    create::<ProvisioningRun>(&pool).await.unwrap();
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = "gone".into();
+    });
+    org.insert(&pool).await.unwrap();
+    sibling("gone", "db:3306", Some("dw"), "gone_dw")
+        .insert(&pool)
+        .await
+        .unwrap();
+    let exec = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            crate::sql::raw_execute_pool(sql, Vec::new(), &pool)
+                .await
+                .unwrap()
+        }
+    };
+    let state = || async {
+        let orgs = Org::objects().fetch(&pool).await.unwrap().len();
+        (orgs, claims(&pool).await.len())
+    };
+
+    exec(
+        "CREATE TRIGGER no_claim_delete BEFORE DELETE ON rustango_tenant_siblings \
+          BEGIN SELECT RAISE(ABORT, 'claims stay'); END",
+    )
+    .await;
+    crate::tenancy::decommission::remove_org_row(&pool, &org)
+        .await
+        .unwrap_err();
+    assert_eq!(state().await, (1, 1), "the row went without its claims");
+    exec("DROP TRIGGER no_claim_delete").await;
+
+    exec(
+        "CREATE TRIGGER no_org_delete BEFORE DELETE ON rustango_orgs \
+          BEGIN SELECT RAISE(ABORT, 'org stays'); END",
+    )
+    .await;
+    crate::tenancy::decommission::remove_org_row(&pool, &org)
+        .await
+        .unwrap_err();
+    assert_eq!(state().await, (1, 1), "the claims went without the row");
+    exec("DROP TRIGGER no_org_delete").await;
+
+    crate::tenancy::decommission::remove_org_row(&pool, &org)
+        .await
+        .unwrap();
+    assert_eq!(state().await, (0, 0));
 }

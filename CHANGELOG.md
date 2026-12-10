@@ -23,6 +23,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Registry table `rustango_tenant_siblings` records which tenant owns each database (Postgres: schema) a schema-alias rule names, one owner per name and server by unique index. Sibling names are lowercase.
 - Engine v2 `make` writes placed models: `schema` on `create_table` and a new `move_table` op, stamped with the lowest `format` / op `v` they need. `MV2-E035` refuses a placed file on SQLite or in an `every_database` file, `MV2-E036` a model the schema-alias rule cannot serve.
 - Engine v2 runs placed tables: each tenant run claims and makes its siblings first, `--plan` prints `-- places: <logical> = <physical>`, resume probes where each unit wrote, and `MV2-E037` refuses a `create_table` or `move_table` whose names the target schema already holds, before any statement. `dbmigrate adopt` keeps a table's `schema`.
+- MySQL tenants made on a saved server get their sibling databases at create: claimed, created by the admin, granted to the tenant login on that exact name. `TenancyError::SiblingRights` refuses a login that cannot migrate a sibling, at create and before a run.
+- `create-tenant` refuses a tenant whose own or sibling name is shared, the registry's, claimed by another tenant, or (schema mode) another tenant's schema, before anything is made. `purge-tenant` drops only the siblings the tenant claimed, never a shared one, keeps the Postgres guards, and removes the claims with the tenant row.
 
 ### Changed
 
@@ -63,6 +65,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- MySQL: a column retype finds FKs to it from sibling databases, and `truncate_cascade` empties child tables there, instead of failing with 3780 or leaving dangling rows.
+- A server create refuses a sibling that exists already instead of claiming it, grants the sibling to the tenant login's own account only, and its rollback drops only the siblings it made. Sibling rights read as unknown under MySQL `partial_revokes`.
 - A pair from `JwtLifecycle::refresh` or `refresh_with` keeps the login's `iat`, so logout-all and a password change now end a refreshed chain. Before, each refresh stamped a new `iat`, and a refresh token kept working after logout-all.
 - serde_json 1.0.157 or newer is required: older versions have published advisories (RawValue validation, stack overflow on deep input, non-UTF-8 error text).
 - `migrate_embedded_v2` runs the framework's system chain first, as `dbmigrate apply` does, and takes one `embed_migrations!` folder per app; it left framework tables uncreated. It returns an `EmbeddedReport`.

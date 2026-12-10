@@ -1876,6 +1876,8 @@ jobs:
           binary(=tenant_database_tri) |
           binary(=tenant_provision_tri) |
           binary(=schema_alias_mysql_live) |
+          binary(=schema_alias_siblings_mysql_live) |
+          binary(=schema_alias_purge_tri) |
           binary(=schema_alias_tri) |
           binary(=i18n_admin_editor_tri)'
       # Builds the archive cannot stand in for, once per run. `--features
