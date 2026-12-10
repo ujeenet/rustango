@@ -1092,9 +1092,9 @@ fn a_squash_keeps_the_schema_in_a_format_2_checkpoint() {
     let m = placed(Some("data_warehouse"), None, false);
     make(&dir, &dir, &m, &opts()).unwrap().unwrap();
     let m = placed(Some("data_warehouse"), Some("data_warehouse"), false);
-    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
-    let path = super::super::squash::squash(&dir, &dir, "project", "0001_initial", "0002_changes")
-        .unwrap();
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let to = made.path.file_stem().unwrap().to_str().unwrap();
+    let path = super::super::squash::squash(&dir, &dir, "project", "0001_initial", to).unwrap();
     let v = read_json(&path);
     assert_eq!(v["format"], 2, "{v:#}");
     for t in ["mk_far", "mk_near"] {
@@ -1149,17 +1149,34 @@ async fn make_refuses_what_the_schema_alias_rule_cannot_serve() {
     make(&dir, &dir, &m, &opts()).unwrap().unwrap();
 }
 
-/// The 0.95.0 placed fixture replays: `fmt_fact` and `fmt_moved` in
-/// `data_warehouse`, `fmt_gone` dropped, the squash replacing the chain.
+/// The 0.95.0 placed fixture replays, through its squash and through the
+/// chain it replaces: `fmt_fact` and `fmt_moved` in `data_warehouse`,
+/// `fmt_gone` dropped.
 #[test]
 fn the_0_95_placed_fixture_replays() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formats/v0.95.0/v2");
-    let project = super::super::load::load_project(&dir).unwrap();
-    let mut states = super::super::load::replay(&project).unwrap().states;
-    let st = states.remove(&Target::Tenant).unwrap();
-    let schema = |t: &str| st.tables[t].schema.clone();
-    assert_eq!(schema("fmt_fact").as_deref(), Some("data_warehouse"));
-    assert_eq!(schema("fmt_moved").as_deref(), Some("data_warehouse"));
-    assert_eq!(schema("fmt_author"), None);
-    assert!(!st.tables.contains_key("fmt_gone"));
+    let tmp = tempfile::tempdir().unwrap();
+    let chain = tmp.path().join("migrations");
+    std::fs::create_dir_all(&chain).unwrap();
+    for f in ["0001_initial.json", "0002_moved.json"] {
+        std::fs::copy(dir.join(f), chain.join(f)).unwrap();
+    }
+    for d in [&dir, &chain] {
+        let project = super::super::load::load_project(d).unwrap();
+        let mut states = super::super::load::replay(&project).unwrap().states;
+        let st = states.remove(&Target::Tenant).unwrap();
+        let schema = |t: &str| st.tables[t].schema.clone();
+        assert_eq!(
+            schema("fmt_fact").as_deref(),
+            Some("data_warehouse"),
+            "{d:?}"
+        );
+        assert_eq!(
+            schema("fmt_moved").as_deref(),
+            Some("data_warehouse"),
+            "{d:?}"
+        );
+        assert_eq!(schema("fmt_author"), None, "{d:?}");
+        assert!(!st.tables.contains_key("fmt_gone"), "{d:?}");
+    }
 }
