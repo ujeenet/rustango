@@ -129,7 +129,7 @@ async fn seed_meas(pool: &Pool, n: i64, at: &str) {
     m.insert(pool).await.expect("seed meas");
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::unloaded(m.id.get().copied().expect("id")),
+        meas: rustango::sql::ForeignKey::new(m.id.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -217,8 +217,7 @@ pub struct Acct {
 pub struct Entry {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(on = "acct_no")]
-    pub acct: rustango::sql::ForeignKey<Acct>,
+    pub acct: rustango::sql::ForeignKey<Acct, i64, rustango::col!(Acct::number)>,
 }
 
 /// A UUID PK whose DB default SQLite stores as TEXT.
@@ -287,7 +286,7 @@ async fn pk_lookups_on_a_renamed_pk_column(pool: &Pool) {
     assert_eq!(pks.len(), 2);
     let mut e = Entry {
         id: Auto::default(),
-        acct: rustango::sql::ForeignKey::unloaded(2),
+        acct: rustango::sql::ForeignKey::new(2),
     };
     e.insert(pool).await.expect("seed entry");
     assert_eq!(
@@ -646,7 +645,7 @@ async fn distinct_on_keeps_join_columns_and_order(pool: &Pool) {
         .id;
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::unloaded(first.get().copied().expect("id")),
+        meas: rustango::sql::ForeignKey::new(first.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -1060,7 +1059,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
     let first = Meas::objects().fetch(pool).await.expect("meas")[0].id;
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::unloaded(first.get().copied().expect("id")),
+        meas: rustango::sql::ForeignKey::new(first.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -1092,7 +1091,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
         .id;
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::unloaded(second.get().copied().expect("id")),
+        meas: rustango::sql::ForeignKey::new(second.get().copied().expect("id")),
     }
     .insert(pool)
     .await

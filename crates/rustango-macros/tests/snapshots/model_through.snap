@@ -3282,6 +3282,17 @@ pub mod __rustango_cols_Country {
         const COLUMN: &'static str = "id";
         const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
     }
+    impl ::rustango::__rt::core::__ColumnGet for id_col {
+        fn __get(model: &super::Country) -> &Auto<i64> {
+            &model.id
+        }
+    }
+}
+impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Country {
+    type Col = __rustango_cols_Country::id_col;
+}
+impl ::rustango::__rt::core::__PkKey for Country {
+    type Col = __rustango_cols_Country::id_col;
 }
 impl Country {
     ///Eloquent `hasManyThrough` accessor — returns a `QuerySet<Post>` whose rows reach this `Country` instance through the intermediate `User` table. Generated SQL shape: `… WHERE author_id IN (SELECT id FROM <User> WHERE country_id = self.pk)`. Chainable like any other QuerySet — compose `.filter()` / `.order_by()` / `.limit()` etc. on top.

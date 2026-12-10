@@ -175,3 +175,32 @@ pub(crate) fn to_snake_case(s: &str) -> String {
     }
     out
 }
+
+/// The `H` of `__FieldCol<H>` for a field: FNV-1a of its unraw name. The
+/// derive and `col!` both call this, so the two always agree.
+pub(crate) fn field_col_hash(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// `tokens` with every `Self` replaced by `name`, for a field type copied
+/// outside the model's own impls.
+pub(crate) fn replace_self(
+    tokens: proc_macro2::TokenStream,
+    name: &syn::Ident,
+) -> proc_macro2::TokenStream {
+    use proc_macro2::{Group, TokenTree};
+    tokens
+        .into_iter()
+        .map(|tt| match tt {
+            TokenTree::Ident(i) if i == "Self" => TokenTree::Ident(name.clone()),
+            TokenTree::Group(g) => {
+                let mut out = Group::new(g.delimiter(), replace_self(g.stream(), name));
+                out.set_span(g.span());
+                TokenTree::Group(out)
+            }
+            other => other,
+        })
+        .collect()
+}

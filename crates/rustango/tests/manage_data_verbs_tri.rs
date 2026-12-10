@@ -727,7 +727,7 @@ async fn flush_refuses_when_an_unmanaged_table_references_a_target(pool: &Pool) 
     t.insert(pool).await.expect("target");
     let mut r = TargetRef {
         id: Auto::default(),
-        target: ForeignKey::unloaded(t.id.get().copied().expect("pk")),
+        target: ForeignKey::new(t.id.get().copied().expect("pk")),
     };
     r.insert(pool).await.expect("ref");
     rustango::testkit::matrix::fresh_table::<Bystander>(pool).await;
@@ -781,12 +781,12 @@ async fn flush_clears_children_before_parents(pool: &Pool) {
     pb.insert(pool).await.expect("parent b");
     let mut ca = ChildA {
         id: Auto::default(),
-        parent: ForeignKey::unloaded(pa.id.get().copied().expect("pk")),
+        parent: ForeignKey::new(pa.id.get().copied().expect("pk")),
     };
     ca.insert(pool).await.expect("child a");
     let mut cb = ChildB {
         id: Auto::default(),
-        parent: ForeignKey::unloaded(pb.id.get().copied().expect("pk")),
+        parent: ForeignKey::new(pb.id.get().copied().expect("pk")),
     };
     cb.insert(pool).await.expect("child b");
     // root <- mid <- leaf: the DELETE meets the root first.
@@ -920,7 +920,7 @@ async fn loaddata_breaks_a_nullable_cycle(pool: &Pool) {
         let org_id = org.id.get().copied().expect("org pk");
         let mut member = CycMember {
             id: Auto::default(),
-            org: ForeignKey::Unloaded(org_id),
+            org: ForeignKey::new(org_id),
         };
         member.insert(pool).await.expect("member");
         org.owner_id = member.id.get().copied();
@@ -1306,7 +1306,7 @@ async fn dump_and_load_round_trip(pool: &Pool) {
     p.insert(pool).await.expect("parent");
     let mut c = Child {
         id: Auto::default(),
-        parent: ForeignKey::unloaded(p.id.get().copied().expect("pk")),
+        parent: ForeignKey::new(p.id.get().copied().expect("pk")),
         at: chrono::NaiveTime::from_hms_milli_opt(12, 34, 56, 789).unwrap(),
         n: 7,
     };

@@ -1228,7 +1228,7 @@ for post in &posts {
 }
 ```
 
-`select_related` löst FK-Felder zur Kompilierzeit des Querysets auf. Das `ForeignKey<T>`-Feld auf dem Elternteil geht von `Unloaded(pk)` zu `Loaded { pk, value }`.
+`select_related` löst FK-Felder zur Kompilierzeit des Querysets auf. Das `ForeignKey<T>`-Feld jeder Zeile kommt geladen zurück: `value()` liefert das Elternteil.
 
 Für Reverse-FKs (parent.children) verwende die makro-generierte `_set`-Methode:
 
@@ -1244,7 +1244,7 @@ Für eine Liste von Eltern lädt `fetch_with_prefetch_related` eine Many-to-many
 
 - Die Eltern-Keys gehen in eine `IN`-Liste, gebunden als ein Wert: ein PostgreSQL-Array, ein JSON-Array auf MySQL und SQLite. Keys, die eine solche Liste nicht trägt (Datumswerte, Dezimalzahlen, UUIDs auf SQLite), werden einzeln gebunden und jenseits des Bind-Limits in Chargen geteilt (65.535 auf MySQL, 32.766 auf SQLite).
 - Eine Many-to-many-Relation joint ihre Through-Tabelle, ein Tag, den viele Posts teilen, kommt also unter jedem Post einmal zurück. Integer-, `String`- und `Uuid`-Keys funktionieren alle.
-- Ein Reverse-FK schlüsselt auf die `self_pk_column` der Relation, Kinder, die auf eine Unique-Spalte zeigen (`ForeignKey<Shop, String>` mit `on = "code"`), werden also richtig gruppiert.
+- Ein Reverse-FK schlüsselt auf die `self_pk_column` der Relation, Kinder, die auf eine Unique-Spalte zeigen (`ForeignKey<Shop, String, rustango::col!(Shop::code)>`), werden also richtig gruppiert.
 - Ein unbekannter Name ist `QueryError::UnknownField`; das falsche Kindmodell anzufragen ist `ExecError::PrefetchTargetMismatch`.
 
 Um statt über den Relationsnamen über ein FK-Feld vorab zu laden, funktioniert `fetch_with_prefetch(Author::objects(), "author", &pool)` weiterhin genauso.
@@ -1722,23 +1722,28 @@ let count = rows.first().map(|r| r.0).unwrap_or(0);
 
 ## Lazy-FK-Laden
 
-Ein Foreign Key hält anfangs nur die verwandte ID (`Unloaded`), und du holst die volle verwandte Zeile erst, wenn du danach fragst (Lazy Loading). `match` auf den `ForeignKey`, um beide Zustände zu behandeln, oder rufe `.get(&pool)` auf, um ihn bei Bedarf zu laden. Für einen ganzen Batch verwende `select_related` (oben), um sie in einer Abfrage vorzuladen und den Per-Zeile-Fetch zu überspringen.
+Ein Foreign Key hält anfangs nur den verwandten Schlüssel, und du holst die volle verwandte Zeile erst, wenn du danach fragst (Lazy Loading). `key()` ist immer da; `value()` ist `Some`, sobald die Zeile geladen ist. Rufe `.get(&pool)` auf, um ihn bei Bedarf zu laden. Für einen ganzen Batch verwende `select_related` (oben), um sie in einer Abfrage vorzuladen und den Per-Zeile-Fetch zu überspringen.
 
 ```rust
 let mut post = Post::objects().find_or_fail(1, &pool).await?;
 
-// FK starts Unloaded — just the PK. `Loaded` is a struct variant
-// `{ pk, value }`; `value` is a `Box<Author>`.
-match &post.author {
-    ForeignKey::Unloaded(pk) => println!("author id = {pk}"),
-    ForeignKey::Loaded { pk, value } => println!("author = {}", value.name),
+// A fetched FK holds just the key; `value()` is `Some` once loaded.
+match post.author.value() {
+    Some(author) => println!("author = {}", author.name),
+    None => println!("author id = {}", post.author.key()),
 }
 
 // Force-load
-let author = post.author.get(&pool).await?;     // fetches if Unloaded
+let author = post.author.get(&pool).await?;     // fetches if not loaded yet
 ```
 
 `get` nimmt den Multi-Backend-`&Pool`, und `get_on(executor)` nimmt eine Verbindung oder Transaktion.
+
+`ForeignKey::new(key)` (oder `key.into()`) baut eine ungeladene Referenz, `ForeignKey::from_parent(row)` eine geladene mit dem Schlüssel der Zeile (eine ungespeicherte Zeile ist ein Fehler).
+
+Zwei Foreign Keys sind gleich, wenn ihre Schlüssel gleich sind, geladen oder nicht; auch `Hash` nutzt nur den Schlüssel.
+
+Ein Foreign Key auf eine Unique-Spalte, die nicht der Primärschlüssel ist, nennt diese Spalte im Typ. Nimm den Rust-Feldnamen: `ForeignKey<Country, String, rustango::col!(Country::code)>`. Der Schlüsseltyp muss der Typ der Spalte sein (`i32` für einen `i32`-Schlüssel); alles andere ist ein Compile-Fehler am Model.
 
 Verwende `select_related("author")` auf dem Queryset, um einen Batch vorzuladen.
 

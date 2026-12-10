@@ -24,8 +24,7 @@ pub struct Country {
 pub struct City {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(on = "num")]
-    pub country: ForeignKey<Country>,
+    pub country: ForeignKey<Country, i64, rustango::col!(Country::num)>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -246,7 +245,7 @@ async fn fk_get_follows_the_on_column(pool: &Pool) {
     }
     City {
         id: 1,
-        country: ForeignKey::unloaded(100),
+        country: ForeignKey::new(100),
     }
     .insert(pool)
     .await
@@ -285,7 +284,7 @@ async fn ad_hoc_join_equal_to_the_relation_join(pool: &Pool) {
     for (id, num) in [(1, 100), (2, 200)] {
         City {
             id,
-            country: ForeignKey::unloaded(num),
+            country: ForeignKey::new(num),
         }
         .insert(pool)
         .await
@@ -324,15 +323,15 @@ async fn long_select_related_chains(pool: &Pool) {
     }
     Mid {
         id: 1,
-        second_hop_relation_one: ForeignKey::unloaded(1),
-        second_hop_relation_two: ForeignKey::unloaded(2),
+        second_hop_relation_one: ForeignKey::new(1),
+        second_hop_relation_two: ForeignKey::new(2),
     }
     .insert(pool)
     .await
     .expect("mid");
     Top {
         id: 1,
-        the_middle_relation_with_a_much_longer_field_name: ForeignKey::unloaded(1),
+        the_middle_relation_with_a_much_longer_field_name: ForeignKey::new(1),
     }
     .insert(pool)
     .await
@@ -383,14 +382,14 @@ async fn prefetch_soft_by_a_renamed_column(pool: &Pool) {
     Owner { id: 1 }.insert(pool).await.expect("owner");
     Pet {
         id: 1,
-        owner: ForeignKey::unloaded(1),
+        owner: ForeignKey::new(1),
     }
     .insert(pool)
     .await
     .expect("pet");
     let grouped =
         rustango::orm::contenttypes::prefetch_soft::<Pet, _>(pool, &[1], "owner_ref", |p| {
-            p.owner.pk()
+            *p.owner.key()
         })
         .await
         .expect("prefetch_soft by column");
@@ -824,7 +823,7 @@ async fn window_columns_beside_a_join(pool: &Pool) {
     for id in [1, 2] {
         Pet {
             id,
-            owner: ForeignKey::unloaded(1),
+            owner: ForeignKey::new(1),
         }
         .insert(pool)
         .await
@@ -1305,7 +1304,7 @@ async fn destroy_past_the_bind_cap_is_all_or_none(pool: &Pool) {
     }
     BucketRef {
         id: 1,
-        bucket: ForeignKey::Unloaded(70_000),
+        bucket: ForeignKey::new(70_000),
     }
     .insert(pool)
     .await

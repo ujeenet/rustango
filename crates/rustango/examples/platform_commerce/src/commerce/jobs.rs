@@ -150,7 +150,7 @@ async fn record_event(
     // `Order::assigned_picker_id` is the one that mattered.
     let mut event = ShipmentEvent {
         id: Auto::Unset,
-        order_id: ForeignKey::unloaded(order_id),
+        order_id: ForeignKey::new(order_id),
         kind: kind.to_owned(),
         tenant_slug: slug.to_owned(),
         detail,

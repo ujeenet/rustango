@@ -136,8 +136,8 @@ pub struct Shop {
 pub struct Item {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(max_length = 16, on = "code")]
-    pub shop: ForeignKey<Shop, String>,
+    #[rustango(max_length = 16)]
+    pub shop: ForeignKey<Shop, String, rustango::col!(Shop::code)>,
 }
 
 /// A reverse relation over a plain integer column, not a `ForeignKey`.
@@ -479,7 +479,7 @@ async fn reverse_fk_on_a_unique_column(pool: &Pool) {
     for (id, shop) in [(1_i64, "zz"), (2, "zz"), (3, "aa")] {
         Item {
             id,
-            shop: ForeignKey::unloaded(shop.to_owned()),
+            shop: ForeignKey::new(shop.to_owned()),
         }
         .insert(pool)
         .await
@@ -595,7 +595,7 @@ async fn prefetch_on_runs_on_the_transaction(pool: &Pool) {
     for (id, shop) in [(1_i64, "zz"), (2, "zz"), (3, "aa")] {
         Item {
             id,
-            shop: ForeignKey::unloaded(shop.to_owned()),
+            shop: ForeignKey::new(shop.to_owned()),
         }
         .insert_tx(&mut tx)
         .await

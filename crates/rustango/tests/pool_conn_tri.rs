@@ -47,7 +47,7 @@ async fn seeded(pool: &Pool) {
         Book {
             id,
             title: format!("b{id}"),
-            author: ForeignKey::unloaded(author),
+            author: ForeignKey::new(author),
         }
         .insert(pool)
         .await
@@ -350,7 +350,7 @@ async fn annotate_count_children_honours_where_and_child_pk(pool: &Pool) {
     for (review_no, author) in [(10, 2_i64), (11, 2), (12, 1)] {
         Review {
             review_no,
-            author: ForeignKey::unloaded(author),
+            author: ForeignKey::new(author),
         }
         .insert(pool)
         .await
@@ -397,7 +397,7 @@ async fn annotate_count_children_on_union_and_distinct_on(pool: &Pool) {
     Book {
         id: 4,
         title: "b4".into(),
-        author: ForeignKey::unloaded(3),
+        author: ForeignKey::new(3),
     }
     .insert(pool)
     .await

@@ -775,7 +775,7 @@ mod related {
         Writer {
             id: 1,
             name: "Ann".into(),
-            press: ForeignKey::unloaded(1),
+            press: ForeignKey::new(1),
         }
         .insert(pool)
         .await
@@ -785,7 +785,7 @@ mod related {
                 id,
                 title: title.into(),
                 body: "long text".into(),
-                writer: writer.map(ForeignKey::unloaded),
+                writer: writer.map(ForeignKey::new),
             }
             .insert(pool)
             .await

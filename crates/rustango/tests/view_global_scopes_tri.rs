@@ -607,7 +607,7 @@ async fn fk_display_skips_scoped_out_targets(pool: &Pool) {
         let mut p = Pet {
             id: Auto::default(),
             tag: tag.into(),
-            owner_id: ForeignKey::unloaded(owner),
+            owner_id: ForeignKey::new(owner),
         };
         p.insert(pool).await.expect("seed pet");
     }
@@ -663,7 +663,7 @@ async fn viewset_fk_must_point_at_a_visible_row(pool: &Pool) {
             "{uri} update: {body}"
         );
     }
-    let owners: Vec<i64> = pets().await.iter().map(|p| p.owner_id.pk()).collect();
+    let owners: Vec<i64> = pets().await.iter().map(|p| *p.owner_id.key()).collect();
     assert!(
         !owners.contains(&bob),
         "an update moved a pet to a hidden owner"
@@ -685,7 +685,7 @@ async fn viewset_update_keeps_an_unchanged_hidden_fk(pool: &Pool) {
     let mut pet = Pet {
         id: Auto::default(),
         tag: "old".into(),
-        owner_id: ForeignKey::unloaded(bob),
+        owner_id: ForeignKey::new(bob),
     };
     pet.insert(pool).await.expect("pet of a hidden owner");
     let pk = *pet.id.get().expect("pk");
@@ -710,7 +710,7 @@ async fn viewset_update_keeps_an_unchanged_hidden_fk(pool: &Pool) {
         "moved to hidden: {body}"
     );
     let pets = Pet::objects().fetch(pool).await.expect("pets");
-    assert_eq!((pets[0].tag.as_str(), pets[0].owner_id.pk()), ("put", bob));
+    assert_eq!((pets[0].tag.as_str(), *pets[0].owner_id.key()), ("put", bob));
 }
 
 async fn search_narrows_an_or_scope(pool: &Pool) {

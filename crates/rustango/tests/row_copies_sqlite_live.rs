@@ -105,7 +105,7 @@ async fn prefetch_results_are_unchanged() {
         .iter()
         .all(|(_, k)| k.len() == fixture::CHILDREN_PER_PARENT as usize));
     let parent = |p: &RcParent| format!("{} {:?}", p.id, p.name);
-    let child = |c: &RcChild| format!("{} {} {:?} {}", c.id, c.parent.pk(), c.title, c.rank);
+    let child = |c: &RcChild| format!("{} {} {:?} {}", c.id, c.parent.key(), c.title, c.rank);
     let mut text = stitched(&fk, parent, child);
     text.push_str(&stitched(&m2m, parent, |t| {
         format!("{} {:?}", t.id, t.name)

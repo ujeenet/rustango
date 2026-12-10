@@ -291,7 +291,9 @@ on the field if you want the suffix. Querysets take the field name: `filter("aut
 `order_by`, `distinct_on` (see [Field names and column names](orm.md#field-names-and-column-names)).
 
 `ForeignKey<T>` defaults its key type to `i64`; if the parent's PK is a
-different type, name it: `ForeignKey<User, String>`. A model can point at itself:
+different type, name it: `ForeignKey<User, String>`. To point at a unique
+column other than the PK, name it third, by its Rust field:
+`ForeignKey<Country, String, rustango::col!(Country::code)>`. A model can point at itself:
 `parent: Option<ForeignKey<Self>>` (or the model's own name). One-to-one uses
 `#[rustango(o2o = "parent_table")]`; many-to-many is a separate table — see
 [ORM cookbook → Many-to-many](orm.md#many-to-many). Eager-load related rows with

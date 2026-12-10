@@ -291,7 +291,9 @@ sur le champ si vous voulez le suffixe. Les querysets prennent le nom du champ :
 `order_by`, `distinct_on` (voir [Noms de champ et noms de colonne](orm.md#noms-de-champ-et-noms-de-colonne)).
 
 `ForeignKey<T>` prend par défaut `i64` comme type de clé ; si la PK du parent est d'un
-type différent, précisez-le : `ForeignKey<User, String>`. Un modèle peut pointer vers lui-même :
+type différent, précisez-le : `ForeignKey<User, String>`. Pour pointer vers une
+colonne unique autre que la PK, nommez-la en troisième paramètre, par son champ Rust :
+`ForeignKey<Country, String, rustango::col!(Country::code)>`. Un modèle peut pointer vers lui-même :
 `parent: Option<ForeignKey<Self>>` (ou son propre nom). Le un-à-un utilise
 `#[rustango(o2o = "parent_table")]` ; le plusieurs-à-plusieurs est une table séparée — voir
 [cookbook ORM → Plusieurs-à-plusieurs](orm.md#plusieurs-à-plusieurs). Chargez les lignes liées de manière anticipée avec

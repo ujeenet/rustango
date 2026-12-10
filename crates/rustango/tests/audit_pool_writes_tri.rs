@@ -868,7 +868,7 @@ async fn cascading_delete_waits_for_a_concurrent_writer(pool: &Pool) {
     shelf.insert(pool).await.expect("shelf");
     Book {
         id: 1,
-        shelf: rustango::sql::ForeignKey::unloaded(1),
+        shelf: rustango::sql::ForeignKey::new(1),
         title: "b".into(),
     }
     .insert(pool)
