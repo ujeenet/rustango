@@ -328,6 +328,7 @@ async fn prepare_claims_before_it_creates(b: Backend) {
         &tenant,
         &placement,
         &taken,
+        Existing::Adopt,
         None,
         &mut Prepared::default(),
     )
@@ -346,6 +347,7 @@ async fn prepare_claims_before_it_creates(b: Backend) {
         &tenant,
         &placement,
         &taken,
+        Existing::Adopt,
         None,
         &mut Prepared::default(),
     )
@@ -377,6 +379,7 @@ async fn prepare_claims_before_it_creates(b: Backend) {
         &tenant,
         &placement,
         &taken,
+        Existing::Adopt,
         None,
         &mut Prepared::default(),
     )
@@ -461,6 +464,7 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
         &tenant,
         &placement,
         &taken,
+        Existing::Adopt,
         None,
         &mut Prepared::default(),
     )
@@ -493,7 +497,14 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
         .await;
     let mut done = Prepared::default();
     prepare(
-        &registry, &org, &tenant, &placement, &taken, None, &mut done,
+        &registry,
+        &org,
+        &tenant,
+        &placement,
+        &taken,
+        Existing::Adopt,
+        None,
+        &mut done,
     )
     .await
     .unwrap();

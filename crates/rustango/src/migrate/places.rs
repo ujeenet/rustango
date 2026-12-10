@@ -347,6 +347,20 @@ pub(crate) async fn ensure_siblings(pool: &Pool, places: &Places) -> Result<(), 
     Ok(())
 }
 
+/// Whether `name` exists on `pool`'s server.
+///
+/// # Errors
+/// Driver errors; SQLite is refused.
+pub(crate) async fn sibling_exists(pool: &Pool, name: &SiblingName) -> Result<bool, MigrateError> {
+    let Some(exists) = name.exists_sql(pool.dialect()) else {
+        return Err(MigrateError::Validation(
+            "schema aliases need MySQL or Postgres; SQLite is not supported".into(),
+        ));
+    };
+    let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
+    Ok(found.first().is_some_and(|(n,)| *n > 0))
+}
+
 /// Create `name` on `pool`'s server unless it exists, so a login that may
 /// use but not create it still runs. MySQL takes the connection
 /// database's utf8mb4 collation.
@@ -356,16 +370,10 @@ pub(crate) async fn ensure_siblings(pool: &Pool, places: &Places) -> Result<(), 
 /// # Errors
 /// Driver errors; SQLite is refused.
 pub(crate) async fn create_sibling(pool: &Pool, name: &SiblingName) -> Result<bool, MigrateError> {
-    let d = pool.dialect();
-    let (Some(exists), Some(_)) = (name.exists_sql(d), name.create_sql(d, None)) else {
-        return Err(MigrateError::Validation(
-            "schema aliases need MySQL or Postgres; SQLite is not supported".into(),
-        ));
-    };
-    let found: Vec<(i64,)> = crate::sql::raw_query_stmt(exists, pool).await?;
-    if found.first().is_some_and(|(n,)| *n > 0) {
+    if sibling_exists(pool, name).await? {
         return Ok(false);
     }
+    let d = pool.dialect();
     let collation = match d.default_collation_sql() {
         Some(sql) => {
             let rows: Vec<(Option<String>,)> =

@@ -211,6 +211,85 @@ impl Env {
         rows[0].0
     }
 
+    /// The admin URL's server, saved as `main`.
+    async fn add_server(&self) {
+        let rest = self.admin_url.split_once("://").unwrap().1;
+        let (userinfo, rest) = rest.rsplit_once('@').unwrap();
+        let (user, pw) = userinfo.split_once(':').unwrap();
+        let (host, port) = rest
+            .split(['/', '?'])
+            .next()
+            .unwrap()
+            .rsplit_once(':')
+            .unwrap();
+        let spec = DbServerSpec::default()
+            .with_name("main".into())
+            .with_backend(rustango::core::tenant::BackendKind::MySql)
+            .with_active(true)
+            .with_host(Some(host.into()))
+            .with_port(Some(port.parse().unwrap()))
+            .with_admin_user(Some(user.into()))
+            .with_tls(Some(TlsMode::Prefer));
+        db_server::add(
+            &self.pools.registry_pool(),
+            &spec,
+            Some(&LoginPassword::new(pw).unwrap()),
+        )
+        .await
+        .expect("add server");
+    }
+
+    /// Create tenant `slug` on the saved server `main`.
+    async fn on_server(&self, slug: &str) -> Result<(), String> {
+        provision::provision_tenant(
+            &self.pools,
+            &self.registry_url,
+            self.dir(),
+            &rustango::testkit::routed(ProvisionRequest::on_server(slug, "main")),
+            None,
+        )
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
+    }
+
+    /// Whether database `db` exists on the server.
+    async fn database_exists(&self, db: &str) -> bool {
+        let n: Vec<(i64,)> = rustango::sql::raw_query_pool(
+            "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?",
+            vec![db.to_owned().into()],
+            &self.root,
+        )
+        .await
+        .unwrap();
+        n[0].0 > 0
+    }
+
+    /// The hosts of the accounts named `user`.
+    async fn account_hosts(&self, user: &str) -> Vec<String> {
+        let mut out: Vec<(String,)> = rustango::sql::raw_query_pool(
+            "SELECT CAST(Host AS CHAR) FROM mysql.user WHERE User = ?",
+            vec![user.to_owned().into()],
+            &self.root,
+        )
+        .await
+        .unwrap();
+        out.sort();
+        out.into_iter().map(|(h,)| h).collect()
+    }
+
+    /// `SHOW GRANTS` for `user`@`host`.
+    async fn grants(&self, user: &str, host: &str) -> Vec<String> {
+        let rows: Vec<(String,)> = rustango::sql::raw_query_pool(
+            &format!("SHOW GRANTS FOR '{user}'@'{host}'"),
+            Vec::new(),
+            &self.root,
+        )
+        .await
+        .unwrap();
+        rows.into_iter().map(|(g,)| g).collect()
+    }
+
     /// The tenant `slug` on database `db` it brings, created as the admin
     /// with the migrations in the directory.
     async fn brought(&self, slug: &str, db: &str) -> Org {
@@ -285,39 +364,8 @@ async fn a_server_tenant_login_uses_its_sibling_only() {
     let _ = admin.drop_tenant_database(&db, &login).await;
     env.drop_databases(&[dw.clone(), variant.clone()]).await;
 
-    let rest = env.admin_url.split_once("://").unwrap().1;
-    let (userinfo, rest) = rest.rsplit_once('@').unwrap();
-    let (user, pw) = userinfo.split_once(':').unwrap();
-    let (host, port) = rest
-        .split(['/', '?'])
-        .next()
-        .unwrap()
-        .rsplit_once(':')
-        .unwrap();
-    let spec = DbServerSpec::default()
-        .with_name("main".into())
-        .with_backend(rustango::core::tenant::BackendKind::MySql)
-        .with_active(true)
-        .with_host(Some(host.into()))
-        .with_port(Some(port.parse().unwrap()))
-        .with_admin_user(Some(user.into()))
-        .with_tls(Some(TlsMode::Prefer));
-    db_server::add(
-        &env.pools.registry_pool(),
-        &spec,
-        Some(&LoginPassword::new(pw).unwrap()),
-    )
-    .await
-    .expect("add server");
-    provision::provision_tenant(
-        &env.pools,
-        &env.registry_url,
-        env.dir(),
-        &rustango::testkit::routed(ProvisionRequest::on_server(&slug, "main")),
-        None,
-    )
-    .await
-    .expect("provision");
+    env.add_server().await;
+    env.on_server(&slug).await.expect("provision");
 
     let mut want = vec![slug.clone(), dw.clone()];
     want.sort();
@@ -516,4 +564,137 @@ async fn truncate_cascade_empties_the_siblings_child_rows() {
 
     env.pools.close_tenant(&db).await;
     env.drop_databases(&[db, dw]).await;
+}
+
+/// The server admin and login of a server tenant named `slug`, with any
+/// database and login of an earlier run dropped.
+async fn fresh_server_tenant(
+    env: &Env,
+    slug: &str,
+) -> (
+    rustango::tenancy::server_admin::ServerAdmin,
+    rustango::sql::DatabaseName,
+    rustango::sql::Login,
+) {
+    let admin = rustango::tenancy::server_admin::ServerAdmin::connect(&env.admin_url, T)
+        .await
+        .unwrap();
+    let db = rustango::sql::DatabaseName::new(slug.to_owned()).unwrap();
+    let login = rustango::sql::Login::new(rustango::tenancy::server_admin::tenant_login_name(&db));
+    let _ = admin.drop_tenant_database(&db, &login).await;
+    env.drop_databases(&[sibling(slug)]).await;
+    (admin, db, login)
+}
+
+/// A sibling that exists before a server create is someone else's: the
+/// create is refused before it is claimed or granted, and the sibling, its
+/// rows, no tenant, no claim and no login are what is left.
+#[tokio::test]
+async fn a_sibling_that_exists_already_is_refused_at_server_create() {
+    let _s = SERIAL.lock().await;
+    let Some(env) = env("a_sibling_that_exists_already_is_refused_at_server_create").await else {
+        return;
+    };
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let slug = name("e");
+    let dw = sibling(&slug);
+    let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
+    env.exec(&format!("CREATE DATABASE `{dw}`")).await;
+    env.exec(&format!("CREATE TABLE `{dw}`.`kept` (id INT PRIMARY KEY)"))
+        .await;
+    env.exec(&format!("INSERT INTO `{dw}`.`kept` VALUES (1)"))
+        .await;
+    env.add_server().await;
+
+    let err = env.on_server(&slug).await.unwrap_err();
+    assert!(err.contains(&format!("`{dw}`")), "{err}");
+    assert!(err.contains("exists already"), "{err}");
+    assert!(
+        !err.contains("with siblings"),
+        "nothing of it was dropped: {err}"
+    );
+    assert_eq!(env.count(&dw, "kept").await, 1, "the sibling's rows");
+    assert!(env.org(&slug).await.is_none());
+    assert!(env.claims(&slug).await.is_empty());
+    assert!(!env.database_exists(&slug).await, "the new database stays");
+    assert!(
+        env.account_hosts(login.name().as_str()).await.is_empty(),
+        "the new login stays"
+    );
+
+    env.drop_databases(&[dw]).await;
+    let _ = admin.drop_tenant_database(&db, &login).await;
+    admin.close().await;
+}
+
+/// The sibling grant goes to the login's own account, never to another
+/// host's account that has the same user name.
+#[tokio::test]
+async fn another_hosts_account_of_the_login_gets_no_sibling_grant() {
+    let _s = SERIAL.lock().await;
+    let Some(env) = env("another_hosts_account_of_the_login_gets_no_sibling_grant").await else {
+        return;
+    };
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let slug = name("f");
+    let dw = sibling(&slug);
+    let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
+    let user = login.name().as_str().to_owned();
+    let other = "10.9.9.%";
+    env.exec(&format!("DROP USER IF EXISTS '{user}'@'{other}'"))
+        .await;
+    env.exec(&format!(
+        "CREATE USER '{user}'@'{other}' IDENTIFIED BY 'other_pw'"
+    ))
+    .await;
+    env.add_server().await;
+
+    env.on_server(&slug).await.expect("provision");
+    let escaped = format!("`{}`.*", dw.replace('_', "\\_"));
+    let own = env.grants(&user, login.host()).await;
+    assert!(own.iter().any(|g| g.contains(&escaped)), "{own:?}");
+    let theirs = env.grants(&user, other).await;
+    assert!(
+        !theirs.iter().any(|g| g.contains(&dw.replace('_', "\\_"))),
+        "{theirs:?}"
+    );
+
+    env.pools.close_tenant(&slug).await;
+    env.exec(&format!("DROP USER IF EXISTS '{user}'@'{other}'"))
+        .await;
+    env.drop_databases(&[dw]).await;
+    admin.drop_tenant_database(&db, &login).await.unwrap();
+    admin.close().await;
+}
+
+/// A failure after the siblings were made rolls back what the run made:
+/// the sibling, its claims, the tenant, the database and the login.
+#[cfg(feature = "testkit")]
+#[tokio::test]
+async fn a_failure_after_the_siblings_are_made_drops_them_again() {
+    let _s = SERIAL.lock().await;
+    let Some(env) = env("a_failure_after_the_siblings_are_made_drops_them_again").await else {
+        return;
+    };
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let slug = name("g");
+    let dw = sibling(&slug);
+    let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
+    env.add_server().await;
+
+    std::env::set_var("RUSTANGO_PROVISION_FAIL_AT", "grant");
+    let err = env.on_server(&slug).await.unwrap_err();
+    std::env::remove_var("RUSTANGO_PROVISION_FAIL_AT");
+    assert!(err.contains(&format!("with siblings `{dw}`")), "{err}");
+    assert!(!env.database_exists(&dw).await, "the made sibling stays");
+    assert!(!env.database_exists(&slug).await);
+    assert!(env.org(&slug).await.is_none());
+    assert!(
+        env.claims(&slug).await.is_empty(),
+        "claims outlive the tenant"
+    );
+    assert!(env.account_hosts(login.name().as_str()).await.is_empty());
+
+    let _ = admin.drop_tenant_database(&db, &login).await;
+    admin.close().await;
 }

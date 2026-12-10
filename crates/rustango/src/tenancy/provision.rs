@@ -2833,14 +2833,27 @@ impl ServerDatabase {
         };
         crate::sql::tag_tenant_database(&pool);
         let grant = SiblingGrant {
-            login: login.name().as_str(),
+            to: login.account(),
             rights: crate::sql::server::SiblingRights::Migrate,
         };
         let done = &mut self.siblings;
         let r = async {
             let placement = crate::migrate::places::Placement::for_run(&pool).await?;
             let taken = siblings::Taken::build(registry).await?;
-            siblings::prepare(registry, org, &pool, &placement, &taken, Some(grant), done).await
+            // A new tenant's sibling that exists is not its own.
+            let existing = siblings::Existing::Refuse;
+            siblings::prepare(
+                registry,
+                org,
+                &pool,
+                &placement,
+                &taken,
+                existing,
+                Some(grant),
+                done,
+            )
+            .await?;
+            injected_failure(ProvisionStep::Grant)
         }
         .await;
         pool.close().await;

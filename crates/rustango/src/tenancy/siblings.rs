@@ -261,10 +261,8 @@ pub(crate) fn separate(org: &Org) -> bool {
 /// logical name under `no_tenant = "logical"`, and the schemas (MySQL: the
 /// database) the registry reads.
 #[derive(Debug, Default)]
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 pub(crate) struct Taken(BTreeMap<String, &'static str>);
 
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 impl Taken {
     /// # Errors
     /// Driver errors reading the registry's schemas.
@@ -427,12 +425,24 @@ async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyE
     }
 }
 
-/// The login `prepare` grants each per-tenant sibling to on MySQL, and
-/// what it may do there. Postgres grants through the tenant's role.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SiblingGrant<'a> {
-    pub(crate) login: &'a str,
+/// The account `prepare` grants each per-tenant sibling to on MySQL, and
+/// what it may do there: that `user@host` only, never another host's
+/// account of the same user. Postgres grants through the tenant's role.
+#[derive(Debug, Clone)]
+pub(crate) struct SiblingGrant {
+    pub(crate) to: crate::sql::ServerAccount,
     pub(crate) rights: SiblingRights,
+}
+
+/// Whether `prepare` may take a sibling that exists already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Existing {
+    /// A run: the tenant's earlier run made it.
+    #[allow(dead_code)] // the migration runners adopt their own siblings
+    Adopt,
+    /// A new tenant: one that exists is someone else's (a leftover, or
+    /// another app's), so it is refused before anything is claimed.
+    Refuse,
 }
 
 /// What [`prepare`] made.
@@ -453,14 +463,14 @@ pub(crate) struct Prepared {
 /// [`SchemaAliasError::RuleChanged`], [`SchemaAliasError::Collision`]
 /// (a taken name, another tenant's claim or schema), a sibling name the
 /// rule renders badly, [`TenancyError::SiblingRights`], driver errors.
-#[allow(dead_code)] // called by the migration runners once they prepare siblings
 pub(crate) async fn prepare(
     registry: &Pool,
     org: &Org,
     tenant: &Pool,
     placement: &crate::migrate::places::Placement,
     taken: &Taken,
-    grant: Option<SiblingGrant<'_>>,
+    existing: Existing,
+    grant: Option<SiblingGrant>,
     done: &mut Prepared,
 ) -> Result<(), TenancyError> {
     let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
@@ -504,6 +514,13 @@ pub(crate) async fn prepare(
             }
         }
     }
+    if existing == Existing::Refuse {
+        for s in &siblings {
+            if crate::migrate::places::sibling_exists(tenant, s).await? {
+                return Err(exists_already(s));
+            }
+        }
+    }
     let claims: Vec<TenantSibling> = TenantSibling::objects()
         .where_(TenantSibling::org_slug.eq(org.slug.clone()))
         .fetch(registry)
@@ -518,6 +535,9 @@ pub(crate) async fn prepare(
     for s in &siblings {
         if crate::migrate::places::create_sibling(tenant, s).await? {
             done.created.push(s.clone());
+        } else if existing == Existing::Refuse {
+            // Made by someone else since the check: never granted.
+            return Err(exists_already(s));
         }
     }
     match grant {
@@ -526,38 +546,28 @@ pub(crate) async fn prepare(
     }
 }
 
-/// MySQL: `grant.rights` on each of `siblings` to every account of
-/// `grant.login`, the grant escaped to that one database.
+fn exists_already(s: &SiblingName) -> TenancyError {
+    SchemaAliasError::Collision {
+        name: s.as_str().to_owned(),
+        with: "a database that exists already".to_owned(),
+    }
+    .into()
+}
+
+/// MySQL: `grant.rights` on each of `siblings` to `grant.to`, the grant
+/// escaped to that one database.
 async fn grant_siblings(
     pool: &Pool,
     siblings: &[SiblingName],
-    grant: SiblingGrant<'_>,
+    grant: SiblingGrant,
 ) -> Result<(), TenancyError> {
     if siblings.is_empty() || pool.dialect().kind() != crate::sql::DialectKind::Mysql {
         return Ok(());
     }
     let d = crate::sql::MySql;
-    let hosts: Vec<(String,)> = crate::sql::raw_query_pool(
-        d.account_hosts_sql(),
-        vec![crate::core::SqlValue::from(grant.login.to_owned())],
-        pool,
-    )
-    .await?;
-    if hosts.is_empty() {
-        return Err(TenancyError::Validation(format!(
-            "login `{}` has no account on this server, so its siblings cannot be granted to it",
-            grant.login
-        )));
-    }
-    for (host,) in hosts {
-        let to = crate::sql::ServerAccount {
-            user: grant.login.to_owned(),
-            host: Some(host),
-        };
-        for s in siblings {
-            let sql = d.grant_sibling_sql(&s.grant_target(), grant.rights, &to);
-            crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
-        }
+    for s in siblings {
+        let sql = d.grant_sibling_sql(&s.grant_target(), grant.rights, &grant.to);
+        crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await?;
     }
     Ok(())
 }

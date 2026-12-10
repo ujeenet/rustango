@@ -167,6 +167,13 @@ impl MySql {
         )
     }
 
+    /// `(name, value)` of `partial_revokes`; no row where the server has
+    /// no such setting (MariaDB).
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    pub(crate) fn partial_revokes_sql(&self) -> &'static str {
+        "SHOW VARIABLES LIKE 'partial_revokes'"
+    }
+
     /// `GRANT … ON <target>.* TO account`. A backtick does not escape `_`
     /// there; the target's `\_` does, so only that database is granted.
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
@@ -182,12 +189,6 @@ impl MySql {
             self.quote_ident(target.as_pattern()),
             self.grantee(to)
         )
-    }
-
-    /// The hosts of every account named `user`, binding `(user)`.
-    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn account_hosts_sql(&self) -> &'static str {
-        "SELECT CAST(Host AS CHAR) FROM mysql.user WHERE User = ?"
     }
 }
 

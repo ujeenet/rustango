@@ -174,7 +174,9 @@ impl TenancyError {
             Self::SchemaModeUnsupported { .. }
             | Self::MissingDatabaseUrl { .. }
             | Self::BackendMismatch { .. }
-            | Self::BadOrgRow(_) => {
+            | Self::BadOrgRow(_)
+            | Self::SchemaAlias(_)
+            | Self::SiblingRights { .. } => {
                 let text = self.to_string();
                 Some(
                     text.strip_prefix("tenancy validation: ")

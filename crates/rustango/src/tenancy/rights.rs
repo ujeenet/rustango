@@ -246,7 +246,10 @@ impl RightsReport {
 
     /// What the login of `pool` may do in each of `siblings`: on MySQL the
     /// `rights` on each one from `SHOW GRANTS`, on Postgres `CREATE` on the
-    /// database while one is missing. An unreadable answer is unknown.
+    /// database while one is missing. An unreadable answer is unknown, and
+    /// so is every MySQL answer under `partial_revokes`, whose `REVOKE`
+    /// lines and literal `_` are not read. MySQL roles are not read: a
+    /// right held only through a role reads as missing.
     ///
     /// # Errors
     /// Driver errors other than an unreadable grant list.
@@ -271,8 +274,10 @@ impl RightsReport {
                         .map(|(a,)| super::server_admin::split_account(&a, true));
                 }
                 let lines: Option<Vec<(String,)>> = match d.login_grants_sql() {
-                    Some(sql) => crate::sql::raw_query_pool(sql, Vec::new(), pool).await.ok(),
-                    None => None,
+                    Some(sql) if !partial_revokes(pool).await.unwrap_or(true) => {
+                        crate::sql::raw_query_pool(sql, Vec::new(), pool).await.ok()
+                    }
+                    _ => None,
                 };
                 let lines: Option<Vec<String>> =
                     lines.map(|l| l.into_iter().map(|(l,)| l).collect());
@@ -507,6 +512,16 @@ impl RightsReport {
     pub fn refusal(&self, subject: &str) -> String {
         self.refusal_lines(subject).join("\n")
     }
+}
+
+/// Whether MySQL's `partial_revokes` is on; `false` where the server has
+/// no such setting (MariaDB), `None` when it cannot be read.
+async fn partial_revokes(pool: &Pool) -> Option<bool> {
+    let rows: Vec<(String, String)> =
+        crate::sql::raw_query_pool(crate::sql::MySql.partial_revokes_sql(), Vec::new(), pool)
+            .await
+            .ok()?;
+    Some(rows.iter().any(|(_, v)| v.eq_ignore_ascii_case("ON")))
 }
 
 #[cfg(test)]
