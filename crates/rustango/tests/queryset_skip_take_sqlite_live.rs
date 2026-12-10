@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `QuerySet::skip(n)` / `QuerySet::take(n)` —
-//! Eloquent aliases for `offset(n)` / `limit(n)`.
+//! Live SQLite test for `QuerySet::offset(n)` / `QuerySet::limit(n)` chains.
 
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::Model;
@@ -44,11 +43,11 @@ async fn seed(pool: &Pool, n: i64) {
 async fn skip_take_chains_correctly() {
     let pool = make_pool().await;
     seed(&pool, 20).await;
-    // Eloquent: ->skip(5)->take(3) gives rows 5..8 (0-indexed).
+    // offset(5).limit(3) gives rows 5..8 (0-indexed).
     let rows = Post::objects()
         .order_by(&[("n", false)])
-        .skip(5)
-        .take(3)
+        .offset(5)
+        .limit(3)
         .fetch(&pool)
         .await
         .unwrap();
@@ -62,7 +61,7 @@ async fn take_alone_caps_result() {
     seed(&pool, 10).await;
     let rows = Post::objects()
         .order_by(&[("n", false)])
-        .take(3)
+        .limit(3)
         .fetch(&pool)
         .await
         .unwrap();
@@ -72,14 +71,14 @@ async fn take_alone_caps_result() {
 #[tokio::test]
 async fn skip_alone_with_limit_returns_remainder() {
     // SQLite silently ignores OFFSET without LIMIT (and PG/MySQL
-    // semantics differ); the Eloquent shape is `->skip(n)->take(m)`
+    // semantics differ); the shape is `.offset(n).limit(m)`
     // so we test that combination.
     let pool = make_pool().await;
     seed(&pool, 10).await;
     let rows = Post::objects()
         .order_by(&[("n", false)])
-        .skip(7)
-        .take(100)
+        .offset(7)
+        .limit(100)
         .fetch(&pool)
         .await
         .unwrap();

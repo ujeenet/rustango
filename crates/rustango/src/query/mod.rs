@@ -369,13 +369,6 @@ impl<T: Model> QuerySet<T> {
         self.lock_mode.is_some()
     }
 
-    /// Eloquent `Builder::lockForUpdate()`. Alias of
-    /// [`Self::select_for_update`], with the same rules.
-    #[must_use]
-    pub fn lock_for_update(self) -> Self {
-        self.select_for_update()
-    }
-
     /// PG / MySQL 8+: add `SKIP LOCKED` — the "claim the next free row"
     /// pattern. Rows another transaction holds are skipped instead of
     /// blocking. No effect on SQLite. Implies
@@ -706,7 +699,7 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     pub(crate) fn ordered_or_by_pk(self) -> Self {
         match T::SCHEMA.primary_key() {
-            Some(pk) if self.order_by.is_empty() => self.replace_order_by(&[(pk.name, false)]),
+            Some(pk) if self.order_by.is_empty() => self.reorder(&[(pk.name, false)]),
             _ => self,
         }
     }
@@ -906,41 +899,17 @@ impl<T: Model> QuerySet<T> {
     /// next to each other by primary key.
     ///
     /// It composes with other `.order_by*` calls: the random key only
-    /// breaks ties. Most callers want [`Self::replace_order_by`] first.
+    /// breaks ties. Most callers want [`Self::reorder`] first.
     #[must_use]
     pub fn order_random(mut self) -> Self {
         self.order_by.push(PendingOrderItem::Random);
         self
     }
 
-    /// Eloquent `Builder::inRandomOrder()`. Alias of
-    /// [`Self::order_random`], with the same cost.
-    ///
-    /// ```ignore
-    /// // Eloquent: Post::query()->inRandomOrder()->take(5)->get();
-    /// let five = Post::objects()
-    ///     .in_random_order()
-    ///     .take(5)
-    ///     .fetch(&pool).await?;
-    /// ```
-    #[must_use]
-    pub fn in_random_order(self) -> Self {
-        self.order_random()
-    }
-
-    /// Drop every pending `ORDER BY` item and use `items` instead.
-    /// Used by `earliest` and `latest`, which set their own sort.
-    #[must_use]
-    pub fn replace_order_by(mut self, items: &[(&str, bool)]) -> Self {
-        self.order_by.clear();
-        self.reversed = false;
-        self.order_by(items)
-    }
-
     /// Flips the `ORDER BY` the queryset ends up with, as
     /// [`Self::flip_order_by`] (the flip `last` uses), at compile time: call
     /// order against `order_by` / `distinct_on` does not matter. Twice
-    /// cancels; `reorder`, `unordered` and `replace_order_by` reset it.
+    /// cancels; `reorder`, `unordered` and `reorder` reset it.
     /// No-op when nothing orders the rows.
     ///
     /// ```ignore
@@ -1224,19 +1193,6 @@ impl<T: Model> QuerySet<T> {
     pub fn offset(mut self, n: i64) -> Self {
         self.offset = Some(n);
         self
-    }
-
-    /// Eloquent `Builder::take($n)` — alias of [`Self::limit`].
-    /// Cap the result to at most `n` rows.
-    #[must_use]
-    pub fn take(self, n: i64) -> Self {
-        self.limit(n)
-    }
-
-    /// Eloquent `Builder::skip($n)` — alias of [`Self::offset`].
-    #[must_use]
-    pub fn skip(self, n: i64) -> Self {
-        self.offset(n)
     }
 
     /// Append a `WHERE field <op> value` predicate with an explicit

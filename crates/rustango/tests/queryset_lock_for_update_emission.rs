@@ -1,6 +1,5 @@
-//! Unit test for `QuerySet::lock_for_update` — Eloquent alias of
-//! `select_for_update`. Verifies both spelling produce identical
-//! compiled SelectQuery state.
+//! Unit test for `QuerySet::select_for_update`: the compiled
+//! SelectQuery carries a lock mode, and an unlocked one carries none.
 
 use rustango::sql::Auto;
 use rustango::Model;
@@ -16,9 +15,9 @@ pub struct Post {
 }
 
 #[test]
-fn lock_for_update_is_alias_of_select_for_update() {
-    let q1 = Post::objects().lock_for_update().compile().unwrap();
-    let q2 = Post::objects().select_for_update().compile().unwrap();
-    assert_eq!(q1.lock_mode, q2.lock_mode);
-    assert!(q1.lock_mode.is_some());
+fn select_for_update_sets_a_lock_mode() {
+    let locked = Post::objects().select_for_update().compile().unwrap();
+    let plain = Post::objects().compile().unwrap();
+    assert!(locked.lock_mode.is_some());
+    assert!(plain.lock_mode.is_none());
 }
