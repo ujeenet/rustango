@@ -24,7 +24,7 @@ A deprecated item stays until the next major release. It is never removed in a m
 These parts can change in a minor release:
 
 - **Anything `#[doc(hidden)]` or starting with `__`**, such as `rustango::__rt`: hidden modules, re-exports, functions and trait methods (most `Dialect` methods, the engine v1 internals in `migrate`). These exist for the macros and the framework; don't use them directly.
-- **Driver escape hatches**: every item whose signature names a sqlx type — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, the `Pool` variants, `Pool::connect_postgres` and friends, `PoolConn::conn` / `PoolTx::conn`. They hand you the driver's own types, so they follow the driver's versions (see below).
+- **Driver escape hatches**: every item whose signature names a sqlx type — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, the `Pool` variants, `Pool::connect_postgres` and friends, `PoolConn::conn` / `PoolTx::conn`, and any other that takes or returns one, such as `TenantPools::new` or `Tenant::pool_conn`. They hand you the driver's own types, so they follow the driver's versions (see below).
 - **Features starting with `_`**, such as `_axum` or `_tera`. These are internal plumbing; turn on the public feature instead.
 - **Exact text** of error messages, log lines, admin HTML and default templates. Match on error variants, not on their text.
 - **Which driver error a "no row" is.** Check `ExecError::is_not_found()`, the stable test; the `sqlx::Error::RowNotFound` it wraps follows the driver.

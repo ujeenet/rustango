@@ -575,9 +575,16 @@ Pour une ressource en **lecture seule** (list + retrieve uniquement), ajoutez `r
 ViewSet::for_model(Post::SCHEMA, &["id", "title"]).read_only() // builder
 ```
 
-Il n'y a pas de bascule par verbe au-delà de read_only. Pour « tout sauf delete »,
-montez le ViewSet et surchargez la route unique avec votre propre handler (voir
-[Actions personnalisées](#actions-personnalisées-au-delà-du-crud)).
+Pour écarter une seule action d'écriture, appelez `.without(..)` sur le builder.
+Le verbe écarté n'est pas monté (il répond `405`) et manque dans le document
+OpenAPI. `Update` couvre PUT et PATCH.
+
+```rust
+use rustango::api::viewset::WriteAction;
+
+// tout sauf DELETE
+ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
+```
 
 ---
 

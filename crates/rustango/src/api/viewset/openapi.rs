@@ -22,7 +22,7 @@
 
 use crate::api::openapi::{Operation, Parameter, PathItem, RequestBody, Response, Schema};
 
-use super::{PaginationStyle, ViewSet};
+use super::{PaginationStyle, ViewSet, WriteAction};
 use crate::core::{FieldType, WriteKind};
 use crate::forms::{absent_is_missing, absent_takes_default, Encoding};
 
@@ -80,7 +80,7 @@ impl ViewSet {
     ///
     /// Returns `(path, PathItem)` pairs for the collection (`/{prefix}`) and
     /// the item (`/{prefix}/{pk}`) routes. Skips create/update/destroy when
-    /// `read_only()` was called.
+    /// `read_only()` was called, and any action left out by `without()`.
     ///
     /// `item_schema_ref` is the name of the schema you registered in the
     /// spec's `components.schemas` (typically the model name, e.g. `"Post"`).
@@ -122,7 +122,7 @@ impl ViewSet {
         p = p.get(self.gated(list_op, &self.perms.list, "list"));
 
         // -------- create (POST)
-        if !self.read_only {
+        if self.mounts(WriteAction::Create) {
             // The schemas stay one row, so clients built from the spec keep
             // working; the bulk array form is described in prose.
             let one = self.request_schema(Body::Create);
@@ -250,7 +250,7 @@ impl ViewSet {
             malformed_body()
         };
 
-        if !self.read_only {
+        if self.mounts(WriteAction::Update) {
             let update_op = Operation::new()
                 .summary(format!("Replace {tag}"))
                 .operation_id(format!("update_{}", snake(tag)))
@@ -284,7 +284,9 @@ impl ViewSet {
                 .response("413", body_too_large())
                 .response("422", validation_failed());
             p = p.patch(self.gated(patch_op, &self.perms.update, "update"));
+        }
 
+        if self.mounts(WriteAction::Destroy) {
             let mut destroy_op = Operation::new()
                 .summary(format!("Delete {tag}"))
                 .operation_id(format!("destroy_{}", snake(tag)))
