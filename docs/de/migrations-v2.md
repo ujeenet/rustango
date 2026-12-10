@@ -19,7 +19,7 @@ Weitere Seiten zu Engine v2:
 
 | Verb | Was es tut |
 |---|---|
-| `make [name]` | Schreibt die nächste Datei aus deinen Modellen. Contract-Operationen (Drops, Umbenennungen, NOT NULL auf einer bestehenden Spalte) landen in einer zweiten Datei mit `phase: contract`. |
+| `make [name]` | Schreibt die nächste Datei aus deinen Modellen. Contract-Operationen (Drops, Umbenennungen, Verschiebungen, NOT NULL auf einer bestehenden Spalte) landen in einer zweiten Datei mit `phase: contract`. |
 | `apply [<id>]` | Wendet ausstehende Dateien an und setzt einen abgebrochenen Lauf fort. Mit einer ID wendet es nur diese Datei und ihre Vorfahren an (Eltern, `depends_on`). `--plan` gibt das SQL aus und führt nichts aus. |
 | `down [N]` / `down --to <id>` | Rollt die letzten N Dateien zurück, oder die Nachfahren von `<id>`. Wird vollständig geplant, bevor etwas läuft; `--plan` gibt diesen Plan aus und führt nichts aus. |
 | `status` | Listet angewendete, ausstehende und teilweise angewendete Dateien. |
@@ -235,6 +235,41 @@ und ihre Zeilen schreiben, aber eine Datei, die eine anlegt, ändert, droppt ode
 `adopt_table` übernimmt eine bestehende Tabelle: Es prüft die vollständige Definition und führt kein DDL aus, oder legt die Tabelle in einer frischen Datenbank an. Siehe [eine von Hand angelegte Tabelle](migrations-v2-adopt.md).
 `adopt_column` übernimmt auf dieselbe Weise eine einzelne Spalte, und seine `indexes`-Liste übernimmt Indizes darauf: Jeder wird geprüft, wenn vorhanden, und angelegt, wenn er fehlt.
 Die System-Apps laufen vor deinem Projekt, auf ihrem eigenen Ledger `__rustango_system_v2`.
+
+## Tabellen in einer anderen Datenbank
+
+Ein Modell mit `#[rustango(schema = "data_warehouse")]` und einer
+[`[tenancy.schema_aliases]`](models.md)-Regel ist platziert: `make` schreibt
+`"schema": "data_warehouse"` an sein `create_table`, den **logischen** Namen,
+sodass eine Datei jedem Tenant dient. Ändert man das `schema` eines Modells,
+schreibt das eine [`move_table`](migrations-v2-operations.md#move_table).
+
+- **Format-Stempel.** Eine Datei bleibt `format` 1 und ihre Operationen `v` 1,
+  außer sie braucht mehr: Eine Operation mit `schema` ist `v` 2, und eine
+  Datei mit `move_table` oder einem platzierten Squash-Checkpoint ist `format`
+  2. Ein älteres Release lehnt sie mit „upgrade rustango“ ab; jede andere
+  Datei bleibt unverändert.
+- **Der Lauf jedes Tenants** beansprucht dessen Namen in
+  `rustango_tenant_siblings`, legt seine Geschwister an, vergibt die Rechte
+  und läuft dann; der erste Flottenlauf beansprucht die Namen aller Tenants,
+  bevor ein Tenant läuft. Siehe
+  [Multi-Tenancy](tenancy.md#geschwister-datenbanken-pro-tenant).
+- **Pläne.** `apply --plan` und `down --plan` geben pro Datenbank
+  `-- places: data_warehouse = deep_0123456789ab_dw` aus, dann das SQL mit den
+  physischen Namen. Resume-Proben schauen dorthin, wo jede Einheit geschrieben
+  hat, auch wenn sich die Regel inzwischen geändert hat.
+- **Eine geänderte Regel wird abgelehnt**, vor jedem Schreiben: Die Namen des
+  Laufs müssen den beanspruchten entsprechen. Die Regel für bestehende Tenants
+  zu ändern wird nicht unterstützt: Der Operator darf es nicht tun, und kein
+  Verb akzeptiert neue Namen. Der Bericht des Tenants zeigt `MV2-E036`.
+- **`adopt`** behält das `schema` einer Tabelle aus dem Engine-v1-Snapshot.
+- Ablehnungen:
+
+| Code | Wann |
+|---|---|
+| `MV2-E035` | Eine Datei, die eine Tabelle platziert (oder verschiebt), beim Laden für eine SQLite-Datenbank, oder eine `every_database`-Datei, die das tut. |
+| `MV2-E036` | Ein platziertes Modell, das die Regel nicht bedienen kann: ein `schema`, das ihre Map nicht hat, ein verwaltetes Modell auf einem geteilten Namen, ein FK auf einen geteilten Namen oder ein Tenancy-Projekt ohne Regel. |
+| `MV2-E037` | Ein `create_table` oder `move_table` in ein Schema, das einen benötigten Namen schon hält (die Tabelle; auf Postgres ihren Schlüssel, ihre Sequenz und Indizes; auf MySQL ihre Checks und FKs), oder eine MySQL-Verschiebung einer Tabelle mit Triggern. Abgelehnt vor jeder Anweisung. |
 
 ## Einbetten
 

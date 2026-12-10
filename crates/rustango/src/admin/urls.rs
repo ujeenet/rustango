@@ -174,7 +174,7 @@ pub(crate) struct Config {
     /// buttons are hidden.
     pub(crate) read_only_tables: HashSet<String>,
     /// When true, **every** visible table is read-only, whatever
-    /// `read_only_tables` says. `rustango-tenancy` uses it to gate
+    /// `read_only_tables` says. the tenancy layer uses it to gate
     /// non-superuser tenant users without listing every table.
     pub(crate) read_only_all: bool,
     /// Registered bulk action handlers, keyed by table then action
@@ -517,7 +517,7 @@ impl Builder {
     /// Mark **every** table read-only. List and detail views still
     /// render, but every mutating route returns 403 and the write
     /// buttons are hidden. For callers that gate on a runtime flag,
-    /// such as `rustango-tenancy` for non-superuser tenant users,
+    /// such as the tenancy layer for non-superuser tenant users,
     /// and do not want to list every table per request.
     pub fn read_only_all(mut self) -> Self {
         self.config.read_only_all = true;

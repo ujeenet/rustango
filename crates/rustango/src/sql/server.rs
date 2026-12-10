@@ -21,6 +21,7 @@ fn is_system_database(name: &str) -> bool {
 
 /// A Postgres schema no tenant may own: `pg_*`, `information_schema`, the
 /// registry's `public` and the engine's own schemas.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 fn is_reserved_schema(name: &str) -> bool {
     name.starts_with("pg_")
         || name == "information_schema"
@@ -125,6 +126,7 @@ impl SiblingName {
     /// # Errors
     /// [`SchemaAliasError::BadSiblingName`](super::SchemaAliasError::BadSiblingName)
     /// or [`SchemaAliasError::Reserved`](super::SchemaAliasError::Reserved).
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn new(name: &str) -> Result<Self, super::SchemaAliasError> {
         let legal = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
         let first = name.as_bytes().first().copied();
@@ -151,6 +153,7 @@ impl SiblingName {
 
     /// `CREATE DATABASE IF NOT EXISTS` in utf8mb4 (MySQL) or `CREATE SCHEMA
     /// IF NOT EXISTS` (Postgres); `None` on SQLite.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn create_sql(
         &self,
         d: &dyn super::Dialect,
@@ -183,6 +186,7 @@ impl SiblingName {
     }
 
     /// One row, one count: whether the database (Postgres: schema) exists.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn exists_sql(&self, d: &dyn super::Dialect) -> Option<super::CompiledStatement> {
         let sql = match d.kind() {
             super::DialectKind::Mysql => {
@@ -235,7 +239,6 @@ pub(crate) enum SiblingRights {
     /// Read and write rows: a per-tenant sibling, when another login migrates.
     Rows,
     /// Read rows: a shared sibling.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     Read,
 }
 

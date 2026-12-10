@@ -203,55 +203,54 @@ n'importe quel autre modèle. Le fichier garde le nom **logique**
 (`"schema": "data_warehouse"` sur la table), si bien qu'un seul fichier sert
 chaque tenant ; le runner le résout pour la base qu'il migre.
 
-- **Les bases sœurs sont créées d'abord.** Avant une migration qui touche
-  une table avec alias, le runner exécute `CREATE DATABASE IF NOT EXISTS`
-  avec le jeu de caractères et la collation de la base du tenant
-  (Postgres : `CREATE SCHEMA IF NOT EXISTS`), hors de toute transaction,
-  avec le login qui migre. `create-tenant` vérifie que ce login peut les
-  créer et indique celles qu'il ne peut pas.
+- **Les exécutions par tenant créent les bases sœurs.** Avant l'exécution
+  d'un tenant (`migrate`, `migrate-tenants`, `create-tenant`), le runner
+  revendique les noms du tenant dans le registry, crée ses sœurs avec
+  `CREATE DATABASE IF NOT EXISTS` (Postgres : `CREATE SCHEMA IF NOT EXISTS`),
+  hors de toute transaction, puis accorde les droits (voir
+  [bases de tenant](tenant-databases.md#notes-mysql)). Une exécution hors
+  tenancy ne crée rien : créez la base vous-même.
 - **Le DDL est qualifié** avec les noms physiques : `CREATE TABLE`,
   `ALTER`, index, `DROP` et FK dans les deux sens. Sur MySQL, une FK
   depuis une table sœur nomme sa table parente dans la base du tenant, car
   MySQL chercherait sinon dans la sœur. Les FK sont ajoutées une fois toutes
   les tables créées, comme toujours.
-- **Déplacer** une table vers une sœur ou hors d'elle (changer `schema`)
-  est une opération `SetTableSchema` : MySQL `RENAME TABLE`, Postgres
-  `ALTER TABLE … SET SCHEMA`.
-- **Le rollback** (`downgrade`, `migrate <target>`) qualifie son DDL
-  inverse avec les mêmes noms. Il supprime des tables, jamais une base
+- **Une table ne se déplace pas.** Changer `schema` sur un modèle dont la
+  table figure dans une migration antérieure est refusé par `makemigrations`
+  avec `MigrateError::MovedTable`, qui nomme les deux emplacements. Le moteur
+  v1 ne déplace jamais une table entre bases. Gardez le `schema`, ou passez
+  le projet au [moteur v2](migrations-v2.md) (`manage dbmigrate adopt`), dont
+  l'opération `move_table` le fait.
+- **L'annulation** (`downgrade`, `migrate <target>`) qualifie son DDL
+  inverse avec les mêmes noms. Elle supprime des tables, jamais une base
   sœur : une sœur vidée reste jusqu'à la purge du tenant.
-- **Les plans montrent les deux noms.** `migrate --dry-run`,
-  `downgrade --plan` (aussi `downgrade --tenant <slug> --plan` sous
-  tenancy) et `sqlmigrate` commencent une migration avec tables à alias par
-  `-- schema aliases: data_warehouse = deep_0123456789ab_dw` (`sqlmigrate`,
-  qui n'a pas de base, montre le nom logique).
-- **Les migrations à moitié exécutées se terminent.** MySQL valide chaque
-  instruction DDL seule, donc une migration sur deux bases peut échouer à
-  mi-chemin. Les instructions validées sont enregistrées dans
-  `rustango_migrate_journal` dans la base du tenant ; relancer `migrate`
-  (ou `create-tenant --resume`) les saute et continue, sans "already
-  exists" et sans exécuter deux fois une étape de données. La table
-  disparaît une fois la migration enregistrée. Seules les migrations qui
-  touchent des tables à alias sont journalisées, et une FK échangée sous
-  `LOCK TABLES` ne l'est pas. Un tel échec est `MigrateError::Resumable`
-  (les autres migrations à moitié exécutées restent `PartiallyApplied`).
-- **Une règle modifiée est détectée.** Chaque base enregistre les noms
-  physiques avec lesquels elle a été migrée dans `rustango_schema_aliases`.
-  Si le motif ou la table de correspondance change, ou si la base est
-  renommée, de sorte qu'un nom diffère, migrate refuse avant de créer quoi
-  que ce soit et nomme les deux. Restaurez la règle, ou déplacez les tables
-  et mettez à jour cette table. Faire tourner l'URL d'un tenant vers la même
-  base ne change rien.
-- **Un tenant migré avant la règle** fonctionne : sa première migration
-  avec alias crée les sœurs et l'enregistrement.
+- **Les plans montrent les deux noms.** `migrate --dry-run` et
+  `downgrade --plan` (aussi `downgrade --tenant <slug> --plan` sous tenancy)
+  commencent une migration à tables placées par
+  `-- places: data_warehouse = deep_0123456789ab_dw` ; `sqlmigrate`, qui n'a
+  pas de base, affiche `-- places: logical`.
+- **Les migrations à moitié exécutées ne reprennent pas.** MySQL valide
+  chaque instruction DDL séparément, donc une migration sur deux bases peut
+  échouer en route. Comme pour toute migration du moteur v1 sur MySQL,
+  l'échec est `MigrateError::PartiallyApplied` : alignez la base sur la
+  migration à la main, puis `migrate --fake`. Le moteur v2 reprend, lui.
+- **Pas de noms par tenant, pas d'exécution.** Une exécution de tenant sans
+  règle installée, ou sous `no_tenant = "logical"`, est refusée avant tout
+  DDL : tous les tenants partageraient une base littérale. Configurez la
+  règle, ou marquez le modèle `managed = false`. Même chose pour `apply_all`
+  (l'amorçage par parcours des modèles), qui refuse dans tous les cas un
+  modèle géré avec `schema`.
+- **Une règle modifiée est refusée.** Le registry enregistre les noms avec
+  lesquels chaque tenant a été migré, et une exécution dont les noms
+  diffèrent s'arrête avant de rien créer. On ne change jamais la règle une
+  fois les tenants créés (voir
+  [bases de tenant](tenant-databases.md#changer-la-règle)).
 - **Idempotent** : `create-tenant --resume` et `migrate` sur les tenants
-  peuvent être relancés à tout moment. L'échec d'un tenant n'arrête jamais
+  peuvent être relancés à tout moment. Un tenant en échec n'arrête jamais
   les autres ; le rapport nomme le tenant et ses bases :
   `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
-- Sans règle, les migrations refusent un modèle `schema` géré ;
-  marquez-le `managed = false`. `apply_all` (le bootstrap par modèles) le
-  refuse dans tous les cas, tout comme le moteur de migrations v2
-  (`dbmigrate`) : les alias de schéma exigent le moteur v1.
+- Les sœurs partagées (une entrée de map sans capture) ne contiennent que
+  des modèles non gérés : aucune migration ne les crée.
 
 ## Mise à niveau vers 0.51.2
 

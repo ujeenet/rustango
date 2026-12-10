@@ -19,7 +19,7 @@ Autres pages sur le moteur v2 :
 
 | Verbe | Ce qu'il fait |
 |---|---|
-| `make [name]` | Écrit le fichier suivant à partir de vos modèles. Les opérations contract (drops, renommages, NOT NULL sur une colonne existante) vont dans un second fichier `phase: contract`. |
+| `make [name]` | Écrit le fichier suivant à partir de vos modèles. Les opérations contract (drops, renommages, déplacements, NOT NULL sur une colonne existante) vont dans un second fichier `phase: contract`. |
 | `apply [<id>]` | Applique les fichiers en attente et reprend une exécution interrompue. Avec un id, applique seulement ce fichier et ses ancêtres (parents, `depends_on`). `--plan` affiche le SQL et n'exécute rien. |
 | `down [N]` / `down --to <id>` | Annule les N derniers fichiers, ou les descendants de `<id>`. Planifié en entier avant que rien ne s'exécute ; `--plan` affiche ce plan et n'exécute rien. |
 | `status` | Liste les fichiers appliqués, en attente et partiels. |
@@ -233,6 +233,42 @@ et écrire ses lignes, mais un fichier qui en crée, modifie, supprime ou renomm
 `adopt_table` reprend une table existante : il vérifie la définition complète et n'exécute aucun DDL, ou crée la table sur une base neuve. Voir [une table créée à la main](migrations-v2-adopt.md).
 `adopt_column` reprend une colonne de la même façon, et sa liste `indexes` reprend les index qui la portent : chacun est vérifié s'il existe et créé s'il manque.
 Les apps système s'exécutent avant votre projet, sur leur propre ledger `__rustango_system_v2`.
+
+## Tables dans une autre base de données
+
+Un modèle avec `#[rustango(schema = "data_warehouse")]` et une règle
+[`[tenancy.schema_aliases]`](models.md) est placé : `make` écrit
+`"schema": "data_warehouse"` sur son `create_table`, le nom **logique**, si
+bien qu'un seul fichier sert chaque tenant. Changer le `schema` d'un modèle
+écrit un [`move_table`](migrations-v2-operations.md#move_table).
+
+- **Tampons de format.** Un fichier reste `format` 1 et ses opérations `v` 1
+  sauf besoin contraire : une opération avec `schema` est `v` 2, et un
+  fichier avec un `move_table` ou un checkpoint de squash placé est `format`
+  2. Une version plus ancienne les refuse avec « upgrade rustango » ; tout
+  autre fichier est inchangé.
+- **L'exécution de chaque tenant** revendique ses noms dans
+  `rustango_tenant_siblings`, crée ses sœurs, accorde les droits, puis
+  s'exécute ; la première exécution de flotte revendique les noms de tous les
+  tenants avant qu'un tenant ne tourne. Voir
+  [multi-tenancy](tenancy.md#bases-sœurs-par-tenant).
+- **Plans.** `apply --plan` et `down --plan` impriment
+  `-- places: data_warehouse = deep_0123456789ab_dw` par base, puis le SQL
+  avec les noms physiques. Les sondes de reprise regardent là où chaque unité
+  a écrit, même si la règle a changé depuis.
+- **Une règle modifiée est refusée** avant toute écriture : les noms de
+  l'exécution doivent égaler les noms revendiqués. Changer la règle pour des
+  tenants existants n'est pas pris en charge : l'opérateur ne doit pas le
+  faire, et aucun verbe n'accepte de nouveaux noms. Le rapport du tenant
+  montre `MV2-E036`.
+- **`adopt`** garde le `schema` d'une table depuis l'instantané du moteur v1.
+- Refus :
+
+| Code | Quand |
+|---|---|
+| `MV2-E035` | Un fichier qui place (ou déplace) une table, chargé pour une base SQLite, ou un fichier `every_database` qui le fait. |
+| `MV2-E036` | Un modèle placé que la règle ne peut pas servir : un `schema` absent de sa map, un modèle géré sur un nom partagé, une FK vers un nom partagé, ou un projet tenancy sans règle. |
+| `MV2-E037` | Un `create_table` ou `move_table` vers un schéma qui détient déjà un nom nécessaire (la table ; sur Postgres sa clé, sa séquence et ses index ; sur MySQL ses checks et FK), ou un déplacement MySQL d'une table avec triggers. Refusé avant toute instruction. |
 
 ## Embarquer
 

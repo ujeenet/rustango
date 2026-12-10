@@ -2,7 +2,8 @@
 //! a server-created tenant's login gets its sibling and nothing that only
 //! looks like it, a login without sibling rights is refused before the
 //! tenant is registered, an id referenced across databases widens both
-//! ways, and a cascading truncate empties the sibling's child rows.
+//! ways, a cascading truncate empties the sibling's child rows, and a
+//! shared sibling is read-only to the tenant login.
 //!
 //! Skips without `MYSQL_TEST_URL`, whose login must create databases and
 //! logins (with GRANT OPTION). Every name carries the process id.
@@ -75,14 +76,20 @@ fn sibling(db: &str) -> String {
     format!("{db}_dw")
 }
 
+/// The rule's shared sibling: `_` keeps it off the pattern.
+fn shared() -> String {
+    format!("sbl_ref{}", std::process::id())
+}
+
 async fn env(test: &str) -> Option<Env> {
     let admin_url = rustango::testkit::matrix::Backend::MySql.admin_url(test)?;
     let registry = scratch_db::ScratchDb::create(&admin_url, "rustango_sbl").await;
     let registry_url = registry.url().to_owned();
+    let shared = shared();
     let rule = rustango::tenancy::SchemaAliasRule::new(
         r"^(?P<t>sbl[0-9a-z]+)$",
         rustango::tenancy::NoTenant::Error,
-        [("warehouse", "{t}_dw")],
+        [("warehouse", "{t}_dw"), ("reference", shared.as_str())],
     )
     .expect("rule");
     rustango::testkit::reset_schema_aliases();
@@ -663,6 +670,55 @@ async fn another_hosts_account_of_the_login_gets_no_sibling_grant() {
     env.exec(&format!("DROP USER IF EXISTS '{user}'@'{other}'"))
         .await;
     env.drop_databases(&[dw]).await;
+    admin.drop_tenant_database(&db, &login).await.unwrap();
+    admin.close().await;
+}
+
+/// A shared sibling that exists is read-only to the tenant login, as a
+/// shared schema is on Postgres.
+#[tokio::test]
+async fn a_tenant_login_reads_the_shared_sibling_only() {
+    let _s = SERIAL.lock().await;
+    let Some(env) = env("a_tenant_login_reads_the_shared_sibling_only").await else {
+        return;
+    };
+    std::env::set_var("RUSTANGO_SECRET_KEY", KEY);
+    let slug = name("h");
+    let (dw, shared) = (sibling(&slug), shared());
+    let (admin, db, login) = fresh_server_tenant(&env, &slug).await;
+    env.drop_databases(&[shared.clone()]).await;
+    env.exec(&format!("CREATE DATABASE `{shared}`")).await;
+    env.exec(&format!(
+        "CREATE TABLE `{shared}`.`codes` (id INT PRIMARY KEY)"
+    ))
+    .await;
+    env.exec(&format!("INSERT INTO `{shared}`.`codes` VALUES (1)"))
+        .await;
+    env.add_server().await;
+
+    env.on_server(&slug).await.expect("provision");
+    let org = env.org(&slug).await.expect("org");
+    let url = env.pools.resolved_database_url(&org).await.unwrap();
+    let tenant = Pool::connect(&url).await.unwrap();
+    let n: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        &format!("SELECT COUNT(*) FROM `{shared}`.`codes`"),
+        Vec::new(),
+        &tenant,
+    )
+    .await
+    .expect("the tenant login reads the shared sibling");
+    assert_eq!(n, [(1,)]);
+    let write = rustango::sql::raw_execute_pool(
+        &format!("INSERT INTO `{shared}`.`codes` VALUES (2)"),
+        Vec::new(),
+        &tenant,
+    )
+    .await;
+    assert!(write.is_err(), "the tenant login writes the shared sibling");
+
+    tenant.close().await;
+    env.pools.close_tenant(&slug).await;
+    env.drop_databases(&[dw, shared]).await;
     admin.drop_tenant_database(&db, &login).await.unwrap();
     admin.close().await;
 }

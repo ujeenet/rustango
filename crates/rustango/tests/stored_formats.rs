@@ -107,6 +107,41 @@ async fn v1_files_from_0_80_load_and_apply() {
     v1_files_load_and_apply("v0.80.0").await;
 }
 
+/// 0.95.0 engine v1 files with a placed table carry the additive
+/// `TableSnapshot.schema`: they load, and SQLite refuses them with the
+/// typed alias error before any table is made, never a decode error.
+#[tokio::test]
+async fn v1_placed_files_from_0_95_load_and_sqlite_refuses_them() {
+    let dir = copy_of("v0.95.0", "v1");
+    let path = dir.join("0001_initial.json");
+    let mig = rustango::migrate::file::load(&path).expect("loads");
+    let fact = mig.snapshot.table("fmt_fact").expect("fmt_fact");
+    assert_eq!(fact.schema.as_deref(), Some("data_warehouse"));
+    assert_eq!(
+        read_file(&dir, "0001_initial.json")["snapshot"]["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "fmt_fact")
+            .unwrap()["schema"],
+        "data_warehouse"
+    );
+
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let err = manage(&pool, &dir, &["migrate"])
+        .await
+        .expect_err("SQLite holds one database");
+    assert!(err.contains("SQLite"), "{err}");
+    let made: Vec<(String,)> = rustango::sql::raw_query_pool(
+        "SELECT name FROM sqlite_master WHERE name LIKE 'fmt_%'",
+        vec![],
+        &pool,
+    )
+    .await
+    .unwrap();
+    assert!(made.is_empty(), "{made:?}");
+}
+
 /// Engine v2 files apply and show as applied. (`check` would also compare
 /// them with this binary's models, which are not the generator's.)
 async fn v2_files_apply(tag: &str) {

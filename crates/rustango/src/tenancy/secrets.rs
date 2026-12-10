@@ -5,8 +5,7 @@
 //! `enc:v1:` values (see [`seal`]), and literal URLs as a fallback.
 //! Users add HashiCorp Vault / AWS Secrets Manager /
 //! Azure Key Vault / GCP Secret Manager / 1Password by implementing
-//! the trait themselves or pulling in a future
-//! `rustango-tenancy-vault` / `-aws-sm` / etc. crate.
+//! the trait themselves.
 //!
 //! The contract: given a reference string from an Org row's
 //! `database_url`, return the actual Postgres connection URL.
@@ -22,7 +21,7 @@
 //! per pool-build. Vault rotation works as long as the operator
 //! eventually drops & rebuilds the pool (or a TTL-aware resolver
 //! re-resolves on its own schedule). A standalone TTL-cached
-//! resolver wrapper can land as a follow-up; not in slice 3.
+//! resolver wrapper is not provided.
 
 use async_trait::async_trait;
 

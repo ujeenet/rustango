@@ -79,42 +79,9 @@ impl std::fmt::Display for TableRef {
     }
 }
 
-/// What the offline render writes for the own database, which only a
-/// connection names.
-pub(crate) const OWN: &str = "<own>";
-
-/// Where a render puts placed tables (`schema = "…"`).
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Place<'a> {
-    /// The logical names as files write them: `sql <id>`, `check`.
-    Logical,
-    /// One database run's physical names.
-    Run(&'a crate::migrate::places::Placement),
-}
+pub(crate) use crate::migrate::places::Place;
 
 impl Place<'_> {
-    /// The physical schema of a table at `logical`; `None` is the own one.
-    ///
-    /// # Errors
-    /// A name the rule refuses for this database.
-    pub(crate) fn schema(
-        &self,
-        logical: Option<&str>,
-    ) -> Result<Option<String>, crate::sql::SchemaAliasError> {
-        match self {
-            Self::Logical => Ok(logical.map(str::to_owned)),
-            Self::Run(p) => p.physical(logical),
-        }
-    }
-
-    /// The own database's name, for a statement that must spell it.
-    pub(crate) fn own(&self) -> &str {
-        match self {
-            Self::Logical => OWN,
-            Self::Run(p) => p.own(),
-        }
-    }
-
     /// Where `table` lives as `st` holds it (a table or an extern); a
     /// table `st` lacks is in the own database.
     ///
@@ -133,32 +100,6 @@ impl Place<'_> {
             table: table.to_owned(),
             schema: self.schema(logical)?,
         })
-    }
-
-    /// `-- places: …` for a plan's header: each logical name in `logical`
-    /// with its physical one; `None` with none.
-    pub(crate) fn describe<'n>(
-        &self,
-        logical: impl IntoIterator<Item = &'n str>,
-    ) -> Option<String> {
-        let mut names: Vec<&str> = logical.into_iter().collect();
-        names.sort_unstable();
-        names.dedup();
-        if names.is_empty() {
-            return None;
-        }
-        let pairs: Vec<String> = match self {
-            Self::Logical => return Some("-- places: logical".to_owned()),
-            Self::Run(_) => names
-                .iter()
-                .map(|l| match self.schema(Some(l)) {
-                    Ok(Some(p)) => format!("{l} = {p}"),
-                    Ok(None) => format!("{l} = {}", self.own()),
-                    Err(e) => format!("{l} refused ({e})"),
-                })
-                .collect(),
-        };
-        Some(format!("-- places: {}", pairs.join(", ")))
     }
 }
 
@@ -809,6 +750,7 @@ struct Render<'a> {
 pub(crate) const EXTENSIONS_SCHEMA: &str = "extensions";
 
 /// Schemas the engine owns in the registry database, which no tenant may use.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(crate) const ENGINE_SCHEMAS: &[&str] = &[EXTENSIONS_SCHEMA];
 
 fn q(d: &dyn Dialect, s: &str) -> String {
@@ -2509,9 +2451,13 @@ impl Render<'_> {
                     ..SchemaSnapshot::default()
                 };
                 // v1's arms name the table in its place.
-                let batch =
-                    diff::render_changes_split_in_schema(&rest, &lowered, d, at.schema.as_deref())
-                        .map_err(|m| self.err(Code::State, m))?;
+                let batch = diff::render_changes_split_in_schema(
+                    &rest,
+                    &lowered,
+                    d,
+                    diff::At::in_schema(at.schema.as_deref()),
+                )
+                .map_err(|m| self.err(Code::State, m))?;
                 let mut sql = batch.immediate;
                 let mut out = Vec::new();
                 let t = at.quoted(d);

@@ -364,6 +364,16 @@ impl SchemaNames {
         matches!(self.0, Inner::Mapped(_))
     }
 
+    /// `true` when a managed placed table cannot be made here: a tenant
+    /// with no rule, or `no_tenant = "logical"` names under one.
+    pub(crate) fn needs_rule(&self) -> bool {
+        match &self.0 {
+            Inner::Refused(r) => matches!(**r, Refusal::NeedsRule),
+            Inner::Logical => schema_aliases_configured(),
+            Inner::Mapped(_) => false,
+        }
+    }
+
     /// `true` when every aliased name is refused.
     #[cfg(all(test, feature = "tenancy"))]
     fn is_refused(&self) -> bool {
@@ -726,7 +736,7 @@ fn parse_template(logical: &str, template: &str) -> Result<Vec<Part>, SchemaAlia
 
 static CONFIGURED: AtomicBool = AtomicBool::new(false);
 
-const SQLITE_UNSUPPORTED: &str =
+pub(crate) const SQLITE_UNSUPPORTED: &str =
     "schema aliases need MySQL (sibling databases) or Postgres (schemas); SQLite is not supported";
 
 #[cfg(feature = "tenancy")]
@@ -853,6 +863,7 @@ fn cache() -> &'static Cache {
 
 /// The database (Postgres schema mode: the schema) `pool` runs in, as the
 /// rule sees it. `None` on SQLite.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(crate) fn pool_target_name(pool: &Pool) -> Option<String> {
     let tagged = pool.with_role(|r| match r {
         Some(super::PoolRole::Tenant(place)) => Some(place.name().to_owned()),

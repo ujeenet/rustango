@@ -1,5 +1,5 @@
-//! User-account verbs: `create-operator` (registry-side, slice 6) and
-//! `create-user` (per-tenant, slice 6).
+//! User-account verbs: `create-operator` (registry-side) and
+//! `create-user` (per-tenant).
 //!
 //! v0.38 — generic over the tenant backend via `TenantPools<DB>`.
 //! The per-tenant verbs (create-user / set-superuser / reset-password)

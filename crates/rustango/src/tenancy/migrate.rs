@@ -1,8 +1,7 @@
 //! Scoped migration runners — registry vs tenant.
 //!
 //! Migration files carry a `scope: registry | tenant` field
-//! ([`rustango::migrate::MigrationScope`]); slice 1 added the field,
-//! slice 3 (this module) wires it into routing.
+//! ([`rustango::migrate::MigrationScope`]); this module routes on it.
 //!
 //! ## Registry migrations
 //!
@@ -266,6 +265,21 @@ async fn tenant_databases<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> V
     out
 }
 
+/// `org`'s siblings made and its names claimed before its engine v1 run,
+/// as engine v2 does; a no-op without `[tenancy.schema_aliases]`.
+async fn prepare_siblings(
+    registry: &crate::sql::Pool,
+    org: &Org,
+    pool: &crate::sql::Pool,
+    taken: &super::siblings::Taken,
+) -> Result<(), TenancyError> {
+    if crate::sql::schema_alias::schema_alias_rule().is_none() {
+        return Ok(());
+    }
+    super::siblings::prepare_run(registry, org, pool, taken, None).await?;
+    Ok(())
+}
+
 /// Apply `chain`'s `scope` steps and the project chain via `project` to
 /// `pool`, in [`crate::migrate::chains::migrate_chains`]'s order.
 ///
@@ -444,7 +458,7 @@ async fn registry_after_migrate(registry: &crate::sql::Pool) -> Result<(), Tenan
     // catalog — the operator console's audit log + permissions UI
     // consult it to resolve `entity_table` strings back to a stable
     // per-model identifier. Bi-dialect via
-    // `contenttypes::ensure_seeded` (v0.34 slice 1).
+    // `contenttypes::ensure_seeded`.
     if let Err(e) = crate::orm::contenttypes::ensure_seeded(registry).await {
         tracing::warn!(
             target: "rustango::tenancy",
@@ -661,6 +675,9 @@ async fn migrate_tenants_opts(
         observer.on_event(TenantMigrationEvent::Planned { tenants: total });
     }
 
+    // Every tenant's names claimed before any tenant runs.
+    let taken = super::siblings::Taken::build(pools.registry()).await?;
+    Box::pin(super::siblings::backfill(pools, &taken)).await?;
     let mut report = TenantMigrationReport::unreadable(unreadable);
     for (i, org) in orgs.iter().enumerate() {
         let index = i + 1;
@@ -673,7 +690,7 @@ async fn migrate_tenants_opts(
         }
         let databases = tenant_databases(pools, org).await;
         let outcome =
-            run_for_one_tenant(pools, org, &project, &chain, registry_url, observer).await;
+            run_for_one_tenant(pools, org, &project, &chain, registry_url, &taken, observer).await;
         if let Some(observer) = observer {
             observer.on_event(TenantMigrationEvent::TenantFinished {
                 slug: org.slug.clone(),
@@ -793,6 +810,7 @@ pub async fn migrate_one_tenant<DB: TenantDb>(
     }
     let project = ScopedProject::of(dir, MigrationScope::Tenant).await?;
     let chain = project.system_chain(crate::core::ModelScope::Tenant)?;
+    let taken = super::siblings::Taken::build(pools.registry()).await?;
 
     // Schema-mode is PG-only by language, and only the PG runner knows
     // how to build a `search_path`-scoped pool for it. Route the same
@@ -804,11 +822,20 @@ pub async fn migrate_one_tenant<DB: TenantDb>(
             .ok_or_else(|| TenancyError::SchemaModeUnsupported {
                 slug: org.slug.clone(),
             })?;
-        return run_for_one_tenant(pg_pools, org, &project, &chain, registry_url, observer).await;
+        return run_for_one_tenant(
+            pg_pools,
+            org,
+            &project,
+            &chain,
+            registry_url,
+            &taken,
+            observer,
+        )
+        .await;
     }
     let _ = registry_url;
 
-    run_for_one_tenant_db(pools, org, &project, &chain, observer).await
+    run_for_one_tenant_db(pools, org, &project, &chain, &taken, observer).await
 }
 
 /// A v2 migration is a file id, not a v1 `Migration`: keep the name, so
@@ -852,6 +879,9 @@ async fn migrate_tenants_db_opts<DB: TenantDb>(
         observer.on_event(TenantMigrationEvent::Planned { tenants: total });
     }
 
+    // Every tenant's names claimed before any tenant runs.
+    let taken = super::siblings::Taken::build(&registry_pool).await?;
+    Box::pin(super::siblings::backfill(pools, &taken)).await?;
     let mut report = TenantMigrationReport::unreadable(unreadable);
     for (i, org) in orgs.iter().enumerate() {
         let index = i + 1;
@@ -863,7 +893,7 @@ async fn migrate_tenants_db_opts<DB: TenantDb>(
             });
         }
         let databases = tenant_databases(pools, org).await;
-        let outcome = run_for_one_tenant_db(pools, org, &project, &chain, observer).await;
+        let outcome = run_for_one_tenant_db(pools, org, &project, &chain, &taken, observer).await;
         if let Some(observer) = observer {
             observer.on_event(TenantMigrationEvent::TenantFinished {
                 slug: org.slug.clone(),
@@ -911,6 +941,7 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     org: &Org,
     project: &ScopedProject,
     chain: &crate::migrate::make::SystemChain,
+    taken: &super::siblings::Taken,
     observer: Option<&dyn TenantMigrationObserver>,
 ) -> Result<Vec<Migration>, TenancyError> {
     let mode = org.storage_mode;
@@ -925,6 +956,7 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     // through the same backend-agnostic helpers the registry-side
     // bootstrap uses.
     let inner_pool = DB::into_pool((*pools.database_pool_for_org(org).await?).clone());
+    prepare_siblings(pools.registry(), org, &inner_pool, taken).await?;
     // Framework tenant tables (users, roles, permissions, api_keys,
     // audit_log, content_types) come from the makemigrations-generated
     // system-app migrations and MUST be applied BEFORE the tenant's user
@@ -1091,6 +1123,7 @@ async fn run_for_one_tenant(
     project: &ScopedProject,
     chain: &crate::migrate::make::SystemChain,
     registry_url: &str,
+    taken: &super::siblings::Taken,
     observer: Option<&dyn TenantMigrationObserver>,
 ) -> Result<Vec<Migration>, TenancyError> {
     let system_progress = chain_observer(observer, &org.slug, Chain::System);
@@ -1116,6 +1149,7 @@ async fn run_for_one_tenant(
             let reads_public_passkeys = existed_here(&dbpool, "rustango_users").await
                 && !existed_here(&dbpool, PASSKEY_TABLE).await;
             let run = async {
+                prepare_siblings(pools.registry(), org, &dbpool, taken).await?;
                 let applied = migrate_with_system(
                     &dbpool,
                     chain,
@@ -1189,6 +1223,7 @@ async fn run_for_one_tenant(
             // System-app migrations before user migrations (issue #1171).
             let dbpool: crate::sql::Pool =
                 (*pools.database_pool_for_org(org).await?).clone().into();
+            prepare_siblings(pools.registry(), org, &dbpool, taken).await?;
             let applied = migrate_with_system(
                 &dbpool,
                 chain,
