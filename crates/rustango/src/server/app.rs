@@ -97,7 +97,7 @@ impl AppBuilder {
     /// Run `CREATE TABLE IF NOT EXISTS` for each supplied model
     /// schema, using the dialect-aware DDL emitter. Idempotent.
     ///
-    /// **Why explicit and not `apply_all_pool`?** The latter walks
+    /// **Why explicit and not `apply_all`?** The latter walks
     /// every registered model in `inventory`, which on a default
     /// rustango build includes framework models (Org, Operator,
     /// Job, etc.) that emit Postgres-shape DDL. Passing the explicit

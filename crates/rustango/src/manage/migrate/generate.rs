@@ -1140,11 +1140,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
 
     // The queue is tri-dialect despite the `Database` name — the table
     // DDL and the row-pickup strategy are chosen from the pool's dialect.
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    DatabaseJobQueue::ensure_table(&pool).await?;
     // A worker killed mid-job (OOM, SIGKILL) never reaches its shutdown,
     // so its rows stay locked. This unlocks them at start and every minute.
     let queue = Arc::new(
-        DatabaseJobQueue::with_workers_pool(pool.clone(), 4)
+        DatabaseJobQueue::with_workers(pool.clone(), 4)
             .reclaim_stuck_after(Duration::from_secs(300)),
     );
 

@@ -35,10 +35,10 @@
 //!
 //! After a save the editor reloads every translator the app registered with
 //! [`crate::i18n::db::register_live_translator`]. Other replicas stay stale
-//! until they call [`crate::i18n::db::refresh_overrides_pool`].
+//! until they call [`crate::i18n::db::refresh_overrides`].
 
 #[cfg(feature = "admin")]
-use crate::i18n::db::{all_pool, delete_key_pool, delete_override, upsert_pool};
+use crate::i18n::db::{all, delete_key, delete_override, upsert};
 // Only the `admin`-gated functions below take a pool, so the import follows
 // the same gate — it was unconditional and warned in every admin-less build.
 #[cfg(feature = "admin")]
@@ -339,7 +339,7 @@ async fn write_edits(
     updated_by: &str,
 ) -> Result<(), crate::sql::ExecError> {
     for (locale, key, value) in writes {
-        upsert_pool(pool, locale, key, value, updated_by).await?;
+        upsert(pool, locale, key, value, updated_by).await?;
     }
     Ok(())
 }
@@ -410,7 +410,7 @@ pub async fn apply_form(
 pub async fn apply_deletes(pool: &Pool, keys: &[String]) -> Result<u64, crate::sql::ExecError> {
     let mut removed = 0;
     for key in keys {
-        removed += delete_key_pool(pool, key).await?;
+        removed += delete_key(pool, key).await?;
     }
     Ok(removed)
 }
@@ -424,7 +424,7 @@ pub async fn apply_deletes(pool: &Pool, keys: &[String]) -> Result<u64, crate::s
 pub async fn editor_rows(
     pool: &Pool,
 ) -> Result<Vec<(String, String, String)>, crate::sql::ExecError> {
-    Ok(crate::i18n::db::effective_rows(all_pool(pool).await?))
+    Ok(crate::i18n::db::effective_rows(all(pool).await?))
 }
 
 // ---- admin custom-view registration (GET grid + POST save) ----------
@@ -560,7 +560,7 @@ mod tests {
             .await
             .unwrap()
             .into();
-        crate::i18n::db::ensure_table_pool(&pool).await.unwrap();
+        crate::i18n::db::ensure_table(&pool).await.unwrap();
         pool
     }
 
@@ -622,7 +622,7 @@ mod tests {
             .await
             .unwrap()
             .into();
-        crate::i18n::db::ensure_table_pool(&pool).await.unwrap();
+        crate::i18n::db::ensure_table(&pool).await.unwrap();
         let operator = AdminSession::impersonation(7).actor().as_token();
         let mut req = axum::http::Request::post("/editor")
             .body(axum::body::Body::from("tr:en:greeting=Hi"))
@@ -651,7 +651,7 @@ mod tests {
             .await
             .unwrap()
             .into();
-        crate::i18n::db::ensure_table_pool(&pool).await.unwrap();
+        crate::i18n::db::ensure_table(&pool).await.unwrap();
         let mut req = axum::http::Request::post("/editor")
             .body(axum::body::Body::from("tr:en:greeting=pwned"))
             .unwrap();
@@ -659,7 +659,7 @@ mod tests {
             .insert(AdminSession::new(5, "u", false));
         let res = editor_post(pool.clone(), req).await;
         assert_eq!(res.status(), axum::http::StatusCode::FORBIDDEN);
-        assert!(crate::i18n::db::all_pool(&pool).await.unwrap().is_empty());
+        assert!(crate::i18n::db::all(&pool).await.unwrap().is_empty());
     }
 
     fn rows() -> Vec<(String, String, String)> {

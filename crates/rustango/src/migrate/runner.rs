@@ -191,10 +191,10 @@ impl Builder {
         self
     }
 
-    /// As [`migrate_pool`], with this builder's ledger.
+    /// As [`migrate`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`migrate_pool`].
+    /// As [`migrate`].
     pub async fn migrate(
         &self,
         pool: &crate::sql::Pool,
@@ -208,7 +208,7 @@ impl Builder {
     /// it must not block.
     ///
     /// # Errors
-    /// As [`migrate_pool`].
+    /// As [`migrate`].
     pub async fn migrate_with_progress(
         &self,
         pool: &crate::sql::Pool,
@@ -235,99 +235,99 @@ impl Builder {
         .await
     }
 
-    /// As [`migrate_to_pool`], with this builder's ledger.
+    /// As [`migrate_to`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`migrate_to_pool`].
+    /// As [`migrate_to`].
     pub async fn migrate_to(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
         target: &str,
     ) -> Result<Vec<Migration>, MigrateError> {
-        migrate_to_pool_with_ledger(pool, dir, target, self.ledger).await
+        migrate_to_with_ledger(pool, dir, target, self.ledger).await
     }
 
-    /// As [`migrate_embedded_pool`], with this builder's ledger.
+    /// As [`migrate_embedded`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`migrate_embedded_pool`].
+    /// As [`migrate_embedded`].
     pub async fn migrate_embedded(
         &self,
         pool: &crate::sql::Pool,
         embedded: &[(&str, &str)],
     ) -> Result<Vec<Migration>, MigrateError> {
-        migrate_embedded_pool_with_ledger(pool, embedded, self.ledger).await
+        migrate_embedded_with_ledger(pool, embedded, self.ledger).await
     }
 
-    /// As [`migrate_dry_run_pool`], with this builder's ledger.
+    /// As [`migrate_dry_run`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`migrate_dry_run_pool`].
+    /// As [`migrate_dry_run`].
     pub async fn migrate_dry_run(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
     ) -> Result<Vec<MigrationPreview>, MigrateError> {
-        migrate_dry_run_pool_with_ledger(pool, dir, self.ledger).await
+        migrate_dry_run_with_ledger(pool, dir, self.ledger).await
     }
 
-    /// As [`downgrade_pool`], with this builder's ledger.
+    /// As [`downgrade`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`downgrade_pool`].
+    /// As [`downgrade`].
     pub async fn downgrade(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
         steps: usize,
     ) -> Result<Vec<Migration>, MigrateError> {
-        downgrade_pool_with_ledger(pool, dir, steps, self.ledger).await
+        downgrade_with_ledger(pool, dir, steps, self.ledger).await
     }
 
-    /// As [`unapply_pool`], with this builder's ledger.
+    /// As [`unapply`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`unapply_pool`].
+    /// As [`unapply`].
     pub async fn unapply(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
         name: &str,
     ) -> Result<Migration, MigrateError> {
-        unapply_pool_with_ledger(pool, dir, name, self.ledger).await
+        unapply_with_ledger(pool, dir, name, self.ledger).await
     }
 
-    /// As [`unapply_force_pool`], with this builder's ledger.
+    /// As [`unapply_force`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`unapply_force_pool`].
+    /// As [`unapply_force`].
     pub async fn unapply_force(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
         name: &str,
     ) -> Result<Migration, MigrateError> {
-        unapply_force_pool_with_ledger(pool, dir, name, self.ledger).await
+        unapply_force_with_ledger(pool, dir, name, self.ledger).await
     }
 
-    /// As [`applied_set_pool`], with this builder's ledger.
+    /// As [`applied_set`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`applied_set_pool`].
+    /// As [`applied_set`].
     pub async fn applied_set(
         &self,
         pool: &crate::sql::Pool,
     ) -> Result<HashSet<String>, MigrateError> {
-        applied_set_pool_with_ledger(pool, self.ledger).await
+        applied_set_with_ledger(pool, self.ledger).await
     }
 
-    /// As [`ensure_ledger_pool`], with this builder's ledger.
+    /// As [`ensure_ledger`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`ensure_ledger_pool`].
+    /// As [`ensure_ledger`].
     pub async fn ensure_ledger(&self, pool: &crate::sql::Pool) -> Result<(), MigrateError> {
-        ensure_ledger_pool_with_ledger(pool, self.ledger).await
+        ensure_ledger_with_ledger(pool, self.ledger).await
     }
 }
 
@@ -451,11 +451,11 @@ async fn create_bootstrap_indexes(
 ///
 /// Useful for dev bootstrap, ephemeral test databases, and one-shot
 /// CLI tools — for production schema evolution use the file-based
-/// [`migrate_pool`] runner.
+/// [`migrate`] runner.
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+pub async fn apply_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
     for model in bootstrap_models() {
         ddl::check_on_delete(pool.dialect(), model).map_err(MigrateError::Validation)?;
     }
@@ -464,7 +464,7 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
         send_post_migrate, send_pre_migrate, PostMigrateContext, PreMigrateContext,
     };
     #[cfg(feature = "signals")]
-    send_pre_migrate(PreMigrateContext::new("apply_all_pool", pool.clone(), None)).await;
+    send_pre_migrate(PreMigrateContext::new("apply_all", pool.clone(), None)).await;
     let dialect = pool.dialect();
     let models = bootstrap_models();
     if let Some(sql) = ddl::ci_text_extension_sql(dialect, &models) {
@@ -497,11 +497,11 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
         }
     }
     // #411 — post_migrate fires once after the bootstrap walk
-    // completes. `applied` is empty because apply_all_pool doesn't
+    // completes. `applied` is empty because apply_all doesn't
     // carry per-migration names — it walks the model inventory.
     #[cfg(feature = "signals")]
     send_post_migrate(PostMigrateContext::new(
-        "apply_all_pool",
+        "apply_all",
         Vec::new(),
         pool.clone(),
         None,
@@ -520,7 +520,7 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn drop_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+pub async fn drop_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
     let dialect = pool.dialect();
     // Cascade only emitted for PG — MySQL parses it as syntax error.
     let cascade = dialect.kind() == crate::sql::DialectKind::Postgres;
@@ -1076,9 +1076,9 @@ pub fn render_changes_between(
 //
 // - Advisory locks. PG and MySQL emit different lock-name shapes
 //   (i64 vs string) and the bind needs per-backend dispatch — that's
-//   batch 13. Until then, concurrent `migrate_pool` calls against the
+//   batch 13. Until then, concurrent `migrate` calls against the
 //   same DB can race; single-process bootstrap is safe.
-// - migrate_to_pool / unapply_pool / downgrade_pool / migrate_dry_run_pool —
+// - migrate_to / unapply / downgrade / migrate_dry_run —
 //   the harder direction-aware paths land in batch 13+ once the
 //   advisory lock dispatch is in place.
 // - Per-Builder customization on the `_pool` path. Default ledger
@@ -1094,14 +1094,14 @@ pub fn render_changes_between(
 ///
 /// # Errors
 /// Returns [`MigrateError::Exec`] for any executor / driver failure.
-pub async fn ensure_ledger_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
-    ensure_ledger_pool_with_ledger(pool, LEDGER_TABLE).await
+pub async fn ensure_ledger(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+    ensure_ledger_with_ledger(pool, LEDGER_TABLE).await
 }
 
 /// Ensure a custom-named ledger table exists. Pair with the other
 /// `*_pool_with_ledger` entry points to operate against a non-default
 /// ledger. Issue #146 — operator-controlled ledger naming.
-pub async fn ensure_ledger_pool_with_ledger(
+pub async fn ensure_ledger_with_ledger(
     pool: &crate::sql::Pool,
     ledger: &str,
 ) -> Result<(), MigrateError> {
@@ -1137,7 +1137,7 @@ pub(crate) async fn ledger_names(
     ledger: &str,
 ) -> Result<HashSet<String>, MigrateError> {
     create_ledger_locked(pool, ledger).await?;
-    applied_set_pool_with_ledger(pool, ledger).await
+    applied_set_with_ledger(pool, ledger).await
 }
 
 /// The statement that records a migration as applied — one column list
@@ -1157,15 +1157,15 @@ fn ledger_insert_sql(dialect: &dyn crate::sql::Dialect, ledger: &str) -> String 
 ///
 /// # Errors
 /// Returns [`MigrateError::Exec`] for any read failure (including a
-/// missing ledger table — call [`ensure_ledger_pool`] first).
-pub async fn applied_set_pool(pool: &crate::sql::Pool) -> Result<HashSet<String>, MigrateError> {
-    applied_set_pool_with_ledger(pool, LEDGER_TABLE).await
+/// missing ledger table — call [`ensure_ledger`] first).
+pub async fn applied_set(pool: &crate::sql::Pool) -> Result<HashSet<String>, MigrateError> {
+    applied_set_with_ledger(pool, LEDGER_TABLE).await
 }
 
 /// Read the applied-migration name set from a custom-named ledger
-/// table. Pairs with [`ensure_ledger_pool_with_ledger`] / the other
+/// table. Pairs with [`ensure_ledger_with_ledger`] / the other
 /// `*_pool_with_ledger` entry points. Issue #146.
-pub async fn applied_set_pool_with_ledger(
+pub async fn applied_set_with_ledger(
     pool: &crate::sql::Pool,
     ledger: &str,
 ) -> Result<HashSet<String>, MigrateError> {
@@ -1193,14 +1193,11 @@ pub async fn applied_set_pool_with_ledger(
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn migrate_pool(
-    pool: &crate::sql::Pool,
-    dir: &Path,
-) -> Result<Vec<Migration>, MigrateError> {
-    migrate_pool_with_ledger(pool, dir, LEDGER_TABLE).await
+pub async fn migrate(pool: &crate::sql::Pool, dir: &Path) -> Result<Vec<Migration>, MigrateError> {
+    migrate_with_ledger(pool, dir, LEDGER_TABLE).await
 }
 
-/// [`migrate_pool`], reporting each migration to `observer` as it starts
+/// [`migrate`], reporting each migration to `observer` as it starts
 /// and finishes.
 ///
 /// The observer sees the pending count up front, then a
@@ -1213,9 +1210,9 @@ pub async fn migrate_pool(
 /// block; see [the module docs](super::progress#observers-must-not-block).
 ///
 /// # Errors
-/// As [`migrate_pool`]. The observer never changes the outcome: a run
+/// As [`migrate`]. The observer never changes the outcome: a run
 /// with an observer applies exactly what the same run without one would.
-pub async fn migrate_pool_with_progress(
+pub async fn migrate_with_progress(
     pool: &crate::sql::Pool,
     dir: &Path,
     observer: &dyn MigrationObserver,
@@ -1231,13 +1228,13 @@ pub async fn migrate_pool_with_progress(
     .await
 }
 
-/// [`migrate_pool_with_ledger_fake_initial`] with progress reporting —
+/// [`migrate_with_ledger_fake_initial`] with progress reporting —
 /// the framework's own system-migration path, which is where
 /// [`Outcome::Faked`] actually shows up.
 ///
 /// # Errors
-/// As [`migrate_pool_with_ledger_fake_initial`].
-pub async fn migrate_pool_with_ledger_fake_initial_with_progress(
+/// As [`migrate_with_ledger_fake_initial`].
+pub async fn migrate_with_ledger_fake_initial_with_progress(
     pool: &crate::sql::Pool,
     dir: &Path,
     ledger: &str,
@@ -1248,15 +1245,15 @@ pub async fn migrate_pool_with_ledger_fake_initial_with_progress(
 }
 
 /// Apply every pending migration in `dir` against a custom-named
-/// ledger table. Sibling of [`migrate_pool`] with operator-supplied
+/// ledger table. Sibling of [`migrate`] with operator-supplied
 /// ledger name (issue #146). Use for multi-tenant / multi-app
 /// deployments where two migration directories share a database and
 /// must not collide on the default `__rustango_migrations__`
 /// bookkeeping table.
 ///
 /// # Errors
-/// As [`migrate_pool`].
-pub async fn migrate_pool_with_ledger(
+/// As [`migrate`].
+pub async fn migrate_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     ledger: &str,
@@ -1264,7 +1261,7 @@ pub async fn migrate_pool_with_ledger(
     migrate_pool_with_ledger_opts(pool, dir, ledger, false, ChainOrigin::OnDisk, None).await
 }
 
-/// Like [`migrate_pool_with_ledger`], but with **guarded fake-initial**
+/// Like [`migrate_with_ledger`], but with **guarded fake-initial**
 /// reconciliation (#1167): before applying, any pending migration that
 /// is *purely* table-creation (`CreateTable` ops only) whose tables
 /// **all already exist** is recorded in the ledger *without running its
@@ -1277,7 +1274,7 @@ pub async fn migrate_pool_with_ledger(
 ///
 /// Scoped to the framework's own system-migration apply path (see
 /// [`crate::tenancy`] provisioning) — user migrations go through the
-/// plain [`migrate_pool_with_ledger`] and never auto-fake. The guard is
+/// plain [`migrate_with_ledger`] and never auto-fake. The guard is
 /// deliberately narrow: a migration with *any* non-`CreateTable`
 /// operation (a column add, a data backfill, a callback) is never
 /// faked, and a create-migration is faked only when **every** table it
@@ -1286,9 +1283,9 @@ pub async fn migrate_pool_with_ledger(
 /// over it).
 ///
 /// # Errors
-/// As [`migrate_pool_with_ledger`], plus a ledger-insert failure while
+/// As [`migrate_with_ledger`], plus a ledger-insert failure while
 /// recording a faked migration.
-pub async fn migrate_pool_with_ledger_fake_initial(
+pub async fn migrate_with_ledger_fake_initial(
     pool: &crate::sql::Pool,
     dir: &Path,
     ledger: &str,
@@ -1310,7 +1307,7 @@ pub(crate) enum ChainOrigin {
 /// under the system ledger.
 ///
 /// # Errors
-/// As [`migrate_pool_with_ledger_fake_initial`], plus catalog reads and
+/// As [`migrate_with_ledger_fake_initial`], plus catalog reads and
 /// what a [`ChainOrigin::Regenerated`] chain could not converge.
 pub(crate) async fn migrate_system_chain(
     _: LockHeld,
@@ -1324,7 +1321,7 @@ pub(crate) async fn migrate_system_chain(
     migrate_pool_body(pool, run_dir, SYSTEM_LEDGER_TABLE, true, origin, observer).await
 }
 
-/// [`migrate_pool_with_progress`] for a caller that holds the migrate lock.
+/// [`migrate_with_progress`] for a caller that holds the migrate lock.
 pub(crate) async fn migrate_pool_locked(
     _: LockHeld,
     pool: &crate::sql::Pool,
@@ -1383,7 +1380,7 @@ async fn apply_chain(
     origin: ChainOrigin,
     observer: Option<&dyn MigrationObserver>,
 ) -> Result<Vec<Migration>, MigrateError> {
-    let mut applied = applied_set_pool_with_ledger(pool, ledger).await?;
+    let mut applied = applied_set_with_ledger(pool, ledger).await?;
     if origin == ChainOrigin::Regenerated && !applied.is_empty() {
         // Match the live schema, not the names, then record the chain.
         let mut unfixed = Vec::new();
@@ -1926,7 +1923,7 @@ pub(crate) async fn applied_or_empty(
     ledger: &str,
 ) -> Result<HashSet<String>, MigrateError> {
     if try_table_exists_here(pool, ledger).await? {
-        applied_set_pool_with_ledger(pool, ledger).await
+        applied_set_with_ledger(pool, ledger).await
     } else {
         Ok(HashSet::new())
     }
@@ -5495,12 +5492,12 @@ async fn apply_nonatomic_pool(
 // Direction-aware `_pool` runners — v0.23.0-batch14
 // ====================================================================
 //
-// `migrate_to_pool` / `unapply_pool` / `unapply_force_pool` /
-// `downgrade_pool` / `migrate_dry_run_pool` — bi-dialect counterparts
+// `migrate_to` / `unapply` / `unapply_force` /
+// `downgrade` / `migrate_dry_run` — bi-dialect counterparts
 // to the existing PgPool functions. Same semantics, advisory-locked
 // via `with_migrate_lock_pool` (batch 13).
 //
-// `migrate_embedded_pool` follows the same pattern but isn't yet
+// `migrate_embedded` follows the same pattern but isn't yet
 // emitted — the embed_migrations! macro and its callers are
 // PgPool-bound and migrating them is a separate concern.
 
@@ -5509,20 +5506,20 @@ async fn apply_nonatomic_pool(
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error. A target an
 /// applied squash replaces is refused.
-pub async fn migrate_to_pool(
+pub async fn migrate_to(
     pool: &crate::sql::Pool,
     dir: &Path,
     target: &str,
 ) -> Result<Vec<Migration>, MigrateError> {
-    migrate_to_pool_with_ledger(pool, dir, target, LEDGER_TABLE).await
+    migrate_to_with_ledger(pool, dir, target, LEDGER_TABLE).await
 }
 
 /// Migrate to a specific target against a custom-named ledger.
-/// Sibling of [`migrate_to_pool`] (issue #146).
+/// Sibling of [`migrate_to`] (issue #146).
 ///
 /// # Errors
-/// As [`migrate_to_pool`].
-pub async fn migrate_to_pool_with_ledger(
+/// As [`migrate_to`].
+pub async fn migrate_to_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     target: &str,
@@ -5558,7 +5555,7 @@ pub(crate) fn target_on_disk(
     )))
 }
 
-/// [`migrate_to_pool_with_ledger`] for a caller already holding the lock.
+/// [`migrate_to_with_ledger`] for a caller already holding the lock.
 pub(crate) async fn migrate_to_locked(
     held: LockHeld,
     pool: &crate::sql::Pool,
@@ -5605,20 +5602,20 @@ pub(crate) async fn migrate_to_locked(
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn downgrade_pool(
+pub async fn downgrade(
     pool: &crate::sql::Pool,
     dir: &Path,
     steps: usize,
 ) -> Result<Vec<Migration>, MigrateError> {
-    downgrade_pool_with_ledger(pool, dir, steps, LEDGER_TABLE).await
+    downgrade_with_ledger(pool, dir, steps, LEDGER_TABLE).await
 }
 
 /// Roll back `steps` migrations against a custom-named ledger.
-/// Sibling of [`downgrade_pool`] (issue #146).
+/// Sibling of [`downgrade`] (issue #146).
 ///
 /// # Errors
-/// As [`downgrade_pool`].
-pub async fn downgrade_pool_with_ledger(
+/// As [`downgrade`].
+pub async fn downgrade_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     steps: usize,
@@ -5770,27 +5767,27 @@ pub(crate) async fn rollback_pool(
 }
 
 /// Roll back a single applied migration against either backend.
-/// Refuses non-head targets (use [`downgrade_pool`] /
-/// [`migrate_to_pool`] for ordered rollback, or
-/// [`unapply_force_pool`] to bypass).
+/// Refuses non-head targets (use [`downgrade`] /
+/// [`migrate_to`] for ordered rollback, or
+/// [`unapply_force`] to bypass).
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error. A target that is
 /// not the head, or not applied, is refused.
-pub async fn unapply_pool(
+pub async fn unapply(
     pool: &crate::sql::Pool,
     dir: &Path,
     name: &str,
 ) -> Result<Migration, MigrateError> {
-    unapply_pool_with_ledger(pool, dir, name, LEDGER_TABLE).await
+    unapply_with_ledger(pool, dir, name, LEDGER_TABLE).await
 }
 
 /// Unapply a single named migration against a custom-named ledger.
-/// Sibling of [`unapply_pool`] (issue #146).
+/// Sibling of [`unapply`] (issue #146).
 ///
 /// # Errors
-/// As [`unapply_pool`].
-pub async fn unapply_pool_with_ledger(
+/// As [`unapply`].
+pub async fn unapply_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     name: &str,
@@ -5811,15 +5808,15 @@ pub async fn unapply_pool_with_ledger(
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error. A target that
 /// is not applied is refused.
-pub async fn unapply_force_pool(
+pub async fn unapply_force(
     pool: &crate::sql::Pool,
     dir: &Path,
     name: &str,
 ) -> Result<Migration, MigrateError> {
-    unapply_force_pool_with_ledger(pool, dir, name, LEDGER_TABLE).await
+    unapply_force_with_ledger(pool, dir, name, LEDGER_TABLE).await
 }
 
-async fn unapply_force_pool_with_ledger(
+async fn unapply_force_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     name: &str,
@@ -5830,24 +5827,24 @@ async fn unapply_force_pool_with_ledger(
     with_migrate_lock_pool(pool, ledger, unapply_locked_pool(pool, dir, name, ledger)).await
 }
 
-/// Compute the SQL `migrate_pool(pool, dir)` would execute, without
+/// Compute the SQL `migrate(pool, dir)` would execute, without
 /// running any of it.
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn migrate_dry_run_pool(
+pub async fn migrate_dry_run(
     pool: &crate::sql::Pool,
     dir: &Path,
 ) -> Result<Vec<MigrationPreview>, MigrateError> {
-    migrate_dry_run_pool_with_ledger(pool, dir, LEDGER_TABLE).await
+    migrate_dry_run_with_ledger(pool, dir, LEDGER_TABLE).await
 }
 
 /// Dry-run pending migrations against a custom-named ledger.
-/// Sibling of [`migrate_dry_run_pool`] (issue #146).
+/// Sibling of [`migrate_dry_run`] (issue #146).
 ///
 /// # Errors
-/// As [`migrate_dry_run_pool`].
-pub async fn migrate_dry_run_pool_with_ledger(
+/// As [`migrate_dry_run`].
+pub async fn migrate_dry_run_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     ledger: &str,
@@ -5969,8 +5966,8 @@ async fn unapply_all_in_order_pool(
     Ok(touched)
 }
 
-/// `unapply_pool`'s body without acquiring the migrate lock — used
-/// by `migrate_to_pool` and `downgrade_pool` which already hold it.
+/// `unapply`'s body without acquiring the migrate lock — used
+/// by `migrate_to` and `downgrade` which already hold it.
 async fn unapply_locked_pool(
     pool: &crate::sql::Pool,
     dir: &Path,
@@ -5987,7 +5984,7 @@ async fn unapply_locked_pool(
         })?;
 
     // Its inverse would undo what it never ran, or what a squash holds now.
-    let applied = applied_set_pool_with_ledger(pool, ledger).await?;
+    let applied = applied_set_with_ledger(pool, ledger).await?;
     if !applied.contains(name) {
         return Err(replaced_by(&all, &applied, name).map_or_else(
             || MigrateError::Validation(format!("migration `{name}` is not applied")),
@@ -6014,7 +6011,7 @@ async fn check_is_head_pool(
     name: &str,
     ledger: &str,
 ) -> Result<(), MigrateError> {
-    let applied = applied_set_pool_with_ledger(pool, ledger).await?;
+    let applied = applied_set_with_ledger(pool, ledger).await?;
     if !applied.contains(name) {
         return Ok(());
     }
@@ -6028,8 +6025,8 @@ async fn check_is_head_pool(
         Some(h) if h == name => Ok(()),
         Some(h) => Err(MigrateError::Validation(format!(
             "refusing to unapply `{name}` out of order: current head is `{h}`. \
-             Use `downgrade_pool(pool, dir, n)` / `migrate_to_pool(pool, dir, target)` for \
-             ordered rollback, or `unapply_force_pool` to bypass.",
+             Use `downgrade(pool, dir, n)` / `migrate_to(pool, dir, target)` for \
+             ordered rollback, or `unapply_force` to bypass.",
         ))),
         None => Ok(()),
     }
@@ -6139,20 +6136,20 @@ async fn unapply_atomic_pool(
 ///
 /// Each entry's first item must equal the migration's `name` field
 /// — a divergence would mean the slice was hand-built incorrectly.
-/// Squashes reconcile as in [`migrate_pool`].
+/// Squashes reconcile as in [`migrate`].
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error, and
 /// [`MigrateError::Validation`] when an
 /// entry key doesn't match the migration's own `name` field.
-pub async fn migrate_embedded_pool(
+pub async fn migrate_embedded(
     pool: &crate::sql::Pool,
     embedded: &[(&str, &str)],
 ) -> Result<Vec<Migration>, MigrateError> {
-    migrate_embedded_pool_with_ledger(pool, embedded, LEDGER_TABLE).await
+    migrate_embedded_with_ledger(pool, embedded, LEDGER_TABLE).await
 }
 
-async fn migrate_embedded_pool_with_ledger(
+async fn migrate_embedded_with_ledger(
     pool: &crate::sql::Pool,
     embedded: &[(&str, &str)],
     ledger: &str,

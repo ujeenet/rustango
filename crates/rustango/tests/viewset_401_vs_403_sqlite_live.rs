@@ -152,7 +152,7 @@ async fn ungated_viewset_still_serves_anonymous() {
 /// Every codename in an action's list is required, not any one (#2522).
 #[tokio::test]
 async fn every_codename_is_required() {
-    use rustango::auth::permissions::set_user_perm_pool;
+    use rustango::auth::permissions::set_user_perm;
     use rustango::core::{InsertQuery, SqlValue};
     let pool = pool().await;
     rustango::testkit::migrate_framework(&pool)
@@ -204,7 +204,7 @@ async fn every_codename_is_required() {
     let grant = |codename: &'static str, on: bool| {
         let pool = pool.clone();
         async move {
-            set_user_perm_pool(
+            set_user_perm(
                 rustango::auth::permissions::UserId::new(7),
                 codename,
                 on,

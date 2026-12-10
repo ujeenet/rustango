@@ -149,7 +149,7 @@ async fn assert_no_translations_editor(router: &axum::Router, registry: &Pool) {
         .body(Body::from("tr:en:greeting=pwned"))
         .unwrap();
     let (status, body) = send(router, post).await;
-    let rows = rustango::i18n::db::all_pool(registry).await.unwrap();
+    let rows = rustango::i18n::db::all(registry).await.unwrap();
     assert!(rows.is_empty(), "registry translations written: {rows:?}");
     assert_eq!(status, StatusCode::NOT_FOUND, "POST editor: {body}");
     for uri in [

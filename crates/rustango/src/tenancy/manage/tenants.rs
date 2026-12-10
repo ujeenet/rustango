@@ -33,7 +33,7 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let registry = BackendKind::of_pool(&pools.registry_pool());
+    let registry = BackendKind::of(&pools.registry_pool());
     let (request, resume) = parse_create_tenant_args(args, registry)?;
     // Before anything is made: a missing prod key must not strand an admin.
     let handover = match &request.first_admin {

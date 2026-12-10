@@ -20,7 +20,7 @@
 //!   fields).
 //!
 //! Routing table creation through the **same DDL emitter the migration
-//! runner uses** ([`apply_all_pool`](crate::migrate::apply_all_pool)),
+//! runner uses** ([`apply_all`](crate::migrate::apply_all)),
 //! and construction through **one factory per model**, means a new
 //! column flows in automatically — a schema change touches only the
 //! factory, never the call sites.

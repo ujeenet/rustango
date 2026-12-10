@@ -393,7 +393,7 @@ pub fn active_required_or_403() -> impl tower::Layer<
 /// Anonymous requests redirect to `login_url` with `?next=`. A signed-in
 /// user without the codename gets `403 Forbidden`. Superusers skip the
 /// codename check: the bypass lives in
-/// [`crate::auth::permissions::has_perm_pool`].
+/// [`crate::auth::permissions::has_perm`].
 ///
 /// ```ignore
 /// use rustango::auth::decorators::permission_required;
@@ -401,7 +401,7 @@ pub fn active_required_or_403() -> impl tower::Layer<
 ///
 /// // Gate the framework admin behind the reserved codename. Existing
 /// // superusers keep working (bypass is automatic); non-superusers
-/// // need an explicit grant via `set_user_perm_pool(uid,
+/// // need an explicit grant via `set_user_perm(uid,
 /// // ACCESS_ADMIN_CODENAME, true, ...)`.
 /// let admin = Router::new()
 ///     .route("/admin", get(dashboard))
@@ -409,12 +409,12 @@ pub fn active_required_or_403() -> impl tower::Layer<
 /// ```
 ///
 /// **Tenant resolution**: the gate extracts [`crate::tenancy::extractors::TenantScope`]
-/// for the pool that `has_perm_pool` queries, on any backend. Routes using this
+/// for the pool that `has_perm` queries, on any backend. Routes using this
 /// middleware MUST be mounted under the tenant context. A route
 /// without one gets a 500, never an allow.
 ///
 /// **Cost**: every request pays two extractor calls and one
-/// `has_perm_pool` query. There is no caching.
+/// `has_perm` query. There is no caching.
 #[cfg(feature = "tenancy")]
 pub fn permission_required(
     login_url: impl Into<LoginRequiredConfig>,
@@ -501,7 +501,7 @@ async fn handle_permission_required(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let has = match crate::auth::permissions::has_perm_pool(uid, codename, tenant.pool()).await {
+    let has = match crate::auth::permissions::has_perm(uid, codename, tenant.pool()).await {
         Ok(has) => has,
         Err(e) => return perm_read_failed(&e),
     };
@@ -576,7 +576,7 @@ async fn handle_permission_required_or_403(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let has = match crate::auth::permissions::has_perm_pool(uid, codename, tenant.pool()).await {
+    let has = match crate::auth::permissions::has_perm(uid, codename, tenant.pool()).await {
         Ok(has) => has,
         Err(e) => return perm_read_failed(&e),
     };

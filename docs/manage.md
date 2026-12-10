@@ -1650,7 +1650,7 @@ replicas, each pod keeps its own copy:
   revoked tokens in the registry. An `InMemoryJtiStore` you install does not
   tell other replicas.
 - **i18n overrides.** Each process holds its own copy. Other replicas see an
-  edit after they call `refresh_overrides_pool` ([i18n](i18n.md)).
+  edit after they call `refresh_overrides` ([i18n](i18n.md)).
 - **MCP.** The notification bus and the cancel registry live in one process.
   A `list_changed` or progress frame reaches only SSE clients on the same pod,
   and a `notifications/cancelled` that lands on another pod is ignored

@@ -25,7 +25,7 @@ use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
-    ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, AuthError, ModelBackend,
+    ensure_api_keys_table, ApiKeyBackend, AuthBackend, AuthError, ModelBackend,
 };
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::tenant_console::{
@@ -164,7 +164,7 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
     rustango::testkit::create_tables_for::<User>(&tenant)
         .await
         .expect("users table");
-    ensure_api_keys_table_pool(&tenant)
+    ensure_api_keys_table(&tenant)
         .await
         .expect("api keys table");
 
@@ -1352,7 +1352,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
         rustango::testkit::create_tables_for::<rustango::tenancy::Agent>(&env.tenant)
             .await
             .unwrap();
-        rustango::tenancy::create_agent_pool(&env.tenant, "busy-bot")
+        rustango::tenancy::create_agent(&env.tenant, "busy-bot")
             .await
             .unwrap()
     };
@@ -1408,7 +1408,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
     ];
     #[cfg(feature = "mcp")]
     let agent_auth =
-        rustango::tenancy::authenticate_agent_pool(&env.tenant, "busy-bot", &agent.token).await;
+        rustango::tenancy::authenticate_agent(&env.tenant, "busy-bot", &agent.token).await;
     #[cfg(feature = "mcp")]
     let raw_auth = rustango::mcp::verify_raw_agent_credential(
         &env.tenant,
@@ -1470,7 +1470,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     use rustango::auth::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::auth::permissions::ensure_tables_pool(&env.tenant)
+    rustango::auth::permissions::ensure_tables(&env.tenant)
         .await
         .unwrap();
     let boss = unique("boss");
@@ -1511,12 +1511,12 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     if env.basic(&next_ip(), &ann, PASS).await.status() != StatusCode::UNAUTHORIZED {
         through.push("basic");
     }
-    if rustango::tenancy::authenticate_user_pool(&env.tenant, &ann, PASS)
+    if rustango::tenancy::authenticate_user(&env.tenant, &ann, PASS)
         .await
         .unwrap()
         .is_some()
     {
-        through.push("authenticate_user_pool");
+        through.push("authenticate_user");
     }
     use rustango::auth::flows::{AuthFlowError, LinkScope, PasswordReset};
     let tenant = tenant_of(&env);
@@ -1528,7 +1528,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
         secret,
         Duration::from_secs(600),
     );
-    if rustango::auth::flows::confirm_password_reset_pool(
+    if rustango::auth::flows::confirm_password_reset(
         &tenant,
         &url,
         "Another-strong-pass-9!",
@@ -1628,7 +1628,7 @@ async fn sso_only_refuses_the_reset_into_variants() {
     let table = "rustango_users";
     let pass = "Another-strong-pass-9!";
     assert_eq!(
-        rustango::auth::flows::confirm_password_reset_pool_into(
+        rustango::auth::flows::confirm_password_reset_into(
             &tenant,
             &url,
             pass,

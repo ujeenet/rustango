@@ -6,7 +6,7 @@
 
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::{
-    add_skill_resource_pool, create_skill_pool, resources_for_skills_pool, AgentGrant, AgentSkill,
+    add_skill_resource, create_skill, resources_for_skills, AgentGrant, AgentSkill,
     AgentSkillPermission, AgentSkillResource, AgentSkillTool,
 };
 use rustango::testkit::matrix::{drop_table, fresh_table};
@@ -28,11 +28,11 @@ async fn setup(pool: &Pool) {
 }
 
 async fn resources_list_in_id_order(pool: &Pool) {
-    create_skill_pool(pool, "docs", "Docs", "", "", &[])
+    create_skill(pool, "docs", "Docs", "", "", &[])
         .await
         .unwrap();
     for n in 1..=3 {
-        add_skill_resource_pool(pool, "docs", &format!("docs://r{n}"), "text/plain", "x")
+        add_skill_resource(pool, "docs", &format!("docs://r{n}"), "text/plain", "x")
             .await
             .unwrap();
     }
@@ -46,7 +46,7 @@ async fn resources_list_in_id_order(pool: &Pool) {
     first.mime = "text/markdown".into();
     first.save(pool).await.unwrap();
 
-    let rows = resources_for_skills_pool(pool, &["docs".to_owned()])
+    let rows = resources_for_skills(pool, &["docs".to_owned()])
         .await
         .unwrap();
     let uris: Vec<&str> = rows.iter().map(|r| r.resource_uri.as_str()).collect();

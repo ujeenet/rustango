@@ -925,16 +925,14 @@ async fn tenant_ddl_never_reaches_a_same_named_public_table() {
             &fields,
             json!({ "CreateTable": "widgets" }),
         );
-        rustango::migrate::migrate_pool(&pool, tmp.path())
-            .await
-            .unwrap();
+        rustango::migrate::migrate(&pool, tmp.path()).await.unwrap();
         rustango::testkit::sql::query(&format!("DROP TABLE {schema}.widgets"))
             .execute(&admin)
             .await
             .unwrap();
         widgets_step(tmp.path(), "0002_op", Some("0001_initial"), &snap, op);
         // Fails, or is a no-op for `DROP INDEX IF EXISTS`: the tenant has no widgets.
-        let _ = rustango::migrate::migrate_pool(&pool, tmp.path()).await;
+        let _ = rustango::migrate::migrate(&pool, tmp.path()).await;
         tenant.close().await;
     }
     let (note_null, note_default): (String, Option<String>) = sqlx::query_as(

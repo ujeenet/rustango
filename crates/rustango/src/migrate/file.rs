@@ -62,7 +62,7 @@ pub struct Migration {
     /// On a database that already applied the replaced migrations the
     /// runner reconciles instead: it records the squash and tombstones
     /// the old ledger rows, running no DDL. See
-    /// [`crate::migrate::migrate_pool`] and the `--fake` flag.
+    /// [`crate::migrate::migrate`] and the `--fake` flag.
     ///
     /// Empty for an ordinary migration, and then left out of the JSON.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

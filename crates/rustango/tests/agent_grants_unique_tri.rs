@@ -5,8 +5,8 @@
 
 use rustango::sql::{CounterPool as _, FetcherPool as _, Pool};
 use rustango::tenancy::{
-    create_agent_pool, create_skill_pool, grant_skill_pool, map_skill_to_permission_pool, Agent,
-    AgentGrant, AgentSkill, AgentSkillPermission, AgentSkillResource, AgentSkillTool,
+    create_agent, create_skill, grant_skill, map_skill_to_permission, Agent, AgentGrant,
+    AgentSkill, AgentSkillPermission, AgentSkillResource, AgentSkillTool,
 };
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::tri_dialect_test;
@@ -29,18 +29,16 @@ async fn setup(pool: &Pool) {
 }
 
 async fn concurrent_grants_leave_one_row(pool: &Pool) {
-    create_agent_pool(pool, "bot").await.unwrap();
-    create_skill_pool(pool, "s1", "S1", "", "", &[])
-        .await
-        .unwrap();
+    create_agent(pool, "bot").await.unwrap();
+    create_skill(pool, "s1", "S1", "", "", &[]).await.unwrap();
     let tenant = rustango::core::tenant::TenantSlug::new(1, "t");
-    let runs = (0..8).map(|_| grant_skill_pool(pool, &tenant, "bot", "s1"));
+    let runs = (0..8).map(|_| grant_skill(pool, &tenant, "bot", "s1"));
     for r in futures_util::future::join_all(runs).await {
         r.unwrap();
     }
     assert_eq!(AgentGrant::objects().count(pool).await.unwrap(), 1);
 
-    let maps = (0..8).map(|_| map_skill_to_permission_pool(pool, "s1", "post.change"));
+    let maps = (0..8).map(|_| map_skill_to_permission(pool, "s1", "post.change"));
     for r in futures_util::future::join_all(maps).await {
         r.unwrap();
     }
@@ -52,10 +50,8 @@ async fn concurrent_grants_leave_one_row(pool: &Pool) {
 
 /// The key is in the schema, not just checked before the insert.
 async fn a_duplicate_grant_row_is_refused(pool: &Pool) {
-    let agent = create_agent_pool(pool, "bot2").await.unwrap();
-    create_skill_pool(pool, "s2", "S2", "", "", &[])
-        .await
-        .unwrap();
+    let agent = create_agent(pool, "bot2").await.unwrap();
+    create_skill(pool, "s2", "S2", "", "", &[]).await.unwrap();
     let skill_id = AgentSkill::objects()
         .filter("codename", "s2")
         .fetch(pool)

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::auth::permissions::{auto_create_permissions_pool, set_user_perm_pool, Permission};
+use rustango::auth::permissions::{auto_create_permissions, set_user_perm, Permission};
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::orm::audit::{
     AuditLog, AuditOp, AuditSource, PendingEntry, DELETE_CODENAME as CLEAN, VIEW_CODENAME as VIEW,
@@ -197,7 +197,7 @@ async fn boot() -> Env {
     rustango::testkit::create_tables_for::<SecKid>(&tenant)
         .await
         .expect("sec_kid table");
-    rustango::i18n::db::ensure_table_pool(&tenant)
+    rustango::i18n::db::ensure_table(&tenant)
         .await
         .expect("translations table");
 
@@ -237,7 +237,7 @@ impl Env {
         user.insert(&self.tenant).await.expect("seed user");
         let uid = user.id.get().copied().unwrap();
         for p in perms {
-            set_user_perm_pool(
+            set_user_perm(
                 rustango::auth::permissions::UserId::new(uid),
                 p,
                 true,
@@ -386,9 +386,7 @@ async fn audit_cleanup_needs_audit_delete() {
 #[tokio::test]
 async fn feed_codenames_are_seeded_under_the_audit_table() {
     let env = boot().await;
-    auto_create_permissions_pool(&env.tenant)
-        .await
-        .expect("seed");
+    auto_create_permissions(&env.tenant).await.expect("seed");
     for codename in [VIEW, CLEAN] {
         let rows: Vec<Permission> = Permission::objects()
             .filter("codename", codename)
@@ -449,7 +447,7 @@ async fn the_tenant_admin_serves_no_translations_editor() {
         let (status, _) = env.get(editor, &cookie).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{superuser}: GET");
     }
-    let rows = rustango::i18n::db::all_pool(&env.tenant).await.unwrap();
+    let rows = rustango::i18n::db::all(&env.tenant).await.unwrap();
     assert!(rows.is_empty(), "nothing written: {rows:?}");
 }
 

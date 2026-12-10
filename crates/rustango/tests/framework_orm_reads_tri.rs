@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use rustango::auth::permissions::{assign_role_pool, create_role_pool, user_roles_qs_pool};
+use rustango::auth::permissions::{assign_role, create_role, user_roles_qs};
 use rustango::media::{MediaManager, MediaTag, SaveOpts};
 use rustango::notifications::{
     notify, Notifiable, Notification, NotificationContext, NotificationDispatch,
@@ -134,8 +134,8 @@ async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
     u.insert(pool).await.expect("user");
     let uid = *u.id.get().expect("pk");
     for n in names {
-        let role = create_role_pool(&unique(n), "", pool).await.expect("role");
-        assign_role_pool(rustango::auth::permissions::UserId::new(uid), role, pool)
+        let role = create_role(&unique(n), "", pool).await.expect("role");
+        assign_role(rustango::auth::permissions::UserId::new(uid), role, pool)
             .await
             .expect("assign");
     }
@@ -146,7 +146,7 @@ async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
 async fn user_roles_are_the_users_own_by_name(pool: &Pool) {
     let uid = user_with_roles(pool, &["zeta", "alpha", "mid"]).await;
     let other = user_with_roles(pool, &["other"]).await;
-    let roles = user_roles_qs_pool(rustango::auth::permissions::UserId::new(uid), pool)
+    let roles = user_roles_qs(rustango::auth::permissions::UserId::new(uid), pool)
         .await
         .unwrap();
     let names: Vec<&str> = roles.iter().map(|r| r.name.as_str()).collect();
@@ -157,14 +157,14 @@ async fn user_roles_are_the_users_own_by_name(pool: &Pool) {
             && names[2].starts_with("zeta")
     );
     assert_eq!(
-        user_roles_qs_pool(rustango::auth::permissions::UserId::new(other), pool)
+        user_roles_qs(rustango::auth::permissions::UserId::new(other), pool)
             .await
             .unwrap()
             .len(),
         1
     );
     assert!(
-        user_roles_qs_pool(rustango::auth::permissions::UserId::new(i64::MAX), pool)
+        user_roles_qs(rustango::auth::permissions::UserId::new(i64::MAX), pool)
             .await
             .unwrap()
             .is_empty()

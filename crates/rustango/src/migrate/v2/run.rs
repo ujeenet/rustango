@@ -1071,7 +1071,7 @@ async fn legacy_applied(
         .as_deref()
         .unwrap_or(crate::migrate::LEDGER_TABLE);
     if crate::migrate::try_table_exists_here(pool, v1).await? {
-        Ok(crate::migrate::applied_set_pool_with_ledger(pool, v1).await?)
+        Ok(crate::migrate::applied_set_with_ledger(pool, v1).await?)
     } else {
         Ok(Default::default())
     }

@@ -446,7 +446,7 @@ crate::register_admin_superuser_fields!(ApiKey, Change, [user_id]);
 ///
 /// # Errors
 /// Driver / SQL failures from `CREATE TABLE IF NOT EXISTS`.
-pub async fn ensure_api_keys_table_pool(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_api_keys_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     // Drift-free (v0.47): emit `rustango_api_keys` from `ApiKey::SCHEMA`
     // via the migration render path instead of hand-written per-dialect
     // DDL. Idempotent (swallows "already exists").

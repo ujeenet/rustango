@@ -6,8 +6,8 @@
 use rustango::core::Model as _;
 use rustango::migrate::callbacks::MigrationCallbackFut;
 use rustango::migrate::{
-    file, make_migrations_from, migrate_pool_with_ledger, unapply_pool_with_ledger, CallbackOp,
-    DataOp, Migration, Operation, SchemaChange,
+    file, make_migrations_from, migrate_with_ledger, unapply_with_ledger, CallbackOp, DataOp,
+    Migration, Operation, SchemaChange,
 };
 use rustango::sql::{raw_execute_pool, Pool};
 use rustango::testkit::matrix::{drop_table, fresh_table, Backend};
@@ -126,11 +126,11 @@ async fn referenced_key_widens(pool: &Pool) {
             .expect("a migration")
     };
     step("i32");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     let widen = step("i64");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("widening on {}: {e}", pool.dialect().name()));
     let d = pool.dialect();
@@ -156,7 +156,7 @@ async fn referenced_key_widens(pool: &Pool) {
     );
     exec(pool, &format!("DELETE FROM {qb}")).await.unwrap();
     exec(pool, &format!("DELETE FROM {qa}")).await.unwrap();
-    unapply_pool_with_ledger(pool, dir.path(), &widen.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &widen.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("narrowing on {}: {e}", d.name()));
     for t in [b, a, ledger] {
@@ -195,7 +195,7 @@ async fn composite_referenced_key_widens(pool: &Pool) {
             .expect("a migration")
     };
     step("i32");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     let d = pool.dialect();
@@ -215,7 +215,7 @@ async fn composite_referenced_key_widens(pool: &Pool) {
     }
     let fks = fk_count(pool, b).await;
     let widen = step("i64");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("widening on {}: {e}", pool.dialect().name()));
     assert_eq!(fk_count(pool, b).await, fks, "FKs kept on {}", d.name());
@@ -243,7 +243,7 @@ async fn composite_referenced_key_widens(pool: &Pool) {
     );
     exec(pool, &format!("DELETE FROM {qb}")).await.unwrap();
     exec(pool, &format!("DELETE FROM {qa}")).await.unwrap();
-    unapply_pool_with_ledger(pool, dir.path(), &widen.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &widen.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("narrowing on {}: {e}", d.name()));
     assert_eq!(
@@ -315,7 +315,7 @@ async fn retyped_fk_waits_for_its_key_before_a_rename(pool: &Pool) {
         ..initial
     };
     write(dir.path(), &mig);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("migrate on {}: {e}", pool.dialect().name()));
     assert_eq!(
@@ -344,7 +344,7 @@ async fn retyped_fk_waits_for_its_key_before_a_rename(pool: &Pool) {
     );
     exec(pool, &format!("DELETE FROM {qc}")).await.unwrap();
     exec(pool, &format!("DELETE FROM {qp}")).await.unwrap();
-    unapply_pool_with_ledger(pool, dir.path(), &mig.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &mig.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c).await, 1, "one FK after unapply");
@@ -395,7 +395,7 @@ async fn retyped_fk_waits_for_its_key_before_a_table_rename(pool: &Pool) {
     };
     write(dir.path(), &mig);
     let d = pool.dialect();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("migrate on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, k).await, 1, "one FK on {}", d.name());
@@ -418,7 +418,7 @@ async fn retyped_fk_waits_for_its_key_before_a_table_rename(pool: &Pool) {
     );
     exec(pool, &format!("DELETE FROM {qk}")).await.unwrap();
     exec(pool, &format!("DELETE FROM {qp}")).await.unwrap();
-    unapply_pool_with_ledger(pool, dir.path(), &mig.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &mig.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c).await, 1, "one FK after unapply");
@@ -457,7 +457,7 @@ async fn keys_over_the_mysql_byte_cap_are_refused_up_front(pool: &Pool) {
         make_migrations_from(dir.path(), &snapshot, None)
             .expect("makemigrations")
             .expect("a migration");
-        let ran = migrate_pool_with_ledger(pool, dir.path(), ledger).await;
+        let ran = migrate_with_ledger(pool, dir.path(), ledger).await;
         let d = pool.dialect();
         let created = exec(pool, &format!("SELECT 1 FROM {}", d.quote_ident(t)))
             .await
@@ -511,13 +511,13 @@ async fn composite_fk_name_on_two_tables(pool: &Pool) {
     };
     step(true);
     let d = pool.dialect();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("initial on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c1).await, 1, "{}", d.name());
     assert_eq!(fk_count(pool, c2).await, 1, "{}", d.name());
     let drop = step(false);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("drop on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c1).await, 0, "dropped on {}", d.name());
@@ -527,7 +527,7 @@ async fn composite_fk_name_on_two_tables(pool: &Pool) {
         "the other kept on {}",
         d.name()
     );
-    unapply_pool_with_ledger(pool, dir.path(), &drop.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &drop.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c1).await, 1, "back on {}", d.name());
@@ -550,7 +550,7 @@ async fn composite_fk_drop_finds_the_live_name(pool: &Pool) {
     .expect("makemigrations")
     .expect("a migration");
     let d = pool.dialect();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("initial on {}: {e}", d.name()));
     // What an older migration left: the FK under the bare relation name.
@@ -608,7 +608,7 @@ async fn composite_fk_drop_finds_the_live_name(pool: &Pool) {
         ..initial
     };
     write(dir.path(), &mig);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("drop on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, old).await, 0, "old name on {}", d.name());
@@ -648,11 +648,11 @@ async fn composite_fk_unapply_after_a_rename(pool: &Pool) {
     };
     write(dir.path(), &mig);
     let d = pool.dialect();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("migrate on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, product).await, 1, "added on {}", d.name());
-    unapply_pool_with_ledger(pool, dir.path(), &mig.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &mig.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, item).await, 0, "dropped on {}", d.name());
@@ -674,11 +674,11 @@ async fn composite_fk_drop_takes_its_backing_index(pool: &Pool) {
     };
     step(true);
     let d = pool.dialect();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("initial on {}: {e}", d.name()));
     let drop = step(false);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("drop on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c).await, 0, "{}", d.name());
@@ -688,7 +688,7 @@ async fn composite_fk_drop_takes_its_backing_index(pool: &Pool) {
         "{}",
         d.name()
     );
-    unapply_pool_with_ledger(pool, dir.path(), &drop.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &drop.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c).await, 1, "back on {}", d.name());
@@ -718,13 +718,13 @@ async fn composite_fk_drop_keeps_a_declared_index_of_its_name(pool: &Pool) {
         .expect("makemigrations")
         .expect("a migration");
     let d = pool.dialect();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("initial on {}: {e}", d.name()));
     make_migrations_from(dir.path(), &snap(false), None)
         .expect("makemigrations")
         .expect("a migration");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("drop on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c).await, 0, "{}", d.name());
@@ -760,11 +760,11 @@ async fn dropped_column_takes_its_check_and_index(pool: &Pool) {
     };
     at(true);
     let d = pool.dialect();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("initial on {}: {e}", d.name()));
     let drop = at(false);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("drop on {}: {e}", d.name()));
     assert_eq!(
@@ -782,7 +782,7 @@ async fn dropped_column_takes_its_check_and_index(pool: &Pool) {
     exec(pool, &format!("DELETE FROM {}", d.quote_ident(t)))
         .await
         .expect("clear");
-    unapply_pool_with_ledger(pool, dir.path(), &drop.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &drop.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
     assert_eq!(index_names(pool, t).await, ["mr_dc_ab"], "{}", d.name());
@@ -869,7 +869,7 @@ async fn referenced_key_widens_beside_new_fks(pool: &Pool) {
     )
     .expect("makemigrations")
     .expect("a migration");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     let s = |t: &str| t.to_owned();
@@ -903,7 +903,7 @@ async fn referenced_key_widens_beside_new_fks(pool: &Pool) {
     };
     write(dir.path(), &mig);
     let name = pool.dialect().kind();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("widening on {name}: {e}"));
     assert_eq!(
@@ -915,7 +915,7 @@ async fn referenced_key_widens_beside_new_fks(pool: &Pool) {
         (1, 1, 0),
         "FKs on {name}"
     );
-    unapply_pool_with_ledger(pool, dir.path(), &mig.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &mig.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("narrowing on {name}: {e}"));
     assert_eq!(
@@ -950,12 +950,12 @@ async fn referenced_key_widens_its_junction(pool: &Pool) {
             .expect("a migration")
     };
     step("i32");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     let widen = step("i64");
     let name = pool.dialect().kind();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("widening on {name}: {e}"));
     assert_eq!(fk_count(pool, through).await, 2, "junction FKs on {name}");
@@ -991,7 +991,7 @@ async fn referenced_key_widens_its_junction(pool: &Pool) {
             .await
             .unwrap();
     }
-    unapply_pool_with_ledger(pool, dir.path(), &widen.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &widen.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("narrowing on {name}: {e}"));
     assert_eq!(
@@ -1062,10 +1062,10 @@ async fn rollback_after_rename_restores_check_and_partial_index(pool: &Pool) {
         ..initial
     };
     write(dir.path(), &mig);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("rename on {name}: {e}"));
-    unapply_pool_with_ledger(pool, dir.path(), &mig.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &mig.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("rollback on {name}: {e}"));
     let q = pool.dialect().quote_ident(t);
@@ -1149,10 +1149,10 @@ async fn rollback_of_a_renamed_dropped_table_restores_its_check_once(pool: &Pool
             ..initial
         };
         write(dir.path(), &mig);
-        migrate_pool_with_ledger(pool, dir.path(), ledger)
+        migrate_with_ledger(pool, dir.path(), ledger)
             .await
             .unwrap_or_else(|e| panic!("drop on {name}: {e}"));
-        unapply_pool_with_ledger(pool, dir.path(), &mig.name, ledger)
+        unapply_with_ledger(pool, dir.path(), &mig.name, ledger)
             .await
             .unwrap_or_else(|e| panic!("rollback on {name}: {e}"));
         let q = pool.dialect().quote_ident(t);
@@ -1205,10 +1205,10 @@ async fn unapplying_one_branch_keeps_the_others_column(pool: &Pool) {
         },
     );
     let name = pool.dialect().kind();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("both branches on {name}: {e}"));
-    rustango::migrate::migrate_to_pool_with_ledger(pool, dir.path(), "0002_a", ledger)
+    rustango::migrate::migrate_to_with_ledger(pool, dir.path(), "0002_a", ledger)
         .await
         .unwrap_or_else(|e| panic!("back to one branch on {name}: {e}"));
     let q = pool.dialect().quote_ident(t);
@@ -1280,7 +1280,7 @@ async fn applying_a_branch_keeps_the_others_column(pool: &Pool) {
         },
     );
     let name = pool.dialect().kind();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("both branches on {name}: {e}"));
     let q = pool.dialect().quote_ident(t);
@@ -1341,7 +1341,7 @@ async fn multi_attribute_alter_keeps_rows(pool: &Pool) {
             .expect("a migration")
     };
     step(false);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     let d = pool.dialect();
@@ -1354,7 +1354,7 @@ async fn multi_attribute_alter_keeps_rows(pool: &Pool) {
     .expect("rows");
     let alter = step(true);
     assert_eq!(alter.forward.len(), 5, "{:?}", alter.forward);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("alter on {}: {e}", d.name()));
     let rows: Vec<(i64, i64, i64)> = rustango::sql::raw_query_pool(
@@ -1415,7 +1415,7 @@ async fn string_key_and_its_fk_retype_to_bigint(pool: &Pool) {
             .expect("a migration")
     };
     step(false);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     let d = pool.dialect();
@@ -1427,7 +1427,7 @@ async fn string_key_and_its_fk_retype_to_bigint(pool: &Pool) {
         .await
         .unwrap();
     let retype = step(true);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("retype on {}: {e}", d.name()));
     assert_eq!(fk_count(pool, c).await, 1, "one FK on {}", d.name());
@@ -1468,7 +1468,7 @@ async fn string_key_and_its_fk_retype_to_bigint(pool: &Pool) {
     exec(pool, &format!("DELETE FROM {qp} WHERE id = 2"))
         .await
         .unwrap();
-    unapply_pool_with_ledger(pool, dir.path(), &retype.name, ledger)
+    unapply_with_ledger(pool, dir.path(), &retype.name, ledger)
         .await
         .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
     assert_eq!(
@@ -1535,7 +1535,7 @@ async fn pg_retype_keeps_fks_as_they_were(pool: &Pool) {
             .expect("a migration")
     };
     step("i32", "string");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     exec(pool, &format!("CREATE TABLE {raw} (id BIGINT PRIMARY KEY, pid INTEGER REFERENCES {p} (id) ON UPDATE CASCADE DEFERRABLE INITIALLY DEFERRED)"))
@@ -1550,7 +1550,7 @@ async fn pg_retype_keeps_fks_as_they_were(pool: &Pool) {
     let (raw_fks, child_fks) = (pg_fk_defs(pool, raw).await, pg_fk_defs(pool, c).await);
     // INTEGER to BIGINT still compares: PG keeps the FK on its own.
     step("i64", "string");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("widen");
     assert_eq!(
@@ -1560,7 +1560,7 @@ async fn pg_retype_keeps_fks_as_they_were(pool: &Pool) {
     );
     // A string key to BIGINT: the managed FK comes back as it was, DEFERRABLE.
     step("i64", "i64");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("retype");
     assert_eq!(
@@ -1598,7 +1598,7 @@ async fn pg_retype_moves_fks_in_their_schema(pool: &Pool) {
             .expect("a migration")
     };
     step("string");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     exec(pool, &format!("CREATE SCHEMA {other}")).await.unwrap();
@@ -1606,7 +1606,7 @@ async fn pg_retype_moves_fks_in_their_schema(pool: &Pool) {
         .await
         .unwrap();
     step("i64");
-    let err = migrate_pool_with_ledger(pool, dir.path(), ledger)
+    let err = migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect_err("the other schema's FK cannot follow");
     assert!(err.to_string().contains("mr_ps_x_fk"), "{err}");
@@ -1683,7 +1683,7 @@ async fn retyped_key_keeps_fks(pool: &Pool, prefix: &str, composite: bool) {
             .expect("a migration")
     };
     step("string");
-    migrate_pool_with_ledger(pool, dir.path(), &ledger)
+    migrate_with_ledger(pool, dir.path(), &ledger)
         .await
         .expect("initial");
     let (cols, b) = if composite {
@@ -1729,7 +1729,7 @@ async fn retyped_key_keeps_fks(pool: &Pool, prefix: &str, composite: bool) {
         reversible: false,
     }));
     write(dir.path(), &retype);
-    migrate_pool_with_ledger(pool, dir.path(), &ledger)
+    migrate_with_ledger(pool, dir.path(), &ledger)
         .await
         .unwrap_or_else(|e| panic!("retype on {kind:?}: {e}"));
     if pg {
@@ -1822,7 +1822,7 @@ async fn resized_fk_column_keeps_unmanaged_fks(pool: &Pool) {
             .expect("a migration")
     };
     step(20);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     exec(
@@ -1841,7 +1841,7 @@ async fn resized_fk_column_keeps_unmanaged_fks(pool: &Pool) {
     .await
     .expect("extra FK");
     step(40);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("resize on {}: {e}", pool.dialect().name()));
     assert_eq!(
@@ -1902,7 +1902,7 @@ async fn renamed_fk_column_keeps_unmanaged_fks(pool: &Pool) {
     let initial = make_migrations_from(dir.path(), &with("pk"), None)
         .expect("makemigrations")
         .expect("a migration");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     exec(
@@ -1932,7 +1932,7 @@ async fn renamed_fk_column_keeps_unmanaged_fks(pool: &Pool) {
         ..initial
     };
     write(dir.path(), &mig);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("rename on {}: {e}", pool.dialect().name()));
     let name = pool.dialect().name();
@@ -1994,7 +1994,7 @@ async fn moved_composite_fk_dropped_later_stays_dropped(pool: &Pool) {
     make_migrations_from(dir.path(), &with("string", true), None)
         .expect("makemigrations")
         .expect("a migration");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     let mut mig = make_migrations_from(dir.path(), &with("i64", false), None)
@@ -2004,7 +2004,7 @@ async fn moved_composite_fk_dropped_later_stays_dropped(pool: &Pool) {
     mig.forward
         .sort_by_key(|op| matches!(op, Operation::Schema(SchemaChange::DropCompositeFk { .. })));
     write(dir.path(), &mig);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("retype on {}: {e}", pool.dialect().name()));
     assert_eq!(
@@ -2050,7 +2050,7 @@ async fn renamed_fk_column_drops_its_composite_fk(pool: &Pool) {
     let initial = make_migrations_from(dir.path(), &with("org", true), None)
         .expect("makemigrations")
         .expect("a migration");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");
     let name = pool.dialect().name();
@@ -2073,7 +2073,7 @@ async fn renamed_fk_column_drops_its_composite_fk(pool: &Pool) {
         ..initial
     };
     write(dir.path(), &mig);
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| panic!("rename and drop on {name}: {e}"));
     assert_eq!(fk_count(pool, c).await, 1, "only the renamed FK on {name}");
@@ -2355,7 +2355,7 @@ async fn refused_downgrade(pool: &Pool, t: &str, atomic: bool) {
         ..initial
     };
     write(dir.path(), &mig);
-    migrate_pool_with_ledger(pool, dir.path(), &ledger)
+    migrate_with_ledger(pool, dir.path(), &ledger)
         .await
         .expect("migrate");
     // An empty table would take `req` back.
@@ -2363,7 +2363,7 @@ async fn refused_downgrade(pool: &Pool, t: &str, atomic: bool) {
     exec(pool, &format!("INSERT INTO {q} (z) VALUES (0)"))
         .await
         .unwrap();
-    let err = unapply_pool_with_ledger(pool, dir.path(), &mig.name, &ledger)
+    let err = unapply_with_ledger(pool, dir.path(), &mig.name, &ledger)
         .await
         .expect_err("NOT NULL with no default is refused");
     assert!(err.to_string().contains("NOT NULL"), "{err}");
@@ -2393,7 +2393,7 @@ async fn unique_key_over_duplicates_is_refused(pool: &Pool) {
     let initial = make_migrations_from(dir.path(), &snap(vec![table(t, cols())]), None)
         .expect("makemigrations")
         .expect("a migration");
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("migrate");
     let q = pool.dialect().quote_ident(t);
@@ -2423,7 +2423,7 @@ async fn unique_key_over_duplicates_is_refused(pool: &Pool) {
         ..initial
     };
     write(dir.path(), &mig);
-    let err = migrate_pool_with_ledger(pool, dir.path(), ledger)
+    let err = migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect_err("duplicates refuse the key");
     let msg = err.to_string();
@@ -2445,7 +2445,7 @@ async fn unique_key_over_duplicates_is_refused(pool: &Pool) {
     exec(pool, &format!("DELETE FROM {q} WHERE id = 2"))
         .await
         .unwrap();
-    migrate_pool_with_ledger(pool, dir.path(), ledger)
+    migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .unwrap_or_else(|e| {
             panic!(
@@ -2522,7 +2522,7 @@ async fn one_connection_pool_migrates(pool: &Pool) {
         .expect("a migration");
     let ran = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        migrate_pool_with_ledger(&one, dir.path(), ledger),
+        migrate_with_ledger(&one, dir.path(), ledger),
     )
     .await
     .expect("no hang");
@@ -2546,7 +2546,7 @@ async fn concurrent_runs_apply_once(pool: &Pool) {
     )
     .expect("makemigrations")
     .expect("a migration");
-    migrate_pool_with_ledger(&p1, dir.path(), ledger)
+    migrate_with_ledger(&p1, dir.path(), ledger)
         .await
         .expect("initial");
     let q = pool.dialect().quote_ident(t);
@@ -2571,8 +2571,8 @@ async fn concurrent_runs_apply_once(pool: &Pool) {
         },
     );
     let (r1, r2) = tokio::join!(
-        migrate_pool_with_ledger(&p1, dir.path(), ledger),
-        migrate_pool_with_ledger(&p2, dir.path(), ledger),
+        migrate_with_ledger(&p1, dir.path(), ledger),
+        migrate_with_ledger(&p2, dir.path(), ledger),
     );
     let name = pool.dialect().kind();
     let n: Vec<(i64,)> =
@@ -2606,7 +2606,7 @@ async fn sqlite_without_a_writable_dir_migrates_unlocked() {
     .expect("makemigrations")
     .expect("a migration");
     let rw = pool_of(&format!("sqlite://{}?mode=rwc", path.display()), 1).await;
-    migrate_pool_with_ledger(&rw, dir.path(), "mr_ro_ledger")
+    migrate_with_ledger(&rw, dir.path(), "mr_ro_ledger")
         .await
         .expect("initial");
     drop(rw);
@@ -2615,7 +2615,7 @@ async fn sqlite_without_a_writable_dir_migrates_unlocked() {
     let mode = |m| std::fs::set_permissions(db.path(), std::fs::Permissions::from_mode(m));
     mode(0o555).expect("read-only dir");
     let ro = pool_of(&format!("sqlite://{}?mode=ro", path.display()), 1).await;
-    let ran = migrate_pool_with_ledger(&ro, dir.path(), "mr_ro_ledger").await;
+    let ran = migrate_with_ledger(&ro, dir.path(), "mr_ro_ledger").await;
     mode(0o755).expect("writable again");
     assert!(ran
         .expect("nothing pending runs without the lock")
@@ -2641,7 +2641,7 @@ async fn mysql_url_without_a_database_is_refused() {
     };
     let pool = pool_of(&url, 2).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let err = migrate_pool_with_ledger(&pool, dir.path(), "mr_nodb_ledger")
+    let err = migrate_with_ledger(&pool, dir.path(), "mr_nodb_ledger")
         .await
         .expect_err("no database");
     assert!(err.to_string().contains("names no database"), "{err}");
@@ -2662,7 +2662,7 @@ async fn mysql_lock_name_is_the_one_older_builds_take() {
     let initial = make_migrations_from(dir.path(), &snap(vec![table(t, vec![id()])]), None)
         .expect("makemigrations")
         .expect("a migration");
-    migrate_pool_with_ledger(&pool, dir.path(), ledger)
+    migrate_with_ledger(&pool, dir.path(), ledger)
         .await
         .expect("initial");
     write(
@@ -2680,7 +2680,7 @@ async fn mysql_lock_name_is_the_one_older_builds_take() {
     );
     let run = tokio::spawn({
         let (pool, dir) = (pool.clone(), dir.path().to_owned());
-        async move { migrate_pool_with_ledger(&pool, &dir, ledger).await }
+        async move { migrate_with_ledger(&pool, &dir, ledger).await }
     });
     let mut seen = false;
     for _ in 0..40 {
@@ -2734,7 +2734,7 @@ async fn silent_server_fails_the_lock_in_time() {
         };
         let ran = tokio::time::timeout(
             std::time::Duration::from_secs(20),
-            migrate_pool_with_ledger(&pool, dir.path(), "mr_bh_ledger"),
+            migrate_with_ledger(&pool, dir.path(), "mr_bh_ledger"),
         )
         .await
         .unwrap_or_else(|_| panic!("the lock connect hung on {url}"));

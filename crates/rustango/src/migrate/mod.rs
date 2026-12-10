@@ -63,7 +63,7 @@ pub struct EmbeddedReport {
 /// Apply an engine v2 project baked in with `embed_migrations!`, one call
 /// per app folder: the framework's system chain first, then every folder,
 /// as `manage dbmigrate apply` does. Engine v1 folders use
-/// [`migrate_embedded_pool`]; registry files (tenancy) are refused.
+/// [`migrate_embedded`]; registry files (tenancy) are refused.
 ///
 /// ```no_run
 /// # async fn boot(pool: &rustango::sql::Pool) -> Result<(), rustango::migrate::MigrateError> {
@@ -122,19 +122,19 @@ pub use progress::{MigrationEvent, MigrationObserver, Outcome};
 pub use rebuild::TableRebuild;
 // Engine v1 internals and the per-ledger permutations `Builder` covers.
 #[doc(hidden)]
-pub use runner::migrate_dry_run_pool_with_ledger;
+pub use runner::migrate_dry_run_with_ledger;
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) use runner::migrate_pool_locked;
 #[doc(hidden)]
-pub use runner::migrate_pool_with_ledger;
+pub use runner::migrate_with_ledger;
 #[doc(hidden)]
-pub use runner::migrate_pool_with_ledger_fake_initial;
+pub use runner::migrate_with_ledger_fake_initial;
 #[doc(hidden)]
-pub use runner::migrate_pool_with_ledger_fake_initial_with_progress;
+pub use runner::migrate_with_ledger_fake_initial_with_progress;
 #[doc(hidden)]
-pub use runner::migrate_pool_with_progress;
+pub use runner::migrate_with_progress;
 #[doc(hidden)]
-pub use runner::{applied_set_pool_with_ledger, migrate_to_pool_with_ledger};
+pub use runner::{applied_set_with_ledger, migrate_to_with_ledger};
 #[cfg(feature = "tenancy")]
 pub(crate) use runner::{rollback_pool, ApplyOrder, Rollback};
 // Ungated like the fn itself: a caller list here drifts from the callers' gates.
@@ -145,7 +145,7 @@ pub(crate) use runner::try_table_exists_here;
 #[cfg(all(feature = "tenancy", feature = "media", feature = "postgres"))]
 pub(crate) use runner::try_table_exists_in_schema;
 #[doc(hidden)]
-pub use runner::unapply_pool_with_ledger;
+pub use runner::unapply_with_ledger;
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub(crate) use runner::LEDGER_TABLES;
 // Tests of `manage` read it in builds without tenancy.
@@ -155,15 +155,15 @@ pub(crate) use runner::sqlite_side_files;
 #[cfg_attr(not(feature = "tenancy"), allow(unused_imports))]
 pub(crate) use runner::SYSTEM_LEDGER_TABLE;
 #[doc(hidden)]
-pub use runner::{ensure_ledger_pool_with_ledger, render_changes_between};
+pub use runner::{ensure_ledger_with_ledger, render_changes_between};
 pub(crate) use runner::{v2_ledger, with_migrate_lock_held_v2, LockScope};
 pub(crate) use runner::{LockHeld, Signals};
 // Always on: entry points that work on PG, MySQL and SQLite through the
 // `Pool` enum, plus the inventory and builder surface.
 pub use runner::{
-    applied_set_pool, apply_all_pool, downgrade_pool, drop_all_pool, ensure_ledger_pool,
-    migrate_dry_run_pool, migrate_embedded_pool, migrate_pool, migrate_to_pool, unapply_force_pool,
-    unapply_pool, with_lock_timeout, Builder, MigrationPreview, LEDGER_TABLE,
+    applied_set, apply_all, downgrade, drop_all, ensure_ledger, migrate, migrate_dry_run,
+    migrate_embedded, migrate_to, unapply, unapply_force, with_lock_timeout, Builder,
+    MigrationPreview, LEDGER_TABLE,
 };
 #[doc(hidden)]
 pub use runner::{registered_models, sqlmigrate_one};

@@ -200,7 +200,7 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
         serde_json::from_slice(&b).unwrap()
     }
 
-    let issued = rustango::tenancy::create_agent_pool(&env.tenant, "bot")
+    let issued = rustango::tenancy::create_agent(&env.tenant, "bot")
         .await
         .expect("agent");
     let jwt = Arc::new(JwtLifecycle::new(
@@ -301,7 +301,7 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
     }
 
     // A rotated secret revokes both the minted JWT and the raw key (#2259).
-    rustango::tenancy::rotate_agent_secret_pool(&env.tenant, "bot")
+    rustango::tenancy::rotate_agent_secret(&env.tenant, "bot")
         .await
         .expect("rotate");
     for (bearer, what) in [(&access, "revoked JWT"), (&issued.token, "revoked raw key")] {

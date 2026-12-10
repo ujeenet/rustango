@@ -86,7 +86,7 @@ async fn system_migrations_apply_cleanly_on_sqlite() {
     async fn apply_and_list(root: &std::path::Path, dir: &std::path::Path) -> (Pool, Vec<String>) {
         let url = format!("sqlite:{}?mode=rwc", root.join("db.sqlite").display());
         let pool = Pool::connect(&url).await.unwrap();
-        let applied = rustango::migrate::migrate_pool(&pool, dir).await.unwrap();
+        let applied = rustango::migrate::migrate(&pool, dir).await.unwrap();
         assert_eq!(applied.len(), 1, "one system migration applied for {dir:?}");
         let sq = pool.as_sqlite().expect("sqlite pool");
         let tables: Vec<String> = sqlx::query_scalar(
@@ -151,7 +151,7 @@ async fn system_migrations_apply_cleanly_on_sqlite() {
     assert_eq!(idx, 1, "composite unique index must exist");
 
     // Re-run is idempotent (ledger tracks applied).
-    assert!(rustango::migrate::migrate_pool(&ten_pool, &ten_dir)
+    assert!(rustango::migrate::migrate(&ten_pool, &ten_dir)
         .await
         .unwrap()
         .is_empty());
@@ -736,7 +736,7 @@ async fn migrate_gives_an_old_database_its_cascades() {
     }
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
     let pool = Pool::connect(&url).await.unwrap();
-    rustango::migrate::migrate_pool_with_ledger(&pool, &sys, "__rustango_system_migrations__")
+    rustango::migrate::migrate_with_ledger(&pool, &sys, "__rustango_system_migrations__")
         .await
         .expect("the old chain applies");
     let t = "rustango_role_permissions";

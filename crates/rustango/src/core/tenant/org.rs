@@ -532,7 +532,7 @@ impl BackendKind {
 
     /// The backend `pool` runs on.
     #[must_use]
-    pub fn of_pool(pool: &crate::sql::Pool) -> Self {
+    pub fn of(pool: &crate::sql::Pool) -> Self {
         match pool {
             #[cfg(feature = "postgres")]
             crate::sql::Pool::Postgres(_) => Self::Postgres,

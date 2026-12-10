@@ -3,8 +3,8 @@
 #![cfg(feature = "tenancy")]
 
 use rustango::auth::permissions::{
-    assign_role_pool, create_role_pool, grant_role_perm_pool, has_all_perms_pool,
-    has_any_perm_pool, set_user_perm_pool, user_permissions_pool, UserId,
+    assign_role, create_role, grant_role_perm, has_all_perms, has_any_perm, set_user_perm,
+    user_permissions, UserId,
 };
 use rustango::auth::User;
 use rustango::core::Column as _;
@@ -33,14 +33,12 @@ async fn inactive_user_with_grants(pool: &Pool) -> UserId {
     u.active = false;
     u.insert(pool).await.expect("user");
     let uid = u.user_id().expect("pk");
-    let role = create_role_pool(&unique("r"), "", pool)
-        .await
-        .expect("role");
-    grant_role_perm_pool(role, "pit_post.view", pool)
+    let role = create_role(&unique("r"), "", pool).await.expect("role");
+    grant_role_perm(role, "pit_post.view", pool)
         .await
         .expect("role grant");
-    assign_role_pool(uid, role, pool).await.expect("assign");
-    set_user_perm_pool(uid, "pit_post.export", true, pool)
+    assign_role(uid, role, pool).await.expect("assign");
+    set_user_perm(uid, "pit_post.export", true, pool)
         .await
         .expect("direct grant");
     uid
@@ -48,32 +46,26 @@ async fn inactive_user_with_grants(pool: &Pool) -> UserId {
 
 async fn inactive_user_holds_no_grants(pool: &Pool) {
     let uid = inactive_user_with_grants(pool).await;
-    let perms = user_permissions_pool(uid, pool).await.expect("perms");
+    let perms = user_permissions(uid, pool).await.expect("perms");
     assert!(perms.is_empty(), "{perms:?}");
-    let any = has_any_perm_pool(uid, &["pit_post.view"], pool)
+    let any = has_any_perm(uid, &["pit_post.view"], pool)
         .await
         .expect("any");
-    let all = has_all_perms_pool(uid, &["pit_post.view"], pool)
+    let all = has_all_perms(uid, &["pit_post.view"], pool)
         .await
         .expect("all");
     assert!(!any && !all);
     // The PostgreSQL-only forms agree.
     #[cfg(feature = "postgres")]
     if let Some(pg) = pool.as_postgres() {
-        use rustango::auth::permissions::{
-            has_all_perms_pool, has_any_perm_pool, user_permissions_pool,
-        };
-        assert!(
-            !has_any_perm_pool(uid, &["pit_post.view"], &pg.clone().into())
-                .await
-                .unwrap()
-        );
-        assert!(
-            !has_all_perms_pool(uid, &["pit_post.view"], &pg.clone().into())
-                .await
-                .unwrap()
-        );
-        assert!(user_permissions_pool(uid, &pg.clone().into())
+        use rustango::auth::permissions::{has_all_perms, has_any_perm, user_permissions};
+        assert!(!has_any_perm(uid, &["pit_post.view"], &pg.clone().into())
+            .await
+            .unwrap());
+        assert!(!has_all_perms(uid, &["pit_post.view"], &pg.clone().into())
+            .await
+            .unwrap());
+        assert!(user_permissions(uid, &pg.clone().into())
             .await
             .unwrap()
             .is_empty());
@@ -92,18 +84,16 @@ async fn active_user_holds_its_grants(pool: &Pool) {
         .expect("user");
     u.active = true;
     u.save(pool).await.expect("activate");
-    let mut perms = user_permissions_pool(uid, pool).await.expect("perms");
+    let mut perms = user_permissions(uid, pool).await.expect("perms");
     perms.sort();
     assert_eq!(perms, ["pit_post.export", "pit_post.view"]);
     #[cfg(feature = "postgres")]
     if let Some(pg) = pool.as_postgres() {
-        use rustango::auth::permissions::{has_all_perms_pool, has_any_perm_pool};
-        assert!(
-            has_any_perm_pool(uid, &["pit_post.view"], &pg.clone().into())
-                .await
-                .unwrap()
-        );
-        assert!(has_all_perms_pool(
+        use rustango::auth::permissions::{has_all_perms, has_any_perm};
+        assert!(has_any_perm(uid, &["pit_post.view"], &pg.clone().into())
+            .await
+            .unwrap());
+        assert!(has_all_perms(
             uid,
             &["pit_post.view", "pit_post.export"],
             &pg.clone().into()

@@ -238,16 +238,16 @@ Résolution : un **superutilisateur** (actif) passe tout ; un utilisateur
 **désactivé** est refusé même avec des octrois ; une surcharge explicite par
 utilisateur l'emporte sur les octrois de rôle ; sinon, tout rôle détenu par
 l'utilisateur qui octroie le codename passe. Octroyez avec
-`set_user_perm_pool` / les rôles via `create_role_pool` + `assign_role_pool`, tous
+`set_user_perm` / les rôles via `create_role` + `assign_role`, tous
 dans `rustango::auth::permissions` (les tables de permissions sont créées par
-`ensure_tables_pool`). Ils prennent un `UserId` / `RoleId` typé, pas un `i64` :
+`ensure_tables`). Ils prennent un `UserId` / `RoleId` typé, pas un `i64` :
 
 ```rust
-use rustango::auth::permissions::{assign_role_pool, create_role_pool, set_user_perm_pool, RoleId, UserId};
+use rustango::auth::permissions::{assign_role, create_role, set_user_perm, RoleId, UserId};
 
-let editor: RoleId = create_role_pool("editor", "", &pool).await?;
-assign_role_pool(user.user_id()?, editor, &pool).await?;
-set_user_perm_pool(UserId::new(42), "post.add", true, &pool).await?;
+let editor: RoleId = create_role("editor", "", &pool).await?;
+assign_role(user.user_id()?, editor, &pool).await?;
+set_user_perm(UserId::new(42), "post.add", true, &pool).await?;
 ```
 
 `ViewSet` et les vues de template lisent le même utilisateur pour leurs

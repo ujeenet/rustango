@@ -43,7 +43,7 @@ pub(super) async fn create_role_cmd<W: Write + Send, DB: TenantDb>(
         .unwrap_or_default()
         .to_owned();
     let pool = tenant_pool_for_slug(pools, &slug).await?;
-    let id = permissions::create_role_pool(&name, &description, &pool).await?;
+    let id = permissions::create_role(&name, &description, &pool).await?;
     writeln!(w, "created role `{name}` (id={id}) on tenant `{slug}`")?;
     Ok(())
 }
@@ -148,13 +148,13 @@ async fn role_membership_cmd<W: Write + Send, DB: TenantDb>(
     let role_id = role_id_by_name(&role_name, &pool).await?;
 
     if assign {
-        permissions::assign_role_pool(user_id, role_id, &pool).await?;
+        permissions::assign_role(user_id, role_id, &pool).await?;
         writeln!(
             w,
             "assigned role `{role_name}` to `{username}` on tenant `{slug}`"
         )?;
     } else {
-        permissions::remove_role_pool(user_id, role_id, &pool).await?;
+        permissions::remove_role(user_id, role_id, &pool).await?;
         writeln!(
             w,
             "removed role `{role_name}` from `{username}` on tenant `{slug}`"
@@ -197,14 +197,14 @@ pub(super) async fn grant_perm_cmd<W: Write + Send, DB: TenantDb>(
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     if to_role {
         let role_id = role_id_by_name(&target, &pool).await?;
-        permissions::grant_role_perm_pool(role_id, &codename, &pool).await?;
+        permissions::grant_role_perm(role_id, &codename, &pool).await?;
         writeln!(
             w,
             "granted `{codename}` to role `{target}` on tenant `{slug}`"
         )?;
     } else {
         let user_id = user_id_by_username(&target, &pool).await?;
-        permissions::set_user_perm_pool(user_id, &codename, true, &pool).await?;
+        permissions::set_user_perm(user_id, &codename, true, &pool).await?;
         writeln!(
             w,
             "granted `{codename}` to user `{target}` on tenant `{slug}`"
@@ -223,14 +223,14 @@ pub(super) async fn revoke_perm_cmd<W: Write + Send, DB: TenantDb>(
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     if to_role {
         let role_id = role_id_by_name(&target, &pool).await?;
-        permissions::revoke_role_perm_pool(role_id, &codename, &pool).await?;
+        permissions::revoke_role_perm(role_id, &codename, &pool).await?;
         writeln!(
             w,
             "revoked `{codename}` from role `{target}` on tenant `{slug}`"
         )?;
     } else {
         let user_id = user_id_by_username(&target, &pool).await?;
-        permissions::set_user_perm_pool(user_id, &codename, false, &pool).await?;
+        permissions::set_user_perm(user_id, &codename, false, &pool).await?;
         writeln!(
             w,
             "denied `{codename}` for user `{target}` on tenant `{slug}`"
@@ -280,7 +280,7 @@ pub(super) async fn create_api_key_cmd<W: Write + Send, DB: TenantDb>(
     // The server's key, loaded only: a key made here would match no server.
     let (mac_key, source) = auth_backends::existing_api_key_secret()?;
     let pool = tenant_pool_for_slug(pools, &slug).await?;
-    auth_backends::ensure_api_keys_table_pool(&pool).await?;
+    auth_backends::ensure_api_keys_table(&pool).await?;
     let user_id = user_id_by_username(&username, &pool).await?;
     let token =
         auth_backends::create_api_key_signed(mac_key, user_id, &label, expires_at, &pool).await?;
@@ -368,10 +368,10 @@ pub(super) async fn seed_permissions_cmd<W: Write + Send, DB: TenantDb>(
 
 async fn seed_one<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Result<(), TenancyError> {
     let pool = pools.operator_pool_dyn(org).await?.0;
-    permissions::ensure_tables_pool(&pool).await?;
+    permissions::ensure_tables(&pool).await?;
     // The one path that recreates `rustango_api_keys` or its FK without minting a key (#1731).
-    auth_backends::ensure_api_keys_table_pool(&pool).await?;
-    permissions::auto_create_permissions_pool(&pool).await?;
+    auth_backends::ensure_api_keys_table(&pool).await?;
+    permissions::auto_create_permissions(&pool).await?;
     Ok(())
 }
 

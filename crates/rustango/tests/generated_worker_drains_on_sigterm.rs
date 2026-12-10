@@ -151,7 +151,7 @@ fn the_generated_worker_is_not_postgres_only() {
         "the worker template must not name PgPool — it would pin the generated \
          project to Postgres. Got:\n{body}"
     );
-    for needed in ["sql::Pool", "ensure_table_pool", "with_workers_pool"] {
+    for needed in ["sql::Pool", "ensure_table", "with_workers"] {
         assert!(
             body.contains(needed),
             "the worker template must use the tri-dialect `_pool` API (`{needed}` \

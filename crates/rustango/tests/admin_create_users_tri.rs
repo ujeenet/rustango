@@ -9,7 +9,7 @@ use rustango::auth::User;
 use rustango::core::{Column as _, Filter, Op, SelectQuery, WhereExpr};
 use rustango::orm::casts::{CastValue as _, EncryptedString};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
-use rustango::tenancy::auth::authenticate_user_pool;
+use rustango::tenancy::auth::authenticate_user;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -124,7 +124,7 @@ async fn create_user(pool: &Pool, name: &str, password: &str) -> (StatusCode, St
 }
 
 async fn logs_in(pool: &Pool, name: &str, password: &str) -> bool {
-    authenticate_user_pool(pool, name, password)
+    authenticate_user(pool, name, password)
         .await
         .unwrap()
         .is_some()
@@ -211,7 +211,7 @@ async fn a_login_upgrades_a_weak_hash(pool: &Pool) {
         .execute(pool)
         .await
         .unwrap();
-    let verified = authenticate_user_pool(pool, &name, "pw-weak-hash")
+    let verified = authenticate_user(pool, &name, "pw-weak-hash")
         .await
         .unwrap()
         .expect("right password");

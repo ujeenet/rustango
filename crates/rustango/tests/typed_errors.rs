@@ -159,7 +159,7 @@ async fn a_jti_store_outage_fails_closed() {
 #[tokio::test]
 async fn permission_errors_keep_their_type() {
     let pool = memory().await;
-    let err = rustango::auth::permissions::has_perm_pool(
+    let err = rustango::auth::permissions::has_perm(
         rustango::auth::permissions::UserId::new(1),
         "post.view",
         &pool,

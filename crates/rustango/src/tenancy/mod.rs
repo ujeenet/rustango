@@ -160,21 +160,20 @@ mod unresolved;
 pub mod used_jti;
 #[cfg(feature = "mcp")]
 pub use agents::{
-    add_skill_resource_pool, agent_auth_state_pool, agent_owner_is_active_pool,
-    agent_token_still_valid_pool, authenticate_agent_by_prefix_pool, authenticate_agent_pool,
-    create_agent_pool, create_skill_pool, create_user_key_pool, delete_user_keys_pool,
-    grant_skill_pool, list_agents_pool, list_skills_pool, list_user_keys_pool,
-    map_skill_to_permission_pool, resolve_agent_grants_pool, resolve_user_agent_grants_pool,
-    resources_for_skills_pool, revoke_skill_pool, revoke_user_key_pool, rotate_agent_secret_pool,
-    skills_by_codenames_pool, unmap_skill_from_permission_pool, Agent, AgentError, AgentGrant,
-    AgentSecret, AgentSkill, AgentSkillPermission, AgentSkillResource, AgentSkillTool,
+    add_skill_resource, agent_auth_state, agent_owner_is_active, agent_token_still_valid,
+    authenticate_agent, authenticate_agent_by_prefix, create_agent, create_skill, create_user_key,
+    delete_user_keys, grant_skill, list_agents, list_skills, list_user_keys,
+    map_skill_to_permission, resolve_agent_grants, resolve_user_agent_grants, resources_for_skills,
+    revoke_skill, revoke_user_key, rotate_agent_secret, skills_by_codenames,
+    unmap_skill_from_permission, Agent, AgentError, AgentGrant, AgentSecret, AgentSkill,
+    AgentSkillPermission, AgentSkillResource, AgentSkillTool,
 };
 pub use auth::{
-    authenticate_operator_pool, authenticate_user_pool, validate_tenant_user_schema, Operator,
+    authenticate_operator, authenticate_user, validate_tenant_user_schema, Operator,
     PasswordVerified, TenantUserModel, REQUIRED_USER_COLUMNS,
 };
 pub use auth_backends::{
-    create_api_key, ensure_api_keys_table_pool, set_api_key_secret, ApiKeyBackend, AuthBackend,
+    create_api_key, ensure_api_keys_table, set_api_key_secret, ApiKeyBackend, AuthBackend,
     AuthError, AuthUser, BoxedBackend, JwtBackend, ModelBackend,
 };
 pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};

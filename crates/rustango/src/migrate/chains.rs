@@ -1079,7 +1079,7 @@ mod tests {
                 pool.dialect().name()
             );
         }
-        let applied = runner::applied_set_pool_with_ledger(pool, runner::SYSTEM_LEDGER_TABLE)
+        let applied = runner::applied_set_with_ledger(pool, runner::SYSTEM_LEDGER_TABLE)
             .await
             .unwrap();
         assert!(!applied.contains("0001_cd_new"), "{applied:?}");
@@ -1209,7 +1209,7 @@ mod tests {
         let empty = json!({ "tables": [] });
         write(&dir, &mig("0001_a", None, empty.clone(), vec![]));
         write(&dir, &mig("0002_b", Some("0001_a"), empty, vec![]));
-        runner::migrate_pool(&pool, &dir).await.unwrap();
+        runner::migrate(&pool, &dir).await.unwrap();
 
         let chain = SystemChain::shipped(sys);
         let dirs = [dir.clone()];
@@ -1228,7 +1228,7 @@ mod tests {
         assert!(!runner::try_table_exists_here(&pool, "sc_sys")
             .await
             .unwrap());
-        let applied = runner::applied_set_pool(&pool).await.unwrap();
+        let applied = runner::applied_set(&pool).await.unwrap();
         assert!(applied.contains("0002_b"), "{applied:?}");
     }
 }

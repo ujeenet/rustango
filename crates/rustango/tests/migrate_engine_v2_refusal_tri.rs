@@ -750,59 +750,55 @@ async fn v1_refuses_v2_runner_apis(backend: Backend) {
         FOLDER,
         vec![
             (
-                "migrate_pool",
-                call(|c| {
-                    Box::pin(async move { err_string(m::migrate_pool(&c.pool, &c.dir).await) })
-                }),
+                "migrate",
+                call(|c| Box::pin(async move { err_string(m::migrate(&c.pool, &c.dir).await) })),
             ),
             (
-                "migrate_pool_with_ledger",
+                "migrate_with_ledger",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(m::migrate_pool_with_ledger(&c.pool, &c.dir, "ev2").await)
+                        err_string(m::migrate_with_ledger(&c.pool, &c.dir, "ev2").await)
                     })
                 }),
             ),
             (
-                "migrate_to_pool",
+                "migrate_to",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(m::migrate_to_pool(&c.pool, &c.dir, "0001_initial").await)
+                        err_string(m::migrate_to(&c.pool, &c.dir, "0001_initial").await)
                     })
                 }),
             ),
             (
-                "downgrade_pool",
+                "downgrade",
                 call(|c| {
-                    Box::pin(async move { err_string(m::downgrade_pool(&c.pool, &c.dir, 1).await) })
+                    Box::pin(async move { err_string(m::downgrade(&c.pool, &c.dir, 1).await) })
                 }),
             ),
             (
-                "unapply_pool",
+                "unapply",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(m::unapply_pool(&c.pool, &c.dir, "0001_initial").await)
+                        err_string(m::unapply(&c.pool, &c.dir, "0001_initial").await)
                     })
                 }),
             ),
             (
-                "unapply_force_pool",
+                "unapply_force",
                 call(|c| {
                     Box::pin(async move {
-                        err_string(m::unapply_force_pool(&c.pool, &c.dir, "0001_initial").await)
+                        err_string(m::unapply_force(&c.pool, &c.dir, "0001_initial").await)
                     })
                 }),
             ),
             (
-                "migrate_dry_run_pool",
+                "migrate_dry_run",
                 call(|c| {
-                    Box::pin(
-                        async move { err_string(m::migrate_dry_run_pool(&c.pool, &c.dir).await) },
-                    )
+                    Box::pin(async move { err_string(m::migrate_dry_run(&c.pool, &c.dir).await) })
                 }),
             ),
             (
-                "migrate_embedded_pool",
+                "migrate_embedded",
                 call(|c| {
                     Box::pin(async move {
                         let entries: Vec<(String, String)> = std::fs::read_dir(&c.dir)
@@ -817,7 +813,7 @@ async fn v1_refuses_v2_runner_apis(backend: Backend) {
                             .iter()
                             .map(|(a, b)| (a.as_str(), b.as_str()))
                             .collect();
-                        err_string(m::migrate_embedded_pool(&c.pool, &slice).await)
+                        err_string(m::migrate_embedded(&c.pool, &slice).await)
                     })
                 }),
             ),
@@ -925,29 +921,28 @@ async fn v1_migrate_refuses_switched_db(backend: Backend) {
 
     // Every v1 ledger write starts at the same check, custom ledgers included.
     exec(&pool, "CREATE TABLE ev2_custom_v2 (id VARCHAR(64))").await;
-    let err = rustango::migrate::migrate_pool_with_ledger(&pool, &dir, "ev2_custom")
+    let err = rustango::migrate::migrate_with_ledger(&pool, &dir, "ev2_custom")
         .await
         .expect_err("custom ledger");
     assert!(matches!(err, MigrateError::SwitchedToV2 { .. }), "{err}");
-    let err = rustango::migrate::ensure_ledger_pool(&pool)
+    let err = rustango::migrate::ensure_ledger(&pool)
         .await
-        .expect_err("ensure_ledger_pool");
+        .expect_err("ensure_ledger");
     assert!(matches!(err, MigrateError::SwitchedToV2 { .. }), "{err}");
-    let err = rustango::migrate::ensure_ledger_pool_with_ledger(&pool, "ev2_custom")
+    let err = rustango::migrate::ensure_ledger_with_ledger(&pool, "ev2_custom")
         .await
-        .expect_err("ensure_ledger_pool_with_ledger");
+        .expect_err("ensure_ledger_with_ledger");
     assert!(matches!(err, MigrateError::SwitchedToV2 { .. }), "{err}");
     // The system chain checks the project's v2 ledger (it has none of its own).
-    let err =
-        rustango::migrate::ensure_ledger_pool_with_ledger(&pool, "__rustango_system_migrations__")
-            .await
-            .expect_err("system ledger");
+    let err = rustango::migrate::ensure_ledger_with_ledger(&pool, "__rustango_system_migrations__")
+        .await
+        .expect_err("system ledger");
     assert!(
         err.to_string().contains("__rustango_migrations_v2"),
         "{err}"
     );
     // A ledger without a v2 twin still works.
-    rustango::migrate::ensure_ledger_pool_with_ledger(&pool, "ev2_other")
+    rustango::migrate::ensure_ledger_with_ledger(&pool, "ev2_other")
         .await
         .expect("unswitched ledger");
 }

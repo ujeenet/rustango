@@ -864,7 +864,7 @@ Pour des vérifications au-delà de ce qui est fourni, enregistrez votre propre 
 
 Quelques flux de bout en bout ont encore besoin d'être assemblés à partir des primitives ci-dessous :
 
-- **Réinitialisation de mot de passe + vérification d'email** — les helpers d'émission/vérification de jeton existent (`rustango::auth::flows::confirm_password_reset_pool`, plus les allers-retours de vérification d'email) et le pipeline d'email est fourni séparément, mais il n'y a pas de cycle unique préconstruit vue + email + validation câblé pour vous.
+- **Réinitialisation de mot de passe + vérification d'email** — les helpers d'émission/vérification de jeton existent (`rustango::auth::flows::confirm_password_reset`, plus les allers-retours de vérification d'email) et le pipeline d'email est fourni séparément, mais il n'y a pas de cycle unique préconstruit vue + email + validation câblé pour vous.
 - **Masquage PII du corps de requête / des en-têtes** dans `access_log` — le masquage de journal au niveau des champs existe (voir [Garder les secrets hors de vos journaux](#garder-les-secrets-hors-de-vos-journaux)), mais pas le nettoyage automatique du corps de requête ou des en-têtes.
 
 Déjà fournis (n'allez pas chercher un contournement) :

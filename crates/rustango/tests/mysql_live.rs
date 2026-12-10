@@ -28,7 +28,7 @@ use tokio::sync::Mutex;
 
 /// Suite-wide lock. Every test in this file resets the shared schema
 /// via `fresh_schema`; without serialization two tests racing on
-/// `apply_all_pool` (which is not `IF NOT EXISTS` for framework models
+/// `apply_all` (which is not `IF NOT EXISTS` for framework models
 /// like `rustango_content_types`) trip MySQL error 1050.
 fn live_lock() -> &'static Mutex<()> {
     use std::sync::OnceLock;
@@ -81,30 +81,26 @@ async fn fresh_schema(pool: &Pool) {
     use rustango::sql::raw_execute_pool;
     // FK checks off during cleanup so prior CI steps that left framework
     // tables with cross-references can't make a drop silently no-op and
-    // trip `Table … already exists` on the subsequent `apply_all_pool`.
+    // trip `Table … already exists` on the subsequent `apply_all`.
     let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 0", vec![], pool).await;
     // Drop every registered framework + test model in one pass — this
     // covers `rustango_content_types` and any other inventory-registered
     // table that the hand-rolled drop list used to miss.
-    rustango::migrate::drop_all_pool(pool)
-        .await
-        .expect("drop_all_pool");
-    // Runtime side-tables (not registered models, so `drop_all_pool`
+    rustango::migrate::drop_all(pool).await.expect("drop_all");
+    // Runtime side-tables (not registered models, so `drop_all`
     // doesn't touch them): the audit log + the migration ledger. The
     // ledger drop matters across test files — without it, a prior
-    // binary's bootstrap entries leak into `applied_set_pool` and trip
+    // binary's bootstrap entries leak into `applied_set` and trip
     // `migrate_pool_ledger_round_trips`'s "empty ledger" assertion.
     for tbl in ["rustango_audit_log", "__rustango_migrations__"] {
         let sql = format!("DROP TABLE IF EXISTS `{tbl}`");
         let _ = raw_execute_pool(&sql, vec![], pool).await;
     }
     let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 1", vec![], pool).await;
-    rustango::migrate::apply_all_pool(pool)
-        .await
-        .expect("apply_all_pool");
+    rustango::migrate::apply_all(pool).await.expect("apply_all");
     rustango::orm::audit::ensure_table(pool)
         .await
-        .expect("ensure_table_pool");
+        .expect("ensure_table");
 }
 
 #[tokio::test]
@@ -282,15 +278,15 @@ async fn migrate_pool_ledger_round_trips() {
     let _g = live_lock().lock().await;
     fresh_schema(&pool).await;
 
-    // ensure_ledger_pool is idempotent + creates the
+    // ensure_ledger is idempotent + creates the
     // __rustango_migrations__ table with the right column types
     // (DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)) on MySQL).
-    rustango::migrate::ensure_ledger_pool(&pool)
+    rustango::migrate::ensure_ledger(&pool)
         .await
-        .expect("ensure_ledger_pool");
-    let applied = rustango::migrate::applied_set_pool(&pool)
+        .expect("ensure_ledger");
+    let applied = rustango::migrate::applied_set(&pool)
         .await
-        .expect("applied_set_pool");
+        .expect("applied_set");
     assert!(applied.is_empty());
 }
 
@@ -362,7 +358,7 @@ async fn apply_all_pool_creates_unique_together() {
     pair().insert(&pool).await.expect("first row");
     assert!(
         pair().insert(&pool).await.is_err(),
-        "apply_all_pool left `unique_together` out"
+        "apply_all left `unique_together` out"
     );
 }
 

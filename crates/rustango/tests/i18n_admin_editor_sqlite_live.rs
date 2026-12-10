@@ -14,7 +14,7 @@
 use rustango::i18n::admin::{
     apply_deletes, apply_edits, editor_rows, export_json, pivot, render_editor,
 };
-use rustango::i18n::db::ensure_table_pool;
+use rustango::i18n::db::ensure_table;
 use rustango::sql::{sqlx, Pool};
 
 async fn pool() -> Pool {
@@ -24,7 +24,7 @@ async fn pool() -> Pool {
         .await
         .expect("sqlite");
     let pool: Pool = p.into();
-    ensure_table_pool(&pool).await.expect("ensure_table");
+    ensure_table(&pool).await.expect("ensure_table");
     pool
 }
 

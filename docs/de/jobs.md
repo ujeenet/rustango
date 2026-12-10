@@ -202,7 +202,7 @@ let id = queued.id();   // the new job, or the one already queued
   Er ist wieder frei, sobald sein Job fertig ist, im Dead-Letter landet oder
   abgebrochen wird.
 - Auf der Datenbank-Queue braucht ein Key die Spalte `unique_key`, die
-  `ensure_table_pool` hinzufügt; bis dahin wird ein eindeutiger Dispatch
+  `ensure_table` hinzufügt; bis dahin wird ein eindeutiger Dispatch
   abgelehnt.
 - In einem `atomic`-Block halten beide Queues den Key ab dem `enqueue`: Ein
   zweiter im Block gibt `Duplicate` zurück, und ein Rollback gibt ihn frei.
@@ -432,9 +432,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = rustango::config::Settings::load_from_env()?;
     let mailer = rustango::email::from_settings(&settings.mail)?;
     let pool = Pool::connect_from_env().await?; // DATABASE_URL
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    DatabaseJobQueue::ensure_table(&pool).await?;
 
-    let queue = Arc::new(DatabaseJobQueue::with_workers_pool(pool.clone(), 8));
+    let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 8));
     // Register the SAME job types the web process dispatches.
     queue
         .register_with(move |job: WelcomeEmail| {
@@ -469,7 +469,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Deploye es als eigenen Container/Service und skaliere auf **N Replicas** — sie
 ziehen alle sicher aus der geteilten Tabelle. Der Web-Prozess muss dann nur noch
 `dispatch`, muss aber jeden Job-Typ, den er sendet, `register`n (ohne `start()`), oder seine Queue mit `.allow_unregistered_dispatch()` bauen; ein nicht registrierter Dispatch wird abgelehnt. Kopple den Worker mit einem
-periodischen [`reclaim_stuck_jobs_pool`](#die-persistente-queue-produktion)-Sweep,
+periodischen [`reclaim_stuck_jobs`](#die-persistente-queue-produktion)-Sweep,
 um Jobs eines abgestürzten Workers zurückzuholen.
 
 Zwei verschiedene Queues auf einer Tabelle (etwa ein Mailer und ein Report-Runner
@@ -609,11 +609,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 // 1. Create the jobs table once at boot (idempotent, tri-dialect).
-DatabaseJobQueue::ensure_table_pool(&pool).await?;
+DatabaseJobQueue::ensure_table(&pool).await?;
 
 // 2. Build the queue over your pool + N workers, and start it.
 let queue = Arc::new(
-    DatabaseJobQueue::with_workers_pool(pool.clone(), 4)
+    DatabaseJobQueue::with_workers(pool.clone(), 4)
         .poll_interval(Duration::from_millis(50)),
 );
 queue.register::<WelcomeEmail>().await;
@@ -634,7 +634,7 @@ Schwelle freizugeben, damit ein anderer Worker den Job wieder aufnimmt:
 
 ```rust
 // e.g. from a scheduled task every few minutes:
-let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs_pool(&pool, Duration::from_secs(300)).await?;
+let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(300)).await?;
 ```
 
 Oder die Queue erledigt es: `.reclaim_stuck_after(Duration::from_secs(300))` am
@@ -645,7 +645,7 @@ Heartbeats angehoben.
 Ein laufender Job erneuert seine Sperre alle `heartbeat_interval` (Standard 10 s),
 halte die Schwelle also deutlich darüber. Sperrzeiten kommen von der Uhr der
 Datenbank, daher stimmen Hosts mit abweichenden Uhren überein.
-`reclaim_stuck_jobs_pool` kennt den Heartbeat nicht und hebt seine Schwelle
+`reclaim_stuck_jobs` kennt den Heartbeat nicht und hebt seine Schwelle
 daher nicht an; `Duration::ZERO` gibt jede Sperre frei.
 
 **Ein freigegebener, noch laufender Job kann auf zwei Workern gleichzeitig
@@ -659,7 +659,7 @@ ein Job, der seinen Worker abstürzen lässt, landet also im Dead-Letter, sobald
 `MAX_ATTEMPTS` Läufe verbraucht sind. Ein Job, der paniert, ist ein
 `Retryable`-Fehlschlag; der Worker läuft weiter.
 
-Sowohl der Dispatch-and-Run-Fluss als auch `reclaim_stuck_jobs_pool` werden per
+Sowohl der Dispatch-and-Run-Fluss als auch `reclaim_stuck_jobs` werden per
 Dogfooding gegen SQLite in `jobs_sqlite_live.rs` erprobt.
 
 ---
@@ -706,10 +706,10 @@ let orgs: Vec<Org> = Org::objects()
 let mut queues = Vec::new();
 for org in orgs {
     let pool = pools.scoped_pool_dyn(&org).await?;   // scoped for its lifetime
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    DatabaseJobQueue::ensure_table(&pool).await?;
 
     let queue = Arc::new(
-        DatabaseJobQueue::with_workers_pool(pool, 2)
+        DatabaseJobQueue::with_workers(pool, 2)
             .poll_interval(Duration::from_secs(1)),
     );
     queue.register::<WelcomeEmail>().await;
@@ -731,7 +731,7 @@ betrieblichen Gründen eine gemeinsame Queue brauchst, löse den Tenant-Pool als
 
 **Bekannte Grenzen.** Das Framework übernimmt den Fan-out nicht für dich: es
 gibt keinen Worker-Supervisor pro Tenant, kein `Job::run(&ctx)` mit
-angehängtem Tenant und keinen Tenant-bewussten `reclaim_stuck_jobs_pool`-Sweep
+angehängtem Tenant und keinen Tenant-bewussten `reclaim_stuck_jobs`-Sweep
 — du iterierst selbst über die Tenants, wie oben (`.reclaim_stuck_after(..)` an
 der Queue jedes Tenants fegt den Pool dieses Tenants). Tenants, die nach dem Boot
 provisioniert werden, bekommen bis zum Prozess-Neustart keine Worker.
@@ -740,7 +740,7 @@ Das ist eine bekannte Lücke.
 **Ambienter Kontext: nur Audit-Quelle und Zeitzone.** `InMemoryJobQueue`
 erfasst sie bei `dispatch`, der Scheduler bei `every()`, und beide setzen sie
 um den Lauf wieder ein. `PgJobQueue` speichert sie in `rustango_jobs.context`;
-`ensure_table_pool` fügt die Spalte einer älteren Tabelle hinzu. Ohne die Spalte
+`ensure_table` fügt die Spalte einer älteren Tabelle hinzu. Ohne die Spalte
 laufen Jobs als `AuditSource::System`. Keine Queue trägt eine Session oder einen
 Tenant.
 
@@ -833,9 +833,9 @@ nichts geloggt. Das ist eine bekannte Lücke.
 `register_with::<T, _, _>(handler)` · `shutdown()` · `pending_count()` (Jobs, die
 auf Aufnahme warten). `Job::run_with` bekommt einen `JobCtx` (`id`, `attempt`,
 `stopping`). Beide Queues haben `on_dead_letter` und `shutdown_grace`.
-`DatabaseJobQueue` ergänzt `ensure_table_pool`, `with_workers_pool`, `new_pool`,
+`DatabaseJobQueue` ergänzt `ensure_table`, `with_workers`, `new`,
 `poll_interval`, `heartbeat_interval`, `queue_name`, `reclaim_stuck_after` und
-`reclaim_stuck_jobs_pool`. `jobs::inmemory_from_settings(&settings.jobs)` baut eine
+`reclaim_stuck_jobs`. `jobs::inmemory_from_settings(&settings.jobs)` baut eine
 `InMemoryJobQueue` mit `[jobs] concurrency` Workern (Standard 4).
 
 ---

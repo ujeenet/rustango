@@ -52,7 +52,7 @@ pub(super) struct MessagesQuery {
 }
 
 fn registry_backend(state: &ConsoleState) -> BackendKind {
-    BackendKind::of_pool(&state.registry)
+    BackendKind::of(&state.registry)
 }
 
 /// A row for the templates: no password, only whether one is saved.

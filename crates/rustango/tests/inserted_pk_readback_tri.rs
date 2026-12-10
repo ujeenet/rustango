@@ -137,7 +137,7 @@ async fn model_form_returns_the_written_pk(pool: &Pool) {
         .prepare_save()
         .expect("valid");
     prep.set("slug", "rust");
-    let pk = prep.commit_pool(pool).await.expect("insert tag");
+    let pk = prep.commit(pool).await.expect("insert tag");
     assert_eq!(pk, SqlValue::String("rust".into()));
 
     let uuid = uuid::Uuid::parse_str(UUID_A).unwrap();
@@ -146,7 +146,7 @@ async fn model_form_returns_the_written_pk(pool: &Pool) {
         .prepare_save()
         .expect("valid");
     prep.set("id", uuid);
-    let pk = prep.commit_pool(pool).await.expect("insert token");
+    let pk = prep.commit(pool).await.expect("insert token");
     assert_eq!(pk, SqlValue::Uuid(uuid));
 }
 
@@ -219,7 +219,7 @@ async fn db_default_pk_is_read_or_refused_before_the_insert(pool: &Pool) {
     let form = ModelForm::new(Coupon::SCHEMA, HashMap::from([("name".into(), "F".into())]))
         .prepare_save()
         .expect("valid");
-    let committed = form.commit_pool(pool).await;
+    let committed = form.commit(pool).await;
     let rows = Coupon::objects().count(pool).await.expect("count");
     if pool.dialect().kind() == rustango::sql::DialectKind::Mysql {
         assert_eq!(loc, None, "MySQL cannot know the new PK");
@@ -293,7 +293,7 @@ async fn model_form_fills_a_v7_pk(pool: &Pool) {
     let form = ModelForm::new(V7Doc::SCHEMA, HashMap::from([("name".into(), "B".into())]))
         .prepare_save()
         .expect("valid");
-    match form.commit_pool(pool).await.expect("model form insert") {
+    match form.commit(pool).await.expect("model form insert") {
         SqlValue::Uuid(id) => assert_eq!(id.get_version_num(), 7, "{id}"),
         other => panic!("ModelForm pk: {other:?}"),
     }

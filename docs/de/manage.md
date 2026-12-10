@@ -1677,7 +1677,7 @@ mehr Replikas hält jeder Pod seine eigene Kopie:
 - **JWT-Widerruf.** Der Standard `InMemoryJtiStore` meldet anderen Replikas kein
   widerrufenes Token. Installieren Sie einen geteilten Store mit `with_jti_store`.
 - **i18n-Overrides.** Jeder Prozess hält eine eigene Kopie. Andere Replikas sehen
-  eine Änderung, nachdem sie `refresh_overrides_pool` aufrufen ([i18n](i18n.md)).
+  eine Änderung, nachdem sie `refresh_overrides` aufrufen ([i18n](i18n.md)).
 - **MCP.** Der Benachrichtigungsbus und die Abbruch-Registry leben in einem
   Prozess. Ein `list_changed`- oder Fortschritts-Frame erreicht nur SSE-Clients
   auf demselben Pod, und ein `notifications/cancelled`, das auf einem anderen Pod

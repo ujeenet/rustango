@@ -281,10 +281,10 @@ async fn create_runs_the_add_hooks(pool: &Pool) {
 /// else gets the new pk, and a create its `Location`.
 async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
     use rustango::api::viewset::ViewSetPerms;
-    use rustango::auth::permissions::set_user_perm_pool;
+    use rustango::auth::permissions::set_user_perm;
     let (uid, _) = seed(pool).await;
     for cn in ["vsf_hooked.add", "vsf_hooked.change"] {
-        set_user_perm_pool(
+        set_user_perm(
             rustango::auth::permissions::UserId::new(uid),
             cn,
             true,
@@ -353,7 +353,7 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
     let keys: Vec<_> = rows[0].as_object().expect("pk object").keys().collect();
     assert_eq!(keys, ["id"], "{body}");
 
-    set_user_perm_pool(
+    set_user_perm(
         rustango::auth::permissions::UserId::new(uid),
         "vsf_hooked.view",
         true,

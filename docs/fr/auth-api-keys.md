@@ -18,7 +18,7 @@ backend clé en main qui stocke les clés et authentifie les requêtes
 > `split_token`, `ApiKeyError`) — l'utilitaire autonome, derrière la
 > fonctionnalité `api_keys` (dans `batteries`, pas dans l'ensemble par défaut). Le backend avec stockage est
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
-> `ensure_api_keys_table_pool`, `set_api_key_secret`) — derrière la
+> `ensure_api_keys_table`, `set_api_key_secret`) — derrière la
 > fonctionnalité `tenancy`.
 >
 > **Version exécutable :** les extraits de l'utilitaire sont copiés depuis
@@ -113,9 +113,9 @@ branche sur la [chaîne de backends](auth-backends.md).
 Amorcez la table une fois (tri-dialecte, idempotent) :
 
 ```rust
-use rustango::tenancy::auth_backends::ensure_api_keys_table_pool;
+use rustango::tenancy::auth_backends::ensure_api_keys_table;
 
-ensure_api_keys_table_pool(&pool).await?;   // CREATE TABLE IF NOT EXISTS
+ensure_api_keys_table(&pool).await?;   // CREATE TABLE IF NOT EXISTS
 ```
 
 La ligne `ApiKey` stocke `user_id` (FK vers `rustango_users`), le `key_prefix`

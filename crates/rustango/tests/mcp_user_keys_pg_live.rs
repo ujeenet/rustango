@@ -1,17 +1,17 @@
 //! Postgres mirror of `mcp_user_keys_sqlite_live` — validates the user-owned
 //! key + permission-driven capability resolver against **real Postgres** (the
 //! `user_id` column, the `rustango_agent_skill_permissions` table, and the
-//! `resolve_user_agent_grants_pool` join all rendered by the tri-dialect
+//! `resolve_user_agent_grants` join all rendered by the tri-dialect
 //! engine). Reads `DATABASE_URL`; every test returns silently when unset, so
 //! `cargo test` stays green offline. CI's `--all-features` Postgres job runs it.
 
 #![cfg(all(feature = "postgres", feature = "mcp", feature = "testkit"))]
 
-use rustango::auth::permissions::set_user_perm_pool;
+use rustango::auth::permissions::set_user_perm;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::{
-    create_skill_pool, create_user_key_pool, list_user_keys_pool, map_skill_to_permission_pool,
-    resolve_user_agent_grants_pool, revoke_user_key_pool,
+    create_skill, create_user_key, list_user_keys, map_skill_to_permission,
+    resolve_user_agent_grants, revoke_user_key,
 };
 use tokio::sync::Mutex;
 
@@ -78,7 +78,7 @@ async fn user_key_capabilities_follow_permissions_on_pg() {
 
     // Owner holds the coaching permission; a mapped skill bundles the tool.
     let uid = make_user(&pool, "ukpg_alice").await;
-    set_user_perm_pool(
+    set_user_perm(
         rustango::auth::permissions::UserId::new(uid),
         "ukpg.coach",
         true,
@@ -86,45 +86,37 @@ async fn user_key_capabilities_follow_permissions_on_pg() {
     )
     .await
     .expect("perm");
-    create_skill_pool(&pool, "ukpg_coach", "Coach", "", "", &["coach_log".into()])
+    create_skill(&pool, "ukpg_coach", "Coach", "", "", &["coach_log".into()])
         .await
         .expect("skill");
-    map_skill_to_permission_pool(&pool, "ukpg_coach", "ukpg.coach")
+    map_skill_to_permission(&pool, "ukpg_coach", "ukpg.coach")
         .await
         .expect("map");
 
     // A personal key resolves its capabilities from the owner's permissions.
-    let issued = create_user_key_pool(&pool, uid, "laptop", &[])
+    let issued = create_user_key(&pool, uid, "laptop", &[])
         .await
         .expect("key");
     assert_eq!(issued.agent.user_id, Some(uid));
     let agent_id = issued.agent.id.get().copied().unwrap();
-    let (skills, tools) = resolve_user_agent_grants_pool(&pool, agent_id, uid)
+    let (skills, tools) = resolve_user_agent_grants(&pool, agent_id, uid)
         .await
         .expect("resolve");
     assert_eq!(skills, vec!["ukpg_coach"]);
     assert_eq!(tools, vec!["coach_log"]);
 
     // Owner-scoped list + revoke.
-    assert_eq!(
-        list_user_keys_pool(&pool, uid).await.expect("list").len(),
-        1
-    );
-    revoke_user_key_pool(&pool, uid, agent_id)
-        .await
-        .expect("revoke");
-    assert!(list_user_keys_pool(&pool, uid)
-        .await
-        .expect("list")
-        .is_empty());
+    assert_eq!(list_user_keys(&pool, uid).await.expect("list").len(), 1);
+    revoke_user_key(&pool, uid, agent_id).await.expect("revoke");
+    assert!(list_user_keys(&pool, uid).await.expect("list").is_empty());
 
     // Negative: no permission → no capabilities (fail-closed).
     let bob = make_user(&pool, "ukpg_bob").await;
-    let issued2 = create_user_key_pool(&pool, bob, "phone", &[])
+    let issued2 = create_user_key(&pool, bob, "phone", &[])
         .await
         .expect("key2");
     let aid2 = issued2.agent.id.get().copied().unwrap();
-    let (s2, t2) = resolve_user_agent_grants_pool(&pool, aid2, bob)
+    let (s2, t2) = resolve_user_agent_grants(&pool, aid2, bob)
         .await
         .expect("resolve2");
     assert!(s2.is_empty() && t2.is_empty());
@@ -138,7 +130,7 @@ async fn a_user_key_request_reads_each_row_once() {
         return;
     };
     let uid = make_user(&pool, "ukpg_carol").await;
-    set_user_perm_pool(
+    set_user_perm(
         rustango::auth::permissions::UserId::new(uid),
         "ukpg.count",
         true,
@@ -146,13 +138,13 @@ async fn a_user_key_request_reads_each_row_once() {
     )
     .await
     .expect("perm");
-    create_skill_pool(&pool, "ukpg_count", "Count", "", "", &["coach_log".into()])
+    create_skill(&pool, "ukpg_count", "Count", "", "", &["coach_log".into()])
         .await
         .expect("skill");
-    map_skill_to_permission_pool(&pool, "ukpg_count", "ukpg.count")
+    map_skill_to_permission(&pool, "ukpg_count", "ukpg.count")
         .await
         .expect("map");
-    let issued = create_user_key_pool(&pool, uid, "counted", &[])
+    let issued = create_user_key(&pool, uid, "counted", &[])
         .await
         .expect("key");
     // The first call runs the hash check and fills the raw-key cache.

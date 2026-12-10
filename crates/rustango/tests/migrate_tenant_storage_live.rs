@@ -745,7 +745,7 @@ async fn sqlx_exec(pool: &PgPool, sql: &str) {
 async fn private_registry(prefix: &str) -> (ScratchDb, PgPool) {
     let db = ScratchDb::create(&std::env::var("DATABASE_URL").unwrap(), prefix).await;
     let pool = PgPool::connect(db.url()).await.unwrap();
-    rustango::migrate::apply_all_pool(&pool.clone().into())
+    rustango::migrate::apply_all(&pool.clone().into())
         .await
         .unwrap();
     (db, pool)

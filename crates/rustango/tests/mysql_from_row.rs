@@ -162,27 +162,27 @@ fn ddl_create_table_pg_unchanged() {
 
 #[test]
 fn apply_all_pool_and_drop_all_pool_are_callable() {
-    // batch 11 — apply_all_pool / drop_all_pool take &Pool and
+    // batch 11 — apply_all / drop_all take &Pool and
     // dispatch through Dialect for both DDL emission and execution.
     // Compile-time probe — the functions are async and would dial
     // the connect_lazy URL only on first execute, so we don't
     // actually run them.
     fn _probe(pool: &rustango::sql::Pool) {
-        let _fut = rustango::migrate::apply_all_pool(pool);
-        let _fut = rustango::migrate::drop_all_pool(pool);
+        let _fut = rustango::migrate::apply_all(pool);
+        let _fut = rustango::migrate::drop_all(pool);
     }
 }
 
 #[test]
 fn ledger_pool_runner_surface_is_callable() {
-    // batch 12 — ensure_ledger_pool / applied_set_pool / migrate_pool
+    // batch 12 — ensure_ledger / applied_set / migrate
     // make the file-based ledger runner work against either backend.
     // Compile-time probe; live exec needs a database.
     use std::path::Path;
     fn _probe(pool: &rustango::sql::Pool, dir: &Path) {
-        let _fut = rustango::migrate::ensure_ledger_pool(pool);
-        let _fut = rustango::migrate::applied_set_pool(pool);
-        let _fut = rustango::migrate::migrate_pool(pool, dir);
+        let _fut = rustango::migrate::ensure_ledger(pool);
+        let _fut = rustango::migrate::applied_set(pool);
+        let _fut = rustango::migrate::migrate(pool, dir);
     }
 }
 
@@ -192,11 +192,11 @@ fn direction_aware_pool_runners_are_callable() {
     // migrate_dry_run all have _pool variants now.
     use std::path::Path;
     fn _probe(pool: &rustango::sql::Pool, dir: &Path) {
-        let _fut = rustango::migrate::migrate_to_pool(pool, dir, "0001_init");
-        let _fut = rustango::migrate::unapply_pool(pool, dir, "0001_init");
-        let _fut = rustango::migrate::unapply_force_pool(pool, dir, "0001_init");
-        let _fut = rustango::migrate::downgrade_pool(pool, dir, 1);
-        let _fut = rustango::migrate::migrate_dry_run_pool(pool, dir);
+        let _fut = rustango::migrate::migrate_to(pool, dir, "0001_init");
+        let _fut = rustango::migrate::unapply(pool, dir, "0001_init");
+        let _fut = rustango::migrate::unapply_force(pool, dir, "0001_init");
+        let _fut = rustango::migrate::downgrade(pool, dir, 1);
+        let _fut = rustango::migrate::migrate_dry_run(pool, dir);
     }
 }
 
@@ -439,7 +439,7 @@ fn migrate_embedded_pool_is_callable() {
     // batch 17 — single-binary distribution path on either backend.
     fn _probe(pool: &rustango::sql::Pool) {
         let entries: &[(&str, &str)] = &[];
-        let _fut = rustango::migrate::migrate_embedded_pool(pool, entries);
+        let _fut = rustango::migrate::migrate_embedded(pool, entries);
     }
 }
 

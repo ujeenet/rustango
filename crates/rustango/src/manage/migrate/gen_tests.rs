@@ -2042,9 +2042,7 @@ async fn dry_run_shows_the_converge_of_project_owned_tables() {
     .unwrap();
 
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
-    runner::migrate_pool(&pool, &dir)
-        .await
-        .expect("project chain");
+    runner::migrate(&pool, &dir).await.expect("project chain");
     let out = manage_out(&pool, &dir, &["migrate", "--dry-run"])
         .await
         .unwrap();

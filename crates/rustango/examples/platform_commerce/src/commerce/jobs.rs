@@ -381,7 +381,7 @@ pub fn log_dead_letter(tenant: Option<&str>, dl: &rustango::jobs::JobDeadLetter)
 /// **All four, in every process that calls `start()`.** A database-queue
 /// worker that picks up a row whose `NAME` is not registered here logs
 /// and returns *without unlocking the row*. The row is then stranded
-/// until a `reclaim_stuck_jobs_pool` sweep frees it — whereupon it is
+/// until a `reclaim_stuck_jobs` sweep frees it — whereupon it is
 /// picked up and stranded again — and it never appears in
 /// `pending_count()`. A web tier that only dispatches and a worker tier
 /// that only registers some types produces a queue that looks empty and

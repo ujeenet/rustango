@@ -234,16 +234,16 @@ let app = Router::new()
 Resolution: a **superuser** (active) passes everything; a **deactivated** user
 is denied even with grants; an explicit per-user override wins over role grants;
 otherwise any role the user holds that grants the codename passes. Grant with
-`set_user_perm_pool` / roles via `create_role_pool` + `assign_role_pool`, all in
+`set_user_perm` / roles via `create_role` + `assign_role`, all in
 `rustango::auth::permissions` (the permission tables are created by
-`ensure_tables_pool`). They take a typed `UserId` / `RoleId`, not an `i64`:
+`ensure_tables`). They take a typed `UserId` / `RoleId`, not an `i64`:
 
 ```rust
-use rustango::auth::permissions::{assign_role_pool, create_role_pool, set_user_perm_pool, RoleId, UserId};
+use rustango::auth::permissions::{assign_role, create_role, set_user_perm, RoleId, UserId};
 
-let editor: RoleId = create_role_pool("editor", "", &pool).await?;
-assign_role_pool(user.user_id()?, editor, &pool).await?;
-set_user_perm_pool(UserId::new(42), "post.add", true, &pool).await?;
+let editor: RoleId = create_role("editor", "", &pool).await?;
+assign_role(user.user_id()?, editor, &pool).await?;
+set_user_perm(UserId::new(42), "post.add", true, &pool).await?;
 ```
 
 `ViewSet` and the template views read the same user for their codename gates,

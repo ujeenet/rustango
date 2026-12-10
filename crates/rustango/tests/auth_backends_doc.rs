@@ -15,11 +15,11 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use rustango::auth::permissions::set_user_perm_pool;
+use rustango::auth::permissions::set_user_perm;
 use rustango::auth::principal::CurrentUser;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::auth_backends::{
-    create_api_key, ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, ModelBackend,
+    create_api_key, ensure_api_keys_table, ApiKeyBackend, AuthBackend, ModelBackend,
 };
 use rustango::tenancy::RouterAuthExt;
 use tower::ServiceExt;
@@ -82,14 +82,14 @@ async fn setup() -> (Pool, i64) {
     rustango::testkit::migrate_framework(&pool)
         .await
         .expect("ensure perm tables");
-    ensure_api_keys_table_pool(&pool)
+    ensure_api_keys_table(&pool)
         .await
         .expect("ensure api keys table");
 
     seed_user(&pool, "alice", "s3cret").await;
     seed_user(&pool, "bob", "bobpw").await;
     let alice_id = user_id(&pool, "alice").await;
-    set_user_perm_pool(
+    set_user_perm(
         rustango::auth::permissions::UserId::new(alice_id),
         "post.add",
         true,

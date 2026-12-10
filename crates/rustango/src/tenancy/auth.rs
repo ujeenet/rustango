@@ -15,8 +15,8 @@
 //!   `/operator` even with that flag.
 //!
 //! The hard wall is enforced by middleware: operator routes call
-//! [`authenticate_operator_pool`] against the registry; tenant routes
-//! call [`authenticate_user_pool`] against the resolved tenant's pool.
+//! [`authenticate_operator`] against the registry; tenant routes
+//! call [`authenticate_user`] against the resolved tenant's pool.
 //! An operator's `Authorization: Basic …` header sent to a tenant
 //! URL won't authenticate (the username doesn't exist in the
 //! tenant's `rustango_users`); a user's header sent to `/operator`
@@ -335,7 +335,7 @@ impl PasswordVerified<Operator> {
 ///
 /// # Errors
 /// A database error.
-pub async fn authenticate_operator_pool(
+pub async fn authenticate_operator(
     registry: &crate::sql::Pool,
     username: &str,
     password: &str,
@@ -392,7 +392,7 @@ pub(crate) async fn check_operator_password(
 ///   typically built via
 ///   [`super::TenantPools::scoped_pool_dyn`].
 ///
-/// Same return semantics as [`authenticate_operator_pool`]: `Ok(None)`
+/// Same return semantics as [`authenticate_operator`]: `Ok(None)`
 /// for unknown user, wrong password, or inactive row; `Ok(Some(_))`
 /// only on a successful match.
 ///
@@ -404,8 +404,8 @@ pub(crate) async fn check_operator_password(
 /// the built-in logins pass the registry and are not.
 ///
 /// # Errors
-/// As [`authenticate_operator_pool`].
-pub async fn authenticate_user_pool(
+/// As [`authenticate_operator`].
+pub async fn authenticate_user(
     pool: &crate::sql::Pool,
     identifier: &str,
     password: &str,

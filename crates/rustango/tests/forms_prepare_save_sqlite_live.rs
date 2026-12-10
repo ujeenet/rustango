@@ -1,6 +1,6 @@
 //! Issue #375 — `ModelForm::prepare_save()` returns a mutable
 //! `PreparedSave` the caller can adjust before
-//! `PreparedSave::commit_pool` actually runs the INSERT.
+//! `PreparedSave::commit` actually runs the INSERT.
 //!
 //! Validates the canonical use case: the form omits a column the
 //! DB requires (because it's derived from the session, not the
@@ -79,7 +79,7 @@ async fn prepare_save_then_set_session_field_then_commit_inserts_row() {
     prep.set("author_id", SqlValue::I64(42));
     assert!(prep.has("author_id"));
 
-    let pk = prep.commit_pool(&pool).await.expect("insert");
+    let pk = prep.commit(&pool).await.expect("insert");
     assert!(matches!(pk, SqlValue::I64(_)));
 
     // Round-trip — the row landed with the session-derived author_id.
@@ -109,7 +109,7 @@ async fn prepare_save_then_unset_drops_field_from_insert() {
     prep.unset("title");
     assert!(!prep.has("title"), "unset() should remove title");
 
-    let result = prep.commit_pool(&pool).await;
+    let result = prep.commit(&pool).await;
     assert!(
         result.is_err(),
         "commit without NOT NULL title should fail at the DB, got {result:?}"
@@ -141,7 +141,7 @@ async fn prepare_save_updates_existing_row_with_overridden_value() {
     assert!(!prep.is_insert(), "pk_value supplied → UPDATE");
     prep.set("author_id", SqlValue::I64(99));
 
-    let pk = prep.commit_pool(&pool).await.expect("update");
+    let pk = prep.commit(&pool).await.expect("update");
     assert_eq!(pk, SqlValue::I64(1));
 
     let (title, author): (String, i64) =

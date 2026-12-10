@@ -1,4 +1,4 @@
-//! `apply_all_pool` fails when a declared index cannot be built, on every
+//! `apply_all` fails when a declared index cannot be built, on every
 //! backend. Each model below holds an index one backend refuses:
 //! a partial index over a missing column (PG, SQLite; MySQL drops the
 //! condition) and a key over 3072 bytes in utf8mb4 (MySQL 1071).
@@ -34,16 +34,14 @@ pub struct WideKey {
     body: String,
 }
 
-/// Every registered table gone, so `apply_all_pool` starts clean.
+/// Every registered table gone, so `apply_all` starts clean.
 async fn setup(pool: &Pool) {
     use rustango::sql::raw_execute_pool;
     let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
     if mysql {
         let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 0", vec![], pool).await;
     }
-    rustango::migrate::drop_all_pool(pool)
-        .await
-        .expect("drop_all_pool");
+    rustango::migrate::drop_all(pool).await.expect("drop_all");
     if mysql {
         let _ = raw_execute_pool("SET FOREIGN_KEY_CHECKS = 1", vec![], pool).await;
     }
@@ -55,7 +53,7 @@ async fn an_index_that_cannot_be_built_fails_the_run(pool: &Pool) {
     } else {
         ("BadWhere", "aaidx_bad_where_idx")
     };
-    let err = rustango::migrate::apply_all_pool(pool)
+    let err = rustango::migrate::apply_all(pool)
         .await
         .expect_err("an index the backend refuses must fail the bootstrap");
     let msg = err.to_string();

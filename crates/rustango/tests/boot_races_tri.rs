@@ -205,21 +205,16 @@ async fn content_types_seed_survives_a_concurrent_run(backend: &Pool) {
 }
 
 async fn get_or_create_role_survives_concurrent_callers(backend: &Pool) {
-    use rustango::auth::permissions::{get_or_create_role_pool, Role};
+    use rustango::auth::permissions::{get_or_create_role, Role};
     let (pool, _guard) = private(backend).await;
     rustango::testkit::create_tables(&pool, &[Role::SCHEMA])
         .await
         .expect("roles table");
-    let ids = race(
-        "get_or_create_role_pool",
-        &pool,
-        &[],
-        |p, round| async move {
-            get_or_create_role_pool(&format!("pool{round}"), "", &p)
-                .await
-                .map_err(|e| e.to_string())
-        },
-    )
+    let ids = race("get_or_create_role", &pool, &[], |p, round| async move {
+        get_or_create_role(&format!("pool{round}"), "", &p)
+            .await
+            .map_err(|e| e.to_string())
+    })
     .await;
     for round in ids {
         assert!(
@@ -240,10 +235,10 @@ async fn pg_get_or_create_role_survives_concurrent_callers(backend: &Pool) {
         let Pool::Postgres(pg) = &pool else {
             unreachable!()
         };
-        let ids = race("get_or_create_role_pool", &pool, &[], |_, round| {
+        let ids = race("get_or_create_role", &pool, &[], |_, round| {
             let pg = pg.clone();
             async move {
-                rustango::auth::permissions::get_or_create_role_pool(
+                rustango::auth::permissions::get_or_create_role(
                     &format!("pg{round}"),
                     "",
                     &pg.clone().into(),

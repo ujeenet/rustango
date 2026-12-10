@@ -10,15 +10,15 @@
 //! Lookup order in [`crate::i18n::Translator::translate`] becomes:
 //!
 //! 1. DB override (this table, loaded into the in-memory override map
-//!    via [`refresh_overrides_pool`])
+//!    via [`refresh_overrides`])
 //! 2. File-loaded JSON catalog (read-only seed, unchanged)
 //! 3. Default-locale catalog (existing fallback chain)
 //!
 //! Files stay the source of truth for shipped defaults;
-//! [`seed_from_translator_pool`] copies them into the DB once
+//! [`seed_from_translator`] copies them into the DB once
 //! (`ON CONFLICT DO NOTHING`), and edits live as DB rows on top.
 //!
-//! The table is created by [`ensure_table_pool`] across all three
+//! The table is created by [`ensure_table`] across all three
 //! dialects (mirroring `audit` / `contenttypes`) rather than the
 //! migration graph, so it works for any app holding a [`Pool`] —
 //! tenancy or not. `migrate` creates it; tenancy apps keep it on the
@@ -32,7 +32,7 @@ use crate::Model;
 /// `(locale, key)` pair is unique — one editable value per key per
 /// locale.
 ///
-/// `managed = false`: created by [`ensure_table_pool`], not the
+/// `managed = false`: created by [`ensure_table`], not the
 /// migration graph. `migrate` runs it on the single database or the
 /// tenancy registry.
 ///
@@ -175,7 +175,7 @@ CREATE TABLE IF NOT EXISTS "rustango_translations" (
 /// Driver / SQL failures other than the duplicate-object errors that
 /// [`crate::sql::run_ddl_idempotent`] swallows. A refused collation upgrade
 /// only warns: the table keeps working, case-insensitively.
-pub async fn ensure_table_pool(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
     crate::sql::run_ddl_idempotent(&ddl(pool.dialect()), pool).await?;
     if refused(pool) {
         return Ok(());
@@ -196,7 +196,7 @@ inventory::submit! {
     crate::migrate::ensure::BootstrapTable {
         table: <Translation as crate::core::Model>::SCHEMA.table,
         holder: crate::migrate::ensure::BootstrapHolder::Shared,
-        ensure: |pool| Box::pin(ensure_table_pool(pool)),
+        ensure: |pool| Box::pin(ensure_table(pool)),
         ddl: |d| {
             Ok(ddl(d)
                 .split(';')
@@ -247,11 +247,11 @@ async fn case_sensitive_keys(pool: &Pool) -> Result<(), ExecError> {
     Ok(())
 }
 
-/// Every override row, for the admin list view / [`refresh_overrides_pool`].
+/// Every override row, for the admin list view / [`refresh_overrides`].
 ///
 /// # Errors
 /// As the ORM fetch path ([`ExecError`]).
-pub async fn all_pool(pool: &Pool) -> Result<Vec<Translation>, ExecError> {
+pub async fn all(pool: &Pool) -> Result<Vec<Translation>, ExecError> {
     use crate::sql::FetcherPool as _;
     // Oldest first: where spellings of one locale collide, the newest row wins.
     Translation::objects()
@@ -337,7 +337,7 @@ async fn delete_ids(pool: &Pool, ids: &[i64]) -> Result<u64, ExecError> {
 /// As the ORM upsert path ([`ExecError`]). A `key` over 200 chars or a
 /// `locale` over 16 fails validation with `MaxLengthExceeded` before
 /// any SQL runs; the seed and the editor skip those keys instead.
-pub async fn upsert_pool(
+pub async fn upsert(
     pool: &Pool,
     locale: &str,
     key: &str,
@@ -384,7 +384,7 @@ pub async fn upsert_pool(
 ///
 /// # Errors
 /// As the ORM bulk-insert path ([`ExecError`]).
-pub async fn seed_from_translator_pool(
+pub async fn seed_from_translator(
     pool: &Pool,
     translator: &Translator,
 ) -> Result<usize, ExecError> {
@@ -416,7 +416,7 @@ pub async fn seed_from_translator_pool(
 ///
 /// # Errors
 /// As the ORM delete path ([`ExecError`]).
-pub async fn delete_key_pool(pool: &Pool, key: &str) -> Result<u64, ExecError> {
+pub async fn delete_key(pool: &Pool, key: &str) -> Result<u64, ExecError> {
     use crate::core::Model as _; // brings `Translation::SCHEMA` into scope
     use crate::core::{DeleteQuery, Filter, Op, SqlValue, WhereExpr};
     crate::sql::delete_pool(
@@ -450,7 +450,7 @@ static LIVE_TRANSLATORS: std::sync::Mutex<Vec<std::sync::Weak<Translator>>> =
 
 /// Let the admin translations editor refresh `translator` after each save.
 /// Only this process is refreshed: other replicas still need their own
-/// [`refresh_overrides_pool`] (on a timer or a signal).
+/// [`refresh_overrides`] (on a timer or a signal).
 pub fn register_live_translator(translator: &std::sync::Arc<Translator>) {
     let mut live = LIVE_TRANSLATORS
         .lock()
@@ -459,7 +459,7 @@ pub fn register_live_translator(translator: &std::sync::Arc<Translator>) {
     live.push(std::sync::Arc::downgrade(translator));
 }
 
-/// [`refresh_overrides_pool`] for every [`register_live_translator`] one.
+/// [`refresh_overrides`] for every [`register_live_translator`] one.
 ///
 /// # Errors
 /// The first failed reload.
@@ -471,7 +471,7 @@ pub async fn refresh_live_translators(pool: &Pool) -> Result<(), ExecError> {
         .filter_map(std::sync::Weak::upgrade)
         .collect();
     for t in live {
-        refresh_overrides_pool(&t, pool).await?;
+        refresh_overrides(&t, pool).await?;
     }
     Ok(())
 }
@@ -482,11 +482,8 @@ pub async fn refresh_live_translators(pool: &Pool) -> Result<(), ExecError> {
 ///
 /// # Errors
 /// As the ORM fetch path ([`ExecError`]).
-pub async fn refresh_overrides_pool(
-    translator: &Translator,
-    pool: &Pool,
-) -> Result<usize, ExecError> {
-    let rows = all_pool(pool).await?;
+pub async fn refresh_overrides(translator: &Translator, pool: &Pool) -> Result<usize, ExecError> {
+    let rows = all(pool).await?;
     let n = rows.len();
     translator.load_overrides(rows.into_iter().map(|t| (t.locale, t.key, t.value)));
     Ok(n)

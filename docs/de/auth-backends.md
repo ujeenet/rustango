@@ -239,16 +239,16 @@ Auflösung: ein (aktiver) **Superuser** passiert alles; ein **deaktivierter**
 Benutzer wird selbst mit Erteilungen abgelehnt; eine explizite Überschreibung pro
 Benutzer gewinnt über Rollen-Erteilungen; andernfalls passiert jede Rolle, die
 der Benutzer hält und die den Codename erteilt. Erteilen Sie mit
-`set_user_perm_pool` / Rollen über `create_role_pool` + `assign_role_pool`, alle in
+`set_user_perm` / Rollen über `create_role` + `assign_role`, alle in
 `rustango::auth::permissions` (die Berechtigungstabellen werden von
-`ensure_tables_pool` erstellt). Sie nehmen eine typisierte `UserId` / `RoleId`, kein `i64`:
+`ensure_tables` erstellt). Sie nehmen eine typisierte `UserId` / `RoleId`, kein `i64`:
 
 ```rust
-use rustango::auth::permissions::{assign_role_pool, create_role_pool, set_user_perm_pool, RoleId, UserId};
+use rustango::auth::permissions::{assign_role, create_role, set_user_perm, RoleId, UserId};
 
-let editor: RoleId = create_role_pool("editor", "", &pool).await?;
-assign_role_pool(user.user_id()?, editor, &pool).await?;
-set_user_perm_pool(UserId::new(42), "post.add", true, &pool).await?;
+let editor: RoleId = create_role("editor", "", &pool).await?;
+assign_role(user.user_id()?, editor, &pool).await?;
+set_user_perm(UserId::new(42), "post.add", true, &pool).await?;
 ```
 
 `ViewSet` und die Template-Views lesen für ihre Codenamen-Prüfung denselben

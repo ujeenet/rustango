@@ -204,17 +204,17 @@ Tools (und Resources/einen Prompt) bündelt, und **gewähren** dann den Skill de
 Agenten in einem Tenant:
 
 ```rust
-use rustango::tenancy::{create_agent_pool, create_skill_pool, grant_skill_pool};
+use rustango::tenancy::{create_agent, create_skill, grant_skill};
 
 // 1. Provision an agent — returns a one-time `name`.`secret` credential.
-let issued = create_agent_pool(&pool, "calc-bot").await?;
+let issued = create_agent(&pool, "calc-bot").await?;
 
 // 2. A skill bundles tools (here, the `add` tool) + a prompt body.
-create_skill_pool(&pool, "calculator", "Calculator", "does arithmetic",
+create_skill(&pool, "calculator", "Calculator", "does arithmetic",
                   "You are a precise calculator.", &["add".into()]).await?;
 
 // 3. Grant it to the agent in tenant "acme".
-grant_skill_pool(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
+grant_skill(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
 
 Der Client tauscht sein Credential gegen ein **tenant-gepinntes, scoped JWT** an
@@ -269,26 +269,26 @@ sodass ein LLM *in seinem Namen* handelt, mit Capabilities, die dem bestehenden
 Zwei Teile verdrahten es:
 
 ```rust
-use rustango::tenancy::{create_user_key_pool, create_skill_pool, map_skill_to_permission_pool};
+use rustango::tenancy::{create_user_key, create_skill, map_skill_to_permission};
 
 // 1. Map a skill to a permission codename. Any user-owned key whose owner
 //    holds `mcp.coach` is then granted this skill's tools + prompt + resources.
-create_skill_pool(&pool, "coach", "Coach", "logs workouts",
+create_skill(&pool, "coach", "Coach", "logs workouts",
                   "You are the member's coach.", &["log_set".into()]).await?;
-map_skill_to_permission_pool(&pool, "coach", "mcp.coach").await?;
+map_skill_to_permission(&pool, "coach", "mcp.coach").await?;
 
 // 2. The member generates a key — a one-time `name`.`secret`, shown once.
 //    `&[]` = a FULL key: everything the owner is entitled to. Pass skill
 //    codenames to SCOPE the key to a single skill or a skillset instead —
 //    always bounded by the owner's entitlement (you can't exceed your perms):
-let issued = create_user_key_pool(&pool, user_id, "Alice's phone", &[]).await?;
-// scoped: create_user_key_pool(&pool, user_id, "coach bot", &["coach".into()]).await?;
+let issued = create_user_key(&pool, user_id, "Alice's phone", &[]).await?;
+// scoped: create_user_key(&pool, user_id, "coach bot", &["coach".into()]).await?;
 println!("copy once: {}", issued.token);
 ```
 
 Bei der Token-Ausstellung ruft der Server
-[`resolve_user_agent_grants_pool`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/agents.rs) auf —
-die effektiven Berechtigungen des Eigentümers (`user_permissions_pool`, d. h.
+[`resolve_user_agent_grants`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/agents.rs) auf —
+die effektiven Berechtigungen des Eigentümers (`user_permissions`, d. h.
 Rollen + direkte Gewährungen − Verweigerungen) wählen die gemappten Skills, deren
 Tools/Prompts/Resources in die `skills`/`tools` Claims des JWT eingeebnet werden.
 So sind `tools/list`, `tools/call`, `prompts/get` und `resources/read` **alle**
@@ -297,8 +297,8 @@ reist im `uid`-Claim des Tokens mit; ein Tool-Handler liest ihn als
 `ctx.agent.user_id`, um die Arbeit auf dieses Mitglied zu beschränken. Widerrufen
 Sie frische Capabilities, indem Sie die Berechtigungen des Nutzers ändern (sie
 werden bei der nächsten Anfrage neu aufgelöst); widerrufen Sie den Key selbst mit
-`revoke_user_key_pool(&pool, user_id, agent_id)`. Listen Sie die Keys eines
-Mitglieds mit `list_user_keys_pool(&pool, user_id)` auf.
+`revoke_user_key(&pool, user_id, agent_id)`. Listen Sie die Keys eines
+Mitglieds mit `list_user_keys(&pool, user_id)` auf.
 
 **Scope pro Key vs. Berechtigung pro Nutzer.** Skills erreichen einen Key entlang
 zweier Achsen: die **Berechtigung** des Eigentümers (Superuser → jeder Skill;
@@ -313,7 +313,7 @@ Skill, zu dem der Eigentümer nicht berechtigt ist, wird bei der Erstellung
 abgelehnt.
 
 Eigenständige Agenten sind unberührt — ein Maschinenagent (`user_id = None`)
-verwendet weiterhin nur seine expliziten `grant_skill_pool`-Gewährungen.
+verwendet weiterhin nur seine expliziten `grant_skill`-Gewährungen.
 
 ### Über die CLI (`manage`-Verben)
 

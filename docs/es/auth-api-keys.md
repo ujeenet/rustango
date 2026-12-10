@@ -17,7 +17,7 @@ las claves y autentica las peticiones `Authorization: Bearer`.
 > `split_token`, `ApiKeyError`) — el ayudante autónomo, tras la característica
 > `api_keys` (en `batteries`, no en el conjunto por defecto). El backend con almacenamiento es
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
-> `ensure_api_keys_table_pool`, `set_api_key_secret`) — tras la característica
+> `ensure_api_keys_table`, `set_api_key_secret`) — tras la característica
 > `tenancy`.
 >
 > **Versión ejecutable:** los fragmentos del ayudante están copiados de
@@ -109,9 +109,9 @@ la [cadena de backends](auth-backends.md).
 Inicializa la tabla una vez (tri-dialecto, idempotente):
 
 ```rust
-use rustango::tenancy::auth_backends::ensure_api_keys_table_pool;
+use rustango::tenancy::auth_backends::ensure_api_keys_table;
 
-ensure_api_keys_table_pool(&pool).await?;   // CREATE TABLE IF NOT EXISTS
+ensure_api_keys_table(&pool).await?;   // CREATE TABLE IF NOT EXISTS
 ```
 
 La fila `ApiKey` almacena `user_id` (FK a `rustango_users`), el `key_prefix` de

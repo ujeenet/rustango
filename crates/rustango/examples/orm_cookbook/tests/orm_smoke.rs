@@ -21,10 +21,10 @@ fn url() -> String {
 /// Recreate the model tables and seed a handful of posts.
 async fn setup() -> Pool {
     let pool = Pool::connect(&url()).await.expect("connect");
-    rustango::migrate::drop_all_pool(&pool)
+    rustango::migrate::drop_all(&pool)
         .await
         .expect("drop tables");
-    rustango::migrate::apply_all_pool(&pool)
+    rustango::migrate::apply_all(&pool)
         .await
         .expect("apply_all (create tables)");
 

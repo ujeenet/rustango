@@ -194,6 +194,25 @@ where
     fetch_with_prefetch_related_filtered(parent_qs, relation, child_qs, pool).await
 }
 
+/// [`fetch_with_prefetch_related`] on a [`ReusableExecutor`]: an open
+/// `&mut PoolTx` or a held `&mut PoolConn` runs every statement.
+///
+/// # Errors
+/// As [`fetch_with_prefetch_related`].
+pub async fn fetch_with_prefetch_related_on<P, C, E>(
+    parent_qs: crate::query::QuerySet<P>,
+    relation: &str,
+    exec: E,
+) -> Result<Vec<(P, Vec<C>)>, ExecError>
+where
+    E: ReusableExecutor,
+    P: Model + DecodeModel + HasPkValue,
+    C: Model + DecodeModel + HasPkValue,
+{
+    let child_qs = crate::query::QuerySet::<C>::new();
+    related_filtered_on(parent_qs, relation, child_qs, exec).await
+}
+
 /// [`fetch_with_prefetch_related`] with a filtered, ordered child queryset.
 /// A limit on `child_qs` is global, not per parent.
 ///

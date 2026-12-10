@@ -79,8 +79,6 @@
 //!
 //! // Tables come from the framework's system migrations.
 //!
-//! // `new_pool` works on all three backends; `MediaManager::new` is
-//! // Postgres-only and takes a `PgPool`.
 //! let manager = MediaManager::new(pool.clone(), registry);
 //! let app = axum::Router::new()
 //!     .nest("/media", media_router_with(manager, MyAuthorizer));
@@ -667,7 +665,7 @@ impl MediaAuthorizer for MediaPerms {
             return MediaDecision::Forbidden;
         }
         for cn in codenames {
-            match crate::auth::permissions::has_perm_pool(
+            match crate::auth::permissions::has_perm(
                 crate::auth::permissions::UserId::new(auth.id),
                 cn,
                 &self.pool,

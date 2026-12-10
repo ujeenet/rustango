@@ -1813,7 +1813,7 @@ impl Cli {
         // Non-tenancy single-tenant `runserver` on non-PG.
         // Opens a `Pool` enum via Pool::connect (dispatches on URL
         // scheme: sqlite:// → SqlitePool, mysql:// → MySqlPool). Runs
-        // migrations through migrate_pool (tri-dialect).
+        // migrations through migrate (tri-dialect).
         #[cfg(not(feature = "postgres"))]
         {
             let url = crate::env::database_url_or_advice()?;

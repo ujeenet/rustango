@@ -2,12 +2,12 @@
 //! codename and label — alongside the
 //! auto-generated CRUD codenames. rustango spells the attribute as
 //! `#[rustango(extra_permissions = "codename:label, codename:label")]`
-//! and `auto_create_permissions_pool` seeds the
+//! and `auto_create_permissions` seeds the
 //! `rustango_permissions` table with one row per pair.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
-use rustango::auth::permissions::auto_create_permissions_pool;
+use rustango::auth::permissions::auto_create_permissions;
 use rustango::sql::{sqlx, Pool};
 use rustango::Model;
 
@@ -57,7 +57,7 @@ fn schema_carries_extra_permission_tuples() {
 async fn auto_create_permissions_seeds_extra_codenames() {
     let pool = fresh_pool().await;
     rustango::testkit::migrate_framework(&pool).await.unwrap();
-    auto_create_permissions_pool(&pool).await.unwrap();
+    auto_create_permissions(&pool).await.unwrap();
 
     // Verify the extra codenames landed under the model's table.
     let sq = pool.as_sqlite().expect("sqlite pool");
@@ -85,10 +85,10 @@ async fn auto_create_permissions_seeds_extra_codenames() {
 async fn idempotent_re_seed_doesnt_duplicate_extras() {
     let pool = fresh_pool().await;
     rustango::testkit::migrate_framework(&pool).await.unwrap();
-    auto_create_permissions_pool(&pool).await.unwrap();
+    auto_create_permissions(&pool).await.unwrap();
     // Second call should be a no-op via the existing ON CONFLICT DO NOTHING
     // tail in the INSERT — both extras + CRUD codenames stay at one row each.
-    auto_create_permissions_pool(&pool).await.unwrap();
+    auto_create_permissions(&pool).await.unwrap();
     let sq = pool.as_sqlite().expect("sqlite pool");
     let count: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM rustango_permissions WHERE table_name = 'xperms_post'",
@@ -103,7 +103,7 @@ async fn idempotent_re_seed_doesnt_duplicate_extras() {
 async fn plain_model_seeds_only_crud_codenames() {
     let pool = fresh_pool().await;
     rustango::testkit::migrate_framework(&pool).await.unwrap();
-    auto_create_permissions_pool(&pool).await.unwrap();
+    auto_create_permissions(&pool).await.unwrap();
     let sq = pool.as_sqlite().expect("sqlite pool");
     let count: (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM rustango_permissions WHERE table_name = 'xperms_plain'",

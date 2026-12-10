@@ -14,9 +14,9 @@
 #![cfg(all(feature = "mysql", feature = "tenancy"))]
 
 use rustango::auth::permissions::{
-    assign_role_pool, clear_user_perm_pool, create_role_pool, get_or_create_role_pool,
-    grant_role_perm_pool, has_all_perms_pool, has_any_perm_pool, has_perm_pool, remove_role_pool,
-    revoke_role_perm_pool, set_user_perm_pool, user_permissions_pool, user_roles_pool, UserId,
+    assign_role, clear_user_perm, create_role, get_or_create_role, grant_role_perm, has_all_perms,
+    has_any_perm, has_perm, remove_role, revoke_role_perm, set_user_perm, user_permissions,
+    user_roles, UserId,
 };
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
@@ -80,13 +80,13 @@ async fn mysql_pool_or_skip() -> Option<Pool> {
         .expect("re-enable FK checks");
     let pool = Pool::Mysql(p);
     // rustango_users from `User::SCHEMA` (no hand-written DDL to drift);
-    // roles + permissions + join tables come from `ensure_tables_pool`.
+    // roles + permissions + join tables come from `ensure_tables`.
     rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create rustango_users");
     rustango::testkit::migrate_framework(&pool)
         .await
-        .expect("ensure_tables_pool");
+        .expect("ensure_tables");
     Some(pool)
 }
 
@@ -117,26 +117,24 @@ async fn role_grant_flows_to_has_perm_pool_on_mysql() {
         return;
     };
     let uid = make_user(&pool, "bob_editor").await;
-    let role_id = create_role_pool("editor", "Edits posts", &pool)
+    let role_id = create_role("editor", "Edits posts", &pool)
         .await
-        .expect("create_role_pool");
-    grant_role_perm_pool(role_id, "perm_mysql_blog_post.change", &pool)
+        .expect("create_role");
+    grant_role_perm(role_id, "perm_mysql_blog_post.change", &pool)
         .await
-        .expect("grant_role_perm_pool");
-    assign_role_pool(uid, role_id, &pool)
+        .expect("grant_role_perm");
+    assign_role(uid, role_id, &pool).await.expect("assign_role");
+    let ok = has_perm(uid, "perm_mysql_blog_post.change", &pool)
         .await
-        .expect("assign_role_pool");
-    let ok = has_perm_pool(uid, "perm_mysql_blog_post.change", &pool)
-        .await
-        .expect("has_perm_pool");
+        .expect("has_perm");
     assert!(ok, "user with editor role should have post.change on MySQL");
 
-    revoke_role_perm_pool(role_id, "perm_mysql_blog_post.change", &pool)
+    revoke_role_perm(role_id, "perm_mysql_blog_post.change", &pool)
         .await
-        .expect("revoke_role_perm_pool");
-    let ok = has_perm_pool(uid, "perm_mysql_blog_post.change", &pool)
+        .expect("revoke_role_perm");
+    let ok = has_perm(uid, "perm_mysql_blog_post.change", &pool)
         .await
-        .expect("has_perm_pool after revoke");
+        .expect("has_perm after revoke");
     assert!(!ok, "after revoke the user should lose the perm");
 }
 
@@ -148,27 +146,23 @@ async fn has_any_perm_and_has_all_perms_work_on_mysql() {
         return;
     };
     let uid = make_user(&pool, "dave_admin").await;
-    let role_id = create_role_pool("admin", "", &pool)
-        .await
-        .expect("create_role_pool");
+    let role_id = create_role("admin", "", &pool).await.expect("create_role");
     for action in ["add", "change", "delete", "view"] {
         let codename = format!("perm_mysql_blog_post.{action}");
-        grant_role_perm_pool(role_id, &codename, &pool)
+        grant_role_perm(role_id, &codename, &pool)
             .await
-            .expect("grant_role_perm_pool");
+            .expect("grant_role_perm");
     }
-    assign_role_pool(uid, role_id, &pool)
-        .await
-        .expect("assign_role_pool");
-    let any = has_any_perm_pool(
+    assign_role(uid, role_id, &pool).await.expect("assign_role");
+    let any = has_any_perm(
         uid,
         &["perm_mysql_blog_post.missing", "perm_mysql_blog_post.view"],
         &pool,
     )
     .await
-    .expect("has_any_perm_pool");
+    .expect("has_any_perm");
     assert!(any);
-    let all = has_all_perms_pool(
+    let all = has_all_perms(
         uid,
         &[
             "perm_mysql_blog_post.add",
@@ -178,7 +172,7 @@ async fn has_any_perm_and_has_all_perms_work_on_mysql() {
         &pool,
     )
     .await
-    .expect("has_all_perms_pool");
+    .expect("has_all_perms");
     assert!(all, "admin role should grant all four CRUD codenames");
 }
 
@@ -191,26 +185,26 @@ async fn user_perm_overrides_and_clear_work_via_pool_on_mysql() {
         return;
     };
     let uid = make_user(&pool, "eve_override").await;
-    set_user_perm_pool(uid, "perm_mysql_blog_post.publish", true, &pool)
+    set_user_perm(uid, "perm_mysql_blog_post.publish", true, &pool)
         .await
-        .expect("set_user_perm_pool grant");
-    let ok = has_perm_pool(uid, "perm_mysql_blog_post.publish", &pool)
+        .expect("set_user_perm grant");
+    let ok = has_perm(uid, "perm_mysql_blog_post.publish", &pool)
         .await
         .expect("has after grant");
     assert!(ok);
 
-    set_user_perm_pool(uid, "perm_mysql_blog_post.publish", false, &pool)
+    set_user_perm(uid, "perm_mysql_blog_post.publish", false, &pool)
         .await
-        .expect("set_user_perm_pool deny");
-    let denied = has_perm_pool(uid, "perm_mysql_blog_post.publish", &pool)
+        .expect("set_user_perm deny");
+    let denied = has_perm(uid, "perm_mysql_blog_post.publish", &pool)
         .await
         .expect("has after deny");
     assert!(!denied);
 
-    clear_user_perm_pool(uid, "perm_mysql_blog_post.publish", &pool)
+    clear_user_perm(uid, "perm_mysql_blog_post.publish", &pool)
         .await
-        .expect("clear_user_perm_pool");
-    let gone = has_perm_pool(uid, "perm_mysql_blog_post.publish", &pool)
+        .expect("clear_user_perm");
+    let gone = has_perm(uid, "perm_mysql_blog_post.publish", &pool)
         .await
         .expect("has after clear");
     assert!(!gone);
@@ -224,23 +218,23 @@ async fn user_roles_pool_and_user_permissions_pool_on_mysql() {
         return;
     };
     let uid = make_user(&pool, "frank_multi").await;
-    let r1 = create_role_pool("role_a", "", &pool).await.expect("a");
-    let r2 = create_role_pool("role_b", "", &pool).await.expect("b");
-    assign_role_pool(uid, r1, &pool).await.expect("assign a");
-    assign_role_pool(uid, r2, &pool).await.expect("assign b");
+    let r1 = create_role("role_a", "", &pool).await.expect("a");
+    let r2 = create_role("role_b", "", &pool).await.expect("b");
+    assign_role(uid, r1, &pool).await.expect("assign a");
+    assign_role(uid, r2, &pool).await.expect("assign b");
 
-    let roles = user_roles_pool(uid, &pool).await.expect("user_roles_pool");
+    let roles = user_roles(uid, &pool).await.expect("user_roles");
     assert_eq!(roles.len(), 2);
 
-    grant_role_perm_pool(r1, "perm_mysql_blog_post.view", &pool)
+    grant_role_perm(r1, "perm_mysql_blog_post.view", &pool)
         .await
         .expect("grant via role");
-    set_user_perm_pool(uid, "perm_mysql_blog_post.export", true, &pool)
+    set_user_perm(uid, "perm_mysql_blog_post.export", true, &pool)
         .await
         .expect("direct grant");
-    let mut perms = user_permissions_pool(uid, &pool)
+    let mut perms = user_permissions(uid, &pool)
         .await
-        .expect("user_permissions_pool");
+        .expect("user_permissions");
     perms.sort();
     assert_eq!(
         perms,
@@ -250,8 +244,8 @@ async fn user_roles_pool_and_user_permissions_pool_on_mysql() {
         ]
     );
 
-    remove_role_pool(uid, r1, &pool).await.expect("remove a");
-    let after = user_roles_pool(uid, &pool).await.expect("after remove");
+    remove_role(uid, r1, &pool).await.expect("remove a");
+    let after = user_roles(uid, &pool).await.expect("after remove");
     assert_eq!(after.len(), 1);
 }
 
@@ -262,10 +256,10 @@ async fn get_or_create_role_pool_is_idempotent_on_mysql() {
         eprintln!("MYSQL_TEST_URL unset — skipping");
         return;
     };
-    let id1 = get_or_create_role_pool("auditor", "Read-only", &pool)
+    let id1 = get_or_create_role("auditor", "Read-only", &pool)
         .await
         .expect("first");
-    let id2 = get_or_create_role_pool("auditor", "different desc", &pool)
+    let id2 = get_or_create_role("auditor", "different desc", &pool)
         .await
         .expect("second");
     assert_eq!(id1, id2, "second call should return existing role id");
@@ -279,15 +273,15 @@ async fn typed_facade_for_model_pool_routes_through_codename_on_mysql() {
         return;
     };
     let uid = make_user(&pool, "henry_typed").await;
-    let role_id = create_role_pool("typed", "", &pool).await.expect("role");
+    let role_id = create_role("typed", "", &pool).await.expect("role");
     let codename = rustango::auth::permissions::codename_for::<Post>("change");
     assert_eq!(codename, "perm_mysql_blog_post.change");
-    grant_role_perm_pool(role_id, &codename, &pool)
+    grant_role_perm(role_id, &codename, &pool)
         .await
         .expect("grant");
-    assign_role_pool(uid, role_id, &pool).await.expect("assign");
-    let ok = rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "change", &pool)
+    assign_role(uid, role_id, &pool).await.expect("assign");
+    let ok = rustango::auth::permissions::has_perm_for_model::<Post>(uid, "change", &pool)
         .await
-        .expect("has_perm_for_model_pool");
+        .expect("has_perm_for_model");
     assert!(ok);
 }

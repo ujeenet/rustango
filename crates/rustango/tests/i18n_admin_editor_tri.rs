@@ -8,7 +8,7 @@
 ))]
 
 use rustango::i18n::admin::{apply_edits, apply_form, editor_rows};
-use rustango::i18n::db::ensure_table_pool;
+use rustango::i18n::db::ensure_table;
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
 
@@ -18,7 +18,7 @@ const PIN: &str = "i18n_editor_pin";
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, PIN).await;
     rustango::testkit::matrix::drop_table(pool, "rustango_translations").await;
-    ensure_table_pool(pool).await.expect("ensure_table");
+    ensure_table(pool).await.expect("ensure_table");
 }
 
 fn edit(locale: &str, key: &str, value: &str) -> (String, String, String) {
@@ -75,13 +75,13 @@ async fn stale_blank_keeps_an_override_filled_meanwhile(pool: &Pool) {
 
 /// Keys differing only in case or accents are two overrides, as on PG/SQLite.
 async fn keys_compare_case_sensitively(pool: &Pool) {
-    use rustango::i18n::db::{all_pool, upsert_pool};
+    use rustango::i18n::db::{all, upsert};
     for key in ["Key", "key", "kéy"] {
-        upsert_pool(pool, "en", key, key, "alice")
+        upsert(pool, "en", key, key, "alice")
             .await
             .unwrap_or_else(|e| panic!("{key}: {e}"));
     }
-    let mut keys: Vec<String> = all_pool(pool)
+    let mut keys: Vec<String> = all(pool)
         .await
         .expect("rows")
         .into_iter()
@@ -101,7 +101,7 @@ async fn an_older_case_insensitive_table_is_upgraded(pool: &Pool) {
     rustango::sql::raw_execute_pool(old, Vec::new(), pool)
         .await
         .expect("old collation");
-    ensure_table_pool(pool).await.expect("upgrade");
+    ensure_table(pool).await.expect("upgrade");
     keys_compare_case_sensitively(pool).await;
 }
 
@@ -146,7 +146,7 @@ async fn a_refused_upgrade_only_warns(pool: &Pool) {
     let url = format!("{scheme}://rg_noalter:noalter@{host}");
     let limited = Pool::connect(&url).await.expect("limited pool");
 
-    ensure_table_pool(&limited)
+    ensure_table(&limited)
         .await
         .expect("refused ALTER only warns");
     assert!(key_collation(pool).await.ends_with("_ci"));
@@ -154,11 +154,11 @@ async fn a_refused_upgrade_only_warns(pool: &Pool) {
     // A table-level grant applies at once; the refused pool still skips.
     let grant = format!("GRANT ALTER ON `{db}`.`rustango_translations` TO 'rg_noalter'@'%'");
     exec(&grant, Vec::new(), pool).await.expect("grant alter");
-    ensure_table_pool(&limited).await.expect("second ensure");
+    ensure_table(&limited).await.expect("second ensure");
     assert!(key_collation(pool).await.ends_with("_ci"), "retried");
 
     let fresh = Pool::connect(&url).await.expect("fresh pool");
-    ensure_table_pool(&fresh).await.expect("fresh ensure");
+    ensure_table(&fresh).await.expect("fresh ensure");
     assert!(key_collation(pool).await.ends_with("_cs"));
     exec("DROP USER 'rg_noalter'@'%'", Vec::new(), pool)
         .await
@@ -168,7 +168,7 @@ async fn a_refused_upgrade_only_warns(pool: &Pool) {
 /// A catalog key longer than the column is skipped: the rest still seed,
 /// and an editor save with it writes its other rows.
 async fn a_long_key_does_not_fail_the_rest(pool: &Pool) {
-    use rustango::i18n::db::{all_pool, seed_from_translator_pool};
+    use rustango::i18n::db::{all, seed_from_translator};
     use rustango::i18n::{Locale, Translator};
     let long = "x".repeat(366);
     let t = Translator::new(Locale::new("en"));
@@ -177,8 +177,8 @@ async fn a_long_key_does_not_fail_the_rest(pool: &Pool) {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
     t.insert_locale(Locale::new("fr"), catalog);
-    seed_from_translator_pool(pool, &t).await.expect("seed");
-    let keys: Vec<String> = all_pool(pool)
+    seed_from_translator(pool, &t).await.expect("seed");
+    let keys: Vec<String> = all(pool)
         .await
         .expect("rows")
         .into_iter()
@@ -228,11 +228,11 @@ async fn a_cleared_cell_entered_again_is_kept(pool: &Pool) {
 
 /// A database error part-way rolls back the writes before it.
 async fn a_database_error_rolls_the_save_back(pool: &Pool) {
-    use rustango::i18n::db::all_pool;
+    use rustango::i18n::db::all;
     use rustango::sql::raw_execute_pool as exec;
     let seed = [edit("en", "greet", "Hello"), edit("fr", "greet", "Salut")];
     apply_edits(pool, &seed, "alice").await.expect("seed");
-    let fr = all_pool(pool)
+    let fr = all(pool)
         .await
         .expect("rows")
         .into_iter()
@@ -260,7 +260,7 @@ async fn a_database_error_rolls_the_save_back(pool: &Pool) {
 /// `pt-BR` and `pt-br` are one locale: one editor column, the newest row wins,
 /// an edit or a delete reaches every spelling.
 async fn locale_spellings_are_one_locale(pool: &Pool) {
-    use rustango::i18n::db::{all_pool, delete_override, Translation};
+    use rustango::i18n::db::{all, delete_override, Translation};
     use rustango::i18n::{Locale, Translator};
     use rustango::sql::Auto;
     // A seeded file row, then an operator's `pt-BR` row added in the admin form.
@@ -285,7 +285,7 @@ async fn locale_spellings_are_one_locale(pool: &Pool) {
         "one column, the newest row"
     );
     let t = Translator::new(Locale::new("en"));
-    rustango::i18n::db::refresh_overrides_pool(&t, pool)
+    rustango::i18n::db::refresh_overrides(&t, pool)
         .await
         .expect("refresh");
     assert_eq!(t.gettext("pt-BR", "greet"), "Olá");
@@ -293,7 +293,7 @@ async fn locale_spellings_are_one_locale(pool: &Pool) {
     apply_edits(pool, &[edit("pt-br", "greet", "Tchau")], "bob")
         .await
         .expect("edit");
-    let rows = all_pool(pool).await.expect("rows");
+    let rows = all(pool).await.expect("rows");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(
         (rows[0].locale.as_str(), rows[0].value.as_str()),
@@ -306,7 +306,7 @@ async fn locale_spellings_are_one_locale(pool: &Pool) {
     delete_override(pool, "pt-br", "greet")
         .await
         .expect("delete");
-    assert!(all_pool(pool).await.expect("rows").is_empty());
+    assert!(all(pool).await.expect("rows").is_empty());
 }
 
 /// The admin's add form takes a translation without "Updated by".
@@ -350,7 +350,7 @@ async fn the_add_form_leaves_updated_by_optional(pool: &Pool) {
         "{status}: {}",
         String::from_utf8_lossy(&bytes)
     );
-    let rows = rustango::i18n::db::all_pool(pool).await.expect("rows");
+    let rows = rustango::i18n::db::all(pool).await.expect("rows");
     assert_eq!(rows.len(), 1, "{rows:?}");
 }
 

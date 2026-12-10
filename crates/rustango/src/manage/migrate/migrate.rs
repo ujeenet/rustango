@@ -87,12 +87,12 @@ pub(super) async fn migrate<W: Write>(
                 return after_chains(pool, &applied, w).await;
             }
         }
-        let touched = runner::migrate_to_pool(pool, dir, target).await?;
+        let touched = runner::migrate_to(pool, dir, target).await?;
         if touched.is_empty() {
             writeln!(w, "already at {target}")?;
         } else {
             // One list holds both directions: the ledger says which each went.
-            let applied = runner::applied_set_pool(pool).await?;
+            let applied = runner::applied_set(pool).await?;
             for m in &touched {
                 let verb = if applied.contains(&m.name) {
                     "applied"
@@ -208,7 +208,7 @@ pub(crate) async fn migrate_dry_run_cmd<W: Write>(
     .await?;
     previews.extend(steps.into_iter().map(|p| (p, "system, ")));
     for dir in dirs {
-        let project = runner::migrate_dry_run_pool(pool, dir).await?;
+        let project = runner::migrate_dry_run(pool, dir).await?;
         previews.extend(project.into_iter().map(|p| (p, "")));
     }
     // What `migrate` runs after both chains.
@@ -378,9 +378,9 @@ pub(super) async fn migrate_squash<W: Write>(
     // The renames below bypass the loader, so the project is checked first.
     crate::migrate::require_v1_project(dir)?;
     SetAside::refuse_leftovers(dir)?;
-    runner::ensure_ledger_pool(pool).await?;
+    runner::ensure_ledger(pool).await?;
     let all = file::list_dir(dir)?;
-    let applied = runner::applied_set_pool(pool).await?;
+    let applied = runner::applied_set(pool).await?;
 
     let pending: Vec<&Migration> = all.iter().filter(|m| !applied.contains(&m.name)).collect();
     if pending.is_empty() {
@@ -763,7 +763,7 @@ pub(super) async fn downgrade<W: Write>(
     } else {
         1
     };
-    let touched = runner::downgrade_pool(pool, dir, steps).await?;
+    let touched = runner::downgrade(pool, dir, steps).await?;
     if touched.is_empty() {
         writeln!(w, "nothing to downgrade")?;
     } else {

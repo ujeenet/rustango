@@ -13,7 +13,7 @@ de sorte que le serveur peut faire confiance à ses paramètres sans rien stocke
 
 > **Source :** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) et
 > `rustango::auth::flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
-> `confirm_password_reset_pool_into`) — derrière les fonctionnalités `signed_url` / `auth_flows`
+> `confirm_password_reset_into`) — derrière les fonctionnalités `signed_url` / `auth_flows`
 > (dans `batteries`, pas dans l'ensemble par défaut ; la confirmation de réinitialisation nécessite en plus `passwords` + un backend BD).
 >
 > **Version exécutable :** chaque extrait est copié depuis
@@ -76,7 +76,7 @@ vérifie le token et **fait tourner le hash stocké** en un seul appel.
 
 ```rust
 use std::time::Duration;
-use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
+use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset};
 
 // The request's tenant (`t: Tenant`): links redeem only in it.
 let scope = LinkScope::from(&t);
@@ -92,7 +92,7 @@ let url = PasswordReset::issue(
 mailer.send(&Email::new().to(addr).subject("Reset your password").body(&url)).await?;
 
 // 2. User clicks + submits a new password → verify + rotate the hash.
-let user_id = confirm_password_reset_pool(
+let user_id = confirm_password_reset(
     &t, &url, "a-brand-new-strong-password", secret,
 ).await?;
 ```
@@ -129,7 +129,7 @@ refusé à l'inscription ne peut donc pas être défini via une réinitialisatio
 
 ### Rendre le lien à usage unique
 
-`confirm_password_reset_pool` n'écrit que tant que `password_changed_at` est plus ancien que le
+`confirm_password_reset` n'écrit que tant que `password_changed_at` est plus ancien que le
 lien, et met cette colonne à jour. Tout changement de mot de passe, cette réinitialisation
 comprise, met donc fin aux liens plus anciens : un rejeu reçoit `Err(Expired)`.
 

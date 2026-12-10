@@ -6,10 +6,10 @@
 //!
 //! ```ignore
 //! // By string, still supported:
-//! rustango::auth::permissions::has_perm_pool(uid, "post.change", &pool).await?;
+//! rustango::auth::permissions::has_perm(uid, "post.change", &pool).await?;
 //!
 //! // By model type:
-//! rustango::auth::permissions::has_perm_for_model_pool::<Post>(uid, "change", &pool).await?;
+//! rustango::auth::permissions::has_perm_for_model::<Post>(uid, "change", &pool).await?;
 //! ```
 //!
 //! Codenames stay `{table}.{action}`; the typed helpers just build that
@@ -30,7 +30,7 @@
 //! queryset ORM, the auto-admin, and `make_migrations` sees them as
 //! baseline (they live in the bootstrap snapshot, not user migrations).
 //!
-//! ## Tables (per-tenant, created via [`ensure_tables_pool`])
+//! ## Tables (per-tenant, created via [`ensure_tables`])
 //!
 //! | Model | Table | Description |
 //! |---|---|---|
@@ -90,7 +90,7 @@ use crate::tenancy::TenancyError;
 /// Granting this codename to a user (or to a role they belong to)
 /// lets them load the framework admin without `is_superuser = true`.
 /// Superusers bypass this check (and every other codename check) —
-/// the bypass is baked into [`has_perm_pool`].
+/// the bypass is baked into [`has_perm`].
 ///
 /// Downstream consuming crates (`rustango-cms`, etc.) declare their
 /// own admin codenames following the same convention:
@@ -114,18 +114,18 @@ const AUTH_NAMESPACE: &str = "auth";
 /// No `From<i64>`: build one with [`UserId::new`] or [`User::user_id`](User::user_id).
 ///
 /// ```compile_fail,E0308
-/// use rustango::auth::permissions::{assign_role_pool, RoleId, UserId};
+/// use rustango::auth::permissions::{assign_role, RoleId, UserId};
 /// async fn swapped(pool: &rustango::sql::Pool) {
 ///     let (user, role) = (UserId::new(1), RoleId::new(2));
-///     assign_role_pool(role, user, pool).await.unwrap();
+///     assign_role(role, user, pool).await.unwrap();
 /// }
 /// ```
 ///
 /// ```no_run
-/// use rustango::auth::permissions::{assign_role_pool, RoleId, UserId};
+/// use rustango::auth::permissions::{assign_role, RoleId, UserId};
 /// async fn in_order(pool: &rustango::sql::Pool) {
 ///     let (user, role) = (UserId::new(1), RoleId::new(2));
-///     assign_role_pool(user, role, pool).await.unwrap();
+///     assign_role(user, role, pool).await.unwrap();
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -385,9 +385,9 @@ pub struct UserPermission {
     pub data: serde_json::Value,
 }
 
-// ------------------------------------------------------------------ ensure_tables_pool (DDL)
+// ------------------------------------------------------------------ ensure_tables (DDL)
 
-pub async fn ensure_tables_pool(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
+pub async fn ensure_tables(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
     // Drift-free (v0.47): emit the permission tables straight from their
     // `Model::SCHEMA` via the migration engine's render path — tables +
     // FK constraints + the composite-unique indexes — instead of the old
@@ -430,7 +430,7 @@ pub async fn ensure_tables_pool(pool: &crate::sql::Pool) -> Result<(), crate::sq
 ///
 /// # Errors
 /// Driver / SQL failures.
-pub async fn has_perm_pool(
+pub async fn has_perm(
     uid: UserId,
     codename: &str,
     pool: &crate::sql::Pool,
@@ -521,7 +521,7 @@ pub async fn has_perm_pool(
 ///
 /// # Errors
 /// A database error.
-pub async fn create_role_pool(
+pub async fn create_role(
     name: &str,
     description: &str,
     pool: &crate::sql::Pool,
@@ -546,7 +546,7 @@ pub async fn create_role_pool(
 /// * [`TenancyError::Exec`] on a failed read or insert.
 /// * [`TenancyError::Validation`] when the insert was ignored yet no role has
 ///   the name, e.g. a unique-key clash on another column.
-pub async fn get_or_create_role_pool(
+pub async fn get_or_create_role(
     name: &str,
     description: &str,
     pool: &crate::sql::Pool,
@@ -587,18 +587,18 @@ async fn role_id_by_name(
 /// Whether `uid` holds any of `codenames`, on every backend.
 ///
 /// Issues one
-/// `has_perm_pool` per codename and short-circuits on the first hit,
+/// `has_perm` per codename and short-circuits on the first hit,
 /// which is fine for the typical codename list (a handful).
 ///
 /// # Errors
-/// As [`has_perm_pool`].
-pub async fn has_any_perm_pool(
+/// As [`has_perm`].
+pub async fn has_any_perm(
     uid: UserId,
     codenames: &[&str],
     pool: &crate::sql::Pool,
 ) -> Result<bool, TenancyError> {
     for c in codenames {
-        if has_perm_pool(uid, c, pool).await? {
+        if has_perm(uid, c, pool).await? {
             return Ok(true);
         }
     }
@@ -608,12 +608,12 @@ pub async fn has_any_perm_pool(
 /// Whether `uid` holds all of `codenames`, on every backend.
 ///
 /// Issues one
-/// `has_perm_pool` per codename and short-circuits on the first miss.
+/// `has_perm` per codename and short-circuits on the first miss.
 /// An empty list grants nothing: requiring no codename is a mistake.
 ///
 /// # Errors
-/// As [`has_perm_pool`].
-pub async fn has_all_perms_pool(
+/// As [`has_perm`].
+pub async fn has_all_perms(
     uid: UserId,
     codenames: &[&str],
     pool: &crate::sql::Pool,
@@ -622,7 +622,7 @@ pub async fn has_all_perms_pool(
         return Ok(false);
     }
     for c in codenames {
-        if !has_perm_pool(uid, c, pool).await? {
+        if !has_perm(uid, c, pool).await? {
             return Ok(false);
         }
     }
@@ -632,15 +632,15 @@ pub async fn has_all_perms_pool(
 /// The `(id, name)` of each role `uid` belongs to, on every backend.
 ///
 /// Reuses
-/// [`user_roles_qs_pool`] and projects to `(id, name)` pairs.
+/// [`user_roles_qs`] and projects to `(id, name)` pairs.
 ///
 /// # Errors
-/// As [`user_roles_qs_pool`].
-pub async fn user_roles_pool(
+/// As [`user_roles_qs`].
+pub async fn user_roles(
     uid: UserId,
     pool: &crate::sql::Pool,
 ) -> Result<Vec<(RoleId, String)>, TenancyError> {
-    let roles = user_roles_qs_pool(uid, pool).await?;
+    let roles = user_roles_qs(uid, pool).await?;
     Ok(roles
         .into_iter()
         .map(|r| Ok((r.role_id()?, r.name)))
@@ -651,7 +651,7 @@ pub async fn user_roles_pool(
 ///
 /// # Errors
 /// A database error.
-pub async fn grant_role_perm_pool(
+pub async fn grant_role_perm(
     role_id: RoleId,
     codename: &str,
     pool: &crate::sql::Pool,
@@ -675,7 +675,7 @@ pub async fn grant_role_perm_pool(
 ///
 /// # Errors
 /// A database error.
-pub async fn revoke_role_perm_pool(
+pub async fn revoke_role_perm(
     role_id: RoleId,
     codename: &str,
     pool: &crate::sql::Pool,
@@ -703,7 +703,7 @@ pub async fn revoke_role_perm_pool(
 }
 
 /// Add a user to a role, on every backend.
-pub async fn assign_role_pool(
+pub async fn assign_role(
     user_id: UserId,
     role_id: RoleId,
     pool: &crate::sql::Pool,
@@ -723,7 +723,7 @@ fn assign_role_query(user_id: UserId, role_id: RoleId) -> InsertQuery {
     }
 }
 
-/// [`assign_role_pool`] inside an open transaction.
+/// [`assign_role`] inside an open transaction.
 ///
 /// # Errors
 /// Driver failures.
@@ -735,7 +735,7 @@ pub async fn assign_role_tx(
     crate::sql::insert_tx(&assign_role_query(user_id, role_id), tx).await
 }
 
-/// [`remove_role_pool`] inside an open transaction.
+/// [`remove_role`] inside an open transaction.
 ///
 /// # Errors
 /// Driver failures.
@@ -750,7 +750,7 @@ pub async fn remove_role_tx(
 }
 
 /// Remove a user from a role, on every backend.
-pub async fn remove_role_pool(
+pub async fn remove_role(
     user_id: UserId,
     role_id: RoleId,
     pool: &crate::sql::Pool,
@@ -778,7 +778,7 @@ fn remove_role_query(user_id: UserId, role_id: RoleId) -> DeleteQuery {
 }
 
 /// Grant or deny `codename` to one user, on every backend.
-pub async fn set_user_perm_pool(
+pub async fn set_user_perm(
     user_id: UserId,
     codename: &str,
     granted: bool,
@@ -805,7 +805,7 @@ pub async fn set_user_perm_pool(
 }
 
 /// Drop a user's own grant or denial of `codename`, on every backend.
-pub async fn clear_user_perm_pool(
+pub async fn clear_user_perm(
     user_id: UserId,
     codename: &str,
     pool: &crate::sql::Pool,
@@ -836,7 +836,7 @@ pub async fn clear_user_perm_pool(
 ///
 /// # Errors
 /// Driver / SQL failures from the SELECT.
-pub async fn user_roles_qs_pool(
+pub async fn user_roles_qs(
     user_id: UserId,
     pool: &crate::sql::Pool,
 ) -> Result<Vec<Role>, crate::sql::ExecError> {
@@ -852,7 +852,7 @@ pub async fn user_roles_qs_pool(
         .await
 }
 
-/// Per-backend decoder for `has_perm_pool`'s 3-column SELECT.
+/// Per-backend decoder for `has_perm`'s 3-column SELECT.
 /// Returns `(is_super, explicit_grant, via_role)`.
 /// PG decodes the columns as native `bool`; MySQL TINYINT(1) /
 /// SQLite INTEGER come back as `i64` 0/1, normalize.
@@ -903,7 +903,7 @@ fn decode_has_perm_sq_row(row: &sqlx::sqlite::SqliteRow) -> (bool, Option<bool>,
 
 /// Every codename granted to `uid` by roles or per-user rows, on every
 /// backend. A superuser gets only those explicit grants here, though
-/// [`has_perm_pool`] passes them on every codename.
+/// [`has_perm`] passes them on every codename.
 ///
 /// The CTE
 /// + UNION ALL shape is supported on PG, MySQL 8+ and SQLite 3.8+,
@@ -913,13 +913,13 @@ fn decode_has_perm_sq_row(row: &sqlx::sqlite::SqliteRow) -> (bool, Option<bool>,
 ///
 /// # Errors
 /// Driver / SQL failures from the CTE SELECT.
-pub async fn user_permissions_pool(
+pub async fn user_permissions(
     uid: UserId,
     pool: &crate::sql::Pool,
 ) -> Result<Vec<String>, TenancyError> {
     use crate::core::Column as _;
     use crate::sql::ExistsPool as _;
-    // An inactive user holds no grants, as in `has_perm_pool`.
+    // An inactive user holds no grants, as in `has_perm`.
     let active = User::objects()
         .where_(User::id.eq(uid.get()))
         .where_(User::active.eq(true))
@@ -931,7 +931,7 @@ pub async fn user_permissions_pool(
     permissions_of_active_user(uid, pool).await
 }
 
-/// [`user_permissions_pool`] for a caller that already read the user
+/// [`user_permissions`] for a caller that already read the user
 /// row in this request and saw it active.
 pub(crate) async fn permissions_of_active_user(
     uid: UserId,
@@ -997,7 +997,7 @@ pub fn model_codenames(table: &str) -> [String; 4] {
 
 /// Create the permission rows of every registered model, on every backend.
 ///
-/// Unlike [`ensure_tables_pool`], this is *not* redundant with the
+/// Unlike [`ensure_tables`], this is *not* redundant with the
 /// bootstrap migration: the migration creates the `rustango_permissions`
 /// table but cannot know which models the binary has compiled in.
 /// This walks the runtime `inventory::<ModelEntry>` and seeds one row
@@ -1017,13 +1017,13 @@ pub fn model_codenames(table: &str) -> [String; 4] {
 ///
 /// # Errors
 /// Driver / SQL failures from any of the per-row inserts.
-pub async fn auto_create_permissions_pool(pool: &crate::sql::Pool) -> Result<(), TenancyError> {
+pub async fn auto_create_permissions(pool: &crate::sql::Pool) -> Result<(), TenancyError> {
     use crate::core::{inventory, ModelEntry};
 
     // Seed the framework-reserved codenames first — they aren't
     // model-bound so the inventory loop below doesn't cover them.
     // Issue #311.
-    seed_reserved_codename_pool(
+    seed_reserved_codename(
         pool,
         AUTH_NAMESPACE,
         ACCESS_ADMIN_CODENAME,
@@ -1038,7 +1038,7 @@ pub async fn auto_create_permissions_pool(pool: &crate::sql::Pool) -> Result<(),
         ),
     ] {
         // Listed under the audit table; `AuditLog` seeds no CRUD rows.
-        seed_reserved_codename_pool(pool, "rustango_audit_log", codename, name).await?;
+        seed_reserved_codename(pool, "rustango_audit_log", codename, name).await?;
     }
 
     let action_names = [
@@ -1095,7 +1095,7 @@ pub async fn auto_create_permissions_pool(pool: &crate::sql::Pool) -> Result<(),
             .await
             .map_err(|e| {
                 TenancyError::Validation(format!(
-                    "auto_create_permissions_pool: INSERT for `{table}.{codename}` failed: {e}"
+                    "auto_create_permissions: INSERT for `{table}.{codename}` failed: {e}"
                 ))
             })?;
         }
@@ -1140,7 +1140,7 @@ pub async fn auto_create_permissions_pool(pool: &crate::sql::Pool) -> Result<(),
             .await
             .map_err(|e| {
                 TenancyError::Validation(format!(
-                    "auto_create_permissions_pool: INSERT for `{table}.{action}` failed: {e}"
+                    "auto_create_permissions: INSERT for `{table}.{action}` failed: {e}"
                 ))
             })?;
         }
@@ -1150,14 +1150,14 @@ pub async fn auto_create_permissions_pool(pool: &crate::sql::Pool) -> Result<(),
 
 /// Idempotently insert one row into `rustango_permissions` for a
 /// non-model-bound (cross-cutting) codename. Used by
-/// [`auto_create_permissions_pool`] to seed reserved codenames like
+/// [`auto_create_permissions`] to seed reserved codenames like
 /// [`ACCESS_ADMIN_CODENAME`]. Downstream consuming crates can call
 /// this directly at their own migration time to register their own
 /// reserved codenames (e.g. `auth.access_cms_admin`).
 ///
 /// # Errors
 /// Driver / SQL failures from the INSERT.
-pub async fn seed_reserved_codename_pool(
+pub async fn seed_reserved_codename(
     pool: &crate::sql::Pool,
     namespace: &str,
     codename: &str,
@@ -1189,7 +1189,7 @@ pub async fn seed_reserved_codename_pool(
     .await
     .map_err(|e| {
         TenancyError::Validation(format!(
-            "seed_reserved_codename_pool: INSERT for `{codename}` failed: {e}"
+            "seed_reserved_codename: INSERT for `{codename}` failed: {e}"
         ))
     })?;
     Ok(())
@@ -1260,11 +1260,9 @@ mod empty_list_tests {
     #[tokio::test]
     async fn an_empty_list_grants_nothing() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        assert!(
-            !super::has_all_perms_pool(super::UserId::new(1), &[], &pool)
-                .await
-                .unwrap()
-        );
+        assert!(!super::has_all_perms(super::UserId::new(1), &[], &pool)
+            .await
+            .unwrap());
     }
 }
 
@@ -1288,62 +1286,62 @@ pub fn codename_for<T: crate::core::Model>(action: &str) -> String {
 /// Whether `uid` may do `action` on `T`, on Postgres, SQLite and MySQL.
 ///
 /// # Errors
-/// As [`has_perm_pool`].
-pub async fn has_perm_for_model_pool<T: crate::core::Model>(
+/// As [`has_perm`].
+pub async fn has_perm_for_model<T: crate::core::Model>(
     uid: UserId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<bool, TenancyError> {
-    has_perm_pool(uid, &codename_for::<T>(action), pool).await
+    has_perm(uid, &codename_for::<T>(action), pool).await
 }
 
 /// Grant a role `action` on `T`, on any backend.
 ///
 /// # Errors
-/// As [`grant_role_perm_pool`].
-pub async fn grant_role_perm_for_model_pool<T: crate::core::Model>(
+/// As [`grant_role_perm`].
+pub async fn grant_role_perm_for_model<T: crate::core::Model>(
     role_id: RoleId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    grant_role_perm_pool(role_id, &codename_for::<T>(action), pool).await
+    grant_role_perm(role_id, &codename_for::<T>(action), pool).await
 }
 
 /// Revoke a role's `action` on `T`, on any backend.
 ///
 /// # Errors
-/// As [`revoke_role_perm_pool`].
-pub async fn revoke_role_perm_for_model_pool<T: crate::core::Model>(
+/// As [`revoke_role_perm`].
+pub async fn revoke_role_perm_for_model<T: crate::core::Model>(
     role_id: RoleId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    revoke_role_perm_pool(role_id, &codename_for::<T>(action), pool).await
+    revoke_role_perm(role_id, &codename_for::<T>(action), pool).await
 }
 
 /// Set a user's own grant or denial of `action` on `T`, on any backend.
 ///
 /// # Errors
-/// As [`set_user_perm_pool`].
-pub async fn set_user_perm_for_model_pool<T: crate::core::Model>(
+/// As [`set_user_perm`].
+pub async fn set_user_perm_for_model<T: crate::core::Model>(
     uid: UserId,
     action: &str,
     granted: bool,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    set_user_perm_pool(uid, &codename_for::<T>(action), granted, pool).await
+    set_user_perm(uid, &codename_for::<T>(action), granted, pool).await
 }
 
 /// Clear a user's own grant or denial of `action` on `T`, on any backend.
 ///
 /// # Errors
-/// As [`clear_user_perm_pool`].
-pub async fn clear_user_perm_for_model_pool<T: crate::core::Model>(
+/// As [`clear_user_perm`].
+pub async fn clear_user_perm_for_model<T: crate::core::Model>(
     uid: UserId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    clear_user_perm_pool(uid, &codename_for::<T>(action), pool).await
+    clear_user_perm(uid, &codename_for::<T>(action), pool).await
 }
 
 #[cfg(test)]

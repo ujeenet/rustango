@@ -868,7 +868,7 @@ Para comprobaciones más allá de las que se incluyen, registra tu propio verbo 
 
 Un par de flujos de extremo a extremo todavía necesitan ensamblarse a partir de las primitivas de abajo:
 
-- **Restablecimiento de contraseña + verificación de email** — los ayudantes de emisión/verificación de tokens existen (`rustango::auth::flows::confirm_password_reset_pool`, además de los viajes de ida y vuelta de verificación de email) y la canalización de email se incluye por separado, pero no hay un único ciclo prefabricado de vista + email + validación conectado para ti.
+- **Restablecimiento de contraseña + verificación de email** — los ayudantes de emisión/verificación de tokens existen (`rustango::auth::flows::confirm_password_reset`, además de los viajes de ida y vuelta de verificación de email) y la canalización de email se incluye por separado, pero no hay un único ciclo prefabricado de vista + email + validación conectado para ti.
 - **Redacción de PII del cuerpo / las cabeceras de la petición** en `access_log` — existe la redacción de registros a nivel de campo (consulta [Mantener los secretos fuera de tus registros](#mantener-los-secretos-fuera-de-tus-registros)), pero no la depuración automática del cuerpo o las cabeceras de la petición.
 
 Ya incluido (no recurras a un apaño):
