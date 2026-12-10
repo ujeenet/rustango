@@ -147,6 +147,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("orm::fixtures", L1),
     ("orm::databases", L1),
     ("orm::signals", L1),
+    ("orm::shortcuts", L1),
     ("core::validators", L1),
     // macros emit `list_params`
     ("query::list_params", L1),
