@@ -63,6 +63,7 @@ use super::ExecError;
 /// pub struct City {
 ///     #[rustango(primary_key)]
 ///     pub id: rustango::sql::Auto<i64>,
+///     #[rustango(max_length = 2)]
 ///     pub country: rustango::sql::ForeignKey<Country, String>,
 /// }
 /// # fn main() {}
