@@ -87,6 +87,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - A `QuerySet` `IN` / `NOT IN` list bound one key per bind drops exact duplicates and, past the bind cap, returns `ExecError::InListUnsplittable` instead of a driver error.
+- `aead` no longer calls generic-array's deprecated `from_slice`, so `auth_demo` builds warning-free on generic-array 0.14.9.
 - The admin's change-password and TOTP pages refuse an impersonating operator instead of acting on user id 0, and `SessionUser` no longer looks up user 0 for an impersonation cookie.
 - A pair from `JwtLifecycle::refresh` or `refresh_with` keeps the login's `iat`, so logout-all and a password change now end a refreshed chain. Before, each refresh stamped a new `iat`, and a refresh token kept working after logout-all.
 - serde_json 1.0.157 or newer is required: older versions have published advisories (RawValue validation, stack overflow on deep input, non-UTF-8 error text).
