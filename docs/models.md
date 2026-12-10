@@ -580,8 +580,9 @@ resolved once per database name and cached.
   templates and logical names are identifiers, and every logical name a
   model uses is in the map. Rendered names are checked per tenant.
 - The rule is installed once per process; a second install is refused.
-  Do not change the rule after tenants exist: their siblings keep the
-  names the old rule gave them.
+  Changing the rule for existing tenants is not supported: the operator
+  must not do it. The claims check refuses a run whose names differ from the
+  claimed ones (see [tenant databases](tenant-databases.md#changing-the-rule)).
 - With no `[tenancy.schema_aliases]` nothing changes: `schema` is the
   literal name.
 - Raw SQL: `rustango::sql::tenant_schema("data_warehouse", &pool)` gives
@@ -591,6 +592,9 @@ resolved once per database name and cached.
   A refusal is a typed `SchemaAliasError`. A raw `&mut PgConnection`
   inside another tenant's request takes the request's names: use
   `&mut TenantConn` or the tenant's pool.
+- **Shared names** (a map entry with no capture) are one database for every
+  tenant: only `managed = false` models may sit there, tenants read the same
+  rows, and they get `SELECT` only.
 - **Managed tables** need the rule: migrations create, alter and drop
   them in the physical database (see [migrations](migrations.md#tables-in-another-database)).
   Without a rule, a managed model with `schema` is refused when migrations
@@ -607,7 +611,7 @@ Limits:
   tables in the sibling databases.
 - M2M junction tables live in the tenant's own database.
 - The connection's login needs rights on the other database (MySQL:
-  for example `GRANT ALL ON `deep\_%`.*`).
+  for example ``GRANT ALL ON `deep\_0123456789ab\_dw`.*``, on that exact name).
 
 ### Field-level (on a field)
 

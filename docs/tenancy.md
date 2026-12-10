@@ -358,17 +358,50 @@ one tenant; `migrate-tenants` takes no slug.
 ### Per-tenant sibling databases
 
 A model with `#[rustango(schema = "data_warehouse")]` can live in a database
-next to each tenant's own, named per tenant by
-[`[tenancy.schema_aliases]`](models.md#per-tenant-names-tenancyschema_aliases):
-tenant database `deep_0123456789ab_web` reads `deep_0123456789ab_dw`. Every
-query through a tenant pool, transaction or connection uses that tenant's
-names; so do `with_tenant`, `for_each_tenant`, jobs and the scheduler, and
-handlers given a bare connection by the `Tenant` extractor (the server opens
-one slot per request for them). The registry gets the `no_tenant` names.
-Migrations create the siblings and their tables (see
-[migrations](migrations.md#tables-in-another-database)); a purge drops them
-(see [tenant databases](tenant-databases.md#6-purge-a-tenant)). MySQL uses
-sibling databases, Postgres schemas; SQLite is not supported.
+next to each tenant's own, named per tenant by `[tenancy.schema_aliases]`:
+
+```toml
+[tenancy.schema_aliases]
+pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+no_tenant = "error"                       # or "logical"
+[tenancy.schema_aliases.map]
+data_warehouse = "{prefix}_dw"           # per tenant: uses every capture
+reference = "shared_reference"           # shared: no capture
+```
+
+Tenant database `deep_0123456789ab_web` reads `deep_0123456789ab_dw`. The
+keys are in [models](models.md#per-tenant-names-tenancyschema_aliases).
+Every query through a tenant pool, transaction or connection uses that
+tenant's names; so do `with_tenant`, `for_each_tenant`, jobs and the
+scheduler, and handlers given a bare connection by the `Tenant` extractor
+(the server opens one slot per request for them). The registry gets the
+`no_tenant` names. MySQL uses sibling databases, Postgres schemas; SQLite is
+not supported.
+
+- **Per-tenant siblings** (a template with a capture) hold managed or
+  unmanaged models. Migrations create them and their tables (see
+  [migrations](migrations.md#tables-in-another-database) and
+  [engine v2](migrations-v2.md#tables-in-another-database)); a purge drops
+  them (see [tenant databases](tenant-databases.md#6-purge-a-tenant)).
+- **Shared siblings** (a name with no capture) are one database for every
+  tenant, so every tenant sees the same rows. They hold unmanaged models
+  only (`managed = false`): nothing migrates, creates or drops them, and
+  engine v2 refuses an FK into one.
+- **Claims.** The registry table `rustango_tenant_siblings` records which
+  tenant owns each name (its own database too) on each server, one owner
+  per name by unique index. Purge, grants and the rule check act on these
+  claims, never on what the rule renders today. A tenant's claims are made
+  by its first migration run, or by the first fleet run for every tenant.
+  Sibling names are lowercase letters, digits and `_`.
+- **Grants on Postgres.** A tenant's role gets `USAGE` on each of its
+  per-tenant sibling schemas, rows (`SELECT`, `INSERT`, `UPDATE`, `DELETE`)
+  on their tables and the sequences, and default privileges for tables made
+  later. A shared schema gets `USAGE` and `SELECT` only. Migrations refresh
+  these with the role's other grants. MySQL grants are in
+  [tenant databases](tenant-databases.md#mysql-notes).
+- **Changing the rule** for existing tenants is not supported: the operator
+  must not do it. The claims check refuses a run whose names differ from the
+  claimed ones. There is no command to accept new names.
 
 ## Credentials and caches bind to the org id
 

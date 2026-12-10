@@ -203,54 +203,50 @@ rule is migrated like any other model. The file keeps the **logical**
 name (`"schema": "data_warehouse"` on the table), so one file serves every
 tenant; the runner resolves it for the database it migrates.
 
-- **Sibling databases are created first.** Before a migration that
-  touches an aliased table, the runner runs `CREATE DATABASE IF NOT EXISTS`
-  with the tenant database's charset and collation (Postgres:
-  `CREATE SCHEMA IF NOT EXISTS`), outside any transaction, with the
-  migrating login. `create-tenant` checks that login may create and
-  migrate them and says which it may not.
+- **Sibling databases are made by tenant runs.** Before a tenant's run
+  (`migrate`, `migrate-tenants`, `create-tenant`) the runner claims the
+  tenant's names in the registry, creates its siblings with `CREATE
+  DATABASE IF NOT EXISTS` (Postgres: `CREATE SCHEMA IF NOT EXISTS`) outside
+  any transaction, and grants them (see
+  [tenant databases](tenant-databases.md#mysql-notes)). A run outside
+  tenancy creates nothing: make the database yourself.
 - **DDL is qualified** with the physical names: `CREATE TABLE`, `ALTER`,
   indexes, `DROP`, and FKs both ways. On MySQL an FK from a sibling table
   names its parent in the tenant database, since MySQL would otherwise look
   in the sibling. FKs are added after every table exists, as always.
-- **Moving** a table into or out of a sibling (changing `schema`) is a
-  `SetTableSchema` op: MySQL `RENAME TABLE`, Postgres `ALTER TABLE … SET
-  SCHEMA`.
+- **A table does not move.** Changing `schema` on a model whose table is in
+  an earlier migration is refused by `makemigrations` with
+  `MigrateError::MovedTable`, which names both places. Engine v1 never moves
+  a table between databases. Keep the `schema`, or switch the project to
+  [engine v2](migrations-v2.md) (`manage dbmigrate adopt`), whose
+  `move_table` op does it.
 - **Rollback** (`downgrade`, `migrate <target>`) qualifies its reverse
   DDL with the same names. It drops tables, never a sibling database: an
   emptied sibling stays until the tenant is purged.
-- **Plans show both names.** `migrate --dry-run`, `downgrade --plan`
-  (also `downgrade --tenant <slug> --plan` under tenancy) and `sqlmigrate`
-  start a migration with aliased tables with
-  `-- schema aliases: data_warehouse = deep_0123456789ab_dw` (`sqlmigrate`,
-  which has no database, shows the logical name).
-- **Half-run migrations finish.** MySQL commits each DDL statement on
-  its own, so a migration over two databases can fail halfway. The
-  statements that committed are saved in `rustango_migrate_journal` in the
-  tenant database; running `migrate` again (or `create-tenant --resume`)
-  skips them and goes on, with no "already exists" and no data op run
-  twice. The table goes once the migration is recorded. Only migrations
-  that touch aliased tables are journaled, and an FK swapped under
-  `LOCK TABLES` is not. Such a failure is `MigrateError::Resumable`
-  (other half-run migrations stay `PartiallyApplied`).
-- **A changed rule is caught.** Each database records the physical names
-  it was migrated with in `rustango_schema_aliases`. If the pattern or map
-  changes, or the database is renamed, so that a name differs, migrate
-  refuses before creating anything and names both. Restore the rule, or
-  move the tables and update that table. Rotating a tenant's URL to the
-  same database changes nothing.
-- **A tenant migrated before the rule** works: its first aliased
-  migration creates the siblings and the record.
+- **Plans show both names.** `migrate --dry-run` and `downgrade --plan`
+  (also `downgrade --tenant <slug> --plan` under tenancy) start a migration
+  with placed tables with `-- places: data_warehouse = deep_0123456789ab_dw`;
+  `sqlmigrate`, which has no database, shows `-- places: logical`.
+- **Half-run migrations** are not resumed. MySQL commits each DDL statement
+  on its own, so a migration over two databases can fail halfway. As with
+  every engine v1 migration on MySQL, the failure is
+  `MigrateError::PartiallyApplied`: make the database match the migration by
+  hand, then `migrate --fake` it. Engine v2 resumes instead.
+- **No per-tenant names, no run.** A tenant run with no rule installed, or
+  under `no_tenant = "logical"`, is refused before any DDL: every tenant
+  would share one literal database. Configure the rule, or mark the model
+  `managed = false`. The same goes for `apply_all` (the model-walk
+  bootstrap), which refuses a managed `schema` model in every case.
+- **A changed rule is refused.** The registry records the names each tenant
+  was migrated with, and a run whose names differ from them stops before it
+  creates anything. The rule is never changed once tenants exist (see
+  [tenant databases](tenant-databases.md#changing-the-rule)).
 - **Idempotent**: `create-tenant --resume` and `migrate` across tenants
   can run again at any point. One tenant failing never stops the others;
   the report names the tenant and its databases:
   `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
-- Without a rule, migrations refuse a managed `schema` model; mark it
-  `managed = false`. `apply_all` (the model-walk bootstrap) refuses
-  it either way. Migrations engine v2 (`dbmigrate`) places it like
-  engine v1 under a rule; without one, a tenancy project's `make` and
-  tenant runs refuse it the same way. SQLite refuses a file that places
-  a table.
+- Shared siblings (a map entry with no capture) hold unmanaged models only:
+  no migration creates them.
 
 ## Upgrading to 0.51.2
 

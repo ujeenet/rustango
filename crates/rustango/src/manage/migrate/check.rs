@@ -435,7 +435,7 @@ where
     if deploy {
         let mut audit = DeployAuditFindings::default();
         run_deploy_audit(&deploy_audit_env(deploy_findings.is_some()), &mut audit);
-        // Settings audit (#87 slice 4) — flags dev-defaults left in
+        // Settings audit — flags dev-defaults left in
         // prod (e.g. `headers_preset = "dev"` in `prod_settings.toml`).
         // Gated by the `config` feature; no-op without it.
         #[cfg(feature = "config")]

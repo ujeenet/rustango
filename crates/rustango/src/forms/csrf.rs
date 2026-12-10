@@ -1,4 +1,4 @@
-//! CSRF middleware (slice 8.4C) — double-submit-cookie strategy.
+//! CSRF middleware — double-submit-cookie strategy.
 //!
 //! On safe methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`) the layer is
 //! a pass-through that ensures a fresh CSRF token cookie is set on

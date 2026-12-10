@@ -2753,7 +2753,7 @@ fn missing_config() -> crate::config::ConfigError {
     }
 }
 
-// -------- settings_audit_check (#87 slice 4) --------
+// -------- settings_audit_check --------
 
 #[cfg(feature = "config")]
 fn settings_run(env_tier: &str, s: &crate::config::Settings) -> DeployAuditFindings {
@@ -2994,7 +2994,7 @@ fn settings_audit_empty_trusted_origins_does_not_claim_check_disabled() {
     assert!(line.contains("own Host"), "{line}");
 }
 
-// -------- v0.36 slice 7+10 — [admin] section audit --------
+// -------- [admin] section audit --------
 
 /// Bogus theme_mode trips the allowlist.
 #[cfg(feature = "config")]
@@ -3045,7 +3045,7 @@ fn settings_audit_admin_empty_url_prefix_is_quiet() {
     );
 }
 
-/// v0.36 slice 9 — pairing `tenancy` feature with a non-PG backend
+/// Pairing `tenancy` feature with a non-PG backend
 /// is a misconfiguration: schema-mode tenancy needs Postgres.
 /// This test only runs when the test profile has tenancy on AND
 /// postgres is the active backend — every other feature combo

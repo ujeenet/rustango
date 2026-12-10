@@ -34,6 +34,9 @@ signed tokens. Each such type's doc comment names its rule:
   needs (`format::stamp`), so a file without the new key stays readable.
 - **frozen** — engine v1 files (`Migration`, `Operation`, `SchemaChange`,
   the snapshots) and other legacy shapes: no new fields or variants.
+  0.95.0 added `TableSnapshot.schema` (additive). A pre-0.95.0 reader ignores
+  it; such files come only from models with `schema = "…"`, which older
+  releases cannot compile.
 
 `crates/rustango/tests/stored_formats.rs` loads files written by older
 releases from `tests/fixtures/formats/<tag>/`. Add a tag's fixtures with the

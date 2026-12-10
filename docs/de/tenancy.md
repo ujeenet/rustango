@@ -328,6 +328,56 @@ Tenant (`[server] migrate_on_boot = false` schaltet das ab). Ein Engine-v1-Serve
 migriert nie beim Start: Führe `migrate` als Deploy-Schritt aus. Die Konsole
 kann einen Tenant migrieren; `migrate-tenants` nimmt keinen Slug.
 
+### Geschwister-Datenbanken pro Tenant
+
+Ein Modell mit `#[rustango(schema = "data_warehouse")]` kann in einer Datenbank
+neben der eigenen jedes Tenants liegen, pro Tenant benannt durch
+`[tenancy.schema_aliases]`:
+
+```toml
+[tenancy.schema_aliases]
+pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+no_tenant = "error"                       # oder "logical"
+[tenancy.schema_aliases.map]
+data_warehouse = "{prefix}_dw"           # pro Tenant: nutzt jede Capture
+reference = "shared_reference"           # geteilt: keine Capture
+```
+
+Die Tenant-Datenbank `deep_0123456789ab_web` liest `deep_0123456789ab_dw`.
+Jede Abfrage über einen Tenant-Pool, eine Transaktion oder Verbindung nutzt
+die Namen dieses Tenants; ebenso `with_tenant`, `for_each_tenant`, Jobs und
+der Scheduler sowie Handler, die der `Tenant`-Extractor mit einer blanken
+Verbindung versorgt (der Server öffnet dafür einen Slot pro Anfrage). Die
+Registry bekommt die `no_tenant`-Namen. MySQL nutzt Geschwister-Datenbanken,
+Postgres Schemas; SQLite wird nicht unterstützt.
+
+- **Geschwister pro Tenant** (ein Template mit Capture) enthalten verwaltete
+  oder nicht verwaltete Modelle. Migrationen legen sie und ihre Tabellen an
+  (siehe [Migrationen](migrations.md) und
+  [Engine v2](migrations-v2.md#tabellen-in-einer-anderen-datenbank)); ein
+  Löschen entfernt sie (siehe [Tenant-Datenbanken](tenant-databases.md)).
+- **Geteilte Geschwister** (ein Name ohne Capture) sind eine Datenbank für
+  alle Tenants, also sieht jeder Tenant dieselben Zeilen. Sie enthalten nur
+  nicht verwaltete Modelle (`managed = false`): nichts migriert, legt an oder
+  löscht sie, und Engine v2 lehnt einen FK darauf ab.
+- **Claims.** Die Registry-Tabelle `rustango_tenant_siblings` hält fest, welcher
+  Tenant welchen Namen (auch seine eigene Datenbank) auf welchem Server besitzt,
+  ein Besitzer pro Name per Unique-Index. Löschen, Rechtevergabe und die
+  Regelprüfung richten sich nach diesen Claims, nie danach, was die Regel heute
+  ergibt. Die Claims eines Tenants entstehen mit seinem ersten Migrationslauf
+  oder mit dem ersten Flottenlauf für alle Tenants. Geschwister-Namen bestehen
+  aus Kleinbuchstaben, Ziffern und `_`.
+- **Rechte auf Postgres.** Die Rolle eines Tenants bekommt `USAGE` auf jedem
+  seiner Geschwister-Schemas, Zeilenrechte (`SELECT`, `INSERT`, `UPDATE`,
+  `DELETE`) auf deren Tabellen und die Sequenzen sowie Default Privileges für
+  später angelegte Tabellen. Ein geteiltes Schema bekommt nur `USAGE` und
+  `SELECT`. Migrationen frischen sie mit den übrigen Rechten der Rolle auf. Die
+  MySQL-Rechte stehen in [Tenant-Datenbanken](tenant-databases.md#hinweise-zu-mysql).
+- **Die Regel ändern** für bestehende Tenants wird nicht unterstützt: Der
+  Operator darf es nicht tun. Die Claims-Prüfung lehnt einen Lauf ab, dessen
+  Namen von den beanspruchten abweichen. Es gibt keinen Befehl, neue Namen zu
+  akzeptieren.
+
 ## Zugangsdaten und Caches hängen an der Org-ID
 
 Ein Slug kann zurückkommen. Lösche `acme` endgültig und lege ein neues `acme`

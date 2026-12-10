@@ -52,7 +52,7 @@ pub struct User {
     pub email: Option<String>,
     /// Org-admin within this tenant. Renders write-buttons, allows
     /// edit/delete; non-superusers see read-only views (admin
-    /// authorization is the v0.6.x story; slice 6 stores the flag).
+    /// authorization is a separate layer; this column only stores the flag).
     #[rustango(
         help_text = "Security: a superuser passes every permission check in this tenant, whatever their roles say."
     )]

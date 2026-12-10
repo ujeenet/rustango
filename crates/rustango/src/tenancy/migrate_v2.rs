@@ -1668,29 +1668,14 @@ impl Fleet<'_> {
         t: &Target,
         pool: &crate::sql::Pool,
     ) -> Result<Placement, (&'static str, String)> {
-        let placement = Placement::for_run(pool)
+        super::siblings::prepare_run(self.registry, &t.org, pool, self.taken, t.sibling_grant())
             .await
-            .map_err(|e| ("driver", e.to_string()))?;
-        let grant = t.sibling_grant();
-        // Boxed: the fleet future is large in debug builds.
-        Box::pin(super::siblings::prepare(
-            self.registry,
-            &t.org,
-            pool,
-            &placement,
-            self.taken,
-            super::siblings::Existing::Adopt,
-            grant,
-            &mut super::siblings::Prepared::default(),
-        ))
-        .await
-        .map_err(|e| match e {
-            TenancyError::SchemaAlias(_) => {
-                (crate::migrate::v2::Code::AliasRule.as_str(), e.to_string())
-            }
-            e => ("driver", e.to_string()),
-        })?;
-        Ok(placement)
+            .map_err(|e| match e {
+                TenancyError::SchemaAlias(_) => {
+                    (crate::migrate::v2::Code::AliasRule.as_str(), e.to_string())
+                }
+                e => ("driver", e.to_string()),
+            })
     }
 
     /// `t`'s run on its open pool: what it applied (a stop is a failure of

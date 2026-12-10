@@ -47,6 +47,19 @@ impl ScratchDb {
         }
     }
 
+    /// Guards `name`, which the test has the code under test create: drops
+    /// a copy an earlier run left, but creates nothing.
+    pub async fn adopt(admin_url: &str, name: &str) -> Self {
+        let made = Self::named(admin_url, name).await;
+        let admin = Pool::connect(admin_url).await.expect("connect admin");
+        let sql = format!("DROP DATABASE {}", admin.dialect().quote_ident(name));
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin)
+            .await
+            .expect("drop database");
+        admin.close().await;
+        made
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }

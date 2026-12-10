@@ -34,7 +34,7 @@ use crate::Model;
 /// Registry record describing one tenant.
 ///
 /// `#[derive(Model)]` registers it in the inventory, so any binary
-/// linking `rustango-tenancy` automatically picks up the table when
+/// built with the `tenancy` feature picks up the table when
 /// `migrate::apply_all` walks the registry — or via
 /// `make_migrations` against the registry DB.
 #[derive(Model, Clone, serde::Serialize)]

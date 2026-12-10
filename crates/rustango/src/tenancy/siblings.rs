@@ -523,6 +523,36 @@ pub(crate) async fn prepare(
     }
 }
 
+/// `org`'s [`Placement`](crate::migrate::places::Placement) on `tenant`,
+/// with its names claimed and siblings made: what each engine's tenant run
+/// does first.
+///
+/// # Errors
+/// As [`Placement::for_run`](crate::migrate::places::Placement::for_run)
+/// and [`prepare`].
+pub(crate) async fn prepare_run(
+    registry: &Pool,
+    org: &Org,
+    tenant: &Pool,
+    taken: &Taken,
+    grant: Option<SiblingGrant>,
+) -> Result<crate::migrate::places::Placement, TenancyError> {
+    let placement = crate::migrate::places::Placement::for_run(tenant).await?;
+    // Boxed: the fleet future is large in debug builds.
+    Box::pin(prepare(
+        registry,
+        org,
+        tenant,
+        &placement,
+        taken,
+        Existing::Adopt,
+        grant,
+        &mut Prepared::default(),
+    ))
+    .await?;
+    Ok(placement)
+}
+
 fn exists_already(s: &SiblingName) -> TenancyError {
     SchemaAliasError::Collision {
         name: s.as_str().to_owned(),
@@ -531,9 +561,9 @@ fn exists_already(s: &SiblingName) -> TenancyError {
     .into()
 }
 
-/// `grant.rights` on each of `siblings` to `grant.to`: MySQL escapes the
-/// grant to that one database; Postgres also gives the shared schemas
-/// that exist read-only (MySQL operators grant those).
+/// `grant.rights` on each of `siblings` to `grant.to`, and the shared
+/// siblings that exist read-only. MySQL escapes each grant to that one
+/// database.
 async fn grant_siblings(
     pool: &Pool,
     rule: &crate::sql::schema_alias::SchemaAliasRule,
@@ -549,6 +579,9 @@ async fn grant_siblings(
                     .iter()
                     .map(|s| d.grant_sibling_sql(&s.grant_target(), grant.rights, &grant.to)),
             );
+            for s in existing_shared(pool, rule).await? {
+                stmts.push(d.grant_sibling_sql(&s.grant_target(), SiblingRights::Read, &grant.to));
+            }
         }
         #[cfg(feature = "postgres")]
         crate::sql::DialectKind::Postgres => {
@@ -556,19 +589,16 @@ async fn grant_siblings(
             for s in siblings {
                 stmts.extend(sibling_grants(s.as_str(), &grant.to.user, grant.rights));
             }
-            for name in rule.shared() {
-                let made = match SiblingName::new(name) {
-                    Ok(s) => crate::migrate::places::sibling_exists(pool, &s).await?,
-                    Err(_) => false,
-                };
-                if made {
-                    stmts.extend(sibling_grants(name, &grant.to.user, SiblingRights::Read));
-                }
+            for s in existing_shared(pool, rule).await? {
+                stmts.extend(sibling_grants(
+                    s.as_str(),
+                    &grant.to.user,
+                    SiblingRights::Read,
+                ));
             }
         }
         _ => {}
     }
-    let _ = rule;
     for sql in &stmts {
         crate::sql::raw_execute_pool(sql, Vec::new(), pool)
             .await
@@ -581,6 +611,23 @@ async fn grant_siblings(
             })?;
     }
     Ok(())
+}
+
+/// The rule's shared siblings that exist on `pool`'s server: read-only to
+/// every tenant login.
+async fn existing_shared(
+    pool: &Pool,
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
+) -> Result<Vec<SiblingName>, TenancyError> {
+    let mut out = Vec::new();
+    for name in rule.shared() {
+        if let Ok(s) = SiblingName::new(name) {
+            if crate::migrate::places::sibling_exists(pool, &s).await? {
+                out.push(s);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The delete of `slug`'s claims, for the transaction that removes its
