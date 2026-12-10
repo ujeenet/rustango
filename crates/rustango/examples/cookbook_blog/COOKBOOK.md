@@ -1434,7 +1434,8 @@ let sql = Post::objects().filter("published", true).to_sql(&pool)?;
 ```rust
 // Find-or-default in one call. Returns (row, exists: bool) so
 // edit-or-create form handlers know which path was taken.
-let (post, exists) = Post::find_or_new(form.id, &pool, || Post {
+let form = submitted_form(); // the edit form: { id, title }
+let (mut post, exists) = Post::find_or_new(form.id, &pool, || Post {
     id: Auto::default(),
     title: form.title.clone(),
 }).await?;

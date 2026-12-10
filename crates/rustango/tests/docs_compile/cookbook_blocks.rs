@@ -86,13 +86,14 @@ mod b_5afe7ce8 {
 }
 
 // // Find-or-default in one call. Returns (row, exists: bool) so
-mod b_4f3e0b43 {
+mod b_07a04651 {
     use crate::prelude::*;
     pub async fn run(pool: Pool) -> Result<(), BoxError> {
         let _ = {
             // Find-or-default in one call. Returns (row, exists: bool) so
             // edit-or-create form handlers know which path was taken.
-            let (post, exists) = Post::find_or_new(form.id, &pool, || Post {
+            let form = submitted_form(); // the edit form: { id, title }
+            let (mut post, exists) = Post::find_or_new(form.id, &pool, || Post {
                 id: Auto::default(),
                 title: form.title.clone(),
             }).await?;

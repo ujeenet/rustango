@@ -11,6 +11,28 @@ mod prelude {
     pub use rustango::Model;
 
     pub type BoxError = Box<dyn std::error::Error>;
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dcc_post")]
+    pub struct Post {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        #[rustango(max_length = 200)]
+        pub title: String,
+    }
+
+    /// An edit-or-create form a handler received.
+    pub struct PostForm {
+        pub id: i64,
+        pub title: String,
+    }
+
+    pub fn submitted_form() -> PostForm {
+        PostForm {
+            id: 1,
+            title: String::new(),
+        }
+    }
 }
 
 #[rustfmt::skip]
