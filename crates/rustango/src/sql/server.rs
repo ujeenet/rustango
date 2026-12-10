@@ -144,6 +144,7 @@ impl SiblingName {
         Ok(Self(name.to_owned()))
     }
 
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -171,6 +172,7 @@ impl SiblingName {
 
     /// `DROP DATABASE IF EXISTS` (MySQL) or `DROP SCHEMA IF EXISTS … CASCADE`
     /// (Postgres); `None` on SQLite.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn drop_sql(&self, d: &dyn super::Dialect) -> Option<String> {
         let q = d.quote_ident(&self.0);
         match d.kind() {
