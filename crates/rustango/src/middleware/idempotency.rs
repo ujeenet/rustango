@@ -576,7 +576,7 @@ fn principal_fields(h: &mut KeyHasher, parts: &Parts) -> bool {
     };
     h.field(match p.kind() {
         PrincipalKind::Agent(_) => b"agent",
-        _ => b"user",
+        PrincipalKind::User => b"user",
     });
     h.field(&p.user_id().get().to_le_bytes());
     h.opt(

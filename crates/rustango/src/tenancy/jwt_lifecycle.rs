@@ -164,7 +164,7 @@ impl JwtClaims {
     pub fn user_id_in(
         &self,
         scope: UserTokenScope<'_>,
-    ) -> Result<crate::core::UserId, &'static str> {
+    ) -> Result<crate::core::UserId, ClaimsError> {
         scope
             .admits(&self.custom)
             .map(|()| crate::core::UserId::new(self.sub))
@@ -177,17 +177,44 @@ impl JwtClaims {
     pub fn agent_id_in(
         &self,
         tenant: &crate::core::tenant::TenantSlug,
-    ) -> Result<crate::core::AgentId, &'static str> {
+    ) -> Result<crate::core::AgentId, ClaimsError> {
         if self
             .custom
             .get(CLAIM_KIND)
             .and_then(serde_json::Value::as_str)
             != Some(KIND_AGENT)
         {
-            return Err("token is not an agent token");
+            return Err(ClaimsError::NotAnAgentToken);
         }
         check_tenant_claims(&self.custom, tenant).map(|()| crate::core::AgentId::new(self.sub))
     }
+}
+
+/// Why a token's claims do not name the identity asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ClaimsError {
+    /// A `kind` token, e.g. an agent's: its `sub` is not a user id.
+    #[error("token is not a user token")]
+    NotAUserToken,
+    /// A user token where an agent token was asked for.
+    #[error("token is not an agent token")]
+    NotAnAgentToken,
+    /// A tenant-bound token presented where no tenant resolved.
+    #[error("tenant token presented without a tenant")]
+    TenantWithoutScope,
+    /// Bound to another tenant's slug.
+    #[error("token issued for different tenant")]
+    OtherTenant,
+    /// The slug matches, the org id does not: a purged tenant's token.
+    #[error("token issued for a purged tenant")]
+    PurgedTenant,
+    /// No `tenant` claim where one is required.
+    #[error("token missing tenant binding")]
+    MissingTenant,
+    /// No `org_id` claim beside the `tenant` claim.
+    #[error("token missing org binding")]
+    MissingOrg,
 }
 
 /// Claim that marks a non-user principal, e.g. an MCP agent (`"agent"`).
@@ -225,14 +252,14 @@ impl UserTokenScope<'_> {
     pub(crate) fn admits(
         self,
         claims: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), ClaimsError> {
         if claims.contains_key(CLAIM_KIND) {
-            return Err("token is not a user token");
+            return Err(ClaimsError::NotAUserToken);
         }
         match (self, claims.get(CLAIM_TENANT)) {
             (Self::Tenant(t), _) => check_tenant_claims(claims, t),
             (Self::Unscoped, None) => Ok(()),
-            (Self::Unscoped, Some(_)) => Err("tenant token presented without a tenant"),
+            (Self::Unscoped, Some(_)) => Err(ClaimsError::TenantWithoutScope),
         }
     }
 }
@@ -242,17 +269,17 @@ impl UserTokenScope<'_> {
 pub(crate) fn check_tenant_claims(
     claims: &serde_json::Map<String, serde_json::Value>,
     tenant: &crate::core::tenant::TenantSlug,
-) -> Result<(), &'static str> {
+) -> Result<(), ClaimsError> {
     match claims.get(CLAIM_TENANT).map(serde_json::Value::as_str) {
         Some(Some(slug)) if slug == tenant.slug => {
             match claims.get(CLAIM_ORG_ID).and_then(serde_json::Value::as_i64) {
                 Some(id) if id == tenant.org_id => Ok(()),
-                Some(_) => Err("token issued for a purged tenant"),
-                None => Err("token missing org binding"),
+                Some(_) => Err(ClaimsError::PurgedTenant),
+                None => Err(ClaimsError::MissingOrg),
             }
         }
-        Some(_) => Err("token issued for different tenant"),
-        None => Err("token missing tenant binding"),
+        Some(_) => Err(ClaimsError::OtherTenant),
+        None => Err(ClaimsError::MissingTenant),
     }
 }
 
@@ -1520,8 +1547,9 @@ mod tests {
             .unwrap();
         let user = j.decode_access(&pair.access).unwrap();
         assert_eq!(user.user_id_in(UserTokenScope::Tenant(&acme)), Ok(uid(7)));
-        assert!(
-            user.agent_id_in(&acme).is_err(),
+        assert_eq!(
+            user.agent_id_in(&acme),
+            Err(ClaimsError::NotAnAgentToken),
             "user sub read as an agent"
         );
 
@@ -1531,12 +1559,17 @@ mod tests {
         let token = j.issue_access_claims(3, &CustomClaims::trusted(custom));
         let agent = j.decode_access(&token).unwrap();
         assert_eq!(agent.agent_id_in(&acme), Ok(crate::core::AgentId::new(3)));
-        assert!(
-            agent.user_id_in(UserTokenScope::Tenant(&acme)).is_err(),
+        assert_eq!(
+            agent.user_id_in(UserTokenScope::Tenant(&acme)),
+            Err(ClaimsError::NotAUserToken),
             "agent sub read as a user"
         );
         let heir = crate::core::tenant::TenantSlug::new(2, "acme");
-        assert!(agent.agent_id_in(&heir).is_err(), "purged tenant's agent");
+        assert_eq!(
+            agent.agent_id_in(&heir),
+            Err(ClaimsError::PurgedTenant),
+            "purged tenant's agent"
+        );
     }
 
     /// `typ` outside the two kinds is not a token signed here.

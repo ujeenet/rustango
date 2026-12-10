@@ -162,12 +162,12 @@ impl TenantSessionPayload {
     }
 
     /// The tenant user this cookie signs in; `None` for an impersonation,
-    /// whose stored `uid` of 0 names no one.
+    /// whose stored `uid` of 0 names no one, and for any id that is not positive.
     #[must_use]
     pub fn user_id(&self) -> Option<crate::core::UserId> {
         match self.imp {
-            None => Some(crate::core::UserId::new(self.uid)),
-            Some(_) => None,
+            None if self.uid > 0 => Some(crate::core::UserId::new(self.uid)),
+            _ => None,
         }
     }
 
@@ -326,6 +326,10 @@ mod tests {
         assert_eq!(back.impersonated_by(), Some(42));
         let user = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
         assert_eq!(user.user_id(), Some(crate::core::UserId::new(7)));
+        for uid in [0, -1] {
+            let p = TenantSessionPayload::new(crate::core::UserId::new(uid), &acme(), 3600, fp());
+            assert_eq!(p.user_id(), None, "uid {uid}");
+        }
     }
 
     #[test]

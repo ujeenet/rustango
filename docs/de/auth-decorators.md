@@ -213,7 +213,8 @@ davon:
   ([JWT](auth-jwt-api.md), [API-Schlüssel](auth-api-keys.md), Basic) hat ihn für
   diesen Mandanten nachgewiesen, oder der `SessionUser`-Extraktor hat einen
   aktiven Benutzer aus dem Cookie `rustango_tenant_session` aufgelöst. Ein
-  Credential eines anderen Mandanten bekommt `403`. Ein Cookie eines anderen
+  Credential eines anderen Mandanten oder ohne Mandant und ein Agent-Token
+  bekommen `403`, auch neben einem Session-Cookie. Ein Cookie eines anderen
   Mandanten, ein abgelaufenes oder eines, das vor der letzten Passwortänderung
   oder Abmeldung ausgestellt wurde, gilt als anonym.
 - **Die Layer-Reihenfolge ist wichtig.** `.layer(gate)` schützt jede Route, die

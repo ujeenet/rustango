@@ -660,8 +660,24 @@ async fn an_admin_session_is_no_principal_on_a_gate() {
     assert_eq!(body, "none");
 }
 
+/// `ann`'s tenant session cookie on `alpha`, as a `Cookie` header value.
+fn session_cookie(user: &rustango::auth::User) -> String {
+    use rustango::tenancy::tenant_console::{
+        encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
+    };
+    let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
+    let payload = TenantSessionPayload::new(
+        user.user_id().unwrap(),
+        &rustango::core::tenant::TenantSlug::new(1, "alpha"),
+        3600,
+        PasswordFingerprint::of(&secret, &user.password_hash),
+    );
+    format!("{COOKIE_NAME}={}", encode(&secret, &payload))
+}
+
 /// An agent token acts for its owner but is not that user: the user gates
-/// refuse it even when the owner exists.
+/// refuse it even when the owner exists, and a session cookie beside it does
+/// not stand in for it.
 #[cfg(feature = "mcp")]
 #[tokio::test]
 async fn an_agent_is_refused_by_the_user_gates() {
@@ -673,21 +689,80 @@ async fn an_agent_is_refused_by_the_user_gates() {
     )
     .await;
     let ann = ann_id(&alpha).await;
-    let agent = rustango::mcp::auth::McpAgent {
+    let agent = |owner: Option<rustango::auth::UserId>| rustango::mcp::auth::McpAgent {
         agent_id: rustango::auth::AgentId::new(5),
         tenant: "alpha".into(),
         org_id: 1,
         skills: Vec::new(),
         tools: Vec::new(),
-        user_id: Some(ann.user_id().unwrap()),
+        user_id: owner,
         jti: "raw:5".into(),
         secret_prefix: "abcd1234".into(),
     };
-    let app = Router::new()
-        .route("/me", get(principal_of))
-        .layer(login_required_or_401())
-        .layer(axum::Extension(agent))
+    // An owned agent, and a machine agent with no owner.
+    for owner in [ann.user_id().ok(), None] {
+        let app = Router::new()
+            .route("/me", get(principal_of))
+            .layer(login_required_or_401())
+            .layer(axum::Extension(agent(owner)))
+            .layer(axum::Extension(context(template)));
+        let (status, _) = send(&app, get_alpha("/me").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "owner {owner:?}");
+        let with_cookie = get_alpha("/me")
+            .header(header::COOKIE, session_cookie(&ann))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send(&app, with_cookie).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "owner {owner:?}, cookie: {body}"
+        );
+    }
+}
+
+/// A gate refuses a credential bound to another tenant, and one bound to
+/// none, with 403: signing in again here would not help.
+#[tokio::test]
+async fn a_foreign_or_untenanted_credential_is_refused_by_the_gates() {
+    use rustango::auth::decorators::{login_required, login_required_or_401};
+    use rustango::core::tenant::TenantSlug;
+    let template = "sqlite:file:xtenant_gateforeign_{slug}?mode=memory&cache=shared";
+    let alpha = tenant_db(
+        &template.replace("{slug}", "alpha"),
+        Some(("ann", "s3cret")),
+    )
+    .await;
+    let ann = ann_id(&alpha).await;
+    let beta_user = rustango::auth::AuthenticatedUser::new(ann.user_id().unwrap(), "ann");
+    let gated = || {
+        Router::new()
+            .route("/api", get(principal_of))
+            .layer(login_required_or_401())
+            .merge(
+                Router::new()
+                    .route("/page", get(principal_of))
+                    .layer(login_required("/login")),
+            )
+    };
+    // What a Bearer backend proved for `beta`, presented on `alpha`'s host.
+    let foreign = gated()
+        .layer(axum::Extension(beta_user))
+        .layer(axum::Extension(TenantSlug::new(2, "beta")))
         .layer(axum::Extension(context(template)));
-    let (status, _) = send(&app, get_alpha("/me").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let untenanted = gated()
+        .layer(axum::Extension(rustango::auth::Principal::user(
+            ann.user_id().unwrap(),
+        )))
+        .layer(axum::Extension(context(template)));
+    for (name, app) in [("foreign", &foreign), ("untenanted", &untenanted)] {
+        for path in ["/api", "/page"] {
+            let req = get_alpha(path)
+                .header(header::COOKIE, session_cookie(&ann))
+                .body(Body::empty())
+                .unwrap();
+            let (status, body) = send(app, req).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{name} {path}: {body}");
+        }
+    }
 }

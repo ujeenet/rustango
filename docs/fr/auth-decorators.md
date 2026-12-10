@@ -216,7 +216,8 @@ tenancy. Utilisez l'une de ces options :
   d'authentification ([JWT](auth-jwt-api.md), [clés d'API](auth-api-keys.md),
   Basic) l'a prouvé pour ce locataire, ou l'extracteur `SessionUser` a résolu un
   utilisateur actif depuis le cookie `rustango_tenant_session`. Un identifiant
-  lié à un autre locataire reçoit `403`. Un cookie d'un autre locataire, un
+  lié à un autre locataire ou à aucun, et un jeton d'agent, reçoivent `403`,
+  même à côté d'un cookie de session. Un cookie d'un autre locataire, un
   cookie expiré, ou un cookie émis avant le dernier changement de mot de passe
   ou la dernière déconnexion compte comme anonyme.
 - **L'ordre des couches compte.** `.layer(gate)` protège chaque route ajoutée au

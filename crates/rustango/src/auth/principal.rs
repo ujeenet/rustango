@@ -222,6 +222,20 @@ impl<S: Send + Sync> FromRequestParts<S> for OptionalPrincipal {
     }
 }
 
+/// An agent token, or a `Principal` no `AuthenticatedUser` stands behind:
+/// a session cookie must not stand in for either.
+pub(crate) fn non_user_credential(parts: &Parts) -> bool {
+    #[cfg(feature = "mcp")]
+    if parts
+        .extensions
+        .get::<crate::mcp::auth::McpAgent>()
+        .is_some()
+    {
+        return true;
+    }
+    parts.extensions.get::<AuthenticatedUser>().is_none() && Principal::from_parts(parts).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

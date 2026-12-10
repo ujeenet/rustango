@@ -205,8 +205,8 @@ There is no ready-made gate for an app without tenancy today. Use one of these:
 - **"Logged in" means a user of this tenant.** An auth layer
   ([JWT](auth-jwt-api.md), [API keys](auth-api-keys.md), Basic) proved one for
   this tenant, or the `SessionUser` extractor resolved an active user from the
-  `rustango_tenant_session` cookie. A credential bound to another tenant gets
-  `403`. A cookie from another tenant, an expired one, or one minted before the
+  `rustango_tenant_session` cookie. A credential bound to another tenant or to
+  none, and an agent token, get `403`, even beside a session cookie. A cookie from another tenant, an expired one, or one minted before the
   user's last password change or logout counts as anonymous.
 - **Layer ordering matters.** `.layer(gate)` protects every route added to the
   router *before* it; routes added after are public. Scoping the gate to a

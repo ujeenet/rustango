@@ -2131,12 +2131,9 @@ fn superuser_only_fields(
     write: crate::core::WriteKind,
     parts: &axum::http::request::Parts,
 ) -> Vec<&'static str> {
+    // A superuser of the tenant this request was routed to, not of any tenant.
     #[cfg(feature = "tenancy")]
-    if parts
-        .extensions
-        .get::<crate::auth::AuthenticatedUser>()
-        .is_some_and(crate::auth::AuthenticatedUser::is_superuser)
-    {
+    if crate::auth::object_permissions::is_superuser(parts) {
         return Vec::new();
     }
     #[cfg(feature = "admin")]

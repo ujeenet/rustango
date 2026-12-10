@@ -121,7 +121,7 @@ mod user_id_wire {
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
-        Ok(Option::<i64>::deserialize(d)?.filter(|&id| id != 0))
+        Ok(Some(i64::deserialize(d)?).filter(|&id| id != 0))
     }
 }
 
@@ -379,8 +379,14 @@ mod tests {
         assert_eq!(session(7, "alice", false).user_id, Some(7));
         let stored = serde_json::to_value(&s).unwrap();
         assert_eq!(stored["user_id"], 0);
+        let mut null = stored.clone();
+        null["user_id"] = serde_json::Value::Null;
         let back: AdminSession = serde_json::from_value(stored).unwrap();
         assert_eq!(back.user_id, None);
+        assert!(
+            serde_json::from_value::<AdminSession>(null).is_err(),
+            "the stored form is an i64"
+        );
     }
 
     #[test]

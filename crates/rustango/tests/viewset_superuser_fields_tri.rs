@@ -218,6 +218,22 @@ async fn a_superuser_writes_them(pool: &Pool) {
     );
 }
 
+/// A tenant's superuser is a member on a pool shared by every tenant: it
+/// cannot grant superuser there.
+async fn a_tenant_superuser_cannot_write_them_on_a_shared_pool(pool: &Pool) {
+    let (id, name) = seed(pool).await;
+    let app = app(pool, true).layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
+        1, "acme",
+    )));
+    let body = serde_json::json!({ "is_superuser": true });
+    let (status, res) = send(app, "PATCH", &format!("/users/{id}"), body).await;
+    assert!(status.is_success(), "{status}: {res}");
+    assert!(
+        !by_name(pool, &name).await.is_superuser,
+        "acme's superuser granted it"
+    );
+}
+
 /// A create runs the `add` hooks: on the request, then on each written row,
 /// single or bulk; a denied row writes nothing. `skip_object_permissions` skips them.
 async fn create_runs_the_add_hooks(pool: &Pool) {
@@ -375,5 +391,6 @@ tri_dialect_test!(
         an_anonymous_write_keeps_them,
         a_locked_only_patch_is_a_no_op,
         a_superuser_writes_them,
+        a_tenant_superuser_cannot_write_them_on_a_shared_pool,
     ],
 );

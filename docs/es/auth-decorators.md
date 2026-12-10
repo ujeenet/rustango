@@ -213,7 +213,8 @@ opciones:
   autenticación ([JWT](auth-jwt-api.md), [claves de API](auth-api-keys.md),
   Basic) lo probó para este inquilino, o el extractor `SessionUser` resolvió un
   usuario activo a partir de la cookie `rustango_tenant_session`. Una credencial
-  ligada a otro inquilino recibe `403`. Una cookie de otro inquilino, una
+  ligada a otro inquilino o a ninguno, y un token de agente, reciben `403`,
+  incluso junto a una cookie de sesión. Una cookie de otro inquilino, una
   caducada, o una emitida antes del último cambio de contraseña o cierre de
   sesión cuenta como anónima.
 - **El orden de las capas importa.** `.layer(gate)` protege cada ruta añadida al

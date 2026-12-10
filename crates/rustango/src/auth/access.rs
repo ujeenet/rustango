@@ -190,13 +190,18 @@ impl Caller {
     /// `AuthenticatedUser`, so the handler's `Principal` is that user.
     ///
     /// # Errors
-    /// As [`Self::on_tenant`]; `Unavailable` when the session read failed.
+    /// As [`Self::on_tenant`]; `Forbidden` for an agent or a custom
+    /// `Principal`, which a cookie must not stand in for; `Unavailable` when
+    /// the session read failed.
     pub(crate) async fn signed_in(
         parts: &mut Parts,
         org: &crate::core::tenant::Org,
     ) -> Result<Option<SignedIn>, Outcome> {
         if let Some(caller) = Self::on_tenant(parts, org)? {
             return Ok(Some(SignedIn { caller, row: None }));
+        }
+        if crate::auth::principal::non_user_credential(parts) {
+            return Err(Outcome::Forbidden);
         }
         let row = crate::tenancy::extractors::SessionUser::read_for(parts, org)
             .await
@@ -211,12 +216,9 @@ impl Caller {
             id: authed.id(),
             is_superuser: authed.is_superuser(),
         };
-        // An agent or a custom `Principal` stays the handler's identity.
-        if crate::auth::Principal::from_parts(parts).is_none() {
-            if let Some(tenant) = crate::core::tenant::TenantSlug::of(org) {
-                parts.extensions.insert(tenant);
-                parts.extensions.insert(authed);
-            }
+        if let Some(tenant) = crate::core::tenant::TenantSlug::of(org) {
+            parts.extensions.insert(tenant);
+            parts.extensions.insert(authed);
         }
         Ok(Some(SignedIn {
             caller,

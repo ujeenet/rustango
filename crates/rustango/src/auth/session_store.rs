@@ -114,11 +114,12 @@ impl SessionOwner {
         &self.0
     }
 
-    /// The user, when this owner is one: the decimal form `From<UserId>` writes.
+    /// The user, when this owner is one: a positive id in the decimal form
+    /// `From<UserId>` writes.
     #[must_use]
     pub fn user_id(&self) -> Option<UserId> {
         let id: i64 = self.0.parse().ok()?;
-        (id.to_string() == self.0).then_some(UserId::new(id))
+        (id > 0 && id.to_string() == self.0).then_some(UserId::new(id))
     }
 }
 
@@ -961,6 +962,13 @@ mod tests {
             None,
             "not the form From<UserId> writes"
         );
+        for key in ["0", "-1"] {
+            assert_eq!(
+                SessionOwner::from(key).user_id(),
+                None,
+                "{key} read as a user"
+            );
+        }
     }
 
     /// `revoke_all` ends a session the index lost, and keeps the named one.
