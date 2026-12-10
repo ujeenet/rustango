@@ -116,7 +116,7 @@ fn as_user(method: Method, uri: &str, uid: i64) -> Request<Body> {
         .unwrap();
     req.extensions_mut().insert(LocalPrincipal(uid));
     req.extensions_mut()
-        .insert(Principal::user(uid, false, None));
+        .insert(Principal::user(rustango::auth::UserId::new(uid)));
     req
 }
 
@@ -129,7 +129,7 @@ fn patch_as(uri: &str, uid: i64, form: &'static str) -> Request<Body> {
         .unwrap();
     req.extensions_mut().insert(LocalPrincipal(uid));
     req.extensions_mut()
-        .insert(Principal::user(uid, false, None));
+        .insert(Principal::user(rustango::auth::UserId::new(uid)));
     req
 }
 
@@ -301,7 +301,8 @@ mod owned_by {
         // the admin is also a member, and their list is their own.
         let app = router(OwnedBy::column("owner_id")).await;
         let mut req = as_user(Method::GET, "/notes", 2);
-        req.extensions_mut().insert(Principal::admin(2));
+        req.extensions_mut()
+            .insert(Principal::admin(rustango::auth::UserId::new(2)));
         assert_eq!(json(app.oneshot(req).await.unwrap()).await["count"], 1);
     }
 
@@ -309,7 +310,8 @@ mod owned_by {
     async fn a_superuser_sees_everything_when_asked_to() {
         let app = router(OwnedBy::column("owner_id").superuser_sees_all()).await;
         let mut req = as_user(Method::GET, "/notes", 2);
-        req.extensions_mut().insert(Principal::admin(2));
+        req.extensions_mut()
+            .insert(Principal::admin(rustango::auth::UserId::new(2)));
         assert_eq!(json(app.oneshot(req).await.unwrap()).await["count"], 3);
     }
 

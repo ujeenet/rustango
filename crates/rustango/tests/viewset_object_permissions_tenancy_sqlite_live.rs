@@ -181,11 +181,7 @@ async fn count(
 /// A superuser of `alpha` is one there, by host or by prefix, and refused on `beta`.
 #[tokio::test]
 async fn a_credential_counts_only_on_its_own_tenant() {
-    let su = AuthenticatedUser {
-        id: 1,
-        username: "ann".into(),
-        is_superuser: true,
-    };
+    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
     let (app, template) = app("outer", Some((su, "alpha")));
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
     let _beta = tenant(&template.replace("{slug}", "beta")).await;
@@ -212,11 +208,7 @@ async fn a_credential_counts_only_on_its_own_tenant() {
 /// it cannot grant superuser there through the field rules.
 #[tokio::test]
 async fn a_credential_for_another_tenant_cannot_write() {
-    let su = AuthenticatedUser {
-        id: 1,
-        username: "ann".into(),
-        is_superuser: true,
-    };
+    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
     let (app, template) = app("write", Some((su, "alpha")));
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
     let beta = tenant(&template.replace("{slug}", "beta")).await;
@@ -284,11 +276,7 @@ fn dispatched(router: Router, slug: &'static str) -> Router {
 #[tokio::test]
 async fn a_tenant_superuser_is_nobody_on_a_shared_pool() {
     let shared = tenant("sqlite:file:vopt_shared?mode=memory&cache=shared").await;
-    let su = AuthenticatedUser {
-        id: 1,
-        username: "ann".into(),
-        is_superuser: true,
-    };
+    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
     let router = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .router("/shared/notes", shared)
@@ -306,11 +294,7 @@ async fn a_tenant_superuser_is_nobody_on_a_shared_pool() {
 /// tenant that reused the slug, as `require_auth` refuses it.
 #[tokio::test]
 async fn a_credential_of_a_purged_tenant_is_refused_on_its_heir() {
-    let su = AuthenticatedUser {
-        id: 1,
-        username: "ann".into(),
-        is_superuser: true,
-    };
+    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
     let (app, template) = app_bound("heir", Some((su, TenantSlug::new(99, "alpha"))));
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
     for (host, path) in [

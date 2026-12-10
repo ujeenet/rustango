@@ -6,7 +6,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rustango::api::viewset::ViewSet;
-use rustango::auth::principal::{Principal, PrincipalKind};
+use rustango::auth::principal::Principal;
 use rustango::auth::user::User;
 use rustango::auth::AuthenticatedUser;
 use rustango::core::{Filter, Model as _, Op, SqlValue};
@@ -548,22 +548,16 @@ async fn a_superuser_row_needs_an_api_superuser(pool: &Pool) {
             vs
         }
     };
-    let member = AuthenticatedUser {
-        id: 999,
-        username: "m".into(),
-        is_superuser: false,
-    };
-    let superuser = AuthenticatedUser {
-        is_superuser: true,
-        ..member.clone()
-    };
-    let agent = Principal {
-        user_id: 999,
-        is_superuser: true,
-        tenant: None,
-        kind: PrincipalKind::Agent,
-        agent_id: Some(5),
-    };
+    let member = AuthenticatedUser::new(rustango::auth::UserId::new(999), "m");
+    let superuser = member.clone().superuser(true);
+    // An agent is pinned to a tenant and its superuser bit cannot be set.
+    let agent = Principal::agent(
+        rustango::auth::UserId::new(999),
+        rustango::auth::AgentId::new(5),
+        rustango::core::tenant::TenantSlug::new(1, "acme"),
+    )
+    .superuser(true);
+    assert!(!agent.is_superuser());
     let patch = || Some(json!({ "active": false }));
     let uri = format!("/users/{id}");
     for skip in [false, true] {

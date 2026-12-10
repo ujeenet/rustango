@@ -115,7 +115,7 @@ async fn check_route(
 /// The signed-in user a check runs for.
 pub(crate) struct Caller {
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) id: i64,
+    pub(crate) id: crate::core::UserId,
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) is_superuser: bool,
 }
@@ -126,8 +126,8 @@ impl Caller {
         #[cfg(feature = "tenancy")]
         if let Some(u) = parts.extensions.get::<crate::auth::AuthenticatedUser>() {
             return Some(Self {
-                id: u.id,
-                is_superuser: u.is_superuser,
+                id: u.id(),
+                is_superuser: u.is_superuser(),
             });
         }
         let _ = parts;
@@ -147,7 +147,9 @@ impl Caller {
         #[cfg(feature = "tenancy")]
         {
             let principal = crate::auth::Principal::from_parts(parts);
-            let tenant_bound = principal.as_ref().is_some_and(|p| p.tenant.is_some())
+            let tenant_bound = principal
+                .as_ref()
+                .is_some_and(|p| p.tenant_slug().is_some())
                 || crate::auth::object_permissions::credential_tenant(parts).is_some()
                 || routed_to_tenant(&parts.extensions);
             if (caller.is_some() || principal.is_some()) && tenant_bound {
@@ -239,13 +241,7 @@ pub(crate) async fn check_codenames(
         }
         // All of them: a second codename narrows, never widens.
         for cn in codenames {
-            match crate::auth::permissions::has_perm(
-                crate::auth::permissions::UserId::new(caller.id),
-                cn,
-                pool,
-            )
-            .await
-            {
+            match crate::auth::permissions::has_perm(caller.id, cn, pool).await {
                 Ok(true) => {}
                 Ok(false) => return Outcome::Forbidden,
                 // A failed read is an outage, not a missing permission.
@@ -340,8 +336,8 @@ impl Binding {
         // The org id too: a credential of a purged tenant is not the heir's.
         let other_org = crate::auth::object_permissions::credential_tenant(parts)
             .is_some_and(|c| Some(c) != routed);
-        match crate::auth::Principal::from_parts(parts).map(|p| p.tenant) {
-            Some(Some(t)) if t != org.slug || other_org => Self::Foreign,
+        match crate::auth::Principal::from_parts(parts).map(|p| p.tenant_slug().cloned()) {
+            Some(Some(t)) if Some(&t) != routed.as_ref() || other_org => Self::Foreign,
             Some(None) => Self::Untenanted,
             _ => Self::Fits,
         }

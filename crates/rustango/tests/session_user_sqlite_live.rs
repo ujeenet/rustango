@@ -185,7 +185,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     };
 
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),
@@ -205,7 +205,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     );
 
     let relogin = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),
@@ -215,6 +215,52 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
         "user:alice",
         "a login after the change must work"
     );
+}
+
+/// An impersonation cookie stores `uid` 0: it never signs in a user row 0.
+#[tokio::test]
+async fn an_impersonation_cookie_never_signs_in_user_zero() {
+    use rustango::tenancy::tenant_console::{
+        encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
+    };
+
+    let url = "sqlite:file:session_user_imp_zero?mode=memory&cache=shared";
+    let tenant = rustango::sql::Pool::connect(url).await.expect("tenant db");
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
+        .await
+        .expect("users table");
+    let mut zero = rustango::testkit::user();
+    zero.id = rustango::sql::Auto::Set(0);
+    zero.username = "zero".into();
+    zero.insert(&tenant).await.expect("seed user 0");
+
+    let secret = rustango::tenancy::session::SessionSecret::from_bytes(
+        b"test_tenant_session_secret_32by!".to_vec(),
+    );
+    let mut org = fake_sqlite_org();
+    org.database_url = Some(url.into());
+    let registry = sqlx::SqlitePool::connect("sqlite::memory:")
+        .await
+        .expect("registry pool");
+    let app = app_with(
+        whoami,
+        registry,
+        org,
+        secret.clone(),
+        rustango::tenancy::session::SessionSecret::from_bytes(
+            b"test_oper_session_secret____32b!".to_vec(),
+        ),
+    );
+    // Fingerprint of row 0's hash, so only the impersonation check refuses it.
+    let imp = TenantSessionPayload::impersonation(
+        9,
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        3600,
+        PasswordFingerprint::of(&secret, &zero.password_hash),
+        "sid-1",
+    );
+    let cookie = format!("{COOKIE_NAME}={}", encode(&secret, &imp));
+    assert_eq!(whoami_with(&app, &cookie).await, "anon");
 }
 
 /// Mount `handler` behind a `TenantContext` on `registry`, resolving `org`.
@@ -433,7 +479,7 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
         ),
     );
     let tenant_session = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),

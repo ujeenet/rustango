@@ -101,7 +101,8 @@ async fn send(
         .body(Body::from(body.to_owned()))
         .unwrap();
     if let Some(uid) = uid {
-        r.extensions_mut().insert(Principal::user(uid, false, None));
+        r.extensions_mut()
+            .insert(Principal::user(rustango::auth::UserId::new(uid)));
     }
     let resp = app.clone().oneshot(r).await.unwrap();
     let status = resp.status();

@@ -518,7 +518,7 @@ async fn login_submit(
     let auth_hash = crate::auth::signed_cookie::PasswordFingerprint::of(&secret, stored_hash);
     let cookie_value = session::encode(
         &secret,
-        AdminSession::new(id, form.username.clone(), is_superuser),
+        session::CookieUser::new(id, form.username.clone(), is_superuser),
         &auth_hash,
         sessions_revoked_at(&row).unwrap_or_default(),
     );
@@ -577,7 +577,10 @@ async fn change_password_submit(
 ) -> Response {
     // The middleware guarantees a session here. Reaching this handler
     // without one is a bug, so bail loudly.
-    let Some(session) = super::session::current() else {
+    // An impersonation has no user row to act on.
+    let Some((session, user_id)) =
+        super::session::current().and_then(|s| s.user_id.map(|id| (s, id)))
+    else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
 
@@ -606,7 +609,7 @@ async fn change_password_submit(
     // Load the row by the session's user_id, so the current password
     // can be verified before the hash is replaced.
     let fields: Vec<&'static crate::core::FieldSchema> = AdminUser::SCHEMA.fields.iter().collect();
-    let select = SelectQuery::by_pk(AdminUser::SCHEMA, "id", SqlValue::I64(session.user_id));
+    let select = SelectQuery::by_pk(AdminUser::SCHEMA, "id", SqlValue::I64(user_id));
     let row = crate::sql::select_one_row_as_json(&select, &fields, &state.pool)
         .await
         .ok()
@@ -671,7 +674,7 @@ async fn change_password_submit(
     // landed during the verify is not overwritten.
     let q = crate::auth::passwords::rehash_update(
         AdminUser::SCHEMA,
-        session.user_id,
+        user_id,
         stored_hash,
         &new_hash,
         None,
@@ -718,11 +721,7 @@ async fn change_password_submit(
         let auth_hash = crate::auth::signed_cookie::PasswordFingerprint::of(secret, &new_hash);
         let cookie_value = session::encode_until(
             secret,
-            AdminSession::new(
-                session.user_id,
-                session.username.clone(),
-                session.is_superuser,
-            ),
+            session::CookieUser::new(user_id, session.username.clone(), session.is_superuser),
             &auth_hash,
             sessions_revoked_at(&row).unwrap_or_default(),
             exp,
@@ -816,11 +815,14 @@ fn enroll_otpauth(
 
 #[cfg(feature = "totp")]
 async fn totp_enroll_form(State(state): State<AppState>) -> Response {
-    let Some(session) = super::session::current() else {
+    // An impersonation has no user row to act on.
+    let Some((session, user_id)) =
+        super::session::current().and_then(|s| s.user_id.map(|id| (s, id)))
+    else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
     let _ = super::totp_store::ensure_table(&state.pool).await;
-    let device = super::totp_store::device(&state.pool, session.user_id).await;
+    let device = super::totp_store::device(&state.pool, user_id).await;
     // A re-enroll's pending key is shown only in the reset response, so
     // a session alone cannot read it back (#1756).
     if device.as_ref().is_some_and(|d| d.confirmed) {
@@ -835,7 +837,7 @@ async fn totp_enroll_form(State(state): State<AppState>) -> Response {
         Some(s) => s,
         None => {
             let s = crate::auth::totp::TotpSecret::generate();
-            if super::totp_store::start_enrollment(&state.pool, session.user_id, &s)
+            if super::totp_store::start_enrollment(&state.pool, user_id, &s)
                 .await
                 .is_err()
             {
@@ -876,13 +878,13 @@ async fn settle_code(
 async fn totp_reenroll(
     state: &AppState,
     session: &super::session::AdminSession,
+    user_id: i64,
     attempt: crate::auth::login_throttle::LoginAttempt,
     code: &str,
 ) -> Response {
     use super::totp_store::Reenroll;
     let s = crate::auth::totp::TotpSecret::generate();
-    let started =
-        super::totp_store::start_reenrollment(&state.pool, session.user_id, code, &s).await;
+    let started = super::totp_store::start_reenrollment(&state.pool, user_id, code, &s).await;
     let ok = match &started {
         Ok(Reenroll::Verified) => Some(true),
         Ok(Reenroll::Refused) => Some(false),
@@ -915,7 +917,10 @@ async fn totp_enroll_submit(
     ip: crate::auth::login_throttle::ClientIp,
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
 ) -> Response {
-    let Some(session) = super::session::current() else {
+    // An impersonation has no user row to act on.
+    let Some((session, user_id)) =
+        super::session::current().and_then(|s| s.user_id.map(|id| (s, id)))
+    else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
     let _ = super::totp_store::ensure_table(&state.pool).await;
@@ -935,11 +940,11 @@ async fn totp_enroll_submit(
 
     let code = form.totp_code.as_deref().unwrap_or("").trim();
     if form.reset.is_some() {
-        return totp_reenroll(&state, &session, attempt, code).await;
+        return totp_reenroll(&state, &session, user_id, attempt, code).await;
     }
 
     // Confirm: verify the submitted code against the pending secret.
-    let device = super::totp_store::device(&state.pool, session.user_id).await;
+    let device = super::totp_store::device(&state.pool, user_id).await;
     let reenroll = device.as_ref().is_some_and(|d| d.confirmed);
     let pending = device
         .as_ref()
@@ -961,11 +966,11 @@ async fn totp_enroll_submit(
     let confirmed = if code.is_empty() {
         Ok(false)
     } else {
-        super::totp_store::confirm_with_code(&state.pool, session.user_id, &secret, code).await
+        super::totp_store::confirm_with_code(&state.pool, user_id, &secret, code).await
     };
     settle_code(attempt, confirmed.as_ref().ok().copied(), code).await;
     if matches!(confirmed, Ok(false)) && !code.is_empty() {
-        totp_audit(&state, &session, "totp_failed").await;
+        totp_audit(&state, &session, user_id, "totp_failed").await;
     }
     if matches!(confirmed, Ok(false)) {
         // Never echo a re-enroll's key: that would hand it to any session.
@@ -996,7 +1001,7 @@ async fn totp_enroll_submit(
         ))
         .into_response();
     }
-    totp_audit(&state, &session, "totp_enroll").await;
+    totp_audit(&state, &session, user_id, "totp_enroll").await;
     Html(render_totp_enroll(
         &state,
         true,
@@ -1010,8 +1015,8 @@ async fn totp_enroll_submit(
 
 /// An audit row for a TOTP change on the signed-in user's own entry.
 #[cfg(feature = "totp")]
-async fn totp_audit(state: &AppState, session: &AdminSession, action: &str) {
-    totp_audit_as(state, session.user_id, session.actor(), action).await;
+async fn totp_audit(state: &AppState, session: &AdminSession, user_id: i64, action: &str) {
+    totp_audit_as(state, user_id, session.actor(), action).await;
 }
 
 /// [`totp_audit`] before a session exists: the login's code step.
@@ -1042,7 +1047,10 @@ async fn totp_disable_submit(
     crate::forms::NulFreeForm(form): crate::forms::NulFreeForm<TotpEnrollInput>,
 ) -> Response {
     use super::totp_store::{confirmed_in, redeem_in, remove_in, AdminTotp};
-    let Some(session) = super::session::current() else {
+    // An impersonation has no user row to act on.
+    let Some((session, user_id)) =
+        super::session::current().and_then(|s| s.user_id.map(|id| (s, id)))
+    else {
         return (StatusCode::UNAUTHORIZED, "session required").into_response();
     };
     let attempt = match crate::auth::login_throttle::shared()
@@ -1060,7 +1068,7 @@ async fn totp_disable_submit(
     let page = |error: Option<&str>, success: Option<&str>, on: bool| {
         Html(render_totp_enroll(&state, on, "", "", error, success)).into_response()
     };
-    let device = match confirmed_in::<AdminTotp>(&state.pool, session.user_id).await {
+    let device = match confirmed_in::<AdminTotp>(&state.pool, user_id).await {
         Ok(Some(d)) => d,
         Ok(None) => {
             settle_code(attempt, None, code).await;
@@ -1077,13 +1085,13 @@ async fn totp_disable_submit(
         }
     };
     let ok = !code.is_empty()
-        && redeem_in::<AdminTotp>(&state.pool, session.user_id, &device, code, false)
+        && redeem_in::<AdminTotp>(&state.pool, user_id, &device, code, false)
             .await
             .unwrap_or(false);
     settle_code(attempt, Some(ok), code).await;
     if !ok {
         if !code.is_empty() {
-            totp_audit(&state, &session, "totp_failed").await;
+            totp_audit(&state, &session, user_id, "totp_failed").await;
         }
         return page(
             Some("Enter a current code from your authenticator to turn it off."),
@@ -1091,7 +1099,7 @@ async fn totp_disable_submit(
             true,
         );
     }
-    match remove_in::<AdminTotp>(&state.pool, session.user_id, &device).await {
+    match remove_in::<AdminTotp>(&state.pool, user_id, &device).await {
         Ok(true) => {}
         Ok(false) => {
             return page(
@@ -1105,7 +1113,7 @@ async fn totp_disable_submit(
             return page(Some("Could not save — please try again."), None, true);
         }
     }
-    totp_audit(&state, &session, "totp_disable").await;
+    totp_audit(&state, &session, user_id, "totp_disable").await;
     page(None, Some("Two-factor authentication is off."), false)
 }
 
@@ -1125,18 +1133,18 @@ async fn logout_submit(
     });
     // Best-effort, so the signal carries the user id and username when
     // the cookie is still valid.
-    let (user_id, username) = decoded.as_ref().map_or((None, None), |(_, (s, _))| {
-        (Some(s.user_id), Some(s.username.clone()))
+    let (user_id, username) = decoded.as_ref().map_or((None, None), |(_, (s, auth))| {
+        (Some(auth.user_id), Some(s.username.clone()))
     });
     // End the user's sessions everywhere; only a live cookie may (#1855).
-    if let Some((secret, (sess, auth))) = &decoded {
-        let revoked = match live_check(&state.pool, secret, sess.user_id, auth).await {
+    if let Some((secret, (_, auth))) = &decoded {
+        let revoked = match live_check(&state.pool, secret, auth.user_id, auth).await {
             GateCheck::Live {
                 sessions_revoked_at,
                 ..
             } => crate::auth::signed_cookie::revoke_sessions::<AdminUser>(
                 &state.pool,
-                sess.user_id,
+                auth.user_id,
                 sessions_revoked_at,
                 auth.iat,
             )
@@ -1217,7 +1225,7 @@ pub(crate) async fn require_session(
         // `active` and `is_superuser` from the database instead of
         // trusting the cookie. A deactivated or demoted admin loses
         // access at once, not at cookie expiry.
-        match live_check(&gate.pool, &gate.secret, session.user_id, &cookie_auth).await {
+        match live_check(&gate.pool, &gate.secret, cookie_auth.user_id, &cookie_auth).await {
             // Password changed / logged out / user deleted / deactivated → force re-login.
             GateCheck::Reject => return gate.login_redirect(&request),
             // Row found + fingerprint matches: trust the LIVE flag.

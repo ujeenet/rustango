@@ -74,7 +74,7 @@ impl CookieSpec {
 /// # use axum::{routing::get, Router};
 /// # use std::sync::Arc;
 /// async fn me(s: CurrentSession) -> String {
-///     s.user().unwrap_or_default()
+///     s.user().map(|o| o.to_string()).unwrap_or_default()
 /// }
 /// let cache: BoxedCache = Arc::new(InMemoryCache::new());
 /// let app: Router = Router::new()
@@ -343,7 +343,7 @@ impl CurrentSession {
 
     /// The user [`Self::login`] bound this session to.
     #[must_use]
-    pub fn user(&self) -> Option<String> {
+    pub fn user(&self) -> Option<super::SessionOwner> {
         self.lock().session.user()
     }
 
@@ -366,7 +366,7 @@ impl CurrentSession {
     ///
     /// # Errors
     /// A cache or serialization error.
-    pub async fn login(&self, user: &str) -> Result<(), SessionError> {
+    pub async fn login(&self, user: impl Into<super::SessionOwner>) -> Result<(), SessionError> {
         #[cfg_attr(not(feature = "csrf"), allow(unused_mut))]
         let (old, mut session) = {
             let st = self.lock();
@@ -374,7 +374,7 @@ impl CurrentSession {
         };
         #[cfg(feature = "csrf")]
         session.remove(CSRF_KEY);
-        let (id, saved) = self.store.login_session(user, &session).await?;
+        let (id, saved) = self.store.login_session(&user.into(), &session).await?;
         if let Some(old) = old {
             self.store.destroy(&old).await?;
         }

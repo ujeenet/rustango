@@ -13,9 +13,7 @@ const RELINK_DAYS: i64 = 7;
 
 /// The signed-in admin user, if a real one (not an impersonating operator).
 fn current_user_id() -> Option<i64> {
-    crate::admin::session::current()
-        .filter(|s| s.impersonated_by.is_none() && s.user_id != 0)
-        .map(|s| s.user_id)
+    crate::admin::session::current().and_then(|s| s.user_id)
 }
 
 /// Admin hook: store the target and roles in canonical form, refuse what does
@@ -206,9 +204,8 @@ async fn bulk_post(
     if !may_invite(&req) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let invited_by = crate::admin::session::from_extensions(req.extensions())
-        .filter(|s| s.impersonated_by.is_none() && s.user_id != 0)
-        .map(|s| s.user_id);
+    let invited_by =
+        crate::admin::session::from_extensions(req.extensions()).and_then(|s| s.user_id);
     let Ok(body) = axum::body::to_bytes(req.into_body(), 1 << 20).await else {
         return StatusCode::BAD_REQUEST.into_response();
     };

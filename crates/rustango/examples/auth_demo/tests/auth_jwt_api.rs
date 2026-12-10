@@ -22,7 +22,7 @@ fn jwt() -> JwtLifecycle {
 #[tokio::test]
 async fn login_issues_a_pair_and_the_token_types_are_distinct() {
     let j = jwt();
-    let pair = j.issue_pair(42); // what POST /api/auth/login returns
+    let pair = j.issue_pair(rustango::auth::UserId::new(42)); // what POST /api/auth/login returns
 
     let claims = j
         .verify_access(&pair.access)
@@ -40,7 +40,7 @@ async fn login_issues_a_pair_and_the_token_types_are_distinct() {
 #[tokio::test]
 async fn refresh_rotates_and_blacklists_the_old_refresh_token() {
     let j = jwt();
-    let pair = j.issue_pair(7);
+    let pair = j.issue_pair(rustango::auth::UserId::new(7));
 
     let rotated = j
         .refresh(&pair.refresh)
@@ -56,7 +56,7 @@ async fn refresh_rotates_and_blacklists_the_old_refresh_token() {
 #[tokio::test]
 async fn logout_revokes_the_token() {
     let j = jwt();
-    let pair = j.issue_pair(1);
+    let pair = j.issue_pair(rustango::auth::UserId::new(1));
     assert!(j.verify_access(&pair.access).await.is_some());
 
     assert!(j.revoke(&pair.access).await); // what POST /api/auth/logout does
@@ -71,7 +71,7 @@ async fn custom_claims_ride_in_the_token_and_survive_refresh() {
         .unwrap()
         .clone();
 
-    let pair = j.issue_pair_with(99, custom).unwrap();
+    let pair = j.issue_pair_with(rustango::auth::UserId::new(99), custom).unwrap();
     let claims = j.verify_access(&pair.access).await.unwrap();
     assert_eq!(
         claims.get_custom::<Vec<String>>("roles").unwrap(),
@@ -101,7 +101,7 @@ async fn revocation_is_visible_across_handles_via_a_shared_store() {
     ))
     .with_jti_store(Arc::clone(&shared));
 
-    let pair = a.issue_pair(5);
+    let pair = a.issue_pair(rustango::auth::UserId::new(5));
     assert!(b.verify_access(&pair.access).await.is_some());
     a.revoke(&pair.access).await;
     assert!(

@@ -118,11 +118,7 @@ fn app(mgr: MediaManager, _pool: Pool, user: Option<AuthenticatedUser>) -> axum:
 }
 
 fn principal(id: i64, superuser: bool) -> AuthenticatedUser {
-    AuthenticatedUser {
-        id,
-        username: format!("u{id}"),
-        is_superuser: superuser,
-    }
+    AuthenticatedUser::new(rustango::auth::UserId::new(id), format!("u{id}")).superuser(superuser)
 }
 
 async fn get_media(

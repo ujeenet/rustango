@@ -134,7 +134,7 @@ async fn full_agent_loop() {
     );
     let token = issue_agent_token(
         &jwt,
-        agent_id,
+        rustango::auth::AgentId::new(agent_id),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,

@@ -48,7 +48,7 @@ async fn agent_id(pool: &Pool, name: &str) -> i64 {
 fn agent_with(tools: Vec<String>) -> McpAgent {
     McpAgent {
         org_id: 1,
-        agent_id: 1,
+        agent_id: rustango::auth::AgentId::new(1),
         tenant: "acme".into(),
         skills: vec![],
         tools,

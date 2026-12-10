@@ -164,7 +164,7 @@ let pair = jwt.issue_pair(user_id);
 
 // Authentifizierte Anfrage: den Access-Token verifizieren.
 match jwt.verify_access(&access).await {
-    Some(claims) => { /* claims.sub ist die Benutzer-ID */ }
+    Some(claims) => { /* claims.user_id_in(scope)? ist die UserId */ }
     None => { /* 401: ungültig, abgelaufen, widerrufen oder falscher Typ */ }
 }
 ```
@@ -182,7 +182,7 @@ einen Refresh-Token ab und umgekehrt, sodass ein gestohlener kurzlebiger
 Access-Token nicht zum Erzeugen neuer Tokens verwendet werden kann:
 
 ```rust
-let pair = jwt.issue_pair(42);
+let pair = jwt.issue_pair(UserId::new(42));
 assert!(jwt.verify_refresh(&pair.access).await.is_none());
 assert!(jwt.verify_access(&pair.refresh).await.is_none());
 ```
@@ -197,7 +197,7 @@ Refresh-Tokens für den einmaligen Gebrauch (das Wiedereinspielen des alten wird
 abgelehnt):
 
 ```rust
-let pair = jwt.issue_pair(7);
+let pair = jwt.issue_pair(UserId::new(7));
 let rotated = jwt.refresh(&pair.refresh).await.expect("refresh ok");
 assert_ne!(pair.access, rotated.access);
 assert!(jwt.refresh(&pair.refresh).await.is_none());   // der alte Refresh ist jetzt tot
@@ -228,7 +228,7 @@ Signatur, nimmt also auch einen abgelaufenen Token an, und liefert `false` für
 einen Token, den es nicht verifizieren kann:
 
 ```rust
-let pair = jwt.issue_pair(1);
+let pair = jwt.issue_pair(UserId::new(1));
 assert!(jwt.revoke(&pair.access).await);
 assert!(jwt.verify_access(&pair.access).await.is_none());
 ```
@@ -265,7 +265,7 @@ let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // in Prod du
 let a = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let b = JwtLifecycle::new(secret).with_jti_store(Arc::clone(&shared));
 
-let pair = a.issue_pair(5);
+let pair = a.issue_pair(UserId::new(5));
 a.revoke(&pair.access).await;
 assert!(b.verify_access(&pair.access).await.is_none());   // B sieht As Widerruf
 ```

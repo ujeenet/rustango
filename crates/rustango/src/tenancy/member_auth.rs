@@ -1244,7 +1244,7 @@ mod tests {
         let tenant_value = tenant_console::encode(
             &s,
             &tenant_console::TenantSessionPayload::new(
-                7,
+                crate::core::UserId::new(7),
                 &crate::core::tenant::TenantSlug::new(1, "acme"),
                 3600,
                 fp(),

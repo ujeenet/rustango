@@ -186,11 +186,11 @@ async fn permission_grants_flow_into_a_user_key() {
     );
     let token = issue_agent_token(
         &jwt,
-        agent_id,
+        rustango::auth::AgentId::new(agent_id),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
-        Some(uid),
+        Some(rustango::auth::UserId::new(uid)),
         &agent_row.secret_prefix,
     )
     .expect("issue");
@@ -201,7 +201,7 @@ async fn permission_grants_flow_into_a_user_key() {
     )
     .await
     .expect("verify");
-    assert_eq!(agent.user_id, Some(uid));
+    assert_eq!(agent.user_id, Some(rustango::auth::UserId::new(uid)));
     assert_eq!(agent.tools, vec!["coach_log"]);
 
     // tools/list is gated to the granted tool; tools/call runs it.

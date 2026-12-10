@@ -623,14 +623,14 @@ impl MediaAuthorizer for MediaPerms {
                 tracing::debug!(
                     target: "rustango::media::auth",
                     disk = %disk,
-                    user_id = auth.id,
-                    superuser = auth.is_superuser,
+                    user_id = auth.id().get(),
+                    superuser = auth.is_superuser(),
                     "MediaPerms: upload ticket refused — disk not in the allow-list"
                 );
                 return MediaDecision::Forbidden;
             }
         }
-        if auth.is_superuser {
+        if auth.is_superuser() {
             return MediaDecision::Allow;
         }
         // Only a superuser may attribute an upload to someone else (#2343).
@@ -639,7 +639,7 @@ impl MediaAuthorizer for MediaPerms {
             ..
         }) = &action
         {
-            if *by != auth.id {
+            if *by != auth.id().get() {
                 return MediaDecision::Forbidden;
             }
         }
@@ -665,13 +665,7 @@ impl MediaAuthorizer for MediaPerms {
             return MediaDecision::Forbidden;
         }
         for cn in codenames {
-            match crate::auth::permissions::has_perm(
-                crate::auth::permissions::UserId::new(auth.id),
-                cn,
-                &self.pool,
-            )
-            .await
-            {
+            match crate::auth::permissions::has_perm(auth.id(), cn, &self.pool).await {
                 Ok(true) => {}
                 Ok(false) => return MediaDecision::Forbidden,
                 Err(e) => {
@@ -679,7 +673,7 @@ impl MediaAuthorizer for MediaPerms {
                     tracing::warn!(
                         target: "rustango::media::auth",
                         codename = %cn,
-                        user_id = auth.id,
+                        user_id = auth.id().get(),
                         error = %e,
                         "permission lookup failed — refusing"
                     );
@@ -1322,8 +1316,8 @@ fn upload_owner(requested: Option<i64>, extensions: &axum::http::Extensions) -> 
     #[cfg(feature = "tenancy")]
     if requested.is_none() {
         if let Some(auth) = extensions.get::<crate::auth::AuthenticatedUser>() {
-            if !auth.is_superuser {
-                return Some(auth.id);
+            if !auth.is_superuser() {
+                return Some(auth.id().get());
             }
         }
     }

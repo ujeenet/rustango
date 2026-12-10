@@ -94,8 +94,11 @@ pub(crate) const SESSION_COOKIE: &str = "rustango_admin_session";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AdminSession {
-    /// Primary key of the [`AdminUser`](super::user::AdminUser) row.
-    pub user_id: i64,
+    /// Primary key of the [`AdminUser`](super::user::AdminUser) row, or of
+    /// the tenant user in the tenant admin. `None` while an operator
+    /// impersonates: no user row is signed in then.
+    #[serde(with = "user_id_wire")]
+    pub user_id: Option<i64>,
     /// Username, cached on the cookie so the chrome can render
     /// "Signed in as …" without a query per request.
     pub username: String,
@@ -103,13 +106,27 @@ pub struct AdminSession {
     /// cookie so the chrome's visibility check needs no query.
     pub is_superuser: bool,
     /// `Some(operator id)` when an operator is impersonating a tenant;
-    /// then `user_id` is 0 and `username` empty (#2110).
+    /// then `user_id` is `None` and `username` empty.
     #[serde(default)]
     pub impersonated_by: Option<i64>,
 }
 
+/// `user_id` keeps its stored form: `0` stands for "no user", as before.
+mod user_id_wire {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[allow(clippy::ref_option)]
+    pub(super) fn serialize<S: Serializer>(id: &Option<i64>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_i64(id.unwrap_or(0))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+        Ok(Option::<i64>::deserialize(d)?.filter(|&id| id != 0))
+    }
+}
+
 with_setters!(AdminSession {
-    with_user_id => user_id: i64,
+    with_user_id => user_id: Option<i64>,
     with_username => username: String,
     with_is_superuser => is_superuser: bool,
     with_impersonated_by => impersonated_by: Option<i64>,
@@ -120,7 +137,7 @@ impl AdminSession {
     #[must_use]
     pub fn new(user_id: i64, username: impl Into<String>, is_superuser: bool) -> Self {
         Self {
-            user_id,
+            user_id: Some(user_id),
             username: username.into(),
             is_superuser,
             impersonated_by: None,
@@ -131,7 +148,7 @@ impl AdminSession {
     #[must_use]
     pub fn impersonation(operator_id: i64) -> Self {
         Self {
-            user_id: 0,
+            user_id: None,
             username: String::new(),
             is_superuser: true,
             impersonated_by: Some(operator_id),
@@ -142,12 +159,12 @@ impl AdminSession {
     /// operator. `as_token()` gives `user:<id>` or `operator:<id>:impersonating`.
     #[must_use]
     pub fn actor(&self) -> crate::orm::audit::AuditSource {
-        match self.impersonated_by {
-            Some(id) => {
+        match (self.impersonated_by, self.user_id) {
+            (Some(id), _) => {
                 crate::orm::audit::AuditSource::Custom(format!("operator:{id}:impersonating"))
             }
-            None => crate::orm::audit::AuditSource::User {
-                id: self.user_id.to_string(),
+            (None, id) => crate::orm::audit::AuditSource::User {
+                id: id.map(|id| id.to_string()).unwrap_or_default(),
             },
         }
     }
@@ -176,9 +193,28 @@ struct CookiePayload {
     iat: i64,
 }
 
+/// The user a fresh admin cookie signs in: a real row, never an impersonation.
+pub(crate) struct CookieUser {
+    pub(crate) id: i64,
+    pub(crate) username: String,
+    pub(crate) is_superuser: bool,
+}
+
+impl CookieUser {
+    pub(crate) fn new(id: i64, username: impl Into<String>, is_superuser: bool) -> Self {
+        Self {
+            id,
+            username: username.into(),
+            is_superuser,
+        }
+    }
+}
+
 /// What the gate checks a cookie against the user's live row with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CookieAuth {
+    /// The signed-in user's id.
+    pub(crate) user_id: i64,
     /// Fingerprint of the password hash at login.
     pub(crate) auth_hash: PasswordFingerprint,
     /// Issued-at, Unix seconds.
@@ -202,7 +238,7 @@ const ADMIN_SESSION_TAG: &[u8] = b"rustango-admin-session-v1";
 #[must_use]
 pub(crate) fn encode(
     secret: &AdminSessionSecret,
-    session: AdminSession,
+    session: CookieUser,
     auth_hash: &PasswordFingerprint,
     sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> String {
@@ -218,7 +254,7 @@ pub(crate) fn encode(
 /// [`encode`] for a cookie expiring at `exp` (Unix seconds), at most 8 hours out.
 pub(crate) fn encode_until(
     secret: &AdminSessionSecret,
-    session: AdminSession,
+    session: CookieUser,
     auth_hash: &PasswordFingerprint,
     sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
     exp: i64,
@@ -230,13 +266,13 @@ pub(crate) fn encode_until(
 /// [`encode`] with a lifetime of `ttl_secs`.
 pub(crate) fn encode_for(
     secret: &AdminSessionSecret,
-    session: AdminSession,
+    session: CookieUser,
     auth_hash: &PasswordFingerprint,
     sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
     ttl_secs: i64,
 ) -> String {
     let payload = CookiePayload {
-        user_id: session.user_id,
+        user_id: session.id,
         username: session.username,
         is_superuser: session.is_superuser,
         exp: chrono::Utc::now().timestamp() + ttl_secs,
@@ -262,6 +298,7 @@ pub(crate) fn decode_full(
     Some((
         AdminSession::new(payload.user_id, payload.username, payload.is_superuser),
         CookieAuth {
+            user_id: payload.user_id,
             auth_hash: payload.auth_hash,
             iat: payload.iat,
             exp: payload.exp,
@@ -275,6 +312,10 @@ mod tests {
 
     fn session(user_id: i64, username: &str, is_superuser: bool) -> AdminSession {
         AdminSession::new(user_id, username, is_superuser)
+    }
+
+    fn user(user_id: i64, username: &str, is_superuser: bool) -> CookieUser {
+        CookieUser::new(user_id, username, is_superuser)
     }
 
     /// Both halves of the rule: the perm set and the session (#2520).
@@ -294,9 +335,10 @@ mod tests {
     fn round_trip_recovers_session_fields_and_auth_hash() {
         let secret = AdminSessionSecret::from_bytes(vec![42u8; 32]);
         let fp = PasswordFingerprint::of(&secret, "$argon2id$fake-hash");
-        let cookie = encode(&secret, session(7, "alice", true), &fp, None);
+        let cookie = encode(&secret, user(7, "alice", true), &fp, None);
         let (s, auth) = decode_full(&secret, &cookie).expect("valid cookie verifies");
-        assert_eq!(s.user_id, 7);
+        assert_eq!(s.user_id, Some(7));
+        assert_eq!(auth.user_id, 7);
         assert!(s.is_superuser);
         assert_eq!(auth.auth_hash, fp);
         assert!(auth.iat > 0);
@@ -307,12 +349,12 @@ mod tests {
     fn a_reminted_cookie_keeps_its_expiry() {
         let secret = AdminSessionSecret::from_bytes(vec![42u8; 32]);
         let fp = PasswordFingerprint::of(&secret, "$argon2id$fake-hash");
-        let short = encode_for(&secret, session(7, "alice", true), &fp, None, 600);
+        let short = encode_for(&secret, user(7, "alice", true), &fp, None, 600);
         let exp = decode_full(&secret, &short).unwrap().1.exp;
-        let again = encode_until(&secret, session(7, "alice", true), &fp, None, exp);
+        let again = encode_until(&secret, user(7, "alice", true), &fp, None, exp);
         assert!((decode_full(&secret, &again).unwrap().1.exp - exp).abs() <= 1);
         let far = chrono::Utc::now().timestamp() + 10 * DEFAULT_TTL_SECS;
-        let capped = encode_until(&secret, session(7, "alice", true), &fp, None, far);
+        let capped = encode_until(&secret, user(7, "alice", true), &fp, None, far);
         let left = decode_full(&secret, &capped).unwrap().1.exp - chrono::Utc::now().timestamp();
         assert!(left <= DEFAULT_TTL_SECS);
     }
@@ -327,12 +369,26 @@ mod tests {
         assert_ne!(before, after);
     }
 
+    /// An impersonation carries no user id, not a 0 that could name a row;
+    /// the stored form still writes and reads that 0.
+    #[test]
+    fn an_impersonation_has_no_user_id() {
+        let s = AdminSession::impersonation(9);
+        assert_eq!(s.user_id, None);
+        assert_eq!(s.impersonated_by, Some(9));
+        assert_eq!(session(7, "alice", false).user_id, Some(7));
+        let stored = serde_json::to_value(&s).unwrap();
+        assert_eq!(stored["user_id"], 0);
+        let back: AdminSession = serde_json::from_value(stored).unwrap();
+        assert_eq!(back.user_id, None);
+    }
+
     #[test]
     fn tampered_signature_rejected() {
         let secret = AdminSessionSecret::from_bytes(vec![1u8; 32]);
         let cookie = encode(
             &secret,
-            session(1, "bob", false),
+            user(1, "bob", false),
             &PasswordFingerprint::default(),
             None,
         );
@@ -347,7 +403,7 @@ mod tests {
         let secret_b = AdminSessionSecret::from_bytes(vec![2u8; 32]);
         let cookie = encode(
             &secret_a,
-            session(1, "bob", false),
+            user(1, "bob", false),
             &PasswordFingerprint::default(),
             None,
         );

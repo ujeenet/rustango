@@ -56,7 +56,7 @@ let store = SessionStore::new(Arc::new(RedisCache::new("redis://localhost/0").aw
 // log in → an opaque id bound to the user; set it as the cookie.
 let mut session = Session::new();
 session.set("user_id", user.id);
-let sid = store.login(&user.id.to_string(), &session).await?;
+let sid = store.login(user.user_id()?, &session).await?;
 // Set-Cookie: rustango_session={sid}; HttpOnly; SameSite=Lax; Secure; Path=/
 
 // On later requests: read the id from the cookie, load the session back.
@@ -94,13 +94,13 @@ let app = Router::new()
 
 async fn login(session: CurrentSession /* , form … */) -> Result<&'static str, ApiError> {
     // After the password check: a new id, bound to the user.
-    session.login(&user.id.to_string()).await.map_err(ApiError::internal)?;
+    session.login(user.user_id()?).await.map_err(ApiError::internal)?;
     session.set("theme", "dark");
     Ok("ok")
 }
 
 async fn me(session: CurrentSession) -> String {
-    session.user().unwrap_or_default()
+    session.user().map(|o| o.to_string()).unwrap_or_default()
 }
 ```
 
@@ -129,12 +129,17 @@ mostrar «dónde has iniciado sesión» y terminarlas:
 
 ```rust
 let store = session.store(); // the request's store, scoped to its tenant
-for s in store.sessions_of(&user_id).await? {
+for s in store.sessions_of(user_id).await? {
     println!("{} since {}", s.key, s.created_at);
 }
-store.revoke(&user_id, &key).await?;                 // one device
-store.revoke_all(&user_id, session.id().as_deref()).await?; // all but this one
+store.revoke(user_id, &key).await?;                 // one device
+store.revoke_all(user_id, session.id().as_deref()).await?; // all but this one
 ```
+
+El propietario es un `UserId` o cualquier clave que elija la aplicación, como
+`"op:1"` para un operador. Se guarda como texto, así que `UserId::new(1)` y
+`"op:1"` nunca comparten sesiones; `session.user()?.user_id()` recupera un
+usuario.
 
 `key` nombra una sesión en los listados; no es el id de sesión, así que un
 listado nunca filtra una cookie utilizable. `revoke_all` también termina las

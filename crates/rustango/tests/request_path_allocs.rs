@@ -123,7 +123,7 @@ fn jwt_custom_claim_decodes_in_place() {
         0,
         0,
         String::new(),
-        "access".into(),
+        rustango::tenancy::jwt_lifecycle::TokenType::Access,
         serde_json::Map::from_iter([("tags".to_owned(), tags())]),
     );
     typed_read_costs_one_decode(|| c.get_custom("tags"), &tags());

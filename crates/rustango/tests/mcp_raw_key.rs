@@ -96,7 +96,7 @@ async fn raw_credential_resolves_live_rbac_scope() {
     .await
     .expect("check runs")
     .expect("raw credential verifies");
-    assert_eq!(agent.user_id, Some(uid));
+    assert_eq!(agent.user_id, Some(rustango::auth::UserId::new(uid)));
     assert_eq!(agent.tenant, "acme");
     assert_eq!(agent.skills, vec!["editor"]);
     assert_eq!(agent.tools, vec!["edit_thing"]);

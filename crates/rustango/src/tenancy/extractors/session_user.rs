@@ -96,10 +96,14 @@ impl SessionUser {
             None => return Ok(None),
         };
 
+        // An impersonation cookie names no tenant user.
+        let Some(uid) = payload.user_id() else {
+            return Ok(None);
+        };
         use crate::core::Column as _;
         use crate::sql::FetcherPool as _;
         let users = User::objects()
-            .where_(User::id.eq(payload.uid))
+            .where_(User::id.eq(uid.get()))
             .fetch(&pool)
             .await
             .map_err(|e| e.to_string())?;

@@ -744,7 +744,7 @@ pub(super) async fn tenant_sso_callback(
         .unwrap_or(tenant_console::SESSION_TTL_SECS);
     let ttl = policy.session_ttl(route_ttl, user.is_superuser);
     let mut payload = TenantSessionPayload::new(
-        uid,
+        crate::core::UserId::new(uid),
         &tenant,
         ttl,
         super::session::PasswordFingerprint::of(secret, &user.password_hash),

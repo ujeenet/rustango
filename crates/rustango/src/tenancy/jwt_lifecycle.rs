@@ -15,10 +15,10 @@
 //! ```no_run
 //! use std::sync::Arc;
 //! use rustango::auth::signed_cookie::SessionSecret;
-//! use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
+//! use rustango::tenancy::jwt_lifecycle::{JwtLifecycle, UserTokenScope};
 //! use rustango::tenancy::DbJtiStore;
 //!
-//! # async fn demo(registry: rustango::sql::Pool, key_b64: &str, user_id: i64)
+//! # async fn demo(registry: rustango::sql::Pool, key_b64: &str, user_id: rustango::auth::UserId)
 //! #     -> Result<(), Box<dyn std::error::Error>> {
 //! // Outside `auth_routes` / the MCP router, give it a store.
 //! // `SessionSecret::from_b64` refuses a key under 32 bytes.
@@ -31,7 +31,7 @@
 //!
 //! // Authenticated request: `None` is a 401.
 //! if let Some(claims) = jwt.verify_access(&pair.access).await {
-//!     let _user_id = claims.sub;
+//!     let _user_id = claims.user_id_in(UserTokenScope::Unscoped)?;
 //! }
 //!
 //! // Refresh endpoint: `None` means expired or revoked.
@@ -67,11 +67,40 @@ impl std::fmt::Debug for JwtTokenPair {
     }
 }
 
+/// Which half of a pair a token is: the `typ` claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TokenType {
+    /// Short-lived; authenticates requests.
+    Access,
+    /// Long-lived; only exchanged for a new pair.
+    Refresh,
+}
+
+impl TokenType {
+    /// The claim value: `"access"` or `"refresh"`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Access => "access",
+            Self::Refresh => "refresh",
+        }
+    }
+
+    /// `None` for any other value, which no token signed here carries.
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        [Self::Access, Self::Refresh]
+            .into_iter()
+            .find(|t| t.as_str() == raw)
+    }
+}
+
 /// Claims extracted from a verified token.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct JwtClaims {
-    /// Subject — the user id.
+    /// Subject: a user id, or an agent id on a `kind` token. Read it as a
+    /// typed id through [`Self::user_id_in`] or [`Self::agent_id_in`].
     pub sub: i64,
     /// Expiry — unix seconds.
     pub exp: i64,
@@ -79,8 +108,8 @@ pub struct JwtClaims {
     pub iat: i64,
     /// JWT ID — unique per-token identifier (used for revocation).
     pub jti: String,
-    /// Token type — `"access"` or `"refresh"`.
-    pub typ: String,
+    /// Token type.
+    pub typ: TokenType,
     /// Custom claims set via [`JwtLifecycle::issue_pair_with`] or
     /// [`JwtLifecycle::issue_access_with`]. Empty for tokens issued
     /// via the no-custom variants.
@@ -96,7 +125,7 @@ impl JwtClaims {
         exp: i64,
         iat: i64,
         jti: String,
-        typ: String,
+        typ: TokenType,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Self {
         Self {
@@ -132,13 +161,39 @@ impl JwtClaims {
     ///
     /// # Errors
     /// The reason it may not; see [`UserTokenScope`].
-    pub fn user_id_in(&self, scope: UserTokenScope<'_>) -> Result<i64, &'static str> {
-        scope.admits(&self.custom).map(|()| self.sub)
+    pub fn user_id_in(
+        &self,
+        scope: UserTokenScope<'_>,
+    ) -> Result<crate::core::UserId, &'static str> {
+        scope
+            .admits(&self.custom)
+            .map(|()| crate::core::UserId::new(self.sub))
+    }
+
+    /// The agent id, if this is an agent token pinned to `tenant`.
+    ///
+    /// # Errors
+    /// The reason it is not: a user token, or one bound to another tenant.
+    pub fn agent_id_in(
+        &self,
+        tenant: &crate::core::tenant::TenantSlug,
+    ) -> Result<crate::core::AgentId, &'static str> {
+        if self
+            .custom
+            .get(CLAIM_KIND)
+            .and_then(serde_json::Value::as_str)
+            != Some(KIND_AGENT)
+        {
+            return Err("token is not an agent token");
+        }
+        check_tenant_claims(&self.custom, tenant).map(|()| crate::core::AgentId::new(self.sub))
     }
 }
 
 /// Claim that marks a non-user principal, e.g. an MCP agent (`"agent"`).
 pub const CLAIM_KIND: &str = "kind";
+/// The [`CLAIM_KIND`] value an agent token carries.
+pub const KIND_AGENT: &str = "agent";
 /// Claim pinning a token to one tenant slug.
 pub const CLAIM_TENANT: &str = "tenant";
 /// Claim pinning a token to one org id, so a tenant that reuses a purged slug refuses it.
@@ -284,9 +339,6 @@ pub enum JwtIssueError {
     #[error(transparent)]
     Unsaved(#[from] crate::sql::UnsavedRow),
 }
-
-const ACCESS_TYP: &str = "access";
-const REFRESH_TYP: &str = "refresh";
 
 /// Default access token TTL — 15 minutes.
 pub const DEFAULT_ACCESS_TTL_SECS: i64 = 900;
@@ -514,7 +566,7 @@ impl JwtLifecycle {
     }
 
     /// Issue an access+refresh pair for `user_id` with no custom claims.
-    pub fn issue_pair(&self, user_id: i64) -> JwtTokenPair {
+    pub fn issue_pair(&self, user_id: crate::core::UserId) -> JwtTokenPair {
         // Safe to unwrap — empty custom payload can't trigger ReservedClaim.
         self.issue_pair_with(user_id, serde_json::Map::new())
             .expect("empty custom map cannot trigger ReservedClaim")
@@ -539,10 +591,10 @@ impl JwtLifecycle {
     /// ```
     pub fn issue_pair_with(
         &self,
-        user_id: i64,
+        user_id: crate::core::UserId,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<JwtTokenPair, JwtIssueError> {
-        Ok(self.issue_pair_claims(user_id, &CustomClaims::checked(custom)?))
+        Ok(self.issue_pair_claims(user_id.get(), &CustomClaims::checked(custom)?))
     }
 
     /// [`Self::issue_pair_with`] bound to `tenant`'s slug and org id, as
@@ -552,12 +604,12 @@ impl JwtLifecycle {
     /// [`JwtIssueError::ReservedClaim`] as [`Self::issue_pair_with`].
     pub fn issue_pair_for_tenant(
         &self,
-        user_id: i64,
+        user_id: crate::core::UserId,
         tenant: &crate::core::tenant::TenantSlug,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<JwtTokenPair, JwtIssueError> {
         let claims = CustomClaims::checked(custom)?.for_tenant(tenant);
-        Ok(self.issue_pair_claims(user_id, &claims))
+        Ok(self.issue_pair_claims(user_id.get(), &claims))
     }
 
     /// [`Self::issue_pair_with`] for `user`. `iat` lands after its last
@@ -596,9 +648,9 @@ impl JwtLifecycle {
         Ok(self.issue_pair_at(user.id.require()?, iat, custom))
     }
 
-    /// A pair carrying `custom` as given.
-    pub(crate) fn issue_pair_claims(&self, user_id: i64, custom: &CustomClaims) -> JwtTokenPair {
-        self.issue_pair_at(user_id, chrono::Utc::now().timestamp(), custom)
+    /// A pair for subject `sub` carrying `custom` as given.
+    pub(crate) fn issue_pair_claims(&self, sub: i64, custom: &CustomClaims) -> JwtTokenPair {
+        self.issue_pair_at(sub, chrono::Utc::now().timestamp(), custom)
     }
 
     /// The pair that replaces a redeemed refresh token. It keeps the login's
@@ -607,12 +659,18 @@ impl JwtLifecycle {
         self.issue_pair_at(redeemed.sub, redeemed.iat, custom)
     }
 
-    fn issue_pair_at(&self, user_id: i64, iat: i64, custom: &CustomClaims) -> JwtTokenPair {
+    fn issue_pair_at(&self, sub: i64, iat: i64, custom: &CustomClaims) -> JwtTokenPair {
         JwtTokenPair {
-            access: self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, iat, custom),
+            access: self.issue_token_inner(
+                sub,
+                TokenType::Access,
+                self.access_ttl_secs,
+                iat,
+                custom,
+            ),
             refresh: self.issue_token_inner(
-                user_id,
-                REFRESH_TYP,
+                sub,
+                TokenType::Refresh,
                 self.refresh_ttl_secs,
                 iat,
                 custom,
@@ -627,10 +685,10 @@ impl JwtLifecycle {
     /// [`JwtIssueError::ReservedClaim`] if `custom` overlaps reserved names.
     pub fn issue_access_with(
         &self,
-        user_id: i64,
+        user_id: crate::core::UserId,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<String, JwtIssueError> {
-        Ok(self.issue_access_claims(user_id, &CustomClaims::checked(custom)?))
+        Ok(self.issue_access_claims(user_id.get(), &CustomClaims::checked(custom)?))
     }
 
     /// [`Self::issue_access_with`] bound to `tenant`'s slug and org id.
@@ -639,18 +697,18 @@ impl JwtLifecycle {
     /// [`JwtIssueError::ReservedClaim`] if `custom` overlaps reserved names.
     pub fn issue_access_for_tenant(
         &self,
-        user_id: i64,
+        user_id: crate::core::UserId,
         tenant: &crate::core::tenant::TenantSlug,
         custom: serde_json::Map<String, serde_json::Value>,
     ) -> Result<String, JwtIssueError> {
         let claims = CustomClaims::checked(custom)?.for_tenant(tenant);
-        Ok(self.issue_access_claims(user_id, &claims))
+        Ok(self.issue_access_claims(user_id.get(), &claims))
     }
 
-    /// An access token carrying `custom` as given.
-    pub(crate) fn issue_access_claims(&self, user_id: i64, custom: &CustomClaims) -> String {
+    /// An access token for subject `sub` carrying `custom` as given.
+    pub(crate) fn issue_access_claims(&self, sub: i64, custom: &CustomClaims) -> String {
         let now = chrono::Utc::now().timestamp();
-        self.issue_token_inner(user_id, ACCESS_TYP, self.access_ttl_secs, now, custom)
+        self.issue_token_inner(sub, TokenType::Access, self.access_ttl_secs, now, custom)
     }
 
     /// Verify an access token. Returns the claims on success, `None` if
@@ -661,7 +719,7 @@ impl JwtLifecycle {
     #[must_use]
     pub async fn verify_access(&self, token: &str) -> Option<JwtClaims> {
         let claims = self.verify_token(token).await?;
-        if claims.typ != ACCESS_TYP {
+        if claims.typ != TokenType::Access {
             return None;
         }
         Some(claims)
@@ -674,7 +732,7 @@ impl JwtLifecycle {
     #[must_use]
     pub async fn verify_refresh(&self, token: &str) -> Option<JwtClaims> {
         let claims = self.verify_token(token).await?;
-        if claims.typ != REFRESH_TYP {
+        if claims.typ != TokenType::Refresh {
             return None;
         }
         Some(claims)
@@ -805,8 +863,8 @@ impl JwtLifecycle {
     /// custom payload merged in.
     fn issue_token_inner(
         &self,
-        user_id: i64,
-        typ: &str,
+        sub: i64,
+        typ: TokenType,
         ttl_secs: i64,
         iat: i64,
         custom: &CustomClaims,
@@ -815,11 +873,11 @@ impl JwtLifecycle {
         let jti = random_jti();
         // Custom claims first — the standard claims set below CANNOT be overridden.
         let mut payload = custom.0.clone();
-        payload.insert("sub".into(), serde_json::Value::from(user_id));
+        payload.insert("sub".into(), serde_json::Value::from(sub));
         payload.insert("exp".into(), serde_json::Value::from(now + ttl_secs));
         payload.insert("iat".into(), serde_json::Value::from(iat));
         payload.insert("jti".into(), serde_json::Value::String(jti));
-        payload.insert("typ".into(), serde_json::Value::String(typ.into()));
+        payload.insert("typ".into(), typ.as_str().into());
 
         // The one HS256 codec; the key length is asserted at construction.
         crate::auth::jwt::encode(
@@ -853,13 +911,14 @@ impl JwtLifecycle {
     /// revocation, so a replayed token can be told from a forged one (#1854).
     pub(crate) fn decode_refresh(&self, token: &str) -> Option<JwtClaims> {
         self.decode_unexpired(token)
-            .filter(|c| c.typ == REFRESH_TYP)
+            .filter(|c| c.typ == TokenType::Refresh)
     }
 
     /// An access token's claims by signature, expiry and `typ`, with no
     /// store lookup: the caller checks revocation with [`revoked_in`].
     pub(crate) fn decode_access(&self, token: &str) -> Option<JwtClaims> {
-        self.decode_unexpired(token).filter(|c| c.typ == ACCESS_TYP)
+        self.decode_unexpired(token)
+            .filter(|c| c.typ == TokenType::Access)
     }
 
     /// Mark a refresh-token family dead until `exp` (#1854). Only as
@@ -926,7 +985,7 @@ impl JwtLifecycle {
         // No `iat`, no tie to a session: logout-all could not end it.
         let iat = payload.get("iat")?.as_i64()?;
         let jti = payload.get("jti")?.as_str()?.to_owned();
-        let typ = payload.get("typ")?.as_str()?.to_owned();
+        let typ = TokenType::parse(payload.get("typ")?.as_str()?)?;
 
         // Whatever's left is the custom payload, framework claims included.
         for standard in STANDARD_CLAIMS {
@@ -1013,6 +1072,10 @@ pub(crate) fn check_reserved(
 mod tests {
     use super::*;
 
+    fn uid(id: i64) -> crate::core::UserId {
+        crate::core::UserId::new(id)
+    }
+
     fn key(bytes: Vec<u8>) -> crate::auth::signed_cookie::SessionSecret {
         crate::auth::signed_cookie::SessionSecret::try_from(bytes).unwrap()
     }
@@ -1038,7 +1101,7 @@ mod tests {
     #[tokio::test]
     async fn an_unbound_lifecycle_refuses_tokens() {
         let j = JwtLifecycle::new(key(vec![7u8; 32]));
-        let pair = j.issue_pair(1);
+        let pair = j.issue_pair(uid(1));
         assert!(j.verify_access(&pair.access).await.is_none());
         assert!(j.refresh(&pair.refresh).await.is_none());
     }
@@ -1058,7 +1121,7 @@ mod tests {
     #[tokio::test]
     async fn an_unbound_lifecycle_fails_to_revoke() {
         let j = JwtLifecycle::new(key(vec![7u8; 32]));
-        let pair = j.issue_pair(1);
+        let pair = j.issue_pair(uid(1));
         assert_eq!(j.try_revoke(&pair.access).await, Err(RevokeFailed));
         assert!(!j.revoke(&pair.access).await);
         let fam = j.decode_refresh(&pair.refresh).expect("refresh decodes");
@@ -1067,7 +1130,7 @@ mod tests {
 
     #[test]
     fn token_pair_debug_hides_the_tokens() {
-        let pair = jwt().issue_pair(42);
+        let pair = jwt().issue_pair(uid(42));
         let s = format!("{pair:?}");
         assert!(
             !s.contains(&pair.access) && !s.contains(&pair.refresh),
@@ -1078,46 +1141,46 @@ mod tests {
     #[tokio::test]
     async fn issue_and_verify_access() {
         let j = jwt();
-        let pair = j.issue_pair(42);
+        let pair = j.issue_pair(uid(42));
         let claims = j
             .verify_access(&pair.access)
             .await
             .expect("access verifies");
         assert_eq!(claims.sub, 42);
-        assert_eq!(claims.typ, "access");
+        assert_eq!(claims.typ, TokenType::Access);
         assert!(!claims.jti.is_empty());
     }
 
     #[tokio::test]
     async fn issue_and_verify_refresh() {
         let j = jwt();
-        let pair = j.issue_pair(42);
+        let pair = j.issue_pair(uid(42));
         let claims = j
             .verify_refresh(&pair.refresh)
             .await
             .expect("refresh verifies");
         assert_eq!(claims.sub, 42);
-        assert_eq!(claims.typ, "refresh");
+        assert_eq!(claims.typ, TokenType::Refresh);
     }
 
     #[tokio::test]
     async fn access_token_rejected_as_refresh() {
         let j = jwt();
-        let pair = j.issue_pair(1);
+        let pair = j.issue_pair(uid(1));
         assert!(j.verify_refresh(&pair.access).await.is_none());
     }
 
     #[tokio::test]
     async fn refresh_token_rejected_as_access() {
         let j = jwt();
-        let pair = j.issue_pair(1);
+        let pair = j.issue_pair(uid(1));
         assert!(j.verify_access(&pair.refresh).await.is_none());
     }
 
     #[tokio::test]
     async fn refresh_returns_new_pair() {
         let j = jwt();
-        let pair = j.issue_pair(7);
+        let pair = j.issue_pair(uid(7));
         let new_pair = j.refresh(&pair.refresh).await.expect("refresh succeeds");
         assert_ne!(pair.access, new_pair.access);
         assert_ne!(pair.refresh, new_pair.refresh);
@@ -1129,7 +1192,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_blacklists_old_refresh_token() {
         let j = jwt();
-        let pair = j.issue_pair(7);
+        let pair = j.issue_pair(uid(7));
         let _new = j.refresh(&pair.refresh).await.unwrap();
         // The old refresh token can no longer be used.
         assert!(j.refresh(&pair.refresh).await.is_none());
@@ -1164,10 +1227,10 @@ mod tests {
     #[tokio::test]
     async fn concurrent_refreshes_of_one_token_yield_one_pair() {
         let j = jwt().with_jti_store(Arc::new(YieldingStore(Default::default())));
-        let pair = j.issue_pair(7);
+        let pair = j.issue_pair(uid(7));
         let (a, b) = tokio::join!(j.refresh(&pair.refresh), j.refresh(&pair.refresh));
         assert!(a.is_some() ^ b.is_some(), "a refresh token redeemed twice");
-        let pair = j.issue_pair(7);
+        let pair = j.issue_pair(uid(7));
         let (a, b) = tokio::join!(
             j.refresh_with(&pair.refresh, serde_json::Map::new()),
             j.refresh_with(&pair.refresh, serde_json::Map::new()),
@@ -1181,7 +1244,7 @@ mod tests {
     #[tokio::test]
     async fn revoked_refresh_token_cannot_be_redeemed() {
         let j = jwt();
-        let pair = j.issue_pair(7);
+        let pair = j.issue_pair(uid(7));
         assert!(j.revoke(&pair.refresh).await);
         assert!(j.refresh(&pair.refresh).await.is_none());
         assert!(
@@ -1193,7 +1256,7 @@ mod tests {
     #[tokio::test]
     async fn revoke_invalidates_access_token() {
         let j = jwt();
-        let pair = j.issue_pair(1);
+        let pair = j.issue_pair(uid(1));
         assert!(j.verify_access(&pair.access).await.is_some());
         assert!(j.revoke(&pair.access).await);
         assert!(j.verify_access(&pair.access).await.is_none());
@@ -1208,7 +1271,7 @@ mod tests {
     #[tokio::test]
     async fn tampered_signature_fails_verification() {
         let j = jwt();
-        let pair = j.issue_pair(1);
+        let pair = j.issue_pair(uid(1));
         let mut bytes = pair.access.into_bytes();
         // Flip a byte in the signature
         let last = bytes.len() - 1;
@@ -1221,15 +1284,15 @@ mod tests {
     async fn wrong_secret_fails_verification() {
         let j1 = jwt();
         let j2 = JwtLifecycle::new(key(b"a-different-secret-32-bytes-long!".to_vec()));
-        let pair = j1.issue_pair(5);
+        let pair = j1.issue_pair(uid(5));
         assert!(j2.verify_access(&pair.access).await.is_none());
     }
 
     #[tokio::test]
     async fn unique_jti_per_issuance() {
         let j = jwt();
-        let pair1 = j.issue_pair(1);
-        let pair2 = j.issue_pair(1);
+        let pair1 = j.issue_pair(uid(1));
+        let pair2 = j.issue_pair(uid(1));
         let c1 = j.verify_access(&pair1.access).await.unwrap();
         let c2 = j.verify_access(&pair2.access).await.unwrap();
         assert_ne!(c1.jti, c2.jti);
@@ -1255,7 +1318,7 @@ mod tests {
         let j = jwt();
         let pair = j
             .issue_pair_with(
-                42,
+                uid(42),
                 map(serde_json::json!({"roles": ["admin", "editor"], "plan": "pro"})),
             )
             .unwrap();
@@ -1270,7 +1333,7 @@ mod tests {
     #[tokio::test]
     async fn issue_pair_no_custom_returns_empty_custom_map() {
         let j = jwt();
-        let pair = j.issue_pair(7);
+        let pair = j.issue_pair(uid(7));
         let claims = j.verify_access(&pair.access).await.unwrap();
         assert!(claims.custom.is_empty());
         let missing: Option<String> = claims.get_custom("anything");
@@ -1282,7 +1345,7 @@ mod tests {
         let j = jwt();
         for reserved in RESERVED_CLAIM_NAMES {
             let custom = map(serde_json::json!({ *reserved: "evil" }));
-            let r = j.issue_pair_with(1, custom);
+            let r = j.issue_pair_with(uid(1), custom);
             assert!(
                 matches!(r, Err(JwtIssueError::ReservedClaim(_))),
                 "should reject {reserved}"
@@ -1297,12 +1360,15 @@ mod tests {
         for name in ["iat", "tenant", "org_id", "kind", "pwf", "sat", "fam"] {
             let custom = || map(serde_json::json!({ name: "x" }));
             let refused = |r: Result<(), JwtIssueError>| matches!(r, Err(JwtIssueError::ReservedClaim(n)) if n == name);
-            assert!(refused(j.issue_pair_with(1, custom()).map(drop)), "{name}");
             assert!(
-                refused(j.issue_access_with(1, custom()).map(drop)),
+                refused(j.issue_pair_with(uid(1), custom()).map(drop)),
                 "{name}"
             );
-            let pair = j.issue_pair(1);
+            assert!(
+                refused(j.issue_access_with(uid(1), custom()).map(drop)),
+                "{name}"
+            );
+            let pair = j.issue_pair(uid(1));
             assert!(
                 refused(j.refresh_with(&pair.refresh, custom()).await.map(drop)),
                 "{name}"
@@ -1315,7 +1381,7 @@ mod tests {
     fn issued_tokens_carry_iat() {
         let j = jwt();
         let before = chrono::Utc::now().timestamp();
-        let pair = j.issue_pair(1);
+        let pair = j.issue_pair(uid(1));
         let after = chrono::Utc::now().timestamp();
         for token in [&pair.access, &pair.refresh] {
             let iat = crate::auth::jwt::verify(token, j.secret.bytes())
@@ -1355,7 +1421,7 @@ mod tests {
         let j = jwt();
         let pair = j
             .issue_pair_with(
-                7,
+                uid(7),
                 map(serde_json::json!({"scope": "read:posts write:posts"})),
             )
             .unwrap();
@@ -1377,7 +1443,7 @@ mod tests {
     async fn refresh_with_substitutes_new_custom_claims() {
         let j = jwt();
         let pair = j
-            .issue_pair_with(7, map(serde_json::json!({"roles": ["admin"]})))
+            .issue_pair_with(uid(7), map(serde_json::json!({"roles": ["admin"]})))
             .unwrap();
         // Role got revoked since login — issue new pair with downgraded scope
         let new_pair = j
@@ -1397,14 +1463,16 @@ mod tests {
         let j = jwt();
         let acme = crate::core::tenant::TenantSlug::new(1, "acme");
         let roles = |r: &str| map(serde_json::json!({ "roles": [r] }));
-        let pair = j.issue_pair_for_tenant(7, &acme, roles("admin")).unwrap();
+        let pair = j
+            .issue_pair_for_tenant(uid(7), &acme, roles("admin"))
+            .unwrap();
         let pair = j
             .refresh_with(&pair.refresh, roles("viewer"))
             .await
             .unwrap()
             .unwrap();
         let claims = j.verify_access(&pair.access).await.unwrap();
-        assert_eq!(claims.user_id_in(UserTokenScope::Tenant(&acme)), Ok(7));
+        assert_eq!(claims.user_id_in(UserTokenScope::Tenant(&acme)), Ok(uid(7)));
         let roles: Vec<String> = claims.get_custom("roles").unwrap();
         assert_eq!(roles, vec!["viewer"]);
     }
@@ -1422,7 +1490,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_with_rejects_reserved_claims() {
         let j = jwt();
-        let pair = j.issue_pair(1);
+        let pair = j.issue_pair(uid(1));
         let r = j
             .refresh_with(&pair.refresh, map(serde_json::json!({"sub": 999})))
             .await;
@@ -1433,20 +1501,57 @@ mod tests {
     async fn issue_access_with_returns_single_token() {
         let j = jwt();
         let token = j
-            .issue_access_with(42, map(serde_json::json!({"key_id": "abc"})))
+            .issue_access_with(uid(42), map(serde_json::json!({"key_id": "abc"})))
             .unwrap();
         let claims = j.verify_access(&token).await.unwrap();
         assert_eq!(claims.sub, 42);
-        assert_eq!(claims.typ, "access");
+        assert_eq!(claims.typ, TokenType::Access);
         let key_id: String = claims.get_custom("key_id").unwrap();
         assert_eq!(key_id, "abc");
+    }
+
+    /// A user token never yields an agent id, nor an agent token a user id.
+    #[test]
+    fn typed_exits_keep_user_and_agent_tokens_apart() {
+        let j = jwt();
+        let acme = crate::core::tenant::TenantSlug::new(1, "acme");
+        let pair = j
+            .issue_pair_for_tenant(uid(7), &acme, serde_json::Map::new())
+            .unwrap();
+        let user = j.decode_access(&pair.access).unwrap();
+        assert_eq!(user.user_id_in(UserTokenScope::Tenant(&acme)), Ok(uid(7)));
+        assert!(
+            user.agent_id_in(&acme).is_err(),
+            "user sub read as an agent"
+        );
+
+        let mut custom = serde_json::Map::new();
+        custom.insert(CLAIM_KIND.into(), KIND_AGENT.into());
+        write_tenant_claims(&mut custom, &acme);
+        let token = j.issue_access_claims(3, &CustomClaims::trusted(custom));
+        let agent = j.decode_access(&token).unwrap();
+        assert_eq!(agent.agent_id_in(&acme), Ok(crate::core::AgentId::new(3)));
+        assert!(
+            agent.user_id_in(UserTokenScope::Tenant(&acme)).is_err(),
+            "agent sub read as a user"
+        );
+        let heir = crate::core::tenant::TenantSlug::new(2, "acme");
+        assert!(agent.agent_id_in(&heir).is_err(), "purged tenant's agent");
+    }
+
+    /// `typ` outside the two kinds is not a token signed here.
+    #[test]
+    fn an_unknown_typ_is_refused() {
+        assert_eq!(TokenType::parse("access"), Some(TokenType::Access));
+        assert_eq!(TokenType::parse("refresh"), Some(TokenType::Refresh));
+        assert_eq!(TokenType::parse("Access"), None);
     }
 
     #[tokio::test]
     async fn custom_value_returns_raw_json() {
         let j = jwt();
         let token = j
-            .issue_access_with(1, map(serde_json::json!({"nested": {"x": 1}})))
+            .issue_access_with(uid(1), map(serde_json::json!({"nested": {"x": 1}})))
             .unwrap();
         let claims = j.verify_access(&token).await.unwrap();
         let raw = claims.custom_value("nested").unwrap();
@@ -1457,7 +1562,7 @@ mod tests {
     async fn refresh_blacklists_old_refresh_even_with_custom_claims() {
         let j = jwt();
         let pair = j
-            .issue_pair_with(7, map(serde_json::json!({"role": "admin"})))
+            .issue_pair_with(uid(7), map(serde_json::json!({"role": "admin"})))
             .unwrap();
         let _new = j.refresh(&pair.refresh).await.unwrap();
         // Original refresh token can no longer be used
@@ -1483,7 +1588,7 @@ mod tests {
             JwtLifecycle::new(key(secret.clone())).with_jti_store(std::sync::Arc::clone(&shared));
         let j_b = JwtLifecycle::new(key(secret)).with_jti_store(std::sync::Arc::clone(&shared));
 
-        let pair = j_a.issue_pair(7);
+        let pair = j_a.issue_pair(uid(7));
         // Both instances accept the token before revocation.
         assert!(j_a.verify_access(&pair.access).await.is_some());
         assert!(j_b.verify_access(&pair.access).await.is_some());
@@ -1510,7 +1615,7 @@ mod tests {
         // rather than peeking at a private map.
         let j = jwt();
         assert_eq!(j.blacklist_size().await, 0);
-        let pair = j.issue_pair(1);
+        let pair = j.issue_pair(uid(1));
         j.revoke(&pair.access).await;
         assert_eq!(j.blacklist_size().await, 1);
         j.revoke(&pair.refresh).await;

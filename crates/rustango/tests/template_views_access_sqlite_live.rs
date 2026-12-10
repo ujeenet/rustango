@@ -198,11 +198,9 @@ mod gated {
     }
 
     pub(super) fn signed_in(mut req: Request<Body>, id: i64, is_superuser: bool) -> Request<Body> {
-        req.extensions_mut().insert(AuthenticatedUser {
-            id,
-            username: "ada".into(),
-            is_superuser,
-        });
+        req.extensions_mut().insert(
+            AuthenticatedUser::new(rustango::auth::UserId::new(id), "ada").superuser(is_superuser),
+        );
         req
     }
 

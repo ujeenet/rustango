@@ -799,7 +799,7 @@ async fn session_caller(
         .map_err(crate::auth::access::Outcome::Unavailable)?;
     Ok(user.and_then(|u| {
         Some(crate::auth::access::Caller {
-            id: *u.id.get()?,
+            id: u.user_id().ok()?,
             is_superuser: u.is_superuser,
         })
     }))

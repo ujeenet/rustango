@@ -60,12 +60,10 @@ pub(crate) const RUSTANGO_PNG: &[u8] = include_bytes!("static/rustango.png");
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TenantSessionPayload {
-    /// `rustango_users.id` in the tenant's storage. For
-    /// **impersonation** cookies (#78), this is `0` — the
-    /// operator is acting as a synthetic principal that doesn't
-    /// correspond to any real tenant user. The middleware
-    /// branches on `imp.is_some()` rather than `uid`.
-    pub uid: i64,
+    /// `rustango_users.id` in the tenant's storage; `0` on an
+    /// impersonation cookie. Read it through [`Self::user_id`], which
+    /// never names a user for an impersonation.
+    uid: i64,
     /// Tenant slug the cookie was minted for.
     pub slug: String,
     /// Org id the cookie was minted for, so a tenant that reuses the slug refuses it.
@@ -83,7 +81,7 @@ pub struct TenantSessionPayload {
     /// `#[serde(default)]` keeps cookies minted on pre-0.27.8
     /// servers parseable when the user upgrades.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub imp: Option<i64>,
+    imp: Option<i64>,
     /// Issued-at as Unix seconds. A session issued before
     /// `rustango_users.password_changed_at` is rejected. `0` for
     /// cookies minted on pre-0.28.4 servers.
@@ -99,11 +97,9 @@ pub struct TenantSessionPayload {
 }
 
 with_setters!(TenantSessionPayload {
-    with_uid => uid: i64,
     with_slug => slug: String,
     with_org => org: i64,
     with_exp => exp: i64,
-    with_imp => imp: Option<i64>,
     with_iat => iat: i64,
     with_pwf => pwf: PasswordFingerprint,
     with_sid => sid: Option<String>,
@@ -113,14 +109,14 @@ impl TenantSessionPayload {
     /// `pwf` is the [`PasswordFingerprint`] of the user's current hash.
     #[must_use]
     pub fn new(
-        user_id: i64,
+        user_id: crate::core::UserId,
         tenant: &crate::core::tenant::TenantSlug,
         ttl_secs: i64,
         pwf: PasswordFingerprint,
     ) -> Self {
         let now = chrono::Utc::now().timestamp();
         Self {
-            uid: user_id,
+            uid: user_id.get(),
             slug: tenant.slug.clone(),
             org: tenant.org_id,
             exp: now + ttl_secs,
@@ -163,6 +159,22 @@ impl TenantSessionPayload {
     #[must_use]
     pub fn is_impersonation(&self) -> bool {
         self.imp.is_some()
+    }
+
+    /// The tenant user this cookie signs in; `None` for an impersonation,
+    /// whose stored `uid` of 0 names no one.
+    #[must_use]
+    pub fn user_id(&self) -> Option<crate::core::UserId> {
+        match self.imp {
+            None => Some(crate::core::UserId::new(self.uid)),
+            Some(_) => None,
+        }
+    }
+
+    /// The impersonating operator's id, for an impersonation cookie.
+    #[must_use]
+    pub fn impersonated_by(&self) -> Option<i64> {
+        self.imp
     }
 }
 
@@ -247,7 +259,7 @@ mod tests {
         let secret = key();
         let heir = crate::core::tenant::TenantSlug::new(2, "acme");
         for p in [
-            TenantSessionPayload::new(7, &acme(), 3600, fp()),
+            TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp()),
             TenantSessionPayload::impersonation(9, &acme(), 3600, fp(), "s1"),
         ] {
             let err = decode(&secret, &heir, &encode(&secret, &p)).unwrap_err();
@@ -271,7 +283,7 @@ mod tests {
     #[test]
     fn round_trip_valid_payload() {
         let secret = key();
-        let payload = TenantSessionPayload::new(7, &acme(), 3600, fp());
+        let payload = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
         let cookie = encode(&secret, &payload);
         let back = decode(&secret, &acme(), &cookie).unwrap();
         assert_eq!(back, payload);
@@ -280,7 +292,7 @@ mod tests {
     #[test]
     fn rejects_cookie_minted_for_a_different_tenant() {
         let secret = key();
-        let payload = TenantSessionPayload::new(7, &acme(), 3600, fp());
+        let payload = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
         let cookie = encode(&secret, &payload);
         let err = decode(
             &secret,
@@ -304,9 +316,21 @@ mod tests {
         assert!(p.is_impersonation());
     }
 
+    /// The stored `uid` of 0 never reads as a user, even after a round trip.
+    #[test]
+    fn an_impersonation_names_no_user() {
+        let secret = key();
+        let p = TenantSessionPayload::impersonation(42, &acme(), 3600, fp(), "s1");
+        let back = decode(&secret, &acme(), &encode(&secret, &p)).unwrap();
+        assert_eq!(back.user_id(), None);
+        assert_eq!(back.impersonated_by(), Some(42));
+        let user = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
+        assert_eq!(user.user_id(), Some(crate::core::UserId::new(7)));
+    }
+
     #[test]
     fn regular_payload_has_no_imp_field() {
-        let p = TenantSessionPayload::new(7, &acme(), 3600, fp());
+        let p = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
         assert_eq!(p.imp, None);
         assert!(!p.is_impersonation());
     }
@@ -361,7 +385,7 @@ mod tests {
     #[test]
     fn rejects_tampered_payload() {
         let secret = key();
-        let payload = TenantSessionPayload::new(7, &acme(), 3600, fp());
+        let payload = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
         let cookie = encode(&secret, &payload);
         let (_, sig) = cookie.split_once('.').unwrap();
         let evil = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -375,7 +399,10 @@ mod tests {
     fn rejects_wrong_secret() {
         let s1 = SessionSecret::from_bytes(b"first-test-secret-thirty-2-bytes".to_vec());
         let s2 = SessionSecret::from_bytes(b"second-test-secret-thirty2-bytes".to_vec());
-        let cookie = encode(&s1, &TenantSessionPayload::new(1, &acme(), 3600, fp()));
+        let cookie = encode(
+            &s1,
+            &TenantSessionPayload::new(crate::core::UserId::new(1), &acme(), 3600, fp()),
+        );
         let err = decode(&s2, &acme(), &cookie).unwrap_err();
         assert!(matches!(err, SessionError::BadSignature));
     }
@@ -383,7 +410,10 @@ mod tests {
     #[test]
     fn rejects_expired() {
         let secret = key();
-        let cookie = encode(&secret, &TenantSessionPayload::new(1, &acme(), -10, fp()));
+        let cookie = encode(
+            &secret,
+            &TenantSessionPayload::new(crate::core::UserId::new(1), &acme(), -10, fp()),
+        );
         let err = decode(&secret, &acme(), &cookie).unwrap_err();
         assert!(matches!(err, SessionError::Expired));
     }
@@ -391,7 +421,7 @@ mod tests {
     /// v0.28.4 (#77) — `iat` is set on every newly-minted payload.
     #[test]
     fn new_payload_stamps_iat_at_construction_time() {
-        let p = TenantSessionPayload::new(7, &acme(), 3600, fp());
+        let p = TenantSessionPayload::new(crate::core::UserId::new(7), &acme(), 3600, fp());
         let now = chrono::Utc::now().timestamp();
         // iat lands within ±2s of "now" — wide enough to absorb
         // schedule jitter, tight enough to fail if we forgot to

@@ -20,7 +20,7 @@
 //!
 //! async fn profile(CurrentUser(user): CurrentUser) -> impl IntoResponse {
 //!     match user {
-//!         Some(u) => format!("hello {}", u.username).into_response(),
+//!         Some(u) => format!("hello {}", u.username()).into_response(),
 //!         None    => StatusCode::UNAUTHORIZED.into_response(),
 //!     }
 //! }
@@ -42,22 +42,10 @@ use crate::tenancy::extractors::MountedTenantContext;
 
 pub use crate::auth::principal::{AuthenticatedUser, CurrentUser};
 
-use super::auth_backends::{AuthError, AuthUser, BoxedBackend};
+use super::auth_backends::{AuthError, BoxedBackend};
 use super::TenancyError;
 use crate::auth::permissions;
 use crate::core::tenant::Org;
-
-// ------------------------------------------------------------------ AuthenticatedUser
-
-impl From<AuthUser> for AuthenticatedUser {
-    fn from(u: AuthUser) -> Self {
-        Self {
-            id: u.id,
-            username: u.username,
-            is_superuser: u.is_superuser,
-        }
-    }
-}
 
 // ------------------------------------------------------------------ Tenant pool resolution
 
@@ -192,7 +180,7 @@ async fn auth_middleware(
     let outer_tenant = parts.extensions.insert(tenant.clone());
     let outer_ip = parts.extensions.insert(client_ip);
 
-    let mut authenticated: Option<AuthUser> = None;
+    let mut authenticated: Option<AuthenticatedUser> = None;
     let mut error_response: Option<Response> = None;
 
     for backend in state.backends.iter() {
@@ -234,7 +222,7 @@ async fn auth_middleware(
 
     match authenticated {
         Some(user) => {
-            req.extensions_mut().insert(AuthenticatedUser::from(user));
+            req.extensions_mut().insert(user);
             req.extensions_mut().insert(tenant);
             // A bare connection in the handler names this tenant's schemas.
             crate::sql::schema_alias::with_pool_schema_names(&pool, next.run(req)).await
@@ -277,8 +265,7 @@ async fn perm_middleware(
     };
     let req = Request::from_parts(parts, body);
     // A failed read is an outage, not a missing permission.
-    let uid = permissions::UserId::new(user.id);
-    let ok = match permissions::has_perm(uid, state.codename, &pool).await {
+    let ok = match permissions::has_perm(user.id(), state.codename, &pool).await {
         Ok(ok) => ok,
         Err(e) => {
             let status = StatusCode::SERVICE_UNAVAILABLE;

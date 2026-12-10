@@ -405,7 +405,8 @@ Die Middleware probiert jedes Backend der Reihe nach. Das erste, das erfolgreich
 ### Ein eigenes Backend schreiben
 
 ```rust
-use rustango::tenancy::auth_backends::{AuthBackend, AuthUser, AuthError};
+use rustango::auth::AuthenticatedUser;
+use rustango::tenancy::auth_backends::{AuthBackend, AuthError};
 use async_trait::async_trait;
 
 pub struct OAuthBackend { /* ... */ }
@@ -413,7 +414,7 @@ pub struct OAuthBackend { /* ... */ }
 #[async_trait]
 impl AuthBackend for OAuthBackend {
     async fn authenticate(&self, parts: &Parts, pool: &rustango::sql::Pool)
-        -> Result<Option<AuthUser>, AuthError>
+        -> Result<Option<AuthenticatedUser>, AuthError>
     {
         // Read your custom header, validate, look up the user
         Ok(None)  // means: not my request, try next backend

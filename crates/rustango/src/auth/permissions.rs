@@ -108,10 +108,11 @@ const AUTH_NAMESPACE: &str = "auth";
 
 // ------------------------------------------------------------------ Typed ids
 
-/// A [`User`](User) primary key, as the permission API takes it.
+pub use crate::core::UserId;
+
+/// A [`Role`] primary key, as the permission API takes it.
 ///
-/// Distinct from [`RoleId`] so a swapped `(role, user)` call does not compile.
-/// No `From<i64>`: build one with [`UserId::new`] or [`User::user_id`](User::user_id).
+/// Distinct from [`UserId`] so a swapped `(role, user)` call does not compile.
 ///
 /// ```compile_fail,E0308
 /// use rustango::auth::permissions::{assign_role, RoleId, UserId};
@@ -128,30 +129,6 @@ const AUTH_NAMESPACE: &str = "auth";
 ///     assign_role(user, role, pool).await.unwrap();
 /// }
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct UserId(i64);
-
-impl UserId {
-    /// Wrap a raw `rustango_users.id`.
-    #[must_use]
-    pub const fn new(id: i64) -> Self {
-        Self(id)
-    }
-
-    /// The raw id.
-    #[must_use]
-    pub const fn get(self) -> i64 {
-        self.0
-    }
-}
-
-impl std::fmt::Display for UserId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-/// A [`Role`] primary key, as the permission API takes it. See [`UserId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RoleId(i64);
 
@@ -191,7 +168,7 @@ impl User {
     /// # Errors
     /// [`UnsavedRow`](crate::sql::UnsavedRow) when `id` is unset.
     pub fn user_id(&self) -> Result<UserId, crate::sql::UnsavedRow> {
-        self.id.require().map(UserId)
+        self.id.require().map(UserId::new)
     }
 }
 

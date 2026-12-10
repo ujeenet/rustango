@@ -162,7 +162,7 @@ let pair = jwt.issue_pair(user_id);
 
 // Petición autenticada: verificar el token de acceso.
 match jwt.verify_access(&access).await {
-    Some(claims) => { /* claims.sub es el id de usuario */ }
+    Some(claims) => { /* claims.user_id_in(scope)? es el UserId */ }
     None => { /* 401: inválido, caducado, revocado, o tipo incorrecto */ }
 }
 ```
@@ -179,7 +179,7 @@ rechaza un token de refresco y viceversa, de modo que un token de acceso de cort
 duración robado no puede usarse para acuñar nuevos:
 
 ```rust
-let pair = jwt.issue_pair(42);
+let pair = jwt.issue_pair(UserId::new(42));
 assert!(jwt.verify_refresh(&pair.access).await.is_none());
 assert!(jwt.verify_access(&pair.refresh).await.is_none());
 ```
@@ -193,7 +193,7 @@ lista negra el JTI del token de refresco antiguo — expiración deslizante con
 tokens de refresco de un solo uso (la reproducción del antiguo se rechaza):
 
 ```rust
-let pair = jwt.issue_pair(7);
+let pair = jwt.issue_pair(UserId::new(7));
 let rotated = jwt.refresh(&pair.refresh).await.expect("refresh ok");
 assert_ne!(pair.access, rotated.access);
 assert!(jwt.refresh(&pair.refresh).await.is_none());   // el refresh antiguo ya está muerto
@@ -224,7 +224,7 @@ firma, así que también acepta un token caducado, y devuelve `false` para un
 token que no puede verificar:
 
 ```rust
-let pair = jwt.issue_pair(1);
+let pair = jwt.issue_pair(UserId::new(1));
 assert!(jwt.revoke(&pair.access).await);
 assert!(jwt.verify_access(&pair.access).await.is_none());
 ```
@@ -261,7 +261,7 @@ let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // sustituir 
 let a = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let b = JwtLifecycle::new(secret).with_jti_store(Arc::clone(&shared));
 
-let pair = a.issue_pair(5);
+let pair = a.issue_pair(UserId::new(5));
 a.revoke(&pair.access).await;
 assert!(b.verify_access(&pair.access).await.is_none());   // B ve la revocación de A
 ```

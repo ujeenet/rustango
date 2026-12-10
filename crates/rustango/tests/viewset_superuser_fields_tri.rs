@@ -48,11 +48,9 @@ fn unique(prefix: &str) -> String {
 
 /// `/users` over `rustango_users`, the caller signed in as `superuser` or not.
 fn app(pool: &Pool, superuser: bool) -> axum::Router {
-    anonymous(pool).layer(axum::Extension(AuthenticatedUser {
-        id: 1,
-        username: "caller".into(),
-        is_superuser: superuser,
-    }))
+    anonymous(pool).layer(axum::Extension(
+        AuthenticatedUser::new(rustango::auth::UserId::new(1), "caller").superuser(superuser),
+    ))
 }
 
 /// `/users` with no `AuthenticatedUser` at all. `is_superuser` is listed, so
@@ -305,11 +303,10 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
                     .with_destroy(cn("delete")),
             )
             .router("/hooked", pool.clone())
-            .layer(axum::Extension(AuthenticatedUser {
-                id: uid,
-                username: "member".into(),
-                is_superuser: false,
-            }))
+            .layer(axum::Extension(AuthenticatedUser::new(
+                rustango::auth::UserId::new(uid),
+                "member",
+            )))
     };
     let nested = axum::Router::new().nest("/api", app());
     let res = nested

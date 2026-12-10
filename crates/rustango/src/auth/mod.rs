@@ -81,6 +81,9 @@ pub mod principal;
 #[cfg(feature = "tenancy")]
 pub mod user;
 
+/// Typed user and agent ids; ungated, so `sessions` names a user without `tenancy`.
+pub use crate::core::{AgentId, UserId};
+
 #[cfg(feature = "tenancy")]
 pub use principal::{
     AuthenticatedUser, CurrentUser, OptionalPrincipal, Principal, PrincipalKind, Unauthenticated,

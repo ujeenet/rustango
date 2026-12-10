@@ -60,7 +60,7 @@ impl OrgResolver for HostResolver {
 
 async fn whoami(CurrentUser(user): CurrentUser) -> impl IntoResponse {
     match user {
-        Some(u) => (StatusCode::OK, u.username).into_response(),
+        Some(u) => (StatusCode::OK, u.username().to_owned()).into_response(),
         None => (StatusCode::UNAUTHORIZED, "anonymous").into_response(),
     }
 }
@@ -68,7 +68,7 @@ async fn whoami(CurrentUser(user): CurrentUser) -> impl IntoResponse {
 /// The tenant `require_auth` resolved, as seen by `Principal`.
 async fn tenant_of(parts: axum::http::request::Parts) -> String {
     rustango::auth::Principal::from_parts(&parts)
-        .and_then(|p| p.tenant)
+        .and_then(|p| p.tenant_slug().map(|t| t.slug.clone()))
         .unwrap_or_default()
 }
 
@@ -448,7 +448,7 @@ async fn a_decorator_permission_read_error_is_a_503() {
     };
     let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
     let payload = TenantSessionPayload::new(
-        *ann[0].id.get().expect("saved"),
+        ann[0].user_id().expect("saved"),
         &rustango::core::tenant::TenantSlug::new(1, "alpha"),
         3600,
         PasswordFingerprint::of(&secret, &ann[0].password_hash),
