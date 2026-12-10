@@ -138,12 +138,12 @@ pub(crate) use resolver::active_org_by_id;
 pub mod routes;
 mod secrets;
 pub mod session;
+mod siblings;
 /// Per-`Org` SSO (OpenID Connect / social OAuth) login for the tenant
 /// admin — the `admin-sso` feature. Reuses `crate::admin::sso`.
 #[cfg(feature = "admin-sso")]
 pub(crate) mod sso;
 pub mod sweep;
-mod siblings;
 // v0.38 slice 24 — the operator console is tri-dialect: it runs on whichever backend `TenantPools<DB>` was
 // built with, schema-mode dispatch only fires on PG (by language),
 // and the inner admin uses the unified `crate::sql::Pool` enum.

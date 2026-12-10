@@ -65,14 +65,14 @@ pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, Sql
 #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
 pub(crate) use error::{Refusal, STILL_REFERENCED};
 pub use geometry::{Point, SRID_WGS84};
-#[cfg(feature = "tenancy")]
-pub use schema_alias::{install_schema_aliases, schema_alias_rule, SchemaAliasRule};
-pub use schema_alias::{
-    compile_with_names, tenant_schema, tenant_schema_on, with_pool_schema_names, with_schema_names, CurrentTask,
-    OnNoMatch, SchemaAliasError, SchemaNames, SchemaSource,
-};
 pub use hstore::HStore;
 pub use range::Range;
+pub use schema_alias::{
+    compile_with_names, tenant_schema, tenant_schema_on, with_pool_schema_names, with_schema_names,
+    CurrentTask, OnNoMatch, SchemaAliasError, SchemaNames, SchemaSource,
+};
+#[cfg(feature = "tenancy")]
+pub use schema_alias::{install_schema_aliases, schema_alias_rule, SchemaAliasRule};
 pub use server::{
     AdminRight, Collation, DatabaseName, InvalidName, Login, LoginName, LoginPassword,
     ServerAccount,

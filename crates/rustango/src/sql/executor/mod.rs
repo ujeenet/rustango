@@ -502,8 +502,8 @@ where
     P: Model + MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
     E: SqlExecutor<'c>,
 {
-    let stmt =
-        executor.render(|d| annotate_count_statement(d, parent_qs, child_table, child_fk_column))?;
+    let stmt = executor
+        .render(|d| annotate_count_statement(d, parent_qs, child_table, child_fk_column))?;
     run_on(executor, &stmt.sql, stmt.params, |row| match row {
         #[cfg(feature = "postgres")]
         RowRef::Postgres(r) => counted::<P, _>(r),
@@ -1450,7 +1450,8 @@ pub async fn bulk_update_on<'c, E: SqlExecutor<'c>>(
     if query.rows.is_empty() {
         return Ok(0);
     }
-    let stmts = exec.render(|d| compile_bulk_update_batches(d, Cow::Borrowed(query), usize::MAX))?;
+    let stmts =
+        exec.render(|d| compile_bulk_update_batches(d, Cow::Borrowed(query), usize::MAX))?;
     exec.run_batches(stmts).await
 }
 
@@ -2384,7 +2385,8 @@ where
     R: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send,
 {
     // The inner SELECT keeps WHERE / JOINs / LIMIT; the outer orders by bucket.
-    let stmt = exec.render(|d| crate::sql::compile_date_buckets(d, inner, column, bucket, descending))?;
+    let stmt =
+        exec.render(|d| crate::sql::compile_date_buckets(d, inner, column, bucket, descending))?;
     run_on(exec, &stmt.sql, stmt.params, from_row).await
 }
 

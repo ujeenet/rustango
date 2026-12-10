@@ -227,9 +227,7 @@ pub(crate) async fn ensure(
             format!("GRANT USAGE ON SCHEMA {x} TO {r}"),
             format!("GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA {x} TO {r}"),
             format!("GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA {x} TO {r}"),
-            format!(
-                "ALTER DEFAULT PRIVILEGES IN SCHEMA {x} GRANT {TABLE_RIGHTS} ON TABLES TO {r}"
-            ),
+            format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {x} GRANT {TABLE_RIGHTS} ON TABLES TO {r}"),
             format!(
                 "ALTER DEFAULT PRIVILEGES IN SCHEMA {x} GRANT {SEQUENCE_RIGHTS} ON SEQUENCES TO {r}"
             ),

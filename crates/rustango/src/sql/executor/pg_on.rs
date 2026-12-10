@@ -30,8 +30,7 @@ where
         return Err(ExecError::EmptyReturning);
     }
     query.validate()?;
-    let stmt =
-        crate::sql::schema_alias::render_in(names, || Postgres.compile_insert_cow(query))?;
+    let stmt = crate::sql::schema_alias::render_in(names, || Postgres.compile_insert_cow(query))?;
     let q: Query<'_, sqlx::Postgres, PgArguments> = sqlx::query(&stmt.sql);
     let q = bind_pg(q, stmt.params)?;
     let row = q.fetch_one(executor).await?;

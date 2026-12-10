@@ -416,7 +416,9 @@ fn parse_template(logical: &str, template: &str) -> Result<Vec<Part>, SchemaAlia
             let end = rest.find('{').unwrap_or(rest.len());
             let text = &rest[..end];
             if !text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                return Err(bad("text outside `{…}` may hold only letters, digits and `_`"));
+                return Err(bad(
+                    "text outside `{…}` may hold only letters, digits and `_`",
+                ));
             }
             parts.push(Part::Text(text.to_owned()));
             rest = &rest[end..];
@@ -618,7 +620,9 @@ where
     if REQUEST.try_with(|_| ()).is_ok() {
         return fut.await;
     }
-    REQUEST.scope(Arc::new(std::sync::OnceLock::new()), fut).await
+    REQUEST
+        .scope(Arc::new(std::sync::OnceLock::new()), fut)
+        .await
 }
 
 /// Fill the request's slot from its tenant's `pool`. Set once: one
@@ -637,9 +641,6 @@ pub(crate) fn record_request(pool: &Pool) {
 /// Run `f` (a synchronous compile) with `names` for every aliased table
 /// it writes. `None` leaves the current names.
 pub(crate) fn render_in<R>(names: Option<SchemaNames>, f: impl FnOnce() -> R) -> R {
-    let Some(names) = names else {
-        return f();
-    };
     struct Restore(Option<SchemaNames>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -647,6 +648,9 @@ pub(crate) fn render_in<R>(names: Option<SchemaNames>, f: impl FnOnce() -> R) ->
             RENDER.with(|r| *r.borrow_mut() = prev);
         }
     }
+    let Some(names) = names else {
+        return f();
+    };
     let prev = RENDER.with(|r| r.borrow_mut().replace(names));
     let _restore = Restore(prev);
     f()
@@ -794,10 +798,7 @@ pub fn tenant_schema<S: SchemaSource + ?Sized>(
     source: &S,
     logical: &str,
 ) -> Result<String, SchemaAliasError> {
-    source
-        .schema_names()
-        .physical(logical)
-        .map(str::to_owned)
+    source.schema_names().physical(logical).map(str::to_owned)
 }
 
 /// [`tenant_schema`] for a bare driver connection: asks the server which
@@ -855,7 +856,10 @@ mod tests {
     #[test]
     fn a_match_renders_each_template() {
         let n = rule(OnNoMatch::Error).resolve("deep_0123456789ab_web");
-        assert_eq!(n.physical("data_warehouse").unwrap(), "deep_0123456789ab_dw");
+        assert_eq!(
+            n.physical("data_warehouse").unwrap(),
+            "deep_0123456789ab_dw"
+        );
         assert_eq!(n.physical("entity_config").unwrap(), "deep_0123456789ab_ec");
         assert_eq!(n.tenant(), Some("deep_0123456789ab_web"));
         assert_eq!(
@@ -878,7 +882,11 @@ mod tests {
     #[test]
     fn no_match_follows_on_no_match() {
         let e = rule(OnNoMatch::Error).resolve("registry");
-        assert!(e.physical("data_warehouse").unwrap_err().to_string().contains("does not match"));
+        assert!(e
+            .physical("data_warehouse")
+            .unwrap_err()
+            .to_string()
+            .contains("does not match"));
         let l = rule(OnNoMatch::Logical).resolve("registry");
         assert_eq!(l.physical("data_warehouse").unwrap(), "data_warehouse");
         assert!(rule(OnNoMatch::Error).no_tenant().refusal().is_some());
@@ -895,17 +903,29 @@ mod tests {
     #[test]
     fn rule_validation_errors() {
         let bad_regex = SchemaAliasRule::new("(", OnNoMatch::Error, [("a", "b")]);
-        assert!(bad_regex.unwrap_err().to_string().contains("does not compile"));
+        assert!(bad_regex
+            .unwrap_err()
+            .to_string()
+            .contains("does not compile"));
         let unknown = SchemaAliasRule::new(r"^(?P<p>x)$", OnNoMatch::Error, [("a", "{q}_dw")]);
-        assert!(unknown.unwrap_err().to_string().contains("not a named capture"));
+        assert!(unknown
+            .unwrap_err()
+            .to_string()
+            .contains("not a named capture"));
         let unnamed = SchemaAliasRule::new(r"^(x)$", OnNoMatch::Error, [("a", "{1}")]);
-        assert!(unnamed.unwrap_err().to_string().contains("not a named capture"));
+        assert!(unnamed
+            .unwrap_err()
+            .to_string()
+            .contains("not a named capture"));
         let text = SchemaAliasRule::new(r"^(?P<p>x)$", OnNoMatch::Error, [("a", "{p}-dw")]);
         assert!(text.unwrap_err().to_string().contains("letters, digits"));
         let open = SchemaAliasRule::new(r"^(?P<p>x)$", OnNoMatch::Error, [("a", "{p")]);
         assert!(open.unwrap_err().to_string().contains("not closed"));
         let key = SchemaAliasRule::new(r"^(?P<p>x)$", OnNoMatch::Error, [("a-b", "{p}")]);
-        assert!(key.unwrap_err().to_string().contains("not a valid identifier"));
+        assert!(key
+            .unwrap_err()
+            .to_string()
+            .contains("not a valid identifier"));
         assert!(OnNoMatch::parse("ignore").is_err());
     }
 
@@ -913,7 +933,11 @@ mod tests {
     fn a_rendered_name_that_is_no_identifier_is_refused() {
         let r = SchemaAliasRule::new(r"^(?P<p>.*)$", OnNoMatch::Error, [("a", "{p}_x")]).unwrap();
         let n = r.resolve("9bad");
-        assert!(n.physical("a").unwrap_err().to_string().contains("not a valid identifier"));
+        assert!(n
+            .physical("a")
+            .unwrap_err()
+            .to_string()
+            .contains("not a valid identifier"));
     }
 
     #[test]
