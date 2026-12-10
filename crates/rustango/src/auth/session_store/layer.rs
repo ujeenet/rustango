@@ -521,7 +521,13 @@ mod tests {
             .route(
                 "/get",
                 get(|s: CurrentSession| async move {
-                    format!("{:?} {:?}", s.get::<i64>("n"), s.user())
+                    format!(
+                        "{:?} {:?}",
+                        s.get::<i64>("n"),
+                        s.user()
+                            .as_ref()
+                            .map(crate::auth::session_store::SessionOwner::as_str)
+                    )
                 }),
             )
             .route(
