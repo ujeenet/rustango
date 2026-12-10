@@ -264,6 +264,7 @@ untouched.
   - `bulk_insert` / `bulk_insert_on` take `&mut [Self]` and `insert_or_ignore` takes `&mut self` on every model; models without an `Auto` field took `&[Self]` / `&self`.
   - The futures of shortcuts taking a closure (`chunk`, `chunk_by_id`, `each`, `first_or`, `find_or`, `find_or_new`, `find_or_insert`) are `Send` when the closure is; generic code over `M: PkShortcuts` that spawns them must say so. `contains_pk` no longer needs a `Send` key.
   - `upsert` still needs an `Auto` primary key and `insert_or_ignore` a model without `audit`; elsewhere the call fails on a `__Upsert` / `__InsertOrIgnore` bound. The reads (`all`, `count`, `first`, `paginate` …) are on models without a primary key too.
+- **An over-cap `IN` / `NOT IN` list is a typed error.** A `QuerySet` list bound one key per bind (dates, decimals, mixed types) drops exact duplicates; one that still passes the bind cap fails with `ExecError::InListUnsplittable` (`SqlError::InListUnsplittable` from `compile`), where the driver failed before.
 
 ## 0.90.0
 

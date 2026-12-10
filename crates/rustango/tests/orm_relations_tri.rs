@@ -1120,8 +1120,8 @@ async fn expanded_sliced_in_bulk_is_refused(pool: &Pool) {
     }
 }
 
-/// A `NOT IN` of dates cannot split or bind as one list: past the cap it is
-/// refused, duplicates included, and no row comes back.
+/// A `NOT IN` cannot split: past the cap it is refused, unless dropping
+/// duplicates makes it fit. An `IN` list outside the split shortcuts too.
 async fn expanded_where_not_in_past_the_bind_cap(pool: &Pool) {
     seed_dated(pool, 1..=3).await;
     let ids = |rows: Vec<Dated>| {
@@ -1130,21 +1130,29 @@ async fn expanded_where_not_in_past_the_bind_cap(pool: &Pool) {
         v
     };
     let left = Dated::objects()
-        .where_(Dated::day.not_in([day(2)]))
-        .fetch(pool)
-        .await
-        .expect("one key");
-    assert_eq!(ids(left), [1, 3]);
-    let dup = Dated::objects()
         .where_(Dated::day.not_in(vec![day(2); KEYS as usize]))
         .fetch(pool)
-        .await;
-    assert!(dup.is_err(), "duplicates past the cap: {dup:?}");
+        .await
+        .expect("duplicates fit");
+    assert_eq!(ids(left), [1, 3]);
     let err = Dated::objects()
         .where_(Dated::day.not_in(days(3..KEYS + 3)))
         .fetch(pool)
-        .await;
-    assert!(err.is_err(), "past the bind cap: {err:?}");
+        .await
+        .expect_err("past the bind cap");
+    assert!(
+        matches!(err, ExecError::InListUnsplittable { .. }),
+        "{err:?}"
+    );
+    let err = Dated::objects()
+        .where_(Dated::day.is_in(days(3..KEYS + 3)))
+        .count(pool)
+        .await
+        .expect_err("past the bind cap");
+    assert!(
+        matches!(err, ExecError::InListUnsplittable { .. }),
+        "{err:?}"
+    );
 }
 
 /// Prefetch past the cap by a date FK column: batched, and a limited child
