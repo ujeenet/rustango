@@ -1707,6 +1707,8 @@ Un modelo con borrado lógico oculta por defecto sus filas borradas en cada cons
 
 Las lecturas que parten de una fila que ya tienes siguen viendo una fila borrada: los métodos de instancia por clave primaria (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), el `get` de una `ForeignKey` directa y `select_related`. El admin, el `ViewSet` y las vistas de plantilla ocultan las filas borradas igual.
 
+Un find-or-create (`get_or_create`, `first_or_create`, `update_or_create`, sus formas `_tx`, `find_or_insert`) que no encuentra ninguna fila viva pero sí una borrada devuelve `ExecError::SoftDeleted` y no escribe nada, así que nunca duplica ni sobrescribe esa fila. Restáurala, o búscala con `.with_trashed()`.
+
 Los global scopes se aplican a todo `QuerySet` y a los atajos de `Model` construidos sobre uno (`count`, `exists`, `destroy`, `delete_where`, …). No se aplican a `Model::truncate`, que vacía toda la tabla, ni a los métodos de instancia por clave primaria (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): esos actúan sobre la fila que ya tienes.
 
 ---

@@ -267,7 +267,7 @@ necesita permiso para eliminarla. Una base SQLite en memoria no tiene nada que
 eliminar.
 
 **Bases hermanas.** Con
-`[tenancy.schema_aliases]`, una purga también borra las hermanas que la regla da
+[`[tenancy.schema_aliases]`](models.md#nombres-por-tenant-tenancyschema_aliases), una purga también borra las hermanas que la regla da
 al tenant: MySQL `DROP DATABASE IF EXISTS`, Postgres en modo schema
 `DROP SCHEMA … CASCADE` (modo base de datos: se van con la base). Solo se borran
 las hermanas que el tenant reclamó en `rustango_tenant_siblings`, antes de la

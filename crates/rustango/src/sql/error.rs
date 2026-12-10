@@ -500,6 +500,15 @@ pub enum ExecError {
         table: &'static str,
         count: usize,
     },
+
+    /// A find-or-create missed, but a soft-deleted row matches its lookup:
+    /// creating would duplicate it or overwrite it, so nothing was written.
+    #[error("`{op}` on `{table}`: a soft-deleted row matches; restore it, or look it up with `.with_trashed()`")]
+    #[non_exhaustive]
+    SoftDeleted {
+        op: &'static str,
+        table: &'static str,
+    },
 }
 from_driver!(ExecError, Driver);
 

@@ -1707,6 +1707,8 @@ Un modèle à suppression logique masque par défaut ses lignes supprimées dans
 
 Les lectures qui partent d'une ligne que vous tenez déjà voient toujours une ligne supprimée : les méthodes d'instance indexées par la clé primaire (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), le `get` d'une `ForeignKey` directe et `select_related`. L'admin, le `ViewSet` et les vues de template masquent les lignes supprimées de la même façon.
 
+Un find-or-create (`get_or_create`, `first_or_create`, `update_or_create`, leurs formes `_tx`, `find_or_insert`) qui ne trouve aucune ligne vivante mais une ligne supprimée renvoie `ExecError::SoftDeleted` et n'écrit rien : il ne duplique ni n'écrase jamais cette ligne. Restaurez-la, ou cherchez-la avec `.with_trashed()`.
+
 Les global scopes s'appliquent à chaque `QuerySet` et aux raccourcis de `Model` construits dessus (`count`, `exists`, `destroy`, `delete_where`, …). Ils ne s'appliquent pas à `Model::truncate`, qui vide toute la table, ni aux méthodes d'instance indexées par la clé primaire (`save`, `save_partial`, `delete`, `soft_delete`, `restore`) : celles-ci agissent sur la ligne que vous tenez déjà.
 
 ---

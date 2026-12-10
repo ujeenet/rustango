@@ -348,7 +348,8 @@ data_warehouse = "{prefix}_dw"           # par tenant : utilise chaque capture
 reference = "shared_reference"           # partagé : aucune capture
 ```
 
-La base de tenant `deep_0123456789ab_web` lit `deep_0123456789ab_dw`. Toute
+La base de tenant `deep_0123456789ab_web` lit `deep_0123456789ab_dw`. Les clés
+sont dans [modèles](models.md#noms-par-tenant-avec-tenancyschema_aliases). Toute
 requête passant par un pool, une transaction ou une connexion de tenant utilise
 les noms de ce tenant ; de même `with_tenant`, `for_each_tenant`, les jobs et le
 scheduler, et les handlers à qui l'extracteur `Tenant` donne une connexion nue

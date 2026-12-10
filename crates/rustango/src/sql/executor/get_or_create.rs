@@ -5,7 +5,9 @@
 //! the existing row or invoke the caller's `create_fn` / `update_fn`
 //! closure.
 
-use super::{atomic, select_rows_tx_with_related, DecodeModel, ExecError, FetcherPool, PoolTx};
+use super::{
+    atomic, select_rows_tx_with_related, DecodeModel, ExecError, FetcherPool, PoolTx, SqlExecutor,
+};
 use crate::core::{Model, SelectQuery};
 use crate::sql::Pool;
 
@@ -52,6 +54,8 @@ use crate::sql::Pool;
 ///
 /// # Errors
 /// - [`ExecError::MultipleRowsReturned`] when the filter matches >1 row.
+/// - [`ExecError::SoftDeleted`] when no live row matches but a soft-deleted
+///   one does; restore it or pass `qs.with_trashed()`.
 /// - Whatever the `create_fn` closure returns when matching no rows.
 /// - Whatever [`FetcherPool::fetch`] returns.
 pub async fn get_or_create<T, F, Fut>(
@@ -66,10 +70,13 @@ where
 {
     match fetch_at_most_one(qs.clone(), "get_or_create", pool).await? {
         Some(row) => Ok((row, false)),
-        None => match create(create_fn, pool).await {
-            Ok(row) => Ok((row, true)),
-            Err(e) => Ok((lost_race(qs, e, "get_or_create", pool, true).await?, false)),
-        },
+        None => {
+            refuse_trashed(trashed_twin(&qs), "get_or_create", pool).await?;
+            match create(create_fn, pool).await {
+                Ok(row) => Ok((row, true)),
+                Err(e) => Ok((lost_race(qs, e, "get_or_create", pool, true).await?, false)),
+            }
+        }
     }
 }
 
@@ -106,13 +113,17 @@ where
         Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'a>,
     >,
 {
+    let twin = trashed_twin(&qs);
     let select = qs.compile()?;
     match at_most_one(
         select_rows_tx_with_related(&select, tx).await?,
         "get_or_create",
     )? {
         Some(row) => Ok((row, false)),
-        None => create_or_winner_tx(select, create_fn, tx, "get_or_create", true).await,
+        None => {
+            refuse_trashed(twin, "get_or_create", &mut *tx).await?;
+            create_or_winner_tx(select, create_fn, tx, "get_or_create", true).await
+        }
     }
 }
 
@@ -143,11 +154,13 @@ where
         Box<dyn std::future::Future<Output = Result<T, ExecError>> + Send + 'a>,
     >,
 {
+    let twin = trashed_twin(&qs);
     let select = qs.compile()?;
     let found = select_rows_tx_with_related(&select, tx).await?;
     let existing = match at_most_one(found, "update_or_create")? {
         Some(row) => row,
         None => {
+            refuse_trashed(twin, "update_or_create", &mut *tx).await?;
             match create_or_winner_tx(select, create_fn, tx, "update_or_create", false).await? {
                 (row, true) => return Ok((row, true)),
                 (row, false) => row,
@@ -218,6 +231,32 @@ where
     Fut: std::future::Future<Output = Result<T, ExecError>>,
 {
     atomic::caught(pool, create_fn(pool.clone())).await
+}
+
+/// The soft-deleted rows `qs` hides, `None` when it hides none.
+fn trashed_twin<T: Model>(qs: &crate::query::QuerySet<T>) -> Option<crate::query::QuerySet<T>> {
+    qs.hides_trashed().then(|| qs.clone().only_trashed())
+}
+
+/// After a miss: [`ExecError::SoftDeleted`] when a hidden soft-deleted row
+/// matches (`twin`), which a create would duplicate or overwrite.
+async fn refuse_trashed<'c, T, E>(
+    twin: Option<crate::query::QuerySet<T>>,
+    op: &'static str,
+    executor: E,
+) -> Result<(), ExecError>
+where
+    T: Model + Send,
+    E: SqlExecutor<'c>,
+{
+    let Some(twin) = twin else { return Ok(()) };
+    if twin.exists_on(executor).await? {
+        return Err(ExecError::SoftDeleted {
+            op,
+            table: T::SCHEMA.table,
+        });
+    }
+    Ok(())
 }
 
 /// The one row `qs` matches, if any.
@@ -321,10 +360,13 @@ where
 {
     let existing = match fetch_at_most_one(qs.clone(), "update_or_create", pool).await? {
         Some(row) => row,
-        None => match create(create_fn, pool).await {
-            Ok(row) => return Ok((row, true)),
-            Err(e) => lost_race(qs, e, "update_or_create", pool, false).await?,
-        },
+        None => {
+            refuse_trashed(trashed_twin(&qs), "update_or_create", pool).await?;
+            match create(create_fn, pool).await {
+                Ok(row) => return Ok((row, true)),
+                Err(e) => lost_race(qs, e, "update_or_create", pool, false).await?,
+            }
+        }
     };
     Ok((update_fn(pool.clone(), existing).await?, false))
 }

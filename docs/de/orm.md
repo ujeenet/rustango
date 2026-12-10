@@ -1707,6 +1707,8 @@ Ein Soft-Delete-Model blendet seine soft-gelöschten Zeilen standardmäßig in j
 
 Lookups, die von einer Zeile ausgehen, die du schon hast, sehen eine soft-gelöschte Zeile weiterhin: die Instanzmethoden über den Primärschlüssel (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), `get` auf einem Vorwärts-`ForeignKey` und `select_related`. Admin, `ViewSet` und die Template-Views blenden soft-gelöschte Zeilen genauso aus.
 
+Ein Find-or-Create (`get_or_create`, `first_or_create`, `update_or_create`, ihre `_tx`-Formen, `find_or_insert`), das keine lebende, aber eine soft-gelöschte Zeile findet, gibt `ExecError::SoftDeleted` zurück und schreibt nichts, dupliziert oder überschreibt diese Zeile also nie. Stelle sie wieder her oder suche sie mit `.with_trashed()`.
+
 ---
 
 ## Audit-Trail

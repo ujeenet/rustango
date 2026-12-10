@@ -34,6 +34,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - A `#[rustango(soft_delete)]` model hides soft-deleted rows from every queryset by default (an implicit `"soft_delete"` global scope); `.with_trashed()` lifts it. Lookups from a held row still see them.
+- `get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms and `find_or_insert` refuse with `ExecError::SoftDeleted` when only a soft-deleted row matches, instead of adding a duplicate, overwriting the row, or failing on a key conflict. `find_or_insert` now runs through `get_or_create`.
+- The `RuleChanged` schema-alias refusal points at the "Changing the rule" docs section.
 - One identity type per job: `AuthUser` is gone and `AuthBackend` returns `AuthenticatedUser`. `Principal` and `AuthenticatedUser` have private fields, accessors and builders (`Principal::user(id).superuser(true).tenant(t)`); a principal's tenant is a `TenantSlug` and `PrincipalKind::Agent` carries the `AgentId`.
 - `UserId` lives in `rustango::core`, re-exported from `auth`, so `sessions` names a user without `tenancy`. The JWT issue methods, `JwtClaims::user_id_in`, `Principal::may_access`, `McpAgent` and `issue_agent_token` take or return typed ids; `JwtClaims.typ` is a `TokenType`.
 - `SessionStore::{login, sessions_of, revoke, revoke_all}` take `impl Into<SessionOwner>` and `Session::user()` returns one; the stored format is unchanged.

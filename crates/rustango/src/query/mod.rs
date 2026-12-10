@@ -1953,6 +1953,21 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
+    /// `true` when this queryset skips the soft-deleted rows of its model.
+    pub(crate) fn hides_trashed(&self) -> bool {
+        T::SCHEMA.soft_delete_column.is_some()
+            && match self.trashed {
+                Trashed::Hidden => true,
+                Trashed::Scoped => {
+                    !self.disable_all_global_scopes
+                        && !self
+                            .disabled_global_scopes
+                            .contains(&crate::core::GlobalScope::SOFT_DELETE)
+                }
+                Trashed::Included | Trashed::Only => false,
+            }
+    }
+
     /// Read soft-deleted rows too: lifts the implicit
     /// [`crate::core::GlobalScope::SOFT_DELETE`] scope, and only that one.
     #[must_use]

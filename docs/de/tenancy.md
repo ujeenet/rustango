@@ -346,7 +346,8 @@ data_warehouse = "{prefix}_dw"           # pro Tenant: nutzt jede Capture
 reference = "shared_reference"           # geteilt: keine Capture
 ```
 
-Die Tenant-Datenbank `deep_0123456789ab_web` liest `deep_0123456789ab_dw`.
+Die Tenant-Datenbank `deep_0123456789ab_web` liest `deep_0123456789ab_dw`. Die
+Schlüssel stehen in [Modelle](models.md#namen-pro-tenant-tenancyschema_aliases).
 Jede Abfrage über einen Tenant-Pool, eine Transaktion oder Verbindung nutzt
 die Namen dieses Tenants; ebenso `with_tenant`, `for_each_tenant`, Jobs und
 der Scheduler sowie Handler, die der `Tenant`-Extractor mit einer blanken

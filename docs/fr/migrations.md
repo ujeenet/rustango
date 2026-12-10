@@ -198,7 +198,7 @@ Avant qu'une migration n'ajoute un index unique ou une colonne unique à une tab
 ## Tables dans une autre base de données
 
 Un modèle géré avec `#[rustango(schema = "data_warehouse")]` et une règle
-`[tenancy.schema_aliases]` (voir [Modèles](models.md)) est migré comme
+`[tenancy.schema_aliases]` (voir [Modèles](models.md#noms-par-tenant-avec-tenancyschema_aliases)) est migré comme
 n'importe quel autre modèle. Le fichier garde le nom **logique**
 (`"schema": "data_warehouse"` sur la table), si bien qu'un seul fichier sert
 chaque tenant ; le runner le résout pour la base qu'il migre.

@@ -512,10 +512,144 @@ spezifischer.
 | `fk_composite(...)` / `generic_fk(...)` | Spezifikation | zusammengesetzter FK / generischer (Content-Type-) FK |
 | `m2m(...)` / `generic_m2m(...)` | Spezifikation | Viele-zu-viele- / generische Viele-zu-viele-Beziehung |
 | `managed` | `true` / `false` | `false` = die Tabelle gehört dir; Migrationen überspringen sie |
+| `schema` | `"other_db"` | die Tabelle liegt in einer anderen Datenbank (MySQL) oder einem Schema auf demselben Server; Abfragen nennen sie `other_db.table`. Mit `[tenancy.schema_aliases]` ist es ein logischer Name, den jeder Tenant auflöst; siehe [Tabellen in einer anderen Datenbank](#tabellen-in-einer-anderen-datenbank) |
 | `view` | Flag | das Model liest eine Datenbank-View |
 | `permissions` | Flag / `true` / `false` | generierte Berechtigungen ein- (oder aus-)schalten |
 | `extra_permissions` | `"codename:Label, …"` | zusätzliche Berechtigungs-Codenamen |
 | `verbose_name` / `verbose_name_plural` | `"Label"` | lesbarer Model-Name in Admin/Formularen |
+
+### Tabellen in einer anderen Datenbank
+
+Die Verbindung eines Tenants zeigt auf eine Datenbank. Liegen einige seiner
+Tabellen in einer Geschwister-Datenbank auf demselben MySQL-Server, benenne sie
+mit `schema`:
+
+```rust
+#[derive(Model)]
+#[rustango(table = "metadata_entity_types", schema = "entity_config", managed = false)]
+pub struct MetadataEntityType {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 255)]
+    pub name: String,
+}
+```
+
+Jede Abfrage nennt die Tabelle `` `entity_config`.`metadata_entity_types` ``,
+wo immer sie FROM-, JOIN- oder Schreibziel ist. So funktionieren Querysets,
+Relationen (`select_related`, FKs aus deinen eigenen Tabellen), ViewSets, der
+Admin und Berechtigungen darauf wie auf jedem anderen Modell. Spalten behalten
+die schlichte Form `metadata_entity_types.column`; eine qualifizierte Tabelle
+erscheint weiter unter ihrem eigenen Namen. Postgres liest `schema` als Schema
+und SQLite als angehängte Datenbank, mit demselben SQL.
+
+Ohne Regel ist der Name fest: Jeder Tenant liest dasselbe `entity_config`. Das
+passt zu Deployments, in denen der Server jedes Tenants dieselben
+Datenbanknamen hat.
+
+#### Namen pro Tenant: `[tenancy.schema_aliases]`
+
+Hat jeder Tenant seine eigenen Geschwister (`deep_<hex>_dw` neben
+`deep_<hex>_web`), mach `schema` zu einem logischen Namen und gib die Regel an,
+die den Datenbanknamen eines Tenants in den physischen Namen übersetzt:
+
+```toml
+[tenancy.schema_aliases]
+pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+no_tenant = "error"            # oder "logical"
+[tenancy.schema_aliases.map]
+data_warehouse = "{prefix}_dw"
+```
+
+```rust
+#[derive(Model)]
+#[rustango(table = "facts", schema = "data_warehouse")]   // verwaltet: Migrationen legen sie an
+pub struct Fact { /* … */ }
+```
+
+Die Regel wird gegen die Datenbank geprüft, in der die Verbindung der Abfrage
+ist (Postgres-Schema-Modus: das Schema des Tenants). Tenant
+`deep_0123456789ab_web` liest `deep_0123456789ab_dw`.`facts`; ein anderer
+Tenant liest seine eigene. Querysets, `select_related`, Relationsfilter,
+Inserts, Updates, Deletes, Bulk-Writes, ViewSets, der Admin und Berechtigungen
+lösen den Namen auf, ebenso Transaktionen und Verbindungen aus einem
+Tenant-Pool, `with_tenant` / `for_each_tenant`, Jobs und der Scheduler (der
+Job-Kontext trägt den Tenant). Namen werden einmal pro Datenbankname aufgelöst
+und gecacht.
+
+- `no_tenant`: Eine Datenbank, auf die das Pattern nicht passt (die Registry,
+  der eigene Pool eines Tools), bekommt bei jeder Alias-Abfrage mit `"error"`
+  einen Fehler, mit `"logical"` den logischen Namen. Der Start verweigert eine
+  Registry, deren Datenbankname auf das Pattern passt.
+- Das Pattern passt auf den ganzen Namen: `deep_0123456789ab_web_old` passt
+  nicht auf das Pattern oben, mit oder ohne `^` und `$`.
+- Eine Vorlage mit Captures muss jede benannte Capture des Patterns nutzen,
+  damit zwei Tenants nie einen Namen bekommen. Eine Vorlage ohne Capture ist
+  ein Name, den alle Tenants teilen. Ein Tenant, dessen Name eine Capture leer
+  lässt, wird verweigert.
+- Kein geteilter Name und mit `no_tenant = "logical"` kein Map-Schlüssel darf
+  auf das Pattern passen: Die eigene Datenbank eines Tenants könnte so heißen.
+- Ein Tabellenname hat ein Schema: Zwei Modelle auf einer Tabelle mit
+  verschiedenen `schema`-Werten werden beim Start und von den
+  Migrationsbefehlen verweigert.
+- Beim Start geprüft (`Cli::with_settings` oder
+  `rustango::tenancy::install_schema_aliases` mit einer `SchemaAliasRule` im
+  Code): Das Pattern kompiliert, jedes `{name}` ist eine benannte Capture, die
+  Vorlagen und logischen Namen sind Bezeichner, und jeder logische Name, den
+  ein Modell nutzt, steht in der Map. Gerenderte Namen werden pro Tenant
+  geprüft.
+- Die Regel wird einmal pro Prozess installiert; eine zweite Installation wird
+  verweigert. Die Regel für bestehende Tenants zu ändern wird nicht
+  unterstützt: Der Operator darf es nicht tun. Die Claims-Prüfung verweigert
+  einen Lauf, dessen Namen von den beanspruchten abweichen (siehe
+  [Tenant-Datenbanken](tenant-databases.md#die-regel-ändern)).
+- Ohne `[tenancy.schema_aliases]` ändert sich nichts: `schema` ist der
+  wörtliche Name.
+- Rohes SQL und Code außerhalb eines Tenant-Scopes: siehe
+  [Namen in deinem eigenen Code](#namen-in-deinem-eigenen-code).
+- **Geteilte Namen** (ein Map-Eintrag ohne Capture) sind eine Datenbank für
+  jeden Tenant: Nur `managed = false`-Modelle dürfen dort liegen, Tenants
+  lesen dieselben Zeilen und bekommen nur `SELECT`.
+- **Verwaltete Tabellen** brauchen die Regel: Migrationen legen sie in der
+  physischen Datenbank an, ändern und löschen sie (siehe
+  [Migrationen](migrations.md#tabellen-in-einer-anderen-datenbank)). Ohne
+  Regel wird ein verwaltetes Modell mit `schema` verweigert, wenn Migrationen
+  laufen; markiere es stattdessen mit `managed = false`.
+- **SQLite** wird mit einer Regel nicht unterstützt: Eine Alias-Abfrage
+  scheitert mit einem klaren Fehler.
+
+#### Namen in deinem eigenen Code
+
+- Rohes SQL: `rustango::sql::tenant_schema("data_warehouse", &pool)` gibt den
+  physischen Namen für einen Pool, eine Transaktion, `PoolConn`, `Tenant`,
+  `TenantScope` oder `SchemaNames`; `tenant_schema(…, &CurrentTask)` liest den
+  Tenant der Task; `tenant_schema_on(…, &mut conn)` fragt die Verbindung.
+  Eine rohe `&mut PgConnection` im Request eines anderen Tenants nimmt die
+  Namen des Requests: Nutze `&mut TenantConn` oder den Pool des Tenants.
+- Code, den kein Tenant-Scope umschließt (eine CLI-Task, ein Test, eine
+  selbst geöffnete Verbindung): Führe ihn in
+  `rustango::sql::with_schema_names(names, fut)` aus. Unter einer Regel nutzen
+  schlichte Verbindungen und `CurrentTask` in `fut` dann `names`.
+- `rustango::sql::compile_with_names(names, || dialect.compile_select(&q))`
+  kompiliert eine Anweisung mit `names`, für SQL, das du selbst ausführst.
+- `SchemaNames::mapped(tenant, [(logical, physical)])` baut Namen von Hand;
+  `names.physical(logical)` liest einen.
+- Eine Regel im Code: `SchemaAliasRule::new(pattern, NoTenant::Error, map)`,
+  dann `rustango::tenancy::install_schema_aliases(rule)` vor der ersten
+  Abfrage.
+- Jede Verweigerung ist ein typisierter `SchemaAliasError`.
+
+Grenzen:
+
+- **Kein `truncate`.** `Model::truncate` und `truncate_cascade` geben
+  `ExecError::QualifiedTableUnsupported` zurück, statt eine gleichnamige
+  Tabelle in der Datenbank der Verbindung zu leeren. Das bleibt auch mit
+  Regel so. Auf MySQL leert `truncate_cascade` auf einer Tenant-Tabelle auch
+  ihre Kindtabellen in den Geschwister-Datenbanken.
+- M2M-Verknüpfungstabellen liegen in der eigenen Datenbank des Tenants.
+- Der Login der Verbindung braucht Rechte auf der anderen Datenbank (MySQL:
+  zum Beispiel ``GRANT ALL ON `deep\_0123456789ab\_dw`.*``, auf genau diesen
+  Namen).
 
 ### Auf Feldebene (auf einem Feld)
 

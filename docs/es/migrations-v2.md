@@ -237,7 +237,7 @@ Las apps del sistema se ejecutan antes que tu proyecto, en su propio ledger `__r
 ## Tablas en otra base de datos
 
 Un modelo con `#[rustango(schema = "data_warehouse")]` y una regla
-[`[tenancy.schema_aliases]`](models.md) está ubicado: `make` escribe
+[`[tenancy.schema_aliases]`](models.md#nombres-por-tenant-tenancyschema_aliases) está ubicado: `make` escribe
 `"schema": "data_warehouse"` en su `create_table`, el nombre **lógico**, así
 que un solo archivo sirve a cada tenant. Cambiar el `schema` de un modelo
 escribe un [`move_table`](migrations-v2-operations.md#move_table).

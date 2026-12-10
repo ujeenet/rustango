@@ -270,7 +270,7 @@ Sitzung. Der Login der URL braucht das Recht, sie zu löschen. Eine
 In-Memory-SQLite-Datenbank hat nichts zu löschen.
 
 **Geschwister-Datenbanken.** Mit
-`[tenancy.schema_aliases]` löscht ein Purge auch die Geschwister, die die Regel dem
+[`[tenancy.schema_aliases]`](models.md#namen-pro-tenant-tenancyschema_aliases) löscht ein Purge auch die Geschwister, die die Regel dem
 Tenant gibt: MySQL `DROP DATABASE IF EXISTS`, Postgres im Schema-Modus
 `DROP SCHEMA … CASCADE` (Datenbank-Modus: sie gehen mit der Datenbank). Nur die
 Geschwister, die der Tenant in `rustango_tenant_siblings` beansprucht hat, werden

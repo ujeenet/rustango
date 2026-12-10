@@ -268,7 +268,7 @@ d'abord : la base du registre, une base que l'URL d'un autre tenant désigne
 en mémoire n'a rien à supprimer.
 
 **Bases sœurs.** Avec
-`[tenancy.schema_aliases]`, une purge supprime aussi les sœurs que la règle donne
+[`[tenancy.schema_aliases]`](models.md#noms-par-tenant-avec-tenancyschema_aliases), une purge supprime aussi les sœurs que la règle donne
 au tenant : MySQL `DROP DATABASE IF EXISTS`, Postgres en mode schéma
 `DROP SCHEMA … CASCADE` (mode base : elles partent avec la base). Seules les
 sœurs que le tenant a revendiquées dans `rustango_tenant_siblings` sont

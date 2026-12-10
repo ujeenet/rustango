@@ -1,13 +1,17 @@
 //! A `#[rustango(soft_delete)]` model hides its trashed rows from every
 //! queryset by default; `.with_trashed()` lifts that, and lookups keyed by a
 //! loaded row (`fresh`, `increment`, a forward `ForeignKey`) still see them.
+//! A find-or-create whose lookup only a trashed row matches is refused.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{DateTime, Utc};
 use rustango::core::GlobalScope;
 use rustango::prelude::*;
-use rustango::sql::{Auto, ForeignKey, Pool};
+use rustango::sql::{
+    get_or_create_tx, transaction_pool, update_or_create_tx, Auto, ExecError, ForeignKey, Pool,
+    PoolTx,
+};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -59,6 +63,9 @@ async fn seed(pool: &Pool) -> Vec<Post> {
     assert_eq!(rows[2].soft_delete(pool).await.unwrap(), 1);
     rows
 }
+
+type BoxedRow<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Post, ExecError>> + Send + 'a>>;
 
 fn pk(p: &Post) -> i64 {
     *p.id.get().expect("pk")
@@ -174,6 +181,99 @@ async fn a_forward_fk_loads_a_trashed_parent(pool: &Pool) {
     assert_eq!(parent.title, "t");
 }
 
+fn is_soft_deleted(r: Result<(Post, bool), ExecError>) -> bool {
+    matches!(r, Err(ExecError::SoftDeleted { .. }))
+}
+
+fn post(id: Auto<i64>, title: &str) -> Post {
+    Post {
+        id,
+        title: title.into(),
+        score: 0,
+        deleted_at: None,
+    }
+}
+
+/// A trashed key is refused, whatever key the fallback carries: no
+/// duplicate row, no resurrected one.
+async fn find_or_insert_refuses_a_trashed_key(pool: &Pool) {
+    let rows = seed(pool).await;
+    let t = pk(&rows[2]);
+    let fresh = Post::find_or_insert(t, pool, || post(Auto::default(), "dup")).await;
+    assert!(is_soft_deleted(fresh), "a new row beside a trashed key");
+    let same = Post::find_or_insert(t, pool, || post(Auto::Set(t), "back")).await;
+    assert!(is_soft_deleted(same), "a trashed row overwritten");
+    let kept = rows[2].fresh(pool).await.unwrap().expect("trashed row");
+    assert!(kept.trashed() && kept.title == "t");
+    assert_eq!(Post::objects().with_trashed().count(pool).await.unwrap(), 3);
+    let (live, found) = Post::find_or_insert(pk(&rows[0]), pool, || post(Auto::default(), "x"))
+        .await
+        .unwrap();
+    assert!(found && live.title == "a");
+    let (new, found) = Post::find_or_insert(t + 100, pool, || post(Auto::default(), "n"))
+        .await
+        .unwrap();
+    assert!(!found && new.title == "n");
+}
+
+fn insert_tx<'a>(tx: &'a mut PoolTx<'_>) -> BoxedRow<'a> {
+    Box::pin(async move {
+        let mut p = post(Auto::default(), "t");
+        p.insert_on(&mut *tx).await?;
+        Ok(p)
+    })
+}
+
+fn keep_tx<'a>(_: &'a mut PoolTx<'_>, p: Post) -> BoxedRow<'a> {
+    Box::pin(async move { Ok(p) })
+}
+
+/// `get_or_create` and its siblings refuse a filter only a trashed row
+/// matches; `.with_trashed()` returns that row.
+async fn get_or_create_refuses_a_trashed_match(pool: &Pool) {
+    seed(pool).await;
+    let create = |pool: Pool| async move {
+        let mut p = post(Auto::default(), "t");
+        p.insert(&pool).await?;
+        Ok(p)
+    };
+    let t = || Post::objects().filter("title", "t");
+    assert!(is_soft_deleted(t().get_or_create(create, pool).await));
+    assert!(is_soft_deleted(t().first_or_create(create, pool).await));
+    let update = |_: Pool, p: Post| async move { Ok(p) };
+    assert!(is_soft_deleted(
+        t().update_or_create(update, create, pool).await
+    ));
+    let mut tx = transaction_pool(pool).await.unwrap();
+    assert!(is_soft_deleted(
+        get_or_create_tx(t(), insert_tx, &mut tx).await
+    ));
+    let r = update_or_create_tx(t(), keep_tx, insert_tx, &mut tx).await;
+    assert!(is_soft_deleted(r));
+    tx.rollback().await.unwrap();
+    assert_eq!(Post::objects().with_trashed().count(pool).await.unwrap(), 3);
+
+    let (row, created) = t()
+        .with_trashed()
+        .get_or_create(create, pool)
+        .await
+        .unwrap();
+    assert!(!created && row.trashed());
+    let (row, created) = Post::objects()
+        .filter("title", "new")
+        .get_or_create(
+            |pool: Pool| async move {
+                let mut p = post(Auto::default(), "new");
+                p.insert(&pool).await?;
+                Ok(p)
+            },
+            pool,
+        )
+        .await
+        .unwrap();
+    assert!(created && row.title == "new");
+}
+
 async fn relations_hide_trashed_children(pool: &Pool) {
     let rows = seed(pool).await;
     for (post, trash) in [(&rows[0], false), (&rows[1], true)] {
@@ -203,5 +303,7 @@ tri_dialect_test! {
         instance_methods_see_a_trashed_row,
         a_forward_fk_loads_a_trashed_parent,
         relations_hide_trashed_children,
+        find_or_insert_refuses_a_trashed_key,
+        get_or_create_refuses_a_trashed_match,
     ],
 }

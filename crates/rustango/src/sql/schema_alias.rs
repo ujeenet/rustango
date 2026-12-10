@@ -124,7 +124,8 @@ pub enum SchemaAliasError {
     /// The rule renders another name than the one claimed for `logical`.
     #[error(
         "schema `{logical}` was claimed as `{claimed}`, but [tenancy.schema_aliases] now gives \
-         `{now}`; restore the rule"
+         `{now}`; restore the rule (see \"Changing the rule\", \
+         docs/tenant-databases.md#changing-the-rule)"
     )]
     #[non_exhaustive]
     RuleChanged {
@@ -1491,6 +1492,31 @@ fn first_path_entry(path: &str, user: &str) -> Option<String> {
 #[cfg(feature = "tenancy")]
 mod tests {
     use super::*;
+
+    /// The refusal points at a docs heading that exists.
+    #[test]
+    fn rule_changed_names_a_real_docs_section() {
+        let msg = SchemaAliasError::RuleChanged {
+            logical: "dw".into(),
+            claimed: "a".into(),
+            now: "b".into(),
+        }
+        .to_string();
+        let link = msg.rsplit_once("docs/").expect("a docs link").1;
+        let (page, anchor) = link
+            .trim_end_matches(')')
+            .split_once('#')
+            .expect("an anchor");
+        let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/");
+        let text = std::fs::read_to_string(format!("{docs}{page}")).expect("the docs page");
+        let found = text.lines().filter_map(|l| l.strip_prefix("## ")).any(|h| {
+            h.to_lowercase().replace(' ', "-") == anchor && msg.contains(&format!("\"{h}\""))
+        });
+        assert!(
+            found,
+            "no `## ` heading in docs/{page} for `#{anchor}`: {msg}"
+        );
+    }
 
     fn rule(on: NoTenant) -> SchemaAliasRule {
         SchemaAliasRule::new(

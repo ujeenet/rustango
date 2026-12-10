@@ -344,6 +344,7 @@ reference = "shared_reference"           # compartido: sin captura
 ```
 
 La base de datos de tenant `deep_0123456789ab_web` lee `deep_0123456789ab_dw`.
+Las claves están en [modelos](models.md#nombres-por-tenant-tenancyschema_aliases).
 Toda consulta por un pool, transacción o conexión de tenant usa los nombres de
 ese tenant; también `with_tenant`, `for_each_tenant`, los jobs y el scheduler, y
 los handlers a los que el extractor `Tenant` da una conexión desnuda (el

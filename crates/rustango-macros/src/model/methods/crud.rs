@@ -93,14 +93,17 @@ pub(crate) fn emit_pk_reads(cx: &ModelCtx, pk_ident: &syn::Ident, runs: &BulkRun
         where
             F: ::core::ops::FnOnce() -> Self,
         {
-            if let ::core::option::Option::Some(_row) =
-                <Self as #root::__rt::shortcuts::PkShortcuts>::find(pk, pool).await?
-            {
-                return ::core::result::Result::Ok((_row, true));
-            }
-            let mut _new = fallback();
-            Self::save(&mut _new, pool).await?;
-            ::core::result::Result::Ok((_new, false))
+            let (_row, _created) = #root::__rt::sql::get_or_create(
+                #root::__rt::query::QuerySet::<Self>::default().where_key(pk),
+                move |_pool: #root::__rt::sql::Pool| async move {
+                    let mut _new = fallback();
+                    Self::save(&mut _new, &_pool).await?;
+                    ::core::result::Result::Ok(_new)
+                },
+                pool,
+            )
+            .await?;
+            ::core::result::Result::Ok((_row, !_created))
         }
     }
 }

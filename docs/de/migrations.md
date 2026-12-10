@@ -198,7 +198,7 @@ Bevor eine Migration einer bestehenden Tabelle einen Unique-Index oder eine Uniq
 ## Tabellen in einer anderen Datenbank
 
 Ein verwaltetes Modell mit `#[rustango(schema = "data_warehouse")]` und einer
-`[tenancy.schema_aliases]`-Regel (siehe [Modelle](models.md)) wird wie jedes
+`[tenancy.schema_aliases]`-Regel (siehe [Modelle](models.md#namen-pro-tenant-tenancyschema_aliases)) wird wie jedes
 andere Modell migriert. Die Datei behält den **logischen** Namen
 (`"schema": "data_warehouse"` an der Tabelle), sodass eine Datei jedem
 Tenant dient; der Runner löst ihn für die Datenbank auf, die er migriert.
