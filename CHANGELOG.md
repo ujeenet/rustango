@@ -73,6 +73,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `RESERVED_CLAIM_NAMES` covers every claim a verifier trusts (`iat`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`); an app payload using one is refused at issue time.
 - `JwtLifecycle::refresh_with` keeps the token's tenant binding and session claims; it dropped them, so a tenant route refused the new pair.
 - `POST /api/auth/refresh` answers 503 with `Retry-After` when the JTI store fails a write, instead of a 401 that also ended the login's refresh chain.
+- The mail doubles and form address check follow lettre 0.11.26 without `email-smtp`: they accept IP address literals (`a@[192.0.2.1]`, `a@[IPv6:2001:db8::1]`, `a@::1`) and refuse a domain over 254 bytes before IDNA mapping.
 
 ## [0.90.0] — 2026-12-05
 
