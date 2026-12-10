@@ -277,18 +277,8 @@ async fn prepare_siblings(
     if crate::sql::schema_alias::schema_alias_rule().is_none() {
         return Ok(());
     }
-    let placement = crate::migrate::places::Placement::for_run(pool).await?;
-    Box::pin(super::siblings::prepare(
-        registry,
-        org,
-        pool,
-        &placement,
-        taken,
-        super::siblings::Existing::Adopt,
-        None,
-        &mut super::siblings::Prepared::default(),
-    ))
-    .await
+    super::siblings::prepare_run(registry, org, pool, taken, None).await?;
+    Ok(())
 }
 
 /// Apply `chain`'s `scope` steps and the project chain via `project` to

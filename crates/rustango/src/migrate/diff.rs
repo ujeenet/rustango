@@ -1104,7 +1104,7 @@ pub fn render_changes_split_with_dialect(
 
 /// As [`render_changes_split_with_dialect`], but every table is named
 /// where `at` puts it, so it cannot resolve through `search_path` to a
-/// same-named table elsewhere (#1645).
+/// same-named table elsewhere.
 pub(crate) fn render_changes_split_in_schema(
     changes: &[SchemaChange],
     current: &SchemaSnapshot,
@@ -1216,7 +1216,7 @@ impl<'a> At<'a> {
     }
 
     /// `table` in the run's schema, unless placed elsewhere or a shared
-    /// registry table, which resolves through `search_path` (#1718).
+    /// registry table, which resolves through `search_path`.
     pub(crate) fn table(self, table: &'a str) -> crate::sql::TableTarget<'a> {
         self.name_in(table, table)
     }
@@ -1233,7 +1233,13 @@ impl<'a> At<'a> {
         crate::sql::TableTarget::in_schema(self.schema.filter(|_| !shared()), name)
     }
 
-    /// The quoted `REFERENCES` (or ALTER) target of `table`.
+    /// `table` quoted as the subject of a statement: a bare name is the
+    /// connection's own, so the own database is never spelled.
+    pub(crate) fn quoted(self, dialect: &dyn crate::sql::Dialect, table: &'a str) -> String {
+        self.table(table).quoted(dialect)
+    }
+
+    /// The quoted `REFERENCES` target of `table`.
     pub(crate) fn fk(self, dialect: &dyn crate::sql::Dialect, table: &'a str) -> String {
         let at = self.table(table);
         // MySQL reads a bare name in the child's database, which for a
@@ -1314,7 +1320,7 @@ fn alter_column_elsewhere(
             let modify = |f: &FieldSnapshot| {
                 format!(
                     "ALTER TABLE {} MODIFY COLUMN {}",
-                    at.fk(dialect, table),
+                    at.quoted(dialect, table),
                     column_definition(f, dialect, DefaultText::Translate)
                 )
             };
@@ -1625,7 +1631,7 @@ fn render_changes_split_inner(
                 }
                 out.immediate.push(format!(
                     "ALTER TABLE {} DROP COLUMN {}",
-                    at.fk(dialect, table),
+                    at.quoted(dialect, table),
                     dialect.quote_ident(column),
                 ));
             }
@@ -1743,7 +1749,7 @@ fn render_changes_split_inner(
                     ""
                 };
                 out.immediate
-                    .push(format!("DROP TABLE {}{cascade}", at.fk(dialect, name)));
+                    .push(format!("DROP TABLE {}{cascade}", at.quoted(dialect, name)));
             }
             SchemaChange::AlterColumnType { table, column, .. }
             | SchemaChange::AlterColumnNullable { table, column, .. }
@@ -1808,7 +1814,7 @@ fn render_changes_split_inner(
                     .and_then(|t| t.field(column))
                     .filter(|f| f.ty == *to);
                 // In `schema`, not whatever `search_path` finds (#2308).
-                let target = at.fk(dialect, table);
+                let target = at.quoted(dialect, table);
                 // The old DEFAULT may not cast to the new type, so it goes
                 // first and the new one comes back after (#2242). A serial
                 // or generated column keeps its own.
@@ -1884,7 +1890,7 @@ fn render_changes_split_inner(
                 } else {
                     "SET NOT NULL"
                 };
-                let target = at.fk(dialect, table);
+                let target = at.quoted(dialect, table);
                 out.immediate.push(format!(
                     r#"ALTER TABLE {target} ALTER COLUMN "{column}" {action}"#,
                 ));
@@ -1895,7 +1901,7 @@ fn render_changes_split_inner(
                 from: _,
                 to,
             } => {
-                let target = at.fk(dialect, table);
+                let target = at.quoted(dialect, table);
                 match to {
                     Some(expr) => {
                         // Empty-string default → the literal `''`, not nothing
@@ -1927,7 +1933,7 @@ fn render_changes_split_inner(
                 };
                 // No `USING`: a `::VARCHAR(n)` cast truncates, and without
                 // it PG refuses to shrink over longer values (#1878).
-                let target = at.fk(dialect, table);
+                let target = at.quoted(dialect, table);
                 out.immediate.push(format!(
                     r#"ALTER TABLE {target} ALTER COLUMN "{column}" TYPE {pg_to}"#,
                 ));
@@ -1959,7 +1965,7 @@ fn render_changes_split_inner(
                 } else if !by_catalog {
                     out.immediate.push(format!(
                         "ALTER TABLE {} DROP CONSTRAINT {}",
-                        at.fk(dialect, table),
+                        at.quoted(dialect, table),
                         dialect.quote_ident(&unique_names.get(table, column)?),
                     ));
                 }
@@ -1983,13 +1989,13 @@ fn render_changes_split_inner(
                 // connection's database, so a table elsewhere keeps its
                 // database; Postgres takes only a bare name.
                 let new = if dialect.kind() == DialectKind::Mysql {
-                    at.fk(dialect, new_name)
+                    at.quoted(dialect, new_name)
                 } else {
                     dialect.quote_ident(new_name)
                 };
                 out.immediate.push(format!(
                     "ALTER TABLE {} RENAME TO {new}",
-                    at.fk(dialect, old_name),
+                    at.quoted(dialect, old_name),
                 ));
             }
             SchemaChange::RenameColumn {
@@ -1999,7 +2005,7 @@ fn render_changes_split_inner(
             } => {
                 out.immediate.push(format!(
                     "ALTER TABLE {} RENAME COLUMN {} TO {}",
-                    at.fk(dialect, table),
+                    at.quoted(dialect, table),
                     dialect.quote_ident(old_column),
                     dialect.quote_ident(new_column),
                 ));
@@ -2093,7 +2099,7 @@ fn render_changes_split_inner(
                     "CREATE {unique_kw}INDEX {if_not_exists}{} ON {}{} ({cols}){include_suffix}{where_suffix}",
                     dialect.quote_ident(name),
                     // In the table's schema, not whatever `search_path` finds first.
-                    at.fk(dialect, table),
+                    at.quoted(dialect, table),
                     using,
                 ));
             }
@@ -2114,7 +2120,7 @@ fn render_changes_split_inner(
                     out.immediate.push(format!(
                         "DROP INDEX {} ON {}",
                         dialect.quote_ident(name),
-                        at.fk(dialect, table),
+                        at.quoted(dialect, table),
                     ));
                     continue;
                 }
@@ -2146,7 +2152,7 @@ fn render_changes_split_inner(
             SchemaChange::AddCheckConstraint { name, table, expr } => {
                 out.immediate.push(format!(
                     "ALTER TABLE {} ADD CONSTRAINT {} CHECK ({expr})",
-                    at.fk(dialect, table),
+                    at.quoted(dialect, table),
                     dialect.quote_ident(name),
                 ));
             }
@@ -2200,7 +2206,7 @@ fn render_changes_split_inner(
                     .collect();
                 let mut stmt = format!(
                     r#"ALTER TABLE {} ADD CONSTRAINT "{name}" EXCLUDE USING {using} ({})"#,
-                    at.fk(dialect, table),
+                    at.quoted(dialect, table),
                     elem_sql.join(", "),
                 );
                 if let Some(pred) = where_clause {
@@ -2220,7 +2226,7 @@ fn render_changes_split_inner(
                 }
                 out.immediate.push(format!(
                     r#"ALTER TABLE {} DROP CONSTRAINT IF EXISTS "{name}""#,
-                    at.fk(dialect, table),
+                    at.quoted(dialect, table),
                 ));
             }
             SchemaChange::CreateM2MTable {
@@ -2246,7 +2252,7 @@ fn render_changes_split_inner(
                 if dialect.inline_fks_in_create_table() {
                     // SQLite: ALTER TABLE … ADD CONSTRAINT FK isn't supported.
                     // Emit the FK clauses inside the CREATE TABLE statement.
-                    let q_src_table = at.fk(dialect, src_table);
+                    let q_src_table = at.quoted(dialect, src_table);
                     let q_dst_table = at.fk(dialect, dst_table);
                     let src_on = dialect.quote_ident(src_pk);
                     let dst_on = dialect.quote_ident(dst_pk);
@@ -2281,7 +2287,7 @@ fn render_changes_split_inner(
                 };
                 out.immediate.push(format!(
                     "DROP TABLE IF EXISTS {}{cascade}",
-                    at.fk(dialect, through)
+                    at.quoted(dialect, through)
                 ));
             }
             SchemaChange::AddCompositeFk {
@@ -2542,7 +2548,7 @@ fn composite_fk_sql(
     };
     format!(
         "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
-        at.fk(dialect, table),
+        at.quoted(dialect, table),
         dialect.quote_ident(&super::ddl::fk_constraint_name(table, name)),
         cols(from),
         at.fk(dialect, to),
@@ -2654,7 +2660,7 @@ fn m2m_fk_sql(
 ) -> String {
     format!(
         "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) ON DELETE CASCADE",
-        at.fk(dialect, through),
+        at.quoted(dialect, through),
         dialect.quote_ident(&super::ddl::fk_constraint_name(through, column)),
         dialect.quote_ident(column),
         at.fk(dialect, to),
@@ -2862,7 +2868,7 @@ fn field_fk_sql(
 ) -> Result<String, String> {
     let mut s = format!(
         "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
-        at.fk(dialect, table),
+        at.quoted(dialect, table),
         dialect.quote_ident(&super::ddl::fk_constraint_name(table, column)),
         dialect.quote_ident(column),
         at.fk(dialect, &rel.to),
@@ -2914,7 +2920,7 @@ fn add_column_sql(
     let col_q = dialect.quote_ident(&f.column);
     let mut sql = format!(
         "ALTER TABLE {} ADD COLUMN {} {}",
-        at.fk(dialect, table),
+        at.quoted(dialect, table),
         col_q,
         sql_type_with_dialect(f, dialect)
     );
@@ -2985,7 +2991,7 @@ fn add_column_backfilled(
         fill_nulls_sql(table, f, dialect, at),
         format!(
             "ALTER TABLE {} MODIFY COLUMN {} {} DEFAULT {value}{null}{}",
-            at.fk(dialect, table),
+            at.quoted(dialect, table),
             dialect.quote_ident(&f.column),
             sql_type_with_dialect(f, dialect),
             inline_comment(f, dialect),
@@ -3016,7 +3022,7 @@ fn add_column_then_not_null(
         add_column_sql(table, &bare, dialect, at),
         format!(
             "ALTER TABLE {} MODIFY COLUMN {} {} NOT NULL{}",
-            at.fk(dialect, table),
+            at.quoted(dialect, table),
             dialect.quote_ident(&f.column),
             sql_type_with_dialect(f, dialect),
             inline_comment(f, dialect),
@@ -3039,7 +3045,7 @@ pub(crate) fn fill_nulls_sql(
     );
     format!(
         "UPDATE {t} SET {c} = {value} WHERE {c} IS NULL",
-        t = at.fk(dialect, table),
+        t = at.quoted(dialect, table),
         c = dialect.quote_ident(&f.column),
     )
 }

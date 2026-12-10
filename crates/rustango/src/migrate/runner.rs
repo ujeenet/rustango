@@ -1449,6 +1449,7 @@ async fn apply_chain(
     emit(observer, || MigrationEvent::Planned { total });
 
     let mut newly = Vec::with_capacity(total);
+    let mut places = RunPlacement::default();
     for (i, mig) in pending.into_iter().enumerate() {
         let index = i + 1;
         emit(observer, || MigrationEvent::Started {
@@ -1462,8 +1463,17 @@ async fn apply_chain(
         // the observer before it propagates. `?` on its own would
         // leave a watcher looking at a migration stuck on "started"
         // forever, which is the state this exists to prevent.
-        let outcome =
-            reconcile_and_apply(pool, &all, &done, &mig, &applied, ledger, fake_initial).await;
+        let outcome = reconcile_and_apply(
+            pool,
+            &all,
+            &done,
+            &mig,
+            &applied,
+            ledger,
+            fake_initial,
+            &mut places,
+        )
+        .await;
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(e) => {
@@ -1496,6 +1506,7 @@ async fn apply_chain(
 /// Split out of the loop so the caller can time it and report a failure
 /// with the migration's name attached — the runner's `?` alone loses
 /// which file died.
+#[allow(clippy::too_many_arguments)]
 async fn reconcile_and_apply(
     pool: &crate::sql::Pool,
     all: &[Migration],
@@ -1504,9 +1515,10 @@ async fn reconcile_and_apply(
     applied: &HashSet<String>,
     ledger: &str,
     fake_initial: bool,
+    places: &mut RunPlacement,
 ) -> Result<Outcome, MigrateError> {
     let before = snapshot_before(all, mig)?;
-    let placed = placed_for(pool, &[&before, &mig.snapshot]).await?;
+    let placed = places.placed(pool, &[&before, &mig.snapshot]).await?;
     let placed = placed.as_ref();
     match reconcile(pool, mig, applied, fake_initial, placed).await? {
         ReconcileAction::Fake => {
@@ -1541,17 +1553,27 @@ async fn reconcile_and_apply(
     }
 }
 
-/// `snaps`' placed tables for a run on `pool`; `None`, with no query, when
-/// they place none.
-async fn placed_for(
-    pool: &crate::sql::Pool,
-    snaps: &[&SchemaSnapshot],
-) -> Result<Option<Placed>, MigrateError> {
-    if !super::places::any_placed(snaps) {
-        return Ok(None);
+/// One run's [`Placement`], read on the first migration that places a table.
+#[derive(Default)]
+struct RunPlacement(Option<Placement>);
+
+impl RunPlacement {
+    /// `snaps`' placed tables for a run on `pool`; `None`, with no query,
+    /// when they place none.
+    async fn placed(
+        &mut self,
+        pool: &crate::sql::Pool,
+        snaps: &[&SchemaSnapshot],
+    ) -> Result<Option<Placed>, MigrateError> {
+        if !super::places::any_placed(snaps) {
+            return Ok(None);
+        }
+        let placement = match self.0.take() {
+            Some(p) => p,
+            None => Placement::for_run(pool).await?,
+        };
+        Placed::for_run(self.0.insert(placement), snaps, pool.dialect())
     }
-    let placement = Placement::for_run(pool).await?;
-    Ok(Placed::new(Place::Run(&placement), snaps, pool.dialect())?)
 }
 
 /// `mig` with its snapshot widened by the other applied branches, so a
@@ -2011,6 +2033,7 @@ pub(crate) async fn preview_pending(
 ) -> Result<Vec<MigrationPreview>, MigrateError> {
     let applied = applied_or_empty(pool, ledger).await?;
     let mut out = Vec::new();
+    let mut places = RunPlacement::default();
     for mig in pending_migrations(all, &applied) {
         if scope.is_some_and(|s| s != mig.scope) {
             continue;
@@ -2018,7 +2041,7 @@ pub(crate) async fn preview_pending(
         let before = prev_snapshot(all, &mig, dir)?;
         let mig = without_tables(&mig, owned);
         // A preview for this database names its physical siblings.
-        let placed = placed_for(pool, &[&before, &mig.snapshot]).await?;
+        let placed = places.placed(pool, &[&before, &mig.snapshot]).await?;
         let effective = match reconcile(pool, &mig, &applied, fake_initial, placed.as_ref()).await?
         {
             ReconcileAction::Fake => {
@@ -4305,7 +4328,9 @@ impl MoveFks {
             // A table the run places in a sibling is the run's own: it takes
             // the migration's renames and drops, and `target` qualifies it.
             let placed = |nsp: &mut Option<String>, table: &str| {
-                if nsp.is_some() && nsp.as_deref() == within.placed().and_then(|p| p.schema_of(table)) {
+                if nsp.is_some()
+                    && nsp.as_deref() == within.placed().and_then(|p| p.schema_of(table))
+                {
                     *nsp = None;
                 }
             };
@@ -5741,14 +5766,25 @@ pub(crate) async fn migrate_to_locked(
         unapplied: Vec::new(),
         applied: Vec::new(),
     };
+    let mut places = RunPlacement::default();
     for mig in backward_from(&all, &applied, target) {
-        unapply_locked_pool(pool, dir, &mig.name, ledger).await?;
+        unapply_locked_pool(pool, dir, &mig.name, ledger, &mut places).await?;
         applied.remove(&mig.name);
         moved.unapplied.push(mig);
     }
     let mut done = applied.clone();
     for mig in forward_to(&all, &applied, target) {
-        reconcile_and_apply(pool, &all, &done, &mig, &applied, ledger, false).await?;
+        reconcile_and_apply(
+            pool,
+            &all,
+            &done,
+            &mig,
+            &applied,
+            ledger,
+            false,
+            &mut places,
+        )
+        .await?;
         done.insert(mig.name.clone());
         moved.applied.push(mig);
     }
@@ -5822,11 +5858,12 @@ pub(crate) async fn rollback_previews(
     let plan = rollback.plan(dirs, &order)?;
     let mut applied = applied_set_with_ledger(pool, ledger).await?;
     let mut out = Vec::new();
+    let mut places = RunPlacement::default();
     for (d, target) in &plan.unapply {
         let all = file::list_dir(d)?;
         let prev = prev_snapshot(&all, target, d)?;
         let inverted = invert_migration(target, &prev)?;
-        let placed = placed_for(pool, &[&prev, &target.snapshot]).await?;
+        let placed = places.placed(pool, &[&prev, &target.snapshot]).await?;
         let after = super::make::rollback_snapshot(&all, &applied, target, prev);
         let down = Migration {
             forward: inverted,
@@ -5983,8 +6020,9 @@ pub(crate) async fn rollback_pool(
 ) -> Result<RollbackPlan, MigrateError> {
     with_migrate_lock_pool(pool, ledger, async {
         let plan = rollback.plan(dirs, &ApplyOrder::read(pool, ledger).await?)?;
+        let mut places = RunPlacement::default();
         for (dir, mig) in &plan.unapply {
-            unapply_locked_pool(pool, dir, &mig.name, ledger).await?;
+            unapply_locked_pool(pool, dir, &mig.name, ledger, &mut places).await?;
         }
         Ok(plan)
     })
@@ -6022,7 +6060,7 @@ pub async fn unapply_with_ledger(
     file::v1_folder(dir)?;
     with_migrate_lock_pool(pool, ledger, async {
         check_is_head_pool(pool, dir, name, ledger).await?;
-        unapply_locked_pool(pool, dir, name, ledger).await
+        unapply_locked_pool(pool, dir, name, ledger, &mut RunPlacement::default()).await
     })
     .await
 }
@@ -6049,7 +6087,9 @@ async fn unapply_force_with_ledger(
 ) -> Result<Migration, MigrateError> {
     // Before the lock: a refused folder must leave no ledger behind.
     file::v1_folder(dir)?;
-    with_migrate_lock_pool(pool, ledger, unapply_locked_pool(pool, dir, name, ledger)).await
+    let mut places = RunPlacement::default();
+    let unapply = unapply_locked_pool(pool, dir, name, ledger, &mut places);
+    with_migrate_lock_pool(pool, ledger, unapply).await
 }
 
 /// Compute the SQL `migrate(pool, dir)` would execute, without
@@ -6187,8 +6227,9 @@ async fn unapply_all_in_order_pool(
         .collect();
     to_unapply.reverse();
     let mut touched = Vec::with_capacity(to_unapply.len());
+    let mut places = RunPlacement::default();
     for mig in to_unapply {
-        unapply_locked_pool(pool, dir, &mig.name, ledger).await?;
+        unapply_locked_pool(pool, dir, &mig.name, ledger, &mut places).await?;
         touched.push(mig);
     }
     Ok(touched)
@@ -6201,6 +6242,7 @@ async fn unapply_locked_pool(
     dir: &Path,
     name: &str,
     ledger: &str,
+    places: &mut RunPlacement,
 ) -> Result<Migration, MigrateError> {
     let all = file::list_dir(dir)?;
     let target = all
@@ -6222,7 +6264,9 @@ async fn unapply_locked_pool(
     let prev_snapshot = prev_snapshot(&all, &target, dir)?;
 
     let inverted = invert_migration(&target, &prev_snapshot)?;
-    let placed = placed_for(pool, &[&prev_snapshot, &target.snapshot]).await?;
+    let placed = places
+        .placed(pool, &[&prev_snapshot, &target.snapshot])
+        .await?;
     let after = super::make::rollback_snapshot(&all, &applied, &target, prev_snapshot);
     let placed = placed.as_ref();
     if target.atomic {

@@ -364,6 +364,16 @@ impl SchemaNames {
         matches!(self.0, Inner::Mapped(_))
     }
 
+    /// `true` when a managed placed table cannot be made here: a tenant
+    /// with no rule, or `no_tenant = "logical"` names under one.
+    pub(crate) fn needs_rule(&self) -> bool {
+        match &self.0 {
+            Inner::Refused(r) => matches!(**r, Refusal::NeedsRule),
+            Inner::Logical => schema_aliases_configured(),
+            Inner::Mapped(_) => false,
+        }
+    }
+
     /// `true` when every aliased name is refused.
     #[cfg(all(test, feature = "tenancy"))]
     fn is_refused(&self) -> bool {

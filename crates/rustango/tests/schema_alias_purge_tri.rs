@@ -538,9 +538,21 @@ async fn mysql_purge_drops_only_the_tenants_claimed_siblings() {
             .await
             .unwrap_or_else(|e| panic!("create {t}: {e}"));
     }
-    let place = my_place(&admin);
-    plant_claim(&reg, &own('b'), &place, "warehouse", &dw('b')).await;
-    plant_claim(&reg, "other", &place, "warehouse", &dw('c')).await;
+    // Each create's run claimed its database and sibling: `a` forgets its
+    // sibling's claim, so the purge claims it, and `c`'s goes to another tenant.
+    assert_eq!(claims(&reg).await.len(), 6, "each run claims its names");
+    for sql in [
+        format!(
+            "DELETE FROM rustango_tenant_siblings WHERE physical = '{}'",
+            dw('a')
+        ),
+        format!(
+            "UPDATE rustango_tenant_siblings SET org_slug = 'other' WHERE physical = '{}'",
+            dw('c')
+        ),
+    ] {
+        exec(&reg, &sql).await;
+    }
 
     purge(&pools, db.url(), &own('a')).await.expect("purge a");
     assert!(!my_database_exists(&root, &dw('a')).await, "a's sibling");
@@ -548,7 +560,12 @@ async fn mysql_purge_drops_only_the_tenants_claimed_siblings() {
     for kept in [dw('b'), own('b'), shared()] {
         assert!(my_database_exists(&root, &kept).await, "{kept}");
     }
-    let mut want = vec![("other".to_owned(), dw('c')), (own('b'), dw('b'))];
+    let mut want = vec![
+        ("other".to_owned(), dw('c')),
+        (own('b'), dw('b')),
+        (own('b'), own('b')),
+        (own('c'), own('c')),
+    ];
     want.sort();
     assert_eq!(claims(&reg).await, want, "a's claims are gone, b's stay");
 

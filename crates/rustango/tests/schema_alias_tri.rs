@@ -600,15 +600,58 @@ async fn a_v1_mysql_run_claims_and_fills_its_sibling() {
         return;
     };
     let (own, dw) = names('a');
-    // Made here so the guard drops it; the run claims it as it finds it.
+    // The run creates it; the guard only drops it.
     f._dbs
-        .push(scratch_db::ScratchDb::named(&f.admin_url, &dw).await);
+        .push(scratch_db::ScratchDb::adopt(&f.admin_url, &dw).await);
     let o = f.tenant("ta", &own, None).await;
     let url = f.registry.url().to_owned();
     v1_run_places_and_reconciles(&f.pools, &url, &o, (&own, &dw), &f.admin, |s, t| {
         format!("`{s}`.`{t}`")
     })
     .await;
+    f.raw.close().await;
+}
+
+/// With no rule a v1 tenant run refuses the placed model, and so does a
+/// plain run under `no_tenant = "logical"`: each would share one database.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_v1_mysql_run_without_per_tenant_names_is_refused() {
+    let norule = RULE_LOCK.lock().await;
+    rustango::testkit::reset_schema_aliases();
+    let Some(mut f) = MyFleet::new("a_v1_mysql_run_without_per_tenant_names_is_refused").await
+    else {
+        return;
+    };
+    let (own, _) = names('a');
+    let o = f.tenant("ta", &own, None).await;
+    let refused = |e: &str| {
+        assert!(
+            e.contains("`sat_facts` (schema `warehouse`)") && e.contains("managed = false"),
+            "{e}"
+        );
+    };
+    let project = v1_project();
+    let url = f.registry.url().to_owned();
+    let report = rustango::tenancy::migrate_tenants(
+        &f.pools,
+        project.path(),
+        rustango::tenancy::MigrateOptions::new().registry_url(&url),
+    )
+    .await
+    .expect("v1 fleet run");
+    assert!(!report.all_ok());
+    refused(&format!("{:?}", report.tenants));
+    assert!(claims(&f.pools.registry_pool(), &o.slug).await.is_empty());
+    drop(norule);
+
+    let _rule = install(NoTenant::Logical).await;
+    let plain = Pool::connect(&url).await.unwrap();
+    let e = rustango::migrate::migrate_with_ledger(&plain, project.path(), "sat_plain")
+        .await
+        .expect_err("logical names make no literal database");
+    refused(&e.to_string());
+    plain.close().await;
     f.raw.close().await;
 }
 

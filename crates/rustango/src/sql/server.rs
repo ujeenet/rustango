@@ -239,7 +239,6 @@ pub(crate) enum SiblingRights {
     /// Read and write rows: a per-tenant sibling, when another login migrates.
     Rows,
     /// Read rows: a shared sibling.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     Read,
 }
 

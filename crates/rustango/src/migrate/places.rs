@@ -235,6 +235,24 @@ impl Placed {
         }))
     }
 
+    /// As [`Self::new`] for a run, which refuses placed tables where no
+    /// rule names them per tenant: they would land in one literal schema.
+    ///
+    /// # Errors
+    /// As [`Self::new`]; [`MigrateError::Validation`] when a rule is needed.
+    pub(crate) fn for_run(
+        placement: &Placement,
+        snaps: &[&SchemaSnapshot],
+        dialect: &dyn Dialect,
+    ) -> Result<Option<Self>, MigrateError> {
+        if dialect.kind() != crate::sql::DialectKind::Sqlite && placement.names.needs_rule() {
+            if let Some(msg) = rule_refusal(logical_tables(snaps)) {
+                return Err(MigrateError::Validation(msg));
+            }
+        }
+        Ok(Self::new(Place::Run(placement), snaps, dialect)?)
+    }
+
     /// The physical schema of `table`; `None` for the own one.
     pub(crate) fn schema_of(&self, table: &str) -> Option<&str> {
         self.tables.get(table).map(String::as_str)
@@ -252,7 +270,6 @@ impl Placed {
         out.dedup();
         out
     }
-
 
     /// `-- places: …`, the first line of a preview.
     pub(crate) fn header(&self) -> &str {
@@ -283,10 +300,18 @@ fn logical_tables<'a>(snaps: &[&'a SchemaSnapshot]) -> HashMap<&'a str, &'a str>
 /// With no rule installed, the refusal for `tables` (name, logical
 /// schema): every tenant would share one literal schema. `None` with a
 /// rule or no table.
-pub(crate) fn needs_rule<'a>(tables: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<String> {
+pub(crate) fn needs_rule<'a>(
+    tables: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<String> {
     if crate::sql::schema_alias::schema_aliases_configured() {
         return None;
     }
+    rule_refusal(tables)
+}
+
+/// The needs-a-rule refusal for `tables` (name, logical schema); `None`
+/// with no table.
+fn rule_refusal<'a>(tables: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<String> {
     let mut tables: Vec<String> = tables
         .into_iter()
         .map(|(t, s)| format!("`{t}` (schema `{s}`)"))
@@ -517,9 +542,75 @@ mod tests {
     #[cfg(any(feature = "mysql", feature = "postgres"))]
     #[test]
     fn siblings_are_the_placed_schemas_minus_the_own() {
+        #[cfg(feature = "postgres")]
+        let d = &crate::sql::Postgres;
+        #[cfg(not(feature = "postgres"))]
+        let d = &crate::sql::MySql;
         let p = placement(1);
-        let placed = Placed::new(Place::Run(&p), &[&snap()], &crate::sql::Postgres).unwrap();
+        let placed = Placed::new(Place::Run(&p), &[&snap()], d).unwrap();
         assert_eq!(placed.unwrap().siblings(), ["deep_1_dw"]);
+    }
+
+    /// An offline MySQL preview names `<own>` only as an FK target, so the
+    /// statements on own tables can be pasted.
+    #[cfg(feature = "mysql")]
+    #[test]
+    fn a_mysql_preview_spells_own_tables_bare() {
+        let d = &crate::sql::MySql;
+        let placed = Placed::new(Place::Logical, &[&snap()], d).unwrap();
+        let at = super::super::diff::At::new(None, placed.as_ref());
+        let notes = vec![
+            change(serde_json::json!({ "AddColumn": { "table": "notes", "column": "fact_id" } })),
+            change(
+                serde_json::json!({ "CreateIndex": { "name": "notes_fact_idx",
+                "table": "notes", "columns": ["fact_id"], "unique": false } }),
+            ),
+            SchemaChange::DropTable("notes".into()),
+        ];
+        let mut all = notes;
+        all.extend(changes());
+        let b = super::super::diff::render_changes_split_in_schema(&all, &snap(), d, at).unwrap();
+        let all: Vec<String> = b.immediate.into_iter().chain(b.deferred_fks).collect();
+        let all = all.join("\n");
+        assert!(all.contains("ALTER TABLE `notes` ADD"), "{all}");
+        assert!(all.contains("ON `notes`"), "{all}");
+        assert!(all.contains("DROP TABLE `notes`"), "{all}");
+        assert!(
+            !all.contains("TABLE `<own>`") && !all.contains("ON `<own>`"),
+            "{all}"
+        );
+        assert!(all.contains("REFERENCES `<own>`.`users`"), "{all}");
+        assert!(all.contains("CREATE TABLE `warehouse`.`facts`"), "{all}");
+    }
+
+    /// A run with no rule for its tenant, or logical names under a rule,
+    /// refuses placed tables instead of making one literal schema.
+    #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "postgres")))]
+    #[tokio::test]
+    async fn a_run_refuses_placed_tables_without_per_tenant_names() {
+        use crate::sql::schema_alias::{test_rule, NoTenant, Refusal};
+        #[cfg(feature = "postgres")]
+        let d = &crate::sql::Postgres;
+        #[cfg(not(feature = "postgres"))]
+        let d = &crate::sql::MySql;
+        let refused = |p: &Placement| {
+            let e = Placed::for_run(p, &[&snap()], d).unwrap_err().to_string();
+            assert!(e.contains("`facts` (schema `warehouse`)"), "{e}");
+            assert!(e.contains("managed = false"), "{e}");
+        };
+        let tenant = Placement::for_test(SchemaNames::refused(Refusal::NeedsRule), "deep_1_web");
+        refused(&tenant);
+        let logical = Placement::for_test(SchemaNames::logical(), "plain");
+        {
+            let _rule = test_rule::warehouse(NoTenant::Logical).await;
+            refused(&logical);
+        }
+        // No rule and no tenant: the literal schema, as before.
+        let _norule = test_rule::LOCK.lock().await;
+        assert!(Placed::for_run(&logical, &[&snap()], d).unwrap().is_some());
+        assert!(Placed::for_run(&placement(1), &[&snap()], d)
+            .unwrap()
+            .is_some());
     }
 
     #[cfg(any(feature = "mysql", feature = "postgres"))]
