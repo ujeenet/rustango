@@ -1717,6 +1717,7 @@ jobs:
           binary(=decimal_places_tri) |
           binary(=model_shortcut_scopes_tri) |
           binary(=model_shortcuts_tri) |
+          binary(=soft_delete_scope_tri) |
           binary(=audit_pool_writes_tri) |
           binary(=audit_bulk_writes_tri) |
           binary(=audit_view_writes_tri) |
