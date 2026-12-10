@@ -24,7 +24,7 @@ Un elemento deprecado se queda hasta la siguiente versión mayor. Nunca se elimi
 Estas partes pueden cambiar en una versión menor:
 
 - **Todo lo que es `#[doc(hidden)]` o empieza por `__`**, como `rustango::__rt`: módulos ocultos, reexportaciones, funciones y métodos de trait (la mayoría de los métodos de `Dialect`, los internos del motor v1 en `migrate`). Existen para las macros y el framework; no los uses directamente.
-- **Las salidas al driver**: todo elemento cuya firma nombra un tipo de sqlx — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, las variantes de `Pool`, `Pool::connect_postgres` y similares, `PoolConn::conn` / `PoolTx::conn`. Te dan los tipos del driver, así que siguen sus versiones (ver abajo).
+- **Las salidas al driver**: todo elemento cuya firma nombra un tipo de sqlx — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, las variantes de `Pool`, `Pool::connect_postgres` y similares, `PoolConn::conn` / `PoolTx::conn`, y cualquier otro que reciba o devuelva uno, como `TenantPools::new` o `Tenant::pool_conn`. Te dan los tipos del driver, así que siguen sus versiones (ver abajo).
 - **Las features que empiezan por `_`**, como `_axum` o `_tera`. Son fontanería interna; activa la feature pública en su lugar.
 - **El texto exacto** de mensajes de error, líneas de log, HTML del admin y plantillas por defecto. Compara variantes de error, no su texto.
 - **Qué error del driver es un «sin filas».** Usa `ExecError::is_not_found()`, la prueba estable; el `sqlx::Error::RowNotFound` que envuelve sigue al driver.

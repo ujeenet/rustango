@@ -1,8 +1,8 @@
 //! The `Tenant<DB>` extractor: it finds the request's tenant and
 //! gives the handler a connection scoped to it.
 //!
-//! `DB` defaults to Postgres, so a plain `Tenant` means
-//! `Tenant<sqlx::Postgres>`.
+//! `DB` defaults to Postgres when it is built, else SQLite, then MySQL
+//! (`DefaultTenantDb`), so a plain `Tenant` means `Tenant<DefaultTenantDb>`.
 //!
 //! **Schema mode is Postgres-only**, because it relies on
 //! `SET search_path`. `Tenant<sqlx::Postgres>` handles both schema
@@ -102,9 +102,9 @@ impl<DB: TenantDb> TenantConnCell<DB> {
 }
 
 /// Finds the request's tenant and gives the handler a connection
-/// scoped to it. `DB` defaults to Postgres, so `fn handler(t: Tenant)`
-/// means `Tenant<sqlx::Postgres>`. Borrow the connection with
-/// [`Tenant::conn`] for ORM calls.
+/// scoped to it. `DB` defaults to Postgres when it is built, else SQLite,
+/// then MySQL, so `fn handler(t: Tenant)` means `Tenant<DefaultTenantDb>`.
+/// Borrow the connection with [`Tenant::conn`] for ORM calls.
 ///
 /// ```ignore
 /// pub async fn my_handler(mut t: Tenant) -> Result<Json<Vec<Post>>, StatusCode> {
