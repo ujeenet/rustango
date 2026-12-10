@@ -453,7 +453,7 @@ impl SchemaAliasSettings {
     }
 
     /// The checked rule.
-    #[cfg(feature = "tenancy")]
+    #[cfg(all(feature = "tenancy", feature = "manage"))]
     pub(crate) fn rule(
         &self,
     ) -> Result<crate::sql::schema_alias::SchemaAliasRule, crate::sql::SchemaAliasError> {

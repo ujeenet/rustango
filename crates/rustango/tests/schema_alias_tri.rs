@@ -8,6 +8,11 @@
 //! `MYSQL_TEST_URL`; both logins must create databases.
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
+// The helpers serve both live arms; a build with one backend uses part of them.
+#![cfg_attr(
+    not(all(feature = "postgres", feature = "mysql", feature = "sqlite")),
+    allow(dead_code, unused_imports)
+)]
 
 use rustango::core::tenant::Org;
 use rustango::sql::{
