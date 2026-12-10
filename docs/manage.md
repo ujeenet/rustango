@@ -104,7 +104,7 @@ project and name the `dbmigrate` verb to use.
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Generate a migration from the model diff |
 | `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Apply pending migrations (`--squash` single-database only, `--fake` tenancy only) |
-| `downgrade [N \| <target>]` | Roll back the last N applied migrations, or those of `<target>`'s folder applied after it (tenant scope) |
+| `downgrade [N \| <target>] [--plan]` | Roll back the last N applied migrations, or those of `<target>`'s folder applied after it (tenant scope); `--plan` prints the SQL only |
 | `showmigrations` / `status` | List migrations and their applied state |
 | `sqlmigrate <name>` | Print the SQL a migration would run, without running it |
 | `forget-pending <name>` | Delete an un-applied migration JSON no later file builds on |
@@ -475,6 +475,14 @@ migration instead of N to roll back everything applied after it:
 ```bash
 cargo run -- downgrade 0001_initial --all-tenants        # the plan
 cargo run -- downgrade 0001_initial --all-tenants --yes  # run it
+```
+
+`--plan` prints the rollback's SQL, with each logical schema's physical
+name, and runs nothing:
+
+```bash
+cargo run -- downgrade 2 --plan                 # single database
+cargo run -- downgrade 2 --tenant acme --plan   # one tenant
 ```
 
 ### `showmigrations` / `status`
@@ -1098,7 +1106,10 @@ Each mode checks its rights before anything is made and, when one is
 missing, names it and prints the statements that fix it: schema mode needs
 the registry login's `CREATE` on the registry database, `--server` needs the
 admin rights below, `--database-url` needs none. See
-[Rights](tenant-databases.md#rights).
+[Rights](tenant-databases.md#rights). With `[tenancy.schema_aliases]`,
+`--database-url` also checks that the login can migrate each sibling, and
+prints the `GRANT` for each one it may not use; see
+[MySQL notes](tenant-databases.md#mysql-notes).
 
 With `--server`, the server's admin rights are checked first, then a
 database named exactly as the slug is created with its own login (random

@@ -1404,6 +1404,69 @@ async fn a_rename_keeps_the_data(b: B) {
     assert_eq!(got, [(1,)]);
 }
 
+/// `fc_shop` (id, unique `num`) and `fc_order.shop` pointing at `on`.
+fn fk_column_models(on: &str) -> crate::migrate::snapshot::SchemaSnapshot {
+    let id = || {
+        v1_field(
+            "id",
+            "i64",
+            json!({"primary_key": true, "auto": true, "nullable": false}),
+        )
+    };
+    serde_json::from_value(json!({"tables": [
+        {"name": "fc_shop", "model": "FcShop", "fields": [id(),
+            v1_field("num", "i64", json!({"unique": true, "nullable": false}))]},
+        {"name": "fc_order", "model": "FcOrder", "fields": [id(),
+            v1_field("shop", "i64", json!({"fk": {"kind": "fk", "to": "fc_shop", "on": on}}))]},
+    ]}))
+    .unwrap()
+}
+
+/// A FK whose target column changes is dropped and added on the new column.
+async fn an_fk_target_column_change_moves_the_fk(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let make = super::super::make::make;
+    let o = super::super::make::MakeOptions {
+        no_split: true,
+        ..all_backends()
+    };
+    make(&dir, &dir, &fk_column_models("id"), &o)
+        .unwrap()
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let made = make(&dir, &dir, &fk_column_models("num"), &o)
+        .unwrap()
+        .expect("a target column change is a migration");
+    assert_eq!(ops_of_file(&made.path), ["drop_fk", "add_fk"]);
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let live = shape(pool, "fc_order").await;
+    let refs: Vec<_> = live.fks.iter().map(|f| f.ref_columns.clone()).collect();
+    assert_eq!(refs, [vec!["num".to_owned()]], "{live:?}");
+    let run = |sql: &'static str| raw_execute_pool(sql, Vec::new(), pool);
+    run("INSERT INTO fc_shop (id, num) VALUES (1, 70)")
+        .await
+        .unwrap();
+    run("INSERT INTO fc_order (shop) VALUES (70)")
+        .await
+        .expect("a row naming the shop's num");
+    run("INSERT INTO fc_order (shop) VALUES (1)")
+        .await
+        .expect_err("the old target column no longer satisfies the FK");
+}
+
+fn ops_of_file(path: &Path) -> Vec<String> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    v["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["op"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 /// `rd_user` with `name`; rows go in through `seed`.
 fn rd_users() -> Value {
     json!({"op": "create_table", "v": 1, "table": {"name": "rd_user", "scope": "tenant", "fields": [
@@ -5740,6 +5803,7 @@ per_backend!(
     a_range_check_on_a_reserved_name,
     a_generic_pivot_applies_and_rolls_back,
     a_rename_keeps_the_data,
+    an_fk_target_column_change_moves_the_fk,
     example_a_upgrade_downgrade_fresh,
     a_failure_after_the_data_write_rolls_back,
     missing_steps_run_nothing,

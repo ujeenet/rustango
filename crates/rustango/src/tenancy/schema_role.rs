@@ -213,7 +213,7 @@ pub(crate) async fn ensure(
     // Each sibling schema `[tenancy.schema_aliases]` gave the tenant; one
     // not made yet gets its grants from the run that makes it.
     let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
-        .map(|r| r.shared().map(str::to_owned).collect())
+        .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
         .unwrap_or_default();
     for sib in crate::sql::schema_alias::names_cached(schema).siblings() {
         let made: bool = sqlx::query_scalar(

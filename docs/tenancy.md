@@ -189,7 +189,9 @@ A tenant pool **refuses to open** when:
 - a schema name on the path holds a tab or line break. Rename the schema.
 
 **Each schema tenant logs in as its own role.** Tenant pools connect as a
-role (`rgo_t_<hash>`) that can use the tenant's schema and nothing else, so
+role (`rgo_t_<hash>`) that can use the tenant's schema and, with
+[`[tenancy.schema_aliases]`](models.md#per-tenant-names-tenancyschema_aliases),
+its own sibling schemas (shared ones read-only), and nothing else, so
 tenant SQL that names another tenant's schema, or a registry table, gets
 `permission denied`, even after a `SET ROLE` or `set_config('role', …)`.
 Migrations, provisioning, manage verbs and the operator console keep the
@@ -348,7 +350,10 @@ kind. See [migrations](migrations.md).
 Each tenant has its own migration ledger, in its schema or database. A
 tenant that fails does not stop the others; the command reports each
 tenant at the end. In schema mode `public` is added at the end of the path
-while the tenant migrates, and the strict path checks run after.
+while the tenant migrates, and the strict path checks run after. With
+`[tenancy.schema_aliases]`, each `TenantMigrationOutcome::databases` names
+what that tenant's run writes: its own database (schema), then its
+per-tenant siblings; shared siblings are read-only and not listed.
 
 An engine v2 tenancy server migrates the registry and every tenant at boot
 (`[server] migrate_on_boot = false` turns it off). An engine v1 one never

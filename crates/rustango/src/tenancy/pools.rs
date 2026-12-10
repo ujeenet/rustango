@@ -916,13 +916,22 @@ pub(crate) async fn registry_shadow(pg: &PgPool) -> Result<Option<(String, Strin
     .await
 }
 
-/// Checks every boot path runs on a Postgres registry: no schema shadows it
-/// ([`registry_shadow`]), and with schema tenants and
-/// [`TenantPoolsConfig::schema_tenant_roles`] on, the registry login can create
-/// their roles, the role secret loads, scoped pools are cached, and no role
-/// can create objects (PUBLIC's TEMP and schema CREATE are revoked where it may).
-#[cfg(feature = "postgres")]
+/// Checks every boot path runs: the schema-alias rule does not match the
+/// registry's name ([`check_registry`](crate::sql::schema_alias::check_registry)),
+/// and on a Postgres registry no schema shadows it ([`registry_shadow`]), and
+/// with schema tenants and [`TenantPoolsConfig::schema_tenant_roles`] on, the
+/// registry login can create their roles, the role secret loads, scoped pools
+/// are cached, and no role can create objects (PUBLIC's TEMP and schema
+/// CREATE are revoked where it may).
 pub(crate) async fn boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), TenancyError> {
+    crate::sql::schema_alias::check_registry(&pools.registry_pool())?;
+    #[cfg(feature = "postgres")]
+    pg_boot_checks(pools).await?;
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+async fn pg_boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), TenancyError> {
     let Some(pg) = (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
     else {
         return Ok(());

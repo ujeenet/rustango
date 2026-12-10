@@ -29,6 +29,22 @@ fn is_reserved_schema(name: &str) -> bool {
         || crate::migrate::v2::render::ENGINE_SCHEMAS.contains(&name)
 }
 
+/// Refuse a sibling name a server or the framework keeps for itself, in
+/// any case: MySQL may fold names to lowercase.
+///
+/// # Errors
+/// [`SchemaAliasError::Reserved`](super::SchemaAliasError::Reserved).
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+pub(crate) fn refuse_reserved(name: &str) -> Result<(), super::SchemaAliasError> {
+    let lower = name.to_ascii_lowercase();
+    if is_system_database(&lower) || is_reserved_schema(&lower) {
+        return Err(super::SchemaAliasError::Reserved {
+            name: name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// The Postgres database an admin connects to for server-level DDL:
 /// `CREATE`/`DROP DATABASE` cannot run inside the target database.
 #[cfg(feature = "postgres")]
@@ -138,11 +154,7 @@ impl SiblingName {
                 name: name.to_owned(),
             });
         }
-        if is_system_database(name) || is_reserved_schema(name) {
-            return Err(super::SchemaAliasError::Reserved {
-                name: name.to_owned(),
-            });
-        }
+        refuse_reserved(name)?;
         Ok(Self(name.to_owned()))
     }
 

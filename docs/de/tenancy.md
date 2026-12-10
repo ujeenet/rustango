@@ -321,7 +321,10 @@ Jeder Tenant hat sein eigenes Migrations-Ledger, in seinem Schema oder
 seiner Datenbank. Ein fehlschlagender Tenant hält die anderen nicht auf; der
 Befehl meldet am Ende jeden Tenant. Im Schema-Modus wird `public` während
 der Migration ans Ende des Pfads gesetzt, und die strengen Pfad-Prüfungen
-laufen danach.
+laufen danach. Mit `[tenancy.schema_aliases]` nennt jedes
+`TenantMigrationOutcome::databases`, was der Lauf dieses Tenants schreibt:
+seine eigene Datenbank (Schema), dann seine Geschwister pro Tenant; geteilte
+Geschwister sind nur lesbar und fehlen in der Liste.
 
 Ein Engine-v2-Tenancy-Server migriert beim Start die Registry und jeden
 Tenant (`[server] migrate_on_boot = false` schaltet das ab). Ein Engine-v1-Server

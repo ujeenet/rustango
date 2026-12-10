@@ -5,7 +5,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::core::{Model as _, Relation};
-use rustango::migrate::{detect_changes, SchemaSnapshot};
+use rustango::migrate::{detect_changes, detect_unsupported_field_changes, SchemaSnapshot};
 use rustango::sql::{Auto, ExecError, FetcherPool as _, ForeignKey, Pool};
 use rustango::{col, tri_dialect_test, Model};
 
@@ -88,6 +88,16 @@ pub struct Badge {
     pub id: Auto<i64>,
     #[rustango(max_length = 20, unique)]
     pub label: Option<String>,
+}
+
+/// `ByCode` pointed at `slug` instead. Never created.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fkt_by_code", app = "fkt_moved")]
+pub struct ByCodeOnSlug {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 20)]
+    pub target: ForeignKey<Target, String, col!(Target::slug)>,
 }
 
 /// What `ByCode` was before `On`: a raw FK naming the column. Never
@@ -293,6 +303,29 @@ fn col_fk_snapshot_matches_the_on_attribute() {
     let after = SchemaSnapshot::from_models(&[Target::SCHEMA, ByCode::SCHEMA]);
     let changes = detect_changes(&before, &after);
     assert!(changes.is_empty(), "spurious changes: {changes:?}");
+    let on = |s: &SchemaSnapshot| {
+        let t = s.table("fkt_by_code").expect("table");
+        t.fields
+            .iter()
+            .find_map(|f| f.fk.as_ref())
+            .map(|r| r.on.clone())
+    };
+    assert_eq!(on(&after).as_deref(), Some("t_code"));
+}
+
+/// Engine v1 cannot move a FK to another column: `make` refuses, never
+/// writes an empty migration.
+#[test]
+fn engine_v1_refuses_a_target_column_change() {
+    let before = SchemaSnapshot::from_models(&[Target::SCHEMA, ByCode::SCHEMA]);
+    let after = SchemaSnapshot::from_models(&[Target::SCHEMA, ByCodeOnSlug::SCHEMA]);
+    let refused = detect_unsupported_field_changes(&before, &after);
+    assert!(
+        refused
+            .iter()
+            .any(|l| l.contains("fk changed") && l.contains("t_code") && l.contains("slug")),
+        "{refused:?}"
+    );
 }
 
 /// A loaded and an unloaded FK to one row are equal and hash alike.

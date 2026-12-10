@@ -283,8 +283,10 @@ ergibt; im Schema-Modus bekommt jedes Geschwister-Schema dieselben Prüfungen wi
 das eigene Schema des Tenants (Schema eines anderen Tenants, Objekte außerhalb).
 Eine mitgebrachte MySQL-Datenbank bleibt bestehen, ihre Geschwister aber werden
 über den eigenen Login des Tenants gelöscht. Die Geschwister einer erfassten
-MySQL-Datenbank löscht der Admin des Servers. Der Bericht listet sie in
-`siblings_dropped`. Die Claims verschwinden in der Transaktion, die die
+MySQL-Datenbank löscht der Admin des Servers. MySQL löscht sie auf einer
+Verbindung mit `FOREIGN_KEY_CHECKS = 0`: FKs zwischen der Datenbank des Tenants
+und seinen Geschwistern zeigen in beide Richtungen, also käme keine Reihenfolge
+durch die Prüfungen. Der Bericht listet sie in `siblings_dropped`. Die Claims verschwinden in der Transaktion, die die
 Tenant-Zeile entfernt, ein fehlgeschlagener Purge behält sie also.
 
 `migrate-tenant-storage` weg von einer erfassten Datenbank löscht deren
