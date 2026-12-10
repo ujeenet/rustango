@@ -252,10 +252,9 @@ mod rules {
     #[tokio::test]
     async fn in_list_batches_need_no_tenant_scope() {
         let _rule = super::RULE_LOCK.lock().await;
-        rustango::tenancy::install_schema_aliases(Some(
-            rule(&[("warehouse", "{prefix}_dw")]).unwrap(),
-        ))
-        .unwrap();
+        rustango::testkit::reset_schema_aliases();
+        rustango::tenancy::install_schema_aliases(rule(&[("warehouse", "{prefix}_dw")]).unwrap())
+            .unwrap();
         #[cfg(feature = "postgres")]
         let url = "postgres://u@127.0.0.1:1/x";
         #[cfg(all(not(feature = "postgres"), feature = "mysql"))]
@@ -271,7 +270,7 @@ mod rules {
             vec![rustango::core::SqlValue::from(1_i64)],
             &pool,
         );
-        rustango::tenancy::install_schema_aliases(None).unwrap();
+        rustango::testkit::reset_schema_aliases();
         assert!(batches.is_ok(), "{batches:?}");
         assert!(one.is_ok(), "{one:?}");
     }

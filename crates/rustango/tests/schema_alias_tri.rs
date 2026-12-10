@@ -41,7 +41,7 @@ struct Installed(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
 
 impl Drop for Installed {
     fn drop(&mut self) {
-        let _ = rustango::tenancy::install_schema_aliases(None);
+        rustango::testkit::reset_schema_aliases();
     }
 }
 
@@ -53,7 +53,8 @@ async fn install(no_tenant: NoTenant) -> Installed {
         [("warehouse", "{prefix}_dw")],
     )
     .expect("rule");
-    rustango::tenancy::install_schema_aliases(Some(rule)).expect("install");
+    rustango::testkit::reset_schema_aliases();
+    rustango::tenancy::install_schema_aliases(rule).expect("install");
     Installed(guard)
 }
 

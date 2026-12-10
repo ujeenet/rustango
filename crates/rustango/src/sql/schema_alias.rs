@@ -808,7 +808,7 @@ pub(crate) fn names_for_tenant(name: &str) -> SchemaNames {
         if !rule.matches(name) {
             return SchemaNames::refused(Refusal::NoMatch {
                 tenant: name.to_owned(),
-                pattern: rule.pattern.as_str().to_owned(),
+                pattern: rule.source.clone(),
             });
         }
     }
@@ -1497,12 +1497,9 @@ mod tests {
         );
     }
 
-    /// Held by every test that installs the process-wide rule.
-    static RULE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     #[test]
     fn a_second_install_is_refused() {
-        let _rule = RULE_LOCK.blocking_lock();
+        let _rule = super::test_rule::LOCK.blocking_lock();
         uninstall_for_tests();
         install_schema_aliases(warehouse(NoTenant::Error)).unwrap();
         let again = install_schema_aliases(warehouse(NoTenant::Logical)).unwrap_err();
@@ -1550,14 +1547,15 @@ mod tests {
 /// The process-wide rule for lib tests: one at a time, removed on drop.
 #[cfg(all(test, feature = "tenancy"))]
 pub(crate) mod test_rule {
-    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// Held by every lib test that installs the process-wide rule.
+    pub(crate) static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Holds the lock while a rule is installed.
     pub(crate) struct Installed(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
 
     impl Drop for Installed {
         fn drop(&mut self) {
-            let _ = super::install_schema_aliases(None);
+            super::uninstall_for_tests();
         }
     }
 
@@ -1570,7 +1568,8 @@ pub(crate) mod test_rule {
             [("warehouse", "{prefix}_dw")],
         )
         .expect("rule");
-        super::install_schema_aliases(Some(rule)).expect("install");
+        super::uninstall_for_tests();
+        super::install_schema_aliases(rule).expect("install");
         Installed(guard)
     }
 }
