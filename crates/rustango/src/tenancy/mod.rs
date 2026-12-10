@@ -208,7 +208,6 @@ pub use org_host::{
     add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError, OrgHost,
     TenantHost,
 };
-#[cfg(feature = "postgres")]
 pub(crate) use pools::boot_checks;
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use pools::build_database_pool;
