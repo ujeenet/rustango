@@ -580,9 +580,16 @@ Para un recurso de **solo lectura** (solo list + retrieve), añade `read_only`:
 ViewSet::for_model(Post::SCHEMA, &["id", "title"]).read_only() // builder
 ```
 
-No hay un interruptor por verbo más allá de read-only. Para "todo excepto
-eliminar", monta el ViewSet y sobrescribe la única ruta con tu propio handler
-(ver [Acciones personalizadas](#acciones-personalizadas-más-allá-de-crud)).
+Para dejar fuera acciones de escritura sueltas, llama a `.without(..)` en el
+builder. El verbo descartado no se monta (responde `405`) y falta en el
+documento OpenAPI. `Update` cubre PUT y PATCH.
+
+```rust
+use rustango::api::viewset::WriteAction;
+
+// todo excepto DELETE
+ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
+```
 
 ---
 

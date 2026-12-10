@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `ViewSet::without(WriteAction)` leaves one write action (create, update or destroy) out of the router and the OpenAPI document; the dropped verb answers 405.
 - `docs/stability.md`: the 1.0 stability promise — what semver covers, what is exempt, trait defaults, the axum/sqlx/Tera major rule and the MSRV policy.
 - `DbJtiStore::with_spent_cache(capacity)` keeps ids read as spent in memory until their row may be pruned, so a revoked token presented again costs no query; a live answer is never cached. A `jti_store` bench measures the per-request check.
 - `JwtLifecycle::issue_pair_for_tenant` / `issue_access_for_tenant` mint tokens bound to a tenant's slug and org id, now that apps cannot set those claims.

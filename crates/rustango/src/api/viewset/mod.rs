@@ -729,6 +729,16 @@ where
 
 pub use crate::query::list_params::DEFAULT_MAX_OFFSET;
 
+/// A write action [`ViewSet::without`] can leave out. `Update` covers both
+/// PUT and PATCH.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WriteAction {
+    Create,
+    Update,
+    Destroy,
+}
+
 /// Builder for a set of REST CRUD endpoints over a single
 /// [`Model`](crate::core::Model) table.
 ///
@@ -747,6 +757,8 @@ pub struct ViewSet {
     default_ordering: Vec<(String, bool)>,
     perms: ViewSetPerms,
     read_only: bool,
+    /// Write actions left out by [`ViewSet::without`].
+    dropped: Vec<WriteAction>,
     /// Write actions with no codenames are intended; see [`ViewSet::allow_anonymous`].
     allow_anonymous: bool,
     /// Describe the mounted `QUERY` route in the generated OpenAPI
@@ -819,6 +831,7 @@ impl ViewSet {
             default_ordering: Vec::new(),
             perms: ViewSetPerms::default(),
             read_only: false,
+            dropped: Vec::new(),
             allow_anonymous: false,
             openapi_query: false,
             pagination: PaginationStyle::PageNumber,
@@ -1225,6 +1238,26 @@ impl ViewSet {
         self
     }
 
+    /// Leave one write action out: its route is not mounted, so the verb
+    /// answers 405, and it is missing from the OpenAPI document. Repeat to
+    /// drop more; list and retrieve stay.
+    ///
+    /// ```ignore
+    /// ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
+    /// ```
+    #[must_use]
+    pub fn without(mut self, action: WriteAction) -> Self {
+        if !self.dropped.contains(&action) {
+            self.dropped.push(action);
+        }
+        self
+    }
+
+    /// Whether `action`'s route is mounted.
+    pub(crate) fn mounts(&self, action: WriteAction) -> bool {
+        !self.read_only && !self.dropped.contains(&action)
+    }
+
     /// Say that write actions without codenames are meant to be open to
     /// any caller that reaches this router; without it they refuse to mount.
     #[must_use]
@@ -1251,10 +1284,14 @@ impl ViewSet {
             ("list", gate(&p.list, false)),
             ("retrieve", gate(&p.retrieve, false)),
         ];
-        if !self.read_only {
-            gates.push(("create", gate(&p.create, true)));
-            gates.push(("update", gate(&p.update, true)));
-            gates.push(("destroy", gate(&p.destroy, true)));
+        for (name, action, codenames) in [
+            ("create", WriteAction::Create, &p.create),
+            ("update", WriteAction::Update, &p.update),
+            ("destroy", WriteAction::Destroy, &p.destroy),
+        ] {
+            if self.mounts(action) {
+                gates.push((name, gate(codenames, true)));
+            }
         }
         gates
     }
@@ -1354,10 +1391,10 @@ impl ViewSet {
         let collection = prefix.clone();
         let item = format!("{prefix}/{{{}}}", self.pk_param);
 
-        let collection_route = if self.read_only {
-            get(handle_list)
-        } else {
+        let collection_route = if self.mounts(WriteAction::Create) {
             get(handle_list).post(handle_create)
+        } else {
+            get(handle_list)
         };
         // RFC 10008 QUERY: the same filtered list as GET, with the
         // criteria in the body. Gated like the `http_query` module that
@@ -1368,15 +1405,13 @@ impl ViewSet {
             collection_route.query(handle_query)
         };
 
-        let item_route = if self.read_only {
-            axum::routing::MethodRouter::new().get(handle_retrieve)
-        } else {
-            axum::routing::MethodRouter::new()
-                .get(handle_retrieve)
-                .put(handle_update)
-                .patch(handle_partial_update)
-                .delete(handle_destroy)
-        };
+        let mut item_route = axum::routing::MethodRouter::new().get(handle_retrieve);
+        if self.mounts(WriteAction::Update) {
+            item_route = item_route.put(handle_update).patch(handle_partial_update);
+        }
+        if self.mounts(WriteAction::Destroy) {
+            item_route = item_route.delete(handle_destroy);
+        }
 
         Router::new()
             .route(&collection, collection_route)
@@ -6383,5 +6418,82 @@ mod credential_field_tests {
         ] {
             assert!(mount(vs).await.contains("hold credentials"));
         }
+    }
+}
+
+#[cfg(all(test, feature = "tenancy", feature = "sqlite"))]
+mod without_action_tests {
+    use super::{ViewSet, WriteAction};
+    use crate::sql::Auto;
+    use axum::http::{header, Method, Request, StatusCode};
+    use tower::ServiceExt as _;
+
+    #[derive(crate::Model, Debug, Clone)]
+    #[rustango(table = "vs_without")]
+    #[allow(dead_code)]
+    pub struct Item {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        #[rustango(max_length = 32)]
+        pub title: String,
+    }
+
+    fn vs() -> ViewSet {
+        ViewSet::for_model(<Item as crate::core::Model>::SCHEMA, &["id", "title"]).allow_anonymous()
+    }
+
+    fn req(method: Method, uri: &str) -> Request<axum::body::Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(r#"{"title":"x"}"#))
+            .unwrap()
+    }
+
+    /// A dropped verb is refused and absent from OpenAPI; the rest still work.
+    #[tokio::test]
+    async fn a_dropped_action_is_not_mounted() {
+        let pool = crate::sql::Pool::connect("sqlite:file:vs_without?mode=memory&cache=shared")
+            .await
+            .unwrap();
+        crate::testkit::matrix::fresh_table::<Item>(&pool).await;
+        let vs = vs().without(WriteAction::Destroy);
+        let app = vs.clone().router("/items", pool.clone());
+        let status = |m: Method, uri: &'static str| {
+            let app = app.clone();
+            async move { app.oneshot(req(m, uri)).await.unwrap().status() }
+        };
+        assert_eq!(status(Method::GET, "/items").await, StatusCode::OK);
+        assert_eq!(status(Method::POST, "/items").await, StatusCode::CREATED);
+        assert_eq!(status(Method::GET, "/items/1").await, StatusCode::OK);
+        assert_eq!(status(Method::PATCH, "/items/1").await, StatusCode::OK);
+        assert_eq!(
+            status(Method::DELETE, "/items/1").await,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(status(Method::GET, "/items/1").await, StatusCode::OK);
+
+        #[cfg(feature = "openapi")]
+        {
+            let paths = vs.openapi_paths("/items", "Item");
+            let item = &paths.iter().find(|(p, _)| p == "/items/{pk}").unwrap().1;
+            assert!(item.get.is_some() && item.put.is_some() && item.patch.is_some());
+            assert!(item.delete.is_none());
+        }
+    }
+
+    /// Dropping create leaves POST unrouted and keeps the other write verbs.
+    #[cfg(feature = "openapi")]
+    #[test]
+    fn dropping_create_and_update_removes_only_those() {
+        let vs = vs()
+            .without(WriteAction::Create)
+            .without(WriteAction::Update);
+        let paths = vs.openapi_paths("/items", "Item");
+        let coll = &paths.iter().find(|(p, _)| p == "/items").unwrap().1;
+        let item = &paths.iter().find(|(p, _)| p == "/items/{pk}").unwrap().1;
+        assert!(coll.get.is_some() && coll.post.is_none());
+        assert!(item.put.is_none() && item.patch.is_none() && item.delete.is_some());
     }
 }

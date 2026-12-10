@@ -24,7 +24,7 @@ Un élément déprécié reste jusqu'à la prochaine version majeure. Il n'est j
 Ces parties peuvent changer dans une version mineure :
 
 - **Tout ce qui est `#[doc(hidden)]` ou commence par `__`**, comme `rustango::__rt` : modules cachés, réexportations, fonctions et méthodes de trait (la plupart des méthodes de `Dialect`, les internes du moteur v1 dans `migrate`). Ils existent pour les macros et le framework ; ne les utilisez pas directement.
-- **Les échappatoires vers le pilote** : tout élément dont la signature nomme un type sqlx — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, les variantes de `Pool`, `Pool::connect_postgres` et ses semblables, `PoolConn::conn` / `PoolTx::conn`. Ils vous donnent les types du pilote et suivent donc ses versions (voir plus bas).
+- **Les échappatoires vers le pilote** : tout élément dont la signature nomme un type sqlx — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, les variantes de `Pool`, `Pool::connect_postgres` et ses semblables, `PoolConn::conn` / `PoolTx::conn`, et tout autre qui en prend ou en rend un, comme `TenantPools::new` ou `Tenant::pool_conn`. Ils vous donnent les types du pilote et suivent donc ses versions (voir plus bas).
 - **Les features qui commencent par `_`**, comme `_axum` ou `_tera`. C'est de la plomberie interne ; activez plutôt la feature publique.
 - **Le texte exact** des messages d'erreur, des lignes de log, du HTML de l'admin et des templates par défaut. Testez les variantes d'erreur, pas leur texte.
 - **Quelle erreur du pilote représente « aucune ligne ».** Utilisez `ExecError::is_not_found()`, le test stable ; le `sqlx::Error::RowNotFound` qu'elle enveloppe suit le pilote.

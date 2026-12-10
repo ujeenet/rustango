@@ -24,7 +24,7 @@ Ein als deprecated markiertes Element bleibt bis zum nächsten Major-Release. In
 Diese Teile können sich in einem Minor-Release ändern:
 
 - **Alles mit `#[doc(hidden)]` oder einem Namen, der mit `__` beginnt**, etwa `rustango::__rt`: versteckte Module, Re-Exports, Funktionen und Trait-Methoden (die meisten `Dialect`-Methoden, die Interna von Engine v1 in `migrate`). Sie existieren für die Makros und das Framework; nutze sie nicht direkt.
-- **Treiber-Notausgänge**: jedes Element, dessen Signatur einen sqlx-Typ nennt — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, die `Pool`-Varianten, `Pool::connect_postgres` und Verwandte, `PoolConn::conn` / `PoolTx::conn`. Sie geben dir die Typen des Treibers und folgen deshalb seinen Versionen (siehe unten).
+- **Treiber-Notausgänge**: jedes Element, dessen Signatur einen sqlx-Typ nennt — `rustango::sql::sqlx`, `Pool::as_postgres` / `as_mysql` / `as_sqlite`, die `Pool`-Varianten, `Pool::connect_postgres` und Verwandte, `PoolConn::conn` / `PoolTx::conn` und jedes weitere, das einen nimmt oder liefert, etwa `TenantPools::new` oder `Tenant::pool_conn`. Sie geben dir die Typen des Treibers und folgen deshalb seinen Versionen (siehe unten).
 - **Features, die mit `_` beginnen**, etwa `_axum` oder `_tera`. Das ist interne Verdrahtung; schalte stattdessen das öffentliche Feature ein.
 - **Der genaue Text** von Fehlermeldungen, Log-Zeilen, Admin-HTML und Standard-Templates. Prüfe Fehler-Varianten, nicht ihren Text.
 - **Welcher Treiberfehler ein „keine Zeile“ ist.** Prüfe `ExecError::is_not_found()`, den stabilen Test; das darin verpackte `sqlx::Error::RowNotFound` folgt dem Treiber.
