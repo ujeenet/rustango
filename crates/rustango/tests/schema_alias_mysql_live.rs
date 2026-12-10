@@ -567,9 +567,14 @@ async fn flow() {
         amount: 1,
         owner: ForeignKey::new(999_999),
     };
+    let err = bad
+        .clone()
+        .insert(&p1)
+        .await
+        .expect_err("FK to the tenant table");
     assert!(
-        bad.clone().insert(&p1).await.is_err(),
-        "FK to the tenant table"
+        err.to_string().contains("foreign key constraint fails"),
+        "not the FK refusal (1452): {err}"
     );
 
     // --- an unmanaged aliased model, made by hand in each sibling
@@ -750,6 +755,8 @@ async fn flow() {
         .expect("migrate with the rule back");
 
     // --- purge tenant 2: its sibling goes, tenant 1's stays
+    let d1_tables = env.tables(D1).await;
+    let d1_facts = env.count(D1, "sal_facts").await;
     let out = run(
         &pools,
         &env,
@@ -761,7 +768,20 @@ async fn flow() {
     eprintln!("{out}");
     let dbs = env.databases().await;
     assert!(!dbs.contains(&D2.to_owned()), "{dbs:?}");
+    assert!(!dbs.contains(&T2.to_owned()), "{dbs:?}");
     assert!(dbs.contains(&D1.to_owned()), "{dbs:?}");
+    assert_eq!(
+        env.tables(D1).await,
+        d1_tables,
+        "t1's sibling kept its tables"
+    );
+    assert_eq!(env.count(D1, "sal_facts").await, d1_facts, "and its rows");
+    let registry_tables = env.tables("alias_registry").await;
+    assert!(
+        registry_tables.contains(&"rustango_orgs".to_owned())
+            && registry_tables.contains(&"rustango_tenant_siblings".to_owned()),
+        "{registry_tables:?}"
+    );
 
     // Nothing was made outside `deep_*` and the registry. Other suites make
     // databases meanwhile: only names this suite could make count.

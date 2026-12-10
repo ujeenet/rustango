@@ -401,13 +401,7 @@ impl SchemaNames {
 
 /// `[A-Za-z_][A-Za-z0-9_]*`, at most 63 bytes (the Postgres limit).
 pub(crate) fn check_identifier(name: &str, what: &'static str) -> Result<(), SchemaAliasError> {
-    let mut bytes = name.bytes();
-    let ok = name.len() <= 63
-        && bytes
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if ok {
+    if crate::core::is_plain_identifier(name) && name.len() <= crate::core::MAX_IDENT {
         Ok(())
     } else {
         Err(SchemaAliasError::InvalidName {
@@ -434,7 +428,7 @@ enum Entry {
     /// A name per tenant: the template uses every capture of the pattern.
     PerTenant(Vec<Part>),
     /// One name for every tenant: a template with no capture.
-    Shared(String),
+    Shared(super::server::SiblingName),
 }
 
 /// The rule from `[tenancy.schema_aliases]`: a regex on the tenant's
@@ -547,11 +541,12 @@ impl SchemaAliasRule {
                 }
                 Entry::PerTenant(parts)
             } else {
-                check_identifier(&template, "[tenancy.schema_aliases.map] shared name")?;
+                // Granted to and read by every tenant: never a reserved name.
+                let shared = super::server::SiblingName::new(&template)?;
                 if regex.is_match(&template) {
                     return Err(tenants_name(template, "a shared name"));
                 }
-                Entry::Shared(template)
+                Entry::Shared(shared)
             };
             out.insert(logical, entry);
         }
@@ -593,7 +588,7 @@ impl SchemaAliasRule {
         for (logical, entry) in &self.map {
             let parts = match entry {
                 Entry::Shared(name) => {
-                    names.insert(logical.clone(), name.clone());
+                    names.insert(logical.clone(), name.as_str().to_owned());
                     continue;
                 }
                 Entry::PerTenant(parts) => parts,
@@ -616,7 +611,15 @@ impl SchemaAliasRule {
                     },
                 }
             }
-            if let Err(e) = check_identifier(&physical, "physical name") {
+            let checked = check_identifier(&physical, "physical name").and_then(|()| {
+                // A sibling, unless it is the tenant's own name: never reserved.
+                if physical == tenant {
+                    Ok(())
+                } else {
+                    super::server::refuse_reserved(&physical)
+                }
+            });
+            if let Err(e) = checked {
                 return Some(SchemaNames::refused(Refusal::Rendered(e)));
             }
             names.insert(logical.clone(), physical);
@@ -655,9 +658,9 @@ impl SchemaAliasRule {
     }
 
     /// The physical names every tenant shares.
-    pub(crate) fn shared(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn shared(&self) -> impl Iterator<Item = &super::server::SiblingName> {
         self.map.values().filter_map(|e| match e {
-            Entry::Shared(name) => Some(name.as_str()),
+            Entry::Shared(name) => Some(name),
             Entry::PerTenant(_) => None,
         })
     }
@@ -667,6 +670,7 @@ impl SchemaAliasRule {
     pub(crate) fn not_per_tenant(&self) -> impl Iterator<Item = &str> {
         let logical = (self.no_tenant == NoTenant::Logical).then_some(self.map.keys());
         self.shared()
+            .map(super::server::SiblingName::as_str)
             .chain(logical.into_iter().flatten().map(String::as_str))
     }
 
@@ -712,7 +716,7 @@ fn parse_template(logical: &str, template: &str) -> Result<Vec<Part>, SchemaAlia
         if let Some(after) = rest.strip_prefix('{') {
             let end = after.find('}').ok_or_else(|| bad("a `{` is not closed"))?;
             let name = &after[..end];
-            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            if name.is_empty() || !name.bytes().all(crate::core::is_ident_byte) {
                 return Err(bad("a placeholder must be `{capture_name}`"));
             }
             parts.push(Part::Capture(name.to_owned()));
@@ -720,7 +724,7 @@ fn parse_template(logical: &str, template: &str) -> Result<Vec<Part>, SchemaAlia
         } else {
             let end = rest.find('{').unwrap_or(rest.len());
             let text = &rest[..end];
-            if !text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            if !text.bytes().all(crate::core::is_ident_byte) {
                 return Err(bad(
                     "text outside `{…}` may hold only letters, digits and `_`",
                 ));
@@ -961,16 +965,31 @@ pub(crate) fn names_for_tenant(name: &str) -> SchemaNames {
             let mut cache = cache()
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // The cap only bounds a fleet of databases that come and go.
-            if cache.len() >= CACHE_CAP {
-                cache.clear();
-            }
-            cache.insert(name.to_owned(), names.clone());
+            insert_capped(&mut cache, CACHE_CAP, name, &names);
             return names;
         }
     }
     let _ = name;
     SchemaNames::logical()
+}
+
+/// Cache `names` under `name`. At `cap` one entry goes, not all: a full
+/// clear made every tenant refill at once under the write lock.
+#[cfg(feature = "tenancy")]
+fn insert_capped(
+    cache: &mut std::collections::HashMap<String, SchemaNames>,
+    cap: usize,
+    name: &str,
+    names: &SchemaNames,
+) {
+    // The cap only bounds a fleet of databases that come and go.
+    if cache.len() >= cap && !cache.contains_key(name) {
+        // Hash order: an arbitrary entry, not the oldest.
+        if let Some(gone) = cache.keys().next().cloned() {
+            cache.remove(&gone);
+        }
+    }
+    cache.insert(name.to_owned(), names.clone());
 }
 
 /// [`names_for_tenant`] for a name not known to be a tenant's: a miss of
@@ -1172,11 +1191,22 @@ pub(crate) fn render_in<R>(names: Option<SchemaNames>, f: impl FnOnce() -> R) ->
 /// with `names` for every `schema = "…"` table it writes.
 ///
 /// ```
-/// use rustango::sql::{compile_with_names, SchemaNames};
+/// use rustango::core::Model as _;
+/// use rustango::sql::{compile_with_names, Auto, Dialect as _, Postgres, SchemaNames};
 ///
+/// #[derive(rustango::Model, Debug, Clone)]
+/// #[rustango(table = "facts", schema = "dw")]
+/// pub struct Fact {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+/// }
+///
+/// # fn main() {
 /// let names = SchemaNames::mapped("t1_web", [("dw", "t1_dw")]).unwrap();
-/// let n = compile_with_names(names, || 1 + 1);
-/// assert_eq!(n, 2);
+/// let q = Fact::objects().compile().unwrap();
+/// let sql = compile_with_names(names, || Postgres.compile_select(&q)).unwrap().sql;
+/// assert!(sql.contains(r#""t1_dw"."facts""#), "{sql}");
+/// # }
 /// ```
 pub fn compile_with_names<R>(names: SchemaNames, f: impl FnOnce() -> R) -> R {
     render_in(Some(names), f)
@@ -1338,8 +1368,8 @@ pub fn tenant_schema<S: SchemaSource + ?Sized>(
 
 /// [`tenant_schema`] for any connection. One that names its tenant (a
 /// pool, a held tenant connection, a transaction) answers from that; a bare
-/// driver connection asks the server which database (Postgres: which
-/// schema) it is on.
+/// driver connection asks the server which database it is on (Postgres:
+/// its schema when the rule matches it, else its database).
 ///
 /// # Errors
 /// The query failing, [`SchemaAliasError::Unsupported`] on SQLite, on a
@@ -1363,7 +1393,7 @@ where
     let sql = match conn.dialect().kind() {
         super::DialectKind::Postgres => {
             "SELECT (current_schemas(false))[1]::text, current_setting('search_path'), \
-             current_user::text"
+             current_user::text, current_database()::text"
         }
         super::DialectKind::Mysql => "SELECT DATABASE()",
         super::DialectKind::Sqlite => return Err(unsupported(SQLITE_UNSUPPORTED).into()),
@@ -1372,10 +1402,10 @@ where
         conn,
         sql,
         super::BindParams::default(),
-        super::executor::three_opt_strings,
+        super::executor::opt_strings,
     )
     .await?;
-    let (name, path, user) = rows.into_iter().next().unwrap_or_default();
+    let [name, path, user, database] = rows.into_iter().next().unwrap_or_default();
     let name = name.ok_or_else(|| unsupported("the connection is on no database"))?;
     if let Some(path) = path {
         if !path_leads_with(&path, user.as_deref().unwrap_or_default(), &name) {
@@ -1386,7 +1416,27 @@ where
             .into());
         }
     }
+    #[cfg(feature = "tenancy")]
+    if let Some(names) = database
+        .as_deref()
+        .and_then(|db| database_tenant_names(&name, db))
+    {
+        return Ok(names.physical(logical)?.to_owned());
+    }
+    let _ = database;
     Ok(names_for_place(&name).physical(logical)?.to_owned())
+}
+
+/// Postgres, as [`pool_target_name`] reads a pool: a schema the rule
+/// matches is a schema tenant's; else a database it matches is a database
+/// tenant's, whose schema is `public`.
+#[cfg(feature = "tenancy")]
+fn database_tenant_names(schema: &str, database: &str) -> Option<SchemaNames> {
+    if !names_for_tenant(schema).misses_pattern() {
+        return None;
+    }
+    let names = names_for_tenant(database);
+    (!names.misses_pattern()).then_some(names)
 }
 
 /// `true` when `path` puts `name` first. A leading `$user` with no schema
@@ -1555,6 +1605,63 @@ mod tests {
         let r = SchemaAliasRule::new(r"^(?P<p>.*)_web$", NoTenant::Error, [("shared", "shared")])
             .unwrap();
         assert_eq!(r.resolve("x_web").physical("shared").unwrap(), "shared");
+    }
+
+    /// A shared name every tenant is granted, or a rendered sibling, is never
+    /// a name the server or the framework keeps; a shared name is one
+    /// a migrate run can make and grant.
+    #[test]
+    fn a_reserved_sibling_name_is_refused() {
+        for name in ["public", "sys", "information_schema", "pg_catalog"] {
+            let e = SchemaAliasRule::new(r"^(?P<p>t[0-9]+)_web$", NoTenant::Error, [("x", name)])
+                .unwrap_err();
+            assert_eq!(
+                e,
+                SchemaAliasError::Reserved { name: name.into() },
+                "{name}"
+            );
+        }
+        let upper = SchemaAliasRule::new(r"^(?P<p>t[0-9]+)_web$", NoTenant::Error, [("x", "Ref")])
+            .unwrap_err();
+        assert!(
+            matches!(upper, SchemaAliasError::BadSiblingName { .. }),
+            "{upper:?}"
+        );
+        let r = SchemaAliasRule::new(r"^(?P<p>[A-Za-z_]+)_web$", NoTenant::Error, [("x", "{p}")])
+            .unwrap();
+        // MySQL may fold `SYS` to `sys`.
+        for tenant in ["public_web", "SYS_web"] {
+            let e = r
+                .resolve(tenant)
+                .physical("x")
+                .map(str::to_owned)
+                .unwrap_err();
+            assert!(
+                matches!(e, SchemaAliasError::Reserved { .. }),
+                "{tenant}: {e:?}"
+            );
+        }
+        assert_eq!(r.resolve("acme_web").physical("x").unwrap(), "acme");
+    }
+
+    #[test]
+    fn a_full_names_cache_drops_one_entry() {
+        let mut cache = std::collections::HashMap::new();
+        for n in ["a", "b", "c"] {
+            insert_capped(&mut cache, 3, n, &SchemaNames::logical());
+        }
+        insert_capped(&mut cache, 3, "d", &SchemaNames::logical());
+        assert_eq!(cache.len(), 3);
+        assert!(cache.contains_key("d"));
+        insert_capped(&mut cache, 3, "d", &SchemaNames::logical());
+        assert_eq!(cache.len(), 3, "a hit drops nothing");
+    }
+
+    #[test]
+    fn an_identifier_is_at_most_63_bytes() {
+        assert!(check_identifier(&"a".repeat(63), "name").is_ok());
+        assert!(check_identifier(&"a".repeat(64), "name").is_err());
+        assert!(check_identifier("1a", "name").is_err());
     }
 
     fn warehouse(no_tenant: NoTenant) -> SchemaAliasRule {
@@ -1915,6 +2022,37 @@ mod connection_names {
             "an off-pattern schema on a bare connection read the shared one"
         );
         assert_eq!(dw(&names_for_place(A)).unwrap(), "deep_aaaaaaaaaaaa_dw");
+    }
+
+    /// Every boot path, the manage verbs and migrate-all included, refuses
+    /// a registry whose name the pattern matches, before any query.
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn a_registry_the_pattern_matches_is_refused_on_every_path() {
+        use crate::tenancy::{TenancyError, TenantPools};
+        let _r = warehouse(NoTenant::Logical).await;
+        let url = format!("mysql://u@127.0.0.1:1/{A}");
+        let pools = TenantPools::<sqlx::MySql>::new(sqlx::MySqlPool::connect_lazy(&url).unwrap());
+        let refused = |e: &TenancyError| {
+            matches!(e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, .. })
+                if name == A)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let args = vec!["list-tenants".to_owned()];
+        let e = crate::tenancy::manage::run_with_writer(&pools, &url, dir.path(), args, &mut out)
+            .await
+            .unwrap_err();
+        assert!(refused(&e), "{e:?}");
+        let opts = crate::tenancy::MigrateOptions::new().registry_url(&url);
+        let e = crate::tenancy::migrate_tenants(&pools, dir.path(), opts)
+            .await
+            .unwrap_err();
+        assert!(refused(&e), "{e:?}");
+        let off = sqlx::MySqlPool::connect_lazy("mysql://u@127.0.0.1:1/registry").unwrap();
+        crate::tenancy::boot_checks(&TenantPools::<sqlx::MySql>::new(off))
+            .await
+            .expect("a registry off the pattern");
     }
 
     #[tokio::test]

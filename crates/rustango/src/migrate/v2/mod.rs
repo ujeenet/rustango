@@ -226,5 +226,4 @@ impl LoadError {
     }
 }
 
-/// The longest identifier every backend takes (PG truncates at 63 bytes).
-pub(crate) const MAX_IDENT: usize = 63;
+pub(crate) use crate::core::MAX_IDENT;

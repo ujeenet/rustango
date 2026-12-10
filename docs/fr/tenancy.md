@@ -323,7 +323,10 @@ Chaque tenant a son propre registre de migrations, dans son schéma ou sa
 base. Un tenant en échec n'arrête pas les autres ; la commande rend compte
 de chaque tenant à la fin. En mode schéma, `public` est ajouté à la fin du
 chemin pendant la migration du tenant, et les vérifications strictes du
-chemin passent ensuite.
+chemin passent ensuite. Avec `[tenancy.schema_aliases]`, chaque
+`TenantMigrationOutcome::databases` nomme ce que la migration de ce tenant
+écrit : sa propre base (schéma), puis ses bases sœurs par tenant ; les bases
+sœurs partagées sont en lecture seule et n'y figurent pas.
 
 Un serveur tenancy moteur v2 migre le registre et chaque tenant au démarrage
 (`[server] migrate_on_boot = false` le désactive). Un serveur moteur v1 ne

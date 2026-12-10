@@ -99,7 +99,7 @@ Engine-v2-Projekt ab und nennen das passende `dbmigrate`-Verb.
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Erzeugt eine Migration aus dem Model-Diff |
 | `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Wendet ausstehende Migrationen an (`--squash` nur Single-Database, `--fake` nur Tenancy) |
-| `downgrade [N \| <target>]` | Rollt die letzten N Migrationen zurück, oder die nach `<target>` (Tenant-Scope) |
+| `downgrade [N \| <target>] [--plan]` | Rollt die letzten N Migrationen zurück, oder die nach `<target>` (Tenant-Scope); `--plan` zeigt nur das SQL |
 | `showmigrations` / `status` | Listet Migrationen und ihren Anwendungsstand |
 | `sqlmigrate <name>` | Gibt das SQL einer Migration aus, ohne es auszuführen |
 | `forget-pending <name>` | Löscht eine noch nicht angewendete Migrations-JSON, auf der keine spätere aufbaut |
@@ -479,6 +479,14 @@ Statt N eine Migration nennen, um alles danach Angewandte zurückzurollen:
 ```bash
 cargo run -- downgrade 0001_initial --all-tenants        # der Plan
 cargo run -- downgrade 0001_initial --all-tenants --yes  # ausführen
+```
+
+`--plan` zeigt das SQL des Rollbacks, mit dem physischen Namen jedes
+logischen Schemas, und führt nichts aus:
+
+```bash
+cargo run -- downgrade 2 --plan                 # eine Datenbank
+cargo run -- downgrade 2 --tenant acme --plan   # ein Tenant
 ```
 
 ### `showmigrations` / `status`
@@ -1121,7 +1129,10 @@ Jeder Modus prüft seine Rechte, bevor etwas entsteht, und wenn eines fehlt,
 nennt er es und gibt die Anweisungen aus, die es beheben: Der Schemamodus braucht
 das `CREATE` des Registry-Logins auf der Registry-Datenbank, `--server` braucht
 die Admin-Rechte unten, `--database-url` braucht keine. Siehe
-[Rechte](tenant-databases.md#rechte).
+[Rechte](tenant-databases.md#rechte). Mit `[tenancy.schema_aliases]` prüft
+`--database-url` auch, ob der Login jedes Geschwister migrieren darf, und gibt
+für jedes fehlende das `GRANT` aus; siehe
+[Hinweise zu MySQL](tenant-databases.md#hinweise-zu-mysql).
 
 Mit `--server` werden zuerst die Admin-Rechte des Servers geprüft, dann wird eine
 Datenbank angelegt, die exakt wie der Slug heißt, mit eigenem Login

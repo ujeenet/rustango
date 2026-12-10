@@ -279,7 +279,10 @@ reclamado; en modo schema, cada esquema hermano pasa las mismas comprobaciones
 que el esquema del tenant (esquema de otro tenant, objetos fuera de él). Una base
 MySQL traída por el operador se deja en su sitio, pero sus hermanas se borran con
 el login propio del tenant. Las hermanas de una base MySQL registrada las borra
-el admin del servidor. El informe las lista en `siblings_dropped`. Las
+el admin del servidor. MySQL las borra en una sola conexión con
+`FOREIGN_KEY_CHECKS = 0`: las FK entre la base del tenant y sus hermanas van en
+ambos sentidos, así que ningún orden pasaría las comprobaciones. El informe las
+lista en `siblings_dropped`. Las
 reclamaciones se van en la transacción que borra la fila del tenant, así que una
 purga fallida las conserva.
 

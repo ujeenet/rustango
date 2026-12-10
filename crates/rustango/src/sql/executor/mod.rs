@@ -2285,7 +2285,7 @@ pub(crate) async fn count_stmt_on<'c, E: SqlExecutor<'c>>(
 }
 
 /// Up to the first three columns of `row` as optional strings; missing ones are `None`.
-pub(crate) fn three_opt_strings(row: RowRef<'_>) -> Result<OptStrings, sqlx::Error> {
+pub(crate) fn opt_strings(row: RowRef<'_>) -> Result<OptStrings, sqlx::Error> {
     fn cells<R>(row: &R) -> Result<OptStrings, sqlx::Error>
     where
         R: sqlx::Row,
@@ -2299,7 +2299,7 @@ pub(crate) fn three_opt_strings(row: RowRef<'_>) -> Result<OptStrings, sqlx::Err
                 Ok(None)
             }
         };
-        Ok((at(0)?, at(1)?, at(2)?))
+        Ok([at(0)?, at(1)?, at(2)?, at(3)?])
     }
     match row {
         #[cfg(feature = "postgres")]
@@ -2311,8 +2311,8 @@ pub(crate) fn three_opt_strings(row: RowRef<'_>) -> Result<OptStrings, sqlx::Err
     }
 }
 
-/// What [`three_opt_strings`] reads.
-pub(crate) type OptStrings = (Option<String>, Option<String>, Option<String>);
+/// What [`opt_strings`] reads: up to four text cells, `None` past the row.
+pub(crate) type OptStrings = [Option<String>; 4];
 
 /// Run one statement on `exec`, decoding row by row, refused on an
 /// `atomic` transaction the server already ended. Counted here, so every

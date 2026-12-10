@@ -1246,7 +1246,6 @@ impl Cli {
             pools = pools.config(cfg);
         }
         if let Some(cmd) = args.first().and_then(|v| self.command_set.get(v)).cloned() {
-            #[cfg(feature = "postgres")]
             crate::tenancy::boot_checks(&pools).await?;
             let ctx = self.command_context(pools.registry_pool());
             return command::run_tenancy(&cmd, ctx, std::sync::Arc::new(pools), args[1..].to_vec())
@@ -3518,6 +3517,31 @@ mod tests {
         s.server.bind = Some("127.0.0.1:9090".into());
         let cli = Cli::new().with_settings(&s);
         assert_eq!(cli.bind, "127.0.0.1:9090");
+    }
+
+    /// `[tenancy.schema_aliases]` installs the rule; a bad one stops `run`
+    /// and installs nothing.
+    #[cfg(all(feature = "config", feature = "tenancy"))]
+    #[test]
+    fn with_settings_installs_the_schema_alias_rule() {
+        use crate::sql::schema_alias::{schema_alias_rule, test_rule, uninstall_for_tests};
+        let _rule = test_rule::LOCK.blocking_lock();
+        uninstall_for_tests();
+        let mut s = crate::config::Settings::default();
+        let rule = |pattern: &str| {
+            crate::config::SchemaAliasSettings::new(pattern)
+                .with_map([("warehouse".to_owned(), "{p}_dw".to_owned())].into())
+        };
+        s.tenancy.schema_aliases = Some(rule("(?P<p>"));
+        let bad = Cli::new().with_settings(&s);
+        let e = bad.boot_settings_error().expect("a bad rule stops boot");
+        assert!(e.to_string().contains("does not compile"), "{e}");
+        assert!(schema_alias_rule().is_none());
+        s.tenancy.schema_aliases = Some(rule(r"^(?P<p>deep_[0-9a-f]{12})_web$"));
+        let good = Cli::new().with_settings(&s);
+        assert!(good.boot_settings_error().is_none());
+        assert!(schema_alias_rule().is_some_and(|r| r.maps("warehouse")));
+        uninstall_for_tests();
     }
 
     /// `[server] trusted_proxies` installs the real-IP layer, a bad entry

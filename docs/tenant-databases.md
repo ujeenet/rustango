@@ -272,7 +272,10 @@ mode each sibling schema gets the same checks as the tenant's own (another
 tenant's schema, objects outside it). The claims go with the tenant row. A brought
 MySQL database is still left in place, but its siblings are dropped through
 the tenant's own login. A recorded MySQL database's siblings are dropped by
-the server's admin. The report lists them in `siblings_dropped`. The claims
+the server's admin. MySQL drops them on one connection with
+`FOREIGN_KEY_CHECKS = 0`: FKs between the tenant's database and its
+siblings point both ways, so no drop order would pass the checks. The
+report lists them in `siblings_dropped`. The claims
 go in the transaction that removes the tenant row, so a failed purge keeps
 them.
 

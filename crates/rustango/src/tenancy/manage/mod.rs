@@ -249,7 +249,6 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let cmd = args.first().map_or("", String::as_str);
     // An offline `dbmigrate` verb (help, make) needs no registry yet.
-    #[cfg(feature = "postgres")]
     if !(cmd == "dbmigrate" && crate::migrate::v2::cli::pool_free(&args[1..])) {
         crate::tenancy::boot_checks(pools).await?;
     }

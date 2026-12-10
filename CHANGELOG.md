@@ -97,6 +97,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `JwtLifecycle::refresh_with` keeps the token's tenant binding and session claims; it dropped them, so a tenant route refused the new pair.
 - `POST /api/auth/refresh` answers 503 with `Retry-After` when the JTI store fails a write, instead of a 401 that also ended the login's refresh chain.
 - The mail doubles and form address check follow lettre 0.11.26 without `email-smtp`: they accept IP address literals (`a@[192.0.2.1]`, `a@[IPv6:2001:db8::1]`, `a@::1`) and refuse a domain over 254 bytes before IDNA mapping.
+- The migrate lock check lets a check still waiting on its reply finish when the run ends; dropped mid-reply, it left the lock session out of step and a healthy run on a slow server reported "lock lost".
+- `TenantMigrationOutcome::databases` lists the tenant's own database and its per-tenant siblings only, read off the tenant pool; it listed shared names no run writes, and resolved a database-mode tenant's URL secret again.
+- `tenant_schema_on` on a bare connection to a Postgres database-mode tenant names the tenant by `current_database()`; it read the schema `public`.
+- A `[tenancy.schema_aliases]` shared name must be a lowercase sibling name and never a reserved one (`public`, `sys`, `pg_*`, …), and a rendered sibling name is refused when reserved; grants and drops reached such names before.
+- Every tenancy boot path, the manage verbs and `migrate_tenants` refuse a registry whose name the alias pattern matches; only the server build checked.
+- The schema-alias names cache drops one entry at its cap instead of all of them.
+- `#[rustango(schema = "…")]` over 63 bytes is a compile error; it compiled and failed at boot.
 
 ## [0.90.0] — 2026-12-05
 
