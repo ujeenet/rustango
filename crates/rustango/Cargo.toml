@@ -639,7 +639,7 @@ flate2 = { workspace = true, optional = true }
 # `email-smtp` feature dep — optional. rustls TLS only (no openssl).
 # `tokio1` enables the async transport; `builder` re-exports the
 # Message builder we use for MIME assembly.
-lettre = { version = "0.11", default-features = false, features = [
+lettre = { version = "0.11.26", default-features = false, features = [
     "tokio1-rustls-tls",
     "smtp-transport",
     "builder",
