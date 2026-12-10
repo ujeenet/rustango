@@ -1691,15 +1691,21 @@ pub struct Post {
 Utilisation :
 
 ```rust
+let mut post = Post::find_or_fail(1, &pool).await?;
 post.soft_delete(&pool).await?;        // sets deleted_at = NOW()
 post.restore(&pool).await?;            // sets deleted_at = NULL
 post.force_delete(&pool).await?;       // real DELETE
 
-// Default queries DO include soft-deleted rows. Filter explicitly:
-let live = Post::objects().where_(Post::deleted_at.is_null()).fetch(&pool).await?;
+let live = Post::objects().fetch(&pool).await?;                  // soft-deleted rows hidden
+let all = Post::objects().with_trashed().fetch(&pool).await?;    // every row
+let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted rows only
 ```
 
-Ces méthodes prennent le `&Pool` et tournent sur les trois backends ; `soft_delete_on` / `restore_on` sont les formes executor, sur tous les backends (pour passer une transaction). Le bouton « Delete » de l'admin supprime en douceur tout modèle qui possède la colonne. Les requêtes par défaut incluent toujours les lignes supprimées en douceur, mais vous n'avez plus à écrire le filtre à la main : `.active()` les exclut, `.only_trashed()` ne renvoie qu'elles et `.with_trashed()` est un marqueur qui exprime l'intention et ne change rien — il n'annule pas un `.active()` précédent. Pour les exclure par défaut, déclarez un global scope — `#[rustango(global_scope(name = "live", apply = live_only))]`, où `live_only()` renvoie le filtre `deleted_at IS NULL` — et désactivez-le par requête avec `.without_global_scope("live")`.
+Ces méthodes prennent le `&Pool` et tournent sur les trois backends ; `soft_delete_on` / `restore_on` sont les formes executor, sur tous les backends (pour passer une transaction). Le bouton « Delete » de l'admin supprime en douceur tout modèle qui possède la colonne.
+
+Un modèle à suppression logique masque par défaut ses lignes supprimées dans chaque requête. La colonne ajoute un global scope implicite nommé `"soft_delete"` (`GlobalScope::SOFT_DELETE`), donc la règle est celle des global scopes : elle s'applique à chaque `QuerySet` — fetch, `count`, `exists`, agrégats, `update` et `delete` en masse —, aux raccourcis de `Model` construits dessus (`all`, `find`, `count`, `destroy`, `delete_where`, …) et aux filtres et comptages de relation vers le modèle (`where_has`, `annotate_count`, un accesseur de relation inverse, les enfants préchargés). `.with_trashed()` le lève, `.only_trashed()` ne garde que les lignes supprimées, et `.active()` remet le filtre même après `.without_global_scopes()` ; le dernier des trois appels l'emporte. `.without_global_scope("soft_delete")` et `.without_global_scopes()` le lèvent aussi.
+
+Les lectures qui partent d'une ligne que vous tenez déjà voient toujours une ligne supprimée : les méthodes d'instance indexées par la clé primaire (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), le `get` d'une `ForeignKey` directe et `select_related`. L'admin, le `ViewSet` et les vues de template masquent les lignes supprimées de la même façon.
 
 Les global scopes s'appliquent à chaque `QuerySet` et aux raccourcis de `Model` construits dessus (`count`, `exists`, `destroy`, `delete_where`, …). Ils ne s'appliquent pas à `Model::truncate`, qui vide toute la table, ni aux méthodes d'instance indexées par la clé primaire (`save`, `save_partial`, `delete`, `soft_delete`, `restore`) : celles-ci agissent sur la ligne que vous tenez déjà.
 

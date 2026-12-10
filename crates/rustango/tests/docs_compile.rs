@@ -55,7 +55,6 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("COOKBOOK.md", "f8c02602", "#[rustango::main]"),
     ("orm.md", "011539ad", "// 1. HTTP query string (set via ViewSet filter_fields)"),
     ("orm.md", "c999eb79", "use axum::Router;"),
-    ("orm.md", "15f99a0f", "post.soft_delete(&pool).await?;        // sets deleted_at = NOW()"),
     ("orm.md", "205fa8f4", "let mut tx = rustango::sql::transaction_pool(&pool).await?;"),
     ("orm.md", "271016ec", "concat([F(\"first\").into(), \" \".into(), F(\"last\").into()])"),
     ("orm.md", "291ebd0a", "use rustango::core::aggregates::{count_all, sum};"),
@@ -79,7 +78,7 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
 ];
 
 /// The size of [`KNOWN_FAILING`]. It may only go down.
-const KNOWN_FAILING_MAX: usize = 60;
+const KNOWN_FAILING_MAX: usize = 59;
 
 struct Page {
     name: &'static str,

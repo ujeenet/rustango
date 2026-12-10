@@ -1697,17 +1697,23 @@ pub struct Post {
 Use:
 
 ```rust
+let mut post = Post::find_or_fail(1, &pool).await?;
 post.soft_delete(&pool).await?;        // sets deleted_at = NOW()
 post.restore(&pool).await?;            // sets deleted_at = NULL
 post.force_delete(&pool).await?;       // real DELETE
 
-// Default queries DO include soft-deleted rows. Filter explicitly:
-let live = Post::objects().where_(Post::deleted_at.is_null()).fetch(&pool).await?;
+let live = Post::objects().fetch(&pool).await?;                  // soft-deleted rows hidden
+let all = Post::objects().with_trashed().fetch(&pool).await?;    // every row
+let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted rows only
 ```
 
-These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column. Default queries still include soft-deleted rows, but you no longer need to hand-roll the filter: `.active()` excludes them, `.only_trashed()` returns just them, and `.with_trashed()` is a marker that states intent and changes nothing — it does not undo an earlier `.active()`. To exclude them by default, declare a global scope — `#[rustango(global_scope(name = "live", apply = live_only))]`, where `live_only()` returns the `deleted_at IS NULL` filter — and opt out per query with `.without_global_scope("live")`.
+These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column.
 
-Global scopes apply to every `QuerySet` and to the `Model` shortcuts built on one (`count`, `exists`, `destroy`, `delete_where`, …). They do not apply to `Model::truncate`, which empties the whole table, or to the instance methods keyed by the primary key (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): those act on the row you already hold.
+A soft-delete model hides its soft-deleted rows from every query by default. The column adds an implicit global scope named `"soft_delete"` (`GlobalScope::SOFT_DELETE`), so the rule is the global-scope rule: it applies to every `QuerySet` — fetch, `count`, `exists`, aggregates, bulk `update` and `delete` — to the `Model` shortcuts built on one (`all`, `find`, `count`, `destroy`, `delete_where`, …), and to relation filters and counts into the model (`where_has`, `annotate_count`, a reverse-relation accessor, prefetched children). `.with_trashed()` lifts it, `.only_trashed()` keeps only soft-deleted rows, and `.active()` brings the filter back even after `.without_global_scopes()`; the last of the three wins. `.without_global_scope("soft_delete")` and `.without_global_scopes()` lift it too.
+
+Lookups that start from a row you already hold still see a soft-deleted row: the instance methods keyed by the primary key (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), a forward `ForeignKey`'s `get` and `select_related`. The admin, the `ViewSet` and the template views hide soft-deleted rows the same way.
+
+Global scopes apply to every `QuerySet` and to the `Model` shortcuts built on one (`count`, `sum`, `avg`, `min`, `max`, `destroy`, `delete_where`, …). They do not apply to `Model::truncate`, which empties the whole table, or to the instance methods keyed by the primary key (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): those act on the row you already hold.
 
 ---
 

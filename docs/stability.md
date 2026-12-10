@@ -19,6 +19,7 @@ A deprecated item stays until the next major release. It is never removed in a m
 - Wire formats you store or send: session and signed-cookie formats, password hash format, migration file format, the migration ledger tables.
 - The JSON a ViewSet sends: the list envelopes (page, cursor, limit/offset), the `error` codes and the HTTP status each maps to. A cursor token from an older 1.x release is still accepted. New keys can be added to a response.
 - CLI commands and their flags under `manage` and `cargo rustango`.
+- The soft-delete default, frozen: a `#[rustango(soft_delete)]` model's querysets and the `Model` shortcuts built on them hide soft-deleted rows unless the query calls `.with_trashed()` (or lifts the `"soft_delete"` global scope). Lookups from a row you hold — the instance methods keyed by the primary key, a forward `ForeignKey`, `select_related` — still see them. See [Soft delete](orm.md#soft-delete).
 
 ## What is not covered
 

@@ -45,6 +45,7 @@ mod prelude {
         pub published: bool,
         pub is_active: bool,
         pub published_at: Option<DateTime<Utc>>,
+        #[rustango(soft_delete)]
         pub deleted_at: Option<DateTime<Utc>>,
         pub created_at: DateTime<Utc>,
     }

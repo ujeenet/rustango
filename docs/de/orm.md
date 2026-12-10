@@ -1691,15 +1691,21 @@ pub struct Post {
 Verwendung:
 
 ```rust
+let mut post = Post::find_or_fail(1, &pool).await?;
 post.soft_delete(&pool).await?;        // sets deleted_at = NOW()
 post.restore(&pool).await?;            // sets deleted_at = NULL
 post.force_delete(&pool).await?;       // real DELETE
 
-// Default queries DO include soft-deleted rows. Filter explicitly:
-let live = Post::objects().where_(Post::deleted_at.is_null()).fetch(&pool).await?;
+let live = Post::objects().fetch(&pool).await?;                  // soft-deleted rows hidden
+let all = Post::objects().with_trashed().fetch(&pool).await?;    // every row
+let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted rows only
 ```
 
-Diese nehmen den `&Pool` und laufen auf allen drei Backends; `soft_delete_on` / `restore_on` sind die Executor-Formen, auf allen Backends (für eine Transaktion). Der "Löschen"-Button des Admins soft-löscht jedes Model, das die Spalte hat. Standardabfragen enthalten weiterhin soft-gelöschte Zeilen, aber du musst den Filter nicht mehr selbst schreiben: `.active()` schließt sie aus, `.only_trashed()` liefert nur sie, `.with_trashed()` ist ein Marker, der die Absicht ausdrückt und nichts ändert — ein früheres `.active()` hebt es nicht auf. Um sie standardmäßig auszuschließen, deklariere einen Global Scope — `#[rustango(global_scope(name = "live", apply = live_only))]`, wobei `live_only()` den Filter `deleted_at IS NULL` liefert — und schalte ihn pro Query mit `.without_global_scope("live")` ab.
+Diese nehmen den `&Pool` und laufen auf allen drei Backends; `soft_delete_on` / `restore_on` sind die Executor-Formen, auf allen Backends (für eine Transaktion). Der "Löschen"-Button des Admins soft-löscht jedes Model, das die Spalte hat.
+
+Ein Soft-Delete-Model blendet seine soft-gelöschten Zeilen standardmäßig in jeder Abfrage aus. Die Spalte fügt einen impliziten Global Scope namens `"soft_delete"` hinzu (`GlobalScope::SOFT_DELETE`), es gilt also die Global-Scope-Regel: für jedes `QuerySet` — fetch, `count`, `exists`, Aggregate, Bulk-`update` und -`delete` —, für die darauf gebauten `Model`-Shortcuts (`all`, `find`, `count`, `destroy`, `delete_where`, …) und für Relationsfilter und -zählungen in das Model hinein (`where_has`, `annotate_count`, ein Reverse-Relation-Accessor, vorgeladene Kinder). `.with_trashed()` hebt ihn auf, `.only_trashed()` behält nur soft-gelöschte Zeilen, und `.active()` bringt den Filter zurück, auch nach `.without_global_scopes()`; der letzte der drei Aufrufe gewinnt. `.without_global_scope("soft_delete")` und `.without_global_scopes()` heben ihn ebenfalls auf.
+
+Lookups, die von einer Zeile ausgehen, die du schon hast, sehen eine soft-gelöschte Zeile weiterhin: die Instanzmethoden über den Primärschlüssel (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), `get` auf einem Vorwärts-`ForeignKey` und `select_related`. Admin, `ViewSet` und die Template-Views blenden soft-gelöschte Zeilen genauso aus.
 
 ---
 

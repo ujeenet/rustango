@@ -911,6 +911,24 @@ mod b_b394cd47 {
     }
 }
 
+// let mut post = Post::find_or_fail(1, &pool).await?;
+mod b_ad30751a {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            let mut post = Post::find_or_fail(1, &pool).await?;
+            post.soft_delete(&pool).await?;        // sets deleted_at = NOW()
+            post.restore(&pool).await?;            // sets deleted_at = NULL
+            post.force_delete(&pool).await?;       // real DELETE
+
+            let live = Post::objects().fetch(&pool).await?;                  // soft-deleted rows hidden
+            let all = Post::objects().with_trashed().fetch(&pool).await?;    // every row
+            let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted rows only
+        };
+        Ok(())
+    }
+}
+
 // rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
 mod b_595bf1c2 {
     use crate::prelude::*;

@@ -16,6 +16,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use rustango::api::viewset::ViewSet;
 use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
+use rustango::orm::shortcuts::SoftDeleteShortcuts as _;
 use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, ForeignKey, Pool, UpdaterPool as _};
 use rustango::templates::views::BulkActionFn;
 use rustango::templates::views::{DeleteView, DetailView, ListView, UpdateView};
@@ -93,10 +94,32 @@ pub struct Ranked {
     pub rank: i64,
 }
 
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "scope_shelf", app = "scope1746")]
+pub struct Shelf {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+}
+
+/// Goes with its shelf, trashed or not.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "scope_book", app = "scope1746")]
+pub struct Book {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(fk = "scope_shelf", on = "id", on_delete = "cascade")]
+    pub shelf_id: i64,
+    #[rustango(soft_delete)]
+    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 const CSRF: &str = "scope1746-csrf-token-scope1746-csrf-token-x";
 
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, Pet::SCHEMA.table).await;
+    rustango::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
+    rustango::testkit::matrix::fresh_table::<Shelf>(pool).await;
+    rustango::testkit::matrix::fresh_table::<Book>(pool).await;
     rustango::testkit::matrix::fresh_table::<Owner>(pool).await;
     rustango::testkit::matrix::fresh_table::<Pet>(pool).await;
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
@@ -264,6 +287,11 @@ fn app(pool: &Pool) -> axum::Router {
                 .template("confirm.html")
                 .success_url("/memos")
                 .router("/memos", t.clone(), pool.clone()),
+        )
+        .merge(
+            ViewSet::for_model(Shelf::SCHEMA, &["id"])
+                .allow_anonymous()
+                .router("/api/shelves", pool.clone()),
         )
         .merge(
             ViewSet::for_model(Ranked::SCHEMA, &["id", "rank"])
@@ -710,7 +738,10 @@ async fn viewset_update_keeps_an_unchanged_hidden_fk(pool: &Pool) {
         "moved to hidden: {body}"
     );
     let pets = Pet::objects().fetch(pool).await.expect("pets");
-    assert_eq!((pets[0].tag.as_str(), *pets[0].owner_id.key()), ("put", bob));
+    assert_eq!(
+        (pets[0].tag.as_str(), *pets[0].owner_id.key()),
+        ("put", bob)
+    );
 }
 
 async fn search_narrows_an_or_scope(pool: &Pool) {
@@ -891,6 +922,32 @@ async fn template_views_soft_delete_and_hide_deleted_rows(pool: &Pool) {
     assert!(row.deleted_at.is_none(), "UpdateView soft-deleted the row");
 }
 
+/// A destroy cascades into a trashed child too: the hidden row is not
+/// judged as one outside the child's scope.
+async fn viewset_destroy_cascades_into_trashed_children(pool: &Pool) {
+    let mut shelf = Shelf {
+        id: Auto::default(),
+    };
+    shelf.insert(pool).await.expect("seed shelf");
+    let id = *shelf.id.get().expect("pk");
+    for trash in [false, true] {
+        let mut b = Book {
+            id: Auto::default(),
+            shelf_id: id,
+            deleted_at: None,
+        };
+        b.insert(pool).await.expect("seed book");
+        if trash {
+            b.soft_delete(pool).await.expect("trash book");
+        }
+    }
+    let uri = format!("/api/shelves/{id}");
+    let (status, body) = send(pool, Method::DELETE, &uri, JSON, "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let left = Book::objects().with_trashed().count(pool).await.unwrap();
+    assert_eq!(left, 0, "the books go with their shelf");
+}
+
 /// The list follows the model's `default_order`, ties broken by the PK (#2047).
 async fn viewset_lists_in_default_order(pool: &Pool) {
     // Explicit PKs, inserted out of order, so a tie shows the tiebreak.
@@ -945,5 +1002,6 @@ tri_dialect_test! {
         viewset_body_cannot_set_deleted_at,
         template_views_soft_delete_and_hide_deleted_rows,
         viewset_lists_in_default_order,
+        viewset_destroy_cascades_into_trashed_children,
     ],
 }

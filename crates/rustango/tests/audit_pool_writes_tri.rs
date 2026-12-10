@@ -312,10 +312,10 @@ async fn failed_pre_read_fails_the_save(pool: &Pool) {
 async fn second_soft_delete_keeps_the_first_stamp(pool: &Pool) {
     let mut note = insert_note(pool).await;
     assert_eq!(note.soft_delete(pool).await.unwrap(), 1);
-    let first = Note::objects().fetch(pool).await.unwrap()[0].deleted_at;
+    let first = Note::objects().with_trashed().fetch(pool).await.unwrap()[0].deleted_at;
     assert_eq!(note.soft_delete(pool).await.unwrap(), 0, "re-stamped");
     assert_eq!(
-        Note::objects().fetch(pool).await.unwrap()[0].deleted_at,
+        Note::objects().with_trashed().fetch(pool).await.unwrap()[0].deleted_at,
         first
     );
     assert_eq!(

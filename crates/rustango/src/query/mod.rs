@@ -93,7 +93,24 @@ pub struct QuerySet<T: Model> {
     /// [`Self::disabled_global_scopes`] list is then unused, but stays
     /// intact so adding a name afterwards is not surprising.
     disable_all_global_scopes: bool,
+    /// Which rows of a soft-delete model this queryset reads.
+    trashed: Trashed,
     _model: PhantomData<fn() -> T>,
+}
+
+/// The rows of a `#[rustango(soft_delete)]` model a queryset reads; the
+/// last of `active` / `with_trashed` / `only_trashed` wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trashed {
+    /// Live rows, through the implicit [`crate::core::GlobalScope::SOFT_DELETE`]
+    /// scope, so the scope opt-outs lift it.
+    Scoped,
+    /// Live rows as a plain filter, whatever the opt-outs: `.active()`.
+    Hidden,
+    /// Every row: `.with_trashed()`.
+    Included,
+    /// Trashed rows only: `.only_trashed()`.
+    Only,
 }
 
 /// One entry in the QuerySet's pending `ORDER BY` list. `Field` holds a
@@ -230,6 +247,7 @@ impl<T: Model> Clone for QuerySet<T> {
             is_none: self.is_none,
             disabled_global_scopes: self.disabled_global_scopes.clone(),
             disable_all_global_scopes: self.disable_all_global_scopes,
+            trashed: self.trashed,
             _model: std::marker::PhantomData,
         }
     }
@@ -256,6 +274,7 @@ impl<T: Model> QuerySet<T> {
             is_none: false,
             disabled_global_scopes: Vec::new(),
             disable_all_global_scopes: false,
+            trashed: Trashed::Scoped,
             _model: PhantomData,
         }
     }
@@ -296,14 +315,21 @@ impl<T: Model> QuerySet<T> {
     /// reads `scope_a AND scope_b AND <user filters>`. `AND` is
     /// commutative, so this only affects how an `EXPLAIN` trace reads.
     fn apply_global_scopes(&mut self) {
-        if self.disable_all_global_scopes {
-            return;
+        let mut prefixed: Vec<PendingFilter> = Vec::new();
+        if !self.disable_all_global_scopes {
+            let mut skip = self.disabled_global_scopes.clone();
+            if self.trashed != Trashed::Scoped {
+                skip.push(crate::core::GlobalScope::SOFT_DELETE);
+            }
+            let scopes = T::SCHEMA.global_scope_exprs(&skip);
+            prefixed.extend(scopes.into_iter().map(PendingFilter::Expr));
         }
-        let mut prefixed: Vec<PendingFilter> = T::SCHEMA
-            .global_scope_exprs(&self.disabled_global_scopes)
-            .into_iter()
-            .map(PendingFilter::Expr)
-            .collect();
+        let explicit = match self.trashed {
+            Trashed::Hidden => T::SCHEMA.liveness(false),
+            Trashed::Only => T::SCHEMA.liveness(true),
+            Trashed::Scoped | Trashed::Included => None,
+        };
+        prefixed.extend(explicit.map(PendingFilter::Resolved));
         if !prefixed.is_empty() {
             prefixed.append(&mut self.pending);
             self.pending = prefixed;
@@ -1909,38 +1935,29 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Keep only rows that are NOT soft-deleted.
-    ///
-    /// When `T` has `#[rustango(soft_delete)]` on a nullable
-    /// `DateTime<Utc>` column, this ANDs `<col> IS NULL` into the WHERE
-    /// clause. Models without a soft-delete column get a no-op, so
-    /// generic code can call `.active()` on any model. See
-    /// [`crate::orm::soft_delete::active_filter`].
+    /// Keep only rows that are NOT soft-deleted, even after
+    /// [`Self::without_global_scopes`]. The default already hides them;
+    /// this undoes an earlier [`Self::with_trashed`] / [`Self::only_trashed`].
+    /// A no-op on a model without `#[rustango(soft_delete)]`.
     #[must_use]
-    pub fn active(self) -> Self {
-        match crate::orm::soft_delete::active_filter(T::SCHEMA) {
-            Some(expr) => self.where_raw(expr),
-            None => self,
-        }
+    pub fn active(mut self) -> Self {
+        self.trashed = Trashed::Hidden;
+        self
     }
 
-    /// Keep ONLY soft-deleted rows — the mirror of [`Self::active`],
-    /// for trash pages and restore flows. A no-op when the model has
-    /// no soft-delete column. Eloquent `onlyTrashed`.
+    /// Keep ONLY soft-deleted rows, for trash pages and restore flows.
+    /// A no-op on a model without `#[rustango(soft_delete)]`.
     #[must_use]
-    pub fn only_trashed(self) -> Self {
-        match crate::orm::soft_delete::trashed_filter(T::SCHEMA) {
-            Some(expr) => self.where_raw(expr),
-            None => self,
-        }
+    pub fn only_trashed(mut self) -> Self {
+        self.trashed = Trashed::Only;
+        self
     }
 
-    /// Eloquent `withTrashed`. A no-op marker that states intent: a
-    /// `QuerySet` already includes trashed rows unless you call
-    /// [`Self::active`] or the model declares a global scope that
-    /// filters them out.
+    /// Read soft-deleted rows too: lifts the implicit
+    /// [`crate::core::GlobalScope::SOFT_DELETE`] scope, and only that one.
     #[must_use]
-    pub fn with_trashed(self) -> Self {
+    pub fn with_trashed(mut self) -> Self {
+        self.trashed = Trashed::Included;
         self
     }
 

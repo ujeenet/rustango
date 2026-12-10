@@ -493,7 +493,11 @@ async fn note_count(pool: &Pool) -> i64 {
 }
 
 async fn memo_stamped(pool: &Pool, code: &str) -> bool {
-    let memos = Memo::objects().filter("code", code).fetch(pool).await;
+    let memos = Memo::objects()
+        .with_trashed()
+        .filter("code", code)
+        .fetch(pool)
+        .await;
     memos.expect("fetch memos")[0].deleted_at.is_some()
 }
 
@@ -719,7 +723,8 @@ async fn inline_delete_stamps_a_soft_delete_child(pool: &Pool) {
     );
     let (status, body) = post(pool, &format!("/aaw_order/{o}"), &form).await;
     assert!(status.is_redirection(), "{status}: {body}");
-    let steps = Step::objects().fetch(pool).await.expect("fetch steps");
+    let steps = Step::objects().with_trashed().fetch(pool).await;
+    let steps = steps.expect("fetch steps");
     assert_eq!(steps.len(), 1, "the child was hard-deleted");
     assert!(steps[0].deleted_at.is_some(), "the child was not stamped");
     let ops: Vec<String> = audit_rows(pool, "aaw_step")
