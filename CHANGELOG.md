@@ -10,6 +10,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Strict ORM expressions: `Post::views.f()` (a `ModelExpr<Post>`) and bare columns in `set_expr`, `eq_expr` and the other `*_expr`, and `order_by_expr`; arithmetic or a compare with another model's column does not compile.
 - Strict ORM relations and aggregates: `select_related(Post::author)` and `fetch_with_prefetch(qs, Post::author, ..)` take only a `ForeignKey` column; `sum` / `count` / `avg` / `min` / `max`, the window functions, `partition_by`, `group_by` and the queryset `sum::<U>(col, ..)` take typed columns. The string forms stay.
 - `docs/orm.md` (and de / fr / es) names the strict and relaxed ORM flavours, with a table, documents `set_typed` / `Column::set` / `Column::set_expr`, and shows strict examples first; `docs/stability.md` covers both.
+- `auth::session_store::SessionOwner`: who a session belongs to, a `UserId` or an app key such as `"op:1"`. `core::AgentId` and `JwtClaims::agent_id_in`, the typed exit for agent tokens. `jwt_lifecycle::TokenType` and `ClaimsError`.
 - `ViewSet::without(WriteAction)` leaves one write action (create, update or destroy) out of the router and the OpenAPI document; the dropped verb answers 405.
 - `docs/stability.md`: the 1.0 stability promise — what semver covers, what is exempt, trait defaults, the axum/sqlx/Tera major rule and the MSRV policy.
 - `DbJtiStore::with_spent_cache(capacity)` keeps ids read as spent in memory until their row may be pruned, so a revoked token presented again costs no query; a live answer is never cached. A `jti_store` bench measures the per-request check.
@@ -32,6 +33,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- One identity type per job: `AuthUser` is gone and `AuthBackend` returns `AuthenticatedUser`. `Principal` and `AuthenticatedUser` have private fields, accessors and builders (`Principal::user(id).superuser(true).tenant(t)`); a principal's tenant is a `TenantSlug` and `PrincipalKind::Agent` carries the `AgentId`.
+- `UserId` lives in `rustango::core`, re-exported from `auth`, so `sessions` names a user without `tenancy`. The JWT issue methods, `JwtClaims::user_id_in`, `Principal::may_access`, `McpAgent` and `issue_agent_token` take or return typed ids; `JwtClaims.typ` is a `TokenType`.
+- `SessionStore::{login, sessions_of, revoke, revoke_all}` take `impl Into<SessionOwner>` and `Session::user()` returns one; the stored format is unchanged.
+- The `auth::decorators` gates admit a user an auth layer proved (Basic, Bearer, a custom backend) as well as the session cookie's, and a session user reaches the handler as its `Principal`. A credential bound to another tenant or to none, and an agent token, get 403; admin sessions and impersonation cookies never pass. ViewSet superuser-only fields and ownerless media uploads need a superuser of the routed tenant.
+- An impersonation names no user: `AdminSession.user_id` is `None` while an operator impersonates, and `TenantSessionPayload::user_id()` is `None` for one (`uid` and `imp` are private).
 - New `regex` dependency, pulled in by `tenancy`.
 - Schema aliases take the tenant from the connection: `TenantPools` tags each tenant pool it builds (schema and database mode), a `&mut TenantConn` names its tenant on every backend, and a request names only the tenant it was dispatched to. A tenant the pattern does not match is refused, and so is a pool opened by hand on a tenant's database or schema; a bare connection outside any tenant scope refuses an aliased table.
 - `testkit::matrix::Backend::admin_url` panics, as `pool()` does, when `RUSTANGO_REQUIRE_LIVE` names its backend and the URL is unset.
@@ -76,9 +82,11 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The old paths kept since the 0.80.0 module regroup: the root aliases (`rustango::cors`, `rustango::jwt`, ...), `tenancy::{Org, TenantSlug, User, Principal, ...}`, `tenancy::{permissions, principal, request_tenant}`, `admin::object_permissions`, `migrate::manage`, `auth::oauth2::ClientConfig` and `TenantPool::pool()`. UPGRADING lists each new path.
 - The duplicate database-mode stack: `DatabasePools`, `DatabaseTenant`, `DatabaseTenantContext`, `DatabaseTenantRejection`, `DatabasePool` and `DatabaseConn`. `TenantPools` with `url_template` and `TenantContext` do the same.
 - The six `operator_console::router*` constructors, the PG-only `TenantPools::{scoped_pool, pool_for_org}` returning `PgPool` / `TenantPool`, `database_pool_for_org`, `database_acquire`, `registry_inner`, `scoped_pool_dyn`, and `TenantPool` / `NoSchemaPool` / `TenantDb::SchemaPool`.
+- `DefaultTenantDb` and the default `DB` parameter on `Tenant`, `TenantContext`, `TenantPools`, `TenantConn`, `TenantAdminBuilder` and `Builder`: name the backend or take `TenantScope`.
 
 ### Fixed
 
+- The admin's change-password and TOTP pages refuse an impersonating operator instead of acting on user id 0, and `SessionUser` no longer looks up user 0 for an impersonation cookie.
 - A pair from `JwtLifecycle::refresh` or `refresh_with` keeps the login's `iat`, so logout-all and a password change now end a refreshed chain. Before, each refresh stamped a new `iat`, and a refresh token kept working after logout-all.
 - serde_json 1.0.157 or newer is required: older versions have published advisories (RawValue validation, stack overflow on deep input, non-UTF-8 error text).
 - lettre 0.11.26 or newer is required: older versions have published advisories (`FileTransport` path traversal, quadratic line-ending conversion, predictable MIME boundaries on wasm).
@@ -93,6 +101,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `JwtLifecycle::refresh_with` keeps the token's tenant binding and session claims; it dropped them, so a tenant route refused the new pair.
 - `POST /api/auth/refresh` answers 503 with `Retry-After` when the JTI store fails a write, instead of a 401 that also ended the login's refresh chain.
 - The mail doubles and form address check follow lettre 0.11.26 without `email-smtp`: they accept IP address literals (`a@[192.0.2.1]`, `a@[IPv6:2001:db8::1]`, `a@::1`) and refuse a domain over 254 bytes before IDNA mapping.
+- The migrate lock check lets a check still waiting on its reply finish when the run ends; dropped mid-reply, it left the lock session out of step and a healthy run on a slow server reported "lock lost".
+- `TenantMigrationOutcome::databases` lists the tenant's own database and its per-tenant siblings only, read off the tenant pool; it listed shared names no run writes, and resolved a database-mode tenant's URL secret again.
+- `tenant_schema_on` on a bare connection to a Postgres database-mode tenant names the tenant by `current_database()`; it read the schema `public`.
+- A `[tenancy.schema_aliases]` shared name must be a lowercase sibling name and never a reserved one (`public`, `sys`, `pg_*`, …), and a rendered sibling name is refused when reserved; grants and drops reached such names before.
+- Every tenancy boot path, the manage verbs and `migrate_tenants` refuse a registry whose name the alias pattern matches; only the server build checked.
+- The schema-alias names cache drops one entry at its cap instead of all of them.
+- `#[rustango(schema = "…")]` over 63 bytes is a compile error; it compiled and failed at boot.
 
 ## [0.90.0] — 2026-12-05
 

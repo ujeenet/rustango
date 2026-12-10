@@ -65,10 +65,6 @@ impl SessionUser {
     /// The session's user; `Err` when the tenant, its pool or the user row
     /// could not be read, so an access gate can answer 503, not 401.
     pub(crate) async fn read(parts: &Parts) -> Result<Option<User>, String> {
-        let Some(keys) = session_keys(&parts.extensions) else {
-            return Ok(None);
-        };
-
         // Resolve the tenant: needed for the slug check, and for the
         // pool that holds the user row.
         let org = match request_org(parts, &parts.extensions).await {
@@ -76,13 +72,24 @@ impl SessionUser {
             Some(Err(e)) => return Err(e.to_string()),
             _ => return Ok(None),
         };
+        Self::read_for(parts, &org).await
+    }
+
+    /// [`Self::read`] on a request already resolved to `org`.
+    pub(crate) async fn read_for(
+        parts: &Parts,
+        org: &crate::core::tenant::Org,
+    ) -> Result<Option<User>, String> {
+        let Some(keys) = session_keys(&parts.extensions) else {
+            return Ok(None);
+        };
 
         let cookie_value = match extract_cookie(parts, tenant_console::COOKIE_NAME) {
             Some(v) => v,
             None => return Ok(None),
         };
 
-        let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
+        let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
             return Ok(None);
         };
         let payload = match tenant_console::decode(keys.session, &tenant, &cookie_value) {
@@ -90,16 +97,20 @@ impl SessionUser {
             Err(_) => return Ok(None),
         };
 
-        let pool = match request_pool(&parts.extensions, &org).await {
+        let pool = match request_pool(&parts.extensions, org).await {
             Some(Ok(p)) => p,
             Some(Err(e)) => return Err(e.to_string()),
             None => return Ok(None),
         };
 
+        // An impersonation cookie names no tenant user.
+        let Some(uid) = payload.user_id() else {
+            return Ok(None);
+        };
         use crate::core::Column as _;
         use crate::sql::FetcherPool as _;
         let users = User::objects()
-            .where_(User::id.eq(payload.uid))
+            .where_(User::id.eq(uid.get()))
             .fetch(&pool)
             .await
             .map_err(|e| e.to_string())?;

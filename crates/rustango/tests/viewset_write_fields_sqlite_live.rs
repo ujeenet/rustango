@@ -96,7 +96,8 @@ fn req(method: Method, uri: &str, body: &str, uid: Option<i64>) -> Request<Body>
         .body(Body::from(body.to_owned()))
         .unwrap();
     if let Some(uid) = uid {
-        r.extensions_mut().insert(Principal::user(uid, false, None));
+        r.extensions_mut()
+            .insert(Principal::user(rustango::auth::UserId::new(uid)));
     }
     r
 }
@@ -225,7 +226,8 @@ async fn owned_by_superuser_sees_all_may_set_the_owner() {
         .filter_backend(OwnedBy::column("owner_id").superuser_sees_all())
         .router("/docs", Pool::Sqlite(sq.clone()));
     let mut r = req(Method::PATCH, "/docs/1", r#"{"owner_id":2}"#, None);
-    r.extensions_mut().insert(Principal::admin(9));
+    r.extensions_mut()
+        .insert(Principal::admin(rustango::auth::UserId::new(9)));
     let (status, _) = send(&app, r).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(row(&sq, 1).await, Some((2, "a".into(), 30)));

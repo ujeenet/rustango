@@ -116,7 +116,7 @@ struct Env {
 
 async fn whoami(CurrentUser(user): CurrentUser) -> axum::response::Response {
     match user {
-        Some(u) => (StatusCode::OK, u.username).into_response(),
+        Some(u) => (StatusCode::OK, u.username().to_owned()).into_response(),
         None => (StatusCode::UNAUTHORIZED, "anonymous").into_response(),
     }
 }
@@ -589,7 +589,7 @@ async fn change_password_misses_lock_the_account() {
         .remove(0)
         .password_hash;
     let payload = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone()),
         3600,
         PasswordFingerprint::of(&env.secret, &hash),
@@ -876,7 +876,11 @@ async fn a_token_without_a_session_is_refused() {
     let tenant = rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone());
     let token = jwt
         .lifecycle()
-        .issue_access_for_tenant(id, &tenant, serde_json::Map::new())
+        .issue_access_for_tenant(
+            rustango::auth::UserId::new(id),
+            &tenant,
+            serde_json::Map::new(),
+        )
         .unwrap();
     assert_eq!(
         env.bearer_status("/bearer", &token).await,
@@ -1350,7 +1354,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
         .remove(0)
         .password_hash;
     let payload = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone()),
         3600,
         PasswordFingerprint::of(&env.secret, &hash),

@@ -114,7 +114,7 @@ async fn ctx_with_tools(tools: &[&str]) -> McpContext {
         pool,
         agent: McpAgent {
             org_id: 1,
-            agent_id: 1,
+            agent_id: rustango::auth::AgentId::new(1),
             tenant: "acme".into(),
             skills: vec![],
             tools: tools.iter().map(|s| s.to_string()).collect(),

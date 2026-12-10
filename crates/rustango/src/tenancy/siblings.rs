@@ -138,18 +138,6 @@ impl ServerPlace {
     }
 }
 
-/// The database (schema mode: schema) name the rule reads for `org`.
-pub(crate) async fn tenant_name<DB: TenantDb>(
-    pools: &TenantPools<DB>,
-    org: &Org,
-) -> Result<Option<String>, TenancyError> {
-    if org.storage_mode == StorageMode::Schema {
-        return Ok(Some(org.effective_schema().to_owned()));
-    }
-    let url = pools.resolved_database_url(org).await?;
-    Ok(super::db_identity::url_database(&url))
-}
-
 /// `DROP DATABASE IF EXISTS` (MySQL) or `DROP SCHEMA IF EXISTS … CASCADE`
 /// (Postgres) for each of `siblings`, on `pool`. `dropped` gets each one
 /// gone, also when a later drop fails.
@@ -300,6 +288,22 @@ fn wanted(
         siblings.push(sibling);
     }
     Ok((wants, siblings))
+}
+
+/// The per-tenant siblings of the tenant on `own`, as its run makes them;
+/// none when the rule does not map it.
+pub(crate) fn per_tenant_siblings(own: &str) -> Vec<SiblingName> {
+    let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
+        return Vec::new();
+    };
+    let names = crate::sql::schema_alias::names_cached(own);
+    if !names.is_mapped() {
+        return Vec::new();
+    }
+    let mut out = wanted(&rule, &names, own, true).map_or_else(|_| Vec::new(), |(_, s)| s);
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The wants `claims` (one tenant's) lack. A logical name claimed as
@@ -621,11 +625,9 @@ async fn existing_shared(
     rule: &crate::sql::schema_alias::SchemaAliasRule,
 ) -> Result<Vec<SiblingName>, TenancyError> {
     let mut out = Vec::new();
-    for name in rule.shared() {
-        if let Ok(s) = SiblingName::new(name) {
-            if crate::migrate::places::sibling_exists(pool, &s).await? {
-                out.push(s);
-            }
+    for s in rule.shared() {
+        if crate::migrate::places::sibling_exists(pool, s).await? {
+            out.push(s.clone());
         }
     }
     Ok(out)

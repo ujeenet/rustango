@@ -8,9 +8,8 @@ publish = false
 # self-contained example anyone can copy out and `cargo run`. It is the
 # live server behind `docs/mcp.md`.
 #
-# Note: built WITHOUT the `postgres` feature on purpose — that makes the
-# framework's `DefaultTenantDb` resolve to SQLite, so the MCP handlers'
-# `Tenant` extractor reads the `TenantContext<Sqlite>` this demo injects.
+# Note: built WITHOUT the `postgres` feature on purpose — the MCP handlers'
+# `Tenant<Sqlite>` extractor reads the `TenantContext<Sqlite>` this demo injects.
 [workspace]
 
 [[bin]]

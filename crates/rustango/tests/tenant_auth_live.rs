@@ -109,7 +109,7 @@ async fn insert_user(pool: &sqlx::PgPool, username: &str, password: &str, is_sup
     .unwrap();
 }
 
-fn build_app(pools: Arc<TenantPools>, url: String) -> axum::Router {
+fn build_app(pools: Arc<TenantPools<rustango::sql::sqlx::Postgres>>, url: String) -> axum::Router {
     // Opt into the legacy `/__login` / `/__admin` URL preset — this
     // suite was written against the pre-v0.29 (#85) route shape and its
     // `Location: /__login?...` assertions assume the legacy paths. The

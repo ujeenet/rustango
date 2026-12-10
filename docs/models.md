@@ -595,13 +595,8 @@ resolved once per database name and cached.
   claimed ones (see [tenant databases](tenant-databases.md#changing-the-rule)).
 - With no `[tenancy.schema_aliases]` nothing changes: `schema` is the
   literal name.
-- Raw SQL: `rustango::sql::tenant_schema("data_warehouse", &pool)` gives
-  the physical name for a pool, transaction, `PoolConn`, `Tenant`,
-  `TenantScope` or `SchemaNames`; `tenant_schema(…, &CurrentTask)` reads the
-  task's tenant; `tenant_schema_on(…, &mut conn)` asks the connection.
-  A refusal is a typed `SchemaAliasError`. A raw `&mut PgConnection`
-  inside another tenant's request takes the request's names: use
-  `&mut TenantConn` or the tenant's pool.
+- Raw SQL and code outside a tenant scope: see
+  [names in your own code](#names-in-your-own-code).
 - **Shared names** (a map entry with no capture) are one database for every
   tenant: only `managed = false` models may sit there, tenants read the same
   rows, and they get `SELECT` only.
@@ -611,6 +606,26 @@ resolved once per database name and cached.
   run; mark it `managed = false` instead.
 - **SQLite** is not supported with a rule: an aliased query fails with a
   clear error.
+
+#### Names in your own code
+
+- Raw SQL: `rustango::sql::tenant_schema("data_warehouse", &pool)` gives
+  the physical name for a pool, transaction, `PoolConn`, `Tenant`,
+  `TenantScope` or `SchemaNames`; `tenant_schema(…, &CurrentTask)` reads the
+  task's tenant; `tenant_schema_on(…, &mut conn)` asks the connection.
+  A raw `&mut PgConnection` inside another tenant's request takes the
+  request's names: use `&mut TenantConn` or the tenant's pool.
+- Code no tenant scope wraps (a CLI task, a test, a connection you opened):
+  run it inside `rustango::sql::with_schema_names(names, fut)`. Under a
+  rule, bare connections and `CurrentTask` in `fut` use `names`.
+- `rustango::sql::compile_with_names(names, || dialect.compile_select(&q))`
+  compiles one statement with `names`, for SQL you run yourself.
+- `SchemaNames::mapped(tenant, [(logical, physical)])` builds names by
+  hand; `names.physical(logical)` reads one.
+- A rule built in code: `SchemaAliasRule::new(pattern, NoTenant::Error, map)`,
+  then `rustango::tenancy::install_schema_aliases(rule)` before the first
+  query.
+- Every refusal is a typed `SchemaAliasError`.
 
 Limits:
 

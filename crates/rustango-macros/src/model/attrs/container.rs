@@ -1384,6 +1384,13 @@ pub(crate) fn parse_container_attrs(input: &DeriveInput) -> syn::Result<Containe
                 let s: LitStr = meta.value()?.parse()?;
                 let name = s.value();
                 validate_sql_identifier(&name, "schema", s.span())?;
+                // A map key must fit, or `check_models` refuses it at boot.
+                if name.len() > 63 {
+                    return Err(syn::Error::new(
+                        s.span(),
+                        format!("schema name `{name}` is longer than 63 bytes"),
+                    ));
+                }
                 out.table_schema = Some((name, s.span()));
                 return Ok(());
             }

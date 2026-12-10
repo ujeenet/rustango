@@ -246,9 +246,9 @@ services:
 
   bootstrap-saas-pg: &bootstrap-saas
     image: rustango-soak/saas:postgres
-    # One image per dialect for the SaaS app: `DefaultTenantDb` resolves
-    # to `sqlx::Postgres` whenever the `postgres` feature is on, so a
-    # tenancy build's registry dialect is fixed at compile time.
+    # One image per dialect for the SaaS app: its tenant extractors name
+    # one backend type, so a tenancy build's registry dialect is fixed
+    # at compile time.
     build:
       context: ../..
       dockerfile: docker/soak/Dockerfile

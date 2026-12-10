@@ -17,6 +17,7 @@ mod expr;
 mod field_type;
 pub mod fts;
 pub mod funcs;
+mod identity;
 pub mod joins;
 mod query;
 mod schema;
@@ -40,6 +41,7 @@ pub use column::{
 pub use error::{BoundedDmlReason, QueryError};
 pub use expr::{BinOp, CaseBranch, Expr, JsonPathStep, ScalarFn, VectorMetric, F};
 pub use field_type::{ArrayElem, FieldType, RangeElem};
+pub use identity::{AgentId, UserId};
 pub(crate) use query::check_value_type;
 pub use query::{
     escape_like, AggregateExpr, AggregateQuery, Assignment, BulkInsertQuery, BulkUpdateQuery,
@@ -78,14 +80,20 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// The longest identifier every backend takes (PG truncates at 63 bytes).
+pub(crate) const MAX_IDENT: usize = 63;
+
 /// An ASCII identifier: a letter or `_`, then letters, digits or `_`.
 pub(crate) fn is_plain_identifier(name: &str) -> bool {
     let bytes = name.as_bytes();
     !bytes.is_empty()
         && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        && bytes.iter().copied().all(is_ident_byte)
+}
+
+/// A letter, digit or `_`: what follows an identifier's first byte.
+pub(crate) fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 /// Standalone validators — `validate_email`,

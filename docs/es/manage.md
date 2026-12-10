@@ -98,7 +98,7 @@ motor v2 e indican el verbo `dbmigrate` que toca.
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Genera una migración a partir del diff de modelos |
 | `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Aplica las migraciones pendientes (`--squash` solo base única, `--fake` solo multi-tenant) |
-| `downgrade [N \| <target>]` | Revierte las últimas N migraciones, o las posteriores a `<target>` (ámbito tenant) |
+| `downgrade [N \| <target>] [--plan]` | Revierte las últimas N migraciones, o las posteriores a `<target>` (ámbito tenant); `--plan` solo imprime el SQL |
 | `showmigrations` / `status` | Lista las migraciones y su estado de aplicación |
 | `sqlmigrate <name>` | Imprime el SQL que ejecutaría una migración, sin ejecutarlo |
 | `forget-pending <name>` | Borra un JSON de migración no aplicada del que no depende ninguna posterior |
@@ -471,6 +471,14 @@ aplicado después de ella:
 ```bash
 cargo run -- downgrade 0001_initial --all-tenants        # el plan
 cargo run -- downgrade 0001_initial --all-tenants --yes  # ejecutarlo
+```
+
+`--plan` imprime el SQL del rollback, con el nombre físico de cada schema
+lógico, y no ejecuta nada:
+
+```bash
+cargo run -- downgrade 2 --plan                 # base de datos única
+cargo run -- downgrade 2 --tenant acme --plan   # un tenant
 ```
 
 ### `showmigrations` / `status`
@@ -1107,7 +1115,10 @@ Cada modo comprueba sus permisos antes de crear nada y, cuando falta uno, lo
 nombra e imprime las sentencias que lo arreglan: el modo schema necesita el
 `CREATE` del login del registro sobre la base de datos del registro, `--server`
 necesita los permisos de administración descritos abajo, `--database-url` no
-necesita ninguno. Ver [Permisos](tenant-databases.md#permisos).
+necesita ninguno. Ver [Permisos](tenant-databases.md#permisos). Con
+`[tenancy.schema_aliases]`, `--database-url` comprueba también que el login
+puede migrar cada hermana, e imprime el `GRANT` de cada una que no puede usar;
+ver [Notas sobre MySQL](tenant-databases.md#notas-sobre-mysql).
 
 Con `--server`, primero se comprueban los permisos de administración del
 servidor; luego se crea una base de datos con exactamente el nombre del slug y

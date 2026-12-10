@@ -15,8 +15,8 @@ liste de configuration, câblée à axum. Associez-la à
 > *codename de permission* — voir le [glossaire](glossary.md).
 
 > **Source :** `rustango::tenancy::auth_backends` (`AuthBackend`, `ModelBackend`,
-> `ApiKeyBackend`, `JwtBackend`, `AuthUser`, `AuthError`) et
-> `rustango::tenancy::RouterAuthExt`, `rustango::auth::CurrentUser` — derrière la fonctionnalité
+> `ApiKeyBackend`, `JwtBackend`, `AuthError`) et
+> `rustango::tenancy::RouterAuthExt`, `rustango::auth::{AuthenticatedUser, CurrentUser}` — derrière la fonctionnalité
 > `tenancy`.
 >
 > **Version exécutable :** chaque extrait est copié depuis
@@ -119,22 +119,23 @@ rien : la déconnexion écrit dans l'un et la vérification lit l'autre. Voir
 [révocation et le magasin de JTI](auth-jwt-api.md#révocation-et-le-magasin-de-jti).
 
 Écrivez un backend personnalisé en implémentant le trait (une seule méthode async
-qui inspecte les `Parts` de la requête et renvoie `Option<AuthUser>`) :
+qui inspecte les `Parts` de la requête et renvoie `Option<AuthenticatedUser>`) :
 
 ```rust
 use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
 use axum::http::request::Parts;
 use rustango::sql::Pool;
-use rustango::tenancy::auth_backends::{AuthBackend, AuthError, AuthUser};
+use rustango::auth::AuthenticatedUser;
+use rustango::tenancy::auth_backends::{AuthBackend, AuthError};
 
 struct HeaderBackend;
 
 #[async_trait]
 impl AuthBackend for HeaderBackend {
     async fn authenticate(&self, parts: &Parts, _pool: &Pool)
-        -> Result<Option<AuthUser>, AuthError>
+        -> Result<Option<AuthenticatedUser>, AuthError>
     {
-        // ...inspect parts.headers, return Some(AuthUser{..}) or Ok(None)
+        // ...inspect parts.headers, return Some(AuthenticatedUser::new(id, username)) or Ok(None)
         Ok(None)
     }
 }
@@ -197,7 +198,7 @@ use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {
-        Some(u) => format!("hello {}", u.username).into_response(),
+        Some(u) => format!("hello {}", u.username()).into_response(),
         None    => StatusCode::UNAUTHORIZED.into_response(),
     }
 }

@@ -623,14 +623,14 @@ impl MediaAuthorizer for MediaPerms {
                 tracing::debug!(
                     target: "rustango::media::auth",
                     disk = %disk,
-                    user_id = auth.id,
-                    superuser = auth.is_superuser,
+                    user_id = auth.id().get(),
+                    superuser = auth.is_superuser(),
                     "MediaPerms: upload ticket refused — disk not in the allow-list"
                 );
                 return MediaDecision::Forbidden;
             }
         }
-        if auth.is_superuser {
+        if auth.is_superuser() {
             return MediaDecision::Allow;
         }
         // Only a superuser may attribute an upload to someone else (#2343).
@@ -639,7 +639,7 @@ impl MediaAuthorizer for MediaPerms {
             ..
         }) = &action
         {
-            if *by != auth.id {
+            if *by != auth.id().get() {
                 return MediaDecision::Forbidden;
             }
         }
@@ -665,13 +665,7 @@ impl MediaAuthorizer for MediaPerms {
             return MediaDecision::Forbidden;
         }
         for cn in codenames {
-            match crate::auth::permissions::has_perm(
-                crate::auth::permissions::UserId::new(auth.id),
-                cn,
-                &self.pool,
-            )
-            .await
-            {
+            match crate::auth::permissions::has_perm(auth.id(), cn, &self.pool).await {
                 Ok(true) => {}
                 Ok(false) => return MediaDecision::Forbidden,
                 Err(e) => {
@@ -679,7 +673,7 @@ impl MediaAuthorizer for MediaPerms {
                     tracing::warn!(
                         target: "rustango::media::auth",
                         codename = %cn,
-                        user_id = auth.id,
+                        user_id = auth.id().get(),
                         error = %e,
                         "permission lookup failed — refusing"
                     );
@@ -1317,18 +1311,18 @@ impl IntoResponse for MediaError {
 // =====================================================================
 
 /// The upload's owner: as requested, or the signed-in caller when none is
-/// named. Only a superuser may leave an upload ownerless.
-fn upload_owner(requested: Option<i64>, extensions: &axum::http::Extensions) -> Option<i64> {
+/// named. Only a superuser of the routed tenant may leave an upload ownerless.
+fn upload_owner(requested: Option<i64>, parts: &axum::http::request::Parts) -> Option<i64> {
     #[cfg(feature = "tenancy")]
     if requested.is_none() {
-        if let Some(auth) = extensions.get::<crate::auth::AuthenticatedUser>() {
-            if !auth.is_superuser {
-                return Some(auth.id);
+        if let Some(auth) = parts.extensions.get::<crate::auth::AuthenticatedUser>() {
+            if !crate::auth::object_permissions::is_superuser(parts) {
+                return Some(auth.id().get());
             }
         }
     }
     #[cfg(not(feature = "tenancy"))]
-    let _ = extensions;
+    let _ = parts;
     requested
 }
 
@@ -1337,7 +1331,7 @@ async fn begin_upload_handler(
     parts: axum::http::request::Parts,
     crate::forms::NulFreeJson(body): crate::forms::NulFreeJson<BeginUploadBody>,
 ) -> Result<Json<UploadTicketBody>, MediaError> {
-    let uploaded_by_id = upload_owner(body.uploaded_by_id, &parts.extensions);
+    let uploaded_by_id = upload_owner(body.uploaded_by_id, &parts);
     let ticket = manager
         .begin_upload(UploadIntent {
             disk: body.disk,
@@ -1568,3 +1562,36 @@ async fn media_with_tag_handler(
 // Keeps the `MediaStatus` import used even if no handler names it.
 #[allow(dead_code)]
 fn _media_status_marker(_: MediaStatus) {}
+
+#[cfg(all(test, feature = "tenancy"))]
+mod tests {
+    use super::upload_owner;
+    use crate::auth::{AuthenticatedUser, UserId};
+    use crate::core::tenant::{RequestTenant, TenantSlug};
+
+    fn parts(superuser: bool, bound: bool, routed: bool) -> axum::http::request::Parts {
+        let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+        let acme = TenantSlug::new(1, "acme");
+        parts
+            .extensions
+            .insert(AuthenticatedUser::new(UserId::new(7), "u").superuser(superuser));
+        if bound {
+            parts.extensions.insert(acme.clone());
+        }
+        if routed {
+            parts.extensions.insert(RequestTenant::Tenant(acme));
+        }
+        parts
+    }
+
+    /// Only a superuser of the routed tenant leaves an upload ownerless; one
+    /// bound to a tenant the request was not routed to is stamped as itself.
+    #[test]
+    fn only_a_superuser_of_the_routed_tenant_uploads_ownerless() {
+        assert_eq!(upload_owner(None, &parts(false, false, false)), Some(7));
+        assert_eq!(upload_owner(None, &parts(true, false, false)), None);
+        assert_eq!(upload_owner(None, &parts(true, true, true)), None);
+        assert_eq!(upload_owner(None, &parts(true, true, false)), Some(7));
+        assert_eq!(upload_owner(Some(3), &parts(false, false, false)), Some(3));
+    }
+}

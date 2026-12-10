@@ -120,7 +120,7 @@ async fn token_issue_and_verify_within_tenant() {
     let jwt = jwt();
     let token = rustango::mcp::issue_agent_token(
         &jwt,
-        42,
+        rustango::auth::AgentId::new(42),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &[],
         &[],
@@ -135,7 +135,7 @@ async fn token_issue_and_verify_within_tenant() {
     )
     .await
     .expect("verify");
-    assert_eq!(agent.agent_id, 42);
+    assert_eq!(agent.agent_id, rustango::auth::AgentId::new(42));
     assert_eq!(agent.tenant, "acme");
     assert!(!agent.jti.is_empty());
 }
@@ -145,7 +145,7 @@ async fn token_for_other_tenant_is_rejected() {
     let jwt = jwt();
     let token = rustango::mcp::issue_agent_token(
         &jwt,
-        42,
+        rustango::auth::AgentId::new(42),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &[],
         &[],
@@ -168,7 +168,7 @@ async fn revoked_token_is_refused() {
     let jwt = jwt();
     let token = rustango::mcp::issue_agent_token(
         &jwt,
-        7,
+        rustango::auth::AgentId::new(7),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &[],
         &[],
@@ -201,7 +201,7 @@ async fn non_agent_token_is_refused() {
     let jwt = jwt();
     // An access token with no `kind: agent` claim must not pass as an agent.
     let plain = jwt
-        .issue_access_with(1, serde_json::Map::new())
+        .issue_access_with(rustango::auth::UserId::new(1), serde_json::Map::new())
         .expect("issue plain");
     assert!(rustango::mcp::verify_agent_token(
         &jwt,

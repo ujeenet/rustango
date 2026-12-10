@@ -175,7 +175,7 @@ pub use auth::{
 };
 pub use auth_backends::{
     create_api_key, ensure_api_keys_table, set_api_key_secret, ApiKeyBackend, AuthBackend,
-    AuthError, AuthUser, BoxedBackend, JwtBackend, ModelBackend,
+    AuthError, BoxedBackend, JwtBackend, ModelBackend,
 };
 pub use bootstrap::{init_tenancy, init_tenancy_with, InitTenancyReport};
 pub use db_server::{
@@ -208,15 +208,13 @@ pub use org_host::{
     add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError, OrgHost,
     TenantHost,
 };
-#[cfg(feature = "postgres")]
 pub(crate) use pools::boot_checks;
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use pools::build_database_pool;
 #[cfg(all(test, feature = "postgres"))]
 pub(crate) use pools::scoped_pool_options;
 pub use pools::{
-    DefaultTenantDb, PrewarmReport, TenantConn, TenantDb, TenantPoolInvalidator, TenantPools,
-    TenantPoolsConfig,
+    PrewarmReport, TenantConn, TenantDb, TenantPoolInvalidator, TenantPools, TenantPoolsConfig,
 };
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) use resolver::prefix_looked_up;

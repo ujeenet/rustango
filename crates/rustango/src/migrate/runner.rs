@@ -2757,27 +2757,38 @@ fn lock_lost() -> MigrateError {
 }
 
 /// `body`, stopped once `held` says `conn` no longer holds the lock.
+///
+/// A check in flight when `body` ends runs to its reply: dropped mid-query,
+/// it left the session out of step and the release misread it as lost.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn while_held<C, F, R>(
     conn: &mut C,
-    body: std::pin::Pin<Box<F>>,
+    mut body: std::pin::Pin<Box<F>>,
+    every: std::time::Duration,
     held: impl for<'c> Fn(&'c mut C) -> TryLock<'c>,
 ) -> Result<R, MigrateError>
 where
     F: std::future::Future<Output = Result<R, MigrateError>>,
 {
-    let watch = async {
-        loop {
-            tokio::time::sleep(LOCK_CHECK_EVERY).await;
-            if !matches!(held(conn).await, Ok(true)) {
-                return;
-            }
+    loop {
+        tokio::select! {
+            biased;
+            r = &mut body => return r,
+            () = tokio::time::sleep(every) => {}
         }
-    };
-    tokio::select! {
-        biased;
-        r = body => r,
-        () = watch => Err(lock_lost()),
+        let mut check = held(conn);
+        let alive = tokio::select! {
+            biased;
+            r = &mut body => {
+                // The release after this confirms the lock.
+                let _ = check.await;
+                return r;
+            }
+            alive = &mut check => alive,
+        };
+        if !matches!(alive, Ok(true)) {
+            return Err(lock_lost());
+        }
     }
 }
 
@@ -2828,7 +2839,7 @@ where
                 })
                 .await?;
             // Boxed, like `body`: these futures sit in every migrate's stack.
-            let result = Box::pin(while_held(held.conn(), body, |conn| {
+            let result = Box::pin(while_held(held.conn(), body, LOCK_CHECK_EVERY, |conn| {
                 Box::pin(async move {
                     sqlx::query_scalar::<_, bool>("SELECT TRUE")
                         .fetch_one(&mut *conn)
@@ -2874,7 +2885,7 @@ where
                 .await?;
             let check = crate::sql::mysql::session_lock_held_sql();
             // Boxed, like `body`: these futures sit in every migrate's stack.
-            let result = Box::pin(while_held(held.conn(), body, |conn| {
+            let result = Box::pin(while_held(held.conn(), body, LOCK_CHECK_EVERY, |conn| {
                 let (sql, database) = (check.clone(), database.clone());
                 Box::pin(async move {
                     let held: Option<i64> = crate::sql::audited::query_scalar(sql)
@@ -6514,6 +6525,48 @@ async fn unapply_nonatomic_pool(
 
 #[cfg(test)]
 mod tests {
+    /// A lock check still waiting on a slow reply when the run ends gets
+    /// its reply, and a slow check during the run is no lost lock.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[tokio::test]
+    async fn a_slow_lock_check_is_never_cut_off() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        async fn run(body_ms: u64, replies: Arc<AtomicUsize>) -> Result<i32, super::MigrateError> {
+            let body = Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(body_ms)).await;
+                Ok(7)
+            });
+            let mut conn = ();
+            super::while_held(
+                &mut conn,
+                body,
+                Duration::from_millis(5),
+                move |_: &mut ()| {
+                    let replies = Arc::clone(&replies);
+                    Box::pin(async move {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        replies.fetch_add(1, Ordering::SeqCst);
+                        Ok(true)
+                    })
+                },
+            )
+            .await
+        }
+        let replies = Arc::new(AtomicUsize::new(0));
+        let ended = run(30, Arc::clone(&replies)).await;
+        assert_eq!(ended.expect("run ends while a check waits"), 7);
+        assert_eq!(
+            replies.load(Ordering::SeqCst),
+            1,
+            "the check was dropped mid-reply"
+        );
+        let slow = run(400, Arc::clone(&replies)).await;
+        assert_eq!(slow.expect("slow checks mid-run"), 7);
+        assert!(replies.load(Ordering::SeqCst) >= 3);
+    }
+
     /// A schema scope takes the key v1 takes for that schema (6.6): v1 and
     /// v2 runs on one tenant exclude each other; two schemas never share one.
     #[cfg(feature = "postgres")]

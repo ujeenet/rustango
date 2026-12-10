@@ -9,8 +9,8 @@ use tower::ServiceExt as _;
 
 use crate::tenancy::extractors::TenantContext;
 use crate::tenancy::{
-    admin::TenantAdminBuilder, operator_console, ChainResolver, DefaultTenantDb, HeaderResolver,
-    ListenerPort, TenantDb, TenantPools,
+    admin::TenantAdminBuilder, operator_console, ChainResolver, HeaderResolver, ListenerPort,
+    TenantDb, TenantPools,
 };
 
 /// Stateless API router that the user supplies. The Builder injects
@@ -20,12 +20,11 @@ pub type ApiRouter = Router<()>;
 
 /// What every tenancy app's `main` builds before serving.
 ///
-/// Generic over the backend (`DB = DefaultTenantDb` so existing PG
-/// `Builder::from_env()` callers compile without a turbofish).
+/// Generic over the backend; `Builder::from_env()` infers it from the URL's pool.
 /// v0.38 — every internal handle (`registry`, `pools`) is per-backend;
 /// sqlite + mysql tenancy apps get the same bundled operator-console +
 /// tenant-admin shape by constructing via [`Builder::from_pool`].
-pub struct Builder<DB: TenantDb = DefaultTenantDb> {
+pub struct Builder<DB: TenantDb> {
     apex: String,
     /// The apex `run-server --apex` gave; console-created tenants default under it.
     apex_flag: Option<String>,
@@ -723,7 +722,6 @@ impl<DB: TenantDb> Builder<DB> {
         F: FnOnce(Arc<TenantPools<DB>>, sqlx::Pool<DB>, String) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
-        #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
         hook(
             self.pools.clone(),
@@ -768,7 +766,6 @@ impl<DB: TenantDb> Builder<DB> {
         self,
         project_root: P,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
         let root = project_root.as_ref();
         std::fs::create_dir_all(root)?;
@@ -907,10 +904,8 @@ impl<DB: TenantDb> Builder<DB> {
         if let Some(problem) = crate::orm::casts::sealed_key_problem() {
             return Err(problem.into());
         }
-        #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
         crate::sql::schema_alias::check_table_schemas()?;
-        crate::sql::schema_alias::check_registry(&self.pools.registry_pool())?;
         if self.atomic_requests.is_some() {
             check_atomic_requests(self.pools.pool_config(), schema_tenants::<DB>())?;
         }

@@ -76,7 +76,7 @@ async fn seed(pool: &Pool, name: &str, email: Option<&str>) -> User {
 
 async fn signs_in(pool: &Pool, user: &str, pass: &str) -> Option<String> {
     match ModelBackend.authenticate(&parts(user, pass), pool).await {
-        Ok(Some(u)) => Some(u.username),
+        Ok(Some(u)) => Some(u.username().to_owned()),
         _ => None,
     }
 }

@@ -258,3 +258,50 @@ fn reference_table_attributes_compile_and_land_in_the_schema() {
     let idx = s.indexes.iter().find(|i| i.columns == ["bio"]).unwrap();
     assert_eq!(idx.method, IndexMethod::Gin);
 }
+
+// ------------------------------------------------- names in your own code
+
+/// In the `data_warehouse` sibling; never created here.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "md_facts", schema = "data_warehouse")]
+pub struct DocFact {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+}
+
+/// `with_schema_names`, `compile_with_names`, `SchemaNames::mapped` and a
+/// rule built in code, as "Names in your own code" shows them.
+#[cfg(all(feature = "tenancy", feature = "testkit"))]
+#[tokio::test]
+async fn names_in_your_own_code() {
+    use rustango::sql::{
+        compile_with_names, tenant_schema, with_schema_names, CurrentTask, Dialect as _,
+        SchemaAliasError, SchemaNames, Sqlite,
+    };
+    use rustango::tenancy::{install_schema_aliases, NoTenant, SchemaAliasRule};
+    let bad = SchemaAliasRule::new(r"^(?P<p>t[0-9]+)_web$", NoTenant::Error, [("x", "{q}")]);
+    assert!(matches!(bad, Err(SchemaAliasError::UnknownCapture { .. })));
+    let rule = SchemaAliasRule::new(
+        r"^(?P<p>t[0-9]+)_web$",
+        NoTenant::Error,
+        [("data_warehouse", "{p}_dw")],
+    )
+    .unwrap();
+    rustango::testkit::reset_schema_aliases();
+    install_schema_aliases(rule).unwrap();
+
+    let names = SchemaNames::mapped("t1_web", [("data_warehouse", "t1_dw")]).unwrap();
+    assert_eq!(names.physical("data_warehouse").unwrap(), "t1_dw");
+    let outside = tenant_schema("data_warehouse", &CurrentTask);
+    let inside = with_schema_names(names.clone(), async {
+        tenant_schema("data_warehouse", &CurrentTask)
+    })
+    .await;
+    let q = DocFact::objects().compile().unwrap();
+    let sql = compile_with_names(names, || Sqlite.compile_select(&q)).map(|c| c.sql);
+    rustango::testkit::reset_schema_aliases();
+    assert!(outside.is_err(), "no scope names no tenant");
+    assert_eq!(inside.unwrap(), "t1_dw");
+    let sql = sql.unwrap();
+    assert!(sql.contains(r#""t1_dw"."md_facts""#), "{sql}");
+}

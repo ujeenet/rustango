@@ -16,3 +16,11 @@
 //! needs exactly the same per-tenant queue fan-out the server does.
 
 pub mod commerce;
+
+/// This build's tenant backend: each image builds with one backend feature.
+#[cfg(feature = "postgres")]
+pub type Db = rustango::sql::sqlx::Postgres;
+#[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
+pub type Db = rustango::sql::sqlx::Sqlite;
+#[cfg(all(not(feature = "postgres"), not(feature = "sqlite"), feature = "mysql"))]
+pub type Db = rustango::sql::sqlx::MySql;

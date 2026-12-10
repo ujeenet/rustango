@@ -14,8 +14,8 @@ rutas y el extractor `CurrentUser` para leer el resultado.
 > *codename de permiso* — consulta el [glosario](glossary.md).
 
 > **Fuente:** `rustango::tenancy::auth_backends` (`AuthBackend`, `ModelBackend`,
-> `ApiKeyBackend`, `JwtBackend`, `AuthUser`, `AuthError`) y
-> `rustango::tenancy::RouterAuthExt`, `rustango::auth::CurrentUser` — detrás de la característica
+> `ApiKeyBackend`, `JwtBackend`, `AuthError`) y
+> `rustango::tenancy::RouterAuthExt`, `rustango::auth::{AuthenticatedUser, CurrentUser}` — detrás de la característica
 > `tenancy`.
 >
 > **Versión ejecutable:** cada fragmento está copiado de
@@ -115,22 +115,23 @@ aplica nada: el cierre de sesión escribe en uno y la verificación lee el otro.
 Consulta [revocación y el almacén de JTI](auth-jwt-api.md#revocación-y-el-almacén-de-jti).
 
 Escribe un backend personalizado implementando el trait (un único método async
-que inspecciona los `Parts` de la petición y devuelve `Option<AuthUser>`):
+que inspecciona los `Parts` de la petición y devuelve `Option<AuthenticatedUser>`):
 
 ```rust
 use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
 use axum::http::request::Parts;
 use rustango::sql::Pool;
-use rustango::tenancy::auth_backends::{AuthBackend, AuthError, AuthUser};
+use rustango::auth::AuthenticatedUser;
+use rustango::tenancy::auth_backends::{AuthBackend, AuthError};
 
 struct HeaderBackend;
 
 #[async_trait]
 impl AuthBackend for HeaderBackend {
     async fn authenticate(&self, parts: &Parts, _pool: &Pool)
-        -> Result<Option<AuthUser>, AuthError>
+        -> Result<Option<AuthenticatedUser>, AuthError>
     {
-        // ...inspect parts.headers, return Some(AuthUser{..}) or Ok(None)
+        // ...inspect parts.headers, return Some(AuthenticatedUser::new(id, username)) or Ok(None)
         Ok(None)
     }
 }
@@ -194,7 +195,7 @@ use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {
-        Some(u) => format!("hello {}", u.username).into_response(),
+        Some(u) => format!("hello {}", u.username()).into_response(),
         None    => StatusCode::UNAUTHORIZED.into_response(),
     }
 }

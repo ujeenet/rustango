@@ -60,7 +60,7 @@ impl OrgResolver for HostResolver {
 
 async fn whoami(CurrentUser(user): CurrentUser) -> impl IntoResponse {
     match user {
-        Some(u) => (StatusCode::OK, u.username).into_response(),
+        Some(u) => (StatusCode::OK, u.username().to_owned()).into_response(),
         None => (StatusCode::UNAUTHORIZED, "anonymous").into_response(),
     }
 }
@@ -68,7 +68,7 @@ async fn whoami(CurrentUser(user): CurrentUser) -> impl IntoResponse {
 /// The tenant `require_auth` resolved, as seen by `Principal`.
 async fn tenant_of(parts: axum::http::request::Parts) -> String {
     rustango::auth::Principal::from_parts(&parts)
-        .and_then(|p| p.tenant)
+        .and_then(|p| p.tenant_slug().map(|t| t.slug.clone()))
         .unwrap_or_default()
 }
 
@@ -122,6 +122,20 @@ async fn tenant_db(url: &str, user: Option<(&str, &str)>) -> rustango::sql::Pool
     pool
 }
 
+/// A tenant context over `template`, resolving `<slug>.localhost`.
+fn context(template: &str) -> Arc<TenantContext<sqlx::Sqlite>> {
+    let pools = Arc::new(
+        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(template),
+    );
+    Arc::new(TenantContext::new(
+        pools,
+        ChainResolver::new().push(HostResolver),
+        SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
+    ))
+}
+
 fn build_app(ns: &str) -> (Router, String) {
     build_app_with(ns, None)
 }
@@ -129,16 +143,7 @@ fn build_app(ns: &str) -> (Router, String) {
 /// [`build_app`], with `require_perm(perm)` inside the auth layer.
 fn build_app_with(ns: &str, perm: Option<&'static str>) -> (Router, String) {
     let template = format!("sqlite:file:xtenant_{ns}_{{slug}}?mode=memory&cache=shared");
-    let pools = Arc::new(
-        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
-            .url_template(&template),
-    );
-    let ctx = Arc::new(TenantContext::new(
-        pools,
-        ChainResolver::new().push(HostResolver),
-        SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
-        SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-    ));
+    let ctx = context(&template);
 
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
     let mut app = Router::new()
@@ -448,7 +453,7 @@ async fn a_decorator_permission_read_error_is_a_503() {
     };
     let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
     let payload = TenantSessionPayload::new(
-        *ann[0].id.get().expect("saved"),
+        ann[0].user_id().expect("saved"),
         &rustango::core::tenant::TenantSlug::new(1, "alpha"),
         3600,
         PasswordFingerprint::of(&secret, &ann[0].password_hash),
@@ -524,4 +529,240 @@ async fn optional_auth_leaves_no_backend_scope_behind() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
     assert_eq!(&body[..], b"false/false");
+}
+
+/// The principal a handler sees, as `<id>` or `none`.
+async fn principal_of(
+    rustango::auth::OptionalPrincipal(who): rustango::auth::OptionalPrincipal,
+) -> String {
+    who.map_or_else(|| "none".to_owned(), |p| p.user_id().to_string())
+}
+
+async fn send(app: &Router, req: Request<Body>) -> (StatusCode, String) {
+    let resp = app.clone().oneshot(req).await.expect("response");
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn get_alpha(path: &str) -> axum::http::request::Builder {
+    Request::builder().uri(path).header(HOST, "alpha.localhost")
+}
+
+/// `ann`'s id in `alpha`.
+async fn ann_id(alpha: &rustango::sql::Pool) -> rustango::auth::User {
+    use rustango::sql::FetcherPool as _;
+    rustango::auth::User::objects()
+        .filter("username", "ann")
+        .fetch(alpha)
+        .await
+        .expect("ann")
+        .remove(0)
+}
+
+/// The session gates admit a user an auth backend proved, not only the
+/// session cookie's: a Basic or Bearer client passes `login_required_or_401`.
+#[tokio::test]
+async fn a_backend_user_passes_the_session_gates() {
+    use rustango::auth::decorators::{login_required_or_401, user_passes_test_or_403};
+    let template = "sqlite:file:xtenant_gatebasic_{slug}?mode=memory&cache=shared";
+    let alpha = tenant_db(
+        &template.replace("{slug}", "alpha"),
+        Some(("ann", "s3cret")),
+    )
+    .await;
+    let ann = ann_id(&alpha).await;
+    let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
+    let app = Router::new()
+        .route("/me", get(principal_of))
+        .layer(login_required_or_401())
+        .merge(
+            Router::new()
+                .route("/ann", get(principal_of))
+                .layer(user_passes_test_or_403(|u| u.username == "ann")),
+        )
+        .require_auth(backends)
+        .layer(axum::Extension(context(template)));
+    for path in ["/me", "/ann"] {
+        let req = get_alpha(path)
+            .header(
+                header::AUTHORIZATION,
+                format!("Basic {}", b64("ann:s3cret")),
+            )
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send(&app, req).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert_eq!(body, ann.user_id().unwrap().to_string(), "{path}");
+    }
+}
+
+/// A session gate hands its user on: the handler's `Principal` is the
+/// session user, bound to the tenant.
+#[tokio::test]
+async fn a_session_user_reaches_the_handler_as_a_principal() {
+    use rustango::auth::decorators::login_required_or_401;
+    use rustango::tenancy::tenant_console::{
+        encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
+    };
+    let template = "sqlite:file:xtenant_gatesession_{slug}?mode=memory&cache=shared";
+    let alpha = tenant_db(
+        &template.replace("{slug}", "alpha"),
+        Some(("ann", "s3cret")),
+    )
+    .await;
+    let ann = ann_id(&alpha).await;
+    let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
+    let payload = TenantSessionPayload::new(
+        ann.user_id().unwrap(),
+        &rustango::core::tenant::TenantSlug::new(1, "alpha"),
+        3600,
+        PasswordFingerprint::of(&secret, &ann.password_hash),
+    );
+    let app = Router::new()
+        .route("/me", get(principal_of))
+        .layer(login_required_or_401())
+        .layer(axum::Extension(context(template)));
+    let req = get_alpha("/me")
+        .header(
+            header::COOKIE,
+            format!("{COOKIE_NAME}={}", encode(&secret, &payload)),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, ann.user_id().unwrap().to_string());
+}
+
+/// An admin session is another table's user: it is no principal, and a
+/// gate that admits backend users refuses it.
+#[tokio::test]
+async fn an_admin_session_is_no_principal_on_a_gate() {
+    use rustango::auth::decorators::login_required_or_401;
+    let template = "sqlite:file:xtenant_gateadmin_{slug}?mode=memory&cache=shared";
+    let _alpha = tenant_db(
+        &template.replace("{slug}", "alpha"),
+        Some(("ann", "s3cret")),
+    )
+    .await;
+    let admin = rustango::admin::session::AdminSession::new(1, "root", true);
+    let open = Router::new().route("/me", get(principal_of));
+    let app = open
+        .clone()
+        .layer(login_required_or_401())
+        .merge(Router::new().route("/open", get(principal_of)))
+        .layer(axum::Extension(admin))
+        .layer(axum::Extension(context(template)));
+    let (status, _) = send(&app, get_alpha("/me").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, body) = send(&app, get_alpha("/open").body(Body::empty()).unwrap()).await;
+    assert_eq!(body, "none");
+}
+
+/// `ann`'s tenant session cookie on `alpha`, as a `Cookie` header value.
+fn session_cookie(user: &rustango::auth::User) -> String {
+    use rustango::tenancy::tenant_console::{
+        encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
+    };
+    let secret = SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec());
+    let payload = TenantSessionPayload::new(
+        user.user_id().unwrap(),
+        &rustango::core::tenant::TenantSlug::new(1, "alpha"),
+        3600,
+        PasswordFingerprint::of(&secret, &user.password_hash),
+    );
+    format!("{COOKIE_NAME}={}", encode(&secret, &payload))
+}
+
+/// An agent token acts for its owner but is not that user: the user gates
+/// refuse it even when the owner exists, and a session cookie beside it does
+/// not stand in for it.
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn an_agent_is_refused_by_the_user_gates() {
+    use rustango::auth::decorators::login_required_or_401;
+    let template = "sqlite:file:xtenant_gateagent_{slug}?mode=memory&cache=shared";
+    let alpha = tenant_db(
+        &template.replace("{slug}", "alpha"),
+        Some(("ann", "s3cret")),
+    )
+    .await;
+    let ann = ann_id(&alpha).await;
+    let agent = |owner: Option<rustango::auth::UserId>| rustango::mcp::auth::McpAgent {
+        agent_id: rustango::auth::AgentId::new(5),
+        tenant: "alpha".into(),
+        org_id: 1,
+        skills: Vec::new(),
+        tools: Vec::new(),
+        user_id: owner,
+        jti: "raw:5".into(),
+        secret_prefix: "abcd1234".into(),
+    };
+    // An owned agent, and a machine agent with no owner.
+    for owner in [ann.user_id().ok(), None] {
+        let app = Router::new()
+            .route("/me", get(principal_of))
+            .layer(login_required_or_401())
+            .layer(axum::Extension(agent(owner)))
+            .layer(axum::Extension(context(template)));
+        let (status, _) = send(&app, get_alpha("/me").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "owner {owner:?}");
+        let with_cookie = get_alpha("/me")
+            .header(header::COOKIE, session_cookie(&ann))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send(&app, with_cookie).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "owner {owner:?}, cookie: {body}"
+        );
+    }
+}
+
+/// A gate refuses a credential bound to another tenant, and one bound to
+/// none, with 403: signing in again here would not help.
+#[tokio::test]
+async fn a_foreign_or_untenanted_credential_is_refused_by_the_gates() {
+    use rustango::auth::decorators::{login_required, login_required_or_401};
+    use rustango::core::tenant::TenantSlug;
+    let template = "sqlite:file:xtenant_gateforeign_{slug}?mode=memory&cache=shared";
+    let alpha = tenant_db(
+        &template.replace("{slug}", "alpha"),
+        Some(("ann", "s3cret")),
+    )
+    .await;
+    let ann = ann_id(&alpha).await;
+    let beta_user = rustango::auth::AuthenticatedUser::new(ann.user_id().unwrap(), "ann");
+    let gated = || {
+        Router::new()
+            .route("/api", get(principal_of))
+            .layer(login_required_or_401())
+            .merge(
+                Router::new()
+                    .route("/page", get(principal_of))
+                    .layer(login_required("/login")),
+            )
+    };
+    // What a Bearer backend proved for `beta`, presented on `alpha`'s host.
+    let foreign = gated()
+        .layer(axum::Extension(beta_user))
+        .layer(axum::Extension(TenantSlug::new(2, "beta")))
+        .layer(axum::Extension(context(template)));
+    let untenanted = gated()
+        .layer(axum::Extension(rustango::auth::Principal::user(
+            ann.user_id().unwrap(),
+        )))
+        .layer(axum::Extension(context(template)));
+    for (name, app) in [("foreign", &foreign), ("untenanted", &untenanted)] {
+        for path in ["/api", "/page"] {
+            let req = get_alpha(path)
+                .header(header::COOKIE, session_cookie(&ann))
+                .body(Body::empty())
+                .unwrap();
+            let (status, body) = send(app, req).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{name} {path}: {body}");
+        }
+    }
 }

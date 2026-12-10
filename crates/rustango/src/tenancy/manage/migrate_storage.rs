@@ -98,7 +98,7 @@ struct MigrateStorageArgs {
 redacted_debug!(MigrateStorageArgs { slug, target, schema_name, allow_extensions, drain_secs, dry_run; database_url });
 
 pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     registry_url: &str,
     args: &[String],
     writer: &mut W,
@@ -438,7 +438,7 @@ impl Interrupt {
 
 /// The part of the move that runs while the tenant is offline.
 struct MoveCtx<'a> {
-    pools: &'a TenantPools,
+    pools: &'a TenantPools<crate::sql::sqlx::Postgres>,
     parsed: &'a MigrateStorageArgs,
     id: i64,
     /// The move deactivated the tenant, so it brings it back.
@@ -644,7 +644,7 @@ impl MoveCtx<'_> {
 
 /// Set the tenant's `active` column alone, and drop this process's caches.
 async fn set_active(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     slug: &str,
     id: i64,
     active: bool,

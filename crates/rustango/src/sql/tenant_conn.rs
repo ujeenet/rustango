@@ -4,18 +4,8 @@
 use crate::sql::sqlx::{self, Database};
 use crate::sql::PoolId;
 
-/// Default backend for `TenantPools<DB>` / `TenantConn<DB>`: Postgres when
-/// built, else the first available in priority order, SQLite then MySQL.
-#[cfg(feature = "postgres")]
-pub type DefaultTenantDb = sqlx::Postgres;
-#[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
-pub type DefaultTenantDb = sqlx::Sqlite;
-#[cfg(all(not(feature = "postgres"), not(feature = "sqlite"), feature = "mysql"))]
-pub type DefaultTenantDb = sqlx::MySql;
-
-/// A connection scoped to a tenant. Generic over the backend
-/// (`DB = sqlx::Postgres` default — keeps existing call sites
-/// compiling). For schema mode the connection comes from a per-tenant
+/// A connection scoped to a tenant. Generic over the backend, named
+/// at every use (`TenantConn<sqlx::Postgres>`). For schema mode the connection comes from a per-tenant
 /// pool with `search_path` set, and reset on drop (PG-only);
 /// for database mode it comes from the tenant's dedicated pool.
 ///
@@ -23,7 +13,7 @@ pub type DefaultTenantDb = sqlx::MySql;
 /// use as a sqlx executor; `&mut TenantConn` runs the ORM's `_on` calls on
 /// every backend and names its tenant's aliased schemas, which a bare
 /// `&mut **conn` cannot.
-pub struct TenantConn<DB: Database = DefaultTenantDb> {
+pub struct TenantConn<DB: Database> {
     /// `Option` only so [`Drop`] can move the connection into the
     /// reset task. It is `Some` for the whole observable lifetime.
     pub(crate) inner: Option<sqlx::pool::PoolConnection<DB>>,

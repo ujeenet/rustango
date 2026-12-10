@@ -159,7 +159,7 @@ async fn fixture(pool: sqlx::PgPool) -> (String, sqlx::PgPool, axum::Router) {
 
 /// Header-based resolver so the test doesn't need DNS — same shape
 /// tenant_admin_live.rs uses.
-fn tenant_ctx(pool: &sqlx::PgPool) -> Arc<TenantContext> {
+fn tenant_ctx(pool: &sqlx::PgPool) -> Arc<TenantContext<rustango::sql::sqlx::Postgres>> {
     Arc::new(TenantContext::new(
         Arc::new(TenantPools::new(pool.clone())),
         ChainResolver::new().push(HeaderResolver::default()),

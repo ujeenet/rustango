@@ -245,24 +245,22 @@ pub struct TenantMigrationOutcome {
     /// should surface this.
     pub error: Option<TenancyError>,
     /// The physical databases (Postgres: schemas) the tenant's
-    /// migrations write: its own, then the siblings
-    /// `[tenancy.schema_aliases]` gives it. Empty with no rule.
+    /// migrations write: its own, then the per-tenant siblings
+    /// `[tenancy.schema_aliases]` gives it. Empty with no rule, or when
+    /// the run failed before opening the tenant's pool.
     pub databases: Vec<String>,
 }
 
-/// [`TenantMigrationOutcome::databases`] for `org`; empty when its
-/// name cannot be read.
-async fn tenant_databases<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> Vec<String> {
-    if !crate::sql::schema_alias::schema_aliases_configured() {
-        return Vec::new();
-    }
-    let Ok(Some(own)) = super::siblings::tenant_name(pools, org).await else {
+/// [`TenantMigrationOutcome::databases`] for a tenant on `own`: it, then
+/// the per-tenant siblings its run makes. Shared names are read-only.
+fn tenant_databases(own: Option<String>) -> Vec<String> {
+    let Some(own) = own.filter(|_| crate::sql::schema_alias::schema_aliases_configured()) else {
         return Vec::new();
     };
-    let names = crate::sql::schema_alias::names_cached(&own);
-    let mut out = vec![own.clone()];
-    out.extend(names.siblings().into_iter().map(str::to_owned));
-    out
+    let siblings = super::siblings::per_tenant_siblings(&own);
+    std::iter::once(own)
+        .chain(siblings.iter().map(|s| s.as_str().to_owned()))
+        .collect()
 }
 
 /// `org`'s siblings made and its names claimed before its engine v1 run,
@@ -570,6 +568,7 @@ pub async fn migrate_tenants<DB: TenantDb>(
     dir: &Path,
     opts: MigrateOptions<'_>,
 ) -> Result<TenantMigrationReport, TenancyError> {
+    crate::sql::schema_alias::check_registry(&pools.registry_pool())?;
     let url = opts.registry_url.as_deref().unwrap_or_default();
     if matches!(
         crate::migrate::ProjectEngine::of_project(dir)?,
@@ -602,7 +601,7 @@ pub async fn migrate_tenants<DB: TenantDb>(
 #[doc(hidden)]
 #[cfg(feature = "postgres")]
 pub async fn migrate_tenants_pg(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     dir: &Path,
     registry_url: &str,
 ) -> Result<TenantMigrationReport, TenancyError> {
@@ -622,7 +621,7 @@ pub async fn migrate_tenants_pg(
 #[cfg(feature = "postgres")]
 #[doc(hidden)]
 pub async fn migrate_tenants_with_progress(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     dir: &Path,
     registry_url: &str,
     observer: &dyn TenantMigrationObserver,
@@ -632,7 +631,7 @@ pub async fn migrate_tenants_with_progress(
 
 #[cfg(feature = "postgres")]
 async fn migrate_tenants_opts(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     dir: &Path,
     registry_url: &str,
     observer: Option<&dyn TenantMigrationObserver>,
@@ -688,9 +687,18 @@ async fn migrate_tenants_opts(
                 total,
             });
         }
-        let databases = tenant_databases(pools, org).await;
-        let outcome =
-            run_for_one_tenant(pools, org, &project, &chain, registry_url, &taken, observer).await;
+        let mut databases = Vec::new();
+        let outcome = run_for_one_tenant(
+            pools,
+            org,
+            &project,
+            &chain,
+            registry_url,
+            &taken,
+            observer,
+            &mut databases,
+        )
+        .await;
         if let Some(observer) = observer {
             observer.on_event(TenantMigrationEvent::TenantFinished {
                 slug: org.slug.clone(),
@@ -830,12 +838,22 @@ pub async fn migrate_one_tenant<DB: TenantDb>(
             registry_url,
             &taken,
             observer,
+            &mut Vec::new(),
         )
         .await;
     }
     let _ = registry_url;
 
-    run_for_one_tenant_db(pools, org, &project, &chain, &taken, observer).await
+    run_for_one_tenant_db(
+        pools,
+        org,
+        &project,
+        &chain,
+        &taken,
+        observer,
+        &mut Vec::new(),
+    )
+    .await
 }
 
 /// A v2 migration is a file id, not a v1 `Migration`: keep the name, so
@@ -892,8 +910,17 @@ async fn migrate_tenants_db_opts<DB: TenantDb>(
                 total,
             });
         }
-        let databases = tenant_databases(pools, org).await;
-        let outcome = run_for_one_tenant_db(pools, org, &project, &chain, &taken, observer).await;
+        let mut databases = Vec::new();
+        let outcome = run_for_one_tenant_db(
+            pools,
+            org,
+            &project,
+            &chain,
+            &taken,
+            observer,
+            &mut databases,
+        )
+        .await;
         if let Some(observer) = observer {
             observer.on_event(TenantMigrationEvent::TenantFinished {
                 slug: org.slug.clone(),
@@ -943,6 +970,7 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     chain: &crate::migrate::make::SystemChain,
     taken: &super::siblings::Taken,
     observer: Option<&dyn TenantMigrationObserver>,
+    databases: &mut Vec<String>,
 ) -> Result<Vec<Migration>, TenancyError> {
     let mode = org.storage_mode;
     if !matches!(mode, StorageMode::Database) {
@@ -956,6 +984,8 @@ async fn run_for_one_tenant_db<DB: TenantDb>(
     // through the same backend-agnostic helpers the registry-side
     // bootstrap uses.
     let inner_pool = DB::into_pool((*pools.database_pool_for_org(org).await?).clone());
+    // Read off the pool: resolving the tenant's URL again can be a vault call.
+    *databases = tenant_databases(crate::sql::schema_alias::pool_target_name(&inner_pool));
     prepare_siblings(pools.registry(), org, &inner_pool, taken).await?;
     // Framework tenant tables (users, roles, permissions, api_keys,
     // audit_log, content_types) come from the makemigrations-generated
@@ -1117,14 +1147,16 @@ async fn warn_hidden_public_passkeys(registry: &crate::sql::Pool, slug: &str, sc
 }
 
 #[cfg(feature = "postgres")]
+#[allow(clippy::too_many_arguments)]
 async fn run_for_one_tenant(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     org: &Org,
     project: &ScopedProject,
     chain: &crate::migrate::make::SystemChain,
     registry_url: &str,
     taken: &super::siblings::Taken,
     observer: Option<&dyn TenantMigrationObserver>,
+    databases: &mut Vec<String>,
 ) -> Result<Vec<Migration>, TenancyError> {
     let system_progress = chain_observer(observer, &org.slug, Chain::System);
     let system_progress = system_progress
@@ -1135,6 +1167,7 @@ async fn run_for_one_tenant(
     match mode {
         StorageMode::Schema => {
             let schema = org.effective_schema().to_owned();
+            *databases = tenant_databases(Some(schema.clone()));
             let timeout = pools.pool_config().database_pool_acquire_timeout;
             let pool = build_schema_scoped_pool(registry_url, &schema, timeout).await?;
             // Framework tenant tables (rustango_users/roles/permissions/…)
@@ -1223,6 +1256,7 @@ async fn run_for_one_tenant(
             // System-app migrations before user migrations (issue #1171).
             let dbpool: crate::sql::Pool =
                 (*pools.database_pool_for_org(org).await?).clone().into();
+            *databases = tenant_databases(crate::sql::schema_alias::pool_target_name(&dbpool));
             prepare_siblings(pools.registry(), org, &dbpool, taken).await?;
             let applied = migrate_with_system(
                 &dbpool,

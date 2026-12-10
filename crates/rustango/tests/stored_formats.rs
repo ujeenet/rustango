@@ -312,7 +312,7 @@ fn admin_session_from_older_releases_decodes() {
         let s = decodes::<AdminSession>(tag, "payloads/admin_session.json");
         assert_eq!(
             (s.user_id, s.username.as_str(), s.is_superuser),
-            (5, "alice", true)
+            (Some(5), "alice", true)
         );
     }
 }

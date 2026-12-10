@@ -2473,7 +2473,9 @@ fn deactivates_self(
     let truthy = |v: &serde_json::Value| v.as_bool() == Some(true) || v.as_i64() == Some(1);
     session.impersonated_by.is_none()
         && user_tables.contains(&model.table)
-        && row.get("id").and_then(serde_json::Value::as_i64) == Some(session.user_id)
+        && session
+            .user_id
+            .is_some_and(|id| row.get("id").and_then(serde_json::Value::as_i64) == Some(id))
         && row.get("username").and_then(serde_json::Value::as_str)
             == Some(session.username.as_str())
         && row.get("active").is_some_and(truthy)

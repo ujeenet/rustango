@@ -58,7 +58,8 @@ fn own_rows(parts: &axum::http::request::Parts) -> Vec<Filter> {
     let uid = parts
         .extensions
         .get::<rustango::admin::AdminSession>()
-        .map_or(-1, |s| s.user_id);
+        .and_then(|s| s.user_id)
+        .unwrap_or(-1);
     vec![Filter::new("owner_id", Op::Eq, SqlValue::I64(uid))]
 }
 rustango::register_queryset_scope!("sec_owned", own_rows);
@@ -247,7 +248,7 @@ impl Env {
             .expect("grant");
         }
         let login = TenantSessionPayload::new(
-            uid,
+            rustango::auth::UserId::new(uid),
             &self.bound,
             3600,
             PasswordFingerprint::of(&self.secret, &user.password_hash),

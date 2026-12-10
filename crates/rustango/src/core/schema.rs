@@ -890,9 +890,22 @@ pub struct ModelSchema {
     /// `<schema>.<table>`; columns stay `<table>.<column>`, since a
     /// qualified table is still exposed under its bare name.
     ///
-    /// The qualifier is fixed: it is not resolved per tenant. Only
-    /// `managed = false` models may set it, because migrations neither
-    /// diff nor create tables outside the connection's database.
+    /// A logical name: physical as written, unless `[tenancy.schema_aliases]`
+    /// maps it to each tenant's own sibling. Under tenancy a managed model
+    /// needs that rule; a `managed = false` model does not. At most 63 bytes.
+    ///
+    /// ```compile_fail
+    /// #[derive(rustango::Model)]
+    /// #[rustango(
+    ///     table = "doc_far",
+    ///     schema = "a_schema_name_longer_than_the_sixty_three_bytes_postgres_keeps_x"
+    /// )]
+    /// pub struct Far {
+    ///     #[rustango(primary_key)]
+    ///     pub id: i64,
+    /// }
+    /// # fn main() {}
+    /// ```
     pub table_schema: Option<&'static str>,
     pub fields: &'static [FieldSchema],
     pub display: Option<&'static str>,

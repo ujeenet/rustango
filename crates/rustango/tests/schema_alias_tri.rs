@@ -55,7 +55,8 @@ async fn install(no_tenant: NoTenant) -> Installed {
     let rule = SchemaAliasRule::new(
         r"^(?P<prefix>sat[0-9]+[ab])_web$",
         no_tenant,
-        [("warehouse", "{prefix}_dw")],
+        // `sat_lookup` is shared and never made: no run writes it.
+        [("warehouse", "{prefix}_dw"), ("lookup", "sat_lookup")],
     )
     .expect("rule");
     rustango::testkit::reset_schema_aliases();
@@ -214,6 +215,8 @@ async fn v1_run_places_and_reconciles<DB: TenantDb>(
     .await
     .expect("v1 fleet run");
     assert!(report.all_ok(), "{:?}", report.tenants);
+    let outcome = report.tenants.iter().find(|t| t.slug == o.slug).unwrap();
+    assert_eq!(outcome.databases, [own, dw], "only what the run writes");
     let registry = pools.registry_pool();
     assert!(
         claims(&registry, &o.slug).await.iter().any(|c| c == dw),
@@ -448,6 +451,98 @@ async fn a_v1_pg_schema_run_claims_and_fills_its_sibling() {
         format!("\"{s}\".\"{t}\"")
     })
     .await;
+    raw.close().await;
+}
+
+/// A bare connection to a Postgres database tenant sits on `public`: the
+/// server's database names the tenant.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_bare_pg_connection_names_its_database_tenant() {
+    use rustango::testkit::matrix::Backend;
+    let test = "a_bare_pg_connection_names_its_database_tenant";
+    let Some(admin) = Backend::Postgres.admin_url(test) else {
+        return;
+    };
+    let _rule = install(NoTenant::Error).await;
+    let (own, dw) = names('a');
+    let db = scratch_db::ScratchDb::named(&admin, &own).await;
+    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
+        .await
+        .unwrap();
+    let mut conn = raw.acquire().await.unwrap();
+    assert_eq!(
+        rustango::sql::tenant_schema_on("warehouse", &mut *conn)
+            .await
+            .expect("the database names the tenant"),
+        dw
+    );
+    drop(conn);
+    raw.close().await;
+}
+
+/// With tenant logins on, each tenant's login writes its own sibling and
+/// is refused on the other tenant's.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_tenant_logins_reach_only_their_own_sibling() {
+    use rustango::testkit::matrix::Backend;
+    let test = "pg_tenant_logins_reach_only_their_own_sibling";
+    let Some(admin) = Backend::Postgres.admin_url(test) else {
+        return;
+    };
+    let _rule = install(NoTenant::Error).await;
+    rustango::testkit::reset_org_cache();
+    let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
+    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
+        .await
+        .unwrap();
+    let reg = Pool::from(raw.clone());
+    let pools = TenantPools::new(raw.clone())
+        .config(TenantPoolsConfig::default().with_schema_tenant_roles(true))
+        .tenant_role_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![9; 32],
+        ));
+    migrate_registry(&pools, db.url()).await;
+    let mut orgs = Vec::new();
+    for t in ['a', 'b'] {
+        let (own, _) = names(t);
+        raw_execute_pool(&format!("CREATE SCHEMA \"{own}\""), vec![], &reg)
+            .await
+            .unwrap();
+        let mut o = org(&format!("t{t}"), "schema", "postgres", None, Some(own));
+        o.insert(&reg).await.unwrap();
+        orgs.push(o);
+    }
+    let project = v1_project();
+    let report = rustango::tenancy::migrate_tenants(
+        &pools,
+        project.path(),
+        rustango::tenancy::MigrateOptions::new().registry_url(db.url()),
+    )
+    .await
+    .expect("v1 fleet run");
+    assert!(report.all_ok(), "{:?}", report.tenants);
+    let registry_user: Vec<(String,)> = raw_query_pool("SELECT current_user::text", vec![], &reg)
+        .await
+        .unwrap();
+    for (o, other) in [(&orgs[0], 'b'), (&orgs[1], 'a')] {
+        let pool = pools.scoped_pool(o).await.unwrap();
+        let user: Vec<(String,)> = raw_query_pool("SELECT current_user::text", vec![], &pool)
+            .await
+            .unwrap();
+        assert_ne!(user, registry_user, "the query pool is the tenant's login");
+        fact(&o.slug).insert(&pool).await.expect("own sibling");
+        assert_eq!(
+            labels(&Fact::objects().fetch(&pool).await.unwrap()),
+            [o.slug.clone()]
+        );
+        let theirs = format!("SELECT label FROM \"{}\".sat_facts", names(other).1);
+        let err = raw_query_pool::<(String,)>(&theirs, vec![], &pool)
+            .await
+            .expect_err("read the other tenant's sibling");
+        assert!(err.to_string().contains("permission denied"), "{err}");
+    }
     raw.close().await;
 }
 

@@ -100,7 +100,7 @@ moteur v2 et indiquent le verbe `dbmigrate` à utiliser.
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Génère une migration à partir du diff des modèles |
 | `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Applique les migrations en attente (`--squash` base unique seulement, `--fake` multi-tenant seulement) |
-| `downgrade [N \| <target>]` | Annule les N dernières migrations, ou celles après `<target>` (portée tenant) |
+| `downgrade [N \| <target>] [--plan]` | Annule les N dernières migrations, ou celles après `<target>` (portée tenant) ; `--plan` affiche seulement le SQL |
 | `showmigrations` / `status` | Liste les migrations et leur état d'application |
 | `sqlmigrate <name>` | Affiche le SQL qu'une migration exécuterait, sans l'exécuter |
 | `forget-pending <name>` | Supprime un JSON de migration non appliquée dont aucune migration suivante ne dépend |
@@ -492,6 +492,14 @@ ce qui a été appliqué après elle :
 ```bash
 cargo run -- downgrade 0001_initial --all-tenants        # le plan
 cargo run -- downgrade 0001_initial --all-tenants --yes  # l'exécuter
+```
+
+`--plan` affiche le SQL de l'annulation, avec le nom physique de chaque
+schéma logique, et n'exécute rien :
+
+```bash
+cargo run -- downgrade 2 --plan                 # base unique
+cargo run -- downgrade 2 --tenant acme --plan   # un tenant
 ```
 
 ### `showmigrations` / `status`
@@ -1149,7 +1157,10 @@ Chaque mode vérifie ses droits avant de créer quoi que ce soit et, quand l'un
 manque, le nomme et affiche les instructions qui le corrigent : le mode schéma
 demande le `CREATE` du login du registre sur la base du registre, `--server`
 demande les droits d'administration ci-dessous, `--database-url` n'en demande
-aucun. Voir [Droits](tenant-databases.md#droits).
+aucun. Voir [Droits](tenant-databases.md#droits). Avec
+`[tenancy.schema_aliases]`, `--database-url` vérifie aussi que le login peut
+migrer chaque base sœur, et affiche le `GRANT` de chacune qu'il ne peut pas
+utiliser ; voir [Notes MySQL](tenant-databases.md#notes-mysql).
 
 Avec `--server`, les droits d'administration du serveur sont vérifiés d'abord,
 puis une base portant exactement le nom du slug est créée avec son propre login

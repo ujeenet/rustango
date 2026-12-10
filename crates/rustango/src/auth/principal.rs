@@ -15,7 +15,7 @@
 //! use rustango::auth::Principal;
 //!
 //! async fn handler(principal: Principal) -> String {
-//!     format!("hello, user {}", principal.user_id)
+//!     format!("hello, user {}", principal.user_id())
 //! }
 //! ```
 
@@ -24,6 +24,7 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 
 use crate::core::tenant::TenantSlug;
+use crate::core::{AgentId, UserId};
 
 /// How the request proved who it is. Kept because the answer sometimes
 /// matters: an agent token acts *for* a user but is not that user sitting at a
@@ -31,10 +32,11 @@ use crate::core::tenant::TenantSlug;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PrincipalKind {
-    /// A signed-in user — session cookie or a Bearer access token.
+    /// A signed-in user: a tenant session cookie, a Bearer access token, an
+    /// API key or Basic auth.
     User,
     /// A machine token acting on behalf of the user who minted it.
-    Agent,
+    Agent(AgentId),
 }
 
 /// The identity behind a request.
@@ -42,41 +44,102 @@ pub enum PrincipalKind {
 /// Populated by whichever middleware verified the request; see
 /// [`Principal::from_parts`] for the resolution order. Absence means
 /// unauthenticated — never "assume anonymous is fine".
+///
+/// ```
+/// use rustango::auth::{Principal, UserId};
+/// use rustango::core::tenant::TenantSlug;
+///
+/// let p = Principal::user(UserId::new(7))
+///     .superuser(true)
+///     .tenant(TenantSlug::new(1, "acme"));
+/// assert_eq!(p.user_id(), UserId::new(7));
+/// ```
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Principal {
-    /// `rustango_users.id`. For an agent token this is the **owner**, so work
-    /// done by a key scopes to the person who created it.
-    pub user_id: i64,
-    /// Authoritative only as of whenever the middleware last read the row.
-    pub is_superuser: bool,
-    /// Tenant slug the credential is pinned to, when it carries one. A token
-    /// without this cannot be checked against the resolved tenant.
-    pub tenant: Option<String>,
-    pub kind: PrincipalKind,
-    /// `rustango_agents.id` when [`PrincipalKind::Agent`].
-    pub agent_id: Option<i64>,
+    user_id: UserId,
+    is_superuser: bool,
+    tenant: Option<TenantSlug>,
+    kind: PrincipalKind,
 }
 
 impl Principal {
-    /// A signed-in user.
+    /// A signed-in user: not a superuser, bound to no tenant.
     #[must_use]
-    pub fn user(user_id: i64, is_superuser: bool, tenant: Option<String>) -> Self {
+    pub fn user(user_id: UserId) -> Self {
         Self {
             user_id,
-            is_superuser,
-            tenant,
+            is_superuser: false,
+            tenant: None,
             kind: PrincipalKind::User,
-            agent_id: None,
         }
     }
 
     /// A signed-in superuser. Convenience for tests and for middleware that
     /// has already read the flag.
     #[must_use]
-    pub fn admin(user_id: i64) -> Self {
+    pub fn admin(user_id: UserId) -> Self {
+        Self::user(user_id).superuser(true)
+    }
+
+    /// An agent token acting for `owner`, pinned to `tenant`. Never a
+    /// superuser: it is bounded by its key's grants, not the owner's rights.
+    #[must_use]
+    pub fn agent(owner: UserId, agent: AgentId, tenant: TenantSlug) -> Self {
         Self {
-            is_superuser: true,
-            ..Self::user(user_id, true, None)
+            user_id: owner,
+            is_superuser: false,
+            tenant: Some(tenant),
+            kind: PrincipalKind::Agent(agent),
+        }
+    }
+
+    /// Set the superuser flag. Ignored for an agent, which is never one.
+    #[must_use]
+    pub fn superuser(mut self, is_superuser: bool) -> Self {
+        self.is_superuser = is_superuser && self.kind == PrincipalKind::User;
+        self
+    }
+
+    /// Bind to the tenant the credential was checked against.
+    #[must_use]
+    pub fn tenant(mut self, tenant: TenantSlug) -> Self {
+        self.tenant = Some(tenant);
+        self
+    }
+
+    /// `rustango_users.id`. For an agent token this is the **owner**, so work
+    /// done by a key scopes to the person who created it.
+    #[must_use]
+    pub fn user_id(&self) -> UserId {
+        self.user_id
+    }
+
+    /// Authoritative only as of whenever the middleware last read the row.
+    #[must_use]
+    pub fn is_superuser(&self) -> bool {
+        self.is_superuser
+    }
+
+    /// The tenant the credential is pinned to, when it carries one. A token
+    /// without this cannot be checked against the resolved tenant.
+    #[must_use]
+    pub fn tenant_slug(&self) -> Option<&TenantSlug> {
+        self.tenant.as_ref()
+    }
+
+    /// How the request proved who it is.
+    #[must_use]
+    pub fn kind(&self) -> PrincipalKind {
+        self.kind
+    }
+
+    /// The agent, when an agent token authenticated the request.
+    #[must_use]
+    pub fn agent_id(&self) -> Option<AgentId> {
+        match self.kind {
+            PrincipalKind::Agent(id) => Some(id),
+            PrincipalKind::User => None,
         }
     }
 
@@ -85,10 +148,12 @@ impl Principal {
     /// Order, most specific first:
     /// 1. an explicit [`Principal`] — an app that resolved its own wins;
     /// 2. [`AuthenticatedUser`] — `require_auth`, the Bearer middleware, any
-    ///    auth backend;
+    ///    auth backend, a tenant session gate;
     /// 3. an `McpAgent` **that owns a user** — the agent acts as that user. A
     ///    standalone machine agent has no user to act as and yields `None`,
     ///    which is what keeps an ownership filter from matching everyone's rows.
+    ///
+    /// An admin session is never read: its user lives in another table.
     ///
     /// Returns `None` when the request is unauthenticated. This function
     /// verifies nothing on its own — a forged extension would be trusted, so
@@ -99,36 +164,28 @@ impl Principal {
             return Some(p.clone());
         }
         if let Some(u) = parts.extensions.get::<AuthenticatedUser>() {
-            return Some(Self {
-                user_id: u.id,
-                is_superuser: u.is_superuser,
-                tenant: parts.extensions.get::<TenantSlug>().map(|t| t.slug.clone()),
-                kind: PrincipalKind::User,
-                agent_id: None,
+            let p = Self::user(u.id).superuser(u.is_superuser);
+            return Some(match parts.extensions.get::<TenantSlug>() {
+                Some(t) => p.tenant(t.clone()),
+                None => p,
             });
         }
         #[cfg(feature = "mcp")]
         if let Some(agent) = parts.extensions.get::<crate::mcp::auth::McpAgent>() {
-            return agent.user_id.map(|uid| Self {
-                user_id: uid,
-                // An agent token carries no superuser bit; it is bounded by the
-                // skills its key was granted, not by the owner's admin rights.
-                is_superuser: false,
-                tenant: Some(agent.tenant.clone()),
-                kind: PrincipalKind::Agent,
-                agent_id: Some(agent.agent_id),
-            });
+            return agent
+                .user_id
+                .map(|owner| Self::agent(owner, agent.agent_id, agent.tenant_binding()));
         }
         None
     }
 
-    /// Whether this principal may act on a row owned by `owner_id`.
+    /// Whether this principal may act on a row owned by `owner`.
     ///
     /// Superusers pass only when the caller opts in, because "admins see
     /// everything" is a product decision, not a framework one.
     #[must_use]
-    pub fn may_access(&self, owner_id: i64, superuser_sees_all: bool) -> bool {
-        self.user_id == owner_id || (superuser_sees_all && self.is_superuser)
+    pub fn may_access(&self, owner: UserId, superuser_sees_all: bool) -> bool {
+        self.user_id == owner || (superuser_sees_all && self.is_superuser)
     }
 }
 
@@ -165,6 +222,20 @@ impl<S: Send + Sync> FromRequestParts<S> for OptionalPrincipal {
     }
 }
 
+/// An agent token, or a `Principal` no `AuthenticatedUser` stands behind:
+/// a session cookie must not stand in for either.
+pub(crate) fn non_user_credential(parts: &Parts) -> bool {
+    #[cfg(feature = "mcp")]
+    if parts
+        .extensions
+        .get::<crate::mcp::auth::McpAgent>()
+        .is_some()
+    {
+        return true;
+    }
+    parts.extensions.get::<AuthenticatedUser>().is_none() && Principal::from_parts(parts).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,17 +265,14 @@ mod tests {
     #[test]
     fn an_authenticated_user_becomes_a_user_principal() {
         let mut p = parts();
-        p.extensions.insert(AuthenticatedUser {
-            id: 7,
-            username: "ada".into(),
-            is_superuser: true,
-        });
+        p.extensions
+            .insert(AuthenticatedUser::new(UserId::new(7), "ada").superuser(true));
         p.extensions.insert(TenantSlug::new(1, "acme"));
         let principal = Principal::from_parts(&p).expect("principal");
-        assert_eq!(principal.user_id, 7);
-        assert!(principal.is_superuser);
-        assert_eq!(principal.tenant.as_deref(), Some("acme"));
-        assert_eq!(principal.kind, PrincipalKind::User);
+        assert_eq!(principal.user_id(), UserId::new(7));
+        assert!(principal.is_superuser());
+        assert_eq!(principal.tenant_slug(), Some(&TenantSlug::new(1, "acme")));
+        assert_eq!(principal.kind(), PrincipalKind::User);
     }
 
     #[test]
@@ -212,38 +280,97 @@ mod tests {
         // An app that resolved its own identity — from a signed header, say —
         // must not have it silently replaced by a lower-precedence source.
         let mut p = parts();
-        p.extensions.insert(AuthenticatedUser {
-            id: 7,
-            username: "ada".into(),
-            is_superuser: false,
-        });
         p.extensions
-            .insert(Principal::user(99, false, Some("acme".into())));
-        assert_eq!(Principal::from_parts(&p).expect("principal").user_id, 99);
+            .insert(AuthenticatedUser::new(UserId::new(7), "ada"));
+        p.extensions
+            .insert(Principal::user(UserId::new(99)).tenant(TenantSlug::new(1, "acme")));
+        assert_eq!(
+            Principal::from_parts(&p).expect("principal").user_id(),
+            UserId::new(99)
+        );
     }
 
     #[test]
     fn access_is_ownership_unless_superusers_are_let_through() {
-        let owner = Principal::user(7, false, None);
-        assert!(owner.may_access(7, false));
-        assert!(!owner.may_access(8, false));
+        let (seven, eight) = (UserId::new(7), UserId::new(8));
+        let owner = Principal::user(seven);
+        assert!(owner.may_access(seven, false));
+        assert!(!owner.may_access(eight, false));
 
-        let admin = Principal::user(1, true, None);
-        assert!(!admin.may_access(8, false), "opt-in, not automatic");
-        assert!(admin.may_access(8, true));
+        let admin = Principal::admin(UserId::new(1));
+        assert!(!admin.may_access(eight, false), "opt-in, not automatic");
+        assert!(admin.may_access(eight, true));
+    }
+
+    #[test]
+    fn an_agent_is_never_a_superuser() {
+        let agent = Principal::agent(UserId::new(7), AgentId::new(3), TenantSlug::new(1, "acme"))
+            .superuser(true);
+        assert!(!agent.is_superuser());
+        assert_eq!(agent.agent_id(), Some(AgentId::new(3)));
+        assert_eq!(agent.kind(), PrincipalKind::Agent(AgentId::new(3)));
     }
 }
 
 // ------------------------------------------------------------------ AuthenticatedUser
 
-/// The resolved identity injected into request extensions by
-/// [`RouterAuthExt::require_auth`](crate::tenancy::middleware::RouterAuthExt::require_auth). Consume via the [`CurrentUser`]
-/// extractor.
+/// What an auth backend or session gate proved: the user behind a request.
+/// Put in the request extensions by
+/// [`RouterAuthExt::require_auth`](crate::tenancy::middleware::RouterAuthExt::require_auth)
+/// and the tenant session gates. Consume via the [`CurrentUser`] extractor
+/// or [`Principal`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AuthenticatedUser {
-    pub id: i64,
-    pub username: String,
-    pub is_superuser: bool,
+    id: UserId,
+    username: String,
+    is_superuser: bool,
+}
+
+impl AuthenticatedUser {
+    /// A user a custom [`AuthBackend`](crate::tenancy::auth_backends::AuthBackend)
+    /// verified; not a superuser until [`Self::superuser`] says so.
+    #[must_use]
+    pub fn new(id: UserId, username: impl Into<String>) -> Self {
+        Self {
+            id,
+            username: username.into(),
+            is_superuser: false,
+        }
+    }
+
+    /// The `user` row as an identity, with its superuser flag.
+    ///
+    /// # Errors
+    /// [`UnsavedRow`](crate::sql::UnsavedRow) for a user never saved.
+    pub fn of(user: &crate::auth::User) -> Result<Self, crate::sql::UnsavedRow> {
+        Ok(Self::new(user.user_id()?, user.username.clone()).superuser(user.is_superuser))
+    }
+
+    /// Set the superuser flag.
+    #[must_use]
+    pub fn superuser(mut self, is_superuser: bool) -> Self {
+        self.is_superuser = is_superuser;
+        self
+    }
+
+    /// `rustango_users.id`.
+    #[must_use]
+    pub fn id(&self) -> UserId {
+        self.id
+    }
+
+    /// Login handle.
+    #[must_use]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    /// Org-admin within this tenant, as of the backend's read.
+    #[must_use]
+    pub fn is_superuser(&self) -> bool {
+        self.is_superuser
+    }
 }
 
 // ------------------------------------------------------------------ CurrentUser extractor
@@ -255,7 +382,7 @@ pub struct AuthenticatedUser {
 /// ```ignore
 /// async fn handler(CurrentUser(user): CurrentUser) -> impl IntoResponse {
 ///     match user {
-///         Some(u) => format!("hello {}", u.username).into_response(),
+///         Some(u) => format!("hello {}", u.username()).into_response(),
 ///         None    => StatusCode::UNAUTHORIZED.into_response(),
 ///     }
 /// }

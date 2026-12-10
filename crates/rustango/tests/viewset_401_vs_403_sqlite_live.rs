@@ -94,11 +94,10 @@ async fn authenticated_but_unauthorised_gets_403() {
         .unwrap();
     // Present a principal the way the auth middleware does.
     req.extensions_mut()
-        .insert(rustango::auth::AuthenticatedUser {
-            id: 42,
-            username: "member".to_owned(),
-            is_superuser: false,
-        });
+        .insert(rustango::auth::AuthenticatedUser::new(
+            rustango::auth::UserId::new(42),
+            "member".to_owned(),
+        ));
 
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(
@@ -118,12 +117,10 @@ async fn superuser_is_allowed() {
         .uri("/notes")
         .body(Body::empty())
         .unwrap();
-    req.extensions_mut()
-        .insert(rustango::auth::AuthenticatedUser {
-            id: 1,
-            username: "root".to_owned(),
-            is_superuser: true,
-        });
+    req.extensions_mut().insert(
+        rustango::auth::AuthenticatedUser::new(rustango::auth::UserId::new(1), "root".to_owned())
+            .superuser(true),
+    );
 
     let res = app.oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -194,11 +191,10 @@ async fn every_codename_is_required() {
             .body(Body::empty())
             .unwrap();
         req.extensions_mut()
-            .insert(rustango::auth::AuthenticatedUser {
-                id: 7,
-                username: "member".to_owned(),
-                is_superuser: false,
-            });
+            .insert(rustango::auth::AuthenticatedUser::new(
+                rustango::auth::UserId::new(7),
+                "member".to_owned(),
+            ));
         req
     };
     let grant = |codename: &'static str, on: bool| {
@@ -244,12 +240,10 @@ async fn tenant_superuser_is_refused_on_a_fixed_pool() {
         .uri("/notes")
         .body(Body::empty())
         .unwrap();
-    req.extensions_mut()
-        .insert(rustango::auth::AuthenticatedUser {
-            id: 1,
-            username: "root".to_owned(),
-            is_superuser: true,
-        });
+    req.extensions_mut().insert(
+        rustango::auth::AuthenticatedUser::new(rustango::auth::UserId::new(1), "root".to_owned())
+            .superuser(true),
+    );
     req.extensions_mut()
         .insert(rustango::core::tenant::TenantSlug::new(1, "acme"));
     let res = app.oneshot(req).await.unwrap();
@@ -266,12 +260,10 @@ async fn a_tenant_routed_request_is_refused_on_a_fixed_pool() {
         .uri("/notes")
         .body(Body::empty())
         .unwrap();
-    req.extensions_mut()
-        .insert(rustango::auth::AuthenticatedUser {
-            id: 1,
-            username: "root".to_owned(),
-            is_superuser: true,
-        });
+    req.extensions_mut().insert(
+        rustango::auth::AuthenticatedUser::new(rustango::auth::UserId::new(1), "root".to_owned())
+            .superuser(true),
+    );
     req.extensions_mut()
         .insert(rustango::core::tenant::RequestTenant::Tenant(
             rustango::core::tenant::TenantSlug::new(1, "acme"),

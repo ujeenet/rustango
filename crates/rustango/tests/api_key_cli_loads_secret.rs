@@ -116,8 +116,8 @@ async fn cli_minted_key_verifies_in_a_server_process() {
         .into_parts();
     let user = ApiKeyBackend.authenticate(&parts, &pool).await;
     assert!(
-        matches!(&user, Ok(Some(u)) if u.username == "bob"),
+        matches!(&user, Ok(Some(u)) if u.username() == "bob"),
         "{:?}",
-        user.map(|u| u.map(|u| u.username))
+        user.map(|u| u.map(|u| u.username().to_owned()))
     );
 }

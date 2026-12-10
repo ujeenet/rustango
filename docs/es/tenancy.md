@@ -318,7 +318,10 @@ Cada tenant tiene su propio registro de migraciones, en su schema o su base
 de datos. Un tenant que falla no detiene a los demás; el comando informa de
 cada tenant al final. En modo schema se añade `public` al final de la ruta
 mientras el tenant migra, y las comprobaciones estrictas de la ruta se
-ejecutan después.
+ejecutan después. Con `[tenancy.schema_aliases]`, cada
+`TenantMigrationOutcome::databases` nombra lo que escribe la migración de
+ese tenant: su propia base de datos (schema) y después sus hermanas por
+tenant; las hermanas compartidas son de solo lectura y no aparecen.
 
 Un servidor con tenancy del motor v2 migra el registro y cada tenant al
 arrancar (`[server] migrate_on_boot = false` lo desactiva). Uno del motor v1

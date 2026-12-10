@@ -544,11 +544,10 @@ mod tests {
         let status = |access: RouteAccess, user: Option<bool>| async move {
             let mut app = debug_router(access).layer(axum::Extension(DebugPanelState::new()));
             if let Some(is_superuser) = user {
-                app = app.layer(axum::Extension(AuthenticatedUser {
-                    id: 1,
-                    username: "u".into(),
-                    is_superuser,
-                }));
+                app = app.layer(axum::Extension(
+                    AuthenticatedUser::new(crate::core::UserId::new(1), "u")
+                        .superuser(is_superuser),
+                ));
             }
             let req = Request::builder()
                 .uri("/__debug__/data")

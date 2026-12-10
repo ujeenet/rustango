@@ -103,7 +103,7 @@ async fn auth_on(
         .await
         .ok()
         .flatten()
-        .map(|u| u.id)
+        .map(|u| u.id().get())
 }
 
 /// The regression guard. `JwtLifecycle` issues three-segment JWTs since
@@ -115,7 +115,7 @@ async fn the_backend_accepts_a_lifecycle_access_token() {
     let pool = pool().await;
     let life = in_memory();
     let backend = backend();
-    let pair = life.issue_pair(42);
+    let pair = life.issue_pair(rustango::auth::UserId::new(42));
 
     assert_eq!(pair.access.split('.').count(), 3, "a JWT is three segments");
     assert_eq!(
@@ -135,7 +135,7 @@ async fn a_refresh_token_is_refused_as_a_bearer() {
     let pool = pool().await;
     let life = in_memory();
     let backend = backend();
-    let pair = life.issue_pair(42);
+    let pair = life.issue_pair(rustango::auth::UserId::new(42));
 
     assert_eq!(
         auth(&backend, &pool, &pair.refresh).await,
@@ -161,7 +161,7 @@ async fn a_revoked_access_token_stops_authenticating() {
         secret(),
     ))
     .with_jti_store(store);
-    let pair = life.issue_pair(42);
+    let pair = life.issue_pair(rustango::auth::UserId::new(42));
 
     assert_eq!(
         auth(&backend, &pool, &pair.access).await,
@@ -187,7 +187,7 @@ async fn without_a_store_or_a_tenant_request_tokens_are_refused() {
     let backend = JwtBackend::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
         secret(),
     )); // no store wired, no tenant context
-    let pair = life.issue_pair(42);
+    let pair = life.issue_pair(rustango::auth::UserId::new(42));
 
     assert_eq!(
         auth(&backend, &pool, &pair.access).await,
@@ -210,7 +210,7 @@ async fn two_separate_stores_do_not_share_revocations() {
         secret(),
     ))
     .with_jti_store(Arc::new(InMemoryJtiStore::new()));
-    let pair = life.issue_pair(42);
+    let pair = life.issue_pair(rustango::auth::UserId::new(42));
 
     life.revoke(&pair.access).await;
 
@@ -235,14 +235,14 @@ async fn two_separate_stores_do_not_share_revocations() {
 #[tokio::test]
 async fn a_revoked_refresh_token_cannot_mint_new_access_tokens() {
     let life = in_memory();
-    let pair = life.issue_pair(42);
+    let pair = life.issue_pair(rustango::auth::UserId::new(42));
 
     assert!(
         life.refresh(&pair.refresh).await.is_some(),
         "mints a new pair before revocation"
     );
 
-    let second = life.issue_pair(42);
+    let second = life.issue_pair(rustango::auth::UserId::new(42));
     assert!(
         life.revoke(&second.refresh).await,
         "revoke accepts a refresh token"
@@ -260,7 +260,7 @@ async fn a_revoked_refresh_token_cannot_mint_new_access_tokens() {
 async fn the_backends_own_tokens_still_authenticate() {
     let pool = pool().await;
     let backend = backend();
-    let token = backend.issue(42);
+    let token = backend.issue(rustango::auth::UserId::new(42));
 
     assert_eq!(token.split('.').count(), 3, "issue() emits a standard JWT");
     assert_eq!(auth(&backend, &pool, &token).await, Some(42));
@@ -280,7 +280,11 @@ async fn a_token_minted_on_tenant_a_is_refused_on_tenant_b() {
     let life = in_memory();
     let backend = backend();
     let token = life
-        .issue_access_for_tenant(42, &TenantSlug::new(1, "acme"), claims(&[]))
+        .issue_access_for_tenant(
+            rustango::auth::UserId::new(42),
+            &TenantSlug::new(1, "acme"),
+            claims(&[]),
+        )
         .unwrap();
 
     assert_eq!(
@@ -306,10 +310,17 @@ async fn a_tenantless_token_is_refused_where_a_tenant_is_resolved() {
     let backend = backend();
 
     assert_eq!(
-        auth_on(&backend, &pool, &backend.issue(42), Some("acme")).await,
+        auth_on(
+            &backend,
+            &pool,
+            &backend.issue(rustango::auth::UserId::new(42)),
+            Some("acme")
+        )
+        .await,
         None
     );
-    let bound = backend.issue_for_tenant(42, &TenantSlug::new(1, "acme"));
+    let bound =
+        backend.issue_for_tenant(rustango::auth::UserId::new(42), &TenantSlug::new(1, "acme"));
     assert_eq!(
         auth_on(&backend, &pool, &bound, Some("acme")).await,
         Some(42)
@@ -325,7 +336,10 @@ async fn an_agent_token_is_not_a_user_token() {
     let backend = backend();
     // An app cannot mint one.
     assert!(life
-        .issue_access_with(42, claims(&[("kind", "agent")]))
+        .issue_access_with(
+            rustango::auth::UserId::new(42),
+            claims(&[("kind", "agent")])
+        )
         .is_err());
     let mut agent = rustango::auth::jwt::Claims::new("42");
     agent.set("sub", 42);
