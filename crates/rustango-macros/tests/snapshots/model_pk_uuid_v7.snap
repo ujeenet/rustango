@@ -130,22 +130,6 @@ impl Event {
     pub fn objects() -> ::rustango::__rt::query::QuerySet<Event> {
         ::rustango::__rt::query::QuerySet::new()
     }
-    /// Eloquent-shape alias of [`Self::objects`]. Returns
-    /// a fresh `QuerySet<Self>` ready for `.filter()` /
-    /// `.where_()` / etc. Matches Laravel muscle-memory:
-    ///
-    /// ```ignore
-    /// // Eloquent:    Post::query()->where('published', true)
-    /// // rustango:    Post::query().filter("published", true)
-    /// //         or:  Post::objects().filter("published", true)
-    /// ```
-    ///
-    /// Both names point at the same underlying constructor;
-    /// neither is preferred.
-    #[must_use]
-    pub fn query() -> ::rustango::__rt::query::QuerySet<Event> {
-        ::rustango::__rt::query::QuerySet::new()
-    }
     /// Insert this row on any backend, reading each `Auto` field
     /// back from the written row.
     ///
@@ -226,35 +210,6 @@ impl Event {
                 _values,
             )
             .returning(::std::vec![])
-    }
-    /// Bulk-insert `rows`: one statement, or one per chunk in one
-    /// transaction past the bind cap. Every row's `Auto<T>` PK must
-    /// be `Auto::Unset` (the database fills it) or every one `Set`.
-    /// Each row's `Auto` fields are read back from `RETURNING`; MySQL
-    /// has none, so it leaves them unset. An empty slice is a no-op.
-    ///
-    /// # Errors
-    /// Returns [`#root::sql::ExecError`] for validation,
-    /// SQL-writing, mixed-Auto rejection, or driver failures.
-    pub async fn bulk_insert(
-        rows: &mut [Self],
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        Self::__rustango_bulk_insert_exec(rows, pool).await
-    }
-    /// [`Self::bulk_insert`] on any [`#root::sql::SqlExecutor`]. An
-    /// audited model refuses it: use [`Self::bulk_insert`].
-    ///
-    /// # Errors
-    /// As [`Self::bulk_insert`].
-    pub async fn bulk_insert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
-        rows: &mut [Self],
-        _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
-            Self,
-        >("`bulk_insert_on` cannot audit; use the `&Pool` method")?;
-        Self::__rustango_bulk_insert_exec(rows, _executor).await
     }
     #[doc(hidden)]
     pub async fn __rustango_bulk_insert_exec<
@@ -383,68 +338,6 @@ impl Event {
         };
         ::core::result::Result::Ok((_columns, _all_rows))
     }
-    /// Tri-dialect bulk insert that updates on conflict — the
-    /// "import a batch idempotently" shape. Issue #267 / T1.5.
-    ///
-    /// Per-row values are extracted and lowered into a
-    /// [`#root::core::BulkInsertQuery`] with
-    /// `on_conflict = DoUpdate { target, update_columns }`. The
-    /// writer dispatches per-dialect:
-    /// * Postgres / SQLite: `INSERT … ON CONFLICT (target) DO UPDATE SET col = EXCLUDED.col`
-    /// * MySQL: `INSERT … ON DUPLICATE KEY UPDATE col = VALUES(col)`; refused when
-    ///   `target` is not the only unique key, since MySQL matches every UNIQUE index
-    ///
-    /// `target` names the column(s) whose unique constraint
-    /// defines the conflict (typically a `unique` or
-    /// `unique_together` natural-key column, NOT the `Auto<T>`
-    /// PK). `update_cols` names the columns to overwrite on
-    /// conflict — every other column is left untouched on the
-    /// existing row.
-    ///
-    /// A database-filled `Auto` PK follows [`Self::bulk_insert`]: all
-    /// `Unset` leaves it to the database, all `Set` writes it (so
-    /// `target = ["id"]` updates by id), a mix is `BulkAutoMixed`.
-    /// Rows repeating a `target` key: the last one wins.
-    /// Empty slice is a no-op. On an audited model each written
-    /// row gets a `create` or `update` audit row; MySQL refuses it.
-    ///
-    /// # Errors
-    /// Returns [`#root::sql::ExecError`] for validation,
-    /// SQL-writing, or driver failures.
-    pub async fn bulk_upsert(
-        rows: &[Self],
-        target: &[&'static str],
-        update_cols: &[&'static str],
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        if rows.is_empty() {
-            return ::core::result::Result::Ok(());
-        }
-        let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
-        ::rustango::__rt::sql::bulk_insert_pool(&_query, pool).await
-    }
-    /// [`Self::bulk_upsert`] on a [`#root::sql::SqlExecutor`]. An
-    /// audited model is refused.
-    ///
-    /// # Errors
-    /// As [`Self::bulk_upsert`].
-    pub async fn bulk_upsert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
-        rows: &[Self],
-        target: &[&'static str],
-        update_cols: &[&'static str],
-        _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
-            Self,
-        >("`bulk_upsert_on` cannot audit; use the `&Pool` method")?;
-        if rows.is_empty() {
-            return ::core::result::Result::Ok(());
-        }
-        let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
-        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
-            .await
-            .map(drop)
-    }
     #[doc(hidden)]
     fn __rustango_bulk_upsert_query(
         rows: &[Self],
@@ -470,48 +363,6 @@ impl Event {
                 .generated(_generated),
         )
     }
-    /// Tri-dialect `bulk_create(ignore_conflicts=True)` — silently
-    /// skip rows that would violate a unique constraint. Issue
-    /// #267 / T1.5. Same per-dialect dispatch as
-    /// [`Self::bulk_upsert`] but with `ON CONFLICT … DO
-    /// NOTHING` (Postgres / SQLite) / `ON DUPLICATE KEY UPDATE
-    /// <pivot> = <pivot>` (MySQL no-op write).
-    ///
-    /// # Errors
-    /// As [`Self::bulk_upsert`].
-    pub async fn bulk_insert_or_ignore(
-        rows: &[Self],
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        if rows.is_empty() {
-            return ::core::result::Result::Ok(());
-        }
-        let _query = Self::__rustango_bulk_ignore_query(rows)?;
-        ::rustango::__rt::sql::bulk_insert_pool(&_query, pool).await
-    }
-    /// [`Self::bulk_insert_or_ignore`] on a
-    /// [`#root::sql::SqlExecutor`]. An audited model is refused.
-    ///
-    /// # Errors
-    /// As [`Self::bulk_insert_or_ignore`].
-    pub async fn bulk_insert_or_ignore_on<
-        '_c,
-        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
-    >(
-        rows: &[Self],
-        _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
-            Self,
-        >("`bulk_insert_or_ignore_on` cannot audit; use the `&Pool` method")?;
-        if rows.is_empty() {
-            return ::core::result::Result::Ok(());
-        }
-        let _query = Self::__rustango_bulk_ignore_query(rows)?;
-        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
-            .await
-            .map(drop)
-    }
     #[doc(hidden)]
     fn __rustango_bulk_ignore_query(
         rows: &[Self],
@@ -528,104 +379,6 @@ impl Event {
                 )
                 .on_conflict_do_nothing(),
         )
-    }
-    /// Write per-row-different values for the named `fields`
-    /// across every object in `objs`, matched by primary key.
-    /// Past the backend's bind cap the rows go in batches inside
-    /// one transaction, so the update is all or none.
-    ///
-    /// `fields` names the **columns** to update. The primary
-    /// key identifies each row and cannot itself be updated
-    /// (pass it and you get
-    /// [`#root::core::QueryError::BulkUpdatePrimaryKey`]).
-    /// Empty `objs` or `fields` is a no-op returning `0`.
-    /// Objects whose PK matches no row are simply not updated.
-    /// Returns the number of rows affected.
-    ///
-    /// Tri-dialect: lowers to a
-    /// [`#root::core::BulkUpdateQuery`] and dispatches
-    /// per-backend — `UPDATE … FROM (VALUES …)` on Postgres,
-    /// a CTE + correlated subquery on SQLite, an inner
-    /// `JOIN (VALUES …)` on MySQL.
-    ///
-    /// # Errors
-    /// [`#root::core::QueryError::UnknownField`] for a name
-    /// that isn't a column on this model,
-    /// [`#root::core::QueryError::BulkUpdatePrimaryKey`] if
-    /// `fields` names the PK, or [`#root::sql::ExecError`] for
-    /// SQL-writing / driver failures.
-    pub async fn bulk_update(
-        objs: &[Self],
-        fields: &[&str],
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        if objs.is_empty() || fields.is_empty() {
-            return ::core::result::Result::Ok(0);
-        }
-        let _model_name = <Self as ::rustango::__rt::core::Model>::SCHEMA.name;
-        let mut _update_columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::with_capacity(
-            fields.len(),
-        );
-        for &_f in fields {
-            let _col: &'static str = match _f {
-                "id" => {
-                    return ::core::result::Result::Err(
-                        ::core::convert::Into::into(
-                            ::rustango::__rt::core::QueryError::__bulk_update_primary_key(
-                                _model_name,
-                                ::std::string::ToString::to_string(_f),
-                            ),
-                        ),
-                    );
-                }
-                "payload" => "payload",
-                _ => {
-                    return ::core::result::Result::Err(
-                        ::core::convert::Into::into(
-                            ::rustango::__rt::core::QueryError::__unknown_field(
-                                _model_name,
-                                ::std::string::ToString::to_string(_f),
-                            ),
-                        ),
-                    );
-                }
-            };
-            #[allow(unreachable_code)] _update_columns.push(_col);
-        }
-        let mut _rows: ::std::vec::Vec<
-            ::std::vec::Vec<::rustango::__rt::core::SqlValue>,
-        > = ::std::vec::Vec::with_capacity(objs.len());
-        for _o in objs.iter() {
-            let mut _row_vals: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::with_capacity(
-                fields.len() + 1,
-            );
-            _row_vals
-                .push(
-                    ::core::convert::Into::<
-                        ::rustango::__rt::core::SqlValue,
-                    >::into(::core::clone::Clone::clone(&_o.id)),
-                );
-            for &_f in fields {
-                match _f {
-                    "payload" => {
-                        _row_vals
-                            .push(
-                                ::core::convert::Into::<
-                                    ::rustango::__rt::core::SqlValue,
-                                >::into(::core::clone::Clone::clone(&_o.payload)),
-                            )
-                    }
-                    _ => {}
-                }
-            }
-            _rows.push(_row_vals);
-        }
-        let _query = ::rustango::__rt::core::BulkUpdateQuery::new(
-            <Self as ::rustango::__rt::core::Model>::SCHEMA,
-            _update_columns,
-            _rows,
-        );
-        ::rustango::__rt::sql::bulk_update_pool(&_query, pool).await
     }
     /// [`Self::save`] on any [`#root::sql::SqlExecutor`]: a held
     /// `PoolConn`, a `PoolTx`, a tenant connection or a Postgres sqlx
@@ -764,35 +517,6 @@ impl Event {
             ),
         )
     }
-    /// Insert this row, or update the row it conflicts with: one
-    /// `INSERT … ON CONFLICT` (MySQL: `ON DUPLICATE KEY UPDATE`).
-    /// The target is the first `unique_together`, else the PK.
-    /// Fills the `Auto<T>` fields from the written row. MySQL has no
-    /// `RETURNING`, so a model with `auto_now_add` columns pays one
-    /// extra `SELECT` by PK, on the same connection, to read them.
-    ///
-    /// # Errors
-    /// As [`Self::insert`].
-    pub async fn upsert(
-        &mut self,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        self.__rustango_upsert_exec(pool).await
-    }
-    /// [`Self::upsert`] on any [`#root::sql::SqlExecutor`]. An
-    /// audited model refuses it: use [`Self::upsert`].
-    ///
-    /// # Errors
-    /// As [`Self::upsert`].
-    pub async fn upsert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
-        &mut self,
-        _executor: _E,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
-            Self,
-        >("`upsert_on` cannot audit; use the `&Pool` method")?;
-        self.__rustango_upsert_exec(_executor).await
-    }
     #[doc(hidden)]
     pub async fn __rustango_upsert_exec<
         '_c,
@@ -905,53 +629,47 @@ impl Event {
     ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         self.__rustango_delete_exec(pool).await
     }
-    /// Eloquent `Model::insertOrIgnore()` — same shape
-    /// as the auto-PK branch above. Returns `Ok(true)`
-    /// when inserted, `Ok(false)` when a conflict caused
-    /// the INSERT to silently skip.
+    /// Delete this row inside an open transaction; an audited model
+    /// writes its audit row there too.
+    ///
+    /// # Errors
+    /// As [`Self::delete`].
+    pub async fn delete_tx(
+        &self,
+        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _n = self.__rustango_delete_exec(&mut *tx).await?;
+        if _n > 0 {}
+        ::core::result::Result::Ok(_n)
+    }
+    /// Insert this row inside an open transaction; an audited model
+    /// writes its audit row there too.
     ///
     /// # Errors
     /// As [`Self::insert`].
-    pub async fn insert_or_ignore(
+    #[allow(unreachable_code)]
+    pub async fn insert_tx(
         &mut self,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
-        let __id_was_unset = matches!(& self.id, ::rustango::__rt::sql::Auto::Unset);
-        let mut _columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
-        let mut _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
-        if matches!(& self.id, ::rustango::__rt::sql::Auto::Unset) {
-            self.id = ::rustango::__rt::sql::Auto::Set(
-                ::rustango::__rt::uuid::Uuid::now_v7(),
-            );
+        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        self.__rustango_insert_exec(&mut *tx).await?;
+        ::core::result::Result::Ok(())
+    }
+    /// Save this row inside an open transaction; an audited model
+    /// writes its audit row there too.
+    ///
+    /// # Errors
+    /// As [`Self::save`].
+    pub async fn save_tx(
+        &mut self,
+        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _was_unset = matches!(self.id, ::rustango::__rt::sql::Auto::Unset);
+        let _n = self.__rustango_save_exec(&mut *tx).await?;
+        if _n > 0 {
+            if _was_unset {} else {}
         }
-        if let ::rustango::__rt::sql::Auto::Set(_v) = &self.id {
-            _columns.push("id");
-            _values
-                .push(
-                    ::core::convert::Into::<
-                        ::rustango::__rt::core::SqlValue,
-                    >::into(::core::clone::Clone::clone(_v)),
-                );
-        }
-        _columns.push("payload");
-        _values
-            .push(
-                ::core::convert::Into::<
-                    ::rustango::__rt::core::SqlValue,
-                >::into(::core::clone::Clone::clone(&self.payload)),
-            );
-        let _query = ::rustango::__rt::core::InsertQuery::new(
-            <Self as ::rustango::__rt::core::Model>::SCHEMA,
-            _columns,
-            _values,
-        );
-        let _result = ::rustango::__rt::sql::insert_or_ignore(&_query, pool).await;
-        if !matches!(_result, ::core::result::Result::Ok(true)) {
-            if __id_was_unset {
-                self.id = ::rustango::__rt::sql::Auto::Unset;
-            }
-        }
-        _result
+        ::core::result::Result::Ok(_n)
     }
     /// Save this row to its table against either backend.
     /// `INSERT` when the `Auto<T>` PK is `Unset`, else
@@ -993,33 +711,192 @@ impl Event {
             .await
             .map(::rustango::__rt::sql::__macro_internals::save_if_outcome)
     }
-    /// Save (UPDATE) only the listed Rust-side fields,
-    /// leaving every other column untouched. Issue #66.
-    ///
-    /// `fields` are Rust-side struct field names; the macro
-    /// resolves each to its SQL column. Unknown field
-    /// names return [`#root::core::QueryError::UnknownField`]
-    /// wrapped in `ExecError::Query`. An empty list is a
-    /// no-op (returns `Ok(())` and logs a `tracing::warn!`).
-    /// On an audited model the audit diff covers only these fields.
-    ///
-    /// Use this when:
-    /// * you only mutated a couple of fields on a wide row
-    ///   (avoid re-writing every column on every save), or
-    /// * two writers diverged after their initial read and
-    ///   you want to preserve the other writer's changes to
-    ///   columns you didn't touch.
-    ///
-    /// Auto-PK models with an unset PK, and a PK with no row,
-    /// return `RowNotFound` as [`Self::save`] does — `save_partial` is an
-    /// UPDATE-only path. Call [`Self::insert`]
-    /// (or [`Self::save`] which dispatches based on
-    /// PK state) for the INSERT case.
-    ///
-    /// # Errors
-    /// As [`Self::save`], plus `UnknownField` for
-    /// unknown field names.
-    pub async fn save_partial(
+    /// Hidden runtime accessor for the primary-key value as a
+    /// [`SqlValue`]. Used by reverse-relation helpers
+    /// (`<parent>::<child>_set`) emitted from sibling models'
+    /// FK fields. Not part of the public API.
+    #[doc(hidden)]
+    pub fn __rustango_pk_value(&self) -> ::rustango::__rt::core::SqlValue {
+        ::core::convert::Into::<
+            ::rustango::__rt::core::SqlValue,
+        >::into(::core::clone::Clone::clone(&self.id))
+    }
+    /// Decode a row's aliased target columns (produced by
+    /// `select_related`'s LEFT JOIN) into a fresh instance of
+    /// this model. Reads each column via
+    /// `format!("{prefix}__{col}")`, matching the alias the
+    /// SELECT writer emitted. Slice 9.0d.
+    #[doc(hidden)]
+    #[cfg(feature = "postgres")]
+    pub fn __rustango_from_aliased_row(
+        row: &::rustango::__rt::sql::sqlx::postgres::PgRow,
+        prefix: &str,
+    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::sqlx::Error> {
+        ::core::result::Result::Ok(Self {
+            id: ::rustango::__rt::sql::sqlx::Row::try_get(
+                row,
+                ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),
+            )?,
+            payload: ::rustango::__rt::sql::sqlx::Row::try_get(
+                row,
+                ::rustango::__rt::core::joins::joined_label(prefix, "payload").as_str(),
+            )?,
+        })
+    }
+    ///Typed column for the `id` field.
+    #[allow(non_upper_case_globals)]
+    pub const id: __rustango_cols_Event::id_col = __rustango_cols_Event::id_col;
+    ///Typed column for the `payload` field.
+    #[allow(non_upper_case_globals)]
+    pub const payload: __rustango_cols_Event::payload_col = __rustango_cols_Event::payload_col;
+}
+impl ::rustango::__rt::shortcuts::__Sealed for Event {}
+impl ::rustango::__rt::shortcuts::ModelShortcuts for Event {
+    async fn bulk_insert(
+        rows: &mut [Self],
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        Self::__rustango_bulk_insert_exec(rows, pool).await
+    }
+    async fn bulk_insert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        rows: &mut [Self],
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`bulk_insert_on` cannot audit; use the `&Pool` method")?;
+        Self::__rustango_bulk_insert_exec(rows, _executor).await
+    }
+    async fn bulk_upsert(
+        rows: &[Self],
+        target: &[&'static str],
+        update_cols: &[&'static str],
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        if rows.is_empty() {
+            return ::core::result::Result::Ok(());
+        }
+        let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
+        ::rustango::__rt::sql::bulk_insert_pool(&_query, pool).await
+    }
+    async fn bulk_upsert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        rows: &[Self],
+        target: &[&'static str],
+        update_cols: &[&'static str],
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`bulk_upsert_on` cannot audit; use the `&Pool` method")?;
+        if rows.is_empty() {
+            return ::core::result::Result::Ok(());
+        }
+        let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
+        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
+            .await
+            .map(drop)
+    }
+    async fn bulk_insert_or_ignore(
+        rows: &[Self],
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        if rows.is_empty() {
+            return ::core::result::Result::Ok(());
+        }
+        let _query = Self::__rustango_bulk_ignore_query(rows)?;
+        ::rustango::__rt::sql::bulk_insert_pool(&_query, pool).await
+    }
+    async fn bulk_insert_or_ignore_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        rows: &[Self],
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`bulk_insert_or_ignore_on` cannot audit; use the `&Pool` method")?;
+        if rows.is_empty() {
+            return ::core::result::Result::Ok(());
+        }
+        let _query = Self::__rustango_bulk_ignore_query(rows)?;
+        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
+            .await
+            .map(drop)
+    }
+}
+impl ::rustango::__rt::shortcuts::PkShortcuts for Event {
+    async fn bulk_update(
+        objs: &[Self],
+        fields: &[&str],
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        if objs.is_empty() || fields.is_empty() {
+            return ::core::result::Result::Ok(0);
+        }
+        let _model_name = <Self as ::rustango::__rt::core::Model>::SCHEMA.name;
+        let mut _update_columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::with_capacity(
+            fields.len(),
+        );
+        for &_f in fields {
+            let _col: &'static str = match _f {
+                "id" => {
+                    return ::core::result::Result::Err(
+                        ::core::convert::Into::into(
+                            ::rustango::__rt::core::QueryError::__bulk_update_primary_key(
+                                _model_name,
+                                ::std::string::ToString::to_string(_f),
+                            ),
+                        ),
+                    );
+                }
+                "payload" => "payload",
+                _ => {
+                    return ::core::result::Result::Err(
+                        ::core::convert::Into::into(
+                            ::rustango::__rt::core::QueryError::__unknown_field(
+                                _model_name,
+                                ::std::string::ToString::to_string(_f),
+                            ),
+                        ),
+                    );
+                }
+            };
+            #[allow(unreachable_code)] _update_columns.push(_col);
+        }
+        let mut _rows: ::std::vec::Vec<
+            ::std::vec::Vec<::rustango::__rt::core::SqlValue>,
+        > = ::std::vec::Vec::with_capacity(objs.len());
+        for _o in objs.iter() {
+            let mut _row_vals: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::with_capacity(
+                fields.len() + 1,
+            );
+            _row_vals
+                .push(
+                    ::core::convert::Into::<
+                        ::rustango::__rt::core::SqlValue,
+                    >::into(::core::clone::Clone::clone(&_o.id)),
+                );
+            for &_f in fields {
+                match _f {
+                    "payload" => {
+                        _row_vals
+                            .push(
+                                ::core::convert::Into::<
+                                    ::rustango::__rt::core::SqlValue,
+                                >::into(::core::clone::Clone::clone(&_o.payload)),
+                            )
+                    }
+                    _ => {}
+                }
+            }
+            _rows.push(_row_vals);
+        }
+        let _query = ::rustango::__rt::core::BulkUpdateQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            _update_columns,
+            _rows,
+        );
+        ::rustango::__rt::sql::bulk_update_pool(&_query, pool).await
+    }
+    async fn save_partial(
         &mut self,
         fields: &[&str],
         pool: &::rustango::__rt::sql::Pool,
@@ -1095,212 +972,7 @@ impl Event {
         let _saved = { ::rustango::__rt::sql::update_pool(&_query, pool).await };
         _saved.and_then(::rustango::__rt::sql::__macro_internals::row_saved)
     }
-    /// Typed-column counterpart of [`Self::save_partial`] —
-    /// issue #67. `fields` is a tuple of [`Column`]
-    /// constants whose `Model` matches `Self`; typos and
-    /// model mismatches surface at *compile time*
-    /// (`Author::name` inside a `Post::save_partial_typed`
-    /// call is a type error, no runtime check).
-    ///
-    /// ```ignore
-    /// post.save_partial_typed((Post::title, Post::slug), &pool).await?;
-    /// ```
-    ///
-    /// Lowers to [`Self::save_partial`] under the hood — the
-    /// tuple is reduced to a `&[&str]` slice of Rust-side
-    /// field names and forwarded.
-    ///
-    /// [`Column`]: #root::core::Column
-    ///
-    /// # Errors
-    /// As [`Self::save_partial`].
-    pub async fn save_partial_typed<L: ::rustango::__rt::core::TypedFieldList<Self>>(
-        &mut self,
-        fields: L,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        let _names = fields.rust_field_names();
-        let _refs: ::std::vec::Vec<&str> = _names.iter().copied().collect();
-        self.save_partial(&_refs, pool).await
-    }
-    /// Re-SELECT this row by its primary key and overwrite
-    /// every in-memory field with the freshly-fetched value.
-    /// Issue #825.
-    ///
-    /// Use this when the row may have been modified by another
-    /// process / connection / job since you read it — e.g. after
-    /// a queued task callback, or to re-sync stale UI state
-    /// before re-saving.
-    ///
-    /// Errors when the primary key no longer matches any row (e.g.
-    /// the row was deleted concurrently).
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`]; also a not-found error
-    /// ([`ExecError::is_not_found`]) when the PK no longer exists.
-    ///
-    /// [`ExecError::is_not_found`]: rustango::sql::ExecError::is_not_found
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn refresh_from_db(
-        &mut self,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        match self.fresh(pool).await? {
-            ::core::option::Option::Some(_fresh) => {
-                *self = _fresh;
-                ::core::result::Result::Ok(())
-            }
-            ::core::option::Option::None => {
-                ::core::result::Result::Err(
-                    ::rustango::__rt::sql::ExecError::Driver(
-                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
-                    ),
-                )
-            }
-        }
-    }
-    /// Atomically increment the integer column `col` by
-    /// `by` for this row. Equivalent to
-    /// `UPDATE <table> SET <col> = <col> + $1 WHERE <pk> = $2`.
-    ///
-    /// **Doesn't mutate `self`** — the in-memory copy is now
-    /// stale; call [`Self::refresh_from_db`] /
-    /// [`Self::fresh`] to re-sync. Returns the rows-
-    /// affected count (0 when the PK doesn't match any row,
-    /// 1 on success).
-    ///
-    /// `col` is the Rust field name as a string; unknown
-    /// fields surface as `UnknownField` at runtime. Negative
-    /// `by` values atomically decrement (see also
-    /// [`Self::decrement`]).
-    ///
-    /// # Errors
-    /// As [`UpdaterPool::execute`].
-    ///
-    /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
-    pub async fn increment(
-        &self,
-        col: &str,
-        by: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        Self::__increment_one(self, col, by, pool).await
-    }
-    /// Sibling of [`Self::increment`] — atomically
-    /// decrement this row's `col` by `by`. Eloquent
-    /// `$model->decrement($col, $by)` parity. Equivalent to
-    /// `self.increment(col, -by, &pool)`; the separate name
-    /// keeps call sites readable.
-    ///
-    /// # Errors
-    /// As [`Self::increment`].
-    pub async fn decrement(
-        &self,
-        col: &str,
-        by: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        Self::__increment_one(self, col, -by, pool).await
-    }
-    /// Bulk-increment: add `by` to `col` on every row of the
-    /// table. Eloquent `Model::query()->increment($col, $by)`
-    /// parity. Use for counters, score adjustments, view
-    /// rollups.
-    ///
-    /// # Errors
-    /// As [`UpdaterPool::execute`].
-    ///
-    /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
-    pub async fn increment_each(
-        col: &str,
-        by: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        Self::__increment_all(col, by, pool).await
-    }
-    /// Sibling of [`Self::increment_each`] — bulk-decrement.
-    ///
-    /// # Errors
-    /// As [`Self::increment_each`].
-    pub async fn decrement_each(
-        col: &str,
-        by: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        Self::__increment_all(col, -by, pool).await
-    }
-    /// Internal: forward to
-    /// [`#root::sql::model_shortcuts::increment_one_pool`].
-    /// One-line wrapper kept as a per-Model method so the
-    /// macro's emitted `increment` / `decrement` instance
-    /// calls don't have to thread `Self` through manually.
-    #[doc(hidden)]
-    pub async fn __increment_one(
-        this: &Self,
-        col: &str,
-        by: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        let _pk_val: ::rustango::__rt::core::SqlValue = ::core::convert::Into::into(
-            ::core::clone::Clone::clone(&this.id),
-        );
-        ::rustango::__rt::sql::model_shortcuts::increment_one_pool::<
-            Self,
-        >(::core::stringify!(id), _pk_val, col, by, pool)
-            .await
-    }
-    /// Internal: run
-    /// [`#root::sql::model_shortcuts::increment_all_query`].
-    #[doc(hidden)]
-    pub async fn __increment_all(
-        col: &str,
-        by: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        let _query = ::rustango::__rt::sql::model_shortcuts::increment_all_query::<
-            Self,
-        >(col, by)?;
-        ::rustango::__rt::sql::update_pool(&_query, pool).await
-    }
-    /// Internal: forward to
-    /// [`#root::sql::model_shortcuts::resolve_col`].
-    #[doc(hidden)]
-    pub fn __resolve_col(
-        col: &str,
-    ) -> ::core::result::Result<&'static str, ::rustango::__rt::sql::ExecError> {
-        ::rustango::__rt::sql::model_shortcuts::resolve_col::<Self>(col)
-    }
-    /// Internal: forward to
-    /// [`#root::sql::model_shortcuts::add_signed_expr`].
-    #[doc(hidden)]
-    #[must_use]
-    pub fn __add_signed_expr(
-        col_static: &'static str,
-        signed_by: i64,
-    ) -> ::rustango::__rt::core::Expr {
-        ::rustango::__rt::sql::model_shortcuts::add_signed_expr(col_static, signed_by)
-    }
-    /// Re-SELECT this row by its primary key and return a
-    /// **new** instance with the freshly-fetched fields.
-    /// Eloquent `Model::fresh()` parity — non-mutating
-    /// counterpart of [`Self::refresh_from_db`].
-    ///
-    /// Returns `Ok(None)` when the row was deleted
-    /// concurrently — vs [`Self::refresh_from_db`]
-    /// which surfaces that as `RowNotFound` because
-    /// in-place mutation has nothing to write to.
-    ///
-    /// Useful when you want to compare the in-memory
-    /// instance against the persisted state (audit-style
-    /// diffs, conflict detection) without mutating the
-    /// reference you already hold.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn fresh(
+    async fn fresh(
         &self,
         pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<
@@ -1321,303 +993,107 @@ impl Event {
             .await?;
         ::core::result::Result::Ok(_rows.into_iter().next())
     }
-    /// Eloquent-style `replicate()` — return a clone of this
-    /// row with the primary key reset to [`Auto::Unset`] so
-    /// the copy is ready for `insert_pool` / `save_pool` to
-    /// allocate a fresh autoincrement value. Every other
-    /// field is `Clone`d verbatim. Issue #825.
-    ///
-    /// `auto_now_add` / `auto_now` timestamp fields are
-    /// **not** reset (Eloquent's `replicate` doesn't reset
-    /// them either) — pass them through the normal insert
-    /// path if you want fresh values, or assign them
-    /// explicitly after the call.
-    #[must_use]
-    pub fn replicate(&self) -> Self {
+    fn replicate(&self) -> Self {
         Self {
             id: ::rustango::__rt::sql::Auto::Unset,
             payload: ::core::clone::Clone::clone(&self.payload),
         }
     }
-    /// First row of this model. Eloquent `Model::first()`.
-    /// Skipped on models that already declare a field named
-    /// `first`. Drop into `QuerySet::<Self>::default().first(&pool)`.
-    ///
-    /// # Errors
-    /// As `QuerySet::first`.
-    pub async fn first(
+    async fn increment(
+        &self,
+        col: &str,
+        by: i64,
         pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        ::rustango::__rt::query::QuerySet::<Self>::default().first(pool).await
-    }
-    /// Last row of this model by primary-key DESC.
-    /// Eloquent `Model::query()->latest('id')->first()`
-    /// parity — fetches the highest-PK row without
-    /// requiring the caller to spell the PK column.
-    /// Returns `None` on an empty table.
-    ///
-    /// Equivalent to `QuerySet::<Self>::default().last(&pool)`.
-    /// Skipped on models that already declare a field
-    /// named `last`.
-    ///
-    /// # Errors
-    /// As `QuerySet::last`.
-    pub async fn last(
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        ::rustango::__rt::query::QuerySet::<Self>::default().last(pool).await
-    }
-    /// Throwing counterpart of [`Self::first`] —
-    /// errors when the table is empty.
-    /// Eloquent `Model::firstOrFail()` parity.
-    ///
-    /// # Errors
-    /// As [`Self::first`]; additionally a not-found error
-    /// ([`ExecError::is_not_found`]) on empty tables.
-    ///
-    /// [`ExecError::is_not_found`]: rustango::sql::ExecError::is_not_found
-    pub async fn first_or_fail(
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError> {
-        match ::rustango::__rt::query::QuerySet::<Self>::default().first(pool).await? {
-            ::core::option::Option::Some(_row) => ::core::result::Result::Ok(_row),
-            ::core::option::Option::None => {
-                ::core::result::Result::Err(
-                    ::rustango::__rt::sql::ExecError::Driver(
-                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
-                    ),
-                )
-            }
-        }
-    }
-    /// Single-column projection — `SELECT <col> FROM
-    /// <table>`. Returns `Vec<U>` where each element is the
-    /// decoded value of the column. Eloquent
-    /// `Model::pluck($column)` parity.
-    ///
-    /// Thin wrapper over `QuerySet::<Self>::default()
-    /// .values_list_flat(col).fetch::<U>(pool)`. `U` is a
-    /// `FlatScalar`; use `Option<_>` for a nullable column.
-    ///
-    /// # Errors
-    /// As `ValuesFlatQuerySet::fetch`.
-    pub async fn pluck<U>(
-        col: &'static str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<U>, ::rustango::__rt::sql::ExecError>
-    where
-        U: ::rustango::__rt::sql::FlatScalar,
-    {
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .values_list_flat(col)
-            .fetch::<U>(pool)
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _pk_val: ::rustango::__rt::core::SqlValue = ::core::convert::Into::into(
+            ::core::clone::Clone::clone(&self.id),
+        );
+        ::rustango::__rt::sql::model_shortcuts::increment_one_pool::<
+            Self,
+        >(::core::stringify!(id), _pk_val, col, by, pool)
             .await
     }
-    /// Eloquent `Model::chunk($n, fn ($chunk) { ... })` —
-    /// stream every row of this model in batches of `n`,
-    /// invoking the callback once per batch. Stable PK-ASC
-    /// ordering so the LIMIT/OFFSET pagination is
-    /// deterministic across drivers.
-    ///
-    /// The callback is async — it can do further DB work
-    /// (writes, related-row lookups, queue dispatch) per
-    /// batch. Return `Err(...)` from the callback to abort
-    /// the iteration early; the error bubbles up.
-    ///
-    /// **When to use**: bulk processing flows that can't
-    /// fit the whole table in memory — sending newsletters,
-    /// running data migrations, computing summary
-    /// statistics. For small / known-bounded tables, plain
-    /// `Self::all(&pool)` is simpler.
-    ///
-    /// **Caveat**: ascending OFFSET pagination is O(N²) on
-    /// large tables. For multi-million-row scans prefer
-    /// keyset-by-PK (the standard "WHERE id > last_seen"
-    /// shape) over `chunk(...)`.
-    ///
-    /// Skipped on models without a primary key — chunking
-    /// needs a stable order to avoid skipping / repeating
-    /// rows across batches.
-    pub async fn chunk<F, Fut>(
-        n: i64,
+    async fn increment_each(
+        col: &str,
+        by: i64,
         pool: &::rustango::__rt::sql::Pool,
-        mut cb: F,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError>
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::sql::model_shortcuts::increment_all_query::<
+            Self,
+        >(col, by)?;
+        ::rustango::__rt::sql::update_pool(&_query, pool).await
+    }
+    async fn find_or_insert<F>(
+        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+        fallback: F,
+    ) -> ::core::result::Result<(Self, bool), ::rustango::__rt::sql::ExecError>
     where
-        F: ::core::ops::FnMut(::std::vec::Vec<Self>) -> Fut,
-        Fut: ::core::future::Future<
-            Output = ::core::result::Result<(), ::rustango::__rt::sql::ExecError>,
-        >,
+        F: ::core::ops::FnOnce() -> Self,
     {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let pk_col = match <Self as ::rustango::__rt::core::Model>::SCHEMA.primary_key()
+        if let ::core::option::Option::Some(_row) = <Self as ::rustango::__rt::shortcuts::PkShortcuts>::find(
+                pk,
+                pool,
+            )
+            .await?
         {
-            ::core::option::Option::Some(f) => f.name,
-            ::core::option::Option::None => {
-                return ::core::result::Result::Ok(());
-            }
-        };
-        let mut offset: i64 = 0;
-        loop {
-            let rows: ::std::vec::Vec<Self> = ::rustango::__rt::query::QuerySet::<
-                Self,
-            >::default()
-                .order_by(&[(pk_col, false)])
-                .limit(n)
-                .offset(offset)
-                .fetch(pool)
-                .await?;
-            if rows.is_empty() {
-                return ::core::result::Result::Ok(());
-            }
-            let len = rows.len() as i64;
-            cb(rows).await?;
-            if len < n {
-                return ::core::result::Result::Ok(());
-            }
-            offset += n;
+            return ::core::result::Result::Ok((_row, true));
+        }
+        let mut _new = fallback();
+        Self::save(&mut _new, pool).await?;
+        ::core::result::Result::Ok((_new, false))
+    }
+    fn update_where(
+        where_col: &str,
+        where_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        set_col: &str,
+        set_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> impl ::core::future::Future<
+        Output = ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>,
+    > + ::core::marker::Send {
+        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(where_col, where_val)
+            .update()
+            .set(set_col, set_val)
+            .compile();
+        async move {
+            let _query = _query?;
+            ::rustango::__rt::sql::update_pool(&_query, pool).await
         }
     }
-    /// Eloquent `Model::chunkById($n, fn (...))` — same
-    /// per-batch callback shape as [`Self::chunk`], but uses
-    /// **keyset pagination** (`WHERE pk > last_seen LIMIT n`)
-    /// instead of OFFSET. O(N) total scan vs OFFSET's O(N²)
-    /// — the right choice for multi-million-row sweeps.
-    ///
-    /// The keyset compares the primary key in its own type,
-    /// so any orderable PK works (`i32`, `i64`, UUID, string).
-    ///
-    /// Callback errors abort iteration; the error bubbles up
-    /// unchanged. Empty table → callback invoked zero times.
-    pub async fn chunk_by_id<F, Fut>(
-        n: i64,
+    fn delete_where(
+        where_col: &str,
+        where_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
         pool: &::rustango::__rt::sql::Pool,
-        mut cb: F,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError>
-    where
-        F: ::core::ops::FnMut(::std::vec::Vec<Self>) -> Fut,
-        Fut: ::core::future::Future<
-            Output = ::core::result::Result<(), ::rustango::__rt::sql::ExecError>,
-        >,
-    {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let pk_col = match <Self as ::rustango::__rt::core::Model>::SCHEMA.primary_key()
-        {
-            ::core::option::Option::Some(f) => f.name,
-            ::core::option::Option::None => {
-                return ::core::result::Result::Ok(());
-            }
-        };
-        let key = ::std::format!("{}__gt", pk_col);
-        let mut last_seen: ::core::option::Option<::rustango::__rt::core::SqlValue> = ::core::option::Option::None;
-        loop {
-            let mut qs = ::rustango::__rt::query::QuerySet::<Self>::default();
-            if let ::core::option::Option::Some(v) = last_seen.take() {
-                qs = qs.filter(key.as_str(), v);
-            }
-            let rows: ::std::vec::Vec<Self> = qs
-                .order_by(&[(pk_col, false)])
-                .limit(n)
-                .fetch(pool)
-                .await?;
-            let len = rows.len() as i64;
-            let ::core::option::Option::Some(max_pk) = rows
-                .last()
-                .map(|r| r.__rustango_pk_value()) else {
-                return ::core::result::Result::Ok(());
-            };
-            cb(rows).await?;
-            if len < n {
-                return ::core::result::Result::Ok(());
-            }
-            last_seen = ::core::option::Option::Some(max_pk);
+    ) -> impl ::core::future::Future<
+        Output = ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>,
+    > + ::core::marker::Send {
+        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter_op(where_col, ::rustango::__rt::core::Op::Eq, where_val)
+            .compile_delete();
+        async move {
+            let _query = _query?;
+            ::rustango::__rt::sql::delete_pool(&_query, pool).await
         }
     }
-    /// Eloquent `Model::each(fn ($row) { ... }, $n)` —
-    /// per-row callback companion to [`Self::chunk`].
-    /// Streams every row in keyset-paginated batches of
-    /// `batch` size, calling `cb` once per row.
-    ///
-    /// Inherits the keyset-paginated scan of
-    /// [`Self::chunk_by_id`] (O(N) total).
-    ///
-    /// ```ignore
-    /// Post::each(500, &pool, |p| async move {
-    ///     reindex(p).await?;
-    ///     Ok(())
-    /// }).await?;
-    /// ```
-    ///
-    /// Return `Err(...)` from the callback to abort
-    /// iteration; the error bubbles up unchanged.
-    pub async fn each<F, Fut>(
-        batch: i64,
+    fn update_all(
+        set_col: &str,
+        set_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
         pool: &::rustango::__rt::sql::Pool,
-        mut cb: F,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError>
-    where
-        F: ::core::ops::FnMut(Self) -> Fut,
-        Fut: ::core::future::Future<
-            Output = ::core::result::Result<(), ::rustango::__rt::sql::ExecError>,
-        >,
-    {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let pk_col = match <Self as ::rustango::__rt::core::Model>::SCHEMA.primary_key()
-        {
-            ::core::option::Option::Some(f) => f.name,
-            ::core::option::Option::None => {
-                return ::core::result::Result::Ok(());
-            }
-        };
-        let key = ::std::format!("{}__gt", pk_col);
-        let mut last_seen: ::core::option::Option<::rustango::__rt::core::SqlValue> = ::core::option::Option::None;
-        loop {
-            let mut qs = ::rustango::__rt::query::QuerySet::<Self>::default();
-            if let ::core::option::Option::Some(v) = last_seen.take() {
-                qs = qs.filter(key.as_str(), v);
-            }
-            let rows: ::std::vec::Vec<Self> = qs
-                .order_by(&[(pk_col, false)])
-                .limit(batch)
-                .fetch(pool)
-                .await?;
-            let len = rows.len() as i64;
-            let ::core::option::Option::Some(max_pk) = rows
-                .last()
-                .map(|r| r.__rustango_pk_value()) else {
-                return ::core::result::Result::Ok(());
-            };
-            for row in rows {
-                cb(row).await?;
-            }
-            if len < batch {
-                return ::core::result::Result::Ok(());
-            }
-            last_seen = ::core::option::Option::Some(max_pk);
+    ) -> impl ::core::future::Future<
+        Output = ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>,
+    > + ::core::marker::Send {
+        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
+            .update()
+            .set(set_col, set_val)
+            .compile();
+        async move {
+            let _query = _query?;
+            ::rustango::__rt::sql::update_pool(&_query, pool).await
         }
     }
-    /// Delete every row of this model with one `DELETE FROM
-    /// <table>` on every backend; returns the rows deleted. Each
-    /// FK's `ON DELETE` applies, so a `RESTRICT` / `NO ACTION`
-    /// row still pointing here refuses it; see
-    /// [`truncate_cascade`](Self::truncate_cascade).
-    ///
-    /// **Use only in tests / fixture-reset flows.** No per-row
-    /// `pre_delete` / `post_delete` signals fire. An audited model
-    /// gets one bulk audit entry, not one per row. Global scopes
-    /// do not apply: every row goes, generic M2M links too.
-    ///
-    /// # Errors
-    /// As [`truncate`].
-    ///
-    /// [`truncate`]: rustango::sql::truncate
-    pub async fn truncate(
+    async fn truncate(
         pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
         ::rustango::__rt::sql::truncate(
@@ -1626,15 +1102,7 @@ impl Event {
             )
             .await
     }
-    /// [`truncate`](Self::truncate), also emptying every table
-    /// that references this one, transitively and whatever its
-    /// `ON DELETE`. The same on every backend.
-    ///
-    /// # Errors
-    /// As [`truncate_cascade`].
-    ///
-    /// [`truncate_cascade`]: rustango::sql::truncate_cascade
-    pub async fn truncate_cascade(
+    async fn truncate_cascade(
         pool: &::rustango::__rt::sql::Pool,
     ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
         ::rustango::__rt::sql::truncate_cascade(
@@ -1643,24 +1111,12 @@ impl Event {
             )
             .await
     }
-    /// Bulk-delete every row whose primary key is in
-    /// `pks` — `DELETE FROM <table> WHERE <pk> IN (...)`.
-    /// Returns the affected row count.
-    ///
-    /// Eloquent `Model::destroy([1, 2, 3])` parity.
-    /// Empty `pks` is a no-op (returns 0). All or none: past
-    /// the bind cap the batches share one transaction.
-    ///
-    /// Accepts any iterable whose elements are
-    /// `Into<SqlValue>` — `Vec<i64>`, `&[i64]`,
-    /// `[i64; N]`, etc.
-    ///
-    /// # Errors
-    /// As `delete_pool`.
-    pub async fn destroy<V>(
+    fn destroy<V>(
         pks: impl ::core::iter::IntoIterator<Item = V>,
         pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>
+    ) -> impl ::core::future::Future<
+        Output = ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>,
+    > + ::core::marker::Send
     where
         V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
     {
@@ -1668,1616 +1124,98 @@ impl Event {
             .into_iter()
             .map(::core::convert::Into::into)
             .collect();
-        if _values.is_empty() {
-            return ::core::result::Result::Ok(0);
-        }
-        let _pk = <Self as ::rustango::__rt::core::Model>::SCHEMA
-            .primary_key()
-            .ok_or_else(|| {
-                ::rustango::__rt::sql::ExecError::Sql(
-                    ::rustango::__rt::sql::SqlError::MissingPrimaryKey,
-                )
-            })?;
-        let mut _queries = ::std::vec::Vec::new();
-        for _keys in ::rustango::__rt::sql::__rustango_in_batches::<
-            Self,
-        >(_values, pool)? {
-            _queries
-                .push(
-                    ::rustango::__rt::query::QuerySet::<Self>::default()
-                        .filter_op(
-                            _pk.name,
-                            ::rustango::__rt::core::Op::In,
-                            ::rustango::__rt::core::SqlValue::List(_keys),
-                        )
-                        .compile_delete()?,
-                );
-        }
-        ::rustango::__rt::sql::__rustango_delete_all_or_none(_queries, pool).await
-    }
-    /// Fetch every row where `<col> = <val>`. Eloquent
-    /// `Model::where($col, $val)->get()` parity.
-    ///
-    /// Thin wrapper over `QuerySet::<Self>::default()
-    /// .filter(col, val).fetch(pool)`. For one row,
-    /// use [`Self::first_where`]; for a chain that
-    /// needs further `.filter()` / `.order_by()` /
-    /// `.limit()`, drop down to `Self::query().filter(...)`
-    /// directly.
-    ///
-    /// `val` accepts any value `Into<SqlValue>` so plain
-    /// strings, ints, UUIDs, etc. all work.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_(
-        col: &str,
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(col, val)
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> IN (vals)`. Eloquent
-    /// `Model::whereIn($col, $vals)->get()` parity. Empty
-    /// `vals` returns no rows (matches SQL's empty-IN
-    /// semantics).
-    ///
-    /// `vals` accepts any iterable whose items are
-    /// `Into<SqlValue>` — `Vec<i64>`, `&[&str]`, `[Uuid; N]`,
-    /// etc.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_in<V>(
-        col: &str,
-        vals: impl ::core::iter::IntoIterator<Item = V>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::__rt::sql::ExecError>
-    where
-        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-    {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = vals
-            .into_iter()
-            .map(::core::convert::Into::into)
-            .collect();
-        if _values.is_empty() {
-            return ::core::result::Result::Ok(::std::vec::Vec::new());
-        }
-        let _key = ::std::format!("{}__in", col);
-        let _batches = ::rustango::__rt::sql::__rustango_in_batches::<
-            Self,
-        >(_values, pool)?;
-        let _split = _batches.len() > 1;
-        let mut _rows = ::std::vec::Vec::new();
-        for _keys in _batches {
-            _rows
-                .extend(
-                    ::rustango::__rt::query::QuerySet::<Self>::default()
-                        .filter(&_key, ::rustango::__rt::core::SqlValue::List(_keys))
-                        .fetch(pool)
-                        .await?,
-                );
-        }
-        if _split {
-            _rows = ::rustango::__rt::sql::__rustango_dedupe_by_pk(_rows);
-        }
-        ::core::result::Result::Ok(_rows)
-    }
-    /// Fetch every row where `<col> NOT IN (vals)`. Eloquent
-    /// `Model::whereNotIn($col, $vals)->get()` parity. Empty
-    /// `vals` returns every row (matches SQL's empty-NOT-IN
-    /// semantics — vacuously true for every row).
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`]; `ExecError::InListUnsplittable`
-    /// when `vals` pass the backend's bind cap.
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_not_in<V>(
-        col: &str,
-        vals: impl ::core::iter::IntoIterator<Item = V>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::__rt::sql::ExecError>
-    where
-        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-    {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = vals
-            .into_iter()
-            .map(::core::convert::Into::into)
-            .collect();
-        if _values.is_empty() {
-            return ::rustango::__rt::query::QuerySet::<Self>::default()
-                .fetch(pool)
-                .await;
-        }
-        let _key = ::std::format!("{}__not_in", col);
-        let _values = ::rustango::__rt::sql::__rustango_one_in_list::<
-            Self,
-        >(_values, pool)?;
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::List(_values))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> IS NULL`. Eloquent
-    /// `Model::whereNull($col)->get()` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_null(
-        col: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__isnull", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::Bool(true))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> IS NOT NULL`. Eloquent
-    /// `Model::whereNotNull($col)->get()` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_not_null(
-        col: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__isnull", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::Bool(false))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch up to `n` rows in random order. Eloquent
-    /// `Model::inRandomOrder()->limit($n)->get()` /
-    /// `Model::query()->inRandomOrder()->get()->take($n)`
-    /// parity. **Performance caveat**: random ordering
-    /// forces a full table scan + per-row random key sort;
-    /// the optimizer cannot use an index. Prefer a
-    /// `pk >= rand_offset LIMIT N` walk for huge tables.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn random_n(
-        n: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .order_random()
-            .limit(n)
-            .fetch(pool)
-            .await
-    }
-    /// Fetch one row in random order. Eloquent
-    /// `Model::inRandomOrder()->first()` parity. Same
-    /// performance caveat as [`Self::random_n`].
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn random(
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        ::core::result::Result::Ok(Self::random_n(1, pool).await?.into_iter().next())
-    }
-    /// Fetch every row ordered ASC by `field`. Eloquent
-    /// `Model::oldest($field)->get()` parity — the multi-row
-    /// counterpart of [`Self::earliest`].
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn oldest(
-        field: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .order_by(&[(field, false)])
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row ordered DESC by `field`. Eloquent
-    /// `Model::latest($field)->get()` parity — the multi-row
-    /// counterpart of [`Self::latest`].
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn newest(
-        field: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .order_by(&[(field, true)])
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `EXTRACT(YEAR FROM <col>) = year`.
-    /// Eloquent `Model::whereYear($col, $year)->get()` parity.
-    /// Routes through the existing `__year` lookup suffix
-    /// (issue #829).
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_year(
-        col: &str,
-        year: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__year", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(year))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `EXTRACT(MONTH FROM <col>) = month`.
-    /// Eloquent `Model::whereMonth($col, $m)->get()` parity.
-    /// `month` is 1–12.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_month(
-        col: &str,
-        month: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__month", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(month))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `EXTRACT(DAY FROM <col>) = day`.
-    /// Eloquent `Model::whereDay($col, $d)->get()` parity.
-    /// `day` is 1–31.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_day(
-        col: &str,
-        day: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__day", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(day))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `EXTRACT(HOUR FROM <col>) = hour`.
-    /// Eloquent `Model::whereHour($col, $h)->get()` parity.
-    /// `hour` is 0–23.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_hour(
-        col: &str,
-        hour: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__hour", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(hour))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `EXTRACT(MINUTE FROM <col>) = minute`.
-    /// Eloquent `Model::whereMinute($col, $m)->get()` parity.
-    /// `minute` is 0–59.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_minute(
-        col: &str,
-        minute: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__minute", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::I64(minute))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> LIKE <pattern>` —
-    /// caller-supplied pattern (must include `%` / `_`
-    /// wildcards manually). Eloquent `Model::whereLike`
-    /// parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_like(
-        col: &str,
-        pattern: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__like", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::String(pattern.into()))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> ILIKE <pattern>` —
-    /// case-insensitive LIKE (PG native, MySQL/SQLite
-    /// emulated via `LOWER(col) LIKE LOWER(pattern)`).
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_ilike(
-        col: &str,
-        pattern: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__ilike", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::String(pattern.into()))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col>` starts with `prefix`
-    /// (auto-appends `%`). Eloquent
-    /// `whereLike("col", "$prefix%")` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_starts_with(
-        col: &str,
-        prefix: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__startswith", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::String(prefix.into()))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col>` ends with `suffix`
-    /// (auto-prepends `%`). Eloquent
-    /// `whereLike("col", "%$suffix")` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_ends_with(
-        col: &str,
-        suffix: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__endswith", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::String(suffix.into()))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col>` contains `substr`
-    /// (auto-wraps with `%`).
-    /// Eloquent `whereLike("col", "%$substr%")` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_contains(
-        col: &str,
-        substr: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__contains", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::String(substr.into()))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> > val`. Eloquent
-    /// `Model::where($col, ">", $val)->get()` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_gt(
-        col: &str,
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__gt", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, val)
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> >= val`. Eloquent
-    /// `Model::where($col, ">=", $val)->get()` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_gte(
-        col: &str,
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__gte", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, val)
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> < val`. Eloquent
-    /// `Model::where($col, "<", $val)->get()` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_lt(
-        col: &str,
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__lt", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, val)
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> <= val`. Eloquent
-    /// `Model::where($col, "<=", $val)->get()` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_lte(
-        col: &str,
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__lte", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, val)
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> <> val`. Eloquent
-    /// `Model::where($col, "!=", $val)->get()` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_ne(
-        col: &str,
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__ne", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, val)
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row matching `<col> = val` for ANY of the
-    /// listed columns. Eloquent `Model::whereAny($cols, $val)`
-    /// parity. Empty `cols` returns no rows.
-    ///
-    /// Resolves each `&str` column to its SCHEMA-registered
-    /// `&'static str` once and builds a single OR-composed
-    /// `Q` expression (`col1 = ? OR col2 = ? OR …`).
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`]; `QueryError::UnknownField`
-    /// when any column is not declared on the model.
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_any(
-        cols: &[&str],
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        Self::__where_multi(cols, val, false, pool).await
-    }
-    /// Fetch every row matching `<col> = val` for ALL listed
-    /// columns. Eloquent `Model::whereAll($cols, $val)` parity.
-    /// Empty `cols` returns every row (vacuous AND).
-    ///
-    /// # Errors
-    /// As [`Self::where_any`].
-    pub async fn where_all(
-        cols: &[&str],
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        Self::__where_multi(cols, val, true, pool).await
-    }
-    /// Internal: build a Q expression composing `cols` via
-    /// AND (`all`) or OR (`!all`), then fetch. Backs
-    /// `where_any` / `where_all`.
-    #[doc(hidden)]
-    pub async fn __where_multi(
-        cols: &[&str],
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        all: bool,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        ::rustango::__rt::sql::model_shortcuts::where_multi_pool::<
-            Self,
-        >(cols, val, all, pool)
-            .await
-    }
-    /// Fetch up to `n` rows. Eloquent `Model::take($n)->get()`
-    /// parity. PK-ordered
-    /// is NOT guaranteed without an explicit `order_by` —
-    /// drop into `Self::query()` for that.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn take(
-        n: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        ::rustango::__rt::query::QuerySet::<Self>::default().limit(n).fetch(pool).await
-    }
-    /// Fetch the page-th window of `per_page` rows
-    /// (1-indexed). Eloquent
-    /// `Model::query()->forPage($page, $perPage)->get()`
-    /// parity. The DB scans an `OFFSET (page - 1) * per_page
-    /// LIMIT per_page`; for large offsets this is O(N) —
-    /// prefer keyset pagination via PK on hot paths.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn for_page(
-        page: i64,
-        per_page: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _offset = ::rustango::__rt::list_params::page_offset(page, per_page);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .limit(per_page)
-            .offset(_offset)
-            .fetch(pool)
-            .await
-    }
-    /// Eloquent `Model::paginate($per_page, $page)` — fetch
-    /// one page of rows AND the total row count in one
-    /// call. Returns `(rows, total)`. Two queries: a
-    /// LIMIT/OFFSET SELECT for the page + a `SELECT COUNT(*)`
-    /// for the total.
-    ///
-    /// Useful for paginated UIs that need both the visible
-    /// rows AND a "Page X of Y" / total-count widget. For
-    /// large tables prefer keyset pagination + cached count;
-    /// every call to `paginate` re-counts the full table.
-    ///
-    /// Same 1-indexed `page` convention as [`Self::for_page`].
-    ///
-    /// # Errors
-    /// As [`Self::for_page`] and [`Self::count`].
-    pub async fn paginate(
-        page: i64,
-        per_page: i64,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        (::std::vec::Vec<Self>, i64),
-        ::rustango::__rt::sql::ExecError,
-    > {
-        let total = {
-            use ::rustango::__rt::sql::CounterPool as _;
-            ::rustango::__rt::query::QuerySet::<Self>::default().count(pool).await?
-        };
-        let rows = Self::for_page(page, per_page, pool).await?;
-        ::core::result::Result::Ok((rows, total))
-    }
-    /// Bulk-update — set `set_col = set_val` on every row
-    /// matching `where_col = where_val`. Returns affected row
-    /// count. Eloquent
-    /// `Model::where($where_col, $where_val)->update([$set_col => $set_val])`
-    /// parity.
-    ///
-    /// For multi-column updates drop into the queryset
-    /// builder: `Self::query().filter(...).update().set(...).set(...).execute(&pool)`.
-    ///
-    /// # Errors
-    /// As [`UpdaterPool::execute`].
-    ///
-    /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
-    pub async fn update_where(
-        where_col: &str,
-        where_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        set_col: &str,
-        set_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(where_col, where_val)
-            .update()
-            .set(set_col, set_val)
-            .compile()?;
-        ::rustango::__rt::sql::update_pool(&_query, pool).await
-    }
-    /// Bulk-delete — remove every row matching
-    /// `where_col = where_val`. Returns affected row count.
-    /// Eloquent
-    /// `Model::where($where_col, $where_val)->delete()` parity.
-    ///
-    /// # Errors
-    /// As [`#root::sql::delete_pool`].
-    pub async fn delete_where(
-        where_col: &str,
-        where_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter_op(where_col, ::rustango::__rt::core::Op::Eq, where_val)
-            .compile_delete()?;
-        ::rustango::__rt::sql::delete_pool(&_query, pool).await
-    }
-    /// Bulk-update — set `set_col = set_val` on EVERY row of
-    /// this model's table. **No WHERE clause** — use with
-    /// care. Eloquent `Model::query()->update([$col => $val])`
-    /// parity.
-    ///
-    /// Use for backfills, one-shot reset flows, etc. The
-    /// returned count is rows affected.
-    ///
-    /// # Errors
-    /// As [`UpdaterPool::execute`].
-    ///
-    /// [`UpdaterPool::execute`]: rustango::sql::UpdaterPool::execute
-    pub async fn update_all(
-        set_col: &str,
-        set_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
-            .update()
-            .set(set_col, set_val)
-            .compile()?;
-        ::rustango::__rt::sql::update_pool(&_query, pool).await
-    }
-    /// Fetch every row where `<col> NOT LIKE <pattern>`.
-    /// Eloquent `Model::whereNotLike` parity. Pattern is
-    /// passed verbatim — caller controls `%` / `_`.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_not_like(
-        col: &str,
-        pattern: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__not_like", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::String(pattern.into()))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> NOT ILIKE <pattern>` —
-    /// case-insensitive `NOT LIKE` (PG native, MySQL /
-    /// SQLite emulated via `LOWER(col) NOT LIKE LOWER(pattern)`).
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_not_ilike(
-        col: &str,
-        pattern: impl ::core::convert::Into<::std::string::String>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__not_ilike", col);
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, ::rustango::__rt::core::SqlValue::String(pattern.into()))
-            .fetch(pool)
-            .await
-    }
-    /// Fetch every row where `<col> NOT BETWEEN lo AND hi`.
-    /// Eloquent `Model::whereNotBetween($col, [$lo, $hi])`
-    /// parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_not_between(
-        col: &str,
-        lo: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        hi: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__not_between", col);
-        let _vals = ::rustango::__rt::core::SqlValue::List(
-            ::std::vec![
-                ::core::convert::Into::into(lo), ::core::convert::Into::into(hi),
-            ],
-        );
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, _vals)
-            .fetch(pool)
-            .await
-    }
-    /// Returns the SQL table name for this model. Eloquent
-    /// `$model->getTable()` parity.
-    #[must_use]
-    pub fn table_name() -> &'static str {
-        <Self as ::rustango::__rt::core::Model>::SCHEMA.table
-    }
-    /// Returns the SQL column name of this model's primary
-    /// key, or `None` when the model has no
-    /// `#[rustango(primary_key)]`. Eloquent
-    /// `$model->getKeyName()` parity.
-    #[must_use]
-    pub fn primary_key_column() -> ::core::option::Option<&'static str> {
-        <Self as ::rustango::__rt::core::Model>::SCHEMA.primary_key().map(|f| f.column)
-    }
-    /// Fetch every row where `<col> BETWEEN lo AND hi`
-    /// (inclusive on both ends — same as SQL). Eloquent
-    /// `Model::whereBetween($col, [$lo, $hi])->get()` parity.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn where_between(
-        col: &str,
-        lo: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        hi: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _key = ::std::format!("{}__between", col);
-        let _vals = ::rustango::__rt::core::SqlValue::List(
-            ::std::vec![
-                ::core::convert::Into::into(lo), ::core::convert::Into::into(hi),
-            ],
-        );
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(&_key, _vals)
-            .fetch(pool)
-            .await
-    }
-    /// Fetch the first row where `<col> = <val>`. Returns
-    /// `Ok(None)` when no row matches. Eloquent
-    /// `Model::firstWhere($col, $val)` parity.
-    ///
-    /// Thin wrapper over `QuerySet::<Self>::default()
-    /// .filter(col, val).first(pool)`. Use this when you
-    /// want one row identified by a non-PK column (e.g.
-    /// `User::first_where_pool("email", "x@y.com", &pool)`).
-    ///
-    /// `val` accepts any value `Into<SqlValue>` so plain
-    /// strings, ints, UUIDs, etc. all work.
-    ///
-    /// # Errors
-    /// As `QuerySet::first`.
-    pub async fn first_where(
-        col: &str,
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .filter(col, val)
-            .first(pool)
-            .await
-    }
-    /// Pluck a single scalar from the first row.
-    /// Eloquent `Model::query()->value($col)` parity.
-    ///
-    /// Skipped on models that already declare a field named
-    /// `value`. Drop into
-    /// `QuerySet::<Self>::default().values_list_flat(col).first::<U>(&pool)` instead.
-    ///
-    /// # Errors
-    /// As `ValuesFlatQuerySet::first`.
-    pub async fn value<U>(
-        col: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<U>,
-        ::rustango::__rt::sql::ExecError,
-    >
-    where
-        U: ::rustango::__rt::sql::FlatScalar,
-    {
-        let _col_static: &'static str = Self::__resolve_col(col)?;
-        ::rustango::__rt::query::QuerySet::<Self>::default()
-            .values_list_flat(_col_static)
-            .first::<U>(pool)
-            .await
-    }
-    /// Fetch the row with the largest non-NULL `field` value.
-    /// Returns `Ok(None)` when the table is empty or every
-    /// `field` is NULL. Thin wrapper over
-    /// `QuerySet::<Self>::default().latest(field, pool)`.
-    ///
-    /// **Field name** is the Rust field ident as a string
-    /// (not the SQL column). It is a runtime `&str`, so an
-    /// unknown one compiles and surfaces as
-    /// `ExecError::Query(QueryError::UnknownField)` when the
-    /// query runs.
-    ///
-    /// # Errors
-    /// As `QuerySet::latest`.
-    pub async fn latest(
-        field: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        ::rustango::__rt::query::QuerySet::<Self>::default().latest(field, pool).await
-    }
-    /// Sibling of [`Self::latest`]: fetches the row with the
-    /// smallest non-NULL `field` value.
-    ///
-    /// # Errors
-    /// As [`Self::latest`].
-    pub async fn earliest(
-        field: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        ::rustango::__rt::query::QuerySet::<Self>::default().earliest(field, pool).await
-    }
-    /// Count rows of this model — `SELECT COUNT(*) FROM
-    /// <table>`. Eloquent `Model::count()` parity.
-    ///
-    /// Skipped on models that already declare a field named
-    /// `count`. Drop into `QuerySet::<Self>::default().count(&pool)`
-    /// in that case.
-    ///
-    /// # Errors
-    /// As [`CounterPool::count`].
-    ///
-    /// [`CounterPool::count`]: rustango::sql::CounterPool::count
-    pub async fn count(
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<i64, ::rustango::__rt::sql::ExecError> {
-        use ::rustango::__rt::sql::CounterPool as _;
-        ::rustango::__rt::query::QuerySet::<Self>::default().count(pool).await
-    }
-    /// `true` when the table contains at least one row.
-    /// Eloquent `Model::query()->exists()` parity. Thin wrapper
-    /// over `QuerySet::<Self>::default().exists(pool)`.
-    ///
-    /// # Errors
-    /// As [`ExistsPool::exists`].
-    ///
-    /// [`ExistsPool::exists`]: rustango::sql::ExistsPool::exists
-    pub async fn exists(
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
-        use ::rustango::__rt::sql::ExistsPool as _;
-        ::rustango::__rt::query::QuerySet::<Self>::default().exists(pool).await
-    }
-    /// Inverse of [`Self::exists`] — returns `true` when
-    /// the table has zero rows. Eloquent
-    /// `Model::doesntExist()` parity.
-    ///
-    /// # Errors
-    /// As [`Self::exists`].
-    pub async fn doesnt_exist(
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
-        Self::exists(pool).await.map(|e| !e)
-    }
-    /// Eloquent `Model::query()->whereKey($pk)->exists()` —
-    /// `true` when a row with primary key `pk` exists in
-    /// the table. Sugar over
-    /// `QuerySet::<Self>::default().contains_pk(pool, pk)`.
-    ///
-    /// Differs from [`Self::exists`] (which checks "any row
-    /// in the table") by checking a specific PK existence.
-    /// Cheaper than `Self::find(pk, &pool).await?.is_some()`
-    /// because the row is never materialized — the SQL is
-    /// `SELECT COUNT(*) > 0 FROM <table> WHERE pk = ?`.
-    ///
-    /// # Errors
-    /// As [`#root::sql::ExistsPool::contains_pk`].
-    pub async fn contains_pk(
-        pk: impl ::core::convert::Into<
-            ::rustango::__rt::core::SqlValue,
-        > + ::core::marker::Send,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
-        use ::rustango::__rt::sql::ExistsPool as _;
-        ::rustango::__rt::query::QuerySet::<Self>::default().contains_pk(pool, pk).await
-    }
-    /// `SUM(col)` over every row. Eloquent `Model::sum($col)`.
-    /// Skipped on models that already declare a field named
-    /// `sum`.
-    ///
-    /// # Errors
-    /// As [`#root::sql::fetch_aggregate_pool`].
-    pub async fn sum<U>(
-        col: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<U>,
-        ::rustango::__rt::sql::ExecError,
-    >
-    where
-        ::core::option::Option<U>: ::rustango::__rt::sql::FlatScalar,
-    {
-        ::rustango::__rt::query::QuerySet::<Self>::default().sum::<U>(col, pool).await
-    }
-    /// `AVG(col)`. Eloquent `Model::avg($col)`. Skipped on
-    /// models that already declare a field named `avg`.
-    ///
-    /// # Errors
-    /// As [`#root::sql::fetch_aggregate_pool`].
-    pub async fn avg<U>(
-        col: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<U>,
-        ::rustango::__rt::sql::ExecError,
-    >
-    where
-        ::core::option::Option<U>: ::rustango::__rt::sql::FlatScalar,
-    {
-        ::rustango::__rt::query::QuerySet::<Self>::default().avg::<U>(col, pool).await
-    }
-    /// `MIN(col)`. Eloquent `Model::min($col)`. Skipped on
-    /// models that already declare a field named `min`.
-    ///
-    /// # Errors
-    /// As [`#root::sql::fetch_aggregate_pool`].
-    pub async fn min<U>(
-        col: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<U>,
-        ::rustango::__rt::sql::ExecError,
-    >
-    where
-        ::core::option::Option<U>: ::rustango::__rt::sql::FlatScalar,
-    {
-        ::rustango::__rt::query::QuerySet::<Self>::default().min::<U>(col, pool).await
-    }
-    /// `MAX(col)`. Eloquent `Model::max($col)`. Skipped on
-    /// models that already declare a field named `max`.
-    ///
-    /// # Errors
-    /// As [`#root::sql::fetch_aggregate_pool`].
-    pub async fn max<U>(
-        col: &str,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<U>,
-        ::rustango::__rt::sql::ExecError,
-    >
-    where
-        ::core::option::Option<U>: ::rustango::__rt::sql::FlatScalar,
-    {
-        ::rustango::__rt::query::QuerySet::<Self>::default().max::<U>(col, pool).await
-    }
-    /// Fetch every row of this model from `pool`. Eloquent
-    /// `Model::all()` parity — a thin wrapper over
-    /// `QuerySet::<Self>::default().fetch(pool)`.
-    ///
-    /// **Use with care on large tables** — there's no
-    /// pagination or limit; the entire table is materialized
-    /// into memory. For anything beyond fixture / lookup
-    /// tables, page through `QuerySet::<Self>::default()
-    /// .order_by(...).limit(N).offset(M).fetch(pool)`
-    /// or stream via `.iterator(chunk_size)`.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn all(
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::std::vec::Vec<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        ::rustango::__rt::query::QuerySet::<Self>::default().fetch(pool).await
-    }
-    /// Look up every row whose primary key is in `pks`.
-    /// Returns the matching rows in **inventory** order — NOT
-    /// the order of `pks`. Empty `pks` returns an empty
-    /// `Vec`. Eloquent `Model::find([1, 2, 3])` (when called
-    /// with a list) parity.
-    ///
-    /// Thin wrapper over `QuerySet::<Self>::default()
-    /// .filter("<pk>__in", SqlValue::List([...])).fetch(pool)`.
-    /// Caller-supplied PKs that don't match a row are
-    /// silently skipped (the returned vec is shorter than
-    /// the input list). For an order-preserving / "fail
-    /// when any missing" variant, build the queryset
-    /// explicitly with `in_bulk` instead.
-    ///
-    /// Accepts any iterable whose elements are
-    /// `Into<SqlValue>` — `Vec<i64>`, `&[i64]`, `[i64; N]`,
-    /// `Vec<Uuid>`, etc.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn find_many<V>(
-        pks: impl ::core::iter::IntoIterator<Item = V>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::__rt::sql::ExecError>
-    where
-        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-    {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = pks
-            .into_iter()
-            .map(::core::convert::Into::into)
-            .collect();
-        if _values.is_empty() {
-            return ::core::result::Result::Ok(::std::vec::Vec::new());
-        }
-        let _key = ::std::format!("{}__in", ::core::stringify!(id));
-        let _batches = ::rustango::__rt::sql::__rustango_in_batches::<
-            Self,
-        >(_values, pool)?;
-        let _split = _batches.len() > 1;
-        let mut _rows = ::std::vec::Vec::new();
-        for _keys in _batches {
-            _rows
-                .extend(
-                    ::rustango::__rt::query::QuerySet::<Self>::default()
-                        .filter(&_key, ::rustango::__rt::core::SqlValue::List(_keys))
-                        .fetch(pool)
-                        .await?,
-                );
-        }
-        if _split {
-            _rows = ::rustango::__rt::sql::__rustango_dedupe_by_pk(_rows);
-        }
-        ::core::result::Result::Ok(_rows)
-    }
-    /// Look up the row whose primary key equals `pk`. Returns
-    /// `Ok(None)` when no row matches, rather than erroring.
-    /// Eloquent `Model::find`
-    /// shape — accepts any value `Into<SqlValue>`.
-    ///
-    /// One-liner shortcut for the common
-    /// `QuerySet::<Self>::default().filter("<pk_field>", pk)
-    /// .limit(1).fetch(pool).await?.into_iter().next()`
-    /// dance.
-    ///
-    /// # Errors
-    /// As [`FetcherPool::fetch`].
-    ///
-    /// [`FetcherPool::fetch`]: rustango::sql::FetcherPool::fetch
-    pub async fn find(
-        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<
-        ::core::option::Option<Self>,
-        ::rustango::__rt::sql::ExecError,
-    > {
-        use ::rustango::__rt::sql::FetcherPool as _;
-        let mut _rows: ::std::vec::Vec<Self> = ::rustango::__rt::query::QuerySet::<
-            Self,
-        >::default()
-            .where_key(pk)
-            .limit(1)
-            .fetch(pool)
-            .await?;
-        ::core::result::Result::Ok(_rows.into_iter().next())
-    }
-    /// Look up the row whose primary key equals `pk`. Errors
-    /// when no row matches — the throwing counterpart of
-    /// [`Self::find`]. Eloquent `Model::findOrFail`
-    /// parity.
-    ///
-    /// The miss is an [`ExecError`], so callers can `?`-bubble it;
-    /// check it with [`ExecError::is_not_found`].
-    ///
-    /// # Errors
-    /// As [`Self::find`]; additionally a not-found error when no
-    /// row matches.
-    ///
-    /// [`ExecError`]: rustango::sql::ExecError
-    /// [`ExecError::is_not_found`]: rustango::sql::ExecError::is_not_found
-    pub async fn find_or_fail(
-        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError> {
-        match Self::find(pk, pool).await? {
-            ::core::option::Option::Some(_row) => ::core::result::Result::Ok(_row),
-            ::core::option::Option::None => {
-                ::core::result::Result::Err(
-                    ::rustango::__rt::sql::ExecError::Driver(
-                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
-                    ),
-                )
+        async move {
+            if _values.is_empty() {
+                return ::core::result::Result::Ok(0);
             }
-        }
-    }
-    /// Look up multiple rows by primary key, **failing** if
-    /// any requested PK is missing. Eloquent
-    /// `Model::findOrFail([1, 2, 3])` parity. Returns rows in
-    /// inventory order (NOT request order — same as
-    /// [`Self::find_many`]).
-    ///
-    /// Empty `pks` returns an empty `Vec` (no rows requested
-    /// → nothing to fail on).
-    ///
-    /// Differs from [`Self::find_many`] in that this method
-    /// requires every PK to resolve. If even one is missing,
-    /// the call fails with a not-found error
-    /// (`ExecError::is_not_found`). A key counts as found when the
-    /// database matches it to a row, so repeats and keys its
-    /// collation folds together (`abc` / `ABC` on MySQL) pass.
-    ///
-    /// # Errors
-    /// As [`Self::find_many`], plus a not-found error when a
-    /// requested PK matches no row.
-    pub async fn find_many_or_fail<V>(
-        pks: impl ::core::iter::IntoIterator<Item = V>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<::std::vec::Vec<Self>, ::rustango::__rt::sql::ExecError>
-    where
-        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-    {
-        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = pks
-            .into_iter()
-            .map(::core::convert::Into::into)
-            .collect();
-        if _values.is_empty() {
-            return ::core::result::Result::Ok(::std::vec::Vec::new());
-        }
-        use ::rustango::__rt::sql::ExistsPool as _;
-        let mut _seen: ::std::collections::HashSet<::std::string::String> = ::std::collections::HashSet::new();
-        let mut _keys: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
-        for v in &_values {
-            if _seen.insert(v.to_display_string()) {
-                _keys.push(::core::clone::Clone::clone(v));
+            let _pk = <Self as ::rustango::__rt::core::Model>::SCHEMA
+                .primary_key()
+                .ok_or_else(|| {
+                    ::rustango::__rt::sql::ExecError::Sql(
+                        ::rustango::__rt::sql::SqlError::MissingPrimaryKey,
+                    )
+                })?;
+            let mut _queries = ::std::vec::Vec::new();
+            for _keys in ::rustango::__rt::sql::__rustango_in_batches::<
+                Self,
+            >(_values, pool)? {
+                _queries
+                    .push(
+                        ::rustango::__rt::query::QuerySet::<Self>::default()
+                            .filter_op(
+                                _pk.name,
+                                ::rustango::__rt::core::Op::In,
+                                ::rustango::__rt::core::SqlValue::List(_keys),
+                            )
+                            .compile_delete()?,
+                    );
             }
-        }
-        let _rows = Self::find_many(_values, pool).await?;
-        let _found: ::std::collections::HashSet<::std::string::String> = _rows
-            .iter()
-            .map(|r| r.__rustango_pk_value().to_display_string())
-            .collect();
-        for _key in _keys {
-            if _found.contains(&_key.to_display_string()) {
-                continue;
-            }
-            let _hit = ::rustango::__rt::query::QuerySet::<Self>::default()
-                .where_key(_key)
-                .exists(pool)
-                .await?;
-            if !_hit {
-                return ::core::result::Result::Err(
-                    ::rustango::__rt::sql::ExecError::Driver(
-                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
-                    ),
-                );
-            }
-        }
-        ::core::result::Result::Ok(_rows)
-    }
-    /// Find by primary key or run `fallback` to produce a
-    /// default row to return. Eloquent
-    /// `Model::findOr($pk, fn() => …)` parity.
-    ///
-    /// Unlike [`Self::find_or_fail`] (which raises on
-    /// miss), this is the "give me something sensible"
-    /// branch: typical use is "fetch the user's row, else
-    /// fall back to an anonymous/guest stub".
-    ///
-    /// `fallback` runs only when no row matches — the DB
-    /// round-trip happens unconditionally.
-    ///
-    /// # Errors
-    /// As [`Self::find`].
-    pub async fn find_or<F>(
-        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-        fallback: F,
-    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError>
-    where
-        F: ::core::ops::FnOnce() -> Self,
-    {
-        ::core::result::Result::Ok(Self::find(pk, pool).await?.unwrap_or_else(fallback))
-    }
-    /// Same as [`Self::find_or`] but also returns a `bool`
-    /// indicating whether the row was found in the DB
-    /// (`true`) or freshly built from `fallback` (`false`).
-    /// Eloquent `Model::findOrNew($pk, [attrs])` parity —
-    /// in PHP the returned model also exposes `->exists`;
-    /// here that's surfaced as the second tuple element.
-    ///
-    /// Useful for edit-or-create form handlers where the
-    /// caller needs to know whether to PATCH or POST when
-    /// the user submits the form.
-    ///
-    /// # Errors
-    /// As [`Self::find`].
-    pub async fn find_or_new<F>(
-        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-        fallback: F,
-    ) -> ::core::result::Result<(Self, bool), ::rustango::__rt::sql::ExecError>
-    where
-        F: ::core::ops::FnOnce() -> Self,
-    {
-        match Self::find(pk, pool).await? {
-            ::core::option::Option::Some(_row) => {
-                ::core::result::Result::Ok((_row, true))
-            }
-            ::core::option::Option::None => {
-                ::core::result::Result::Ok((fallback(), false))
-            }
+            ::rustango::__rt::sql::__rustango_delete_all_or_none(_queries, pool).await
         }
     }
-    /// Eloquent `Model::findOrCreate(pk, defaults)` — like
-    /// [`Self::find_or_new`] but **persists** the new row
-    /// when the PK isn't found. Returns `(row, exists: bool)`
-    /// — `exists=true` when the PK was found,
-    /// `false` when a fresh row was inserted.
-    ///
-    /// ```ignore
-    /// let (post, found) = Post::find_or_insert(
-    ///     pk,
-    ///     &pool,
-    ///     || Post { id: Auto::default(), title: "new".into() },
-    /// ).await?;
-    /// // `found` true → returned existing row;
-    /// // `found` false → fallback was inserted, `post.id` populated.
-    /// ```
-    ///
-    /// **Caveat**: two concurrent calls that both miss the
-    /// find can both INSERT, violating uniqueness. Wrap in a
-    /// transaction or rely on a UNIQUE constraint + handle
-    /// the conflict error if you need race-free semantics.
-    ///
-    /// # Errors
-    /// As [`Self::find`] and [`Self::save`].
-    pub async fn find_or_insert<F>(
-        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-        fallback: F,
-    ) -> ::core::result::Result<(Self, bool), ::rustango::__rt::sql::ExecError>
-    where
-        F: ::core::ops::FnOnce() -> Self,
-    {
-        if let ::core::option::Option::Some(_row) = Self::find(pk, pool).await? {
-            return ::core::result::Result::Ok((_row, true));
-        }
-        let mut _new = fallback();
-        _new.save(pool).await?;
-        ::core::result::Result::Ok((_new, false))
-    }
-    /// Fetch the first row of the table, or run `fallback`
-    /// when the table is empty. Eloquent
-    /// `Model::firstOr(fn() => …)` parity.
-    ///
-    /// # Errors
-    /// As [`Self::first`].
-    pub async fn first_or<F>(
-        pool: &::rustango::__rt::sql::Pool,
-        fallback: F,
-    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError>
-    where
-        F: ::core::ops::FnOnce() -> Self,
-    {
-        ::core::result::Result::Ok(
-            ::rustango::__rt::query::QuerySet::<Self>::default()
-                .first(pool)
-                .await?
-                .unwrap_or_else(fallback),
-        )
-    }
-    /// Fetch exactly one row matching `<col> = <val>`. Errors
-    /// when zero rows match (`ExecError::is_not_found`)
-    /// or more than one matches
-    /// (`ExecError::Query(QueryError::Sql(MultipleRowsReturned))`).
-    /// Eloquent `Model::sole($col, $val)` parity.
-    ///
-    /// # Errors
-    /// As [`Self::where_`] plus the explicit
-    /// not-found / `MultipleRowsReturned` cases above.
-    pub async fn sole(
-        col: &str,
-        val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
-        pool: &::rustango::__rt::sql::Pool,
-    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::ExecError> {
-        let mut _rows = Self::where_(col, val, pool).await?;
-        match _rows.len() {
-            0 => {
-                ::core::result::Result::Err(
-                    ::rustango::__rt::sql::ExecError::Driver(
-                        ::rustango::__rt::sql::sqlx::Error::RowNotFound,
-                    ),
-                )
-            }
-            1 => ::core::result::Result::Ok(_rows.remove(0)),
-            n => {
-                ::core::result::Result::Err(
-                    ::rustango::__rt::sql::ExecError::__multiple_rows_returned(
-                        "sole",
-                        <Self as ::rustango::__rt::core::Model>::SCHEMA.name,
-                        n,
-                    ),
-                )
-            }
-        }
-    }
-    /// Delete this row inside an open transaction; an audited model
-    /// writes its audit row there too.
-    ///
-    /// # Errors
-    /// As [`Self::delete`].
-    pub async fn delete_tx(
-        &self,
-        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        let _n = self.__rustango_delete_exec(&mut *tx).await?;
-        if _n > 0 {}
-        ::core::result::Result::Ok(_n)
-    }
-    /// Insert this row inside an open transaction; an audited model
-    /// writes its audit row there too.
-    ///
-    /// # Errors
-    /// As [`Self::insert`].
-    #[allow(unreachable_code)]
-    pub async fn insert_tx(
-        &mut self,
-        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
-    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
-        self.__rustango_insert_exec(&mut *tx).await?;
-        ::core::result::Result::Ok(())
-    }
-    /// Save this row inside an open transaction; an audited model
-    /// writes its audit row there too.
-    ///
-    /// # Errors
-    /// As [`Self::save`].
-    pub async fn save_tx(
-        &mut self,
-        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
-    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
-        let _was_unset = matches!(self.id, ::rustango::__rt::sql::Auto::Unset);
-        let _n = self.__rustango_save_exec(&mut *tx).await?;
-        if _n > 0 {
-            if _was_unset {} else {}
-        }
-        ::core::result::Result::Ok(_n)
-    }
-    /// Returns `true` when `other` represents the same DB
-    /// row as `self` — i.e. their primary keys compare
-    /// equal. Eloquent `$model->is($other)` parity.
-    ///
-    /// Because both arguments are typed `&Self`, the
-    /// model/table check is automatic — `Post::is` cannot
-    /// be invoked against a `Comment` at compile time. Only
-    /// the PK has to be compared at runtime.
-    pub fn is(&self, other: &Self) -> bool {
+    fn is(&self, other: &Self) -> bool {
         self.id == other.id
     }
-    /// Inverse of [`Self::is`]. Eloquent `$model->isNot($other)`
-    /// parity.
-    pub fn is_not(&self, other: &Self) -> bool {
-        self.id != other.id
+}
+impl ::rustango::__rt::shortcuts::__Upsert for Event {
+    async fn __rustango_upsert(
+        &mut self,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        self.__rustango_upsert_exec(pool).await
     }
-    /// Returns this row's primary-key value as an
-    /// [`#root::core::SqlValue`]. Eloquent
-    /// `$model->getKey()` parity.
-    ///
-    /// Useful when you need to thread the PK through a
-    /// generic `Into<SqlValue>`-bound API without knowing the
-    /// concrete PK type (`i64` vs `Uuid` vs `String`).
-    #[must_use]
-    pub fn get_key(&self) -> ::rustango::__rt::core::SqlValue {
-        ::core::convert::Into::into(::core::clone::Clone::clone(&self.id))
+    async fn __rustango_upsert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        &mut self,
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`upsert_on` cannot audit; use the `&Pool` method")?;
+        self.__rustango_upsert_exec(_executor).await
     }
-    /// Hidden runtime accessor for the primary-key value as a
-    /// [`SqlValue`]. Used by reverse-relation helpers
-    /// (`<parent>::<child>_set`) emitted from sibling models'
-    /// FK fields. Not part of the public API.
-    #[doc(hidden)]
-    pub fn __rustango_pk_value(&self) -> ::rustango::__rt::core::SqlValue {
-        ::core::convert::Into::<
-            ::rustango::__rt::core::SqlValue,
-        >::into(::core::clone::Clone::clone(&self.id))
+}
+impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Event {
+    async fn __rustango_insert_or_ignore(
+        &mut self,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
+        let __id_was_unset = matches!(& self.id, ::rustango::__rt::sql::Auto::Unset);
+        let mut _columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
+        let mut _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
+        if matches!(& self.id, ::rustango::__rt::sql::Auto::Unset) {
+            self.id = ::rustango::__rt::sql::Auto::Set(
+                ::rustango::__rt::uuid::Uuid::now_v7(),
+            );
+        }
+        if let ::rustango::__rt::sql::Auto::Set(_v) = &self.id {
+            _columns.push("id");
+            _values
+                .push(
+                    ::core::convert::Into::<
+                        ::rustango::__rt::core::SqlValue,
+                    >::into(::core::clone::Clone::clone(_v)),
+                );
+        }
+        _columns.push("payload");
+        _values
+            .push(
+                ::core::convert::Into::<
+                    ::rustango::__rt::core::SqlValue,
+                >::into(::core::clone::Clone::clone(&self.payload)),
+            );
+        let _query = ::rustango::__rt::core::InsertQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            _columns,
+            _values,
+        );
+        let _result = ::rustango::__rt::sql::insert_or_ignore(&_query, pool).await;
+        if !matches!(_result, ::core::result::Result::Ok(true)) {
+            if __id_was_unset {
+                self.id = ::rustango::__rt::sql::Auto::Unset;
+            }
+        }
+        _result
     }
-    /// Decode a row's aliased target columns (produced by
-    /// `select_related`'s LEFT JOIN) into a fresh instance of
-    /// this model. Reads each column via
-    /// `format!("{prefix}__{col}")`, matching the alias the
-    /// SELECT writer emitted. Slice 9.0d.
-    #[doc(hidden)]
-    #[cfg(feature = "postgres")]
-    pub fn __rustango_from_aliased_row(
-        row: &::rustango::__rt::sql::sqlx::postgres::PgRow,
-        prefix: &str,
-    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::sqlx::Error> {
-        ::core::result::Result::Ok(Self {
-            id: ::rustango::__rt::sql::sqlx::Row::try_get(
-                row,
-                ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),
-            )?,
-            payload: ::rustango::__rt::sql::sqlx::Row::try_get(
-                row,
-                ::rustango::__rt::core::joins::joined_label(prefix, "payload").as_str(),
-            )?,
-        })
-    }
-    ///Typed column for the `id` field.
-    #[allow(non_upper_case_globals)]
-    pub const id: __rustango_cols_Event::id_col = __rustango_cols_Event::id_col;
-    ///Typed column for the `payload` field.
-    #[allow(non_upper_case_globals)]
-    pub const payload: __rustango_cols_Event::payload_col = __rustango_cols_Event::payload_col;
 }
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     Event, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,

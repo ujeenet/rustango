@@ -4,6 +4,7 @@
 //! `Model::decrement(col, by, pool)` shortcuts — Eloquent
 //! `Model::increment` / `decrement` parity.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

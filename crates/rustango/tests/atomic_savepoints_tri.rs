@@ -5,6 +5,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use rustango::sql::{on_commit, AtomicTx, ExecError, FetcherPool as _, Pool, SqlError};
+use rustango::sql::{on_commit, AtomicTx, ExecError, Pool, SqlError};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -961,7 +962,7 @@ async fn pool_writes_roll_back_with_the_block(pool: &Pool) {
         .insert(&q)
         .await?;
         Note::bulk_insert(
-            &[Note {
+            &mut [Note {
                 id: 4,
                 label: "n4".into(),
             }],

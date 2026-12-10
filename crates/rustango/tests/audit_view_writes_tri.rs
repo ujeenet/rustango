@@ -7,13 +7,14 @@
     feature = "template_views"
 ))]
 
+use rustango::prelude::*;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::core::{Model as _, SqlValue};
+use rustango::core::SqlValue;
 use rustango::orm::audit::{self, AuditLog};
-use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 

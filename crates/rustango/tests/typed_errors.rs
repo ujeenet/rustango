@@ -1,14 +1,15 @@
 //! Error conditions a caller branches on arrive as typed variants, not text.
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use rustango::prelude::*;
 use std::sync::Arc;
 
 use rustango::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};
 use rustango::core::aggregates::stddev;
 use rustango::core::tenant::{BackendKind, Org, StorageMode};
-use rustango::core::{AggregateQuery, Model as _, Op};
+use rustango::core::{AggregateQuery, Op};
 use rustango::migrate::{v2, MigrateError};
-use rustango::sql::{Dialect as _, ExecError, FetcherPool as _, Pool, PoolError, SqlError, Sqlite};
+use rustango::sql::{Dialect as _, ExecError, Pool, PoolError, SqlError, Sqlite};
 use rustango::tenancy::{TenancyError, TenantPools};
 use rustango::Model;
 

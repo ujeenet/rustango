@@ -16,9 +16,8 @@
 )]
 
 use rustango::core::tenant::Org;
-use rustango::sql::{
-    raw_execute_pool, raw_query_pool, tenant_schema, Auto, CurrentTask, FetcherPool as _, Pool,
-};
+use rustango::prelude::*;
+use rustango::sql::{raw_execute_pool, raw_query_pool, tenant_schema, Auto, CurrentTask, Pool};
 use rustango::tenancy::{NoTenant, SchemaAliasRule, TenantDb, TenantPools, TenantPoolsConfig};
 use rustango::Model;
 

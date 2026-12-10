@@ -5,14 +5,13 @@
     feature = "template_views"
 ))]
 
+use rustango::prelude::*;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::core::Model as _;
 #[cfg(feature = "sqlite")]
-use rustango::sql::CounterPool as _;
-use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::{tri_dialect_test, Model};
 #[cfg(feature = "sqlite")]

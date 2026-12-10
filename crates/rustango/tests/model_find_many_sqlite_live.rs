@@ -3,6 +3,7 @@
 //! `Model::find_many(pks, pool)` shortcut — fetch every row whose
 //! primary key is in the supplied list.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

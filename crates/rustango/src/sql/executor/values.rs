@@ -1229,7 +1229,7 @@ impl<T: crate::core::Model> crate::query::ValuesFlatQuerySet<T> {
     /// does not build rows you will not read.
     ///
     /// ```ignore
-    /// let name: Option<String> = User::query()
+    /// let name: Option<String> = User::objects()
     ///     .filter("id", 1_i64)
     ///     .values_list_flat("name")
     ///     .first::<String>(&pool).await?;

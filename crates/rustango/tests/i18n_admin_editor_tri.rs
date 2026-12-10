@@ -9,6 +9,7 @@
 
 use rustango::i18n::admin::{apply_edits, apply_form, editor_rows};
 use rustango::i18n::db::ensure_table;
+use rustango::prelude::*;
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
 

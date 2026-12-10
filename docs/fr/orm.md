@@ -80,7 +80,7 @@ Souple seulement : `values(...)`, `values_dict` / `only` / `defer`, `distinct_on
 
 ## Requêtes
 
-`use rustango::prelude::*;` importe d'un coup les traits d'extension de l'ORM (`FetcherPool`, `CounterPool`, `ExistsPool`, `UpdaterPool`, `FetcherTx`), `Column`, `Model` et `Auto`. Sans eux, `.count(&pool)` ou `.fetch(&pool)` échoue avec "QuerySet is not an iterator". Les exemples ci-dessous importent chaque trait par son nom.
+`use rustango::prelude::*;` importe d'un coup les traits d'extension de l'ORM (`FetcherPool`, `CounterPool`, `ExistsPool`, `UpdaterPool`, `FetcherTx`), les traits de raccourcis de modèle (`ModelShortcuts`, `PkShortcuts`, `SoftDeleteShortcuts` : `Post::find`, `Post::count`, `post.refresh_from_db` …), `Column`, `Model` et `Auto`. Sans eux, `.count(&pool)` ou `.fetch(&pool)` échoue avec "QuerySet is not an iterator", et `Post::find(..)` avec "no function or associated item named `find`". Les exemples ci-dessous importent chaque trait par son nom.
 
 Lit des lignes depuis la base de données. `Post::objects()` démarre une requête ; vous chaînez les filtres et le tri, puis appelez `.fetch(&pool).await?` pour l'exécuter et récupérer un `Vec<Post>`. `.where_(...)` ajoute une condition jointe par AND.
 
@@ -1701,7 +1701,7 @@ let live = Post::objects().where_(Post::deleted_at.is_null()).fetch(&pool).await
 
 Ces méthodes prennent le `&Pool` et tournent sur les trois backends ; `soft_delete_on` / `restore_on` sont les formes executor, sur tous les backends (pour passer une transaction). Le bouton « Delete » de l'admin supprime en douceur tout modèle qui possède la colonne. Les requêtes par défaut incluent toujours les lignes supprimées en douceur, mais vous n'avez plus à écrire le filtre à la main : `.active()` les exclut, `.only_trashed()` ne renvoie qu'elles et `.with_trashed()` est un marqueur qui exprime l'intention et ne change rien — il n'annule pas un `.active()` précédent. Pour les exclure par défaut, déclarez un global scope — `#[rustango(global_scope(name = "live", apply = live_only))]`, où `live_only()` renvoie le filtre `deleted_at IS NULL` — et désactivez-le par requête avec `.without_global_scope("live")`.
 
-Les global scopes s'appliquent à chaque `QuerySet` et aux raccourcis de `Model` construits dessus (`count`, `sum`, `avg`, `min`, `max`, `destroy`, `delete_where`, …). Ils ne s'appliquent pas à `Model::truncate`, qui vide toute la table, ni aux méthodes d'instance indexées par la clé primaire (`save`, `save_partial`, `delete`, `soft_delete`, `restore`) : celles-ci agissent sur la ligne que vous tenez déjà.
+Les global scopes s'appliquent à chaque `QuerySet` et aux raccourcis de `Model` construits dessus (`count`, `exists`, `destroy`, `delete_where`, …). Ils ne s'appliquent pas à `Model::truncate`, qui vide toute la table, ni aux méthodes d'instance indexées par la clé primaire (`save`, `save_partial`, `delete`, `soft_delete`, `restore`) : celles-ci agissent sur la ligne que vous tenez déjà.
 
 ---
 

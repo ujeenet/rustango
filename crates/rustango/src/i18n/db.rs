@@ -25,6 +25,7 @@
 //! registry pool.
 
 use crate::i18n::Translator;
+use crate::orm::shortcuts::ModelShortcuts as _;
 use crate::sql::{Auto, ExecError, Pool};
 use crate::Model;
 

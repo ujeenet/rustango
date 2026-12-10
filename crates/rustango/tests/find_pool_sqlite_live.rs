@@ -3,6 +3,7 @@
 //! shortcut — fetch by primary key, returning `Option<Self>` rather
 //! than erroring when the row is absent.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

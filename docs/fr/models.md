@@ -430,18 +430,25 @@ Déclarés sur le **modèle** :
 
 `#[derive(Model)]` implémente le trait `Model` (`Post::SCHEMA`) et génère :
 
-- **`Post::objects()`** (alias `Post::query()`) → un `QuerySet<Post>` pour filtrer,
+- **`Post::objects()`** → un `QuerySet<Post>` pour filtrer,
   ordonner et récupérer (le [cookbook ORM](orm.md) couvre l'API de requête).
 - **Des constantes de champ typées** — `Post::title`, `Post::author_id` — utilisées dans
   `.where_(Post::author_id.eq(42))` pour des filtres vérifiés à la compilation.
-- **Des chercheurs (finders)** — `find(pk, &pool)` → `Option<Self>` ; `find_or_fail(pk, &pool)` →
-  `Self` (erreur si absent) ; `find_many(pks, &pool)` ; `find_or_insert(...)`.
 - **Des écrivains (writers)** — `save` (INSERT ou UPDATE), `insert`
-  (insertion explicite), `delete`, et `save_partial(&["title"], &pool)`
-  (met à jour seulement certaines colonnes), tous avec `rustango::sql::Pool`
-  sur chaque backend.
-- **La suppression logique** (si activée) — `soft_delete`, `restore`, `force_delete` ;
-  `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+  (insertion explicite), `save_if` et `delete`, avec leurs formes `_on` / `_tx`,
+  tous avec `rustango::sql::Pool` sur chaque backend. Ce sont des méthodes inhérentes.
+- **Des raccourcis**, sur des traits de `rustango::prelude` (`use rustango::prelude::*;`) :
+  - `ModelShortcuts`, chaque modèle : `all`, `count`, `exists`, `first`,
+    `paginate`, `bulk_insert`, `bulk_upsert` …
+  - `PkShortcuts`, les modèles avec une clé primaire : `find(pk, &pool)` → `Option<Self>` ;
+    `find_or_fail(pk, &pool)` → `Self` (erreur si absent) ; `find_many(pks, &pool)` ;
+    `find_or_insert(...)` ; `refresh_from_db` ; `save_partial(&["title"], &pool)`
+    (met à jour seulement certaines colonnes) …
+  - `SoftDeleteShortcuts`, si la suppression logique est activée : `soft_delete`,
+    `restore`, `force_delete` ; voir aussi `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+
+  Un champ ou votre propre méthode du même nom l'emporte : avec un champ `count`,
+  `Post::count` est la colonne et `<Post as ModelShortcuts>::count(&pool)` le raccourci.
 
 ### save vs insert
 

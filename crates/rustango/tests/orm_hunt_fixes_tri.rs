@@ -4,12 +4,13 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use rustango::core::{Filter, Model as _, Op, QueryError, SqlValue, WhereExpr, F};
+use rustango::core::{Filter, Op, QueryError, SqlValue, WhereExpr, F};
 use rustango::orm::databases::{self, DatabaseRouter};
-use rustango::sql::{Auto, DialectKind, ExecError, FetcherPool as _, ForeignKey, Pool};
+use rustango::sql::{Auto, DialectKind, ExecError, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 use uuid::Uuid;
 

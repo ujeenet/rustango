@@ -2138,8 +2138,8 @@ mod tests {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let text = std::fs::read_to_string(&path).unwrap();
-            let units: Vec<Unit> = serde_json::from_str(&text)
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let units: Vec<Unit> =
+                serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             assert_eq!(
                 serde_json::to_string(&units).unwrap(),
                 text,
@@ -2157,8 +2157,18 @@ mod tests {
         }
         assert!(batched, "no batched unit");
         for k in [
-            "table", "column", "no_column", "index", "no_index", "check", "no_check", "fk",
-            "no_fk", "no_table", "sql", "idempotent",
+            "table",
+            "column",
+            "no_column",
+            "index",
+            "no_index",
+            "check",
+            "no_check",
+            "fk",
+            "no_fk",
+            "no_table",
+            "sql",
+            "idempotent",
         ] {
             assert!(kinds.contains(k), "no `{k}` probe in {kinds:?}");
         }

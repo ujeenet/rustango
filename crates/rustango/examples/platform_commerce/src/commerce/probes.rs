@@ -14,8 +14,8 @@ use std::sync::{Mutex, OnceLock};
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
-use rustango::core::Model as _;
-use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::prelude::*;
+use rustango::sql::Pool;
 use serde_json::{json, Value};
 
 use super::models::{Product, Promotion};
@@ -118,13 +118,13 @@ pub async fn scopes_shortcuts(pool: &Pool) -> ProbeResult {
 
     let qs = Promotion::objects();
     let out = json!({
-        "shortcut_sum": Promotion::sum::<i64>("amount_cents", pool).await.map_err(internal)?,
+        "shortcut_sum": Promotion::objects().sum::<i64>("amount_cents", pool).await.map_err(internal)?,
         "scoped_sum": qs.clone().sum::<i64>("amount_cents", pool).await.map_err(internal)?,
-        "shortcut_min": Promotion::min::<i64>("amount_cents", pool).await.map_err(internal)?,
+        "shortcut_min": Promotion::objects().min::<i64>("amount_cents", pool).await.map_err(internal)?,
         "scoped_min": qs.clone().min::<i64>("amount_cents", pool).await.map_err(internal)?,
-        "shortcut_max": Promotion::max::<i64>("amount_cents", pool).await.map_err(internal)?,
+        "shortcut_max": Promotion::objects().max::<i64>("amount_cents", pool).await.map_err(internal)?,
         "scoped_max": qs.clone().max::<i64>("amount_cents", pool).await.map_err(internal)?,
-        "shortcut_avg": Promotion::avg::<f64>("amount_cents", pool).await.map_err(internal)?,
+        "shortcut_avg": Promotion::objects().avg::<f64>("amount_cents", pool).await.map_err(internal)?,
         "scoped_avg": qs.avg::<f64>("amount_cents", pool).await.map_err(internal)?,
         // Both must touch nothing: every target is hidden.
         "destroy_hidden": Promotion::destroy([low], pool).await.map_err(internal)?,

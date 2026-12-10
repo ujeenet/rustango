@@ -14,10 +14,10 @@
 
 #![allow(dead_code)]
 
+use rustango::prelude::*;
 use std::collections::HashMap;
 
 use rustango::core::SqlValue;
-use rustango::sql::FetcherPool as _;
 use rustango::Model;
 
 // M2M: Post <-> Tag through rmg_post_tags

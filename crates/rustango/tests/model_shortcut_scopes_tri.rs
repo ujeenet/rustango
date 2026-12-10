@@ -7,7 +7,8 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::core::{Filter, Op, SqlValue, WhereExpr};
-use rustango::sql::{Auto, CounterPool as _, Pool};
+use rustango::prelude::*;
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 
 fn visible_only() -> WhereExpr {
@@ -69,11 +70,23 @@ async fn aggregates_apply_the_scope(pool: &Pool) {
     seed(pool).await;
     let qs_sum: Option<i64> = Ledger::objects().sum("amount", pool).await.unwrap();
     assert_eq!(qs_sum, Some(15));
-    assert_eq!(Ledger::sum::<i64>("amount", pool).await.unwrap(), Some(15));
-    assert_eq!(Ledger::min::<i64>("amount", pool).await.unwrap(), Some(3));
-    assert_eq!(Ledger::max::<i64>("amount", pool).await.unwrap(), Some(7));
+    assert_eq!(
+        Ledger::objects().sum::<i64>("amount", pool).await.unwrap(),
+        Some(15)
+    );
+    assert_eq!(
+        Ledger::objects().min::<i64>("amount", pool).await.unwrap(),
+        Some(3)
+    );
+    assert_eq!(
+        Ledger::objects().max::<i64>("amount", pool).await.unwrap(),
+        Some(7)
+    );
     let avg: Option<f64> = Ledger::objects().avg("amount", pool).await.unwrap();
-    assert_eq!(Ledger::avg::<f64>("amount", pool).await.unwrap(), avg);
+    assert_eq!(
+        Ledger::objects().avg::<f64>("amount", pool).await.unwrap(),
+        avg
+    );
 }
 
 async fn destroy_applies_the_scope(pool: &Pool) {
@@ -103,7 +116,12 @@ async fn reads_apply_the_scope(pool: &Pool) {
     assert_eq!(Ledger::all(pool).await.unwrap().len(), 3);
     assert!(Ledger::find(hidden[0], pool).await.unwrap().is_none());
     assert!(!Ledger::contains_pk(hidden[0], pool).await.unwrap());
-    assert!(Ledger::where_("tag", "h", pool).await.unwrap().is_empty());
+    assert!(Ledger::objects()
+        .filter("tag", "h")
+        .fetch(pool)
+        .await
+        .unwrap()
+        .is_empty());
     let amounts: Vec<i64> = Ledger::pluck("amount", pool).await.unwrap();
     assert_eq!(amounts.iter().sum::<i64>(), 15);
 }

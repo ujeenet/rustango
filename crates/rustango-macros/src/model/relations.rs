@@ -5,7 +5,7 @@ use crate::model::attrs::container::{
 };
 use crate::model::fields::{ColumnEntry, FkRelation};
 use crate::rustango_root;
-use crate::util::parse::{ident_name, to_snake_case};
+use crate::util::parse::{ident_from_name, ident_name, to_snake_case};
 use crate::util::types::DetectedKind;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
@@ -492,8 +492,7 @@ pub(crate) fn generic_fk_accessor_tokens(
             .find(|c| c.column == gfk.pk_column)
             .map(|c| c.ident.clone())?;
 
-        let accessor_ident =
-            syn::Ident::new(&format!("{}_pool", gfk.name), struct_name.span());
+        let accessor_ident = ident_from_name(&gfk.name, struct_name.span());
         let setter_ident =
             syn::Ident::new(&format!("set_{}_for", gfk.name), struct_name.span());
         let name_literal = gfk.name.as_str();

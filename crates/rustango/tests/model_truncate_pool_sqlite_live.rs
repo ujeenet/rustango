@@ -2,6 +2,7 @@
 //! Live SQLite tests for the macro-emitted
 //! `Model::truncate(pool)` shortcut — empty the model's table.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

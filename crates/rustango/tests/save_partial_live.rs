@@ -6,6 +6,7 @@
 //!
 //! Skips silently when `DATABASE_URL` is unset.
 
+use rustango::prelude::*;
 use std::sync::OnceLock;
 
 use rustango::sql::{sqlx, Auto, Pool};

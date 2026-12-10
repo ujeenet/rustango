@@ -4,6 +4,10 @@
 
 pub mod audit;
 
+/// The model shortcut traits `#[derive(Model)]` implements: `find`, `all`,
+/// `count`, `refresh_from_db` … In [`crate::prelude`].
+pub mod shortcuts;
+
 /// ContentType framework — a runtime handle for "any registered model".
 /// Used by permissions, generic foreign keys, soft-FK prefetch and
 /// audit-history admin panels.

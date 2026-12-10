@@ -2,6 +2,7 @@
 //! Live SQLite tests for `Model::destroy(pks, pool)` — delete every
 //! row whose primary key is in the supplied list.
 
+use rustango::prelude::*;
 use rustango::query::QuerySet;
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};
 use rustango::Model;

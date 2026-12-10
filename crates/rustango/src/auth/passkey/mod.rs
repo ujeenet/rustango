@@ -41,6 +41,7 @@
 //!
 //! [`ensure_table`]: crate::auth::passkey::ensure_table
 
+use crate::orm::shortcuts::PkShortcuts as _;
 pub mod ceremony;
 pub mod error;
 pub mod session;
