@@ -932,7 +932,6 @@ impl ServerAdmin {
     }
 
     /// The admin pool; `None` for a SQLite directory.
-    #[cfg(feature = "mysql")]
     pub(crate) fn server_pool(&self) -> Option<&Pool> {
         match &self.target {
             Target::Server { pool, .. } => Some(pool),

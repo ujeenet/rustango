@@ -125,6 +125,10 @@ pub(crate) async fn drop_all(
     pool: &crate::sql::Pool,
     siblings: &[String],
 ) -> Result<(), TenancyError> {
+    #[cfg(feature = "mysql")]
+    if let Some(my) = pool.as_mysql() {
+        return drop_mysql(my, siblings).await;
+    }
     let d = pool.dialect();
     for s in siblings {
         crate::sql::schema_alias::check_identifier(s, "sibling database")
@@ -148,6 +152,33 @@ pub(crate) async fn drop_all(
     Ok(())
 }
 
+/// MySQL: FKs between the tenant database and its siblings point both
+/// ways, so drop on one connection with FK checks off. The connection
+/// is closed afterwards, never returned to the pool with checks off.
+#[cfg(feature = "mysql")]
+async fn drop_mysql(pool: &sqlx::MySqlPool, siblings: &[String]) -> Result<(), TenancyError> {
+    use sqlx::Connection as _;
+    for s in siblings {
+        crate::sql::schema_alias::check_identifier(s, "sibling database")
+            .map_err(|e| TenancyError::Validation(e.to_string()))?;
+    }
+    let mut conn = pool.acquire().await?.detach();
+    let r = async {
+        sqlx::query("SET FOREIGN_KEY_CHECKS = 0")
+            .execute(&mut conn)
+            .await?;
+        for s in siblings {
+            let sql = format!("DROP DATABASE IF EXISTS `{s}`");
+            sqlx::query(&sql).execute(&mut conn).await?;
+            tracing::info!(target: "rustango::tenancy", sibling = %s, "dropped sibling");
+        }
+        Ok::<(), sqlx::Error>(())
+    }
+    .await;
+    let _ = conn.close().await;
+    r.map_err(Into::into)
+}
+
 /// A one-connection pool on `url`, to drop a brought MySQL tenant's
 /// siblings with its own login.
 #[cfg(feature = "mysql")]
@@ -166,7 +197,7 @@ pub(crate) fn separate(org: &Org) -> bool {
     match org.backend_kind {
         BackendKind::MySql => true,
         BackendKind::Postgres => org.storage_mode == StorageMode::Schema,
-        _ => false,
+        BackendKind::Sqlite => false,
     }
 }
 
