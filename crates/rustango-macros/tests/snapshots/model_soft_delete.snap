@@ -3,6 +3,7 @@ impl ::rustango::__rt::core::Model for ArchiveNote {
         ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
             name: "ArchiveNote",
             table: "snap_archive",
+            table_schema: ::core::option::Option::None,
             fields: {
                 const ITEMS: &[::rustango::__rt::core::FieldSchema] = &[
                     {

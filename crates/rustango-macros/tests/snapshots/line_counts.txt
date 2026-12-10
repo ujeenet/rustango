@@ -26,6 +26,7 @@ model_pk_uuid_v7 3267
 model_proxy 3243
 model_reverse_has 3209
 model_rgo_name 2952
+model_schema 3118
 model_scope_access 3244
 model_soft_delete 3567
 model_temporary 3042

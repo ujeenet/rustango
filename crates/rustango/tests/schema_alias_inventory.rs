@@ -117,3 +117,28 @@ fn engine_v2_boot_refuses_a_model_in_another_database() {
         "{e}"
     );
 }
+
+/// Fleet boot runs the registry and every tenant without the verb router.
+#[tokio::test]
+async fn engine_v2_fleet_refuses_a_model_in_another_database() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = v2_project(tmp.path());
+    let url = format!(
+        "sqlite:{}?mode=rwc",
+        tmp.path().join("reg.sqlite").display()
+    );
+    let pool = rustango::sql::sqlx::SqlitePool::connect(&url)
+        .await
+        .unwrap();
+    let e =
+        rustango::server::Builder::<rustango::sql::sqlx::Sqlite>::from_pool(pool, url, "localhost")
+            .migrate(&dir)
+            .await
+            .err()
+            .expect("the fleet run must refuse")
+            .to_string();
+    assert!(
+        e.contains("schema aliases need engine v1") && e.contains("sai_far"),
+        "{e}"
+    );
+}

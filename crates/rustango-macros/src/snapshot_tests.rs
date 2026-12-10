@@ -260,6 +260,17 @@ fn fixtures() -> Vec<Fixture> {
             },
         ),
         f(
+            "model_schema",
+            Model,
+            quote! {
+                #[rustango(table = "snap_far", schema = "warehouse", managed = false)]
+                pub struct Far {
+                    #[rustango(primary_key)]
+                    pub id: i64,
+                }
+            },
+        ),
+        f(
             "model_order_with_respect_to",
             Model,
             quote! {

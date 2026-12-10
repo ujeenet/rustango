@@ -3,6 +3,7 @@ impl ::rustango::__rt::core::Model for BigOrder {
         ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
             name: "BigOrder",
             table: "snap_big_orders",
+            table_schema: ::core::option::Option::None,
             fields: {
                 const ITEMS: &[::rustango::__rt::core::FieldSchema] = &[
                     {
