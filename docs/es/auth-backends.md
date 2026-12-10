@@ -235,16 +235,16 @@ Resolución: un **superusuario** (activo) pasa todo; un usuario **desactivado** 
 denegado incluso con concesiones; una anulación explícita por usuario prevalece
 sobre las concesiones de rol; en caso contrario, cualquier rol que el usuario
 posea que conceda el codename pasa. Concede con
-`set_user_perm_pool` / los roles mediante `create_role_pool` + `assign_role_pool`,
+`set_user_perm` / los roles mediante `create_role` + `assign_role`,
 todos en `rustango::auth::permissions` (las tablas de permisos las crea
-`ensure_tables_pool`). Reciben un `UserId` / `RoleId` tipado, no un `i64`:
+`ensure_tables`). Reciben un `UserId` / `RoleId` tipado, no un `i64`:
 
 ```rust
-use rustango::auth::permissions::{assign_role_pool, create_role_pool, set_user_perm_pool, RoleId, UserId};
+use rustango::auth::permissions::{assign_role, create_role, set_user_perm, RoleId, UserId};
 
-let editor: RoleId = create_role_pool("editor", "", &pool).await?;
-assign_role_pool(user.user_id()?, editor, &pool).await?;
-set_user_perm_pool(UserId::new(42), "post.add", true, &pool).await?;
+let editor: RoleId = create_role("editor", "", &pool).await?;
+assign_role(user.user_id()?, editor, &pool).await?;
+set_user_perm(UserId::new(42), "post.add", true, &pool).await?;
 ```
 
 `ViewSet` y las vistas de plantilla leen el mismo usuario para sus codenames,

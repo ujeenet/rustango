@@ -15,7 +15,7 @@
 //! * `forms::csrf` — `split_origin` took `origin_allowed`'s entire
 //!   Origin policy, including bullets added in the same commit.
 //! * `tenancy::agents` — `AgentAuthState` took
-//!   `agent_token_still_valid_pool`'s body *and* its `# Errors`
+//!   `agent_token_still_valid`'s body *and* its `# Errors`
 //!   section, both of which docs.rs would have published on a struct
 //!   that returns nothing.
 //!

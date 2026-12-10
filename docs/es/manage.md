@@ -1659,7 +1659,7 @@ réplicas, cada pod guarda su propia copia:
 - **Revocación de JWT.** El `InMemoryJtiStore` por defecto no avisa a otras
   réplicas de un token revocado. Instale un store compartido con `with_jti_store`.
 - **Overrides de i18n.** Cada proceso tiene su propia copia. Las otras réplicas
-  ven un cambio después de llamar a `refresh_overrides_pool` ([i18n](i18n.md)).
+  ven un cambio después de llamar a `refresh_overrides` ([i18n](i18n.md)).
 - **MCP.** El bus de notificaciones y el registro de cancelaciones viven en un
   solo proceso. Un frame `list_changed` o de progreso solo llega a los clientes
   SSE del mismo pod, y un `notifications/cancelled` que llega a otro pod se

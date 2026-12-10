@@ -224,8 +224,7 @@ impl ProvisionRequest {
     /// [`Self::backend`], or `registry`'s when unset.
     #[must_use]
     pub fn backend_on(&self, registry: &crate::sql::Pool) -> BackendKind {
-        self.backend
-            .unwrap_or_else(|| BackendKind::of_pool(registry))
+        self.backend.unwrap_or_else(|| BackendKind::of(registry))
     }
 }
 
@@ -1612,7 +1611,7 @@ pub(crate) async fn checked_request(
     request: &ProvisionRequest,
 ) -> Result<CheckedRequest, TenancyError> {
     let normalized = validate_fields(request).map_err(TenancyError::Validation)?;
-    let backend = BackendKind::of_pool(registry);
+    let backend = BackendKind::of(registry);
     if let Some(asked) = normalized.backend.filter(|b| *b != backend) {
         return Err(TenancyError::Validation(format!(
             "the registry runs on {backend}, so a {asked} tenant cannot be opened; a tenant uses \
@@ -1736,7 +1735,7 @@ fn refuse_other_backend(
     reference: &str,
     registry: &crate::sql::Pool,
 ) -> Result<(), String> {
-    let want = BackendKind::of_pool(registry);
+    let want = BackendKind::of(registry);
     let shown = crate::sql::connect_diagnosis::redact(reference);
     match Endpoint::scheme_kind(url) {
         Some(got) if got == want => Ok(()),
@@ -2647,7 +2646,7 @@ impl ServerDatabase {
             org_id: None,
             server_name: server.name.clone(),
             database_name: name.to_string(),
-            login_name: (BackendKind::of_pool(registry) != BackendKind::Sqlite)
+            login_name: (BackendKind::of(registry) != BackendKind::Sqlite)
                 .then(|| login.name().to_string()),
             created: false,
             created_at: Auto::default(),

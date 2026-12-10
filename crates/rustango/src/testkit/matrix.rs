@@ -810,7 +810,7 @@ macro_rules! tri_dialect_test {
             scenarios = [$($name),*]);
     };
 
-    // No model: the suite builds its own tables — `ensure_table_pool`
+    // No model: the suite builds its own tables — `ensure_table`
     // for the job queue, a migration run, whatever it is. `setup` is an
     // `async fn(&Pool)`.
     (setup: $setup:path, scenarios: [ $($name:ident),* $(,)? ] $(,)?) => {

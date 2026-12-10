@@ -30,6 +30,8 @@ use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::Router;
 
+use crate::http::url_codec::url_decode;
+
 /// Where to look for the API version.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -42,9 +44,19 @@ pub enum VersionStrategy {
     UrlPrefix,
     /// A fixed version. Handy in tests.
     Fixed(&'static str),
+    /// The inner strategy's version, or the default when it finds none.
+    /// Build it with [`VersionStrategy::or_default`].
+    Defaulted(Box<VersionStrategy>, &'static str),
 }
 
 impl VersionStrategy {
+    /// Use `version` when this strategy finds none, so [`ApiVersion`] is
+    /// `Some` on every request.
+    #[must_use]
+    pub fn or_default(self, version: &'static str) -> Self {
+        Self::Defaulted(Box::new(self), version)
+    }
+
     /// Read the version from a request, or `None` if it is absent.
     pub fn extract(&self, parts: &Parts) -> Option<String> {
         match self {
@@ -56,11 +68,7 @@ impl VersionStrategy {
             Self::Query(name) => parts.uri.query().and_then(|q| {
                 q.split('&').find_map(|pair| {
                     let (k, v) = pair.split_once('=')?;
-                    if k == *name {
-                        Some(v.to_owned())
-                    } else {
-                        None
-                    }
+                    (url_decode(k) == *name).then(|| url_decode(v))
                 })
             }),
             Self::UrlPrefix => {
@@ -73,6 +81,9 @@ impl VersionStrategy {
                 }
             }
             Self::Fixed(v) => Some((*v).to_owned()),
+            Self::Defaulted(inner, default) => {
+                inner.extract(parts).or_else(|| Some((*default).to_owned()))
+            }
         }
     }
 
@@ -188,6 +199,41 @@ mod tests {
         let s = VersionStrategy::Query("version");
         let p = parts_with_uri("/api/users?version=v3&other=foo");
         assert_eq!(s.extract(&p).as_deref(), Some("v3"));
+    }
+
+    #[test]
+    fn query_strategy_percent_decodes_value_and_name() {
+        let s = VersionStrategy::Query("api version");
+        let p = parts_with_uri("/x?api%20version=2024-01%2B1&v=1");
+        assert_eq!(s.extract(&p).as_deref(), Some("2024-01+1"));
+        let s = VersionStrategy::Query("version");
+        let p = parts_with_uri("/x?version=v%32");
+        assert_eq!(s.extract(&p).as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn default_applies_only_when_the_strategy_finds_none() {
+        let s = VersionStrategy::Header("X-API-Version").or_default("v1");
+        assert_eq!(s.extract(&parts_with_uri("/x")).as_deref(), Some("v1"));
+        let p = parts_with_header("X-API-Version", "v2");
+        assert_eq!(s.extract(&p).as_deref(), Some("v2"));
+        let q = VersionStrategy::Query("version").or_default("v1");
+        assert_eq!(
+            q.extract(&parts_with_uri("/x?other=1")).as_deref(),
+            Some("v1")
+        );
+    }
+
+    #[tokio::test]
+    async fn default_version_reaches_the_extractor() {
+        let s = VersionStrategy::Query("version").or_default("v1");
+        for (uri, want) in [("/me", "v1"), ("/me?version=v%32", "v2")] {
+            let mut p = parts_with_uri(uri);
+            // What the mounted layer does with the strategy's answer.
+            p.extensions.insert(ApiVersion(s.extract(&p)));
+            let v = ApiVersion::from_request_parts(&mut p, &()).await.unwrap();
+            assert_eq!(v.as_str(), Some(want), "{uri}");
+        }
     }
 
     #[test]

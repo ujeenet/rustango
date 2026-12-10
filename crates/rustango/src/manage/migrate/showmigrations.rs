@@ -239,9 +239,9 @@ pub(crate) async fn forget_pending_cmd_with<W: Write>(
         Some(s) => s,
     };
 
-    runner::ensure_ledger_pool(pool).await?;
+    runner::ensure_ledger(pool).await?;
     let all = file::list_dir(dir)?;
-    let applied = runner::applied_set_pool(pool).await?;
+    let applied = runner::applied_set(pool).await?;
 
     // Resolve <name> against the file list — accept exact match OR
     // unique substring (matches the "0003" use case).

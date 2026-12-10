@@ -345,7 +345,7 @@ async fn order_writes_need_the_change_codename() {
     rustango::sql::raw_execute_pool(&used_jti, Vec::new(), &pool)
         .await
         .expect("spent-token table");
-    permissions::ensure_tables_pool(&pool)
+    permissions::ensure_tables(&pool)
         .await
         .expect("permission tables");
     // The database outlives the test on PG/MySQL: a fresh name per run.
@@ -413,7 +413,7 @@ async fn order_writes_need_the_change_codename() {
     }
 
     let codename = rustango::auth::permissions::codename_for::<super::models::Order>("change");
-    permissions::set_user_perm_pool(uid, &codename, true, &pool)
+    permissions::set_user_perm(uid, &codename, true, &pool)
         .await
         .expect("grant");
     for (method, path) in &writes {

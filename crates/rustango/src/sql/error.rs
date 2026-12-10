@@ -760,7 +760,7 @@ pub fn is_mysql_dup_index_error(_e: &crate::sql::sqlx::Error) -> bool {
 ///
 /// That is exactly what two processes starting together do — the
 /// documented web + worker topology, where both call
-/// `DatabaseJobQueue::ensure_table_pool` at boot. Before this predicate
+/// `DatabaseJobQueue::ensure_table` at boot. Before this predicate
 /// the loser's error propagated and killed the process; under a
 /// container restart policy the only trace was a restart count.
 ///

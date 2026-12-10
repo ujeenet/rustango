@@ -30,8 +30,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustango::auth::flows::{
-    confirm_password_reset_pool_into, confirm_password_reset_single_use_into, AuthFlowError,
-    LinkScope, LinkTarget, PasswordReset, SingleDb,
+    confirm_password_reset_into, confirm_password_reset_single_use_into, AuthFlowError, LinkScope,
+    LinkTarget, PasswordReset, SingleDb,
 };
 use rustango::cache::{Cache, InMemoryCache};
 use rustango::core::SqlValue;
@@ -96,7 +96,7 @@ fn cache() -> Arc<dyn Cache> {
 }
 
 async fn confirm(pool: &Pool, url: &str, password: &str) -> Result<i64, AuthFlowError> {
-    confirm_password_reset_pool_into(
+    confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         url,
         password,

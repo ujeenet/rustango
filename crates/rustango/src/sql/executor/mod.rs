@@ -583,8 +583,8 @@ impl<T: Model + Send> QuerySet<T> {
     /// SQL-writing or driver failures from the EXPLAIN.
     pub async fn explain_on<'c, E: SqlExecutor<'c>>(
         self,
-        executor: E,
         options: ExplainOptions,
+        executor: E,
     ) -> Result<Vec<String>, ExecError> {
         explain::explain_lines_on(executor, &self.compile()?, &options).await
     }
@@ -2648,6 +2648,7 @@ mod prefetch;
 pub use prefetch::{
     __reverse_fk_key, fetch_with_prefetch, fetch_with_prefetch_filtered, fetch_with_prefetch_on,
     fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
+    fetch_with_prefetch_related_on,
 };
 
 /// [`select_rows_pool`] that also decodes `select_related` joins.
@@ -2899,7 +2900,7 @@ where
     async fn end_by(self, field: &str, desc: bool, pool: &Pool) -> Result<Option<T>, ExecError> {
         let rows = self
             .filter(&format!("{field}__isnull"), false)
-            .replace_order_by(&[(field, desc)])
+            .reorder(&[(field, desc)])
             .limit(1)
             .fetch(pool)
             .await?;
@@ -3198,7 +3199,7 @@ fn ensure_pk_ordering<T: Model>(
     if !qs.has_order_by() {
         let pk = T::SCHEMA.primary_key().map(|f| f.name);
         if let Some(pk_name) = pk {
-            return qs.replace_order_by(&[(pk_name, reverse)]);
+            return qs.reorder(&[(pk_name, reverse)]);
         }
         // No PK: leave the order empty and take whatever row the
         // dialect returns first.

@@ -174,7 +174,7 @@ fn targets() -> Vec<(String, String)> {
 
     // The migration ledgers, from the one list that owns their names.
     //
-    // `ensure_ledger_pool_with_ledger` lets an operator rename a
+    // `ensure_ledger_with_ledger` lets an operator rename a
     // ledger, so only the defaults are covered. A renamed ledger is
     // the operator's to normalise: its `applied_at` is display-only.
     for t in super::runner::LEDGER_TABLES {

@@ -4,21 +4,21 @@
 //! resolution. Closes #311.
 //!
 //! Exercises:
-//!   1. `seed_reserved_codename_pool` inserts a `rustango_permissions`
+//!   1. `seed_reserved_codename` inserts a `rustango_permissions`
 //!      row and is idempotent on re-seed.
-//!   2. `has_perm_pool(uid, ACCESS_ADMIN_CODENAME, _)` returns false
+//!   2. `has_perm(uid, ACCESS_ADMIN_CODENAME, _)` returns false
 //!      for a non-superuser without a grant.
 //!   3. The superuser bypass returns true with no explicit grant.
-//!   4. An explicit `set_user_perm_pool` grant flows through to
-//!      `has_perm_pool`.
-//!   5. `auto_create_permissions_pool` seeds the reserved row too
+//!   4. An explicit `set_user_perm` grant flows through to
+//!      `has_perm`.
+//!   5. `auto_create_permissions` seeds the reserved row too
 //!      (covers the boot-time path used by `manage migrate`).
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
 use rustango::auth::permissions::{
-    auto_create_permissions_pool, has_perm_pool, seed_reserved_codename_pool, set_user_perm_pool,
-    UserId, ACCESS_ADMIN_CODENAME,
+    auto_create_permissions, has_perm, seed_reserved_codename, set_user_perm, UserId,
+    ACCESS_ADMIN_CODENAME,
 };
 use rustango::sql::{sqlx, Pool};
 
@@ -28,13 +28,13 @@ async fn fresh_pool() -> Pool {
         .expect("sqlite memory pool");
     let pool = Pool::Sqlite(p);
     // rustango_users from `User::SCHEMA` (no hand-written DDL to drift);
-    // the permission tables come from `ensure_tables_pool` (under test).
+    // the permission tables come from `ensure_tables` (under test).
     rustango::testkit::create_tables_for::<rustango::auth::User>(&pool)
         .await
         .expect("create rustango_users");
     rustango::testkit::migrate_framework(&pool)
         .await
-        .expect("ensure_tables_pool");
+        .expect("ensure_tables");
     pool
 }
 
@@ -79,7 +79,7 @@ async fn seed_reserved_codename_pool_inserts_and_is_idempotent() {
         count_rustango_permissions(&pool, ACCESS_ADMIN_CODENAME).await,
         0
     );
-    seed_reserved_codename_pool(
+    seed_reserved_codename(
         &pool,
         "auth",
         ACCESS_ADMIN_CODENAME,
@@ -92,7 +92,7 @@ async fn seed_reserved_codename_pool_inserts_and_is_idempotent() {
         1
     );
     // Idempotent re-seed.
-    seed_reserved_codename_pool(
+    seed_reserved_codename(
         &pool,
         "auth",
         ACCESS_ADMIN_CODENAME,
@@ -110,9 +110,9 @@ async fn seed_reserved_codename_pool_inserts_and_is_idempotent() {
 async fn has_perm_pool_returns_false_for_non_superuser_without_grant() {
     let pool = fresh_pool().await;
     let uid = make_user(&pool, "alice_no_grant", false).await;
-    let ok = has_perm_pool(uid, ACCESS_ADMIN_CODENAME, &pool)
+    let ok = has_perm(uid, ACCESS_ADMIN_CODENAME, &pool)
         .await
-        .expect("has_perm_pool");
+        .expect("has_perm");
     assert!(!ok, "no grant + non-superuser ⇒ no access");
 }
 
@@ -120,9 +120,9 @@ async fn has_perm_pool_returns_false_for_non_superuser_without_grant() {
 async fn superuser_bypasses_access_admin_codename() {
     let pool = fresh_pool().await;
     let uid = make_user(&pool, "root_sb", true).await;
-    let ok = has_perm_pool(uid, ACCESS_ADMIN_CODENAME, &pool)
+    let ok = has_perm(uid, ACCESS_ADMIN_CODENAME, &pool)
         .await
-        .expect("has_perm_pool");
+        .expect("has_perm");
     assert!(
         ok,
         "is_superuser=true ⇒ bypass every codename check (existing semantic)"
@@ -133,12 +133,12 @@ async fn superuser_bypasses_access_admin_codename() {
 async fn explicit_grant_flows_through_to_has_perm_pool() {
     let pool = fresh_pool().await;
     let uid = make_user(&pool, "carol_granted", false).await;
-    set_user_perm_pool(uid, ACCESS_ADMIN_CODENAME, true, &pool)
+    set_user_perm(uid, ACCESS_ADMIN_CODENAME, true, &pool)
         .await
-        .expect("set_user_perm_pool");
-    let ok = has_perm_pool(uid, ACCESS_ADMIN_CODENAME, &pool)
+        .expect("set_user_perm");
+    let ok = has_perm(uid, ACCESS_ADMIN_CODENAME, &pool)
         .await
-        .expect("has_perm_pool");
+        .expect("has_perm");
     assert!(
         ok,
         "explicit per-user grant ⇒ access (no superuser bit needed)"
@@ -152,13 +152,13 @@ async fn auto_create_permissions_pool_seeds_reserved_codename() {
         count_rustango_permissions(&pool, ACCESS_ADMIN_CODENAME).await,
         0
     );
-    auto_create_permissions_pool(&pool)
+    auto_create_permissions(&pool)
         .await
-        .expect("auto_create_permissions_pool");
+        .expect("auto_create_permissions");
     assert_eq!(
         count_rustango_permissions(&pool, ACCESS_ADMIN_CODENAME).await,
         1,
-        "auto_create_permissions_pool MUST also seed the reserved codename — \
+        "auto_create_permissions MUST also seed the reserved codename — \
          tenants that run `manage migrate` get the row without an extra call"
     );
 }

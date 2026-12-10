@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use rustango::auth::permissions::set_user_perm_pool;
+use rustango::auth::permissions::set_user_perm;
 use rustango::auth::AuthenticatedUser;
 use rustango::media::router::{media_router_with, MediaPerms};
 use rustango::media::{MediaManager, SaveOpts};
@@ -72,7 +72,7 @@ async fn make_user(pool: &Pool, name: &str, superuser: bool) -> i64 {
 }
 
 async fn grant(pool: &Pool, uid: i64, codename: &str) {
-    set_user_perm_pool(
+    set_user_perm(
         rustango::auth::permissions::UserId::new(uid),
         codename,
         true,

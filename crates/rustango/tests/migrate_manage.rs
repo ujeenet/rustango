@@ -530,7 +530,7 @@ async fn migrate_to_target_subcommand_routes_correctly() {
         .await
         .unwrap();
 
-    let applied = migrate::applied_set_pool(&pool).await.unwrap();
+    let applied = migrate::applied_set(&pool).await.unwrap();
     assert!(applied.contains(&names[0]));
     assert!(!applied.contains(&names[1]), "0002 should NOT be applied");
 
@@ -597,7 +597,7 @@ async fn downgrade_subcommand_steps_back_one_by_default() {
         .await
         .unwrap();
 
-    let applied = migrate::applied_set_pool(&pool).await.unwrap();
+    let applied = migrate::applied_set(&pool).await.unwrap();
     assert!(applied.contains(&names[0]));
     assert!(!applied.contains(&names[1]), "head should be rolled back");
 

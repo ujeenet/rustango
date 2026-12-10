@@ -182,7 +182,7 @@ impl Liveness {
                 return Ok(false);
             }
         }
-        crate::tenancy::agent_token_still_valid_pool(
+        crate::tenancy::agent_token_still_valid(
             &self.pool,
             agent.agent_id,
             agent.user_id,
@@ -412,7 +412,7 @@ fn jsonrpc_id_string(id: &Value) -> String {
 mod tests {
     use super::*;
     use crate::server::shutdown::Shutdown;
-    use crate::tenancy::{create_agent_pool, rotate_agent_secret_pool};
+    use crate::tenancy::{create_agent, rotate_agent_secret};
 
     type World = (
         crate::sql::Pool,
@@ -426,7 +426,7 @@ mod tests {
         let jwt = std::sync::Arc::new(jwt);
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
-        let bot = create_agent_pool(&pool, "bot").await.unwrap();
+        let bot = create_agent(&pool, "bot").await.unwrap();
         let ip = crate::auth::login_throttle::ClientIp::default();
         let bearer = if raw_key {
             bot.token
@@ -554,7 +554,7 @@ mod tests {
         let body = drain(open(pool.clone(), agent, token, Duration::from_millis(50)));
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!body.is_finished(), "a live agent's stream must stay open");
-        rotate_agent_secret_pool(&pool, "bot").await.unwrap();
+        rotate_agent_secret(&pool, "bot").await.unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(5), body).await;
         assert!(ended.is_ok(), "the stream outlived the revoke");
     }
@@ -783,7 +783,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert!(!body.is_finished(), "a DB error must not end the stream");
         rename("rustango_agents_off", "rustango_agents").await;
-        rotate_agent_secret_pool(&pool, "bot").await.unwrap();
+        rotate_agent_secret(&pool, "bot").await.unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(5), body).await;
         assert!(ended.is_ok(), "the stream outlived the revoke");
     }

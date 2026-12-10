@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "rustango_jobs").await;
-    PgJobQueue::ensure_table_pool(pool)
+    PgJobQueue::ensure_table(pool)
         .await
         .expect("ensure rustango_jobs");
 }
@@ -219,7 +219,7 @@ impl Job for PerJob {
 }
 
 async fn queue(pool: &Pool, workers: usize, heartbeat: Duration) -> PgJobQueue {
-    let q = PgJobQueue::with_workers_pool(pool.clone(), workers)
+    let q = PgJobQueue::with_workers(pool.clone(), workers)
         .poll_interval(Duration::from_millis(20))
         .heartbeat_interval(heartbeat);
     q.register::<Boom>().await;
@@ -645,9 +645,8 @@ async fn an_undecodable_payload_is_retried(pool: &Pool) {
 /// A job dispatched in an `atomic` block wakes an idle worker once the
 /// block commits, not before; the poll is too slow to pick it up.
 async fn a_dispatch_in_a_block_wakes_the_worker_after_commit(pool: &Pool) {
-    let q = Arc::new(
-        PgJobQueue::with_workers_pool(pool.clone(), 1).poll_interval(Duration::from_secs(600)),
-    );
+    let q =
+        Arc::new(PgJobQueue::with_workers(pool.clone(), 1).poll_interval(Duration::from_secs(600)));
     q.register::<Tick>().await;
     q.start().await;
     // Let the worker finish its first, empty claim and go idle.
@@ -684,7 +683,7 @@ async fn a_heartbeat_keeps_a_long_job_leased(pool: &Pool) {
     wait_for("the run to start", || counts(&slow).0 == 1).await;
     // A reclaim sweep far shorter than the job, but longer than the heartbeat.
     while counts(&slow).1 == 0 {
-        PgJobQueue::reclaim_stuck_jobs_pool(pool, Duration::from_millis(500))
+        PgJobQueue::reclaim_stuck_jobs(pool, Duration::from_millis(500))
             .await
             .expect("reclaim");
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -712,7 +711,7 @@ async fn a_reclaim_beside_heartbeats_does_not_fail(pool: &Pool) {
     wait_for("the runs to start", || counts(&tok).0 == 3).await;
     let mut sweeps = 0;
     while counts(&tok).1 < 3 {
-        PgJobQueue::reclaim_stuck_jobs_pool(pool, Duration::from_secs(3))
+        PgJobQueue::reclaim_stuck_jobs(pool, Duration::from_secs(3))
             .await
             .unwrap_or_else(|e| panic!("sweep {sweeps} failed: {e}"));
         sweeps += 1;
@@ -734,7 +733,7 @@ async fn a_lost_lease_does_not_finish_the_new_holders_row(pool: &Pool) {
     .unwrap();
     q.start().await;
     wait_for("the first run", || counts(&slow).0 == 1).await;
-    let reclaimed = PgJobQueue::reclaim_stuck_jobs_pool(pool, Duration::ZERO)
+    let reclaimed = PgJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO)
         .await
         .expect("reclaim");
     assert_eq!(reclaimed, 1);
@@ -756,7 +755,7 @@ async fn a_lost_lease_does_not_finish_the_new_holders_row(pool: &Pool) {
 async fn a_job_without_a_handler_spends_no_attempts(pool: &Pool) {
     let q = queue(pool, 1, Duration::from_secs(60)).await;
     // Enqueued by a producer whose worker runs elsewhere.
-    PgJobQueue::with_workers_pool(pool.clone(), 0)
+    PgJobQueue::with_workers(pool.clone(), 0)
         .allow_unregistered_dispatch()
         .dispatch(&Orphan)
         .await
@@ -770,7 +769,7 @@ async fn a_job_without_a_handler_spends_no_attempts(pool: &Pool) {
             tokio::time::sleep(Duration::from_millis(20)).await;
             assert_eq!(the_row(pool).await, (0, true), "picked, not charged");
         }
-        PgJobQueue::reclaim_stuck_jobs_pool(pool, Duration::ZERO)
+        PgJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO)
             .await
             .expect("reclaim");
     }
@@ -780,14 +779,14 @@ async fn a_job_without_a_handler_spends_no_attempts(pool: &Pool) {
 /// A queue refuses a job type it has no handler for, unless it is a
 /// producer that opted out; the refused one leaves no row.
 async fn an_unregistered_dispatch_is_refused_unless_allowed(pool: &Pool) {
-    let q = PgJobQueue::with_workers_pool(pool.clone(), 0);
+    let q = PgJobQueue::with_workers(pool.clone(), 0);
     let err = q.dispatch(&Orphan).await.unwrap_err();
     assert!(
         matches!(&err, JobError::Queue(m) if m.contains(Orphan::NAME)),
         "{err:?}"
     );
     assert_eq!(job_rows(pool).await, 0, "a refused dispatch wrote a row");
-    PgJobQueue::with_workers_pool(pool.clone(), 0)
+    PgJobQueue::with_workers(pool.clone(), 0)
         .allow_unregistered_dispatch()
         .dispatch(&Orphan)
         .await
@@ -807,7 +806,7 @@ async fn a_lost_lease_fires_no_dead_letter(pool: &Pool) {
     .unwrap();
     q.start().await;
     wait_for("the first run", || counts(&tok).0 == 1).await;
-    PgJobQueue::reclaim_stuck_jobs_pool(pool, Duration::ZERO)
+    PgJobQueue::reclaim_stuck_jobs(pool, Duration::ZERO)
         .await
         .expect("reclaim");
     wait_for("the rerun to finish", || counts(&tok).1 == 2).await;
@@ -1314,7 +1313,7 @@ async fn a_database_job_runs_as_its_enqueuer(pool: &Pool) {
 }
 
 /// #1229 — a table without `context` still runs jobs, as `system`;
-/// `ensure_table_pool` adds the column and the context then crosses.
+/// `ensure_table` adds the column and the context then crosses.
 async fn an_older_table_gets_the_column_from_ensure_table(pool: &Pool) {
     note_setup(pool).await;
     rustango::sql::raw_execute_pool(
@@ -1334,7 +1333,7 @@ async fn an_older_table_gets_the_column_from_ensure_table(pool: &Pool) {
     q.shutdown().await;
     assert_eq!(old.0, "system", "no column, no context");
 
-    PgJobQueue::ensure_table_pool(pool).await.expect("ensure");
+    PgJobQueue::ensure_table(pool).await.expect("ensure");
     let q = queue(pool, 1, Duration::from_secs(60)).await;
     q.register::<WriteNote>().await;
     q.start().await;
@@ -1370,7 +1369,7 @@ async fn a_wrong_typed_context_column_runs_as_system(pool: &Pool) {
     assert_eq!(ran.0, "system");
 }
 
-/// #1229 — re-running `ensure_table_pool` on a current table takes no
+/// #1229 — re-running `ensure_table` on a current table takes no
 /// lock: a no-op `ADD COLUMN` on PG would wait behind any reader.
 async fn ensure_table_does_not_wait_behind_a_reader(pool: &Pool) {
     // A SQLite transaction holds the database's write lock.
@@ -1386,10 +1385,10 @@ async fn ensure_table_does_not_wait_behind_a_reader(pool: &Pool) {
     .await
     .expect("read");
     let ensured =
-        tokio::time::timeout(Duration::from_secs(3), PgJobQueue::ensure_table_pool(pool)).await;
+        tokio::time::timeout(Duration::from_secs(3), PgJobQueue::ensure_table(pool)).await;
     reader.rollback().await.expect("rollback");
     ensured
-        .expect("ensure_table_pool waited for the reader")
+        .expect("ensure_table waited for the reader")
         .expect("ensure");
 }
 
@@ -1442,8 +1441,7 @@ fn routed_runs() -> &'static Mutex<Vec<(String, String, String)>> {
 
 /// A queue named `label` (`""` = unnamed) whose `Routed` handler records the run.
 async fn routed_queue(pool: &Pool, label: &'static str) -> PgJobQueue {
-    let mut q =
-        PgJobQueue::with_workers_pool(pool.clone(), 2).poll_interval(Duration::from_millis(20));
+    let mut q = PgJobQueue::with_workers(pool.clone(), 2).poll_interval(Duration::from_millis(20));
     if !label.is_empty() {
         q = q.queue_name(label);
     }
@@ -1499,9 +1497,9 @@ async fn named_queues_run_only_their_own_jobs(pool: &Pool) {
     assert!(strays.is_empty(), "jobs ran on another queue: {strays:?}");
 }
 
-/// An older table gets `queue_name` and its pickup index from `ensure_table_pool`.
+/// An older table gets `queue_name` and its pickup index from `ensure_table`.
 async fn an_older_table_gets_the_queue_index(pool: &Pool) {
-    PgJobQueue::ensure_table_pool(pool).await.expect("ensure");
+    PgJobQueue::ensure_table(pool).await.expect("ensure");
     let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
     let drop_idx = if mysql {
         "DROP INDEX `rustango_jobs_queue_idx` ON `rustango_jobs`"
@@ -1515,7 +1513,7 @@ async fn an_older_table_gets_the_queue_index(pool: &Pool) {
             .expect(sql);
     }
     tx.commit().await.expect("commit");
-    PgJobQueue::ensure_table_pool(pool).await.expect("ensure");
+    PgJobQueue::ensure_table(pool).await.expect("ensure");
     let probe = match pool.dialect().kind() {
         rustango::sql::DialectKind::Postgres => {
             "SELECT COUNT(*) FROM pg_indexes WHERE indexname = 'rustango_jobs_queue_idx'"
@@ -1695,7 +1693,7 @@ async fn a_running_job_cannot_be_cancelled(pool: &Pool) {
     q.shutdown().await;
 }
 
-/// `ensure_table_pool` adds `unique_key` to an older table; until then a
+/// `ensure_table` adds `unique_key` to an older table; until then a
 /// unique dispatch is refused.
 async fn an_older_table_gets_the_unique_column(pool: &Pool) {
     let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
@@ -1716,7 +1714,7 @@ async fn an_older_table_gets_the_unique_column(pool: &Pool) {
     let q = queue(pool, 1, Duration::from_secs(60)).await;
     let err = q.enqueue(&tick, unique()).await.unwrap_err();
     assert!(err.to_string().contains("unique_key"), "{err}");
-    PgJobQueue::ensure_table_pool(pool).await.expect("ensure");
+    PgJobQueue::ensure_table(pool).await.expect("ensure");
     let q = queue(pool, 1, Duration::from_secs(60)).await;
     q.enqueue(&tick, unique()).await.expect("unique dispatch");
     assert!(q.enqueue(&tick, unique()).await.unwrap().is_duplicate());
@@ -1794,7 +1792,7 @@ impl Job for Blocking {
 /// lease: the heartbeat runs in its own task.
 async fn a_blocking_handler_is_not_run_twice(pool: &Pool) {
     let tok = token(pool, "blocking");
-    let q = PgJobQueue::with_workers_pool(pool.clone(), 2)
+    let q = PgJobQueue::with_workers(pool.clone(), 2)
         .poll_interval(Duration::from_millis(20))
         .heartbeat_interval(Duration::from_millis(100));
     q.register::<Blocking>().await;
@@ -1819,7 +1817,7 @@ async fn a_blocking_handler_is_not_run_twice(pool: &Pool) {
     // Swept from the test's own thread, which no blocked worker can starve.
     let mut reclaimed = 0;
     while counts(&tok).1 == 0 {
-        reclaimed += PgJobQueue::reclaim_stuck_jobs_pool(pool, Duration::from_millis(400))
+        reclaimed += PgJobQueue::reclaim_stuck_jobs(pool, Duration::from_millis(400))
             .await
             .expect("reclaim");
         tokio::time::sleep(Duration::from_millis(100)).await;

@@ -10,7 +10,7 @@ use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::migrate as rmig;
 use rustango::sql::sqlx;
-use rustango::tenancy::{authenticate_operator_pool, authenticate_user_pool, manage, TenantPools};
+use rustango::tenancy::{authenticate_operator, authenticate_user, manage, TenantPools};
 use tokio::sync::Mutex;
 
 /// Suite-wide lock. Every test in this file `rmig::drop_all` + `apply_all`
@@ -95,8 +95,8 @@ async fn create_operator_and_authenticate_round_trip() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let pools = TenantPools::new(pool.clone());
     let username = unique("admin");
@@ -115,25 +115,25 @@ async fn create_operator_and_authenticate_round_trip() {
     .unwrap();
 
     // Right password authenticates.
-    let op = authenticate_operator_pool(&pool.clone().into(), &username, "hunter2")
+    let op = authenticate_operator(&pool.clone().into(), &username, "hunter2")
         .await
         .unwrap();
     assert!(op.is_some(), "right password should authenticate");
     assert_eq!(op.unwrap().username, username);
 
     // Wrong password rejects.
-    let op = authenticate_operator_pool(&pool.clone().into(), &username, "wrong")
+    let op = authenticate_operator(&pool.clone().into(), &username, "wrong")
         .await
         .unwrap();
     assert!(op.is_none(), "wrong password should reject");
 
     // Unknown username rejects.
-    let op = authenticate_operator_pool(&pool.clone().into(), "nobody", "hunter2")
+    let op = authenticate_operator(&pool.clone().into(), "nobody", "hunter2")
         .await
         .unwrap();
     assert!(op.is_none(), "unknown user should reject");
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -143,8 +143,8 @@ async fn create_operator_rejects_duplicate_username() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let pools = TenantPools::new(pool.clone());
     let username = unique("dup");
@@ -177,7 +177,7 @@ async fn create_operator_rejects_duplicate_username() {
     .unwrap_err();
     assert!(format!("{err}").contains("already exists"));
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -187,8 +187,8 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     // Provision a schema-mode tenant. We need the rustango_users
     // table in that schema — create it manually since slice 6 doesn't
@@ -237,18 +237,14 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     // Authenticate on the tenant's schema-scoped pool.
     let org = lookup_org(pools.registry(), &slug).await;
     let scoped = rustango::sql::Pool::Postgres(pools.scoped_pool(&org).await.unwrap());
-    let auth = authenticate_user_pool(&scoped, &user, "hunter2")
-        .await
-        .unwrap();
+    let auth = authenticate_user(&scoped, &user, "hunter2").await.unwrap();
     assert!(auth.is_some(), "right password should authenticate");
     let u = auth.unwrap();
     assert_eq!(u.username, user);
     assert!(u.is_superuser);
 
     // Wrong password rejects.
-    let auth = authenticate_user_pool(&scoped, &user, "wrong")
-        .await
-        .unwrap();
+    let auth = authenticate_user(&scoped, &user, "wrong").await.unwrap();
     assert!(auth.is_none());
 
     // The session cut-offs come back, so a login's `iat` can land after them (#1855).
@@ -264,7 +260,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
             .await
             .unwrap();
     }
-    let u = authenticate_user_pool(&scoped, &user, "hunter2")
+    let u = authenticate_user(&scoped, &user, "hunter2")
         .await
         .unwrap()
         .unwrap();
@@ -272,7 +268,7 @@ async fn create_user_in_schema_mode_tenant_authenticates_against_that_schema() {
     assert_eq!(u.password_changed_at, Some(at));
 
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -285,8 +281,8 @@ async fn hard_wall_operator_credential_does_not_authenticate_against_tenant() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("acme-hw");
     drop_schema(&pool, &slug).await;
@@ -329,7 +325,7 @@ async fn hard_wall_operator_credential_does_not_authenticate_against_tenant() {
     let scoped = rustango::sql::Pool::Postgres(pools.scoped_pool(&org).await.unwrap());
     // Operator's exact username + password — should NOT authenticate
     // as a tenant user (the hard wall).
-    let auth = authenticate_user_pool(&scoped, &op_user, "secret")
+    let auth = authenticate_user(&scoped, &op_user, "secret")
         .await
         .unwrap();
     assert!(
@@ -338,7 +334,7 @@ async fn hard_wall_operator_credential_does_not_authenticate_against_tenant() {
     );
 
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -348,8 +344,8 @@ async fn hard_wall_tenant_user_credential_does_not_authenticate_as_operator() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("acme-hw2");
     drop_schema(&pool, &slug).await;
@@ -390,7 +386,7 @@ async fn hard_wall_tenant_user_credential_does_not_authenticate_as_operator() {
 
     // The tenant user (even superuser) must NOT authenticate as an
     // operator — the username doesn't exist in rustango_operators.
-    let op = authenticate_operator_pool(&pool.clone().into(), &user, "Top-secret-pw-1")
+    let op = authenticate_operator(&pool.clone().into(), &user, "Top-secret-pw-1")
         .await
         .unwrap();
     assert!(
@@ -399,7 +395,7 @@ async fn hard_wall_tenant_user_credential_does_not_authenticate_as_operator() {
     );
 
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[test]

@@ -18,8 +18,12 @@ async fn client() -> Option<TestClient> {
     } else {
         #[cfg(feature = "sqlite")]
         {
-            let pool = Pool::connect("sqlite::memory:").await.expect("connect sqlite");
-            rustango::migrate::apply_all_pool(&pool).await.expect("create tables");
+            let pool = Pool::connect("sqlite::memory:")
+                .await
+                .expect("connect sqlite");
+            rustango::migrate::apply_all(&pool)
+                .await
+                .expect("create tables");
             pool
         }
         #[cfg(not(feature = "sqlite"))]
@@ -28,7 +32,9 @@ async fn client() -> Option<TestClient> {
             return None;
         }
     };
-    Some(TestClient::new(axum::Router::new().nest("/api", urls::rest_api(pool))))
+    Some(TestClient::new(
+        axum::Router::new().nest("/api", urls::rest_api(pool)),
+    ))
 }
 
 #[tokio::test]

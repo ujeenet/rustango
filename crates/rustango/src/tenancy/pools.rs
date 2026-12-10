@@ -1806,7 +1806,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     /// A pool on `org`'s tables for DDL at runtime, such as
-    /// `DatabaseJobQueue::ensure_table_pool`. A schema tenant's own role
+    /// `DatabaseJobQueue::ensure_table`. A schema tenant's own role
     /// cannot change tables, so this one logs in as the registry on the
     /// tenant's schema. Not cached: drop it when done, and keep row work
     /// on [`Self::scoped_pool_dyn`].

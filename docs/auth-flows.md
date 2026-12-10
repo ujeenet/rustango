@@ -13,7 +13,7 @@ trust its parameters without storing anything.
 
 > **Source:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) and
 > `rustango::auth::flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
-> `confirm_password_reset_pool_into`) — behind the `signed_url` / `auth_flows`
+> `confirm_password_reset_into`) — behind the `signed_url` / `auth_flows`
 > features (in `batteries`, not in the default set; reset-confirm also needs `passwords` + a DB backend).
 >
 > **Runnable version:** every snippet is copied from
@@ -76,7 +76,7 @@ hash** in one call.
 
 ```rust
 use std::time::Duration;
-use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
+use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset};
 
 // The request's tenant (`t: Tenant`): links redeem only in it.
 let scope = LinkScope::from(&t);
@@ -92,7 +92,7 @@ let url = PasswordReset::issue(
 mailer.send(&Email::new().to(addr).subject("Reset your password").body(&url)).await?;
 
 // 2. User clicks + submits a new password → verify + rotate the hash.
-let user_id = confirm_password_reset_pool(
+let user_id = confirm_password_reset(
     &t, &url, "a-brand-new-strong-password", secret,
 ).await?;
 ```
@@ -127,7 +127,7 @@ password refused at registration cannot be set by resetting.
 
 ### Make the link single-use
 
-`confirm_password_reset_pool` writes only while `password_changed_at` is older
+`confirm_password_reset` writes only while `password_changed_at` is older
 than the link, and stamps it. So any password change, this reset included, ends
 every older link: a replay gets `Err(Expired)`.
 

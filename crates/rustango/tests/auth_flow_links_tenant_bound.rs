@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use rustango::auth::flows::{confirm_password_reset_pool, AuthFlowError, LinkScope, PasswordReset};
+use rustango::auth::flows::{confirm_password_reset, AuthFlowError, LinkScope, PasswordReset};
 use rustango::sql::{Auto, Pool};
 use rustango::tenancy::extractors::Tenant;
 
@@ -79,7 +79,7 @@ async fn a_link_for_another_tenant_does_not_reset_this_one() {
         SECRET,
         Duration::from_secs(600),
     );
-    let res = confirm_password_reset_pool(&tenant_b, &url, STRONG, SECRET).await;
+    let res = confirm_password_reset(&tenant_b, &url, STRONG, SECRET).await;
     assert_eq!(res, Err(AuthFlowError::WrongScope), "a's link reset b");
     assert_eq!(hash(&db).await, "OLD-HASH");
 }
@@ -95,7 +95,7 @@ async fn a_link_resets_in_its_own_tenant() {
         SECRET,
         Duration::from_secs(600),
     );
-    confirm_password_reset_pool(&tenant_b, &url, STRONG, SECRET)
+    confirm_password_reset(&tenant_b, &url, STRONG, SECRET)
         .await
         .expect("own tenant");
     assert_ne!(hash(&db).await, "OLD-HASH");

@@ -239,7 +239,7 @@ pub(crate) async fn check_codenames(
         }
         // All of them: a second codename narrows, never widens.
         for cn in codenames {
-            match crate::auth::permissions::has_perm_pool(
+            match crate::auth::permissions::has_perm(
                 crate::auth::permissions::UserId::new(caller.id),
                 cn,
                 pool,

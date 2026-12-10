@@ -1,7 +1,7 @@
 //! MCP Slice 4 (#1017) — skills: catalog + grants + tool authorization.
 //!
 //! Acceptance (sqlite live, no HTTP — e2e is Slice 6 / #1019):
-//!   * granting a skill flattens its tools into `resolve_agent_grants_pool`,
+//!   * granting a skill flattens its tools into `resolve_agent_grants`,
 //!     which is what the token's `tools` claim is built from;
 //!   * revoking removes them;
 //!   * an agent with no grants resolves to an empty tool set (fail-closed) →
@@ -12,8 +12,7 @@
 use rustango::mcp::{list_tools, McpAgent};
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::{
-    create_agent_pool, create_skill_pool, grant_skill_pool, list_skills_pool,
-    resolve_agent_grants_pool, revoke_skill_pool, Agent,
+    create_agent, create_skill, grant_skill, list_skills, resolve_agent_grants, revoke_skill, Agent,
 };
 
 async fn pool() -> Pool {
@@ -62,8 +61,8 @@ fn agent_with(tools: Vec<String>) -> McpAgent {
 #[tokio::test]
 async fn grant_resolves_tools_revoke_removes_them() {
     let pool = pool().await;
-    create_agent_pool(&pool, "bot").await.expect("agent");
-    create_skill_pool(
+    create_agent(&pool, "bot").await.expect("agent");
+    create_skill(
         &pool,
         "reader",
         "Reader",
@@ -76,11 +75,11 @@ async fn grant_resolves_tools_revoke_removes_them() {
     let id = agent_id(&pool, "bot").await;
 
     // Before any grant → empty (fail-closed).
-    let (skills, tools) = resolve_agent_grants_pool(&pool, id).await.unwrap();
+    let (skills, tools) = resolve_agent_grants(&pool, id).await.unwrap();
     assert!(skills.is_empty() && tools.is_empty());
 
     // Grant → skill codename + its tools resolve.
-    grant_skill_pool(
+    grant_skill(
         &pool,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "bot",
@@ -88,13 +87,13 @@ async fn grant_resolves_tools_revoke_removes_them() {
     )
     .await
     .expect("grant");
-    let (skills, mut tools) = resolve_agent_grants_pool(&pool, id).await.unwrap();
+    let (skills, mut tools) = resolve_agent_grants(&pool, id).await.unwrap();
     tools.sort();
     assert_eq!(skills, vec!["reader"]);
     assert_eq!(tools, vec!["posts.get", "posts.list"]);
 
     // Granting again is idempotent (UNIQUE(agent_id, skill_id)).
-    grant_skill_pool(
+    grant_skill(
         &pool,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "bot",
@@ -102,11 +101,11 @@ async fn grant_resolves_tools_revoke_removes_them() {
     )
     .await
     .expect("re-grant");
-    let (_, tools) = resolve_agent_grants_pool(&pool, id).await.unwrap();
+    let (_, tools) = resolve_agent_grants(&pool, id).await.unwrap();
     assert_eq!(tools.len(), 2);
 
     // Revoke → back to empty.
-    revoke_skill_pool(
+    revoke_skill(
         &pool,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "bot",
@@ -114,7 +113,7 @@ async fn grant_resolves_tools_revoke_removes_them() {
     )
     .await
     .expect("revoke");
-    let (skills, tools) = resolve_agent_grants_pool(&pool, id).await.unwrap();
+    let (skills, tools) = resolve_agent_grants(&pool, id).await.unwrap();
     assert!(skills.is_empty() && tools.is_empty());
 }
 
@@ -133,8 +132,8 @@ async fn grant_fires_scoped_list_changed() {
     const SLUG: &str = "p0-isolation-tenant";
 
     let pool = pool().await;
-    create_agent_pool(&pool, "bot").await.unwrap();
-    create_skill_pool(&pool, "reader", "R", "", "", &["posts.list".into()])
+    create_agent(&pool, "bot").await.unwrap();
+    create_skill(&pool, "reader", "R", "", "", &["posts.list".into()])
         .await
         .unwrap();
     let bot_id = agent_id(&pool, "bot").await;
@@ -142,7 +141,7 @@ async fn grant_fires_scoped_list_changed() {
 
     let tenant = rustango::core::tenant::TenantSlug::new(1, SLUG);
     let mut rx = bus().subscribe();
-    rustango::tenancy::grant_skill_pool(&pool, &tenant, "bot", "reader")
+    rustango::tenancy::grant_skill(&pool, &tenant, "bot", "reader")
         .await
         .unwrap();
 
@@ -166,13 +165,9 @@ async fn grant_fires_scoped_list_changed() {
 #[tokio::test]
 async fn list_skills_returns_created() {
     let pool = pool().await;
-    create_skill_pool(&pool, "a", "A", "", "", &[])
-        .await
-        .unwrap();
-    create_skill_pool(&pool, "b", "B", "", "", &[])
-        .await
-        .unwrap();
-    let skills = list_skills_pool(&pool).await.unwrap();
+    create_skill(&pool, "a", "A", "", "", &[]).await.unwrap();
+    create_skill(&pool, "b", "B", "", "", &[]).await.unwrap();
+    let skills = list_skills(&pool).await.unwrap();
     let codes: Vec<&str> = skills.iter().map(|s| s.codename.as_str()).collect();
     assert_eq!(codes, vec!["a", "b"]);
 }

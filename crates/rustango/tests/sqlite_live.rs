@@ -2,7 +2,7 @@
 //!
 //! Runs against an anonymous in-memory SQLite database — no env var,
 //! no external service, no docker. Confirms the bi-dialect surface
-//! (`apply_all_pool` → `insert_pool` → `fetch` → `save_pool` →
+//! (`apply_all` → `insert_pool` → `fetch` → `save_pool` →
 //! `delete_pool` → `count`) reaches the SQLite arms cleanly,
 //! including `Auto<i64>` PK assignment via `INSERT … RETURNING`.
 
@@ -47,7 +47,7 @@ async fn fresh_pool() -> Pool {
         .expect("connect sqlite::memory:");
     let pool: Pool = sqlite.into();
 
-    // Build only our test model's DDL. `apply_all_pool` would work —
+    // Build only our test model's DDL. `apply_all` would work —
     // it creates all nineteen managed framework tables on SQLite
     // cleanly, which it did not when this was written — but this test
     // is about one model's round trip, and creating the framework's
@@ -158,9 +158,9 @@ async fn apply_all_pool_creates_unique_together() {
         .await
         .expect("connect sqlite::memory:");
     let pool: Pool = sqlite.into();
-    rustango::migrate::apply_all_pool(&pool)
+    rustango::migrate::apply_all(&pool)
         .await
-        .expect("apply_all_pool");
+        .expect("apply_all");
     let pair = || LivePair {
         id: Auto::Unset,
         a: 1,
@@ -169,6 +169,6 @@ async fn apply_all_pool_creates_unique_together() {
     pair().insert(&pool).await.expect("first row");
     assert!(
         pair().insert(&pool).await.is_err(),
-        "apply_all_pool left `unique_together` out"
+        "apply_all left `unique_together` out"
     );
 }

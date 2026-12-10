@@ -6,8 +6,8 @@
 use rustango::core::{BulkInsertQuery, Model as _, SqlValue};
 use rustango::sql::{
     bulk_insert_pool, fetch_with_prefetch, fetch_with_prefetch_on, fetch_with_prefetch_related,
-    fetch_with_prefetch_related_filtered, transaction_pool, Auto, ExecError, FetcherPool as _,
-    ForeignKey, Pool,
+    fetch_with_prefetch_related_filtered, fetch_with_prefetch_related_on, transaction_pool, Auto,
+    ExecError, FetcherPool as _, ForeignKey, Pool,
 };
 use rustango::testkit::assertions::QueryCounter;
 use rustango::{tri_dialect_test, Model};
@@ -622,6 +622,28 @@ async fn prefetch_on_runs_on_the_transaction(pool: &Pool) {
     assert!(held.is_empty(), "a held connection saw {held:?}");
 }
 
+/// The by-name prefetch has an executor variant: it reads the open
+/// transaction's uncommitted rows, and a held connection's committed ones.
+async fn related_prefetch_on_runs_on_the_executor(pool: &Pool) {
+    seed_posts(pool, 3).await;
+    let ordered = || Post::objects().order_by(&[("id", false)]);
+    let mut tx = transaction_pool(pool).await.unwrap();
+    Post { id: 100 }.insert_tx(&mut tx).await.unwrap();
+    let inside: Vec<(Post, Vec<Tag>)> =
+        send(fetch_with_prefetch_related_on(ordered(), "tags", &mut tx))
+            .await
+            .unwrap();
+    let ids: Vec<i64> = inside.iter().map(|(p, _)| p.id).collect();
+    assert_eq!(ids, vec![0, 1, 2, 100]);
+    assert_eq!(tag_ids(&inside[2].1), vec![1, 2]);
+    tx.rollback().await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let held: Vec<(Post, Vec<Tag>)> = fetch_with_prefetch_related_on(ordered(), "tags", &mut conn)
+        .await
+        .unwrap();
+    assert_eq!(held.len(), 3, "the rollback left {held:?}");
+}
+
 async fn unknown_or_mismatched_relation_is_an_error(pool: &Pool) {
     let err = fetch_with_prefetch_related::<Post, Tag>(Post::objects(), "nope", pool)
         .await
@@ -651,5 +673,6 @@ tri_dialect_test! {
         reverse_split_keys_load_each_child_once,
         unknown_or_mismatched_relation_is_an_error,
         prefetch_on_runs_on_the_transaction,
+        related_prefetch_on_runs_on_the_executor,
     ],
 }

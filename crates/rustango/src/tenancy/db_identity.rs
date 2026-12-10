@@ -124,7 +124,7 @@ impl DbIdentity {
             .ok_or("the server sent no identity")?;
         let database = database.ok_or("the connection selects no database")?;
         Ok(Some(Self::Server {
-            backend: BackendKind::of_pool(pool),
+            backend: BackendKind::of(pool),
             key,
             database,
         }))

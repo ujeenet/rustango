@@ -21,11 +21,11 @@ pub enum MigrateError {
     /// migration file. The message names which, so it has no prefix.
     #[error("{0}")]
     Validation(String),
-    /// From the executor, for example when [`apply_all_pool`] or
-    /// [`drop_all_pool`] run SQL through `raw_execute_pool`.
+    /// From the executor, for example when [`apply_all`] or
+    /// [`drop_all`] run SQL through `raw_execute_pool`.
     ///
-    /// [`apply_all_pool`]: super::runner::apply_all_pool
-    /// [`drop_all_pool`]: super::runner::drop_all_pool
+    /// [`apply_all`]: super::runner::apply_all
+    /// [`drop_all`]: super::runner::drop_all
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
     /// Another run held the migrate lock longer than

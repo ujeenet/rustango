@@ -1721,7 +1721,7 @@ deux réplicas ou plus, chaque pod garde sa propre copie :
 - **Révocation JWT.** Le `InMemoryJtiStore` par défaut ne signale pas un token
   révoqué aux autres réplicas. Installez un store partagé avec `with_jti_store`.
 - **Surcharges i18n.** Chaque processus a sa propre copie. Les autres réplicas
-  voient une modification après avoir appelé `refresh_overrides_pool`
+  voient une modification après avoir appelé `refresh_overrides`
   ([i18n](i18n.md)).
 - **MCP.** Le bus de notifications et le registre d'annulation vivent dans un
   seul processus. Une trame `list_changed` ou de progression n'atteint que les

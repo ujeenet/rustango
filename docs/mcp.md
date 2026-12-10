@@ -202,17 +202,17 @@ Authorization is **skill-based and fail-closed**. You provision an **agent**
 resources/prompt), then **grant** the skill to the agent in a tenant:
 
 ```rust
-use rustango::tenancy::{create_agent_pool, create_skill_pool, grant_skill_pool};
+use rustango::tenancy::{create_agent, create_skill, grant_skill};
 
 // 1. Provision an agent — returns a one-time `name`.`secret` credential.
-let issued = create_agent_pool(&pool, "calc-bot").await?;
+let issued = create_agent(&pool, "calc-bot").await?;
 
 // 2. A skill bundles tools (here, the `add` tool) + a prompt body.
-create_skill_pool(&pool, "calculator", "Calculator", "does arithmetic",
+create_skill(&pool, "calculator", "Calculator", "does arithmetic",
                   "You are a precise calculator.", &["add".into()]).await?;
 
 // 3. Grant it to the agent in tenant "acme".
-grant_skill_pool(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
+grant_skill(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
 
 The client exchanges its credential for a **tenant-pinned, scoped JWT** at
@@ -266,26 +266,26 @@ of a list pinned onto the key.
 Two pieces wire it up:
 
 ```rust
-use rustango::tenancy::{create_user_key_pool, create_skill_pool, map_skill_to_permission_pool};
+use rustango::tenancy::{create_user_key, create_skill, map_skill_to_permission};
 
 // 1. Map a skill to a permission codename. Any user-owned key whose owner
 //    holds `mcp.coach` is then granted this skill's tools + prompt + resources.
-create_skill_pool(&pool, "coach", "Coach", "logs workouts",
+create_skill(&pool, "coach", "Coach", "logs workouts",
                   "You are the member's coach.", &["log_set".into()]).await?;
-map_skill_to_permission_pool(&pool, "coach", "mcp.coach").await?;
+map_skill_to_permission(&pool, "coach", "mcp.coach").await?;
 
 // 2. The member generates a key — a one-time `name`.`secret`, shown once.
 //    `&[]` = a FULL key: everything the owner is entitled to. Pass skill
 //    codenames to SCOPE the key to a single skill or a skillset instead —
 //    always bounded by the owner's entitlement (you can't exceed your perms):
-let issued = create_user_key_pool(&pool, user_id, "Alice's phone", &[]).await?;
-// scoped: create_user_key_pool(&pool, user_id, "coach bot", &["coach".into()]).await?;
+let issued = create_user_key(&pool, user_id, "Alice's phone", &[]).await?;
+// scoped: create_user_key(&pool, user_id, "coach bot", &["coach".into()]).await?;
 println!("copy once: {}", issued.token);
 ```
 
 At token-issue the server calls
-[`resolve_user_agent_grants_pool`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/agents.rs) —
-the owner's effective permissions (`user_permissions_pool`, i.e. roles + direct
+[`resolve_user_agent_grants`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/agents.rs) —
+the owner's effective permissions (`user_permissions`, i.e. roles + direct
 grants − denials) select the mapped skills, whose tools/prompts/resources are
 flattened into the JWT's `skills`/`tools` claims. So `tools/list`,
 `tools/call`, `prompts/get`, and `resources/read` are **all** gated by RBAC,
@@ -293,8 +293,8 @@ with no change to those handlers. The owning user rides in the token's `uid`
 claim; a tool handler reads it as `ctx.agent.user_id` to scope work to that
 member. Revoke fresh capabilities by changing the user's permissions (they
 re-resolve on the next request); revoke the key itself with
-`revoke_user_key_pool(&pool, user_id, agent_id)`. List a member's keys with
-`list_user_keys_pool(&pool, user_id)`.
+`revoke_user_key(&pool, user_id, agent_id)`. List a member's keys with
+`list_user_keys(&pool, user_id)`.
 
 **Per-key scope vs per-user entitlement.** Skills reach a key along two axes:
 the owner's **entitlement** (superuser → every skill; otherwise the skills
@@ -307,7 +307,7 @@ the owner's permissions, and losing a permission narrows every key on the next
 request. Scoping to a skill the owner isn't entitled to is refused at creation.
 
 Standalone agents are unaffected — a machine agent (`user_id = None`) still
-uses only its explicit `grant_skill_pool` grants.
+uses only its explicit `grant_skill` grants.
 
 ### From the CLI (`manage` verbs)
 

@@ -96,7 +96,7 @@ async fn render_form(
         &(state.registry.dialect().kind() == crate::sql::DialectKind::Postgres),
     );
     // A tenant always uses the registry's backend.
-    ctx.insert("backend", BackendKind::of_pool(&state.registry).as_str());
+    ctx.insert("backend", BackendKind::of(&state.registry).as_str());
     let servers: Vec<String> = crate::tenancy::db_server::list(&state.registry)
         .await
         .unwrap_or_default()

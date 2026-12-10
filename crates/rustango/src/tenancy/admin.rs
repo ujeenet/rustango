@@ -705,7 +705,7 @@ async fn handle_request<DB: TenantDb>(
                     // and thread them into the inner admin builder so
                     // individual views can check add/change/delete/view perms
                     // per table without extra DB round-trips.
-                    match crate::auth::permissions::user_permissions_pool(
+                    match crate::auth::permissions::user_permissions(
                         crate::auth::permissions::UserId::new(user_id),
                         &pool,
                     )
@@ -1957,7 +1957,7 @@ async fn set_password(
                     ) {
                         // The same rule as the change-password form.
                         Err(e) => Err(e.message),
-                        Ok(()) => match crate::auth::flows::confirm_password_reset_pool(
+                        Ok(()) => match crate::auth::flows::confirm_password_reset(
                             LinkTarget::tenant(tenant_pool, org).with_registry(registry_pool),
                             link,
                             &f.new_password,
@@ -2120,11 +2120,8 @@ pub(super) async fn rule_landing(
         return None;
     }
     let roles: Vec<String> = if rules.needs_roles() {
-        match crate::auth::permissions::user_roles_pool(
-            crate::auth::permissions::UserId::new(uid),
-            pool,
-        )
-        .await
+        match crate::auth::permissions::user_roles(crate::auth::permissions::UserId::new(uid), pool)
+            .await
         {
             Ok(roles) => roles.into_iter().map(|(_, name)| name).collect(),
             Err(e) => {

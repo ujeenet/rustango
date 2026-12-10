@@ -1,6 +1,5 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite test for `QuerySet::in_random_order()` — Eloquent
-//! `Builder::inRandomOrder()` alias for `order_random()`.
+//! Live SQLite test for `QuerySet::order_random()`.
 
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::Model;
@@ -31,7 +30,7 @@ async fn make_pool() -> Pool {
 }
 
 #[tokio::test]
-async fn in_random_order_returns_every_row() {
+async fn order_random_returns_every_row() {
     let pool = make_pool().await;
     for i in 0..10 {
         let mut p = Post {
@@ -40,11 +39,7 @@ async fn in_random_order_returns_every_row() {
         };
         p.save(&pool).await.unwrap();
     }
-    let rows = Post::objects()
-        .in_random_order()
-        .fetch(&pool)
-        .await
-        .unwrap();
+    let rows = Post::objects().order_random().fetch(&pool).await.unwrap();
     assert_eq!(rows.len(), 10);
     let mut ns: Vec<i64> = rows.iter().map(|r| r.n).collect();
     ns.sort_unstable();
@@ -52,7 +47,7 @@ async fn in_random_order_returns_every_row() {
 }
 
 #[tokio::test]
-async fn in_random_order_with_take_caps_result() {
+async fn order_random_with_take_caps_result() {
     let pool = make_pool().await;
     for i in 0..20 {
         let mut p = Post {
@@ -62,8 +57,8 @@ async fn in_random_order_with_take_caps_result() {
         p.save(&pool).await.unwrap();
     }
     let rows = Post::objects()
-        .in_random_order()
-        .take(5)
+        .order_random()
+        .limit(5)
         .fetch(&pool)
         .await
         .unwrap();

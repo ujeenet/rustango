@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use rustango::auth::flows::{
-    confirm_password_reset_pool_into, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
+    confirm_password_reset_into, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
 };
 use rustango::core::SqlValue;
 use rustango::crypto::signed_url::{sign, sign_at, verify, verify_at, SignedUrlError};
@@ -110,7 +110,7 @@ async fn password_reset_confirm_rotates_the_hash() {
     );
 
     // 2. User submits a new password → verify token + rotate the stored hash.
-    let user_id = confirm_password_reset_pool_into(
+    let user_id = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &url,
         "a-brand-new-strong-password",
@@ -140,7 +140,7 @@ async fn password_reset_rejects_weak_and_tampered() {
         SECRET,
         Duration::from_secs(3600),
     );
-    let err = confirm_password_reset_pool_into(
+    let err = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &url,
         "short",
@@ -160,7 +160,7 @@ async fn password_reset_rejects_weak_and_tampered() {
 
     // Tampered token (user_id 1 → 2) → InvalidSignature.
     let tampered = url.replace("user_id=1", "user_id=2");
-    let err = confirm_password_reset_pool_into(
+    let err = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &tampered,
         "a-brand-new-strong-password",

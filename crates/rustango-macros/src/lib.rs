@@ -211,7 +211,7 @@ pub fn derive_serializer(input: TokenStream) -> TokenStream {
 ///
 /// Engine v2 projects apply them with `rustango::migrate::migrate_embedded_v2`,
 /// one macro call per app folder; engine v1 folders with
-/// `rustango::migrate::migrate_embedded_pool`. Both run with no
+/// `rustango::migrate::migrate_embedded`. Both run with no
 /// filesystem access. The path is relative to the invoking crate's
 /// `CARGO_MANIFEST_DIR`; the default is `"./migrations"`.
 ///
@@ -222,7 +222,7 @@ pub fn derive_serializer(input: TokenStream) -> TokenStream {
 ///     rustango::embed_migrations!("blog/migrations"),
 /// ]).await?;
 /// // engine v1
-/// rustango::migrate::migrate_embedded_pool(&pool, rustango::embed_migrations!()).await?;
+/// rustango::migrate::migrate_embedded(&pool, rustango::embed_migrations!()).await?;
 /// ```
 ///
 /// **Compile-time guarantees**: an engine v2 file's `id` must equal its

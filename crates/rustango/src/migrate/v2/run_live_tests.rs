@@ -455,11 +455,9 @@ async fn runs_exclude_each_other(b: B) {
         "{v2_run:?}"
     );
     let v1_dir = tempfile::tempdir().unwrap();
-    let v1_run = crate::migrate::with_lock_timeout(
-        short,
-        crate::migrate::migrate_pool(&pool, v1_dir.path()),
-    )
-    .await;
+    let v1_run =
+        crate::migrate::with_lock_timeout(short, crate::migrate::migrate(&pool, v1_dir.path()))
+            .await;
     assert!(
         matches!(v1_run, Err(MigrateError::LockTimeout(_))),
         "{v1_run:?}"
@@ -548,7 +546,7 @@ async fn adopt_and_switch(b: B) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     v1_project(&dir);
-    crate::migrate::migrate_pool(pool, &dir).await.unwrap();
+    crate::migrate::migrate(pool, &dir).await.unwrap();
     let report = super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
     assert_eq!(report.written, [dir.join("0003_adopt.json")]);
     assert_eq!(report.removed.len(), 2);
@@ -591,7 +589,7 @@ async fn adopt_switch_cases(b: B) {
     v1_project(&v1_copy.path().join("migrations"));
     // Behind: v1 applied only 0001.
     let Some(behind) = fresh(b).await else { return };
-    crate::migrate::migrate_to_pool(
+    crate::migrate::migrate_to(
         &behind.pool,
         &v1_copy.path().join("migrations"),
         "0001_initial",
@@ -600,7 +598,7 @@ async fn adopt_switch_cases(b: B) {
     .unwrap();
     // Drift: the v1 head plus a column nobody declared.
     let drifted = fresh(b).await.unwrap();
-    crate::migrate::migrate_pool(&drifted.pool, &v1_copy.path().join("migrations"))
+    crate::migrate::migrate(&drifted.pool, &v1_copy.path().join("migrations"))
         .await
         .unwrap();
     raw_execute_pool(
@@ -617,7 +615,7 @@ async fn adopt_switch_cases(b: B) {
     );
     // Refused before any write, so engine v1 can still take it to the head.
     untouched(&behind.pool, b).await;
-    crate::migrate::migrate_pool(&behind.pool, &v1_copy.path().join("migrations"))
+    crate::migrate::migrate(&behind.pool, &v1_copy.path().join("migrations"))
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     migrate(&behind.pool, &dir, &opts())
@@ -628,7 +626,7 @@ async fn adopt_switch_cases(b: B) {
         Code::Drift
     );
     untouched(&drifted.pool, b).await;
-    crate::migrate::migrate_pool(&drifted.pool, &v1_copy.path().join("migrations"))
+    crate::migrate::migrate(&drifted.pool, &v1_copy.path().join("migrations"))
         .await
         .unwrap_or_else(|e| panic!("{b:?}: v1 after a drift refusal: {e}"));
     let accepted = Options {
@@ -776,9 +774,7 @@ async fn switch_renames_and_fresh_matches(b: B) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     v1_project(&dir);
-    crate::migrate::migrate_pool(&adopted.pool, &dir)
-        .await
-        .unwrap();
+    crate::migrate::migrate(&adopted.pool, &dir).await.unwrap();
     super::super::adopt::adopt(&dir, backend_of(&adopted.pool)).unwrap();
     let dry = Options {
         dry_run: true,
@@ -7385,7 +7381,7 @@ async fn v069_database(pool: &Pool, root: &Path, dir: &Path, email: bool) {
         .unwrap();
     crate::orm::contenttypes::ensure_table(pool).await.unwrap();
     v1_project(dir);
-    crate::migrate::migrate_pool(pool, dir).await.unwrap();
+    crate::migrate::migrate(pool, dir).await.unwrap();
 }
 
 /// Today's tenant-scope v1 system chain under `root`, without the
@@ -7879,7 +7875,7 @@ async fn a_v1_many_to_many_project_adopts_and_makes(b: B) {
         "forward": [{"schema": {"CreateTable": "mm_post"}}, {"schema": {"CreateTable": "mm_tag"}},
                     {"schema": {"CreateM2MTable": m2m}}]}),
     );
-    crate::migrate::migrate_pool(pool, &dir).await.unwrap();
+    crate::migrate::migrate(pool, &dir).await.unwrap();
     super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
     let rep = migrate(pool, &dir, &opts())
         .await

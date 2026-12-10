@@ -11,7 +11,7 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::auth::permissions::{
-    assign_role_pool, get_or_create_role_pool, grant_role_perm_pool, set_user_perm_pool,
+    assign_role, get_or_create_role, grant_role_perm, set_user_perm,
 };
 use rustango::auth::User;
 use rustango::sql::sqlx;
@@ -41,10 +41,10 @@ async fn pool() -> Option<sqlx::PgPool> {
 }
 
 async fn fresh(pool: &sqlx::PgPool) {
-    rustango::migrate::drop_all_pool(&pool.clone().into())
+    rustango::migrate::drop_all(&pool.clone().into())
         .await
         .unwrap();
-    rustango::migrate::apply_all_pool(&pool.clone().into())
+    rustango::migrate::apply_all(&pool.clone().into())
         .await
         .unwrap();
     for t in [
@@ -82,17 +82,17 @@ async fn user_detail_page_renders_roles_and_effective_perms() {
     user.insert(&pool.clone().into()).await.unwrap();
     let user_id = *user.id.get().expect("PK assigned");
 
-    let role_id = get_or_create_role_pool("editor_panel", "Edits content", &pool.clone().into())
+    let role_id = get_or_create_role("editor_panel", "Edits content", &pool.clone().into())
         .await
         .unwrap();
 
-    grant_role_perm_pool(role_id, "post.add", &pool.clone().into())
+    grant_role_perm(role_id, "post.add", &pool.clone().into())
         .await
         .unwrap();
-    grant_role_perm_pool(role_id, "post.change", &pool.clone().into())
+    grant_role_perm(role_id, "post.change", &pool.clone().into())
         .await
         .unwrap();
-    assign_role_pool(
+    assign_role(
         rustango::auth::permissions::UserId::new(user_id),
         role_id,
         &pool.clone().into(),
@@ -102,7 +102,7 @@ async fn user_detail_page_renders_roles_and_effective_perms() {
 
     // Direct grant + direct denial — the panel should show the grant
     // and *not* the denied codename even though the role would grant it.
-    set_user_perm_pool(
+    set_user_perm(
         rustango::auth::permissions::UserId::new(user_id),
         "comment.add",
         true,
@@ -110,7 +110,7 @@ async fn user_detail_page_renders_roles_and_effective_perms() {
     )
     .await
     .unwrap();
-    set_user_perm_pool(
+    set_user_perm(
         rustango::auth::permissions::UserId::new(user_id),
         "post.change",
         false,

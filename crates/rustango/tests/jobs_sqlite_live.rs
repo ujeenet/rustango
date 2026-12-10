@@ -30,7 +30,7 @@ async fn sqlite_pool() -> Pool {
         .connect(&url)
         .await
         .expect("sqlite connect");
-    PgJobQueue::ensure_table_pool(&Pool::Sqlite(pool.clone()))
+    PgJobQueue::ensure_table(&Pool::Sqlite(pool.clone()))
         .await
         .expect("ensure rustango_jobs");
     Pool::Sqlite(pool)
@@ -67,7 +67,7 @@ async fn dispatch_persists_and_runs_on_sqlite() {
     let pool = sqlite_pool().await;
 
     let q = Arc::new(
-        PgJobQueue::with_workers_pool(pool.clone(), 1).poll_interval(Duration::from_millis(50)),
+        PgJobQueue::with_workers(pool.clone(), 1).poll_interval(Duration::from_millis(50)),
     );
     q.register::<SqliteDispatchInc>().await;
     q.start().await;
@@ -89,7 +89,7 @@ async fn dispatch_persists_and_runs_on_sqlite() {
 
 #[tokio::test]
 async fn reclaim_stuck_jobs_pool_resets_old_locks_on_sqlite() {
-    // Coverage for `reclaim_stuck_jobs_pool` — slice 27. Resets
+    // Coverage for `reclaim_stuck_jobs` — slice 27. Resets
     // `locked_at = NULL` on any row whose lock is older than the
     // threshold. Used in production as a periodic sweep.
     let pool = sqlite_pool().await;
@@ -113,9 +113,9 @@ async fn reclaim_stuck_jobs_pool_resets_old_locks_on_sqlite() {
 
     // Sweep with a 1-second threshold — the row's lock is hours old,
     // so it should be reclaimed.
-    let reclaimed = PgJobQueue::reclaim_stuck_jobs_pool(&pool, Duration::from_secs(1))
+    let reclaimed = PgJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(1))
         .await
-        .expect("reclaim_stuck_jobs_pool");
+        .expect("reclaim_stuck_jobs");
     assert_eq!(reclaimed, 1, "should have reclaimed the one stuck row");
 
     // Verify locked_at is now NULL.
@@ -132,7 +132,7 @@ async fn reclaim_stuck_jobs_pool_resets_old_locks_on_sqlite() {
 
     // Second call with the same threshold is a no-op (no rows left to
     // reclaim).
-    let again = PgJobQueue::reclaim_stuck_jobs_pool(&pool, Duration::from_secs(1))
+    let again = PgJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(1))
         .await
         .expect("second sweep");
     assert_eq!(again, 0, "no stuck rows on second sweep");
@@ -143,7 +143,7 @@ async fn pending_count_decreases_as_workers_run() {
     RAN_PENDING.store(0, Ordering::SeqCst);
     let pool = sqlite_pool().await;
     let q = Arc::new(
-        PgJobQueue::with_workers_pool(pool.clone(), 1).poll_interval(Duration::from_millis(50)),
+        PgJobQueue::with_workers(pool.clone(), 1).poll_interval(Duration::from_millis(50)),
     );
     q.register::<SqlitePendingInc>().await;
 

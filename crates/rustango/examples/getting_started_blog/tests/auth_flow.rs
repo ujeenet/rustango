@@ -32,8 +32,12 @@ async fn pool() -> Option<Pool> {
     #[cfg(feature = "sqlite")]
     {
         // One private in-memory database per call, shared by the pool's connections; no file left behind.
-        let pool = Pool::connect("sqlite::memory:").await.expect("connect sqlite");
-        rustango::migrate::apply_all_pool(&pool).await.expect("create tables");
+        let pool = Pool::connect("sqlite::memory:")
+            .await
+            .expect("connect sqlite");
+        rustango::migrate::apply_all(&pool)
+            .await
+            .expect("create tables");
         Some(pool)
     }
     #[cfg(not(feature = "sqlite"))]
@@ -71,7 +75,11 @@ async fn register(c: &TestClient, username: &str) -> Value {
     r.json_value()
 }
 
-async fn login(c: &TestClient, username: &str, password: &str) -> rustango::testkit::client::TestResponse {
+async fn login(
+    c: &TestClient,
+    username: &str,
+    password: &str,
+) -> rustango::testkit::client::TestResponse {
     c.post("/api/login")
         .json(&json!({ "username": username, "password": password }))
         .send()
@@ -84,10 +92,17 @@ async fn signed_in(c: &TestClient) -> (i64, String) {
     let id = register(c, &username).await["id"].as_i64().unwrap();
     let r = login(c, &username, PASSWORD).await;
     assert_eq!(r.status, 200, "{}", r.text());
-    (id, r.json_value()["access_token"].as_str().unwrap().to_owned())
+    (
+        id,
+        r.json_value()["access_token"].as_str().unwrap().to_owned(),
+    )
 }
 
-async fn create_post(c: &TestClient, token: &str, body: Value) -> rustango::testkit::client::TestResponse {
+async fn create_post(
+    c: &TestClient,
+    token: &str,
+    body: Value,
+) -> rustango::testkit::client::TestResponse {
     c.post("/api/posts")
         .header("authorization", &format!("Bearer {token}"))
         .json(&body)
@@ -111,7 +126,11 @@ async fn before_step_14_the_api_is_read_only() {
     let Some(pool) = pool().await else { return };
     let c = TestClient::new(Step13PostViewSet::router("/api/posts", pool));
     assert_eq!(c.get("/api/posts").send().await.status, 200);
-    let r = c.post("/api/posts").json(&json!({ "title": "t", "content": "x" })).send().await;
+    let r = c
+        .post("/api/posts")
+        .json(&json!({ "title": "t", "content": "x" }))
+        .send()
+        .await;
     assert_eq!(r.status, 405, "{}", r.text());
 }
 
@@ -122,7 +141,10 @@ async fn register_creates_an_account() {
     let v = register(&c, &username).await;
     assert!(v["id"].as_i64().is_some());
     assert_eq!(v["username"], username.to_lowercase());
-    assert!(v.get("password_hash").is_none(), "the hash never leaves the server");
+    assert!(
+        v.get("password_hash").is_none(),
+        "the hash never leaves the server"
+    );
 }
 
 #[tokio::test]
@@ -220,7 +242,12 @@ async fn a_tampered_token_is_401() {
     let forged = Claims::new(victim.to_string()).ttl(std::time::Duration::from_secs(900));
     let other = jwt::encode(&forged, b"someone-elses-secret-32-bytes-long!!").unwrap();
     parts[1] = other.split('.').nth(1).unwrap().to_owned();
-    let r = create_post(&c, &parts.join("."), json!({ "title": "t", "content": "x" })).await;
+    let r = create_post(
+        &c,
+        &parts.join("."),
+        json!({ "title": "t", "content": "x" }),
+    )
+    .await;
     assert_eq!(r.status, 401, "{}", r.text());
 }
 
@@ -228,7 +255,11 @@ async fn a_tampered_token_is_401() {
 async fn an_expired_token_is_401() {
     let Some(c) = client().await else { return };
     let (id, _) = signed_in(&c).await;
-    let expired = jwt::encode(&Claims::new(id.to_string()).expires_at(1), SECRET.as_bytes()).unwrap();
+    let expired = jwt::encode(
+        &Claims::new(id.to_string()).expires_at(1),
+        SECRET.as_bytes(),
+    )
+    .unwrap();
     let r = create_post(&c, &expired, json!({ "title": "t", "content": "x" })).await;
     assert_eq!(r.status, 401, "{}", r.text());
 }
@@ -267,9 +298,13 @@ async fn only_the_author_can_change_or_delete_a_post() {
     let Some(c) = client().await else { return };
     let (author, author_token) = signed_in(&c).await;
     let (_, other_token) = signed_in(&c).await;
-    let post = create_post(&c, &author_token, json!({ "title": "Mine", "content": "x" }))
-        .await
-        .json_value();
+    let post = create_post(
+        &c,
+        &author_token,
+        json!({ "title": "Mine", "content": "x" }),
+    )
+    .await
+    .json_value();
     let url = format!("/api/posts/{}", post["id"]);
 
     // Someone else's post looks missing to them.

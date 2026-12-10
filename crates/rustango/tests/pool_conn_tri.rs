@@ -276,7 +276,7 @@ async fn former_pg_only_on_methods_run_on_a_held_conn(pool: &Pool) {
     let counts: Vec<(i64, i64)> = counts.into_iter().map(|(a, n)| (a.id, n)).collect();
     assert_eq!(counts, [(1, 2), (2, 1)]);
 
-    let plan = one(1, by_id().explain_on(&mut *c, ExplainOptions::default()))
+    let plan = one(1, by_id().explain_on(ExplainOptions::default(), &mut *c))
         .await
         .unwrap();
     assert!(!plan.is_empty());

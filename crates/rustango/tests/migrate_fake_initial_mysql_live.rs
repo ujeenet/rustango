@@ -108,7 +108,7 @@ async fn fake_initial_reconciles_existing_table_on_mysql() {
     .unwrap();
 
     // The reconcile: no "table already exists" (MySQL 1050); faked instead.
-    let applied = migrate::migrate_pool_with_ledger_fake_initial(&pool, &dir, LEDGER)
+    let applied = migrate::migrate_with_ledger_fake_initial(&pool, &dir, LEDGER)
         .await
         .expect("fake-initial must not collide on MySQL");
     assert_eq!(applied.len(), 1);
@@ -207,7 +207,7 @@ async fn partial_state_creates_only_missing_tables_on_mysql() {
     };
     let dir = write_dir(&m);
 
-    let applied = migrate::migrate_pool_with_ledger_fake_initial(&pool, &dir, LEDGER)
+    let applied = migrate::migrate_with_ledger_fake_initial(&pool, &dir, LEDGER)
         .await
         .expect("partial state must reconcile on MySQL, not hit error 1050");
     assert_eq!(applied.len(), 1);

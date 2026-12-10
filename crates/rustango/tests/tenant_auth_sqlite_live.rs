@@ -3,10 +3,10 @@
 //! helpers on SQLite — slice 25 / 27.
 //!
 //! Specifically:
-//!   * `tenancy::auth::authenticate_user_pool` — verifies a tenant
+//!   * `tenancy::auth::authenticate_user` — verifies a tenant
 //!     user's password via the unified `crate::sql::Pool` enum (was
 //!     PG-only `&mut PgConnection` before slice 25).
-//!   * `tenancy::auth_backends::ensure_api_keys_table_pool` — bootstraps
+//!   * `tenancy::auth_backends::ensure_api_keys_table` — bootstraps
 //!     the `rustango_api_keys` table per-dialect.
 
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "passwords"))]
@@ -43,9 +43,9 @@ async fn seed_user(pool: &Pool, username: &str, plaintext_password: &str, active
 async fn authenticate_user_pool_returns_some_for_valid_credentials() {
     let pool = sqlite_pool().await;
     seed_user(&pool, "valid_user", "secret123", true).await;
-    let user = rustango::tenancy::authenticate_user_pool(&pool, "valid_user", "secret123")
+    let user = rustango::tenancy::authenticate_user(&pool, "valid_user", "secret123")
         .await
-        .expect("authenticate_user_pool");
+        .expect("authenticate_user");
     let user = user.expect("user should authenticate");
     assert_eq!(user.username, "valid_user");
     assert!(user.active);
@@ -55,9 +55,9 @@ async fn authenticate_user_pool_returns_some_for_valid_credentials() {
 async fn authenticate_user_pool_returns_none_for_wrong_password() {
     let pool = sqlite_pool().await;
     seed_user(&pool, "wrong_pw", "secret123", true).await;
-    let user = rustango::tenancy::authenticate_user_pool(&pool, "wrong_pw", "WRONG")
+    let user = rustango::tenancy::authenticate_user(&pool, "wrong_pw", "WRONG")
         .await
-        .expect("authenticate_user_pool");
+        .expect("authenticate_user");
     assert!(
         user.is_none(),
         "wrong password should return None, not an error"
@@ -67,9 +67,9 @@ async fn authenticate_user_pool_returns_none_for_wrong_password() {
 #[tokio::test]
 async fn authenticate_user_pool_returns_none_for_unknown_user() {
     let pool = sqlite_pool().await;
-    let user = rustango::tenancy::authenticate_user_pool(&pool, "ghost", "doesnotmatter")
+    let user = rustango::tenancy::authenticate_user(&pool, "ghost", "doesnotmatter")
         .await
-        .expect("authenticate_user_pool");
+        .expect("authenticate_user");
     assert!(user.is_none(), "unknown user should return None");
 }
 
@@ -77,9 +77,9 @@ async fn authenticate_user_pool_returns_none_for_unknown_user() {
 async fn authenticate_user_pool_returns_none_for_inactive_user() {
     let pool = sqlite_pool().await;
     seed_user(&pool, "inactive", "secret123", false).await;
-    let user = rustango::tenancy::authenticate_user_pool(&pool, "inactive", "secret123")
+    let user = rustango::tenancy::authenticate_user(&pool, "inactive", "secret123")
         .await
-        .expect("authenticate_user_pool");
+        .expect("authenticate_user");
     assert!(
         user.is_none(),
         "inactive user should be rejected even with correct password"
@@ -90,11 +90,11 @@ async fn authenticate_user_pool_returns_none_for_inactive_user() {
 #[tokio::test]
 async fn ensure_api_keys_table_pool_creates_and_is_idempotent_on_sqlite() {
     let pool = sqlite_pool().await;
-    rustango::tenancy::auth_backends::ensure_api_keys_table_pool(&pool)
+    rustango::tenancy::auth_backends::ensure_api_keys_table(&pool)
         .await
         .expect("first call");
     // Second call should be a no-op (IF NOT EXISTS semantics).
-    rustango::tenancy::auth_backends::ensure_api_keys_table_pool(&pool)
+    rustango::tenancy::auth_backends::ensure_api_keys_table(&pool)
         .await
         .expect("second call idempotent");
     // Probe — the table exists.
@@ -109,6 +109,6 @@ async fn ensure_api_keys_table_pool_creates_and_is_idempotent_on_sqlite() {
     .expect("count");
     assert_eq!(
         count, 1,
-        "rustango_api_keys should exist after ensure_api_keys_table_pool"
+        "rustango_api_keys should exist after ensure_api_keys_table"
     );
 }

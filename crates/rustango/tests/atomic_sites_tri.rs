@@ -156,18 +156,16 @@ async fn cache_survives_the_callers_rollback(pool: &Pool) {
 /// Permission checks read through the block, so in-memory SQLite does not
 /// wait on the block's own lock.
 async fn permission_reads_join_the_block(pool: &Pool) {
-    use rustango::auth::permissions::{
-        create_role_pool, grant_role_perm_pool, has_perm_pool, user_roles_qs_pool,
-    };
+    use rustango::auth::permissions::{create_role, grant_role_perm, has_perm, user_roles_qs};
     let q = pool.clone();
     let block = rustango::atomic!(pool, |_tx| {
         // Writes into the tables the checks read: in-memory SQLite locks them.
-        let role = create_role_pool("asite-role", "", &q).await.expect("role");
-        grant_role_perm_pool(role, "asite.view", &q)
+        let role = create_role("asite-role", "", &q).await.expect("role");
+        grant_role_perm(role, "asite.view", &q)
             .await
             .expect("grant");
         let uid = i64::MAX;
-        assert!(!has_perm_pool(
+        assert!(!has_perm(
             rustango::auth::permissions::UserId::new(uid),
             "asite.view",
             &q
@@ -175,7 +173,7 @@ async fn permission_reads_join_the_block(pool: &Pool) {
         .await
         .unwrap());
         assert!(
-            user_roles_qs_pool(rustango::auth::permissions::UserId::new(uid), &q)
+            user_roles_qs(rustango::auth::permissions::UserId::new(uid), &q)
                 .await
                 .unwrap()
                 .is_empty()

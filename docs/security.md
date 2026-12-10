@@ -886,7 +886,7 @@ For checks beyond what ships, register your own verb with `register_command!` an
 
 A couple of end-to-end flows still need gluing together from the primitives below:
 
-- **Password reset + email verification** — the token issue/verify helpers exist (`rustango::auth::flows::confirm_password_reset_pool`, plus email-verification round-trips) and the email pipeline ships separately, but there's no single prebuilt view + email + validate cycle wired for you.
+- **Password reset + email verification** — the token issue/verify helpers exist (`rustango::auth::flows::confirm_password_reset`, plus email-verification round-trips) and the email pipeline ships separately, but there's no single prebuilt view + email + validate cycle wired for you.
 - **PII redaction of request body / headers** in `access_log` — field-level log redaction exists (see [Keeping secrets out of your logs](#keeping-secrets-out-of-your-logs)), but not automatic scrubbing of the request body or headers.
 
 Already shipped (don't reach for a workaround):

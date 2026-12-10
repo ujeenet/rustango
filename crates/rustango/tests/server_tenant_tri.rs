@@ -140,7 +140,7 @@ impl Env {
     }
 
     fn backend(&self) -> BackendKind {
-        BackendKind::of_pool(&self.registry)
+        BackendKind::of(&self.registry)
     }
 
     fn server_backend(&self) -> bool {

@@ -124,7 +124,7 @@ pub trait Job: Send + Sync + Sized + Serialize + DeserializeOwned + 'static {
     ///
     /// Both queues carry the enqueuer's audit source and active
     /// timezone. `PgJobQueue` keeps them in `rustango_jobs.context`,
-    /// which `PgJobQueue::ensure_table_pool` adds; without that column
+    /// which `PgJobQueue::ensure_table` adds; without that column
     /// its jobs run as `System` in the default timezone.
     ///
     /// A source set by the tenant admin is recorded only on writes to

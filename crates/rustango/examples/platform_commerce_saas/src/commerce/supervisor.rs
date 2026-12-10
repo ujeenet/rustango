@@ -135,14 +135,13 @@ async fn ensure_queue(
     }
     // Scoped for the pool's whole lifetime, not per request.
     let pool: Pool = pools.scoped_pool_dyn(org).await?;
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    DatabaseJobQueue::ensure_table(&pool).await?;
 
     // The handlers receive no pool, so they look it up by slug.
     jobs::register_pool(&org.slug, pool.clone());
 
-    let q = Arc::new(
-        DatabaseJobQueue::with_workers_pool(pool, 2).poll_interval(Duration::from_millis(500)),
-    );
+    let q =
+        Arc::new(DatabaseJobQueue::with_workers(pool, 2).poll_interval(Duration::from_millis(500)));
     // ALL FOUR types. A worker that picks up a row whose name is not
     // registered *in this process* logs and returns without unlocking
     // it — stranded until a reclaim sweep frees it, whereupon it is

@@ -5,7 +5,7 @@ use crate::sql::Pool;
 /// Create every managed framework table (`rustango_*`) for the pool's
 /// dialect, sourced from each model's `SCHEMA`.
 ///
-/// Mirrors [`crate::migrate::apply_all_pool`] (tables → FK constraints →
+/// Mirrors [`crate::migrate::apply_all`] (tables → FK constraints →
 /// column/table comments) but **filtered to framework-owned tables**, so
 /// user models registered in the test's inventory aren't created here.
 /// Tables use `CREATE TABLE IF NOT EXISTS`, so it's safe to call on a
@@ -136,7 +136,7 @@ async fn emit_indexes(
 }
 
 /// Shared create → constraints → comments walk, matching
-/// [`crate::migrate::apply_all_pool`] but with `IF NOT EXISTS` tables.
+/// [`crate::migrate::apply_all`] but with `IF NOT EXISTS` tables.
 async fn emit_tables(pool: &Pool, models: &[&'static ModelSchema]) -> Result<(), MigrateError> {
     let dialect = pool.dialect();
     for model in models {

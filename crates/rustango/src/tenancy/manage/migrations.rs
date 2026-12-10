@@ -984,7 +984,7 @@ async fn fake_apply_to_pool<W: Write>(
     // v0.38 — route through the tri-dialect `_pool` helpers + the
     // dialect's `placeholder(n)` emitter so the same code works on
     // PG (`$1`) and sqlite/mysql (`?`).
-    rustango::migrate::ensure_ledger_pool_with_ledger(pool, ledger)
+    rustango::migrate::ensure_ledger_with_ledger(pool, ledger)
         .await
         .map_err(TenancyError::Migrate)?;
     let sql = {

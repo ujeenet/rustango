@@ -256,7 +256,7 @@ async fn may_change_orders(
 ) -> Result<(), (StatusCode, String)> {
     let codename = rustango::auth::permissions::codename_for::<Order>("change");
     let uid = rustango::auth::permissions::UserId::new(user.id);
-    let allowed = rustango::auth::permissions::has_perm_pool(uid, &codename, t.pool())
+    let allowed = rustango::auth::permissions::has_perm(uid, &codename, t.pool())
         .await
         .map_err(rustango::server_error)?;
     if allowed {
@@ -389,7 +389,7 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
                 "rustango_sso_links.view",
             ] {
                 let uid = rustango::auth::permissions::UserId::new(id);
-                rustango::auth::permissions::set_user_perm_pool(uid, code, true, pool)
+                rustango::auth::permissions::set_user_perm(uid, code, true, pool)
                     .await
                     .map_err(|e| err(&e))?;
             }

@@ -1175,13 +1175,13 @@ pub post_id: i64,    // delete the parent post → comment goes too
 ```
 
 #### 2.25.6 `#[rustango(extra_permissions = "code:Label, ...")]`
-**What**: Extra permission codenames, each with a human label, seeded alongside the auto-generated `add` / `change` / `delete` / `view`. `auto_create_permissions_pool` writes one row per pair under `<table>.<codename>`.
+**What**: Extra permission codenames, each with a human label, seeded alongside the auto-generated `add` / `change` / `delete` / `view`. `auto_create_permissions` writes one row per pair under `<table>.<codename>`.
 
 ```rust
 #[rustango(table = "post", permissions, extra_permissions = "approve:Can approve posts, archive:Can archive posts")]
 ```
 
-Granted via the usual `set_user_perm_pool` / role machinery.
+Granted via the usual `set_user_perm` / role machinery.
 
 #### 2.25.7 `#[rustango(default_permissions = "view,change")]`
 **What**: Opt out of the full CRUD permission set. Empty (the default) seeds all four; `"view,change"` seeds only view + change. Useful for read-mostly reference tables where `add` / `delete` are operator-only.
@@ -1454,10 +1454,10 @@ let total: Option<i64> = Post::objects()
     .sum::<i64>("views", &pool).await?;
 let avg: Option<f64>  = Post::objects().avg::<f64>("views", &pool).await?;
 
-// Row locking — Eloquent muscle-memory alias:
+// Row locking:
 let row = Post::objects()
     .filter("id", 42)
-    .lock_for_update()                 // == select_for_update()
+    .select_for_update()
     .first(&pool).await?;
 ```
 
@@ -3377,9 +3377,9 @@ exclusive).
 
 ```rust,ignore
 let pool = rustango::sql::Pool::connect("sqlite:./var/jobs.db?mode=rwc").await?;
-rustango::jobs::pg::PgJobQueue::ensure_table_pool(&pool).await?;
+rustango::jobs::pg::PgJobQueue::ensure_table(&pool).await?;
 let queue = std::sync::Arc::new(
-    rustango::jobs::pg::PgJobQueue::with_workers_pool(pool, 1)
+    rustango::jobs::pg::PgJobQueue::with_workers(pool, 1)
 );
 queue.register::<SendWelcomeEmail>().await;
 queue.start().await;
@@ -3430,7 +3430,7 @@ let m = manager.get(m.id.get().copied().unwrap()).await?.unwrap();
 ### 16.225 — Permissions facade, fixtures, auth
 
 The top-level `rustango::auth::permissions::*_for_model_pool<T>` typed
-helpers, `tenancy::auth::authenticate_user_pool`, and `fixtures::
+helpers, `tenancy::auth::authenticate_user`, and `fixtures::
 load_all` / `Fixture::load_into` all run on any backend.
 
 ### Tests covering this chapter
@@ -3460,7 +3460,7 @@ their absence is worth stating.
   `CREATE TABLE`. The earlier workaround skipped FKs on SQLite
   entirely, which silently dropped referential integrity rather than
   merely failing.
-- **SQLite — `apply_all_pool` and framework models.** Fixed.
+- **SQLite — `apply_all` and framework models.** Fixed.
   It walks `bootstrap_models()` and the DDL is emitted per dialect, so
   the framework's own tables create cleanly on SQLite. Verified by
   running it against `sqlite::memory:` with tenancy and batteries on —

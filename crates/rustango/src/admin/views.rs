@@ -2056,10 +2056,10 @@ pub(crate) async fn detail_view(
 #[cfg(feature = "tenancy")]
 async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_json::Value> {
     let user_id = crate::auth::permissions::UserId::new(pk_raw.parse().ok()?);
-    let roles = crate::auth::permissions::user_roles_qs_pool(user_id, &state.pool)
+    let roles = crate::auth::permissions::user_roles_qs(user_id, &state.pool)
         .await
         .ok()?;
-    let perms = crate::auth::permissions::user_permissions_pool(user_id, &state.pool)
+    let perms = crate::auth::permissions::user_permissions(user_id, &state.pool)
         .await
         .ok()?;
     let roles_ctx = roles

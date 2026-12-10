@@ -21,10 +21,10 @@
 //! use std::sync::Arc;
 //!
 //! // Once per deploy — creates `rustango_jobs` if it doesn't exist.
-//! PgJobQueue::ensure_table_pool(&pool_enum).await?;
+//! PgJobQueue::ensure_table(&pool_enum).await?;
 //!
 //! let queue = Arc::new(
-//!     PgJobQueue::with_workers_pool(pool_enum.clone(), 4)
+//!     PgJobQueue::with_workers(pool_enum.clone(), 4)
 //!         .poll_interval(std::time::Duration::from_secs(1)),
 //! );
 //! queue.register::<SendWelcomeEmail>().await;
@@ -60,12 +60,12 @@
 //! its own [`PgJobQueue::queue_name`]. A named queue runs only its own
 //! jobs; an unnamed one only unnamed jobs.
 //!
-//! Call [`PgJobQueue::ensure_table_pool`] at boot, or write your own
+//! Call [`PgJobQueue::ensure_table`] at boot, or write your own
 //! migration that emits the same DDL.
 //!
 //! ## Lock recovery
 //!
-//! [`PgJobQueue::reclaim_stuck_jobs_pool`] clears `locked_at` on rows
+//! [`PgJobQueue::reclaim_stuck_jobs`] clears `locked_at` on rows
 //! locked longer than a threshold. Run it on a schedule so jobs from a
 //! crashed worker get picked up again, or let the queue do it with
 //! [`PgJobQueue::reclaim_stuck_after`]. A running job refreshes its lock
@@ -146,7 +146,7 @@ impl OptionalColumn {
             let cols = crate::migrate::ensure::live_columns(pool, "rustango_jobs")
                 .await
                 .map_err(|_| ())?;
-            // No table yet: ask again once `ensure_table_pool` ran.
+            // No table yet: ask again once `ensure_table` ran.
             if cols.is_empty() {
                 return Err(());
             }
@@ -168,7 +168,7 @@ enum QueueFilter<'a> {
 }
 
 const NO_UNIQUE_COLUMN: &str = "rustango_jobs has no `unique_key` column, so a unique key \
-     cannot be held; call PgJobQueue::ensure_table_pool, then restart";
+     cannot be held; call PgJobQueue::ensure_table, then restart";
 
 /// `at` cut to whole microseconds, the precision every backend stores.
 fn whole_micros(at: DateTime<Utc>) -> DateTime<Utc> {
@@ -185,7 +185,7 @@ fn local_now() -> DateTime<Utc> {
 }
 
 const NO_QUEUE_COLUMN: &str = "rustango_jobs has no `queue_name` column, so a named queue \
-     cannot run; call PgJobQueue::ensure_table_pool, then restart";
+     cannot run; call PgJobQueue::ensure_table, then restart";
 
 impl<'a> QueueFilter<'a> {
     async fn of(
@@ -230,7 +230,7 @@ impl ContextColumn {
             let cols = crate::migrate::ensure::live_column_types(pool, "rustango_jobs")
                 .await
                 .map_err(|_| ())?;
-            // No table yet: ask again once `ensure_table_pool` ran.
+            // No table yet: ask again once `ensure_table` ran.
             if cols.is_empty() {
                 return Err(());
             }
@@ -247,7 +247,7 @@ impl ContextColumn {
                 None => {
                     tracing::warn!(
                         target: "rustango::jobs::pg", "rustango_jobs has no `context` column; jobs run as `system`. \
-                         Call PgJobQueue::ensure_table_pool, then restart (#1229)."
+                         Call PgJobQueue::ensure_table, then restart (#1229)."
                     );
                     false
                 }
@@ -353,7 +353,7 @@ impl PgJobQueue {
     /// Build a queue from a [`crate::sql::Pool`] with `worker_count`
     /// worker tasks. Call [`Self::start`] to spawn them.
     #[must_use]
-    pub fn with_workers_pool(pool: impl Into<Pool>, worker_count: usize) -> Self {
+    pub fn with_workers(pool: impl Into<Pool>, worker_count: usize) -> Self {
         // `q<n>` keeps two queues in one process from sharing a lease owner;
         // the nonce keeps two hosts with no `HOSTNAME` and one pid apart.
         static QUEUE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -388,30 +388,16 @@ impl PgJobQueue {
         }
     }
 
-    /// PG-typed shim around [`Self::with_workers_pool`].
-    #[cfg(feature = "postgres")]
+    /// Default: 4 workers, 1-second poll interval.
     #[must_use]
-    pub fn with_workers(pool: PgPool, worker_count: usize) -> Self {
-        Self::with_workers_pool(Pool::Postgres(pool), worker_count)
-    }
-
-    /// Default: 4 workers, 1-second poll interval. PG-typed shim.
-    #[cfg(feature = "postgres")]
-    #[must_use]
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: impl Into<Pool>) -> Self {
         Self::with_workers(pool, 4)
-    }
-
-    /// Tri-dialect counterpart of [`Self::new`].
-    #[must_use]
-    pub fn new_pool(pool: impl Into<Pool>) -> Self {
-        Self::with_workers_pool(pool, 4)
     }
 
     /// Run only jobs dispatched through a queue of this name, so queues
     /// sharing `rustango_jobs` (and their handlers) keep apart. An unnamed
     /// queue then runs only unnamed jobs. Needs the `queue_name` column
-    /// [`Self::ensure_table_pool`] adds.
+    /// [`Self::ensure_table`] adds.
     #[must_use]
     pub fn queue_name(mut self, name: impl Into<String>) -> Self {
         self.queue_name = Some(name.into().into());
@@ -485,22 +471,13 @@ impl PgJobQueue {
         *self.dead_letter.lock().await = Some(boxed);
     }
 
-    /// PG-typed shim around [`Self::ensure_table_pool`].
-    ///
-    /// # Errors
-    /// The driver error if the DDL fails.
-    #[cfg(feature = "postgres")]
-    pub async fn ensure_table(pool: &PgPool) -> Result<(), crate::sql::ExecError> {
-        Self::ensure_table_pool(&Pool::Postgres(pool.clone())).await
-    }
-
     /// Create the `rustango_jobs` table, its pickup index and its
     /// `locked_at` reclaim index if they are missing. Safe to call every
     /// boot. MySQL gets plain indexes because it has no partial indexes.
     ///
     /// # Errors
     /// The driver's DDL error.
-    pub async fn ensure_table_pool(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+    pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
         let ddl = match pool.dialect().kind() {
             DialectKind::Mysql => CREATE_JOBS_TABLE_SQL_MYSQL.to_owned(),
             DialectKind::Sqlite => create_jobs_table_sql_sqlite(pool.dialect()),
@@ -597,15 +574,6 @@ impl PgJobQueue {
             .map(|(id, at)| JobId::of_row(id, Some(at))))
     }
 
-    /// PG-typed shim around [`Self::reclaim_stuck_jobs_pool`].
-    #[cfg(feature = "postgres")]
-    pub async fn reclaim_stuck_jobs(
-        pool: &PgPool,
-        older_than: Duration,
-    ) -> Result<u64, crate::sql::ExecError> {
-        Self::reclaim_stuck_jobs_pool(&Pool::Postgres(pool.clone()), older_than).await
-    }
-
     /// Clear `locked_at` on any row locked at least `older_than` ago, by the
     /// database's clock, so jobs left reserved by a crashed worker run
     /// again. Call it on a schedule, for example once a minute.
@@ -618,7 +586,7 @@ impl PgJobQueue {
     ///
     /// # Errors
     /// The driver error.
-    pub async fn reclaim_stuck_jobs_pool(
+    pub async fn reclaim_stuck_jobs(
         pool: &Pool,
         older_than: Duration,
     ) -> Result<u64, crate::sql::ExecError> {
@@ -684,7 +652,7 @@ impl JobQueue for PgJobQueue {
     }
 
     /// As [`Self::dispatch`]. A unique key needs the `unique_key` column
-    /// [`Self::ensure_table_pool`] adds.
+    /// [`Self::ensure_table`] adds.
     async fn enqueue<T: Job>(&self, payload: &T, opts: Dispatch) -> Result<Enqueued, JobError> {
         use crate::core::SqlValue;
         if !self.allow_unregistered {
@@ -935,7 +903,7 @@ async fn worker_loop(
 /// [`PgJobQueue::reclaim_stuck_after`]'s sweep, until the run stops.
 async fn sweep_loop(pool: Pool, older_than: Duration, every: Duration, mut stop: StopSignal) {
     while !stop.is_set() {
-        match PgJobQueue::reclaim_stuck_jobs_pool(&pool, older_than).await {
+        match PgJobQueue::reclaim_stuck_jobs(&pool, older_than).await {
             Ok(0) => {}
             Ok(n) => {
                 tracing::warn!(target: "rustango::jobs::pg", reclaimed = n, "unlocked jobs a dead worker left locked")
@@ -1494,14 +1462,14 @@ mod tests {
 
     #[tokio::test]
     async fn worker_id_prefix_includes_pid() {
-        let q = PgJobQueue::with_workers_pool(dummy_pool(), 0);
+        let q = PgJobQueue::with_workers(dummy_pool(), 0);
         assert!(q.worker_id_prefix.contains("pid:"));
     }
 
     /// Two hosts with no `HOSTNAME` and the same pid must not share a `locked_by`.
     #[tokio::test]
     async fn worker_id_prefix_has_a_per_process_nonce() {
-        let q = PgJobQueue::with_workers_pool(dummy_pool(), 0);
+        let q = PgJobQueue::with_workers(dummy_pool(), 0);
         let pid = format!("pid:{}:", std::process::id());
         let after_pid = q.worker_id_prefix.split_once(&pid).expect("pid").1;
         let nonce = after_pid.split(':').next().unwrap();
@@ -1514,21 +1482,20 @@ mod tests {
 
     #[tokio::test]
     async fn poll_interval_is_overridable() {
-        let q = PgJobQueue::with_workers_pool(dummy_pool(), 0)
-            .poll_interval(Duration::from_millis(250));
+        let q = PgJobQueue::with_workers(dummy_pool(), 0).poll_interval(Duration::from_millis(250));
         assert_eq!(q.poll_interval, Duration::from_millis(250));
     }
 
     /// A zero interval would panic in `tokio::time::interval`.
     #[tokio::test]
     async fn heartbeat_interval_is_at_least_a_millisecond() {
-        let q = PgJobQueue::with_workers_pool(dummy_pool(), 0).heartbeat_interval(Duration::ZERO);
+        let q = PgJobQueue::with_workers(dummy_pool(), 0).heartbeat_interval(Duration::ZERO);
         assert_eq!(q.heartbeat_interval, Duration::from_millis(1));
     }
 
     #[tokio::test]
     async fn dead_letter_callback_can_be_set() {
-        let q = PgJobQueue::with_workers_pool(dummy_pool(), 0);
+        let q = PgJobQueue::with_workers(dummy_pool(), 0);
         q.on_dead_letter(|_| async {}).await;
         assert!(q.dead_letter.lock().await.is_some());
     }
@@ -1547,7 +1514,7 @@ mod tests {
             }
         }
 
-        let q = PgJobQueue::with_workers_pool(dummy_pool(), 0);
+        let q = PgJobQueue::with_workers(dummy_pool(), 0);
         q.register::<Demo>().await;
         let r = q.registry.lock().await.lookup("demo:job");
         assert_eq!(r.expect("registered").name, "demo:job");
@@ -1564,7 +1531,7 @@ mod tests {
             .await
             .expect("pool");
         let pool = Pool::Sqlite(sqlite.clone());
-        PgJobQueue::ensure_table_pool(&pool).await.expect("table");
+        PgJobQueue::ensure_table(&pool).await.expect("table");
         let worker = Worker {
             id: "w".into(),
             heartbeat: Duration::from_millis(20),
@@ -1597,13 +1564,13 @@ mod tests {
             .await
             .expect("pool");
         let pool = Pool::Sqlite(sqlite);
-        PgJobQueue::ensure_table_pool(&pool).await.expect("table");
+        PgJobQueue::ensure_table(&pool).await.expect("table");
         let due = Utc::now() - chrono::TimeDelta::hours(2);
         crate::sql::raw_execute_pool("INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) VALUES ('j', '{}', 3, ?)", vec![crate::core::SqlValue::DateTime(due)], &pool)
         .await
         .expect("insert");
         let hour = chrono::TimeDelta::hours(1);
-        let reclaim = || PgJobQueue::reclaim_stuck_jobs_pool(&pool, Duration::from_secs(3));
+        let reclaim = || PgJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(3));
         {
             let _slow = skew_clock(-hour);
             let job = pick_one(&pool, "w", false, QueueFilter::All)
@@ -1638,7 +1605,7 @@ mod tests {
             .await
             .expect("pool");
         let pool = Pool::Sqlite(sqlite);
-        PgJobQueue::ensure_table_pool(&pool).await.expect("table");
+        PgJobQueue::ensure_table(&pool).await.expect("table");
         let due = Utc::now() - chrono::TimeDelta::hours(1);
         crate::sql::raw_execute_pool("INSERT INTO rustango_jobs (name, payload, max_attempts, run_at) VALUES ('j', '{}', 3, ?)", vec![crate::core::SqlValue::DateTime(due)], &pool)
         .await
@@ -1648,7 +1615,7 @@ mod tests {
                 .await
                 .expect("pick");
             assert!(job.is_some(), "round {round}: picked");
-            let freed = PgJobQueue::reclaim_stuck_jobs_pool(&pool, Duration::ZERO)
+            let freed = PgJobQueue::reclaim_stuck_jobs(&pool, Duration::ZERO)
                 .await
                 .expect("reclaim");
             assert_eq!(freed, 1, "round {round}");
@@ -1677,7 +1644,7 @@ mod tests {
 
     #[tokio::test]
     async fn register_lookup_returns_none_for_unknown_name() {
-        let q = PgJobQueue::with_workers_pool(dummy_pool(), 0);
+        let q = PgJobQueue::with_workers(dummy_pool(), 0);
         assert!(q.registry.lock().await.lookup("unknown").is_none());
     }
 }

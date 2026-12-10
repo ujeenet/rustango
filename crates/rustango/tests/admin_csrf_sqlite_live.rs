@@ -384,7 +384,7 @@ async fn signed_in_as(superuser: bool) -> (axum::Router, String, String) {
     rustango::sql::raw_execute_pool(r#"CREATE TABLE "csrf_post" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "title" TEXT NOT NULL)"#, Vec::new(), &pool)
     .await
     .unwrap();
-    rustango::i18n::db::ensure_table_pool(&pool).await.unwrap();
+    rustango::i18n::db::ensure_table(&pool).await.unwrap();
     rustango::testkit::create_tables_for::<CsrfNote>(&pool)
         .await
         .unwrap();

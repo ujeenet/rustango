@@ -160,7 +160,7 @@ async fn apply_all_creates_citext_on_a_fresh_database() {
     let Some((admin, pool, db)) = fresh_pg("apply_all").await else {
         return;
     };
-    rustango::migrate::apply_all_pool(&pool)
+    rustango::migrate::apply_all(&pool)
         .await
         .expect("CITEXT on a database without the extension");
     assert_citext_works(admin, pool, db).await;

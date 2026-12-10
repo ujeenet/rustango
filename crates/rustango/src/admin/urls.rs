@@ -668,7 +668,7 @@ impl Builder {
 
     /// Restrict visible and writable tables to the authenticated user's
     /// effective permission set. Pass the codenames returned by
-    /// `rustango::auth::permissions::user_permissions_pool(uid, pool)`.
+    /// `rustango::auth::permissions::user_permissions(uid, pool)`.
     ///
     /// * Tables where the user lacks `{table}.view` are hidden from the
     ///   index and return 404 on direct hits.

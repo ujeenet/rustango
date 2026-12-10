@@ -831,7 +831,7 @@ pub async fn add(
     spec: &DbServerSpec,
     password: Option<&LoginPassword>,
 ) -> Result<DbServer, DbServerError> {
-    let mut spec = validate(spec, BackendKind::of_pool(registry))?;
+    let mut spec = validate(spec, BackendKind::of(registry))?;
     // TLS unless the operator turned it off: the login can drop every database.
     if spec.backend != BackendKind::Sqlite && spec.tls.is_none() {
         spec.tls = Some(TlsMode::Require);
@@ -892,7 +892,7 @@ pub async fn update(
     if seen.is_some() && seen != read_at {
         return Err(DbServerError::Stale(row.name));
     }
-    let spec = validate(spec, BackendKind::of_pool(registry))?;
+    let spec = validate(spec, BackendKind::of(registry))?;
     if spec.name != row.name {
         return Err(DbServerError::Invalid(
             "a database server cannot be renamed; add a new one instead".into(),

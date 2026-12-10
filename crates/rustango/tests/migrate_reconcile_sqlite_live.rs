@@ -120,7 +120,7 @@ async fn squash_runs_for_real_on_a_fresh_database() {
     let squash = mig("0001_squashed", &["sq_a", "sq_b"], &["0001_a", "0002_b"]);
     write(&dir, &squash);
 
-    let applied = migrate::migrate_pool(&pool, &dir).await.unwrap();
+    let applied = migrate::migrate(&pool, &dir).await.unwrap();
     assert_eq!(applied.len(), 1);
     assert!(table_exists(&pool, "sq_a").await, "squash must create sq_a");
     assert!(table_exists(&pool, "sq_b").await, "squash must create sq_b");
@@ -140,7 +140,7 @@ async fn squash_fakes_and_tombstones_when_predecessors_applied() {
     // Historical chain runs first.
     write(&dir, &mig("0001_a", &["sq2_a"], &[]));
     write(&dir, &mig("0002_b", &["sq2_b"], &[]));
-    let first = migrate::migrate_pool(&pool, &dir).await.unwrap();
+    let first = migrate::migrate(&pool, &dir).await.unwrap();
     assert_eq!(first.len(), 2);
     // Prove the history is real data we must not lose.
     let sq = pool.as_sqlite().expect("sqlite pool");
@@ -152,7 +152,7 @@ async fn squash_fakes_and_tombstones_when_predecessors_applied() {
     // Now the squash lands, collapsing both.
     let squash = mig("0003_squashed", &["sq2_a", "sq2_b"], &["0001_a", "0002_b"]);
     write(&dir, &squash);
-    let applied = migrate::migrate_pool(&pool, &dir)
+    let applied = migrate::migrate(&pool, &dir)
         .await
         .expect("squash must reconcile, not collide");
     assert_eq!(applied.len(), 1);
@@ -170,7 +170,7 @@ async fn squash_fakes_and_tombstones_when_predecessors_applied() {
     assert_eq!(n, 7);
 
     // Idempotent: nothing left pending.
-    assert!(migrate::migrate_pool(&pool, &dir).await.unwrap().is_empty());
+    assert!(migrate::migrate(&pool, &dir).await.unwrap().is_empty());
 
     cleanup(pool, &path, &dir);
 }
@@ -200,7 +200,7 @@ async fn squash_fakes_when_tables_exist_but_ledger_is_empty() {
     let squash = mig("0003_squashed", &["sq3_a", "sq3_b"], &["0001_a", "0002_b"]);
     write(&dir, &squash);
 
-    let applied = migrate::migrate_pool(&pool, &dir)
+    let applied = migrate::migrate(&pool, &dir)
         .await
         .expect("cross-ledger fake-initial must not collide");
     assert_eq!(applied.len(), 1);
@@ -227,13 +227,13 @@ async fn squash_refuses_partial_ledger_state() {
 
     // Only 0001_a runs.
     write(&dir, &mig("0001_a", &["sq4_a"], &[]));
-    migrate::migrate_pool(&pool, &dir).await.unwrap();
+    migrate::migrate(&pool, &dir).await.unwrap();
 
     // Squash claims to replace both 0001_a (applied) and 0002_b (never ran).
     let squash = mig("0003_squashed", &["sq4_a", "sq4_b"], &["0001_a", "0002_b"]);
     write(&dir, &squash);
 
-    let err = migrate::migrate_pool(&pool, &dir)
+    let err = migrate::migrate(&pool, &dir)
         .await
         .expect_err("a partial state must be refused, not guessed");
     let msg = format!("{err}");
@@ -262,7 +262,7 @@ async fn squash_refuses_partial_table_state() {
     let squash = mig("0003_squashed", &["sq5_a", "sq5_b"], &["0001_a", "0002_b"]);
     write(&dir, &squash);
 
-    let err = migrate::migrate_pool(&pool, &dir)
+    let err = migrate::migrate(&pool, &dir)
         .await
         .expect_err("partial table state must be refused");
     let msg = format!("{err}");
@@ -287,7 +287,7 @@ async fn plain_migration_is_not_faked_when_table_exists() {
         .unwrap();
 
     write(&dir, &mig("0001_a", &["sq6_a"], &[])); // no `replaces`
-    let res = migrate::migrate_pool(&pool, &dir).await;
+    let res = migrate::migrate(&pool, &dir).await;
     assert!(
         res.is_err(),
         "a plain migration must still collide loudly, not silently fake"
@@ -304,7 +304,7 @@ async fn migrate_to_reconciles_a_squash() {
     let dir = fresh_dir();
     write(&dir, &mig("0001_a", &["sq7_a"], &[]));
     write(&dir, &mig("0002_b", &["sq7_b"], &[]));
-    migrate::migrate_pool(&pool, &dir).await.unwrap();
+    migrate::migrate(&pool, &dir).await.unwrap();
 
     for name in ["0001_a", "0002_b"] {
         std::fs::remove_file(dir.join(format!("{name}.json"))).unwrap();
@@ -313,7 +313,7 @@ async fn migrate_to_reconciles_a_squash() {
         &dir,
         &mig("0003_squashed", &["sq7_a", "sq7_b"], &["0001_a", "0002_b"]),
     );
-    let touched = migrate::migrate_to_pool(&pool, &dir, "0003_squashed")
+    let touched = migrate::migrate_to(&pool, &dir, "0003_squashed")
         .await
         .expect("migrate_to must reconcile the squash");
     assert_eq!(touched.len(), 1);
@@ -330,12 +330,12 @@ async fn migrate_to_reconciles_a_squash_after_its_predecessors() {
     let dir = fresh_dir();
     write(&dir, &mig("0001_a", &["sq8_a"], &[]));
     write(&dir, &mig("0002_b", &["sq8_b"], &[]));
-    migrate::migrate_pool(&pool, &dir).await.unwrap();
+    migrate::migrate(&pool, &dir).await.unwrap();
     write(
         &dir,
         &mig("0003_squashed", &["sq8_a", "sq8_b"], &["0001_a", "0002_b"]),
     );
-    let touched = migrate::migrate_to_pool(&pool, &dir, "0003_squashed")
+    let touched = migrate::migrate_to(&pool, &dir, "0003_squashed")
         .await
         .expect("migrate_to must reconcile the squash");
     assert_eq!(touched.len(), 1);

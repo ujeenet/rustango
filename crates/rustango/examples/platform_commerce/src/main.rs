@@ -108,10 +108,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // — which receive no pool of their own — can find it.
     commerce::jobs::register_pool(commerce::jobs::SINGLE, pool.clone());
 
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    DatabaseJobQueue::ensure_table(&pool).await?;
     let queue = Arc::new(
-        DatabaseJobQueue::with_workers_pool(pool.clone(), 4)
-            .poll_interval(Duration::from_millis(250)),
+        DatabaseJobQueue::with_workers(pool.clone(), 4).poll_interval(Duration::from_millis(250)),
     );
     commerce::jobs::register_all(&queue).await;
     // Without this the in-process queue falls through to the framework's

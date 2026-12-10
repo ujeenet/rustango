@@ -174,14 +174,14 @@ fn legacy_and_extras_compose_legacy_first_then_extras() {
     );
 }
 
-// ---------- replace_order_by clears extras ----------
+// ---------- reorder clears extras ----------
 
 #[test]
 fn replace_order_by_clears_both_legacy_and_extras() {
     let qs = Post::objects()
         .order_by(&[("id", false)])
         .order_by_with_nulls(&[("score", true, NullsOrder::Last)])
-        .replace_order_by(&[("title", false)]);
+        .reorder(&[("title", false)]);
     let stmt = Postgres.compile_select(&qs.compile().unwrap()).unwrap();
     // Isolate the ORDER BY clause — "score" appears in the SELECT
     // projection too, so a bare contains-check would false-positive.

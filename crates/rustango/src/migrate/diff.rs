@@ -1704,7 +1704,7 @@ fn render_changes_split_inner(
             SchemaChange::DropTable(name) => {
                 // CASCADE is Postgres-only — MySQL's parser rejects the
                 // keyword and SQLite has no equivalent. (Mirrors the gate in
-                // `ddl::drop_table_sql_with_dialect` / `drop_all_pool`.)
+                // `ddl::drop_table_sql_with_dialect` / `drop_all`.)
                 let cascade = if dialect.kind() == DialectKind::Postgres {
                     " CASCADE"
                 } else {

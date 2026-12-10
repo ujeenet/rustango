@@ -221,7 +221,7 @@ jobs = []
 # the pickup is implicitly mutually-exclusive). The feature name is
 # `jobs-postgres` for back-compat with v0.37 — the queue itself is
 # no longer PG-only. The struct is still `PgJobQueue` for the same
-# back-compat reason; new code can use `PgJobQueue::new_pool(pool)`.
+# back-compat reason.
 jobs-postgres = ["jobs"]
 
 # Pre-built auth flows (`rustango::auth::flows`) — password reset, email

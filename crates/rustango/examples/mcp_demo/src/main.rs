@@ -39,8 +39,7 @@ use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::{
-    create_agent_pool, create_skill_pool, grant_skill_pool, ChainResolver, OrgResolver,
-    TenancyError, TenantPools,
+    create_agent, create_skill, grant_skill, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
 use serde_json::json;
 
@@ -131,9 +130,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── Step 4: seed an agent + a skill that grants `add` ───────────────────
     let tenant_pool: Pool = pools.scoped_pool_dyn(&org).await?;
     // The fresh tenant DB has no tables yet; create the framework ones.
-    rustango::migrate::apply_all_pool(&tenant_pool).await?;
-    let issued = create_agent_pool(&tenant_pool, AGENT_NAME).await?;
-    create_skill_pool(
+    rustango::migrate::apply_all(&tenant_pool).await?;
+    let issued = create_agent(&tenant_pool, AGENT_NAME).await?;
+    create_skill(
         &tenant_pool,
         SKILL_SLUG,
         "Calculator",
@@ -143,7 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     let tenant = rustango::core::tenant::TenantSlug::of(&org).expect("the org has an id");
-    grant_skill_pool(&tenant_pool, &tenant, AGENT_NAME, SKILL_SLUG).await?;
+    grant_skill(&tenant_pool, &tenant, AGENT_NAME, SKILL_SLUG).await?;
 
     // ── Step 3: mount the agent-guarded MCP router ──────────────────────────
     // Keys come from the environment, else random for this process: tokens

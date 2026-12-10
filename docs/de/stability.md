@@ -49,6 +49,14 @@ Andere Abhängigkeiten sind privat. Wir aktualisieren sie in jedem Release.
 - Die MSRV steigt nur in einem **Minor**-Release, nie in einem Patch, und die Release-Notes sagen es.
 - Wir bleiben mindestens zwei Rust-Versionen hinter dem aktuellen Stable.
 
+## Namen, die als Paar bleiben
+
+Ein Verhalten hat einen Namen. Diese Paare unterscheiden sich mit Absicht:
+
+- `QuerySet::only(cols)` und `defer(cols)`: Einschluss- und Ausschlussform einer Projektion, beide liefern ein `ValuesQuerySet`; `only` ist dieselbe IR wie `values_dict`.
+- `order_by_asc(col)` / `order_by_desc(col)` und `order_by(&[(col, desc)])`: die ersten beiden sind Einspalten-Kürzel, die an dieselbe Liste anhängen.
+- `reorder(items)` und `order_by(items)`: `reorder` ersetzt die Liste, `order_by` hängt an.
+
 ## Vor 1.0
 
 Releases vor 1.0.0 (0.x) folgen diesen Regeln nicht: ein 0.x-Minor kann Dinge brechen. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) listet jeden Bruch und seine Lösung.

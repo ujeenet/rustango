@@ -15,8 +15,8 @@
 use std::time::Duration;
 
 use rustango::auth::flows::{
-    confirm_password_reset_pool, confirm_password_reset_pool_into, LinkScope, LinkTarget,
-    PasswordReset, SingleDb,
+    confirm_password_reset, confirm_password_reset_into, LinkScope, LinkTarget, PasswordReset,
+    SingleDb,
 };
 use rustango::sql::Pool;
 
@@ -77,7 +77,7 @@ async fn a_reset_stamps_password_changed_at() {
     let pool = pool().await;
     assert_eq!(password_changed_at(&pool).await, None, "precondition");
 
-    confirm_password_reset_pool(
+    confirm_password_reset(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &link(&pool),
         STRONG,
@@ -102,7 +102,7 @@ async fn a_reset_stamps_password_changed_at() {
 async fn the_caller_named_form_does_not_stamp() {
     let pool = pool().await;
 
-    confirm_password_reset_pool_into(
+    confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &link(&pool),
         STRONG,
@@ -129,7 +129,7 @@ async fn the_hash_still_rotates_alongside_the_stamp() {
     use sqlx::Row;
     let pool = pool().await;
 
-    confirm_password_reset_pool(
+    confirm_password_reset(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &link(&pool),
         STRONG,

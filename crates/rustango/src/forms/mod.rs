@@ -1042,7 +1042,7 @@ impl ModelForm {
     /// [`ModelFormError::Validation`] if any field is invalid.
     /// [`ModelFormError::Database`] for driver-level failures.
     pub async fn save(&self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
-        self.prepare_save()?.commit_pool(pool).await
+        self.prepare_save()?.commit(pool).await
     }
 
     /// Validate without writing. Checks
@@ -1051,13 +1051,13 @@ impl ModelForm {
     /// touching the DB. The caller can `.set(column, value)` to add
     /// fields the form didn't have (e.g. `author_id` derived from the
     /// session) or override parsed values, then call
-    /// [`PreparedSave::commit_pool`] to actually run the
+    /// [`PreparedSave::commit`] to actually run the
     /// INSERT or UPDATE.
     ///
     /// ```ignore
     /// let mut prep = form.prepare_save()?;
     /// prep.set("author_id", SqlValue::I64(request_user_id));
-    /// let pk = prep.commit_pool(&pool).await?;
+    /// let pk = prep.commit(&pool).await?;
     /// ```
     ///
     /// # Errors
@@ -1110,7 +1110,7 @@ impl ModelForm {
 
 /// Result of `form.prepare_save()`. Holds the validated columns +
 /// values ready to INSERT or UPDATE; the caller can mutate before
-/// [`Self::commit_pool`] to add session-derived fields the form
+/// [`Self::commit`] to add session-derived fields the form
 /// didn't expose.
 ///
 /// There is no deferred M2M apply yet, because `ModelForm` does not
@@ -1181,7 +1181,7 @@ impl PreparedSave {
 
     /// `true` when the named field is currently in the prepared
     /// write set. Useful for caller-side branching before
-    /// [`Self::commit_pool`].
+    /// [`Self::commit`].
     #[must_use]
     pub fn has(&self, field: &str) -> bool {
         self.schema
@@ -1204,7 +1204,7 @@ impl PreparedSave {
     ///
     /// # Errors
     /// [`ModelFormError::Database`] for driver-level failures.
-    pub async fn commit_pool(self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
+    pub async fn commit(self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
         if let Some(pk_val) = self.pk_value {
             let mut set: Vec<(&'static str, SqlValue)> =
                 self.columns.into_iter().zip(self.values).collect();
