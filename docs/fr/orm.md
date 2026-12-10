@@ -1885,13 +1885,15 @@ Chaque appel de filtre se joint par AND à ceux qui le précèdent ; mélangez l
 Dans une application multi-tenant, exécute chaque requête contre la connexion du tenant courant plutôt que contre le pool partagé. Saisissez une connexion par requête et passez-la à `fetch_on` (qui accepte n'importe quel exécuteur de base de données) au lieu de `fetch` (qui utilise toujours `&pool`).
 
 ```rust
-use rustango::sql::sqlx::Postgres;
+use rustango::sql::sqlx::Sqlite;
 use rustango::tenancy::extractors::Tenant;
 
-async fn handler(mut t: Tenant<Postgres>) -> Result<...> {
-    let conn = t.conn().await?; // &mut PgConnection for this tenant
-    let posts = Post::objects().fetch_on(&mut *conn).await?;
-    Ok(...)
+async fn handler(t: Tenant<Sqlite>) -> Result<usize, Box<dyn std::error::Error>> {
+    // One connection from the tenant's own pool; it takes every `_on` call.
+    // On Postgres, `t.conn()` lends a `&mut PgConnection` that works too.
+    let mut conn = t.pool().acquire().await?;
+    let posts = Post::objects().fetch_on(&mut conn).await?;
+    Ok(posts.len())
 }
 ```
 

@@ -86,6 +86,9 @@ pub(super) struct Sql<'d> {
     names: Option<super::SchemaNames>,
     /// The first schema name that had no physical name; `finish` fails on it.
     alias_error: Option<super::SchemaAliasError>,
+    /// `(table, keys)` of the longest `IN` list bound one key per bind; past
+    /// the bind cap, `finish` refuses it rather than leave it to the driver.
+    in_list: Option<(&'static str, usize)>,
 }
 
 /// The FROM name of a correlated subquery over its enclosing query's
@@ -173,6 +176,7 @@ impl<'d> Sql<'d> {
             scratch: String::new(),
             names: None,
             alias_error: None,
+            in_list: None,
         }
     }
 
@@ -198,6 +202,7 @@ impl<'d> Sql<'d> {
             scratch: String::new(),
             names: None,
             alias_error: None,
+            in_list: None,
         }
     }
 
@@ -458,6 +463,7 @@ impl<'d> Sql<'d> {
         if let Some(e) = self.alias_error.take() {
             return Err(e.into());
         }
+        self.check_in_list()?;
         let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?
             .naming(std::mem::take(&mut self.temps));
         if self.group_concat {
@@ -479,6 +485,26 @@ impl<'d> Sql<'d> {
             sql: self.sql,
             params,
         })
+    }
+}
+
+impl Sql<'_> {
+    /// An `IN` list cannot be split here: one that takes the statement past
+    /// the bind cap is refused, where the driver would only fail.
+    fn check_in_list(&self) -> Result<(), SqlError> {
+        let max = self.d.max_bind_params();
+        let Some((table, keys)) = self.in_list else {
+            return Ok(());
+        };
+        let others = self.params.len() - keys;
+        if self.params.len() > max && others < max {
+            return Err(SqlError::InListUnsplittable {
+                table,
+                keys,
+                max: max - others,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -671,14 +697,22 @@ fn write_in_list(
             b.d.write_in_json(&mut b.sql, &p, numeric, negated, lhs);
         }
         None => {
+            // One bind per key: exact duplicates would only spend binds.
+            let mut seen = std::collections::HashSet::new();
+            let mut keys = 0;
             b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
-            for (i, elem) in elements.iter().enumerate() {
-                if i > 0 {
+            for elem in elements.iter().filter(|e| seen.insert(dedupe_key(e))) {
+                if keys > 0 {
                     b.sql.push_str(", ");
                 }
                 b.push_param_typed(elem.clone(), cast);
+                keys += 1;
             }
             b.sql.push(')');
+            if b.in_list.is_none_or(|(_, k)| k < keys) {
+                let table = b.scope_model().map_or("", |m| m.table);
+                b.in_list = Some((table, keys));
+            }
         }
     }
 }
@@ -693,6 +727,15 @@ fn list_bind(d: &dyn Dialect, elements: &[SqlValue]) -> Option<ListBind> {
     match d.list_bind(first).filter(|_| same)? {
         ListBind::Json if json_item(first).is_none() => None,
         bind => Some(bind),
+    }
+}
+
+/// One key per distinct value: `I32(1)` and `I64(1)` name the same row.
+pub(crate) fn dedupe_key(k: &SqlValue) -> String {
+    match k {
+        SqlValue::I16(n) => format!("{:?}", SqlValue::I64(i64::from(*n))),
+        SqlValue::I32(n) => format!("{:?}", SqlValue::I64(i64::from(*n))),
+        other => format!("{other:?}"),
     }
 }
 

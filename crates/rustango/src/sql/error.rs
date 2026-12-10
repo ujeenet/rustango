@@ -240,6 +240,16 @@ pub enum SqlError {
     )]
     #[non_exhaustive]
     SetOpOrderOutsideProjection { column: &'static str },
+
+    /// An `IN` / `NOT IN` list, bound one key per bind, takes the statement
+    /// past the bind cap. Run, it is [`ExecError::InListUnsplittable`].
+    #[error("`{table}`: {keys} IN-list keys do not fit the {max} binds left")]
+    #[non_exhaustive]
+    InListUnsplittable {
+        table: &'static str,
+        keys: usize,
+        max: usize,
+    },
 }
 
 impl SqlError {
@@ -288,7 +298,7 @@ pub enum ExecError {
     Query(#[from] QueryError),
 
     #[error(transparent)]
-    Sql(#[from] SqlError),
+    Sql(SqlError),
 
     #[error("{}", driver_message(.0))]
     Driver(sqlx::Error),
@@ -468,9 +478,9 @@ pub enum ExecError {
     #[non_exhaustive]
     M2mUnsavedSource { through: &'static str },
 
-    /// A prefetch or `in_bulk` needed more keys than one `IN` list takes
-    /// and the query cannot be split: a limit or offset would apply per
-    /// batch, or the query's own binds already fill the cap (#2295).
+    /// An `IN` list needs more binds than are left and cannot be split:
+    /// any `QuerySet` list, or a prefetch / `in_bulk` whose limit or offset
+    /// would apply per batch or whose own binds fill the cap.
     #[error("`{table}`: {keys} IN-list keys do not fit the {max} binds left, and the query cannot be split")]
     #[non_exhaustive]
     InListUnsplittable {
@@ -492,6 +502,18 @@ pub enum ExecError {
     },
 }
 from_driver!(ExecError, Driver);
+
+/// One refusal for an over-cap `IN` list, however the statement was built.
+impl From<SqlError> for ExecError {
+    fn from(e: SqlError) -> Self {
+        match e {
+            SqlError::InListUnsplittable { table, keys, max } => {
+                Self::InListUnsplittable { table, keys, max }
+            }
+            e => Self::Sql(e),
+        }
+    }
+}
 
 impl From<super::schema_alias::SchemaAliasError> for ExecError {
     fn from(e: super::schema_alias::SchemaAliasError) -> Self {

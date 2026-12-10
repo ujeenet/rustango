@@ -62,7 +62,6 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
     ("orm.md", "3b596b1c", "#[derive(Model)]"),
     ("orm.md", "3daac75f", "// Writer A — flips title."),
     ("orm.md", "510a8b3d", "// Canonical \"claim next available row\" pattern. Worker A grabs the"),
-    ("orm.md", "2418bde3", "use rustango::tenancy::extractors::Tenant;"),
     ("orm.md", "56c98699", "// Upsert on the PK — INSERT, or UPDATE every non-PK column if the"),
     ("orm.md", "5874077e", "#[rustango("),
     ("orm.md", "5d2abf75", "let author_posts = author.post_set(&pool).await?;"),
@@ -78,7 +77,7 @@ const KNOWN_FAILING: &[(&str, &str, &str)] = &[
 ];
 
 /// The size of [`KNOWN_FAILING`]. It may only go down.
-const KNOWN_FAILING_MAX: usize = 59;
+const KNOWN_FAILING_MAX: usize = 58;
 
 struct Page {
     name: &'static str,

@@ -219,14 +219,7 @@ fn in_batches(
     Ok(keys.chunks(size).map(<[SqlValue]>::to_vec).collect())
 }
 
-/// One key per distinct value: `I32(1)` and `I64(1)` name the same row.
-fn dedupe_key(k: &SqlValue) -> String {
-    match k {
-        SqlValue::I16(n) => format!("{:?}", SqlValue::I64(i64::from(*n))),
-        SqlValue::I32(n) => format!("{:?}", SqlValue::I64(i64::from(*n))),
-        other => format!("{other:?}"),
-    }
-}
+use crate::sql::writers::dedupe_key;
 
 /// `keys` as the `IN` lists one statement over `T` can bind, for the
 /// `find_many` / `destroy` shortcuts.
@@ -256,11 +249,15 @@ pub fn __rustango_dedupe_by_pk<T: HasPkValue>(rows: Vec<T>) -> Vec<T> {
 /// Binds left for an `IN` list beside the ones `base` already carries.
 fn bind_room(dialect: &dyn Dialect, base: &SelectQuery) -> Result<usize, ExecError> {
     // Only the bind count matters: names cannot change it.
-    let carried = crate::sql::compile_with_names(crate::sql::SchemaNames::logical(), || {
+    let compiled = crate::sql::compile_with_names(crate::sql::SchemaNames::logical(), || {
         dialect.compile_select(base)
-    })?
-    .params()
-    .len();
+    });
+    let carried = match compiled {
+        Ok(stmt) => stmt.params().len(),
+        // The base's own IN list already passes the cap: no room is left.
+        Err(crate::sql::SqlError::InListUnsplittable { .. }) => return Ok(0),
+        Err(e) => return Err(e.into()),
+    };
     Ok(dialect.max_bind_params().saturating_sub(carried))
 }
 

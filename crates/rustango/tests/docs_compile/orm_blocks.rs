@@ -1008,6 +1008,21 @@ mod b_4ef47962 {
     }
 }
 
+// use rustango::sql::sqlx::Sqlite;
+mod b_af2f5277 {
+    use crate::prelude::*;
+    use rustango::sql::sqlx::Sqlite;
+    use rustango::tenancy::extractors::Tenant;
+
+    async fn handler(t: Tenant<Sqlite>) -> Result<usize, Box<dyn std::error::Error>> {
+        // One connection from the tenant's own pool; it takes every `_on` call.
+        // On Postgres, `t.conn()` lends a `&mut PgConnection` that works too.
+        let mut conn = t.pool().acquire().await?;
+        let posts = Post::objects().fetch_on(&mut conn).await?;
+        Ok(posts.len())
+    }
+}
+
 // use rustango::orm::signals::{connect_post_save, PostSaveContext};
 mod b_bdc636b4 {
     use crate::prelude::*;
