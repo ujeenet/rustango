@@ -1222,7 +1222,11 @@ pub(crate) fn sized_type_noop(
 
 /// The quoted `REFERENCES` target, schema-qualified when `schema` is set.
 /// A registry model's table is shared, so it resolves through `search_path` (#1718).
-fn fk_target(dialect: &dyn crate::sql::Dialect, schema: Option<&str>, table: &str) -> String {
+pub(crate) fn fk_target(
+    dialect: &dyn crate::sql::Dialect,
+    schema: Option<&str>,
+    table: &str,
+) -> String {
     let at = target(schema, table);
     // MySQL reads a bare `REFERENCES` in the child's database, which for a
     // sibling table is not the connection's.

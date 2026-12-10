@@ -33,63 +33,211 @@ pub(crate) enum UnitKind {
     Data,
 }
 
+/// A table where a unit puts it, frozen with the plan: `schema` is the
+/// physical one, `None` the connection's own, so a resume probes where the
+/// unit wrote even after the names changed.
+/// Stored format: additive (`schema` absent when `None`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TableRef {
+    pub(crate) table: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) schema: Option<String>,
+}
+
+impl TableRef {
+    /// `table` in the connection's own database (Postgres: schema).
+    pub(crate) fn own(table: impl Into<String>) -> Self {
+        Self {
+            table: table.into(),
+            schema: None,
+        }
+    }
+
+    /// `name` (an index, a sequence) in this table's schema.
+    pub(crate) fn sibling(&self, name: &str) -> Self {
+        Self {
+            table: name.to_owned(),
+            schema: self.schema.clone(),
+        }
+    }
+
+    pub(crate) fn target(&self) -> TableTarget<'_> {
+        TableTarget::in_schema(self.schema.as_deref(), &self.table)
+    }
+
+    pub(crate) fn quoted(&self, d: &dyn Dialect) -> String {
+        self.target().quoted(d)
+    }
+}
+
+impl std::fmt::Display for TableRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.schema {
+            Some(s) => write!(f, "{s}.{}", self.table),
+            None => f.write_str(&self.table),
+        }
+    }
+}
+
+/// What the offline render writes for the own database, which only a
+/// connection names.
+pub(crate) const OWN: &str = "<own>";
+
+/// Where a render puts placed tables (`schema = "…"`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Place<'a> {
+    /// The logical names as files write them: `sql <id>`, `check`.
+    Logical,
+    /// One database run's physical names.
+    Run(&'a crate::migrate::places::Placement),
+}
+
+impl Place<'_> {
+    /// The physical schema of a table at `logical`; `None` is the own one.
+    ///
+    /// # Errors
+    /// A name the rule refuses for this database.
+    pub(crate) fn schema(
+        &self,
+        logical: Option<&str>,
+    ) -> Result<Option<String>, crate::sql::SchemaAliasError> {
+        match self {
+            Self::Logical => Ok(logical.map(str::to_owned)),
+            Self::Run(p) => p.physical(logical),
+        }
+    }
+
+    /// The own database's name, for a statement that must spell it.
+    pub(crate) fn own(&self) -> &str {
+        match self {
+            Self::Logical => OWN,
+            Self::Run(p) => p.own(),
+        }
+    }
+
+    /// Where `table` lives as `st` holds it (a table or an extern); a
+    /// table `st` lacks is in the own database.
+    ///
+    /// # Errors
+    /// As [`Place::schema`].
+    pub(crate) fn of(
+        &self,
+        st: &State,
+        table: &str,
+    ) -> Result<TableRef, crate::sql::SchemaAliasError> {
+        let logical = match st.tables.get(table) {
+            Some(t) => t.schema.as_deref(),
+            None => st.externs.get(table).and_then(|e| e.schema.as_deref()),
+        };
+        Ok(TableRef {
+            table: table.to_owned(),
+            schema: self.schema(logical)?,
+        })
+    }
+
+    /// `-- places: …` for a plan's header: each logical name in `logical`
+    /// with its physical one; `None` with none.
+    pub(crate) fn describe<'n>(
+        &self,
+        logical: impl IntoIterator<Item = &'n str>,
+    ) -> Option<String> {
+        let mut names: Vec<&str> = logical.into_iter().collect();
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            return None;
+        }
+        let pairs: Vec<String> = match self {
+            Self::Logical => return Some("-- places: logical".to_owned()),
+            Self::Run(_) => names
+                .iter()
+                .map(|l| match self.schema(Some(l)) {
+                    Ok(Some(p)) => format!("{l} = {p}"),
+                    Ok(None) => format!("{l} = {}", self.own()),
+                    Err(e) => format!("{l} refused ({e})"),
+                })
+                .collect(),
+        };
+        Some(format!("-- places: {}", pairs.join(", ")))
+    }
+}
+
 /// What a probe checks after an autocommit unit: the state just after it.
+/// Every table it names is a [`TableRef`]: where the unit wrote.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "expect", rename_all = "snake_case")]
 pub(crate) enum Expect {
     Table {
         table: Box<TableState>,
+        /// The physical schema the table is in; `None` is the own one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schema: Option<String>,
+        /// The physical schema of each FK parent outside the own one.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        parents: BTreeMap<String, String>,
     },
     NoTable {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
     },
     /// `column` as it is after the unit; `before` as it was, when it existed.
     Column {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
         column: ColumnDef,
         before: Option<ColumnDef>,
     },
     NoColumn {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
         column: String,
     },
     Index {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
         index: IndexDef,
     },
     NoIndex {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
         name: String,
     },
     Check {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
         check: CheckDef,
     },
     NoCheck {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
         name: String,
     },
     Fk {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
         fk: FkDef,
+        /// The parent's physical schema; `None` is the own one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     NoFk {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
         name: String,
     },
     /// The file's own probe SQL: a row back means done.
-    Sql {
-        sql: String,
-    },
+    Sql { sql: String },
     /// The statement is safe to run again.
     Idempotent,
     /// A table outside state exists (an archive, 7.5).
     TableExists {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
     },
     /// A check or FK added `NOT VALID` earlier, now validated (PG).
     Validated {
-        table: String,
+        #[serde(flatten)]
+        table: TableRef,
         name: String,
     },
 }
@@ -121,7 +269,8 @@ pub(crate) struct Unit {
 /// How a batched unit walks its table, frozen with the plan.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BatchPlan {
-    pub(crate) table: String,
+    #[serde(flatten)]
+    pub(crate) table: TableRef,
     pub(crate) key: String,
     /// The key column's type: the cursor is stored and decoded as it.
     pub(crate) key_ty: String,
@@ -137,11 +286,11 @@ pub(crate) struct BatchPlan {
 }
 
 impl BatchPlan {
-    fn of(spec: &super::format::BatchSpec, state: &State) -> Option<Self> {
+    fn of(spec: &super::format::BatchSpec, state: &State, table: TableRef) -> Option<Self> {
         let t = state.tables.get(spec.table.as_str())?;
         let c = t.column(&spec.key.0)?;
         Some(Self {
-            table: spec.table.clone(),
+            table,
             key: spec.key.0.clone(),
             key_ty: c.ty.clone(),
             size: spec.size,
@@ -489,7 +638,9 @@ pub(crate) fn render_file(
     at: &str,
     ctx: &Ctx<'_>,
     b: Backend,
+    place: Place<'_>,
 ) -> Result<(Vec<Unit>, State), LoadError> {
+    refuse_placed(file, at, b)?;
     if file.kind == Kind::Checkpoint {
         let mut after = state.clone();
         super::replay::apply_file(&mut after, file, at, ctx)?;
@@ -512,6 +663,7 @@ pub(crate) fn render_file(
             at: &op_at,
             registry: ctx.target == Target::Registry,
             owner: Some((&file.app, &file.id)),
+            place,
         };
         for mut u in r.op(&env.op, env.tx)? {
             if u.kind == UnitKind::Autocommit && u.probe.is_none() {
@@ -542,6 +694,23 @@ pub(crate) fn render_file(
     Ok((units, st))
 }
 
+/// SQLite has one schema, so a file that places a table is refused on it:
+/// when it loads for a SQLite database, not at make (files serve every backend).
+///
+/// # Errors
+/// [`Code::Placement`] on SQLite for such a file.
+pub(crate) fn refuse_placed(file: &File, at: &str, b: Backend) -> Result<(), LoadError> {
+    if b != Backend::Sqlite || !file.places() {
+        return Ok(());
+    }
+    Err(LoadError::new(
+        Code::Placement,
+        at,
+        "this migration places a table in another schema (`schema` or `move_table`), which \
+         SQLite cannot hold: run it on Postgres or MySQL",
+    ))
+}
+
 /// The units a run executes: [`render_file`], then PG and SQLite merge
 /// consecutive transactional schema units (6.1 rule 6).
 ///
@@ -553,8 +722,9 @@ pub(crate) fn render_plan(
     at: &str,
     ctx: &Ctx<'_>,
     b: Backend,
+    place: Place<'_>,
 ) -> Result<(Vec<Unit>, State), LoadError> {
-    let (units, after) = render_file(state, file, at, ctx, b)?;
+    let (units, after) = render_file(state, file, at, ctx, b, place)?;
     let units = if b == Backend::Mysql || file.tx == super::format::FileTx::None {
         units
     } else {
@@ -594,6 +764,7 @@ fn merge_schema_units(units: Vec<Unit>, own: impl Fn(usize) -> bool) -> Vec<Unit
 pub(crate) fn render_project(
     project: &super::load::Project,
     b: Backend,
+    place: Place<'_>,
 ) -> Result<Vec<(usize, Vec<Unit>)>, LoadError> {
     let mut out = Vec::new();
     let mut registry: Option<State> = None;
@@ -607,7 +778,7 @@ pub(crate) fn render_project(
                 registry: registry.as_ref(),
             };
             let state = by_db.entry(f.file.database.as_deref()).or_default();
-            let (units, after) = render_plan(state, &f.file, &f.at, &ctx, b)?;
+            let (units, after) = render_plan(state, &f.file, &f.at, &ctx, b, place)?;
             out.push((i, units));
             *state = after;
         }
@@ -630,6 +801,8 @@ struct Render<'a> {
     registry: bool,
     /// The migration the op is in; `None` when rendering no file's ops.
     owner: Option<super::format::Owner<'a>>,
+    /// Where placed tables go.
+    place: Place<'a>,
 }
 
 /// Where extensions live under tenancy (8.2).
@@ -644,10 +817,6 @@ fn q(d: &dyn Dialect, s: &str) -> String {
 
 fn list(d: &dyn Dialect, cols: &[String]) -> String {
     cols.iter().map(|c| q(d, c)).collect::<Vec<_>>().join(", ")
-}
-
-fn tgt(t: &str) -> TableTarget<'_> {
-    TableTarget::in_schema(None, t)
 }
 
 fn tx(sql: Vec<String>) -> Vec<Unit> {
@@ -732,12 +901,13 @@ fn on_delete(o: OnDelete) -> Option<&'static str> {
     (o != OnDelete::NoAction).then(|| o.sql())
 }
 
-fn fk_clause(d: &dyn Dialect, fk: &FkDef) -> String {
+/// `CONSTRAINT … FOREIGN KEY … REFERENCES <refs>`; `refs` is the parent
+/// as the statement names it.
+fn fk_clause(d: &dyn Dialect, fk: &FkDef, refs: &str) -> String {
     let mut s = format!(
-        "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
+        "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {refs} ({})",
         q(d, &fk.name),
         list(d, &fk.columns),
-        q(d, &fk.to),
         list(d, &fk.on)
     );
     if let Some(a) = on_delete(fk.on_delete) {
@@ -770,10 +940,12 @@ fn is_serial_pk(d: &dyn Dialect, c: &ColumnDef) -> bool {
         && d.serial_type_includes_primary_key()
 }
 
-/// `CREATE [UNIQUE] INDEX` on PG/SQLite. No `IF NOT EXISTS`: it would keep
-/// an invalid or different index of the same name.
+/// `CREATE [UNIQUE] INDEX` on PG/SQLite, on `table` as written (quoted,
+/// maybe qualified); the index name stays bare (PG puts it in the table's
+/// schema). No `IF NOT EXISTS`: it would keep an invalid or different index
+/// of the same name.
 fn create_index(d: &dyn Dialect, table: &str, ix: &IndexDef, concurrently: bool) -> String {
-    index_sql(d, &q(d, &ix.name), &q(d, table), ix, concurrently)
+    index_sql(d, &q(d, &ix.name), table, ix, concurrently)
 }
 
 /// [`create_index`] with the index and table names already written.
@@ -814,7 +986,25 @@ fn mysql_index_clause(d: &dyn Dialect, ix: &IndexDef) -> String {
 /// `CREATE TABLE <name>` from state: columns, PK, checks, named FKs; on
 /// MySQL also the indexes, so the op stays one statement.
 fn create_table_sql(d: &dyn Dialect, t: &TableState, name: &str, inline: &[&IndexDef]) -> String {
-    table_sql(d, t, name, inline, Lifetime::Permanent)
+    let named = Named::own(d, t);
+    table_sql(d, t, &q(d, name), &named.refs, inline, Lifetime::Permanent)
+}
+
+/// How a `CREATE TABLE` names its table and each FK's parent (in the
+/// order of `fks`): bare for the engine's own tables, placed in a run.
+pub(crate) struct Named {
+    pub(crate) at: TableRef,
+    pub(crate) refs: Vec<String>,
+}
+
+impl Named {
+    /// The table and its parents in the connection's own database.
+    pub(crate) fn own(d: &dyn Dialect, t: &TableState) -> Self {
+        Self {
+            at: TableRef::own(&t.name),
+            refs: t.fks.iter().map(|f| q(d, &f.to)).collect(),
+        }
+    }
 }
 
 /// Whether a table outlives the connection that creates it.
@@ -829,6 +1019,7 @@ fn table_sql(
     d: &dyn Dialect,
     t: &TableState,
     name: &str,
+    refs: &[String],
     inline: &[&IndexDef],
     life: Lifetime,
 ) -> String {
@@ -845,8 +1036,8 @@ fn table_sql(
             k.body.sql(d)
         ));
     }
-    for f in t.fks.iter().filter(|_| !temp) {
-        parts.push(fk_clause(d, f));
+    for (f, r) in t.fks.iter().zip(refs).filter(|_| !temp) {
+        parts.push(fk_clause(d, f, r));
     }
     // MySQL takes every index inline; elsewhere a UNIQUE constraint lives here.
     if d.kind() != crate::sql::DialectKind::Mysql {
@@ -866,7 +1057,7 @@ fn table_sql(
     } else {
         "CREATE TABLE"
     };
-    let mut s = format!("{head} {} ({})", q(d, name), parts.join(", "));
+    let mut s = format!("{head} {name} ({})", parts.join(", "));
     if temp {
         if d.temp_tables_end_with_transaction() {
             s.push_str(" ON COMMIT DROP");
@@ -892,24 +1083,36 @@ pub(crate) fn create_table_statements(
     ts: &TableState,
     life: Lifetime,
 ) -> Vec<String> {
+    create_table_named(d, b, ts, life, &Named::own(d, ts))
+}
+
+/// [`create_table_statements`] with the table and its parents as `named`.
+fn create_table_named(
+    d: &dyn Dialect,
+    b: Backend,
+    ts: &TableState,
+    life: Lifetime,
+    named: &Named,
+) -> Vec<String> {
     let built: Vec<&IndexDef> = ts.indexes.iter().filter(|i| !skipped(i, b)).collect();
+    let name = named.at.quoted(d);
     if b == Backend::Mysql {
-        return vec![table_sql(d, ts, &ts.name, &built, life)];
+        return vec![table_sql(d, ts, &name, &named.refs, &built, life)];
     }
-    let mut sql = vec![table_sql(d, ts, &ts.name, &[], life)];
+    let mut sql = vec![table_sql(d, ts, &name, &named.refs, &[], life)];
     if life == Lifetime::Permanent {
         if let Some(c) = &ts.comment {
-            sql.extend(d.table_comment_statement(tgt(&ts.name), c));
+            sql.extend(d.table_comment_statement(named.at.target(), c));
         }
         for c in &ts.columns {
             if let Some(cm) = &c.comment {
-                sql.extend(d.column_comment_statement(tgt(&ts.name), &c.column, cm));
+                sql.extend(d.column_comment_statement(named.at.target(), &c.column, cm));
             }
         }
     }
     for ix in built.into_iter().filter(|i| !i.constraint) {
         sql.push(match life {
-            Lifetime::Permanent => create_index(d, &ts.name, ix, false),
+            Lifetime::Permanent => create_index(d, &name, ix, false),
             Lifetime::Temporary => {
                 // PG names the table's schema, SQLite the index's (an index
                 // takes no schema on PG; a table none on SQLite).
@@ -964,6 +1167,7 @@ pub(crate) fn render_install(
     tables: &[&TableState],
     at: &str,
     b: Backend,
+    place: Place<'_>,
 ) -> Result<Vec<Unit>, LoadError> {
     let mut before = externs.clone();
     let mut units = Vec::new();
@@ -982,11 +1186,13 @@ pub(crate) fn render_install(
             at,
             registry: false,
             owner: None,
+            place,
         };
         let op = Op::CreateTable {
             table: super::format::TableDef {
                 name: t.name.clone(),
                 scope: t.scope,
+                schema: t.schema.clone(),
                 fields: Vec::new(),
                 comment: t.comment.clone(),
                 pg_names: None,
@@ -1009,11 +1215,15 @@ pub(crate) fn render_install(
 pub(crate) fn rename_unit(b: Backend, r: &super::probe::Rename) -> Option<Unit> {
     use super::probe::Renamed;
     let d = dialect(b);
-    let t = q(d, &r.table);
+    let t = r.table.quoted(d);
     let old = q(d, &r.old);
     let (sql, probe) = match (&r.to, b) {
         (Renamed::Index(ix), Backend::Postgres) => (
-            vec![format!("ALTER INDEX {old} RENAME TO {}", q(d, &ix.name))],
+            vec![format!(
+                "ALTER INDEX {} RENAME TO {}",
+                r.table.sibling(&r.old).quoted(d),
+                q(d, &ix.name)
+            )],
             Expect::Index {
                 table: r.table.clone(),
                 index: ix.clone(),
@@ -1033,10 +1243,7 @@ pub(crate) fn rename_unit(b: Backend, r: &super::probe::Rename) -> Option<Unit> 
             return Some(Unit {
                 op: 0,
                 kind: UnitKind::Tx,
-                sql: vec![
-                    format!("DROP INDEX {old}"),
-                    create_index(d, &r.table, ix, false),
-                ],
+                sql: vec![format!("DROP INDEX {old}"), create_index(d, &t, ix, false)],
                 probe: None,
                 binds: Vec::new(),
                 step: None,
@@ -1073,16 +1280,18 @@ pub(crate) fn rename_unit(b: Backend, r: &super::probe::Rename) -> Option<Unit> 
             Expect::Fk {
                 table: r.table.clone(),
                 fk: f.clone(),
+                parent: r.parent.clone(),
             },
         ),
         (Renamed::Fk(f), Backend::Mysql) => (
             vec![format!(
                 "ALTER TABLE {t} DROP FOREIGN KEY {old}, ADD {}",
-                fk_clause(d, f)
+                fk_clause(d, f, &r.refs)
             )],
             Expect::Fk {
                 table: r.table.clone(),
                 fk: f.clone(),
+                parent: r.parent.clone(),
             },
         ),
         (Renamed::Check(_) | Renamed::Fk(_), Backend::Sqlite) => return None,
@@ -1105,23 +1314,138 @@ pub(crate) fn create_table_sql_for(d: &dyn Dialect, t: &TableState) -> String {
     create_table_sql(d, t, &t.name, &[])
 }
 
+/// The `REFERENCES` target of an FK of `child` to `to`, as `st` places
+/// `to`. MySQL reads a bare one in the child's database, so a placed child
+/// names a parent in the own database with that database.
+///
+/// # Errors
+/// A name the rule refuses.
+pub(crate) fn refs_of(
+    d: &dyn Dialect,
+    place: Place<'_>,
+    st: &State,
+    child: &TableRef,
+    to: &str,
+) -> Result<String, crate::sql::SchemaAliasError> {
+    let mut parent = place.of(st, to)?;
+    if d.kind() == crate::sql::DialectKind::Mysql
+        && child.schema.is_some()
+        && parent.schema.is_none()
+    {
+        parent.schema = Some(place.own().to_owned());
+    }
+    Ok(parent.quoted(d))
+}
+
+/// The physical schema of each parent of `ts`'s FKs outside the own one.
+///
+/// # Errors
+/// A name the rule refuses.
+pub(crate) fn parents_of(
+    place: Place<'_>,
+    st: &State,
+    ts: &TableState,
+) -> Result<BTreeMap<String, String>, crate::sql::SchemaAliasError> {
+    let mut out = BTreeMap::new();
+    for f in &ts.fks {
+        if let Some(s) = place.of(st, &f.to)?.schema {
+            out.insert(f.to.clone(), s);
+        }
+    }
+    Ok(out)
+}
+
 impl Render<'_> {
     fn err(&self, code: Code, msg: impl Into<String>) -> LoadError {
         LoadError::new(code, self.at, msg)
     }
 
-    /// PG names a new table's pkey and sequence after the table; state may
-    /// keep older names (a rolled-back drop of a renamed table): rename to them.
-    fn keep_pg_names(&self, ts: &TableState) -> Vec<String> {
+    fn alias(&self, e: &crate::sql::SchemaAliasError) -> LoadError {
+        self.err(Code::AliasRule, e.to_string())
+    }
+
+    /// Where `t` is in `st`.
+    fn at_in(&self, st: &State, t: &str) -> Result<TableRef, LoadError> {
+        self.place.of(st, t).map_err(|e| self.alias(&e))
+    }
+
+    /// Where `t` is after the op, or before it when the op drops it.
+    fn at(&self, t: &str) -> Result<TableRef, LoadError> {
+        let after = self.after.tables.contains_key(t) || self.after.externs.contains_key(t);
+        self.at_in(if after { self.after } else { self.before }, t)
+    }
+
+    /// The quoted subject of a statement on `t`.
+    fn t(&self, t: &str) -> Result<String, LoadError> {
+        Ok(self.at(t)?.quoted(self.d))
+    }
+
+    /// The new name of `ALTER TABLE … RENAME TO`: MySQL puts a bare one in
+    /// the connection's database, so it is qualified there; PG takes a bare
+    /// name only (the table keeps its schema).
+    fn rename_target(&self, to: &str) -> Result<String, LoadError> {
+        if self.b == Backend::Mysql {
+            self.t(to)
+        } else {
+            Ok(q(self.d, to))
+        }
+    }
+
+    /// A PG index or sequence `name` in `table`'s schema, where PG keeps it;
+    /// MySQL and SQLite name them bare.
+    fn object(&self, table: &str, name: &str) -> Result<String, LoadError> {
+        if self.b != Backend::Postgres {
+            return Ok(q(self.d, name));
+        }
+        Ok(self.at(table)?.sibling(name).quoted(self.d))
+    }
+
+    /// `CONSTRAINT … FOREIGN KEY` of `child` for `fk`, its parent placed.
+    fn fk_sql(&self, child: &TableRef, fk: &FkDef) -> Result<String, LoadError> {
+        let refs =
+            refs_of(self.d, self.place, self.after, child, &fk.to).map_err(|e| self.alias(&e))?;
+        Ok(fk_clause(self.d, fk, &refs))
+    }
+
+    /// The parent's physical schema of an FK to `to`, for its probe.
+    fn parent(&self, to: &str) -> Result<Option<String>, LoadError> {
+        Ok(self.at_in(self.after, to)?.schema)
+    }
+
+    /// `ts` placed as `st` holds it, its FK parents included.
+    fn named(&self, st: &State, ts: &TableState) -> Result<Named, LoadError> {
+        let at = self.at_in(st, &ts.name)?;
+        let refs = ts
+            .fks
+            .iter()
+            .map(|f| refs_of(self.d, self.place, st, &at, &f.to))
+            .collect::<Result<_, _>>()
+            .map_err(|e| self.alias(&e))?;
+        Ok(Named { at, refs })
+    }
+
+    /// The probe of `ts` whole, where `st` places it.
+    fn table_expect(&self, st: &State, ts: &TableState) -> Result<Expect, LoadError> {
+        Ok(Expect::Table {
+            table: Box::new(ts.clone()),
+            schema: self.at_in(st, &ts.name)?.schema,
+            parents: parents_of(self.place, st, ts).map_err(|e| self.alias(&e))?,
+        })
+    }
+
+    /// PG names a new table's pkey and sequence after the table, unique in
+    /// its schema; state may keep older names (a rolled-back drop of a
+    /// renamed table): rename to them.
+    fn keep_pg_names(&self, ts: &TableState) -> Result<Vec<String>, LoadError> {
         use super::state::pg_object_name;
         let d = self.d;
-        let taken = |n: &str| super::replay::taken(self.before, n);
+        let taken = |n: &str| super::replay::taken_in(self.before, n, ts.schema.as_deref());
         let pk = pg_object_name(&ts.name, None, "pkey", taken);
         let mut sql = Vec::new();
         if let Some(want) = ts.pg_pkey.as_ref().filter(|w| **w != pk) {
             sql.push(format!(
                 "ALTER TABLE {} RENAME CONSTRAINT {} TO {}",
-                q(d, &ts.name),
+                self.t(&ts.name)?,
                 q(d, &pk),
                 q(d, want)
             ));
@@ -1132,12 +1456,12 @@ impl Render<'_> {
             if *want != seq {
                 sql.push(format!(
                     "ALTER SEQUENCE {} RENAME TO {}",
-                    q(d, &seq),
+                    self.object(&ts.name, &seq)?,
                     q(d, want)
                 ));
             }
         }
-        sql
+        Ok(sql)
     }
 
     fn table(&self, s: &State, t: &str) -> Result<Arc<TableState>, LoadError> {
@@ -1206,7 +1530,7 @@ impl Render<'_> {
             .iter()
             .filter(|i| !skipped(i, self.b) && !i.constraint)
         {
-            sql.push(create_index(d, &t.name, ix, false));
+            sql.push(create_index(d, &q(d, &t.name), ix, false));
         }
         vec![Unit {
             op: 0,
@@ -1224,41 +1548,44 @@ impl Render<'_> {
     /// so the scan holds only a SHARE UPDATE EXCLUSIVE lock.
     /// The `VALIDATE` commits on its own, never merged with the add (6.1
     /// rule 6), and its probe says whether a cut-off one finished.
-    fn validate_later(&self, table: &str, name: &str, add: String) -> Vec<Unit> {
+    fn validate_later(&self, table: &str, name: &str, add: String) -> Result<Vec<Unit>, LoadError> {
+        let at = self.at(table)?;
         let mut out = tx(vec![format!("{add} NOT VALID")]);
         out.push(auto(
             format!(
                 "ALTER TABLE {} VALIDATE CONSTRAINT {}",
-                q(self.d, table),
+                at.quoted(self.d),
                 q(self.d, name)
             ),
             vec![Expect::Validated {
-                table: table.to_owned(),
+                table: at,
                 name: name.to_owned(),
             }],
         ));
-        out
+        Ok(out)
     }
 
-    fn column_expect(&self, table: &str, column: &str) -> Vec<Expect> {
+    fn column_expect(&self, table: &str, column: &str) -> Result<Vec<Expect>, LoadError> {
+        let at = self.at(table)?;
         let before = self
             .before
             .tables
             .get(table)
             .and_then(|t| t.column(column))
             .cloned();
-        self.after
+        Ok(self
+            .after
             .tables
             .get(table)
             .and_then(|t| t.column(column))
             .map(|c| {
                 vec![Expect::Column {
-                    table: table.to_owned(),
+                    table: at,
                     column: c.clone(),
                     before,
                 }]
             })
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1299,10 +1626,11 @@ impl Render<'_> {
                         q(d, "k"),
                         q(d, column),
                         q(d, "v"),
-                        q(d, table)
+                        self.t(table)?
                     ),
+                    // An archive lives in the own database.
                     vec![Expect::TableExists {
-                        table: archive.clone(),
+                        table: TableRef::own(&archive),
                     }],
                 );
                 out.extend(self.op_plain(op, op_tx)?);
@@ -1317,7 +1645,7 @@ impl Render<'_> {
             } => {
                 return Ok(tx(vec![format!(
                     "UPDATE {t} SET {c} = (SELECT {v} FROM {a} WHERE {a}.{k} = {t}.{key})",
-                    t = q(d, table),
+                    t = self.t(table)?,
                     c = q(d, column),
                     v = q(d, "v"),
                     a = q(d, archive),
@@ -1329,7 +1657,7 @@ impl Render<'_> {
                 return Ok(ddl(
                     format!("DROP TABLE {}", q(d, archive)),
                     vec![Expect::NoTable {
-                        table: archive.clone(),
+                        table: TableRef::own(archive),
                     }],
                 ))
             }
@@ -1351,84 +1679,121 @@ impl Render<'_> {
                     self.index_supported(ix)?;
                 }
                 let ts = self.table(self.after, &table.name)?;
-                let mut sql = create_table_statements(d, self.b, &ts, Lifetime::Permanent);
+                let named = self.named(self.after, &ts)?;
+                let mut sql = create_table_named(d, self.b, &ts, Lifetime::Permanent, &named);
                 if my {
                     vec![auto(
                         sql.remove(0),
-                        vec![Expect::Table {
-                            table: Box::new((*ts).clone()),
-                        }],
+                        vec![self.table_expect(self.after, &ts)?],
                     )]
                 } else {
                     if pg {
-                        sql.extend(self.keep_pg_names(&ts));
+                        sql.extend(self.keep_pg_names(&ts)?);
                     }
                     tx(sql)
                 }
             }
             // PG without CASCADE: a missed FK fails loudly.
-            Op::DropTable { table, .. } => self.ddl(
-                vec![format!("DROP TABLE {}", q(d, table))],
-                vec![Expect::NoTable {
-                    table: table.clone(),
-                }],
-            ),
+            Op::DropTable { table, .. } => {
+                let at = self.at_in(self.before, table)?;
+                self.ddl(
+                    vec![format!("DROP TABLE {}", at.quoted(d))],
+                    vec![Expect::NoTable { table: at }],
+                )
+            }
             Op::RenameTable { from, to } => {
-                let mut sql = vec![format!("ALTER TABLE {} RENAME TO {}", q(d, from), q(d, to))];
+                let old_at = self.at_in(self.before, from)?;
+                let mut sql = vec![format!(
+                    "ALTER TABLE {} RENAME TO {}",
+                    old_at.quoted(d),
+                    self.rename_target(to)?
+                )];
                 if pg {
                     // The owned sequence follows; the pkey keeps its stored name.
                     let old = self.table(self.before, from)?;
                     let new = self.table(self.after, to)?;
                     if let (Some(a), Some(b)) = (&old.pg_sequence, &new.pg_sequence) {
                         if a != b {
-                            sql.push(format!("ALTER SEQUENCE {} RENAME TO {}", q(d, a), q(d, b)));
+                            sql.push(format!(
+                                "ALTER SEQUENCE {} RENAME TO {}",
+                                self.object(to, a)?,
+                                q(d, b)
+                            ));
                         }
                     }
                 }
                 let probe = vec![
-                    Expect::Table {
-                        table: Box::new((*self.table(self.after, to)?).clone()),
-                    },
-                    Expect::NoTable {
-                        table: from.clone(),
-                    },
+                    self.table_expect(self.after, &*self.table(self.after, to)?)?,
+                    Expect::NoTable { table: old_at },
                 ];
                 self.ddl(sql, probe)
             }
-            Op::AlterTableComment { table, to, .. } => self.ddl(
-                d.alter_table_comment_statement(tgt(table), to.as_deref().unwrap_or(""))
-                    .into_iter()
-                    .collect(),
-                vec![Expect::Table {
-                    table: Box::new((*self.table(self.after, table)?).clone()),
-                }],
-            ),
+            // A contract op like a rename: the table, its keys, indexes and
+            // FKs go together (MySQL `RENAME TABLE`, PG `SET SCHEMA`).
+            Op::MoveTable { table, .. } => {
+                let from = self.at_in(self.before, table)?;
+                let to = self.at_in(self.after, table)?;
+                if from == to {
+                    // The rule puts both names in one place.
+                    return Ok(Vec::new());
+                }
+                if my {
+                    let ts = self.table(self.after, table)?;
+                    vec![auto(
+                        format!("RENAME TABLE {} TO {}", from.quoted(d), to.quoted(d)),
+                        vec![
+                            self.table_expect(self.after, &ts)?,
+                            Expect::NoTable { table: from },
+                        ],
+                    )]
+                } else {
+                    let schema = to.schema.as_deref().unwrap_or_else(|| self.place.own());
+                    tx(vec![format!(
+                        "ALTER TABLE {} SET SCHEMA {}",
+                        from.quoted(d),
+                        q(d, schema)
+                    )])
+                }
+            }
+            Op::AlterTableComment { table, to, .. } => {
+                let at = self.at(table)?;
+                self.ddl(
+                    d.alter_table_comment_statement(at.target(), to.as_deref().unwrap_or(""))
+                        .into_iter()
+                        .collect(),
+                    vec![self.table_expect(self.after, &*self.table(self.after, table)?)?],
+                )
+            }
             Op::AddColumn {
                 table,
                 column,
                 fill,
             } => self.add_column(table, &column.column, fill.as_deref())?,
-            Op::DropColumn { table, column, .. } => self.ddl(
-                vec![format!(
-                    "ALTER TABLE {} DROP COLUMN {}",
-                    q(d, table),
-                    q(d, column)
-                )],
-                vec![Expect::NoColumn {
-                    table: table.clone(),
-                    column: column.clone(),
-                }],
-            ),
+            Op::DropColumn { table, column, .. } => {
+                let at = self.at(table)?;
+                self.ddl(
+                    vec![format!(
+                        "ALTER TABLE {} DROP COLUMN {}",
+                        at.quoted(d),
+                        q(d, column)
+                    )],
+                    vec![Expect::NoColumn {
+                        table: at,
+                        column: column.clone(),
+                    }],
+                )
+            }
             Op::RenameColumn { table, from, to } => {
-                let mut probe = self.column_expect(table, to);
+                let at = self.at(table)?;
+                let mut probe = self.column_expect(table, to)?;
                 probe.push(Expect::NoColumn {
-                    table: table.clone(),
+                    table: at.clone(),
                     column: from.clone(),
                 });
                 self.ddl(
                     vec![format!(
                         "ALTER TABLE {} RENAME COLUMN {} TO {}",
-                        q(d, table),
+                        at.quoted(d),
                         q(d, from),
                         q(d, to)
                     )],
@@ -1459,8 +1824,10 @@ impl Render<'_> {
                 if skipped(index, self.b) {
                     return Ok(Vec::new());
                 }
+                let at = self.at(table)?;
+                let t = at.quoted(d);
                 let probe = vec![Expect::Index {
-                    table: table.clone(),
+                    table: at,
                     index: index.clone(),
                 }];
                 if index.constraint && lite {
@@ -1468,18 +1835,13 @@ impl Render<'_> {
                 }
                 if index.constraint && pg {
                     return Ok(tx(vec![format!(
-                        "ALTER TABLE {} ADD CONSTRAINT {} UNIQUE ({})",
-                        q(d, table),
+                        "ALTER TABLE {t} ADD CONSTRAINT {} UNIQUE ({})",
                         q(d, &index.name),
                         list(d, &index.columns)
                     )]));
                 }
                 if my {
-                    let mut s = format!(
-                        "ALTER TABLE {} ADD {}",
-                        q(d, table),
-                        mysql_index_clause(d, index)
-                    );
+                    let mut s = format!("ALTER TABLE {t} ADD {}", mysql_index_clause(d, index));
                     if self.existed(table) {
                         // Fail fast rather than fall back to a copying, locking ALTER.
                         s.push_str(", ALGORITHM=INPLACE, LOCK=NONE");
@@ -1487,7 +1849,7 @@ impl Render<'_> {
                     return Ok(vec![auto(s, probe)]);
                 }
                 let conc = pg && concurrently.unwrap_or_else(|| self.existed(table));
-                let sql = create_index(d, table, index, conc);
+                let sql = create_index(d, &t, index, conc);
                 if conc {
                     vec![auto(sql, probe)]
                 } else {
@@ -1503,8 +1865,10 @@ impl Render<'_> {
                 if skipped(was, self.b) {
                     return Ok(Vec::new());
                 }
+                let at = self.at(table)?;
+                let t = at.quoted(d);
                 let probe = vec![Expect::NoIndex {
-                    table: table.clone(),
+                    table: at,
                     name: name.clone(),
                 }];
                 if was.constraint && lite {
@@ -1512,14 +1876,13 @@ impl Render<'_> {
                 }
                 if was.constraint && pg {
                     return Ok(tx(vec![format!(
-                        "ALTER TABLE {} DROP CONSTRAINT {}",
-                        q(d, table),
+                        "ALTER TABLE {t} DROP CONSTRAINT {}",
                         q(d, name)
                     )]));
                 }
                 if my {
                     return Ok(vec![auto(
-                        format!("ALTER TABLE {} DROP INDEX {}", q(d, table), q(d, name)),
+                        format!("ALTER TABLE {t} DROP INDEX {}", q(d, name)),
                         probe,
                     )]);
                 }
@@ -1527,7 +1890,7 @@ impl Render<'_> {
                 let sql = format!(
                     "DROP INDEX {}{}",
                     if conc { "CONCURRENTLY " } else { "" },
-                    q(d, name)
+                    self.object(table, name)?
                 );
                 if conc {
                     vec![auto(sql, probe)]
@@ -1545,26 +1908,27 @@ impl Render<'_> {
                 if skipped(ix, self.b) {
                     return Ok(Vec::new());
                 }
+                let at = self.at(table)?;
                 match self.b {
                     Backend::Postgres => tx(vec![format!(
                         "ALTER INDEX {} RENAME TO {}",
-                        q(d, from),
+                        self.object(table, from)?,
                         q(d, to)
                     )]),
                     Backend::Mysql => vec![auto(
                         format!(
                             "ALTER TABLE {} RENAME INDEX {} TO {}",
-                            q(d, table),
+                            at.quoted(d),
                             q(d, from),
                             q(d, to)
                         ),
                         vec![
                             Expect::Index {
-                                table: table.clone(),
+                                table: at.clone(),
                                 index: ix.clone(),
                             },
                             Expect::NoIndex {
-                                table: table.clone(),
+                                table: at,
                                 name: from.clone(),
                             },
                         ],
@@ -1574,7 +1938,7 @@ impl Render<'_> {
                     // No RENAME INDEX: drop and re-create from state.
                     Backend::Sqlite => tx(vec![
                         format!("DROP INDEX {}", q(d, from)),
-                        create_index(d, table, ix, false),
+                        create_index(d, &at.quoted(d), ix, false),
                     ]),
                 }
             }
@@ -1582,19 +1946,20 @@ impl Render<'_> {
                 if lite {
                     return Ok(self.rebuild(&*self.table(self.after, table)?, &[]));
                 }
+                let at = self.at(table)?;
                 let add = format!(
                     "ALTER TABLE {} ADD CONSTRAINT {} CHECK ({})",
-                    q(d, table),
+                    at.quoted(d),
                     q(d, &check.name),
                     check.body.sql(d)
                 );
                 if pg && self.existed(table) {
-                    self.validate_later(table, &check.name, add)
+                    self.validate_later(table, &check.name, add)?
                 } else {
                     self.ddl(
                         vec![add],
                         vec![Expect::Check {
-                            table: table.clone(),
+                            table: at,
                             check: check.clone(),
                         }],
                     )
@@ -1605,9 +1970,9 @@ impl Render<'_> {
                     return Ok(self.rebuild(&*self.table(self.after, table)?, &[]));
                 }
                 self.ddl(
-                    vec![self.drop_constraint(table, name, "CHECK")],
+                    vec![self.drop_constraint(table, name, "CHECK")?],
                     vec![Expect::NoCheck {
-                        table: table.clone(),
+                        table: self.at(table)?,
                         name: name.clone(),
                     }],
                 )
@@ -1617,63 +1982,32 @@ impl Render<'_> {
                 if lite {
                     return Ok(self.rebuild(&t, &[]));
                 }
-                let state_fk = fk.state(column);
-                let add = format!(
-                    "ALTER TABLE {} ADD {}",
-                    q(d, table),
-                    fk_clause(d, &state_fk)
-                );
-                if pg && self.existed(table) {
-                    self.validate_later(table, &fk.name, add)
-                } else {
-                    self.ddl(
-                        vec![add],
-                        vec![Expect::Fk {
-                            table: table.clone(),
-                            fk: state_fk,
-                        }],
-                    )
-                }
+                self.add_fk(table, &fk.state(column))?
             }
             Op::AddCompositeFk { table, fk } => {
                 let t = self.table(self.after, table)?;
                 if lite {
                     return Ok(self.rebuild(&t, &[]));
                 }
-                let add = format!("ALTER TABLE {} ADD {}", q(d, table), fk_clause(d, fk));
-                if pg && self.existed(table) {
-                    self.validate_later(table, &fk.name, add)
-                } else {
-                    self.ddl(
-                        vec![add],
-                        vec![Expect::Fk {
-                            table: table.clone(),
-                            fk: fk.clone(),
-                        }],
-                    )
-                }
+                self.add_fk(table, fk)?
             }
-            Op::DropCompositeFk { table, was } => {
+            Op::DropCompositeFk {
+                table,
+                was: FkDef { name, .. },
+            }
+            | Op::DropFk {
+                table,
+                was: super::format::InlineFk { name, .. },
+                ..
+            } => {
                 if lite {
                     return Ok(self.rebuild(&*self.table(self.after, table)?, &[]));
                 }
                 self.ddl(
-                    vec![self.drop_constraint(table, &was.name, "FOREIGN KEY")],
+                    vec![self.drop_constraint(table, name, "FOREIGN KEY")?],
                     vec![Expect::NoFk {
-                        table: table.clone(),
-                        name: was.name.clone(),
-                    }],
-                )
-            }
-            Op::DropFk { table, was, .. } => {
-                if lite {
-                    return Ok(self.rebuild(&*self.table(self.after, table)?, &[]));
-                }
-                self.ddl(
-                    vec![self.drop_constraint(table, &was.name, "FOREIGN KEY")],
-                    vec![Expect::NoFk {
-                        table: table.clone(),
-                        name: was.name.clone(),
+                        table: self.at(table)?,
+                        name: name.clone(),
                     }],
                 )
             }
@@ -1720,6 +2054,7 @@ impl Render<'_> {
                     tables,
                     binds.len(),
                     key,
+                    self.place,
                     self.at,
                 )?;
                 vec![Unit {
@@ -1729,7 +2064,7 @@ impl Render<'_> {
                     probe: None,
                     binds: binds.clone(),
                     step: None,
-                    batch: batch.as_ref().and_then(|b| BatchPlan::of(b, self.before)),
+                    batch: self.batch(batch.as_ref())?,
                     rebuilds: None,
                 }]
             }
@@ -1746,6 +2081,16 @@ impl Render<'_> {
                     let Some(ts) = self.before.tables.get(t) else {
                         continue;
                     };
+                    // A step's tables are read and written by name, bare.
+                    if ts.schema.is_some() {
+                        return Err(self.err(
+                            Code::AliasRule,
+                            format!(
+                                "data_rust `{id}` touches `{t}`, placed in another schema: \
+                                 write it as data_sql"
+                            ),
+                        ));
+                    }
                     if let Some(c) = ts.columns.iter().find(|c| !pg && pg_only(&c.ty)) {
                         return Err(self.err(
                             Code::Dialect,
@@ -1771,7 +2116,7 @@ impl Render<'_> {
                         footprint: tables.clone(),
                         tables: scope,
                     }),
-                    batch: batch.as_ref().and_then(|b| BatchPlan::of(b, self.before)),
+                    batch: self.batch(batch.as_ref())?,
                     rebuilds: None,
                 }]
             }
@@ -1832,17 +2177,54 @@ impl Render<'_> {
 
     /// `ALTER TABLE .. DROP CONSTRAINT`, MySQL's `DROP CHECK`/`DROP FOREIGN
     /// KEY`. Never `IF EXISTS`: a missing constraint means state is wrong.
-    fn drop_constraint(&self, table: &str, name: &str, mysql_kind: &str) -> String {
+    fn drop_constraint(
+        &self,
+        table: &str,
+        name: &str,
+        mysql_kind: &str,
+    ) -> Result<String, LoadError> {
         let what = if self.b == Backend::Mysql {
             mysql_kind
         } else {
             "CONSTRAINT"
         };
-        format!(
+        Ok(format!(
             "ALTER TABLE {} DROP {what} {}",
-            q(self.d, table),
+            self.t(table)?,
             q(self.d, name)
-        )
+        ))
+    }
+
+    /// A batched op's walk, frozen with the table's place.
+    fn batch(
+        &self,
+        spec: Option<&super::format::BatchSpec>,
+    ) -> Result<Option<BatchPlan>, LoadError> {
+        let Some(spec) = spec else { return Ok(None) };
+        let at = self.at_in(self.before, &spec.table)?;
+        Ok(BatchPlan::of(spec, self.before, at))
+    }
+
+    /// `ADD CONSTRAINT … FOREIGN KEY` on `table`; PG validates an existing
+    /// table's rows in a unit of its own.
+    fn add_fk(&self, table: &str, fk: &FkDef) -> Result<Vec<Unit>, LoadError> {
+        let at = self.at(table)?;
+        let add = format!(
+            "ALTER TABLE {} ADD {}",
+            at.quoted(self.d),
+            self.fk_sql(&at, fk)?
+        );
+        if self.b == Backend::Postgres && self.existed(table) {
+            return self.validate_later(table, &fk.name, add);
+        }
+        Ok(self.ddl(
+            vec![add],
+            vec![Expect::Fk {
+                table: at,
+                fk: fk.clone(),
+                parent: self.parent(&fk.to)?,
+            }],
+        ))
     }
 
     /// One `raw_sql` statement with templates expanded. Session statements
@@ -1889,60 +2271,59 @@ impl Render<'_> {
             match &nested {
                 Op::AddIndex { table, index, .. } if !skipped(index, self.b) => {
                     out.push(Expect::Index {
-                        table: table.clone(),
+                        table: self.at(table)?,
                         index: index.clone(),
                     });
                 }
                 Op::AddIndex { .. } => {}
                 Op::DropIndex { table, name, .. } => out.push(Expect::NoIndex {
-                    table: table.clone(),
+                    table: self.at(table)?,
                     name: name.clone(),
                 }),
                 Op::CreateTable { table, .. } | Op::CreateAdopted { table, .. } => {
-                    out.push(Expect::Table {
-                        table: Box::new((*self.table(self.after, &table.name)?).clone()),
-                    });
+                    let ts = self.table(self.after, &table.name)?;
+                    out.push(self.table_expect(self.after, &ts)?);
                 }
                 Op::DropTable { table, .. } => out.push(Expect::NoTable {
-                    table: table.clone(),
+                    table: self.at_in(self.before, table)?,
                 }),
                 Op::AddColumn { table, column, .. } => {
-                    out.extend(self.column_expect(table, &column.column.column));
+                    out.extend(self.column_expect(table, &column.column.column)?);
                 }
                 Op::DropColumn { table, column, .. } => out.push(Expect::NoColumn {
-                    table: table.clone(),
+                    table: self.at(table)?,
                     column: column.clone(),
                 }),
                 Op::AddCheck { table, check } => out.push(Expect::Check {
-                    table: table.clone(),
+                    table: self.at(table)?,
                     check: check.clone(),
                 }),
                 Op::DropCheck { table, name, .. } => out.push(Expect::NoCheck {
-                    table: table.clone(),
+                    table: self.at(table)?,
                     name: name.clone(),
                 }),
                 Op::AddFk { table, column, fk } => out.push(Expect::Fk {
-                    table: table.clone(),
+                    table: self.at(table)?,
                     fk: fk.state(column),
+                    parent: self.parent(&fk.to)?,
                 }),
                 Op::DropFk { table, was, .. } => out.push(Expect::NoFk {
-                    table: table.clone(),
+                    table: self.at(table)?,
                     name: was.name.clone(),
                 }),
                 Op::AddCompositeFk { table, fk } => out.push(Expect::Fk {
-                    table: table.clone(),
+                    table: self.at(table)?,
                     fk: fk.clone(),
+                    parent: self.parent(&fk.to)?,
                 }),
                 Op::DropCompositeFk { table, was } => out.push(Expect::NoFk {
-                    table: table.clone(),
+                    table: self.at(table)?,
                     name: was.name.clone(),
                 }),
                 other => {
                     // Anything else: the whole table it names, from the after-state.
                     if let Some(t) = touched_table(other).and_then(|t| self.after.tables.get(t)) {
-                        out.push(Expect::Table {
-                            table: Box::new((**t).clone()),
-                        });
+                        out.push(self.table_expect(self.after, t)?);
                     }
                 }
             }
@@ -1970,7 +2351,7 @@ impl Render<'_> {
                             self.err(Code::State, format!("`{{{{t:{name}}}}}` is not in state"))
                         );
                     }
-                    out.push_str(&q(self.d, name));
+                    out.push_str(&self.t(name)?);
                 }
                 Some(("c", name)) => out.push_str(&q(self.d, name)),
                 _ => return Err(self.err(Code::Raw, format!("unknown template `{tag}`"))),
@@ -1996,7 +2377,8 @@ impl Render<'_> {
                 "`fill` is only for a NOT NULL column with no default",
             ));
         }
-        let t = q(d, table);
+        let at = self.at(table)?;
+        let t = at.quoted(d);
         let c = q(d, &column.column);
         let after = self.table(self.after, table)?;
         match self.b {
@@ -2024,7 +2406,7 @@ impl Render<'_> {
                 )]))
             }
             Backend::Mysql => {
-                let probe = self.column_expect(table, &column.column);
+                let probe = self.column_expect(table, &column.column)?;
                 let Some(f) = fill else {
                     return Ok(vec![auto(
                         format!("ALTER TABLE {t} ADD COLUMN {}", col_def(d, column)),
@@ -2038,7 +2420,7 @@ impl Render<'_> {
                     auto(
                         format!("ALTER TABLE {t} ADD COLUMN {}", col_def(d, &nullable)),
                         vec![Expect::Column {
-                            table: table.to_owned(),
+                            table: at.clone(),
                             column: nullable.clone(),
                             before: None,
                         }],
@@ -2056,7 +2438,7 @@ impl Render<'_> {
                     auto(
                         format!("ALTER TABLE {t} MODIFY COLUMN {}", col_def(d, column)),
                         vec![Expect::Column {
-                            table: table.to_owned(),
+                            table: at.clone(),
                             column: column.clone(),
                             before: Some(nullable),
                         }],
@@ -2076,7 +2458,7 @@ impl Render<'_> {
                     None => sql.push(format!("ALTER TABLE {t} ADD COLUMN {}", col_def(d, column))),
                 }
                 if let Some(cm) = &column.comment {
-                    sql.extend(d.column_comment_statement(tgt(table), &column.column, cm));
+                    sql.extend(d.column_comment_statement(at.target(), &column.column, cm));
                 }
                 Ok(tx(sql))
             }
@@ -2098,15 +2480,16 @@ impl Render<'_> {
         if changes.is_empty() {
             return Ok(Vec::new());
         }
+        let at = self.at(table)?;
         match self.b {
             Backend::Mysql => Ok(vec![auto(
                 format!(
                     "ALTER TABLE {} MODIFY COLUMN {}",
-                    q(d, table),
+                    at.quoted(d),
                     col_def(d, to)
                 ),
                 vec![Expect::Column {
-                    table: table.to_owned(),
+                    table: at,
                     column: to.clone(),
                     before: Some(from.clone()),
                 }],
@@ -2125,11 +2508,13 @@ impl Render<'_> {
                         .collect(),
                     ..SchemaSnapshot::default()
                 };
-                let batch = diff::render_changes_split_with_dialect(&rest, &lowered, d)
-                    .map_err(|m| self.err(Code::State, m))?;
+                // v1's arms name the table in its place.
+                let batch =
+                    diff::render_changes_split_in_schema(&rest, &lowered, d, at.schema.as_deref())
+                        .map_err(|m| self.err(Code::State, m))?;
                 let mut sql = batch.immediate;
                 let mut out = Vec::new();
-                let t = q(d, table);
+                let t = at.quoted(d);
                 let c = q(d, column);
                 match null.first() {
                     Some(SchemaChange::AlterColumnNullable { nullable: true, .. }) => {
@@ -2146,7 +2531,7 @@ impl Render<'_> {
                             table,
                             &name,
                             format!("ALTER TABLE {t} ADD CONSTRAINT {nn} CHECK ({c} IS NOT NULL)"),
-                        ));
+                        )?);
                         // PG 12+ skips the scan: a valid CHECK proves the column has no NULL.
                         sql.push(format!("ALTER TABLE {t} ALTER COLUMN {c} SET NOT NULL"));
                         sql.push(format!("ALTER TABLE {t} DROP CONSTRAINT {nn}"));
@@ -2194,7 +2579,8 @@ impl Render<'_> {
 fn touched_table(op: &Op) -> Option<&str> {
     match op {
         Op::RenameTable { to, .. } => Some(to),
-        Op::AlterTableComment { table, .. }
+        Op::MoveTable { table, .. }
+        | Op::AlterTableComment { table, .. }
         | Op::RenameColumn { table, .. }
         | Op::AlterColumn { table, .. }
         | Op::RenameIndex { table, .. } => Some(table),

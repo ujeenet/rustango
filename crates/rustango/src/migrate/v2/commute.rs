@@ -169,7 +169,10 @@ pub(crate) fn keys(op: &Op, at: &str) -> Result<Keys, LoadError> {
             k.writes.insert(table(from));
             k.writes.insert(table(to));
         }
-        Op::AlterTableComment { table: t, .. } | Op::ExternTable { table: t, .. } => {
+        // A move writes the whole table, as a rename does.
+        Op::AlterTableComment { table: t, .. }
+        | Op::ExternTable { table: t, .. }
+        | Op::MoveTable { table: t, .. } => {
             k.writes.insert(table(t));
         }
         Op::AddColumn {

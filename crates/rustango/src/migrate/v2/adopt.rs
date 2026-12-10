@@ -134,6 +134,9 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
         return Err(err(Code::Engine, &at, "no engine v1 migrations to adopt"));
     }
     link_checkpoints(&mut planned, &at)?;
+    for (path, _, body) in &mut planned {
+        super::format::stamp(body, &path.display().to_string())?;
+    }
     // Every checkpoint is written before any v1 file goes.
     for (path, _, body) in &planned {
         use std::io::Write as _;
@@ -211,7 +214,6 @@ fn checkpoint(
     b: Backend,
     at: &str,
 ) -> Result<serde_json::Value, LoadError> {
-    refuse_aliased(snap, at)?;
     // The v1 baseline folds framework tables to today's models; the ones
     // this chain touched come from its own last snapshot.
     let touched: Vec<crate::migrate::snapshot::TableSnapshot> = prior
@@ -234,35 +236,13 @@ fn checkpoint(
     let hash = State::from_doc(doc.clone()).hash(&mut HashMemo::default());
     let legacy = prior.last().map_or("", |m| m.name.as_str());
     Ok(json!({
-        "engine": 2, "format": super::format::FORMAT, "kind": "checkpoint", "id": id, "app": app,
+        "engine": 2, "kind": "checkpoint", "id": id, "app": app,
         "target": target, "parents": [],
         "base": {"legacy": legacy, "state_sha256": hash},
         "state": doc,
         "operations": [],
         "description": "Switched from engine v1. Rollback stops here.",
     }))
-}
-
-/// v2 state has no `schema` yet: adopting would move aliased tables into
-/// the own database on the next apply.
-fn refuse_aliased(snap: &SchemaSnapshot, at: &str) -> Result<(), LoadError> {
-    let aliased: Vec<&str> = snap
-        .tables
-        .iter()
-        .filter(|t| t.schema.is_some())
-        .map(|t| t.name.as_str())
-        .collect();
-    if aliased.is_empty() {
-        return Ok(());
-    }
-    Err(err(
-        Code::Unsupported,
-        at,
-        format!(
-            "tables in another database ({}) need engine v1: engine v2 cannot adopt them yet",
-            aliased.join(", ")
-        ),
-    ))
 }
 
 /// Decision 4: a tenant table with an FK to a registry table cannot be
@@ -333,6 +313,7 @@ fn state_of(
             .entry(t.name.clone())
             .or_insert_with(|| super::state::ExternTable {
                 table: t.name.clone(),
+                schema: None,
                 columns: Vec::new(),
                 unique_sets: Vec::new(),
                 owner: super::state::ExternOwner::System,

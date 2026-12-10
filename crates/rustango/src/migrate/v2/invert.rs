@@ -60,6 +60,7 @@ pub(crate) fn create_op(t: &TableState, at: &str) -> Result<Op, LoadError> {
         table: TableDef {
             name: t.name.clone(),
             scope: t.scope,
+            schema: t.schema.clone(),
             fields,
             comment: t.comment.clone(),
             pg_names: Some((t.pg_pkey.clone(), t.pg_sequence.clone())),
@@ -144,6 +145,11 @@ pub(crate) fn invert(
             vec![create_op(was, at)?]
         }
         Op::RenameTable { from, to } => vec![Op::RenameTable {
+            from: to.clone(),
+            to: from.clone(),
+        }],
+        Op::MoveTable { table, from, to } => vec![Op::MoveTable {
+            table: table.clone(),
             from: to.clone(),
             to: from.clone(),
         }],

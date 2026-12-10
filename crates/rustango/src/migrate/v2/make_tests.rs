@@ -238,10 +238,10 @@ fn a_v1_project_is_refused_with_the_adopt_pointer() {
     assert!(e.msg.contains("manage dbmigrate adopt"), "{e}");
 }
 
-/// v2 state has no `schema` yet, so `adopt` refuses a table in another
-/// database and writes nothing.
+/// `adopt` keeps a table's `schema` in its checkpoint (format 2), and the
+/// chain then matches the models.
 #[test]
-fn adopt_refuses_a_table_in_another_database() {
+fn adopt_keeps_a_table_in_another_database() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("migrations");
     let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
@@ -249,10 +249,23 @@ fn adopt_refuses_a_table_in_another_database() {
     ]}))
     .unwrap();
     crate::migrate::make::make_migrations_from(&dir, &m, None).unwrap();
-    let e = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap_err();
-    assert_eq!(e.code, Code::Unsupported, "{e}");
-    assert!(e.msg.contains("mk_far"), "{e}");
-    assert!(!dir.join("0002_adopt.json").exists());
+    let report = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap();
+    let cp = report
+        .written
+        .iter()
+        .map(|p| read_json(p))
+        .find(|v| v["kind"] == "checkpoint")
+        .expect("a checkpoint");
+    assert_eq!(cp["format"], 2, "{cp:#}");
+    assert_eq!(
+        cp["state"]["tables"]["mk_far"]["schema"], "warehouse",
+        "{cp:#}"
+    );
+    let pg = MakeOptions {
+        backends: vec![Backend::Postgres],
+        ..MakeOptions::default()
+    };
+    assert!(make(&dir, &dir, &m, &pg).unwrap().is_none());
 }
 
 /// After `adopt` the chain matches the models it came from, on each backend.
@@ -601,6 +614,7 @@ fn a_partial_index_is_skipped_where_it_cannot_be_built() {
     super::super::render::render_project(
         &super::super::load::load_project(&dir).unwrap(),
         Backend::Mysql,
+        super::super::render::Place::Logical,
     )
     .unwrap();
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
@@ -933,4 +947,273 @@ fn a_generic_m2m_pivot_is_made_with_its_owner() {
     let text = std::fs::read_to_string(&made.path).unwrap();
     assert!(text.contains("\"mk_taggables\""), "{text}");
     assert!(ops_of(&made.path).iter().all(|o| o == "drop_table"));
+}
+
+/// `mk_far` on `far`, `mk_near` on `near`, and `mk_gone` in `data_warehouse`
+/// when `gone`: each `None` is the own schema.
+fn placed(far: Option<&str>, near: Option<&str>, gone: bool) -> SchemaSnapshot {
+    let table = |name: &str, model: &str, schema: Option<&str>| {
+        let mut t = json!({"name": name, "model": model, "fields": [id()]});
+        if let Some(s) = schema {
+            t["schema"] = json!(s);
+        }
+        t
+    };
+    let mut tables = vec![
+        table("mk_far", "MkFar", far),
+        table("mk_near", "MkNear", near),
+    ];
+    if gone {
+        tables.push(table("mk_gone", "MkGone", Some("data_warehouse")));
+    }
+    serde_json::from_value(json!({ "tables": tables })).unwrap()
+}
+
+fn read_json(p: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+/// Every file `paths` names is format 1 and every op in it (nested too) v 1.
+fn assert_format_1(paths: &[PathBuf]) {
+    fn ops_v1(ops: &Value, at: &str) {
+        for op in ops.as_array().into_iter().flatten() {
+            assert_eq!(op["v"], 1, "{at}: {op}");
+            for key in ["state", "ops"] {
+                if let Some(nested) = op.get(key) {
+                    ops_v1(nested, at);
+                }
+            }
+        }
+    }
+    assert!(!paths.is_empty());
+    for p in paths {
+        let v = read_json(p);
+        let at = p.display().to_string();
+        assert_eq!(v["format"], 1, "{at}");
+        ops_v1(&v["operations"], &at);
+    }
+}
+
+/// A placed model writes its logical `schema` on `create_table` (op v 2,
+/// file format 1); a move is a contract `move_table` and the drop of a
+/// placed table keeps the schema in `was` (both v 2, file format 2).
+#[test]
+fn placed_models_write_their_schema_and_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let first = placed(Some("data_warehouse"), None, true);
+    let made = make(&dir, &dir, &first, &opts()).unwrap().unwrap();
+    let v = read_json(&made.path);
+    assert_eq!(v["format"], 1);
+    let ops = v["operations"].as_array().unwrap();
+    let by_table = |name: &str| {
+        ops.iter()
+            .find(|o| o["table"]["name"] == name)
+            .unwrap_or_else(|| panic!("{name}: {v:#}"))
+    };
+    let far = by_table("mk_far");
+    assert_eq!(
+        (&far["v"], &far["table"]["schema"]),
+        (&json!(2), &json!("data_warehouse"))
+    );
+    let near = by_table("mk_near");
+    assert_eq!(near["v"], 1);
+    // `None` is left out, never written as `null`.
+    assert!(near["table"].get("schema").is_none(), "{near}");
+    assert!(make(&dir, &dir, &first, &opts()).unwrap().is_none());
+
+    // `mk_near` moves in, `mk_gone` goes.
+    let second = placed(Some("data_warehouse"), Some("data_warehouse"), false);
+    let made = make(&dir, &dir, &second, &opts()).unwrap().unwrap();
+    let v = read_json(&made.path);
+    assert_eq!(
+        (&v["format"], &v["phase"]),
+        (&json!(2), &json!("contract")),
+        "{v:#}"
+    );
+    assert_eq!(ops_of(&made.path), ["drop_table", "move_table"]);
+    let (drop, mv) = (&v["operations"][0], &v["operations"][1]);
+    assert_eq!(
+        (&drop["v"], &drop["was"]["schema"]),
+        (&json!(2), &json!("data_warehouse"))
+    );
+    assert_eq!(
+        mv,
+        &json!({"op": "move_table", "v": 2, "table": "mk_near", "from": null,
+                "to": "data_warehouse"})
+    );
+    assert!(made
+        .lines
+        .iter()
+        .any(|l| l.contains("move_table mk_near: own -> data_warehouse")));
+    assert!(make(&dir, &dir, &second, &opts()).unwrap().is_none());
+
+    // And back to the own schema.
+    let third = placed(Some("data_warehouse"), None, false);
+    let made = make(&dir, &dir, &third, &opts()).unwrap().unwrap();
+    assert_eq!(
+        read_json(&made.path)["operations"][0],
+        json!({"op": "move_table", "v": 2, "table": "mk_near", "from": "data_warehouse",
+               "to": null})
+    );
+    super::super::load::load_project(&dir).unwrap();
+}
+
+/// make, `--data-rust`, merge, squash and adopt over models with no
+/// schema write format 1 and op v 1, as every release before.
+#[test]
+fn writers_stamp_format_1_without_a_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("src/migrations");
+    let one = make(&dir, &dir, &models(json!({"min": 0, "max": 9})), &opts())
+        .unwrap()
+        .unwrap();
+    let rust = make_data_rust(&dir, &dir, "fill_rank", &["mk_author".to_owned()], &[]).unwrap();
+    let squashed =
+        super::super::squash::squash(&dir, &dir, "project", "0001_initial", "0002_fill_rank")
+            .unwrap();
+    assert_format_1(&[one.path, rust.path, squashed]);
+
+    // Two leaves, merged.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let base = make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    for (id, table) in [("0002_a", "mk_author"), ("0002_b", "mk_book")] {
+        let body = json!({"engine": 2, "format": 1, "id": id, "app": "project",
+            "target": "tenant", "parents": ["0001_initial"], "operations": [
+                {"op": "add_column", "v": 1, "table": table,
+                 "column": {"column": "note", "ty": "string", "nullable": true}}]});
+        std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+    }
+    let merged = super::super::merge::merge(&dir, &dir).unwrap();
+    assert_format_1(&[base.path, merged]);
+
+    // An engine v1 chain, adopted.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    crate::migrate::make::make_migrations_from(&dir, &models(json!({})), None).unwrap();
+    let report = super::super::adopt::adopt(&dir, Backend::Postgres).unwrap();
+    assert_format_1(&report.written);
+}
+
+/// A squash checkpoint over placed tables keeps each `schema`: format 2.
+#[test]
+fn a_squash_keeps_the_schema_in_a_format_2_checkpoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let m = placed(Some("data_warehouse"), None, false);
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let m = placed(Some("data_warehouse"), Some("data_warehouse"), false);
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let to = made.path.file_stem().unwrap().to_str().unwrap();
+    let path = super::super::squash::squash(&dir, &dir, "project", "0001_initial", to).unwrap();
+    let v = read_json(&path);
+    assert_eq!(v["format"], 2, "{v:#}");
+    for t in ["mk_far", "mk_near"] {
+        assert_eq!(v["state"]["tables"][t]["schema"], "data_warehouse", "{v:#}");
+    }
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+}
+
+/// With a rule installed, make refuses a placed tenant model the rule
+/// cannot serve: a logical name it lacks, a managed model on a shared
+/// name, an FK into a table on one.
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn make_refuses_what_the_schema_alias_rule_cannot_serve() {
+    use crate::sql::schema_alias::{test_rule, NoTenant, SchemaAliasRule};
+    let rule = SchemaAliasRule::new(
+        r"(?P<p>t_[a-z]+)",
+        NoTenant::Logical,
+        [("data_warehouse", "{p}_dw"), ("reference", "ref_data")],
+    )
+    .unwrap();
+    let _rule = test_rule::install(rule).await;
+    let snap = |tables: Value| -> SchemaSnapshot {
+        serde_json::from_value(json!({ "tables": tables })).unwrap()
+    };
+    let refused = |m: &SchemaSnapshot, what: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let e = make(&dir, &dir, m, &opts()).unwrap_err();
+        assert_eq!(e.code, Code::AliasRule, "{what}: {e}");
+        assert!(!dir.exists(), "{what}: nothing is written");
+        e.msg
+    };
+    let ref_table = json!({"name": "mk_ref", "model": "MkRef", "fields": [id()],
+                           "schema": "reference"});
+    let msg = refused(&snap(json!([ref_table.clone()])), "managed on shared");
+    assert!(
+        msg.contains("mk_ref") && msg.contains("managed = false"),
+        "{msg}"
+    );
+    let child = json!({"name": "mk_child", "model": "MkChild", "fields": [id(),
+        field("ref_id", "i64", json!({"fk": {"kind": "fk", "to": "mk_ref", "on": "id"}}))]});
+    let msg = refused(&snap(json!([child, ref_table])), "fk into shared");
+    assert!(msg.contains("FK into `mk_ref`"), "{msg}");
+    let lacking = json!({"name": "mk_x", "model": "MkX", "fields": [id()], "schema": "nope"});
+    let msg = refused(&snap(json!([lacking])), "lacking");
+    assert!(msg.contains("lacks"), "{msg}");
+    // A per-tenant name is fine.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let m = placed(Some("data_warehouse"), None, false);
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+}
+
+/// Under tenancy with no rule, make refuses a placed tenant model: every
+/// tenant would share one literal schema. Without tenancy it is that schema.
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn make_under_tenancy_refuses_a_placed_model_without_a_rule() {
+    let _norule = crate::sql::schema_alias::test_rule::LOCK.lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let m = placed(Some("data_warehouse"), None, false);
+    let tenancy = MakeOptions {
+        tenancy: true,
+        ..opts()
+    };
+    let e = make(&dir, &dir, &m, &tenancy).unwrap_err();
+    assert_eq!(e.code, Code::AliasRule, "{e}");
+    assert!(
+        e.msg.contains("mk_far") && e.msg.contains("[tenancy.schema_aliases]"),
+        "{e}"
+    );
+    assert!(!dir.exists(), "nothing is written");
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+}
+
+/// The 0.95.0 placed fixture replays, through its squash and through the
+/// chain it replaces: `fmt_fact` and `fmt_moved` in `data_warehouse`,
+/// `fmt_gone` dropped.
+#[test]
+fn the_0_95_placed_fixture_replays() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formats/v0.95.0/v2");
+    let tmp = tempfile::tempdir().unwrap();
+    let chain = tmp.path().join("migrations");
+    std::fs::create_dir_all(&chain).unwrap();
+    for f in ["0001_initial.json", "0002_moved.json"] {
+        std::fs::copy(dir.join(f), chain.join(f)).unwrap();
+    }
+    for d in [&dir, &chain] {
+        let project = super::super::load::load_project(d).unwrap();
+        let mut states = super::super::load::replay(&project).unwrap().states;
+        let st = states.remove(&Target::Tenant).unwrap();
+        let schema = |t: &str| st.tables[t].schema.clone();
+        assert_eq!(
+            schema("fmt_fact").as_deref(),
+            Some("data_warehouse"),
+            "{d:?}"
+        );
+        assert_eq!(
+            schema("fmt_moved").as_deref(),
+            Some("data_warehouse"),
+            "{d:?}"
+        );
+        assert_eq!(schema("fmt_author"), None, "{d:?}");
+        assert!(!st.tables.contains_key("fmt_gone"), "{d:?}");
+    }
 }

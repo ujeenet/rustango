@@ -49,7 +49,7 @@ pub(crate) struct MakeOptions {
     pub(crate) no_split: bool,
 }
 
-/// A contract op (6.8): a drop, a rename, NOT NULL on an existing column, or
+/// A contract op (6.8): a drop, a rename or move, NOT NULL on an existing column, or
 /// a narrowing alter.
 pub(crate) fn is_contract_op(op: &Op) -> bool {
     match op {
@@ -60,6 +60,7 @@ pub(crate) fn is_contract_op(op: &Op) -> bool {
         | Op::DropFk { .. }
         | Op::DropCompositeFk { .. }
         | Op::RenameTable { .. }
+        | Op::MoveTable { .. }
         | Op::RenameColumn { .. } => true,
         Op::AlterColumn { changes, .. } => {
             changes.nullable.as_ref().is_some_and(|n| n.from && !n.to)
@@ -111,6 +112,67 @@ fn refuse_registry_fks(models: &SchemaSnapshot, at: &str) -> Result<(), LoadErro
     Ok(())
 }
 
+/// Placed tenant models the schema-alias rule refuses: a logical name its
+/// map lacks, a managed model on a shared name (every tenant would create
+/// it), or an FK into a table on a shared name.
+#[cfg(feature = "tenancy")]
+fn refuse_by_rule(
+    tenant: &SchemaSnapshot,
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    at: &str,
+) -> Result<(), LoadError> {
+    let refuse = |msg: String| Err(err(Code::AliasRule, at, msg));
+    let schema_of = |table: &str| -> Option<String> {
+        match tenant.tables.iter().find(|t| t.name == table) {
+            Some(t) => t.schema.clone(),
+            None => crate::core::ModelEntry::for_table(table)
+                .and_then(|e| e.schema.table_schema)
+                .map(str::to_owned),
+        }
+    };
+    let fks = tenant
+        .tables
+        .iter()
+        .flat_map(|t| {
+            let one = t
+                .fields
+                .iter()
+                .filter_map(|f| f.fk.as_ref().map(|fk| &fk.to));
+            let many = t.composite_fks.iter().map(|c| &c.to);
+            one.chain(many)
+                .map(move |to| (t.name.as_str(), to.as_str()))
+        })
+        .chain(tenant.m2m_tables.iter().flat_map(|m| {
+            [m.src_table.as_str(), m.dst_table.as_str()].map(|to| (m.through.as_str(), to))
+        }));
+    for (from, to) in fks {
+        if let Some(s) = schema_of(to).filter(|s| rule.is_shared(s)) {
+            return refuse(format!(
+                "`{from}` has an FK into `{to}`, which is on the shared name `{s}`: every \
+                 tenant reads those rows, so keep the column plain"
+            ));
+        }
+    }
+    for t in &tenant.tables {
+        if let Some(s) = &t.schema {
+            if !rule.maps(s) {
+                return refuse(format!(
+                    "`{}` has `schema = \"{s}\"`, which [tenancy.schema_aliases.map] lacks",
+                    t.name
+                ));
+            }
+            if rule.is_shared(s) {
+                return refuse(format!(
+                    "`{}` is a managed tenant model on the shared name `{s}`: every tenant would \
+                     create it there; mark it `managed = false`",
+                    t.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Write the next v2 file of the app folder `folder` in the project around
 /// `dir`, from `models`. `Ok(None)` when the models match the chain. Under
 /// tenancy registry models go to a registry file, tenant models to a
@@ -133,6 +195,25 @@ pub(crate) fn make(
     let tenancy = opts.tenancy || project.order.contains_key(&Target::Registry);
     if tenancy {
         refuse_registry_fks(models, &at)?;
+    }
+    if tenancy {
+        let tenant = models.filtered_to_scope(crate::core::ModelScope::Tenant);
+        let placed = tenant
+            .tables
+            .iter()
+            .filter_map(|t| t.schema.as_deref().map(|s| (t.name.as_str(), s)));
+        if let Some(msg) = crate::migrate::places::needs_rule(placed) {
+            return Err(err(Code::AliasRule, &at, msg));
+        }
+    }
+    #[cfg(feature = "tenancy")]
+    if let Some(rule) = crate::sql::schema_alias::schema_alias_rule() {
+        let tenant = if tenancy {
+            models.filtered_to_scope(crate::core::ModelScope::Tenant)
+        } else {
+            models.clone()
+        };
+        refuse_by_rule(&tenant, &rule, &at)?;
     }
     let replayed = super::load::replay(&project)?;
     let app = super::adopt::app_label(crate::migrate::file::project_root_of(dir), folder);
@@ -325,26 +406,22 @@ fn make_target(
         .unwrap_or_else(|| slug_of(&plan, old.tables.is_empty()));
     let id = format!("{next:04}_{slug}");
     let path = folder.join(format!("{id}.json"));
-    let file = |id: &str, parents: Vec<String>, ops: &[Value], contract: bool| {
+    // The first file carries the links into other apps.
+    let file = |id: &str, parents: Vec<String>, ops: &[Value], contract: bool, deps: bool| {
         let mut body = json!({
-            "engine": 2, "format": super::format::FORMAT, "id": id, "app": app, "target": target.as_str(),
+            "engine": 2, "id": id, "app": app, "target": target.as_str(),
             "parents": parents,
             "operations": ops,
         });
         if contract {
             body["phase"] = json!("contract");
         }
-        format!("{}\n", serde_json::to_string_pretty(&body).expect("json"))
+        if deps && !plan.depends_on.is_empty() {
+            body["depends_on"] = json!(plan.depends_on);
+        }
+        super::format::text(&mut body, &at)
     };
     let leaves: Vec<String> = leaves.iter().map(|s| (*s).to_owned()).collect();
-    let with_deps = |text: String| -> String {
-        if plan.depends_on.is_empty() {
-            return text;
-        }
-        let mut v: Value = serde_json::from_str(&text).expect("json");
-        v["depends_on"] = json!(plan.depends_on);
-        format!("{}\n", serde_json::to_string_pretty(&v).expect("json"))
-    };
     let decoded: Vec<Option<Op>> = plan
         .ops
         .iter()
@@ -400,25 +477,27 @@ fn make_target(
         }
         let id2 = format!("{:04}_{slug}_contract", next + 1);
         let path2 = folder.join(format!("{id2}.json"));
-        let t1 = with_deps(file(&id, leaves.clone(), &exp, false));
-        let t2 = file(&id2, vec![id.clone()], &con, true);
-        let split_ok = super::load::load_file(&path, &t1).ok().and_then(|l| {
+        let t1 = file(&id, leaves.clone(), &exp, false, true);
+        let t2 = file(&id2, vec![id.clone()], &con, true, false);
+        let split = t1.ok().zip(t2.ok());
+        let split_ok = split.as_ref().and_then(|(t1, t2)| {
+            let l = super::load::load_file(&path, t1).ok()?;
             let mut mid = old.clone();
             let ctx = Ctx {
                 target,
                 registry: None,
             };
             super::replay::apply_file(&mut mid, &l.file, &l.at, &ctx).ok()?;
-            verify(&mid, &owned, &plan.new, target, &path2, &t2).ok()
+            verify(&mid, &owned, &plan.new, target, &path2, t2).ok()
         });
-        if split_ok.is_some() {
+        if let (Some(()), Some((t1, t2))) = (split_ok, split) {
             lines.push(format!("contract ops split into {}", path2.display()));
             files.push((path.clone(), t1));
             files.push((path2, t2));
         }
     }
     if files.is_empty() {
-        let text = with_deps(file(&id, leaves, &plan.ops, any_contract));
+        let text = file(&id, leaves, &plan.ops, any_contract, true)?;
         verify(&old, &owned, &plan.new, target, &path, &text)?;
         files.push((path.clone(), text));
     }
@@ -449,11 +528,9 @@ fn make_target(
 
 /// One op of a file being written, decoded on its own.
 pub(crate) fn decode_one(v: &Value, at: &str) -> Result<Op, LoadError> {
-    let f = super::format::decode(
-        &json!({"engine": 2, "format": 1, "id": "0001_x", "app": "x", "target": "tenant",
-                "operations": [v]}),
-        at,
-    )?;
+    let mut f = json!({"engine": 2, "id": "0001_x", "app": "x", "target": "tenant",
+                       "operations": [v]});
+    let f = super::format::stamp(&mut f, at)?;
     Ok(f.operations.into_iter().next().expect("one op").op)
 }
 
@@ -490,13 +567,13 @@ pub(crate) fn make_data_rust(
     let id = format!("{next:04}_{name}");
     let step = format!("{name}_v1");
     let path = folder.join(format!("{id}.json"));
-    let body = json!({
-        "engine": 2, "format": super::format::FORMAT, "id": id, "app": app, "target": "tenant",
+    let mut body = json!({
+        "engine": 2, "id": id, "app": app, "target": "tenant",
         "parents": mine.last().map(|f| vec![f.file.id.clone()]).unwrap_or_default(),
-        "operations": [{"op": "data_rust", "v": super::format::OP_VERSION, "id": step,
+        "operations": [{"op": "data_rust", "id": step,
             "tables": {"read": read, "write": write}, "down": "rust"}],
     });
-    let text = format!("{}\n", serde_json::to_string_pretty(&body).expect("json"));
+    let text = super::format::text(&mut body, &path.display().to_string())?;
     // The op must replay: its footprint names tables in state.
     let loaded = super::load::load_file(&path, &text)?;
     let mut after = super::load::replay(&project)?
@@ -964,6 +1041,7 @@ fn extern_end(externs: &mut BTreeMap<String, ExternTable>, to: &str, on: &str, t
     }
     let e = externs.entry(to.to_owned()).or_insert_with(|| ExternTable {
         table: to.to_owned(),
+        schema: None,
         columns: Vec::new(),
         unique_sets: Vec::new(),
         owner: ExternOwner::System,
@@ -1041,6 +1119,7 @@ fn junction_of(
     Ok(TableState {
         name: m.through.clone(),
         scope: Target::Tenant,
+        schema: None,
         columns,
         indexes: Vec::new(),
         checks: Vec::new(),
@@ -1155,6 +1234,7 @@ fn generic_pivots(
         out.push(TableState {
             name: through.to_owned(),
             scope: Target::Tenant,
+            schema: None,
             columns: vec![
                 key_column(first.pk_col, &owner_ty, owner_len),
                 key_column(first.ct_col, &ct_ty, None),
@@ -1273,6 +1353,7 @@ pub(crate) fn table_of(
     Ok(TableState {
         name: t.name.clone(),
         scope: Target::Tenant,
+        schema: t.schema.clone(),
         columns,
         indexes,
         checks,
@@ -1378,10 +1459,10 @@ struct Plan {
     new: StateDoc,
 }
 
+/// An op without `v`: the file's [`super::format::stamp`] sets it.
 fn op(kind: &str, mut payload: Value) -> Value {
     let obj = payload.as_object_mut().expect("object");
     obj.insert("op".into(), json!(kind));
-    obj.insert("v".into(), json!(super::format::OP_VERSION));
     payload
 }
 
@@ -1440,6 +1521,7 @@ fn diff(
     let empty = TableState {
         name: String::new(),
         scope: Target::Tenant,
+        schema: None,
         columns: Vec::new(),
         indexes: Vec::new(),
         checks: Vec::new(),
@@ -1509,6 +1591,7 @@ fn diff(
     let mut drop_indexes = Vec::new();
     let mut drop_columns = Vec::new();
     let mut drop_tables = Vec::new();
+    let mut moves = Vec::new();
     let mut rename_columns = Vec::new();
     let mut creates = Vec::new();
     let mut add_columns = Vec::new();
@@ -1634,6 +1717,9 @@ fn diff(
         if let Some(c) = &t.comment {
             table["comment"] = json!(c);
         }
+        if let Some(s) = &t.schema {
+            table["schema"] = json!(s);
+        }
         let mut payload = json!({"table": table});
         if !t.indexes.is_empty() {
             payload["indexes"] = serde_json::to_value(&t.indexes).expect("indexes");
@@ -1649,6 +1735,21 @@ fn diff(
     // Tables in both.
     for (name, t) in &new.tables {
         let Some(b) = old_of(name) else { continue };
+        if b.schema != t.schema {
+            moves.push(op(
+                "move_table",
+                json!({"table": name, "from": b.schema, "to": t.schema}),
+            ));
+            let place = |s: &Option<String>| s.clone().unwrap_or_else(|| "own".into());
+            lines.push((
+                4,
+                format!(
+                    "-> move_table {name}: {} -> {}",
+                    place(&b.schema),
+                    place(&t.schema)
+                ),
+            ));
+        }
         // `new column -> old column` of each rename asked for on this table.
         let mut renamed: BTreeMap<&str, &str> = BTreeMap::new();
         for (table, from, to) in opts.renames.iter().filter(|r| &r.0 == name) {
@@ -1804,6 +1905,7 @@ fn diff(
         drop_indexes,
         drop_columns,
         drop_tables,
+        moves,
         rename_columns,
         creates,
         add_columns,

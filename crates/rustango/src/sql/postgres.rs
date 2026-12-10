@@ -340,15 +340,15 @@ impl Dialect for Postgres {
         out
     }
 
-    fn clear_tables_sql(&self, tables: &[&str]) -> Vec<String> {
-        let quoted: Vec<String> = tables.iter().map(|t| self.quote_ident(t)).collect();
+    fn clear_tables_sql(&self, tables: &[TableTarget<'_>]) -> Vec<String> {
+        let quoted: Vec<String> = tables.iter().map(|t| t.quoted(self)).collect();
         vec![format!(
             "TRUNCATE TABLE {} RESTART IDENTITY CASCADE",
             quoted.join(", ")
         )]
     }
 
-    fn referencing_tables_sql(&self) -> Option<&'static str> {
+    fn referencing_tables_sql(&self, _siblings: &[&str]) -> Option<Cow<'static, str>> {
         None
     }
 
@@ -358,7 +358,7 @@ impl Dialect for Postgres {
         &self,
         table: &str,
         mode: crate::sql::TruncateMode,
-        _referencing: &[String],
+        _referencing: &[TableTarget<'_>],
     ) -> Vec<String> {
         let quoted = self.quote_ident(table);
         match mode {
@@ -388,8 +388,8 @@ impl Dialect for Postgres {
     /// Binds [`Dialect::catalog_table`], the column and the migrating schema.
     /// `confdelsetcols` (15+) and `conenforced` (18+) are read through
     /// `to_jsonb(c)`, so an older server without them answers NULL.
-    fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
-        Some(
+    fn moved_foreign_keys_sql(&self, _siblings: &[&str]) -> Option<Cow<'static, str>> {
+        Some(Cow::Borrowed(
             "SELECT NULLIF(n.nspname::text, COALESCE($3, current_schema()::text)), r.relname::text, \
              c.conname::text, a.attname::text, \
              NULLIF(fn.nspname::text, COALESCE($3, current_schema()::text)), fr.relname::text, \
@@ -419,7 +419,7 @@ impl Dialect for Postgres {
              OR (c.confrelid = to_regclass($1) AND EXISTS (SELECT 1 FROM pg_attribute x \
              WHERE x.attrelid = c.confrelid AND x.attnum = ANY (c.confkey) AND x.attname = $2))) \
              ORDER BY n.nspname, r.relname, c.conname, k.ord",
-        )
+        ))
     }
 
     fn foreign_key_columns_sql(&self) -> Option<&'static str> {

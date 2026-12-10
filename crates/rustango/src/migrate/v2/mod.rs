@@ -39,9 +39,14 @@ pub use step::{
 #[doc(hidden)]
 pub use step::{leaked_bytes, DataStep};
 #[cfg(test)]
+#[path = "alias_live_tests.rs"]
+mod alias_live_tests;
+#[cfg(test)]
 mod fixtures;
 #[cfg(test)]
 pub(crate) mod perf_tests;
+#[cfg(test)]
+mod render_alias_tests;
 #[cfg(test)]
 mod render_live_tests;
 #[cfg(test)]
@@ -127,6 +132,15 @@ pub enum Code {
     Unresolved,
     /// A partial or failed data step whose code changed since it started.
     StepChanged,
+    /// A table placed in a named schema where it cannot be: on SQLite, or
+    /// in an `every_database` file.
+    Placement,
+    /// A placed model the schema-alias rule refuses: a logical name it does
+    /// not map, or a managed tenant model or an FK on a shared name.
+    AliasRule,
+    /// A table moved or created in another schema whose names live objects
+    /// there already hold.
+    NameClash,
 }
 
 impl Code {
@@ -168,6 +182,9 @@ impl Code {
             Self::OtherSchema => "MV2-E031",
             Self::Conflict => "MV2-E033",
             Self::FrameworkTable => "MV2-E034",
+            Self::Placement => "MV2-E035",
+            Self::AliasRule => "MV2-E036",
+            Self::NameClash => "MV2-E037",
             Self::FkType => "MV2-E3780",
             Self::CheckColumn => "MV2-E3959",
         }
