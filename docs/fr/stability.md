@@ -37,6 +37,12 @@ Quand nous ajoutons une méthode à un trait public que vous implémentez (par e
 
 Les traits scellés (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) ne peuvent pas être implémentés hors de Rustango ; ils peuvent donc gagner des méthodes dans une version mineure.
 
+## Méthodes des modèles
+
+`#[derive(Model)]` garde ces méthodes inhérentes, figées pour 1.x : `objects`, `insert` / `insert_on` / `insert_tx`, `save` / `save_on` / `save_tx`, `save_if` / `save_if_on`, `delete` / `delete_on` / `delete_tx`, et les hooks cachés `__rustango_*`. Un champ portant l'un de ces noms est une erreur de compilation.
+
+Toutes les autres méthodes de modèle sont sur les traits du prélude `ModelShortcuts`, `PkShortcuts` et `SoftDeleteShortcuts`, que seul le derive implémente. Ils peuvent gagner des méthodes dans une version mineure. Un champ ou une méthode inhérente à vous du même nom l'emporte, et le raccourci reste accessible par `<Post as ModelShortcuts>::count(&pool)`. Si un nouveau raccourci entre en conflit avec une méthode d'un autre trait en portée (erreur E0034), appelez-le de la même façon.
+
 ## Dépendances dans l'API publique
 
 L'API publique de Rustango expose des types d'**axum**, de **sqlx** et de **Tera**, ainsi que `indexmap::IndexMap` dans le modèle OpenAPI. Une nouvelle version majeure de l'une d'elles est un changement cassant pour vous ; elle n'arrive donc que dans une nouvelle version **majeure** de Rustango.

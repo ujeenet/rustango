@@ -6,6 +6,7 @@
 //! / `get_key`. Eloquent `whereNotLike` / `whereNotILike` /
 //! `whereNotBetween` / `getTable` / `getKeyName` / `getKey` parity.
 
+use rustango::prelude::*;
 use rustango::core::SqlValue;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
@@ -58,7 +59,7 @@ async fn seed(pool: &Pool) {
 async fn where_not_like_pool_excludes_pattern() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let r = Post::where_not_like("title", "a%", &pool).await.unwrap();
+    let r = Post::objects().filter("title__not_like", "a%").fetch(&pool).await.unwrap();
     // SQLite LIKE is case-insensitive — alpha excluded, the rest kept.
     let titles: Vec<&str> = r.iter().map(|r| r.title.as_str()).collect();
     assert_eq!(titles.len(), 3);
@@ -69,7 +70,7 @@ async fn where_not_like_pool_excludes_pattern() {
 async fn where_not_ilike_pool_excludes_pattern_case_insensitive() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let r = Post::where_not_ilike("title", "ALPHA", &pool)
+    let r = Post::objects().filter("title__not_ilike", "ALPHA").fetch(&pool)
         .await
         .unwrap();
     assert_eq!(r.len(), 3);
@@ -79,7 +80,7 @@ async fn where_not_ilike_pool_excludes_pattern_case_insensitive() {
 async fn where_not_between_pool_excludes_range() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let r = Post::where_not_between("views", 20_i64, 30_i64, &pool)
+    let r = Post::objects().filter("views__not_between", rustango::core::SqlValue::List(vec![20_i64.into(), 30_i64.into()])).fetch(&pool)
         .await
         .unwrap();
     let titles: Vec<&str> = r.iter().map(|r| r.title.as_str()).collect();

@@ -5,6 +5,7 @@
 //! `inRandomOrder()->limit($n)->get()` / `oldest()->get()` /
 //! `latest()->get()` parity.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

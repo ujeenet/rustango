@@ -4,6 +4,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use rustango::core::{BulkUpdateQuery, Model as _, SqlValue};
 use rustango::query::DateKind;
 use rustango::sql::{

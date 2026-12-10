@@ -10,6 +10,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use rustango::core::{
     BulkInsertQuery, FieldSchema, FieldType, Model as _, ModelSchema, Op, SqlValue,
 };
@@ -1121,8 +1122,8 @@ async fn expanded_sliced_in_bulk_is_refused(pool: &Pool) {
     }
 }
 
-/// `where_not_in` cannot split: past the cap it is refused, unless dropping
-/// duplicates makes it fit.
+/// A `NOT IN` of dates cannot split or bind as one list: past the cap it is
+/// refused, duplicates included, and no row comes back.
 async fn expanded_where_not_in_past_the_bind_cap(pool: &Pool) {
     seed_dated(pool, 1..=3).await;
     let ids = |rows: Vec<Dated>| {
@@ -1130,17 +1131,22 @@ async fn expanded_where_not_in_past_the_bind_cap(pool: &Pool) {
         v.sort_unstable();
         v
     };
-    let left = Dated::where_not_in("day", vec![day(2); KEYS as usize], pool)
+    let left = Dated::objects()
+        .where_(Dated::day.not_in([day(2)]))
+        .fetch(pool)
         .await
-        .expect("duplicates fit");
+        .expect("one key");
     assert_eq!(ids(left), [1, 3]);
-    let err = Dated::where_not_in("day", days(3..KEYS + 3), pool)
-        .await
-        .expect_err("past the bind cap");
-    assert!(
-        matches!(err, ExecError::InListUnsplittable { .. }),
-        "{err:?}"
-    );
+    let dup = Dated::objects()
+        .where_(Dated::day.not_in(vec![day(2); KEYS as usize]))
+        .fetch(pool)
+        .await;
+    assert!(dup.is_err(), "duplicates past the cap: {dup:?}");
+    let err = Dated::objects()
+        .where_(Dated::day.not_in(days(3..KEYS + 3)))
+        .fetch(pool)
+        .await;
+    assert!(err.is_err(), "past the bind cap: {err:?}");
 }
 
 /// Prefetch past the cap by a date FK column: batched, and a limited child

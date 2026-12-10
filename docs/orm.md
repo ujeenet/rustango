@@ -56,7 +56,7 @@ The CHANGELOG carries the full ticket index for each release.
 
 ## Querying
 
-`use rustango::prelude::*;` brings the ORM's extension traits (`FetcherPool`, `CounterPool`, `ExistsPool`, `UpdaterPool`, `FetcherTx`), `Column`, `Model` and `Auto` into scope at once. Without them `.count(&pool)` or `.fetch(&pool)` fails with "QuerySet is not an iterator". The examples below import each trait by name instead.
+`use rustango::prelude::*;` brings the ORM's extension traits (`FetcherPool`, `CounterPool`, `ExistsPool`, `UpdaterPool`, `FetcherTx`), the model shortcut traits (`ModelShortcuts`, `PkShortcuts`, `SoftDeleteShortcuts`: `Post::find`, `Post::count`, `post.refresh_from_db` …), `Column`, `Model` and `Auto` into scope at once. Without them `.count(&pool)` or `.fetch(&pool)` fails with "QuerySet is not an iterator", and `Post::find(..)` with "no function or associated item named `find`". The examples below import each trait by name instead.
 
 Read rows from the database. `Post::objects()` starts a query; you chain filters and ordering, then call `.fetch(&pool).await?` to run it and get back a `Vec<Post>`. `.where_(...)` adds an AND-joined condition.
 
@@ -1639,7 +1639,7 @@ let live = Post::objects().where_(Post::deleted_at.is_null()).fetch(&pool).await
 
 These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column. Default queries still include soft-deleted rows, but you no longer need to hand-roll the filter: `.active()` excludes them, `.only_trashed()` returns just them, and `.with_trashed()` is a marker that states intent and changes nothing — it does not undo an earlier `.active()`. To exclude them by default, declare a global scope — `#[rustango(global_scope(name = "live", apply = live_only))]`, where `live_only()` returns the `deleted_at IS NULL` filter — and opt out per query with `.without_global_scope("live")`.
 
-Global scopes apply to every `QuerySet` and to the `Model` shortcuts built on one (`count`, `sum`, `avg`, `min`, `max`, `destroy`, `delete_where`, …). They do not apply to `Model::truncate`, which empties the whole table, or to the instance methods keyed by the primary key (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): those act on the row you already hold.
+Global scopes apply to every `QuerySet` and to the `Model` shortcuts built on one (`count`, `exists`, `destroy`, `delete_where`, …). They do not apply to `Model::truncate`, which empties the whole table, or to the instance methods keyed by the primary key (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): those act on the row you already hold.
 
 ---
 

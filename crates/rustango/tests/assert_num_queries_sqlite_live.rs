@@ -306,8 +306,8 @@ async fn an_aggregate_is_counted() {
     }
 
     assert_num_queries(2, async {
-        assert_eq!(Post::max::<i64>("id", &pool).await.unwrap(), Some(3));
-        assert_eq!(Post::min::<i64>("id", &pool).await.unwrap(), Some(1));
+        assert_eq!(Post::objects().max::<i64>("id", &pool).await.unwrap(), Some(3));
+        assert_eq!(Post::objects().min::<i64>("id", &pool).await.unwrap(), Some(1));
     })
     .await;
 }

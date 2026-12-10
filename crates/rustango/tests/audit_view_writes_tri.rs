@@ -354,6 +354,7 @@ mod serialized {
 /// Admin edit and delete views: a no-op edit and a row someone else
 /// marked since the read write no audit row (#1907, #1929).
 mod admin_views {
+    use rustango::prelude::*;
     use super::*;
     use rustango::orm::signals::admin as sig;
 

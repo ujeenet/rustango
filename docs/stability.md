@@ -37,6 +37,12 @@ When we add a method to a public trait that you implement (for example a storage
 
 Sealed traits (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) can't be implemented outside Rustango, so they can gain methods in a minor release.
 
+## Model methods
+
+`#[derive(Model)]` keeps these methods inherent, frozen for 1.x: `objects`, `insert` / `insert_on` / `insert_tx`, `save` / `save_on` / `save_tx`, `save_if` / `save_if_on`, `delete` / `delete_on` / `delete_tx`, and the hidden `__rustango_*` hooks. A field with one of these names is a compile error.
+
+Every other model method is on the prelude traits `ModelShortcuts`, `PkShortcuts` and `SoftDeleteShortcuts`, which only the derive implements. They can gain methods in a minor release. A field or inherent method of yours with the same name wins, and the shortcut stays reachable as `<Post as ModelShortcuts>::count(&pool)`. If a new shortcut clashes with a method of another trait in scope (error E0034), call it that way too.
+
 ## Dependencies in the public API
 
 Rustango's public API exposes types from **axum**, **sqlx** and **Tera**, and `indexmap::IndexMap` in the OpenAPI model. A new major version of any of these is a breaking change for you, so it only lands in a new Rustango **major** version.

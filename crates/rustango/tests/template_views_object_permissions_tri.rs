@@ -3,6 +3,7 @@
 
 #![cfg(all(feature = "template_views", feature = "admin"))]
 
+use rustango::prelude::*;
 use std::sync::Arc;
 
 use axum::body::Body;

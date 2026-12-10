@@ -430,17 +430,25 @@ Declared on the **model**:
 
 `#[derive(Model)]` implements the `Model` trait (`Post::SCHEMA`) and generates:
 
-- **`Post::objects()`** (alias `Post::query()`) → a `QuerySet<Post>` to filter,
+- **`Post::objects()`** → a `QuerySet<Post>` to filter,
   order, and fetch (the [ORM cookbook](orm.md) covers the query API).
 - **Typed field constants** — `Post::title`, `Post::author_id` — used in
   `.where_(Post::author_id.eq(42))` for compile-checked filters.
-- **Finders** — `find(pk, &pool)` → `Option<Self>`; `find_or_fail(pk, &pool)` →
-  `Self` (errors if absent); `find_many(pks, &pool)`; `find_or_insert(...)`.
 - **Writers** — `save` (insert-or-update), `insert` (explicit insert),
-  `delete`, and `save_partial(&["title"], &pool)` (update only some
-  columns), all taking `rustango::sql::Pool` on every backend.
-- **Soft delete** (when enabled) — `soft_delete`, `restore`, `force_delete`;
-  `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+  `save_if` and `delete`, with `_on` / `_tx` forms, all taking
+  `rustango::sql::Pool` on every backend. These are inherent methods.
+- **Shortcuts**, on traits in `rustango::prelude` (`use rustango::prelude::*;`):
+  - `ModelShortcuts`, every model: `all`, `count`, `exists`, `first`,
+    `paginate`, `bulk_insert`, `bulk_upsert` …
+  - `PkShortcuts`, models with a primary key: `find(pk, &pool)` → `Option<Self>`;
+    `find_or_fail(pk, &pool)` → `Self` (errors if absent); `find_many(pks, &pool)`;
+    `find_or_insert(...)`; `refresh_from_db`; `save_partial(&["title"], &pool)`
+    (update only some columns) …
+  - `SoftDeleteShortcuts`, when soft delete is on: `soft_delete`, `restore`,
+    `force_delete`; see also `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+
+  A field or your own method of the same name wins: with a `count` field,
+  `Post::count` is the column and `<Post as ModelShortcuts>::count(&pool)` the shortcut.
 
 ### save vs insert
 

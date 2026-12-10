@@ -18,6 +18,7 @@
 
 #![cfg(feature = "mysql")]
 
+use rustango::prelude::*;
 use rustango::core::{Column as _, Model as _};
 use rustango::sql::{sqlx, Auto, ExecError, FetcherPool as _, ForeignKey, Pool};
 use rustango::Model;

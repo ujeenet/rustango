@@ -638,6 +638,7 @@ async fn source_of_title(pool: &Pool, title: &str) -> Option<String> {
 
 #[cfg(feature = "jobs")]
 mod ctx_jobs {
+    use rustango::prelude::*;
     use super::*;
     use rustango::jobs::{Job, JobError};
     use std::collections::HashMap;

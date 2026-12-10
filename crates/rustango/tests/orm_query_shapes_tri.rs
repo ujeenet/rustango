@@ -5,6 +5,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use rustango::core::aggregates::count_all;
 use rustango::core::funcs::{lower, replace};
 use rustango::core::{Column as _, Filter, Model as _, Op, QueryError, SqlValue, WhereExpr, F};

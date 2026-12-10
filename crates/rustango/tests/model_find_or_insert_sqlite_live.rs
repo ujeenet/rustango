@@ -3,6 +3,7 @@
 //! — Eloquent `findOrCreate` parity (persisting variant of
 //! `find_or_new`). Returns `(row, exists: bool)`.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

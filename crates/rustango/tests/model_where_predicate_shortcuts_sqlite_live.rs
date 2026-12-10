@@ -1,9 +1,7 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for the macro-emitted WHERE-predicate
-//! shortcuts: `where_in_pool` / `where_not_in_pool` /
-//! `where_null_pool` / `where_not_null_pool` /
-//! `where_between_pool`. Eloquent `whereIn` / `whereNotIn` /
-//! `whereNull` / `whereNotNull` / `whereBetween` parity.
+//! Live SQLite tests for the `QuerySet` predicates that replaced the
+//! model-level `where_in` / `where_not_in` / `where_null` /
+//! `where_not_null` / `where_between` shortcuts.
 
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
@@ -60,7 +58,9 @@ async fn seed(pool: &Pool) {
 async fn where_in_pool_filters_matching_rows() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_in("status", ["draft", "published"], &pool)
+    let rows = Post::objects()
+        .filter("status__in", rustango::core::SqlValue::List(vec!["draft".into(), "published".into()]))
+        .fetch(&pool)
         .await
         .unwrap();
     assert_eq!(rows.len(), 2);
@@ -70,7 +70,9 @@ async fn where_in_pool_filters_matching_rows() {
 async fn where_in_pool_empty_returns_no_rows() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows: Vec<Post> = Post::where_in::<&str>("status", Vec::<&str>::new(), &pool)
+    let rows: Vec<Post> = Post::objects()
+        .filter("status__in", rustango::core::SqlValue::List(Vec::new()))
+        .fetch(&pool)
         .await
         .unwrap();
     assert!(rows.is_empty());
@@ -80,7 +82,9 @@ async fn where_in_pool_empty_returns_no_rows() {
 async fn where_not_in_pool_excludes_listed_values() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_not_in("status", ["archived"], &pool)
+    let rows = Post::objects()
+        .filter("status__not_in", rustango::core::SqlValue::List(vec!["archived".into()]))
+        .fetch(&pool)
         .await
         .unwrap();
     // 'archived' excluded; NULL doesn't match NOT IN under SQL semantics
@@ -95,7 +99,9 @@ async fn where_not_in_pool_excludes_listed_values() {
 async fn where_not_in_pool_empty_returns_all_rows() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows: Vec<Post> = Post::where_not_in::<&str>("status", Vec::<&str>::new(), &pool)
+    let rows: Vec<Post> = Post::objects()
+        .filter("status__not_in", rustango::core::SqlValue::List(Vec::new()))
+        .fetch(&pool)
         .await
         .unwrap();
     assert_eq!(rows.len(), 4);
@@ -105,10 +111,10 @@ async fn where_not_in_pool_empty_returns_all_rows() {
 async fn where_null_and_not_null_split_rows() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let nulls = Post::where_null("status", &pool).await.unwrap();
+    let nulls = Post::objects().filter("status__isnull", true).fetch(&pool).await.unwrap();
     assert_eq!(nulls.len(), 1);
     assert_eq!(nulls[0].title, "d");
-    let non_nulls = Post::where_not_null("status", &pool).await.unwrap();
+    let non_nulls = Post::objects().filter("status__isnull", false).fetch(&pool).await.unwrap();
     assert_eq!(non_nulls.len(), 3);
 }
 
@@ -116,7 +122,7 @@ async fn where_null_and_not_null_split_rows() {
 async fn where_between_pool_inclusive_bounds() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_between("views", 20_i64, 40_i64, &pool)
+    let rows = Post::objects().filter("views__between", rustango::core::SqlValue::List(vec![20_i64.into(), 40_i64.into()])).fetch(&pool)
         .await
         .unwrap();
     let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();

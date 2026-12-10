@@ -39,6 +39,7 @@
 //! [`ContentType::by_id`]: crate::orm::contenttypes::ContentType::by_id
 //! [`ContentType::by_natural_key`]: crate::orm::contenttypes::ContentType::by_natural_key
 
+use crate::orm::shortcuts::PkShortcuts as _;
 use crate::core::{inventory, Model as _, ModelEntry, SqlValue};
 use crate::sql::{Auto, ExecError, FetcherPool as _};
 use crate::Model;

@@ -436,17 +436,25 @@ Declarados sobre el **modelo**:
 
 `#[derive(Model)]` implementa el trait `Model` (`Post::SCHEMA`) y genera:
 
-- **`Post::objects()`** (alias `Post::query()`) → un `QuerySet<Post>` para filtrar,
+- **`Post::objects()`** → un `QuerySet<Post>` para filtrar,
   ordenar y obtener (el [recetario del ORM](orm.md) cubre la API de consultas).
 - **Constantes de campo tipadas** — `Post::title`, `Post::author_id` — usadas en
   `.where_(Post::author_id.eq(42))` para filtros verificados en compilación.
-- **Buscadores** — `find(pk, &pool)` → `Option<Self>`; `find_or_fail(pk, &pool)` →
-  `Self` (error si no existe); `find_many(pks, &pool)`; `find_or_insert(...)`.
-- **Escritores** — `save` (INSERT o UPDATE), `insert` (inserción
-  explícita), `delete` y `save_partial(&["title"], &pool)` (actualiza solo
-  algunas columnas), todos con `rustango::sql::Pool` en cada backend.
-- **Borrado lógico** (cuando está habilitado) — `soft_delete`, `restore`,
-  `force_delete`; `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+- **Escritores** — `save` (INSERT o UPDATE), `insert` (inserción explícita),
+  `save_if` y `delete`, con sus formas `_on` / `_tx`, todos con
+  `rustango::sql::Pool` en cada backend. Son métodos inherentes.
+- **Atajos**, en traits de `rustango::prelude` (`use rustango::prelude::*;`):
+  - `ModelShortcuts`, cada modelo: `all`, `count`, `exists`, `first`,
+    `paginate`, `bulk_insert`, `bulk_upsert` …
+  - `PkShortcuts`, modelos con clave primaria: `find(pk, &pool)` → `Option<Self>`;
+    `find_or_fail(pk, &pool)` → `Self` (error si no existe); `find_many(pks, &pool)`;
+    `find_or_insert(...)`; `refresh_from_db`; `save_partial(&["title"], &pool)`
+    (actualiza solo algunas columnas) …
+  - `SoftDeleteShortcuts`, con borrado lógico: `soft_delete`, `restore`,
+    `force_delete`; ver también `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+
+  Un campo o tu propio método con el mismo nombre gana: con un campo `count`,
+  `Post::count` es la columna y `<Post as ModelShortcuts>::count(&pool)` el atajo.
 
 ### save vs insert
 

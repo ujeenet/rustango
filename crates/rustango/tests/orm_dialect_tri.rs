@@ -1714,6 +1714,7 @@ async fn pg_values_decode_a_timestamp_without_zone() {
 /// as its conflict target. `upsert` is PostgreSQL-only.
 #[cfg(feature = "postgres")]
 mod upsert_target_pg {
+    use rustango::prelude::*;
     use super::*;
 
     #[derive(Model, Debug, Clone)]

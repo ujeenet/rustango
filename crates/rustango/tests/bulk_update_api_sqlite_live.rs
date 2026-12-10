@@ -14,6 +14,7 @@
 //! in-memory database (a multi-connection `:memory:` pool would hand each
 //! query a fresh empty DB).
 
+use rustango::prelude::*;
 use rustango::core::QueryError;
 use rustango::sql::{sqlx, ExecError, Pool};
 use rustango::Model;

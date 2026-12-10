@@ -279,8 +279,8 @@ pub mod __rt {
         __text_column_impls,
     };
     pub use crate::{
-        core, logging, migrate, orm::audit, orm::contenttypes, orm::soft_delete, query,
-        query::list_params,
+        core, logging, migrate, orm::audit, orm::contenttypes, orm::shortcuts, orm::soft_delete,
+        query, query::list_params,
     };
     /// `crate::sql` plus the traits only derived code names:
     ///
@@ -400,6 +400,7 @@ pub use sql::Auto;
 /// ```
 pub mod prelude {
     pub use crate::core::{Column, Model, TextEnum};
+    pub use crate::orm::shortcuts::{ModelShortcuts, PkShortcuts, SoftDeleteShortcuts};
     pub use crate::sql::{Auto, CounterPool, ExistsPool, FetcherPool, FetcherTx, UpdaterPool};
     /// The derives, beside the traits of the same name.
     pub use rustango_macros::{Model, TextEnum};

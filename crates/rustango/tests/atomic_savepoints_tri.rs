@@ -5,6 +5,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;

@@ -3,6 +3,7 @@
 //! rows the view hook refuses, cap rows and insert natural PKs (#1861, #1717).
 
 #![cfg(all(
+use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin"
 ))]

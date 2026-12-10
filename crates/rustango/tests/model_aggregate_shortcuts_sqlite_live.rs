@@ -1,10 +1,9 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for the macro-emitted aggregate-shortcut
-//! family: `Model::sum` / `avg` / `min` / `max` /
-//! `doesnt_exist`. Eloquent `Model::sum($col)` /
-//! `Model::avg($col)` / `Model::min($col)` / `Model::max($col)` /
-//! `Model::doesntExist()` parity.
+//! Live SQLite tests for the aggregates over a whole model
+//! (`objects().sum` / `avg` / `min` / `max`, which replaced the model-level
+//! shortcuts) and the `doesnt_exist` shortcut.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 
@@ -51,13 +50,13 @@ async fn seed(pool: &Pool) {
 async fn aggregate_quartet_on_seeded_table() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let s = Post::sum::<i64>("views", &pool).await.unwrap();
+    let s = Post::objects().sum::<i64>("views", &pool).await.unwrap();
     assert_eq!(s, Some(60));
-    let mn = Post::min::<i64>("views", &pool).await.unwrap();
+    let mn = Post::objects().min::<i64>("views", &pool).await.unwrap();
     assert_eq!(mn, Some(10));
-    let mx = Post::max::<i64>("views", &pool).await.unwrap();
+    let mx = Post::objects().max::<i64>("views", &pool).await.unwrap();
     assert_eq!(mx, Some(30));
-    let av = Post::avg::<f64>("views", &pool).await.unwrap();
+    let av = Post::objects().avg::<f64>("views", &pool).await.unwrap();
     assert!(av.is_some());
     assert!((av.unwrap() - 20.0).abs() < 0.0001);
 }
@@ -65,10 +64,10 @@ async fn aggregate_quartet_on_seeded_table() {
 #[tokio::test]
 async fn aggregate_returns_none_on_empty_table() {
     let pool = make_pool().await;
-    assert_eq!(Post::sum::<i64>("views", &pool).await.unwrap(), None);
-    assert_eq!(Post::min::<i64>("views", &pool).await.unwrap(), None);
-    assert_eq!(Post::max::<i64>("views", &pool).await.unwrap(), None);
-    assert_eq!(Post::avg::<f64>("views", &pool).await.unwrap(), None);
+    assert_eq!(Post::objects().sum::<i64>("views", &pool).await.unwrap(), None);
+    assert_eq!(Post::objects().min::<i64>("views", &pool).await.unwrap(), None);
+    assert_eq!(Post::objects().max::<i64>("views", &pool).await.unwrap(), None);
+    assert_eq!(Post::objects().avg::<f64>("views", &pool).await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -85,6 +84,6 @@ async fn doesnt_exist_pool_is_inverse_of_exists() {
 async fn aggregate_unknown_field_errors() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let err = Post::sum::<i64>("nope", &pool).await.unwrap_err();
+    let err = Post::objects().sum::<i64>("nope", &pool).await.unwrap_err();
     assert!(err.to_string().contains("nope"));
 }

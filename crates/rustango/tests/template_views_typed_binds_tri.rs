@@ -1,6 +1,7 @@
 //! Template views bind form, filter and FK-display values by field type, not as text (#1915).
 
 #![cfg(all(
+use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "template_views"
 ))]

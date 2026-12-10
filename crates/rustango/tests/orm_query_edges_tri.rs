@@ -5,6 +5,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use chrono::{NaiveDate, TimeZone as _, Utc};
 use rustango::core::{joins::aliased, Column as _, Join, Model as _, Op, QueryError, WhereExpr};
 use rustango::sql::{ExecError, FetcherPool as _, ForeignKey, Pool};
@@ -1068,10 +1069,11 @@ async fn key_list_shortcuts_past_the_bind_cap(pool: &Pool) {
     };
     let found = Bucket::find_many(many(), pool).await.expect("find_many");
     assert_eq!(ids(found), [1, 2, 3]);
-    let found = Bucket::where_in("id", many(), pool)
+    let found = Bucket::objects()
+        .in_bulk(Bucket::id, many(), |b| b.id, pool)
         .await
-        .expect("where_in");
-    assert_eq!(ids(found), [1, 2, 3]);
+        .expect("in_bulk");
+    assert_eq!(ids(found.into_values().collect()), [1, 2, 3]);
     let missing = Bucket::find_many_or_fail(many(), pool).await;
     assert!(
         matches!(
@@ -1102,10 +1104,11 @@ async fn split_key_lists_return_each_row_once(pool: &Pool) {
     };
     let found = Code::find_many(keys(), pool).await.expect("find_many");
     assert_eq!(found.len(), 1, "find_many: {found:?}");
-    let found = Code::where_in("code", keys(), pool)
+    let found = Code::objects()
+        .in_bulk(Code::code, keys(), |c| c.code.clone(), pool)
         .await
-        .expect("where_in");
-    assert_eq!(found.len(), 1, "where_in: {found:?}");
+        .expect("in_bulk");
+    assert_eq!(found.len(), 1, "in_bulk: {found:?}");
 }
 
 /// `find_many_or_fail` takes a key the database matched as found: MySQL
@@ -1276,8 +1279,7 @@ async fn get_or_create_keeps_a_violation_on_another_key(pool: &Pool) {
     assert!(wanted.is_empty());
 }
 
-/// `where_not_in` cannot split its list, so it binds it once on every
-/// backend; duplicates are dropped either way.
+/// A `NOT IN` cannot be split: an integer list binds once on every backend.
 async fn where_not_in_past_the_bind_cap(pool: &Pool) {
     for id in [1, 2, 3] {
         Bucket { id }.insert(pool).await.expect("bucket");
@@ -1288,11 +1290,16 @@ async fn where_not_in_past_the_bind_cap(pool: &Pool) {
         v
     };
     let repeated = vec![2_i64; 70_000];
-    let left = Bucket::where_not_in("id", repeated, pool)
+    let left = Bucket::objects()
+        .where_(Bucket::id.not_in(repeated))
+        .fetch(pool)
         .await
         .expect("duplicates fit");
     assert_eq!(ids(left), [1, 3]);
-    let got = Bucket::where_not_in("id", 3..70_003_i64, pool).await;
+    let got = Bucket::objects()
+        .where_(Bucket::id.not_in(3..70_003_i64))
+        .fetch(pool)
+        .await;
     assert_eq!(ids(got.expect("one list bind")), [1, 2]);
 }
 

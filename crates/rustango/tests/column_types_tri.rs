@@ -2,6 +2,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use rustango::core::{Column as _, Model as _, SelectQuery};
 use rustango::orm::audit::{self, AuditLog};
 use rustango::sql::{select_rows_as_json, Auto, FetcherPool as _, ForeignKey, Pool};

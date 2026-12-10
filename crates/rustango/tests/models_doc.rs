@@ -9,6 +9,7 @@
 #![cfg(feature = "sqlite")]
 #![allow(irrefutable_let_patterns)]
 
+use rustango::prelude::*;
 use chrono::{DateTime, Utc};
 use rustango::core::Model as _; // brings `T::SCHEMA` into scope
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};

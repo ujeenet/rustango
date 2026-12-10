@@ -24,6 +24,7 @@
 //! tenancy or not. `migrate` creates it; tenancy apps keep it on the
 //! registry pool.
 
+use crate::orm::shortcuts::ModelShortcuts as _;
 use crate::i18n::Translator;
 use crate::sql::{Auto, ExecError, Pool};
 use crate::Model;

@@ -3,6 +3,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use rustango::core::{DeleteQuery, Filter, Model as _, ModelSchema, Op, WhereExpr};
 use rustango::migrate::{detect_changes, render_changes_split_with_dialect, SchemaSnapshot};
 use rustango::sql::{CounterPool as _, ExecError, FetcherPool as _, Pool};

@@ -4,6 +4,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};

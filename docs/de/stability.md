@@ -37,6 +37,12 @@ Wenn wir einem öffentlichen Trait, den du implementierst (etwa ein Storage-, Ca
 
 Versiegelte Traits (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) lassen sich außerhalb von Rustango nicht implementieren und können daher in einem Minor-Release Methoden bekommen.
 
+## Model-Methoden
+
+`#[derive(Model)]` hält diese Methoden inhärent, eingefroren für 1.x: `objects`, `insert` / `insert_on` / `insert_tx`, `save` / `save_on` / `save_tx`, `save_if` / `save_if_on`, `delete` / `delete_on` / `delete_tx` und die versteckten `__rustango_*`-Hooks. Ein Feld mit einem dieser Namen ist ein Compile-Fehler.
+
+Jede andere Model-Methode liegt auf den Prelude-Traits `ModelShortcuts`, `PkShortcuts` und `SoftDeleteShortcuts`, die nur das Derive implementiert. Sie können in einem Minor-Release Methoden bekommen. Ein eigenes Feld oder eine eigene inhärente Methode gleichen Namens gewinnt, und der Shortcut bleibt als `<Post as ModelShortcuts>::count(&pool)` erreichbar. Kollidiert ein neuer Shortcut mit einer Methode eines anderen Traits im Scope (Fehler E0034), ruf ihn ebenso auf.
+
 ## Abhängigkeiten in der öffentlichen API
 
 Die öffentliche API von Rustango zeigt Typen aus **axum**, **sqlx** und **Tera**, und `indexmap::IndexMap` im OpenAPI-Modell. Eine neue Major-Version einer dieser Bibliotheken ist für dich eine Breaking Change und kommt deshalb nur in einer neuen **Major**-Version von Rustango.

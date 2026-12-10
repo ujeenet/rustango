@@ -2,6 +2,7 @@
 //! stored; inline rows take no auto or generated input.
 
 #![cfg(all(
+use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin"
 ))]

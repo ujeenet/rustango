@@ -9,6 +9,7 @@
 //! `MYSQL_TEST_URL`; both logins must create databases.
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
+use rustango::prelude::*;
 // The helpers serve both live arms; a build with one backend uses part of them.
 #![cfg_attr(
     not(all(feature = "postgres", feature = "mysql", feature = "sqlite")),

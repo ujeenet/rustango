@@ -2,6 +2,7 @@
 //! notifications table insert behave the same on every backend.
 
 #![cfg(all(
+use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "tenancy",
     feature = "media",

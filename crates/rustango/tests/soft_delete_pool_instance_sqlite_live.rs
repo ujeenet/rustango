@@ -8,6 +8,7 @@
 //! * `Self::force_delete(pool)` — alias of `delete_pool`
 //!   (hard DELETE, ignores soft-delete column).
 
+use rustango::prelude::*;
 use chrono::{DateTime, Utc};
 use rustango::query::QuerySet;
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};

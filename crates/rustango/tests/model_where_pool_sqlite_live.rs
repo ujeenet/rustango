@@ -1,6 +1,6 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite tests for the macro-emitted
-//! `Model::where_(col, val, pool)` shortcut — every row matching a
+//! `Model::objects().filter(col, val).fetch(pool)` shortcut — every row matching a
 //! single column equality.
 
 use rustango::sql::{sqlx, Auto, Pool};
@@ -54,7 +54,7 @@ async fn seed(pool: &Pool) {
 async fn where_pool_returns_matching_rows() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_("status", "draft", &pool).await.unwrap();
+    let rows = Post::objects().filter("status", "draft").fetch(&pool).await.unwrap();
     assert_eq!(rows.len(), 2);
     for r in &rows {
         assert_eq!(r.status, "draft");
@@ -65,6 +65,6 @@ async fn where_pool_returns_matching_rows() {
 async fn where_pool_returns_empty_for_no_match() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_("status", "archived", &pool).await.unwrap();
+    let rows = Post::objects().filter("status", "archived").fetch(&pool).await.unwrap();
     assert!(rows.is_empty());
 }

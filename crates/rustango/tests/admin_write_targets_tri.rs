@@ -4,6 +4,7 @@
 //! delete answers a browser with a page.
 
 #![cfg(all(
+use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin"
 ))]

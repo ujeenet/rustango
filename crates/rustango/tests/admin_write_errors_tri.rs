@@ -5,6 +5,7 @@
 //! `admin_post_save` and the audit row follow the commit, never a rollback.
 
 #![cfg(all(
+use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin"
 ))]

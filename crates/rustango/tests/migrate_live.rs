@@ -6,6 +6,7 @@
 //! separate binary, so the inventory registry contains *only* the
 //! models defined here. That makes `apply_all` deterministic.
 
+use rustango::prelude::*;
 use rustango::core::Column as _;
 use rustango::migrate;
 use rustango::sql::sqlx;

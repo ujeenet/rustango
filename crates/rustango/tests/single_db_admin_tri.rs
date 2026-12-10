@@ -2,6 +2,7 @@
 //! source and password change, the account CLI verbs and `audit-cleanup`.
 
 #![cfg(all(
+use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin",
     feature = "testkit"

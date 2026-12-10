@@ -155,7 +155,7 @@ pub use executor::{
     FetcherTx, FlatScalar, Isolation, Page, PoolConn, PoolTx, PooledConn, ReusableExecutor,
     SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool, __reverse_fk_key,
     __rustango_dedupe_by_pk, __rustango_delete_all_or_none, __rustango_in_batches,
-    __rustango_one_in_list, __rustango_require_join, atomic, atomic_with, bulk_insert_pool,
+    __rustango_require_join, atomic, atomic_with, bulk_insert_pool,
     bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx,
     explain_pool, fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool,
     fetch_datetimes_pool, fetch_paginated_pool, fetch_with_prefetch, fetch_with_prefetch_filtered,

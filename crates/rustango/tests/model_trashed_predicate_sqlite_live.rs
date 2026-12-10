@@ -4,6 +4,7 @@
 //! whether the row's `#[rustango(soft_delete)]` column is currently
 //! set. Pure in-memory check, does not hit the DB.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

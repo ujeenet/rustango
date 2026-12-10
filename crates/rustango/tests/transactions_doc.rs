@@ -9,6 +9,7 @@
 
 #![cfg(feature = "sqlite")]
 
+use rustango::prelude::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 

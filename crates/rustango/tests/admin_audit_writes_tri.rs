@@ -3,6 +3,7 @@
 //! An inline delete of a `soft_delete` child stamps it (#2453).
 
 #![cfg(all(
+use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin"
 ))]

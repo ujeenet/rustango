@@ -584,6 +584,7 @@ tri_dialect_test! {
 /// Child rows an `ON DELETE CASCADE` removes get a `delete` audit row,
 /// through non-audited tables and self-references, each row once.
 mod cascade {
+    use rustango::prelude::*;
     use super::*;
 
     #[derive(Model, Debug, Clone)]

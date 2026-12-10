@@ -63,8 +63,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `col!` names only a `primary_key` or `unique` field, and `FkTarget` is sealed. `from_parent` returns `UnsavedRow`, which now names the column it missed.
 - `ForeignKey::get` no longer scans the registry to guess the target column, so two FKs to one model on different columns both load. `ExecError::AmbiguousForeignKeyTarget` is gone.
 
+- The model shortcuts (`find`, `all`, `count`, `refresh_from_db`, `bulk_insert`, `upsert` …) moved to the prelude traits `ModelShortcuts`, `PkShortcuts` and `SoftDeleteShortcuts`; a field or user method with a shortcut's name now compiles. Only the write core (`objects`, `insert`, `save`, `save_if`, `delete` and their `_on` / `_tx` forms) stays inherent, frozen for 1.x; a field with one of those names is a compile error.
+- The generic FK accessor is `{name}(&pool)`, not `{name}_pool(&pool)`. `bulk_insert` and `insert_or_ignore` take `&mut` on every model.
+
 ### Removed
 
+- The model-level `where_*` shortcuts, `query()` (use `objects()`) and the model-level `sum` / `avg` / `min` / `max` (use the `QuerySet`'s).
 - The old paths kept since the 0.80.0 module regroup: the root aliases (`rustango::cors`, `rustango::jwt`, ...), `tenancy::{Org, TenantSlug, User, Principal, ...}`, `tenancy::{permissions, principal, request_tenant}`, `admin::object_permissions`, `migrate::manage`, `auth::oauth2::ClientConfig` and `TenantPool::pool()`. UPGRADING lists each new path.
 - The duplicate database-mode stack: `DatabasePools`, `DatabaseTenant`, `DatabaseTenantContext`, `DatabaseTenantRejection`, `DatabasePool` and `DatabaseConn`. `TenantPools` with `url_template` and `TenantContext` do the same.
 - The six `operator_console::router*` constructors, the PG-only `TenantPools::{scoped_pool, pool_for_org}` returning `PgPool` / `TenantPool`, `database_pool_for_org`, `database_acquire`, `registry_inner`, `scoped_pool_dyn`, and `TenantPool` / `NoSchemaPool` / `TenantDb::SchemaPool`.

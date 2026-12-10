@@ -3,6 +3,7 @@
 //! an unfinished or cancelled one; both tenancy modes.
 
 #![cfg(all(
+use rustango::prelude::*;
     feature = "testkit",
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]

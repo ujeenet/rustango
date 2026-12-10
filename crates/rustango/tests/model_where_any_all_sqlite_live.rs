@@ -1,9 +1,10 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for `Model::where_any` / `Model::where_all`.
-//! Eloquent `Model::whereAny($cols, $val)->get()` /
-//! `Model::whereAll($cols, $val)->get()` parity.
+//! Live SQLite tests for OR / AND of one value over several columns, the
+//! `Q` replacement of the removed model-level `where_any` / `where_all`.
 
 use rustango::sql::{sqlx, Auto, Pool};
+use rustango::core::WhereExpr;
+use rustango::query::Q;
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -60,7 +61,9 @@ async fn where_any_or_composes_columns() {
     let pool = make_pool().await;
     seed(&pool).await;
     // Rows where username = 'alice' OR display_name = 'alice'.
-    let rows = User::where_any(&["username", "display_name"], "alice", &pool)
+    let rows = User::objects()
+        .where_(Q::eq("username", "alice") | Q::eq("display_name", "alice"))
+        .fetch(&pool)
         .await
         .unwrap();
     let usernames: Vec<&str> = rows.iter().map(|r| r.username.as_str()).collect();
@@ -70,11 +73,15 @@ async fn where_any_or_composes_columns() {
 }
 
 #[tokio::test]
-async fn where_any_empty_cols_returns_no_rows() {
+async fn where_any_empty_cols_is_refused() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows: Vec<User> = User::where_any(&[], "alice", &pool).await.unwrap();
-    assert!(rows.is_empty());
+    // An empty OR could match nothing: the writer refuses it.
+    let res = User::objects()
+        .where_(Q::raw(WhereExpr::Or(Vec::new())))
+        .fetch(&pool)
+        .await;
+    assert!(res.is_err(), "{res:?}");
 }
 
 #[tokio::test]
@@ -83,12 +90,16 @@ async fn where_all_and_composes_columns() {
     seed(&pool).await;
     // Rows where username = 'alice' AND display_name = 'alice' → 0 rows
     // (alice has display_name 'Alice', not 'alice').
-    let rows = User::where_all(&["username", "display_name"], "alice", &pool)
+    let rows = User::objects()
+        .where_(Q::eq("username", "alice") & Q::eq("display_name", "alice"))
+        .fetch(&pool)
         .await
         .unwrap();
     assert_eq!(rows.len(), 0);
     // Same column twice — degenerates to the single predicate.
-    let rows = User::where_all(&["username", "username"], "alice", &pool)
+    let rows = User::objects()
+        .where_(Q::eq("username", "alice") & Q::eq("username", "alice"))
+        .fetch(&pool)
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
@@ -98,7 +109,12 @@ async fn where_all_and_composes_columns() {
 async fn where_all_empty_cols_returns_every_row() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = User::where_all(&[], "ignored", &pool).await.unwrap();
+    // An empty AND keeps every row.
+    let rows = User::objects()
+        .where_(Q::raw(WhereExpr::And(Vec::new())))
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 4);
 }
 
@@ -106,7 +122,9 @@ async fn where_all_empty_cols_returns_every_row() {
 async fn unknown_column_errors() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let err = User::where_any(&["username", "nope"], "alice", &pool)
+    let err = User::objects()
+        .where_(Q::eq("username", "alice") | Q::eq("nope", "alice"))
+        .fetch(&pool)
         .await
         .unwrap_err();
     assert!(err.to_string().contains("nope"));

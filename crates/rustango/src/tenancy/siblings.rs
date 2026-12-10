@@ -2,6 +2,7 @@
 //! gives a tenant: claimed in the registry, created before a run, found
 //! for purge, and dropped.
 
+use crate::orm::shortcuts::ModelShortcuts as _;
 use std::collections::BTreeMap;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};

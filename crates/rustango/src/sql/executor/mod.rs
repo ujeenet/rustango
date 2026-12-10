@@ -229,7 +229,7 @@ fn dedupe_key(k: &SqlValue) -> String {
 }
 
 /// `keys` as the `IN` lists one statement over `T` can bind, for the
-/// generated `find_many` / `where_in` / `destroy` shortcuts.
+/// `find_many` / `destroy` shortcuts.
 ///
 /// # Errors
 /// [`ExecError::InListUnsplittable`] when `T`'s scopes fill the bind cap.
@@ -240,33 +240,6 @@ pub fn __rustango_in_batches<T: Model>(
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
     let base = QuerySet::<T>::default().compile()?;
     in_batches(pool.dialect(), &base, false, keys)
-}
-
-/// `keys` as the one `NOT IN` list a statement over `T` can bind: exact
-/// duplicates dropped. A `NOT IN` cannot be split across statements.
-///
-/// # Errors
-/// [`ExecError::InListUnsplittable`] when the keys still pass the bind cap.
-#[doc(hidden)]
-pub fn __rustango_one_in_list<T: Model>(
-    keys: Vec<SqlValue>,
-    pool: &Pool,
-) -> Result<Vec<SqlValue>, ExecError> {
-    let dialect = pool.dialect();
-    let room = bind_room(dialect, &QuerySet::<T>::default().compile()?)?;
-    let mut seen = std::collections::HashSet::new();
-    let keys: Vec<SqlValue> = keys
-        .into_iter()
-        .filter(|k| seen.insert(dedupe_key(k)))
-        .collect();
-    if crate::sql::writers::in_list_binds(dialect, &keys) > room {
-        return Err(ExecError::InListUnsplittable {
-            table: T::SCHEMA.table,
-            keys: keys.len(),
-            max: room,
-        });
-    }
-    Ok(keys)
 }
 
 /// `rows` fetched over split `IN` lists, one per primary key: a collation

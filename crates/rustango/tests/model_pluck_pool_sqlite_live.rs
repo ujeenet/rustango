@@ -3,6 +3,7 @@
 //! `Model::pluck::<U>(col, pool)` shortcut — one column of every
 //! row, as a flat `Vec<U>`.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

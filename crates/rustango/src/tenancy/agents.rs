@@ -13,6 +13,7 @@
 //! creation layer — the tables exist because migrations ran, exactly like
 //! the rest of the framework's own tables.
 
+use crate::orm::shortcuts::PkShortcuts as _;
 use super::password::HashLane;
 use crate::sql::{Auto, ExecError, Pool};
 

@@ -23,6 +23,7 @@
 //! 5. **Composition with user filters** — `qs.filter(...)` on top of a
 //!    scoped queryset AND-composes; no scope is silently dropped.
 
+use rustango::prelude::*;
 use rustango::core::{Filter, Op, SqlValue, WhereExpr};
 use rustango::sql::{delete_pool, sqlx, Auto, CounterPool as _, FetcherPool as _, Pool};
 use rustango::Model;

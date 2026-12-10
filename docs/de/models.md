@@ -435,17 +435,25 @@ Auf dem **Modell** deklariert:
 
 `#[derive(Model)]` implementiert das `Model`-Trait (`Post::SCHEMA`) und generiert:
 
-- **`Post::objects()`** (Alias `Post::query()`) → ein `QuerySet<Post>` zum Filtern,
+- **`Post::objects()`** → ein `QuerySet<Post>` zum Filtern,
   Ordnen und Abrufen (das [ORM-Kochbuch](orm.md) deckt die Abfrage-API ab).
 - **Typisierte Feldkonstanten** — `Post::title`, `Post::author_id` — verwendet in
   `.where_(Post::author_id.eq(42))` für compilergeprüfte Filter.
-- **Finder** — `find(pk, &pool)` → `Option<Self>`; `find_or_fail(pk, &pool)` →
-  `Self` (Fehler, wenn nicht vorhanden); `find_many(pks, &pool)`; `find_or_insert(...)`.
-- **Writer** — `save` (INSERT oder UPDATE), `insert` (explizites
-  Einfügen), `delete` und `save_partial(&["title"], &pool)` (nur einige
-  Spalten aktualisieren), alle mit `rustango::sql::Pool` auf jedem Backend.
-- **Soft-Delete** (wenn aktiviert) — `soft_delete`, `restore`, `force_delete`;
-  `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+- **Writer** — `save` (INSERT oder UPDATE), `insert` (explizites Einfügen),
+  `save_if` und `delete`, mit `_on`- / `_tx`-Formen, alle mit
+  `rustango::sql::Pool` auf jedem Backend. Das sind inhärente Methoden.
+- **Shortcuts**, auf Traits in `rustango::prelude` (`use rustango::prelude::*;`):
+  - `ModelShortcuts`, jedes Model: `all`, `count`, `exists`, `first`,
+    `paginate`, `bulk_insert`, `bulk_upsert` …
+  - `PkShortcuts`, Models mit Primärschlüssel: `find(pk, &pool)` → `Option<Self>`;
+    `find_or_fail(pk, &pool)` → `Self` (Fehler, wenn nicht vorhanden);
+    `find_many(pks, &pool)`; `find_or_insert(...)`; `refresh_from_db`;
+    `save_partial(&["title"], &pool)` (nur einige Spalten aktualisieren) …
+  - `SoftDeleteShortcuts`, wenn Soft-Delete aktiv ist: `soft_delete`, `restore`,
+    `force_delete`; siehe auch `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+
+  Ein Feld oder eine eigene Methode gleichen Namens gewinnt: mit einem Feld `count`
+  ist `Post::count` die Spalte und `<Post as ModelShortcuts>::count(&pool)` der Shortcut.
 
 ### save vs insert
 

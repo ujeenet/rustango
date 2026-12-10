@@ -1,6 +1,7 @@
 //! Error conditions a caller branches on arrive as typed variants, not text.
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use rustango::prelude::*;
 use std::sync::Arc;
 
 use rustango::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};

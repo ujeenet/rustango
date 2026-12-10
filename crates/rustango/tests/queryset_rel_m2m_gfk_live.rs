@@ -14,6 +14,7 @@
 
 #![allow(dead_code)]
 
+use rustango::prelude::*;
 use std::collections::HashMap;
 
 use rustango::core::SqlValue;
