@@ -3690,7 +3690,7 @@ fn render_step(
         }
         _ if dialect.alters_by_rebuild() => rebuilt,
         // A retype renders, and moves its FKs, by the names at this op.
-        SC::AlterColumnType { table, .. } if dialect.moved_foreign_keys_sql().is_some() => {
+        SC::AlterColumnType { table, .. } if dialect.moved_foreign_keys_sql(&[]).is_some() => {
             Some(table.as_str())
         }
         _ => modified.filter(|_| dialect.modifies_whole_column()),
@@ -3758,7 +3758,7 @@ fn render_step(
         }),
         SC::AlterColumnType { table, column, .. }
         | SC::AlterColumnMaxLength { table, column, .. } => singles
-            .filter(|_| dialect.moved_foreign_keys_sql().is_some())
+            .filter(|_| dialect.moved_foreign_keys_sql(&[]).is_some())
             .zip(at_op)
             .map(|(singles, at)| {
                 Box::new(MoveFks::new(
@@ -4628,7 +4628,7 @@ fn rename_moves_fks(
     let Operation::Schema(change) = &ops[at] else {
         return false;
     };
-    dialect.moved_foreign_keys_sql().is_some()
+    dialect.moved_foreign_keys_sql(&[]).is_some()
         && renamed_fk_column(change, &ops[at + 1..], after, dialect).is_some()
 }
 
@@ -4784,8 +4784,10 @@ macro_rules! step_statements {
         // Looked up and dropped in the step's schema, not whatever `search_path` finds.
         let schema = step.schema.as_deref();
         let mut out = Vec::new();
-        if let (Some(mv), Some(sql)) = (&step.move_fks, dialect.moved_foreign_keys_sql()) {
-            let rows: Vec<LiveFkRow> = sqlx::query_as(sql)
+        // The run's sibling databases only: the whole server's catalog is slow.
+        let siblings = super::places::sibling_databases();
+        if let (Some(mv), Some(sql)) = (&step.move_fks, dialect.moved_foreign_keys_sql(&siblings)) {
+            let rows: Vec<LiveFkRow> = crate::sql::audited::query_as(sql)
                 .bind(dialect.catalog_table(super::diff::target(schema, &mv.table)))
                 .bind(&mv.column)
                 .bind(schema)

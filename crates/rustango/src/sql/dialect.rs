@@ -687,8 +687,11 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// trailing options, the JSON array of columns `ON DELETE SET NULL (..)`
     /// names or NULL)`. A schema is NULL for the migrating one. What a key
     /// change that the FKs refuse drops and adds back; `None` where none does.
+    /// `siblings`: other databases whose FKs count (MySQL); empty reads only
+    /// the connection's own, the fast catalog path.
     #[doc(hidden)]
-    fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
+    fn moved_foreign_keys_sql(&self, siblings: &[&str]) -> Option<Cow<'static, str>> {
+        let _ = siblings;
         None
     }
 
@@ -798,14 +801,16 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     /// Query for the tables with an FK to one table, binding its
     /// [`Self::catalog_table`], for a cascading truncate: `(schema, table)`
     /// rows, the schema NULL for the connection's own. `None` where
-    /// `TRUNCATE … CASCADE` finds them (PG).
+    /// `TRUNCATE … CASCADE` finds them (PG). `siblings` as in
+    /// [`Self::moved_foreign_keys_sql`].
     #[doc(hidden)]
-    fn referencing_tables_sql(&self) -> Option<&'static str> {
-        Some(
+    fn referencing_tables_sql(&self, siblings: &[&str]) -> Option<Cow<'static, str>> {
+        let _ = siblings;
+        Some(Cow::Borrowed(
             "SELECT DISTINCT CAST(NULL AS TEXT), m.name FROM sqlite_master m, \
              pragma_foreign_key_list(m.name) f \
              WHERE m.type = 'table' AND f.\"table\" = ? COLLATE NOCASE",
-        )
+        ))
     }
 
     /// Statements that truncate `table`. `Plain` is a `DELETE`, so each FK's

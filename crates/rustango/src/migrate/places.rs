@@ -175,6 +175,18 @@ pub(crate) fn schema_of(table: &str) -> Option<&'static str> {
         .flatten()
 }
 
+/// The running migration's sibling databases (Postgres: schemas), not the
+/// connection's own; empty outside a run or with no aliased table.
+pub(crate) fn sibling_databases() -> Vec<&'static str> {
+    PLACES
+        .try_with(|p| {
+            let mut out = p.physical();
+            out.retain(|s| Some(*s) != p.own);
+            out
+        })
+        .unwrap_or_default()
+}
+
 /// The connection's own MySQL database while a migration with aliased
 /// tables runs; `None` otherwise.
 pub(crate) fn own_database() -> Option<&'static str> {
@@ -653,6 +665,24 @@ mod tests {
             let all = b.immediate.join("\n");
             assert!(!all.contains("deep_"), "{all}");
         }
+    }
+
+    /// The FK lookups read the run's siblings: none outside a run, never
+    /// the connection's own database.
+    #[test]
+    fn sibling_databases_are_the_runs_minus_its_own() {
+        assert!(sibling_databases().is_empty());
+        let got = with_places_for_test(
+            &[
+                ("facts", "acme_dw"),
+                ("tags", "acme_dw"),
+                ("notes", "acme_web"),
+            ],
+            Some("acme_web"),
+            None,
+            sibling_databases,
+        );
+        assert_eq!(got, ["acme_dw"]);
     }
 
     #[test]

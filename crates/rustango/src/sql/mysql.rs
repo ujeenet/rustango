@@ -108,8 +108,52 @@ pub struct MySql;
 #[cfg(feature = "mysql")]
 pub static DIALECT: &MySql = &MySql;
 
+/// The columns and joins of [`Dialect::moved_foreign_keys_sql`]; its
+/// `WHERE` scope goes between this and [`moved_fks_match`].
+macro_rules! moved_fks_select {
+    () => {
+        "SELECT CAST(NULLIF(k.TABLE_SCHEMA, DATABASE()) AS CHAR), CAST(k.TABLE_NAME AS CHAR), \
+         CAST(k.CONSTRAINT_NAME AS CHAR), CAST(k.COLUMN_NAME AS CHAR), \
+         CAST(NULLIF(k.REFERENCED_TABLE_SCHEMA, DATABASE()) AS CHAR), \
+         CAST(k.REFERENCED_TABLE_NAME AS CHAR), \
+         CAST(k.REFERENCED_COLUMN_NAME AS CHAR), CAST(r.DELETE_RULE AS CHAR), \
+         CAST(r.UPDATE_RULE AS CHAR), '', '', CAST(NULL AS CHAR) \
+         FROM information_schema.KEY_COLUMN_USAGE k \
+         JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
+         ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME \
+         AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME "
+    };
+}
+
+/// The bound `(table, column, schema)` match, after the scope.
+macro_rules! moved_fks_match {
+    () => {
+        "AND EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE m \
+         JOIN (SELECT IF(LOCATE('.', q.n) > 0, SUBSTRING_INDEX(q.n, '.', 1), DATABASE()) AS d, \
+         SUBSTRING_INDEX(q.n, '.', -1) AS t, q.c FROM (SELECT ? AS n, ? AS c, ? AS s) q) p \
+         WHERE m.TABLE_SCHEMA = k.TABLE_SCHEMA AND m.TABLE_NAME = k.TABLE_NAME \
+         AND m.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
+         AND ((m.TABLE_SCHEMA = p.d AND m.TABLE_NAME = p.t AND m.COLUMN_NAME = p.c) \
+         OR (m.REFERENCED_TABLE_SCHEMA = p.d AND m.REFERENCED_TABLE_NAME = p.t \
+         AND m.REFERENCED_COLUMN_NAME = p.c))) \
+         ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION"
+    };
+}
+
 impl MySql {
     /// `user`@`host`, both identifier-quoted.
+    /// `(DATABASE(), 'a', …)`: the connection's database and `siblings`,
+    /// as literals, so the catalog reads only those and no bind moves.
+    fn within_databases(&self, siblings: &[&str]) -> String {
+        let mut out = String::from("(DATABASE()");
+        for s in siblings {
+            out.push_str(", ");
+            out.push_str(&self.quote_literal(s));
+        }
+        out.push(')');
+        out
+    }
+
     fn account(&self, login: &Login) -> String {
         self.grantee(&login.account())
     }
@@ -831,15 +875,27 @@ impl Dialect for MySql {
         }
     }
 
-    /// A child in any database: a sibling's FK to a table here counts.
-    fn referencing_tables_sql(&self) -> Option<&'static str> {
-        Some(
+    /// A child in the connection's database or, with `siblings`, in one of
+    /// them: a sibling's FK to a table here counts. Unpinned reads the
+    /// whole server's catalog (about 60 ms with 3000 FKs), so it never is.
+    fn referencing_tables_sql(&self, siblings: &[&str]) -> Option<Cow<'static, str>> {
+        if siblings.is_empty() {
+            return Some(Cow::Borrowed(
+                "SELECT DISTINCT CAST(NULL AS CHAR), CAST(TABLE_NAME AS CHAR) \
+                 FROM information_schema.KEY_COLUMN_USAGE \
+                 WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_SCHEMA = DATABASE() \
+                 AND REFERENCED_TABLE_NAME = ?",
+            ));
+        }
+        let within = self.within_databases(siblings);
+        Some(Cow::Owned(format!(
             "SELECT DISTINCT CAST(NULLIF(k.TABLE_SCHEMA, DATABASE()) AS CHAR), \
              CAST(k.TABLE_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
-             WHERE (k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             WHERE k.TABLE_SCHEMA IN {within} \
+             AND (k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
              SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
-             FROM (SELECT ? AS n) q)",
-        )
+             FROM (SELECT ? AS n) q)"
+        )))
     }
 
     /// `CAST AS CHAR`: information_schema columns decode as binary otherwise.
@@ -860,29 +916,20 @@ impl Dialect for MySql {
     /// inside the `EXISTS`: MariaDB 11.4 rejects an outer derived table there.
     /// The table may be `db.table`; an FK from or to another database (a
     /// sibling) is found too, and names that database.
-    fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT CAST(NULLIF(k.TABLE_SCHEMA, DATABASE()) AS CHAR), CAST(k.TABLE_NAME AS CHAR), \
-             CAST(k.CONSTRAINT_NAME AS CHAR), CAST(k.COLUMN_NAME AS CHAR), \
-             CAST(NULLIF(k.REFERENCED_TABLE_SCHEMA, DATABASE()) AS CHAR), \
-             CAST(k.REFERENCED_TABLE_NAME AS CHAR), \
-             CAST(k.REFERENCED_COLUMN_NAME AS CHAR), CAST(r.DELETE_RULE AS CHAR), \
-             CAST(r.UPDATE_RULE AS CHAR), '', '', CAST(NULL AS CHAR) \
-             FROM information_schema.KEY_COLUMN_USAGE k \
-             JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
-             ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME \
-             AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
-             WHERE k.REFERENCED_TABLE_NAME IS NOT NULL \
-             AND EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE m \
-             JOIN (SELECT IF(LOCATE('.', q.n) > 0, SUBSTRING_INDEX(q.n, '.', 1), DATABASE()) AS d, \
-             SUBSTRING_INDEX(q.n, '.', -1) AS t, q.c FROM (SELECT ? AS n, ? AS c, ? AS s) q) p \
-             WHERE m.TABLE_SCHEMA = k.TABLE_SCHEMA AND m.TABLE_NAME = k.TABLE_NAME \
-             AND m.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
-             AND ((m.TABLE_SCHEMA = p.d AND m.TABLE_NAME = p.t AND m.COLUMN_NAME = p.c) \
-             OR (m.REFERENCED_TABLE_SCHEMA = p.d AND m.REFERENCED_TABLE_NAME = p.t \
-             AND m.REFERENCED_COLUMN_NAME = p.c))) \
-             ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
-        )
+    fn moved_foreign_keys_sql(&self, siblings: &[&str]) -> Option<Cow<'static, str>> {
+        if siblings.is_empty() {
+            return Some(Cow::Borrowed(concat!(
+                moved_fks_select!(),
+                "WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() ",
+                moved_fks_match!()
+            )));
+        }
+        let within = self.within_databases(siblings);
+        Some(Cow::Owned(format!(
+            "{}WHERE k.TABLE_SCHEMA IN {within} AND k.REFERENCED_TABLE_SCHEMA IN {within} {}",
+            moved_fks_select!(),
+            moved_fks_match!()
+        )))
     }
 
     fn foreign_key_columns_sql(&self) -> Option<&'static str> {
@@ -1632,6 +1679,46 @@ mod tests {
         assert_eq!(d("1499950.0000000000000000000000000000"), "1499950");
         assert_eq!(d("12.50"), "12.50");
         assert_eq!(d("7"), "7");
+    }
+
+    /// With no sibling the FK lookups stay pinned to the connection's
+    /// database: unpinned they read the whole server's catalog.
+    #[test]
+    fn fk_lookups_stay_pinned_without_siblings() {
+        assert_eq!(
+            MySql.referencing_tables_sql(&[]).unwrap(),
+            "SELECT DISTINCT CAST(NULL AS CHAR), CAST(TABLE_NAME AS CHAR) \
+             FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_SCHEMA = DATABASE() \
+             AND REFERENCED_TABLE_NAME = ?"
+        );
+        let moved = MySql.moved_foreign_keys_sql(&[]).unwrap();
+        assert!(
+            moved.contains(
+                "WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() \
+                 AND EXISTS"
+            ),
+            "{moved}"
+        );
+        assert!(!moved.contains(" IN ("), "{moved}");
+        assert!(matches!(moved, Cow::Borrowed(_)), "no allocation per step");
+    }
+
+    /// With siblings each lookup reads the own database and those only, and
+    /// the bound parameters keep their place.
+    #[test]
+    fn fk_lookups_read_only_the_named_siblings() {
+        let within = "IN (DATABASE(), 'acme_dw', 'o''x')";
+        let moved = MySql.moved_foreign_keys_sql(&["acme_dw", "o'x"]).unwrap();
+        assert_eq!(moved.matches(within).count(), 2, "{moved}");
+        assert_eq!(moved.matches('?').count(), 3, "{moved}");
+        assert!(!moved.contains("TABLE_SCHEMA = DATABASE()"), "{moved}");
+        let referencing = MySql.referencing_tables_sql(&["acme_dw", "o'x"]).unwrap();
+        assert!(
+            referencing.contains(&format!("k.TABLE_SCHEMA {within}")),
+            "{referencing}"
+        );
+        assert_eq!(referencing.matches('?').count(), 1, "{referencing}");
     }
 
     #[test]

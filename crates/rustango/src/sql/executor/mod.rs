@@ -2054,7 +2054,14 @@ async fn referencing_tables(
     tx: &mut PoolTx<'_>,
     table: &str,
 ) -> Result<Vec<(Option<String>, String)>, ExecError> {
-    let Some(sql) = tx.dialect().referencing_tables_sql() else {
+    // The tenant's sibling databases only: the whole server's catalog is slow.
+    #[cfg(feature = "tenancy")]
+    let names = tx::PoolTx::schema_names(tx);
+    #[cfg(feature = "tenancy")]
+    let siblings = names.siblings();
+    #[cfg(not(feature = "tenancy"))]
+    let siblings: Vec<&str> = Vec::new();
+    let Some(sql) = tx.dialect().referencing_tables_sql(&siblings) else {
         return Ok(Vec::new());
     };
     let same = |a: &(Option<String>, String), b: &(Option<String>, String)| {
@@ -2067,7 +2074,7 @@ async fn referencing_tables(
             .dialect()
             .catalog_table(TableTarget::in_schema(schema.as_deref(), &parent));
         let rows: Vec<(Option<String>, String)> =
-            raw_query_tx(sql, vec![SqlValue::String(at)], tx).await?;
+            raw_query_tx(&sql, vec![SqlValue::String(at)], tx).await?;
         for child in rows {
             if !seen.iter().any(|t| same(t, &child)) {
                 seen.push(child.clone());
