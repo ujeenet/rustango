@@ -64,6 +64,8 @@ impl Placement {
         })
     }
 
+    /// The run's names; siblings are made from them.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn names(&self) -> &SchemaNames {
         &self.names
     }
@@ -78,6 +80,7 @@ impl Placement {
 
     /// Whether the own name is the tenant's name the rule matched, which
     /// its siblings share a namespace with.
+    #[cfg(feature = "tenancy")]
     pub(crate) fn own_is_tenant(&self) -> bool {
         matches!(self.own, Own::Tenant)
     }

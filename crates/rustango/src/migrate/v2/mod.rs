@@ -38,11 +38,8 @@ pub use step::{
 // What `#[data_step]` submits, and a diagnostic; not public API.
 #[doc(hidden)]
 pub use step::{leaked_bytes, DataStep};
-#[cfg(all(
-    test,
-    feature = "tenancy",
-    any(feature = "postgres", feature = "mysql")
-))]
+#[cfg(test)]
+#[path = "alias_live_tests.rs"]
 mod alias_live_tests;
 #[cfg(test)]
 mod fixtures;

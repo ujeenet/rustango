@@ -3,6 +3,8 @@
 //! (Postgres: a schema inside it). Apply, resume, roll back, move with FKs
 //! both ways, and the name-clash refusal.
 
+#![cfg(all(feature = "tenancy", any(feature = "postgres", feature = "mysql")))]
+
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
