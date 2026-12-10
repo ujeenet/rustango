@@ -806,19 +806,18 @@ impl_typed_field_list_tuple!(
 /// The column a `ForeignKey<T, K, On>` points at, chosen by its `On` type:
 /// [`Pk`] (the default) or a column type from `rustango::col!(T::field)`.
 ///
-/// `#[derive(Model)]` writes every impl this needs; a key type `K` the
-/// target column can't widen into is a compile error at the model.
+/// `#[derive(Model)]` writes every impl this needs; a key type `K` other
+/// than the target column's is a compile error at the model (MySQL refuses
+/// a FK between integer widths).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a column of `{T}` that a `{K}` key can point at",
-    note = "the key type must match the target column (an `i32` column also takes an `i64` key)"
+    note = "the key type must be the target column's type, e.g. `i32` for an `Auto<i32>` key"
 )]
 pub trait FkTarget<T, K>: 'static {
     /// Rust field name of the target column.
     const FIELD: &'static str;
     /// SQL name of the target column.
     const COLUMN: &'static str;
-    /// Type of the target column; an integer key is fitted to its width.
-    const FIELD_TYPE: super::FieldType;
     /// The key `value` holds in the target column; `None` while unsaved.
     fn key_of(value: &T) -> Option<K>;
 }
@@ -833,22 +832,19 @@ where
 {
     const FIELD: &'static str = <T::Col as FkTarget<T, K>>::FIELD;
     const COLUMN: &'static str = <T::Col as FkTarget<T, K>>::COLUMN;
-    const FIELD_TYPE: super::FieldType = <T::Col as FkTarget<T, K>>::FIELD_TYPE;
     fn key_of(value: &T) -> Option<K> {
         <T::Col as FkTarget<T, K>>::key_of(value)
     }
 }
 
-impl<C: __ColumnGet, K> FkTarget<C::Model, K> for C
+impl<C: __ColumnGet> FkTarget<C::Model, <C::Value as __FieldKey>::Key> for C
 where
     C::Value: __FieldKey,
-    <C::Value as __FieldKey>::Key: Into<K>,
 {
     const FIELD: &'static str = C::NAME;
     const COLUMN: &'static str = C::COLUMN;
-    const FIELD_TYPE: super::FieldType = C::FIELD_TYPE;
-    fn key_of(value: &C::Model) -> Option<K> {
-        __FieldKey::__key(C::__get(value)).map(Into::into)
+    fn key_of(value: &C::Model) -> Option<<C::Value as __FieldKey>::Key> {
+        __FieldKey::__key(C::__get(value))
     }
 }
 

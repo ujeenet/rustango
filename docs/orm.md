@@ -1751,7 +1751,7 @@ let post = comment.post.get(&pool).await?;     // fetches if not loaded yet
 
 Two foreign keys are equal when their keys are equal, loaded or not; `Hash` uses the key too.
 
-A foreign key to a unique column that is not the primary key names that column in its type. Use the Rust field name: `ForeignKey<Country, String, rustango::col!(Country::code)>`. The key type must fit the column (an `i32` column also takes the default `i64` key); anything else is a compile error at the model.
+A foreign key to a unique column that is not the primary key names that column in its type. Use the Rust field name: `ForeignKey<Country, String, rustango::col!(Country::code)>`. The key type must be the column's type (`i32` for an `i32` key); anything else is a compile error at the model.
 
 Use `select_related("author")` on the queryset to pre-load a batch.
 

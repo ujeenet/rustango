@@ -1,6 +1,6 @@
 //! A foreign key names its target column in its type (`On`): two FKs to one
 //! model on different columns both load, a self-FK can point at a unique
-//! column, and an `i64` key reaches an `i32` primary key.
+//! column, and an `i32` primary key takes an `i32` key.
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
@@ -62,7 +62,7 @@ pub struct Node {
     pub parent: Option<ForeignKey<Node, String, col!(Node::code)>>,
 }
 
-/// An `i32` primary key, reached by the default `i64` key.
+/// An `i32` primary key; the default `i64` key does not compile against it.
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "fkt_small", app = "fkt")]
 pub struct Small {
@@ -77,7 +77,7 @@ pub struct Small {
 pub struct Holder {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    pub small: ForeignKey<Small>,
+    pub small: ForeignKey<Small, i32>,
 }
 
 /// What `ByCode` was before `On`: a raw FK naming the column. Never
@@ -221,7 +221,7 @@ async fn self_fk_on_a_unique_column_loads(pool: &Pool) {
     assert_eq!(lazy.get(pool).await.expect("get").id, root.id);
 }
 
-async fn i64_key_loads_an_i32_primary_key(pool: &Pool) {
+async fn i32_key_loads_an_i32_primary_key(pool: &Pool) {
     Small {
         id: 7,
         name: "seven".into(),
@@ -233,8 +233,8 @@ async fn i64_key_loads_an_i32_primary_key(pool: &Pool) {
         id: 7,
         name: "seven".into(),
     };
-    let fk: ForeignKey<Small> = ForeignKey::from_parent(small).expect("has key");
-    assert_eq!(*fk.key(), 7_i64);
+    let fk: ForeignKey<Small, i32> = ForeignKey::from_parent(small).expect("has key");
+    assert_eq!(*fk.key(), 7_i32);
     let mut holder = Holder {
         id: Auto::Unset,
         small: ForeignKey::new(7),
@@ -255,7 +255,7 @@ tri_dialect_test! {
         two_fks_on_code_and_slug_both_load,
         optional_col_fk_null_and_set_under_select_related,
         self_fk_on_a_unique_column_loads,
-        i64_key_loads_an_i32_primary_key,
+        i32_key_loads_an_i32_primary_key,
     ],
 }
 

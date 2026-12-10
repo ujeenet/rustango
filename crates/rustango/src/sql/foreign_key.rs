@@ -17,8 +17,8 @@
 //! the key. Equality and hashing compare keys only.
 //!
 //! Supported `K`: `i16`, `i32`, `i64`, `String`, `Uuid`, `bool`, `f32`,
-//! `f64`, `chrono::NaiveDate`, `chrono::DateTime<Utc>`. An `i32` target
-//! column also takes an `i64` key.
+//! `f64`, `chrono::NaiveDate`, `chrono::DateTime<Utc>`; `K` is the target
+//! column's type (`i32` for an `Auto<i32>` key).
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -31,9 +31,10 @@ use super::ExecError;
 
 /// Lazy-loaded reference to a parent row. See module docs.
 ///
-/// The key type must fit the target column, checked at the model. The
+/// The key type must be the target column's, checked at the model. The
 /// first block compiles; a `String` key to an `i64` primary key, an `i64`
-/// key to a text column, and `on = "…"` on a `ForeignKey` field do not.
+/// key to a text column, `on = "…"` on a `ForeignKey` field, and the
+/// default `i64` key to an `i32` primary key do not.
 /// ```
 /// # #[derive(Clone, rustango::Model)] #[rustango(table = "doc_country")]
 /// # pub struct Country {
@@ -96,6 +97,18 @@ use super::ExecError;
 ///     pub id: rustango::sql::Auto<i64>,
 ///     #[rustango(max_length = 2, on = "code")]
 ///     pub country_code: rustango::sql::ForeignKey<Country, String>,
+/// }
+/// # fn main() {}
+/// ```
+/// ```compile_fail,E0277
+/// # #[derive(Clone, rustango::Model)] #[rustango(table = "doc_small")]
+/// # pub struct Small { #[rustango(primary_key)] pub id: i32 }
+/// #[derive(Clone, rustango::Model)]
+/// #[rustango(table = "doc_holder")]
+/// pub struct Holder {
+///     #[rustango(primary_key)]
+///     pub id: rustango::sql::Auto<i64>,
+///     pub small: rustango::sql::ForeignKey<Small>,
 /// }
 /// # fn main() {}
 /// ```
@@ -394,8 +407,7 @@ where
         let value = match self.cached.take() {
             Some(value) => value,
             None => {
-                // An `i64` key may point at an `i32` column.
-                let key = Into::<SqlValue>::into(self.key.clone()).fit_integer(On::FIELD_TYPE);
+                let key: SqlValue = self.key.clone().into();
                 let mut rows: Vec<T> = QuerySet::<T>::new()
                     .filter_op(On::FIELD, Op::Eq, key.clone())
                     .fetch_on(executor)

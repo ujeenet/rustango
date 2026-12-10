@@ -1743,7 +1743,7 @@ let author = post.author.get(&pool).await?;     // fetches if not loaded yet
 
 Zwei Foreign Keys sind gleich, wenn ihre Schlüssel gleich sind, geladen oder nicht; auch `Hash` nutzt nur den Schlüssel.
 
-Ein Foreign Key auf eine Unique-Spalte, die nicht der Primärschlüssel ist, nennt diese Spalte im Typ. Nimm den Rust-Feldnamen: `ForeignKey<Country, String, rustango::col!(Country::code)>`. Der Schlüsseltyp muss zur Spalte passen (eine `i32`-Spalte nimmt auch den Standard-Schlüssel `i64`); alles andere ist ein Compile-Fehler am Model.
+Ein Foreign Key auf eine Unique-Spalte, die nicht der Primärschlüssel ist, nennt diese Spalte im Typ. Nimm den Rust-Feldnamen: `ForeignKey<Country, String, rustango::col!(Country::code)>`. Der Schlüsseltyp muss der Typ der Spalte sein (`i32` für einen `i32`-Schlüssel); alles andere ist ein Compile-Fehler am Model.
 
 Verwende `select_related("author")` auf dem Queryset, um einen Batch vorzuladen.
 

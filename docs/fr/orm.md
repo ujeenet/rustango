@@ -1745,7 +1745,7 @@ let author = post.author.get(&pool).await?;     // fetches if not loaded yet
 
 Deux clés étrangères sont égales quand leurs clés le sont, chargées ou non ; `Hash` n'utilise aussi que la clé.
 
-Une clé étrangère vers une colonne unique qui n'est pas la clé primaire nomme cette colonne dans son type. Utilisez le nom du champ Rust : `ForeignKey<Country, String, rustango::col!(Country::code)>`. Le type de clé doit correspondre à la colonne (une colonne `i32` accepte aussi la clé `i64` par défaut) ; sinon c'est une erreur de compilation sur le modèle.
+Une clé étrangère vers une colonne unique qui n'est pas la clé primaire nomme cette colonne dans son type. Utilisez le nom du champ Rust : `ForeignKey<Country, String, rustango::col!(Country::code)>`. Le type de clé doit être celui de la colonne (`i32` pour une clé `i32`) ; sinon c'est une erreur de compilation sur le modèle.
 
 Utilisez `select_related("author")` sur le queryset pour précharger un lot.
 

@@ -1745,7 +1745,7 @@ let author = post.author.get(&pool).await?;     // fetches if not loaded yet
 
 Dos foreign keys son iguales cuando sus claves lo son, cargadas o no; `Hash` también usa solo la clave.
 
-Una foreign key a una columna única que no es la clave primaria nombra esa columna en su tipo. Usa el nombre del campo Rust: `ForeignKey<Country, String, rustango::col!(Country::code)>`. El tipo de clave debe encajar con la columna (una columna `i32` también acepta la clave `i64` por defecto); si no, es un error de compilación en el modelo.
+Una foreign key a una columna única que no es la clave primaria nombra esa columna en su tipo. Usa el nombre del campo Rust: `ForeignKey<Country, String, rustango::col!(Country::code)>`. El tipo de clave debe ser el de la columna (`i32` para una clave `i32`); si no, es un error de compilación en el modelo.
 
 Usa `select_related("author")` sobre el queryset para precargar un lote.
 
