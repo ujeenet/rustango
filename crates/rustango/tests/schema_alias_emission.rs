@@ -250,20 +250,27 @@ mod rules {
     fn a_model_name_the_map_lacks_is_refused_at_install() {
         let _rule = super::RULE_LOCK.blocking_lock();
         // `Fact` uses `warehouse`; the map has only `other`.
-        let e = rustango::tenancy::install_schema_aliases(Some(
-            rule(&[("other", "{prefix}_o")]).unwrap(),
-        ))
-        .unwrap_err();
+        rustango::testkit::reset_schema_aliases();
+        let e =
+            rustango::tenancy::install_schema_aliases(rule(&[("other", "{prefix}_o")]).unwrap())
+                .unwrap_err();
         assert!(e.to_string().contains("warehouse"), "{e}");
         assert_eq!(
             rustango::sql::tenant_schema("warehouse", &super::CurrentTask).unwrap(),
             "warehouse",
             "a refused rule installs nothing"
         );
-        rustango::tenancy::install_schema_aliases(Some(
-            rule(&[("warehouse", "{prefix}_dw")]).unwrap(),
-        ))
-        .unwrap();
-        rustango::tenancy::install_schema_aliases(None).unwrap();
+        rustango::tenancy::install_schema_aliases(rule(&[("warehouse", "{prefix}_dw")]).unwrap())
+            .unwrap();
+        // Set once: a second rule is refused and the first one stays.
+        let again = rustango::tenancy::install_schema_aliases(
+            rule(&[("warehouse", "{prefix}_wh")]).unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(again, rustango::sql::SchemaAliasError::AlreadyInstalled),
+            "{again:?}"
+        );
+        rustango::testkit::reset_schema_aliases();
     }
 }

@@ -128,6 +128,23 @@ mod field_attr_tests {
         assert!(err.to_string().contains("#2132"), "{err}");
     }
 
+    /// A temp table lives on its connection: no other database or schema.
+    #[test]
+    fn temporary_refuses_a_schema() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[rustango(temporary, table = "tmp_row", schema = "warehouse")]
+            struct Row {
+                #[rustango(primary_key)]
+                id: i64,
+            }
+        };
+        let err = expand(&input).err().expect("refused").to_string();
+        assert!(
+            err.contains("`temporary` cannot be combined with `schema`"),
+            "{err}"
+        );
+    }
+
     /// `set_null` on a NOT NULL `ForeignKey<T>` would fail every parent delete.
     #[test]
     fn set_null_needs_an_optional_foreign_key() {

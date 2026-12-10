@@ -61,6 +61,9 @@ async fn boot_migrate_v2(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     stale_after: std::time::Duration,
 ) -> Result<(), crate::migrate::MigrateError> {
+    crate::migrate::v2::cli::refuse_aliased(
+        &crate::migrate::snapshot::SchemaSnapshot::from_registry(),
+    )?;
     let opts = crate::migrate::v2::run::Options {
         stop: Some(stop),
         stale_after: Some(stale_after),
@@ -928,7 +931,7 @@ impl Cli {
         if let Some(aliases) = &s.tenancy.schema_aliases {
             let installed = aliases
                 .rule()
-                .and_then(|rule| crate::tenancy::install_schema_aliases(Some(rule)));
+                .and_then(|rule| crate::tenancy::install_schema_aliases(rule));
             if let Err(e) = installed {
                 self.settings_error = Some(crate::config::ConfigError::Shape(
                     <toml::de::Error as serde::de::Error>::custom(e.to_string()),

@@ -96,7 +96,9 @@ fn install(template: &str) {
         [("warehouse", template)],
     )
     .expect("rule");
-    rustango::tenancy::install_schema_aliases(Some(rule)).expect("install");
+    // Set once per process; the test swaps rules to play a rule change.
+    rustango::testkit::reset_schema_aliases();
+    rustango::tenancy::install_schema_aliases(rule).expect("install");
 }
 
 struct Env {

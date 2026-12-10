@@ -42,6 +42,8 @@ mod loader;
 pub(crate) mod registry;
 mod sections;
 
+/// `[tenancy.schema_aliases] no_tenant`, nameable without the `tenancy` feature.
+pub use crate::sql::schema_alias::NoTenant;
 #[cfg(test)]
 pub(crate) use loader::report_from;
 pub(crate) use loader::{report, Loaded};

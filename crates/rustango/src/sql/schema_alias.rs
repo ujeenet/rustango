@@ -22,7 +22,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+#[cfg(feature = "tenancy")]
+use std::sync::RwLock;
 
 use super::Pool;
 
@@ -119,9 +121,35 @@ pub enum SchemaAliasError {
         claimed: String,
         now: String,
     },
-    /// A rule is installed already.
-    #[error("[tenancy.schema_aliases] is installed already")]
+    /// A rule is installed already: one rule per process.
+    #[error("[tenancy.schema_aliases] is installed already; a process has one rule")]
     AlreadyInstalled,
+    /// A tenant's name leaves a capture empty, so two tenants could get one name.
+    #[error(
+        "database `{tenant}` leaves the capture `{{{capture}}}` of [tenancy.schema_aliases] \
+         pattern empty"
+    )]
+    #[non_exhaustive]
+    EmptyCapture { tenant: String, capture: String },
+    /// Two models put one table name in two schemas.
+    #[error(
+        "table `{table}` is in {} for `{model}` but in {} for `{other}`; a table name \
+         takes one schema",
+        schema_label(schema.as_deref()),
+        schema_label(other_schema.as_deref())
+    )]
+    #[non_exhaustive]
+    TwoSchemas {
+        table: String,
+        model: String,
+        schema: Option<String>,
+        other: String,
+        other_schema: Option<String>,
+    },
+}
+
+fn schema_label(schema: Option<&str>) -> String {
+    schema.map_or_else(|| "no schema".to_owned(), |s| format!("schema `{s}`"))
 }
 
 fn list_or_none(items: &[String]) -> String {
@@ -324,38 +352,56 @@ enum Part {
     Capture(String),
 }
 
+/// One map entry.
+#[cfg(feature = "tenancy")]
+#[derive(Debug, Clone)]
+enum Entry {
+    /// A name per tenant: the template uses every capture of the pattern.
+    PerTenant(Vec<Part>),
+    /// One name for every tenant: a template with no capture.
+    Shared(String),
+}
+
 /// The rule from `[tenancy.schema_aliases]`: a regex on the tenant's
-/// database name and one template per logical name.
+/// whole database name and one template per logical name.
 ///
 /// ```
 /// use rustango::tenancy::{NoTenant, SchemaAliasRule};
 ///
 /// let rule = SchemaAliasRule::new(
-///     r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+///     r"(?P<prefix>deep_[0-9a-f]{12})_web",
 ///     NoTenant::Error,
 ///     [("data_warehouse", "{prefix}_dw")],
 /// )
 /// .unwrap();
-/// rustango::tenancy::install_schema_aliases(Some(rule)).unwrap();
+/// rustango::tenancy::install_schema_aliases(rule).unwrap();
 /// ```
 #[cfg(feature = "tenancy")]
 #[derive(Debug, Clone)]
 pub struct SchemaAliasRule {
+    /// `pattern` anchored at both ends.
     pattern: regex::Regex,
+    /// The pattern as written, for messages.
+    source: String,
     no_tenant: NoTenant,
-    map: BTreeMap<String, Vec<Part>>,
+    map: BTreeMap<String, Entry>,
 }
 
 #[cfg(feature = "tenancy")]
 impl SchemaAliasRule {
-    /// Build and check a rule: the regex compiles, every `{name}` in a
-    /// template is a named capture of it, and the logical names and the
-    /// template text are identifier characters.
+    /// Build and check a rule. The regex compiles and must match the
+    /// whole name. A template with captures must use every named capture
+    /// of the pattern, so two tenants never render one name; a template
+    /// with none is one shared name. Logical names and template text are
+    /// identifier characters. No shared name, and with
+    /// `NoTenant::Logical` no logical name, may match the pattern: it
+    /// would be some tenant's own database.
     ///
     /// # Errors
     /// The first problem found: [`SchemaAliasError::BadPattern`],
-    /// [`SchemaAliasError::UnknownCapture`], [`SchemaAliasError::BadTemplate`]
-    /// or [`SchemaAliasError::InvalidName`].
+    /// [`SchemaAliasError::UnknownCapture`],
+    /// [`SchemaAliasError::UnusedCapture`], [`SchemaAliasError::BadTemplate`],
+    /// [`SchemaAliasError::InvalidName`] or [`SchemaAliasError::Collision`].
     pub fn new<I, K, V>(
         pattern: &str,
         no_tenant: NoTenant,
@@ -366,15 +412,40 @@ impl SchemaAliasRule {
         K: Into<String>,
         V: Into<String>,
     {
-        let regex = regex::Regex::new(pattern).map_err(|e| SchemaAliasError::BadPattern {
-            reason: e.to_string(),
-        })?;
+        let compile = |p: &str| {
+            regex::Regex::new(p).map_err(|e| SchemaAliasError::BadPattern {
+                reason: e.to_string(),
+            })
+        };
+        // The pattern alone first, so an error points at the text as written.
+        compile(pattern)?;
+        let regex = compile(&format!("^(?:{pattern})$"))?;
         let captures: Vec<&str> = regex.capture_names().flatten().collect();
+        let tenants_name = |name: String, what: &str| SchemaAliasError::Collision {
+            name,
+            with: format!(
+                "the [tenancy.schema_aliases] pattern: {what} must not be a name the \
+                 pattern matches, which a tenant's own database could have"
+            ),
+        };
         let mut out = BTreeMap::new();
         for (logical, template) in map {
             let (logical, template) = (logical.into(), template.into());
             check_identifier(&logical, "[tenancy.schema_aliases.map] key")?;
+            if no_tenant == NoTenant::Logical && regex.is_match(&logical) {
+                return Err(tenants_name(
+                    logical,
+                    "with no_tenant = \"logical\" a map key",
+                ));
+            }
             let parts = parse_template(&logical, &template)?;
+            if parts.is_empty() {
+                return Err(SchemaAliasError::BadTemplate {
+                    logical,
+                    template,
+                    reason: "it is empty",
+                });
+            }
             for p in &parts {
                 match p {
                     Part::Capture(c) if !captures.contains(&c.as_str()) => {
@@ -387,17 +458,31 @@ impl SchemaAliasRule {
                     _ => {}
                 }
             }
-            if parts.is_empty() {
-                return Err(SchemaAliasError::BadTemplate {
-                    logical,
-                    template,
-                    reason: "it is empty",
-                });
-            }
-            out.insert(logical, parts);
+            let entry = if parts.iter().any(|p| matches!(p, Part::Capture(_))) {
+                let used = |c: &&str| {
+                    parts
+                        .iter()
+                        .any(|p| matches!(p, Part::Capture(u) if u == c))
+                };
+                if let Some(c) = captures.iter().find(|c| !used(c)) {
+                    return Err(SchemaAliasError::UnusedCapture {
+                        logical,
+                        capture: (*c).to_owned(),
+                    });
+                }
+                Entry::PerTenant(parts)
+            } else {
+                check_identifier(&template, "[tenancy.schema_aliases.map] shared name")?;
+                if regex.is_match(&template) {
+                    return Err(tenants_name(template, "a shared name"));
+                }
+                Entry::Shared(template)
+            };
+            out.insert(logical, entry);
         }
         Ok(Self {
             pattern: regex,
+            source: pattern.to_owned(),
             no_tenant,
             map: out,
         })
@@ -411,19 +496,35 @@ impl SchemaAliasRule {
                 NoTenant::Logical => SchemaNames::logical(),
                 NoTenant::Error => SchemaNames::refused(Refusal::NoMatch {
                     tenant: tenant.to_owned(),
-                    pattern: self.pattern.as_str().to_owned(),
+                    pattern: self.source.clone(),
                 }),
             };
         };
         let mut names = BTreeMap::new();
-        for (logical, parts) in &self.map {
+        for (logical, entry) in &self.map {
+            let parts = match entry {
+                Entry::Shared(name) => {
+                    names.insert(logical.clone(), name.clone());
+                    continue;
+                }
+                Entry::PerTenant(parts) => parts,
+            };
             let mut physical = String::new();
             for p in parts {
                 match p {
                     Part::Text(t) => physical.push_str(t),
-                    Part::Capture(c) => {
-                        physical.push_str(caps.name(c).map_or("", |m| m.as_str()));
-                    }
+                    Part::Capture(c) => match caps.name(c).map(|m| m.as_str()) {
+                        Some(v) if !v.is_empty() => physical.push_str(v),
+                        // An empty capture drops the part that tells tenants apart.
+                        _ => {
+                            return SchemaNames::refused(Refusal::Rendered(
+                                SchemaAliasError::EmptyCapture {
+                                    tenant: tenant.to_owned(),
+                                    capture: c.clone(),
+                                },
+                            ))
+                        }
+                    },
                 }
             }
             if let Err(e) = check_identifier(&physical, "physical name") {
@@ -522,29 +623,78 @@ fn installed() -> &'static RwLock<Option<Arc<SchemaAliasRule>>> {
     RULE.get_or_init(Default::default)
 }
 
-/// Install the process-wide rule, or remove it with `None`. Clears the
-/// cached names. `Cli::with_settings` calls it from
+/// Install the process-wide rule. Set once: a process has one rule, so
+/// a cached name never goes stale. `Cli::with_settings` calls it from
 /// `[tenancy.schema_aliases]`; call it yourself before the first query
 /// when you build the rule in code.
 ///
 /// # Errors
-/// [`SchemaAliasError::MissingModels`]: a model's logical name that the
-/// rule's map lacks. Nothing is installed then.
+/// Nothing is installed on an error:
+/// [`SchemaAliasError::AlreadyInstalled`] on a second call,
+/// [`SchemaAliasError::TwoSchemas`] for two models that give one table
+/// two schemas, [`SchemaAliasError::MissingModels`] for a model's logical
+/// name that the rule's map lacks.
 #[cfg(feature = "tenancy")]
-pub fn install_schema_aliases(rule: Option<SchemaAliasRule>) -> Result<(), SchemaAliasError> {
-    if let Some(r) = &rule {
-        r.check_models()?;
-    }
+pub fn install_schema_aliases(rule: SchemaAliasRule) -> Result<(), SchemaAliasError> {
     let mut slot = installed()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    CONFIGURED.store(rule.is_some(), Ordering::Release);
-    *slot = rule.map(Arc::new);
+    if slot.is_some() {
+        return Err(SchemaAliasError::AlreadyInstalled);
+    }
+    check_table_schemas()?;
+    rule.check_models()?;
+    *slot = Some(Arc::new(rule));
+    CONFIGURED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Remove the rule and its cached names, so a test can install another.
+#[cfg(all(feature = "tenancy", any(test, feature = "testkit")))]
+pub(crate) fn uninstall_for_tests() {
+    let mut slot = installed()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    CONFIGURED.store(false, Ordering::Release);
+    *slot = None;
     cache()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
-    Ok(())
+}
+
+/// One table name, one schema, over every registered model: the engines'
+/// state, `ModelEntry::for_table` and the admin key tables by bare name.
+///
+/// # Errors
+/// [`SchemaAliasError::TwoSchemas`] naming the first such table.
+pub(crate) fn check_table_schemas() -> Result<(), SchemaAliasError> {
+    one_schema_per_table(
+        crate::core::inventory::iter::<crate::core::ModelEntry>
+            .into_iter()
+            .map(|e| e.schema),
+    )
+}
+
+fn one_schema_per_table<'a>(
+    models: impl IntoIterator<Item = &'a crate::core::ModelSchema>,
+) -> Result<(), SchemaAliasError> {
+    let mut models: Vec<_> = models.into_iter().collect();
+    // Sorted, so the error names the same pair on every build.
+    models.sort_by_key(|m| (m.table, m.name));
+    match models
+        .windows(2)
+        .find(|w| w[0].table == w[1].table && w[0].table_schema != w[1].table_schema)
+    {
+        None => Ok(()),
+        Some(w) => Err(SchemaAliasError::TwoSchemas {
+            table: w[0].table.to_owned(),
+            model: w[0].name.to_owned(),
+            schema: w[0].table_schema.map(str::to_owned),
+            other: w[1].name.to_owned(),
+            other_schema: w[1].table_schema.map(str::to_owned),
+        }),
+    }
 }
 
 /// The installed rule, if any.
@@ -564,17 +714,6 @@ pub(crate) fn schema_aliases_configured() -> bool {
     CONFIGURED.load(Ordering::Acquire)
 }
 
-/// The names `tenant` (a database or schema name) gets under the
-/// installed rule. With no rule: logical.
-pub(crate) fn names_for(tenant: &str) -> SchemaNames {
-    #[cfg(feature = "tenancy")]
-    if let Some(rule) = schema_alias_rule() {
-        return rule.resolve(tenant);
-    }
-    let _ = tenant;
-    SchemaNames::logical()
-}
-
 /// The names with no tenant: the installed rule's `no_tenant`.
 pub(crate) fn no_tenant_names() -> SchemaNames {
     #[cfg(feature = "tenancy")]
@@ -587,10 +726,13 @@ pub(crate) fn no_tenant_names() -> SchemaNames {
 // ---------------------------------------------------------------- per pool
 
 /// Most database names kept resolved at once.
+#[cfg(feature = "tenancy")]
 const CACHE_CAP: usize = 10_000;
 
+#[cfg(feature = "tenancy")]
 type Cache = RwLock<std::collections::HashMap<String, SchemaNames>>;
 
+#[cfg(feature = "tenancy")]
 fn cache() -> &'static Cache {
     static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -645,26 +787,32 @@ pub(crate) fn check_registry(registry: &Pool) -> Result<(), SchemaAliasError> {
     Ok(())
 }
 
-/// [`names_for`], cached by name.
+/// The names `name` (a database or schema name) gets under the installed
+/// rule, cached by name. With no rule: logical, and nothing is cached, so
+/// every entry comes from the one rule a process has.
 pub(crate) fn names_cached(name: &str) -> SchemaNames {
-    if let Some(hit) = cache()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(name)
-    {
-        return hit.clone();
+    #[cfg(feature = "tenancy")]
+    if let Some(rule) = schema_alias_rule() {
+        if let Some(hit) = cache()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(name)
+        {
+            return hit.clone();
+        }
+        let names = rule.resolve(name);
+        let mut cache = cache()
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // The cap only bounds a fleet of databases that come and go.
+        if cache.len() >= CACHE_CAP {
+            cache.clear();
+        }
+        cache.insert(name.to_owned(), names.clone());
+        return names;
     }
-    let names = names_for(name);
-    let mut cache = cache()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Keyed by name, so a new URL is a new entry and none goes stale;
-    // the cap only bounds a fleet of databases that come and go.
-    if cache.len() >= CACHE_CAP {
-        cache.clear();
-    }
-    cache.insert(name.to_owned(), names.clone());
-    names
+    let _ = name;
+    SchemaNames::logical()
 }
 
 // ---------------------------------------------------------------- render context
@@ -1077,6 +1225,169 @@ mod tests {
         ));
         let logical = warehouse(NoTenant::Logical).resolve("registry");
         assert_eq!(logical.physical("warehouse").unwrap(), "warehouse");
+    }
+
+    #[test]
+    fn the_pattern_matches_the_whole_name_only() {
+        let r = SchemaAliasRule::new(
+            r"(?P<prefix>deep_[0-9a-f]{12})_web",
+            NoTenant::Error,
+            [("warehouse", "{prefix}_dw")],
+        )
+        .unwrap();
+        assert_eq!(
+            r.resolve("deep_0123456789ab_web")
+                .physical("warehouse")
+                .unwrap(),
+            "deep_0123456789ab_dw"
+        );
+        for partial in [
+            "xdeep_0123456789ab_web",
+            "deep_0123456789ab_web_old",
+            "deep_0123456789ab_web\n",
+        ] {
+            assert!(!r.matches(partial), "{partial:?}");
+            assert!(
+                matches!(
+                    r.resolve(partial).physical("warehouse"),
+                    Err(SchemaAliasError::NoMatch { pattern, .. })
+                        if pattern == r"(?P<prefix>deep_[0-9a-f]{12})_web"
+                ),
+                "{partial:?}"
+            );
+        }
+        // An alternation is anchored as a whole, not only its first branch.
+        let alt =
+            SchemaAliasRule::new(r"a_(?P<p>x)|b_(?P<q>y)", NoTenant::Error, [("w", "w")]).unwrap();
+        assert!(!alt.matches("a_xb_y"));
+        assert!(alt.matches("b_y"));
+    }
+
+    #[test]
+    fn a_template_must_use_every_capture() {
+        let e = SchemaAliasRule::new(
+            r"t_(?P<region>[a-z]+)_(?P<id>[0-9]+)",
+            NoTenant::Error,
+            [("warehouse", "{region}_dw")],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&e, SchemaAliasError::UnusedCapture { logical, capture }
+                if logical == "warehouse" && capture == "id"),
+            "{e:?}"
+        );
+        let both = SchemaAliasRule::new(
+            r"t_(?P<region>[a-z]+)_(?P<id>[0-9]+)",
+            NoTenant::Error,
+            [("warehouse", "{region}_{id}_dw")],
+        )
+        .unwrap();
+        let (a, b) = (both.resolve("t_eu_1"), both.resolve("t_eu_2"));
+        assert_ne!(
+            a.physical("warehouse").unwrap(),
+            b.physical("warehouse").unwrap()
+        );
+    }
+
+    #[test]
+    fn an_empty_capture_is_refused() {
+        let r = SchemaAliasRule::new(
+            r"(?P<region>[a-z]*)_(?P<id>[0-9]+)_web",
+            NoTenant::Error,
+            [("warehouse", "w{region}{id}")],
+        )
+        .unwrap();
+        assert_eq!(r.resolve("eu_1_web").physical("warehouse").unwrap(), "weu1");
+        let empty = r.resolve("_1_web");
+        assert!(
+            matches!(empty.physical("warehouse"),
+                Err(SchemaAliasError::EmptyCapture { tenant, capture })
+                    if tenant == "_1_web" && capture == "region"),
+            "{empty:?}"
+        );
+        // An optional group that did not take part is empty too.
+        let optional = SchemaAliasRule::new(
+            r"t(?P<a>x)?_(?P<b>[0-9]+)",
+            NoTenant::Error,
+            [("warehouse", "w{a}_{b}")],
+        )
+        .unwrap();
+        assert!(matches!(
+            optional.resolve("t_7").physical("warehouse"),
+            Err(SchemaAliasError::EmptyCapture { capture, .. }) if capture == "a"
+        ));
+    }
+
+    #[test]
+    fn a_name_the_pattern_matches_is_refused_as_key_or_shared_name() {
+        let key = SchemaAliasRule::new(
+            r"(?P<p>[a-z]+)_web",
+            NoTenant::Logical,
+            [("main_web", "{p}_dw")],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&key, SchemaAliasError::Collision { name, .. } if name == "main_web"),
+            "{key:?}"
+        );
+        // With "error" a logical name is never used as a database name.
+        SchemaAliasRule::new(
+            r"(?P<p>[a-z]+)_web",
+            NoTenant::Error,
+            [("main_web", "{p}_dw")],
+        )
+        .unwrap();
+        let shared = SchemaAliasRule::new(
+            r"(?P<p>[a-z]+)_web",
+            NoTenant::Error,
+            [("lookup", "acme_web")],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&shared, SchemaAliasError::Collision { name, .. } if name == "acme_web"),
+            "{shared:?}"
+        );
+    }
+
+    /// Held by every test that installs the process-wide rule.
+    static RULE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn a_second_install_is_refused() {
+        let _rule = RULE_LOCK.blocking_lock();
+        uninstall_for_tests();
+        install_schema_aliases(warehouse(NoTenant::Error)).unwrap();
+        let again = install_schema_aliases(warehouse(NoTenant::Logical)).unwrap_err();
+        assert_eq!(again, SchemaAliasError::AlreadyInstalled);
+        assert!(
+            schema_alias_rule().is_some_and(|r| r.no_tenant == NoTenant::Error),
+            "the first rule stays"
+        );
+        uninstall_for_tests();
+    }
+
+    #[test]
+    fn one_table_takes_one_schema() {
+        use crate::core::ModelSchema;
+        let model = |name, table, schema| {
+            let mut s = ModelSchema::new(name, table);
+            s.table_schema = schema;
+            s
+        };
+        let facts = model("Fact", "facts", Some("warehouse"));
+        let same = model("FactView", "facts", Some("warehouse"));
+        let notes = model("Note", "notes", None);
+        one_schema_per_table([&facts, &same, &notes]).unwrap();
+        for other in [
+            model("FactLocal", "facts", None),
+            model("FactDw", "facts", Some("dw")),
+        ] {
+            let e = one_schema_per_table([&facts, &notes, &other]).unwrap_err();
+            assert!(
+                matches!(&e, SchemaAliasError::TwoSchemas { table, .. } if table == "facts"),
+                "{e:?}"
+            );
+        }
     }
 
     #[test]

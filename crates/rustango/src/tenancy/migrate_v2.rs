@@ -525,6 +525,10 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
     registry_url: &str,
     fo: &FleetOptions,
 ) -> Result<FleetReport, TenancyError> {
+    // Fleet boot does not pass the verb router's refusal.
+    crate::migrate::v2::cli::refuse_aliased(
+        &crate::migrate::snapshot::SchemaSnapshot::from_registry(),
+    )?;
     let registry = pools.registry_pool();
     let lock = run::LockWait::new(fo.stop.as_deref());
     let stopped = || {

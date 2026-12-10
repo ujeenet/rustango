@@ -233,6 +233,10 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
             check.await?;
         }
     }
+    // Every database verb, so no run places an aliased table in the own database.
+    if !pool_free(args) {
+        refuse_aliased(&crate::migrate::snapshot::SchemaSnapshot::from_registry())?;
+    }
     // A typo is refused, never ignored; the fleet parses its own verbs.
     if let Some(spec) = flags_of(verb, route, rest) {
         crate::cli_args::parse(rest, spec)?;
@@ -1090,7 +1094,7 @@ mod tests;
 
 /// Engine v2 does not place tables in another database: a managed model
 /// with `schema = "…"` needs engine v1.
-fn refuse_aliased(models: &crate::migrate::SchemaSnapshot) -> Result<(), MigrateError> {
+pub(crate) fn refuse_aliased(models: &crate::migrate::SchemaSnapshot) -> Result<(), MigrateError> {
     let aliased: Vec<&str> = models
         .tables
         .iter()

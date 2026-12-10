@@ -260,7 +260,7 @@ async fn tenant_databases<DB: TenantDb>(pools: &TenantPools<DB>, org: &Org) -> V
     let Ok(Some(own)) = super::siblings::tenant_name(pools, org).await else {
         return Vec::new();
     };
-    let names = crate::sql::schema_alias::names_for(&own);
+    let names = crate::sql::schema_alias::names_cached(&own);
     let mut out = vec![own.clone()];
     out.extend(names.siblings().into_iter().map(str::to_owned));
     out

@@ -419,6 +419,7 @@ pub struct TenancySettings {
 /// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
 /// mode: schema) name is matched against `pattern`, and every logical
 /// `schema = "…"` name is rendered from `map` with its named captures.
+/// Installed once per process; do not change it after tenants exist.
 ///
 /// ```toml
 /// [tenancy.schema_aliases]
@@ -435,8 +436,9 @@ pub struct SchemaAliasSettings {
     pub pattern: String,
     /// What aliased queries get with no tenant: `"error"` (the default;
     /// they fail) or `"logical"` (the logical names).
-    pub no_tenant: crate::sql::schema_alias::NoTenant,
-    /// Logical name to template; `{capture}` is replaced.
+    pub no_tenant: super::NoTenant,
+    /// Logical name to template; `{capture}` is replaced. A template with
+    /// captures uses every one; one with none is a name all tenants share.
     pub map: std::collections::BTreeMap<String, String>,
 }
 
@@ -465,7 +467,7 @@ impl SchemaAliasSettings {
 
 with_setters!(SchemaAliasSettings {
     with_pattern => pattern: String,
-    with_no_tenant => no_tenant: crate::sql::schema_alias::NoTenant,
+    with_no_tenant => no_tenant: super::NoTenant,
     with_map => map: std::collections::BTreeMap<String, String>,
 });
 
