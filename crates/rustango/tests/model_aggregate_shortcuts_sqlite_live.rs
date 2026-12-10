@@ -64,10 +64,22 @@ async fn aggregate_quartet_on_seeded_table() {
 #[tokio::test]
 async fn aggregate_returns_none_on_empty_table() {
     let pool = make_pool().await;
-    assert_eq!(Post::objects().sum::<i64>("views", &pool).await.unwrap(), None);
-    assert_eq!(Post::objects().min::<i64>("views", &pool).await.unwrap(), None);
-    assert_eq!(Post::objects().max::<i64>("views", &pool).await.unwrap(), None);
-    assert_eq!(Post::objects().avg::<f64>("views", &pool).await.unwrap(), None);
+    assert_eq!(
+        Post::objects().sum::<i64>("views", &pool).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        Post::objects().min::<i64>("views", &pool).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        Post::objects().max::<i64>("views", &pool).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        Post::objects().avg::<f64>("views", &pool).await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]

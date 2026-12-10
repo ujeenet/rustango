@@ -4,7 +4,6 @@
 //! delete answers a browser with a page.
 
 #![cfg(all(
-use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin"
 ))]
@@ -13,7 +12,8 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::core::{Filter, Op, SqlValue};
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::prelude::*;
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 

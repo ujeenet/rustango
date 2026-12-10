@@ -5,14 +5,12 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::prelude::*;
 use rustango::core::aggregates::count_all;
 use rustango::core::funcs::{lower, replace};
-use rustango::core::{Column as _, Filter, Model as _, Op, QueryError, SqlValue, WhereExpr, F};
+use rustango::core::{Filter, Op, QueryError, SqlValue, WhereExpr, F};
+use rustango::prelude::*;
 use rustango::query::Q;
-use rustango::sql::{
-    CounterPool as _, ExecError, ExistsPool as _, FetcherPool as _, ForeignKey, Pool, SqlError,
-};
+use rustango::sql::{ExecError, ForeignKey, Pool, SqlError};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]

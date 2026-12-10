@@ -6,6 +6,7 @@
 //! / `whereMinute` parity.
 
 use chrono::{TimeZone, Utc};
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 
@@ -58,7 +59,11 @@ async fn seed(pool: &Pool) {
 async fn where_year_pool_filters_by_year() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Event::objects().filter("at__year", rustango::core::SqlValue::I64(2024)).fetch(&pool).await.unwrap();
+    let rows = Event::objects()
+        .filter("at__year", rustango::core::SqlValue::I64(2024))
+        .fetch(&pool)
+        .await
+        .unwrap();
     let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
     assert_eq!(labels.len(), 2);
     assert!(labels.contains(&"a"));
@@ -69,7 +74,11 @@ async fn where_year_pool_filters_by_year() {
 async fn where_month_pool_filters_by_month() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Event::objects().filter("at__month", rustango::core::SqlValue::I64(1)).fetch(&pool).await.unwrap();
+    let rows = Event::objects()
+        .filter("at__month", rustango::core::SqlValue::I64(1))
+        .fetch(&pool)
+        .await
+        .unwrap();
     let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
     // a (Jan 2024) + c (Jan 2025) — both January.
     assert_eq!(labels.len(), 2);
@@ -81,7 +90,11 @@ async fn where_month_pool_filters_by_month() {
 async fn where_day_pool_filters_by_day() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Event::objects().filter("at__day", rustango::core::SqlValue::I64(15)).fetch(&pool).await.unwrap();
+    let rows = Event::objects()
+        .filter("at__day", rustango::core::SqlValue::I64(15))
+        .fetch(&pool)
+        .await
+        .unwrap();
     let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
     assert_eq!(labels.len(), 2);
     assert!(labels.contains(&"a"));
@@ -92,7 +105,11 @@ async fn where_day_pool_filters_by_day() {
 async fn where_hour_pool_filters_by_hour() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Event::objects().filter("at__hour", rustango::core::SqlValue::I64(10)).fetch(&pool).await.unwrap();
+    let rows = Event::objects()
+        .filter("at__hour", rustango::core::SqlValue::I64(10))
+        .fetch(&pool)
+        .await
+        .unwrap();
     let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
     assert_eq!(labels.len(), 1);
     assert_eq!(labels[0], "b");
@@ -102,7 +119,11 @@ async fn where_hour_pool_filters_by_hour() {
 async fn where_minute_pool_filters_by_minute() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Event::objects().filter("at__minute", rustango::core::SqlValue::I64(30)).fetch(&pool).await.unwrap();
+    let rows = Event::objects()
+        .filter("at__minute", rustango::core::SqlValue::I64(30))
+        .fetch(&pool)
+        .await
+        .unwrap();
     let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
     assert_eq!(labels.len(), 2);
     assert!(labels.contains(&"a"));

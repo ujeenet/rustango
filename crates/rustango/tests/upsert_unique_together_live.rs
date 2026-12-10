@@ -14,7 +14,6 @@
 #![cfg(feature = "tenancy")]
 
 use rustango::prelude::*;
-use rustango::core::Column as _;
 use rustango::sql::sqlx;
 use rustango::sql::Auto;
 

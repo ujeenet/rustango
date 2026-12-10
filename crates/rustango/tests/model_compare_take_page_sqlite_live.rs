@@ -52,7 +52,11 @@ async fn seed(pool: &Pool) {
 async fn where_gt_pool_filters_strict_greater() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let r = Post::objects().filter("views__gt", 30_i64).fetch(&pool).await.unwrap();
+    let r = Post::objects()
+        .filter("views__gt", 30_i64)
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(r.len(), 2);
 }
 
@@ -60,7 +64,11 @@ async fn where_gt_pool_filters_strict_greater() {
 async fn where_gte_pool_filters_inclusive() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let r = Post::objects().filter("views__gte", 30_i64).fetch(&pool).await.unwrap();
+    let r = Post::objects()
+        .filter("views__gte", 30_i64)
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(r.len(), 3);
 }
 
@@ -68,7 +76,11 @@ async fn where_gte_pool_filters_inclusive() {
 async fn where_lt_pool_filters_strict_less() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let r = Post::objects().filter("views__lt", 30_i64).fetch(&pool).await.unwrap();
+    let r = Post::objects()
+        .filter("views__lt", 30_i64)
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(r.len(), 2);
 }
 
@@ -76,7 +88,11 @@ async fn where_lt_pool_filters_strict_less() {
 async fn where_lte_pool_filters_inclusive() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let r = Post::objects().filter("views__lte", 30_i64).fetch(&pool).await.unwrap();
+    let r = Post::objects()
+        .filter("views__lte", 30_i64)
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(r.len(), 3);
 }
 
@@ -84,7 +100,11 @@ async fn where_lte_pool_filters_inclusive() {
 async fn where_ne_pool_excludes_value() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let r = Post::objects().filter("views__ne", 30_i64).fetch(&pool).await.unwrap();
+    let r = Post::objects()
+        .filter("views__ne", 30_i64)
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(r.len(), 4);
 }
 

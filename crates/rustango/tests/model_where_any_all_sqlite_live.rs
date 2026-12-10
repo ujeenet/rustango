@@ -2,9 +2,10 @@
 //! Live SQLite tests for OR / AND of one value over several columns, the
 //! `Q` replacement of the removed model-level `where_any` / `where_all`.
 
-use rustango::sql::{sqlx, Auto, Pool};
 use rustango::core::WhereExpr;
+use rustango::prelude::*;
 use rustango::query::Q;
+use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

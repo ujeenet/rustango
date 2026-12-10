@@ -2,10 +2,10 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::prelude::*;
-use rustango::core::{Column as _, Model as _, SelectQuery};
+use rustango::core::SelectQuery;
 use rustango::orm::audit::{self, AuditLog};
-use rustango::sql::{select_rows_as_json, Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::prelude::*;
+use rustango::sql::{select_rows_as_json, Auto, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 use uuid::Uuid;
 

@@ -5,12 +5,12 @@
 //! its enqueuer's audit source and timezone.
 
 #![cfg(all(
-use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "jobs-postgres",
     feature = "testkit"
 ))]
 
+use rustango::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};

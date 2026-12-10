@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::core::{Filter, Model as _, Op, SqlValue};
-use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::core::{Filter, Op, SqlValue};
+use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::{tri_dialect_test, Model};
 use serde_json::Value;

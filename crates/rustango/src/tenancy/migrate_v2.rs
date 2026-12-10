@@ -86,13 +86,15 @@ impl Target {
     /// migrates: the Postgres role, or on MySQL the `user@'%'` account a
     /// server create makes (an account of another host is never granted).
     fn sibling_grant(&self) -> Option<super::siblings::SiblingGrant> {
-        self.role.as_ref().map(|role| super::siblings::SiblingGrant {
-            to: crate::sql::ServerAccount {
-                user: role.clone(),
-                host: None,
-            },
-            rights: crate::sql::server::SiblingRights::Rows,
-        })
+        self.role
+            .as_ref()
+            .map(|role| super::siblings::SiblingGrant {
+                to: crate::sql::ServerAccount {
+                    user: role.clone(),
+                    host: None,
+                },
+                rights: crate::sql::server::SiblingRights::Rows,
+            })
     }
 }
 

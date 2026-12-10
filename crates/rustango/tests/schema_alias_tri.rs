@@ -9,7 +9,6 @@
 //! `MYSQL_TEST_URL`; both logins must create databases.
 
 #![cfg(all(feature = "tenancy", feature = "testkit"))]
-use rustango::prelude::*;
 // The helpers serve both live arms; a build with one backend uses part of them.
 #![cfg_attr(
     not(all(feature = "postgres", feature = "mysql", feature = "sqlite")),
@@ -17,9 +16,8 @@ use rustango::prelude::*;
 )]
 
 use rustango::core::tenant::Org;
-use rustango::sql::{
-    raw_execute_pool, raw_query_pool, tenant_schema, Auto, CurrentTask, FetcherPool as _, Pool,
-};
+use rustango::prelude::*;
+use rustango::sql::{raw_execute_pool, raw_query_pool, tenant_schema, Auto, CurrentTask, Pool};
 use rustango::tenancy::{NoTenant, SchemaAliasRule, TenantDb, TenantPools, TenantPoolsConfig};
 use rustango::Model;
 

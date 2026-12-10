@@ -4,9 +4,9 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{DateTime, Utc};
-use rustango::core::{Column as _, Model as _};
 use rustango::orm::audit::{self, AuditEntry, AuditLog};
-use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
+use rustango::prelude::*;
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -638,9 +638,9 @@ async fn source_of_title(pool: &Pool, title: &str) -> Option<String> {
 
 #[cfg(feature = "jobs")]
 mod ctx_jobs {
-    use rustango::prelude::*;
     use super::*;
     use rustango::jobs::{Job, JobError};
+    use rustango::prelude::*;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 

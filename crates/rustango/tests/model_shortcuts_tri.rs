@@ -50,13 +50,12 @@ impl Note {
 #[rustango(
     table = "shortcuts_audited",
     app = "shortcuts",
-    unique_together = "code",
     audit(track = "code, qty")
 )]
 pub struct Audited {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(max_length = 16)]
+    #[rustango(max_length = 16, unique)]
     pub code: String,
     pub qty: i64,
 }
@@ -158,7 +157,7 @@ async fn user_find_leaves_find_or_fail_alone(pool: &Pool) {
 }
 
 /// `bulk_insert`, `bulk_upsert` and `upsert` on an audited model still write
-/// their audit rows through the trait (MySQL refuses the bulk ones).
+/// their audit rows through the trait; MySQL, with no RETURNING, refuses them.
 async fn audited_bulk_writes_audit_through_the_trait(pool: &Pool) {
     let mysql = pool.dialect().kind() == DialectKind::Mysql;
     let mut rows = vec![
@@ -198,8 +197,16 @@ async fn audited_bulk_writes_audit_through_the_trait(pool: &Pool) {
         code: "c".into(),
         qty: 3,
     };
-    one.upsert(pool).await.expect("upsert");
-    assert_eq!(audit_rows(pool, "create").await, before + 1);
+    let res = one.upsert(pool).await;
+    if mysql {
+        assert!(
+            matches!(res, Err(rustango::sql::ExecError::AuditUnsupported { .. })),
+            "{res:?}"
+        );
+    } else {
+        res.expect("upsert");
+        assert_eq!(audit_rows(pool, "create").await, before + 1);
+    }
 }
 
 tri_dialect_test! {

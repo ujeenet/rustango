@@ -2,12 +2,12 @@
 //! source and password change, the account CLI verbs and `audit-cleanup`.
 
 #![cfg(all(
-use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin",
     feature = "testkit"
 ))]
 
+use rustango::prelude::*;
 use std::path::Path;
 
 use axum::body::Body;
@@ -16,7 +16,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use rustango::admin::AdminUser;
 use rustango::orm::audit::AuditLog;
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 

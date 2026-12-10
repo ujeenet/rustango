@@ -10,13 +10,11 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::core::{BulkInsertQuery, FieldSchema, FieldType, ModelSchema, Op, SqlValue};
 use rustango::prelude::*;
-use rustango::core::{
-    BulkInsertQuery, FieldSchema, FieldType, Model as _, ModelSchema, Op, SqlValue,
-};
 use rustango::sql::{
-    bulk_insert_pool, fetch_with_prefetch, fetch_with_prefetch_filtered, Auto, CounterPool as _,
-    ExecError, FetcherPool as _, ForeignKey, Pool,
+    bulk_insert_pool, fetch_with_prefetch, fetch_with_prefetch_filtered, Auto, ExecError,
+    ForeignKey, Pool,
 };
 use rustango::{tri_dialect_test, Model};
 
@@ -1388,10 +1386,11 @@ async fn prefetch_soft_past_the_bind_cap(pool: &Pool) {
         .expect("child");
     }
     let keys: Vec<i64> = (0..70_000).collect();
-    let grouped =
-        rustango::orm::contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| *c.row.key())
-            .await
-            .expect("prefetch_soft batches its IN list");
+    let grouped = rustango::orm::contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| {
+        *c.row.key()
+    })
+    .await
+    .expect("prefetch_soft batches its IN list");
     assert_eq!(grouped.get(&9).map(Vec::len), Some(1));
     assert_eq!(grouped.get(&69_999).map(Vec::len), Some(1));
 }

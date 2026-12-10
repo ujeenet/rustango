@@ -19,8 +19,7 @@
 #![cfg(feature = "mysql")]
 
 use rustango::prelude::*;
-use rustango::core::{Column as _, Model as _};
-use rustango::sql::{sqlx, Auto, ExecError, FetcherPool as _, ForeignKey, Pool};
+use rustango::sql::{sqlx, Auto, ExecError, ForeignKey, Pool};
 use rustango::Model;
 
 /// The second database. Created by the suite, never dropped: the tables

@@ -5,10 +5,10 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::prelude::*;
 use chrono::{NaiveDate, TimeZone as _, Utc};
-use rustango::core::{joins::aliased, Column as _, Join, Model as _, Op, QueryError, WhereExpr};
-use rustango::sql::{ExecError, FetcherPool as _, ForeignKey, Pool};
+use rustango::core::{joins::aliased, Join, Op, QueryError, WhereExpr};
+use rustango::prelude::*;
+use rustango::sql::{ExecError, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]

@@ -244,7 +244,10 @@ pub trait ModelShortcuts: __Sealed + Model + DecodeModel + Sync + Sized + 'stati
     ///
     /// # Errors
     /// As [`FetcherPool::fetch`](crate::sql::FetcherPool::fetch).
-    fn oldest(field: &str, pool: &Pool) -> impl Future<Output = Result<Vec<Self>, ExecError>> + Send {
+    fn oldest(
+        field: &str,
+        pool: &Pool,
+    ) -> impl Future<Output = Result<Vec<Self>, ExecError>> + Send {
         QuerySet::<Self>::default()
             .order_by(&[(field, false)])
             .fetch(pool)
@@ -254,7 +257,10 @@ pub trait ModelShortcuts: __Sealed + Model + DecodeModel + Sync + Sized + 'stati
     ///
     /// # Errors
     /// As [`FetcherPool::fetch`](crate::sql::FetcherPool::fetch).
-    fn newest(field: &str, pool: &Pool) -> impl Future<Output = Result<Vec<Self>, ExecError>> + Send {
+    fn newest(
+        field: &str,
+        pool: &Pool,
+    ) -> impl Future<Output = Result<Vec<Self>, ExecError>> + Send {
         QuerySet::<Self>::default()
             .order_by(&[(field, true)])
             .fetch(pool)
@@ -264,7 +270,10 @@ pub trait ModelShortcuts: __Sealed + Model + DecodeModel + Sync + Sized + 'stati
     ///
     /// # Errors
     /// As `QuerySet::latest`.
-    fn latest(field: &str, pool: &Pool) -> impl Future<Output = Result<Option<Self>, ExecError>> + Send {
+    fn latest(
+        field: &str,
+        pool: &Pool,
+    ) -> impl Future<Output = Result<Option<Self>, ExecError>> + Send {
         QuerySet::<Self>::default().latest(field, pool)
     }
 
@@ -330,7 +339,9 @@ pub trait ModelShortcuts: __Sealed + Model + DecodeModel + Sync + Sized + 'stati
         col: &'static str,
         pool: &Pool,
     ) -> impl Future<Output = Result<Vec<U>, ExecError>> + Send {
-        QuerySet::<Self>::default().values_list_flat(col).fetch::<U>(pool)
+        QuerySet::<Self>::default()
+            .values_list_flat(col)
+            .fetch::<U>(pool)
     }
 
     /// The model's SQL table name.
@@ -353,8 +364,10 @@ pub trait ModelShortcuts: __Sealed + Model + DecodeModel + Sync + Sized + 'stati
     ///
     /// # Errors
     /// [`ExecError`] for validation, mixed `Auto` rows, SQL or driver failures.
-    fn bulk_insert(rows: &mut [Self], pool: &Pool)
-        -> impl Future<Output = Result<(), ExecError>> + Send;
+    fn bulk_insert(
+        rows: &mut [Self],
+        pool: &Pool,
+    ) -> impl Future<Output = Result<(), ExecError>> + Send;
 
     /// [`Self::bulk_insert`] on any [`SqlExecutor`]. An audited model
     /// refuses it: use [`Self::bulk_insert`].
@@ -424,7 +437,10 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
         pool: &Pool,
     ) -> impl Future<Output = Result<Option<Self>, ExecError>> + Send {
         // `where_key` fits an integer to the key's width.
-        let rows = QuerySet::<Self>::default().where_key(pk).limit(1).fetch(pool);
+        let rows = QuerySet::<Self>::default()
+            .where_key(pk)
+            .limit(1)
+            .fetch(pool);
         async move { Ok(rows.await?.into_iter().next()) }
     }
 
@@ -674,7 +690,11 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
     ///
     /// # Errors
     /// As [`Self::chunk`].
-    fn each<F, Fut>(batch: i64, pool: &Pool, mut cb: F) -> impl Future<Output = Result<(), ExecError>>
+    fn each<F, Fut>(
+        batch: i64,
+        pool: &Pool,
+        mut cb: F,
+    ) -> impl Future<Output = Result<(), ExecError>>
     where
         F: FnMut(Self) -> Fut,
         Fut: Future<Output = Result<(), ExecError>>,
@@ -736,7 +756,10 @@ pub trait PkShortcuts: ModelShortcuts + HasPkValue {
     /// # Errors
     /// As [`Self::fresh`]; a not-found error ([`ExecError::is_not_found`])
     /// when the row is gone.
-    fn refresh_from_db(&mut self, pool: &Pool) -> impl Future<Output = Result<(), ExecError>> + Send {
+    fn refresh_from_db(
+        &mut self,
+        pool: &Pool,
+    ) -> impl Future<Output = Result<(), ExecError>> + Send {
         async move {
             *self = <Self as PkShortcuts>::fresh(self, pool)
                 .await?

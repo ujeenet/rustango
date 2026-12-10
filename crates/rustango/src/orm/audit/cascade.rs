@@ -606,9 +606,9 @@ async fn column_values(
 
 #[cfg(all(test, feature = "tenancy"))]
 mod tx_source_tests {
-    use crate::orm::shortcuts::PkShortcuts as _;
     use crate::core::Model as _;
     use crate::orm::audit::{fetch_for_entity, with_tenant_source, writing_to_tenant, AuditSource};
+    use crate::orm::shortcuts::PkShortcuts as _;
     #[cfg(feature = "postgres")]
     use crate::sql::CounterPool as _;
     use crate::sql::Pool;

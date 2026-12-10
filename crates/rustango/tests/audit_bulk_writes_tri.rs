@@ -6,7 +6,8 @@
 
 use rustango::core::{BulkInsertQuery, SqlValue};
 use rustango::orm::audit::{self, AuditLog};
-use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::prelude::*;
+use rustango::sql::{Auto, ExecError, Pool};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -412,7 +413,7 @@ async fn bulk_insert_and_upsert_audit_on_postgres(pool: &Pool) {
     #[cfg(feature = "postgres")]
     #[allow(irrefutable_let_patterns)]
     if let Pool::Postgres(pg) = pool {
-        let tags = [
+        let mut tags = [
             Tag {
                 slug: "p".into(),
                 label: "one".into(),
@@ -422,7 +423,7 @@ async fn bulk_insert_and_upsert_audit_on_postgres(pool: &Pool) {
                 label: "two".into(),
             },
         ];
-        Tag::bulk_insert(&tags, &pg.clone().into())
+        Tag::bulk_insert(&mut tags, &pg.clone().into())
             .await
             .expect("bulk insert");
         assert_eq!(ops(pool, TAG, "create").await, 2);
@@ -540,13 +541,13 @@ async fn large_bulk_insert_audits_on_postgres(pool: &Pool) {
     #[cfg(feature = "postgres")]
     #[allow(irrefutable_let_patterns)]
     if let Pool::Postgres(pg) = pool {
-        let tags: Vec<Tag> = (0..OVER_BIND_CAP)
+        let mut tags: Vec<Tag> = (0..OVER_BIND_CAP)
             .map(|i| Tag {
                 slug: format!("s{i}"),
                 label: format!("l{i}"),
             })
             .collect();
-        Tag::bulk_insert(&tags, &pg.clone().into())
+        Tag::bulk_insert(&mut tags, &pg.clone().into())
             .await
             .expect("bulk insert");
         assert_eq!(ops(pool, TAG, "create").await, OVER_BIND_CAP as i64);
@@ -584,8 +585,8 @@ tri_dialect_test! {
 /// Child rows an `ON DELETE CASCADE` removes get a `delete` audit row,
 /// through non-audited tables and self-references, each row once.
 mod cascade {
-    use rustango::prelude::*;
     use super::*;
+    use rustango::prelude::*;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(table = "audit_casc_shelf", app = "audit1747")]

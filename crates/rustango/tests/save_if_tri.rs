@@ -3,10 +3,10 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::prelude::*;
 use chrono::{DateTime, Utc};
 use rustango::orm::audit::AuditLog;
-use rustango::sql::{Auto, CounterPool as _, ExecError, FetcherPool as _, Pool, SaveIf};
+use rustango::prelude::*;
+use rustango::sql::{Auto, ExecError, Pool, SaveIf};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]

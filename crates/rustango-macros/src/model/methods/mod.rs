@@ -261,8 +261,14 @@ fn emit_pk_methods(cx: &ModelCtx, parts: &mut Parts) {
     });
     parts.inherent.extend(pool_save.inherent);
     parts.pk_sc.extend(pool_save.pk_sc);
-    parts.insert_or_ignore.extend(insert::emit_insert_or_ignore(cx));
-    parts.soft_sc.extend(soft_delete::emit_soft_delete_methods(cx, pk_ident, pk_column_lit));
+    parts
+        .insert_or_ignore
+        .extend(insert::emit_insert_or_ignore(cx));
+    parts.soft_sc.extend(soft_delete::emit_soft_delete_methods(
+        cx,
+        pk_ident,
+        pk_column_lit,
+    ));
     let runs = delete::bulk_runs(cx);
     parts.pk_sc.extend(crud::emit_pk_reads(cx, pk_ident, &runs));
     parts.pk_sc.extend(query::emit_bulk_where(cx, &runs));

@@ -10,7 +10,7 @@
 //! distance, and typed decode of the stored embedding back to `Vec<f32>`.
 
 use rustango::prelude::*;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool, Vector};
+use rustango::sql::{sqlx, Auto, Pool, Vector};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

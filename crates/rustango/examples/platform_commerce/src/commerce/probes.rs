@@ -14,8 +14,8 @@ use std::sync::{Mutex, OnceLock};
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
-use rustango::core::Model as _;
-use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::prelude::*;
+use rustango::sql::Pool;
 use serde_json::{json, Value};
 
 use super::models::{Product, Promotion};

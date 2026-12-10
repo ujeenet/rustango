@@ -4,7 +4,6 @@
 //! number of values.
 
 #![cfg(all(
-use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin"
 ))]
@@ -13,7 +12,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::orm::audit::{self, AuditLog, AuditOp, AuditSource, PendingEntry};
-use rustango::sql::{FetcherPool as _, Pool};
+use rustango::prelude::*;
+use rustango::sql::Pool;
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 

@@ -73,9 +73,9 @@
 //!     .await?;
 //! ```
 
-use crate::orm::shortcuts::PkShortcuts as _;
 use crate::core::Model as _;
 use crate::core::{ConflictClause, DeleteQuery, Filter, InsertQuery, Op, SqlValue, WhereExpr};
+use crate::orm::shortcuts::PkShortcuts as _;
 use crate::sql::sqlx;
 use crate::sql::Auto;
 use crate::Model;

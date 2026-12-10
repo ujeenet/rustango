@@ -2,7 +2,6 @@
 //! cell removes that override only (#2091).
 
 #![cfg(all(
-use rustango::prelude::*;
     any(feature = "postgres", feature = "mysql", feature = "sqlite"),
     feature = "admin",
     feature = "testkit"
@@ -10,6 +9,7 @@ use rustango::prelude::*;
 
 use rustango::i18n::admin::{apply_edits, apply_form, editor_rows};
 use rustango::i18n::db::ensure_table;
+use rustango::prelude::*;
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
 

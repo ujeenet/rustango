@@ -383,7 +383,8 @@ async fn a_late_rollback_probe_reads_the_table_where_it_is(b: Backend) {
     t.run(&Options::default()).await.unwrap();
     assert_eq!(t.at("al_near").await, (true, false));
     let near = t.far("al_near").quoted(t.pool.dialect());
-    t.exec(&format!("INSERT INTO {near} (id, m) VALUES (1, NULL)")).await;
+    t.exec(&format!("INSERT INTO {near} (id, m) VALUES (1, NULL)"))
+        .await;
     let back = downgrade(&t.pool, &dir, 2, &Options::default())
         .await
         .unwrap();
@@ -393,7 +394,10 @@ async fn a_late_rollback_probe_reads_the_table_where_it_is(b: Backend) {
         .await
         .unwrap()
         .unwrap();
-    assert!(live.columns.iter().any(|c| c.name == "m" && !c.nullable), "{live:?}");
+    assert!(
+        live.columns.iter().any(|c| c.name == "m" && !c.nullable),
+        "{live:?}"
+    );
     t.close().await;
 }
 
@@ -423,10 +427,12 @@ async fn a_move_of_a_table_with_triggers_is_refused_mysql() {
     t.run(&Options::default()).await.unwrap();
     // Not in the prepared protocol: a plain query.
     let my = t.pool.as_mysql().expect("a MySQL tenant");
-    sqlx::raw_sql("CREATE TRIGGER al_near_tg BEFORE INSERT ON al_near FOR EACH ROW SET NEW.id = NEW.id")
-        .execute(my)
-        .await
-        .unwrap();
+    sqlx::raw_sql(
+        "CREATE TRIGGER al_near_tg BEFORE INSERT ON al_near FOR EACH ROW SET NEW.id = NEW.id",
+    )
+    .execute(my)
+    .await
+    .unwrap();
     put(
         &dir,
         "0002_away",
@@ -447,14 +453,16 @@ async fn a_move_of_a_table_with_triggers_is_refused_mysql() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn a_type_named_like_the_table_refuses_the_move_postgres() {
-    let Some(t) = Tenant::new(Backend::Postgres, "a_type_named_like_the_table_refuses").await else {
+    let Some(t) = Tenant::new(Backend::Postgres, "a_type_named_like_the_table_refuses").await
+    else {
         return;
     };
     let dir = t.dir();
     put(&dir, "0001_near", &[], json!([near()]));
     t.run(&Options::default()).await.unwrap();
     let dw = t.pool.dialect().quote_ident(&t.dw);
-    t.exec(&format!("CREATE TYPE {dw}.al_near AS ENUM ('x')")).await;
+    t.exec(&format!("CREATE TYPE {dw}.al_near AS ENUM ('x')"))
+        .await;
     put(
         &dir,
         "0002_away",

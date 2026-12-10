@@ -6,9 +6,8 @@
 //! separate binary, so the inventory registry contains *only* the
 //! models defined here. That makes `apply_all` deterministic.
 
-use rustango::prelude::*;
-use rustango::core::Column as _;
 use rustango::migrate;
+use rustango::prelude::*;
 use rustango::sql::sqlx;
 use rustango::{Auto, Model};
 use tokio::sync::Mutex;
@@ -310,7 +309,7 @@ async fn bulk_insert_non_auto_model_writes_n_rows_one_round_trip() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
     migrate::apply_all(&pool.clone().into()).await.unwrap();
 
-    let rows: Vec<MigUser> = (1..=10_i64)
+    let mut rows: Vec<MigUser> = (1..=10_i64)
         .map(|i| MigUser {
             id: i,
             name: format!("user_{i}"),
@@ -319,7 +318,7 @@ async fn bulk_insert_non_auto_model_writes_n_rows_one_round_trip() {
         })
         .collect();
 
-    MigUser::bulk_insert(&rows, &pool.clone().into())
+    MigUser::bulk_insert(&mut rows, &pool.clone().into())
         .await
         .unwrap();
 
@@ -449,8 +448,8 @@ async fn bulk_insert_empty_slice_is_noop() {
     AutoUser::bulk_insert(&mut empty, &pool.clone().into())
         .await
         .unwrap();
-    let empty_non_auto: Vec<MigUser> = Vec::new();
-    MigUser::bulk_insert(&empty_non_auto, &pool.clone().into())
+    let mut empty_non_auto: Vec<MigUser> = Vec::new();
+    MigUser::bulk_insert(&mut empty_non_auto, &pool.clone().into())
         .await
         .unwrap();
 

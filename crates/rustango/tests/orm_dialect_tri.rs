@@ -5,12 +5,11 @@
 
 use rustango::core::joins::aliased;
 use rustango::core::{
-    AggregateExpr, BulkInsertQuery, ConflictClause, Filter, InsertQuery, Model as _, Op,
-    SearchClause, SqlValue, WhereExpr,
+    AggregateExpr, BulkInsertQuery, ConflictClause, Filter, InsertQuery, Op, SearchClause,
+    SqlValue, WhereExpr,
 };
-use rustango::sql::{
-    Auto, CounterPool as _, FetcherPool as _, InsertReturningPool, Pool, UpdaterPool as _,
-};
+use rustango::prelude::*;
+use rustango::sql::{Auto, InsertReturningPool, Pool};
 use rustango::testkit::matrix::fresh_table;
 use rustango::{tri_dialect_test, Model};
 
@@ -499,7 +498,7 @@ async fn pg_bulk_insert_chunks_past_the_bind_cap() {
         .unwrap();
     assert_eq!(stored.len(), 10_000);
     assert_eq!(stored.last().map(|r| r.a), Some(9_999));
-    let fixed: Vec<WideFixed> = (0..10_000_i64)
+    let mut fixed: Vec<WideFixed> = (0..10_000_i64)
         .map(|n| WideFixed {
             id: n,
             a: n,
@@ -510,7 +509,7 @@ async fn pg_bulk_insert_chunks_past_the_bind_cap() {
             f: n,
         })
         .collect();
-    WideFixed::bulk_insert(&fixed, &pg.clone().into())
+    WideFixed::bulk_insert(&mut fixed, &pg.clone().into())
         .await
         .expect("chunked bulk");
     assert_eq!(WideFixed::objects().count(&pool).await.unwrap(), 10_000);
@@ -565,7 +564,7 @@ async fn pg_bulk_insert_on_chunks_and_stays_atomic() {
         })
         .collect();
     fixed.last_mut().unwrap().id = 0;
-    WideFixed::bulk_insert_on(&fixed, &pool)
+    WideFixed::bulk_insert_on(&mut fixed, &pool)
         .await
         .expect_err("duplicate key in the last chunk");
     assert_eq!(
@@ -718,12 +717,12 @@ fn reported_id(r: InsertReturningPool) -> i64 {
 
 /// #1887: MySQL wrote `id = id`, so a model without an `id` column failed.
 async fn insert_or_ignore_on_a_natural_pk(pool: &Pool) {
-    let first = Code {
+    let mut first = Code {
         code: "a".into(),
         n: 1,
     };
     assert!(first.insert_or_ignore(pool).await.expect("first insert"));
-    let dup = Code {
+    let mut dup = Code {
         code: "a".into(),
         n: 2,
     };
@@ -1714,8 +1713,8 @@ async fn pg_values_decode_a_timestamp_without_zone() {
 /// as its conflict target. `upsert` is PostgreSQL-only.
 #[cfg(feature = "postgres")]
 mod upsert_target_pg {
-    use rustango::prelude::*;
     use super::*;
+    use rustango::prelude::*;
 
     #[derive(Model, Debug, Clone)]
     #[rustango(table = "orm_dialect_tri_tagged")]

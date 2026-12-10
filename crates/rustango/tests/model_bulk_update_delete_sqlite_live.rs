@@ -66,9 +66,17 @@ async fn update_where_pool_updates_matching_rows() {
         .await
         .unwrap();
     assert_eq!(n, 2);
-    let drafts = Post::objects().filter("status", "draft").fetch(&pool).await.unwrap();
+    let drafts = Post::objects()
+        .filter("status", "draft")
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(drafts.len(), 0);
-    let archived = Post::objects().filter("status", "archived").fetch(&pool).await.unwrap();
+    let archived = Post::objects()
+        .filter("status", "archived")
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(archived.len(), 2);
 }
 
@@ -109,6 +117,10 @@ async fn update_all_pool_updates_every_row() {
     seed(&pool).await;
     let n = Post::update_all("status", "frozen", &pool).await.unwrap();
     assert_eq!(n, 4);
-    let frozen = Post::objects().filter("status", "frozen").fetch(&pool).await.unwrap();
+    let frozen = Post::objects()
+        .filter("status", "frozen")
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(frozen.len(), 4);
 }
