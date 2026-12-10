@@ -376,8 +376,7 @@ async fn schema_only_pool(
     .await
 }
 
-/// Schemas the engine owns in the registry database, which no tenant may use.
-pub(crate) const ENGINE_SCHEMAS: &[&str] = &[crate::migrate::v2::render::EXTENSIONS_SCHEMA];
+pub(crate) use crate::migrate::v2::render::ENGINE_SCHEMAS;
 
 /// A stored tenant schema named as one the engine owns is refused (8.2);
 /// provisioning refuses the name up front.

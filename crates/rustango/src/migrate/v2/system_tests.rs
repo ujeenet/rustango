@@ -67,9 +67,131 @@ const SHIPPED_APPS: &[&str] = &[
     "rustango_tenancy_org_registry",
     "rustango_tenancy_permissions",
     "rustango_tenancy_provision_store_registry",
+    "rustango_tenancy_siblings_registry",
     "rustango_tenancy_sso_registry",
     "rustango_tenancy_used_jti_registry",
 ];
+
+/// Checksums deployed ledgers hold for each `0001_initial`: a shipped file
+/// never changes; a model change ships a new file or app.
+const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
+    (
+        "rustango_admin_sso",
+        "1964a19e3e3ca653651c14eeab056ee2b12ec8029caed592805f9209b841643f",
+    ),
+    (
+        "rustango_admin_user",
+        "ca28f716778999bd43bc16554539fcab78c1a5833ea78ca651c27cb9e25f3831",
+    ),
+    (
+        "rustango_audit",
+        "384a670612f8bee9aaafd08f97d833543a29df1094da417ba7dcf56b4bfa98f1",
+    ),
+    (
+        "rustango_contenttypes",
+        "f34bf4dc8a253ca710d3b6816495902397b1ee06ccfd8482a59ef0aeaafd8d16",
+    ),
+    (
+        "rustango_contenttypes_natural_key",
+        "9f088e024fb1e99b9be7e7de7c10945e3109f8d6494533543d7ec31f39743f94",
+    ),
+    (
+        "rustango_media",
+        "09a874bf44599bb5f527ab6b62f39036dca209cb4c152ae0ed4d31785b82cea8",
+    ),
+    (
+        "rustango_media_collection",
+        "24425e8cd3711546a10076df3e99995b642f31d09338a446261fee544044da5c",
+    ),
+    (
+        "rustango_media_tag",
+        "3e71fecc3892174957085773771bf79064617592808c69c48df856a2c0437038",
+    ),
+    (
+        "rustango_sso",
+        "547ec9cf7601c350fa67e41d5e5c40b9391d881bc9eed589ac2aa4596d0721e4",
+    ),
+    (
+        "rustango_sso_link",
+        "ccff9d601fd18630b302b45499fc8bda35ab03fb0662971d1da4b11f4d867306",
+    ),
+    (
+        "rustango_sso_policy_models",
+        "022e6ed208a1ba587ed04a21f5aca3c31b1b504f99df66bebcbbc3433ff52a0f",
+    ),
+    (
+        "rustango_sso_provider",
+        "1db8da9e3f194f12c05d00106de707bf3e30f331d7fe7e0883619d126b8317e0",
+    ),
+    (
+        "rustango_tenancy_agents",
+        "70dad37b4da604d885e66061a4867b9a3adc546962501d9df86a7d73ece1036b",
+    ),
+    (
+        "rustango_tenancy_auth",
+        "07a454a9198c8301ca17d9a89b77e018c765f7d4f50eabfb01877c16850c539f",
+    ),
+    (
+        "rustango_tenancy_auth_backends",
+        "8ede0a54c3377b2a2d07bb4f5a6a424d043b33d3b914cebde2e71e4e206b9c46",
+    ),
+    (
+        "rustango_tenancy_auth_registry",
+        "4c225ff82130ec5451a31876a13a8afd7f2cc7a8b47a479cd494b5da08793467",
+    ),
+    (
+        "rustango_tenancy_db_server_registry",
+        "9ceac04e701bc4ccd9068d699ddee97b3489b4f9726b89ffd66ecda2ef4a4f23",
+    ),
+    (
+        "rustango_tenancy_org_host_registry",
+        "32ed641d6f0cba923c7aef68eea87a115f4a5cbf7a44f6a85dc574f294447177",
+    ),
+    (
+        "rustango_tenancy_org_registry",
+        "b938529d874b4d66bf3925d69b1521ffc2c434d94485510305afe29a3749b9d3",
+    ),
+    (
+        "rustango_tenancy_permissions",
+        "4d93e54cc3be07464d9fe5ee9d41fa9b43893c4606e1392cc121c15d2a0f5852",
+    ),
+    (
+        "rustango_tenancy_provision_store_registry",
+        "ec946c6de93fdcb7aae6628d6473d53d07909bbe5e728d3a16542542afeec1fc",
+    ),
+    (
+        "rustango_tenancy_sso_registry",
+        "9b913ceb13ba27e56439f1ad71b5f226aa6c185a3c55e97318c6f8087c194f79",
+    ),
+    (
+        "rustango_tenancy_used_jti_registry",
+        "1343371b5bc704ff224fa859083957bd7fdd3d02bd9d2bc8f5350ee9d216e69d",
+    ),
+];
+
+#[test]
+fn shipped_system_files_never_change() {
+    let mut drift = Vec::new();
+    for (app, stem, text) in FILES {
+        let path = std::path::Path::new("system")
+            .join(app)
+            .join(format!("{stem}.json"));
+        let sum = super::super::load::load_file(&path, text).unwrap().checksum;
+        let frozen = SHIPPED_CHECKSUMS.iter().find(|(a, _)| a == app);
+        if frozen.is_some_and(|(_, s)| *s != sum) {
+            drift.push(format!("(\"{app}\", \"{sum}\"),"));
+        }
+    }
+    let missing: Vec<&str> = SHIPPED_CHECKSUMS
+        .iter()
+        .map(|(a, _)| *a)
+        .filter(|a| !FILES.iter().any(|(f, _, _)| f == a))
+        .collect();
+    assert!(
+        drift.is_empty() && missing.is_empty(),
+        "changed: {drift:#?}; gone: {missing:?}"
+    );
+}
 
 #[test]
 fn shipped_system_app_ids_never_change() {

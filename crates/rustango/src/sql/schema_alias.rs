@@ -70,6 +70,13 @@ pub enum SchemaAliasError {
     )]
     #[non_exhaustive]
     InvalidName { what: &'static str, name: String },
+    /// A sibling name that is not lowercase `[a-z][a-z0-9_]*`.
+    #[error(
+        "sibling `{name}` must be lowercase letters, digits and `_`, start with a letter and be \
+         at most 63 bytes"
+    )]
+    #[non_exhaustive]
+    BadSiblingName { name: String },
     /// A name the database or the framework keeps for itself.
     #[error("`{name}` is a reserved name")]
     #[non_exhaustive]
@@ -576,6 +583,27 @@ impl SchemaAliasRule {
             NoTenant::Logical => SchemaNames::logical(),
             NoTenant::Error => SchemaNames::refused(Refusal::NoTenant),
         }
+    }
+
+    /// The logical names each tenant gets a name of its own for.
+    pub(crate) fn per_tenant(&self) -> impl Iterator<Item = &str> {
+        self.map
+            .iter()
+            .filter(|(_, e)| matches!(e, Entry::PerTenant(_)))
+            .map(|(l, _)| l.as_str())
+    }
+
+    /// Names that are no one tenant's: every shared name, and with
+    /// `no_tenant = "logical"` every logical name, which the registry uses.
+    pub(crate) fn not_per_tenant(&self) -> impl Iterator<Item = &str> {
+        let logical = (self.no_tenant == NoTenant::Logical).then_some(self.map.keys());
+        self.map
+            .values()
+            .filter_map(|e| match e {
+                Entry::Shared(name) => Some(name.as_str()),
+                Entry::PerTenant(_) => None,
+            })
+            .chain(logical.into_iter().flatten().map(String::as_str))
     }
 
     /// `true` when `name` matches the pattern.
@@ -1561,13 +1589,20 @@ pub(crate) mod test_rule {
 
     /// `^(?P<prefix>deep_[0-9a-f]{12})_web$`, `warehouse = "{prefix}_dw"`.
     pub(crate) async fn warehouse(no_tenant: super::NoTenant) -> Installed {
-        let guard = LOCK.lock().await;
-        let rule = super::SchemaAliasRule::new(
-            r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
-            no_tenant,
-            [("warehouse", "{prefix}_dw")],
+        install(
+            super::SchemaAliasRule::new(
+                r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+                no_tenant,
+                [("warehouse", "{prefix}_dw")],
+            )
+            .expect("rule"),
         )
-        .expect("rule");
+        .await
+    }
+
+    /// Install `rule` while the lock is held.
+    pub(crate) async fn install(rule: super::SchemaAliasRule) -> Installed {
+        let guard = LOCK.lock().await;
         super::uninstall_for_tests();
         super::install_schema_aliases(rule).expect("install");
         Installed(guard)

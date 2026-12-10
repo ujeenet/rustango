@@ -1,0 +1,374 @@
+//! Claims, the taken set, `prepare` and the backfill.
+
+use super::*;
+use crate::sql::schema_alias::{test_rule, NoTenant, SchemaAliasRule};
+use crate::testkit::matrix::{fresh_table, Backend};
+
+/// Each test here rewrites the claims table of its backend's database.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A per-tenant `dw`, a per-tenant `beta_dw`, and the shared `acme_dw`.
+fn rule(no_tenant: NoTenant) -> SchemaAliasRule {
+    SchemaAliasRule::new(
+        r"(?P<p>[a-z]+)_web",
+        no_tenant,
+        [
+            ("dw", "{p}_dw"),
+            ("beta_dw", "{p}_x"),
+            ("lookup", "acme_dw"),
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_taken_set_holds_shared_and_logical_names() {
+    let taken = Taken::of(&rule(NoTenant::Logical), ["public".to_owned()]);
+    for name in ["acme_dw", "dw", "beta_dw", "lookup", "public"] {
+        assert!(
+            matches!(taken.check(name), Err(SchemaAliasError::Collision { .. })),
+            "{name}"
+        );
+    }
+    taken.check("gamma_dw").unwrap();
+    // With "error" a logical name never names a database.
+    let strict = Taken::of(&rule(NoTenant::Error), std::iter::empty());
+    strict.check("dw").unwrap();
+    assert!(strict.check("acme_dw").is_err());
+}
+
+fn sibling(org: &str, place: &str, logical: Option<&str>, physical: &str) -> TenantSibling {
+    TenantSibling {
+        id: crate::sql::Auto::default(),
+        org_slug: org.to_owned(),
+        org_id: None,
+        place: place.to_owned(),
+        logical: logical.map(str::to_owned),
+        physical: physical.to_owned(),
+        created_at: crate::sql::Auto::default(),
+    }
+}
+
+async fn claims(pool: &Pool) -> Vec<(String, Option<String>, String, String)> {
+    let mut out: Vec<_> = TenantSibling::objects()
+        .fetch(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.org_slug, c.logical, c.place, c.physical))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The unique indexes, not a read-then-write check, keep one name with one
+/// tenant per place, and one name per logical name per tenant.
+async fn a_second_org_cannot_claim_a_name(b: Backend) {
+    let _s = SERIAL.lock().await;
+    let Some(pool) = b.pool().await else {
+        return;
+    };
+    fresh_table::<TenantSibling>(&pool).await;
+    sibling("a", "db:3306", None, "acme_web")
+        .insert(&pool)
+        .await
+        .unwrap();
+    sibling("a", "db:3306", Some("dw"), "acme_dw")
+        .insert(&pool)
+        .await
+        .unwrap();
+    let e = sibling("b", "db:3306", Some("dw"), "acme_dw")
+        .insert(&pool)
+        .await
+        .unwrap_err();
+    assert!(e.is_unique_violation(), "{e}");
+    let e = sibling("a", "db:3306", Some("dw"), "acme_dw2")
+        .insert(&pool)
+        .await
+        .unwrap_err();
+    assert!(e.is_unique_violation(), "{e}");
+    // Another server may hold the same name.
+    sibling("b", "db2:3306", Some("dw"), "acme_dw")
+        .insert(&pool)
+        .await
+        .unwrap();
+    // `claim` names the holder and writes none of its rows.
+    let e = claim(
+        &pool,
+        vec![
+            sibling("c", "db:3306", Some("x"), "c_x"),
+            sibling("c", "db:3306", Some("dw"), "acme_dw"),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, with })
+            if name == "acme_dw" && with == "tenant `a`"),
+        "{e:?}"
+    );
+    assert!(claims(&pool).await.iter().all(|c| c.0 != "c"));
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_second_org_cannot_claim_a_name_sqlite() {
+    a_second_org_cannot_claim_a_name(Backend::Sqlite).await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_second_org_cannot_claim_a_name_mysql() {
+    a_second_org_cannot_claim_a_name(Backend::MySql).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_second_org_cannot_claim_a_name_postgres() {
+    a_second_org_cannot_claim_a_name(Backend::Postgres).await;
+}
+
+// ---------------------------------------------------------------- backfill
+
+/// A SQLite registry with orgs and claims; its MySQL tenants are never
+/// reached, as the backfill reads only the registry.
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+async fn sqlite_registry() -> (Pool, TenantPools<sqlx::Sqlite>) {
+    let raw = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let pool: Pool = raw.clone().into();
+    crate::testkit::create_tables_for::<Org>(&pool)
+        .await
+        .unwrap();
+    crate::testkit::create_tables_for::<TenantSibling>(&pool)
+        .await
+        .unwrap();
+    (pool, TenantPools::new(raw))
+}
+
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+fn mysql_url(db: &str) -> String {
+    format!("mysql://u:p@DB.example:3306/{db}")
+}
+
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+async fn add_org(pool: &Pool, slug: &str, url: &str) {
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = slug.into();
+        o.display_name = slug.into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = BackendKind::MySql;
+        o.database_url = Some(url.to_owned());
+        o.schema_name = None;
+        o.host_pattern = None;
+        o.port = None;
+        o.path_prefix = None;
+    });
+    org.insert(pool).await.unwrap();
+}
+
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+#[tokio::test]
+async fn the_backfill_claims_every_tenants_names_once() {
+    let _s = SERIAL.lock().await;
+    let _rule = test_rule::warehouse(NoTenant::Error).await;
+    let (pool, pools) = sqlite_registry().await;
+    add_org(&pool, "a", &mysql_url("deep_aaaaaaaaaaaa_web")).await;
+    add_org(&pool, "b", &mysql_url("deep_bbbbbbbbbbbb_web")).await;
+    // Off the pattern: left to its own run, which refuses it.
+    add_org(&pool, "legacy", &mysql_url("legacy")).await;
+    let taken = Taken::build(&pool).await.unwrap();
+    assert_eq!(backfill(&pools, &taken).await.unwrap(), 4);
+    let at = "db.example:3306".to_owned();
+    let row = |org: &str, logical: Option<&str>, physical: &str| {
+        (
+            org.to_owned(),
+            logical.map(str::to_owned),
+            at.clone(),
+            physical.to_owned(),
+        )
+    };
+    assert_eq!(
+        claims(&pool).await,
+        vec![
+            row("a", None, "deep_aaaaaaaaaaaa_web"),
+            row("a", Some("warehouse"), "deep_aaaaaaaaaaaa_dw"),
+            row("b", None, "deep_bbbbbbbbbbbb_web"),
+            row("b", Some("warehouse"), "deep_bbbbbbbbbbbb_dw"),
+        ]
+    );
+    assert_eq!(backfill(&pools, &taken).await.unwrap(), 0, "claimed once");
+    // Two tenants on one database: the whole pass is refused.
+    add_org(&pool, "twin", &mysql_url("deep_aaaaaaaaaaaa_web")).await;
+    let e = backfill(&pools, &taken).await.unwrap_err();
+    assert!(
+        matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, with })
+            if name == "deep_aaaaaaaaaaaa_web" && with == "tenant `a`"),
+        "{e:?}"
+    );
+    assert_eq!(claims(&pool).await.len(), 4);
+}
+
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+#[tokio::test]
+async fn the_backfill_refuses_a_changed_rule() {
+    let _s = SERIAL.lock().await;
+    let _rule = test_rule::warehouse(NoTenant::Error).await;
+    let (pool, pools) = sqlite_registry().await;
+    add_org(&pool, "a", &mysql_url("deep_aaaaaaaaaaaa_web")).await;
+    sibling(
+        "a",
+        "db.example:3306",
+        Some("warehouse"),
+        "deep_aaaaaaaaaaaa_old",
+    )
+    .insert(&pool)
+    .await
+    .unwrap();
+    let taken = Taken::build(&pool).await.unwrap();
+    let e = backfill(&pools, &taken).await.unwrap_err();
+    assert!(
+        matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::RuleChanged { logical, claimed, now })
+            if logical == "warehouse" && claimed == "deep_aaaaaaaaaaaa_old"
+                && now == "deep_aaaaaaaaaaaa_dw"),
+        "{e:?}"
+    );
+    assert_eq!(claims(&pool).await.len(), 1, "nothing claimed");
+}
+
+/// A tenant rendering a shared name or, under `no_tenant = "logical"`, a
+/// logical name (the registry's database) is refused.
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+#[tokio::test]
+async fn the_backfill_refuses_a_shared_or_logical_name() {
+    let _s = SERIAL.lock().await;
+    let _rule = test_rule::install(rule(NoTenant::Logical)).await;
+    for (slug, db, taken_name) in [
+        ("acme", "acme_web", "acme_dw"),
+        ("beta", "beta_web", "beta_dw"),
+    ] {
+        let (pool, pools) = sqlite_registry().await;
+        add_org(&pool, slug, &mysql_url(db)).await;
+        let taken = Taken::build(&pool).await.unwrap();
+        let e = backfill(&pools, &taken).await.unwrap_err();
+        assert!(
+            matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, .. })
+                if name == taken_name),
+            "{slug}: {e:?}"
+        );
+        assert!(claims(&pool).await.is_empty(), "{slug}");
+    }
+}
+
+// ---------------------------------------------------------------- prepare
+
+/// A database-mode tenant `deep_<hex>_web` on the live server, its sibling
+/// `deep_<hex>_dw` (Postgres: a schema inside it).
+#[cfg(any(feature = "mysql", feature = "postgres"))]
+async fn prepare_claims_before_it_creates(b: Backend) {
+    let _s = SERIAL.lock().await;
+    let Some(admin_url) = b.admin_url("prepare_claims_before_it_creates") else {
+        return;
+    };
+    let Some(registry) = b.pool().await else {
+        return;
+    };
+    fresh_table::<TenantSibling>(&registry).await;
+    let _rule = test_rule::warehouse(NoTenant::Error).await;
+    let hex = format!("{:012x}", u64::from(std::process::id()) * 7919);
+    let (own, dw) = (format!("deep_{hex}_web"), format!("deep_{hex}_dw"));
+    let admin = Pool::connect(&admin_url).await.unwrap();
+    let d = admin.dialect();
+    let mysql = d.kind() == crate::sql::DialectKind::Mysql;
+    let reset = |names: Vec<String>| {
+        let admin = admin.clone();
+        async move {
+            for n in names {
+                let force = if mysql { "" } else { " WITH (FORCE)" };
+                let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(&n));
+                crate::sql::raw_execute_pool(&sql, Vec::new(), &admin)
+                    .await
+                    .unwrap();
+            }
+        }
+    };
+    reset(vec![own.clone(), dw.clone()]).await;
+    let sql = format!("CREATE DATABASE {}", d.quote_ident(&own));
+    crate::sql::raw_execute_pool(&sql, Vec::new(), &admin)
+        .await
+        .unwrap();
+    let (base, _) = admin_url.rsplit_once('/').unwrap();
+    let tenant = Pool::connect(&format!("{base}/{own}")).await.unwrap();
+    crate::sql::tag_tenant_database(&tenant);
+    let org = crate::testkit::org_with(|o| o.slug = "pa".into());
+    let placement = crate::migrate::places::Placement::for_run(&tenant)
+        .await
+        .unwrap();
+    let taken = Taken::build(&registry).await.unwrap();
+    let place = ServerPlace::of_pool(&tenant).unwrap();
+    let sib = SiblingName::new(&dw).unwrap();
+    let exists = || async {
+        let n: Vec<(i64,)> =
+            crate::sql::raw_query_stmt(sib.exists_sql(tenant.dialect()).unwrap(), &tenant)
+                .await
+                .unwrap();
+        n[0].0 > 0
+    };
+
+    // Claimed under another name: refused before anything is made.
+    sibling("pa", place.as_str(), Some("warehouse"), "deep_old_dw")
+        .insert(&registry)
+        .await
+        .unwrap();
+    let e = prepare(&registry, &org, &tenant, &placement, &taken)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::RuleChanged { now, .. }) if *now == dw),
+        "{e:?}"
+    );
+    assert!(!exists().await, "a refused run creates no sibling");
+
+    fresh_table::<TenantSibling>(&registry).await;
+    prepare(&registry, &org, &tenant, &placement, &taken)
+        .await
+        .unwrap();
+    assert!(exists().await);
+    let mut want = vec![(
+        "pa".to_owned(),
+        Some("warehouse".to_owned()),
+        place.as_str().to_owned(),
+        dw.clone(),
+    )];
+    // MySQL siblings share the server's database names with the tenant's own.
+    if mysql {
+        want.insert(
+            0,
+            (
+                "pa".to_owned(),
+                None,
+                place.as_str().to_owned(),
+                own.clone(),
+            ),
+        );
+    }
+    assert_eq!(claims(&registry).await, want);
+    prepare(&registry, &org, &tenant, &placement, &taken)
+        .await
+        .unwrap();
+    assert_eq!(claims(&registry).await, want, "a second run claims nothing");
+    tenant.close().await;
+    reset(vec![own, dw]).await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn prepare_claims_before_it_creates_mysql() {
+    prepare_claims_before_it_creates(Backend::MySql).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn prepare_claims_before_it_creates_postgres() {
+    prepare_claims_before_it_creates(Backend::Postgres).await;
+}

@@ -33,7 +33,7 @@ pub mod invert;
 mod journal;
 #[doc(hidden)]
 pub mod make;
-mod places;
+pub(crate) mod places;
 /// Watching a migration run while it happens: the observer the
 /// progress-reporting entry points take.
 pub mod progress;
