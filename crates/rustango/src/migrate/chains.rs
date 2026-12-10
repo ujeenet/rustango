@@ -887,7 +887,7 @@ async fn orphans_allow(
     column: &str,
     to: &str,
 ) -> Result<bool, MigrateError> {
-    if ensure::has_no_values(pool, table, Some(column)).await? {
+    if ensure::has_no_values(pool, crate::sql::TableTarget::bare(table), Some(column)).await? {
         return Ok(true);
     }
     tracing::warn!(

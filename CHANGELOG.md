@@ -23,6 +23,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Registry table `rustango_tenant_siblings` records which tenant owns each database (Postgres: schema) a schema-alias rule names, one owner per name and server by unique index. Sibling names are lowercase.
 - Engine v2 `make` writes placed models: `schema` on `create_table` and a new `move_table` op, stamped with the lowest `format` / op `v` they need. `MV2-E035` refuses a placed file on SQLite or in an `every_database` file, `MV2-E036` a model the schema-alias rule cannot serve.
 - Engine v2 runs placed tables: each tenant run claims and makes its siblings first, `--plan` prints `-- places: <logical> = <physical>`, resume probes where each unit wrote, and `MV2-E037` refuses a `create_table` or `move_table` whose names the target schema already holds, before any statement. `dbmigrate adopt` keeps a table's `schema`.
+- Engine v1 runs placed tables too: each tenant run claims and makes its siblings first, reconcile reads a placed table where it lives, and `makemigrations` refuses a changed `schema` with `MigrateError::MovedTable`, which points at engine v2.
 
 ### Changed
 
@@ -63,6 +64,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- `annotate_count_children` names a placed child table's database (Postgres: schema).
 - A pair from `JwtLifecycle::refresh` or `refresh_with` keeps the login's `iat`, so logout-all and a password change now end a refreshed chain. Before, each refresh stamped a new `iat`, and a refresh token kept working after logout-all.
 - serde_json 1.0.157 or newer is required: older versions have published advisories (RawValue validation, stack overflow on deep input, non-UTF-8 error text).
 - `migrate_embedded_v2` runs the framework's system chain first, as `dbmigrate apply` does, and takes one `embed_migrations!` folder per app; it left framework tables uncreated. It returns an `EmbeddedReport`.

@@ -93,7 +93,12 @@ impl TableRebuild {
     pub(crate) fn statements(&self, dialect: &dyn Dialect) -> Vec<String> {
         let old = &self.target.name;
         let new = format!("_rustango_rebuild_{old}");
-        let mut create = super::diff::create_table_sql_as(&self.target, &new, dialect);
+        let mut create = super::diff::create_table_sql_as(
+            &self.target,
+            &new,
+            dialect,
+            super::diff::At::default(),
+        );
         if !self.checks.is_empty() {
             create.pop();
             for c in &self.checks {

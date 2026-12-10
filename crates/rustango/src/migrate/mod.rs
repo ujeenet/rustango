@@ -29,8 +29,6 @@ pub(crate) mod handwritten;
 pub(crate) mod inspectdb;
 #[doc(hidden)]
 pub mod invert;
-#[cfg(feature = "mysql")]
-mod journal;
 #[doc(hidden)]
 pub mod make;
 pub(crate) mod places;

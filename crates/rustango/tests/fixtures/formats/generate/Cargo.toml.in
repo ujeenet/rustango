@@ -10,6 +10,7 @@ publish = false
 v2 = []
 aliases = ["v2"]
 aliases_moved = ["aliases"]
+aliases_v1 = []
 payloads = ["rustango/tenancy", "rustango/admin", "rustango/email", "rustango/jobs", "rustango/webhook-delivery", "rustango/sessions", "rustango/oauth2", "rustango/sso"]
 
 [dependencies]

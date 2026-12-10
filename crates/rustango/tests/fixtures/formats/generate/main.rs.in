@@ -5,7 +5,8 @@
 //! (0.71.0 and later; no features before) and once with `--features payloads`,
 //! passing the output dir. 0.95.0 and later: the `v2` dir comes from two more
 //! runs into a fresh dir, `--features aliases` then `--features aliases_moved`
-//! (placed models, a move, a drop and a squash).
+//! (placed models, a move, a drop and a squash), and the `v1` dir from one
+//! run with `--features aliases_v1` (a placed model in engine v1 files).
 #![allow(deprecated)]
 
 use std::collections::HashMap;
@@ -38,7 +39,7 @@ pub struct Post {
 }
 
 /// A placed model.
-#[cfg(feature = "aliases")]
+#[cfg(any(feature = "aliases", feature = "aliases_v1"))]
 #[derive(Model, Debug, Clone)]
 #[rustango(table = "fmt_fact", schema = "data_warehouse")]
 pub struct Fact {
@@ -85,7 +86,7 @@ async fn manage(pool: &Pool, dir: &Path, args: &[&str]) {
     print!("{}", String::from_utf8_lossy(&out));
 }
 
-#[cfg(not(feature = "aliases"))]
+#[cfg(not(any(feature = "aliases", feature = "aliases_v1")))]
 use rustango::migrate::file::{CallbackOp, Migration, Operation};
 
 #[tokio::main]
@@ -113,7 +114,20 @@ async fn migrations(out: &Path) {
     }
 }
 
-#[cfg(all(not(feature = "payloads"), not(feature = "aliases")))]
+#[cfg(all(not(feature = "payloads"), feature = "aliases_v1"))]
+async fn migrations(out: &Path) {
+    // Engine v1 files with a placed model; SQLite writes them, never runs them.
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let v1 = out.join("v1");
+    std::fs::create_dir_all(&v1).unwrap();
+    manage(&pool, &v1, &["makemigrations"]).await;
+}
+
+#[cfg(all(
+    not(feature = "payloads"),
+    not(feature = "aliases"),
+    not(feature = "aliases_v1")
+))]
 async fn migrations(out: &Path) {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     // Engine v1 migration files.

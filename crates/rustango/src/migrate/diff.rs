@@ -116,14 +116,6 @@ pub enum SchemaChange {
         old_name: String,
         new_name: String,
     },
-    /// Move a table to another database (Postgres: schema): its model's
-    /// `schema = "…"` changed. `from` and `to` are logical names; `None`
-    /// is the connection's own database. The runner resolves them.
-    SetTableSchema {
-        table: String,
-        from: Option<String>,
-        to: Option<String>,
-    },
     /// Rename a column. Hand-authored, like `RenameTable`.
     RenameColumn {
         table: String,
@@ -265,7 +257,6 @@ impl SchemaChange {
             | Self::DropM2MTable { through: t }
             | Self::CreateM2MTable { through: t, .. }
             | Self::RenameTable { old_name: t, .. }
-            | Self::SetTableSchema { table: t, .. }
             | Self::AddColumn { table: t, .. }
             | Self::DropColumn { table: t, .. }
             | Self::AlterColumnType { table: t, .. }
@@ -423,20 +414,6 @@ pub fn detect_changes(prev: &SchemaSnapshot, current: &SchemaSnapshot) -> Vec<Sc
     for t in &current.tables {
         if prev.table(&t.name).is_none() {
             changes.push(SchemaChange::CreateTable(t.name.clone()));
-        }
-    }
-    // Tables whose `schema` changed move first, so later ops on them
-    // find them where the new snapshot puts them.
-    for t in &current.tables {
-        let Some(pt) = prev.table(&t.name) else {
-            continue;
-        };
-        if pt.schema != t.schema {
-            changes.push(SchemaChange::SetTableSchema {
-                table: t.name.clone(),
-                from: pt.schema.clone(),
-                to: t.schema.clone(),
-            });
         }
     }
     // New columns on existing tables.
@@ -1118,31 +1095,23 @@ pub fn render_changes_split_with_dialect(
         changes,
         current,
         dialect,
-        None,
+        At::default(),
         false,
         false,
         RunModify::Own,
     )
 }
 
-/// As [`render_changes_split_with_dialect`], but every FK target is
-/// qualified with `schema`, so it cannot resolve through `search_path`
-/// to a same-named table elsewhere (#1645).
+/// As [`render_changes_split_with_dialect`], but every table is named
+/// where `at` puts it, so it cannot resolve through `search_path` to a
+/// same-named table elsewhere (#1645).
 pub(crate) fn render_changes_split_in_schema(
     changes: &[SchemaChange],
     current: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(
-        changes,
-        current,
-        dialect,
-        schema,
-        false,
-        true,
-        RunModify::Own,
-    )
+    render_changes_split_inner(changes, current, dialect, at, false, true, RunModify::Own)
 }
 
 /// As [`render_changes_split_in_schema`] for tables with no rows, where a
@@ -1151,17 +1120,9 @@ pub(crate) fn render_changes_split_for_empty(
     changes: &[SchemaChange],
     current: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(
-        changes,
-        current,
-        dialect,
-        schema,
-        true,
-        true,
-        RunModify::Own,
-    )
+    render_changes_split_inner(changes, current, dialect, at, true, true, RunModify::Own)
 }
 
 /// An op's share of the one MySQL `MODIFY` its run of same-column alters writes.
@@ -1191,11 +1152,11 @@ pub(crate) fn render_changes_split_step(
     changes: &[SchemaChange],
     current: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
     empty_tables: bool,
     run: RunModify<'_>,
 ) -> Result<RenderedBatch, String> {
-    render_changes_split_inner(changes, current, dialect, schema, empty_tables, true, run)
+    render_changes_split_inner(changes, current, dialect, at, empty_tables, true, run)
 }
 
 /// Whether a vector/geometry size change is TEXT to TEXT on `dialect`.
@@ -1220,39 +1181,65 @@ pub(crate) fn sized_type_noop(
         && sql_type_with_dialect(&old, dialect) == sql_type_with_dialect(f, dialect)
 }
 
-/// The quoted `REFERENCES` target, schema-qualified when `schema` is set.
-/// A registry model's table is shared, so it resolves through `search_path` (#1718).
-fn fk_target(dialect: &dyn crate::sql::Dialect, schema: Option<&str>, table: &str) -> String {
-    let at = target(schema, table);
-    // MySQL reads a bare `REFERENCES` in the child's database, which for a
-    // sibling table is not the connection's.
-    match (at.schema(), super::places::own_database()) {
-        (None, Some(own)) => crate::sql::TableTarget::in_schema(Some(own), table).quoted(dialect),
-        _ => at.quoted(dialect),
-    }
-}
-
-/// `table` in `schema`, unless it is a shared registry table. A table in
-/// another database (`schema = "…"`) is in the physical one the running
-/// migration resolved.
-pub(crate) fn target<'a>(schema: Option<&'a str>, table: &'a str) -> crate::sql::TableTarget<'a> {
-    in_table_schema(schema, table, table)
-}
-
-/// `name` (a table or index) in the schema [`target`] puts `table` in.
-fn in_table_schema<'a>(
+/// Where v1 DDL names a table: in the run's Postgres `schema`, so
+/// `search_path` cannot pick another, unless the migration places it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct At<'a> {
     schema: Option<&'a str>,
-    table: &str,
-    name: &'a str,
-) -> crate::sql::TableTarget<'a> {
-    if let Some(physical) = super::places::schema_of(table) {
-        return crate::sql::TableTarget::in_schema(Some(physical), name);
+    placed: Option<&'a super::places::Placed>,
+}
+
+impl<'a> At<'a> {
+    pub(crate) fn new(schema: Option<&'a str>, placed: Option<&'a super::places::Placed>) -> Self {
+        Self { schema, placed }
     }
-    let shared = || {
-        crate::core::ModelEntry::for_table(table)
-            .is_some_and(|e| e.schema.scope == crate::core::ModelScope::Registry)
-    };
-    crate::sql::TableTarget::in_schema(schema.filter(|_| !shared()), name)
+
+    /// In `schema`, with no placed table.
+    pub(crate) fn in_schema(schema: Option<&'a str>) -> Self {
+        Self::new(schema, None)
+    }
+
+    /// The run's schema; placed tables are in theirs.
+    #[cfg_attr(not(any(feature = "postgres", feature = "mysql")), allow(dead_code))]
+    pub(crate) fn schema(self) -> Option<&'a str> {
+        self.schema
+    }
+
+    /// The same places with no run schema: a name the backend resolves itself.
+    pub(crate) fn placed_only(self) -> Self {
+        Self::new(None, self.placed)
+    }
+
+    /// `table` in the run's schema, unless placed elsewhere or a shared
+    /// registry table, which resolves through `search_path` (#1718).
+    pub(crate) fn table(self, table: &'a str) -> crate::sql::TableTarget<'a> {
+        self.name_in(table, table)
+    }
+
+    /// `name` (a table or index) in the schema [`Self::table`] puts `table` in.
+    pub(crate) fn name_in(self, table: &str, name: &'a str) -> crate::sql::TableTarget<'a> {
+        if let Some(physical) = self.placed.and_then(|p| p.schema_of(table)) {
+            return crate::sql::TableTarget::in_schema(Some(physical), name);
+        }
+        let shared = || {
+            crate::core::ModelEntry::for_table(table)
+                .is_some_and(|e| e.schema.scope == crate::core::ModelScope::Registry)
+        };
+        crate::sql::TableTarget::in_schema(self.schema.filter(|_| !shared()), name)
+    }
+
+    /// The quoted `REFERENCES` (or ALTER) target of `table`.
+    pub(crate) fn fk(self, dialect: &dyn crate::sql::Dialect, table: &'a str) -> String {
+        let at = self.table(table);
+        // MySQL reads a bare name in the child's database, which for a
+        // placed table is not the connection's.
+        match self.placed {
+            Some(p) if at.schema().is_none() && dialect.kind() == DialectKind::Mysql => {
+                crate::sql::TableTarget::in_schema(Some(p.own()), table).quoted(dialect)
+            }
+            _ => at.quoted(dialect),
+        }
+    }
 }
 
 /// An `AlterColumn*` on MySQL or SQLite (#1676). MySQL restates the whole
@@ -1263,7 +1250,7 @@ fn alter_column_elsewhere(
     f: &FieldSnapshot,
     current: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
     unique_names: &UniqueNames,
     restated: &mut Vec<(String, String)>,
     fill: NullFill,
@@ -1299,7 +1286,7 @@ fn alter_column_elsewhere(
     );
     if let Some(rel) = f.fk.as_ref().filter(|_| under_fk) {
         // A retype and a resize of one column both get here: added twice is error 1826.
-        let fk = field_fk_sql(table, &f.column, rel, dialect, schema)?;
+        let fk = field_fk_sql(table, &f.column, rel, dialect, at)?;
         if !out.deferred_fks.contains(&fk) {
             out.deferred_fks.push(fk);
         }
@@ -1308,7 +1295,7 @@ fn alter_column_elsewhere(
         Some(true) => {
             let name = unique_names.get(table, &f.column)?;
             out.immediate.push(dialect.add_unique_constraint_sql(
-                target(schema, table),
+                at.table(table),
                 &name,
                 &f.column,
             ));
@@ -1322,7 +1309,7 @@ fn alter_column_elsewhere(
             let modify = |f: &FieldSnapshot| {
                 format!(
                     "ALTER TABLE {} MODIFY COLUMN {}",
-                    fk_target(dialect, schema, table),
+                    at.fk(dialect, table),
                     column_definition(f, dialect, DefaultText::Translate)
                 )
             };
@@ -1335,12 +1322,9 @@ fn alter_column_elsewhere(
                         ..f.clone()
                     };
                     out.immediate.push(modify(&open));
-                    out.immediate
-                        .push(fill_nulls_sql(table, f, dialect, schema));
+                    out.immediate.push(fill_nulls_sql(table, f, dialect, at));
                 }
-                _ if fills => out
-                    .immediate
-                    .push(fill_nulls_sql(table, f, dialect, schema)),
+                _ if fills => out.immediate.push(fill_nulls_sql(table, f, dialect, at)),
                 _ => {}
             }
             out.immediate.push(modify(f));
@@ -1544,7 +1528,7 @@ fn render_changes_split_inner(
     changes: &[SchemaChange],
     current: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
     empty_tables: bool,
     // The runner drops a UNIQUE by its catalog name; offline, the usual one.
     by_catalog: bool,
@@ -1598,18 +1582,20 @@ fn render_changes_split_inner(
                     fk_names.check(name, &f.column)?;
                 }
                 out.immediate
-                    .push(create_table_sql_from_snapshot_with_dialect(table, dialect));
+                    .push(create_table_sql_from_snapshot_with_dialect(
+                        table, dialect, at,
+                    ));
                 for f in &table.fields {
                     out.immediate
-                        .extend(column_comment(target(schema, name), f, dialect));
+                        .extend(column_comment(at.table(name), f, dialect));
                 }
                 if let Some(comment) = &table.db_table_comment {
                     out.immediate
-                        .extend(dialect.table_comment_statement(target(schema, name), comment));
+                        .extend(dialect.table_comment_statement(at.table(name), comment));
                 }
                 if !dialect.inline_fks_in_create_table() {
                     out.deferred_fks
-                        .extend(constraints_sql_from_snapshot(table, dialect, schema)?);
+                        .extend(constraints_sql_from_snapshot(table, dialect, at)?);
                 }
             }
             SchemaChange::DropColumn { table, column } => {
@@ -1634,7 +1620,7 @@ fn render_changes_split_inner(
                 }
                 out.immediate.push(format!(
                     "ALTER TABLE {} DROP COLUMN {}",
-                    fk_target(dialect, schema, table),
+                    at.fk(dialect, table),
                     dialect.quote_ident(column),
                 ));
             }
@@ -1653,7 +1639,7 @@ fn render_changes_split_inner(
                     })?;
                 // The runner drops the live FK by its catalog name first.
                 out.deferred_fks
-                    .push(field_fk_sql(table, column, rel, dialect, schema)?);
+                    .push(field_fk_sql(table, column, rel, dialect, at)?);
             }
             SchemaChange::AddColumn { table, column } => {
                 let t = current.table(table).ok_or_else(|| {
@@ -1691,22 +1677,29 @@ fn render_changes_split_inner(
                 }
                 // MySQL with a binlog refuses `ADD COLUMN … DEFAULT (UUID())` (1674).
                 if dialect.kind() == DialectKind::Mysql && is_uuid_default(f) {
-                    out.immediate
-                        .extend(add_column_backfilled(table, f, dialect));
+                    out.immediate.extend(add_column_backfilled(
+                        table,
+                        f,
+                        dialect,
+                        at.placed_only(),
+                    ));
                 } else if dialect.kind() == DialectKind::Mysql
                     && !f.nullable
                     && f.default.is_none()
                     && f.generated_as.is_none()
                 {
                     // MySQL fills a NOT NULL ADD with '' or 0; MODIFY fails on a NULL row instead.
-                    out.immediate
-                        .extend(add_column_then_not_null(table, f, dialect));
+                    out.immediate.extend(add_column_then_not_null(
+                        table,
+                        f,
+                        dialect,
+                        at.placed_only(),
+                    ));
                 } else {
-                    out.immediate
-                        .push(add_column_sql(table, f, dialect, schema));
+                    out.immediate.push(add_column_sql(table, f, dialect, at));
                 }
                 out.immediate
-                    .extend(column_comment(target(schema, table), f, dialect));
+                    .extend(column_comment(at.table(table), f, dialect));
                 if f.fk.is_some()
                     && dialect.inline_fks_in_create_table()
                     && inline_fk_on_add_column(f, dialect).is_none()
@@ -1721,7 +1714,7 @@ fn render_changes_split_inner(
                 if f.unique && !f.primary_key {
                     let name = unique_names.get(table, column)?;
                     out.immediate.push(dialect.add_unique_constraint_sql(
-                        target(schema, table),
+                        at.table(table),
                         &name,
                         column,
                     ));
@@ -1732,7 +1725,7 @@ fn render_changes_split_inner(
                 {
                     fk_names.check(table, column)?;
                     out.deferred_fks
-                        .push(field_fk_sql(table, column, rel, dialect, schema)?);
+                        .push(field_fk_sql(table, column, rel, dialect, at)?);
                 }
             }
             SchemaChange::DropTable(name) => {
@@ -1744,10 +1737,8 @@ fn render_changes_split_inner(
                 } else {
                     ""
                 };
-                out.immediate.push(format!(
-                    "DROP TABLE {}{cascade}",
-                    fk_target(dialect, schema, name)
-                ));
+                out.immediate
+                    .push(format!("DROP TABLE {}{cascade}", at.fk(dialect, name)));
             }
             SchemaChange::AlterColumnType { table, column, .. }
             | SchemaChange::AlterColumnNullable { table, column, .. }
@@ -1786,7 +1777,7 @@ fn render_changes_split_inner(
                     f,
                     current,
                     dialect,
-                    schema,
+                    at,
                     &unique_names,
                     &mut restated,
                     match () {
@@ -1812,7 +1803,7 @@ fn render_changes_split_inner(
                     .and_then(|t| t.field(column))
                     .filter(|f| f.ty == *to);
                 // In `schema`, not whatever `search_path` finds (#2308).
-                let target = fk_target(dialect, schema, table);
+                let target = at.fk(dialect, table);
                 // The old DEFAULT may not cast to the new type, so it goes
                 // first and the new one comes back after (#2242). A serial
                 // or generated column keeps its own.
@@ -1881,15 +1872,14 @@ fn render_changes_split_inner(
                 // SET NOT NULL fails on them (#1881).
                 let field = current.table(table).and_then(|t| t.field(column));
                 if let Some(f) = field.filter(|f| !*nullable && f.default.is_some()) {
-                    out.immediate
-                        .push(fill_nulls_sql(table, f, dialect, schema));
+                    out.immediate.push(fill_nulls_sql(table, f, dialect, at));
                 }
                 let action = if *nullable {
                     "DROP NOT NULL"
                 } else {
                     "SET NOT NULL"
                 };
-                let target = fk_target(dialect, schema, table);
+                let target = at.fk(dialect, table);
                 out.immediate.push(format!(
                     r#"ALTER TABLE {target} ALTER COLUMN "{column}" {action}"#,
                 ));
@@ -1900,7 +1890,7 @@ fn render_changes_split_inner(
                 from: _,
                 to,
             } => {
-                let target = fk_target(dialect, schema, table);
+                let target = at.fk(dialect, table);
                 match to {
                     Some(expr) => {
                         // Empty-string default → the literal `''`, not nothing
@@ -1932,7 +1922,7 @@ fn render_changes_split_inner(
                 };
                 // No `USING`: a `::VARCHAR(n)` cast truncates, and without
                 // it PG refuses to shrink over longer values (#1878).
-                let target = fk_target(dialect, schema, table);
+                let target = at.fk(dialect, table);
                 out.immediate.push(format!(
                     r#"ALTER TABLE {target} ALTER COLUMN "{column}" TYPE {pg_to}"#,
                 ));
@@ -1941,16 +1931,13 @@ fn render_changes_split_inner(
             SchemaChange::AlterColumnComment {
                 table, column, to, ..
             } => out.immediate.extend(dialect.column_comment_statement(
-                target(schema, table),
+                at.table(table),
                 column,
                 to.as_deref().unwrap_or(""),
             )),
-            SchemaChange::AlterTableComment { table, to, .. } => {
-                out.immediate.extend(dialect.alter_table_comment_statement(
-                    target(schema, table),
-                    to.as_deref().unwrap_or(""),
-                ))
-            }
+            SchemaChange::AlterTableComment { table, to, .. } => out.immediate.extend(
+                dialect.alter_table_comment_statement(at.table(table), to.as_deref().unwrap_or("")),
+            ),
             SchemaChange::AlterColumnUnique {
                 table,
                 column,
@@ -1960,14 +1947,14 @@ fn render_changes_split_inner(
                 if *unique {
                     let name = unique_names.get(table, column)?;
                     out.immediate.push(dialect.add_unique_constraint_sql(
-                        target(schema, table),
+                        at.table(table),
                         &name,
                         column,
                     ));
                 } else if !by_catalog {
                     out.immediate.push(format!(
                         "ALTER TABLE {} DROP CONSTRAINT {}",
-                        fk_target(dialect, schema, table),
+                        at.fk(dialect, table),
                         dialect.quote_ident(&unique_names.get(table, column)?),
                     ));
                 }
@@ -1991,45 +1978,14 @@ fn render_changes_split_inner(
                 // connection's database, so a table elsewhere keeps its
                 // database; Postgres takes only a bare name.
                 let new = if dialect.kind() == DialectKind::Mysql {
-                    fk_target(dialect, schema, new_name)
+                    at.fk(dialect, new_name)
                 } else {
                     dialect.quote_ident(new_name)
                 };
                 out.immediate.push(format!(
                     "ALTER TABLE {} RENAME TO {new}",
-                    fk_target(dialect, schema, old_name),
+                    at.fk(dialect, old_name),
                 ));
-            }
-            SchemaChange::SetTableSchema { table, from, to } => {
-                let from = super::places::physical_of(from.as_deref())?;
-                let to = super::places::physical_of(to.as_deref())?;
-                let at = |s: Option<&str>| {
-                    crate::sql::TableTarget::in_schema(s.or(schema), table).quoted(dialect)
-                };
-                match dialect.kind() {
-                    DialectKind::Mysql => {
-                        out.immediate
-                            .push(format!("RENAME TABLE {} TO {}", at(from), at(to)));
-                    }
-                    DialectKind::Postgres => {
-                        let Some(dest) = to.or(schema) else {
-                            return Err(format!(
-                                "moving `{table}` back to the connection's schema needs to know \
-                                 which one it is"
-                            ));
-                        };
-                        out.immediate.push(format!(
-                            "ALTER TABLE {} SET SCHEMA {}",
-                            at(from),
-                            dialect.quote_ident(dest)
-                        ));
-                    }
-                    DialectKind::Sqlite => {
-                        return Err(format!(
-                            "moving `{table}` to another schema: SQLite has none"
-                        ))
-                    }
-                }
             }
             SchemaChange::RenameColumn {
                 table,
@@ -2038,7 +1994,7 @@ fn render_changes_split_inner(
             } => {
                 out.immediate.push(format!(
                     "ALTER TABLE {} RENAME COLUMN {} TO {}",
-                    fk_target(dialect, schema, table),
+                    at.fk(dialect, table),
                     dialect.quote_ident(old_column),
                     dialect.quote_ident(new_column),
                 ));
@@ -2132,7 +2088,7 @@ fn render_changes_split_inner(
                     "CREATE {unique_kw}INDEX {if_not_exists}{} ON {}{} ({cols}){include_suffix}{where_suffix}",
                     dialect.quote_ident(name),
                     // In the table's schema, not whatever `search_path` finds first.
-                    fk_target(dialect, schema, table),
+                    at.fk(dialect, table),
                     using,
                 ));
             }
@@ -2153,13 +2109,13 @@ fn render_changes_split_inner(
                     out.immediate.push(format!(
                         "DROP INDEX {} ON {}",
                         dialect.quote_ident(name),
-                        fk_target(dialect, schema, table),
+                        at.fk(dialect, table),
                     ));
                     continue;
                 }
                 out.immediate.push(format!(
                     "DROP INDEX IF EXISTS {}",
-                    in_table_schema(schema, table, name).quoted(dialect)
+                    at.name_in(table, name).quoted(dialect)
                 ));
             }
             // SQLite takes CHECKs and composite FKs only in `CREATE TABLE` (#2127).
@@ -2185,7 +2141,7 @@ fn render_changes_split_inner(
             SchemaChange::AddCheckConstraint { name, table, expr } => {
                 out.immediate.push(format!(
                     "ALTER TABLE {} ADD CONSTRAINT {} CHECK ({expr})",
-                    fk_target(dialect, schema, table),
+                    at.fk(dialect, table),
                     dialect.quote_ident(name),
                 ));
             }
@@ -2197,8 +2153,7 @@ fn render_changes_split_inner(
                 // This arm used to branch on SQLite
                 // itself and then hand-write the statement — which is
                 // how it came to send PostgreSQL syntax to MySQL (#559).
-                let Some(sql) = dialect.drop_check_constraint_sql(target(schema, table), name)
-                else {
+                let Some(sql) = dialect.drop_check_constraint_sql(at.table(table), name) else {
                     return Err(format!(
                         "DropCheckConstraint for `{table}.{name}` is not yet supported on \
                          dialect `{}`. That dialect has no `ALTER TABLE DROP CONSTRAINT` \
@@ -2240,7 +2195,7 @@ fn render_changes_split_inner(
                     .collect();
                 let mut stmt = format!(
                     r#"ALTER TABLE {} ADD CONSTRAINT "{name}" EXCLUDE USING {using} ({})"#,
-                    fk_target(dialect, schema, table),
+                    at.fk(dialect, table),
                     elem_sql.join(", "),
                 );
                 if let Some(pred) = where_clause {
@@ -2260,7 +2215,7 @@ fn render_changes_split_inner(
                 }
                 out.immediate.push(format!(
                     r#"ALTER TABLE {} DROP CONSTRAINT IF EXISTS "{name}""#,
-                    fk_target(dialect, schema, table),
+                    at.fk(dialect, table),
                 ));
             }
             SchemaChange::CreateM2MTable {
@@ -2286,8 +2241,8 @@ fn render_changes_split_inner(
                 if dialect.inline_fks_in_create_table() {
                     // SQLite: ALTER TABLE … ADD CONSTRAINT FK isn't supported.
                     // Emit the FK clauses inside the CREATE TABLE statement.
-                    let q_src_table = fk_target(dialect, schema, src_table);
-                    let q_dst_table = fk_target(dialect, schema, dst_table);
+                    let q_src_table = at.fk(dialect, src_table);
+                    let q_dst_table = at.fk(dialect, dst_table);
                     let src_on = dialect.quote_ident(src_pk);
                     let dst_on = dialect.quote_ident(dst_pk);
                     let q_src_fk =
@@ -2307,12 +2262,10 @@ fn render_changes_split_inner(
                         "CREATE TABLE {q_through} ({q_src_col} {src_ty} NOT NULL, {q_dst_col} {dst_ty} NOT NULL, \
                          PRIMARY KEY ({q_src_col}, {q_dst_col}))",
                     ));
-                    out.deferred_fks.push(m2m_fk_sql(
-                        through, src_col, src_table, src_pk, dialect, schema,
-                    ));
-                    out.deferred_fks.push(m2m_fk_sql(
-                        through, dst_col, dst_table, dst_pk, dialect, schema,
-                    ));
+                    out.deferred_fks
+                        .push(m2m_fk_sql(through, src_col, src_table, src_pk, dialect, at));
+                    out.deferred_fks
+                        .push(m2m_fk_sql(through, dst_col, dst_table, dst_pk, dialect, at));
                 }
             }
             SchemaChange::DropM2MTable { through } => {
@@ -2323,7 +2276,7 @@ fn render_changes_split_inner(
                 };
                 out.immediate.push(format!(
                     "DROP TABLE IF EXISTS {}{cascade}",
-                    fk_target(dialect, schema, through)
+                    at.fk(dialect, through)
                 ));
             }
             SchemaChange::AddCompositeFk {
@@ -2334,12 +2287,12 @@ fn render_changes_split_inner(
                 on,
             } => {
                 out.deferred_fks
-                    .push(composite_fk_sql(table, name, to, from, on, dialect, schema));
+                    .push(composite_fk_sql(table, name, to, from, on, dialect, at));
             }
             SchemaChange::DropCompositeFk { table, name } => {
                 // The usual name; the runner finds the live one by its columns.
                 let fk = super::ddl::fk_constraint_name(table, name);
-                let Some(sql) = dialect.drop_foreign_key_sql(target(schema, table), &fk) else {
+                let Some(sql) = dialect.drop_foreign_key_sql(at.table(table), &fk) else {
                     return Err(format!(
                         "DropCompositeFk for `{table}.{name}` is not yet supported on \
                          dialect `{}`. That dialect has no `ALTER TABLE DROP CONSTRAINT` \
@@ -2408,8 +2361,9 @@ pub(crate) fn pg_retype_keeps_fks(from: &str, to: &str) -> bool {
 fn create_table_sql_from_snapshot_with_dialect(
     t: &TableSnapshot,
     dialect: &dyn crate::sql::Dialect,
+    at: At<'_>,
 ) -> String {
-    create_table_sql_as(t, &t.name, dialect)
+    create_table_sql_as(t, &t.name, dialect, at)
 }
 
 /// `CREATE TABLE <name>` in `t`'s shape; constraint names still follow `t.name`.
@@ -2417,8 +2371,12 @@ pub(super) fn create_table_sql_as(
     t: &TableSnapshot,
     name: &str,
     dialect: &dyn crate::sql::Dialect,
+    at: At<'_>,
 ) -> String {
-    let mut sql = format!("CREATE TABLE {} (", target(None, name).quoted(dialect));
+    let mut sql = format!(
+        "CREATE TABLE {} (",
+        at.placed_only().table(name).quoted(dialect)
+    );
     let mut first = true;
     for f in &t.fields {
         if !first {
@@ -2529,18 +2487,18 @@ pub(super) fn create_table_sql_as(
 fn constraints_sql_from_snapshot(
     t: &TableSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = t
         .fields
         .iter()
         .filter_map(|f| {
             f.fk.as_ref()
-                .map(|rel| field_fk_sql(&t.name, &f.column, rel, dialect, schema))
+                .map(|rel| field_fk_sql(&t.name, &f.column, rel, dialect, at))
         })
         .collect::<Result<_, _>>()?;
     out.extend(
-        composite_fks(t, dialect, schema)
+        composite_fks(t, dialect, at)
             .into_iter()
             .map(|(_, sql)| sql),
     );
@@ -2551,13 +2509,12 @@ fn constraints_sql_from_snapshot(
 pub(crate) fn composite_fks<'t>(
     t: &'t TableSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> Vec<(&'t super::snapshot::CompositeFkSnapshot, String)> {
     t.composite_fks
         .iter()
         .map(|cf| {
-            let sql =
-                composite_fk_sql(&t.name, &cf.name, &cf.to, &cf.from, &cf.on, dialect, schema);
+            let sql = composite_fk_sql(&t.name, &cf.name, &cf.to, &cf.from, &cf.on, dialect, at);
             (cf, sql)
         })
         .collect()
@@ -2570,7 +2527,7 @@ fn composite_fk_sql(
     from: &[String],
     on: &[String],
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> String {
     let cols = |cs: &[String]| {
         cs.iter()
@@ -2580,10 +2537,10 @@ fn composite_fk_sql(
     };
     format!(
         "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
-        fk_target(dialect, schema, table),
+        at.fk(dialect, table),
         dialect.quote_ident(&super::ddl::fk_constraint_name(table, name)),
         cols(from),
-        fk_target(dialect, schema, to),
+        at.fk(dialect, to),
         cols(on),
     )
 }
@@ -2592,14 +2549,14 @@ fn composite_fk_sql(
 pub(crate) fn column_fks(
     t: &TableSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> Result<Vec<(String, Option<String>)>, String> {
     t.fields
         .iter()
         .map(|f| {
             let fk = f.fk.as_ref();
             let sql = fk
-                .map(|rel| field_fk_sql(&t.name, &f.column, rel, dialect, schema))
+                .map(|rel| field_fk_sql(&t.name, &f.column, rel, dialect, at))
                 .transpose()?;
             Ok((f.column.clone(), sql))
         })
@@ -2649,14 +2606,14 @@ pub(crate) fn column_fk_sql(
     table: &str,
     column: &str,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> Result<Option<String>, String> {
     column_fk(snap, table, column)
         .map(|fk| match fk {
-            ColumnFk::Field(rel) => field_fk_sql(table, column, rel, dialect, schema),
+            ColumnFk::Field(rel) => field_fk_sql(table, column, rel, dialect, at),
             ColumnFk::Junction(to) => {
                 let (_, pk, _) = m2m_end(snap, to, dialect);
-                Ok(m2m_fk_sql(table, column, to, pk, dialect, schema))
+                Ok(m2m_fk_sql(table, column, to, pk, dialect, at))
             }
         })
         .transpose()
@@ -2688,14 +2645,14 @@ fn m2m_fk_sql(
     to: &str,
     pk: &str,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> String {
     format!(
         "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) ON DELETE CASCADE",
-        fk_target(dialect, schema, through),
+        at.fk(dialect, through),
         dialect.quote_ident(&super::ddl::fk_constraint_name(through, column)),
         dialect.quote_ident(column),
-        fk_target(dialect, schema, to),
+        at.fk(dialect, to),
         dialect.quote_ident(pk),
     )
 }
@@ -2896,14 +2853,14 @@ fn field_fk_sql(
     column: &str,
     rel: &RelationSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> Result<String, String> {
     let mut s = format!(
         "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({})",
-        fk_target(dialect, schema, table),
+        at.fk(dialect, table),
         dialect.quote_ident(&super::ddl::fk_constraint_name(table, column)),
         dialect.quote_ident(column),
-        fk_target(dialect, schema, &rel.to),
+        at.fk(dialect, &rel.to),
         dialect.quote_ident(&rel.on),
     );
     // #1549 — this is the path system migrations take, and
@@ -2947,12 +2904,12 @@ fn add_column_sql(
     table: &str,
     f: &FieldSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> String {
     let col_q = dialect.quote_ident(&f.column);
     let mut sql = format!(
         "ALTER TABLE {} ADD COLUMN {} {}",
-        fk_target(dialect, schema, table),
+        at.fk(dialect, table),
         col_q,
         sql_type_with_dialect(f, dialect)
     );
@@ -3004,6 +2961,7 @@ fn add_column_backfilled(
     table: &str,
     f: &FieldSnapshot,
     dialect: &dyn crate::sql::Dialect,
+    at: At<'_>,
 ) -> Vec<String> {
     let bare = FieldSnapshot {
         default: None,
@@ -3018,11 +2976,11 @@ fn add_column_backfilled(
     );
     let null = if f.nullable { "" } else { " NOT NULL" };
     vec![
-        add_column_sql(table, &bare, dialect, None),
-        fill_nulls_sql(table, f, dialect, None),
+        add_column_sql(table, &bare, dialect, at),
+        fill_nulls_sql(table, f, dialect, at),
         format!(
             "ALTER TABLE {} MODIFY COLUMN {} {} DEFAULT {value}{null}{}",
-            fk_target(dialect, None, table),
+            at.fk(dialect, table),
             dialect.quote_ident(&f.column),
             sql_type_with_dialect(f, dialect),
             inline_comment(f, dialect),
@@ -3043,16 +3001,17 @@ fn add_column_then_not_null(
     table: &str,
     f: &FieldSnapshot,
     dialect: &dyn crate::sql::Dialect,
+    at: At<'_>,
 ) -> Vec<String> {
     let bare = FieldSnapshot {
         nullable: true,
         ..f.clone()
     };
     vec![
-        add_column_sql(table, &bare, dialect, None),
+        add_column_sql(table, &bare, dialect, at),
         format!(
             "ALTER TABLE {} MODIFY COLUMN {} {} NOT NULL{}",
-            fk_target(dialect, None, table),
+            at.fk(dialect, table),
             dialect.quote_ident(&f.column),
             sql_type_with_dialect(f, dialect),
             inline_comment(f, dialect),
@@ -3065,7 +3024,7 @@ pub(crate) fn fill_nulls_sql(
     table: &str,
     f: &FieldSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> String {
     let value = render_column_default(
         f.default.as_deref().unwrap_or_default(),
@@ -3075,7 +3034,7 @@ pub(crate) fn fill_nulls_sql(
     );
     format!(
         "UPDATE {t} SET {c} = {value} WHERE {c} IS NULL",
-        t = fk_target(dialect, schema, table),
+        t = at.fk(dialect, table),
         c = dialect.quote_ident(&f.column),
     )
 }
@@ -3193,7 +3152,8 @@ mod sql_type_tests {
             table: "t".into(),
             column: "x".into(),
         }];
-        let out = render_changes_split_for_empty(&add, &snap, &crate::sql::MySql, None).unwrap();
+        let out =
+            render_changes_split_for_empty(&add, &snap, &crate::sql::MySql, At::default()).unwrap();
         assert_eq!(out.immediate.len(), 2, "{:?}", out.immediate);
         assert!(
             !out.immediate[0].contains("NOT NULL"),
@@ -4235,7 +4195,8 @@ mod sql_type_tests {
                 column: column.into(),
             }];
             let out =
-                render_changes_split_for_empty(&add, &snap, &crate::sql::MySql, None).unwrap();
+                render_changes_split_for_empty(&add, &snap, &crate::sql::MySql, At::default())
+                    .unwrap();
             let modify = out.immediate.iter().find(|s| s.contains("MODIFY COLUMN"));
             assert!(
                 modify.is_some_and(|s| s.ends_with("COMMENT 'kept'")),
@@ -4443,7 +4404,8 @@ mod sql_type_tests {
             vec![r#"ALTER TABLE "t" DROP CONSTRAINT "t_c_key""#.to_string()]
         );
         let runner =
-            render_changes_split_in_schema(&drop, &snap, &crate::sql::Postgres, None).unwrap();
+            render_changes_split_in_schema(&drop, &snap, &crate::sql::Postgres, At::default())
+                .unwrap();
         assert!(runner.immediate.is_empty(), "{:?}", runner.immediate);
     }
 
@@ -4633,7 +4595,7 @@ mod sql_type_tests {
                 std::slice::from_ref(&change),
                 &snap,
                 &crate::sql::Postgres,
-                Some("t1"),
+                At::in_schema(Some("t1")),
             )
             .unwrap();
             let stmts: Vec<&String> = out.immediate.iter().chain(&out.deferred_fks).collect();
@@ -4650,9 +4612,13 @@ mod sql_type_tests {
         let snap = empty_snap();
         let mut changes = make_create_m2m();
         changes.extend(make_add_composite_fk());
-        let out =
-            render_changes_split_in_schema(&changes, &snap, &crate::sql::Postgres, Some("t1"))
-                .unwrap();
+        let out = render_changes_split_in_schema(
+            &changes,
+            &snap,
+            &crate::sql::Postgres,
+            At::in_schema(Some("t1")),
+        )
+        .unwrap();
         assert!(out.deferred_fks[0].contains(r#"REFERENCES "t1"."posts" ("id")"#));
         assert!(out.deferred_fks[1].contains(r#"REFERENCES "t1"."tags" ("id")"#));
         assert!(out.deferred_fks[2].contains(r#"REFERENCES "t1"."parent" ("a_id", "b_id")"#));
@@ -4672,8 +4638,13 @@ mod sql_type_tests {
             from: "i32".into(),
             to: "i64".into(),
         }];
-        let out = render_changes_split_in_schema(&widen, &snap, &crate::sql::Postgres, Some("t1"))
-            .unwrap();
+        let out = render_changes_split_in_schema(
+            &widen,
+            &snap,
+            &crate::sql::Postgres,
+            At::in_schema(Some("t1")),
+        )
+        .unwrap();
         let seq = out
             .immediate
             .iter()
@@ -4702,12 +4673,12 @@ mod sql_type_tests {
         }))
         .unwrap();
         let pg = &crate::sql::Postgres;
-        let fk = constraints_sql_from_snapshot(&table, pg, Some("t1")).unwrap();
+        let fk = constraints_sql_from_snapshot(&table, pg, At::in_schema(Some("t1"))).unwrap();
         assert!(
             fk[0].contains(r#"REFERENCES "t1"."rustango_users" ("id")"#),
             "{fk:?}"
         );
-        let fk = constraints_sql_from_snapshot(&table, pg, None).unwrap();
+        let fk = constraints_sql_from_snapshot(&table, pg, At::default()).unwrap();
         assert!(
             fk[0].contains(r#"REFERENCES "rustango_users" ("id")"#),
             "{fk:?}"

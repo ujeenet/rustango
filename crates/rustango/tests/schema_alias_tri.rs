@@ -2,7 +2,8 @@
 //! schema tenants and two MySQL database tenants each name their own
 //! sibling through every pool and connection the framework hands out, an
 //! off-pattern tenant is refused, and a request names only the tenant it was
-//! dispatched to. SQLite tenants have no aliases.
+//! dispatched to. An engine v1 tenant run claims and fills each sibling, and
+//! reconciles against it. SQLite tenants have no aliases.
 //!
 //! The Postgres arm skips without `DATABASE_URL`, the MySQL arm without
 //! `MYSQL_TEST_URL`; both logins must create databases.
@@ -131,6 +132,133 @@ fn on_db(url: &str, db: &str) -> String {
     let (base, rest) = url.rsplit_once('/').unwrap();
     let query = rest.split_once('?').map(|(_, q)| format!("?{q}"));
     format!("{base}/{db}{}", query.unwrap_or_default())
+}
+
+/// Rows of each tenant's `sat_owners` with their count of `sat_facts`.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "sat_owners")]
+pub struct Owner {
+    #[rustango(primary_key)]
+    pub id: i64,
+}
+
+/// A v1 project whose one migration makes `Fact` in the sibling.
+fn v1_project() -> tempfile::TempDir {
+    use rustango::core::Model as _;
+    let dir = tempfile::tempdir().unwrap();
+    let snap = rustango::migrate::SchemaSnapshot::from_models(&[Fact::SCHEMA]);
+    rustango::migrate::make_migrations_from(dir.path(), &snap, None)
+        .unwrap()
+        .unwrap();
+    dir
+}
+
+/// A squash that replaces nothing this ledger holds: its table `sat_owners`
+/// exists, so it is faked if `sat_facts.note` (in the sibling) is live.
+fn v1_squash() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let field = |name: &str, ty: &str, pk: bool| {
+        serde_json::json!({ "name": name, "column": name, "ty": ty,
+            "nullable": !pk, "primary_key": pk })
+    };
+    let mig = serde_json::json!({
+        "name": "0001_squashed",
+        "created_at": "2026-12-10T00:00:00+00:00",
+        "atomic": true,
+        "replaces": ["0001_old"],
+        "snapshot": { "tables": [
+            { "name": "sat_owners", "model": "Owner", "fields": [field("id", "i64", true)] },
+            { "name": "sat_facts", "model": "Fact", "schema": "warehouse",
+              "fields": [field("id", "i64", true), field("note", "i64", false)] }
+        ] },
+        "forward": [
+            { "schema": { "CreateTable": "sat_owners" } },
+            { "schema": { "AddColumn": { "table": "sat_facts", "column": "note" } } }
+        ]
+    });
+    std::fs::write(dir.path().join("0001_squashed.json"), mig.to_string()).unwrap();
+    dir
+}
+
+/// The names the registry holds claimed for `slug`.
+async fn claims(registry: &Pool, slug: &str) -> Vec<String> {
+    let rows: Vec<(String,)> = raw_query_pool(
+        &format!(
+            "SELECT physical FROM rustango_tenant_siblings \
+             WHERE org_slug = '{slug}' ORDER BY physical"
+        ),
+        vec![],
+        registry,
+    )
+    .await
+    .unwrap();
+    rows.into_iter().map(|r| r.0).collect()
+}
+
+/// An engine v1 run on tenant `o`: its sibling `dw` claimed and `sat_facts`
+/// made there, not in `own`; then a squash reconciled against the sibling's
+/// columns, and a child count read from it. `at` quotes `schema.table`.
+async fn v1_run_places_and_reconciles<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    url: &str,
+    o: &Org,
+    (own, dw): (&str, &str),
+    admin: &Pool,
+    at: fn(&str, &str) -> String,
+) {
+    let project = v1_project();
+    let report = rustango::tenancy::migrate_tenants(
+        pools,
+        project.path(),
+        rustango::tenancy::MigrateOptions::new().registry_url(url),
+    )
+    .await
+    .expect("v1 fleet run");
+    assert!(report.all_ok(), "{:?}", report.tenants);
+    let registry = pools.registry_pool();
+    assert!(
+        claims(&registry, &o.slug).await.iter().any(|c| c == dw),
+        "the v1 run claimed no sibling"
+    );
+    assert!(stored(admin, &at(dw, "sat_facts")).await.is_empty());
+    let in_own = raw_query_pool::<(String,)>(
+        &format!("SELECT label FROM {}", at(own, "sat_facts")),
+        vec![],
+        admin,
+    )
+    .await;
+    assert!(
+        in_own.is_err(),
+        "sat_facts was made in the tenant's own database"
+    );
+
+    // Reconcile reads the placed table where it lives.
+    for sql in [
+        format!(
+            "CREATE TABLE {} (id BIGINT PRIMARY KEY)",
+            at(own, "sat_owners")
+        ),
+        format!(
+            "ALTER TABLE {} ADD COLUMN note BIGINT NULL",
+            at(dw, "sat_facts")
+        ),
+    ] {
+        raw_execute_pool(&sql, vec![], admin).await.unwrap();
+    }
+    let pool = pools.scoped_pool(o).await.unwrap();
+    let squash = v1_squash();
+    let ran = rustango::migrate::migrate_with_ledger(&pool, squash.path(), "sat_ledger")
+        .await
+        .expect("the squash reconciles against the sibling's columns");
+    assert_eq!(ran.len(), 1);
+
+    // A child count names the sibling.
+    Owner { id: 1 }.insert(&pool).await.unwrap();
+    let counted =
+        rustango::sql::annotate_count_children_on(Owner::objects(), "sat_facts", "note", &pool)
+            .await
+            .expect("the child count reads the sibling");
+    assert_eq!(counted.iter().map(|(_, n)| *n).collect::<Vec<_>>(), [0]);
 }
 
 // ------------------------------------------------------------------ Postgres
@@ -296,6 +424,34 @@ async fn an_off_pattern_pg_schema_is_refused_on_a_bare_connection() {
     raw.close().await;
 }
 
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_v1_pg_schema_run_claims_and_fills_its_sibling() {
+    use rustango::testkit::matrix::Backend;
+    let test = "a_v1_pg_schema_run_claims_and_fills_its_sibling";
+    let Some(admin) = Backend::Postgres.admin_url(test) else {
+        return;
+    };
+    let _rule = install(NoTenant::Error).await;
+    rustango::testkit::reset_org_cache();
+    let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
+    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
+        .await
+        .unwrap();
+    let reg = Pool::from(raw.clone());
+    let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
+    let pools = TenantPools::new(raw.clone()).config(cfg);
+    migrate_registry(&pools, db.url()).await;
+    let (own, dw) = names('a');
+    let mut o = org("ta", "schema", "postgres", None, Some(own.clone()));
+    o.insert(&reg).await.unwrap();
+    v1_run_places_and_reconciles(&pools, db.url(), &o, (&own, &dw), &reg, |s, t| {
+        format!("\"{s}\".\"{t}\"")
+    })
+    .await;
+    raw.close().await;
+}
+
 // ------------------------------------------------------------------ MySQL
 
 /// The registry and the tenant databases of one MySQL test.
@@ -433,6 +589,26 @@ async fn mysql_database_tenants_name_their_own_siblings() {
     assert_eq!(tenant_schema("warehouse", &ddl).unwrap(), a_dw);
     assert!(tenant_schema("warehouse", &f.pools.registry_pool()).is_err());
     let _ = &f.registry;
+    f.raw.close().await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_v1_mysql_run_claims_and_fills_its_sibling() {
+    let _rule = install(NoTenant::Error).await;
+    let Some(mut f) = MyFleet::new("a_v1_mysql_run_claims_and_fills_its_sibling").await else {
+        return;
+    };
+    let (own, dw) = names('a');
+    // Made here so the guard drops it; the run claims it as it finds it.
+    f._dbs
+        .push(scratch_db::ScratchDb::named(&f.admin_url, &dw).await);
+    let o = f.tenant("ta", &own, None).await;
+    let url = f.registry.url().to_owned();
+    v1_run_places_and_reconciles(&f.pools, &url, &o, (&own, &dw), &f.admin, |s, t| {
+        format!("`{s}`.`{t}`")
+    })
+    .await;
     f.raw.close().await;
 }
 
