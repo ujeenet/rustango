@@ -1596,7 +1596,7 @@ async fn schema_mode_tenant_converges() {
     let pg = registry.as_postgres().expect("a Postgres pool");
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
     for run in 0..2 {
-        let report = rustango::tenancy::migrate_tenants(&pools, &dir, &registry_url)
+        let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
             .await
             .expect("tenants");
         assert!(report.all_ok(), "run {run}: {report:?}");
@@ -1674,7 +1674,7 @@ async fn schema_mode_fk_stays_in_the_tenant_schema() {
         vec![json!({ "CreateTable": "fkq_child" })],
     );
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
-    let report = rustango::tenancy::migrate_tenants(&pools, &dir, &registry_url)
+    let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
         .await
         .expect("tenants");
     let to_public: i64 = rustango::sql::sqlx::query_scalar(
@@ -1745,7 +1745,7 @@ async fn post_migrate_receiver_can_migrate() {
     });
     let pg = registry.as_postgres().expect("a Postgres pool");
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
-    let run = rustango::tenancy::migrate_tenants(&pools, &dir, &registry_url);
+    let run = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url);
     let report = tokio::time::timeout(std::time::Duration::from_secs(60), run).await;
     rustango::orm::signals::migrate::disconnect_post_migrate(id);
     let report = report.expect("no hang").expect("tenants");

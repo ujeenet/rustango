@@ -933,6 +933,73 @@ async fn boot_logs_what_the_fleet_applied() {
     );
 }
 
+/// The public entry runs whichever engine the project uses: v1 on a project
+/// with no v2 file, the v2 fleet once one lands, with one report shape.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn migrate_tenants_runs_either_engine() {
+    use crate::tenancy::migrate::{migrate_tenants, MigrateOptions, TenantMigrationEvent};
+    let _g = serial().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(n).display());
+    let registry_url = url("registry.db");
+    let registry = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let root = tmp.path().join("project");
+    let dir = root.join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let booted = crate::server::Builder::from_pool(registry.clone(), registry_url, "localhost")
+        .migrate(&root)
+        .await
+        .unwrap();
+    let mut o = Org::new("acme".to_owned());
+    o.storage_mode = StorageMode::Database;
+    o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+    o.database_url = Some(url("acme.db"));
+    o.insert(&booted.pools().registry_pool()).await.unwrap();
+    let pools = TenantPools::new(registry);
+
+    let v1 = migrate_tenants(&pools, &root, MigrateOptions::new())
+        .await
+        .unwrap();
+    assert!(v1.all_ok(), "{v1:?}");
+    assert_eq!(
+        v1.tenants
+            .iter()
+            .map(|t| t.slug.as_str())
+            .collect::<Vec<_>>(),
+        ["acme"]
+    );
+
+    put(
+        &dir,
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    let seen = std::sync::Mutex::new(Vec::new());
+    let observer = |e: TenantMigrationEvent| seen.lock().unwrap().push(e);
+    let v2 = migrate_tenants(&pools, &root, MigrateOptions::new().observer(&observer))
+        .await
+        .unwrap();
+    assert!(v2.all_ok(), "{v2:?}");
+    let applied: Vec<_> = v2.tenants[0]
+        .applied
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(
+        (v2.tenants[0].slug.as_str(), applied),
+        ("acme", vec!["0001_items"])
+    );
+    let seen = seen.into_inner().unwrap();
+    assert!(
+        seen.iter().any(|e| matches!(
+            e,
+            TenantMigrationEvent::TenantFinished { slug, applied: 1, error: None, .. } if slug == "acme"
+        )),
+        "{seen:?}"
+    );
+}
+
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn phased(id: &str, parents: &[&str], phase: &str, ops: Value) -> Value {
     let mut f = file(id, parents, "tenant", ops);
@@ -1516,7 +1583,7 @@ async fn a_tenancy_project_switches_and_behind_tenants_block() {
     for slug in ["t1", "t2", "t3"] {
         f.add_org(slug).await;
     }
-    crate::tenancy::migrate::migrate_tenants(&pools, &dir, &f.db.url)
+    crate::tenancy::migrate::migrate_tenants_pg(&pools, &dir, &f.db.url)
         .await
         .unwrap();
     let reg = f.registry();
@@ -1891,7 +1958,7 @@ async fn registry_models_stay_in_the_registry_schema_mode() {
     for slug in ["t1", "t2"] {
         f.add_org(slug).await;
     }
-    crate::tenancy::migrate::migrate_tenants(&pools, &dir, &f.db.url)
+    crate::tenancy::migrate::migrate_tenants_pg(&pools, &dir, &f.db.url)
         .await
         .unwrap();
     let at = TenantsAt::Schemas(vec!["s_t1".into(), "s_t2".into()]);

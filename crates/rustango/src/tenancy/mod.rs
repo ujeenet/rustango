@@ -189,13 +189,18 @@ pub use login::{email_gaps, EmailGaps};
 pub use member_auth::{member_sso_router, CurrentMember, MemberAuthConfig, MEMBER_COOKIE};
 pub use middleware::RouterAuthExt;
 pub use migrate::{
-    migrate_one_tenant, migrate_registry, migrate_registry_pool, migrate_tenants_db,
-    migrate_tenants_db_with_progress, migrate_tenants_dyn, migrate_tenants_dyn_with_progress,
-    Chain, TenantMigrationEvent, TenantMigrationObserver, TenantMigrationOutcome,
-    TenantMigrationReport,
+    migrate_one_tenant, migrate_tenants, Chain, MigrateOptions, TenantMigrationEvent,
+    TenantMigrationObserver, TenantMigrationOutcome, TenantMigrationReport,
 };
+// Engine v1 runners: `migrate_tenants` picks the engine.
+#[doc(hidden)]
+pub use migrate::{
+    migrate_registry, migrate_registry_pool, migrate_tenants_db, migrate_tenants_db_with_progress,
+    migrate_tenants_dyn, migrate_tenants_dyn_with_progress,
+};
+#[doc(hidden)]
 #[cfg(feature = "postgres")]
-pub use migrate::{migrate_tenants, migrate_tenants_with_progress};
+pub use migrate::{migrate_tenants_pg, migrate_tenants_with_progress};
 #[cfg(feature = "totp")]
 pub use operator_totp::OperatorTotp;
 pub use org_host::{

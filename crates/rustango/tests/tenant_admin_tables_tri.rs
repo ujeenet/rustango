@@ -415,7 +415,7 @@ async fn schema_mode_tenant_admin() {
     org.insert(&registry).await.unwrap();
     let pg = registry.as_postgres().expect("a Postgres pool");
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
-    let report = rustango::tenancy::migrate_tenants(&pools, &dir, &registry_url)
+    let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
         .await
         .expect("tenants");
     assert!(report.all_ok(), "{report:?}");
@@ -471,7 +471,7 @@ async fn schema_mode_passkeys_stay_per_tenant() {
         orgs.push(org);
     }
     let pools = rustango::tenancy::TenantPools::new(registry.as_postgres().unwrap().clone());
-    let report = rustango::tenancy::migrate_tenants(&pools, &dir, &registry_url)
+    let report = rustango::tenancy::migrate_tenants_pg(&pools, &dir, &registry_url)
         .await
         .expect("tenants");
     assert!(report.all_ok(), "{report:?}");
