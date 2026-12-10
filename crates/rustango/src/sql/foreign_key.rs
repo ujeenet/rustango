@@ -347,9 +347,7 @@ where
     fn decode(
         value: <sqlx::Sqlite as sqlx::Database>::ValueRef<'r>,
     ) -> Result<Self, sqlx::error::BoxDynError> {
-        Ok(Self::new(<K as sqlx::Decode<sqlx::Sqlite>>::decode(
-            value,
-        )?))
+        Ok(Self::new(<K as sqlx::Decode<sqlx::Sqlite>>::decode(value)?))
     }
 }
 
@@ -401,10 +399,12 @@ where
                     .filter_op(On::FIELD, Op::Eq, key.clone())
                     .fetch_on(executor)
                     .await?;
-                let value = rows.pop().ok_or_else(|| ExecError::ForeignKeyTargetMissing {
-                    table: T::SCHEMA.table,
-                    pk: key.to_display_string(),
-                })?;
+                let value = rows
+                    .pop()
+                    .ok_or_else(|| ExecError::ForeignKeyTargetMissing {
+                        table: T::SCHEMA.table,
+                        pk: key.to_display_string(),
+                    })?;
                 Box::new(value)
             }
         };

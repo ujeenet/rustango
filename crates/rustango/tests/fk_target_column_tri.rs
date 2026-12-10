@@ -141,8 +141,14 @@ async fn two_fks_on_code_and_slug_both_load(pool: &Pool) {
     };
     by_slug.insert(pool).await.expect("by_slug");
 
-    assert_eq!(by_code.target.get(pool).await.expect("get").id, Auto::Set(1));
-    assert_eq!(by_slug.target.get(pool).await.expect("get").id, Auto::Set(2));
+    assert_eq!(
+        by_code.target.get(pool).await.expect("get").id,
+        Auto::Set(1)
+    );
+    assert_eq!(
+        by_slug.target.get(pool).await.expect("get").id,
+        Auto::Set(2)
+    );
 
     let codes: Vec<ByCode> = ByCode::objects()
         .select_related("target")
@@ -210,7 +216,8 @@ async fn self_fk_on_a_unique_column_loads(pool: &Pool) {
     let parent = got[0].parent.as_ref().expect("parent FK");
     assert_eq!(parent.value().map(|p| p.id), Some(root.id));
 
-    let mut lazy: ForeignKey<Node, String, col!(Node::code)> = ForeignKey::new(parent.key().clone());
+    let mut lazy: ForeignKey<Node, String, col!(Node::code)> =
+        ForeignKey::new(parent.key().clone());
     assert_eq!(lazy.get(pool).await.expect("get").id, root.id);
 }
 
