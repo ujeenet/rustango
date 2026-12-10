@@ -14,6 +14,7 @@ Un élément déprécié reste jusqu'à la prochaine version majeure. Il n'est j
 
 - Tout élément public accessible par un chemin documenté : types, fonctions, traits, macros et leurs signatures.
 - Les macros derive et d'attribut : les attributs qu'elles acceptent et le code qu'elles vous font écrire.
+- Les deux variantes de l'ORM ([guide de l'ORM](orm.md#variantes-stricte-et-souple)). Stricte : les constantes de colonne typées et leurs méthodes `Column` (`eq`, `set`, `set_expr`, `f`, `asc`, `desc`, …), `TypedFilter`, `TypedExpr`, `TypedAssignment`, `TypedOrder`, `TypedNullsOrder`, `ModelExpr`, et les traits que prennent les builders (`IntoOrderBy`, `IntoWindowOrder`, `IntoModelExpr`, `ColumnRef`, `ColumnOf`, `RelatedField`, `ForeignKeyOf`, `ForeignKeyValue`). Un appel strict qui compile continue de compiler, et une colonne du mauvais modèle continue d'échouer. Souple : les formes en chaînes (`filter("title__icontains", ..)`, `order_by(&[("id", true)])`, `F("col")`) et le `QueryError` qu'elles renvoient.
 - Les noms de features. Une feature n'est jamais renommée ni retirée dans une mineure. Son contenu peut grandir.
 - Les formats que vous stockez ou envoyez : formats de session et de cookie signé, format de hachage des mots de passe, format des fichiers de migration, tables du registre des migrations.
 - Le JSON envoyé par un ViewSet : les enveloppes de liste (page, curseur, limit/offset), les codes `error` et le statut HTTP associé à chacun. Un jeton de curseur d'une version 1.x antérieure reste accepté. Une réponse peut gagner de nouvelles clés.

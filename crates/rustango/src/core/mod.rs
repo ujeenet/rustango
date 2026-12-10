@@ -9,7 +9,7 @@
 
 pub mod aggregates;
 pub mod case;
-mod column;
+pub(crate) mod column;
 #[cfg(feature = "email")]
 pub(crate) mod email_address;
 mod error;
@@ -29,9 +29,13 @@ mod value;
 pub mod window;
 
 pub use case::{case, value, CaseBuilder};
+#[doc(hidden)]
+pub use column::OrderKey;
 pub use column::{
-    Column, FkTarget, Pk, TypedAssignment, TypedExpr, TypedFieldList, TypedFilter, __ColumnGet,
-    __FieldCol, __FieldKey, __PkKey,
+    Column, ColumnOf, ColumnRef, FkTarget, ForeignKeyOf, ForeignKeyValue, IntoModelExpr,
+    IntoOrderBy, IntoWindowOrder, ModelExpr, Pk, RelatedField, TypedAssignment, TypedExpr,
+    TypedFieldList, TypedFilter, TypedNullsOrder, TypedOrder, __ColumnGet, __FieldCol,
+    __FieldKey, __PkKey,
 };
 pub use error::{BoundedDmlReason, QueryError};
 pub use expr::{BinOp, CaseBranch, Expr, JsonPathStep, ScalarFn, VectorMetric, F};

@@ -24,6 +24,9 @@
 //!     .fetch(&pool).await?;
 //! ```
 //!
+//! Each builder takes a typed column (`sum(Post::price)`, the strict
+//! form) or its SQL column name (`sum("price")`).
+//!
 //! ## Wrap order
 //!
 //! `Filtered` always sits inside `Coalesced`, so the SQL is
@@ -42,7 +45,7 @@
 //! | `Coalesced { …, default }` (`COALESCE`) | ✓ | ✓ | ✓ |
 
 use super::query::{AggregateExpr, WhereExpr};
-use super::SqlValue;
+use super::{ColumnRef, SqlValue};
 
 /// Builder for an [`AggregateExpr`]. Start from a free function in
 /// this module ([`count`], [`sum`], …) and pass the result to anything
@@ -119,7 +122,8 @@ impl From<AggregateBuilder> for AggregateExpr {
 /// `COUNT(column)` — counts non-NULL values in `column`. For
 /// `COUNT(*)`, use [`count_all`].
 #[must_use]
-pub fn count(column: &'static str) -> AggregateBuilder {
+pub fn count(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::Count(Some(column)))
 }
 
@@ -131,32 +135,37 @@ pub fn count_all() -> AggregateBuilder {
 
 /// `COUNT(DISTINCT column)` — counts distinct non-NULL values.
 #[must_use]
-pub fn count_distinct(column: &'static str) -> AggregateBuilder {
+pub fn count_distinct(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::CountDistinct(column))
 }
 
 /// `SUM(column)`. Combined with `.default(0)`, an empty result set
 /// reads back as zero instead of `NULL`.
 #[must_use]
-pub fn sum(column: &'static str) -> AggregateBuilder {
+pub fn sum(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::Sum(column))
 }
 
 /// `AVG(column)`.
 #[must_use]
-pub fn avg(column: &'static str) -> AggregateBuilder {
+pub fn avg(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::Avg(column))
 }
 
 /// `MAX(column)`.
 #[must_use]
-pub fn max(column: &'static str) -> AggregateBuilder {
+pub fn max(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::Max(column))
 }
 
 /// `MIN(column)`.
 #[must_use]
-pub fn min(column: &'static str) -> AggregateBuilder {
+pub fn min(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::Min(column))
 }
 
@@ -165,7 +174,8 @@ pub fn min(column: &'static str) -> AggregateBuilder {
 /// 16+, `ANY_VALUE()` on MySQL and `min()` on SQLite. PG below 16 has
 /// no `any_value()`, so the server errors at run time.
 #[must_use]
-pub fn any_value(column: &'static str) -> AggregateBuilder {
+pub fn any_value(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::AnyValue(column))
 }
 
@@ -173,28 +183,32 @@ pub fn any_value(column: &'static str) -> AggregateBuilder {
 /// MySQL 8+. SQLite has no stddev, so the writer returns
 /// `SqlError::AggregateNotSupportedInDialect`.
 #[must_use]
-pub fn stddev(column: &'static str) -> AggregateBuilder {
+pub fn stddev(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::StdDev(column))
 }
 
 /// `STDDEV_POP(column)` — population standard deviation. Same dialect
 /// support as [`stddev`].
 #[must_use]
-pub fn stddev_pop(column: &'static str) -> AggregateBuilder {
+pub fn stddev_pop(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::StdDevPop(column))
 }
 
 /// `VAR_SAMP(column)` — sample variance. Same dialect support as
 /// [`stddev`].
 #[must_use]
-pub fn variance(column: &'static str) -> AggregateBuilder {
+pub fn variance(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::Variance(column))
 }
 
 /// `VAR_POP(column)` — population variance. Same dialect support as
 /// [`stddev`].
 #[must_use]
-pub fn variance_pop(column: &'static str) -> AggregateBuilder {
+pub fn variance_pop(column: impl ColumnRef) -> AggregateBuilder {
+    let column = column.column_ref();
     AggregateBuilder::new(AggregateExpr::VariancePop(column))
 }
 

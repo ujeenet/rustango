@@ -1736,6 +1736,7 @@ jobs:
           binary(=fk_target_column_tri) |
           binary(=orm_query_edges_tri) |
           binary(=orm_query_shapes_tri) |
+          binary(=orm_flavours_tri) |
           binary(=orm_claim_lock_tri) |
           binary(=orm_core_counts_tri) |
           binary(=pool_conn_tri) |
