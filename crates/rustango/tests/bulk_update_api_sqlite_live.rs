@@ -15,6 +15,7 @@
 //! query a fresh empty DB).
 
 use rustango::core::QueryError;
+use rustango::prelude::*;
 use rustango::sql::{sqlx, ExecError, Pool};
 use rustango::Model;
 

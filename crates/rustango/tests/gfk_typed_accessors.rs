@@ -161,7 +161,7 @@ async fn typed_accessor_resolves_to_target_row_as_json() {
     // The emitted accessor reads self.content_type_id + self.object_pk
     // and resolves to the target row as a JSON map.
     let target_json = comment
-        .content_object_pool(&pool)
+        .content_object(&pool)
         .await
         .expect("accessor should not error")
         .expect("target row should resolve");
@@ -217,8 +217,8 @@ async fn typed_accessor_dispatches_across_target_models() {
     c2.save(&pool).await.unwrap();
 
     // Each accessor call resolves to the right target type's row.
-    let j1 = c1.content_object_pool(&pool).await.unwrap().unwrap();
-    let j2 = c2.content_object_pool(&pool).await.unwrap().unwrap();
+    let j1 = c1.content_object(&pool).await.unwrap().unwrap();
+    let j2 = c2.content_object(&pool).await.unwrap().unwrap();
     assert_eq!(j1.get("title").and_then(|v| v.as_str()), Some("Post body"));
     assert_eq!(
         j2.get("title").and_then(|v| v.as_str()),
@@ -248,7 +248,7 @@ async fn typed_accessor_returns_none_for_stale_target() {
     comment.save(&pool).await.unwrap();
 
     let resolved = comment
-        .content_object_pool(&pool)
+        .content_object(&pool)
         .await
         .expect("accessor should not error on stale target");
     assert!(

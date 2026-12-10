@@ -1,12 +1,8 @@
 #![cfg(feature = "sqlite")]
-//! Live SQLite tests for the macro-emitted LIKE-pattern WHERE
-//! shortcuts: `where_like_pool` / `where_ilike_pool` /
-//! `where_starts_with_pool` / `where_ends_with_pool` /
-//! `where_contains_pool`. Eloquent `whereLike` /
-//! `whereLikeI` / `whereLike("col", "$prefix%")` /
-//! `whereLike("col", "%$suffix")` / `whereLike("col", "%$mid%")`
-//! parity.
+//! Live SQLite tests for the LIKE-pattern lookups: `__like`, `__ilike`,
+//! `__startswith`, `__endswith` and `__contains`.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 
@@ -56,7 +52,11 @@ async fn seed(pool: &Pool) {
 async fn where_like_pool_matches_explicit_wildcards() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_like("title", "Rust%", &pool).await.unwrap();
+    let rows = Post::objects()
+        .filter("title__like", "Rust%")
+        .fetch(&pool)
+        .await
+        .unwrap();
     let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
     // Case-sensitive, as on PG: `rust for beginners` is left out.
     assert_eq!(titles.len(), 2);
@@ -68,7 +68,11 @@ async fn where_like_pool_matches_explicit_wildcards() {
 async fn where_ilike_pool_is_case_insensitive() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_ilike("title", "rust%", &pool).await.unwrap();
+    let rows = Post::objects()
+        .filter("title__ilike", "rust%")
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 3);
 }
 
@@ -76,7 +80,9 @@ async fn where_ilike_pool_is_case_insensitive() {
 async fn where_starts_with_pool_auto_appends_percent() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_starts_with("title", "Rust", &pool)
+    let rows = Post::objects()
+        .filter("title__startswith", "Rust")
+        .fetch(&pool)
         .await
         .unwrap();
     // Case-sensitive, as on PG: only the `Rust*` rows.
@@ -87,7 +93,9 @@ async fn where_starts_with_pool_auto_appends_percent() {
 async fn where_ends_with_pool_auto_prepends_percent() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_ends_with("title", "runtimes", &pool)
+    let rows = Post::objects()
+        .filter("title__endswith", "runtimes")
+        .fetch(&pool)
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
@@ -98,7 +106,11 @@ async fn where_ends_with_pool_auto_prepends_percent() {
 async fn where_contains_pool_wraps_both_sides() {
     let pool = make_pool().await;
     seed(&pool).await;
-    let rows = Post::where_contains("title", "ips", &pool).await.unwrap();
+    let rows = Post::objects()
+        .filter("title__contains", "ips")
+        .fetch(&pool)
+        .await
+        .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].title, "Postgres tips");
 }

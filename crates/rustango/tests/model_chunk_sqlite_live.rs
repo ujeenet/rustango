@@ -2,6 +2,7 @@
 //! Live SQLite test for Eloquent `Model::chunk($n, fn($chunk) { ... })`
 //! parity — the macro-emitted batch-iteration shortcut.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 use std::sync::atomic::{AtomicI64, Ordering};

@@ -7,6 +7,9 @@
 /// What the cookbook assumes is in scope.
 mod prelude {
     pub use rustango::core::Column as _;
+    pub use rustango::orm::shortcuts::{
+        ModelShortcuts as _, PkShortcuts as _, SoftDeleteShortcuts as _,
+    };
     pub use rustango::sql::{Auto, FetcherPool as _, Pool};
     pub use rustango::Model;
 

@@ -4,7 +4,7 @@ use crate::model::attrs::container::{parse_container_attrs, ContainerAttrs, Inde
 use crate::model::attrs::field::parse_field_attrs;
 use crate::model::fields::{collect_fields, detect_field, CollectedFields, ColumnEntry};
 use crate::model::from_row::from_row_impl_tokens;
-use crate::model::methods::inherent_impl_tokens;
+use crate::model::methods::{inherent_impl_tokens, FROZEN_INHERENT};
 use crate::model::relations::{
     generic_fk_accessor_tokens, generic_m2m_accessor_tokens, m2m_accessor_tokens,
     reverse_has_accessor_tokens, reverse_helper_tokens, through_accessor_tokens,
@@ -51,6 +51,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let model_name = struct_name.to_string();
 
     let collected = collect_fields(named, &table, struct_name)?;
+    check_frozen_names(&collected)?;
     if container.temporary {
         check_temporary(
             &container,
@@ -440,6 +441,24 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
         #registration
     })
+}
+
+/// A field named like a frozen inherent method would collide with it.
+fn check_frozen_names(collected: &CollectedFields) -> syn::Result<()> {
+    for entry in &collected.column_entries {
+        let name = ident_name(&entry.ident);
+        if FROZEN_INHERENT.contains(&name.as_str()) || name.starts_with("__rustango_") {
+            return Err(syn::Error::new(
+                entry.ident.span(),
+                format!(
+                    "field `{name}` takes the name of a generated model method; rename the \
+                     field and keep the column with `#[rustango(column = \"{name}\")]`. To \
+                     run code on writes, use the model signals in `rustango::orm::signals`"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What `#[rustango(temporary)]` refuses: a connection-local table takes no

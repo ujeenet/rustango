@@ -5,11 +5,11 @@
 //! `cargo bench -p rustango --no-default-features --features sqlite --bench sql_text`
 //! Prints allocations per call before the timings.
 
+use rustango::prelude::*;
 use std::future::Future;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use rustango::core::Model as _;
-use rustango::sql::{Auto, CounterPool as _, Pool};
+use rustango::sql::{Auto, Pool};
 use rustango::Model;
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 

@@ -298,6 +298,36 @@ mod field_attr_tests {
         expand(&input).expect("compiles");
     }
 
+    /// A field may not take a frozen inherent method's name; the shortcut
+    /// names (`count`, `exists`, `find` …) are free.
+    #[test]
+    fn frozen_method_names_are_refused_as_fields() {
+        for name in ["save", "delete_on", "objects", "__rustango_pk"] {
+            let field = syn::Ident::new(name, proc_macro2::Span::call_site());
+            let input: DeriveInput = syn::parse_quote! {
+                #[rustango(table = "m")]
+                struct M {
+                    #[rustango(primary_key)] id: i64,
+                    #field: i64,
+                }
+            };
+            let err = expand(&input).expect_err(name).to_string();
+            assert!(err.contains(&format!("field `{name}`")), "{err}");
+            assert!(err.contains("rustango::orm::signals"), "{err}");
+        }
+        let input: DeriveInput = syn::parse_quote! {
+            #[rustango(table = "m")]
+            struct M {
+                #[rustango(primary_key)] id: i64,
+                count: i64,
+                exists: bool,
+                find: i64,
+                query: i64,
+            }
+        };
+        expand(&input).expect("shortcut names are free");
+    }
+
     /// Two FKs to one parent would emit the same reverse accessor twice.
     #[test]
     fn reverse_accessor_clash_names_related_name() {

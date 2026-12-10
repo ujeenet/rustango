@@ -3,6 +3,7 @@
 //! `Model::exists` shortcuts — Eloquent `Model::count()` /
 //! `Model::query()->exists()` parity.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

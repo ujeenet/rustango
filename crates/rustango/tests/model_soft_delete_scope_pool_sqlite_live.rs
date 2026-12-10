@@ -5,6 +5,7 @@
 //! `Model::onlyTrashed()->get()` / `Model::withTrashed()->get()`
 //! parity. Closes #821 partial.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

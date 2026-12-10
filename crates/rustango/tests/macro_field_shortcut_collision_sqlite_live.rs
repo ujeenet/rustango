@@ -12,6 +12,7 @@
 //! function, found <field>_col". This pins the fix: those helpers route
 //! through `QuerySet` directly, independent of the guarded methods.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

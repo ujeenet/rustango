@@ -10,7 +10,7 @@
 #![allow(irrefutable_let_patterns)]
 
 use chrono::{DateTime, Utc};
-use rustango::core::Model as _; // brings `T::SCHEMA` into scope
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};
 use rustango::Model;
 

@@ -4369,8 +4369,9 @@ impl Runner<'_> {
                         created.push(&table.name);
                     }
                 }
-                let places = super::preflight::places(std::slice::from_ref(&need), self.place(), &st)
-                    .map_err(|e| refused(Code::AliasRule, "rollback plan", e.to_string()))?;
+                let places =
+                    super::preflight::places(std::slice::from_ref(&need), self.place(), &st)
+                        .map_err(|e| refused(Code::AliasRule, "rollback plan", e.to_string()))?;
                 late[p].push((fwd, need, places));
             }
         }

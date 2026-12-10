@@ -9,15 +9,16 @@
 
 #![cfg(feature = "sqlite")]
 
+use rustango::prelude::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustango::core::{BulkUpdateQuery, Model as _, SqlValue};
+use rustango::core::{BulkUpdateQuery, SqlValue};
 use rustango::sql::model_shortcuts::increment_one_on;
 use rustango::sql::{
     atomic, atomic_with, bulk_update_on, get_or_create_tx, in_atomic, on_commit,
     run_ddl_idempotent, transaction_pool, update_or_create_tx, AtomicOptions, Auto, ExecError,
-    FetcherPool as _, Isolation, Pool, SqlError, TxSetting,
+    Isolation, Pool, SqlError, TxSetting,
 };
 use rustango::Model;
 

@@ -38,6 +38,12 @@ Cuando añadimos un método a un trait público que implementas (por ejemplo un 
 
 Los traits sellados (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) no se pueden implementar fuera de Rustango, así que pueden ganar métodos en una versión menor.
 
+## Métodos de los modelos
+
+`#[derive(Model)]` mantiene estos métodos inherentes, congelados para 1.x: `objects`, `insert` / `insert_on` / `insert_tx`, `save` / `save_on` / `save_tx`, `save_if` / `save_if_on`, `delete` / `delete_on` / `delete_tx`, y los hooks ocultos `__rustango_*`. Un campo con uno de estos nombres es un error de compilación.
+
+Todos los demás métodos de modelo están en los traits del preludio `ModelShortcuts`, `PkShortcuts` y `SoftDeleteShortcuts`, que solo implementa el derive. Pueden ganar métodos en una versión menor. Un campo o un método inherente tuyo con el mismo nombre gana, y el atajo sigue disponible como `<Post as ModelShortcuts>::count(&pool)`. Si un atajo nuevo choca con un método de otro trait en ámbito (error E0034), llámalo igual.
+
 ## Dependencias en la API pública
 
 La API pública de Rustango expone tipos de **axum**, **sqlx** y **Tera**, y `indexmap::IndexMap` en el modelo OpenAPI. Una nueva versión mayor de cualquiera de ellas es un cambio incompatible para ti, así que solo llega en una nueva versión **mayor** de Rustango.

@@ -10,8 +10,9 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::core::{Filter, Model as _, Op, SqlValue};
-use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
+use rustango::core::{Filter, Op, SqlValue};
+use rustango::prelude::*;
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 

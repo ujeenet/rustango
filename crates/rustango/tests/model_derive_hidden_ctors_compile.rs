@@ -2,6 +2,7 @@
 //! M2M managers it builds are non_exhaustive or have private fields, so the
 //! derive calls hidden constructors instead of emitting struct literals.
 
+use rustango::prelude::*;
 use rustango::sql::Auto;
 use rustango::Model;
 

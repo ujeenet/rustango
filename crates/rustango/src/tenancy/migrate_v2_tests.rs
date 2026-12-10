@@ -5415,20 +5415,34 @@ async fn a_tenant_login_gets_rows_in_its_sibling<DB: TenantDb>(
 
     let tenant = Pool::connect(&tenant_url).await.unwrap();
     let far = format!("{}.al_far", d.quote_ident(&dw));
-    raw_execute_pool(&format!("INSERT INTO {far} (id) VALUES (1)"), Vec::new(), &tenant)
-        .await
-        .expect("the tenant login writes rows in its sibling");
-    assert_eq!(count(&tenant, &format!("SELECT COUNT(*) FROM {far}")).await, 1);
+    raw_execute_pool(
+        &format!("INSERT INTO {far} (id) VALUES (1)"),
+        Vec::new(),
+        &tenant,
+    )
+    .await
+    .expect("the tenant login writes rows in its sibling");
+    assert_eq!(
+        count(&tenant, &format!("SELECT COUNT(*) FROM {far}")).await,
+        1
+    );
     let planted = format!("CREATE TABLE {}.planted (id int)", d.quote_ident(&dw));
     let e = raw_execute_pool(&planted, Vec::new(), &tenant)
         .await
         .expect_err("rows only");
     assert!(e.to_string().contains("denied"), "{e}");
     if pg {
-        assert_eq!(count(&tenant, &format!("SELECT COUNT(*) FROM {shared}.lk")).await, 1);
-        let e = raw_execute_pool(&format!("INSERT INTO {shared}.lk VALUES (2)"), Vec::new(), &tenant)
-            .await
-            .expect_err("a shared schema is read-only");
+        assert_eq!(
+            count(&tenant, &format!("SELECT COUNT(*) FROM {shared}.lk")).await,
+            1
+        );
+        let e = raw_execute_pool(
+            &format!("INSERT INTO {shared}.lk VALUES (2)"),
+            Vec::new(),
+            &tenant,
+        )
+        .await
+        .expect_err("a shared schema is read-only");
         assert!(e.to_string().contains("denied"), "{e}");
     }
     tenant.close().await;
@@ -5523,7 +5537,9 @@ async fn a_placed_table_without_a_rule_is_refused_postgres() {
         Err(e) => e.to_string(),
         Ok(rep) => format!(
             "{:?}",
-            rep.failed().filter_map(|o| o.error.clone()).collect::<Vec<_>>()
+            rep.failed()
+                .filter_map(|o| o.error.clone())
+                .collect::<Vec<_>>()
         ),
     };
     assert!(msg.contains("[tenancy.schema_aliases]"), "{msg}");

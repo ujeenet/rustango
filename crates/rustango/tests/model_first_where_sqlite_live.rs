@@ -3,6 +3,7 @@
 //! `Model::first_where(col, val, pool)` shortcut — the first row
 //! matching a single column equality, or `None`.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

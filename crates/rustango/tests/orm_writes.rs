@@ -17,8 +17,9 @@
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 mod scenarios {
     use rustango::core::case::{case, value};
-    use rustango::core::{Column as _, F};
-    use rustango::sql::{raw_execute_pool, update_pool, Auto, FetcherPool as _, Pool};
+    use rustango::core::F;
+    use rustango::prelude::*;
+    use rustango::sql::{raw_execute_pool, update_pool, Auto, Pool};
     use rustango::Model;
 
     #[derive(Model, Debug, Clone)]

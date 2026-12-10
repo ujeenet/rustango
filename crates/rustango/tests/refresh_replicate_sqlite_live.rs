@@ -11,6 +11,7 @@
 //! Backend-neutral (the methods route through `QuerySet::fetch`
 //! + the existing `_pool` save family); SQLite proves the round-trip.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};
 use rustango::Model;
 

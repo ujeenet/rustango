@@ -28,7 +28,8 @@
 //! The accessor is chainable — additional filters, ordering, and
 //! limits compose normally on top of the through-clause.
 
-use rustango::sql::{sqlx, Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::prelude::*;
+use rustango::sql::{sqlx, Auto, ForeignKey, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

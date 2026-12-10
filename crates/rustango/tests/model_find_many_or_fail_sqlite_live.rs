@@ -2,6 +2,7 @@
 //! Live SQLite test for `Model::find_many_or_fail(pks, &pool)` —
 //! Eloquent `Model::findOrFail([1, 2, 3])` parity.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, ExecError, Pool};
 use rustango::Model;
 

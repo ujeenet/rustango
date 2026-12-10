@@ -4,11 +4,12 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{BulkUpdateQuery, Model as _, SqlValue};
+use rustango::core::{BulkUpdateQuery, SqlValue};
+use rustango::prelude::*;
 use rustango::query::DateKind;
 use rustango::sql::{
     bulk_update_on, fetch_dates_on, fetch_datetimes_on, model_shortcuts::increment_one_on,
-    transaction_pool, FetcherPool as _, Pool,
+    transaction_pool, Pool,
 };
 use rustango::{tri_dialect_test, Model};
 

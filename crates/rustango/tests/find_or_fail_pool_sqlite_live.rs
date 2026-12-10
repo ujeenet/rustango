@@ -3,6 +3,7 @@
 //! `Model::find_or_fail(pk, pool)` shortcut — fetch by primary key,
 //! erroring when the row is absent.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, ExecError, Pool};
 use rustango::Model;
 

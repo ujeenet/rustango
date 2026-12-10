@@ -9,6 +9,7 @@
     feature = "testkit"
 ))]
 
+use rustango::prelude::*;
 use std::sync::Arc;
 
 use rustango::auth::permissions::{assign_role, create_role, user_roles_qs};
@@ -17,7 +18,7 @@ use rustango::notifications::{
     notify, Notifiable, Notification, NotificationContext, NotificationDispatch,
 };
 use rustango::orm::audit::{self, AuditFilter, AuditLog, AuditOp, AuditSource, PendingEntry};
-use rustango::sql::{FetcherPool as _, Pool};
+use rustango::sql::Pool;
 use rustango::storage::{InMemoryStorage, StorageRegistry};
 use rustango::{tri_dialect_test, Model};
 

@@ -6,6 +6,7 @@
 #![cfg(feature = "sqlite")]
 
 use rustango::core::QueryError;
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Pool};
 use rustango::Model;
 

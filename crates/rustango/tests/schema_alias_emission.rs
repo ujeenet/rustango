@@ -247,7 +247,7 @@ mod rules {
     }
 
     /// An `IN` list's bind room is the same under any names, so the
-    /// generated `find_many` / `where_in` / `destroy` split keys with no
+    /// `find_many` / `destroy` shortcuts split keys with no
     /// tenant scope around them.
     #[tokio::test]
     async fn in_list_batches_need_no_tenant_scope() {
@@ -266,13 +266,8 @@ mod rules {
             vec![rustango::core::SqlValue::from(1_i64)],
             &pool,
         );
-        let one = rustango::sql::__rustango_one_in_list::<super::Fact>(
-            vec![rustango::core::SqlValue::from(1_i64)],
-            &pool,
-        );
         rustango::testkit::reset_schema_aliases();
         assert!(batches.is_ok(), "{batches:?}");
-        assert!(one.is_ok(), "{one:?}");
     }
 
     #[test]
