@@ -177,6 +177,7 @@ pub(crate) fn schema_of(table: &str) -> Option<&'static str> {
 
 /// The running migration's sibling databases (Postgres: schemas), not the
 /// connection's own; empty outside a run or with no aliased table.
+#[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
 pub(crate) fn sibling_databases() -> Vec<&'static str> {
     PLACES
         .try_with(|p| {
@@ -488,7 +489,7 @@ pub(crate) async fn record(pool: &Pool, places: &Places) -> Result<(), MigrateEr
 mod tests {
     use super::super::diff::{render_changes_split_with_dialect, SchemaChange};
     use super::super::SchemaSnapshot;
-    use super::with_places_for_test;
+    use super::{sibling_databases, with_places_for_test};
     use crate::sql::{Dialect, SchemaNames};
 
     /// `facts` in the `warehouse` sibling with an FK to the tenant's own
