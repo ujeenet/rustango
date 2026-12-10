@@ -401,6 +401,9 @@ pub(crate) fn fresh_refusal(project: &Project, opts: &Options, b: Backend) -> Re
         .flat_map(|&c| super::load::chain(project, c, None))
         .map(|i| &project.files[i])
         .collect();
+    for f in &files {
+        super::render::refuse_placed(&f.file, &f.at, b)?;
+    }
     let misses: Vec<String> = files
         .iter()
         .flat_map(|f| super::data::misses(&f.file, b, false))
@@ -738,10 +741,16 @@ async fn migrate_project(
         .filter(|r| r.state == RowState::Applied)
         .map(|r| (r.app.clone(), r.id.clone()))
         .collect();
-    let misses: Vec<String> = project
-        .files
-        .iter()
-        .filter(|f| !done.contains(&(f.file.app.clone(), f.file.id.clone())))
+    let pending = || {
+        project
+            .files
+            .iter()
+            .filter(|f| !done.contains(&(f.file.app.clone(), f.file.id.clone())))
+    };
+    for f in pending() {
+        super::render::refuse_placed(&f.file, &f.at, b)?;
+    }
+    let misses: Vec<String> = pending()
         .flat_map(|f| super::data::misses(&f.file, b, false))
         .collect();
     super::data::refuse_misses(&misses, "plan")?;

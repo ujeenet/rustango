@@ -233,8 +233,9 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
             check.await?;
         }
     }
-    // Every database verb, so no run places an aliased table in the own database.
-    if !pool_free(args) {
+    // Every database verb, so no run places an aliased table in the own
+    // database; `squash` only writes a file, which keeps each `schema`.
+    if !pool_free(args) && verb != "squash" {
         refuse_aliased(&crate::migrate::snapshot::SchemaSnapshot::from_registry())?;
     }
     // A typo is refused, never ignored; the fleet parses its own verbs.
@@ -365,7 +366,6 @@ fn make<W: Write>(
             crate::migrate::snapshot::SchemaSnapshot::from_registry(),
         ),
     };
-    refuse_aliased(&models)?;
     match super::make::make(dir, &folder, &models, &opts).map_err(load)? {
         None => writeln!(w, "No changes detected.").map_err(io),
         Some(made) if opts.dry_run => Err(MigrateError::Validation(format!(

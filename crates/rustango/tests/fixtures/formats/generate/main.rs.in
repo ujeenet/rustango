@@ -3,7 +3,9 @@
 //! `crates/rustango`) and this file as `src/main.rs`, copy the tag's
 //! Cargo.lock, then from a scratch cwd run it once built with `--features v2`
 //! (0.71.0 and later; no features before) and once with `--features payloads`,
-//! passing the output dir.
+//! passing the output dir. 0.95.0 and later: the `v2` dir comes from two more
+//! runs into a fresh dir, `--features aliases` then `--features aliases_moved`
+//! (placed models, a move, a drop and a squash).
 #![allow(deprecated)]
 
 use std::collections::HashMap;
@@ -35,6 +37,40 @@ pub struct Post {
     pub published: bool,
 }
 
+/// A placed model.
+#[cfg(feature = "aliases")]
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fmt_fact", schema = "data_warehouse")]
+pub struct Fact {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub amount: i64,
+}
+
+/// Moves into `data_warehouse` with `aliases_moved`.
+#[cfg(feature = "aliases")]
+#[derive(Model, Debug, Clone)]
+#[cfg_attr(not(feature = "aliases_moved"), rustango(table = "fmt_moved"))]
+#[cfg_attr(
+    feature = "aliases_moved",
+    rustango(table = "fmt_moved", schema = "data_warehouse")
+)]
+pub struct Moved {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 50)]
+    pub label: String,
+}
+
+/// Dropped with `aliases_moved`.
+#[cfg(all(feature = "aliases", not(feature = "aliases_moved")))]
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fmt_gone", schema = "data_warehouse")]
+pub struct Gone {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+}
+
 fn put(dir: &Path, name: &str, v: &impl serde::Serialize) {
     let text = serde_json::to_string_pretty(v).unwrap();
     std::fs::write(dir.join(name), text + "\n").unwrap();
@@ -49,6 +85,7 @@ async fn manage(pool: &Pool, dir: &Path, args: &[&str]) {
     print!("{}", String::from_utf8_lossy(&out));
 }
 
+#[cfg(not(feature = "aliases"))]
 use rustango::migrate::file::{CallbackOp, Migration, Operation};
 
 #[tokio::main]
@@ -61,7 +98,22 @@ async fn main() {
     payloads(&out);
 }
 
-#[cfg(not(feature = "payloads"))]
+#[cfg(all(not(feature = "payloads"), feature = "aliases"))]
+async fn migrations(out: &Path) {
+    // Engine v2 files with placed models; SQLite writes them, never runs them.
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let v2 = out.join("v2");
+    std::fs::create_dir_all(&v2).unwrap();
+    #[cfg(not(feature = "aliases_moved"))]
+    manage(&pool, &v2, &["dbmigrate", "make", "initial"]).await;
+    #[cfg(feature = "aliases_moved")]
+    {
+        manage(&pool, &v2, &["dbmigrate", "make", "moved"]).await;
+        manage(&pool, &v2, &["dbmigrate", "squash", "project", "0001_initial..0002_moved"]).await;
+    }
+}
+
+#[cfg(all(not(feature = "payloads"), not(feature = "aliases")))]
 async fn migrations(out: &Path) {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     // Engine v1 migration files.

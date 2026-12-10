@@ -130,6 +130,7 @@ pub(crate) fn apply(
             let fresh = TableState {
                 name: table.name.clone(),
                 scope: table.scope,
+                schema: table.schema.clone(),
                 columns,
                 indexes: Vec::new(),
                 checks: Vec::new(),
@@ -219,6 +220,17 @@ pub(crate) fn apply(
                     }
                 }
             }
+        }
+        // Only the place changes: names, keys and FKs stay as they are.
+        Op::MoveTable { table, from, to } => {
+            let t = get_mut(s, at, table)?;
+            if &t.schema != from {
+                return Err(fail(at, format!("move_table `{table}`: `from` differs")));
+            }
+            if from == to {
+                return Err(fail(at, format!("move_table `{table}`: `to` is `from`")));
+            }
+            t.schema.clone_from(to);
         }
         Op::AlterTableComment { table, from, to } => {
             let t = get_mut(s, at, table)?;
@@ -422,6 +434,7 @@ pub(crate) fn apply(
         }
         Op::ExternTable {
             table,
+            schema,
             columns,
             unique_sets,
             owner,
@@ -445,6 +458,7 @@ pub(crate) fn apply(
                 Arc::from(table.as_str()),
                 Arc::new(ExternTable {
                     table: table.clone(),
+                    schema: schema.clone(),
                     columns: columns.clone(),
                     unique_sets: unique_sets.clone(),
                     owner: *owner,

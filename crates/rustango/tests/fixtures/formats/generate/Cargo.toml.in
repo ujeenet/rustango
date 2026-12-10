@@ -8,6 +8,8 @@ publish = false
 
 [features]
 v2 = []
+aliases = ["v2"]
+aliases_moved = ["aliases"]
 payloads = ["rustango/tenancy", "rustango/admin", "rustango/email", "rustango/jobs", "rustango/webhook-delivery", "rustango/sessions", "rustango/oauth2", "rustango/sso"]
 
 [dependencies]

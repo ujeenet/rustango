@@ -490,6 +490,7 @@ pub(crate) fn render_file(
     ctx: &Ctx<'_>,
     b: Backend,
 ) -> Result<(Vec<Unit>, State), LoadError> {
+    refuse_placed(file, at, b)?;
     if file.kind == Kind::Checkpoint {
         let mut after = state.clone();
         super::replay::apply_file(&mut after, file, at, ctx)?;
@@ -540,6 +541,23 @@ pub(crate) fn render_file(
         st = after;
     }
     Ok((units, st))
+}
+
+/// SQLite has one schema, so a file that places a table is refused on it:
+/// when it loads for a SQLite database, not at make (files serve every backend).
+///
+/// # Errors
+/// [`Code::Placement`] on SQLite for such a file.
+pub(crate) fn refuse_placed(file: &File, at: &str, b: Backend) -> Result<(), LoadError> {
+    if b != Backend::Sqlite || !file.places() {
+        return Ok(());
+    }
+    Err(LoadError::new(
+        Code::Placement,
+        at,
+        "this migration places a table in another schema (`schema` or `move_table`), which \
+         SQLite cannot hold: run it on Postgres or MySQL",
+    ))
 }
 
 /// The units a run executes: [`render_file`], then PG and SQLite merge
@@ -987,6 +1005,7 @@ pub(crate) fn render_install(
             table: super::format::TableDef {
                 name: t.name.clone(),
                 scope: t.scope,
+                schema: t.schema.clone(),
                 fields: Vec::new(),
                 comment: t.comment.clone(),
                 pg_names: None,
@@ -1394,6 +1413,17 @@ impl Render<'_> {
                     },
                 ];
                 self.ddl(sql, probe)
+            }
+            // Stored and made, not rendered yet: SQLite refuses it in `render_file`.
+            Op::MoveTable { .. } => {
+                return Err(LoadError::new(
+                    Code::NotEnabled,
+                    self.at,
+                    format!(
+                        "op `move_table` is not enabled in rustango {}",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                ))
             }
             Op::AlterTableComment { table, to, .. } => self.ddl(
                 d.alter_table_comment_statement(tgt(table), to.as_deref().unwrap_or(""))
@@ -2194,7 +2224,8 @@ impl Render<'_> {
 fn touched_table(op: &Op) -> Option<&str> {
     match op {
         Op::RenameTable { to, .. } => Some(to),
-        Op::AlterTableComment { table, .. }
+        Op::MoveTable { table, .. }
+        | Op::AlterTableComment { table, .. }
         | Op::RenameColumn { table, .. }
         | Op::AlterColumn { table, .. }
         | Op::RenameIndex { table, .. } => Some(table),

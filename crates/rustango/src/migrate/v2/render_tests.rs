@@ -34,6 +34,43 @@ pub(super) fn render(
     render_file(state, &file(ops), "case.json", &CTX, b)
 }
 
+/// SQLite holds one schema: a file that places a table is refused when it
+/// renders there (a connection or `--backends sqlite`), not at make; a
+/// move and a placed checkpoint too. PG and MySQL take the table.
+#[test]
+fn sqlite_refuses_a_placed_file_when_it_renders() {
+    let mut placed = create("s3_far", json!([id()]), json!({}));
+    placed["v"] = json!(2);
+    placed["table"]["schema"] = json!("data_warehouse");
+    let ops = json!([placed]);
+    let e = render(&State::default(), &ops, Backend::Sqlite).unwrap_err();
+    assert_eq!(e.code, Code::Placement, "{e}");
+    for b in [Backend::Postgres, Backend::Mysql] {
+        render(&State::default(), &ops, b).unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    }
+    let (_, st) = render(&State::default(), &ops, Backend::Postgres).unwrap();
+    let mv = decode(
+        &json!({"engine": 2, "format": 2, "id": "0002_mv", "app": "project",
+                "target": "tenant", "operations": [{"op": "move_table", "v": 2,
+                "table": "s3_far", "from": "data_warehouse", "to": null}]}),
+        "mv.json",
+    )
+    .unwrap();
+    let e = render_file(&st, &mv, "mv.json", &CTX, Backend::Sqlite).unwrap_err();
+    assert_eq!(e.code, Code::Placement, "{e}");
+    let cp = decode(
+        &json!({"engine": 2, "format": 2, "kind": "checkpoint", "id": "0001_cp",
+                "app": "project", "target": "tenant", "operations": [],
+                "base": {"legacy": "0001_x", "state_sha256": "00"},
+                "state": {"tables": {"s3_far": {"name": "s3_far", "scope": "tenant",
+                    "schema": "data_warehouse", "columns": [id()]}}}}),
+        "cp.json",
+    )
+    .unwrap();
+    let e = render_file(&State::default(), &cp, "cp.json", &CTX, Backend::Sqlite).unwrap_err();
+    assert_eq!(e.code, Code::Placement, "{e}");
+}
+
 /// A column: `name ty`, nullable, plus `extra` keys.
 fn col(name: &str, ty: &str, extra: Value) -> Value {
     let mut c = json!({"column": name, "ty": ty, "nullable": true});

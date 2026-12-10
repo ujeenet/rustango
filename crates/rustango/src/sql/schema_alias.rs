@@ -585,6 +585,16 @@ impl SchemaAliasRule {
         }
     }
 
+    /// `true` when the map has `logical`.
+    pub(crate) fn maps(&self, logical: &str) -> bool {
+        self.map.contains_key(logical)
+    }
+
+    /// `true` when `logical` is one shared name for every tenant.
+    pub(crate) fn is_shared(&self, logical: &str) -> bool {
+        matches!(self.map.get(logical), Some(Entry::Shared(_)))
+    }
+
     /// The logical names each tenant gets a name of its own for.
     pub(crate) fn per_tenant(&self) -> impl Iterator<Item = &str> {
         self.map

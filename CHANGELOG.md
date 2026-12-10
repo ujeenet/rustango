@@ -21,6 +21,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `core::tenant::StoredValueCheck`, the result of `Org::check_stored_values`, can now be named.
 - `#[rustango(schema = "…")]` puts a model on a table in another database (MySQL) or schema (Postgres). `[tenancy.schema_aliases]` makes it a logical name each tenant resolves (`pattern`, `no_tenant`, `map`); `sql::tenant_schema` / `tenant_schema_on` give the physical name for raw SQL, refusals are a typed `SchemaAliasError`, and `migrate::downgrade_plan` prints a rollback without running it. The rule matches whole names, every template uses every capture, it is installed once per process, and one table name takes one schema. Engine v1 only for now.
 - Registry table `rustango_tenant_siblings` records which tenant owns each database (Postgres: schema) a schema-alias rule names, one owner per name and server by unique index. Sibling names are lowercase.
+- Engine v2 `make` writes placed models: `schema` on `create_table` and a new `move_table` op, stamped with the lowest `format` / op `v` they need. `MV2-E035` refuses a placed file on SQLite or in an `every_database` file, `MV2-E036` a model the schema-alias rule cannot serve.
 
 ### Changed
 

@@ -80,6 +80,13 @@ pub(crate) struct Row {
     pub(crate) engine_version: String,
 }
 
+/// `(major, minor)` of a release version; `None` when it does not parse,
+/// which never counts as newer.
+fn minor_of(version: &str) -> Option<(u64, u64)> {
+    let mut parts = version.split('.').map(str::parse::<u64>);
+    Some((parts.next()?.ok()?, parts.next()?.ok()?))
+}
+
 /// A row's JSON column as stored: an older release reads past what a
 /// newer one wrote, and only fails where it must decode it.
 #[derive(Debug, Clone)]
@@ -97,8 +104,13 @@ impl Row {
     /// The frozen unit plan.
     ///
     /// # Errors
-    /// A plan a newer release wrote, naming that release.
+    /// A plan a newer release wrote, naming that release. A newer minor
+    /// release is refused even when the plan decodes: its additive fields
+    /// (a probe's schema) would be dropped silently.
     pub(crate) fn units(&self) -> Result<Vec<Unit>, MigrateError> {
+        if minor_of(&self.engine_version) > minor_of(ENGINE) {
+            return Err(self.newer("plan"));
+        }
         self.decode("plan", &self.unit_plan)
     }
 
@@ -233,6 +245,7 @@ fn table(name: &str, columns: Vec<ColumnDef>) -> TableState {
     TableState {
         name: name.into(),
         scope: Target::Tenant,
+        schema: None,
         columns,
         indexes: Vec::new(),
         checks: Vec::new(),
@@ -2077,5 +2090,32 @@ mod tests {
             );
         }
         super::refuse_server("8.0.46").unwrap();
+    }
+
+    /// A plan from a newer minor release is refused even when it decodes;
+    /// this release's, a patch's and an unparsable version's are read.
+    #[test]
+    fn a_plan_from_a_newer_minor_release_is_refused() {
+        let row = |engine: &str| super::Row {
+            app: "project".into(),
+            id: "0001_a".into(),
+            checksum: String::new(),
+            applied_body: String::new(),
+            state: super::ReadState::Known(super::RowState::Running),
+            unit_plan: super::Stored::plan(&[]),
+            pos: 0,
+            started_unit: None,
+            run_id: String::new(),
+            error_class: None,
+            session: None,
+            engine_version: engine.into(),
+        };
+        let (major, minor) = super::minor_of(super::ENGINE).unwrap();
+        let next = format!("{major}.{}.0", minor + 1);
+        let e = row(&next).units().unwrap_err().to_string();
+        assert!(e.contains(&next) && e.contains("upgrade"), "{e}");
+        row(&format!("{major}.{minor}.99")).units().unwrap();
+        row(super::ENGINE).units().unwrap();
+        row("").units().unwrap();
     }
 }

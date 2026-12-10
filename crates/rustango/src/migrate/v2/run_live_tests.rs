@@ -740,6 +740,28 @@ async fn registry_files_are_refused() {
     );
 }
 
+/// SQLite refuses a file that places a table as the run loads it, before
+/// the system chain or the ledger write anything.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_refuses_a_placed_file_before_any_write() {
+    let db = fresh(B::Lite).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let mut placed = author();
+    placed["v"] = json!(2);
+    placed["table"]["schema"] = json!("data_warehouse");
+    put(
+        &dir,
+        "0001_author",
+        &v2("0001_author", &[], json!([placed])),
+    );
+    let e = migrate(&db.pool, &dir, &opts()).await.expect_err("refused");
+    assert_eq!(e.code(), Some(Code::Placement), "{e}");
+    let tables = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'";
+    assert_eq!(count(&db.pool, tables).await, 0, "nothing was written");
+}
+
 /// The catalog's view of `t`, with what engine v1 and a fresh install may
 /// spell differently left out: SQLite constraint names (v1 leaves them
 /// unnamed) and whether a unique index backs a constraint.
