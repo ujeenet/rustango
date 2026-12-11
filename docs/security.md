@@ -769,6 +769,20 @@ nowhere. `Egress::public_or_allowed()` also lets through the hosts and CIDRs in
 resolves once and returns only public addresses: connect to those, never to the
 name again.
 
+`HttpClient` takes the same guard, and then checks every URL it sends to,
+redirect targets included:
+
+```rust
+use rustango::http::{http_client::HttpClient, outbound::Egress};
+
+let client = HttpClient::builder().egress(Egress::public()?).redirects(3).build()?;
+let resp = client.get(user_url.as_str()).send().await?; // HttpError::Target if private
+```
+
+`HttpClient` follows no redirects unless you call `.redirects(n)`. A hop to
+another scheme, host or port carries none of your headers (`default_header`
+or per-request), only the User-Agent.
+
 ---
 
 ## Keeping secrets out of your logs

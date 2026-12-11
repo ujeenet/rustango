@@ -35,15 +35,28 @@
 //! on HTTP 408, 429 or 5xx. A `Retry-After` header sets the wait instead
 //! of the backoff, capped at `max_backoff`.
 //!
+//!
+//! ## Redirects
+//!
+//! Off by default: a 3xx comes back to the caller. Opt in with
+//! [`HttpClientBuilder::redirects`]. A hop to another origin (scheme, host
+//! or port) carries none of your headers, default or per request. Add
+//! [`HttpClientBuilder::egress`] when the URLs come from users: every URL,
+//! redirects included, must then pass the [`Egress`] address check.
+//!
 //! [`HttpClient`]: crate::http::http_client::HttpClient
 //! [`RequestBuilder::send_with_retry`]: crate::http::http_client::RequestBuilder::send_with_retry
+//! [`HttpClientBuilder::redirects`]: crate::http::http_client::HttpClientBuilder::redirects
+//! [`HttpClientBuilder::egress`]: crate::http::http_client::HttpClientBuilder::egress
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use ::reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
+use ::reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, LOCATION, RETRY_AFTER};
 use ::reqwest::{Method, Response, StatusCode, Url};
 use serde::Serialize;
+
+use crate::http::outbound::{Egress, TargetError};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -54,6 +67,9 @@ pub enum HttpError {
     Header(String),
     #[error("invalid URL: {0}")]
     Url(String),
+    /// The [`Egress`] guard refused the URL or a redirect target.
+    #[error("outbound: {0}")]
+    Target(TargetError),
 }
 
 impl HttpError {
@@ -66,12 +82,15 @@ impl HttpError {
 /// The semver-exempt reqwest hooks, next to the client they adjust.
 pub use super::reqwest;
 
-/// Wraps an existing client with the default retry policy.
+/// Wraps an existing client with the default retry policy. Turn the
+/// client's own redirects off: it would follow them with every header.
 impl reqwest::FromReqwest for HttpClient {
     fn from_reqwest(client: ::reqwest::Client) -> Self {
         Self {
-            inner: client,
+            transport: Transport::Plain(client),
             policy: Arc::new(RetryPolicy::default()),
+            default_headers: Arc::new(HeaderMap::new()),
+            redirects: 0,
         }
     }
 }
@@ -126,8 +145,36 @@ impl RetryPolicy {
 /// HTTP client with built-in retry behavior. Cheap to clone.
 #[derive(Clone)]
 pub struct HttpClient {
-    inner: ::reqwest::Client,
+    transport: Transport,
     policy: Arc<RetryPolicy>,
+    /// Sent only to the origin of the URL a request starts at.
+    default_headers: Arc<HeaderMap>,
+    redirects: u32,
+}
+
+/// Neither client follows redirects; [`RequestBuilder::send`] does.
+#[derive(Clone)]
+enum Transport {
+    Plain(::reqwest::Client),
+    /// Every URL passes the egress check before it is sent.
+    Checked(Egress),
+}
+
+impl Transport {
+    async fn request(
+        &self,
+        method: Method,
+        url: &Url,
+    ) -> Result<::reqwest::RequestBuilder, HttpError> {
+        match self {
+            Self::Plain(client) => Ok(client.request(method, url.clone())),
+            Self::Checked(egress) => Ok(egress
+                .check(url.as_str())
+                .await
+                .map_err(HttpError::Target)?
+                .request(method)),
+        }
+    }
 }
 
 impl HttpClient {
@@ -171,12 +218,12 @@ impl HttpClient {
 
     pub fn request(&self, method: Method, url: impl IntoUrl) -> RequestBuilder {
         RequestBuilder {
-            client: self.inner.clone(),
-            policy: self.policy.clone(),
+            client: self.clone(),
             method,
             url: url.into_url(),
             headers: HeaderMap::new(),
             body: None,
+            content_type: None,
             retry_override: None,
         }
     }
@@ -214,6 +261,8 @@ pub struct HttpClientBuilder {
     user_agent: Option<String>,
     default_headers: HeaderMap,
     policy: Option<RetryPolicy>,
+    redirects: u32,
+    egress: Option<Egress>,
 }
 
 impl HttpClientBuilder {
@@ -260,34 +309,57 @@ impl HttpClientBuilder {
         Ok(self)
     }
 
+    /// Follow up to `n` redirects (default 0: a 3xx is returned). A hop
+    /// to another origin drops every header you set.
+    #[must_use]
+    pub fn redirects(mut self, n: u32) -> Self {
+        self.redirects = n;
+        self
+    }
+
+    /// Send only to targets `egress` allows, redirect targets included,
+    /// e.g. [`Egress::public`] for user-supplied URLs.
+    #[must_use]
+    pub fn egress(mut self, egress: Egress) -> Self {
+        self.egress = Some(egress);
+        self
+    }
+
     /// Build the client. Defaults: 30s overall timeout, 10s connect
-    /// timeout, `rustango-http/<crate version>` User-Agent.
+    /// timeout, `rustango-http/<crate version>` User-Agent, no redirects.
     ///
     /// # Errors
     /// Returns the reqwest builder error when the TLS or runtime config
-    /// is unusable.
+    /// is unusable, `HttpError::Target` when the egress client is.
     pub fn build(self) -> Result<HttpClient, HttpError> {
         let timeout = self.timeout.unwrap_or(Duration::from_secs(30));
         let connect = self.connect_timeout.unwrap_or(Duration::from_secs(10));
         let ua = self
             .user_agent
             .unwrap_or_else(|| concat!("rustango-http/", env!("CARGO_PKG_VERSION")).to_owned());
+        let ua = HeaderValue::from_str(&ua).map_err(|e| HttpError::Header(e.to_string()))?;
 
-        let mut headers = self.default_headers;
-        headers.insert(
-            USER_AGENT,
-            HeaderValue::from_str(&ua).map_err(|e| HttpError::Header(e.to_string()))?,
-        );
-
-        let client = reqwest::client_builder()
+        // The User-Agent is ours, so it stays on the client across origins.
+        let mut default_headers = self.default_headers;
+        default_headers.remove(::reqwest::header::USER_AGENT);
+        let builder = reqwest::client_builder()
             .timeout(timeout)
             .connect_timeout(connect)
-            .default_headers(headers)
-            .build()
-            .map_err(HttpError::transport)?;
+            .user_agent(ua);
+        let transport = match self.egress {
+            Some(egress) => Transport::Checked(egress.rebuild(builder).map_err(HttpError::Target)?),
+            None => Transport::Plain(
+                builder
+                    .redirect(::reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(HttpError::transport)?,
+            ),
+        };
         Ok(HttpClient {
-            inner: client,
+            transport,
             policy: Arc::new(self.policy.unwrap_or_default()),
+            default_headers: Arc::new(default_headers),
+            redirects: self.redirects,
         })
     }
 }
@@ -297,12 +369,13 @@ impl HttpClientBuilder {
 // =====================================================================
 
 pub struct RequestBuilder {
-    client: ::reqwest::Client,
-    policy: Arc<RetryPolicy>,
+    client: HttpClient,
     method: Method,
     url: Result<Url, HttpError>,
     headers: HeaderMap,
     body: Option<Vec<u8>>,
+    /// Describes `body`, so it travels with it across origins.
+    content_type: Option<HeaderValue>,
     retry_override: Option<bool>,
 }
 
@@ -338,10 +411,7 @@ impl RequestBuilder {
     /// Returns `HttpError::Header` when serialization fails.
     pub fn json(mut self, value: &impl Serialize) -> Result<Self, HttpError> {
         let body = serde_json::to_vec(value).map_err(|e| HttpError::Header(e.to_string()))?;
-        self.headers.insert(
-            HeaderName::from_static("content-type"),
-            HeaderValue::from_static("application/json"),
-        );
+        self.content_type = Some(HeaderValue::from_static("application/json"));
         self.body = Some(body);
         Ok(self)
     }
@@ -351,34 +421,114 @@ impl RequestBuilder {
         self
     }
 
-    /// Send the request under the configured retry policy.
+    /// Send the request under the configured retry policy, following
+    /// redirects only as far as [`HttpClientBuilder::redirects`] allows.
     ///
     /// # Errors
-    /// The last `HttpError::Reqwest` once retries run out.
+    /// The last `HttpError::Reqwest` once retries run out, or
+    /// `HttpError::Target` when the egress guard refuses a URL.
     pub async fn send(self) -> Result<Response, HttpError> {
-        let url = self.url?;
-        let policy = self.policy.clone();
-        let retry_on = self
-            .retry_override
-            .unwrap_or_else(|| is_method_idempotent(&self.method));
+        let start = self.url?;
+        let mut caller = (*self.client.default_headers).clone();
+        caller.extend(self.headers);
+        let mut hop = Hop {
+            url: start.clone(),
+            method: self.method,
+            body: self.body,
+            content_type: self.content_type,
+        };
+        let mut hops = 0;
+        loop {
+            // Caller headers (API keys, tokens) never leave the first origin.
+            let headers = (hop.url.origin() == start.origin()).then_some(&caller);
+            let retry_on = self
+                .retry_override
+                .unwrap_or_else(|| is_method_idempotent(&hop.method));
+            let resp = self.client.send_hop(&hop, headers, retry_on).await?;
+            if hops >= self.client.redirects {
+                return Ok(resp);
+            }
+            match hop.redirected(&resp) {
+                Some(next) => hop = next,
+                None => return Ok(resp),
+            }
+            hops += 1;
+        }
+    }
+}
 
+/// One request of a redirect chain.
+struct Hop {
+    url: Url,
+    method: Method,
+    body: Option<Vec<u8>>,
+    content_type: Option<HeaderValue>,
+}
+
+impl Hop {
+    /// The request `resp` redirects to. 301-303 turn into a bodyless GET
+    /// (HEAD stays HEAD); 307/308 resend the same request.
+    fn redirected(&self, resp: &Response) -> Option<Self> {
+        let keep = match resp.status().as_u16() {
+            301..=303 => false,
+            307 | 308 => true,
+            _ => return None,
+        };
+        let location = resp.headers().get(LOCATION)?.to_str().ok()?;
+        let url = self.url.join(location).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        if keep {
+            return Some(Self {
+                url,
+                method: self.method.clone(),
+                body: self.body.clone(),
+                content_type: self.content_type.clone(),
+            });
+        }
+        let method = if self.method == Method::HEAD {
+            Method::HEAD
+        } else {
+            Method::GET
+        };
+        Some(Self {
+            url,
+            method,
+            body: None,
+            content_type: None,
+        })
+    }
+}
+
+impl HttpClient {
+    /// Send one hop, retrying it under the policy when `retry_on`.
+    async fn send_hop(
+        &self,
+        hop: &Hop,
+        headers: Option<&HeaderMap>,
+        retry_on: bool,
+    ) -> Result<Response, HttpError> {
+        let policy = &self.policy;
         let mut attempt: u32 = 0;
         loop {
-            let mut req = self.client.request(self.method.clone(), url.clone());
-            for (k, v) in &self.headers {
-                req = req.header(k.clone(), v.clone());
+            let mut req = self.transport.request(hop.method.clone(), &hop.url).await?;
+            if let Some(ct) = &hop.content_type {
+                req = req.header(CONTENT_TYPE, ct.clone());
             }
-            if let Some(b) = &self.body {
+            if let Some(h) = headers {
+                req = req.headers(h.clone());
+            }
+            if let Some(b) = &hop.body {
                 req = req.body(b.clone());
             }
-            let result = req.send().await;
-            match result {
+            match req.send().await {
                 Ok(resp) => {
                     if retry_on
                         && attempt < policy.max_retries
                         && is_status_retryable(resp.status())
                     {
-                        let backoff = retry_after(&resp, &policy)
+                        let backoff = retry_after(&resp, policy)
                             .unwrap_or_else(|| policy.backoff_for(attempt));
                         attempt += 1;
                         tokio::time::sleep(backoff).await;
@@ -758,6 +908,243 @@ mod tests {
         let resp = client.get(url).send().await.unwrap();
         assert_eq!(resp.text().await.unwrap(), "acme/1.0");
         srv.abort();
+    }
+
+    /// A handler that answers `status` with `Location: to`, counting hits.
+    fn redirect_to(
+        status: axum::http::StatusCode,
+        to: String,
+        hits: StdArc<AtomicUsize>,
+    ) -> axum::routing::MethodRouter {
+        axum::routing::any(move || {
+            let (to, hits) = (to.clone(), hits.clone());
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (status, [("location", to)])
+            }
+        })
+    }
+
+    /// Echoes the named request header, or "" when absent.
+    fn echo(name: &'static str) -> axum::routing::MethodRouter {
+        axum::routing::any(
+            move |req: axum::http::Request<axum::body::Body>| async move {
+                req.headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned()
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed_by_default() {
+        let landed = StdArc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/",
+                redirect_to(
+                    axum::http::StatusCode::FOUND,
+                    "/next".into(),
+                    StdArc::default(),
+                ),
+            )
+            .route(
+                "/next",
+                redirect_to(axum::http::StatusCode::OK, String::new(), landed.clone()),
+            );
+        let (url, srv) = start(app).await;
+
+        let client = HttpClient::builder().build().unwrap();
+        let resp = client.get(url).send().await.unwrap();
+        assert_eq!(resp.status(), 302);
+        assert_eq!(resp.headers()["location"], "/next");
+        assert_eq!(landed.load(Ordering::SeqCst), 0);
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn same_origin_redirect_keeps_headers_and_stops_at_the_limit() {
+        let app = Router::new()
+            .route(
+                "/",
+                redirect_to(
+                    axum::http::StatusCode::FOUND,
+                    "/key".into(),
+                    StdArc::default(),
+                ),
+            )
+            .route("/key", echo("x-api-key"))
+            .route(
+                "/loop",
+                redirect_to(
+                    axum::http::StatusCode::FOUND,
+                    "/loop".into(),
+                    StdArc::default(),
+                ),
+            );
+        let (url, srv) = start(app).await;
+
+        let client = HttpClient::builder().redirects(2).build().unwrap();
+        let resp = client
+            .get(&*url)
+            .header("x-api-key", "k1")
+            .unwrap()
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.text().await.unwrap(), "k1");
+        // Out of hops: the last 3xx comes back instead of an error.
+        let resp = client.get(format!("{url}/loop")).send().await.unwrap();
+        assert_eq!(resp.status(), 302);
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn cross_origin_redirect_drops_every_caller_header() {
+        let other = Router::new()
+            .route("/key", echo("x-api-key"))
+            .route("/tenant", echo("x-tenant"))
+            .route("/ua", echo("user-agent"));
+        let (other_url, other_srv) = start(other).await;
+        let app = Router::new().route(
+            "/{to}",
+            axum::routing::get(
+                move |axum::extract::Path(to): axum::extract::Path<String>| {
+                    let loc = format!("{other_url}/{to}");
+                    async move { (axum::http::StatusCode::FOUND, [("location", loc)]) }
+                },
+            ),
+        );
+        let (url, srv) = start(app).await;
+
+        let client = HttpClient::builder()
+            .redirects(3)
+            .default_header("x-tenant", "t1")
+            .unwrap()
+            .build()
+            .unwrap();
+        let fetch = |path: &'static str| {
+            let req = client
+                .get(format!("{url}/{path}"))
+                .header("x-api-key", "k1")
+                .unwrap();
+            async move { req.send().await.unwrap().text().await.unwrap() }
+        };
+        assert_eq!(fetch("key").await, "", "per-request header crossed origins");
+        assert_eq!(fetch("tenant").await, "", "default header crossed origins");
+        assert!(fetch("ua").await.starts_with("rustango-http/"));
+        srv.abort();
+        other_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn redirect_307_resends_the_json_body_and_303_turns_into_get() {
+        let other = Router::new().route(
+            "/",
+            axum::routing::any(
+                |m: Method, req: axum::http::Request<axum::body::Body>| async move {
+                    let ct = req
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    let body = axum::body::to_bytes(req.into_body(), 1 << 16)
+                        .await
+                        .unwrap();
+                    format!("{m} {ct} {}", String::from_utf8_lossy(&body))
+                },
+            ),
+        );
+        let (other_url, other_srv) = start(other).await;
+        let app = Router::new()
+            .route(
+                "/307",
+                redirect_to(
+                    axum::http::StatusCode::TEMPORARY_REDIRECT,
+                    format!("{other_url}/"),
+                    StdArc::default(),
+                ),
+            )
+            .route(
+                "/303",
+                redirect_to(
+                    axum::http::StatusCode::SEE_OTHER,
+                    format!("{other_url}/"),
+                    StdArc::default(),
+                ),
+            );
+        let (url, srv) = start(app).await;
+
+        let client = HttpClient::builder().redirects(1).build().unwrap();
+        let send = |path: &str| {
+            let req = client
+                .post(format!("{url}{path}"))
+                .json(&serde_json::json!({"k": 1}))
+                .unwrap();
+            async move { req.send().await.unwrap().text().await.unwrap() }
+        };
+        assert_eq!(send("/307").await, r#"POST application/json {"k":1}"#);
+        assert_eq!(send("/303").await, "GET  ");
+        srv.abort();
+        other_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn egress_guard_refuses_a_redirect_to_loopback() {
+        use crate::http::outbound::{self, Allowlist, TargetPolicy};
+
+        let (first, second) = (
+            StdArc::new(AtomicUsize::new(0)),
+            StdArc::new(AtomicUsize::new(0)),
+        );
+        let inner = Router::new().route(
+            "/",
+            redirect_to(axum::http::StatusCode::OK, String::new(), second.clone()),
+        );
+        let (inner_url, inner_srv) = start(inner).await;
+        let app = Router::new().route(
+            "/",
+            redirect_to(
+                axum::http::StatusCode::FOUND,
+                format!("{inner_url}/"),
+                first.clone(),
+            ),
+        );
+        let (url, srv) = start(app).await;
+        let port = url.rsplit(':').next().unwrap();
+
+        // `localhost` is allowed by name; the 127.0.0.1 literal is not.
+        let egress = outbound::shared(TargetPolicy::Public(Allowlist::parse("localhost"))).unwrap();
+        let client = HttpClient::builder()
+            .redirects(3)
+            .egress(egress)
+            .build()
+            .unwrap();
+        let err = client
+            .get(format!("http://localhost:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, HttpError::Target(TargetError::Blocked)),
+            "{err:?}"
+        );
+        assert_eq!(
+            first.load(Ordering::SeqCst),
+            1,
+            "the allowed first hop went out"
+        );
+        assert_eq!(
+            second.load(Ordering::SeqCst),
+            0,
+            "the loopback hop was refused"
+        );
+        srv.abort();
+        inner_srv.abort();
     }
 
     #[tokio::test]

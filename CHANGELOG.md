@@ -141,6 +141,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - On the prod tier `server::Builder` and `Cli` refuse to boot with a `HeaderResolver` that has neither `allow_only(..)` nor `allow_any_tenant("reason")` (`TenancyError::OpenHeaderResolver`).
 - ViewSets read only JSON write bodies; any other `Content-Type`, or none, is a 415. `accept_forms()` (`#[viewset(accept_forms)]`) reads urlencoded again. JSON is matched on the media type, so `text/plain; x=application/json` is refused.
 - The grant tables (`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`) are `admin_only`: a ViewSet or template view refuses to mount on them.
+- `HttpClient` follows no redirects by default; `.redirects(n)` opts in, and a hop to another origin drops every header the caller set. `.egress(Egress::public()?)` checks every URL, redirect targets included (`HttpError::Target`).
 
 ## [0.90.0] — 2026-12-05
 
