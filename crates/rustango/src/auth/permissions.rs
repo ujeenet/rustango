@@ -617,8 +617,9 @@ pub async fn assign_role_tx(
     tx: &mut crate::sql::PoolTx<'_>,
     user_id: UserId,
     role_id: RoleId,
-) -> Result<(), crate::sql::ExecError> {
-    crate::sql::insert_tx(&assign_role_query(user_id, role_id), tx).await
+) -> Result<(), TenancyError> {
+    crate::sql::insert_tx(&assign_role_query(user_id, role_id), tx).await?;
+    Ok(())
 }
 
 /// [`remove_role`] inside an open transaction.
@@ -629,10 +630,9 @@ pub async fn remove_role_tx(
     tx: &mut crate::sql::PoolTx<'_>,
     user_id: UserId,
     role_id: RoleId,
-) -> Result<(), crate::sql::ExecError> {
-    crate::sql::delete_tx(&remove_role_query(user_id, role_id), tx)
-        .await
-        .map(|_| ())
+) -> Result<(), TenancyError> {
+    crate::sql::delete_tx(&remove_role_query(user_id, role_id), tx).await?;
+    Ok(())
 }
 
 /// Remove a user from a role, on every backend.
