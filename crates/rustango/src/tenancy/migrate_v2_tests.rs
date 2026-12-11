@@ -2126,6 +2126,60 @@ async fn v2_tenant_runtime_path_leaves_public_out() {
     assert_eq!(count(&scoped, "SELECT COUNT(*) FROM items").await, 0);
 }
 
+/// Squashed chains install fresh on a schema tenant: the `every_database`
+/// checkpoint creates its extension in `extensions` before the tenant's
+/// CITEXT table, and the tenant checkpoint runs its kept trigger SQL.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn squashed_chains_install_extensions_and_raw_sql_fresh() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("sqx").await else {
+        return;
+    };
+    f.with_orgs(&["t1"]).await;
+    let dir = f.dir();
+    let pg = |sql: &str| json!({"postgres": sql, "mysql": null, "sqlite": null});
+    put(&dir, "0001_ext", &file("0001_ext", &[], "every_database", json!([
+        {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]}])));
+    put(&dir, "0002_marks", &file("0002_marks", &["0001_ext"], "every_database", json!([
+        {"op": "create_table", "v": 1, "table": {"name": "sqx_marks", "scope": "every_database",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])));
+    put(&dir, "0003_items", &file("0003_items", &[], "tenant", json!([
+        {"op": "create_table", "v": 1, "table": {"name": "sqx_items", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+            {"column": "name", "ty": "string", "nullable": true, "case_insensitive": true}]}},
+        {"op": "create_table", "v": 1, "table": {"name": "sqx_log", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false},
+            {"column": "name", "ty": "string", "nullable": true}]}}])));
+    put(&dir, "0004_trg", &file("0004_trg", &["0003_items"], "tenant", json!([
+        {"op": "raw_sql", "v": 1, "id": "fn", "state": [],
+         "up": pg("CREATE FUNCTION sqx_log_fn() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$ \
+                   BEGIN INSERT INTO sqx_log (name) VALUES (NEW.name); RETURN NEW; END $$")},
+        {"op": "raw_sql", "v": 1, "id": "trg", "state": [],
+         "up": pg("CREATE TRIGGER sqx_t AFTER INSERT ON sqx_items FOR EACH ROW \
+                   EXECUTE FUNCTION sqx_log_fn()")}])));
+    let sq = crate::migrate::v2::squash::squash;
+    sq(&dir, &dir, "project", "0001_ext", "0002_marks").unwrap();
+    sq(&dir, &dir, "project", "0003_items", "0004_trg").unwrap();
+    for id in ["0001_ext", "0002_marks", "0003_items", "0004_trg"] {
+        std::fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
+    }
+    let rep = f.fleet(&FleetOptions::default()).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let reg = f.registry();
+    let home = "SELECT COUNT(*) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
+                WHERE e.extname = 'citext' AND n.nspname = 'extensions'";
+    assert_eq!(count(&reg, home).await, 1);
+    raw_execute_pool(
+        "INSERT INTO s_t1.sqx_items (id, name) VALUES (1, 'Ab')",
+        Vec::new(),
+        &reg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t1.sqx_log").await, 1);
+}
+
 /// The extension move (8.2): citext installed in `public` moves to
 /// `extensions` and tenant compares stay case-insensitive; a needed
 /// extension in a schema tenant paths leave out, or a missing one, refuses

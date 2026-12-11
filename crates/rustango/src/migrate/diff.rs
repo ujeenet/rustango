@@ -2320,7 +2320,7 @@ fn render_changes_split_inner(
 }
 
 /// A case-insensitive string column, typed by `dialect.ci_text_type`.
-fn is_ci_text(f: &FieldSnapshot) -> bool {
+pub(crate) fn is_ci_text(f: &FieldSnapshot) -> bool {
     f.case_insensitive && f.ty == "string"
 }
 

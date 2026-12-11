@@ -214,6 +214,11 @@ leaf actuel), puis lancez `check`.
   les exécute un par un), puis déployez celle-ci.
 - `irreversible_below` est posé quand une opération remplacée n'a pas pu être annulée (ou qu'un ancien checkpoint a été remplacé) :
   l'annulation s'arrête au checkpoint.
+- Le checkpoint garde, dans l'ordre, ce que son état ne peut pas contenir : `create_extension`, `raw_sql` avec
+  `"state": []` (triggers, fonctions, vues) et les opérations de données avec `on_fresh: "run"`. Une installation neuve
+  crée d'abord les extensions, puis les tables, puis exécute le reste sur le schéma final. Un `raw_sql` qui déclare un
+  état est fondu dans l'état. Si un fichier plus loin dans la plage change ce qu'un `raw_sql` gardé nomme, l'installation
+  neuve échoue : faites le squash avant ce changement.
 
 ## Champs plusieurs-à-plusieurs
 

@@ -215,6 +215,10 @@ current leaf), then run `check`.
   runs them one by one), then deploy this one.
 - `irreversible_below` is set when a replaced op could not be rolled back (or an older checkpoint was replaced):
   rollback stops at the checkpoint.
+- The checkpoint keeps, in order, what its state cannot hold: `create_extension`, `raw_sql` with `"state": []`
+  (triggers, functions, views) and data ops with `on_fresh: "run"`. A fresh install creates the extensions first,
+  then the tables, then runs the rest on the final schema. A `raw_sql` that declares state is folded into the state.
+  If a later file in the range changes what a kept `raw_sql` names, the fresh install fails: squash before that change.
 
 ## Many-to-many fields
 

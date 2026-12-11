@@ -574,11 +574,11 @@ pub(crate) fn registry_extensions(project: &Project) -> std::collections::BTreeS
         .files
         .iter()
         .filter(|f| matches!(f.file.target, Target::Registry | Target::EveryDatabase))
-        .flat_map(|f| &f.file.operations)
-        .filter_map(|env| match &env.op {
+        .flat_map(|f| super::squash::extension_ops(&f.file))
+        .filter_map(|env| match env.op {
             Op::CreateExtension {
                 name, skipped_on, ..
-            } if !skipped_on.contains(&Backend::Postgres) => Some(name.clone()),
+            } if !skipped_on.contains(&Backend::Postgres) => Some(name),
             _ => None,
         })
         .collect()
@@ -2439,6 +2439,10 @@ impl Runner<'_> {
             let f = &project.files[i];
             // Every file is about to be recorded: each `requires` holds first (8.4).
             self.check_requires(f)?;
+            // A checkpoint's state may name extensions it keeps no op for.
+            if !super::squash::extension_ops(&f.file).is_empty() {
+                return Ok(None);
+            }
             for (n, env) in f.file.operations.iter().enumerate() {
                 match &env.op {
                     // Raw SQL and extensions do more than state says.
@@ -4156,20 +4160,38 @@ impl Runner<'_> {
             let mut externs = state.clone();
             externs.externs.extend(checkpoint.externs.clone());
             let order = fk_order(&checkpoint, &externs, &f.at)?;
-            let mut units =
+            let as_file = |operations| File {
+                kind: Kind::Migration,
+                replaces: Vec::new(),
+                state: None,
+                operations,
+                ..f.file.clone()
+            };
+            // Extensions first: a table may use their types.
+            let exts = as_file(super::squash::extension_ops(&f.file));
+            let (mut units, _) =
+                render_plan(&after, &exts, &f.at, &self.ctx(), self.b, self.place())?;
+            let install =
                 super::render::render_install(&externs, &order, &f.at, self.b, self.place())?;
-            // The kept data ops run on the installed state, as a fresh file would.
-            if !f.file.operations.is_empty() {
-                let data = File {
-                    kind: Kind::Migration,
-                    replaces: Vec::new(),
-                    state: None,
-                    ..f.file.clone()
-                };
-                let (more, _) =
-                    render_plan(&after, &data, &f.at, &self.ctx(), self.b, self.place())?;
+            // The other kept ops run on the installed state, as a fresh file would.
+            let rest: Vec<_> = f
+                .file
+                .operations
+                .iter()
+                .filter(|e| !matches!(e.op, Op::CreateExtension { .. }))
+                .cloned()
+                .collect();
+            let (more, _) = render_plan(
+                &after,
+                &as_file(rest),
+                &f.at,
+                &self.ctx(),
+                self.b,
+                self.place(),
+            )?;
+            for part in [install, more] {
                 let base = units.len();
-                units.extend(more.into_iter().map(|mut u| {
+                units.extend(part.into_iter().map(|mut u| {
                     u.op += base;
                     u
                 }));

@@ -306,6 +306,27 @@ pub(crate) async fn drift(
     Ok(out)
 }
 
+/// PG: each extension `state` names that the database lacks. Extensions
+/// are PG-only, so MySQL and SQLite report none.
+///
+/// # Errors
+/// Catalog read failures.
+pub(crate) async fn missing_extensions(
+    pool: &Pool,
+    state: &State,
+) -> Result<Vec<Mismatch>, CatalogError> {
+    if pool.dialect().kind() != DialectKind::Postgres {
+        return Ok(Vec::new());
+    }
+    let have = super::catalog::extensions(pool).await?;
+    Ok(state
+        .extensions
+        .iter()
+        .filter(|e| !have.contains(e))
+        .map(|e| mm(e, "extension", "present", "absent"))
+        .collect())
+}
+
 /// Where `place` puts `t`, and its FK parents outside the own schema.
 fn placed(
     place: Place<'_>,

@@ -373,7 +373,9 @@ darf keinen `fk` tragen; füge einen mit `add_fk` hinzu.
 
 Nur PostgreSQL: Auf einem anderen Backend braucht es `skipped_on`, sonst schlägt dieses Backend mit `MV2-E010` fehl. Es führt
 `CREATE EXTENSION IF NOT EXISTS` aus. Unter Tenancy liegt die Erweiterung im Schema `extensions`, schreibe also kein
-`schema`. Ein Rollback darüber hinaus wird blockiert.
+`schema`. Ein Rollback darüber hinaus wird blockiert. `make` schreibt eine für `citext` in eine `every_database`-Datei,
+sobald eine case-insensitive Spalte sie zuerst braucht. `check --drift` meldet eine Erweiterung aus dem Zustand, die
+PostgreSQL fehlt.
 
 ### extern_table
 

@@ -254,7 +254,75 @@ pub(crate) fn make(
             }
         });
     }
-    Ok(out)
+    let ext = extension_file(&project, &replayed, &app, folder, models, opts, next)?;
+    Ok(match (out, ext) {
+        (out, None) => out,
+        (None, Some(e)) => Some(e),
+        (Some(mut m), Some(e)) => {
+            m.lines.extend(e.lines);
+            m.written.extend(e.written);
+            Some(m)
+        }
+    })
+}
+
+/// The `every_database` file creating the PG extension a case-insensitive
+/// column needs, when no chain has it yet: that chain runs first on every
+/// database, so a fresh install has it before any table uses it.
+fn extension_file(
+    project: &super::load::Project,
+    replayed: &super::load::Replayed,
+    app: &str,
+    folder: &Path,
+    models: &SchemaSnapshot,
+    opts: &MakeOptions,
+    next: u32,
+) -> Result<Option<Made>, LoadError> {
+    let pg = opts.backends.is_empty() || opts.backends.contains(&Backend::Postgres);
+    use crate::sql::Dialect as _;
+    let Some(name) = crate::sql::Postgres.ci_text_extension() else {
+        return Ok(None);
+    };
+    let needed = models
+        .tables
+        .iter()
+        .flat_map(|t| &t.fields)
+        .any(crate::migrate::diff::is_ci_text);
+    let have = replayed.states.values().any(|s| s.extensions.contains(name));
+    if !pg || !needed || have {
+        return Ok(None);
+    }
+    let at = folder.display().to_string();
+    let parents: Vec<String> = app_chain(project, Target::EveryDatabase, app)
+        .last()
+        .map(|f| f.file.id.clone())
+        .into_iter()
+        .collect();
+    let id = format!("{next:04}_{name}");
+    let path = folder.join(format!("{id}.json"));
+    let mut body = json!({
+        "engine": 2, "id": id, "app": app, "target": Target::EveryDatabase.as_str(),
+        "parents": parents,
+        "operations": [op("create_extension", json!({"name": name, "skipped_on": ["mysql", "sqlite"]}))],
+    });
+    let text = super::format::text(&mut body, &at)?;
+    super::load::load_file(&path, &text)?;
+    if !opts.dry_run {
+        use std::io::Write as _;
+        std::fs::create_dir_all(folder).map_err(|e| err(Code::Io, &at, e.to_string()))?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
+        f.write_all(text.as_bytes())
+            .map_err(|e| err(Code::Io, path.display().to_string(), e.to_string()))?;
+    }
+    Ok(Some(Made {
+        lines: vec![format!("+ create_extension {name} (every_database)")],
+        written: vec![path.clone()],
+        path,
+    }))
 }
 
 /// The model scope whose tables a target's chain holds.

@@ -380,7 +380,8 @@ cannot carry an `fk`; add one with `add_fk`.
 
 PostgreSQL only: on another backend it needs `skipped_on`, or that backend fails with `MV2-E010`. It runs
 `CREATE EXTENSION IF NOT EXISTS`. Under tenancy the extension lives in the `extensions` schema, so do not write
-`schema`. A rollback past it is blocked.
+`schema`. A rollback past it is blocked. `make` writes one for `citext` in an `every_database` file when a
+case-insensitive column first needs it. `check --drift` reports an extension the state names that Postgres lacks.
 
 ### extern_table
 
