@@ -2136,7 +2136,7 @@ async fn squashed_chains_install_extensions_and_raw_sql_fresh() {
     let Some(f) = PgFleet::new("sqx").await else {
         return;
     };
-    f.with_orgs(&["t1"]).await;
+    f.with_orgs(&["t1", "t2"]).await;
     let dir = f.dir();
     let pg = |sql: &str| json!({"postgres": sql, "mysql": null, "sqlite": null});
     put(
@@ -2206,6 +2206,19 @@ async fn squashed_chains_install_extensions_and_raw_sql_fresh() {
     let home = "SELECT COUNT(*) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
                 WHERE e.extname = 'citext' AND n.nspname = 'extensions'";
     assert_eq!(count(&reg, home).await, 1);
+    // Each tenant's function and trigger sit in its own schema, none in `public`.
+    let objects = |schema: &str| {
+        format!(
+            "SELECT (SELECT COUNT(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+               WHERE p.proname = 'sqx_log_fn' AND n.nspname = '{schema}') \
+             + (SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+               JOIN pg_namespace n ON n.oid = c.relnamespace \
+               WHERE t.tgname = 'sqx_t' AND n.nspname = '{schema}')"
+        )
+    };
+    assert_eq!(count(&reg, &objects("s_t1")).await, 2);
+    assert_eq!(count(&reg, &objects("s_t2")).await, 2);
+    assert_eq!(count(&reg, &objects("public")).await, 0);
     raw_execute_pool(
         "INSERT INTO s_t1.sqx_items (id, name) VALUES (1, 'Ab')",
         Vec::new(),
@@ -2214,6 +2227,73 @@ async fn squashed_chains_install_extensions_and_raw_sql_fresh() {
     .await
     .unwrap();
     assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t1.sqx_log").await, 1);
+    // A t2 row logs in t2 only.
+    raw_execute_pool(
+        "INSERT INTO s_t2.sqx_items (id, name) VALUES (1, 'Cd')",
+        Vec::new(),
+        &reg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t2.sqx_log").await, 1);
+    assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t1.sqx_log").await, 1);
+}
+
+/// A tenant file's `create_extension` under schema mode would install it in
+/// the first tenant's schema: the fleet and provisioning refuse it before
+/// any change, until it is installed in `extensions`; then both migrate.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_tenant_file_extension_is_refused_under_schema_mode() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("tenext").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    put(
+        &f.dir(),
+        "0001_ci",
+        &file(
+            "0001_ci",
+            &[],
+            "tenant",
+            json!([
+        {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]},
+        {"op": "create_table", "v": 1, "table": {"name": "ci_items", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+            {"column": "name", "ty": "string", "nullable": true, "case_insensitive": true}]}}]),
+        ),
+    );
+    let reg = f.registry();
+    let installed = "SELECT COUNT(*) FROM pg_extension WHERE extname = 'citext'";
+    let e = f
+        .fleet(&FleetOptions::default())
+        .await
+        .expect_err("a tenant file's extension");
+    assert!(e.to_string().contains("every_database"), "{e}");
+    let e = super::migrate_tenant(&f.pools(), &f.org("t1").await, &f.dir(), &f.db.url)
+        .await
+        .expect_err("provisioning");
+    assert!(e.to_string().contains("every_database"), "{e}");
+    assert_eq!(count(&reg, installed).await, 0);
+    for s in ["s_t1", "s_t2"] {
+        assert!(!exists_in(&reg, s, "ci_items").await, "{s}");
+    }
+    // Installed where tenant paths find it, the op is a no-op on each.
+    for sql in [
+        "CREATE SCHEMA IF NOT EXISTS extensions",
+        "CREATE EXTENSION citext SCHEMA extensions",
+    ] {
+        raw_execute_pool(sql, Vec::new(), &reg).await.unwrap();
+    }
+    let rep = f.fleet(&FleetOptions::default()).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    for s in ["s_t1", "s_t2"] {
+        assert!(exists_in(&reg, s, "ci_items").await, "{s}");
+    }
+    let home = "SELECT COUNT(*) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
+                WHERE e.extname = 'citext' AND n.nspname = 'extensions'";
+    assert_eq!(count(&reg, home).await, 1);
 }
 
 /// The extension move (8.2): citext installed in `public` moves to
@@ -2227,7 +2307,7 @@ async fn extensions_move_to_their_own_schema() {
     let Some(f) = PgFleet::new("ext").await else {
         return;
     };
-    f.with_orgs(&["t1"]).await;
+    f.with_orgs(&["t1", "t2"]).await;
     let reg = f.registry();
     raw_execute_pool("CREATE EXTENSION citext", Vec::new(), &reg)
         .await
@@ -2285,7 +2365,9 @@ async fn extensions_move_to_their_own_schema() {
             .contains("ALTER EXTENSION pg_trgm SET SCHEMA extensions"),
         "{e}"
     );
-    assert!(!exists_in(&reg, "s_t1", "other").await);
+    for s in ["s_t1", "s_t2"] {
+        assert!(!exists_in(&reg, s, "other").await, "{s}");
+    }
     // Missing.
     raw_execute_pool("DROP EXTENSION pg_trgm", Vec::new(), &reg)
         .await
@@ -2299,6 +2381,9 @@ async fn extensions_move_to_their_own_schema() {
             .contains("CREATE EXTENSION pg_trgm SCHEMA extensions"),
         "{e}"
     );
+    for s in ["s_t1", "s_t2"] {
+        assert!(!exists_in(&reg, s, "other").await, "{s}");
+    }
     raw_execute_pool(
         "CREATE EXTENSION pg_trgm SCHEMA extensions",
         Vec::new(),
@@ -2307,7 +2392,9 @@ async fn extensions_move_to_their_own_schema() {
     .await
     .unwrap();
     f.fleet(&FleetOptions::default()).await.unwrap();
-    assert!(exists_in(&reg, "s_t1", "other").await);
+    for s in ["s_t1", "s_t2"] {
+        assert!(exists_in(&reg, s, "other").await, "{s}");
+    }
 }
 
 /// MySQL DB mode with a separate migrator login (design item 18): the

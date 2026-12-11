@@ -382,6 +382,9 @@ PostgreSQL only: on another backend it needs `skipped_on`, or that backend fails
 `CREATE EXTENSION IF NOT EXISTS`. Under tenancy the extension lives in the `extensions` schema, so do not write
 `schema`. A rollback past it is blocked. `make` writes one for `citext` in an `every_database` file when a
 case-insensitive column first needs it. `check --drift` reports an extension the state names that Postgres lacks.
+With schema-mode tenants, a `tenant` file's `create_extension` would install it in the first tenant's schema: `migrate`
+and tenant provisioning refuse it unless the extension is already in `extensions`. Declare it in an `every_database`
+file.
 
 ### extern_table
 

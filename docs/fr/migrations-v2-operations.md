@@ -375,7 +375,9 @@ PostgreSQL seulement : sur un autre backend, il faut `skipped_on`, sinon ce back
 `CREATE EXTENSION IF NOT EXISTS`. Avec tenancy, l'extension vit dans le schéma `extensions`, donc n'écrivez pas
 `schema`. Une annulation au-delà d'elle est bloquée. `make` en écrit une pour `citext` dans un fichier
 `every_database` quand une colonne insensible à la casse en a besoin pour la première fois. `check --drift` signale une
-extension de l'état absente de PostgreSQL.
+extension de l'état absente de PostgreSQL. Avec des tenants en mode schéma, un `create_extension` dans un fichier
+`tenant` installerait l'extension dans le schéma du premier tenant : `migrate` et la création d'un tenant le refusent
+tant que l'extension n'est pas déjà dans `extensions`. Déclarez-la dans un fichier `every_database`.
 
 ### extern_table
 

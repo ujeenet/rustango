@@ -111,6 +111,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- Schema-mode tenancy refuses a `tenant` migration's `create_extension` (in `migrate` and tenant provisioning) unless the extension is already in `extensions`, instead of installing it in the first tenant's schema where the other tenants cannot see it.
 - A second `RequestIdLayer` (the framework mounts one) no longer overwrites the response `X-Request-Id` with a different id: one id per request, the same in the handler, the log span and the header.
 - `scheduler::Handle::shutdown` now waits for aborted jobs (up to `Scheduler::shutdown_grace`, 10s by default) and the release of their `once_per_period` locks. Before, a process exiting right after shutdown left the window held for twice the period, so a rolling deploy skipped a run on every pod. A hard kill still keeps the window until its TTL ends.
 - The database job queue keeps dead jobs: a job out of attempts or failed fatally moves to `rustango_jobs_failed` before its dead-letter callback runs, so a panicking or missing callback no longer deletes it. `PgJobQueue::purge_failed_jobs` deletes old rows. A queue without either table fails with the new `JobError::TableMissing`; a failed queue read is `JobError::Store`.
