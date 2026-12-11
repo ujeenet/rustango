@@ -218,7 +218,9 @@ leaf actual) y ejecuta `check`.
   `"state": []` (triggers, funciones, vistas) y las operaciones de datos con `on_fresh: "run"`. Una instalación nueva
   crea primero las extensiones, luego las tablas, y ejecuta el resto sobre el esquema final. Un `raw_sql` que declara
   estado queda dentro del estado. Si un archivo posterior del rango cambia lo que nombra un `raw_sql` conservado, la
-  instalación nueva falla: haz el squash antes de ese cambio.
+  instalación nueva fallaría: por eso `squash` rechaza (`MV2-E015`) una operación posterior del rango que renombra,
+  borra o mueve una tabla o columna, o añade una expresión (check, default no literal, índice parcial), tras un
+  `raw_sql` conservado: haz el squash antes de ese cambio.
 
 ## Campos muchos-a-muchos
 

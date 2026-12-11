@@ -1250,3 +1250,29 @@ fn a_citext_column_writes_its_extension() {
     );
     assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none(), "once");
 }
+
+/// Under tenancy, citext in the registry chain does not reach a
+/// database-mode tenant: the `every_database` file is still written.
+#[test]
+fn a_registry_extension_does_not_cover_every_database() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let reg = json!({"engine": 2, "format": 1, "id": "0001_ext", "app": "project",
+        "target": "registry", "parents": [], "operations": [{"op": "create_extension", "v": 1,
+        "name": "citext", "skipped_on": ["mysql", "sqlite"]}]});
+    std::fs::write(dir.join("0001_ext.json"), reg.to_string()).unwrap();
+    let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "mk_ci2", "model": "MkCi2", "fields": [id(),
+            field("email", "string", json!({"max_length": 100, "case_insensitive": true}))]}]}))
+    .unwrap();
+    let o = MakeOptions {
+        tenancy: true,
+        ..opts()
+    };
+    let made = make(&dir, &dir, &m, &o).unwrap().unwrap();
+    assert!(
+        made.written.iter().any(|p| p.to_string_lossy().ends_with("_citext.json")),
+        "{made:?}"
+    );
+}

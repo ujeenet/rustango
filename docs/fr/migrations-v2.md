@@ -218,7 +218,9 @@ leaf actuel), puis lancez `check`.
   `"state": []` (triggers, fonctions, vues) et les opérations de données avec `on_fresh: "run"`. Une installation neuve
   crée d'abord les extensions, puis les tables, puis exécute le reste sur le schéma final. Un `raw_sql` qui déclare un
   état est fondu dans l'état. Si un fichier plus loin dans la plage change ce qu'un `raw_sql` gardé nomme, l'installation
-  neuve échoue : faites le squash avant ce changement.
+  neuve échouerait : `squash` refuse donc (`MV2-E015`) une opération plus loin dans la plage qui renomme, supprime ou
+  déplace une table ou une colonne, ou ajoute une expression (check, défaut non littéral, index partiel), après un
+  `raw_sql` gardé : faites le squash avant ce changement.
 
 ## Champs plusieurs-à-plusieurs
 

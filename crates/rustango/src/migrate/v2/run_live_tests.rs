@@ -8441,6 +8441,13 @@ async fn a_squash_installs_its_extension_and_raw_sql_fresh(b: B) {
     if b == B::Pg {
         let ext = "SELECT COUNT(*) FROM pg_extension WHERE extname = 'citext'";
         assert_eq!(count(pool, ext).await, 1);
+        // Under tenancy it belongs in `extensions`; here it went to `public`.
+        let name = ["citext".to_owned()];
+        let off = super::super::probe::missing_extensions(pool, &name, Some("extensions"))
+            .await
+            .unwrap();
+        assert_eq!(off.len(), 1, "{off:?}");
+        assert_eq!(off[0].what, super::super::probe::EXTENSION_SCHEMA);
         raw_execute_pool("DROP EXTENSION citext CASCADE", Vec::new(), pool)
             .await
             .unwrap();

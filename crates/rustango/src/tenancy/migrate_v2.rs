@@ -1145,35 +1145,31 @@ async fn refuse_missing_extensions(
     registry: &crate::sql::Pool,
     needed: &std::collections::BTreeSet<String>,
 ) -> Result<(), TenancyError> {
+    use crate::migrate::v2::probe::{missing_extensions, EXTENSION_SCHEMA};
     if needed.is_empty() {
         return Ok(());
     }
-    let installed: Vec<(String, String)> = crate::sql::raw_query_pool(
-        "SELECT e.extname::text, n.nspname::text FROM pg_catalog.pg_extension e \
-         JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace",
-        Vec::new(),
-        registry,
-    )
-    .await
-    .map_err(crate::migrate::MigrateError::from)?;
-    let mut wrong = Vec::new();
-    for name in needed {
-        match installed.iter().find(|(e, _)| e == name) {
-            None => wrong.push(format!(
-                "`{name}` is not installed: run `CREATE EXTENSION {name} SCHEMA {EXTENSIONS}`"
-            )),
-            Some((_, schema)) if schema != EXTENSIONS && schema != "pg_catalog" => {
-                wrong.push(format!(
-                    "`{name}` is in schema `{schema}`, which tenant paths leave out: run \
-                     `ALTER EXTENSION {name} SET SCHEMA {EXTENSIONS}`"
-                ));
-            }
-            Some(_) => {}
-        }
-    }
-    if wrong.is_empty() {
+    let found = missing_extensions(registry, needed, Some(EXTENSIONS))
+        .await
+        .map_err(|e| crate::migrate::MigrateError::Validation(e.to_string()))?;
+    if found.is_empty() {
         return Ok(());
     }
+    let wrong: Vec<String> = found
+        .iter()
+        .map(|m| {
+            let name = &m.object;
+            if m.what == EXTENSION_SCHEMA {
+                format!(
+                    "`{name}` is in schema `{}`, which tenant paths leave out: run \
+                     `ALTER EXTENSION {name} SET SCHEMA {EXTENSIONS}`",
+                    m.got
+                )
+            } else {
+                format!("`{name}` is not installed: run `CREATE EXTENSION {name} SCHEMA {EXTENSIONS}`")
+            }
+        })
+        .collect();
     Err(TenancyError::Validation(format!(
         "no tenant was changed; extensions the registry chain declares: {}",
         wrong.join("; ")

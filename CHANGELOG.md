@@ -108,7 +108,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
-- Migrations v2 `squash` keeps `create_extension` and stateless `raw_sql` ops (triggers, functions, views) in the checkpoint: a fresh install creates the extensions before the tables, then runs the SQL. Tenancy setup also sees a checkpoint's extensions, and `check --drift` reports a missing one on Postgres.
+- Migrations v2 `squash` keeps `create_extension` and stateless `raw_sql` ops (triggers, functions, views) in the checkpoint: a fresh install creates the extensions before the tables, then runs the SQL; a range that renames, drops or adds an expression after such SQL is refused. Tenancy setup also sees a checkpoint's extensions, and `check --drift` reports a missing one on Postgres, or one outside `extensions` on the registry.
 - Migrations v2 `make` writes an `every_database` `create_extension citext` file when a case-insensitive column first needs it, so a fresh Postgres install no longer fails on `CITEXT`.
 - `tenancy_manage_mysql_live` runs in its own registry and tenant databases, so it no longer collides with `tenancy_manage_tri` on one MySQL server.
 - A `QuerySet` `IN` / `NOT IN` list bound one key per bind drops exact duplicates and, past the bind cap, returns `ExecError::InListUnsplittable` instead of a driver error. `in_bulk_on` drops them before it checks the cap, as `in_bulk` does.

@@ -574,7 +574,7 @@ pub(crate) fn registry_extensions(project: &Project) -> std::collections::BTreeS
         .files
         .iter()
         .filter(|f| matches!(f.file.target, Target::Registry | Target::EveryDatabase))
-        .flat_map(|f| super::squash::extension_ops(&f.file))
+        .flat_map(|f| f.file.extension_ops())
         .filter_map(|env| match env.op {
             Op::CreateExtension {
                 name, skipped_on, ..
@@ -2440,7 +2440,7 @@ impl Runner<'_> {
             // Every file is about to be recorded: each `requires` holds first (8.4).
             self.check_requires(f)?;
             // A checkpoint's state may name extensions it keeps no op for.
-            if !super::squash::extension_ops(&f.file).is_empty() {
+            if !f.file.extension_ops().is_empty() {
                 return Ok(None);
             }
             for (n, env) in f.file.operations.iter().enumerate() {
@@ -4168,7 +4168,7 @@ impl Runner<'_> {
                 ..f.file.clone()
             };
             // Extensions first: a table may use their types.
-            let exts = as_file(super::squash::extension_ops(&f.file));
+            let exts = as_file(f.file.extension_ops());
             let (mut units, _) =
                 render_plan(&after, &exts, &f.at, &self.ctx(), self.b, self.place())?;
             let install =

@@ -218,7 +218,8 @@ current leaf), then run `check`.
 - The checkpoint keeps, in order, what its state cannot hold: `create_extension`, `raw_sql` with `"state": []`
   (triggers, functions, views) and data ops with `on_fresh: "run"`. A fresh install creates the extensions first,
   then the tables, then runs the rest on the final schema. A `raw_sql` that declares state is folded into the state.
-  If a later file in the range changes what a kept `raw_sql` names, the fresh install fails: squash before that change.
+  `squash` refuses (`MV2-E015`) a later op in the range that renames, drops or moves a table or column, or adds an
+  expression (check, non-literal default, partial index), after a kept `raw_sql`: squash before that change.
 
 ## Many-to-many fields
 

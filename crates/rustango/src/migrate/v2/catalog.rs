@@ -1245,14 +1245,14 @@ pub(crate) async fn taken_in(
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
-/// PG: the extensions installed in the database.
+/// PG: the extensions installed in the database, each with its schema.
 ///
 /// # Errors
 /// Driver failures.
-pub(crate) async fn extensions(pool: &Pool) -> Result<Vec<String>, CatalogError> {
-    let sql = "SELECT extname::text FROM pg_catalog.pg_extension ORDER BY 1";
-    let rows: Vec<(String,)> = raw_query_pool(sql, Vec::new(), pool).await?;
-    Ok(rows.into_iter().map(|r| r.0).collect())
+pub(crate) async fn extensions(pool: &Pool) -> Result<Vec<(String, String)>, CatalogError> {
+    let sql = "SELECT e.extname::text, n.nspname::text FROM pg_catalog.pg_extension e \
+               JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace ORDER BY 1";
+    Ok(raw_query_pool(sql, Vec::new(), pool).await?)
 }
 
 /// MySQL: the triggers on `at`, which `RENAME TABLE` cannot take into

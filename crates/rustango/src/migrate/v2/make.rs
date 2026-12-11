@@ -254,7 +254,7 @@ pub(crate) fn make(
             }
         });
     }
-    let ext = extension_file(&project, &replayed, &app, folder, models, opts, next)?;
+    let ext = extension_file(&project, &replayed, &app, folder, models, opts, tenancy, next)?;
     Ok(match (out, ext) {
         (out, None) => out,
         (None, Some(e)) => Some(e),
@@ -267,8 +267,9 @@ pub(crate) fn make(
 }
 
 /// The `every_database` file creating the PG extension a case-insensitive
-/// column needs, when no chain has it yet: that chain runs first on every
-/// database, so a fresh install has it before any table uses it.
+/// column needs, when no chain every database runs has it yet: that chain
+/// runs first on every database, so a fresh install has it before any table.
+#[allow(clippy::too_many_arguments)]
 fn extension_file(
     project: &super::load::Project,
     replayed: &super::load::Replayed,
@@ -276,6 +277,7 @@ fn extension_file(
     folder: &Path,
     models: &SchemaSnapshot,
     opts: &MakeOptions,
+    tenancy: bool,
     next: u32,
 ) -> Result<Option<Made>, LoadError> {
     let pg = opts.backends.is_empty() || opts.backends.contains(&Backend::Postgres);
@@ -288,7 +290,16 @@ fn extension_file(
         .iter()
         .flat_map(|t| &t.fields)
         .any(crate::migrate::diff::is_ci_text);
-    let have = replayed.states.values().any(|s| s.extensions.contains(name));
+    // A registry or `database` chain does not run on a database-mode tenant.
+    let everywhere: &[Target] = if tenancy {
+        &[Target::EveryDatabase]
+    } else {
+        &[Target::EveryDatabase, Target::Tenant]
+    };
+    let have = everywhere
+        .iter()
+        .filter_map(|t| replayed.states.get(t))
+        .any(|s| s.extensions.contains(name));
     if !pg || !needed || have {
         return Ok(None);
     }
@@ -303,7 +314,8 @@ fn extension_file(
     let mut body = json!({
         "engine": 2, "id": id, "app": app, "target": Target::EveryDatabase.as_str(),
         "parents": parents,
-        "operations": [op("create_extension", json!({"name": name, "skipped_on": ["mysql", "sqlite"]}))],
+        "operations": [op("create_extension", json!({"name": name,
+            "skipped_on": super::format::extension_skips()}))],
     });
     let text = super::format::text(&mut body, &at)?;
     super::load::load_file(&path, &text)?;
