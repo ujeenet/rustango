@@ -89,7 +89,10 @@ Kette von Resolvern der Reihe nach, und der erste Treffer gewinnt:
    keinen Tenant.
 4. **Header (optional).** `Builder::header_resolver` fügt nach den anderen
    einen Header im Stil von `X-Org` hinzu. Kombiniere ihn mit
-   `HeaderResolver::allow_only`: der Client wählt den Header-Wert.
+   `HeaderResolver::allow_only`: der Client wählt den Header-Wert. Auf der
+   Prod-Stufe startet der Server ohne ihn nicht
+   (`TenancyError::OpenHeaderResolver`), außer du rufst
+   `.allow_any_tenant("Grund")` auf, weil jede Anmeldung an einen Tenant gebunden ist.
 
 Nur **aktive** Tenants werden getroffen. Der Apex allein
 (`RUSTANGO_APEX_DOMAIN`) führt zu keinem Tenant: er zeigt die

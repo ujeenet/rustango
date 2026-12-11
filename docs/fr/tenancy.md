@@ -91,7 +91,10 @@ de resolvers dans l'ordre, et le premier qui trouve gagne :
    ne choisit aucun tenant.
 4. **En-tête (optionnel).** `Builder::header_resolver` ajoute un en-tête du
    type `X-Org` après les autres. Associez-le à
-   `HeaderResolver::allow_only` : c'est le client qui choisit la valeur.
+   `HeaderResolver::allow_only` : c'est le client qui choisit la valeur. Sur
+   le palier prod, le serveur refuse de démarrer sans lui
+   (`TenancyError::OpenHeaderResolver`), sauf si vous appelez
+   `.allow_any_tenant("raison")` parce que chaque identifiant est lié à un tenant.
 
 Seuls les tenants **actifs** sont trouvés. L'apex seul
 (`RUSTANGO_APEX_DOMAIN`) ne mène à aucun tenant : il sert la console

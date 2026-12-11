@@ -424,7 +424,8 @@ impl Cli {
     }
 
     /// Opt in to resolving the tenant from a header (`X-Org`) when no
-    /// host matched; off by default (#1856).
+    /// host matched; off by default (#1856). The prod tier refuses to boot
+    /// without `allow_only` or `allow_any_tenant` on the resolver.
     #[cfg(feature = "tenancy")]
     #[must_use]
     pub fn tenant_header(mut self, resolver: crate::tenancy::HeaderResolver) -> Self {
