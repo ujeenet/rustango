@@ -23,7 +23,7 @@
 #![cfg(all(feature = "sqlite", not(feature = "postgres")))]
 
 use rustango::prelude::*;
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::sql::{Auto, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

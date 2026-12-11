@@ -230,6 +230,8 @@ async fn basic_auth_accepts_bcrypt(pool: &Pool) {
 
 /// The tenant admin's own `/login`, over a database-mode tenant.
 async fn the_tenant_admin_login_moves_bcrypt_to_argon2id(pool: &Pool) {
+    // Holds the SQLite tenant file for the whole test.
+    #[cfg(feature = "sqlite")]
     let dir = tempfile::tempdir().unwrap();
     let (url, kind) = match pool {
         #[cfg(feature = "postgres")]
@@ -327,27 +329,20 @@ async fn a_schema_mode_tenant_login_moves_bcrypt_to_argon2id() {
     setup(&pool).await;
     let pg = pool.as_postgres().unwrap().clone();
     let schema = unique("s");
-    rustango::testkit::sql::query(&format!(r#"CREATE SCHEMA "{schema}""#))
-        .execute(&pg)
-        .await
-        .unwrap();
-    rustango::testkit::create_tables_in_schema(
-        &pool,
-        &schema,
-        &[<User as rustango::core::Model>::SCHEMA],
-    )
-    .await
-    .expect("users table in the schema");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = schema.clone();
         o.storage_mode = rustango::core::tenant::StorageMode::Schema;
         o.schema_name = Some(schema.clone());
     });
     org.insert(&pool).await.expect("seed org");
-    let scoped = TenantPools::new(pg.clone())
-        .scoped_pool(&org)
+    // Every tenant table, as `migrate-tenants` makes them: the strict path
+    // refuses a schema whose missing tables `public` would serve.
+    let pools = TenantPools::new(pg.clone());
+    let url = rustango::testkit::matrix::Backend::Postgres.url().unwrap();
+    rustango::testkit::migrate_schema_tenant(&pools, &org, &url)
         .await
-        .unwrap();
+        .expect("migrate tenant");
+    let scoped = pools.scoped_pool(&org).await.unwrap();
     let user = seed_user(&scoped, bcrypt_hash()).await;
 
     let verified = authenticate_user(&scoped, &user.username, PASS)
