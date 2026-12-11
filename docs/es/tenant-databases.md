@@ -28,6 +28,7 @@ Cómo encajan los dos modos de almacenamiento, los pools y el enrutado está en
 - [Notas sobre PostgreSQL](#notas-sobre-postgresql)
 - [Notas sobre MySQL](#notas-sobre-mysql)
 - [Cambiar la regla](#cambiar-la-regla)
+- [Nombres desde datos guardados](#nombres-desde-datos-guardados)
 - [Desarrollo local con Docker](#desarrollo-local-con-docker)
 
 ## Antes de empezar
@@ -402,6 +403,29 @@ rechaza antes de crear o conceder nada; el error nombra el nombre reclamado y el
 nuevo. Restaura la regla. No hay ningún comando para aceptar nombres nuevos. Añadir
 una entrada al map para un nombre lógico nuevo está bien: un nombre sin
 reclamación es nuevo. Una purga rechaza la misma diferencia.
+
+## Nombres desde datos guardados
+
+Una app a veces lee un nombre de base de datos o de esquema de datos
+guardados, como un ajuste "esquema de origen". Pásalo por
+`rustango::sql::tenant_schema_strict(name, &pool)` antes de que entre en SQL:
+
+- Una clave de `[tenancy.schema_aliases.map]` da el nombre físico del tenant.
+- Una de las bases de datos propias del tenant (la suya, o una hermana por
+  tenant) se devuelve tal cual.
+- Todo lo demás se rechaza con `SchemaAliasError::NotOwn`, diga lo que diga
+  `no_tenant`: el nombre de otro tenant, un nombre compartido, una base de
+  datos del sistema. Un nombre con comillas, puntos o backticks se rechaza
+  como `InvalidName`.
+- `rustango::sql::tenant_databases(&pool)` lista las bases de datos propias
+  del tenant, la suya primero. Comprueba un nombre con ella cuando se guardan
+  los datos.
+- Sin regla, el único nombre propio del tenant es su base de datos (modo
+  esquema de Postgres: su esquema), leído de su pool.
+- La fuente debe nombrar un tenant: su pool, `TenantConn`, `Tenant` o
+  `TenantScope`. El registro, o un pool abierto a mano, se rechaza.
+  `tenant_schema_strict_on` y `tenant_databases_on` toman una conexión.
+- SQLite se rechaza (`Unsupported`).
 
 ## Desarrollo local con Docker
 

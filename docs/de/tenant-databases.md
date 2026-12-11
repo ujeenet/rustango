@@ -29,6 +29,7 @@ Wie die zwei Speichermodi, Pools und Routing zusammenpassen, steht unter
 - [Hinweise zu PostgreSQL](#hinweise-zu-postgresql)
 - [Hinweise zu MySQL](#hinweise-zu-mysql)
 - [Die Regel ändern](#die-regel-ändern)
+- [Namen aus gespeicherten Daten](#namen-aus-gespeicherten-daten)
 - [Lokale Entwicklung mit Docker](#lokale-entwicklung-mit-docker)
 
 ## Bevor du anfängst
@@ -412,6 +413,31 @@ oder vergibt; der Fehler nennt den beanspruchten und den neuen Namen. Stell die
 Regel wieder her. Es gibt keinen Befehl, neue Namen zu akzeptieren. Ein neuer
 Map-Eintrag für einen neuen logischen Namen ist in Ordnung: Ein Name ohne Claim
 ist neu. Ein Purge lehnt denselben Unterschied ab.
+
+## Namen aus gespeicherten Daten
+
+Eine App liest manchmal einen Datenbank- oder Schemanamen aus gespeicherten
+Daten, etwa aus einer Einstellung "Quellschema". Gib ihn durch
+`rustango::sql::tenant_schema_strict(name, &pool)`, bevor er in SQL landet:
+
+- Ein Schlüssel aus `[tenancy.schema_aliases.map]` ergibt den physischen
+  Namen des Tenants.
+- Eine der eigenen Datenbanken des Tenants (seine eigene oder eine
+  Geschwisterdatenbank pro Tenant) kommt unverändert zurück.
+- Alles andere wird mit `SchemaAliasError::NotOwn` abgelehnt, egal was
+  `no_tenant` sagt: der Name eines anderen Tenants, ein geteilter Name, eine
+  Systemdatenbank. Ein Name mit Anführungszeichen, Punkten oder Backticks wird
+  als `InvalidName` abgelehnt.
+- `rustango::sql::tenant_databases(&pool)` listet die eigenen Datenbanken des
+  Tenants auf, seine eigene zuerst. Prüfe einen Namen damit, wenn die Daten
+  gespeichert werden.
+- Ohne Regel ist der einzige eigene Name des Tenants seine Datenbank
+  (Postgres-Schema-Modus: sein Schema), gelesen aus seinem Pool.
+- Die Quelle muss einen Tenant nennen: seinen Pool, `TenantConn`, `Tenant`
+  oder `TenantScope`. Die Registry oder ein selbst geöffneter Pool wird
+  abgelehnt. `tenant_schema_strict_on` und `tenant_databases_on` nehmen eine
+  Verbindung.
+- SQLite wird abgelehnt (`Unsupported`).
 
 ## Lokale Entwicklung mit Docker
 

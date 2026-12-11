@@ -17,7 +17,11 @@
 
 use rustango::core::tenant::Org;
 use rustango::prelude::*;
-use rustango::sql::{raw_execute_pool, raw_query_pool, tenant_schema, Auto, CurrentTask, Pool};
+use rustango::sql::{
+    raw_execute_pool, raw_query_pool, tenant_databases, tenant_databases_on, tenant_schema,
+    tenant_schema_strict, tenant_schema_strict_on, Auto, CurrentTask, Pool, SchemaAliasError,
+    SchemaSource,
+};
 use rustango::tenancy::{NoTenant, SchemaAliasRule, TenantDb, TenantPools, TenantPoolsConfig};
 use rustango::Model;
 
@@ -62,6 +66,64 @@ async fn install(no_tenant: NoTenant) -> Installed {
     rustango::testkit::reset_schema_aliases();
     rustango::tenancy::install_schema_aliases(rule).expect("install");
     Installed(guard)
+}
+
+/// Holds the rule lock with no rule installed.
+async fn no_rule() -> Installed {
+    let guard = RULE_LOCK.lock().await;
+    rustango::testkit::reset_schema_aliases();
+    Installed(guard)
+}
+
+/// `source` takes its own names (and under the rule a map key), and refuses
+/// `others`, a shared name, and any name that is no identifier.
+fn assert_strict<S: SchemaSource + ?Sized>(
+    source: &S,
+    own: &str,
+    dw: Option<&str>,
+    others: &[&str],
+) {
+    let not_own = |name: &str| {
+        let r = tenant_schema_strict(name, source);
+        assert!(
+            matches!(r, Err(SchemaAliasError::NotOwn { .. })),
+            "{name} was not refused: {r:?}"
+        );
+    };
+    assert_eq!(tenant_schema_strict(own, source).unwrap(), own);
+    match dw {
+        Some(dw) => {
+            assert_eq!(tenant_schema_strict("warehouse", source).unwrap(), dw);
+            assert_eq!(tenant_schema_strict(dw, source).unwrap(), dw);
+            assert_eq!(
+                tenant_schema_strict("lookup", source).unwrap(),
+                "sat_lookup"
+            );
+            not_own("sat_lookup");
+            assert_eq!(tenant_databases(source).unwrap(), [own, dw]);
+        }
+        None => {
+            not_own("warehouse");
+            assert_eq!(tenant_databases(source).unwrap(), [own]);
+        }
+    }
+    for other in others {
+        not_own(other);
+    }
+    for bad in [
+        format!("{own}.x"),
+        format!("`{own}`"),
+        format!("\"{own}\""),
+        format!("{own}'"),
+    ] {
+        assert!(
+            matches!(
+                tenant_schema_strict(&bad, source),
+                Err(SchemaAliasError::InvalidName { .. })
+            ),
+            "{bad} was not refused"
+        );
+    }
 }
 
 /// Tenant `t`'s own name and its sibling: `sat<pid><t>_web`, `sat<pid><t>_dw`.
@@ -548,6 +610,132 @@ async fn pg_tenant_logins_reach_only_their_own_sibling() {
 
 // ------------------------------------------------------------------ MySQL
 
+/// The strict resolver on a live Postgres: a schema tenant's pool, held and
+/// bare connection take only its own names under the rule.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_strict_names_are_the_schema_tenants_own() {
+    use rustango::testkit::matrix::Backend;
+    let test = "pg_strict_names_are_the_schema_tenants_own";
+    let Some(admin) = Backend::Postgres.admin_url(test) else {
+        return;
+    };
+    let _rule = install(NoTenant::Logical).await;
+    rustango::testkit::reset_org_cache();
+    let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
+    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
+        .await
+        .unwrap();
+    let reg = Pool::from(raw.clone());
+    let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
+    let pools = TenantPools::new(raw.clone()).config(cfg);
+    migrate_registry(&pools, db.url()).await;
+    let mut orgs = Vec::new();
+    for t in ['a', 'b'] {
+        let (own, dw) = names(t);
+        for sql in [
+            format!("CREATE SCHEMA \"{own}\""),
+            format!("CREATE SCHEMA \"{dw}\""),
+        ] {
+            raw_execute_pool(&sql, vec![], &reg).await.unwrap();
+        }
+        let mut o = org(&format!("t{t}"), "schema", "postgres", None, Some(own));
+        o.insert(&reg).await.unwrap();
+        orgs.push(o);
+    }
+    let ((a, a_dw), (b, b_dw)) = (names('a'), names('b'));
+
+    let pool_a = pools.scoped_pool(&orgs[0]).await.unwrap();
+    assert_strict(&pool_a, &a, Some(&a_dw), &[&b, &b_dw, "public"]);
+    assert_eq!(tenant_schema_strict_on(&a_dw, &pool_a).await.unwrap(), a_dw);
+    let mut conn = pools.acquire(&orgs[1]).await.unwrap();
+    assert_strict(&conn, &b, Some(&b_dw), &[&a, &a_dw]);
+    assert_eq!(
+        tenant_databases_on(&mut conn).await.unwrap(),
+        [b.clone(), b_dw.clone()]
+    );
+    // A bare connection: the server says which schema it is on.
+    assert_eq!(
+        tenant_schema_strict_on("warehouse", &mut **conn)
+            .await
+            .unwrap(),
+        b_dw
+    );
+    assert!(matches!(
+        tenant_schema_strict_on(&a_dw, &mut **conn).await,
+        Err(rustango::sql::ExecError::Sql(
+            rustango::sql::SqlError::SchemaAlias(SchemaAliasError::NotOwn { .. })
+        ))
+    ));
+    drop(conn);
+    // The registry names no tenant, though `no_tenant = "logical"`.
+    let registry = pools.registry_pool();
+    assert_eq!(tenant_schema("warehouse", &registry).unwrap(), "warehouse");
+    assert!(matches!(
+        tenant_schema_strict("warehouse", &registry),
+        Err(SchemaAliasError::Unsupported { .. })
+    ));
+    raw.close().await;
+}
+
+/// With no rule a tenant's own name comes from its pool's tag, in schema and
+/// database mode; nothing else passes.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_strict_names_without_a_rule_are_the_tag() {
+    use rustango::testkit::matrix::Backend;
+    let test = "pg_strict_names_without_a_rule_are_the_tag";
+    let Some(admin) = Backend::Postgres.admin_url(test) else {
+        return;
+    };
+    let _rule = no_rule().await;
+    rustango::testkit::reset_org_cache();
+    let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
+    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
+        .await
+        .unwrap();
+    let reg = Pool::from(raw.clone());
+    let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
+    let pools = TenantPools::new(raw.clone()).config(cfg);
+    migrate_registry(&pools, db.url()).await;
+    let (a, _) = names('a');
+    let (b, _) = names('b');
+    raw_execute_pool(&format!("CREATE SCHEMA \"{a}\""), vec![], &reg)
+        .await
+        .unwrap();
+    let mut schema_t = org("ta", "schema", "postgres", None, Some(a.clone()));
+    schema_t.insert(&reg).await.unwrap();
+    let tenant_db = scratch_db::ScratchDb::named(&admin, &b).await;
+    let mut db_t = org(
+        "tb",
+        "database",
+        "postgres",
+        Some(tenant_db.url().to_owned()),
+        None,
+    );
+    db_t.insert(&reg).await.unwrap();
+
+    let pool_a = pools.scoped_pool(&schema_t).await.unwrap();
+    assert_strict(&pool_a, &a, None, &[&b, "public"]);
+    let conn_a = pools.acquire(&schema_t).await.unwrap();
+    assert_strict(&conn_a, &a, None, &[&b]);
+    drop(conn_a);
+    let pool_b = pools.scoped_pool(&db_t).await.unwrap();
+    assert_strict(&pool_b, &b, None, &[&a, db.name()]);
+    assert_eq!(tenant_databases_on(&pool_b).await.unwrap(), [b.clone()]);
+    // A bare connection with no rule names no tenant.
+    let mut bare = raw.acquire().await.unwrap();
+    assert!(matches!(
+        tenant_schema_strict_on(&a, &mut *bare).await,
+        Err(rustango::sql::ExecError::Sql(
+            rustango::sql::SqlError::SchemaAlias(SchemaAliasError::Unsupported { .. })
+        ))
+    ));
+    drop(bare);
+    assert!(tenant_schema_strict("public", &pools.registry_pool()).is_err());
+    raw.close().await;
+}
+
 /// The registry and the tenant databases of one MySQL test.
 #[cfg(feature = "mysql")]
 struct MyFleet {
@@ -749,6 +937,50 @@ async fn a_v1_mysql_run_without_per_tenant_names_is_refused() {
     f.raw.close().await;
 }
 
+/// The strict resolver on live MySQL database tenants, with the rule and
+/// without: only the tenant's own databases pass.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_strict_names_are_the_database_tenants_own() {
+    let rule = install(NoTenant::Error).await;
+    let Some(mut f) = MyFleet::new("mysql_strict_names_are_the_database_tenants_own").await else {
+        return;
+    };
+    let (ta, tb) = f.two().await;
+    let ((a, a_dw), (b, b_dw)) = (names('a'), names('b'));
+    let registry_db = f.registry.name().to_owned();
+
+    let pool_a = f.pools.scoped_pool(&ta).await.unwrap();
+    assert_strict(
+        &pool_a,
+        &a,
+        Some(&a_dw),
+        &[&b, &b_dw, &registry_db, "mysql"],
+    );
+    let mut conn = f.pools.acquire(&tb).await.unwrap();
+    assert_strict(&conn, &b, Some(&b_dw), &[&a, &a_dw]);
+    assert_eq!(
+        tenant_databases_on(&mut conn).await.unwrap(),
+        [b.clone(), b_dw.clone()]
+    );
+    assert!(matches!(
+        tenant_schema_strict_on(&a, &mut conn).await,
+        Err(rustango::sql::ExecError::Sql(
+            rustango::sql::SqlError::SchemaAlias(SchemaAliasError::NotOwn { .. })
+        ))
+    ));
+    drop(conn);
+    assert!(tenant_schema_strict(&registry_db, &f.pools.registry_pool()).is_err());
+    drop(rule);
+
+    // No rule: the pool's tag is the one own name.
+    let _rule = no_rule().await;
+    let pool_b = f.pools.scoped_pool(&tb).await.unwrap();
+    assert_strict(&pool_b, &b, None, &[&a, &b_dw, &registry_db]);
+    assert_eq!(tenant_schema_strict_on(&b, &pool_b).await.unwrap(), b);
+    f.raw.close().await;
+}
+
 /// A tenant whose database the pattern does not match is refused, even
 /// under `no_tenant = "logical"`: it never shares the logical database.
 #[cfg(feature = "mysql")]
@@ -874,6 +1106,37 @@ async fn sqlite_tenants_refuse_aliased_models() {
     o.insert(&pools.registry_pool()).await.unwrap();
     let pool = pools.scoped_pool(&o).await.unwrap();
     let err = tenant_schema("warehouse", &pool).expect_err("SQLite named a sibling");
+    assert!(err.to_string().contains("SQLite"), "{err}");
+    let err = tenant_schema_strict(&own, &pool).expect_err("SQLite passed a strict name");
+    assert!(err.to_string().contains("SQLite"), "{err}");
+    let err = tenant_databases(&pool).expect_err("SQLite listed databases");
+    assert!(err.to_string().contains("SQLite"), "{err}");
+    raw.close().await;
+}
+
+/// With no rule SQLite is refused by the strict resolver too.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_strict_names_are_unsupported_without_a_rule() {
+    let _rule = no_rule().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", tmp.path().join("t.db").display());
+    let raw = rustango::sql::sqlx::SqlitePool::connect(&url)
+        .await
+        .unwrap();
+    let pool = Pool::from(raw.clone());
+    for r in [
+        tenant_schema_strict("t", &pool).map(|_| ()),
+        tenant_databases(&pool).map(|_| ()),
+    ] {
+        assert!(
+            matches!(&r, Err(SchemaAliasError::Unsupported { reason, .. }) if reason.contains("SQLite")),
+            "{r:?}"
+        );
+    }
+    let err = tenant_schema_strict_on("t", &pool)
+        .await
+        .expect_err("SQLite passed a strict name");
     assert!(err.to_string().contains("SQLite"), "{err}");
     raw.close().await;
 }

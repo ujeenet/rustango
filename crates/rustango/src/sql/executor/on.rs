@@ -139,6 +139,11 @@ impl PoolConn {
         crate::sql::schema_alias::for_pool(self.pool.pool())
     }
 
+    /// The tenant's own database or schema: its pool's tag.
+    pub(crate) fn own_name(&self) -> Option<String> {
+        crate::sql::schema_alias::tagged_tenant(self.pool.pool())
+    }
+
     /// Close the connection on drop instead of returning it to the pool, so
     /// session state set on it cannot reach the next borrower. sqlx never
     /// resets it, and a reset would also undo an `after_connect` setup.
@@ -312,6 +317,12 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     /// its database; `None` takes the task's.
     #[doc(hidden)]
     fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        None
+    }
+
+    /// The tenant's own database or schema, when this executor knows it.
+    #[doc(hidden)]
+    fn own_name(&self) -> Option<String> {
         None
     }
 
@@ -730,6 +741,10 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
         Some(crate::sql::schema_alias::for_pool(self))
     }
 
+    fn own_name(&self) -> Option<String> {
+        crate::sql::schema_alias::tagged_tenant(self)
+    }
+
     fetch_rows_or_count!(me => me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -900,6 +915,10 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         Some(PoolConn::schema_names(self))
     }
 
+    fn own_name(&self) -> Option<String> {
+        PoolConn::own_name(self)
+    }
+
     fetch_rows_or_count!(me => &mut *me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -1022,6 +1041,10 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
         Some(PoolTx::schema_names(self))
     }
 
+    fn own_name(&self) -> Option<String> {
+        PoolTx::own_name(self)
+    }
+
     fetch_rows_or_count!(me => &mut *me);
 
     fn guard(&self) -> Result<Guard, ExecError> {
@@ -1142,6 +1165,10 @@ impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempCo
         Some(self.conn_ref().schema_names())
     }
 
+    fn own_name(&self) -> Option<String> {
+        self.conn_ref().own_name()
+    }
+
     fetch_rows_or_count!(me => &mut *me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -1218,7 +1245,7 @@ impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempCo
 // compiling. One impl each, not a blanket one: a `&PgPool` names its
 // tenant through its tag, a bare connection names nothing.
 macro_rules! pg_executor {
-    ($ty:ty, |$me:ident| $names:expr) => {
+    ($ty:ty, |$me:ident| $names:expr, $own:expr) => {
         #[cfg(feature = "postgres")]
         impl<'c> sealed::Sealed<'c> for $ty {}
         #[cfg(feature = "postgres")]
@@ -1230,6 +1257,12 @@ macro_rules! pg_executor {
             fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
                 let $me = self;
                 $names
+            }
+
+            fn own_name(&self) -> Option<String> {
+                #[allow(unused_variables)]
+                let $me = self;
+                $own
             }
 
             fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -1322,17 +1355,29 @@ macro_rules! pg_executor {
     };
 }
 
-pg_executor!(&'c sqlx::PgPool, |me| Some(
-    crate::sql::schema_alias::for_pool(&Pool::Postgres((*me).clone()))
-));
-pg_executor!(&'c mut sqlx::PgConnection, |me| {
-    let _ = me;
+pg_executor!(
+    &'c sqlx::PgPool,
+    |me| Some(crate::sql::schema_alias::for_pool(&Pool::Postgres(
+        (*me).clone()
+    ))),
+    crate::sql::schema_alias::tagged_tenant(&Pool::Postgres((*me).clone()))
+);
+pg_executor!(
+    &'c mut sqlx::PgConnection,
+    |me| {
+        let _ = me;
+        None
+    },
     None
-});
-pg_executor!(&'c mut sqlx::postgres::PgListener, |me| {
-    let _ = me;
+);
+pg_executor!(
+    &'c mut sqlx::postgres::PgListener,
+    |me| {
+        let _ = me;
+        None
+    },
     None
-});
+);
 
 // A held tenant connection, so `fetch_on(&mut conn)` works on every backend.
 macro_rules! tenant_conn_executor {
@@ -1360,6 +1405,10 @@ macro_rules! tenant_conn_executor {
 
             fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
                 Some(crate::sql::tenant_conn::TenantConn::schema_names(self))
+            }
+
+            fn own_name(&self) -> Option<String> {
+                crate::sql::tenant_conn::TenantConn::own_name(self)
             }
 
             fetch_rows_or_count!(me => &mut *me);
