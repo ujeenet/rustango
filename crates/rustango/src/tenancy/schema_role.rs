@@ -168,9 +168,19 @@ pub(crate) async fn ensure(
 ) -> Result<(), TenancyError> {
     let pg = crate::sql::Postgres;
     let (r, s) = (q(&role.name), q(schema));
-    let claimed =
+    let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
+        .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
+        .unwrap_or_default();
+    let names = crate::sql::schema_alias::names_cached(schema);
+    let siblings = names.siblings();
+    // Only per-tenant siblings have claims: a registry not yet migrated to
+    // the claims table still serves tenants the rule gives none.
+    let claimed = if siblings.iter().any(|sib| !shared.iter().any(|s| s == sib)) {
         super::siblings::claimed_by_schema(&crate::sql::Pool::from(registry.clone()), schema)
-            .await?;
+            .await?
+    } else {
+        Vec::new()
+    };
     // Role DDL runs on a registry connection of its own.
     let mut tx = registry.begin().await?;
     // One process at a time per role, so two first logins don't race.
@@ -216,10 +226,7 @@ pub(crate) async fn ensure(
     // Each sibling schema `[tenancy.schema_aliases]` gave the tenant and the
     // registry holds claimed for it; one not made or claimed yet gets its
     // grants from the run that claims and makes it.
-    let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
-        .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
-        .unwrap_or_default();
-    for sib in crate::sql::schema_alias::names_cached(schema).siblings() {
+    for sib in siblings {
         let rights = if shared.iter().any(|s| s == sib) {
             SiblingRights::Read
         } else if claimed.iter().any(|c| c == sib) {
