@@ -3,14 +3,109 @@
 
 // ---------------------------------------------------------------- per-backend macro support
 //
-// `#[derive(Model)]` always emits a call to `__impl_my_from_row!`. The two
-// definitions below are gated on rustango's own `mysql` feature: with the
-// feature on it expands to a real `sqlx::FromRow<MySqlRow>` impl, with the
-// feature off it expands to nothing.
+// `#[derive(Model)]` always emits a call to each backend's `__impl_*!`. Each
+// has two definitions gated on rustango's own backend feature: with it on the
+// call expands to the real impl, with it off to nothing.
 //
-// The proc macro cannot see the user's feature set at expansion time, but
-// macro_rules expand after it is resolved, so the right arm fires on its own.
-// Users need no `mysql = ["rustango/mysql"]` shim feature of their own.
+// A `cfg` in derived code would be checked against the app's features; these
+// gates are checked here, so apps need no backend feature of their own.
+
+#[doc(hidden)]
+#[cfg(feature = "postgres")]
+#[macro_export]
+macro_rules! __impl_pg_from_row {
+    ($struct:ty, |$row:ident| { $($body:tt)* }) => {
+        impl<'r> $crate::sql::sqlx::FromRow<'r, $crate::sql::sqlx::postgres::PgRow>
+            for $struct
+        {
+            fn from_row(
+                $row: &'r $crate::sql::sqlx::postgres::PgRow,
+            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
+                ::core::result::Result::Ok(Self { $($body)* })
+            }
+        }
+    };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "postgres"))]
+#[macro_export]
+macro_rules! __impl_pg_from_row {
+    ($struct:ty, |$row:ident| { $($body:tt)* }) => {};
+}
+
+#[doc(hidden)]
+#[cfg(feature = "postgres")]
+#[macro_export]
+macro_rules! __impl_pg_aliased_row_decoder {
+    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {
+        impl $struct {
+            #[doc(hidden)]
+            pub fn __rustango_from_aliased_row(
+                $row: &$crate::sql::sqlx::postgres::PgRow,
+                $prefix: &str,
+            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
+                ::core::result::Result::Ok(Self { $($body)* })
+            }
+        }
+    };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "postgres"))]
+#[macro_export]
+macro_rules! __impl_pg_aliased_row_decoder {
+    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {};
+}
+
+#[doc(hidden)]
+#[cfg(feature = "postgres")]
+#[macro_export]
+macro_rules! __impl_pg_load_related {
+    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
+        $($arms:tt)*
+    }) => {
+        impl $crate::__rt::sql::LoadRelated for $struct {
+            #[allow(unused_variables)]
+            fn __rustango_load_related(
+                &mut self,
+                $row: &$crate::sql::sqlx::postgres::PgRow,
+                $field: &str,
+                $alias: &str,
+            ) -> ::core::result::Result<bool, $crate::sql::sqlx::Error> {
+                let $self_ = self;
+                // Multi-hop `select_related("a__b__c")`: the arms match the
+                // base FK on this model and stitch `$rest` onto the loaded
+                // parent at the accumulated `$next` alias.
+                let (__base, $rest): (&str, ::core::option::Option<&str>) =
+                    match $field.split_once("__") {
+                        ::core::option::Option::Some((b, r)) => (b, ::core::option::Option::Some(r)),
+                        ::core::option::Option::None => ($field, ::core::option::Option::None),
+                    };
+                let $next: ::std::string::String = match $rest {
+                    ::core::option::Option::Some(__r) => {
+                        let __rb = __r.split_once("__").map(|(b, _)| b).unwrap_or(__r);
+                        ::std::format!("{}__{}", $alias, __rb)
+                    }
+                    ::core::option::Option::None => ::std::string::String::new(),
+                };
+                match __base {
+                    $($arms)*
+                    _ => ::core::result::Result::Ok(false),
+                }
+            }
+        }
+    };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "postgres"))]
+#[macro_export]
+macro_rules! __impl_pg_load_related {
+    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
+        $($arms:tt)*
+    }) => {};
+}
 
 #[doc(hidden)]
 #[cfg(feature = "mysql")]
@@ -69,10 +164,9 @@ macro_rules! __impl_my_aliased_row_decoder {
     ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {};
 }
 
-// ---- LoadRelated dual (PgRow + MySqlRow) impl ----
+// ---- LoadRelated for MySQL ----
 //
-// The MySQL counterpart of the PG `LoadRelated` impl. Same shape, but it
-// implements `sql::LoadRelatedMy` over `MySqlRow`.
+// The MySQL twin of `__impl_pg_load_related!`, over `LoadRelatedMy`.
 
 #[doc(hidden)]
 #[cfg(feature = "mysql")]

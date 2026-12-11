@@ -686,28 +686,6 @@ impl Plan {
             ::rustango::__rt::core::SqlValue,
         >::into(::core::clone::Clone::clone(&self.id))
     }
-    /// Decode a row's aliased target columns (produced by
-    /// `select_related`'s LEFT JOIN) into a fresh instance of
-    /// this model. Reads each column via
-    /// `format!("{prefix}__{col}")`, matching the alias the
-    /// SELECT writer emitted. Slice 9.0d.
-    #[doc(hidden)]
-    #[cfg(feature = "postgres")]
-    pub fn __rustango_from_aliased_row(
-        row: &::rustango::__rt::sql::sqlx::postgres::PgRow,
-        prefix: &str,
-    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::sqlx::Error> {
-        ::core::result::Result::Ok(Self {
-            id: ::rustango::__rt::sql::sqlx::Row::try_get(
-                row,
-                ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),
-            )?,
-            code: ::rustango::__rt::sql::sqlx::Row::try_get(
-                row,
-                ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str(),
-            )?,
-        })
-    }
     ///Typed column for the `id` field.
     #[allow(non_upper_case_globals)]
     pub const id: __rustango_cols_Plan::id_col = __rustango_cols_Plan::id_col;
@@ -1173,6 +1151,12 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Plan {
         _result
     }
 }
+::rustango::__rt::__impl_pg_aliased_row_decoder!(
+    Plan, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, code :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str(),) ? }
+);
 ::rustango::__rt::__impl_my_aliased_row_decoder!(
     Plan, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
     ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ?, code :
@@ -1185,33 +1169,9 @@ impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Plan {
     ::rustango::__rt::sql::sqlx::Row::try_get(row,
     ::rustango::__rt::core::joins::joined_label(prefix, "code").as_str(),) ? }
 );
-#[cfg(feature = "postgres")]
-impl ::rustango::__rt::sql::LoadRelated for Plan {
-    #[allow(unused_variables)]
-    fn __rustango_load_related(
-        &mut self,
-        row: &::rustango::__rt::sql::sqlx::postgres::PgRow,
-        field_name: &str,
-        alias: &str,
-    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::sqlx::Error> {
-        let (__base, __rest): (&str, ::core::option::Option<&str>) = match field_name
-            .split_once("__")
-        {
-            ::core::option::Option::Some((b, r)) => (b, ::core::option::Option::Some(r)),
-            ::core::option::Option::None => (field_name, ::core::option::Option::None),
-        };
-        let __next_alias: ::std::string::String = match __rest {
-            ::core::option::Option::Some(__r) => {
-                let __rb = __r.split_once("__").map(|(b, _)| b).unwrap_or(__r);
-                ::std::format!("{}__{}", alias, __rb)
-            }
-            ::core::option::Option::None => ::std::string::String::new(),
-        };
-        match __base {
-            _ => ::core::result::Result::Ok(false),
-        }
-    }
-}
+::rustango::__rt::__impl_pg_load_related!(
+    Plan, | __self, row, field_name, alias, __rest, __next_alias | {}
+);
 ::rustango::__rt::__impl_my_load_related!(
     Plan, | __self, row, field_name, alias, __rest, __next_alias | {}
 );
@@ -1296,20 +1256,10 @@ impl ::rustango::__rt::sql::AssignAutoPkPool for Plan {
         ::core::result::Result::Ok(())
     }
 }
-#[cfg(feature = "postgres")]
-impl<
-    'r,
-> ::rustango::__rt::sql::sqlx::FromRow<'r, ::rustango::__rt::sql::sqlx::postgres::PgRow>
-for Plan {
-    fn from_row(
-        row: &'r ::rustango::__rt::sql::sqlx::postgres::PgRow,
-    ) -> ::core::result::Result<Self, ::rustango::__rt::sql::sqlx::Error> {
-        ::core::result::Result::Ok(Self {
-            id: ::rustango::__rt::sql::sqlx::Row::try_get(row, "id")?,
-            code: ::rustango::__rt::sql::sqlx::Row::try_get(row, "code")?,
-        })
-    }
-}
+::rustango::__rt::__impl_pg_from_row!(
+    Plan, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, code :
+    ::rustango::__rt::sql::sqlx::Row::try_get(row, "code") ? }
+);
 ::rustango::__rt::__impl_my_from_row!(
     Plan, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ?, code :
     ::rustango::__rt::sql::sqlx::Row::try_get(row, "code") ? }

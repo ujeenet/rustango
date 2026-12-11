@@ -48,13 +48,8 @@ default = ["postgres", "manage", "admin", "config", "serializer", "runserver", "
 # Every optional battery (the pre-0.90 `default` set) **except** the database
 # backend (#1211): 329 crates with `postgres`, against 275 for `default`.
 #
-# A downstream project cannot use `default` and still choose its backend:
-# `#[derive(Model)]` gates its `FromRow` / `LoadRelated` emissions on the
-# *consumer's* features (a cfg inside a derive resolves against the destination
-# crate), so if the dependency pins `rustango/postgres` while the project's own
-# `postgres` feature is off, rustango demands impls the derive never emitted.
-# Naming `batteries` instead lets the project forward the backend through its
-# own feature:
+# `default` pins Postgres on, so a project that switches its backend names
+# `batteries` instead and forwards the backend through its own feature:
 #
 #     rustango = { version = "…", default-features = false, features = ["batteries"] }
 #

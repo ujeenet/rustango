@@ -14,13 +14,8 @@ workspace = true
 name = "rustango_renamed_smoke"
 path = "src/lib.rs"
 
-# Mirror rustango's feature gates locally. The derive macro emits
-# `#[cfg(feature = "X")]` against the CONSUMER's feature flags, so
-# the smoke crate has to declare a matching `postgres` feature that
-# forwards to `orm/postgres` — otherwise the cfg-gated
-# `impl LoadRelated for #StructName` / `impl MaybePgFromRow for ...`
-# emissions silently get dropped, the trait bounds elsewhere go
-# unsatisfied, and `cargo check --workspace` fails.
+# Mirror rustango's feature gates locally. The derive needs no
+# `postgres` feature here; keeping one checks that it stays harmless.
 [features]
 default = ["postgres", "serializer", "forms", "admin", "tenancy"]
 postgres = ["orm/postgres"]
@@ -33,8 +28,7 @@ tenancy = ["orm/tenancy"]
 # The whole point of this crate — rename rustango locally so the
 # macro must resolve its emit paths through `proc-macro-crate`.
 # Use rustango's default features (postgres + admin + tenancy +
-# etc.) so the dep graph is complete; the smoke crate's own
-# `postgres` feature is just for matching the macro's cfg-gates.
+# etc.) so the dep graph is complete.
 #
 # This crate intentionally declares ZERO direct deps on
 # `serde` / `serde_json` / `tracing` — every macro emit that used

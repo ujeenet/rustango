@@ -14,10 +14,7 @@ mod soft_delete;
 mod tx;
 
 use crate::model::fields::{CollectedFields, ColumnEntry};
-use crate::model::relations::{
-    fk_pk_access_impl_tokens, load_related_impl_my_tokens, load_related_impl_sqlite_tokens,
-    load_related_impl_tokens,
-};
+use crate::model::relations::{fk_pk_access_impl_tokens, load_related_impl_tokens};
 use crate::rustango_root;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
@@ -127,9 +124,6 @@ pub(crate) fn inherent_impl_tokens(
     let aliased_row_helper_my = fk::emit_aliased_row_helper_my(cx);
     let aliased_row_helper_sqlite = fk::emit_aliased_row_helper_sqlite(cx);
     let load_related_impl = load_related_impl_tokens(struct_name, &fields.fk_relations);
-    let load_related_impl_my = load_related_impl_my_tokens(struct_name, &fields.fk_relations);
-    let load_related_impl_sqlite =
-        load_related_impl_sqlite_tokens(struct_name, &fields.fk_relations);
     let has_pk_value_impl = pk::emit_has_pk_value_impl(cx);
     let fk_pk_access_impl = fk_pk_access_impl_tokens(struct_name, &fields.fk_relations);
     let assign_auto_pk_pool_impl = pk::emit_assign_auto_pk_pool_impl(cx);
@@ -150,22 +144,18 @@ pub(crate) fn inherent_impl_tokens(
 
             #pk_value_helper
 
-            #aliased_row_helper
-
             #column_consts
         }
 
         #shortcut_impls
+
+        #aliased_row_helper
 
         #aliased_row_helper_my
 
         #aliased_row_helper_sqlite
 
         #load_related_impl
-
-        #load_related_impl_my
-
-        #load_related_impl_sqlite
 
         #has_pk_value_impl
 

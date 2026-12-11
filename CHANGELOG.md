@@ -135,6 +135,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Every tenancy boot path, the manage verbs and `migrate_tenants` refuse a registry whose name the alias pattern matches; only the server build checked.
 - The schema-alias names cache drops one entry at its cap instead of all of them.
 - `#[rustango(schema = "…")]` over 63 bytes is a compile error; it compiled and failed at boot.
+- `#[derive(Model)]` no longer emits `cfg(feature = "postgres")` into the app: its Postgres impls follow rustango's features, as MySQL and SQLite already did. An app without its own `postgres` feature failed with hundreds of `MaybePgFromRow` errors.
 
 ### Security
 

@@ -438,11 +438,8 @@ impl Template {
     /// `tests/templates_name_real_features.rs` asserts every name here is
     /// defined in `crates/rustango/Cargo.toml`.
     ///
-    /// The backend is NOT named here (#1211). The generated `[features]` block
-    /// forwards it, because `#[derive(Model)]` gates its emissions on the
-    /// *project's* features — a cfg inside a derive resolves against the
-    /// destination crate. Pinning `rustango/postgres` while the project's own
-    /// `postgres` feature was off made the two disagree.
+    /// The backend is NOT named here: the generated `[features]` block forwards
+    /// it, so `--no-default-features --features sqlite` can switch it.
     fn rustango_dep(self, path: Option<&str>, extras: &[String], dep: DepName) -> String {
         let feats = feature_list(self.base_features(), extras);
         // A renamed dependency names the real package first.
@@ -493,8 +490,8 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
         if ["postgres", "sqlite", "mysql"].contains(&f.as_str()) {
             return Err(format!(
                 "`{f}` is a database backend — pass `--backend {f}` instead. \
-                 The project forwards its backend through its own feature, so \
-                 naming it here would break `#[derive(Model)]` (#1211)."
+                 The project switches its backend through its own feature; \
+                 naming it here would pin it on for good."
             ));
         }
         if template.base_features().contains(&f.as_str()) {
@@ -1755,8 +1752,8 @@ mod tests {
         parse(&["app", "-t", "tenant", "--features", "tenancy"]).expect("tenant has it");
     }
 
-    /// A backend named in `--features` would pin `rustango/<backend>` while
-    /// the project's own feature stayed off — exactly the mismatch #1211 fixed.
+    /// A backend named in `--features` would pin `rustango/<backend>` past
+    /// the project's own `[features]` switch.
     #[test]
     fn features_rejects_backends_and_points_at_the_flag() {
         for backend in ["postgres", "sqlite", "mysql"] {
