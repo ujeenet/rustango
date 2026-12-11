@@ -9,7 +9,7 @@ claims, `decode` para verificarlos y volver a leerlos, HS256 por debajo.
 [![JWT independiente en Rustango: los Claims llevan campos sub/exp/personalizados, encode() firma con un secreto compartido, decode() verifica la firma + la expiración](../img/auth-jwt.png)](../img/auth-jwt.png)
 
 > **Fuente:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
-> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — tras la característica `jwt` (en `batteries`,
+> `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — tras la característica `jwt` (en `batteries`,
 > no en el conjunto por defecto). Para una **API** access+refresh lista para usar con revocación, consulta
 > [API de autenticación JWT](auth-jwt-api.md).
 >
@@ -145,14 +145,17 @@ obligatoriamente:
 
 1. **`decode` NO valida `iss` / `aud`.** Una firma válida prueba que el token se
    acuñó con tu secreto, no que se acuñó *para tu servicio*. Si estableces
-   `iss`/`aud` en el momento de la emisión, **compruébalos tú mismo** sobre los
-   claims decodificados:
+   `iss`/`aud` en el momento de la emisión, verifica con `decode_with` y una
+   `Validation`. Una discrepancia es `JwtError::InvalidIssuer` / `InvalidAudience`:
 
    ```rust
-   let c = decode(&token, secret)?;
-   if c.get::<String>("aud").as_deref() != Some("web-client") {
-       return Err("wrong audience");
-   }
+   use rustango::auth::jwt::{decode_with, Validation};
+
+   let check = Validation::new()
+       .issuer("api.example.com")
+       .audience("web-client")             // repite para aceptar varias
+       .leeway(Duration::from_secs(30));   // desfase de reloj en exp / nbf
+   let c = decode_with(&token, secret, &check)?;
    ```
 
 2. **El secreto debe tener ≥ 32 bytes** — `encode` se niega a firmar con una
@@ -168,9 +171,9 @@ obligatoriamente:
    cabecera o el payload rompe la firma — verificada por una comparación de
    tiempo constante.
 
-No hay **ninguna holgura para el desfase de reloj**: `exp`/`nbf` se comparan con
-el segundo actual exacto. Si los relojes del emisor y del verificador se
-desvían, resta unos segundos mediante `decode_at`.
+`decode` no admite **ninguna holgura para el desfase de reloj**: `exp`/`nbf` se
+comparan con el segundo actual exacto. Si los relojes del emisor y del
+verificador se desvían, establece `Validation::leeway`.
 
 ---
 

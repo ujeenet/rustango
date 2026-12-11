@@ -65,6 +65,12 @@ pub enum JwtError {
     /// The HMAC key is under 32 bytes: guessable, so it never signs or verifies.
     #[error("HMAC secret must be >= 32 bytes (a shorter key is guessable)")]
     WeakKey,
+    /// [`Validation::issuer`] is set and `iss` is missing or another issuer.
+    #[error("token issuer is missing or not the expected one")]
+    InvalidIssuer,
+    /// [`Validation::audience`] is set and `aud` names none of the expected audiences.
+    #[error("token audience is missing or not an expected one")]
+    InvalidAudience,
 }
 
 /// JWT claims. A JSON object, so you can mix the standard claims
@@ -212,14 +218,9 @@ pub fn encode(claims: &Claims, secret: &[u8]) -> Result<String, JwtError> {
 /// forgetting `.ttl()` is indistinguishable from meaning to omit it.
 /// Use [`decode_allowing_no_exp`] for a deliberate service token.
 ///
-/// It does **not** check `iss` or `aud`. If you set them when
-/// issuing, you must check them yourself on the returned claims. A
-/// valid signature alone does not prove the token was made for your
-/// service.
-///
-/// There is no clock-skew leeway either: `exp` and `nbf` are compared
-/// to the exact current second. If your clocks can drift, call
-/// [`decode_at`] with an adjusted `now`.
+/// It does **not** check `iss` or `aud`, and allows no clock-skew
+/// leeway. A valid signature alone does not prove the token was made
+/// for your service: use [`decode_with`] and a [`Validation`] for those.
 ///
 /// # Errors
 /// See [`JwtError`]. A `secret` under 32 bytes is refused as in [`encode`].
@@ -233,7 +234,145 @@ pub fn decode(token: &str, secret: &[u8]) -> Result<Claims, JwtError> {
 /// # Errors
 /// See [`JwtError`].
 pub fn decode_at(token: &str, secret: &[u8], now: u64) -> Result<Claims, JwtError> {
-    decode_inner(token, secret, now, true)
+    decode_at_with(token, secret, now, &Validation::new())
+}
+
+/// The checks [`decode_with`] runs on top of the signature. The default
+/// is what [`decode`] checks: `exp` required, no `iss`/`aud`, no leeway.
+///
+/// ```
+/// use rustango::auth::jwt::{decode_with, encode, Claims, JwtError, Validation};
+/// use std::time::Duration;
+///
+/// let secret = b"thirty-two-bytes-of-shared-secret-mat";
+/// let token = encode(
+///     &Claims::new("u1").ttl(Duration::from_secs(60)).issuer("auth.example.com").audience("api"),
+///     secret,
+/// )
+/// .unwrap();
+/// let check = Validation::new()
+///     .issuer("auth.example.com")
+///     .audience("api")
+///     .leeway(Duration::from_secs(30));
+/// assert!(decode_with(&token, secret, &check).is_ok());
+/// let other = Validation::new().audience("billing");
+/// assert!(matches!(decode_with(&token, secret, &other), Err(JwtError::InvalidAudience)));
+/// ```
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Validation {
+    issuer: Option<String>,
+    audiences: Vec<String>,
+    leeway: Duration,
+    require_exp: bool,
+}
+
+impl Default for Validation {
+    fn default() -> Self {
+        Self {
+            issuer: None,
+            audiences: Vec::new(),
+            leeway: Duration::ZERO,
+            require_exp: true,
+        }
+    }
+}
+
+impl Validation {
+    /// What [`decode`] checks, and nothing more.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Require `iss` to equal `iss`.
+    #[must_use]
+    pub fn issuer(mut self, iss: impl Into<String>) -> Self {
+        self.issuer = Some(iss.into());
+        self
+    }
+
+    /// Accept `aud`; repeat to accept several. The token's `aud`, a string
+    /// or an array, must name at least one of them.
+    #[must_use]
+    pub fn audience(mut self, aud: impl Into<String>) -> Self {
+        self.audiences.push(aud.into());
+        self
+    }
+
+    /// Clock skew allowed past `exp` and before `nbf`.
+    #[must_use]
+    pub fn leeway(mut self, leeway: Duration) -> Self {
+        self.leeway = leeway;
+        self
+    }
+
+    /// Accept a token without `exp`, as [`decode_allowing_no_exp`] does.
+    #[must_use]
+    pub fn allow_no_exp(mut self) -> Self {
+        self.require_exp = false;
+        self
+    }
+
+    fn check_issuer(&self, claims: &Claims) -> Result<(), JwtError> {
+        match &self.issuer {
+            Some(want) if claims.inner.get("iss").and_then(Value::as_str) != Some(want) => {
+                Err(JwtError::InvalidIssuer)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_audience(&self, claims: &Claims) -> Result<(), JwtError> {
+        if self.audiences.is_empty() {
+            return Ok(());
+        }
+        let accepted = |v: &Value| {
+            v.as_str()
+                .is_some_and(|a| self.audiences.iter().any(|w| w == a))
+        };
+        let ok = match claims.inner.get("aud") {
+            Some(Value::Array(auds)) => auds.iter().any(accepted),
+            Some(aud) => accepted(aud),
+            None => false,
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(JwtError::InvalidAudience)
+        }
+    }
+}
+
+/// [`decode`] with the checks `validation` adds.
+///
+/// # Errors
+/// See [`JwtError`]; [`JwtError::InvalidIssuer`] and
+/// [`JwtError::InvalidAudience`] for a token made for someone else.
+pub fn decode_with(
+    token: &str,
+    secret: &[u8],
+    validation: &Validation,
+) -> Result<Claims, JwtError> {
+    decode_at_with(
+        token,
+        secret,
+        crate::core::clock::unix_now_or(u64::MAX),
+        validation,
+    )
+}
+
+/// [`decode_with`] with an explicit "current" time.
+///
+/// # Errors
+/// See [`decode_with`].
+pub fn decode_at_with(
+    token: &str,
+    secret: &[u8],
+    now: u64,
+    validation: &Validation,
+) -> Result<Claims, JwtError> {
+    decode_inner(token, secret, now, validation)
 }
 
 /// [`decode`] for a token that deliberately has no `exp` — a
@@ -246,12 +385,7 @@ pub fn decode_at(token: &str, secret: &[u8], now: u64) -> Result<Claims, JwtErro
 /// # Errors
 /// See [`JwtError`].
 pub fn decode_allowing_no_exp(token: &str, secret: &[u8]) -> Result<Claims, JwtError> {
-    decode_inner(
-        token,
-        secret,
-        crate::core::clock::unix_now_or(u64::MAX),
-        false,
-    )
+    decode_with(token, secret, &Validation::new().allow_no_exp())
 }
 
 /// [`decode_allowing_no_exp`] with an explicit "current" time.
@@ -259,35 +393,37 @@ pub fn decode_allowing_no_exp(token: &str, secret: &[u8]) -> Result<Claims, JwtE
 /// # Errors
 /// See [`JwtError`].
 pub fn decode_at_allowing_no_exp(token: &str, secret: &[u8], now: u64) -> Result<Claims, JwtError> {
-    decode_inner(token, secret, now, false)
+    decode_at_with(token, secret, now, &Validation::new().allow_no_exp())
 }
 
-/// The one decode path. `require_exp` is the only difference between
-/// the public wrappers, so the signature and `nbf` checks cannot drift
-/// apart between them.
+/// The one decode path. Every public wrapper is a [`Validation`], so the
+/// signature, time and claim checks cannot drift apart between them.
 fn decode_inner(
     token: &str,
     secret: &[u8],
     now: u64,
-    require_exp: bool,
+    validation: &Validation,
 ) -> Result<Claims, JwtError> {
     let claims = verify(token, secret)?;
+    let leeway = validation.leeway.as_secs();
 
     // A fractional `exp` ends at its whole second, a fractional `nbf` starts at the next.
     if let Some(exp) = numeric_date(&claims, "exp", f64::floor)? {
-        if now > exp {
+        if now > exp.saturating_add(leeway) {
             return Err(JwtError::Expired(exp));
         }
-    } else if require_exp {
+    } else if validation.require_exp {
         // Absent `exp` used to skip the check entirely, so a token
         // minted without `.ttl()` was valid forever.
         return Err(JwtError::MissingExp);
     }
     if let Some(nbf) = numeric_date(&claims, "nbf", f64::ceil)? {
-        if now < nbf {
+        if now.saturating_add(leeway) < nbf {
             return Err(JwtError::NotYetValid(nbf));
         }
     }
+    validation.check_issuer(&claims)?;
+    validation.check_audience(&claims)?;
 
     Ok(claims)
 }
