@@ -380,8 +380,8 @@ le serveur enregistré vers le nouvel hôte avec `edit-db-server`.
   les bases sœurs avec le login propre du tenant, qui a donc besoin de `SELECT`,
   `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` et
   `REFERENCES` sur chacune, par exemple
-  ``GRANT ALL ON `deep\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Accordez le nom
-  exact : un préfixe comme `` `deep\_%` `` donnerait aussi à ce login les sœurs
+  ``GRANT ALL ON `app\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Accordez le nom
+  exact : un préfixe comme `` `app\_%` `` donnerait aussi à ce login les sœurs
   de tous les autres tenants. Sur un serveur enregistré, `create-tenant`
   revendique et crée les sœurs avec le login admin et accorde ces droits au
   nouveau login sur chaque nom exact (`_` échappé, si bien que `app_a_dw` ne

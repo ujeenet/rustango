@@ -363,8 +363,8 @@ point the saved server at the new host with `edit-db-server`.
   sibling databases with the tenant's own login, so it needs `SELECT`,
   `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` and
   `REFERENCES` on each, for example
-  ``GRANT ALL ON `deep\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Grant the exact
-  name: a prefix such as `` `deep\_%` `` would also give this login every other
+  ``GRANT ALL ON `app\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Grant the exact
+  name: a prefix such as `` `app\_%` `` would also give this login every other
   tenant's siblings.
   `create-tenant` with `--database-url` checks this first and prints the
   `GRANT` for each sibling it may not use (a right held only through a role

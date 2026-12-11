@@ -496,7 +496,7 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
         report
             .fix_sql()
             .iter()
-            .any(|s| s.contains(&format!("`deep\\_{hex}\\_dw`.*"))),
+            .any(|s| s.contains(&format!("`app\\_{hex}\\_dw`.*"))),
         "{:?}",
         report.fix_sql()
     );

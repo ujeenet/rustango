@@ -88,8 +88,8 @@ pub struct Builder<DB: TenantDb> {
     /// The access-log layer, when request logging is on. `None` with
     /// `observability == true` means "span and request id, no log line".
     access_log: Option<crate::middleware::access_log::AccessLogLayer>,
-    /// The request-id layer `observability` mounts.
-    request_id: crate::middleware::request_id::RequestIdLayer,
+    /// The request-id layer `observability` mounts; `None` = the default.
+    request_id: Option<crate::middleware::request_id::RequestIdLayer>,
     /// Query params the span redacts, when the caller has named them.
     ///
     /// `None` means **derive from `access_log`**, which is what the
@@ -203,7 +203,7 @@ impl<DB: TenantDb> Builder<DB> {
             observability: false,
             access_log: None,
             span_redact: None,
-            request_id: crate::middleware::request_id::RequestIdLayer::default(),
+            request_id: None,
             #[cfg(feature = "admin")]
             security_headers: None,
             #[cfg(feature = "admin")]
@@ -407,7 +407,7 @@ impl<DB: TenantDb> Builder<DB> {
     /// Don't also add the layer on a router: the outer one wins.
     #[must_use]
     pub fn request_id(mut self, layer: crate::middleware::request_id::RequestIdLayer) -> Self {
-        self.request_id = layer;
+        self.request_id = Some(layer);
         self
     }
 

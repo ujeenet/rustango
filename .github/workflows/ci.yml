@@ -400,6 +400,7 @@ jobs:
             --test every_module_respects_layers \
             --test every_router_builder_declares_access \
             --test every_structural_guard_runs_in_ci \
+            --test exported_code_has_no_feature_cfg \
             --test stability_promise \
             --test live_profile_stays_serial \
             --test live_suites_fail_loudly \
@@ -539,7 +540,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - name: Install lld
@@ -670,7 +671,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
@@ -1405,7 +1406,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - name: Install lld
@@ -1677,7 +1678,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
@@ -1973,7 +1974,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
@@ -2119,6 +2120,8 @@ jobs:
       # a mutable ref here is the widest supply-chain surface in the
       # file. `ceedf095` is the v2.0.0 release; every other
       # third-party action is at least tag-pinned.
+      # `swap-storage` off: runners have no swap file, so the step frees
+      # nothing and its byte count goes negative ("unexpected argument '-8'").
       - name: Free disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
@@ -2128,7 +2131,7 @@ jobs:
           haskell: true
           large-packages: true
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -2249,7 +2252,7 @@ jobs:
           haskell: true
           large-packages: true
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

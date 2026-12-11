@@ -378,8 +378,8 @@ apunta el servidor guardado al host nuevo con `edit-db-server`.
   bases hermanas con el login propio del tenant, que necesita `SELECT`,
   `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` y
   `REFERENCES` en cada una, por ejemplo
-  ``GRANT ALL ON `deep\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Concede el nombre
-  exacto: un prefijo como `` `deep\_%` `` daría también a este login las
+  ``GRANT ALL ON `app\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Concede el nombre
+  exacto: un prefijo como `` `app\_%` `` daría también a este login las
   hermanas de todos los demás tenants. En un servidor guardado, `create-tenant`
   reclama y crea las hermanas con el login admin y concede esos permisos al
   login nuevo en cada nombre exacto (`_` escapado, de modo que `app_a_dw` nunca

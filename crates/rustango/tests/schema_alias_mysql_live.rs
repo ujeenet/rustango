@@ -1,7 +1,7 @@
 //! `[tenancy.schema_aliases]` on a real MySQL server: two tenants whose
 //! `warehouse` tables live in their own sibling databases.
 //!
-//! The tenant login may touch `deep\_%` only. Covers create-tenant (with
+//! The tenant login may touch `app\_%` only. Covers create-tenant (with
 //! a mid-migration failure, a repair and `--resume`), migrate across tenants
 //! with one failing, CRUD through querysets and a ViewSet, a cross-database
 //! join and FKs both ways, a job under tenant context, the raw helper,
@@ -131,7 +131,7 @@ async fn tenant_login(env: &Env) {
     for sql in [
         format!("DROP USER IF EXISTS '{TENANT_LOGIN}'@'%'"),
         format!("CREATE USER '{TENANT_LOGIN}'@'%' IDENTIFIED BY '{TENANT_PASSWORD}'"),
-        format!("GRANT ALL PRIVILEGES ON `deep\\_%`.* TO '{TENANT_LOGIN}'@'%'"),
+        format!("GRANT ALL PRIVILEGES ON `app\\_%`.* TO '{TENANT_LOGIN}'@'%'"),
     ] {
         env.root_exec(&sql).await;
     }
@@ -785,7 +785,7 @@ async fn flow() {
 
     // Nothing was made outside `app_*` and the registry. Other suites make
     // databases meanwhile: only names this suite could make count.
-    let ours = |d: &str| d.contains("warehouse") || d.contains("deep") || d.starts_with("alias");
+    let ours = |d: &str| d.contains("warehouse") || d.contains("app_") || d.starts_with("alias");
     for d in env.databases().await {
         if ours(&d) && !before.contains(&d) {
             assert!(

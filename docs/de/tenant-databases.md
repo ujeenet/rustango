@@ -385,8 +385,8 @@ neuen Host.
   Datenbanken mit dem eigenen Login des Tenants an und migrieren sie, er braucht
   also `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`,
   `INDEX` und `REFERENCES` auf jeder, zum Beispiel
-  ``GRANT ALL ON `deep\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Vergib den
-  genauen Namen: Ein Präfix wie `` `deep\_%` `` gäbe diesem Login auch die
+  ``GRANT ALL ON `app\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Vergib den
+  genauen Namen: Ein Präfix wie `` `app\_%` `` gäbe diesem Login auch die
   Geschwister aller anderen Tenants. Auf einem gespeicherten Server beansprucht
   und legt `create-tenant` die Geschwister mit dem Admin-Login an und vergibt
   dem neuen Login diese Rechte auf jeden genauen Namen (`_` maskiert, sodass

@@ -1308,7 +1308,7 @@ fn col(name: &str, nullable: bool) -> Value {
 /// the lock is free. SQLite waits its busy timeout instead.
 async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
     use rustango::migrate::{with_table_lock_timeout, MigrateError, TableLockTimeout};
-    if pool.dialect().name() == "sqlite" {
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
         return;
     }
     let t = "mr_lt_item";
@@ -1364,7 +1364,7 @@ async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
 /// transaction instead of timing out into an INVALID index (PG only).
 async fn a_concurrent_index_waits_out_an_old_transaction(pool: &Pool) {
     use rustango::migrate::{with_table_lock_timeout, TableLockTimeout};
-    if pool.dialect().name() != "postgres" {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
         return;
     }
     let t = "mr_cic_item";
@@ -1425,7 +1425,7 @@ async fn a_concurrent_index_waits_out_an_old_transaction(pool: &Pool) {
 /// op's table is not the one it waited for (PG: one transaction).
 async fn a_timed_out_data_op_names_no_table(pool: &Pool) {
     use rustango::migrate::{with_table_lock_timeout, MigrateError, TableLockTimeout};
-    if pool.dialect().name() != "postgres" {
+    if pool.dialect().kind() != rustango::sql::DialectKind::Postgres {
         return;
     }
     let (t, other) = ("mr_tn_item", "mr_tn_other");
