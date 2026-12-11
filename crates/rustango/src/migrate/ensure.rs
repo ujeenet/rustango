@@ -305,25 +305,6 @@ pub(crate) async fn live_columns_in(
         .collect())
 }
 
-/// [`live_columns`] with each column's lowercased backend type token
-/// (`udt_name` on PG, `data_type` on MySQL, the declaration on SQLite).
-///
-/// # Errors
-/// Driver failures from the catalog read.
-#[cfg(feature = "jobs-postgres")]
-pub(crate) async fn live_column_types(
-    pool: &Pool,
-    table: &str,
-) -> Result<std::collections::HashMap<String, String>, super::MigrateError> {
-    // MySQL reads `""` as `DATABASE()`; SQLite ignores the schema.
-    let schema = creation_schema(pool).await?.unwrap_or_default();
-    Ok(super::inspectdb::list_columns(pool, &schema, table)
-        .await?
-        .into_iter()
-        .map(|c| (c.name, c.udt_name.to_ascii_lowercase()))
-        .collect())
-}
-
 /// Where Postgres creates unqualified tables; `None` on backends
 /// without schemas.
 pub(crate) async fn creation_schema(pool: &Pool) -> Result<Option<String>, sqlx::Error> {

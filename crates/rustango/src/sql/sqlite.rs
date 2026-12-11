@@ -123,6 +123,10 @@ impl Dialect for Sqlite {
         DialectKind::Sqlite
     }
 
+    fn column_types_sql(&self) -> &'static str {
+        "SELECT name, type FROM pragma_table_info(?)"
+    }
+
     /// SQLite's grammar has no bare `OFFSET`; `LIMIT -1` means no limit.
     fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
         match kind {

@@ -712,6 +712,11 @@ impl Dialect for MySql {
         Some("SELECT DATABASE()")
     }
 
+    fn column_types_sql(&self) -> &'static str {
+        "SELECT CAST(COLUMN_NAME AS CHAR), CAST(DATA_TYPE AS CHAR) FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
+    }
+
     fn default_schemas_sql(&self) -> Option<&'static str> {
         Some("SELECT DATABASE()")
     }

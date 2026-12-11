@@ -69,6 +69,11 @@ impl Dialect for Postgres {
         Some("SELECT current_schema()::text")
     }
 
+    fn column_types_sql(&self) -> &'static str {
+        "SELECT column_name::text, udt_name::text FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = $1"
+    }
+
     fn default_schemas_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT unnest(current_schemas(false))::text UNION \

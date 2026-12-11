@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "rustango_jobs").await;
+    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
     PgJobQueue::ensure_table(pool)
         .await
         .expect("ensure rustango_jobs");
@@ -894,6 +895,82 @@ async fn a_dead_workers_row_is_reclaimed_at_boot(pool: &Pool) {
     q.start().await;
     wait_for("the job reclaimed at boot", || counts(&tick).1 == 1).await;
     q.shutdown().await;
+}
+
+/// A queue reclaims by default; `no_reclaim` leaves a stale row locked.
+async fn a_default_queue_reclaims_a_stale_row(pool: &Pool) {
+    let sql = format!(
+        "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'dead:w0'",
+        pool.dialect().placeholder(1)
+    );
+    let stale = || {
+        vec![SqlValue::DateTime(
+            chrono::Utc::now() - chrono::Duration::hours(1),
+        )]
+    };
+    let tick = token(pool, "default_reclaim");
+    let q = queue(pool, 1, Duration::from_secs(10)).await.no_reclaim();
+    q.dispatch(&Tick {
+        token: tick.clone(),
+    })
+    .await
+    .unwrap();
+    rustango::sql::raw_execute_pool(&sql, stale(), pool)
+        .await
+        .expect("lock as a dead worker");
+    q.start().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    q.shutdown().await;
+    assert_eq!(counts(&tick).1, 0, "reclaimed with no_reclaim");
+
+    let q = queue(pool, 1, Duration::from_secs(10)).await;
+    q.start().await;
+    wait_for("the job reclaimed by default", || counts(&tick).1 == 1).await;
+    q.shutdown().await;
+}
+
+/// A queue with a short heartbeat sweeps only its own rows: a row another
+/// queue on the table holds stays locked, named or unnamed.
+async fn a_sweep_leaves_another_queues_rows_alone(pool: &Pool) {
+    let lock = format!(
+        "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'other:w0'",
+        pool.dialect().placeholder(1)
+    );
+    for (sweeper, holder) in [(None, Some("b")), (Some("a"), None)] {
+        rustango::sql::raw_execute_pool("DELETE FROM rustango_jobs", Vec::new(), pool)
+            .await
+            .expect("clear");
+        let mut other = queue(pool, 1, Duration::from_secs(60)).await;
+        if let Some(name) = holder {
+            other = other.queue_name(name);
+        }
+        other
+            .dispatch(&Tick {
+                token: token(pool, "other_queue"),
+            })
+            .await
+            .unwrap();
+        rustango::sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(chrono::Utc::now())], pool)
+            .await
+            .expect("lock as the other queue");
+        let mut q = queue(pool, 1, Duration::from_millis(10))
+            .await
+            .reclaim_stuck_after(Duration::from_millis(50));
+        if let Some(name) = sweeper {
+            q = q.queue_name(name);
+        }
+        q.start().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        q.shutdown().await;
+        let locked: Vec<(i64,)> = rustango::sql::raw_query_pool(
+            "SELECT COUNT(locked_by) FROM rustango_jobs",
+            Vec::new(),
+            pool,
+        )
+        .await
+        .expect("count");
+        assert_eq!(locked[0].0, 1, "{sweeper:?} reclaimed a row of {holder:?}");
+    }
 }
 
 /// A threshold of five heartbeats leaves a live long job alone.
@@ -1768,7 +1845,151 @@ tri_dialect_test! {
         the_memory_queue_holds_a_key_inside_a_block,
         a_running_job_cannot_be_cancelled,
         an_older_table_gets_the_unique_column,
+        a_first_dispatch_in_a_block_needs_no_second_connection,
+        a_dead_job_is_kept_whatever_its_callback_does,
+        a_dead_job_that_cannot_be_kept_stays_queued,
+        a_default_queue_reclaims_a_stale_row,
+        a_sweep_leaves_another_queues_rows_alone,
     ],
+}
+
+/// A second, one-connection pool on the same database.
+async fn one_conn(pool: &Pool) -> Pool {
+    let wait = Duration::from_secs(3);
+    match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => Pool::Postgres(
+            rustango::sql::sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(wait)
+                .connect_with((*p.connect_options()).clone())
+                .await
+                .unwrap(),
+        ),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(p) => Pool::Mysql(
+            rustango::sql::sqlx::mysql::MySqlPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(wait)
+                .connect_with((*p.connect_options()).clone())
+                .await
+                .unwrap(),
+        ),
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(p) => Pool::Sqlite(
+            rustango::sql::sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(wait)
+                .connect_with((*p.connect_options()).clone())
+                .await
+                .unwrap(),
+        ),
+        _ => unreachable!("unhandled variant"),
+    }
+}
+
+/// The first dispatch, inside a block on a one-connection pool, reads the
+/// table's columns on the block's connection: no wait, and the job keeps
+/// its enqueuer's context.
+async fn a_first_dispatch_in_a_block_needs_no_second_connection(pool: &Pool) {
+    use rustango::orm::audit::{with_source, AuditSource};
+    let one = one_conn(pool).await;
+    // Never started: `start` would read the columns first.
+    let q = Arc::new(queue(&one, 1, Duration::from_secs(60)).await);
+    let tok = token(pool, "one-conn");
+    let started = Instant::now();
+    let source = AuditSource::User { id: "9".into() };
+    let block = rustango::sql::atomic(&one, move |_tx| {
+        Box::pin(async move {
+            q.dispatch(&Tick { token: tok }).await.expect("dispatch");
+            Ok(())
+        })
+    });
+    tokio::time::timeout(Duration::from_secs(20), with_source(source, block))
+        .await
+        .expect("the dispatch stalled")
+        .expect("commit");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "waited {:?} for a second connection",
+        started.elapsed()
+    );
+    let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(
+        "SELECT COUNT(*) FROM rustango_jobs WHERE context IS NOT NULL",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("count");
+    assert_eq!(rows[0].0, 1, "queued without its context");
+}
+
+/// Rows in `rustango_jobs_failed`.
+async fn failed_rows(pool: &Pool) -> Vec<(String, i32, String)> {
+    rustango::sql::raw_query_pool(
+        "SELECT name, attempts, error FROM rustango_jobs_failed ORDER BY id",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("failed rows")
+}
+
+/// A dead job moves to `rustango_jobs_failed` though its callback panics,
+/// or with none set; `purge_failed_jobs` then removes it.
+async fn a_dead_job_is_kept_whatever_its_callback_does(pool: &Pool) {
+    for (n, panics) in [(1, true), (2, false)] {
+        let q = queue(pool, 1, Duration::from_secs(60)).await;
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        if panics {
+            let c = calls.clone();
+            q.on_dead_letter(move |dl: JobDeadLetter| {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move { assert!(dl.name.is_empty(), "the callback panics") }
+            })
+            .await;
+        }
+        let tok = token(pool, &format!("kept-{n}"));
+        q.dispatch(&Boom { token: tok }).await.unwrap();
+        q.start().await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while failed_rows(pool).await.len() < n {
+            assert!(
+                Instant::now() < deadline,
+                "round {n}: the dead job vanished"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        q.shutdown().await;
+        assert_eq!(job_rows(pool).await, 0, "round {n}: still queued");
+        if panics {
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+    }
+    let rows = failed_rows(pool).await;
+    assert_eq!(rows[0].0, "tri1843:boom");
+    assert_eq!(rows[0].1, 1);
+    assert!(rows[1].2.contains("boom"), "{}", rows[1].2);
+    let purge = |age| PgJobQueue::purge_failed_jobs(pool, age);
+    assert_eq!(purge(Duration::from_secs(3600)).await.expect("purge"), 0);
+    assert_eq!(purge(Duration::ZERO).await.expect("purge"), 2);
+    assert!(failed_rows(pool).await.is_empty());
+}
+
+/// With nowhere to keep it, a dead job stays in `rustango_jobs` and no
+/// callback fires.
+async fn a_dead_job_that_cannot_be_kept_stays_queued(pool: &Pool) {
+    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    let tok = token(pool, "unkept");
+    let q = queue(pool, 1, Duration::from_secs(60)).await;
+    let dead = dead_letters(&q).await;
+    q.dispatch(&Boom { token: tok.clone() }).await.unwrap();
+    q.start().await;
+    wait_for("the run", || counts(&tok).0 == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    q.shutdown().await;
+    assert_eq!(job_rows(pool).await, 1, "the dead job vanished");
+    assert!(dead.lock().unwrap().is_empty(), "the callback fired");
 }
 
 /// Blocks its thread (no `.await`) for `first_ms` on its first run.
