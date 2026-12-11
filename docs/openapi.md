@@ -147,9 +147,9 @@ PATCH, DELETE), and it stays in sync with the ViewSet's configuration:
   a filter backend pins per request still shows (and may show required); the
   server ignores the body's value for it. A `choices` or `text_enum` field
   carries an `enum` of its stored names (an enum's aliases are not listed).
-- **Bodies and errors** → create, PUT and PATCH accept JSON or urlencoded
-  bodies and document `422 validation_failed`, `400` for a malformed body and
-  `413` for one too large. The create operation describes the bulk array form
+- **Bodies and errors** → create, PUT and PATCH accept JSON bodies (urlencoded
+  too with `accept_forms()`) and document `422 validation_failed`, `400` for a
+  malformed body, `413` for one too large and `415` for another type. The create operation describes the bulk array form
   in its text (the schemas stay one row). List documents a `400` when its
   filters can refuse a value; retrieve and DELETE document `400` for a
   malformed pk.

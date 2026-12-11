@@ -794,6 +794,17 @@ pub struct ViewSet {
     view_hook_scan_cap: usize,
     /// Per FK field, the rows a write may point it at. See [`ViewSet::related_filter`].
     related_filters: Vec<(String, std::sync::Arc<dyn ViewSetFilter>)>,
+    /// The write bodies it reads. See [`ViewSet::accept_forms`].
+    bodies: Bodies,
+}
+
+/// The write bodies a ViewSet reads; any other `Content-Type` is a 415.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bodies {
+    /// JSON only, so a cross-site HTML form cannot write.
+    Json,
+    /// JSON, or an urlencoded form (also with no `Content-Type`).
+    JsonOrForm,
 }
 
 impl ViewSet {
@@ -847,6 +858,7 @@ impl ViewSet {
             hooks: crate::auth::object_permissions::Hooks::All,
             view_hook_scan_cap: crate::query::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             related_filters: Vec::new(),
+            bodies: Bodies::Json,
         };
         vs.assert_known_names("fields", fields.iter().copied(), false);
         vs
@@ -1262,6 +1274,16 @@ impl ViewSet {
     /// Whether `action`'s route is mounted.
     pub(crate) fn mounts(&self, action: WriteAction) -> bool {
         !self.read_only && !self.dropped.contains(&action)
+    }
+
+    /// Also read `application/x-www-form-urlencoded` write bodies, and
+    /// bodies with no `Content-Type`. By default only JSON is read and
+    /// anything else answers 415, so a cross-site HTML form cannot write.
+    /// With cookie or HTTP Basic auth, mount a CSRF layer too.
+    #[must_use]
+    pub fn accept_forms(mut self) -> Self {
+        self.bodies = Bodies::JsonOrForm;
+        self
     }
 
     /// Say that write actions without codenames are meant to be open to
@@ -3270,16 +3292,13 @@ async fn parse_query_body_params(
     body: Body,
 ) -> Result<HashMap<String, String>, Response> {
     const CAP: usize = 1 << 20;
-    let essence = parts
-        .headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+    let essence = crate::http::content_negotiation::media_type(
+        parts
+            .headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+    );
     let bytes = match axum::body::to_bytes(body, CAP).await {
         Ok(b) => b,
         Err(_) => {
@@ -3290,7 +3309,7 @@ async fn parse_query_body_params(
         }
     };
 
-    if essence == "application/json" || essence.ends_with("+json") {
+    if crate::http::content_negotiation::is_json(&essence) {
         let value: Value = serde_json::from_slice(&bytes).map_err(|e| {
             json_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -3865,10 +3884,11 @@ async fn handle_create(
         .path()
         .to_owned();
     // A JSON array body means a bulk create.
-    let create_body = match extract_create_body(parts, body, Some(body_types(&state))).await {
-        Ok(b) => b,
-        Err(e) => return e.into_response(),
-    };
+    let create_body =
+        match extract_create_body(parts, body, Some(body_types(&state)), state.vs.bodies).await {
+            Ok(b) => b,
+            Err(e) => return e.into_response(),
+        };
 
     let pk_field = match pk_field_or_500(&state) {
         Ok(f) => f,
@@ -4639,10 +4659,11 @@ async fn update_inner(
         Err(e) => return e.into_response(),
     };
 
-    let (form, json) = match extract_form_body(parts, body, Some(body_types(&state))).await {
-        Ok(b) => b,
-        Err(e) => return e.into_response(),
-    };
+    let (form, json) =
+        match extract_form_body(parts, body, Some(body_types(&state)), state.vs.bodies).await {
+            Ok(b) => b,
+            Err(e) => return e.into_response(),
+        };
     let encoding = if json.is_some() {
         Encoding::Json
     } else {
@@ -5043,9 +5064,11 @@ async fn render_single(
     }
 }
 
-/// Why a write body was refused: over a size cap (413) or unreadable (400).
+/// Why a write body was refused: over a size cap (413), a type the
+/// ViewSet does not read (415) or unreadable (400).
 pub(crate) enum BodyError {
     TooLarge,
+    UnsupportedMediaType(Bodies),
     Bad(String),
 }
 
@@ -5065,6 +5088,14 @@ impl BodyError {
     fn into_response(self) -> Response {
         match self {
             Self::TooLarge => json_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+            Self::UnsupportedMediaType(Bodies::Json) => json_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "request body must be application/json",
+            ),
+            Self::UnsupportedMediaType(Bodies::JsonOrForm) => json_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "request body must be application/json or application/x-www-form-urlencoded",
+            ),
             Self::Bad(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
         }
     }
@@ -5076,8 +5107,9 @@ async fn extract_form_body(
     parts: axum::http::request::Parts,
     body: Body,
     typed: Option<BodyTypes>,
+    bodies: Bodies,
 ) -> Result<(BodyMap, Option<Value>), BodyError> {
-    match extract_create_body(parts, body, typed).await? {
+    match extract_create_body(parts, body, typed, bodies).await? {
         CreateBody::Single(form, json) => Ok((form, json)),
         CreateBody::Bulk(_) => Err("expected a JSON object; got an array".into()),
     }
@@ -5130,16 +5162,23 @@ pub(crate) async fn extract_create_body(
     parts: axum::http::request::Parts,
     body: Body,
     typed: Option<BodyTypes>,
+    bodies: Bodies,
 ) -> Result<CreateBody, BodyError> {
-    let content_type = parts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+    use crate::http::content_negotiation::{is_json, media_type};
+    // An unreadable header is refused, never read as a form.
+    let media = match parts.headers.get(header::CONTENT_TYPE) {
+        None => Some(String::new()),
+        Some(v) => v.to_str().ok().map(media_type),
+    };
+    let json = match media.as_deref() {
+        Some(m) if is_json(m) => true,
+        Some("" | "application/x-www-form-urlencoded") if bodies == Bodies::JsonOrForm => false,
+        _ => return Err(BodyError::UnsupportedMediaType(bodies)),
+    };
 
     let bytes = read_capped(&parts, body).await?;
 
-    if content_type.contains("application/json") {
+    if json {
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         // Postgres refuses NUL in text: a 400 on every backend, not its 500.
         crate::query::list_params::reject_nul_json(&value).map_err(|e| e.to_string())?;
@@ -5182,7 +5221,7 @@ pub(crate) async fn extract_create_body(
             Some(value),
         ))
     } else {
-        // form-urlencoded (default) — single only, no typed JSON value.
+        // form-urlencoded (`accept_forms`): single only, no typed JSON value.
         let form = serde_urlencoded::from_bytes::<HashMap<String, String>>(&bytes)
             .map_err(|e| e.to_string())?;
         crate::query::list_params::reject_nul_in(form.values()).map_err(|e| e.to_string())?;
@@ -5323,7 +5362,7 @@ mod envelope_tests {
 
 #[cfg(all(test, feature = "admin"))]
 mod body_tests {
-    use super::{extract_create_body, Body, BodyError, StatusCode};
+    use super::{extract_create_body, Bodies, Body, BodyError, StatusCode};
 
     fn json_parts() -> axum::http::request::Parts {
         let req = axum::http::Request::builder()
@@ -5337,7 +5376,7 @@ mod body_tests {
     #[tokio::test]
     async fn an_over_cap_body_is_413() {
         let body = Body::new(http_body_util::Limited::new(Body::from("[1,2,3,4]"), 4));
-        let Err(err) = extract_create_body(json_parts(), body, None).await else {
+        let Err(err) = extract_create_body(json_parts(), body, None, Bodies::Json).await else {
             panic!("an over-cap body was accepted");
         };
         assert!(matches!(err, BodyError::TooLarge));
@@ -5356,7 +5395,7 @@ mod body_tests {
                 "/",
                 axum::routing::post(|req: axum::extract::Request| async move {
                     let (parts, body) = req.into_parts();
-                    match extract_create_body(parts, body, None).await {
+                    match extract_create_body(parts, body, None, Bodies::Json).await {
                         Ok(_) => StatusCode::CREATED,
                         Err(e) => e.into_response().status(),
                     }
@@ -5403,11 +5442,83 @@ mod body_tests {
 
     #[tokio::test]
     async fn a_malformed_body_is_still_400() {
-        let Err(err) = extract_create_body(json_parts(), Body::from("{not json"), None).await
+        let Err(err) =
+            extract_create_body(json_parts(), Body::from("{not json"), None, Bodies::Json).await
         else {
             panic!("malformed JSON was accepted");
         };
         assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// The status a body of `content_type` gets; `None` sends no header.
+    async fn status(content_type: Option<&str>, body: &'static str, bodies: Bodies) -> u16 {
+        let mut req = axum::http::Request::builder();
+        if let Some(ct) = content_type {
+            req = req.header("content-type", ct);
+        }
+        let parts = req.body(()).unwrap().into_parts().0;
+        match extract_create_body(parts, Body::from(body), None, bodies).await {
+            Ok(_) => 200,
+            Err(e) => e.into_response().status().as_u16(),
+        }
+    }
+
+    /// Only JSON by default: a cross-site form's types are a 415.
+    #[tokio::test]
+    async fn only_json_is_read_by_default() {
+        let json = r#"{"title":"a"}"#;
+        for ct in [
+            "application/json",
+            "Application/JSON; charset=utf-8",
+            "application/merge-patch+json",
+        ] {
+            assert_eq!(status(Some(ct), json, Bodies::Json).await, 200, "{ct}");
+        }
+        for ct in [
+            Some("application/x-www-form-urlencoded"),
+            Some("multipart/form-data; boundary=x"),
+            Some("text/plain"),
+            Some("text/plain; x=application/json"),
+            None,
+        ] {
+            assert_eq!(status(ct, json, Bodies::Json).await, 415, "{ct:?}");
+        }
+    }
+
+    /// `accept_forms` adds urlencoded and a missing type, nothing else.
+    #[tokio::test]
+    async fn accept_forms_reads_urlencoded_only() {
+        let form = "title=a";
+        for ct in [Some("application/x-www-form-urlencoded"), None] {
+            assert_eq!(status(ct, form, Bodies::JsonOrForm).await, 200, "{ct:?}");
+        }
+        for ct in ["text/plain", "multipart/form-data; boundary=x"] {
+            assert_eq!(
+                status(Some(ct), form, Bodies::JsonOrForm).await,
+                415,
+                "{ct}"
+            );
+        }
+    }
+
+    /// The 415 has the framework's error shape.
+    #[tokio::test]
+    async fn the_415_is_an_api_error() {
+        let parts = axum::http::Request::builder()
+            .header("content-type", "text/plain")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let Err(err) = extract_create_body(parts, Body::from("x"), None, Bodies::Json).await else {
+            panic!("text/plain was read");
+        };
+        let resp = err.into_response();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["error"], "unsupported_media_type", "{v}");
     }
 }
 

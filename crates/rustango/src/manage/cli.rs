@@ -268,10 +268,9 @@ pub struct Cli {
     #[cfg(feature = "_http_layers")]
     static_dirs: Vec<(String, crate::http::static_files::StaticFiles)>,
     /// CSRF middleware config registered via [`Cli::with_csrf`]. `None`
-    /// means no CSRF layer mounted — the right default for pure JSON
-    /// APIs that authenticate via JWT and reject form-encoded bodies
-    /// at the deserializer layer. Form-driven apps opt in; the
-    /// `template_views` routers carry their own layer.
+    /// means no CSRF layer, the default for JSON APIs: ViewSets answer
+    /// 415 to a form body unless `accept_forms` is set. Form-driven apps
+    /// opt in; the `template_views` routers carry their own layer.
     #[cfg(feature = "csrf")]
     csrf: Option<CsrfMount>,
     /// Set by [`Cli::with_trusted_proxies`]. Mounted outermost, so the

@@ -473,8 +473,13 @@ Sur `create` et `update`, lorsqu'un sérialiseur est enregistré :
    modèle. Ainsi un client ne peut pas définir un champ contrôlé par le serveur en l'incluant dans
    le corps.
 
-> **Les corps form-urlencoded** (par opposition à JSON) sautent `validate()` — il n'y a pas de valeur
-> typée à valider — mais bénéficient tout de même du filtrage des champs modifiables.
+> **Les corps sont JSON uniquement par défaut.** Tout autre `Content-Type`, ou
+> aucun, donne un `415 unsupported_media_type`, pour qu'un formulaire HTML d'un
+> autre site ne puisse pas écrire. `accept_forms()` lit aussi
+> `application/x-www-form-urlencoded` ; avec une authentification par cookie ou
+> HTTP Basic, montez aussi une couche CSRF. Les corps de formulaire sautent
+> `validate()` — il n'y a pas de valeur typée à valider — mais bénéficient tout
+> de même du filtrage des champs modifiables.
 
 Sous le capot, ce sont les méthodes `validate()`,
 `writable_source_fields()` et `from_writable_json()` du trait `ModelSerializer`, toutes générées par
@@ -601,6 +606,7 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
 | `page_size` | `20` | 20 | Lignes par page (le `?page_size=` du client est plafonné à 100). |
 | `read_only` | *(drapeau)* | désactivé | N'exposer que GET (list + retrieve). |
 | `allow_anonymous` | *(drapeau)* | désactivé | Indique que les actions d'écriture sans codename sont voulues ouvertes ; sans lui (ni `read_only`), le montage est refusé. |
+| `accept_forms` | *(drapeau)* | désactivé | Lit aussi les corps urlencoded ; sans lui, seul JSON est lu et le reste donne un `415`. |
 | `permissions(...)` | `permissions(create = "posts.add")` | aucun | Codenames de permission par action ; exige `tenancy`. |
 
 ---
@@ -627,6 +633,7 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | `related_filter(fk_field, backend)` | Limite les lignes cibles qu'une FK du corps peut nommer ; toute autre donne un `422`. |
 | `read_only()` | GET uniquement. |
 | `allow_anonymous()` | Les écritures sans codename sont voulues ; sans lui, le montage est refusé. |
+| `accept_forms()` | Lit aussi les corps urlencoded (par défaut : JSON seul, sinon `415`). |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Barrières de codename par action ; les deux exigent `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Pagination par keyset (saute `COUNT(*)`). Toute colonne NOT NULL totalement ordonnée : entier, horodatage, date, uuid ou chaîne. |
 | `limit_offset_pagination()` | Fenêtrage `?limit=&offset=`. |

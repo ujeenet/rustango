@@ -22,7 +22,7 @@
 
 use crate::api::openapi::{Operation, Parameter, PathItem, RequestBody, Response, Schema};
 
-use super::{PaginationStyle, ViewSet, WriteAction};
+use super::{Bodies, PaginationStyle, ViewSet, WriteAction};
 use crate::core::{FieldType, WriteKind};
 use crate::forms::{absent_is_missing, absent_takes_default, Encoding};
 
@@ -36,9 +36,18 @@ fn moved_out_of_scope() -> Response {
     Response::new("updated; the row is now outside your scope")
 }
 
-/// `extract_create_body` reads JSON, and anything else as urlencoded.
-fn write_body(schema: Schema) -> RequestBody {
-    RequestBody::json(schema.clone()).and_content("application/x-www-form-urlencoded", schema)
+/// The types `extract_create_body` reads: JSON, and urlencoded with `accept_forms`.
+fn write_body(schema: Schema, bodies: Bodies) -> RequestBody {
+    match bodies {
+        Bodies::Json => RequestBody::json(schema),
+        Bodies::JsonOrForm => RequestBody::json(schema.clone())
+            .and_content("application/x-www-form-urlencoded", schema),
+    }
+}
+
+/// `BodyError::UnsupportedMediaType`.
+fn unsupported_body() -> Response {
+    Response::new("request body is not a content type this endpoint reads")
 }
 
 /// `BodyError::Bad` and a field value that does not parse.
@@ -125,9 +134,7 @@ impl ViewSet {
         if self.mounts(WriteAction::Create) {
             // The schemas stay one row, so clients built from the spec keep
             // working; the bulk array form is described in prose.
-            let one = self.request_schema(Body::Create);
-            let body = RequestBody::json(one.clone())
-                .and_content("application/x-www-form-urlencoded", one);
+            let body = write_body(self.request_schema(Body::Create), self.bodies);
             let created = self.written_row_schema(item_ref);
             let create_op = Operation::new()
                 .summary(format!("Create {tag}"))
@@ -161,6 +168,7 @@ impl ViewSet {
                         self.max_bulk_create
                     )),
                 )
+                .response("415", unsupported_body())
                 .response("422", validation_failed());
             p = p.post(self.gated(create_op, &self.perms.create, "create"));
         }
@@ -255,7 +263,7 @@ impl ViewSet {
                 .summary(format!("Replace {tag}"))
                 .operation_id(format!("update_{}", snake(tag)))
                 .tag(tag)
-                .request_body(write_body(self.request_schema(Body::Replace)))
+                .request_body(write_body(self.request_schema(Body::Replace), self.bodies))
                 .response(
                     "200",
                     Response::new("updated").json_content(self.written_row_schema(item_ref)),
@@ -265,6 +273,7 @@ impl ViewSet {
                 .response("404", Response::new("not found"))
                 .response("409", conflict())
                 .response("413", body_too_large())
+                .response("415", unsupported_body())
                 .response("422", validation_failed());
             p = p.put(self.gated(update_op, &self.perms.update, "update"));
 
@@ -272,7 +281,7 @@ impl ViewSet {
                 .summary(format!("Partially update {tag}"))
                 .operation_id(format!("partial_update_{}", snake(tag)))
                 .tag(tag)
-                .request_body(write_body(self.request_schema(Body::Patch)))
+                .request_body(write_body(self.request_schema(Body::Patch), self.bodies))
                 .response(
                     "200",
                     Response::new("updated").json_content(self.written_row_schema(item_ref)),
@@ -282,6 +291,7 @@ impl ViewSet {
                 .response("404", Response::new("not found"))
                 .response("409", conflict())
                 .response("413", body_too_large())
+                .response("415", unsupported_body())
                 .response("422", validation_failed());
             p = p.patch(self.gated(patch_op, &self.perms.update, "update"));
         }
@@ -938,7 +948,10 @@ mod tests {
     /// The schemas stay one row; the bulk array form is in the description.
     #[test]
     fn create_documents_the_bulk_shape() {
-        let paths = vs().max_bulk_create(50).openapi_paths("/api/posts", "Post");
+        let paths = vs()
+            .accept_forms()
+            .max_bulk_create(50)
+            .openapi_paths("/api/posts", "Post");
         let coll = &paths.iter().find(|(p, _)| p == "/api/posts").unwrap().1;
         let v = serde_json::to_value(coll.post.as_ref().unwrap()).unwrap();
         let content = &v["requestBody"]["content"];
@@ -1426,29 +1439,35 @@ mod tests {
         assert!(list_op(&plain).pointer("/responses/400").is_none());
     }
 
-    /// Writes take urlencoded bodies too, and a field-rule refusal is a 422.
+    /// Writes take JSON, urlencoded too with `accept_forms`; another type
+    /// is a 415 and a field-rule refusal is a 422.
     #[test]
-    fn writes_document_urlencoded_bodies_and_422() {
-        let paths = vs().openapi_paths("/api/posts", "Post");
-        let coll = &paths.iter().find(|(p, _)| p == "/api/posts").unwrap().1;
-        let item = &paths
-            .iter()
-            .find(|(p, _)| p == "/api/posts/{pk}")
-            .unwrap()
-            .1;
-        for (name, op) in [
-            ("POST", &coll.post),
-            ("PUT", &item.put),
-            ("PATCH", &item.patch),
-        ] {
-            let v = serde_json::to_value(op.as_ref().unwrap()).unwrap();
-            let content = &v["requestBody"]["content"];
-            assert_eq!(
-                content["application/x-www-form-urlencoded"]["schema"],
-                body_schema(op.as_ref()),
-                "{name}: {v}"
-            );
-            assert!(v["responses"]["422"].is_object(), "{name}: {v}");
+    fn writes_document_their_body_types_and_422() {
+        for forms in [false, true] {
+            let vs = if forms { vs().accept_forms() } else { vs() };
+            let paths = vs.openapi_paths("/api/posts", "Post");
+            let coll = &paths.iter().find(|(p, _)| p == "/api/posts").unwrap().1;
+            let item = &paths
+                .iter()
+                .find(|(p, _)| p == "/api/posts/{pk}")
+                .unwrap()
+                .1;
+            for (name, op) in [
+                ("POST", &coll.post),
+                ("PUT", &item.put),
+                ("PATCH", &item.patch),
+            ] {
+                let v = serde_json::to_value(op.as_ref().unwrap()).unwrap();
+                let content = &v["requestBody"]["content"];
+                let form = &content["application/x-www-form-urlencoded"]["schema"];
+                if forms {
+                    assert_eq!(form, &body_schema(op.as_ref()), "{name}: {v}");
+                } else {
+                    assert!(form.is_null(), "{name}: {v}");
+                }
+                assert!(v["responses"]["415"].is_object(), "{name}: {v}");
+                assert!(v["responses"]["422"].is_object(), "{name}: {v}");
+            }
         }
     }
 

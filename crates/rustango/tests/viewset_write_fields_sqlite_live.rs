@@ -153,6 +153,52 @@ async fn fields_limits_what_create_writes() {
     assert_eq!(row(&sq, id).await, Some((0, "n".into(), 0)));
 }
 
+#[derive(rustango::ViewSet)]
+#[viewset(model = Doc, fields = "id, title", allow_anonymous)]
+struct JsonDocs;
+
+#[derive(rustango::ViewSet)]
+#[viewset(model = Doc, fields = "id, title", allow_anonymous, accept_forms)]
+struct FormDocs;
+
+fn form(method: Method, uri: &str, body: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+/// A form post writes nothing by default: a cross-site HTML form gets a 415.
+#[tokio::test]
+async fn a_form_body_is_415_unless_accept_forms() {
+    let sq = pool().await;
+    let app = JsonDocs::router("/docs", Pool::Sqlite(sq.clone()));
+    for (method, uri) in [
+        (Method::POST, "/docs"),
+        (Method::PUT, "/docs/1"),
+        (Method::PATCH, "/docs/1"),
+    ] {
+        let (status, body) = send(&app, form(method.clone(), uri, "title=x")).await;
+        assert_eq!(
+            status,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{method}: {body}"
+        );
+        assert_eq!(body["error"], "unsupported_media_type", "{method}: {body}");
+    }
+    assert_eq!(count(&sq).await, 3);
+    assert_eq!(row(&sq, 1).await, Some((1, "a".into(), 30)));
+
+    let app = FormDocs::router("/docs", Pool::Sqlite(sq.clone()));
+    let (status, created) = send(&app, form(Method::POST, "/docs", "title=f")).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (status, _) = send(&app, form(Method::PATCH, "/docs/1", "title=g")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row(&sq, 1).await, Some((1, "g".into(), 30)));
+}
+
 fn owned(sq: &sqlx::SqlitePool) -> axum::Router {
     ViewSet::for_model(Doc::SCHEMA, DOC_FIELDS)
         .allow_anonymous()
@@ -373,6 +419,7 @@ async fn item_pool() -> sqlx::SqlitePool {
 fn items(sq: &sqlx::SqlitePool) -> axum::Router {
     ViewSet::for_model(Item::SCHEMA, ITEM_FIELDS)
         .allow_anonymous()
+        .accept_forms()
         .router("/items", Pool::Sqlite(sq.clone()))
 }
 

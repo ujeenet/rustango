@@ -102,6 +102,7 @@ async fn router() -> axum::Router {
     }
     ViewSet::for_model(Note::SCHEMA, &["id", "owner_id", "body"])
         .allow_anonymous()
+        .accept_forms()
         .page_size(100)
         .filter_backend(OwnerFilter)
         .router("/notes", Pool::Sqlite(sq))

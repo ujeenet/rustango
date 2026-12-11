@@ -112,16 +112,10 @@ fn body_kind(req: &Request) -> Result<BodyKind, ParamsRejection> {
             "<non-ascii Content-Type>".to_owned(),
         ));
     };
-    let essence = ct_str
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+    let essence = crate::http::content_negotiation::media_type(ct_str);
     match essence.as_str() {
         "" | "application/x-www-form-urlencoded" => Ok(BodyKind::UrlEncoded),
-        "application/json" => Ok(BodyKind::Json),
-        other if other.ends_with("+json") => Ok(BodyKind::Json),
+        json if crate::http::content_negotiation::is_json(json) => Ok(BodyKind::Json),
         other => Err(ParamsRejection::UnsupportedMediaType(other.to_owned())),
     }
 }
