@@ -825,7 +825,9 @@ transaction d'écriture ; un identifiant d'un autre tenant donne un `403`. `chan
 ligne stockée. `auth::object_permissions::Actor::of(&parts)` indique à un hook qui
 demande ; un jeton d'agent n'est jamais superuser. `ViewSet::for_model` et les
 cinq vues de template refusent `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`,
-`rustango_operators`, `rustango_admin_users` et les tables SSO.
+`rustango_operators`, `rustango_admin_users`, les tables de droits
+(`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)
+et les tables SSO.
 
 **Le throttling** applique des limites à fenêtre fixe par client, par action :
 

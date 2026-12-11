@@ -112,6 +112,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The schema-alias names cache drops one entry at its cap instead of all of them.
 - `#[rustango(schema = "…")]` over 63 bytes is a compile error; it compiled and failed at boot.
 
+### Security
+
+- The grant tables (`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`) are `admin_only`: a ViewSet or template view refuses to mount on them.
 
 ## [0.90.0] — 2026-12-05
 

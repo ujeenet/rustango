@@ -828,7 +828,9 @@ es un `400`: añade un scope de queryset o usa paginación por cursor). Los scop
 comprueba la fila guardada. `auth::object_permissions::Actor::of(&parts)` le dice a un
 hook quién pregunta; un token de agente nunca es superuser. `ViewSet::for_model`
 y las cinco vistas de plantilla rechazan `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`,
-`rustango_operators`, `rustango_admin_users` y las tablas SSO.
+`rustango_operators`, `rustango_admin_users`, las tablas de permisos
+(`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)
+y las tablas SSO.
 
 **El throttling** aplica límites de ventana fija por cliente, por acción:
 

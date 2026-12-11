@@ -803,7 +803,9 @@ Offset-Liste ein `400`: Queryset-Scope ergänzen oder Cursor-Paginierung nutzen)
 `change` prüft nur die gespeicherte Zeile. `auth::object_permissions::Actor::of(&parts)`
 sagt einem Hook, wer fragt; ein Agent-Token ist nie Superuser.
 `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, `rustango_operators`,
-`rustango_admin_users` und die SSO-Tabellen lehnen
+`rustango_admin_users`, die Rechte-Tabellen
+(`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)
+und die SSO-Tabellen lehnen
 `ViewSet::for_model` und die fünf Template-Views ab.
 
 **Drosselung** wendet Limits pro Client mit festem Zeitfenster an, pro Aktion:
