@@ -442,6 +442,16 @@ let cfg = AzureConfig::new("myaccount", key, "uploads");
 let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 ```
 
+Avec une identité managée, une identité de charge de travail ou un secret client à la place de la clé du compte, les appels utilisent des jetons Bearer Entra ID et les URL présignées sont des SAS de délégation d'utilisateur, signées avec une clé de `Get User Delegation Key`. Cela fonctionne avec l'accès par clé partagée désactivé. Jetons et clés sont mis en cache jusqu'à peu avant leur expiration ; un 401 récupère un nouveau jeton et réessaie une fois (pas pour un corps en flux). L'identité a besoin de `Storage Blob Data Contributor` et `Storage Blob Delegator`. `AzureConfig::token_url` remplace l'URL de métadonnées ou de connexion.
+
+```rust
+use rustango::storage::azure::{AzureConfig, AzureIdentity};
+
+// No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
+// and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
+let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
+```
+
 Différences avec S3 qu'un téléversement direct doit respecter :
 
 - Le navigateur doit envoyer chaque en-tête de `storage.presigned_put_headers(&put)`,

@@ -438,6 +438,16 @@ let cfg = AzureConfig::new("myaccount", key, "uploads");
 let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 ```
 
+Mit einer Managed Identity, Workload Identity oder einem Client Secret statt des Kontoschlüssels nutzen Aufrufe Entra-ID-Bearer-Tokens, und vorsignierte URLs sind User-Delegation-SAS, signiert mit einem Schlüssel aus `Get User Delegation Key`. Das geht auch bei deaktiviertem Shared-Key-Zugriff. Tokens und Schlüssel werden bis kurz vor Ablauf zwischengespeichert; bei 401 wird ein neues Token geholt und einmal wiederholt (nicht bei einem gestreamten Body). Die Identität braucht `Storage Blob Data Contributor` und `Storage Blob Delegator`. `AzureConfig::token_url` überschreibt die Metadaten- oder Login-URL.
+
+```rust
+use rustango::storage::azure::{AzureConfig, AzureIdentity};
+
+// No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
+// and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
+let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
+```
+
 Unterschiede zu S3, die ein Direkt-Upload beachten muss:
 
 - Der Browser muss jeden Header aus `storage.presigned_put_headers(&put)`
