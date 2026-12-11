@@ -132,6 +132,7 @@ pub(crate) async fn verify(
     let set = jwks::key_set(
         url,
         provider.egress_policy(),
+        provider.has_client_hook(),
         jws.kid.as_deref(),
         || async { provider.get_document(url).await.map_err(|e| e.to_string()) },
     )

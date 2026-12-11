@@ -24,7 +24,7 @@ pub(crate) const ALLOW_ENV: &str = "RUSTANGO_OUTBOUND_ALLOW";
 
 /// The private targets a tenant-owned URL (a tenant's SSO issuer) may reach.
 /// Separate from [`ALLOW_ENV`], so trusting an internal `IdP` trusts no tenant.
-#[cfg(feature = "sso")]
+#[cfg(any(feature = "sso", feature = "http-client"))]
 pub(crate) const TENANT_ALLOW_ENV: &str = "RUSTANGO_TENANT_OUTBOUND_ALLOW";
 
 /// Private targets an operator allowed. A host entry matches the URL
@@ -119,7 +119,7 @@ impl TargetPolicy {
     }
 
     /// Public addresses plus [`TENANT_ALLOW_ENV`]: public only when unset.
-    #[cfg(feature = "sso")]
+    #[cfg(any(feature = "sso", feature = "http-client"))]
     pub(crate) fn tenant_from_env() -> Self {
         Self::Public(Allowlist::parse(
             &std::env::var(TENANT_ALLOW_ENV).unwrap_or_default(),
@@ -304,11 +304,25 @@ impl Egress {
 
     /// Public addresses plus the operator's `RUSTANGO_OUTBOUND_ALLOW` list.
     ///
+    /// For URLs the operator set only. Never use it for a URL a tenant or
+    /// user can set: that list names internal hosts no tenant may reach.
+    /// Use [`Self::tenant_allowed`] or [`Self::public`] there.
+    ///
     /// # Errors
     /// As [`Self::public`].
     #[cfg(any(feature = "oauth2", feature = "http-client"))]
     pub fn public_or_allowed() -> Result<Self, TargetError> {
         shared(TargetPolicy::from_env())
+    }
+
+    /// Public addresses plus `RUSTANGO_TENANT_OUTBOUND_ALLOW` (public only
+    /// when unset), for tenant-owned URLs such as a tenant's webhook or IdP.
+    ///
+    /// # Errors
+    /// As [`Self::public`].
+    #[cfg(feature = "http-client")]
+    pub fn tenant_allowed() -> Result<Self, TargetError> {
+        shared(TargetPolicy::tenant_from_env())
     }
 
     /// The same policy and proxy on a client from `builder` (own timeouts, UA).
@@ -700,6 +714,23 @@ mod tests {
         g.remove(ALLOW_ENV);
         assert!(matches!(public.err(), Some(TargetError::Blocked)));
         assert!(allowed.is_ok());
+    }
+
+    /// `tenant_allowed` reads the tenant list only: the operator's internal
+    /// hosts stay closed to tenant-owned URLs.
+    #[cfg(feature = "http-client")]
+    #[tokio::test]
+    async fn tenant_allowed_reads_only_the_tenant_list() {
+        let mut g = crate::error::test_env::lock();
+        g.set(ALLOW_ENV, "10.0.0.0/8");
+        g.set(TENANT_ALLOW_ENV, "192.168.7.0/24");
+        let egress = Egress::tenant_allowed().unwrap();
+        let operator_host = egress.check("http://10.0.0.1/").await;
+        let tenant_host = egress.check("http://192.168.7.5/").await;
+        g.remove(ALLOW_ENV);
+        g.remove(TENANT_ALLOW_ENV);
+        assert!(matches!(operator_host.err(), Some(TargetError::Blocked)));
+        assert!(tenant_host.is_ok());
     }
 
     #[tokio::test]

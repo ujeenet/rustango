@@ -88,6 +88,26 @@ pub trait OrgResolver: Send + Sync + 'static {
     ) -> Result<Option<Arc<Org>>, TenancyError> {
         Ok(self.resolve_in(parts, registry).await?.map(Arc::new))
     }
+
+    /// Refuse this resolver at boot when it is unsafe on `tier` (the
+    /// `RUSTANGO_ENV` value). `ChainResolver::push` and the tenant admin's
+    /// `build` run it; a resolver that wraps another forwards it.
+    ///
+    /// # Errors
+    /// [`TenancyError::OpenHeaderResolver`] for a [`HeaderResolver`] with
+    /// no allow list on the prod tier.
+    fn check_boot(&self, tier: &str) -> Result<(), TenancyError> {
+        let _ = tier;
+        Ok(())
+    }
+}
+
+/// Panic when `resolver` is unsafe on this process's tier: the boot check
+/// for builders that cannot return an error.
+pub(crate) fn assert_boot_safe(resolver: &dyn OrgResolver, who: &str) {
+    if let Err(e) = resolver.check_boot(&crate::env::tier_from_env()) {
+        panic!("{who}: {e}");
+    }
 }
 
 /// The owned answer for the public `resolve`: one copy, at the API boundary.
@@ -98,9 +118,11 @@ fn owned(found: Result<Option<Arc<Org>>, TenancyError>) -> Result<Option<Org>, T
 /// [`OrgResolver`] for a built-in resolver: `resolve` and
 /// `resolve_shared_in`, both from its inherent `shared` lookup.
 macro_rules! shared_resolver {
-    ($t:ty) => {
+    ($t:ty $(, { $($extra:tt)* })?) => {
         #[async_trait]
         impl OrgResolver for $t {
+            $($($extra)*)?
+
             async fn resolve(
                 &self,
                 parts: &Parts,
@@ -773,8 +795,9 @@ impl ApexPathPrefixResolver {
 /// tenant-scoped this is fine; for ambient-cookie deployments,
 /// always pair this resolver with `allow_only`.
 ///
-/// On the prod tier `server::Builder` and `Cli` refuse to boot with it
-/// until [`Self::allow_only`] or [`Self::allow_any_tenant`] is set.
+/// On the prod tier `server::Builder` and `Cli` refuse to boot with it,
+/// and [`ChainResolver::push`] and the tenant admin's `build` panic, until
+/// [`Self::allow_only`] or [`Self::allow_any_tenant`] is set.
 ///
 /// Not in [`ChainResolver::standard`]: push it yourself (#1856).
 #[derive(Clone)]
@@ -838,27 +861,6 @@ impl HeaderResolver {
         self
     }
 
-    /// Refuse to boot on the prod tier when the client may pick any
-    /// tenant and the app never said so.
-    pub(crate) fn check_boot(&self, tier: &str) -> Result<(), TenancyError> {
-        match &self.allowed {
-            HeaderAllow::Unset if crate::env::is_prod_tier(tier) => {
-                Err(TenancyError::OpenHeaderResolver {
-                    header: self.header_name.to_string(),
-                })
-            }
-            HeaderAllow::Any(reason) => {
-                tracing::warn!(
-                    target: "rustango::tenancy",
-                    header = %self.header_name,
-                    reason,
-                    "the tenant header resolver lets a client pick any tenant",
-                );
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
 }
 
 impl Default for HeaderResolver {
@@ -868,7 +870,33 @@ impl Default for HeaderResolver {
     }
 }
 
-shared_resolver!(HeaderResolver);
+shared_resolver!(HeaderResolver, {
+    /// Refuse to boot on the prod tier when the client may pick any
+    /// tenant and the app never said so.
+    fn check_boot(&self, tier: &str) -> Result<(), TenancyError> {
+        match &self.allowed {
+            HeaderAllow::Unset if crate::env::is_prod_tier(tier) => {
+                Err(TenancyError::OpenHeaderResolver {
+                    header: self.header_name.to_string(),
+                })
+            }
+            HeaderAllow::Any(reason) => {
+                // Once: the chain, the admin and the server each check it.
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    tracing::warn!(
+                        target: "rustango::tenancy",
+                        header = %self.header_name,
+                        reason,
+                        "the tenant header resolver lets a client pick any tenant",
+                    );
+                });
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+});
 
 impl HeaderResolver {
     async fn shared(
@@ -961,8 +989,13 @@ impl ChainResolver {
 
     /// Append a resolver to the chain. Returns `self` for builder
     /// ergonomics.
+    ///
+    /// # Panics
+    /// On the prod tier, for a [`HeaderResolver`] with neither
+    /// [`HeaderResolver::allow_only`] nor [`HeaderResolver::allow_any_tenant`].
     #[must_use]
     pub fn push<R: OrgResolver>(mut self, resolver: R) -> Self {
+        assert_boot_safe(&resolver, "ChainResolver::push");
         self.resolvers.push(Box::new(resolver));
         self
     }
@@ -998,6 +1031,10 @@ impl Default for ChainResolver {
 
 #[async_trait]
 impl OrgResolver for ChainResolver {
+    fn check_boot(&self, tier: &str) -> Result<(), TenancyError> {
+        self.resolvers.iter().try_for_each(|r| r.check_boot(tier))
+    }
+
     async fn resolve(&self, parts: &Parts, registry: &Pool) -> Result<Option<Org>, TenancyError> {
         owned(
             self.resolve_shared_in(parts, &TenantRegistry::new(registry.clone()))

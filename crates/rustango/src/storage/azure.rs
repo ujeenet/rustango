@@ -1973,9 +1973,13 @@ mod entra_tests {
     }
 
     fn storage(ep: &str, identity: AzureIdentity) -> AzureBlobStorage {
+        storage_in(ep, identity, "media")
+    }
+
+    fn storage_in(ep: &str, identity: AzureIdentity, container: &str) -> AzureBlobStorage {
         let mut s = AzureBlobStorage::new(AzureConfig {
             endpoint: Some(ep.to_owned()),
-            ..AzureConfig::entra("acct", identity.clone(), "media")
+            ..AzureConfig::entra("acct", identity.clone(), container)
         })
         .unwrap();
         // Not the process environment: no App Service variables.
@@ -2127,6 +2131,56 @@ mod entra_tests {
             "{}",
             k.1
         );
+    }
+
+    /// Two storages on one account, one container each: every SAS names
+    /// and signs its own container, never the other's.
+    #[tokio::test]
+    async fn each_containers_sas_names_its_own_container() {
+        let (ep, _log) = cloud(false).await;
+        let ttl = std::time::Duration::from_secs(3600);
+        let q = |u: &str, n: &str| {
+            u.split_once('?')
+                .unwrap()
+                .1
+                .split('&')
+                .find_map(|p| p.strip_prefix(&format!("{n}=")))
+                .map(crate::http::url_codec::percent_decode_path)
+                .unwrap()
+        };
+        let signs = |url: &str, container: &str| {
+            let key = DelegationKey {
+                oid: q(url, "skoid"),
+                tid: q(url, "sktid"),
+                start: q(url, "skt"),
+                expiry: q(url, "ske"),
+                service: q(url, "sks"),
+                version: q(url, "skv"),
+                ..dk()
+            };
+            let sts = delegation_sas_string(
+                "r",
+                &q(url, "se"),
+                &format!("/blob/acct/{container}/a.csv"),
+                "",
+                None,
+                &key,
+            );
+            q(url, "sig") == B64.encode(hmac_sha256(&key.value, sts.as_bytes()))
+        };
+        let (a, b) = ("authx-a", "authx-b");
+        let url_a = storage_in(&ep, AzureIdentity::managed_identity(), a)
+            .presigned_get_url("a.csv", ttl)
+            .await
+            .unwrap();
+        let url_b = storage_in(&ep, AzureIdentity::managed_identity(), b)
+            .presigned_get_url("a.csv", ttl)
+            .await
+            .unwrap();
+        assert!(url_a.contains(&format!("/{a}/a.csv?")), "{url_a}");
+        assert!(url_b.contains(&format!("/{b}/a.csv?")), "{url_b}");
+        assert!(signs(&url_a, a) && !signs(&url_a, b));
+        assert!(signs(&url_b, b) && !signs(&url_b, a));
     }
 
     #[test]

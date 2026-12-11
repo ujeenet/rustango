@@ -679,7 +679,9 @@ but **not** `allow_disks`, which binds them too: `is_superuser` elevates
 inside one tenant, and the object store is shared across all of them.
 Only a superuser may set another user's `uploaded_by_id`, and filing into a
 collection (upload, move or a nested collection) also needs
-`rustango_media_collections.view`.
+`rustango_media_collections.view`. Under a tenant context the grants come
+from the routed tenant's database, whatever pool `MediaPerms::new` got; that
+pool is read only when no tenant context is mounted.
 
 Three things it does not do:
 

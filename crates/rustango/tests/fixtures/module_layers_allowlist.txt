@@ -26,3 +26,4 @@ auth::principal -> mcp: an agent principal reads McpAgent
 auth::access -> tenancy::extractors: MountedTenantContext lives in the app layer
 auth::flows -> tenancy::extractors: Tenant/TenantScope extractors live in the app layer
 auth::flows -> tenancy: the Tenant extractor's backend bound is tenancy's TenantDb
+media -> tenancy: MediaPerms reads grants on the request's tenant pool, as require_perm does

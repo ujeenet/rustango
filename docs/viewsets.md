@@ -878,12 +878,14 @@ layer in full: reads public, writes need a Bearer token.
   update the `view` hook would hide is a `403` that writes nothing.
 
 `change` checks the stored row only: a queryset scope, or a pinned column
-(`OwnedBy`, `WritePin`), is what stops a row moving to another owner. A
-credential bound to another tenant than the routed one is a `403`.
+(`OwnedBy`, `WritePin`), is what stops a row moving to another owner. On a
+tenant route, a credential bound to another tenant than the routed one, or to
+no tenant, is a `403`: its user id is not this tenant's.
 `auth::object_permissions::Actor::of(&parts)` tells a hook who is asking (an admin
 session, a user token, an agent, nobody); `auth::object_permissions::is_superuser`
 is the superuser rule, and an agent token is never a superuser.
-`rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, `rustango_operators`,
+`rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, the agent skill
+tables, `rustango_operators`,
 `rustango_admin_users`, the grant tables (`rustango_permissions`, `rustango_roles`,
 `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)
 and the SSO tables are refused by
@@ -1010,7 +1012,9 @@ The subject comes only from your `SubjectResolver`, mounted with
 `resolve_subject` inside the auth layer. It runs once per signed-in request; a
 header, a body field or an `ActingSubject` inserted by other code is never read.
 No subject, or one of another kind, fails closed like a missing principal: an
-empty list, a 404 on items and a 403 on writes. For a `register_queryset_scope!`
+empty list, a 404 on items and a 403 on writes. On a tenant route the resolver
+runs only for a principal bound to the routed tenant, and the subject it gives
+is read only on that tenant. For a `register_queryset_scope!`
 hook, `ActingSubject::scope(parts, "customer", "customer_id")` gives the same
 filter.
 

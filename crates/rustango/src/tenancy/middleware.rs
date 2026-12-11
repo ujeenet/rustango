@@ -132,6 +132,14 @@ async fn tenant_pool(
     }
 }
 
+/// [`tenant_pool`] when a tenant context is mounted; `None` when none is,
+/// for a route whose pool was fixed at mount.
+#[cfg_attr(not(feature = "media"), allow(dead_code))]
+pub(crate) async fn mounted_tenant_pool(parts: &Parts) -> Option<Result<Pool, Response>> {
+    MountedTenantContext::of(&parts.extensions)?;
+    Some(tenant_pool(parts, &parts.extensions).await.map(|(_, p)| p))
+}
+
 // ------------------------------------------------------------------ Internal states
 
 #[derive(Clone)]

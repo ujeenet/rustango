@@ -89,6 +89,10 @@ pub enum JwtError {
     /// No key in the JWKS has the token's `kid` and algorithm.
     #[error("no key matches the token's kid")]
     UnknownKey,
+    /// `Jwks` was given a [`Validation`] with no [`Validation::audience`]:
+    /// an identity provider signs tokens for every app it serves.
+    #[error("a JWKS token must be checked against an audience: set Validation::audience")]
+    AudienceRequired,
     /// A PEM key did not parse, or a JWKS could not be fetched or read.
     #[error("key: {0}")]
     Key(String),
@@ -333,6 +337,12 @@ impl Validation {
     pub fn allow_no_exp(mut self) -> Self {
         self.require_exp = false;
         self
+    }
+
+    /// Whether any audience is required.
+    #[cfg(feature = "jwt-jwks")]
+    pub(crate) fn has_audience(&self) -> bool {
+        !self.audiences.is_empty()
     }
 
     fn check_issuer(&self, claims: &Claims) -> Result<(), JwtError> {

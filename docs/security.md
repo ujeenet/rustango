@@ -54,6 +54,8 @@ let app = Router::new()
 
 Path-prefix tenants share one origin with the operator console: see
 [Hostnames](operator-console.md#hostnames). Prefer a host per tenant in production.
+On the prod tier a `HeaderResolver` with no allow list stops the boot: the
+server, `ChainResolver::push` and the tenant admin's `build` all refuse it.
 
 ---
 
@@ -520,6 +522,13 @@ let roles: Vec<String> = claims.get_custom("roles").unwrap_or_default();
 let plan: String = claims.get_custom("plan").unwrap_or_default();
 ```
 
+A token from an outside identity provider, checked with `jwt::Jwks`, must name
+your audience: `Jwks` refuses a `Validation` without one
+(`JwtError::AudienceRequired`). Such a token is not bound to a tenant, so
+compare its tenant claim with the routed `TenantSlug` before you build a
+`Principal`, and bind the principal with `.tenant(slug)`. A tenant ViewSet
+refuses a principal bound to another tenant, or to none, with `403`.
+
 ### Refreshing a token (keeps your custom claims)
 
 ```rust
@@ -765,7 +774,10 @@ let resp = target.request(reqwest::Method::GET).send().await?;
 addresses, never follows redirects, and checks every address again when it
 connects, so a name that changes its answer after the check (DNS rebinding) gets
 nowhere. `Egress::public_or_allowed()` also lets through the hosts and CIDRs in
-`RUSTANGO_OUTBOUND_ALLOW`. For a raw socket, `outbound::resolve_public(host, port)`
+`RUSTANGO_OUTBOUND_ALLOW`: use it only for URLs the operator sets, never for a
+tenant-owned URL, since that list names internal hosts no tenant may reach.
+For a URL a tenant sets, use `Egress::tenant_allowed()`, which reads
+`RUSTANGO_TENANT_OUTBOUND_ALLOW` instead (public only when unset). For a raw socket, `outbound::resolve_public(host, port)`
 resolves once and returns only public addresses: connect to those, never to the
 name again.
 

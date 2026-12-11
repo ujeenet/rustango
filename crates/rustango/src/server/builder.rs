@@ -912,8 +912,9 @@ impl<DB: TenantDb> Builder<DB> {
     /// Pre-warm and bootstrap failures surfaced during assembly.
     pub async fn into_router(mut self) -> Result<Router, Box<dyn std::error::Error>> {
         self.routes = self.routes.with_env_overrides()?;
+        // Before `resolver()`, whose push would panic instead.
         if let Some(h) = &self.header_resolver {
-            h.check_boot(&crate::env::tier_from_env())?;
+            crate::tenancy::OrgResolver::check_boot(h, &crate::env::tier_from_env())?;
         }
         // A sealed field's first write would panic instead.
         #[cfg(feature = "casts")]

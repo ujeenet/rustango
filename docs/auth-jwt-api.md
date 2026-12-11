@@ -340,6 +340,10 @@ Custom claims survive `refresh` (carried onto the new pair) unless you use
   engine (`JwtLifecycle`) itself has no such requirement.
 - **Pair this with** the [auth backend chain](auth-backends.md)'s `JwtBackend`
   to authenticate arbitrary routes from the `Authorization: Bearer` header.
+- **Tokens from another issuer** (`Jwks`) carry no tenant binding of their
+  own. Check their tenant claim against the routed `TenantSlug`, and bind the
+  `Principal` to it: a tenant route refuses a principal bound to another
+  tenant, or to none, with `403`. See [JWT](auth-jwt.md#public-keys-and-jwks).
 - **HS256 signing**, 32-byte key floor — same algorithm and constraints as
   [standalone JWT](auth-jwt.md#security-model).
 - **The tokens are ordinary JWTs**, so anything that verifies a JWT can verify

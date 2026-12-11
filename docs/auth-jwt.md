@@ -220,6 +220,13 @@ let claims = jwks.decode(&token, &check).await?;
   `JwtError::Key`.
 - **Keys.** RSA keys need 2048 bits or more. Convert a SEC1
   `EC PRIVATE KEY` first: `openssl pkcs8 -topk8 -nocrypt -in ec.pem`.
+- **Audience required.** An identity provider signs tokens for every app it
+  serves, so `Jwks` refuses a `Validation` with no `audience` with
+  `JwtError::AudienceRequired`, before any fetch. Set `issuer` too.
+- **Tenants.** One provider can sign tokens for several tenants. On a tenant
+  route, compare the token's tenant claim with the routed `TenantSlug`
+  (`RequestTenant::resolve(&mut parts).await.tenant()`) and refuse a mismatch
+  before you build a `Principal`; bind that principal with `.tenant(slug)`.
 
 ---
 

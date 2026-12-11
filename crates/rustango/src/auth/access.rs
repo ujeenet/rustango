@@ -450,12 +450,17 @@ pub(crate) enum Binding {
 impl Binding {
     #[must_use]
     pub(crate) fn of(parts: &Parts, org: &crate::core::tenant::Org) -> Self {
-        let routed = crate::core::tenant::TenantSlug::of(org);
+        Self::to(parts, crate::core::tenant::TenantSlug::of(org).as_ref())
+    }
+
+    /// [`Self::of`] for the routed tenant's slug.
+    #[must_use]
+    pub(crate) fn to(parts: &Parts, routed: Option<&crate::core::tenant::TenantSlug>) -> Self {
         // The org id too: a credential of a purged tenant is not the heir's.
         let other_org = crate::auth::object_permissions::credential_tenant(parts)
-            .is_some_and(|c| Some(c) != routed);
+            .is_some_and(|c| Some(&c) != routed);
         match crate::auth::Principal::from_parts(parts).map(|p| p.tenant_slug().cloned()) {
-            Some(Some(t)) if Some(&t) != routed.as_ref() || other_org => Self::Foreign,
+            Some(Some(t)) if Some(&t) != routed || other_org => Self::Foreign,
             Some(None) => Self::Untenanted,
             _ => Self::Fits,
         }

@@ -159,6 +159,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - ViewSets read only JSON write bodies; any other `Content-Type`, or none, is a 415. `accept_forms()` (`#[viewset(accept_forms)]`) reads urlencoded again. JSON is matched on the media type, so `text/plain; x=application/json` is refused.
 - The grant tables (`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`) are `admin_only`: a ViewSet or template view refuses to mount on them.
 - `HttpClient` follows no redirects by default; `.redirects(n)` opts in. Once a chain leaves the first origin it carries no caller header; https to http hops and cross-origin 307/308 with a body are not followed. `.egress(Egress::public()?)` checks every URL, redirect targets included (`HttpError::Target`).
+- `Jwks::decode` refuses a `Validation` with no audience (`JwtError::AudienceRequired`), before any fetch. JWKS key sets are cached per URL, egress policy and client hook, as discovery is.
+- A tenant ViewSet answers 403 to a principal bound to no tenant, as the codename gates do. `resolve_subject` runs only for a principal bound to the routed tenant, and the subject is read only on that tenant.
+- `ChainResolver::push` and `TenantAdminBuilder::build` panic on the prod tier for a `HeaderResolver` with no allow list, through the new `OrgResolver::check_boot`.
+- The agent skill tables (`rustango_agent_skills`, `_skill_tools`, `_skill_permissions`, `_skill_resources`) are `admin_only`.
+- `MediaPerms` reads grants from the routed tenant's database under a tenant context, not from the pool given at mount.
+- `Egress::tenant_allowed()` (`http-client`) for tenant-owned URLs: public addresses plus `RUSTANGO_TENANT_OUTBOUND_ALLOW`. `public_or_allowed()` is for operator-set URLs only.
 
 ## [0.90.0] — 2026-12-05
 

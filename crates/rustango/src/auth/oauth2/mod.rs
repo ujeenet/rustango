@@ -510,6 +510,12 @@ impl OAuth2Provider {
         self.egress.clone().unwrap_or_else(TargetPolicy::from_env)
     }
 
+    /// Whether a client hook builds this provider's HTTP client.
+    #[cfg(feature = "sso")]
+    pub(crate) fn has_client_hook(&self) -> bool {
+        self.client_config.is_some()
+    }
+
     /// Pin the egress policy for every later call.
     #[cfg(feature = "sso")]
     pub(crate) fn with_egress(mut self, policy: TargetPolicy) -> Self {
