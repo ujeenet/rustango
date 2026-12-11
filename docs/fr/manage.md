@@ -1720,15 +1720,22 @@ deux réplicas ou plus, chaque pod garde sa propre copie :
 - **Cache.** Le défaut `[cache] backend = "memory"` est une map par processus.
   Utilisez Redis ou le cache en base ([cache](caching.md)) pour partager
   compteurs, verrous et marques à usage unique.
-- **Limites de débit.** `RateLimitLayer` compte par processus : la vraie limite
-  est la limite fois le nombre de réplicas. Utilisez `CacheRateLimitLayer` sur un
-  cache partagé.
-- **Freinage et verrouillage des connexions.** Les limites de connexion par IP
-  et globales et le verrou par nom d'utilisateur comptent par processus tant que
-  vous n'en installez pas de partagés avec `auth::login_throttle::configure_shared` et
-  `auth::account_lockout::configure_shared` ([sécurité](security.md)).
+- **Limites de débit, freinage des connexions, verrou, nonces HMAC.**
+  `RateLimitLayer`, les limites de connexion par IP et globales, le verrou par nom
+  d'utilisateur et le magasin de nonces HMAC comptent dans le cache partagé de
+  l'app : `[cache] backend = "redis"` (la `Cli` le connecte au `runserver`) ou
+  `cache::configure_shared(cache)` au démarrage. Sans lui ils comptent par
+  processus : la vraie limite est la limite fois le nombre de réplicas, et le
+  démarrage journalise un avertissement qui nomme chacun. Un magasin doté de son
+  propre cache le garde.
 - **Verrous.** Un `DistributedLock` sur le cache en mémoire ne verrouille qu'un
   processus.
+- **Pannes du cache.** Sur une erreur de cache, ces contrôles laissent passer la
+  requête et le journalisent. `.on_store_error(OnStoreError::Deny)` sur
+  `RateLimitLayer`, `CacheRateLimitLayer`, `LoginThrottle`, `HmacAuthLayer` ou
+  `IdempotencyLayer` refuse à la place : `429` pour un limiteur, `503` sinon. Deny
+  échange la disponibilité contre la protection : qui peut casser le cache bloque
+  alors ces requêtes.
 - **Révocation JWT.** Le `InMemoryJtiStore` par défaut ne signale pas un token
   révoqué aux autres réplicas. Installez un store partagé avec `with_jti_store`.
 - **Surcharges i18n.** Chaque processus a sa propre copie. Les autres réplicas

@@ -77,7 +77,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::cache::keyspace::{Area, KeySpace};
-use crate::cache::BoxedCache;
+use crate::cache::{BoxedCache, OnStoreError};
 use crate::http::api_errors::ApiError;
 use crate::http::vary::CREDENTIAL_HEADERS;
 use crate::middleware::body_limit::{collect_capped, over_cap};
@@ -106,6 +106,7 @@ pub struct IdempotencyLayer {
     body_cap: usize,
     lock_ttl: Duration,
     cache_status: Arc<dyn Fn(StatusCode) -> bool + Send + Sync>,
+    on_store_error: OnStoreError,
 }
 
 impl IdempotencyLayer {
@@ -127,7 +128,18 @@ impl IdempotencyLayer {
             body_cap: DEFAULT_BODY_CAP,
             lock_ttl: Duration::from_secs(60),
             cache_status: Arc::new(|s| s.is_success()),
+            on_store_error: OnStoreError::Allow,
         }
+    }
+
+    /// What a cache error on the in-flight marker does:
+    /// [`OnStoreError::Allow`] (the default) runs the handler unguarded,
+    /// logged, so a cache outage does not stop writes;
+    /// [`OnStoreError::Deny`] answers `503`, so a retry never runs it twice.
+    #[must_use]
+    pub fn on_store_error(mut self, policy: OnStoreError) -> Self {
+        self.on_store_error = policy;
+        self
     }
 
     /// Read the key from another header, such as `"x-request-id"`.
@@ -276,6 +288,10 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
             }
             let holder = cfg.cache.get(&marker).await.ok().flatten();
             return busy(holder.as_deref().unwrap_or(""), &request_sha256);
+        }
+        Err(e) if cfg.on_store_error == OnStoreError::Deny => {
+            tracing::error!(target: "rustango::idempotency", error = %e, cache_key, "idempotency: in-flight marker failed; refusing the request");
+            return ApiError::store_unavailable_response();
         }
         Err(e) => {
             // Fail open like the read and the write: a cache outage must not stop writes.
@@ -1082,6 +1098,30 @@ mod tests {
             .uri(path)
             .header("host", "shop.example")
             .header("idempotency-key", "k1")
+    }
+
+    /// A cache outage runs the handler by default and answers 503 under `Deny`.
+    #[tokio::test]
+    async fn a_cache_outage_follows_the_policy() {
+        let down: BoxedCache = StdArc::new(crate::cache::testing::Down);
+        let counter = StdArc::new(AtomicUsize::new(0));
+        let allow = counting_app(counter.clone(), IdempotencyLayer::new(down.clone()));
+        let r = allow
+            .oneshot(keyed("/a").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let deny = counting_app(
+            counter.clone(),
+            IdempotencyLayer::new(down).on_store_error(OnStoreError::Deny),
+        );
+        let r = deny
+            .oneshot(keyed("/a").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(r.headers()["retry-after"], "1");
+        assert_eq!(counter.load(Ordering::SeqCst), 1, "the denied request ran");
     }
 
     #[tokio::test]

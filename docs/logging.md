@@ -149,6 +149,7 @@ matches on. Framework events live under the `rustango::` root, so
 | `rustango::real_ip` | Forwarded headers sent without trusted proxies |
 | `rustango::request_timeout` | Per-request timeout |
 | `rustango::scheduler` | Cron / scheduled tasks |
+| `rustango::security_stores` | Security stores that count per process at boot, and a `[cache]` Redis that could not be reached |
 | `rustango::server` | Server boot and shutdown |
 | `rustango::session` | Session and secret key files: loaded, generated, permissions tightened |
 | `rustango::sessions` | Session store failures in `SessionLayer` |

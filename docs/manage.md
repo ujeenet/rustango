@@ -1650,13 +1650,18 @@ replicas, each pod keeps its own copy:
 - **Cache.** The default `[cache] backend = "memory"` is one map per process.
   Use Redis or the database cache ([caching](caching.md)), so counters, locks
   and single-use marks are shared.
-- **Rate limits.** `RateLimitLayer` counts per process, so the real limit is
-  the limit times the replica count. Use `CacheRateLimitLayer` on a shared cache.
-- **Login throttle and lockout.** The per-IP and global login limits and the
-  username lock count per process until you install shared ones with
-  `auth::login_throttle::configure_shared` and `auth::account_lockout::configure_shared`
-  ([security](security.md)).
+- **Rate limits, login throttle, lockout, HMAC nonces.** `RateLimitLayer`, the
+  per-IP and global login limits, the username lock and the HMAC nonce store
+  count in the app's shared cache: `[cache] backend = "redis"` (the `Cli` connects
+  it at `runserver`) or `cache::configure_shared(cache)` at boot. Without one they
+  count per process, so the real limit is the limit times the replica count, and
+  boot logs a warning naming each such store. A store given its own cache keeps it.
 - **Locks.** A `DistributedLock` on the in-memory cache locks one process only.
+- **Cache outages.** On a cache error these checks let the request through, logged.
+  `.on_store_error(OnStoreError::Deny)` on `RateLimitLayer`, `CacheRateLimitLayer`,
+  `LoginThrottle`, `HmacAuthLayer` or `IdempotencyLayer` refuses instead: `429`
+  from a limiter, `503` otherwise. Deny trades availability for protection: an
+  attacker who can break the cache then blocks those requests.
 - **JWT revocation.** Shared by default: `auth_routes` and the MCP router keep
   revoked tokens in the registry. An `InMemoryJtiStore` you install does not
   tell other replicas.

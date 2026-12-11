@@ -188,13 +188,15 @@ let layer = HmacAuthLayer::new(resolver)
     .nonce_store(Arc::new(InMemoryCache::new()));  // rejeter les rejeux
 ```
 
-En production, utilisez un magasin **partagé** (Redis) pour que la protection
-tienne à travers les réplicas — un cache en processus ne garde qu'une seule
-instance. Un `NullCache` ne stocke rien, donc la couche journalise un
-avertissement disant que la protection contre le rejeu est coupée. La
-vérification de rejeu échoue en mode ouvert sur une erreur de cache
-(disponibilité plutôt que le risque étroit dans la fenêtre) et journalise un
-avertissement pour cette requête.
+Sans `.nonce_store`, la couche utilise le cache partagé de l'app
+(`cache::configure_shared`, ou `[cache] backend = "redis"` avec la `Cli`) s'il y
+en a un. En production, utilisez un magasin **partagé** (Redis) pour que la
+protection tienne à travers les réplicas — un cache en processus ne garde
+qu'une seule instance, et le démarrage le signale. Un `NullCache` ne stocke
+rien, donc le démarrage avertit qu'il ne compte jamais. La vérification de rejeu
+échoue en mode ouvert sur une erreur de cache (disponibilité plutôt que le
+risque étroit dans la fenêtre) et journalise un avertissement pour cette
+requête ; `.on_store_error(OnStoreError::Deny)` répond `503` à la place.
 
 ---
 

@@ -49,8 +49,8 @@ use axum::middleware::Next;
 use axum::Router;
 
 use crate::cache::keyspace::{Area, KeySpace};
-use crate::cache::BoxedCache;
-use crate::middleware::rate_limit::{KeyBy, TenantBucket};
+use crate::cache::{BoxedCache, OnStoreError};
+use crate::middleware::rate_limit::{KeyBy, RateLimitLayer, TenantBucket};
 
 /// Where a request counts.
 enum Bucket {
@@ -59,6 +59,17 @@ enum Bucket {
     /// One tenant's [`KeyBy::Tenant`] bucket.
     #[cfg(feature = "tenancy")]
     Tenant(crate::core::tenant::TenantSlug),
+}
+
+impl Bucket {
+    /// The in-process limiter's key for the same bucket.
+    fn local_key(&self) -> String {
+        match self {
+            Self::Shared(key) => key.clone(),
+            #[cfg(feature = "tenancy")]
+            Self::Tenant(t) => t.namespace(),
+        }
+    }
 }
 
 /// Warn once per process that the limiter could not derive a
@@ -92,6 +103,7 @@ pub struct CacheRateLimitLayer {
     /// Prefix for cache keys. Distinguishes multiple limiters that share
     /// the same cache (e.g. `"login"` vs `"signup"`).
     key_prefix: Arc<String>,
+    on_store_error: OnStoreError,
 }
 
 impl CacheRateLimitLayer {
@@ -104,7 +116,16 @@ impl CacheRateLimitLayer {
             window,
             key_by: KeyBy::Ip,
             key_prefix: Arc::new("rl".to_owned()),
+            on_store_error: OnStoreError::Allow,
         }
+    }
+
+    /// What a cache error does: [`OnStoreError::Allow`] (the default) lets
+    /// the request through uncounted; [`OnStoreError::Deny`] answers `429`.
+    #[must_use]
+    pub fn on_store_error(mut self, policy: OnStoreError) -> Self {
+        self.on_store_error = policy;
+        self
     }
 
     #[must_use]
@@ -195,24 +216,43 @@ impl CacheRateLimitLayer {
     /// `(current_count, reset_at_unix_secs)`.
     ///
     /// # Errors
-    /// `Err(retry_after_secs)` when the limit is hit. A cache error
-    /// fails open instead: the request is allowed and `Ok((0, 0))`
-    /// returned, so a short cache outage does not block all traffic.
-    /// Call `cache.incr(...)` yourself if you need fail-closed.
+    /// `Err(retry_after_secs)` when the limit is hit. On a cache error,
+    /// [`Self::on_store_error`] decides: by default the request is
+    /// allowed and `Ok((0, 0))` returned, so a short cache outage does not
+    /// block all traffic; [`OnStoreError::Deny`] returns `Err(1)`.
     pub async fn take(&self, key: &str) -> Result<(u32, u64), u64> {
-        self.take_in(&Bucket::Shared(key.to_owned())).await
+        self.take_in(&Bucket::Shared(key.to_owned()), None).await
     }
 
-    async fn take_in(&self, bucket: &Bucket) -> Result<(u32, u64), u64> {
+    /// With `fallback`, an allowed cache error counts there instead of
+    /// passing uncounted.
+    async fn take_in(
+        &self,
+        bucket: &Bucket,
+        fallback: Option<&RateLimitLayer>,
+    ) -> Result<(u32, u64), u64> {
         match self.try_take_in(bucket).await {
             Ok(r) => r
                 .map(|(count, window_start)| (count, window_start + self.window_secs()))
                 .map_err(|(retry_after, _)| retry_after),
-            Err(e) => {
-                // Fail-open: cache outage shouldn't deny all traffic.
-                tracing::warn!(target: "rustango::rate_limit_cache", error = %e, "rate-limit cache incr failed; allowing request");
-                Ok((0, 0))
+            Err(e) if self.on_store_error == OnStoreError::Deny => {
+                tracing::error!(target: "rustango::rate_limit_cache", error = %e, "rate-limit cache incr failed; refusing request");
+                Err(1)
             }
+            Err(e) => match fallback {
+                Some(local) => {
+                    tracing::warn!(target: "rustango::rate_limit_cache", error = %e, "rate-limit cache incr failed; counting in process");
+                    local
+                        .take(&bucket.local_key())
+                        .await
+                        .map(|(left, _)| (self.capacity.saturating_sub(left), 0))
+                }
+                None => {
+                    // Fail-open: cache outage shouldn't deny all traffic.
+                    tracing::warn!(target: "rustango::rate_limit_cache", error = %e, "rate-limit cache incr failed; allowing request");
+                    Ok((0, 0))
+                }
+            },
         }
     }
 
@@ -311,6 +351,7 @@ pub trait CacheRateLimitRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> CacheRateLimitRouterExt for Router<S> {
     fn cache_rate_limit(self, layer: CacheRateLimitLayer) -> Self {
+        crate::cache::note_cache(crate::cache::SecurityStore::RateLimit, layer.cache.as_ref());
         let cfg = Arc::new(layer);
         self.layer(axum::middleware::from_fn(
             move |req: Request<Body>, next: Next| {
@@ -322,8 +363,18 @@ impl<S: Clone + Send + Sync + 'static> CacheRateLimitRouterExt for Router<S> {
 }
 
 async fn handle(cfg: Arc<CacheRateLimitLayer>, req: Request<Body>, next: Next) -> Response<Body> {
+    serve(&cfg, None, req, next).await
+}
+
+/// Count `req` in `cfg`, or in `fallback` on an allowed cache error.
+pub(crate) async fn serve(
+    cfg: &CacheRateLimitLayer,
+    fallback: Option<&RateLimitLayer>,
+    req: Request<Body>,
+    next: Next,
+) -> Response<Body> {
     let (req, bucket) = cfg.bucket(req).await;
-    match cfg.take_in(&bucket).await {
+    match cfg.take_in(&bucket, fallback).await {
         Ok((count, reset_at)) => {
             let mut response = next.run(req).await;
             let remaining = i64::from(cfg.capacity).saturating_sub(i64::from(count));
@@ -535,11 +586,24 @@ mod tests {
         );
     }
 
+    /// A cache error passes uncounted by default and answers 429 under `Deny`.
     #[tokio::test]
-    async fn fail_open_on_cache_error_is_documented_via_take_succeeding() {
-        // InMemoryCache never errors, so this only covers the success
-        // path; the fail-open branch has no test yet.
-        let l = layer(2, 60);
-        assert!(l.take("k").await.is_ok());
+    async fn a_cache_error_follows_the_policy() {
+        use tower::ServiceExt as _;
+        let down: BoxedCache = Arc::new(crate::cache::testing::Down);
+        let l = CacheRateLimitLayer::new(down, 1, Duration::from_secs(60)).key_by(KeyBy::Global);
+        assert_eq!(l.take("k").await, Ok((0, 0)));
+        assert_eq!(l.take("k").await, Ok((0, 0)));
+        let hit = |l: CacheRateLimitLayer| async move {
+            let app = Router::new()
+                .route("/", axum::routing::get(|| async { "ok" }))
+                .cache_rate_limit(l);
+            let req = Request::builder().uri("/").body(Body::empty()).unwrap();
+            app.oneshot(req).await.unwrap().status()
+        };
+        assert_eq!(hit(l.clone()).await, 200);
+        let deny = l.on_store_error(OnStoreError::Deny);
+        assert_eq!(deny.take("k").await, Err(1));
+        assert_eq!(hit(deny).await, 429);
     }
 }

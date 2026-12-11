@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- **Security stores use the shared cache.** With `[cache] backend = "redis"` (the `Cli` now connects it at `runserver`) or `cache::configure_shared(cache)`, the default account lockout, login limits, `RateLimitLayer` and HMAC nonce store count there. `RateLimitLayer` then counts in fixed windows of its refill period, and `HmacAuthLayer` without `.nonce_store` refuses replays. The per-process warning moved from the first login to boot.
+
 - **Soft-deleted rows are hidden by default.** On a `#[rustango(soft_delete)]` model every queryset and the `Model` shortcuts on one (`all`, `find`, `count`, `exists`, aggregates, bulk `update` / `delete`, `destroy`, `delete_where`, reverse relations, `where_has`) skip rows whose soft-delete column is set. For the old behaviour, add `.with_trashed()` (or `.without_global_scope("soft_delete")`); `Model::with_trashed(&pool)` returns every row. `fresh`, `refresh_from_db`, `save`, `delete`, `increment`, a forward `ForeignKey::get` and `select_related` still see soft-deleted rows. `active` / `with_trashed` / `only_trashed` no longer stack: the last call wins. A model that declared its own `deleted_at IS NULL` scope can drop it.
 
 - **A find-or-create refuses a soft-deleted match.** `get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms and `find_or_insert` return `ExecError::SoftDeleted` (a new variant) when no live row but a soft-deleted one matches, and write nothing. Restore the row, or pass `qs.with_trashed()` to get it back as found.

@@ -46,7 +46,7 @@ use axum::response::Response;
 use tokio::sync::Notify;
 
 use crate::auth::account_lockout::{Reservation, ReservedSlot};
-use crate::cache::BoxedCache;
+use crate::cache::{BoxedCache, OnStoreError};
 use crate::middleware::rate_limit::RateLimitLayer;
 use crate::middleware::rate_limit_cache::CacheRateLimitLayer;
 
@@ -263,15 +263,76 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
 
 struct Buckets {
     limits: LoginLimits,
+    /// Unset until first use for the default gate: then on the app's
+    /// shared cache, else in process.
+    store: std::sync::OnceLock<Store>,
+    /// [`OnStoreError::Deny`]: a cache error refuses instead of counting in process.
+    deny_on_store_error: std::sync::atomic::AtomicBool,
+    in_flight: InFlight,
+    /// A test's own lockout in place of the shared one.
+    #[cfg(test)]
+    lockout: Option<&'static crate::auth::account_lockout::Lockout>,
+}
+
+/// Where the limits count.
+struct Store {
     ip: Limit,
     /// Keyed by [`LoginScope::key`].
     global: Limit,
     /// Username and IP pairs that signed in; see [`KNOWN_CLIENT_TTL`].
     known: BoxedCache,
-    in_flight: InFlight,
-    /// A test's own lockout in place of the shared one.
-    #[cfg(test)]
-    lockout: Option<&'static crate::auth::account_lockout::Lockout>,
+}
+
+impl Store {
+    fn memory(limits: LoginLimits) -> Self {
+        Self {
+            ip: Limit::Memory(memory_ip(limits)),
+            global: Limit::Memory(memory_global(limits)),
+            known: Arc::new(
+                crate::cache::InMemoryCache::new().with_max_entries(KNOWN_CLIENT_MEMORY_CAP),
+            ),
+        }
+    }
+
+    fn on_cache(limits: LoginLimits, cache: BoxedCache) -> Self {
+        let ip = CacheRateLimitLayer::new(cache.clone(), limits.ip_limit.max(1), limits.ip_window);
+        let global = CacheRateLimitLayer::new(
+            cache.clone(),
+            limits.global_limit.max(1),
+            limits.global_window,
+        );
+        Self {
+            ip: Limit::Cache {
+                shared: ip.key_prefix("login-ip"),
+                fallback: memory_ip(limits),
+            },
+            global: Limit::Cache {
+                shared: global.key_prefix("login-global"),
+                fallback: memory_global(limits),
+            },
+            known: cache,
+        }
+    }
+}
+
+/// One limit and what a cache error does there.
+struct LimitIn<'a> {
+    limit: &'a Limit,
+    deny: bool,
+}
+
+impl LimitIn<'_> {
+    async fn take(&self, key: &str) -> Result<Spent, u64> {
+        self.limit.take(key, self.deny).await
+    }
+
+    async fn peek(&self, key: &str) -> Result<(), u64> {
+        self.limit.peek(key, self.deny).await
+    }
+
+    async fn give_back(&self, key: &str, spent: Spent) {
+        self.limit.give_back(key, spent).await;
+    }
 }
 
 /// How often a waiting attempt re-checks a limit held elsewhere.
@@ -343,6 +404,44 @@ enum Blocked {
 }
 
 impl Buckets {
+    fn new(limits: LoginLimits, store: std::sync::OnceLock<Store>) -> Self {
+        Self {
+            limits,
+            store,
+            deny_on_store_error: std::sync::atomic::AtomicBool::new(false),
+            in_flight: InFlight::default(),
+            #[cfg(test)]
+            lockout: None,
+        }
+    }
+
+    fn store(&self) -> &Store {
+        self.store
+            .get_or_init(|| match crate::cache::shared_store() {
+                Some(cache) => Store::on_cache(self.limits, cache),
+                None => Store::memory(self.limits),
+            })
+    }
+
+    fn deny(&self) -> bool {
+        self.deny_on_store_error
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn ip(&self) -> LimitIn<'_> {
+        LimitIn {
+            limit: &self.store().ip,
+            deny: self.deny(),
+        }
+    }
+
+    fn global(&self) -> LimitIn<'_> {
+        LimitIn {
+            limit: &self.store().global,
+            deny: self.deny(),
+        }
+    }
+
     fn lockout(&self) -> &'static crate::auth::account_lockout::Lockout {
         #[cfg(test)]
         if let Some(l) = self.lockout {
@@ -393,7 +492,7 @@ impl Buckets {
     /// `true` when the account `account_key` signed in from `ip` lately.
     async fn knows(&self, account_key: &str, ip: &str) -> bool {
         matches!(
-            self.known.get(&known_key(account_key, ip)).await,
+            self.store().known.get(&known_key(account_key, ip)).await,
             Ok(Some(_))
         )
     }
@@ -452,7 +551,8 @@ enum Spent {
 impl Limit {
     /// Spend one token. A refused take counts nothing, so attempts that
     /// wait and retry do not fill the window themselves.
-    async fn take(&self, key: &str) -> Result<Spent, u64> {
+    /// With `deny`, a cache error refuses as a full limit would.
+    async fn take(&self, key: &str, deny: bool) -> Result<Spent, u64> {
         match self {
             Self::Memory(l) => l.take(key).await.map(|_| Spent::Memory),
             Self::Cache { shared, fallback } => match shared.try_take(key).await {
@@ -460,6 +560,10 @@ impl Limit {
                 Ok(Err((secs, window))) => {
                     shared.give_back_at(key, window).await;
                     Err(secs)
+                }
+                Err(e) if deny => {
+                    tracing::error!(target: "rustango::rate_limit", error = %e, "login limit cache incr failed; refusing the attempt");
+                    Err(1)
                 }
                 Err(e) => {
                     tracing::warn!(target: "rustango::rate_limit", error = %e, "login limit cache incr failed");
@@ -469,11 +573,15 @@ impl Limit {
         }
     }
 
-    async fn peek(&self, key: &str) -> Result<(), u64> {
+    async fn peek(&self, key: &str, deny: bool) -> Result<(), u64> {
         match self {
             Self::Memory(l) => l.peek(key).await,
             Self::Cache { shared, fallback } => match shared.try_peek(key).await {
                 Ok(r) => r,
+                Err(e) if deny => {
+                    tracing::error!(target: "rustango::rate_limit", error = %e, "login limit cache read failed; refusing the attempt");
+                    Err(1)
+                }
                 Err(e) => {
                     tracing::warn!(target: "rustango::rate_limit", error = %e, "login limit cache read failed");
                     fallback.peek(key).await
@@ -507,69 +615,55 @@ impl LoginThrottle {
     /// Per-IP and global limits counted in this process.
     #[must_use]
     pub fn new(limits: LoginLimits) -> Self {
-        Self(Arc::new(Buckets {
+        Self(Arc::new(Buckets::new(
             limits,
-            ip: Limit::Memory(memory_ip(limits)),
-            global: Limit::Memory(memory_global(limits)),
-            known: Arc::new(
-                crate::cache::InMemoryCache::new().with_max_entries(KNOWN_CLIENT_MEMORY_CAP),
-            ),
-            in_flight: InFlight::default(),
-            #[cfg(test)]
-            lockout: None,
-        }))
+            std::sync::OnceLock::from(Store::memory(limits)),
+        )))
     }
 
     /// Per-IP and global limits counted in `cache`, so every replica on
     /// one Redis or database cache shares them (#1809). On a cache error
-    /// they count in process.
+    /// they count in process, unless [`Self::on_store_error`] says deny.
     ///
     /// Fixed windows: a burst across a window edge can reach 2× a limit.
     /// Keys are `login-ip:*` / `login-global:*`, so apps on one cache share
     /// them; give each app its own [`crate::cache::ScopedCache`].
     #[must_use]
     pub fn with_cache(limits: LoginLimits, cache: BoxedCache) -> Self {
-        let ip = CacheRateLimitLayer::new(cache.clone(), limits.ip_limit.max(1), limits.ip_window);
-        let global = CacheRateLimitLayer::new(
-            cache.clone(),
-            limits.global_limit.max(1),
-            limits.global_window,
-        );
-        Self(Arc::new(Buckets {
+        Self(Arc::new(Buckets::new(
             limits,
-            ip: Limit::Cache {
-                shared: ip.key_prefix("login-ip"),
-                fallback: memory_ip(limits),
-            },
-            global: Limit::Cache {
-                shared: global.key_prefix("login-global"),
-                fallback: memory_global(limits),
-            },
-            known: cache,
-            in_flight: InFlight::default(),
-            #[cfg(test)]
-            lockout: None,
-        }))
+            std::sync::OnceLock::from(Store::on_cache(limits, cache)),
+        )))
+    }
+
+    /// [`Self::with_cache`] on the app's shared cache when one is installed
+    /// by first use, else [`Self::new`].
+    pub(crate) fn on_shared_cache(limits: LoginLimits) -> Self {
+        Self(Arc::new(Buckets::new(limits, std::sync::OnceLock::new())))
+    }
+
+    /// What a cache error does: [`OnStoreError::Allow`] (the default) counts
+    /// the attempt in process; [`OnStoreError::Deny`] refuses it with `429`.
+    #[must_use]
+    pub fn on_store_error(self, policy: OnStoreError) -> Self {
+        self.0.deny_on_store_error.store(
+            policy == OnStoreError::Deny,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self
     }
 
     /// `true` when each replica counts its own per-IP and global limits.
     #[must_use]
     pub fn is_process_local(&self) -> bool {
-        self.0.ip.cache().is_none_or(|c| c.is_process_local())
+        self.weakness() == Some(crate::cache::Weakness::ProcessLocal)
     }
 
-    /// The warning for limits that never count or count per process.
-    fn store_warning(&self) -> Option<&'static str> {
-        if self.0.ip.cache().is_some_and(|c| c.stores_nothing()) {
-            return Some(NULL_STORE_WARNING);
-        }
-        self.is_process_local().then_some(PROCESS_LOCAL_WARNING)
-    }
-
-    fn warn_once_on_weak_store(&self) {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        if let Some(msg) = self.store_warning() {
-            WARNED.call_once(|| tracing::warn!(target: "rustango::rate_limit", "{msg}"));
+    /// Why the limits don't hold across replicas, if they don't.
+    pub(crate) fn weakness(&self) -> Option<crate::cache::Weakness> {
+        match self.0.store().ip.cache() {
+            Some(c) => crate::cache::Weakness::of(c.as_ref()),
+            None => Some(crate::cache::Weakness::ProcessLocal),
         }
     }
 
@@ -606,10 +700,10 @@ impl LoginThrottle {
             }
             add(
                 &mut batches,
-                &self.0.known,
+                &self.0.store().known,
                 format!("login-known:{accounts}"),
             );
-            if let Limit::Cache { shared, .. } = &self.0.global {
+            if let Limit::Cache { shared, .. } = &self.0.store().global {
                 add(
                     &mut batches,
                     shared.cache(),
@@ -668,7 +762,6 @@ impl LoginThrottle {
         username: &str,
         deadline: tokio::time::Instant,
     ) -> Result<LoginAttempt, LoginRefused> {
-        self.warn_once_on_weak_store();
         loop {
             match self.try_begin(scope, ip, username).await {
                 Ok(held) => return Ok(LoginAttempt(Some(held))),
@@ -705,7 +798,7 @@ impl LoginThrottle {
             held.reserve_lock(key).await?;
         }
         if let Some(ip) = held.ip_bucket.clone() {
-            match b.ip.take(&ip).await {
+            match b.ip().take(&ip).await {
                 Ok(spent) => {
                     held.spent.0 = spent;
                     held.gates.enter(ip_gate(&ip));
@@ -720,7 +813,7 @@ impl LoginThrottle {
                 }
             }
         }
-        match b.global.take(&held.scope_key).await {
+        match b.global().take(&held.scope_key).await {
             Ok(spent) => {
                 held.spent.1 = spent;
                 held.gates.enter(global_gate(&held.scope_key));
@@ -771,9 +864,9 @@ impl LoginThrottle {
             _ => Ok(()),
         };
         if let Some(ip) = ip.0.as_deref().map(|ip| scope.ip_bucket(ip)) {
-            spent(&ip_gate(&ip), b.ip.peek(&ip).await)?;
+            spent(&ip_gate(&ip), b.ip().peek(&ip).await)?;
         }
-        let global = b.global.peek(&scope_key).await;
+        let global = b.global().peek(&scope_key).await;
         if global.is_err() && b.is_known(scope, ip, username).await {
             return Ok(());
         }
@@ -829,11 +922,11 @@ impl LoginThrottle {
             if !b.is_known(scope, ip, username).await {
                 return None;
             }
-        } else if b.global.peek(&scope_key).await.is_err() {
+        } else if b.global().peek(&scope_key).await.is_err() {
             return None;
         }
         if let Some(bucket) = &ip_bucket {
-            b.ip.peek(bucket).await.ok()?;
+            b.ip().peek(bucket).await.ok()?;
         }
         let mut gates = Gates {
             buckets: Arc::clone(b),
@@ -846,11 +939,11 @@ impl LoginThrottle {
             gates.enter(key.clone());
             Counted::Account(key, slot)
         } else if let Some(bucket) = ip_bucket {
-            let spent = b.ip.take(&bucket).await.ok()?;
+            let spent = b.ip().take(&bucket).await.ok()?;
             gates.enter(ip_gate(&bucket));
             Counted::Ip(bucket, spent)
         } else {
-            let spent = b.global.take(&scope_key).await.ok()?;
+            let spent = b.global().take(&scope_key).await.ok()?;
             gates.enter(global_gate(&scope_key));
             Counted::Global(scope_key, spent)
         };
@@ -1064,8 +1157,8 @@ impl Counted {
     async fn refund(self, buckets: &Buckets) {
         match self {
             Self::Account(key, slot) => buckets.lockout().release(&key, slot).await,
-            Self::Ip(key, spent) => buckets.ip.give_back(&key, spent).await,
-            Self::Global(key, spent) => buckets.global.give_back(&key, spent).await,
+            Self::Ip(key, spent) => buckets.ip().give_back(&key, spent).await,
+            Self::Global(key, spent) => buckets.global().give_back(&key, spent).await,
         }
     }
 }
@@ -1152,12 +1245,12 @@ impl PerRequestAttempt {
                     Counted::Account(key, lock) => {
                         b.lockout().reserved_failed(&key, lock).await;
                         if let Some(ip) = self.ip.0.as_deref() {
-                            let _ = b.ip.take(&self.scope.ip_bucket(ip)).await;
+                            let _ = b.ip().take(&self.scope.ip_bucket(ip)).await;
                         }
-                        let _ = b.global.take(&scope_key).await;
+                        let _ = b.global().take(&scope_key).await;
                     }
                     Counted::Ip(..) => {
-                        let _ = b.global.take(&scope_key).await;
+                        let _ = b.global().take(&scope_key).await;
                     }
                     Counted::Global(..) => {}
                 }
@@ -1202,7 +1295,6 @@ impl Held {
     /// Count the attempt against the account before the password check.
     async fn reserve_lock(&mut self, key: String) -> Result<(), Blocked> {
         let lockout = self.buckets.lockout();
-        crate::auth::account_lockout::warn_once_on_weak_store(lockout);
         match lockout.reserve(&key).await {
             Reservation::Counted(slot) => {
                 self.gates.enter(key.clone());
@@ -1227,7 +1319,7 @@ impl Held {
         for (key, slot) in std::mem::take(&mut self.locks) {
             if let (Some(ip), false) = (&self.ip, key.contains(KNOWN_LOCK_SEP)) {
                 // Written once per pair: an existing marker is left alone.
-                let (cache, known) = (&self.buckets.known, known_key(&key, ip));
+                let (cache, known) = (&self.buckets.store().known, known_key(&key, ip));
                 if !matches!(cache.get(&known).await, Ok(Some(_))) {
                     let _ = cache.set(&known, "1", Some(KNOWN_CLIENT_TTL)).await;
                 }
@@ -1253,10 +1345,10 @@ impl Held {
     async fn give_back(&self) {
         let (ip_spent, global_spent) = self.spent;
         if let Some(ip) = &self.ip_bucket {
-            self.buckets.ip.give_back(ip, ip_spent).await;
+            self.buckets.ip().give_back(ip, ip_spent).await;
         }
         self.buckets
-            .global
+            .global()
             .give_back(&self.scope_key, global_spent)
             .await;
     }
@@ -1296,32 +1388,24 @@ fn account_key(scope_key: &str, username: &str) -> String {
 
 /// `check --deploy` can't run the app's startup code, so it only advises.
 pub(crate) const PROCESS_LOCAL_NOTE: &str =
-    "login per-IP and global limits: unless your app installs \
+    "login per-IP and global limits: unless your app sets `[cache] backend = \"redis\"`, calls \
+     `cache::configure_shared(cache)` or installs \
      `login_throttle::configure_shared(LoginThrottle::with_cache(limits, cache))` with a Redis or \
      database cache, each replica counts its own, so N replicas allow N times each limit";
-
-/// Logged once, at the first login, when the limits count per process.
-const PROCESS_LOCAL_WARNING: &str =
-    "login per-IP and global limits are counted in process memory, so each replica allows its own \
-     attempts; install `login_throttle::configure_shared(LoginThrottle::with_cache(limits, cache))` \
-     with a Redis or database cache";
-
-/// Logged once when the limits sit on a cache that drops writes.
-const NULL_STORE_WARNING: &str =
-    "login per-IP and global limits use a cache that stores nothing (`NullCache`), so they never \
-     count; use a Redis, database or in-memory cache";
 
 static SHARED: crate::boot_slot::BootSlot<LoginThrottle> = crate::boot_slot::BootSlot::new();
 
 /// The gate every built-in login uses, with [`LoginLimits::default`]
-/// unless [`configure_shared`] or `[auth] login_*` settings set it.
+/// unless [`configure_shared`] or `[auth] login_*` settings set it. It
+/// counts in the app's shared cache ([`crate::cache::configure_shared`]),
+/// else in process memory; boot warns then.
 #[must_use]
 pub fn shared() -> &'static LoginThrottle {
     #[cfg(test)]
     if let Ok(gate) = TEST_GATE.try_with(|g| *g) {
         return gate;
     }
-    SHARED.get(|| LoginThrottle::new(LoginLimits::default()))
+    SHARED.get(|| LoginThrottle::on_shared_cache(LoginLimits::default()))
 }
 
 #[cfg(test)]
@@ -2274,6 +2358,48 @@ mod tests {
     }
 
     #[cfg(feature = "tenancy")]
+    /// `Deny`: a cache outage refuses with 429 instead of counting in process.
+    #[tokio::test]
+    async fn a_cache_outage_refuses_under_deny() {
+        let s = tenant("t-down-deny");
+        let allow = down(5, 5);
+        assert!(allow.begin(&s, &ip("10.9.9.1"), "a").await.is_ok());
+        let deny = down(5, 5).on_store_error(OnStoreError::Deny);
+        let r = deny.begin(&s, &ip("10.9.9.2"), "b").await;
+        assert!(matches!(r.err(), Some(LoginRefused::Throttled { .. })));
+        assert!(deny.check(&s, &ip("10.9.9.2"), "b").await.is_err());
+    }
+
+    #[cfg(feature = "tenancy")]
+    /// The default gate counts in the app's shared cache, so replicas share it.
+    #[tokio::test]
+    async fn the_default_gate_counts_in_the_shared_cache() {
+        let cache: BoxedCache = Arc::new(crate::cache::testing::SharedMemory::default());
+        let limits = LoginLimits {
+            ip_limit: 1,
+            ..LoginLimits::default()
+        };
+        crate::cache::with_test_shared(Some(cache), async {
+            let a = LoginThrottle::on_shared_cache(limits);
+            let b = LoginThrottle::on_shared_cache(limits);
+            assert!(!a.is_process_local());
+            let s = tenant("t-auto");
+            a.begin(&s, &ip("10.9.10.1"), "u")
+                .await
+                .unwrap()
+                .failed()
+                .await;
+            let r = b.begin(&s, &ip("10.9.10.1"), "v").await;
+            assert!(r.is_err(), "per-IP not shared");
+        })
+        .await;
+        crate::cache::with_test_shared(None, async {
+            assert!(LoginThrottle::on_shared_cache(limits).is_process_local());
+        })
+        .await;
+    }
+
+    #[cfg(feature = "tenancy")]
     /// Successes during an outage refund the in-process fallback buckets.
     #[tokio::test]
     async fn a_cache_outage_refunds_the_fallback() {
@@ -2287,15 +2413,16 @@ mod tests {
 
     #[test]
     fn weak_stores_are_reported() {
+        use crate::cache::Weakness;
         let limits = LoginLimits::default();
         let memory = LoginThrottle::new(limits);
         assert!(memory.is_process_local());
-        assert_eq!(memory.store_warning(), Some(PROCESS_LOCAL_WARNING));
+        assert_eq!(memory.weakness(), Some(Weakness::ProcessLocal));
         let null: BoxedCache = Arc::new(crate::cache::NullCache);
         let null = LoginThrottle::with_cache(limits, null);
-        assert_eq!(null.store_warning(), Some(NULL_STORE_WARNING));
+        assert_eq!(null.weakness(), Some(Weakness::StoresNothing));
         assert!(LoginThrottle::with_cache(limits, Arc::new(Down))
-            .store_warning()
+            .weakness()
             .is_none());
     }
 
@@ -2454,7 +2581,7 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_millis(30), a.settle(true)).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         let bucket = s.ip_bucket("10.9.70.6");
-        assert!(t.0.ip.peek(&bucket).await.is_ok(), "the slot leaked");
+        assert!(t.0.ip().peek(&bucket).await.is_ok(), "the slot leaked");
     }
 
     #[cfg(feature = "tenancy")]
@@ -2489,7 +2616,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let bucket = s.ip_bucket(&addr);
             assert!(
-                t.0.ip.peek(&bucket).await.is_ok(),
+                t.0.ip().peek(&bucket).await.is_ok(),
                 "the slot leaked (prompted: {prompt})"
             );
         }
@@ -2788,7 +2915,10 @@ mod tests {
         let a = t.begin_per_request(&s, &client, "fay").await.unwrap();
         assert!(matches!(a.held, PerRequestHeld::Reserved(_)));
         let bucket = s.ip_bucket("10.9.70.7");
-        assert!(t.0.ip.peek(&bucket).await.is_err(), "no per-IP slot taken");
+        assert!(
+            t.0.ip().peek(&bucket).await.is_err(),
+            "no per-IP slot taken"
+        );
         a.settle(true).await;
     }
 

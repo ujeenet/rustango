@@ -254,6 +254,9 @@ pub(crate) async fn bind_announced(
             tracing::info!(target: "rustango::server", addr = %bound, "listening on http://{bound}");
         }
     }
+    // Every serve path binds here, after the app and its shared cache are set up.
+    #[cfg(feature = "cache")]
+    crate::cache::warn_weak_stores();
     Ok(listener)
 }
 
