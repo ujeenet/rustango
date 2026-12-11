@@ -929,6 +929,50 @@ async fn a_default_queue_reclaims_a_stale_row(pool: &Pool) {
     q.shutdown().await;
 }
 
+/// A queue with a short heartbeat sweeps only its own rows: a row another
+/// queue on the table holds stays locked, named or unnamed.
+async fn a_sweep_leaves_another_queues_rows_alone(pool: &Pool) {
+    let lock = format!(
+        "UPDATE rustango_jobs SET locked_at = {}, locked_by = 'other:w0'",
+        pool.dialect().placeholder(1)
+    );
+    for (sweeper, holder) in [(None, Some("b")), (Some("a"), None)] {
+        rustango::sql::raw_execute_pool("DELETE FROM rustango_jobs", Vec::new(), pool)
+            .await
+            .expect("clear");
+        let mut other = queue(pool, 1, Duration::from_secs(60)).await;
+        if let Some(name) = holder {
+            other = other.queue_name(name);
+        }
+        other
+            .dispatch(&Tick {
+                token: token(pool, "other_queue"),
+            })
+            .await
+            .unwrap();
+        rustango::sql::raw_execute_pool(&lock, vec![SqlValue::DateTime(chrono::Utc::now())], pool)
+            .await
+            .expect("lock as the other queue");
+        let mut q = queue(pool, 1, Duration::from_millis(10))
+            .await
+            .reclaim_stuck_after(Duration::from_millis(50));
+        if let Some(name) = sweeper {
+            q = q.queue_name(name);
+        }
+        q.start().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        q.shutdown().await;
+        let locked: Vec<(i64,)> = rustango::sql::raw_query_pool(
+            "SELECT COUNT(locked_by) FROM rustango_jobs",
+            Vec::new(),
+            pool,
+        )
+        .await
+        .expect("count");
+        assert_eq!(locked[0].0, 1, "{sweeper:?} reclaimed a row of {holder:?}");
+    }
+}
+
 /// A threshold of five heartbeats leaves a live long job alone.
 async fn the_sweep_does_not_reclaim_a_live_job(pool: &Pool) {
     let slow = token(pool, "sweep_live");
@@ -1805,6 +1849,7 @@ tri_dialect_test! {
         a_dead_job_is_kept_whatever_its_callback_does,
         a_dead_job_that_cannot_be_kept_stays_queued,
         a_default_queue_reclaims_a_stale_row,
+        a_sweep_leaves_another_queues_rows_alone,
     ],
 }
 

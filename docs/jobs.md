@@ -626,8 +626,10 @@ let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(
 ```
 
 Jobs run at least once: a reclaimed job runs again, so key the job's own
-writes on `(ctx.id(), ctx.attempt())`. Queues sharing one table each sweep the
-whole table, so give them the same `heartbeat_interval`.
+writes on `(ctx.id(), ctx.attempt())`. A queue sweeps only its own rows (its
+`queue_name`, or unnamed rows for an unnamed queue), so queues sharing a table
+with different heartbeats do not free each other's jobs. `reclaim_stuck_jobs`
+sweeps every queue's rows.
 
 A running job refreshes its lock every `heartbeat_interval` (10 s by default), so
 keep the threshold well above it. Lock times come from the database's clock, so

@@ -67,7 +67,7 @@
 //!
 //! ## Lock recovery
 //!
-//! A running queue unlocks rows locked longer than five minutes, so jobs
+//! A running queue unlocks its own rows locked longer than five minutes, so jobs
 //! from a crashed worker run again; tune it with
 //! [`PgJobQueue::reclaim_stuck_after`] or turn it off with
 //! [`PgJobQueue::no_reclaim`] and call [`PgJobQueue::reclaim_stuck_jobs`]
@@ -163,14 +163,14 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
         Some(ty) => {
             tracing::warn!(
                 target: "rustango::jobs::pg", "rustango_jobs.context is `{ty}`, not `{want}`; jobs run as `system`. \
-                 Fix the column type, then restart (#1229)."
+                 Fix the column type, then restart."
             );
             false
         }
         None => {
             tracing::warn!(
                 target: "rustango::jobs::pg", "rustango_jobs has no `context` column; jobs run as `system`. \
-                 Call PgJobQueue::ensure_table, then restart (#1229)."
+                 Call PgJobQueue::ensure_table, then restart."
             );
             false
         }
@@ -474,7 +474,8 @@ impl PgJobQueue {
         self
     }
 
-    /// While running, unlock rows locked longer than `older_than`: at
+    /// While running, unlock this queue's rows (its `queue_name`, or unnamed
+    /// rows for an unnamed queue) locked longer than `older_than`: at
     /// `start`, then every `min(older_than, 60s)`. Default: 5 minutes.
     ///
     /// A worker killed mid-job never reaches `shutdown`, so this is what
@@ -635,7 +636,8 @@ impl PgJobQueue {
 
     /// Clear `locked_at` on any row locked at least `older_than` ago, by the
     /// database's clock, so jobs left reserved by a crashed worker run
-    /// again. Call it on a schedule, for example once a minute.
+    /// again. Call it on a schedule, for example once a minute. Every
+    /// queue's rows: a started queue's own sweep frees only its own.
     ///
     /// Keep `older_than` above three of the workers' heartbeats, or a live
     /// job may run twice. It is not raised here, as this call does not know
@@ -649,44 +651,7 @@ impl PgJobQueue {
         pool: &Pool,
         older_than: Duration,
     ) -> Result<u64, crate::sql::ExecError> {
-        use crate::core::SqlValue;
-        let d = pool.dialect();
-        // Workers stamp `locked_at` with the database's clock, so the
-        // cutoff is taken from it too, then bound: no backend needs its
-        // own `NOW() - INTERVAL` SQL.
-        let now = format!("SELECT {} AS now", d.utc_now_sql());
-        let now: Vec<(DateTime<Utc>,)> = crate::sql::raw_query_pool(&now, vec![], pool).await?;
-        let (now,) = now.into_iter().next().ok_or(sqlx::Error::RowNotFound)?;
-        // Older than any time stored: nothing to reclaim.
-        let Some(cutoff) = chrono::Duration::from_std(older_than)
-            .ok()
-            .and_then(|age| now.checked_sub_signed(age))
-        else {
-            return Ok(0);
-        };
-        // `<=`: SQLite's clock has whole ms, so ZERO still frees a lock
-        // taken in this tick.
-        let stale = format!(
-            "SELECT id FROM rustango_jobs WHERE locked_at IS NOT NULL AND locked_at <= {}",
-            d.placeholder(1)
-        );
-        let ids: Vec<(i64,)> =
-            crate::sql::raw_query_pool(&stale, vec![SqlValue::DateTime(cutoff)], pool).await?;
-        // One row at a time by key: a range UPDATE locks the `locked_at`
-        // index before the row, the heartbeat the row first, and MySQL
-        // deadlocks the two (1213). The cutoff is checked again per row.
-        let sql = format!(
-            "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL \
-              WHERE id = {} AND locked_at IS NOT NULL AND locked_at <= {}",
-            d.placeholder(1),
-            d.placeholder(2),
-        );
-        let mut reclaimed = 0;
-        for (id,) in ids {
-            let binds = vec![SqlValue::I64(id), SqlValue::DateTime(cutoff)];
-            reclaimed += crate::sql::raw_execute_pool(&sql, binds, pool).await?;
-        }
-        Ok(reclaimed)
+        reclaim_in(pool, older_than, QueueFilter::All).await
     }
 
     /// Delete dead jobs that moved to `rustango_jobs_failed` at least
@@ -885,7 +850,14 @@ impl JobQueue for PgJobQueue {
         if let Some(older_than) = self.reclaim_after {
             let older_than = older_than.max(self.heartbeat_interval * 3);
             let every = older_than.min(Duration::from_secs(60));
-            let sweep = sweep_loop(self.pool.clone(), older_than, every, stop.clone());
+            let sweep = sweep_loop(
+                self.pool.clone(),
+                older_than,
+                every,
+                stop.clone(),
+                self.shape.clone(),
+                self.queue_name.clone(),
+            );
             *self.sweeper.lock().await = Some(tokio::spawn(sweep));
         }
         *slot = Some(run);
@@ -982,10 +954,78 @@ async fn worker_loop(
     }
 }
 
-/// [`PgJobQueue::reclaim_stuck_after`]'s sweep, until the run stops.
-async fn sweep_loop(pool: Pool, older_than: Duration, every: Duration, mut stop: StopSignal) {
+/// [`PgJobQueue::reclaim_stuck_jobs`] over the rows `queue` claims. A row's
+/// `queue_name` never changes, so the per-row update needs no filter.
+async fn reclaim_in(
+    pool: &Pool,
+    older_than: Duration,
+    queue: QueueFilter<'_>,
+) -> Result<u64, crate::sql::ExecError> {
+    use crate::core::SqlValue;
+    let d = pool.dialect();
+    // Workers stamp `locked_at` with the database's clock, so the
+    // cutoff is taken from it too, then bound: no backend needs its
+    // own `NOW() - INTERVAL` SQL.
+    let now = format!("SELECT {} AS now", d.utc_now_sql());
+    let now: Vec<(DateTime<Utc>,)> = crate::sql::raw_query_pool(&now, vec![], pool).await?;
+    let (now,) = now.into_iter().next().ok_or(sqlx::Error::RowNotFound)?;
+    // Older than any time stored: nothing to reclaim.
+    let Some(cutoff) = chrono::Duration::from_std(older_than)
+        .ok()
+        .and_then(|age| now.checked_sub_signed(age))
+    else {
+        return Ok(0);
+    };
+    // `<=`: SQLite's clock has whole ms, so ZERO still frees a lock
+    // taken in this tick.
+    let stale = format!(
+        "SELECT id FROM rustango_jobs WHERE locked_at IS NOT NULL AND locked_at <= {}{}",
+        d.placeholder(1),
+        queue.and(&d.placeholder(2)),
+    );
+    let mut binds = vec![SqlValue::DateTime(cutoff)];
+    if let Some(name) = queue.name() {
+        binds.push(SqlValue::String(name.to_owned()));
+    }
+    let ids: Vec<(i64,)> = crate::sql::raw_query_pool(&stale, binds, pool).await?;
+    // One row at a time by key: a range UPDATE locks the `locked_at`
+    // index before the row, the heartbeat the row first, and MySQL
+    // deadlocks the two (1213). The cutoff is checked again per row.
+    let sql = format!(
+        "UPDATE rustango_jobs SET locked_at = NULL, locked_by = NULL \
+          WHERE id = {} AND locked_at IS NOT NULL AND locked_at <= {}",
+        d.placeholder(1),
+        d.placeholder(2),
+    );
+    let mut reclaimed = 0;
+    for (id,) in ids {
+        let binds = vec![SqlValue::I64(id), SqlValue::DateTime(cutoff)];
+        reclaimed += crate::sql::raw_execute_pool(&sql, binds, pool).await?;
+    }
+    Ok(reclaimed)
+}
+
+/// [`PgJobQueue::reclaim_stuck_after`]'s sweep of this queue's own rows, so
+/// it never frees a live job of a queue with a longer heartbeat.
+async fn sweep_loop(
+    pool: Pool,
+    older_than: Duration,
+    every: Duration,
+    mut stop: StopSignal,
+    shape: TableShape,
+    queue_name: Option<Arc<str>>,
+) {
     while !stop.is_set() {
-        match PgJobQueue::reclaim_stuck_jobs(&pool, older_than).await {
+        let swept = match shape.get(&pool).await.and_then(|columns| {
+            QueueFilter::of(queue_name.as_deref(), columns)
+                .map_err(|e| JobError::Queue(e.to_owned()))
+        }) {
+            Ok(queue) => reclaim_in(&pool, older_than, queue)
+                .await
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        match swept {
             Ok(0) => {}
             Ok(n) => {
                 tracing::warn!(target: "rustango::jobs::pg", reclaimed = n, "unlocked jobs a dead worker left locked")
@@ -1219,7 +1259,7 @@ async fn run_one(
     };
     // `attempt` already counts this run. Past the cap means earlier runs
     // died with their worker; running it again could crash the next one.
-    // Rows queued before #2333 may still hold 0.
+    // Rows queued by an older release may still hold 0.
     let runs = u32::try_from(job.attempt).unwrap_or(0);
     let max_attempts = u32::try_from(job.max_attempts).unwrap_or(0);
     if super::attempts_spent(runs.saturating_sub(1), max_attempts) {
@@ -1228,7 +1268,7 @@ async fn run_one(
         return;
     }
 
-    // The enqueuer's context, as `InMemoryJobQueue` does (#1229).
+    // The enqueuer's context, as `InMemoryJobQueue` does.
     // `attempt` already counts this run; the row outlives its retries.
     let (loss, lease) = LeaseLoss::new();
     let ctx =
@@ -1271,7 +1311,7 @@ where
     F: std::future::Future,
 {
     // Its own task: a handler that blocks its thread cannot starve the
-    // lease, and a heartbeat waiting on a connection never stops `run` (#1961).
+    // lease, and a heartbeat waiting on a connection never stops `run`.
     let (pool, worker_id, every) = (pool.clone(), worker.id.clone(), worker.heartbeat);
     let (started, ready) = tokio::sync::oneshot::channel();
     let lease = AbortOnDrop(tokio::spawn(async move {
@@ -1679,7 +1719,7 @@ mod tests {
         assert_eq!(r.expect("registered").name, "demo:job");
     }
 
-    /// #1961: a job holding the only connection must not stall its heartbeat.
+    /// A job holding the only connection must not stall its heartbeat.
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn heartbeat_waits_beside_a_job_holding_the_connection() {

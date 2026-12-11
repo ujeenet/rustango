@@ -49,7 +49,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
-- `PgJobQueue` reclaims stuck rows by default: a started queue unlocks rows locked longer than 5 minutes (at least three heartbeats), so a killed worker's jobs run again. `.no_reclaim()` turns it off.
+- `PgJobQueue` reclaims stuck rows by default: a started queue unlocks its own rows (its `queue_name`, or unnamed rows) locked longer than 5 minutes (at least three heartbeats), so a killed worker's jobs run again. `.no_reclaim()` turns it off.
 - `auth::permissions::assign_role_tx` and `remove_role_tx` return `TenancyError` instead of `ExecError`, like the other permission functions.
 - `SsoProvider` and `SsoSharedOverride` are `#[non_exhaustive]`: build them with `SsoProvider::new(slug, kind, client_id, client_secret)` and `SsoSharedOverride::new(shared_slug)`.
 - A `#[rustango(soft_delete)]` model hides soft-deleted rows from every queryset by default (an implicit `"soft_delete"` global scope); `.with_trashed()` lifts it. Lookups from a held row still see them.

@@ -155,7 +155,7 @@ untouched.
 
 ## Unreleased
 
-- **The database job queue reclaims stuck rows by default.** A started `PgJobQueue` unlocks rows locked longer than 5 minutes, so a killed worker's job runs again: jobs run at least once, so key a job's own writes on `(ctx.id(), ctx.attempt())`. Keep the old behaviour with `.no_reclaim()`; queues sharing a table should use one `heartbeat_interval`.
+- **The database job queue reclaims stuck rows by default.** A started `PgJobQueue` unlocks rows locked longer than 5 minutes, so a killed worker's job runs again: jobs run at least once, so key a job's own writes on `(ctx.id(), ctx.attempt())`. Each queue frees only its own rows. Keep the old behaviour with `.no_reclaim()`.
 - **Dead jobs are kept in `rustango_jobs_failed`.** Run `PgJobQueue::ensure_table` (with DDL rights) after upgrading to create it; until then a dead job stays locked in `rustango_jobs` and its callback does not run. Delete old rows with `PgJobQueue::purge_failed_jobs`.
 - **A job dispatch fails when the queue cannot read its table's columns** (or the table is missing), instead of queueing the job without its context.
 - **`assign_role_tx` and `remove_role_tx` return `TenancyError`.** They returned `ExecError`; now they match every other permission function. A caller that matched `ExecError` reads it from `TenancyError::Exec`.
