@@ -363,8 +363,13 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
     /// Build the tenant-aware `axum::Router`. Catches every request
     /// via a fallback handler — mount it under whatever prefix you
     /// want via `Router::nest`.
+    ///
+    /// # Panics
+    /// On the prod tier, when the resolver is an open
+    /// [`HeaderResolver`](crate::tenancy::HeaderResolver) (no allow list).
     #[must_use]
     pub fn build(self) -> Router {
+        super::resolver::assert_boot_safe(&*self.resolver, "TenantAdminBuilder::build");
         let pools = self.pools;
         let registry_url = Arc::new(self.registry_url);
         let resolver = self.resolver;
@@ -2443,6 +2448,29 @@ mod resolver_error_tests {
         let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
         let resolver = crate::tenancy::HeaderResolver::default();
         let _ = TenantAdminBuilder::new(pools, "", resolver).without_auth(" ");
+    }
+
+    /// On prod, an open header resolver builds no tenant admin and joins no
+    /// chain; with an allow list it does.
+    #[tokio::test]
+    async fn an_open_header_resolver_does_not_build_on_prod() {
+        use crate::tenancy::{ChainResolver, HeaderResolver};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_ENV", "prod");
+        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
+        let admin = |r: HeaderResolver| {
+            let b = TenantAdminBuilder::new(pools.clone(), "", r).without_auth("test");
+            catch_unwind(AssertUnwindSafe(|| b.build())).is_ok()
+        };
+        let open = admin(HeaderResolver::default());
+        let listed = admin(HeaderResolver::default().allow_only(["acme"]));
+        let chain = catch_unwind(|| ChainResolver::new().push(HeaderResolver::default())).is_ok();
+        env.remove("RUSTANGO_ENV");
+        assert!(!open, "an open header resolver built a tenant admin on prod");
+        assert!(listed);
+        assert!(!chain, "an open header resolver joined a chain on prod");
     }
 }
 

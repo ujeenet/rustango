@@ -166,6 +166,7 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
         .page_size(100)
         .filter_backend(OwnedBy::column("member_id"))
         .tenant_router("/notes")
+        .route("/ping", axum::routing::get(|| async { "pong" }))
         .layer(axum::middleware::from_fn_with_state(
             auth.clone(),
             require_bearer,
@@ -372,6 +373,24 @@ async fn a_token_from_another_tenant_is_refused() {
         .await
         .expect("response");
     assert_unauthorized(resp, "invalid or expired token").await;
+}
+
+/// An outer layer bound to another tenant is refused, as `require_auth` does.
+#[tokio::test]
+async fn an_outer_binding_to_another_tenant_is_refused() {
+    let (acme, ..) = app("acme", "outer_binding").await;
+    let token = login(&acme, "alice").await;
+    let resp = acme
+        .clone()
+        .oneshot(req(Method::GET, "/ping", Some(&token)))
+        .await
+        .expect("response");
+    assert_eq!(resp.status(), StatusCode::OK, "own tenant");
+    let mut r = req(Method::GET, "/ping", Some(&token));
+    r.extensions_mut()
+        .insert(rustango::core::tenant::TenantSlug::new(99, "globex"));
+    let resp = acme.oneshot(r).await.expect("response");
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
 /// The `ApiError` 401 `require_bearer` sends (#1684).

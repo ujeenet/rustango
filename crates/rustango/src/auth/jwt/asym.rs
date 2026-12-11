@@ -238,6 +238,11 @@ mod remote {
     /// without one) and refetched at most once a minute when a token names
     /// a `kid` it lacks. Private hosts are refused unless listed in
     /// `RUSTANGO_OUTBOUND_ALLOW`.
+    ///
+    /// The [`Validation`] must name an audience: the provider signs tokens
+    /// for all its apps. Set the issuer too. On a tenant route, also check
+    /// the token's tenant claim against the routed `TenantSlug` before you
+    /// trust it.
     #[derive(Debug, Clone)]
     pub struct Jwks {
         url: String,
@@ -274,7 +279,8 @@ mod remote {
         /// `validation` checks.
         ///
         /// # Errors
-        /// See [`JwtError`]; [`JwtError::UnknownKey`] when no key matches,
+        /// See [`JwtError`]; [`JwtError::AudienceRequired`] when `validation`
+        /// names no audience, [`JwtError::UnknownKey`] when no key matches,
         /// [`JwtError::Key`] when the set cannot be fetched.
         pub async fn decode(
             &self,
@@ -295,12 +301,19 @@ mod remote {
             now: u64,
             validation: &Validation,
         ) -> Result<Claims, JwtError> {
+            if !validation.has_audience() {
+                return Err(JwtError::AudienceRequired);
+            }
             let jws = jwks::split(token)?;
             // Before any fetch: a refused algorithm costs no request.
             pinned(jws.alg, &self.algorithms)?;
-            let set = jwks::key_set(&self.url, self.egress.clone(), jws.kid.as_deref(), || {
-                fetch(&self.url, &self.egress)
-            })
+            let set = jwks::key_set(
+                &self.url,
+                self.egress.clone(),
+                false,
+                jws.kid.as_deref(),
+                || fetch(&self.url, &self.egress),
+            )
             .await?;
             jwks::check_signature(&set, &jws)?;
             check_claims(Claims::from_map(jws.claims), now, validation)
@@ -533,7 +546,8 @@ mod tests {
                 );
                 #[cfg(feature = "jwt-jwks")]
                 assert!(refused_for_alg(
-                    jwks.decode_at(&token, NOW, &Validation::new()).await
+                    jwks.decode_at(&token, NOW, &Validation::new().audience("api"))
+                        .await
                 ));
             }
         }
@@ -573,7 +587,8 @@ mod tests {
             )));
             #[cfg(feature = "jwt-jwks")]
             assert!(refused_for_alg(
-                jwks.decode_at(&token, NOW, &Validation::new()).await
+                jwks.decode_at(&token, NOW, &Validation::new().audience("api"))
+                    .await
             ));
         }
     }
@@ -651,8 +666,12 @@ mod tests {
             assert!(jwks.decode_at(&by_old, NOW, &check).await.is_ok());
             assert_eq!(hits.load(Ordering::SeqCst), 1, "cached");
             assert!(matches!(
-                jwks.decode_at(&by_old, NOW, &Validation::new().issuer("https://evil.test"))
-                    .await,
+                jwks.decode_at(
+                    &by_old,
+                    NOW,
+                    &Validation::new().issuer("https://evil.test").audience("api")
+                )
+                .await,
                 Err(JwtError::InvalidIssuer)
             ));
             let by_new = encode_with_key(&claims(), &new).unwrap();
@@ -687,13 +706,56 @@ mod tests {
                 encode_with_key(&claims(), &r).unwrap(),
                 encode_with_key(&claims(), &e).unwrap(),
             );
-            let v = Validation::new();
+            let v = Validation::new().audience("api");
             let both = local(&url);
             assert!(both.decode_at(&by_r, NOW, &v).await.is_ok());
             assert!(both.decode_at(&by_e, NOW, &v).await.is_ok());
             let rs_only = local(&url).algorithms([Algorithm::Rs256]);
             assert!(rs_only.decode_at(&by_r, NOW, &v).await.is_ok());
             assert!(refused_for_alg(rs_only.decode_at(&by_e, NOW, &v).await));
+        }
+
+        /// A `Validation` with no audience is refused before any fetch: the
+        /// provider signs tokens for every app it serves.
+        #[tokio::test]
+        async fn jwks_refuses_a_validation_without_an_audience() {
+            use std::sync::atomic::Ordering;
+            let key = rsa().kid("k");
+            let doc = json!({"keys": [jwk(&key, "k")]});
+            let (url, hits) = server(doc.clone(), doc).await;
+            let token = encode_with_key(&claims(), &key).unwrap();
+            for v in [Validation::new(), Validation::new().issuer("https://idp.test")] {
+                assert!(matches!(
+                    local(&url).decode_at(&token, NOW, &v).await,
+                    Err(JwtError::AudienceRequired)
+                ));
+            }
+            assert_eq!(hits.load(Ordering::SeqCst), 0, "refused before the fetch");
+            let v = Validation::new().audience("api");
+            assert!(local(&url).decode_at(&token, NOW, &v).await.is_ok());
+        }
+
+        /// Two key sets on different URLs with the same `kid`: each verifies
+        /// only its own provider's tokens.
+        #[tokio::test]
+        async fn same_kid_on_two_urls_uses_each_own_set() {
+            let (a, b) = (rsa().kid("k"), fresh_ec().kid("k"));
+            let (doc_a, doc_b) = (
+                json!({"keys": [jwk(&a, "k")]}),
+                json!({"keys": [jwk(&b, "k")]}),
+            );
+            let (url_a, _) = server(doc_a.clone(), doc_a).await;
+            let (url_b, _) = server(doc_b.clone(), doc_b).await;
+            let (by_a, by_b) = (
+                encode_with_key(&claims(), &a).unwrap(),
+                encode_with_key(&claims(), &b).unwrap(),
+            );
+            let v = Validation::new().audience("api");
+            let (ja, jb) = (local(&url_a), local(&url_b));
+            assert!(ja.decode_at(&by_a, NOW, &v).await.is_ok());
+            assert!(jb.decode_at(&by_b, NOW, &v).await.is_ok());
+            assert!(ja.decode_at(&by_b, NOW, &v).await.is_err());
+            assert!(jb.decode_at(&by_a, NOW, &v).await.is_err());
         }
     }
 }

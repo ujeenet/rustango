@@ -132,6 +132,29 @@ async fn tenant_pool(
     }
 }
 
+/// [`tenant_pool`] when a tenant context is mounted; `None` when none is,
+/// for a route whose pool was fixed at mount.
+#[cfg_attr(not(feature = "media"), allow(dead_code))]
+pub(crate) async fn mounted_tenant_pool(parts: &Parts) -> Option<Result<Pool, Response>> {
+    MountedTenantContext::of(&parts.extensions)?;
+    Some(tenant_pool(parts, &parts.extensions).await.map(|(_, p)| p))
+}
+
+/// `403` when an outer layer already bound another tenant than `tenant`:
+/// an auth layer never mixes the two.
+pub(crate) fn refuse_other_binding(
+    ext: &axum::http::Extensions,
+    tenant: &crate::core::tenant::TenantSlug,
+) -> Result<(), Response> {
+    if ext
+        .get::<crate::core::tenant::TenantSlug>()
+        .is_some_and(|t| t != tenant)
+    {
+        return Err(ApiError::forbidden("tenant mismatch").into_response());
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------ Internal states
 
 #[derive(Clone)]
@@ -165,13 +188,8 @@ async fn auth_middleware(
         tracing::error!(target: "rustango::tenancy::middleware", slug = %org.slug, "require_auth: resolved org has no id");
         return ApiError::internal("tenant has no id").into_response();
     };
-    // An outer layer already bound another tenant: never mix the two.
-    if parts
-        .extensions
-        .get::<crate::core::tenant::TenantSlug>()
-        .is_some_and(|t| *t != tenant)
-    {
-        return ApiError::forbidden("tenant mismatch").into_response();
+    if let Err(resp) = refuse_other_binding(&parts.extensions, &tenant) {
+        return resp;
     }
     // Scope the Basic and API-key limits to this tenant and client, for the
     // backends only: both are put back once they have run.

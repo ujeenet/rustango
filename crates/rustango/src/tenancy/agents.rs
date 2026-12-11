@@ -347,7 +347,7 @@ pub async fn authenticate_agent_by_prefix(
 #[rustango(
     table = "rustango_agent_skills",
     app = "tenancy",
-    access = "open",
+    access = "admin_only",
     display = "codename",
     admin(
         list_display = "codename, name, description",
@@ -403,7 +403,11 @@ impl AgentSkill {
 
 /// One tool name belonging to a skill.
 #[derive(crate::Model, Debug, Clone)]
-#[rustango(table = "rustango_agent_skill_tools", app = "tenancy", access = "open")]
+#[rustango(
+    table = "rustango_agent_skill_tools",
+    app = "tenancy",
+    access = "admin_only"
+)]
 #[non_exhaustive]
 pub struct AgentSkillTool {
     #[rustango(primary_key)]
@@ -483,7 +487,7 @@ impl AgentGrant {
 #[rustango(
     table = "rustango_agent_skill_permissions",
     app = "tenancy",
-    access = "open",
+    access = "admin_only",
     unique_together = "skill_id, permission_codename",
     admin(list_display = "skill_id, permission_codename", ordering = "skill_id")
 )]
@@ -1385,7 +1389,7 @@ impl LiveAgent {
 #[rustango(
     table = "rustango_agent_skill_resources",
     app = "tenancy",
-    access = "open"
+    access = "admin_only"
 )]
 #[non_exhaustive]
 pub struct AgentSkillResource {

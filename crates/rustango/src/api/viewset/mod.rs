@@ -3013,8 +3013,9 @@ async fn enter(
     // Resolve, throttle, then connect: the budget is per tenant, and a
     // throttled request must not touch the tenant pool (#2076).
     let scope = state.resolve(&parts).await?;
-    // A credential bound to another tenant is refused outright, as
-    // `require_auth` refuses it; the marker binds the hooks to this tenant.
+    // A credential bound to another tenant, or to none, is refused
+    // outright, as the codename gates refuse it: its user id is not this
+    // tenant's. The marker binds the hooks to this tenant.
     #[cfg(feature = "tenancy")]
     {
         use crate::core::tenant::{RequestTenant, TenantSlug};
@@ -3022,10 +3023,9 @@ async fn enter(
             Scope::Tenant(org) => {
                 use crate::auth::access::Binding;
                 match Binding::of(&parts, org) {
-                    Binding::Foreign => {
+                    Binding::Foreign | Binding::Untenanted => {
                         return Err(json_error(StatusCode::FORBIDDEN, "tenant mismatch"));
                     }
-                    Binding::Untenanted => warn_untenanted(state.vs.schema.table),
                     Binding::Fits => {}
                 }
                 TenantSlug::of(org).map_or(RequestTenant::Unknown, RequestTenant::Tenant)
@@ -3069,26 +3069,6 @@ fn perm_refusal(refused: PermOutcome, parts: &axum::http::request::Parts) -> Res
         PermOutcome::Allow | PermOutcome::Forbidden => {
             json_error(StatusCode::FORBIDDEN, "permission denied")
         }
-    }
-}
-
-/// Log once per table that a principal with no tenant met a tenant route:
-/// its hooks see nobody, so the request fails closed.
-#[cfg(feature = "tenancy")]
-fn warn_untenanted(table: &'static str) {
-    static WARNED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let mut warned = WARNED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !warned.contains(&table) {
-        warned.push(table);
-        tracing::warn!(
-            target: "rustango::viewset",
-            table,
-            "a principal with no tenant reached a tenant ViewSet: object-permission hooks \
-             see it as anonymous. Set `TenantSlug` next to your own AuthenticatedUser or \
-             Principal, or use require_auth"
-        );
     }
 }
 

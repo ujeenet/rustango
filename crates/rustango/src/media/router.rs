@@ -519,10 +519,17 @@ pub fn required_codenames(action: &MediaAction) -> Option<&'static [&'static str
 /// use the `seed-permissions` manage command; it is a no-op on an
 /// already-populated catalog.
 ///
+/// # Which pool
+///
+/// Grants are read from the request's tenant pool when a tenant context
+/// is mounted, so a user is checked against their own tenant's grants
+/// whatever pool was given at mount. With no tenant context, the pool
+/// given to [`Self::new`].
+///
 /// # Cost
 ///
-/// One indexed permission lookup per required codename, per request,
-/// on the pool given to [`Self::new`]. A superuser pays none.
+/// One indexed permission lookup per required codename, per request.
+/// A superuser pays none.
 #[cfg(feature = "tenancy")]
 pub struct MediaPerms {
     pool: crate::sql::Pool,
@@ -531,11 +538,9 @@ pub struct MediaPerms {
 
 #[cfg(feature = "tenancy")]
 impl MediaPerms {
-    /// Check permissions against `pool`.
-    ///
-    /// Under tenancy pass the tenant's pool, not the registry's. It is
-    /// where `rustango_user_permissions` and `rustango_user_roles` are
-    /// read, so the wrong pool reads the wrong tenant's grants.
+    /// Check permissions against `pool` when no tenant context is
+    /// mounted. Under a tenant context each request reads its own
+    /// tenant's `rustango_user_permissions` and `rustango_user_roles`.
     ///
     /// Until you call [`Self::allow_disks`], anyone holding
     /// `rustango_media.add` can write to every disk in the
@@ -548,8 +553,8 @@ impl MediaPerms {
         }
     }
 
-    /// Check permissions on the pool `manager` reads rows from, so the
-    /// grants and the rows always come from the same tenant (#1573).
+    /// [`Self::new`] with the pool `manager` reads rows from, so without a
+    /// tenant context the grants and the rows come from one database (#1573).
     #[must_use]
     pub fn from_manager(manager: &MediaManager) -> Self {
         Self::new(manager.pool().clone())
@@ -664,9 +669,16 @@ impl MediaAuthorizer for MediaPerms {
             );
             return MediaDecision::Forbidden;
         }
+        // The routed tenant's grants: the user id is that tenant's, not the
+        // mount pool's. The mount pool only without a tenant context.
+        let pool = match crate::tenancy::middleware::mounted_tenant_pool(parts).await {
+            Some(Ok(pool)) => pool,
+            Some(Err(_)) => return MediaDecision::Forbidden,
+            None => self.pool.clone(),
+        };
         let perms = crate::auth::permissions::RequestPerms::of(&parts.extensions);
         for cn in codenames {
-            match perms.has(auth.id(), cn, &self.pool).await {
+            match perms.has(auth.id(), cn, &pool).await {
                 Ok(true) => {}
                 Ok(false) => return MediaDecision::Forbidden,
                 Err(e) => {

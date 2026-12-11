@@ -88,7 +88,8 @@ resolvers in order, and the first match wins:
 4. **Header (opt-in).** `Builder::header_resolver` adds an `X-Org` style
    header after the others. Pair it with `HeaderResolver::allow_only`: the
    client chooses the header value. On the prod tier the server refuses to
-   boot without it (`TenancyError::OpenHeaderResolver`), unless you call
+   boot without it (`TenancyError::OpenHeaderResolver`), and
+   `ChainResolver::push` and `TenantAdminBuilder::build` panic, unless you call
    `.allow_any_tenant("reason")` because every credential is tenant-scoped.
 
 Only **active** tenants match. The bare apex (`RUSTANGO_APEX_DOMAIN`)

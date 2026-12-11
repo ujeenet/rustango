@@ -1,7 +1,7 @@
 //! RS256 / ES256 keys, JWS parsing and the one JWKS cache, shared by SSO
 //! id_tokens and `auth::jwt`.
 //!
-//! Key sets are cached per URL and egress policy for the response's
+//! Key sets are cached per URL, egress policy and client hook for the response's
 //! `max-age` (clamped), and refetched early at most once a minute when a
 //! token names a key the set lacks (rotation).
 
@@ -389,7 +389,9 @@ mod set {
     /// Most key sets cached; past it, the oldest is dropped.
     const MAX_SETS: usize = 256;
 
-    type CacheKey = (String, TargetPolicy);
+    /// URL, egress policy and whether a client hook fetched it: a set
+    /// fetched one way says nothing about another, as with discovery.
+    type CacheKey = (String, TargetPolicy, bool);
     type Cached = (Instant, Result<Arc<KeySet>, String>);
 
     static SETS: LazyLock<Mutex<HashMap<CacheKey, Cached>>> = LazyLock::new(Mutex::default);
@@ -449,12 +451,14 @@ mod set {
     }
 
     /// The key set at `url` under `policy`, from the cache or `fetch`
-    /// (the body and its `max-age`). A `kid` the set lacks may be a fresh
-    /// rotation: it refetches at most once a minute per set, failed
-    /// attempts included; a failure keeps the old set.
+    /// (the body and its `max-age`); `hooked` when a client hook runs the
+    /// fetch. A `kid` the set lacks may be a fresh rotation: it refetches
+    /// at most once a minute per set, failed attempts included; a failure
+    /// keeps the old set.
     pub(crate) async fn key_set<F, Fut>(
         url: &str,
         policy: TargetPolicy,
+        hooked: bool,
         kid: Option<&str>,
         fetch: F,
     ) -> Result<Arc<KeySet>, JwsError>
@@ -462,7 +466,7 @@ mod set {
         F: Fn() -> Fut,
         Fut: Future<Output = Result<(Vec<u8>, Option<u64>), String>>,
     {
-        let key: CacheKey = (url.to_owned(), policy);
+        let key: CacheKey = (url.to_owned(), policy, hooked);
         let mut set = match cached(&key) {
             Some(found) => found,
             None => {
@@ -489,7 +493,33 @@ mod set {
     pub(crate) fn plant_aged(url: &str, policy: TargetPolicy, doc: &serde_json::Value) {
         let mut set = KeySet::from_doc(doc);
         set.fetched = Instant::now().checked_sub(REFETCH_GAP).unwrap();
-        remember((url.to_owned(), policy), Ok(Arc::new(set)));
+        remember((url.to_owned(), policy, false), Ok(Arc::new(set)));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::*;
+
+        /// A set fetched through a client hook is not the plain client's, and
+        /// the other way round: each fetches its own.
+        #[tokio::test]
+        async fn a_hooked_fetch_does_not_share_the_plain_set() {
+            let url = "https://authx-hook.test/jwks";
+            let hits = AtomicUsize::new(0);
+            let fetch = || {
+                hits.fetch_add(1, Ordering::SeqCst);
+                async { Ok((br#"{"keys":[]}"#.to_vec(), None)) }
+            };
+            let policy = TargetPolicy::public_only();
+            for hooked in [false, true, false, true] {
+                key_set(url, policy.clone(), hooked, None, fetch)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(hits.load(Ordering::SeqCst), 2);
+        }
     }
 }
 

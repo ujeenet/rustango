@@ -38,6 +38,7 @@ use std::future::Future;
 use axum::http::request::Parts;
 
 use crate::auth::Principal;
+use crate::core::tenant::{RequestTenant, TenantSlug};
 use crate::core::{Filter, Op, SqlValue};
 
 /// The subject a request acts for: a `kind` the app names (`"customer"`,
@@ -54,8 +55,23 @@ pub struct ActingSubject {
 }
 
 /// The extension key. Crate-private, so only `resolve_subject` can insert it.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Verified(pub(crate) ActingSubject);
+/// It names the tenant the subject was verified on: no other tenant's
+/// request reads it.
+#[derive(Clone, Debug)]
+pub(crate) struct Verified {
+    subject: ActingSubject,
+    tenant: Option<TenantSlug>,
+}
+
+/// The tenant `ext` says the request is routed to; `None` when unknown.
+fn routed(ext: &axum::http::Extensions) -> Option<Option<TenantSlug>> {
+    match RequestTenant::get(ext) {
+        Some(RequestTenant::Tenant(t)) => Some(Some(t.clone())),
+        Some(RequestTenant::Unknown) => None,
+        Some(_) => Some(None),
+        None => Some(ext.get::<TenantSlug>().cloned()),
+    }
+}
 
 impl ActingSubject {
     /// The subject `id` of `kind`.
@@ -76,10 +92,12 @@ impl ActingSubject {
         self.id
     }
 
-    /// The subject a mounted [`SubjectResolver`] verified for this request.
+    /// The subject a mounted [`SubjectResolver`] verified for this request,
+    /// on the tenant it is routed to.
     #[must_use]
     pub fn from_parts(parts: &Parts) -> Option<Self> {
-        parts.extensions.get::<Verified>().map(|v| v.0)
+        let v = parts.extensions.get::<Verified>()?;
+        (routed(&parts.extensions)? == v.tenant).then_some(v.subject)
     }
 
     /// The verified subject's id, only when it is of `kind`: a `"vendor"`
@@ -125,14 +143,28 @@ pub trait SubjectResolver: Send + Sync + 'static {
     ) -> impl Future<Output = Option<ActingSubject>> + Send;
 }
 
-/// Replace any subject on `parts` with what `resolver` decides now.
+/// Replace any subject on `parts` with what `resolver` decides now. Only a
+/// principal bound to the routed tenant (or, with no tenant, bound to none)
+/// gets one: another tenant's user id names someone else here.
 pub(crate) async fn publish<R: SubjectResolver>(resolver: &R, parts: &mut Parts) {
     parts.extensions.remove::<Verified>();
     let Some(principal) = Principal::from_parts(parts) else {
         return;
     };
+    let tenant = match RequestTenant::resolve(parts).await {
+        RequestTenant::Unknown => return,
+        routed => routed.tenant().cloned(),
+    };
+    let fits = match (crate::auth::access::Binding::to(parts, tenant.as_ref()), &tenant) {
+        (crate::auth::access::Binding::Fits, Some(_))
+        | (crate::auth::access::Binding::Untenanted, None) => true,
+        _ => false,
+    };
+    if !fits {
+        return;
+    }
     if let Some(subject) = resolver.resolve(&principal, parts).await {
-        parts.extensions.insert(Verified(subject));
+        parts.extensions.insert(Verified { subject, tenant });
     }
 }
 
@@ -155,11 +187,18 @@ mod tests {
         assert_eq!(ActingSubject::from_parts(&p), None);
     }
 
+    fn verified(subject: ActingSubject) -> Verified {
+        Verified {
+            subject,
+            tenant: None,
+        }
+    }
+
     #[test]
     fn another_kind_does_not_scope() {
         let mut p = parts();
         p.extensions
-            .insert(Verified(ActingSubject::new("vendor", 7)));
+            .insert(verified(ActingSubject::new("vendor", 7)));
         assert_eq!(ActingSubject::id_for(&p, "vendor"), Some(7));
         assert_eq!(ActingSubject::id_for(&p, "customer"), None);
     }
@@ -194,5 +233,50 @@ mod tests {
         // A later resolver that finds nobody clears the earlier subject.
         publish(&Fixed(None), &mut p).await;
         assert_eq!(ActingSubject::from_parts(&p), None);
+    }
+
+    fn routed_to(slug: &str) -> Parts {
+        let mut p = parts();
+        p.extensions
+            .insert(RequestTenant::Tenant(TenantSlug::new(2, slug)));
+        p
+    }
+
+    /// On a tenant route only a principal bound to that tenant gets a subject.
+    #[tokio::test]
+    async fn a_principal_of_no_or_another_tenant_gets_no_subject() {
+        let customer = Fixed(Some(ActingSubject::new("customer", 7)));
+        let user = || Principal::user(crate::auth::UserId::new(7));
+        for principal in [user(), user().tenant(TenantSlug::new(1, "acme"))] {
+            let mut p = routed_to("globex");
+            p.extensions.insert(principal);
+            publish(&customer, &mut p).await;
+            assert_eq!(ActingSubject::from_parts(&p), None);
+        }
+        let mut p = routed_to("globex");
+        p.extensions
+            .insert(user().tenant(TenantSlug::new(2, "globex")));
+        publish(&customer, &mut p).await;
+        assert_eq!(ActingSubject::id_for(&p, "customer"), Some(7));
+    }
+
+    /// A subject verified on one tenant is not read on another.
+    #[test]
+    fn a_subject_is_read_only_on_its_tenant() {
+        let subject = ActingSubject::new("customer", 7);
+        let on_acme = Verified {
+            subject,
+            tenant: Some(TenantSlug::new(1, "acme")),
+        };
+        let mut p = routed_to("globex");
+        p.extensions.insert(on_acme.clone());
+        assert_eq!(ActingSubject::from_parts(&p), None);
+        p.extensions.insert(verified(subject));
+        assert_eq!(ActingSubject::from_parts(&p), None);
+        let mut p = parts();
+        p.extensions.insert(on_acme);
+        assert_eq!(ActingSubject::from_parts(&p), None);
+        p.extensions.insert(TenantSlug::new(1, "acme"));
+        assert_eq!(ActingSubject::from_parts(&p), Some(subject));
     }
 }
