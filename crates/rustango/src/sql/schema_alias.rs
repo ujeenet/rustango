@@ -2457,6 +2457,7 @@ mod strict_names {
         Some(PoolRole::Tenant(TenantPlace::Database(db.to_owned())))
     }
 
+    #[cfg(feature = "mysql")]
     fn not_own(r: Result<String, SchemaAliasError>) -> bool {
         matches!(r, Err(SchemaAliasError::NotOwn { .. }))
     }
