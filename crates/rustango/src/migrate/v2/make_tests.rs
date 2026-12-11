@@ -1217,3 +1217,36 @@ fn the_0_95_placed_fixture_replays() {
         assert!(!st.tables.contains_key("fmt_gone"), "{d:?}");
     }
 }
+
+/// A case-insensitive column brings its PG extension in an `every_database`
+/// file, which runs first on every database; once, and not for MySQL alone.
+#[test]
+fn a_citext_column_writes_its_extension() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let m: SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "mk_ci", "model": "MkCi", "fields": [id(),
+            field("email", "string", json!({"max_length": 100, "case_insensitive": true}))]}]}))
+    .unwrap();
+    let mysql = MakeOptions {
+        backends: vec![Backend::Mysql],
+        dry_run: true,
+        ..MakeOptions::default()
+    };
+    let made = make(&dir, &dir, &m, &mysql).unwrap().unwrap();
+    assert_eq!(made.written.len(), 1, "no extension for MySQL: {made:?}");
+    let made = make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    let ext = made
+        .written
+        .iter()
+        .find(|p| p.ends_with("0002_citext.json"))
+        .unwrap_or_else(|| panic!("{made:?}"));
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(ext).unwrap()).unwrap();
+    assert_eq!(v["target"], "every_database");
+    assert_eq!(
+        v["operations"],
+        json!([{"op": "create_extension", "v": 1, "name": "citext",
+                "skipped_on": ["mysql", "sqlite"]}])
+    );
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none(), "once");
+}

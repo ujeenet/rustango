@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- **Migrations v2: `make` may write a `create_extension citext` file.** A project with case-insensitive fields and Postgres in its backends gets one `every_database` file on the next `make`, even with no model change. It runs `CREATE EXTENSION IF NOT EXISTS`, so databases that have `citext` see no change. `check --drift` now also fails when an extension the migrations create is missing on Postgres.
 - **`assign_role_tx` and `remove_role_tx` return `TenancyError`.** They returned `ExecError`; now they match every other permission function. A caller that matched `ExecError` reads it from `TenancyError::Exec`.
 - **`AzureConfig` has two new fields**, `identity` and `token_url` (Entra ID). It is `#[non_exhaustive]`, so `AzureConfig::new` keeps working; set them with `AzureConfig::entra(..)` and `.token_url(..)`.
 - **`RouterAuthExt` has a new method, `resolve_subject`.** Only a type of your own that implements the trait needs to add it.

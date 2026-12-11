@@ -1021,6 +1021,12 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// The extension [`Self::ci_text_extension_sql`] creates, by name.
+    #[doc(hidden)]
+    fn ci_text_extension(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The cast every bind against a case-insensitive column needs, as
     /// `citext` on Postgres, where a text bind compares case-sensitively.
     #[doc(hidden)]

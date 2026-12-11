@@ -1,6 +1,7 @@
 //! `squash` and `squash --prune` (9.6): an app's chain from its root to
 //! `<to>` becomes one checkpoint holding the state, the replaced ids and
-//! the data ops a fresh install runs; prune deletes the replaced files.
+//! the ops a fresh install runs that the state cannot hold (data ops,
+//! extensions, stateless raw SQL); prune deletes the replaced files.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -8,11 +9,11 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::commute::{keys, Key};
-use super::format::{Kind, OnFresh, Op};
+use super::format::{Kind, Op};
 use super::invert::{invert, Allow};
 use super::load::{load_project, Project};
 use super::replay::{apply_file, Ctx};
-use super::state::{HashMemo, State, Target};
+use super::state::{Backend, HashMemo, State, Target};
 use super::{Code, LoadError};
 
 fn err(code: Code, at: impl Into<String>, msg: impl Into<String>) -> LoadError {
@@ -154,7 +155,7 @@ pub(crate) fn squash(
             }
         }
     }
-    // State after the range, the kept data ops, and whether every op inverts.
+    // State after the range, the kept ops, and whether every op inverts.
     let ctx = Ctx {
         target,
         registry: None,
@@ -213,19 +214,11 @@ pub(crate) fn squash(
                     }
                     _ => {}
                 }
-                let fresh = matches!(
-                    env.op,
-                    Op::DataSql {
-                        on_fresh: OnFresh::Run,
-                        ..
-                    } | Op::DataRust {
-                        on_fresh: OnFresh::Run,
-                        ..
-                    }
-                );
-                if fresh {
+                if env.op.kept_by_squash() {
                     kept.push((raw["operations"][n]).clone());
-                    refuse_changed_later(&project, &range, i, n, &l.at)?;
+                    if matches!(env.op, Op::DataSql { .. } | Op::DataRust { .. }) {
+                        refuse_changed_later(&project, &range, i, n, &l.at)?;
+                    }
                 }
                 state = after;
             }
@@ -381,6 +374,36 @@ fn changed_later(
     Ok(None)
 }
 
+/// A file's `create_extension` ops; a squash checkpoint adds those only its
+/// state names (one written before squash kept them), as PG-only ops.
+pub(crate) fn extension_ops(file: &super::format::File) -> Vec<super::format::OpEnvelope> {
+    let mut out: Vec<super::format::OpEnvelope> = file
+        .operations
+        .iter()
+        .filter(|e| matches!(e.op, Op::CreateExtension { .. }))
+        .cloned()
+        .collect();
+    if file.kind == Kind::Checkpoint && !file.replaces.is_empty() {
+        for name in file.state.iter().flat_map(|d| &d.extensions) {
+            let kept = out
+                .iter()
+                .any(|e| matches!(&e.op, Op::CreateExtension { name: n, .. } if n == name));
+            if !kept {
+                out.push(super::format::OpEnvelope {
+                    op: Op::CreateExtension {
+                        name: name.clone(),
+                        schema: None,
+                        skipped_on: vec![Backend::Mysql, Backend::Sqlite],
+                    },
+                    tx: None,
+                    allow: Vec::new(),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// A checkpoint's `depends_on`: its `(app, id)` links into other apps, so
 /// the graph orders it after them and a fresh install finds its FK targets.
 /// Squash and adopt checkpoints both write it.
@@ -528,5 +551,59 @@ mod tests {
         assert_eq!(v["replaces"], json!(["0003_adopt", "0004_changes"]));
         let p = load_project(&dir).unwrap();
         assert_eq!(p.files.len(), 1, "only the squash is in the graph");
+    }
+
+    /// The checkpoint keeps what its state cannot hold, in order: the
+    /// extension and the stateless raw SQL; the registry setup sees the
+    /// extension, from the op or, in an older checkpoint, from the state.
+    #[test]
+    fn a_squash_keeps_extensions_and_raw_sql() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = |id: &str, parents: Value, ops: Value| {
+            json!({"engine": 2, "format": 1, "id": id, "app": "project",
+                   "target": "every_database", "parents": parents, "operations": ops})
+        };
+        let a = f("0001_a", json!([]), json!([
+            {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]},
+            {"op": "create_table", "v": 1, "table": {"name": "sq_e", "scope": "every_database",
+                "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]));
+        let b = f("0002_b", json!(["0001_a"]), json!([
+            {"op": "raw_sql", "v": 1, "id": "v", "up": {"any": "CREATE VIEW sq_v AS SELECT id FROM sq_e"},
+             "state": []},
+            {"op": "add_column", "v": 1, "table": "sq_e",
+             "column": {"column": "x", "ty": "i32", "nullable": true}}]));
+        for (id, body) in [("0001_a", a), ("0002_b", b)] {
+            std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+        }
+        let path = squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap_or_else(|e| panic!("{e}"));
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let kinds: Vec<&str> = v["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["op"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["create_extension", "raw_sql"]);
+        for id in ["0001_a", "0002_b"] {
+            std::fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
+        }
+        #[cfg(all(feature = "tenancy", feature = "postgres"))]
+        {
+            let p = load_project(&dir).unwrap();
+            assert!(super::super::run::registry_extensions(&p).contains("citext"));
+        }
+        // A checkpoint an older release wrote names it in its state only.
+        v["operations"] = json!([]);
+        std::fs::write(&path, v.to_string()).unwrap();
+        let p = load_project(&dir).unwrap();
+        let ops = extension_ops(&p.files[0].file);
+        assert!(
+            matches!(&ops[..], [e] if matches!(&e.op, Op::CreateExtension { name, .. } if name == "citext")),
+            "{ops:?}"
+        );
+        #[cfg(all(feature = "tenancy", feature = "postgres"))]
+        assert!(super::super::run::registry_extensions(&p).contains("citext"));
     }
 }

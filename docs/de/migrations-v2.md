@@ -216,6 +216,11 @@ aktuelle Leaf gesetzt) und führe dann `check` aus.
   führt sie einzeln aus) und deploye dann dieses.
 - `irreversible_below` wird gesetzt, wenn eine ersetzte Operation nicht zurückgerollt werden konnte (oder ein älterer Checkpoint ersetzt wurde):
   Der Rollback hält am Checkpoint an.
+- Der Checkpoint behält der Reihe nach, was sein Zustand nicht halten kann: `create_extension`, `raw_sql` mit
+  `"state": []` (Trigger, Funktionen, Views) und Datenoperationen mit `on_fresh: "run"`. Eine frische Installation legt
+  zuerst die Erweiterungen an, dann die Tabellen, und führt den Rest auf dem Endschema aus. Ein `raw_sql`, das Zustand
+  deklariert, geht im Zustand auf. Ändert eine spätere Datei im Bereich, was ein behaltenes `raw_sql` nennt, schlägt die
+  frische Installation fehl: squashe vor dieser Änderung.
 
 ## Viele-zu-viele-Felder
 

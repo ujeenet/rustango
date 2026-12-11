@@ -1015,9 +1015,15 @@ pub(crate) async fn drift_lines(
     };
     let state = hist.state_before(hist.len(), &ctx).map_err(load)?;
     let placement = crate::migrate::places::Placement::for_run(pool).await?;
-    let found = super::probe::drift(pool, &state, super::render::Place::Run(&placement))
+    let catalog = |e: super::catalog::CatalogError| MigrateError::Validation(e.to_string());
+    let mut found = super::probe::missing_extensions(pool, &state)
         .await
-        .map_err(|e| MigrateError::Validation(e.to_string()))?;
+        .map_err(catalog)?;
+    found.extend(
+        super::probe::drift(pool, &state, super::render::Place::Run(&placement))
+            .await
+            .map_err(catalog)?,
+    );
     Ok(Some(found.iter().map(ToString::to_string).collect()))
 }
 

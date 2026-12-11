@@ -5917,6 +5917,7 @@ per_backend!(
     a_column_archived_twice_gets_two_archives,
     an_adopt_with_a_cross_app_fk_installs_fresh,
     a_squash_over_an_existing_table_is_refused_before_any_write,
+    a_squash_installs_its_extension_and_raw_sql_fresh,
 );
 
 // ---- bug hunt round 2 (item 31) ----
@@ -8378,6 +8379,77 @@ async fn a_squash_with_a_cross_app_fk_installs_fresh(b: B) {
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
+/// A fresh install from a squash checkpoint creates the extension before
+/// the table that uses it, then runs the kept raw SQL (a trigger); drift
+/// reports the extension once it is gone (PG only).
+async fn a_squash_installs_its_extension_and_raw_sql_fresh(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let ci = json!({"column": "name", "ty": "string", "max_length": 50, "nullable": true,
+                    "case_insensitive": true});
+    put(&dir, "0001_a", &v2("0001_a", &[], json!([
+        {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]},
+        {"op": "create_table", "v": 1, "table": {"name": "sq_item", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}, ci]}},
+        {"op": "create_table", "v": 1, "table": {"name": "sq_log", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false},
+            {"column": "name", "ty": "string", "max_length": 50, "nullable": true}]}}])));
+    put(&dir, "0002_trg", &v2("0002_trg", &["0001_a"], json!([
+        {"op": "raw_sql", "v": 1, "id": "sq_fn", "state": [],
+         "up": {"postgres": "CREATE FUNCTION sq_log_fn() RETURNS trigger LANGUAGE plpgsql AS $$ \
+                BEGIN INSERT INTO sq_log (name) VALUES (NEW.name); RETURN NEW; END $$",
+                "mysql": null, "sqlite": null},
+         "down": {"postgres": "DROP FUNCTION sq_log_fn()", "mysql": null, "sqlite": null}},
+        {"op": "raw_sql", "v": 1, "id": "sq_trg", "state": [], "tx": "autocommit",
+         "up": {"postgres": "CREATE TRIGGER sq_t AFTER INSERT ON sq_item FOR EACH ROW \
+                EXECUTE FUNCTION sq_log_fn()",
+                "mysql": "CREATE TRIGGER sq_t AFTER INSERT ON sq_item FOR EACH ROW \
+                INSERT INTO sq_log (name) VALUES (NEW.name)",
+                "sqlite": "CREATE TRIGGER sq_t AFTER INSERT ON sq_item \
+                BEGIN INSERT INTO sq_log (name) VALUES (new.name); END"},
+         "down": {"postgres": "DROP TRIGGER sq_t ON sq_item", "mysql": "DROP TRIGGER sq_t",
+                  "sqlite": "DROP TRIGGER sq_t"},
+         "probe": {"sql": {
+            "postgres": "SELECT 1 FROM pg_trigger WHERE tgname = 'sq_t'",
+            "mysql": "SELECT 1 FROM information_schema.triggers \
+                      WHERE trigger_schema = DATABASE() AND trigger_name = 'sq_t'",
+            "sqlite": "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'sq_t'"}}}])));
+    put(&dir, "0003_x", &v2("0003_x", &["0002_trg"], json!([
+        {"op": "add_column", "v": 1, "table": "sq_item",
+         "column": {"column": "x", "ty": "i32", "nullable": true}}])));
+    super::super::squash::squash(&dir, &dir, "project", "0001_a", "0003_x").unwrap();
+    for id in ["0001_a", "0002_trg", "0003_x"] {
+        std::fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
+    }
+    let rep = migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0003_squash"], "{b:?}");
+    raw_execute_pool(
+        "INSERT INTO sq_item (id, name) VALUES (1, 'Ab')",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM sq_log").await, 1, "{b:?}: the trigger");
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+    if b == B::Pg {
+        let ext = "SELECT COUNT(*) FROM pg_extension WHERE extname = 'citext'";
+        assert_eq!(count(pool, ext).await, 1);
+        raw_execute_pool("DROP EXTENSION citext CASCADE", Vec::new(), pool)
+            .await
+            .unwrap();
+        let diff = drift_of(pool).await.unwrap();
+        assert!(
+            diff.iter().any(|l| l.contains("citext extension")),
+            "{diff:?}"
+        );
+    }
 }
 
 /// A fast fresh install cut off after its first unit finishes on the next

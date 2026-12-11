@@ -824,6 +824,19 @@ impl Op {
             })
             .collect()
     }
+
+    /// Whether a squash checkpoint keeps this op for a fresh install: what
+    /// its state cannot hold. A `raw_sql` that declares state is in it.
+    pub(crate) fn kept_by_squash(&self) -> bool {
+        match self {
+            Self::DataSql { on_fresh, .. } | Self::DataRust { on_fresh, .. } => {
+                *on_fresh == OnFresh::Run
+            }
+            Self::RawSql { state, .. } => state.is_empty(),
+            Self::CreateExtension { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 impl File {
@@ -1156,7 +1169,7 @@ fn validate(file: &File, at: &str) -> Result<(), LoadError> {
     }
     if checkpoint && !replaces.is_empty() {
         // A squash checkpoint: its state, the replaced ids, and only the
-        // data ops a fresh install runs (9.6).
+        // ops a fresh install runs that the state cannot hold (9.6).
         if file.base.is_some() || file.state.is_none() {
             return Err(LoadError::new(
                 Code::Checkpoint,
@@ -1171,22 +1184,12 @@ fn validate(file: &File, at: &str) -> Result<(), LoadError> {
                 "a squash checkpoint replaces its app's chain from the root: no parents",
             ));
         }
-        if let Some(i) = file.operations.iter().position(|e| {
-            !matches!(
-                e.op,
-                Op::DataSql {
-                    on_fresh: OnFresh::Run,
-                    ..
-                } | Op::DataRust {
-                    on_fresh: OnFresh::Run,
-                    ..
-                }
-            )
-        }) {
+        if let Some(i) = file.operations.iter().position(|e| !e.op.kept_by_squash()) {
             return Err(LoadError::new(
                 Code::Checkpoint,
                 format!("{at}#/operations/{i}"),
-                "a squash checkpoint keeps only data ops with `on_fresh: \"run\"`",
+                "a squash checkpoint keeps only data ops with `on_fresh: \"run\"`, \
+                 `create_extension`, and `raw_sql` with an empty `state`",
             ));
         }
     } else if checkpoint {
@@ -1917,6 +1920,17 @@ mod tests {
         v["operations"] = json!([{"op": "add_check", "v": 1, "table": "t", "name": "c",
                                   "expr": "x > 0"}]);
         assert_eq!(code(&v), Code::Checkpoint);
+        // What its state cannot hold stays: extensions and stateless raw SQL.
+        let raw = |state: Value| {
+            json!({"op": "raw_sql", "v": 1, "id": "trg", "up": {"any": "CREATE TRIGGER x"},
+                   "state": state})
+        };
+        v["operations"] = json!([{"op": "create_extension", "v": 1, "name": "citext",
+                                  "skipped_on": ["mysql", "sqlite"]}, raw(json!([]))]);
+        assert!(decode(&v, "f.json").is_ok());
+        v["operations"] = json!([raw(json!([{"op": "add_index", "v": 1, "table": "t",
+                                              "name": "t_x", "columns": ["x"]}]))]);
+        assert_eq!(code(&v), Code::Checkpoint, "its state is in the checkpoint's");
     }
 
     #[test]

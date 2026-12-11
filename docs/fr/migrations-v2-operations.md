@@ -373,7 +373,9 @@ ne peut pas porter de `fk` ; ajoutez-en une avec `add_fk`.
 
 PostgreSQL seulement : sur un autre backend, il faut `skipped_on`, sinon ce backend échoue avec `MV2-E010`. Elle exécute
 `CREATE EXTENSION IF NOT EXISTS`. Avec tenancy, l'extension vit dans le schéma `extensions`, donc n'écrivez pas
-`schema`. Une annulation au-delà d'elle est bloquée.
+`schema`. Une annulation au-delà d'elle est bloquée. `make` en écrit une pour `citext` dans un fichier
+`every_database` quand une colonne insensible à la casse en a besoin pour la première fois. `check --drift` signale une
+extension de l'état absente de PostgreSQL.
 
 ### extern_table
 
