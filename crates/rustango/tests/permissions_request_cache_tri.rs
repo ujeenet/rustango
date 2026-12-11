@@ -9,8 +9,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rustango::api::viewset::{ViewSet, ViewSetPerms};
 use rustango::auth::permissions::{
-    assign_role, create_role, grant_role_perm, has_all_perms, has_any_perm, set_user_perm,
-    user_permissions, UserId,
+    assign_role, create_role, grant_role_perm, has_all_perms, has_any_perm, has_perm,
+    set_user_perm, user_permissions, UserId,
 };
 use rustango::auth::AuthenticatedUser;
 use rustango::core::Model as _;
@@ -250,6 +250,44 @@ async fn any_of_alone_gates_a_write(pool: &Pool) {
     );
 }
 
+/// Codenames compare exactly on every backend, MySQL's collation aside:
+/// a denial spelled in other case denies nothing, and every path agrees.
+async fn codenames_compare_exactly(pool: &Pool) {
+    let uid = user_with(pool, &[]).await;
+    let role = create_role(&unique("prc_case"), "", pool)
+        .await
+        .expect("role");
+    grant_role_perm(role, "prc_doc.view", pool)
+        .await
+        .expect("role grant");
+    assign_role(uid, role, pool).await.expect("assign");
+    set_user_perm(uid, "PRC_DOC.VIEW", false, pool)
+        .await
+        .expect("deny");
+
+    assert!(has_perm(uid, "prc_doc.view", pool).await.unwrap());
+    assert!(has_any_perm(uid, &["prc_doc.view"], pool).await.unwrap());
+    assert_eq!(user_permissions(uid, pool).await.unwrap(), ["prc_doc.view"]);
+    let gated = |cn: &str| {
+        app(
+            pool,
+            ViewSetPerms::default().with_list(strings(&[cn])),
+            Some(uid),
+        )
+    };
+    assert_eq!(
+        send(&gated("prc_doc.view"), "GET", None).await,
+        StatusCode::OK
+    );
+
+    assert!(!has_perm(uid, "PRC_DOC.VIEW", pool).await.unwrap());
+    assert!(!has_perm(uid, "Prc_Doc.View", pool).await.unwrap());
+    assert_eq!(
+        send(&gated("Prc_Doc.View"), "GET", None).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -258,5 +296,6 @@ tri_dialect_test!(
         any_and_all_read_once,
         any_of_gates_an_action,
         any_of_alone_gates_a_write,
+        codenames_compare_exactly,
     ],
 );
