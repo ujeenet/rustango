@@ -51,12 +51,29 @@ pub(crate) use crate::auth::passwords::generate;
 /// Returns [`TenancyError::Validation`] when `phc_hash` is malformed
 /// (not a valid PHC string).
 pub fn verify(plaintext: &str, phc_hash: &str) -> Result<bool, TenancyError> {
-    crate::auth::passwords::verify(plaintext, phc_hash).map_err(|e| match e {
+    crate::auth::passwords::verify(plaintext, phc_hash).map_err(verify_error)
+}
+
+fn verify_error(e: PasswordError) -> TenancyError {
+    match e {
         PasswordError::Verify(m) => {
             TenancyError::Validation(format!("malformed password hash: {m}"))
         }
+        PasswordError::Busy => TenancyError::Busy,
         other => TenancyError::Validation(other.to_string()),
-    })
+    }
+}
+
+/// [`crate::auth::passwords::verify_login`] in `lane`: the configured
+/// hasher chain, with the upgrade to store on a match.
+pub(crate) async fn verify_login_in(
+    lane: HashLane,
+    plaintext: &str,
+    stored: &str,
+) -> Result<crate::auth::password_hashers::VerifyOutcome, TenancyError> {
+    crate::auth::passwords::verify_login_in(lane, plaintext, stored)
+        .await
+        .map_err(verify_error)
 }
 
 /// Spend a verification's worth of work against a fixed dummy hash and

@@ -422,6 +422,27 @@ impl Cli {
         self
     }
 
+    /// The hasher chain every built-in password login verifies with, so
+    /// users with an older hash (bcrypt, …) sign in and are moved to
+    /// argon2id. Argon2id alone by default.
+    ///
+    /// # Panics
+    /// As [`crate::auth::password_hashers::configure_password_hashers`].
+    #[cfg(feature = "passwords")]
+    #[must_use]
+    pub fn password_hashers(
+        self,
+        chain: crate::auth::password_hashers::PasswordHasherChain,
+    ) -> Self {
+        if !crate::auth::password_hashers::configure_password_hashers(chain) {
+            tracing::warn!(
+                target: "rustango::passwords",
+                "password_hashers was already set; this call is ignored"
+            );
+        }
+        self
+    }
+
     /// Opt in to resolving the tenant from a header (`X-Org`) when no
     /// host matched; off by default (#1856). The prod tier refuses to boot
     /// without `allow_only` or `allow_any_tenant` on the resolver.

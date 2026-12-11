@@ -232,6 +232,12 @@
       cursor: pointer;
     }
     button:hover { filter: brightness(1.1); }
+    .hint {
+      color: var(--color-fg-muted);
+      font-size: var(--font-size-sm);
+      margin: var(--space-4) 0 0 0;
+    }
+    .hint code { overflow-wrap: anywhere; }
     .error {
       color: var(--color-error-fg);
       background: var(--color-error-bg);
@@ -257,6 +263,7 @@
     <input type="password" id="password" name="password" autocomplete="current-password" required>
     <input type="hidden" name="next" value="/op/">
     <button type="submit">Sign in</button>
+    <p class="hint">This is the operator console. Signing in to a site? Use its own address, like <code>your-site.example.com:8080</code>.</p>
   </form>
 </body>
 </html>

@@ -282,6 +282,38 @@ pub async fn verify_dummy_async(password: &str) -> Result<(), PasswordError> {
     off_runtime(move || verify_dummy(&password)).await
 }
 
+/// Check a login password with the
+/// [`password_hashers`](crate::auth::password_hashers::password_hashers)
+/// chain, on the hash queue. A match carries an argon2id hash to store
+/// when `stored` is an older format or below today's cost.
+///
+/// # Errors
+/// [`PasswordError::Verify`] for a hash no hasher reads; [`PasswordError::Busy`].
+pub async fn verify_login(
+    password: &str,
+    stored: &str,
+) -> Result<crate::auth::password_hashers::VerifyOutcome, PasswordError> {
+    verify_login_in(HashLane::Login, password, stored).await
+}
+
+/// [`verify_login`] in `lane`.
+pub(crate) async fn verify_login_in(
+    lane: HashLane,
+    password: &str,
+    stored: &str,
+) -> Result<crate::auth::password_hashers::VerifyOutcome, PasswordError> {
+    use crate::auth::password_hashers::{password_hashers, HasherError};
+    let (password, stored) = (password.to_owned(), stored.to_owned());
+    let chain = password_hashers();
+    off_runtime_in(lane, move || chain.verify(&password, &stored))
+        .await?
+        .map_err(|e| match e {
+            HasherError::Hash(m) => PasswordError::Hash(m),
+            HasherError::Busy => PasswordError::Busy,
+            e => PasswordError::Verify(e.to_string()),
+        })
+}
+
 /// A fresh hash of `password` when `stored` is below today's cost. Call
 /// only after a successful verify; `None` when current or busy.
 pub async fn rehash_async(password: &str, stored: &str) -> Option<String> {
@@ -300,10 +332,23 @@ pub async fn upgrade_stored_hash(
     password: &str,
     stored: &str,
 ) -> String {
-    let Some(new) = rehash_async(password, stored).await else {
-        return stored.to_owned();
-    };
-    store_rehash(pool, model, id, stored, new).await
+    let upgrade = rehash_async(password, stored).await;
+    store_upgrade(pool, model, id, stored, upgrade).await
+}
+
+/// Store a login's `upgrade` (from [`verify_login`]) over `stored` on row
+/// `id`; the hash now in force.
+pub(crate) async fn store_upgrade(
+    pool: &crate::sql::Pool,
+    model: &'static crate::core::ModelSchema,
+    id: i64,
+    stored: &str,
+    upgrade: Option<String>,
+) -> String {
+    match upgrade {
+        Some(new) => store_rehash(pool, model, id, stored, new).await,
+        None => stored.to_owned(),
+    }
 }
 
 /// Store `new` over `stored` on row `id`; the hash now in force.

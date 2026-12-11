@@ -46,7 +46,7 @@ use crate::Model;
 use base64::Engine;
 
 use super::error::TenancyError;
-use super::password;
+use super::password::{self, HashLane};
 
 pub use crate::auth::user::User;
 
@@ -371,11 +371,11 @@ pub(crate) async fn check_operator_password(
     };
     // Verify before the active check so active vs inactive accounts
     // take the same time (audit H1).
-    let password_ok = password::verify_async(password, &op.password_hash).await?;
-    if !op.active || !password_ok {
+    let outcome = password::verify_login_in(HashLane::Login, password, &op.password_hash).await?;
+    if !op.active || !outcome.is_match() {
         return Ok(None);
     }
-    let upgrade = crate::auth::passwords::rehash_async(password, &op.password_hash).await;
+    let upgrade = outcome.rehash().map(str::to_owned);
     Ok(Some(PasswordVerified { row: op, upgrade }))
 }
 
@@ -443,8 +443,8 @@ async fn check_user_password(
         password::verify_dummy_async(password).await?;
         return Ok(None);
     };
-    let password_ok = password::verify_async(password, &user.password_hash).await?;
-    if !user.active || !password_ok {
+    let outcome = password::verify_login_in(HashLane::Login, password, &user.password_hash).await?;
+    if !user.active || !outcome.is_match() {
         return Ok(None);
     }
     if let Some(pool) = pool {
@@ -452,7 +452,7 @@ async fn check_user_password(
             return Ok(None);
         }
     }
-    let upgrade = crate::auth::passwords::rehash_async(password, &user.password_hash).await;
+    let upgrade = outcome.rehash().map(str::to_owned);
     Ok(Some(PasswordVerified { row: user, upgrade }))
 }
 

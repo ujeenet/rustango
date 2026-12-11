@@ -1774,6 +1774,7 @@ jobs:
           binary(=manage_commands_tri) |
           binary(=db_servers_tri) |
           binary(=admin_create_users_tri) |
+          binary(=password_hasher_chain_tri) |
           binary(=logout_revokes_sessions_tri) |
           binary(=tenant_admin_state_tri) |
           binary(=operator_last_active_tri) |

@@ -695,9 +695,14 @@ async fn login_in(
 
     // Verify before the active check so active vs inactive accounts take
     // the same time (audit H1).
-    let ok = crate::tenancy::password::verify_async(&body.password, &user.password_hash)
-        .await
-        .map_err(busy)?;
+    let outcome = crate::tenancy::password::verify_login_in(
+        crate::tenancy::password::HashLane::Login,
+        &body.password,
+        &user.password_hash,
+    )
+    .await
+    .map_err(busy)?;
+    let ok = outcome.is_match();
 
     if !user.active {
         attempt.failed().await;
@@ -722,12 +727,12 @@ async fn login_in(
     }
 
     attempt.succeeded().await;
-    user.password_hash = crate::auth::passwords::upgrade_stored_hash(
+    user.password_hash = crate::auth::passwords::store_upgrade(
         t.pool(),
         <User as crate::core::Model>::SCHEMA,
         uid,
-        &body.password,
         &user.password_hash,
+        outcome.rehash().map(str::to_owned),
     )
     .await;
 

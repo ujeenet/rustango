@@ -371,14 +371,14 @@ async fn login_submit(
 
     // Verify before the active check, so active and inactive accounts
     // take the same time.
-    let password_ok = match crate::auth::passwords::verify_async(&form.password, stored_hash).await
-    {
-        Ok(ok) => ok,
-        Err(crate::auth::passwords::PasswordError::Busy) => {
-            return LoginRefused::Busy.into_response()
-        }
-        Err(_) => false,
-    };
+    let (password_ok, upgrade) =
+        match crate::auth::passwords::verify_login(&form.password, stored_hash).await {
+            Ok(outcome) => (outcome.is_match(), outcome.rehash().map(str::to_owned)),
+            Err(crate::auth::passwords::PasswordError::Busy) => {
+                return LoginRefused::Busy.into_response()
+            }
+            Err(_) => (false, None),
+        };
     // Only after a right password, so the refusal reads as a wrong one.
     #[cfg(feature = "sso")]
     let password_ok = password_ok
@@ -504,12 +504,12 @@ async fn login_submit(
 
     // A successful login clears the failure counter and any lock.
     attempt.succeeded().await;
-    let stored_hash = &crate::auth::passwords::upgrade_stored_hash(
+    let stored_hash = &crate::auth::passwords::store_upgrade(
         &state.pool,
         AdminUser::SCHEMA,
         id,
-        &form.password,
         stored_hash,
+        upgrade,
     )
     .await;
 

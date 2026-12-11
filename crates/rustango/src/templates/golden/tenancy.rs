@@ -135,7 +135,8 @@ fn cases() -> Vec<(&'static str, Value)> {
     vec![
         (
             "op_login.html",
-            console_with(json!({"theme_mode": "auto", "error": "Bad", "next": "/op/"})),
+            console_with(json!({"theme_mode": "auto", "error": "Bad", "next": "/op/",
+                "tenant_apex": "example.com:8080"})),
         ),
         (
             "op_login_totp.html",
