@@ -164,6 +164,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `ChainResolver::push` and `TenantAdminBuilder::build` panic on the prod tier for a `HeaderResolver` with no allow list, through the new `OrgResolver::check_boot`.
 - The agent skill tables (`rustango_agent_skills`, `_skill_tools`, `_skill_permissions`, `_skill_resources`) are `admin_only`.
 - `MediaPerms` reads grants from the routed tenant's database under a tenant context, not from the pool given at mount.
+- `require_bearer` answers 403 when an outer layer bound another tenant, with the same check as `require_auth`.
 - `Egress::tenant_allowed()` (`http-client`) for tenant-owned URLs: public addresses plus `RUSTANGO_TENANT_OUTBOUND_ALLOW`. `public_or_allowed()` is for operator-set URLs only.
 
 ## [0.90.0] — 2026-12-05

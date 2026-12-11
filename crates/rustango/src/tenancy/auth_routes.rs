@@ -1092,6 +1092,14 @@ async fn bearer_in(
     let Some(token) = crate::auth::bearer::token(req.headers()) else {
         return missing_bearer();
     };
+    // As `require_auth`: an outer layer bound to another tenant is refused.
+    if let Some(routed) = crate::core::tenant::TenantSlug::of(&t.org) {
+        if let Err(resp) =
+            crate::tenancy::middleware::refuse_other_binding(req.extensions(), &routed)
+        {
+            return resp;
+        }
+    }
 
     let user = match session_user(&auth, token, &t).await {
         Ok(user) => user,
