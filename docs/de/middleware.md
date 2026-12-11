@@ -201,7 +201,11 @@ Limiter **innerhalb** der Auth-Schicht (`.rate_limit(..)` vor `.require_auth()`)
 und fallen auf die Client-IP zurück, wenn kein Nutzer oder Schlüssel da ist; ebenso
 eine eigene Closure, die `None` liefert. Ohne `tenancy` gibt es keinen eingebauten
 Nutzer, dort ist `User` gleich `Ip`. Gib jeder eigenen Closure einen eigenen
-`name`: Limiter in einem geteilten Cache unterscheiden sich darüber.
+`name`: Limiter in einem geteilten Cache unterscheiden sich darüber. Mit
+`tenancy` zählen `Header`, eigene Closures sowie Nutzer- und Schlüssel-Buckets je
+Mandant: der Mandant, an den die Anmeldung gebunden ist, sonst der des Requests.
+Ein Request mit Mandanten-Kontext, aber ohne aufgelösten Mandanten zählt in eigenen
+Buckets.
 `.on_limited(|info, req| ..)` an `RateLimitLayer` und `CacheRateLimitLayer`
 formt den `429`-Body; `Retry-After` und die `x-ratelimit-*`-Header werden ergänzt,
 falls du sie weglässt. Ohne Hook bleibt der Body die Fehlerform des Frameworks.

@@ -113,6 +113,9 @@ pub(crate) fn ip_bucket(ip: std::net::IpAddr) -> String {
 }
 
 /// Strategy for picking the bucket key per request.
+///
+/// With `tenancy`, every key but `Ip`, `Global` and `Tenant` counts per
+/// tenant: the one the credential is bound to, else the request's.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum KeyBy {
@@ -200,11 +203,36 @@ impl std::fmt::Debug for CustomKey {
     }
 }
 
-/// The bucket key of `parts` under `key_by`. Both limiters call this one
-/// function. [`KeyBy::Tenant`] is resolved by the caller, not here.
-pub(crate) fn extract_key(key_by: &KeyBy, parts: &Parts) -> String {
-    match key_by {
-        KeyBy::Ip => client_ip_key(parts),
+/// Where a request counts. Both limiters key on this one type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Bucket {
+    /// Platform-wide: an IP, the `Global` bucket, a fixed [`KeyBy::Tenant`]
+    /// bucket, or a key with no tenant to belong to.
+    Shared(String),
+    /// A key in one tenant; empty for the tenant's [`KeyBy::Tenant`] bucket.
+    #[cfg(feature = "tenancy")]
+    Tenant(crate::core::tenant::TenantSlug, String),
+}
+
+impl Bucket {
+    /// The in-process limiter's name for it.
+    pub(crate) fn local_key(&self) -> String {
+        match self {
+            Self::Shared(key) => key.clone(),
+            // No shared key starts with `#org:`.
+            #[cfg(feature = "tenancy")]
+            Self::Tenant(t, key) => format!("{}|{key}", t.namespace()),
+        }
+    }
+}
+
+/// The bucket of `parts` under `key_by`. Both limiters call this one
+/// function. A user, key, header or custom key counts in its tenant.
+pub(crate) async fn bucket_of(key_by: &KeyBy, parts: &mut Parts) -> Bucket {
+    let key = match key_by {
+        KeyBy::Ip => return Bucket::Shared(client_ip_key(parts)),
+        KeyBy::Global => return Bucket::Shared("<global>".to_owned()),
+        KeyBy::Tenant => return tenant_bucket(parts).await,
         // Hashed: a raw value can be hundreds of KB per bucket, or a secret.
         KeyBy::Header(name) => parts
             .headers
@@ -215,31 +243,55 @@ pub(crate) fn extract_key(key_by: &KeyBy, parts: &Parts) -> String {
                 warn_missing_discriminator(name);
                 "<no-header>".to_owned()
             }),
-        KeyBy::Global | KeyBy::Tenant => "<global>".to_owned(),
-        KeyBy::User => user_key(parts).unwrap_or_else(|| client_ip_key(parts)),
-        KeyBy::ApiKey => api_key_key(parts).unwrap_or_else(|| client_ip_key(parts)),
-        KeyBy::UserRoute => user_key(parts)
-            .map(|user| format!("{user}|{}", route_of(parts)))
-            .unwrap_or_else(|| client_ip_key(parts)),
-        KeyBy::Custom(c) => (c.f)(parts)
-            .map(|v| format!("custom:{}", hash_discriminator(&v)))
-            .unwrap_or_else(|| client_ip_key(parts)),
+        KeyBy::User => match user_key(parts) {
+            Some(k) => k,
+            None => return Bucket::Shared(client_ip_key(parts)),
+        },
+        KeyBy::ApiKey => match api_key_key(parts) {
+            Some(k) => k,
+            None => return Bucket::Shared(client_ip_key(parts)),
+        },
+        KeyBy::UserRoute => match user_key(parts) {
+            Some(user) => format!("{user}|{}", route_of(parts)),
+            None => return Bucket::Shared(client_ip_key(parts)),
+        },
+        KeyBy::Custom(c) => match (c.f)(parts) {
+            Some(v) => format!("custom:{}", hash_discriminator(&v)),
+            None => return Bucket::Shared(client_ip_key(parts)),
+        },
+    };
+    in_callers_tenant(parts, key).await
+}
+
+/// `key` in the caller's tenant: the one its credential is bound to, else
+/// the request's. Ids and header values repeat across tenants.
+#[cfg(feature = "tenancy")]
+async fn in_callers_tenant(parts: &mut Parts, key: String) -> Bucket {
+    use crate::core::tenant::RequestTenant;
+    if let Some(t) =
+        crate::auth::Principal::from_parts(parts).and_then(|p| p.tenant_slug().cloned())
+    {
+        return Bucket::Tenant(t, key);
+    }
+    match RequestTenant::resolve(parts).await {
+        RequestTenant::Tenant(t) => Bucket::Tenant(t, key),
+        // No tenant by design: no tenancy mounted, or a global route.
+        RequestTenant::Global => Bucket::Shared(key),
+        // Tenancy mounted, no tenant: never a bare key another tenant shares.
+        _ => Bucket::Shared(format!("<unknown-tenant>|{key}")),
     }
 }
 
-/// The tenant part of a user or key bucket: ids repeat across tenants.
-#[cfg(feature = "tenancy")]
-fn tenant_part(parts: &Parts) -> String {
-    parts
-        .extensions
-        .get::<crate::core::tenant::TenantSlug>()
-        .map_or_else(String::new, |t| format!("{}:", t.namespace()))
+#[cfg(not(feature = "tenancy"))]
+#[allow(clippy::unused_async)]
+async fn in_callers_tenant(_: &mut Parts, key: String) -> Bucket {
+    Bucket::Shared(key)
 }
 
 #[cfg(feature = "tenancy")]
 fn user_key(parts: &Parts) -> Option<String> {
     let p = crate::auth::Principal::from_parts(parts)?;
-    Some(format!("user:{}{}", tenant_part(parts), p.user_id()))
+    Some(format!("user:{}", p.user_id()))
 }
 
 #[cfg(not(feature = "tenancy"))]
@@ -250,11 +302,7 @@ fn user_key(_: &Parts) -> Option<String> {
 #[cfg(any(feature = "tenancy", feature = "hmac-auth"))]
 fn api_key_key(parts: &Parts) -> Option<String> {
     let id = parts.extensions.get::<crate::auth::ApiKeyId>()?;
-    #[cfg(feature = "tenancy")]
-    let tenant = tenant_part(parts);
-    #[cfg(not(feature = "tenancy"))]
-    let tenant = "";
-    Some(format!("api_key:{tenant}{}", id.as_str()))
+    Some(format!("api_key:{}", id.as_str()))
 }
 
 #[cfg(not(any(feature = "tenancy", feature = "hmac-auth")))]
@@ -309,59 +357,37 @@ pub(crate) fn limited_response(
     resp
 }
 
-/// `req` with its bucket key under `key_by`.
-pub(crate) fn key_of(key_by: &KeyBy, req: Request<Body>) -> (Request<Body>, String) {
-    let (parts, body) = req.into_parts();
-    let key = extract_key(key_by, &parts);
-    (Request::from_parts(parts, body), key)
+/// `req` with its bucket under `key_by`.
+pub(crate) async fn key_of(key_by: &KeyBy, req: Request<Body>) -> (Request<Body>, Bucket) {
+    let (mut parts, body) = req.into_parts();
+    let bucket = bucket_of(key_by, &mut parts).await;
+    (Request::from_parts(parts, body), bucket)
 }
 
-/// A [`KeyBy::Tenant`] bucket.
-pub(crate) enum TenantBucket {
-    #[cfg(feature = "tenancy")]
-    Tenant(crate::core::tenant::TenantSlug),
-    /// One shared bucket: `<global>`, `<no-tenant>` or `<unknown-tenant>`.
-    Fixed(&'static str),
-}
-
-impl TenantBucket {
-    /// The in-process bucket name.
-    fn name(self) -> String {
-        match self {
-            #[cfg(feature = "tenancy")]
-            Self::Tenant(t) => t.namespace(),
-            Self::Fixed(n) => n.to_owned(),
-        }
-    }
-}
-
-/// The [`KeyBy::Tenant`] bucket of `req`.
-pub(crate) async fn tenant_bucket(req: Request<Body>) -> (Request<Body>, TenantBucket) {
+/// The [`KeyBy::Tenant`] bucket of a request.
+#[cfg_attr(not(feature = "tenancy"), allow(clippy::unused_async))]
+async fn tenant_bucket(parts: &mut Parts) -> Bucket {
     #[cfg(feature = "tenancy")]
     {
         use crate::core::tenant::RequestTenant;
         // Nothing to tell tenants apart by: never the `Global` bucket by mistake.
-        if RequestTenant::unmounted(req.extensions()) {
+        if RequestTenant::unmounted(&parts.extensions) {
             warn_unmounted_tenant_key();
-            return (req, TenantBucket::Fixed("<unknown-tenant>"));
+            return Bucket::Shared("<unknown-tenant>".to_owned());
         }
-        let (req, tenant) = RequestTenant::resolve_request(req).await;
-        let bucket = match tenant {
-            RequestTenant::Tenant(t) => TenantBucket::Tenant(t),
-            RequestTenant::Global => TenantBucket::Fixed("<global>"),
-            RequestTenant::Unmatched => TenantBucket::Fixed("<no-tenant>"),
-            _ => TenantBucket::Fixed("<unknown-tenant>"),
+        let name = match RequestTenant::resolve(parts).await {
+            RequestTenant::Tenant(t) => return Bucket::Tenant(t, String::new()),
+            RequestTenant::Global => "<global>",
+            RequestTenant::Unmatched => "<no-tenant>",
+            _ => "<unknown-tenant>",
         };
-        (req, bucket)
+        Bucket::Shared(name.to_owned())
     }
     #[cfg(not(feature = "tenancy"))]
-    (req, TenantBucket::Fixed("<global>"))
-}
-
-/// [`tenant_bucket`] as the in-process limiter's bucket name.
-async fn tenant_key(req: Request<Body>) -> (Request<Body>, String) {
-    let (req, bucket) = tenant_bucket(req).await;
-    (req, bucket.name())
+    {
+        let _ = parts;
+        Bucket::Shared("<global>".to_owned())
+    }
 }
 
 /// Log once per process: a misplaced `KeyBy::Tenant` limiter counts everyone together.
@@ -390,7 +416,7 @@ pub struct RateLimitLayer {
     /// [`RateLimitLayer::max_buckets`].
     max_buckets: usize,
     /// Shared bucket store across all requests.
-    store: Arc<tokio::sync::Mutex<HashMap<String, Bucket>>>,
+    store: Arc<tokio::sync::Mutex<HashMap<String, Tokens>>>,
     /// The app's shared cache, picked at the first request; `None` counts in `store`.
     #[cfg(all(feature = "admin", feature = "cache"))]
     shared:
@@ -401,7 +427,7 @@ pub struct RateLimitLayer {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Bucket {
+struct Tokens {
     tokens: f64,
     last_refill: Instant,
 }
@@ -547,14 +573,14 @@ impl RateLimitLayer {
     /// least recently used bucket is the one that spent its budget and
     /// went quiet. That is exactly the bucket an attacker wants
     /// evicted, because evicting it returns a full allowance.
-    fn make_room(&self, store: &mut HashMap<String, Bucket>, now: Instant) {
+    fn make_room(&self, store: &mut HashMap<String, Tokens>, now: Instant) {
         if store.len() < self.max_buckets {
             return;
         }
         let cap = self.capacity as f64;
         let rate = self.rate_per_sec();
         // What this bucket would hold if it were touched right now.
-        let projected = |b: &Bucket| {
+        let projected = |b: &Tokens| {
             let elapsed = now.duration_since(b.last_refill).as_secs_f64();
             (b.tokens + elapsed * rate).min(cap)
         };
@@ -591,7 +617,7 @@ impl RateLimitLayer {
         if !store.contains_key(key) {
             self.make_room(&mut store, now);
         }
-        let bucket = store.entry(key.to_owned()).or_insert(Bucket {
+        let bucket = store.entry(key.to_owned()).or_insert(Tokens {
             tokens: cap,
             last_refill: now,
         });
@@ -645,14 +671,6 @@ impl RateLimitLayer {
         };
         retry.max(1)
     }
-
-    /// The bucket key; [`KeyBy::Tenant`] may resolve the tenant first.
-    async fn bucket_key(&self, req: Request<Body>) -> (Request<Body>, String) {
-        if matches!(self.key_by, KeyBy::Tenant) {
-            return tenant_key(req).await;
-        }
-        key_of(&self.key_by, req)
-    }
 }
 
 /// Extension trait — apply a rate-limit layer to a router.
@@ -686,8 +704,8 @@ async fn handle(cfg: Arc<RateLimitLayer>, req: Request<Body>, next: Next) -> Res
     if let Some(shared) = cfg.shared_limiter() {
         return crate::middleware::rate_limit_cache::serve(shared, Some(&cfg), req, next).await;
     }
-    let (req, key) = cfg.bucket_key(req).await;
-    match cfg.take(&key).await {
+    let (req, bucket) = key_of(&cfg.key_by, req).await;
+    match cfg.take(&bucket.local_key()).await {
         Ok((remaining, _)) => {
             let mut response = next.run(req).await;
             let _ = response.headers_mut().insert(
@@ -713,12 +731,19 @@ mod tests {
     #[tokio::test]
     async fn key_by_tenant_without_a_context_is_the_unknown_bucket() {
         let req = Request::builder().body(Body::empty()).unwrap();
-        assert_eq!(super::tenant_key(req).await.1, "<unknown-tenant>");
+        assert_eq!(local_key(&KeyBy::Tenant, req), "<unknown-tenant>");
     }
 
     use super::*;
     use axum::extract::ConnectInfo;
     use std::net::SocketAddr;
+
+    /// The in-process key of `req`; no tenant context, so nothing awaits.
+    fn local_key(key_by: &KeyBy, req: Request<Body>) -> String {
+        use futures_util::FutureExt as _;
+        let (_, bucket) = key_of(key_by, req).now_or_never().expect("no lookup");
+        bucket.local_key()
+    }
 
     #[tokio::test]
     async fn first_n_requests_succeed_under_capacity() {
@@ -772,7 +797,7 @@ mod tests {
             let mut req = axum::http::Request::builder().body(Body::empty()).unwrap();
             req.extensions_mut()
                 .insert(ConnectInfo(addr.parse::<SocketAddr>().unwrap()));
-            key_of(&l.key_by, req).1
+            local_key(&l.key_by, req)
         };
         assert_eq!(
             key("[2001:db8:1:2::1]:4000"),
@@ -817,7 +842,7 @@ mod tests {
                 .header("x-key", v)
                 .body(Body::empty())
                 .unwrap();
-            key_of(&l.key_by, req).1
+            local_key(&l.key_by, req)
         };
         let long = "s".repeat(64 * 1024);
         assert_eq!(key(&long).len(), 16);
@@ -844,8 +869,18 @@ mod tests {
             #[cfg(feature = "tenancy")]
             if let Some(id) = get("x-user") {
                 let uid = crate::core::UserId::new(id.parse().unwrap());
+                let mut p = crate::auth::Principal::user(uid);
+                // The credential's tenant, as `require_bearer` binds it: no `TenantSlug`.
+                if let Some(org) = get("x-org") {
+                    let org: i64 = org.parse().unwrap();
+                    p = p.tenant(crate::core::tenant::TenantSlug::new(org, format!("t{org}")));
+                }
+                req.extensions_mut().insert(p);
+            }
+            #[cfg(feature = "tenancy")]
+            if get("x-unresolved").is_some() {
                 req.extensions_mut()
-                    .insert(crate::auth::Principal::user(uid));
+                    .insert(crate::core::tenant::RequestTenant::Unknown);
             }
             #[cfg(feature = "tenancy")]
             if let Some(id) = get("x-key") {
@@ -913,6 +948,105 @@ mod tests {
             assert_eq!(hit(&app, "/items/1", &u1).await, 200, "another route");
             assert_eq!(hit(&app, "/items/2", &u1).await, 429, "same route pattern");
             assert_eq!(hit(&app, "/a", &[("x-user", "2")]).await, 200);
+        }
+
+        /// Every per-client key, for the same user, key, header and custom value
+        /// in two tenants: ids repeat across tenants, buckets must not.
+        #[cfg(feature = "tenancy")]
+        fn tenant_keyed() -> Vec<KeyBy> {
+            vec![
+                KeyBy::User,
+                KeyBy::UserRoute,
+                KeyBy::ApiKey,
+                KeyBy::Header("x-hdr"),
+                KeyBy::custom("tier", |p: &Parts| {
+                    p.headers.get("x-tier")?.to_str().ok().map(str::to_owned)
+                }),
+            ]
+        }
+
+        #[cfg(feature = "tenancy")]
+        fn in_org(org: &'static str) -> [(&'static str, &'static str); 5] {
+            [
+                ("x-user", "5"),
+                ("x-key", "7"),
+                ("x-hdr", "same"),
+                ("x-tier", "gold"),
+                ("x-org", org),
+            ]
+        }
+
+        #[cfg(feature = "tenancy")]
+        #[tokio::test]
+        async fn each_tenant_has_its_own_per_client_buckets() {
+            let mut shared = Vec::new();
+            for k in tenant_keyed() {
+                let app = app_key(k.clone());
+                assert_eq!(hit(&app, "/a", &in_org("1")).await, 200, "{k:?}");
+                assert_eq!(hit(&app, "/a", &in_org("1")).await, 429, "{k:?}");
+                if hit(&app, "/a", &in_org("2")).await != 200 {
+                    shared.push(format!("{k:?}"));
+                }
+            }
+            assert!(shared.is_empty(), "tenants share: {shared:?}");
+        }
+
+        /// The same on the app's shared cache.
+        #[cfg(all(feature = "admin", feature = "cache", feature = "tenancy"))]
+        #[tokio::test]
+        async fn each_tenant_has_its_own_per_client_buckets_on_the_shared_cache() {
+            use crate::cache::testing::SharedMemory;
+            use crate::cache::{with_test_shared, BoxedCache};
+            let shared: BoxedCache = Arc::new(SharedMemory::default());
+            with_test_shared(Some(shared), async {
+                let mut shared = Vec::new();
+                for k in tenant_keyed() {
+                    let app = app_key(k.clone());
+                    assert_eq!(hit(&app, "/a", &in_org("1")).await, 200, "{k:?}");
+                    assert_eq!(hit(&app, "/a", &in_org("1")).await, 429, "{k:?}");
+                    if hit(&app, "/a", &in_org("2")).await != 200 {
+                        shared.push(format!("{k:?}"));
+                    }
+                }
+                assert!(shared.is_empty(), "tenants share: {shared:?}");
+            })
+            .await;
+        }
+
+        /// A `CacheRateLimitLayer` on one shared cache keeps tenants apart too.
+        #[cfg(all(feature = "admin", feature = "cache", feature = "tenancy"))]
+        #[tokio::test]
+        async fn the_cache_limiter_keeps_tenants_apart() {
+            use crate::middleware::rate_limit_cache::{
+                CacheRateLimitLayer, CacheRateLimitRouterExt as _,
+            };
+            let mut shared = Vec::new();
+            for k in tenant_keyed() {
+                let cache: crate::cache::BoxedCache = Arc::new(crate::cache::InMemoryCache::new());
+                let limiter =
+                    CacheRateLimitLayer::new(cache.clone(), 1, minute()).key_by(k.clone());
+                let app = Router::new()
+                    .route("/a", axum::routing::get(|| async { "ok" }))
+                    .cache_rate_limit(limiter)
+                    .layer(axum::middleware::from_fn(fake_auth));
+                assert_eq!(hit(&app, "/a", &in_org("1")).await, 200, "{k:?}");
+                assert_eq!(hit(&app, "/a", &in_org("1")).await, 429, "{k:?}");
+                if hit(&app, "/a", &in_org("2")).await != 200 {
+                    shared.push(format!("{k:?}"));
+                }
+            }
+            assert!(shared.is_empty(), "tenants share: {shared:?}");
+        }
+
+        /// Tenancy mounted and no tenant resolved: never the bare user's bucket.
+        #[cfg(feature = "tenancy")]
+        #[tokio::test]
+        async fn an_unresolved_tenant_never_shares_the_bare_bucket() {
+            let app = app(RateLimitLayer::per_user(1, minute()));
+            let unresolved = [("x-user", "5"), ("x-unresolved", "1")];
+            assert_eq!(hit(&app, "/a", &unresolved).await, 200);
+            assert_eq!(hit(&app, "/a", &unresolved).await, 429);
+            assert_eq!(hit(&app, "/a", &[("x-user", "5")]).await, 200);
         }
 
         /// No user: each IP has its own bucket, as with `KeyBy::Ip`.

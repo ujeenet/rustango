@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- **`Lockout::record_failure_by_id`, `is_locked_by_id` and `clear_by_id` are gone.** Use `record_failure_for` / `is_locked_for` / `clear_for` with `UserAccount::Tenant(tenant, UserId::new(id))` in a tenancy app, or `UserAccount::Global(UserId::new(id))`. `Global` keeps the old `uid:<id>` keys; tenant users start with a clean count.
+- **Rate-limit buckets of a user, API key, header or custom key are per tenant.** With `tenancy` they no longer share a count across tenants, and in-flight counts start over once after the upgrade.
 - **The database job queue reclaims stuck rows by default.** A started `PgJobQueue` unlocks rows locked longer than 5 minutes, so a killed worker's job runs again: jobs run at least once, so key a job's own writes on `(ctx.id(), ctx.attempt())`. Each queue frees only its own rows. Keep the old behaviour with `.no_reclaim()`.
 - **Dead jobs are kept in `rustango_jobs_failed`.** Run `PgJobQueue::ensure_table` (with DDL rights) after upgrading to create it, or add it to your own migration (DDL in `docs/jobs.md`); until then the queue refuses to dispatch or run jobs with `JobError::TableMissing`. The dead-letter callback now runs at most once, after the move. Delete old rows with `PgJobQueue::purge_failed_jobs`.
 - **`JobError` has two new variants**, `TableMissing { table }` and `Store(ExecError)`, for a missing job table and a failed queue read or write. It is `#[non_exhaustive]`, so only matches that listed every variant change.

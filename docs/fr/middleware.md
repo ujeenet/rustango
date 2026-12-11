@@ -201,7 +201,10 @@ pour votre propre clé. `User`, `ApiKey` et `UserRoute` demandent le limiteur
 `.require_auth()`) et reviennent à l'IP du client sans utilisateur ni clé, tout
 comme une closure qui renvoie `None`. Sans `tenancy`, il n'y a pas d'utilisateur
 intégré : `User` vaut `Ip`. Donnez à chaque closure son `name` : les limiteurs
-d'un cache partagé s'en servent pour se distinguer.
+d'un cache partagé s'en servent pour se distinguer. Avec `tenancy`, `Header`,
+les closures et les buckets d'utilisateur et de clé comptent par tenant : celui
+auquel l'identifiant est lié, sinon celui de la requête. Une requête avec tenancy
+montée mais sans tenant résolu compte dans ses propres buckets.
 `.on_limited(|info, req| ..)` sur `RateLimitLayer` et `CacheRateLimitLayer`
 façonne le corps du `429` ; `Retry-After` et les en-têtes `x-ratelimit-*` sont
 ajoutés si vous les omettez. Sans hook, le corps reste l'erreur du framework.

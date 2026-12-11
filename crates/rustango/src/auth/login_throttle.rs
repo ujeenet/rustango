@@ -770,8 +770,9 @@ impl LoginThrottle {
         }
     }
 
-    /// Reserve the account, per-IP and global slots in that order. A
-    /// request refused by one spends nothing from the later ones.
+    /// Reserve the per-IP, account and global slots in that order. A
+    /// request refused by one spends nothing from the later ones and gets
+    /// the earlier ones back. IP first: a spent IP writes no account keys.
     async fn try_begin(
         &self,
         scope: &LoginScope,
@@ -791,12 +792,6 @@ impl LoginThrottle {
                 held: Vec::with_capacity(4),
             },
         };
-        if scope.locks_accounts() {
-            let key = b
-                .lock_key(&account_key(&held.scope_key, username), held.ip.as_deref())
-                .await;
-            held.reserve_lock(key).await?;
-        }
         if let Some(ip) = held.ip_bucket.clone() {
             match b.ip().take(&ip).await {
                 Ok(spent) => {
@@ -804,13 +799,20 @@ impl LoginThrottle {
                     held.gates.enter(ip_gate(&ip));
                 }
                 Err(retry_after_secs) => {
-                    held.release().await;
-                    let gate = ip_gate(&ip);
                     return Err(Blocked::Full {
-                        gate,
+                        gate: ip_gate(&ip),
                         retry_after_secs,
                     });
                 }
+            }
+        }
+        if scope.locks_accounts() {
+            let key = b
+                .lock_key(&account_key(&held.scope_key, username), held.ip.as_deref())
+                .await;
+            if let Err(blocked) = held.reserve_lock(key).await {
+                held.release().await;
+                return Err(blocked);
             }
         }
         match b.global().take(&held.scope_key).await {
@@ -1658,9 +1660,70 @@ mod tests {
         }
     }
 
+    /// A tenant with an org id of its own: one id for all would hide a key
+    /// that drops the tenant.
     #[cfg(feature = "tenancy")]
     fn ts(s: &str) -> crate::core::tenant::TenantSlug {
-        crate::core::tenant::TenantSlug::new(1, s)
+        let id = s
+            .bytes()
+            .fold(7_i64, |h, b| h.wrapping_mul(31).wrapping_add(i64::from(b)))
+            .rem_euclid(1_000_000)
+            + 1;
+        crate::core::tenant::TenantSlug::new(id, s)
+    }
+
+    /// A lock on a name in one tenant leaves the same name in another open.
+    #[cfg(feature = "tenancy")]
+    #[tokio::test]
+    async fn a_lock_in_one_tenant_leaves_another_open() {
+        let t = LoginThrottle::new(LoginLimits {
+            ip_limit: 1000,
+            ..LoginLimits::default()
+        });
+        let (a, b) = (tenant("t-lock-a"), tenant("t-lock-b"));
+        for i in 0..crate::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
+            let from = ip(&format!("10.66.0.{i}"));
+            t.begin(&a, &from, "alice").await.unwrap().failed().await;
+        }
+        assert!(t.begin(&a, &ip("10.66.1.1"), "alice").await.is_err());
+        let other = t.begin(&b, &ip("10.66.1.2"), "alice").await;
+        other.expect("locked in another tenant").prompted().await;
+    }
+
+    /// One IP past its limit, spraying names, writes no account keys: the
+    /// per-IP check runs before the account is reserved.
+    #[cfg(feature = "tenancy")]
+    #[tokio::test]
+    async fn a_spent_ip_reserves_no_account() {
+        let cache = Arc::new(counting::CountingWrites::default());
+        let mut t = LoginThrottle::with_cache(
+            LoginLimits {
+                ip_limit: 1,
+                ..LoginLimits::default()
+            },
+            cache.clone(),
+        );
+        let lockout: &'static _ = Box::leak(Box::new(crate::auth::account_lockout::Lockout::new(
+            cache.clone(),
+        )));
+        Arc::get_mut(&mut t.0).expect("unshared").lockout = Some(lockout);
+        let s = tenant("t-spray");
+        let from = ip("10.67.0.1");
+        t.begin(&s, &from, "first").await.unwrap().failed().await;
+        let before = cache.writes_to(&["lockout:"]);
+        for n in 0..20 {
+            assert!(t.begin(&s, &from, &format!("spray{n}")).await.is_err());
+        }
+        assert_eq!(
+            cache.writes_to(&["lockout:"]),
+            before,
+            "account keys written"
+        );
+    }
+
+    #[cfg(feature = "tenancy")]
+    fn acme() -> crate::core::tenant::TenantSlug {
+        crate::core::tenant::TenantSlug::new(1, "acme")
     }
 
     #[cfg(feature = "tenancy")]
@@ -1673,7 +1736,7 @@ mod tests {
     #[test]
     fn sso_tenant_scopes_bind_to_the_org_id() {
         assert_eq!(
-            LoginScope::sso_tenant("tenant", &ts("acme")).key(),
+            LoginScope::sso_tenant("tenant", &acme()).key(),
             "sso:tenant/#org:1:acme"
         );
         assert_ne!(
@@ -1711,13 +1774,13 @@ mod tests {
     #[test]
     fn tenant_scopes_bind_to_the_org_id() {
         use crate::core::tenant::TenantSlug;
-        assert_eq!(tenant("acme").key(), "tenant:#org:1:acme");
+        assert_eq!(LoginScope::Tenant(acme()).key(), "tenant:#org:1:acme");
         assert_ne!(
             tenant("acme").key(),
             LoginScope::Tenant(TenantSlug::new(2, "acme")).key()
         );
         assert_eq!(
-            LoginScope::TenantAgent(ts("acme")).key(),
+            LoginScope::TenantAgent(acme()).key(),
             "tenant-agent:#org:1:acme"
         );
     }
