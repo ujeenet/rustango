@@ -133,6 +133,7 @@ fn measured(root: &Path) -> BTreeMap<String, usize> {
             };
             if text.contains(&format!("env::var(\"{var}\")"))
                 || text.contains(&format!("required_env(\"{var}\")"))
+                || text.contains(&format!("live_url(\"{var}\""))
                 || via_backend
             {
                 gated = true;

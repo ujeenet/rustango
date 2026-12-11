@@ -70,10 +70,13 @@ impl Dialect for Postgres {
     }
 
     fn column_types_sql(&self) -> &'static str {
-        // `to_regclass`: the table the search path finds, as DML does.
+        // The table DML finds (`to_regclass`), and only in the connection's
+        // own schema: a schema tenant must not fall through to `public`'s.
         "SELECT a.attname::text, t.typname::text FROM pg_attribute a \
          JOIN pg_type t ON t.oid = a.atttypid \
-         WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped"
+         JOIN pg_class c ON c.oid = a.attrelid \
+         WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped \
+         AND c.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())"
     }
 
     fn default_schemas_sql(&self) -> Option<&'static str> {

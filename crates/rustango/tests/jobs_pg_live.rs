@@ -1,4 +1,4 @@
-#![cfg(all(feature = "postgres", feature = "jobs-postgres"))]
+#![cfg(all(feature = "postgres", feature = "jobs-postgres", feature = "testkit"))]
 //! Live integration test for the Postgres-backed job queue.
 //!
 //! Reads `DATABASE_URL`. If unset, every test returns silently so
@@ -26,7 +26,8 @@ fn live_lock() -> &'static Mutex<()> {
 }
 
 async fn pool() -> Option<PgPool> {
-    let url = std::env::var("DATABASE_URL").ok()?;
+    // Skips without a URL, unless the run requires postgres.
+    let url = rustango::testkit::matrix::live_url("DATABASE_URL", "postgres")?;
     let pool = PgPool::connect(&url)
         .await
         .expect("connect to DATABASE_URL");

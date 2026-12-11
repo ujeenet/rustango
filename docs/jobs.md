@@ -732,6 +732,11 @@ for org in orgs {
 Dispatch then goes to *that tenant's* queue — in a request handler, the one
 keyed by the `Org` the resolver already produced.
 
+A queue uses only the job tables in its connection's own schema (or
+database). A schema tenant whose schema lacks them gets
+`JobError::TableMissing`, even when `public` has them, so run `ensure_table`
+for each tenant as above.
+
 **What not to do.** One queue on the registry pool with an `org_id` field in
 the payload puts every tenant's jobs in one shared table, and leaves each
 `run()` to remember to re-scope. One forgotten re-scope is a cross-tenant
