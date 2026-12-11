@@ -24,6 +24,10 @@ use rustango::sql::Pool;
 use rustango::tri_dialect_test;
 use serde::{Deserialize, Serialize};
 
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+#[path = "support/scratch_db.rs"]
+mod scratch_db;
+
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::drop_table(pool, "rustango_jobs").await;
     rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
@@ -2162,21 +2166,33 @@ async fn rows_in(pool: &Pool, table: &str) -> i64 {
     n[0].0
 }
 
-/// Two tenants with their own job tables: two schemas on PG, two databases
-/// on MySQL, two files on SQLite. `None` where this build cannot make them.
-async fn two_tenants(pool: &Pool, tag: &str) -> Option<[Pool; 2]> {
+/// Two tenants with their own job tables, and on PG the scratch registry
+/// that holds them.
+struct TwoTenants {
+    pools: [Pool; 2],
+    #[cfg(all(feature = "postgres", feature = "tenancy"))]
+    _registry: Option<scratch_db::ScratchDb>,
+}
+
+/// Two schemas on PG, two databases on MySQL, two files on SQLite. `None`
+/// where this build cannot make them.
+async fn two_tenants(pool: &Pool, tag: &str) -> Option<TwoTenants> {
     // Only the server arms name what they make.
     let _ = tag;
+    #[cfg(all(feature = "postgres", feature = "tenancy"))]
+    let mut registry = None;
     let pools: Option<Vec<Pool>> = match pool {
         #[cfg(all(feature = "postgres", feature = "tenancy"))]
         Pool::Postgres(_) => {
+            let (db, reg) = scratch_registry("two_tenants_keep_their_jobs_apart").await?;
             let mut out = Vec::new();
             for side in ["a", "b"] {
-                let (pools, org) = schema_tenant(pool, &format!("{tag}_{side}")).await;
+                let (pools, org) = schema_tenant(&reg, db.url(), &format!("{tag}_{side}")).await;
                 let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
                 PgJobQueue::ensure_table(&ddl).await.expect("tenant tables");
                 out.push(pools.scoped_pool(&org).await.expect("scoped pool"));
             }
+            registry = Some(db);
             Some(out)
         }
         #[cfg(feature = "mysql")]
@@ -2218,15 +2234,20 @@ async fn two_tenants(pool: &Pool, tag: &str) -> Option<[Pool; 2]> {
         #[allow(unreachable_patterns)]
         _ => None,
     };
-    let [a, b]: [Pool; 2] = pools?.try_into().ok()?;
-    Some([a, b])
+    let pools: [Pool; 2] = pools?.try_into().ok()?;
+    Some(TwoTenants {
+        pools,
+        #[cfg(all(feature = "postgres", feature = "tenancy"))]
+        _registry: registry,
+    })
 }
 
 /// Each tenant's dead jobs, purge, reclaim and pending count stay its own.
 async fn two_tenants_keep_their_jobs_apart(pool: &Pool) {
-    let Some([a, b]) = two_tenants(pool, "apart").await else {
+    let Some(tenants) = two_tenants(pool, "apart").await else {
         return;
     };
+    let [a, b] = tenants.pools.clone();
     for (side, p) in [("a", &a), ("b", &b)] {
         let tok = token(pool, &format!("apart_{side}"));
         let q = queue(p, 1, Duration::from_secs(60)).await;
@@ -2309,16 +2330,10 @@ async fn two_tenants_keep_their_jobs_apart(pool: &Pool) {
     drop_tenants(pool, "apart").await;
 }
 
-/// Drop what [`two_tenants`] made on a server.
+/// Drop the MySQL databases [`two_tenants`] made; PG's go with its registry.
 async fn drop_tenants(pool: &Pool, tag: &str) {
     for side in ["a", "b"] {
         let sql = match pool.dialect().kind() {
-            rustango::sql::DialectKind::Postgres => {
-                format!(
-                    "DROP SCHEMA IF EXISTS jobs_{tag}_{side}_{} CASCADE",
-                    std::process::id()
-                )
-            }
             rustango::sql::DialectKind::Mysql => {
                 format!(
                     "DROP DATABASE IF EXISTS `rgo_jobs_{tag}_{side}_{}`",
@@ -2331,10 +2346,22 @@ async fn drop_tenants(pool: &Pool, tag: &str) {
     }
 }
 
-/// A migrated schema tenant `jobs_<tag>_<pid>` whose schema has no job tables.
+/// A Postgres registry in a database of its own: a schema tenant's pool
+/// refuses the tables other tests leave in the shared one's `public`.
+#[cfg(all(feature = "postgres", feature = "tenancy"))]
+async fn scratch_registry(test: &str) -> Option<(scratch_db::ScratchDb, Pool)> {
+    let admin = rustango::testkit::matrix::Backend::Postgres.admin_url(test)?;
+    let db = scratch_db::ScratchDb::create(&admin, "rgo_jobs_tenants").await;
+    let pool = Pool::connect(db.url()).await.expect("scratch registry");
+    Some((db, pool))
+}
+
+/// A migrated schema tenant `jobs_<tag>_<pid>` on the registry at `url`,
+/// whose schema has no job tables.
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 async fn schema_tenant(
     pool: &Pool,
+    url: &str,
     tag: &str,
 ) -> (
     rustango::tenancy::TenantPools<rustango::sql::sqlx::Postgres>,
@@ -2361,10 +2388,7 @@ async fn schema_tenant(
     });
     org.save(pool).await.expect("org");
     let pools = rustango::tenancy::TenantPools::new(pg.clone());
-    let url = rustango::testkit::matrix::Backend::Postgres
-        .url()
-        .expect("DATABASE_URL");
-    rustango::testkit::migrate_schema_tenant(&pools, &org, &url)
+    rustango::testkit::migrate_schema_tenant(&pools, &org, url)
         .await
         .expect("migrate tenant");
     (pools, org)
@@ -2375,18 +2399,14 @@ async fn schema_tenant(
 mod schema_tenants {
     use super::*;
 
-    async fn registry() -> Option<Pool> {
-        let pool = rustango::testkit::matrix::Backend::Postgres.pool().await;
-        if pool.is_none() {
-            rustango::testkit::matrix::Backend::Postgres.skip_arm("schema_tenants");
-        }
-        let pool = pool?;
+    async fn registry() -> Option<(scratch_db::ScratchDb, Pool)> {
+        let (db, pool) = scratch_registry("schema_tenants").await?;
         setup(&pool).await;
         // An extension in `public` puts `public` on a v1 tenant's search path.
         rustango::sql::raw_execute_pool("CREATE EXTENSION IF NOT EXISTS citext", Vec::new(), &pool)
             .await
             .expect("citext");
-        Some(pool)
+        Some((db, pool))
     }
 
     async fn search_path(pool: &Pool) -> String {
@@ -2405,8 +2425,10 @@ mod schema_tenants {
     #[tokio::test]
     async fn a_schema_tenant_never_uses_public_job_tables() {
         let _guard = rustango::testkit::matrix::live_lock().lock().await;
-        let Some(pool) = registry().await else { return };
-        let (pools, org) = schema_tenant(&pool, "pub").await;
+        let Some((db, pool)) = registry().await else {
+            return;
+        };
+        let (pools, org) = schema_tenant(&pool, db.url(), "pub").await;
         let scoped = pools.scoped_pool(&org).await.expect("scoped pool");
         assert!(
             search_path(&scoped).await.contains("public"),
@@ -2447,7 +2469,6 @@ mod schema_tenants {
             0,
             "public got the tenant's job"
         );
-        drop_schema(&pool, "pub").await;
     }
 
     /// A tenant upgraded without its failed table is refused, though
@@ -2455,8 +2476,10 @@ mod schema_tenants {
     #[tokio::test]
     async fn an_upgraded_tenant_without_its_failed_table_is_refused() {
         let _guard = rustango::testkit::matrix::live_lock().lock().await;
-        let Some(pool) = registry().await else { return };
-        let (pools, org) = schema_tenant(&pool, "upg").await;
+        let Some((db, pool)) = registry().await else {
+            return;
+        };
+        let (pools, org) = schema_tenant(&pool, db.url(), "upg").await;
         let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
         PgJobQueue::ensure_table(&ddl).await.expect("tenant tables");
         rustango::sql::raw_execute_pool("DROP TABLE rustango_jobs_failed", Vec::new(), &ddl)
@@ -2484,14 +2507,5 @@ mod schema_tenants {
             0,
             "public got a dead job"
         );
-        drop_schema(&pool, "upg").await;
-    }
-
-    async fn drop_schema(pool: &Pool, tag: &str) {
-        let sql = format!(
-            "DROP SCHEMA IF EXISTS jobs_{tag}_{} CASCADE",
-            std::process::id()
-        );
-        let _ = rustango::sql::raw_execute_pool(&sql, Vec::new(), pool).await;
     }
 }

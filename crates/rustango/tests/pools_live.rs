@@ -131,6 +131,43 @@ async fn schema_mode_pool_for_org_returns_schema_variant() {
     migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
+/// A registry from before the sibling claims table still makes and opens
+/// schema tenants when no schema alias rule gives them siblings.
+#[tokio::test]
+async fn schema_tenant_opens_on_a_registry_without_the_claims_table() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
+    rustango::testkit::sql::query("DROP TABLE IF EXISTS rustango_tenant_siblings")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drop_schema(&pool, "acme_tp_noclaims").await;
+    create_schema(&pool, "acme_tp_noclaims").await;
+    let acme = seed_org(
+        &pool,
+        "acme_tp_noclaims",
+        StorageMode::Schema,
+        Some("acme_tp_noclaims"),
+        None,
+    )
+    .await;
+    let scoped = TenantPools::new(pool.clone())
+        .scoped_pg(&acme)
+        .await
+        .unwrap();
+    let mut conn = scoped.acquire().await.unwrap();
+    assert_eq!(current_schema(&mut conn).await, "acme_tp_noclaims");
+    drop(conn);
+    scoped.close().await;
+
+    drop_schema(&pool, "acme_tp_noclaims").await;
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+}
+
 #[tokio::test]
 async fn schema_mode_acquire_sets_search_path_to_tenant_schema() {
     let _g = live_lock().lock().await;
