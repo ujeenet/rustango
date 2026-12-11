@@ -452,11 +452,57 @@ SQLite gleichermaßen.
 | `#[serializer(read_only)]` | in der Ausgabe enthalten |
 | `#[serializer(write_only)]` | **weggelassen** aus der Ausgabe |
 
-> **`nested` / `many`-Vorbehalt.** Verschachtelte und Sammlungs-Serializer-Felder werden
-> nur gerendert, wenn die verwandten Zeilen geladen wurden (über `select_related` / ein Eager-
-> Fetch); andernfalls fallen sie auf ihren Standardwert zurück. Die automatische ViewSet-Listen-
-> Abfrage lädt die Basiszeile — verdrahte Beziehungen explizit, wenn ein verschachteltes Feld befüllt
-> werden muss.
+### Verwandte Zeilen: `select_related` und `prefetch_related`
+
+Ein `nested`- oder `slug`-Feld braucht seine FK-Zeile, ein `many`-Feld seine
+Kindzeilen. Nenne sie am Builder, und die Antworten von list, retrieve und den
+Schreibaktionen laden sie:
+
+```rust
+let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
+    .serializer::<PostOut>()
+    .select_related(&["author"])            // FK, in derselben Abfrage gejoint
+    .prefetch_related(&["tags", "comments"]) // M2M / Reverse-FK, je eine Abfrage
+    .router("/api/posts", pool);
+```
+
+Eine Seite kostet für 3 Zeilen dieselben Abfragen wie für 100: die Seite, ihr
+`count` und eine pro vorab geladener Beziehung. Ein `many`-Feld füllt sich aus der
+Beziehung, die sein Name (oder `source`) nennt; `prefetch_related_filtered("comments", qs)`
+liest die Kinder über dein eigenes `QuerySet` (gefiltert, sortiert).
+
+Verwandte Zeilen bleiben in den Scopes ihres eigenen Modells: Ein soft-gelöschter
+Elterndatensatz oder eine Zeile, die ein Queryset-Scope verbirgt, wird nicht
+geladen, sein Feld rendert also seinen Standardwert (eine leere Liste bei `many`).
+Eine verwandte Tabelle mit `"view"`-Hook lässt das Einhängen paniken, außer mit
+`skip_object_permissions()`. Nicht geladene Felder rendern ebenfalls ihren Standardwert.
+
+### Für den Aufrufer rendern
+
+Zeilen rendern über `from_model_in` / `to_value_in` mit einem
+`SerializerContext`: dem angemeldeten Benutzer und seinen Codenamen.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub id: i64,
+    #[serializer(source = "body", requires_perm = "posts.audit")]
+    pub raw_body: String,                 // fehlt ohne den Codenamen
+    #[serializer(method = "is_mine", context)]
+    pub mine: bool,
+}
+
+impl PostOut {
+    fn is_mine(p: &Post, ctx: &SerializerContext) -> bool {
+        ctx.user_id().is_some_and(|u| u.get() == p.author_id)
+    }
+}
+```
+
+`requires_perm` verbirgt nur die Ausgabe; Schreibzugriffe sicherst du mit
+`read_only` oder `permissions`. Codenamen werden nur gelesen, wenn ein Serializer
+den Kontext nutzt.
 
 ### Eingabe — Anfragen werden validiert und gefiltert
 
@@ -616,6 +662,8 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | Methode | Zweck |
 |---|---|
 | `serializer::<S>()` | Einen Serializer für typisierte Ausgabe + Eingabe verdrahten (tri-dialektfähig). |
+| `select_related(&["author"])` | FK-Zeilen für `nested`- / `slug`-Felder joinen. |
+| `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | `many`-Felder laden, eine Abfrage pro Beziehung. |
 | `filter_fields(&["…"])` | `?field=value`-Filterung aktivieren. |
 | `search_fields(&["…"])` | `?search=` aktivieren. |
 | `ordering(&[("field", desc)])` | Standardsortierreihenfolge. |
@@ -638,7 +686,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `filter_backend(closure)` | Eigene `WHERE`-Prädikate über `filter_fields` hinaus hinzufügen. |
 | `throttle(…)` / `throttle_all(max, secs)` | Rate-Limits pro Aktion mit festem Zeitfenster; `QUERY` verbraucht das Budget der Liste. |
 | `skip_object_permissions()` | Überspringt die Objekt-Berechtigungs-Hooks und Queryset-Scopes der App, für eine API, die ihre Zeilen selbst schützt. Die Hooks des Frameworks laufen weiter. |
-| `view_hook_scan_cap(n)` | Höchstens so viele Zeilen liest eine Liste für den `"view"`-Hook (Standard 2 000, im Admin 10 000; höchstens 100 000); darüber ist eine Seiten- oder Offset-Liste ein `400` (Cursor-Listen funktionieren weiter). Ein Serializer-Feld `nested` / `many` / `slug` auf eine Tabelle mit `view`-Hook oder Queryset-Scope lässt das Einhängen paniken, außer mit `skip_object_permissions()`. |
+| `view_hook_scan_cap(n)` | Höchstens so viele Zeilen liest eine Liste für den `"view"`-Hook (Standard 2 000, im Admin 10 000; höchstens 100 000); darüber ist eine Seiten- oder Offset-Liste ein `400` (Cursor-Listen funktionieren weiter). Ein Serializer-Feld `nested` / `many` / `slug` auf eine Tabelle mit `view`-Hook lässt das Einhängen paniken, außer mit `skip_object_permissions()`; Queryset-Scopes gelten für die verwandten Zeilen. |
 | `router(prefix, pool)` | Tri-dialektfähig einbinden (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(Mandantenfähigkeit)* mit Mandantenauflösung pro Anfrage einbinden. |
 

@@ -456,12 +456,58 @@ al JSON:
 | `#[serializer(read_only)]` | incluido en la salida |
 | `#[serializer(write_only)]` | **omitido** de la salida |
 
-> **Advertencia sobre `nested` / `many`.** Los campos de serializador anidados y
-> de colección se renderizan solo cuando las filas relacionadas fueron cargadas
-> (vía `select_related` / una carga anticipada); de lo contrario recurren a su
-> valor por defecto. La consulta de listado del ViewSet automático carga la fila
-> base — conecta las relaciones explícitamente si un campo anidado debe
-> poblarse.
+### Filas relacionadas: `select_related` y `prefetch_related`
+
+Un campo `nested` o `slug` necesita su fila FK, un campo `many` sus filas
+hijas. Nómbralas en el builder y las respuestas de list, retrieve y las
+escrituras las cargan:
+
+```rust
+let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
+    .serializer::<PostOut>()
+    .select_related(&["author"])            // FK, unida en la misma consulta
+    .prefetch_related(&["tags", "comments"]) // M2M / FK inversa, una consulta cada una
+    .router("/api/posts", pool);
+```
+
+Una página cuesta las mismas consultas con 3 filas que con 100: la página, su
+`count` y una por relación precargada. Un campo `many` se llena desde la relación
+que nombra su nombre (o `source`); `prefetch_related_filtered("comments", qs)` lee
+los hijos con tu propio `QuerySet` (filtrado, ordenado).
+
+Las filas relacionadas se quedan dentro de los scopes de su propio modelo: un
+padre borrado de forma lógica (soft delete) o una fila que oculta un scope de
+queryset no se carga, así que su campo se renderiza con su valor por defecto (una
+lista vacía en `many`). Una tabla relacionada con hook `"view"` hace fallar el
+montaje, salvo con `skip_object_permissions()`. Los campos no cargados también
+usan su valor por defecto.
+
+### Renderizar para quien llama
+
+Las filas se renderizan con `from_model_in` / `to_value_in` y un
+`SerializerContext`: el usuario autenticado y los codenames que tiene.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub id: i64,
+    #[serializer(source = "body", requires_perm = "posts.audit")]
+    pub raw_body: String,                 // se omite sin el codename
+    #[serializer(method = "is_mine", context)]
+    pub mine: bool,
+}
+
+impl PostOut {
+    fn is_mine(p: &Post, ctx: &SerializerContext) -> bool {
+        ctx.user_id().is_some_and(|u| u.get() == p.author_id)
+    }
+}
+```
+
+`requires_perm` solo oculta la salida; protege las escrituras con `read_only`
+o `permissions`. Los codenames se leen solo cuando un serializador usa el
+contexto.
 
 ### Entrada — las peticiones se validan y filtran
 
@@ -623,6 +669,8 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | Método | Propósito |
 |---|---|
 | `serializer::<S>()` | Conecta un serializador para salida + entrada tipadas (tri-dialecto). |
+| `select_related(&["author"])` | Une las filas FK para campos `nested` / `slug`. |
+| `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | Carga los campos `many`, una consulta por relación. |
 | `filter_fields(&["…"])` | Habilita el filtrado `?field=value`. |
 | `search_fields(&["…"])` | Habilita `?search=`. |
 | `ordering(&[("field", desc)])` | Orden de clasificación por defecto. |
@@ -645,7 +693,7 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | `filter_backend(closure)` | Añade predicados `WHERE` personalizados más allá de `filter_fields`. |
 | `throttle(…)` / `throttle_all(max, secs)` | Límites de tasa de ventana fija por acción; `QUERY` gasta el presupuesto de list. |
 | `skip_object_permissions()` | Omite los hooks de permiso por objeto y los scopes de queryset de la app, para una API que protege sus filas por su cuenta. Los hooks del framework siguen ejecutándose. |
-| `view_hook_scan_cap(n)` | Máximo de filas que una lista lee para el hook `"view"` (2 000 por defecto, 10 000 en el admin; como mucho 100 000); por encima, una lista por página u offset es un `400` (el modo cursor sigue funcionando). Un campo de serializer `nested` / `many` / `slug` hacia una tabla con hook `view` o scope de queryset hace fallar el montaje, salvo con `skip_object_permissions()`. |
+| `view_hook_scan_cap(n)` | Máximo de filas que una lista lee para el hook `"view"` (2 000 por defecto, 10 000 en el admin; como mucho 100 000); por encima, una lista por página u offset es un `400` (el modo cursor sigue funcionando). Un campo de serializer `nested` / `many` / `slug` hacia una tabla con hook `view` hace fallar el montaje, salvo con `skip_object_permissions()`; los scopes de queryset se aplican a las filas relacionadas. |
 | `router(prefix, pool)` | Monta tri-dialecto (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(tenencia)* monta con resolución de inquilino por petición. |
 

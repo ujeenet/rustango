@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- **ViewSet serializer fields may render scoped tables.** A `nested` / `many` / `slug` field onto a table with a queryset scope now mounts, and its loaded rows go through that scope; only a `"view"` hook still panics at mount. `ModelSerializer` gained default methods (`from_model_in`, `to_value_in`, `uses_context`), which a hand-written impl inherits.
 - **The tenant admin needs an auth choice.** `TenantAdminBuilder::new(..).build()` without `with_session` no longer compiles. Add `.with_session(secret)`, or `.without_auth("demo only")` to keep an admin with no login; the reason is logged at boot. `server::Builder` and `Cli` already add the session.
 - **`HeaderResolver` needs an allow list on prod.** With `RUSTANGO_ENV=prod`, a bare resolver on `Builder::header_resolver` / `Cli::tenant_header` fails boot with `TenancyError::OpenHeaderResolver`. Add `.allow_only(["acme", ..])`, or `.allow_any_tenant("API keys are tenant-scoped")`. Dev and test tiers are unchanged.
 - **ViewSets read JSON bodies only.** Create, update and partial update answer 415 to urlencoded, multipart, `text/plain` or no `Content-Type`. Send `application/json`, or call `.accept_forms()` (`#[viewset(.., accept_forms)]`) to read urlencoded again; with cookie or Basic auth add a CSRF layer too.

@@ -6,6 +6,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `ViewSet::select_related` / `prefetch_related` / `prefetch_related_filtered` fill a serializer's `nested`, `slug` and `many` fields in a fixed number of queries per page; related rows stay inside their model's soft-delete and queryset scopes.
+- Serializers render for the caller: `SerializerContext`, `from_model_in` / `to_value_in`, `#[serializer(requires_perm = "…")]` to hide a field without the codename, and `#[serializer(method = "…", context)]`.
 - `ViewSetPerms::with_list_any(…)` … `with_destroy_any(…)`: an action can require one of several codenames, on top of its all-of list.
 - `auth::jwt::Validation` with `decode_with` / `decode_at_with`: opt-in `iss`, `aud` and clock-skew leeway checks; a mismatch is `JwtError::InvalidIssuer` / `InvalidAudience`. `decode` is unchanged.
 - `raw_execute_on` / `raw_query_on` run raw SQL on any executor: a held `PoolConn` (advisory locks around DDL, session variables, temp tables), a `PoolTx` or a `Pool`.

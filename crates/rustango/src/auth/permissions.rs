@@ -823,6 +823,12 @@ impl Effective {
     pub(crate) fn has(&self, codename: &str) -> bool {
         self.superuser || self.codenames.iter().any(|c| c == codename)
     }
+
+    /// The flag and codenames, for a serializer's caller context.
+    #[cfg(feature = "serializer")]
+    pub(crate) fn parts(&self) -> (bool, &[String]) {
+        (self.superuser, &self.codenames)
+    }
 }
 
 /// `(codename, flag)`; MySQL and SQLite store the flag as an integer.

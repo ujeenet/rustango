@@ -1,0 +1,472 @@
+//! A ViewSet loads a serializer's `nested` and `many` fields with
+//! `select_related` / `prefetch_related` in a fixed number of queries, keeps
+//! related rows inside their scopes, and renders for the caller.
+
+#![cfg(all(feature = "admin", feature = "tenancy", feature = "serializer"))]
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use rustango::api::serializer::SerializerContext;
+use rustango::api::viewset::ViewSet;
+use rustango::auth::AuthenticatedUser;
+use rustango::core::{Filter, Model as _, Op, SqlValue};
+use rustango::sql::{Auto, ForeignKey, Pool};
+use rustango::testkit::assertions::QueryCounter;
+use rustango::tri_dialect_test;
+use serde_json::Value;
+use tower::ServiceExt as _;
+
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "vrel_country")]
+pub struct Country {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 64)]
+    pub name: String,
+    #[rustango(soft_delete)]
+    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "vrel_author")]
+pub struct Author {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 64)]
+    pub name: String,
+    pub country: ForeignKey<Country>,
+    #[rustango(soft_delete)]
+    pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "vrel_tag")]
+pub struct Tag {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 40)]
+    pub name: String,
+    pub secret: bool,
+}
+
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(
+    table = "vrel_post",
+    m2m(
+        name = "tags",
+        to = "vrel_tag",
+        through = "vrel_post_tag",
+        src = "post_id",
+        dst = "tag_id"
+    ),
+    reverse_has(name = "comments", child = "Comment", child_fk_column = "post_id")
+)]
+pub struct Post {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 64)]
+    pub title: String,
+    pub author: ForeignKey<Author>,
+}
+
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "vrel_post_tag")]
+pub struct PostTag {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub post_id: i64,
+    pub tag_id: i64,
+}
+
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "vrel_comment")]
+pub struct Comment {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(fk = "vrel_post", on = "id")]
+    pub post_id: i64,
+    #[rustango(max_length = 64)]
+    pub body: String,
+}
+
+/// Secret tags show only to a request carrying `x-see-secret`.
+fn tag_scope(parts: &axum::http::request::Parts) -> Vec<Filter> {
+    if parts.headers.contains_key("x-see-secret") {
+        Vec::new()
+    } else {
+        vec![Filter::new("secret", Op::Eq, SqlValue::Bool(false))]
+    }
+}
+rustango::register_queryset_scope!("vrel_tag", tag_scope);
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Country)]
+pub struct CountryOut {
+    pub name: String,
+}
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Author)]
+pub struct AuthorOut {
+    pub id: i64,
+    pub name: String,
+    #[serializer(nested)]
+    pub country: CountryOut,
+}
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Tag)]
+pub struct TagOut {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Comment)]
+pub struct CommentOut {
+    pub id: i64,
+    pub body: String,
+}
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub id: i64,
+    pub title: String,
+    #[serializer(nested)]
+    pub author: AuthorOut,
+    #[serializer(many = TagOut)]
+    pub tags: Vec<TagOut>,
+    #[serializer(many = CommentOut)]
+    pub comments: Vec<CommentOut>,
+    #[serializer(method = "viewer", context)]
+    pub viewer: i64,
+    #[serializer(source = "title", requires_perm = "vrel_post.audit")]
+    pub audit_title: String,
+}
+
+impl PostOut {
+    fn viewer(_: &Post, ctx: &SerializerContext) -> i64 {
+        ctx.user_id().map_or(0, rustango::core::UserId::get)
+    }
+}
+
+async fn setup(pool: &Pool) {
+    use rustango::testkit::matrix::{drop_table, fresh_table};
+    rustango::testkit::migrate_framework(pool)
+        .await
+        .expect("framework tables");
+    drop_table(pool, Comment::SCHEMA.table).await;
+    drop_table(pool, PostTag::SCHEMA.table).await;
+    drop_table(pool, Post::SCHEMA.table).await;
+    drop_table(pool, Author::SCHEMA.table).await;
+    fresh_table::<Country>(pool).await;
+    fresh_table::<Author>(pool).await;
+    fresh_table::<Tag>(pool).await;
+    fresh_table::<Post>(pool).await;
+    fresh_table::<PostTag>(pool).await;
+    fresh_table::<Comment>(pool).await;
+}
+
+/// `posts` posts by authors 1, 3 and 2 in turn: 1 is live in live country
+/// 1, 3 is live in deleted country 2, 2 is deleted. Each post has tags 1 and
+/// 2 (2 is secret) and two comments.
+async fn seed(pool: &Pool, posts: i64) {
+    for (id, deleted) in [(1, false), (2, true)] {
+        Country {
+            id,
+            name: format!("c{id}"),
+            deleted_at: deleted.then(chrono::Utc::now),
+        }
+        .insert(pool)
+        .await
+        .expect("country");
+    }
+    for (id, deleted, country) in [(1, false, 1), (2, true, 1), (3, false, 2)] {
+        Author {
+            id,
+            name: format!("a{id}"),
+            country: ForeignKey::new(country),
+            deleted_at: deleted.then(chrono::Utc::now),
+        }
+        .insert(pool)
+        .await
+        .expect("author");
+    }
+    for (id, secret) in [(1, false), (2, true)] {
+        Tag {
+            id,
+            name: format!("t{id}"),
+            secret,
+        }
+        .insert(pool)
+        .await
+        .expect("tag");
+    }
+    for id in 1..=posts {
+        let author = [2, 1, 3][usize::try_from(id % 3).expect("small")];
+        Post {
+            id,
+            title: format!("p{id}"),
+            author: ForeignKey::new(author),
+        }
+        .insert(pool)
+        .await
+        .expect("post");
+        for tag_id in [1, 2] {
+            PostTag {
+                id: Auto::default(),
+                post_id: id,
+                tag_id,
+            }
+            .insert(pool)
+            .await
+            .expect("link");
+        }
+        for n in 0..2 {
+            Comment {
+                id: id * 10 + n,
+                post_id: id,
+                body: format!("c{id}-{n}"),
+            }
+            .insert(pool)
+            .await
+            .expect("comment");
+        }
+    }
+}
+
+fn app(pool: &Pool) -> axum::Router {
+    ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
+        .read_only()
+        .ordering(&[("id", false)])
+        .serializer::<PostOut>()
+        .select_related(&["author__country"])
+        .prefetch_related(&["tags", "comments"])
+        .router("/posts", pool.clone())
+}
+
+async fn get(app: axum::Router, uri: &str, header: Option<(&str, &str)>) -> (StatusCode, Value) {
+    let mut req = Request::builder().uri(uri);
+    if let Some((k, v)) = header {
+        req = req.header(k, v);
+    }
+    let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn names(v: &Value) -> Vec<&str> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(|t| t["name"].as_str()).collect())
+        .unwrap_or_default()
+}
+
+/// The page's posts carry their author, tags and comments.
+async fn nested_and_many_fields_fill(pool: &Pool) {
+    seed(pool, 2).await;
+    let (status, body) = get(app(pool), "/posts", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = &body["results"][0];
+    assert_eq!(first["author"]["name"], "a1", "{body}");
+    assert_eq!(first["author"]["country"]["name"], "c1", "{body}");
+    assert_eq!(names(&first["tags"]), ["t1"], "{body}");
+    let bodies: Vec<_> = first["comments"]
+        .as_array()
+        .expect("comments")
+        .iter()
+        .filter_map(|c| c["body"].as_str())
+        .collect();
+    assert_eq!(bodies, ["c1-0", "c1-1"], "{body}");
+    let (status, one) = get(app(pool), "/posts/2", None).await;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(one["author"]["name"], "a3");
+    assert_eq!(names(&one["tags"]), ["t1"]);
+}
+
+/// A list takes the same queries for 3 rows as for 6: the page, its
+/// count, and one per prefetched relation.
+async fn a_list_takes_a_fixed_number_of_queries(pool: &Pool) {
+    seed(pool, 6).await;
+    let mut counts = Vec::new();
+    for size in [3, 6] {
+        let app = app(pool);
+        let uri = format!("/posts?page_size={size}");
+        let (n, (status, body)) = QueryCounter::scope(async {
+            let res = get(app, &uri, None).await;
+            (QueryCounter::current(), res)
+        })
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["results"].as_array().map(Vec::len), Some(size));
+        counts.push(n);
+    }
+    assert_eq!(counts, [4, 4]);
+}
+
+/// A soft-deleted author or country is not nested, and a tag its queryset
+/// scope hides is left out unless this request may see it.
+async fn related_rows_stay_inside_their_scopes(pool: &Pool) {
+    seed(pool, 3).await;
+    let (status, body) = get(app(pool), "/posts", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second = &body["results"][1];
+    assert_eq!(second["author"]["name"], "a3", "{body}");
+    assert_eq!(
+        second["author"]["country"]["name"], "",
+        "deleted country leaked: {body}"
+    );
+    let third = &body["results"][2];
+    assert_eq!(third["id"], 3, "{body}");
+    assert_eq!(third["author"]["name"], "", "deleted author leaked: {body}");
+    assert_eq!(names(&third["tags"]), ["t1"], "{body}");
+    let (_, one) = get(app(pool), "/posts/3", None).await;
+    assert_eq!(one["author"]["name"], "", "{one}");
+    let (_, body) = get(app(pool), "/posts", Some(("x-see-secret", "1"))).await;
+    assert_eq!(names(&body["results"][0]["tags"]), ["t1", "t2"], "{body}");
+}
+
+/// The serializer sees the signed-in caller: a `context` method reads it,
+/// and a `requires_perm` field shows only with the codename.
+async fn the_serializer_renders_for_the_caller(pool: &Pool) {
+    use rustango::auth::permissions::set_user_perm;
+    seed(pool, 1).await;
+    // The users table is shared with other suites on a live server.
+    let name = format!(
+        "vrel-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let mut u = rustango::testkit::user();
+    u.username = name.clone();
+    u.insert(pool).await.expect("user");
+    let uid = *u.id.get().expect("pk");
+    let as_user = || {
+        app(pool).layer(axum::Extension(AuthenticatedUser::new(
+            rustango::auth::UserId::new(uid),
+            name.clone(),
+        )))
+    };
+    let (_, anon) = get(app(pool), "/posts/1", None).await;
+    assert_eq!(anon["viewer"], 0, "{anon}");
+    assert!(anon.get("audit_title").is_none(), "{anon}");
+    let (_, member) = get(as_user(), "/posts/1", None).await;
+    assert_eq!(member["viewer"], uid, "{member}");
+    assert!(member.get("audit_title").is_none(), "{member}");
+    set_user_perm(
+        rustango::auth::permissions::UserId::new(uid),
+        "vrel_post.audit",
+        true,
+        pool,
+    )
+    .await
+    .expect("grant");
+    let (_, granted) = get(as_user(), "/posts", None).await;
+    assert_eq!(granted["results"][0]["audit_title"], "p1", "{granted}");
+}
+
+/// A filtered child queryset narrows and orders the prefetched rows.
+async fn a_filtered_prefetch_narrows_the_children(pool: &Pool) {
+    use rustango::query::QuerySet;
+    seed(pool, 1).await;
+    let app = ViewSet::for_model(Post::SCHEMA, &["id", "title"])
+        .read_only()
+        .serializer::<PostOut>()
+        .prefetch_related_filtered(
+            "comments",
+            QuerySet::<Comment>::new().order_by(&[("id", true)]),
+        )
+        .router("/posts", pool.clone());
+    let (_, one) = get(app, "/posts/1", None).await;
+    let bodies: Vec<_> = one["comments"]
+        .as_array()
+        .expect("comments")
+        .iter()
+        .filter_map(|c| c["body"].as_str())
+        .collect();
+    assert_eq!(bodies, ["c1-1", "c1-0"], "{one}");
+    assert_eq!(one["tags"], serde_json::json!([]), "not prefetched: {one}");
+}
+
+tri_dialect_test!(
+    setup: setup,
+    scenarios: [
+        nested_and_many_fields_fill,
+        a_list_takes_a_fixed_number_of_queries,
+        related_rows_stay_inside_their_scopes,
+        the_serializer_renders_for_the_caller,
+        a_filtered_prefetch_narrows_the_children,
+    ],
+);
+
+/// The mount message of `build`, which must panic.
+#[cfg(feature = "sqlite")]
+fn mount_panic(build: impl FnOnce() -> axum::Router) -> String {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)) {
+        Ok(_) => panic!("mounted"),
+        Err(e) => e
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap_or_default(),
+    }
+}
+
+/// Relations that cannot load are refused at mount, not per request.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn relations_that_cannot_load_are_refused_at_mount() {
+    let pool = Pool::connect("sqlite::memory:").await.expect("pool");
+    let base = || ViewSet::for_model(Post::SCHEMA, &["id", "title"]).read_only();
+    let msg = mount_panic(|| {
+        base()
+            .select_related(&["author"])
+            .router("/p", pool.clone())
+    });
+    assert!(msg.contains(".serializer::<S>()"), "{msg}");
+    let msg = mount_panic(|| {
+        base()
+            .serializer::<PostOut>()
+            .prefetch_related(&["readers"])
+            .router("/p", pool.clone())
+    });
+    assert!(msg.contains("prefetch_related(\"readers\")"), "{msg}");
+    let msg = mount_panic(|| {
+        base()
+            .serializer::<PostOut>()
+            .prefetch_related_filtered("tags", rustango::query::QuerySet::<Comment>::new())
+            .router("/p", pool.clone())
+    });
+    assert!(msg.contains("not over `Tag`"), "{msg}");
+    let msg = mount_panic(|| base().select_related(&["title"]).router("/p", pool.clone()));
+    assert!(msg.contains("not a `ForeignKey<T>` field"), "{msg}");
+}
+
+/// The derived schema documents nested and many fields, and a
+/// `requires_perm` field is not required: some callers never see it.
+#[cfg(feature = "openapi")]
+#[test]
+fn the_schema_documents_nested_fields() {
+    use rustango::api::openapi::OpenApiSchema as _;
+    let schema = serde_json::to_value(PostOut::openapi_schema()).expect("schema");
+    let props = &schema["properties"];
+    assert_eq!(
+        props["author"]["properties"]["name"]["type"], "string",
+        "{schema}"
+    );
+    assert_eq!(props["tags"]["type"], "array", "{schema}");
+    assert!(props.get("audit_title").is_some(), "{schema}");
+    let required: Vec<_> = schema["required"]
+        .as_array()
+        .expect("required")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(required.contains(&"author"), "{schema}");
+    assert!(!required.contains(&"audit_title"), "{schema}");
+}
