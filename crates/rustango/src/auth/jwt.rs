@@ -1,4 +1,5 @@
-//! Minimal JWT (HS256) — sign, verify, decode.
+//! Minimal JWT — sign, verify, decode. HS256 always; RS256 and ES256
+//! with the `jwt-asym` feature, and a JWKS URL with `jwt-jwks`.
 //!
 //! Use this for plain JWTs: magic-link tokens, service-to-service
 //! tokens, or a token you hand to a third party.
@@ -9,9 +10,12 @@
 //!
 //! ## Algorithm
 //!
-//! HS256 only, so both sides share one secret. RS256 and ES256 would
-//! pull in a much larger dependency tree, and a single service rarely
-//! needs a key pair.
+//! [`encode`] / [`decode`] are HS256: both sides share one secret.
+//! With `jwt-asym`, `encode_with_key` / `decode_with_key` sign with a
+//! private key and verify with a public one (RS256, ES256), and with
+//! `jwt-jwks`, `Jwks` verifies against an identity provider's key set.
+//! Each verifier accepts only its own algorithms: the token's `alg`
+//! header never picks the key or the check.
 //!
 //! ## Quick start
 //!
@@ -35,6 +39,15 @@
 
 use std::time::Duration;
 
+#[cfg(feature = "jwt-asym")]
+mod asym;
+#[cfg(feature = "jwt-asym")]
+pub use crate::auth::jwks::Algorithm;
+#[cfg(feature = "jwt-jwks")]
+pub use asym::Jwks;
+#[cfg(feature = "jwt-asym")]
+pub use asym::{decode_at_with_key, decode_with_key, encode_with_key, PrivateKey, PublicKey};
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::de::DeserializeOwned;
@@ -47,7 +60,8 @@ use subtle::ConstantTimeEq;
 pub enum JwtError {
     #[error("malformed token: expected three base64url segments")]
     Malformed,
-    #[error("unsupported algorithm: {0} (only HS256)")]
+    /// The `alg` header is not one this key or verifier accepts.
+    #[error("unsupported algorithm: {0}")]
     UnsupportedAlg(String),
     #[error("signature mismatch")]
     BadSignature,
@@ -71,6 +85,12 @@ pub enum JwtError {
     /// [`Validation::audience`] is set and `aud` names none of the expected audiences.
     #[error("token audience is missing or not an expected one")]
     InvalidAudience,
+    /// No key in the JWKS has the token's `kid` and algorithm.
+    #[error("no key matches the token's kid")]
+    UnknownKey,
+    /// A PEM key did not parse, or a JWKS could not be fetched or read.
+    #[error("key: {0}")]
+    Key(String),
 }
 
 /// JWT claims. A JSON object, so you can mix the standard claims
@@ -171,7 +191,7 @@ impl Claims {
 
     /// Claims from a raw JSON object, as the token payload holds them.
     #[must_use]
-    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "tenancy", feature = "jwt-asym")), allow(dead_code))]
     pub(crate) fn from_map(inner: Map<String, Value>) -> Self {
         Self { inner }
     }
@@ -404,7 +424,11 @@ fn decode_inner(
     now: u64,
     validation: &Validation,
 ) -> Result<Claims, JwtError> {
-    let claims = verify(token, secret)?;
+    check_claims(verify(token, secret)?, now, validation)
+}
+
+/// The time and claim checks every verifier runs after the signature.
+fn check_claims(claims: Claims, now: u64, validation: &Validation) -> Result<Claims, JwtError> {
     let leeway = validation.leeway.as_secs();
 
     // A fractional `exp` ends at its whole second, a fractional `nbf` starts at the next.

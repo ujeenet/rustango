@@ -1,0 +1,497 @@
+//! RS256 / ES256 keys, JWS parsing and the one JWKS cache, shared by SSO
+//! id_tokens and `auth::jwt`.
+//!
+//! Key sets are cached per URL and egress policy for the response's
+//! `max-age` (clamped), and refetched early at most once a minute when a
+//! token names a key the set lacks (rotation).
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use serde_json::{Map, Value};
+
+/// A public-key JWS algorithm. HS256 is not one: its key is a shared
+/// secret, so a public key can never be used as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Algorithm {
+    /// RSASSA-PKCS1-v1_5 with SHA-256, keys of 2048 bits or more.
+    Rs256,
+    /// ECDSA on P-256 with SHA-256.
+    Es256,
+}
+
+impl Algorithm {
+    /// The JOSE name, as in a token's `alg` header.
+    #[must_use]
+    #[cfg_attr(not(feature = "jwt-asym"), allow(dead_code))]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rs256 => "RS256",
+            Self::Es256 => "ES256",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "RS256" => Some(Self::Rs256),
+            "ES256" => Some(Self::Es256),
+            _ => None,
+        }
+    }
+}
+
+/// Why a JWS failed before its claims were read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JwsError {
+    /// Not three dot-separated parts.
+    Shape,
+    /// A part does not decode.
+    Malformed(&'static str),
+    /// An algorithm other than RS256 / ES256.
+    Algorithm(String),
+    /// No key has this `kid` (or fits the algorithm).
+    #[cfg_attr(not(any(feature = "sso", feature = "jwt-jwks")), allow(dead_code))]
+    UnknownKey,
+    #[cfg_attr(not(any(feature = "sso", feature = "jwt-jwks")), allow(dead_code))]
+    BadSignature,
+    /// The key set could not be fetched or read.
+    #[cfg_attr(not(any(feature = "sso", feature = "jwt-jwks")), allow(dead_code))]
+    Keys(String),
+}
+
+#[derive(Debug, Clone)]
+enum Material {
+    /// Modulus and exponent, big-endian without leading zeros.
+    Rsa { n: Vec<u8>, e: Vec<u8> },
+    /// Uncompressed SEC1 point.
+    P256(Vec<u8>),
+}
+
+/// One verifying key: its algorithm is fixed by its type, never by a token.
+#[derive(Debug, Clone)]
+pub(crate) struct Key {
+    #[cfg_attr(not(any(feature = "sso", feature = "jwt-jwks")), allow(dead_code))]
+    kid: Option<String>,
+    alg: Algorithm,
+    material: Material,
+}
+
+impl Key {
+    /// An RSA key from its big-endian modulus and exponent.
+    pub(crate) fn rsa(n: &[u8], e: &[u8]) -> Self {
+        Self {
+            kid: None,
+            alg: Algorithm::Rs256,
+            material: Material::Rsa {
+                n: strip_zeros(n.to_vec()),
+                e: strip_zeros(e.to_vec()),
+            },
+        }
+    }
+
+    /// A P-256 key from its uncompressed SEC1 point.
+    fn p256(point: &[u8]) -> Option<Self> {
+        (point.len() == 65 && point[0] == 4).then(|| Self {
+            kid: None,
+            alg: Algorithm::Es256,
+            material: Material::P256(point.to_vec()),
+        })
+    }
+
+    #[cfg(feature = "jwt-asym")]
+    pub(crate) fn alg(&self) -> Algorithm {
+        self.alg
+    }
+
+    /// RSA modulus length in bits, `None` for an EC key.
+    #[cfg(feature = "jwt-asym")]
+    pub(crate) fn rsa_bits(&self) -> Option<usize> {
+        match &self.material {
+            Material::Rsa { n, .. } => Some(
+                n.first()
+                    .map_or(0, |b| n.len() * 8 - b.leading_zeros() as usize),
+            ),
+            Material::P256(_) => None,
+        }
+    }
+
+    pub(crate) fn verifies(&self, input: &[u8], sig: &[u8]) -> bool {
+        use ring::signature as s;
+        match &self.material {
+            Material::Rsa { n, e } => s::RsaPublicKeyComponents { n, e }
+                .verify(&s::RSA_PKCS1_2048_8192_SHA256, input, sig)
+                .is_ok(),
+            Material::P256(point) => crate::crypto::internal::es256_verifies(
+                point,
+                input,
+                sig,
+                crate::crypto::internal::Es256Encoding::Fixed,
+            ),
+        }
+    }
+}
+
+fn b64(s: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD.decode(s.trim_end_matches('=')).ok()
+}
+
+fn strip_zeros(mut v: Vec<u8>) -> Vec<u8> {
+    let lead = v.iter().take_while(|b| **b == 0).count();
+    v.drain(..lead);
+    v
+}
+
+/// A compact JWS split into its parts.
+pub(crate) struct Jws<'a> {
+    pub(crate) alg: Algorithm,
+    #[cfg_attr(not(any(feature = "sso", feature = "jwt-jwks")), allow(dead_code))]
+    pub(crate) kid: Option<String>,
+    pub(crate) input: &'a [u8],
+    pub(crate) sig: Vec<u8>,
+    pub(crate) claims: Map<String, Value>,
+}
+
+/// Split `token`. Only RS256 and ES256 headers parse, so `none` and every
+/// HMAC algorithm are refused before any key is looked at.
+pub(crate) fn split(token: &str) -> Result<Jws<'_>, JwsError> {
+    let mut parts = token.split('.');
+    let (Some(h), Some(p), Some(s), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(JwsError::Shape);
+    };
+    let header: Map<String, Value> = b64(h)
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or(JwsError::Malformed("header"))?;
+    if header.contains_key("crit") {
+        return Err(JwsError::Malformed("crit header"));
+    }
+    let alg_name = header.get("alg").and_then(Value::as_str).unwrap_or("");
+    let alg = Algorithm::parse(alg_name).ok_or_else(|| JwsError::Algorithm(alg_name.to_owned()))?;
+    let claims: Map<String, Value> = b64(p)
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or(JwsError::Malformed("payload"))?;
+    Ok(Jws {
+        alg,
+        kid: header.get("kid").and_then(Value::as_str).map(str::to_owned),
+        input: token[..h.len() + 1 + p.len()].as_bytes(),
+        sig: b64(s).ok_or(JwsError::Malformed("signature"))?,
+        claims,
+    })
+}
+
+/// The DER body and label of the first PEM block in `text`.
+#[cfg(feature = "jwt-asym")]
+pub(crate) fn pem_decode(text: &str) -> Option<(String, Vec<u8>)> {
+    use base64::engine::general_purpose::STANDARD;
+    let mut label = None;
+    let mut body = String::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(l) = line
+            .strip_prefix("-----BEGIN ")
+            .and_then(|l| l.strip_suffix("-----"))
+        {
+            label = Some(l.to_owned());
+        } else if line.starts_with("-----END ") {
+            return label.and_then(|l| Some((l, STANDARD.decode(&body).ok()?)));
+        } else if label.is_some() {
+            body.push_str(line);
+        }
+    }
+    None
+}
+
+/// One DER element: tag, contents, and the bytes after it.
+#[cfg(feature = "jwt-asym")]
+fn der(d: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, d) = d.split_first()?;
+    let (&first, mut d) = d.split_first()?;
+    let len = if first < 0x80 {
+        usize::from(first)
+    } else {
+        let n = usize::from(first & 0x7f);
+        if n == 0 || n > 4 || d.len() < n {
+            return None;
+        }
+        let (bytes, rest) = d.split_at(n);
+        d = rest;
+        bytes.iter().fold(0, |a, b| (a << 8) | usize::from(*b))
+    };
+    (d.len() >= len).then(|| (tag, &d[..len], &d[len..]))
+}
+
+/// A PKCS#1 `RSAPublicKey`: `SEQUENCE { n INTEGER, e INTEGER }`.
+#[cfg(feature = "jwt-asym")]
+fn rsa_public_key(d: &[u8]) -> Option<Key> {
+    let (0x30, seq, []) = der(d)? else {
+        return None;
+    };
+    let (0x02, n, rest) = der(seq)? else {
+        return None;
+    };
+    let (0x02, e, []) = der(rest)? else {
+        return None;
+    };
+    Some(Key::rsa(n, e))
+}
+
+/// A verifying key from PEM: SPKI (`PUBLIC KEY`, RSA or P-256) or PKCS#1
+/// (`RSA PUBLIC KEY`).
+#[cfg(feature = "jwt-asym")]
+pub(crate) fn public_key_from_pem(pem: &str) -> Option<Key> {
+    const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+    const EC: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    let (label, body) = pem_decode(pem)?;
+    match label.as_str() {
+        "RSA PUBLIC KEY" => rsa_public_key(&body),
+        "PUBLIC KEY" => {
+            let (0x30, seq, []) = der(&body)? else {
+                return None;
+            };
+            let (0x30, alg, rest) = der(seq)? else {
+                return None;
+            };
+            let (0x03, bits, []) = der(rest)? else {
+                return None;
+            };
+            let (0, key) = bits.split_first()? else {
+                return None;
+            };
+            let (0x06, oid, params) = der(alg)? else {
+                return None;
+            };
+            match oid {
+                RSA => rsa_public_key(key),
+                EC => match der(params)? {
+                    (0x06, P256, []) => Key::p256(key),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A P-256 key from its uncompressed point, as a signer reports it.
+#[cfg(feature = "jwt-asym")]
+pub(crate) fn p256_key(point: &[u8]) -> Option<Key> {
+    Key::p256(point)
+}
+
+#[cfg(feature = "sso")]
+pub(crate) use set::KeySet;
+#[cfg(any(feature = "sso", feature = "jwt-jwks"))]
+pub(crate) use set::{check_signature, key_set};
+
+/// Fetched key sets and their cache.
+#[cfg(any(feature = "sso", feature = "jwt-jwks"))]
+mod set {
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use serde_json::Value;
+
+    use super::{b64, Algorithm, Jws, JwsError, Key};
+    use crate::http::outbound::TargetPolicy;
+
+    /// One fetched key set.
+    #[derive(Debug)]
+    pub(crate) struct KeySet {
+        keys: Vec<Key>,
+        fetched: Instant,
+        ttl: Duration,
+    }
+
+    impl KeySet {
+        /// The usable signing keys of a JWKS document; others are skipped.
+        fn parse(body: &[u8], ttl: Duration) -> Result<Self, String> {
+            let doc: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+            let list = doc
+                .get("keys")
+                .and_then(Value::as_array)
+                .ok_or("no `keys` array")?;
+            let text = |k: &Value, f: &str| k.get(f).and_then(Value::as_str).map(str::to_owned);
+            let keys = list
+                .iter()
+                .filter(|k| text(k, "use").is_none_or(|u| u == "sig"))
+                .filter_map(|k| {
+                    let mut key = match (text(k, "kty")?.as_str(), text(k, "crv")) {
+                        ("RSA", _) => Key::rsa(&b64(&text(k, "n")?)?, &b64(&text(k, "e")?)?),
+                        ("EC", Some(c)) if c == "P-256" => {
+                            let (x, y) = (b64(&text(k, "x")?)?, b64(&text(k, "y")?)?);
+                            if x.len() != 32 || y.len() != 32 {
+                                return None;
+                            }
+                            Key::p256(&[&[4u8][..], &x, &y].concat())?
+                        }
+                        _ => return None,
+                    };
+                    if text(k, "alg").is_some_and(|d| Algorithm::parse(&d) != Some(key.alg)) {
+                        return None;
+                    }
+                    key.kid = text(k, "kid");
+                    Some(key)
+                })
+                .collect();
+            Ok(Self {
+                keys,
+                fetched: Instant::now(),
+                ttl,
+            })
+        }
+
+        fn knows(&self, kid: Option<&str>) -> bool {
+            kid.is_none_or(|kid| self.keys.iter().any(|k| k.kid.as_deref() == Some(kid)))
+        }
+
+        /// A set parsed from `doc`, for tests.
+        #[cfg(test)]
+        pub(crate) fn from_doc(doc: &Value) -> Self {
+            Self::parse(doc.to_string().as_bytes(), DEFAULT_TTL).unwrap()
+        }
+
+        #[cfg(all(test, feature = "sso"))]
+        pub(crate) fn is_empty(&self) -> bool {
+            self.keys.is_empty()
+        }
+    }
+
+    /// Check the signature against the keys of `set` that have the token's
+    /// algorithm and `kid`.
+    pub(crate) fn check_signature(set: &KeySet, jws: &Jws<'_>) -> Result<(), JwsError> {
+        let mut candidates = set
+            .keys
+            .iter()
+            .filter(|k| k.alg == jws.alg)
+            .filter(|k| jws.kid.is_none() || k.kid == jws.kid)
+            .peekable();
+        if candidates.peek().is_none() {
+            return Err(JwsError::UnknownKey);
+        }
+        if candidates.any(|k| k.verifies(jws.input, &jws.sig)) {
+            Ok(())
+        } else {
+            Err(JwsError::BadSignature)
+        }
+    }
+
+    const DEFAULT_TTL: Duration = Duration::from_secs(3600);
+    const MIN_TTL: Duration = Duration::from_secs(300);
+    const MAX_TTL: Duration = Duration::from_secs(86_400);
+    /// How long a failed fetch is reused.
+    const FAIL_TTL: Duration = Duration::from_secs(30);
+    /// Least time between two fetches of one set for an unknown `kid`.
+    const REFETCH_GAP: Duration = Duration::from_secs(60);
+    /// Most key sets cached; past it, the oldest is dropped.
+    const MAX_SETS: usize = 256;
+
+    type CacheKey = (String, TargetPolicy);
+    type Cached = (Instant, Result<Arc<KeySet>, String>);
+
+    static SETS: LazyLock<Mutex<HashMap<CacheKey, Cached>>> = LazyLock::new(Mutex::default);
+
+    /// When each set was last refetched for an unknown `kid`, success or not.
+    static REFETCHED: LazyLock<Mutex<HashMap<CacheKey, Instant>>> = LazyLock::new(Mutex::default);
+
+    /// Claim the one early refetch `key` may run now: none within
+    /// [`REFETCH_GAP`] of the set's fetch or of the last attempt. Single-flight:
+    /// concurrent callers see the claim and keep the cached set.
+    fn claim_refetch(key: &CacheKey, set: &KeySet) -> bool {
+        if set.fetched.elapsed() < REFETCH_GAP {
+            return false;
+        }
+        let mut map = REFETCHED.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.get(key).is_some_and(|at| at.elapsed() < REFETCH_GAP) {
+            return false;
+        }
+        if map.len() >= MAX_SETS {
+            map.retain(|_, at| at.elapsed() < REFETCH_GAP);
+        }
+        map.insert(key.clone(), Instant::now());
+        true
+    }
+
+    fn cached(key: &CacheKey) -> Option<Result<Arc<KeySet>, String>> {
+        let map = SETS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, found) = map.get(key)?;
+        let ttl = found.as_ref().map_or(FAIL_TTL, |s| s.ttl);
+        (at.elapsed() < ttl).then(|| found.clone())
+    }
+
+    fn remember(key: CacheKey, found: Result<Arc<KeySet>, String>) {
+        let mut map = SETS.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.len() >= MAX_SETS && !map.contains_key(&key) {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(key, (Instant::now(), found));
+    }
+
+    async fn load<F, Fut>(fetch: &F) -> Result<Arc<KeySet>, String>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<(Vec<u8>, Option<u64>), String>>,
+    {
+        let (body, max_age) = fetch().await?;
+        let ttl = max_age.map_or(DEFAULT_TTL, |s| {
+            Duration::from_secs(s).clamp(MIN_TTL, MAX_TTL)
+        });
+        KeySet::parse(&body, ttl).map(Arc::new)
+    }
+
+    /// The key set at `url` under `policy`, from the cache or `fetch`
+    /// (the body and its `max-age`). A `kid` the set lacks may be a fresh
+    /// rotation: it refetches at most once a minute per set, failed
+    /// attempts included; a failure keeps the old set.
+    pub(crate) async fn key_set<F, Fut>(
+        url: &str,
+        policy: TargetPolicy,
+        kid: Option<&str>,
+        fetch: F,
+    ) -> Result<Arc<KeySet>, JwsError>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<(Vec<u8>, Option<u64>), String>>,
+    {
+        let key: CacheKey = (url.to_owned(), policy);
+        let mut set = match cached(&key) {
+            Some(found) => found,
+            None => {
+                let found = load(&fetch).await;
+                remember(key.clone(), found.clone());
+                found
+            }
+        }
+        .map_err(JwsError::Keys)?;
+        if !set.knows(kid) && claim_refetch(&key, &set) {
+            match load(&fetch).await {
+                Ok(fresh) => {
+                    remember(key, Ok(Arc::clone(&fresh)));
+                    set = fresh;
+                }
+                Err(e) => tracing::warn!(target: "rustango::jwks", "JWKS refetch failed: {e}"),
+            }
+        }
+        Ok(set)
+    }
+
+    /// Replace the cached set for `url` with `doc`, fetched a refetch gap ago.
+    #[cfg(test)]
+    pub(crate) fn plant_aged(url: &str, policy: TargetPolicy, doc: &serde_json::Value) {
+        let mut set = KeySet::from_doc(doc);
+        set.fetched = Instant::now().checked_sub(REFETCH_GAP).unwrap();
+        remember((url.to_owned(), policy), Ok(Arc::new(set)));
+    }
+}
+
+#[cfg(all(test, any(feature = "sso", feature = "jwt-jwks")))]
+pub(crate) use set::plant_aged;

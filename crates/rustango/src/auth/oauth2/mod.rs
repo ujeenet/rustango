@@ -811,15 +811,7 @@ impl OAuth2Provider {
                 body: error_code(resp).await,
             });
         }
-        let max_age = resp
-            .headers()
-            .get(reqwest::header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| {
-                v.split(',')
-                    .filter_map(|d| d.trim().strip_prefix("max-age="))
-                    .find_map(|n| n.trim().parse::<u64>().ok())
-            });
+        let max_age = outbound::max_age(resp.headers());
         let body = capped_body(resp, SUCCESS_BODY_MAX)
             .await
             .map_err(|e| OAuthError::Http(format!("GET {url}: {e}")))?;

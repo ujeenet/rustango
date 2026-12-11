@@ -138,6 +138,8 @@ _reqwest      = ["dep:reqwest", "dep:rustls", "dep:webpki-root-certs"]
 _base64       = ["dep:base64"]
 # The three that always travel together for cookie/token signing.
 _signing      = ["_base64", "dep:hmac"]
+# The deps of `auth::jwks`, the RS256/ES256 keys and JWKS cache of `sso` and `jwt-asym`.
+_jwks         = ["_base64", "dep:ring"]
 # XChaCha20-Poly1305 under `RUSTANGO_SECRET_KEY` (`crate::aead`).
 _aead         = ["dep:chacha20poly1305", "_base64", "_rand"]
 # The request middleware (`cors`, `body_limit`, `security_headers`, …): `manage`
@@ -293,6 +295,11 @@ hmac-auth = ["_signing", "_axum"]
 # its blacklist is also pluggable via `Arc<dyn rustango::auth::jti_store::JtiStore>`
 # for multi-instance deployments).
 jwt = ["_signing"]
+
+# RS256 / ES256 for `rustango::auth::jwt`: verify with a PEM public key, sign
+# with a PKCS#8 private key. `jwt-jwks` adds a cached JWKS URL verifier.
+jwt-asym = ["jwt", "_jwks"]
+jwt-jwks = ["jwt-asym", "http-client"]
 
 # Multipart file upload helper (`rustango::storage::uploads`) — wraps
 # axum's multipart extractor + the `storage::Storage` trait so file
@@ -459,7 +466,7 @@ admin-sso = ["admin", "sso"]
 # SSO (`tenancy::member_auth`) can build without pulling in the auto-admin.
 # Composes the existing `oauth2` client with `casts` (encrypted-at-rest
 # client secret). `admin-sso` layers the admin login wiring on top.
-sso = ["oauth2", "casts", "dep:ring"]
+sso = ["oauth2", "casts", "_jwks"]
 
 # Multi-tenancy module (`rustango::tenancy`). Implies `admin` (the
 # tenant admin builder wraps `rustango::admin`). Pulls in Argon2 +

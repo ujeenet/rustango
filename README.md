@@ -353,6 +353,8 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 | `serializer` | Typed JSON serializers. |
 | `openapi` | OpenAPI schemas generated from serializers. |
 | `jwt` | JWT with refresh, blacklist and custom claims. |
+| `jwt-asym` | RS256 / ES256 JWTs with PEM keys. |
+| `jwt-jwks` | JWT verification against a JWKS URL. |
 | `api_keys` | API key authentication. |
 | `hmac-auth` | HMAC request signing. |
 | `oauth2` | OAuth2 provider. |

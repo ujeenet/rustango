@@ -12,10 +12,13 @@ claims, `decode` para verificarlos y volver a leerlos, HS256 por debajo.
 > `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — tras la característica `jwt` (en `batteries`,
 > no en el conjunto por defecto). Para una **API** access+refresh lista para usar con revocación, consulta
 > [API de autenticación JWT](auth-jwt-api.md).
+> RS256 / ES256 (`PublicKey`, `PrivateKey`, `encode_with_key`, `decode_with_key`) están
+> tras `jwt-asym`, y `Jwks` tras `jwt-jwks`; ninguno está en `batteries`.
 >
 > **Versión ejecutable:** los fragmentos están copiados del test
 > [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_jwt.rs) —
-> `cargo test -p auth_demo --test auth_jwt`.
+> `cargo test -p auth_demo --test auth_jwt`. Los fragmentos con par de claves:
+> `cargo test -p rustango --features jwt-jwks --test auth_jwt_asym_doc`.
 
 > **¿Algún término te resulta nuevo?** *JWT*, *claims*, *sin estado*, *secreto* — consulta el
 > [glosario](glossary.md).
@@ -28,7 +31,8 @@ claims, `decode` para verificarlos y volver a leerlos, HS256 por debajo.
 ## Tabla de contenidos
 - [Inicio rápido](#inicio-rápido) · [Cuándo usarlo](#cuándo-usar-un-jwt-independiente)
 - [Construir claims](#construir-claims) · [Verificar](#verificar-un-token)
-- [Modelo de seguridad](#modelo-de-seguridad) — léelo · [Inspeccionar sin confiar](#inspeccionar-sin-verificar)
+- [Modelo de seguridad](#modelo-de-seguridad) — léelo · [Claves públicas y JWKS](#claves-públicas-y-jwks)
+- [Inspeccionar sin confiar](#inspeccionar-sin-verificar)
 - [Notas y límites](#notas-y-límites)
 
 ---
@@ -163,8 +167,8 @@ obligatoriamente:
    significa tokens falsificables). HS256 es simétrico: cualquiera que tenga el
    secreto de verificación también puede *acuñar* tokens, así que permanece
    dentro de tu frontera de confianza (servicio único / backend compartido). La
-   emisión de tokens entre organizaciones requiere RS256/ES256 asimétrico, que
-   este módulo deliberadamente no incluye.
+   emisión de tokens entre organizaciones requiere RS256/ES256 asimétrico:
+   consulta [Claves públicas y JWKS](#claves-públicas-y-jwks).
 
 3. **`alg=none` y la manipulación se rechazan.** `decode` fija HS256 (la
    falsificación clásica «alg: none» se rechaza), y cualquier cambio en la
@@ -174,6 +178,55 @@ obligatoriamente:
 `decode` no admite **ninguna holgura para el desfase de reloj**: `exp`/`nbf` se
 comparan con el segundo actual exacto. Si los relojes del emisor y del
 verificador se desvían, establece `Validation::leeway`.
+
+---
+
+## Claves públicas y JWKS
+
+Con la característica `jwt-asym`, una clave privada firma y una pública
+verifica (RS256 o ES256). Un servicio que solo verifica tiene la clave pública,
+así que no puede acuñar tokens. Con `jwt-jwks`, `Jwks` verifica tokens de un
+proveedor de identidad contra la URL de su conjunto de claves.
+
+```rust
+use rustango::auth::jwt::{decode_with_key, encode_with_key, PrivateKey, PublicKey, Validation};
+
+// Emisor: un PEM PKCS#8 `PRIVATE KEY` (o PKCS#1 `RSA PRIVATE KEY`).
+let signing = PrivateKey::from_pem(&private_pem)?.kid("2026-12");
+let token = encode_with_key(&claims, &signing)?;
+
+// Verificador: un PEM `PUBLIC KEY`. Una clave RSA verifica RS256, una P-256 ES256.
+let key = PublicKey::from_pem(&public_pem)?;
+let check = Validation::new().issuer("auth.example.com").audience("api");
+let verified = decode_with_key(&token, &key, &check)?;
+```
+
+```rust
+use rustango::auth::jwt::{Algorithm, Jwks, Validation};
+
+// El conjunto de claves se guarda en caché para todo el proceso, por URL.
+let jwks = Jwks::new("https://idp.example.com/.well-known/jwks.json")
+    .algorithms([Algorithm::Rs256]);   // opcional: RS256 y ES256 por defecto
+let check = Validation::new()
+    .issuer("https://idp.example.com/")
+    .audience("my-api")
+    .leeway(Duration::from_secs(30));
+let claims = jwks.decode(&token, &check).await?;
+```
+
+- **Fijación del algoritmo.** Un verificador acepta solo sus propios
+  algoritmos: una clave pública el suyo, `Jwks` los que indiques. Cualquier
+  otra cabecera `alg`, incluidos `none` y HS256, es `JwtError::UnsupportedAlg`.
+  Una clave pública nunca se usa como secreto HMAC.
+- **Rotación de claves.** El conjunto se guarda en caché durante su
+  `Cache-Control: max-age` (de 5 minutos a 1 día, 1 hora si no lo hay). Un
+  token con un `kid` desconocido vuelve a descargar el conjunto como mucho una
+  vez por minuto; hasta entonces falla con `JwtError::UnknownKey`.
+- **Red.** La descarga rechaza hosts privados y de loopback; añade un proveedor
+  de identidad interno a `RUSTANGO_OUTBOUND_ALLOW`. Una descarga fallida es
+  `JwtError::Key`.
+- **Claves.** Las claves RSA necesitan 2048 bits o más. Convierte antes una
+  `EC PRIVATE KEY` SEC1: `openssl pkcs8 -topk8 -nocrypt -in ec.pem`.
 
 ---
 
@@ -197,9 +250,9 @@ garantía de integridad.
 
 ## Notas y límites
 
-- **Solo HS256** — simétrico, un único secreto compartido. Sin RS256/ES256
-  (mantiene pequeño el árbol de dependencias siempre activo; la mayoría de las
-  aplicaciones de un solo servicio usan HS256 de todos modos).
+- **HS256 por defecto** — `encode` / `decode` usan un único secreto compartido.
+  RS256, ES256 y JWKS son opcionales (`jwt-asym`, `jwt-jwks`): añaden `ring`, y
+  `jwt-jwks` un cliente HTTP.
 - **Sin estado = no revocable.** Un JWT simple es válido hasta `exp`. Si
   necesitas «cerrar sesión ahora» / revocación por token, usa la
   [API de autenticación JWT](auth-jwt-api.md) (lista de bloqueo JTI) o una
