@@ -76,7 +76,7 @@ pub use shared::{configure_shared, shared, warn_weak_stores, OnStoreError};
 #[allow(unused_imports)] // each is used under some feature set
 pub(crate) use shared::{
     note_cache, note_on_shared, note_weak_store, shared_or_local, shared_store, SecurityStore,
-    Weakness,
+    WeakStoreProbe, Weakness,
 };
 #[cfg(test)]
 pub(crate) use shared::{testing, with_test_shared};

@@ -1408,6 +1408,14 @@ pub fn shared() -> &'static LoginThrottle {
     SHARED.get(|| LoginThrottle::on_shared_cache(LoginLimits::default()))
 }
 
+// Boot checks the default gate even before the first login builds it.
+inventory::submit! {
+    crate::cache::WeakStoreProbe {
+        store: crate::cache::SecurityStore::LoginThrottle,
+        weakness: || shared().weakness(),
+    }
+}
+
 #[cfg(test)]
 tokio::task_local! {
     static TEST_GATE: &'static LoginThrottle;

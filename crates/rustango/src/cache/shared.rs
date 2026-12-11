@@ -198,17 +198,23 @@ fn emit(store: SecurityStore, weakness: Weakness) {
     }
 }
 
+/// A store whose process-wide default boot checks even if nothing used it
+/// yet. The store's own module submits it, so the cache names no store.
+#[cfg_attr(not(feature = "admin"), allow(dead_code))]
+pub(crate) struct WeakStoreProbe {
+    pub(crate) store: SecurityStore,
+    pub(crate) weakness: fn() -> Option<Weakness>,
+}
+
+inventory::collect!(WeakStoreProbe);
+
 /// Log once each security store that counts per process or stores
 /// nothing. Every built-in serve path calls this when it binds; call it
 /// yourself, after building the app, if you serve it another way.
 pub fn warn_weak_stores() {
-    #[cfg(feature = "admin")]
-    {
-        if let Some(w) = Weakness::of(crate::auth::account_lockout::shared().cache().as_ref()) {
-            NOTED[slot(SecurityStore::AccountLockout)].fetch_or(w.bit(), Ordering::Relaxed);
-        }
-        if let Some(w) = crate::auth::login_throttle::shared().weakness() {
-            NOTED[slot(SecurityStore::LoginThrottle)].fetch_or(w.bit(), Ordering::Relaxed);
+    for probe in inventory::iter::<WeakStoreProbe> {
+        if let Some(w) = (probe.weakness)() {
+            NOTED[slot(probe.store)].fetch_or(w.bit(), Ordering::Relaxed);
         }
     }
     BOOTED.store(true, Ordering::Relaxed);

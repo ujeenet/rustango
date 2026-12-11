@@ -50,6 +50,43 @@ pub use builder::{ApiRouter, Builder};
 /// [`shutdown::shutdown_signal`].
 pub mod shutdown;
 
+/// Bind `addr` and log where the server listens: every serve path binds
+/// here, so none starts silently. `apex` adds the operator console URL.
+///
+/// # Errors
+/// [`shutdown::BindError`], which names the address and how to change it.
+#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
+#[cfg(feature = "_axum")]
+pub(crate) async fn bind_announced(
+    addr: &str,
+    apex: Option<&str>,
+    from: shutdown::AddrFrom,
+) -> Result<tokio::net::TcpListener, shutdown::BindError> {
+    let fail = |source| shutdown::BindError {
+        addr: addr.to_owned(),
+        from,
+        source,
+    };
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(fail)?;
+    let bound = listener.local_addr().map_err(fail)?;
+    match apex {
+        Some(apex) => tracing::info!(
+            target: "rustango::server",
+            addr = %bound,
+            "listening on http://{bound}; operator console at http://{apex}:{}/",
+            bound.port()
+        ),
+        None => {
+            tracing::info!(target: "rustango::server", addr = %bound, "listening on http://{bound}");
+        }
+    }
+    // Every serve path binds here, after the app and its shared cache are set up;
+    // the boot warning lives here, not in the leaf `shutdown`, which may not see cache.
+    #[cfg(feature = "cache")]
+    crate::cache::warn_weak_stores();
+    Ok(listener)
+}
+
 /// First-run welcome page — confidence signal that rustango is wired up.
 /// Mount under `/` while bootstrapping; replace once you have content.
 /// See [`welcome::welcome_router`].

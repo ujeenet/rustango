@@ -1914,7 +1914,7 @@ impl Cli {
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
             let app = self.assemble_app(pool.clone())?;
-            let listener = crate::server::shutdown::bind_announced(
+            let listener = crate::server::bind_announced(
                 &self.bind,
                 None,
                 crate::server::shutdown::AddrFrom::RunServer,
@@ -1925,7 +1925,7 @@ impl Cli {
             return Ok(());
         }
         let gate = boot_gate::BootGate::default();
-        let listener = crate::server::shutdown::bind_announced(
+        let listener = crate::server::bind_announced(
             &self.bind,
             None,
             crate::server::shutdown::AddrFrom::RunServer,

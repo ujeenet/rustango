@@ -230,42 +230,6 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Shutdown {
     }
 }
 
-/// Bind `addr` and log where the server listens: every serve path binds
-/// here, so none starts silently. `apex` adds the operator console URL.
-///
-/// # Errors
-/// [`BindError`], which names the address and how to change it.
-#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
-#[cfg(feature = "_axum")]
-pub(crate) async fn bind_announced(
-    addr: &str,
-    apex: Option<&str>,
-    from: AddrFrom,
-) -> Result<tokio::net::TcpListener, BindError> {
-    let fail = |source| BindError {
-        addr: addr.to_owned(),
-        from,
-        source,
-    };
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(fail)?;
-    let bound = listener.local_addr().map_err(fail)?;
-    match apex {
-        Some(apex) => tracing::info!(
-            target: "rustango::server",
-            addr = %bound,
-            "listening on http://{bound}; operator console at http://{apex}:{}/",
-            bound.port()
-        ),
-        None => {
-            tracing::info!(target: "rustango::server", addr = %bound, "listening on http://{bound}");
-        }
-    }
-    // Every serve path binds here, after the app and its shared cache are set up.
-    #[cfg(feature = "cache")]
-    crate::cache::warn_weak_stores();
-    Ok(listener)
-}
-
 /// Where the address being bound came from, so a failure names the knob
 /// that changes it.
 #[cfg_attr(
@@ -286,9 +250,9 @@ pub(crate) enum AddrFrom {
 /// shows no struct dump.
 #[cfg(feature = "_axum")]
 pub struct BindError {
-    addr: String,
-    from: AddrFrom,
-    source: std::io::Error,
+    pub(super) addr: String,
+    pub(super) from: AddrFrom,
+    pub(super) source: std::io::Error,
 }
 
 #[cfg(feature = "_axum")]
@@ -536,6 +500,8 @@ async fn serve_with(
 #[cfg(all(test, feature = "_axum"))]
 mod tests {
     use super::*;
+    #[cfg(feature = "runtime")]
+    use crate::server::bind_announced;
 
     /// A developer sees where the server listens, and the console URL with tenancy.
     #[cfg(feature = "runtime")]

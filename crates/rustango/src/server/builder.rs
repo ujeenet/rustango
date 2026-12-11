@@ -1402,7 +1402,7 @@ impl<DB: TenantDb> Builder<DB> {
         let drain = self.drain_timeout;
         let gate = crate::manage::boot_gate::BootGate::default();
         // Only `run-server` serves after a boot fleet.
-        let listener = crate::server::shutdown::bind_announced(
+        let listener = crate::server::bind_announced(
             addr,
             Some(&self.apex),
             crate::server::shutdown::AddrFrom::RunServer,
@@ -1467,7 +1467,7 @@ impl<DB: TenantDb> Builder<DB> {
         let apex = self.apex.clone();
         self.warn_email_gaps();
         let app = self.into_router().await?;
-        let listener = crate::server::shutdown::bind_announced(addr, Some(&apex), from).await?;
+        let listener = crate::server::bind_announced(addr, Some(&apex), from).await?;
         let app = tag_listener_port(app, &listener)?;
         crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
         Ok(())

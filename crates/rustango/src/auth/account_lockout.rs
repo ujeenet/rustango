@@ -586,6 +586,15 @@ pub fn shared() -> &'static Lockout {
     SHARED_LOCKOUT.get(Lockout::on_shared_cache)
 }
 
+// Boot checks the default lockout even before the first login builds it.
+#[cfg(feature = "admin")]
+inventory::submit! {
+    crate::cache::WeakStoreProbe {
+        store: crate::cache::SecurityStore::AccountLockout,
+        weakness: || crate::cache::Weakness::of(shared().cache().as_ref()),
+    }
+}
+
 /// Install the process-wide [`shared`] lockout at boot, to back it with a
 /// shared cache or a different policy. It replaces the default and the
 /// one built from `[auth]` settings; `false` if an earlier call won.
