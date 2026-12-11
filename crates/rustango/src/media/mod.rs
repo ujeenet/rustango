@@ -1700,7 +1700,7 @@ impl MediaManager {
     }
 
     /// Top tags by usage count, descending. Limit clamped to
-    /// `1..=MAX_LIST_LIMIT`.
+    /// `1..=1000`.
     ///
     /// The count aggregates every link before the limit applies, so the
     /// cost grows with the link table, not the page.

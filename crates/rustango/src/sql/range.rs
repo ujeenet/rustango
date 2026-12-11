@@ -1,68 +1,69 @@
-//! `Range<T>` — typed PostgreSQL range column wrapper (issue #343).
-//!
-//! Declare a native PG range column on a model:
-//!
-//! ```ignore
-//! use rustango::sql::{Auto, Range};
-//! use std::ops::Bound;
-//!
-//! #[derive(Model)]
-//! #[rustango(table = "event")]
-//! struct Event {
-//!     #[rustango(primary_key)]
-//!     id: Auto<i64>,
-//!     // → DDL `during tstzrange`; round-trips as a Rust `Range<DateTime<Utc>>`.
-//!     during: Range<chrono::DateTime<chrono::Utc>>,
-//!     // → DDL `seats int4range`.
-//!     seats: Range<i32>,
-//! }
-//!
-//! let e = Event {
-//!     id: Auto::default(),
-//!     during: Range::closed_open(start, end),  // [start, end)
-//!     seats: (1..100).into(),                   // [1, 100)
-//! };
-//! ```
-//!
-//! The element type drives the column type emitted by the migration
-//! writer:
-//!
-//! | Rust field                       | PG column   |
-//! |----------------------------------|-------------|
-//! | `Range<i32>`                     | `int4range` |
-//! | `Range<i64>`                     | `int8range` |
-//! | `Range<rust_decimal::Decimal>`   | `numrange`  |
-//! | `Range<chrono::NaiveDate>`       | `daterange` |
-//! | `Range<chrono::DateTime<Utc>>`   | `tstzrange` |
-//!
-//! Pairs with the already-shipped range operators
-//! ([`crate::core::Op::RangeContains`] / `RangeContainedBy` /
-//! `RangeOverlap` / `RangeStrictlyLeft` / `RangeStrictlyRight` /
-//! `RangeAdjacent`, PG `@>` / `<@` / `&&` / `<<` / `>>` / `-|-`).
-//!
-//! ## PostgreSQL only, by language semantics
-//!
-//! Range types are a Postgres feature; MySQL and SQLite have no
-//! equivalent. Like [`Array`](crate::sql::Array) / trigram / full-text,
-//! `Range<T>` is **PG-only by language semantics**: the migration writer
-//! emits a degraded `TEXT` column on MySQL / SQLite and the decode path
-//! errors there. The type still *compiles* under every backend (the
-//! per-backend [`sqlx::Type`] / [`sqlx::Decode`] impls are total) so the
-//! `sqlite,tenancy` litmus build keeps passing.
-//!
-//! ## Binding & decoding
-//!
-//! On INSERT/UPDATE a `Range<T>` lowers to a PostgreSQL range *literal*
-//! string (`"[1,10)"`, `"[1,)"`, `"(,10)"`) via
-//! [`crate::core::SqlValue::RangeLiteral`], which PG implicit-casts to
-//! the column's range type. On SELECT it decodes through sqlx's
-//! `PgRange<T>`. Postgres normalizes discrete ranges (int / date) to the
-//! canonical `[lower, upper)` form on storage, so a stored `[1,10]`
-//! reads back as `[1,11)`.
+//! `Range<T>`: typed PostgreSQL range column; see [`Range`](crate::sql::Range).
 
 use std::ops::Bound;
 
-/// Typed PostgreSQL range column — see the module docs.
+/// Typed PostgreSQL range column.
+///
+/// Declare a native PG range column on a model:
+///
+/// ```ignore
+/// use rustango::sql::{Auto, Range};
+/// use std::ops::Bound;
+///
+/// #[derive(Model)]
+/// #[rustango(table = "event")]
+/// struct Event {
+///     #[rustango(primary_key)]
+///     id: Auto<i64>,
+///     // → DDL `during tstzrange`; round-trips as a Rust `Range<DateTime<Utc>>`.
+///     during: Range<chrono::DateTime<chrono::Utc>>,
+///     // → DDL `seats int4range`.
+///     seats: Range<i32>,
+/// }
+///
+/// let e = Event {
+///     id: Auto::default(),
+///     during: Range::closed_open(start, end),  // [start, end)
+///     seats: (1..100).into(),                   // [1, 100)
+/// };
+/// ```
+///
+/// The element type drives the column type emitted by the migration
+/// writer:
+///
+/// | Rust field                       | PG column   |
+/// |----------------------------------|-------------|
+/// | `Range<i32>`                     | `int4range` |
+/// | `Range<i64>`                     | `int8range` |
+/// | `Range<rust_decimal::Decimal>`   | `numrange`  |
+/// | `Range<chrono::NaiveDate>`       | `daterange` |
+/// | `Range<chrono::DateTime<Utc>>`   | `tstzrange` |
+///
+/// Pairs with the already-shipped range operators
+/// ([`crate::core::Op::RangeContains`] / `RangeContainedBy` /
+/// `RangeOverlap` / `RangeStrictlyLeft` / `RangeStrictlyRight` /
+/// `RangeAdjacent`, PG `@>` / `<@` / `&&` / `<<` / `>>` / `-|-`).
+///
+/// ## PostgreSQL only, by language semantics
+///
+/// Range types are a Postgres feature; MySQL and SQLite have no
+/// equivalent. Like [`Array`](crate::sql::Array) / trigram / full-text,
+/// `Range<T>` is **PG-only by language semantics**: the migration writer
+/// emits a degraded `TEXT` column on MySQL / SQLite and the decode path
+/// errors there. The type still *compiles* under every backend (the
+/// per-backend [`sqlx::Type`] / [`sqlx::Decode`] impls are total) so the
+/// `sqlite,tenancy` litmus build keeps passing.
+///
+/// ## Binding & decoding
+///
+/// On INSERT/UPDATE a `Range<T>` lowers to a PostgreSQL range *literal*
+/// string (`"[1,10)"`, `"[1,)"`, `"(,10)"`) via
+/// [`crate::core::SqlValue::RangeLiteral`], which PG implicit-casts to
+/// the column's range type. On SELECT it decodes through sqlx's
+/// `PgRange<T>`. Postgres normalizes discrete ranges (int / date) to the
+/// canonical `[lower, upper)` form on storage, so a stored `[1,10]`
+/// reads back as `[1,11)`.
+///
 ///
 /// A lower + upper [`Bound`]. Build via [`Self::closed_open`] /
 /// [`Self::new`] / `From<std::ops::Range<T>>` (`a..b` → `[a, b)`).

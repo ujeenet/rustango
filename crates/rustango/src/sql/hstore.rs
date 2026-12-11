@@ -1,53 +1,53 @@
-//! `HStore` — typed PostgreSQL `hstore` (string→string map) column
-//! wrapper (issue #342).
-//!
-//! Declare an `hstore` column on a model:
-//!
-//! ```ignore
-//! use rustango::sql::{Auto, HStore};
-//!
-//! #[derive(Model)]
-//! #[rustango(table = "product")]
-//! struct Product {
-//!     #[rustango(primary_key)]
-//!     id: Auto<i64>,
-//!     // → DDL `attrs hstore`; round-trips as a string→string map.
-//!     attrs: HStore,
-//! }
-//!
-//! let p = Product {
-//!     id: Auto::default(),
-//!     attrs: HStore::from_iter([("color", "red"), ("size", "L")]),
-//! };
-//! ```
-//!
-//! `hstore` stores a flat map of text keys to **nullable** text values
-//! (`"k" => NULL` is valid), so the inner type is
-//! `BTreeMap<String, Option<String>>` — matching sqlx's
-//! [`sqlx::postgres::types::PgHstore`], which `HStore` round-trips
-//! through. The migration writer emits the `hstore` column type and the
-//! values bind / decode as a native hstore (no text-literal escaping).
-//!
-//! ## Requires the `hstore` extension
-//!
-//! `hstore` is a Postgres contrib type — the database must have
-//! `CREATE EXTENSION hstore` applied before an `hstore` column can be
-//! created or queried.
-//!
-//! ## PostgreSQL only, by language semantics
-//!
-//! MySQL and SQLite have no `hstore` equivalent. Like
-//! [`Array`](crate::sql::Array) / [`Range`](crate::sql::Range), `HStore`
-//! is **PG-only by language semantics**: the migration writer degrades to
-//! `TEXT` on MySQL / SQLite and the bind / decode paths error there. The
-//! type still *compiles* under every backend (the per-backend
-//! [`sqlx::Type`] / [`sqlx::Decode`] impls are total) so the
-//! `sqlite,tenancy` litmus build keeps passing.
+//! `HStore`: typed PostgreSQL `hstore` column; see [`HStore`](crate::sql::HStore).
 
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
-/// Typed PostgreSQL `hstore` column — see the module docs.
+/// Typed PostgreSQL `hstore` (string→string map) column.
+///
+/// Declare an `hstore` column on a model:
+///
+/// ```ignore
+/// use rustango::sql::{Auto, HStore};
+///
+/// #[derive(Model)]
+/// #[rustango(table = "product")]
+/// struct Product {
+///     #[rustango(primary_key)]
+///     id: Auto<i64>,
+///     // → DDL `attrs hstore`; round-trips as a string→string map.
+///     attrs: HStore,
+/// }
+///
+/// let p = Product {
+///     id: Auto::default(),
+///     attrs: HStore::from_iter([("color", "red"), ("size", "L")]),
+/// };
+/// ```
+///
+/// `hstore` stores a flat map of text keys to **nullable** text values
+/// (`"k" => NULL` is valid), so the inner type is
+/// `BTreeMap<String, Option<String>>` — matching sqlx's
+/// [`sqlx::postgres::types::PgHstore`], which `HStore` round-trips
+/// through. The migration writer emits the `hstore` column type and the
+/// values bind / decode as a native hstore (no text-literal escaping).
+///
+/// ## Requires the `hstore` extension
+///
+/// `hstore` is a Postgres contrib type — the database must have
+/// `CREATE EXTENSION hstore` applied before an `hstore` column can be
+/// created or queried.
+///
+/// ## PostgreSQL only, by language semantics
+///
+/// MySQL and SQLite have no `hstore` equivalent. Like
+/// [`Array`](crate::sql::Array) / [`Range`](crate::sql::Range), `HStore`
+/// is **PG-only by language semantics**: the migration writer degrades to
+/// `TEXT` on MySQL / SQLite and the bind / decode paths error there. The
+/// type still *compiles* under every backend (the per-backend
+/// [`sqlx::Type`] / [`sqlx::Decode`] impls are total) so the
+/// `sqlite,tenancy` litmus build keeps passing.
+///
 ///
 /// Transparent newtype over `BTreeMap<String, Option<String>>`:
 /// `Deref`s to the inner map and (de)serializes as a JSON object.

@@ -1214,7 +1214,7 @@ impl<DB: TenantDb> TenantPools<DB> {
     }
 
     /// [`Self::invalidate`], then close those pools, waiting up to
-    /// `CLOSE_WAIT` for connections in use: before a tenant's database is
+    /// 5 s for connections in use: before a tenant's database is
     /// removed, as Windows refuses to delete a file that is still open.
     /// `false` when one was still in use; it closes once returned.
     pub async fn close_tenant(&self, slug: &str) -> bool {

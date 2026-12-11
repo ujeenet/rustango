@@ -3,23 +3,66 @@
 
 // ---------------------------------------------------------------- per-backend macro support
 //
-// `#[derive(Model)]` always emits a call to each backend's `__impl_*!`. Each
-// has two definitions gated on rustango's own backend feature: with it on the
-// call expands to the real impl, with it off to nothing.
-//
-// A `cfg` in derived code would be checked against the app's features; these
-// gates are checked here, so apps need no backend feature of their own.
+// A `cfg` in code a derive or an exported macro writes is checked against the
+// calling crate's features. These three pass their tokens through only when
+// rustango itself has the backend, so apps need no backend feature.
 
 #[doc(hidden)]
 #[cfg(feature = "postgres")]
 #[macro_export]
-macro_rules! __impl_pg_from_row {
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {
-        impl<'r> $crate::sql::sqlx::FromRow<'r, $crate::sql::sqlx::postgres::PgRow>
-            for $struct
-        {
+macro_rules! __if_pg {
+    ($($t:tt)*) => { $($t)* };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "postgres"))]
+#[macro_export]
+macro_rules! __if_pg {
+    ($($t:tt)*) => {};
+}
+
+#[doc(hidden)]
+#[cfg(feature = "mysql")]
+#[macro_export]
+macro_rules! __if_my {
+    ($($t:tt)*) => { $($t)* };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "mysql"))]
+#[macro_export]
+macro_rules! __if_my {
+    ($($t:tt)*) => {};
+}
+
+#[doc(hidden)]
+#[cfg(feature = "sqlite")]
+#[macro_export]
+macro_rules! __if_sqlite {
+    ($($t:tt)*) => { $($t)* };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "sqlite"))]
+#[macro_export]
+macro_rules! __if_sqlite {
+    ($($t:tt)*) => {};
+}
+
+// ---- row decoding, one body per kind ----
+//
+// `#[derive(Model)]` calls each backend's `__impl_*!`; those gate through
+// `__if_*!` and forward to the shared body. The caller passes its own `row`,
+// `prefix` and receiver identifiers so the body's tokens and the fn
+// parameters share one hygiene context.
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __impl_from_row_for {
+    ($row_ty:ty; $struct:ty, |$row:ident| { $($body:tt)* }) => {
+        impl<'r> $crate::sql::sqlx::FromRow<'r, $row_ty> for $struct {
             fn from_row(
-                $row: &'r $crate::sql::sqlx::postgres::PgRow,
+                $row: &'r $row_ty,
             ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
                 ::core::result::Result::Ok(Self { $($body)* })
             }
@@ -27,22 +70,16 @@ macro_rules! __impl_pg_from_row {
     };
 }
 
+/// `select_related`'s decoder for an FK target: reads the columns aliased
+/// `{prefix}__{col}`.
 #[doc(hidden)]
-#[cfg(not(feature = "postgres"))]
 #[macro_export]
-macro_rules! __impl_pg_from_row {
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "postgres")]
-#[macro_export]
-macro_rules! __impl_pg_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {
+macro_rules! __impl_aliased_row_decoder_for {
+    ($row_ty:ty, $decode:ident; $struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {
         impl $struct {
             #[doc(hidden)]
-            pub fn __rustango_from_aliased_row(
-                $row: &$crate::sql::sqlx::postgres::PgRow,
+            pub fn $decode(
+                $row: &$row_ty,
                 $prefix: &str,
             ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
                 ::core::result::Result::Ok(Self { $($body)* })
@@ -52,24 +89,19 @@ macro_rules! __impl_pg_aliased_row_decoder {
 }
 
 #[doc(hidden)]
-#[cfg(not(feature = "postgres"))]
 #[macro_export]
-macro_rules! __impl_pg_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "postgres")]
-#[macro_export]
-macro_rules! __impl_pg_load_related {
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
+macro_rules! __impl_load_related_for {
+    // The arms mutate `self.<field>`, and `self` is hygiene-tracked like any
+    // other identifier, so the caller names the receiver `$self_`.
+    ($trait_:path, $method:ident, $row_ty:ty;
+     $struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
         $($arms:tt)*
     }) => {
-        impl $crate::__rt::sql::LoadRelated for $struct {
+        impl $trait_ for $struct {
             #[allow(unused_variables)]
-            fn __rustango_load_related(
+            fn $method(
                 &mut self,
-                $row: &$crate::sql::sqlx::postgres::PgRow,
+                $row: &$row_ty,
                 $field: &str,
                 $alias: &str,
             ) -> ::core::result::Result<bool, $crate::sql::sqlx::Error> {
@@ -99,224 +131,108 @@ macro_rules! __impl_pg_load_related {
 }
 
 #[doc(hidden)]
-#[cfg(not(feature = "postgres"))]
+#[macro_export]
+macro_rules! __impl_pg_from_row {
+    ($($t:tt)*) => {
+        $crate::__if_pg! {
+            $crate::__impl_from_row_for!($crate::sql::sqlx::postgres::PgRow; $($t)*);
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __impl_my_from_row {
+    ($($t:tt)*) => {
+        $crate::__if_my! {
+            $crate::__impl_from_row_for!($crate::sql::sqlx::mysql::MySqlRow; $($t)*);
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __impl_sqlite_from_row {
+    ($($t:tt)*) => {
+        $crate::__if_sqlite! {
+            $crate::__impl_from_row_for!($crate::sql::sqlx::sqlite::SqliteRow; $($t)*);
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __impl_pg_aliased_row_decoder {
+    ($($t:tt)*) => {
+        $crate::__if_pg! {
+            $crate::__impl_aliased_row_decoder_for!(
+                $crate::sql::sqlx::postgres::PgRow, __rustango_from_aliased_row; $($t)*
+            );
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __impl_my_aliased_row_decoder {
+    ($($t:tt)*) => {
+        $crate::__if_my! {
+            $crate::__impl_aliased_row_decoder_for!(
+                $crate::sql::sqlx::mysql::MySqlRow, __rustango_from_aliased_my_row; $($t)*
+            );
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __impl_sqlite_aliased_row_decoder {
+    ($($t:tt)*) => {
+        $crate::__if_sqlite! {
+            $crate::__impl_aliased_row_decoder_for!(
+                $crate::sql::sqlx::sqlite::SqliteRow, __rustango_from_aliased_sqlite_row; $($t)*
+            );
+        }
+    };
+}
+
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __impl_pg_load_related {
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
-        $($arms:tt)*
-    }) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "mysql")]
-#[macro_export]
-macro_rules! __impl_my_from_row {
-    // The caller passes its own `row` identifier so the function parameter
-    // and the body's `row.try_get(...)` share one hygiene context. Without
-    // it the body cannot see `$row` and name resolution fails.
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {
-        impl<'r> $crate::sql::sqlx::FromRow<'r, $crate::sql::sqlx::mysql::MySqlRow>
-            for $struct
-        {
-            fn from_row(
-                $row: &'r $crate::sql::sqlx::mysql::MySqlRow,
-            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
-                ::core::result::Result::Ok(Self { $($body)* })
-            }
+    ($($t:tt)*) => {
+        $crate::__if_pg! {
+            $crate::__impl_load_related_for!(
+                $crate::__rt::sql::LoadRelated, __rustango_load_related,
+                $crate::sql::sqlx::postgres::PgRow; $($t)*
+            );
         }
     };
 }
 
 #[doc(hidden)]
-#[cfg(not(feature = "mysql"))]
-#[macro_export]
-macro_rules! __impl_my_from_row {
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {};
-}
-
-// ---- select_related's aliased-row decoder for MySQL ----
-//
-// `Model::__rustango_from_aliased_row(row, prefix)` is the per-model helper
-// the executor calls when decoding LEFT-JOINed columns into an FK target.
-// This is its MySQL-typed twin, using the same hygiene pattern as above.
-
-#[doc(hidden)]
-#[cfg(feature = "mysql")]
-#[macro_export]
-macro_rules! __impl_my_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {
-        impl $struct {
-            #[doc(hidden)]
-            pub fn __rustango_from_aliased_my_row(
-                $row: &$crate::sql::sqlx::mysql::MySqlRow,
-                $prefix: &str,
-            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
-                ::core::result::Result::Ok(Self { $($body)* })
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "mysql"))]
-#[macro_export]
-macro_rules! __impl_my_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {};
-}
-
-// ---- LoadRelated for MySQL ----
-//
-// The MySQL twin of `__impl_pg_load_related!`, over `LoadRelatedMy`.
-
-#[doc(hidden)]
-#[cfg(feature = "mysql")]
 #[macro_export]
 macro_rules! __impl_my_load_related {
-    // The arms mutate `self.<field>`, and `self` is hygiene-tracked like any
-    // other identifier. So the caller passes `$self` explicitly; dropping it
-    // gives "expected value, found module `self`" on the first FK arm.
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
-        $($arms:tt)*
-    }) => {
-        impl $crate::__rt::sql::LoadRelatedMy for $struct {
-            #[allow(unused_variables)]
-            fn __rustango_load_related_my(
-                &mut self,
-                $row: &$crate::sql::sqlx::mysql::MySqlRow,
-                $field: &str,
-                $alias: &str,
-            ) -> ::core::result::Result<bool, $crate::sql::sqlx::Error> {
-                let $self_ = self;
-                // Split the multi-hop path: the arms match the base FK on
-                // this model and recurse on `$rest` at the `$next` alias.
-                let (__base, $rest): (&str, ::core::option::Option<&str>) =
-                    match $field.split_once("__") {
-                        ::core::option::Option::Some((b, r)) => (b, ::core::option::Option::Some(r)),
-                        ::core::option::Option::None => ($field, ::core::option::Option::None),
-                    };
-                let $next: ::std::string::String = match $rest {
-                    ::core::option::Option::Some(__r) => {
-                        let __rb = __r.split_once("__").map(|(b, _)| b).unwrap_or(__r);
-                        ::std::format!("{}__{}", $alias, __rb)
-                    }
-                    ::core::option::Option::None => ::std::string::String::new(),
-                };
-                match __base {
-                    $($arms)*
-                    _ => ::core::result::Result::Ok(false),
-                }
-            }
+    ($($t:tt)*) => {
+        $crate::__if_my! {
+            $crate::__impl_load_related_for!(
+                $crate::__rt::sql::LoadRelatedMy, __rustango_load_related_my,
+                $crate::sql::sqlx::mysql::MySqlRow; $($t)*
+            );
         }
     };
 }
 
 #[doc(hidden)]
-#[cfg(not(feature = "mysql"))]
-#[macro_export]
-macro_rules! __impl_my_load_related {
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
-        $($arms:tt)*
-    }) => {};
-}
-
-// ---- SQLite counterparts to the three MySQL macros above ----
-//
-// Same pattern, gated on `sqlite` instead of `mysql`. The proc-macro always
-// emits a call to each; these collapse to nothing when the feature is off.
-
-#[doc(hidden)]
-#[cfg(feature = "sqlite")]
-#[macro_export]
-macro_rules! __impl_sqlite_from_row {
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {
-        impl<'r> $crate::sql::sqlx::FromRow<'r, $crate::sql::sqlx::sqlite::SqliteRow>
-            for $struct
-        {
-            fn from_row(
-                $row: &'r $crate::sql::sqlx::sqlite::SqliteRow,
-            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
-                ::core::result::Result::Ok(Self { $($body)* })
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "sqlite"))]
-#[macro_export]
-macro_rules! __impl_sqlite_from_row {
-    ($struct:ty, |$row:ident| { $($body:tt)* }) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "sqlite")]
-#[macro_export]
-macro_rules! __impl_sqlite_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {
-        impl $struct {
-            #[doc(hidden)]
-            pub fn __rustango_from_aliased_sqlite_row(
-                $row: &$crate::sql::sqlx::sqlite::SqliteRow,
-                $prefix: &str,
-            ) -> ::core::result::Result<Self, $crate::sql::sqlx::Error> {
-                ::core::result::Result::Ok(Self { $($body)* })
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "sqlite"))]
-#[macro_export]
-macro_rules! __impl_sqlite_aliased_row_decoder {
-    ($struct:ty, |$row:ident, $prefix:ident| { $($body:tt)* }) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "sqlite")]
 #[macro_export]
 macro_rules! __impl_sqlite_load_related {
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
-        $($arms:tt)*
-    }) => {
-        impl $crate::__rt::sql::LoadRelatedSqlite for $struct {
-            #[allow(unused_variables)]
-            fn __rustango_load_related_sqlite(
-                &mut self,
-                $row: &$crate::sql::sqlx::sqlite::SqliteRow,
-                $field: &str,
-                $alias: &str,
-            ) -> ::core::result::Result<bool, $crate::sql::sqlx::Error> {
-                let $self_ = self;
-                // Split the multi-hop path (see the PG twin).
-                let (__base, $rest): (&str, ::core::option::Option<&str>) =
-                    match $field.split_once("__") {
-                        ::core::option::Option::Some((b, r)) => (b, ::core::option::Option::Some(r)),
-                        ::core::option::Option::None => ($field, ::core::option::Option::None),
-                    };
-                let $next: ::std::string::String = match $rest {
-                    ::core::option::Option::Some(__r) => {
-                        let __rb = __r.split_once("__").map(|(b, _)| b).unwrap_or(__r);
-                        ::std::format!("{}__{}", $alias, __rb)
-                    }
-                    ::core::option::Option::None => ::std::string::String::new(),
-                };
-                match __base {
-                    $($arms)*
-                    _ => ::core::result::Result::Ok(false),
-                }
-            }
+    ($($t:tt)*) => {
+        $crate::__if_sqlite! {
+            $crate::__impl_load_related_for!(
+                $crate::__rt::sql::LoadRelatedSqlite, __rustango_load_related_sqlite,
+                $crate::sql::sqlx::sqlite::SqliteRow; $($t)*
+            );
         }
     };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "sqlite"))]
-#[macro_export]
-macro_rules! __impl_sqlite_load_related {
-    ($struct:ty, |$self_:ident, $row:ident, $field:ident, $alias:ident, $rest:ident, $next:ident| {
-        $($arms:tt)*
-    }) => {};
 }
 
 // ---- sqlx Type + Decode for a type stored as text ----
@@ -329,9 +245,15 @@ macro_rules! __impl_sqlite_load_related {
 #[macro_export]
 macro_rules! __text_column_impls {
     ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {
-        $crate::__text_column_impls_pg!([$($g)*] $ty, |$s| $conv);
-        $crate::__text_column_impls_my!([$($g)*] $ty, |$s| $conv);
-        $crate::__text_column_impls_sqlite!([$($g)*] $ty, |$s| $conv);
+        $crate::__if_pg! {
+            $crate::__text_column_impls_for!($crate::sql::sqlx::Postgres; [$($g)*] $ty, |$s| $conv);
+        }
+        $crate::__if_my! {
+            $crate::__text_column_impls_for!($crate::sql::sqlx::MySql; [$($g)*] $ty, |$s| $conv);
+        }
+        $crate::__if_sqlite! {
+            $crate::__text_column_impls_for!($crate::sql::sqlx::Sqlite; [$($g)*] $ty, |$s| $conv);
+        }
     };
 }
 
@@ -358,52 +280,4 @@ macro_rules! __text_column_impls_for {
             }
         }
     };
-}
-
-#[doc(hidden)]
-#[cfg(feature = "postgres")]
-#[macro_export]
-macro_rules! __text_column_impls_pg {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {
-        $crate::__text_column_impls_for!($crate::sql::sqlx::Postgres; [$($g)*] $ty, |$s| $conv);
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "postgres"))]
-#[macro_export]
-macro_rules! __text_column_impls_pg {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "mysql")]
-#[macro_export]
-macro_rules! __text_column_impls_my {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {
-        $crate::__text_column_impls_for!($crate::sql::sqlx::MySql; [$($g)*] $ty, |$s| $conv);
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "mysql"))]
-#[macro_export]
-macro_rules! __text_column_impls_my {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {};
-}
-
-#[doc(hidden)]
-#[cfg(feature = "sqlite")]
-#[macro_export]
-macro_rules! __text_column_impls_sqlite {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {
-        $crate::__text_column_impls_for!($crate::sql::sqlx::Sqlite; [$($g)*] $ty, |$s| $conv);
-    };
-}
-
-#[doc(hidden)]
-#[cfg(not(feature = "sqlite"))]
-#[macro_export]
-macro_rules! __text_column_impls_sqlite {
-    ([$($g:tt)*] $ty:ty, |$s:ident| $conv:expr) => {};
 }
