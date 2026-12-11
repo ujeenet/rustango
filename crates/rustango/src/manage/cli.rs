@@ -3577,7 +3577,7 @@ mod tests {
         let e = bad.boot_settings_error().expect("a bad rule stops boot");
         assert!(e.to_string().contains("does not compile"), "{e}");
         assert!(schema_alias_rule().is_none());
-        s.tenancy.schema_aliases = Some(rule(r"^(?P<p>deep_[0-9a-f]{12})_web$"));
+        s.tenancy.schema_aliases = Some(rule(r"^(?P<p>app_[0-9a-f]{12})_web$"));
         let good = Cli::new().with_settings(&s);
         assert!(good.boot_settings_error().is_none());
         assert!(schema_alias_rule().is_some_and(|r| r.maps("warehouse")));

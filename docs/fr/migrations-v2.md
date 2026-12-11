@@ -253,7 +253,7 @@ bien qu'un seul fichier sert chaque tenant. Changer le `schema` d'un modèle
   tenants avant qu'un tenant ne tourne. Voir
   [multi-tenancy](tenancy.md#bases-sœurs-par-tenant).
 - **Plans.** `apply --plan` et `down --plan` impriment
-  `-- places: data_warehouse = deep_0123456789ab_dw` par base, puis le SQL
+  `-- places: data_warehouse = app_0123456789ab_dw` par base, puis le SQL
   avec les noms physiques. Les sondes de reprise regardent là où chaque unité
   a écrit, même si la règle a changé depuis.
 - **Une règle modifiée est refusée** avant toute écriture : les noms de

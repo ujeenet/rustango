@@ -369,14 +369,14 @@ next to each tenant's own, named per tenant by `[tenancy.schema_aliases]`:
 
 ```toml
 [tenancy.schema_aliases]
-pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
 no_tenant = "error"                       # or "logical"
 [tenancy.schema_aliases.map]
 data_warehouse = "{prefix}_dw"           # per tenant: uses every capture
 reference = "shared_reference"           # shared: no capture
 ```
 
-Tenant database `deep_0123456789ab_web` reads `deep_0123456789ab_dw`. The
+Tenant database `app_0123456789ab_web` reads `app_0123456789ab_dw`. The
 keys are in [models](models.md#per-tenant-names-tenancyschema_aliases).
 Every query through a tenant pool, transaction or connection uses that
 tenant's names; so do `with_tenant`, `for_each_tenant`, jobs and the

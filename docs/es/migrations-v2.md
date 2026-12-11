@@ -253,7 +253,7 @@ escribe un [`move_table`](migrations-v2-operations.md#move_table).
   tenants antes de que corra ninguno. Ver
   [multi-tenancy](tenancy.md#bases-de-datos-hermanas-por-tenant).
 - **Planes.** `apply --plan` y `down --plan` imprimen
-  `-- places: data_warehouse = deep_0123456789ab_dw` por base de datos, y luego
+  `-- places: data_warehouse = app_0123456789ab_dw` por base de datos, y luego
   el SQL con los nombres físicos. Las sondas de reanudación miran donde escribió
   cada unidad, aunque la regla haya cambiado desde entonces.
 - **Una regla cambiada se rechaza** antes de escribir nada: los nombres de la

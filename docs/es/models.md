@@ -550,13 +550,13 @@ nombres de base de datos.
 
 #### Nombres por tenant: `[tenancy.schema_aliases]`
 
-Cuando cada tenant tiene sus propias hermanas (`deep_<hex>_web` junto a
-`deep_<hex>_dw`), haz de `schema` un nombre lógico y da la regla que convierte
+Cuando cada tenant tiene sus propias hermanas (`app_<hex>_web` junto a
+`app_<hex>_dw`), haz de `schema` un nombre lógico y da la regla que convierte
 el nombre de la base de datos de un tenant en el físico:
 
 ```toml
 [tenancy.schema_aliases]
-pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
 no_tenant = "error"            # o "logical"
 [tenancy.schema_aliases.map]
 data_warehouse = "{prefix}_dw"
@@ -570,7 +570,7 @@ pub struct Fact { /* … */ }
 
 La regla se compara con la base de datos en la que está la conexión de la
 consulta (modo esquema de Postgres: el esquema del tenant). El tenant
-`deep_0123456789ab_web` lee `deep_0123456789ab_dw`.`facts`; otro tenant lee la
+`app_0123456789ab_web` lee `app_0123456789ab_dw`.`facts`; otro tenant lee la
 suya. Los querysets, `select_related`, los filtros de relación, las
 inserciones, actualizaciones, borrados, escrituras masivas, los ViewSets, el
 admin y los permisos lo resuelven, y también las transacciones y conexiones
@@ -583,7 +583,7 @@ una vez por nombre de base de datos y se guardan en caché.
   consulta con alias con `"error"`, y el nombre lógico con `"logical"`. El
   arranque rechaza un registro cuyo nombre de base de datos coincide con el
   patrón.
-- El patrón cubre el nombre entero: `deep_0123456789ab_web_old` no coincide
+- El patrón cubre el nombre entero: `app_0123456789ab_web_old` no coincide
   con el patrón de arriba, con o sin `^` y `$`.
 - Una plantilla con capturas debe usar cada captura con nombre del patrón,
   para que dos tenants nunca reciban un mismo nombre. Una plantilla sin

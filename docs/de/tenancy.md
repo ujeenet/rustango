@@ -342,14 +342,14 @@ neben der eigenen jedes Tenants liegen, pro Tenant benannt durch
 
 ```toml
 [tenancy.schema_aliases]
-pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
 no_tenant = "error"                       # oder "logical"
 [tenancy.schema_aliases.map]
 data_warehouse = "{prefix}_dw"           # pro Tenant: nutzt jede Capture
 reference = "shared_reference"           # geteilt: keine Capture
 ```
 
-Die Tenant-Datenbank `deep_0123456789ab_web` liest `deep_0123456789ab_dw`. Die
+Die Tenant-Datenbank `app_0123456789ab_web` liest `app_0123456789ab_dw`. Die
 Schlüssel stehen in [Modelle](models.md#namen-pro-tenant-tenancyschema_aliases).
 Jede Abfrage über einen Tenant-Pool, eine Transaktion oder Verbindung nutzt
 die Namen dieses Tenants; ebenso `with_tenant`, `for_each_tenant`, Jobs und

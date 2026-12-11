@@ -185,8 +185,8 @@ async fn the_backfill_claims_every_tenants_names_once() {
     let _s = SERIAL.lock().await;
     let _rule = test_rule::warehouse(NoTenant::Error).await;
     let (pool, pools) = sqlite_registry().await;
-    add_org(&pool, "a", &mysql_url("deep_aaaaaaaaaaaa_web")).await;
-    add_org(&pool, "b", &mysql_url("deep_bbbbbbbbbbbb_web")).await;
+    add_org(&pool, "a", &mysql_url("app_aaaaaaaaaaaa_web")).await;
+    add_org(&pool, "b", &mysql_url("app_bbbbbbbbbbbb_web")).await;
     // Off the pattern: left to its own run, which refuses it.
     add_org(&pool, "legacy", &mysql_url("legacy")).await;
     let taken = Taken::build(&pool).await.unwrap();
@@ -203,19 +203,19 @@ async fn the_backfill_claims_every_tenants_names_once() {
     assert_eq!(
         claims(&pool).await,
         vec![
-            row("a", None, "deep_aaaaaaaaaaaa_web"),
-            row("a", Some("warehouse"), "deep_aaaaaaaaaaaa_dw"),
-            row("b", None, "deep_bbbbbbbbbbbb_web"),
-            row("b", Some("warehouse"), "deep_bbbbbbbbbbbb_dw"),
+            row("a", None, "app_aaaaaaaaaaaa_web"),
+            row("a", Some("warehouse"), "app_aaaaaaaaaaaa_dw"),
+            row("b", None, "app_bbbbbbbbbbbb_web"),
+            row("b", Some("warehouse"), "app_bbbbbbbbbbbb_dw"),
         ]
     );
     assert_eq!(backfill(&pools, &taken).await.unwrap(), 0, "claimed once");
     // Two tenants on one database: the whole pass is refused.
-    add_org(&pool, "twin", &mysql_url("deep_aaaaaaaaaaaa_web")).await;
+    add_org(&pool, "twin", &mysql_url("app_aaaaaaaaaaaa_web")).await;
     let e = backfill(&pools, &taken).await.unwrap_err();
     assert!(
         matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, with })
-            if name == "deep_aaaaaaaaaaaa_web" && with == "tenant `a`"),
+            if name == "app_aaaaaaaaaaaa_web" && with == "tenant `a`"),
         "{e:?}"
     );
     assert_eq!(claims(&pool).await.len(), 4);
@@ -227,12 +227,12 @@ async fn the_backfill_refuses_a_changed_rule() {
     let _s = SERIAL.lock().await;
     let _rule = test_rule::warehouse(NoTenant::Error).await;
     let (pool, pools) = sqlite_registry().await;
-    add_org(&pool, "a", &mysql_url("deep_aaaaaaaaaaaa_web")).await;
+    add_org(&pool, "a", &mysql_url("app_aaaaaaaaaaaa_web")).await;
     sibling(
         "a",
         "db.example:3306",
         Some("warehouse"),
-        "deep_aaaaaaaaaaaa_old",
+        "app_aaaaaaaaaaaa_old",
     )
     .insert(&pool)
     .await
@@ -241,8 +241,8 @@ async fn the_backfill_refuses_a_changed_rule() {
     let e = backfill(&pools, &taken).await.unwrap_err();
     assert!(
         matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::RuleChanged { logical, claimed, now })
-            if logical == "warehouse" && claimed == "deep_aaaaaaaaaaaa_old"
-                && now == "deep_aaaaaaaaaaaa_dw"),
+            if logical == "warehouse" && claimed == "app_aaaaaaaaaaaa_old"
+                && now == "app_aaaaaaaaaaaa_dw"),
         "{e:?}"
     );
     assert_eq!(claims(&pool).await.len(), 1, "nothing claimed");
@@ -274,8 +274,8 @@ async fn the_backfill_refuses_a_shared_or_logical_name() {
 
 // ---------------------------------------------------------------- prepare
 
-/// A database-mode tenant `deep_<hex>_web` on the live server, its sibling
-/// `deep_<hex>_dw` (Postgres: a schema inside it).
+/// A database-mode tenant `app_<hex>_web` on the live server, its sibling
+/// `app_<hex>_dw` (Postgres: a schema inside it).
 #[cfg(any(feature = "mysql", feature = "postgres"))]
 async fn prepare_claims_before_it_creates(b: Backend) {
     let _s = SERIAL.lock().await;
@@ -288,7 +288,7 @@ async fn prepare_claims_before_it_creates(b: Backend) {
     fresh_table::<TenantSibling>(&registry).await;
     let _rule = test_rule::warehouse(NoTenant::Error).await;
     let hex = format!("{:012x}", u64::from(std::process::id()) * 7919);
-    let (own, dw) = (format!("deep_{hex}_web"), format!("deep_{hex}_dw"));
+    let (own, dw) = (format!("app_{hex}_web"), format!("app_{hex}_dw"));
     let admin = Pool::connect(&admin_url).await.unwrap();
     let d = admin.dialect();
     let mysql = d.kind() == crate::sql::DialectKind::Mysql;
@@ -328,7 +328,7 @@ async fn prepare_claims_before_it_creates(b: Backend) {
     };
 
     // Claimed under another name: refused before anything is made.
-    sibling("pa", place.as_str(), Some("warehouse"), "deep_old_dw")
+    sibling("pa", place.as_str(), Some("warehouse"), "app_old_dw")
         .insert(&registry)
         .await
         .unwrap();
@@ -428,7 +428,7 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
     fresh_table::<TenantSibling>(&registry).await;
     let _rule = test_rule::warehouse(NoTenant::Error).await;
     let hex = format!("{:012x}", u64::from(std::process::id()) * 7907);
-    let (own, dw) = (format!("deep_{hex}_web"), format!("deep_{hex}_dw"));
+    let (own, dw) = (format!("app_{hex}_web"), format!("app_{hex}_dw"));
     let user = format!("pr{}", &hex[..10]);
     let admin = Pool::connect(&admin_url).await.unwrap();
     let exec = |sql: String| {

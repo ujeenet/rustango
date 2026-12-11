@@ -384,8 +384,8 @@ le serveur enregistré vers le nouvel hôte avec `edit-db-server`.
   exact : un préfixe comme `` `deep\_%` `` donnerait aussi à ce login les sœurs
   de tous les autres tenants. Sur un serveur enregistré, `create-tenant`
   revendique et crée les sœurs avec le login admin et accorde ces droits au
-  nouveau login sur chaque nom exact (`_` échappé, si bien que `deep_a_dw` ne
-  couvre jamais `deepxa_dw`) ; une sœur déjà existante est refusée. Toute
+  nouveau login sur chaque nom exact (`_` échappé, si bien que `app_a_dw` ne
+  couvre jamais `appxa_dw`) ; une sœur déjà existante est refusée. Toute
   création refuse un tenant dont le nom propre ou un nom de sœur est revendiqué
   par un autre tenant, avant de rien créer. Un slug avec trait d'union que la
   règle reconnaît est refusé : un nom de sœur ne contient que des minuscules,

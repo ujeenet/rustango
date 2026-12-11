@@ -34,7 +34,7 @@ pub struct KindLocal {
 #[test]
 fn install_refuses_one_table_in_two_schemas() {
     let rule = rustango::tenancy::SchemaAliasRule::new(
-        r"(?P<prefix>deep_[0-9a-f]{12})_web",
+        r"(?P<prefix>app_[0-9a-f]{12})_web",
         rustango::tenancy::NoTenant::Error,
         [("warehouse", "{prefix}_dw")],
     )
