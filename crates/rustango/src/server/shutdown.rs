@@ -234,15 +234,23 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Shutdown {
 /// here, so none starts silently. `apex` adds the operator console URL.
 ///
 /// # Errors
-/// The bind failure.
+/// [`BindError`], which names the address and how to change it.
 #[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
 #[cfg(feature = "_axum")]
 pub(crate) async fn bind_announced(
     addr: &str,
     apex: Option<&str>,
-) -> std::io::Result<tokio::net::TcpListener> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let bound = listener.local_addr()?;
+) -> Result<tokio::net::TcpListener, BindError> {
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|source| BindError {
+            addr: addr.to_owned(),
+            source,
+        })?;
+    let bound = listener.local_addr().map_err(|source| BindError {
+        addr: addr.to_owned(),
+        source,
+    })?;
     match apex {
         Some(apex) => tracing::info!(
             target: "rustango::server",
@@ -255,6 +263,67 @@ pub(crate) async fn bind_announced(
         }
     }
     Ok(listener)
+}
+
+/// A failed bind, worded for the operator: which address, why, and the
+/// three ways to pick another. `Debug` prints the same text so a `main`
+/// returning it shows no struct dump.
+#[cfg(feature = "_axum")]
+pub struct BindError {
+    addr: String,
+    source: std::io::Error,
+}
+
+#[cfg(feature = "_axum")]
+impl BindError {
+    /// The underlying failure, e.g. `AddrInUse`.
+    #[must_use]
+    pub fn kind(&self) -> std::io::ErrorKind {
+        self.source.kind()
+    }
+}
+
+#[cfg(feature = "_axum")]
+impl std::fmt::Display for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let addr = &self.addr;
+        match self.source.kind() {
+            std::io::ErrorKind::AddrInUse => {
+                write!(
+                    f,
+                    "{addr} is already in use by another program.\nStop that program, or "
+                )?;
+            }
+            std::io::ErrorKind::PermissionDenied => {
+                write!(f, "not allowed to listen on {addr} (low ports need privileges).\nUse a port above 1024, e.g. ")?;
+            }
+            _ => write!(
+                f,
+                "cannot listen on {addr}: {}.\nUse a valid host:port, e.g. ",
+                self.source
+            )?,
+        }
+        write!(
+            f,
+            "run on another address:\n    run-server --bind 127.0.0.1:8081\n    \
+             RUSTANGO_BIND=127.0.0.1:8081 (PowerShell: $env:RUSTANGO_BIND = \"127.0.0.1:8081\")\n\
+             or set [server] bind in config/<env>_settings.toml"
+        )
+    }
+}
+
+#[cfg(feature = "_axum")]
+impl std::fmt::Debug for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+#[cfg(feature = "_axum")]
+impl std::error::Error for BindError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
 }
 
 /// Serve `app` until [`shutdown_signal`], then give open connections
@@ -470,6 +539,29 @@ mod tests {
                 assert!(logs.contains(&format!("http://{apex}:{port}/")), "{logs}");
             }
         }
+    }
+
+    /// A taken port names the address and every way to change it.
+    #[cfg(feature = "runtime")]
+    #[tokio::test]
+    async fn bind_in_use_says_how_to_pick_another() {
+        let first = bind_announced("127.0.0.1:0", None).await.unwrap();
+        let addr = first.local_addr().unwrap().to_string();
+        let err = bind_announced(&addr, None).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        let msg = err.to_string();
+        for want in [
+            format!("{addr} is already in use"),
+            "--bind".into(),
+            "RUSTANGO_BIND".into(),
+            "$env:RUSTANGO_BIND".into(),
+            "[server] bind".into(),
+        ] {
+            assert!(msg.contains(&want), "{want} missing: {msg}");
+        }
+        assert_eq!(format!("{err:?}"), msg);
+        let bad = bind_announced("not-an-address", None).await.unwrap_err();
+        assert!(bad.to_string().contains("not-an-address"), "{bad}");
     }
 
     /// A request that never ends (long-poll, SSE) must not hold

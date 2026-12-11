@@ -6,6 +6,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `raw_execute_on` / `raw_query_on` run raw SQL on a held `PoolConn` (advisory locks around DDL, session variables, temp tables).
+- A failed bind (`runserver` and every serve path) names the address and the ways to change it (`--bind`, `RUSTANGO_BIND`, `[server] bind`).
 - Strict ORM ordering: `Post::views.desc()` / `.asc()`, with `.nulls_first()` / `.nulls_last()`, in `order_by` / `reorder`, `aggregate().order_by` and a window's `order_by` (no NULL placement there).
 - Strict ORM expressions: `Post::views.f()` (a `ModelExpr<Post>`) and bare columns in `set_expr`, `eq_expr` and the other `*_expr`, and `order_by_expr`; arithmetic or a compare with another model's column does not compile.
 - Strict ORM relations and aggregates: `select_related(Post::author)` and `fetch_with_prefetch(qs, Post::author, ..)` take only a `ForeignKey` column; `sum` / `count` / `avg` / `min` / `max`, the window functions, `partition_by`, `group_by` and the queryset `sum::<U>(col, ..)` take typed columns. The string forms stay.
