@@ -89,6 +89,67 @@ async fn held_conn_is_one_session(pool: &Pool) {
     assert_ne!(first, session_id(&mut b).await);
 }
 
+/// `raw_*_on` run bound statements on the held session: a temp table
+/// made by one is there for the next, and a MySQL lock spans DDL.
+async fn raw_on_shares_one_session(pool: &Pool) {
+    use rustango::sql::{raw_execute_on, raw_query_on};
+    let mut conn = pool.acquire().await.expect("acquire");
+    let ph = conn.dialect().placeholder(1);
+    raw_execute_on(
+        "CREATE TEMPORARY TABLE pc_tmp (id BIGINT)",
+        vec![],
+        &mut conn,
+    )
+    .await
+    .expect("create temp");
+    let n = raw_execute_on(
+        &format!("INSERT INTO pc_tmp (id) VALUES ({ph})"),
+        vec![SqlValue::I64(7)],
+        &mut conn,
+    )
+    .await
+    .expect("insert");
+    assert_eq!(n, 1);
+    let rows: Vec<(i64,)> = raw_query_on("SELECT id FROM pc_tmp", vec![], &mut conn)
+        .await
+        .expect("select");
+    assert_eq!(rows, vec![(7,)]);
+    // Another connection cannot see it.
+    let mut other = pool.acquire().await.expect("acquire other");
+    assert!(
+        raw_query_on::<(i64,)>("SELECT id FROM pc_tmp", vec![], &mut other)
+            .await
+            .is_err()
+    );
+    drop(other);
+    raw_execute_on("DROP TABLE pc_tmp", vec![], &mut conn)
+        .await
+        .expect("drop temp");
+
+    #[cfg(feature = "mysql")]
+    if matches!(conn.conn(), PooledConn::Mysql(_)) {
+        let got: Vec<(i64,)> = raw_query_on("SELECT GET_LOCK('pc_ddl_lock', 5)", vec![], &mut conn)
+            .await
+            .expect("get_lock");
+        assert_eq!(got, vec![(1,)]);
+        raw_execute_on(
+            "CREATE TABLE IF NOT EXISTS pc_locked (id BIGINT)",
+            vec![],
+            &mut conn,
+        )
+        .await
+        .expect("ddl");
+        let freed: Vec<(i64,)> =
+            raw_query_on("SELECT RELEASE_LOCK('pc_ddl_lock')", vec![], &mut conn)
+                .await
+                .expect("release_lock");
+        assert_eq!(freed, vec![(1,)]);
+        raw_execute_on("DROP TABLE pc_locked", vec![], &mut conn)
+            .await
+            .expect("drop");
+    }
+}
+
 fn by_id() -> QuerySet<Author> {
     Author::objects().order_by(&[("id", false)])
 }
@@ -516,6 +577,7 @@ tri_dialect_test!(
     setup: seeded,
     scenarios: [
         held_conn_is_one_session,
+        raw_on_shares_one_session,
         on_conn_matches_pool,
         queries_run_on_the_held_session,
         on_tx_sees_its_writes,

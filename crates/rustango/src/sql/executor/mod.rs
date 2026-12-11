@@ -1611,6 +1611,29 @@ pub async fn raw_execute_tx(
     execute_tx(tx, sql, BindParams::check(tx.dialect(), binds)?).await
 }
 
+/// [`raw_execute_pool`] on a held [`PoolConn`]: statements that must share
+/// one session without a transaction (MySQL `GET_LOCK` around DDL,
+/// `SET` variables, temp tables).
+///
+/// ```no_run
+/// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// use rustango::sql::raw_execute_on;
+/// let mut conn = pool.acquire().await?;
+/// raw_execute_on("SET @job = 1", vec![], &mut conn).await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+/// Driver / SQL failures.
+pub async fn raw_execute_on(
+    sql: &str,
+    binds: Vec<SqlValue>,
+    conn: &mut PoolConn,
+) -> Result<u64, ExecError> {
+    let params = BindParams::check(conn.dialect(), binds)?;
+    write_on(conn, sql, params).await
+}
+
 /// [`raw_execute_tx`] for an already-checked statement.
 pub(crate) async fn raw_execute_stmt_tx(
     tx: &mut tx::PoolTx<'_>,
@@ -2458,6 +2481,31 @@ where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
     query_tx_checked(tx, sql, BindParams::check(tx.dialect(), binds)?).await
+}
+
+/// [`raw_query_pool`] on a held [`PoolConn`]; see [`raw_execute_on`].
+///
+/// ```no_run
+/// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// use rustango::sql::raw_query_on;
+/// let mut conn = pool.acquire().await?;
+/// let got: Vec<(i64,)> = raw_query_on("SELECT 1", vec![], &mut conn).await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+/// [`ExecError`] if the driver rejects the SQL, or a column does not
+/// decode into `T`.
+pub async fn raw_query_on<T>(
+    sql: &str,
+    binds: Vec<SqlValue>,
+    conn: &mut PoolConn,
+) -> Result<Vec<T>, ExecError>
+where
+    T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
+{
+    let params = BindParams::check(conn.dialect(), binds)?;
+    run_on(conn, sql, params, from_row::<T>).await
 }
 
 async fn query_tx_checked<T>(
