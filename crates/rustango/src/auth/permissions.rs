@@ -562,11 +562,8 @@ async fn role_id_by_name(
         .and_then(|r| r.id.get().copied().map(RoleId)))
 }
 
-/// Whether `uid` holds any of `codenames`, on every backend.
-///
-/// Issues one
-/// `has_perm` per codename and short-circuits on the first hit,
-/// which is fine for the typical codename list (a handful).
+/// Whether `uid` holds any of `codenames`, on every backend, in one
+/// read of the user's effective permissions.
 ///
 /// # Errors
 /// As [`has_perm`].
@@ -575,18 +572,15 @@ pub async fn has_any_perm(
     codenames: &[&str],
     pool: &crate::sql::Pool,
 ) -> Result<bool, TenancyError> {
-    for c in codenames {
-        if has_perm(uid, c, pool).await? {
-            return Ok(true);
-        }
+    if codenames.is_empty() {
+        return Ok(false);
     }
-    Ok(false)
+    let held = Effective::read(uid, pool).await?;
+    Ok(codenames.iter().any(|c| held.has(c)))
 }
 
-/// Whether `uid` holds all of `codenames`, on every backend.
-///
-/// Issues one
-/// `has_perm` per codename and short-circuits on the first miss.
+/// Whether `uid` holds all of `codenames`, on every backend, in one
+/// read of the user's effective permissions.
 /// An empty list grants nothing: requiring no codename is a mistake.
 ///
 /// # Errors
@@ -599,12 +593,8 @@ pub async fn has_all_perms(
     if codenames.is_empty() {
         return Ok(false);
     }
-    for c in codenames {
-        if !has_perm(uid, c, pool).await? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let held = Effective::read(uid, pool).await?;
+    Ok(codenames.iter().all(|c| held.has(c)))
 }
 
 /// The `(id, name)` of each role `uid` belongs to, on every backend.
@@ -881,83 +871,166 @@ fn decode_has_perm_sq_row(row: &sqlx::sqlite::SqliteRow) -> (bool, Option<bool>,
 
 /// Every codename granted to `uid` by roles or per-user rows, on every
 /// backend. A superuser gets only those explicit grants here, though
-/// [`has_perm`] passes them on every codename.
-///
-/// The CTE
-/// + UNION ALL shape is supported on PG, MySQL 8+ and SQLite 3.8+,
-/// so the query template is the same across backends — only quoting
-/// (`"…"` vs `` `…` ``) and placeholder syntax (`$1` vs `?`) differ,
-/// and the dialect emitter handles both.
+/// [`has_perm`] passes them on every codename. An inactive user holds none.
 ///
 /// # Errors
-/// Driver / SQL failures from the CTE SELECT.
+/// Driver / SQL failures.
 pub async fn user_permissions(
     uid: UserId,
     pool: &crate::sql::Pool,
 ) -> Result<Vec<String>, TenancyError> {
-    use crate::core::Column as _;
-    use crate::sql::ExistsPool as _;
-    // An inactive user holds no grants, as in `has_perm`.
-    let active = User::objects()
-        .where_(User::id.eq(uid.get()))
-        .where_(User::active.eq(true))
-        .exists(pool)
-        .await?;
-    if !active {
-        return Ok(Vec::new());
-    }
-    permissions_of_active_user(uid, pool).await
+    Ok(Effective::read(uid, pool).await?.codenames)
 }
 
-/// [`user_permissions`] for a caller that already read the user
-/// row in this request and saw it active.
-pub(crate) async fn permissions_of_active_user(
-    uid: UserId,
-    pool: &crate::sql::Pool,
-) -> Result<Vec<String>, TenancyError> {
-    use crate::core::SqlValue;
-    let dialect = pool.dialect();
-    let user_perms_t = dialect.quote_ident("rustango_user_permissions");
-    let user_roles_t = dialect.quote_ident("rustango_user_roles");
-    let role_perms_t = dialect.quote_ident("rustango_role_permissions");
-    let p1 = dialect.placeholder(1);
-    let p2 = dialect.placeholder(2);
-    let p3 = dialect.placeholder(3);
-    let true_lit = dialect.bool_literal(true);
-    let false_lit = dialect.bool_literal(false);
-    let sql = format!(
-        "WITH denied AS ( \
-            SELECT codename FROM {user_perms_t} \
-            WHERE user_id = {p1} AND granted = {false_lit} \
-         ) \
-         SELECT DISTINCT codename FROM ( \
-            SELECT rp.codename \
-            FROM {user_roles_t} ur \
-            JOIN {role_perms_t} rp ON rp.role_id = ur.role_id \
-            WHERE ur.user_id = {p2} \
-              AND rp.codename NOT IN (SELECT codename FROM denied) \
-            UNION ALL \
-            SELECT codename FROM {user_perms_t} \
-            WHERE user_id = {p3} AND granted = {true_lit} \
-              AND codename NOT IN (SELECT codename FROM denied) \
-         ) effective \
-         ORDER BY codename"
-    );
-    // #561 — was a 3-arm `match pool` doing identical `bind(uid) ×3
-    // + fetch_all + try_get::<String, _>("codename")` per backend.
-    // Route through the shared `raw_query_pool::<(String,)>` —
-    // positional decode of the single-column SELECT.
-    let rows = crate::sql::raw_query_pool::<(String,)>(
-        &sql,
-        vec![
-            SqlValue::I64(uid.get()),
-            SqlValue::I64(uid.get()),
-            SqlValue::I64(uid.get()),
-        ],
-        pool,
-    )
-    .await?;
-    Ok(rows.into_iter().map(|(codename,)| codename).collect())
+/// What [`has_perm`] answers for `uid`, for every codename at once.
+#[derive(Debug, Default)]
+pub(crate) struct Effective {
+    superuser: bool,
+    /// Sorted by the database's collation.
+    codenames: Vec<String>,
+}
+
+impl Effective {
+    /// One statement: the active user's row joined to its granted, not
+    /// denied codenames. No row means inactive or gone, so nothing held.
+    pub(crate) async fn read(uid: UserId, pool: &crate::sql::Pool) -> Result<Self, TenancyError> {
+        use crate::core::SqlValue;
+        // Hand-built: a CTE and a UNION the ORM cannot express.
+        let dialect = pool.dialect();
+        let users_t = dialect.quote_ident("rustango_users");
+        let user_perms_t = dialect.quote_ident("rustango_user_permissions");
+        let user_roles_t = dialect.quote_ident("rustango_user_roles");
+        let role_perms_t = dialect.quote_ident("rustango_role_permissions");
+        let [p1, p2, p3, p4] = [1, 2, 3, 4].map(|n| dialect.placeholder(n));
+        let true_lit = dialect.bool_literal(true);
+        let false_lit = dialect.bool_literal(false);
+        let sql = format!(
+            "WITH denied AS ( \
+                SELECT codename FROM {user_perms_t} \
+                WHERE user_id = {p1} AND granted = {false_lit} \
+             ) \
+             SELECT u.is_superuser AS is_super, e.codename AS codename \
+             FROM {users_t} u \
+             LEFT JOIN ( \
+                SELECT rp.codename AS codename \
+                FROM {user_roles_t} ur \
+                JOIN {role_perms_t} rp ON rp.role_id = ur.role_id \
+                WHERE ur.user_id = {p2} \
+                  AND rp.codename NOT IN (SELECT codename FROM denied) \
+                UNION ALL \
+                SELECT codename FROM {user_perms_t} \
+                WHERE user_id = {p3} AND granted = {true_lit} \
+                  AND codename NOT IN (SELECT codename FROM denied) \
+             ) e ON 1 = 1 \
+             WHERE u.id = {p4} AND u.active = {true_lit} \
+             ORDER BY e.codename"
+        );
+        let uid_v = SqlValue::I64(uid.get());
+        let binds = crate::sql::BindParams::check(dialect, vec![uid_v.clone(); 4])
+            .map_err(crate::sql::ExecError::from)?;
+        let rows = crate::sql::run_on(pool, &sql, binds, decode_effective_row).await?;
+        let mut held = Self::default();
+        // Deduplicated here: MySQL's case-insensitive UNION would keep one spelling only.
+        let mut seen = std::collections::HashSet::new();
+        for (is_super, codename) in rows {
+            held.superuser |= is_super;
+            held.codenames
+                .extend(codename.filter(|c| seen.insert(c.clone())));
+        }
+        Ok(held)
+    }
+
+    /// Whether `codename` is held; a superuser holds every one.
+    pub(crate) fn has(&self, codename: &str) -> bool {
+        self.superuser || self.codenames.iter().any(|c| c == codename)
+    }
+}
+
+/// `(is_super, codename)`; MySQL and SQLite store the flag as an integer.
+fn decode_effective_row(
+    row: crate::sql::RowRef<'_>,
+) -> Result<(bool, Option<String>), sqlx::Error> {
+    use sqlx::Row as _;
+    Ok(match row {
+        #[cfg(feature = "postgres")]
+        crate::sql::RowRef::Postgres(r) => (r.try_get("is_super")?, r.try_get("codename")?),
+        #[cfg(feature = "mysql")]
+        crate::sql::RowRef::Mysql(r) => (
+            r.try_get::<i64, _>("is_super")? != 0,
+            r.try_get("codename")?,
+        ),
+        #[cfg(feature = "sqlite")]
+        crate::sql::RowRef::Sqlite(r) => (
+            r.try_get::<i64, _>("is_super")? != 0,
+            r.try_get("codename")?,
+        ),
+    })
+}
+
+/// The caller's [`Effective`] permissions, read once per request: a
+/// request extension, so nothing outlives the request or crosses tenants.
+/// Keyed by user and pool, so a check on another database reads afresh.
+#[derive(Clone, Default)]
+pub(crate) struct RequestPerms(
+    std::sync::Arc<std::sync::Mutex<Vec<(UserId, crate::sql::PoolId, std::sync::Arc<Effective>)>>>,
+);
+
+impl RequestPerms {
+    /// The request's cache, put into `ext` when missing.
+    pub(crate) fn install(ext: &mut axum::http::Extensions) -> Self {
+        if let Some(cache) = ext.get::<Self>() {
+            return cache.clone();
+        }
+        let cache = Self::default();
+        ext.insert(cache.clone());
+        cache
+    }
+
+    /// The request's cache, or one for this check alone when no gate installed it.
+    pub(crate) fn of(ext: &axum::http::Extensions) -> Self {
+        ext.get::<Self>().cloned().unwrap_or_default()
+    }
+
+    /// `uid`'s permissions on `pool`, read on first use.
+    pub(crate) async fn get(
+        &self,
+        uid: UserId,
+        pool: &crate::sql::Pool,
+    ) -> Result<std::sync::Arc<Effective>, TenancyError> {
+        if let Some(held) = self.cached(uid, pool) {
+            return Ok(held);
+        }
+        let held = std::sync::Arc::new(Effective::read(uid, pool).await?);
+        self.lock()
+            .push((uid, crate::sql::PoolId::of(pool), held.clone()));
+        Ok(held)
+    }
+
+    /// [`has_perm`] through the cache.
+    pub(crate) async fn has(
+        &self,
+        uid: UserId,
+        codename: &str,
+        pool: &crate::sql::Pool,
+    ) -> Result<bool, TenancyError> {
+        Ok(self.get(uid, pool).await?.has(codename))
+    }
+
+    fn cached(&self, uid: UserId, pool: &crate::sql::Pool) -> Option<std::sync::Arc<Effective>> {
+        self.lock()
+            .iter()
+            .find(|(u, p, _)| *u == uid && p.is(pool))
+            .map(|(_, _, held)| held.clone())
+    }
+
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Vec<(UserId, crate::sql::PoolId, std::sync::Arc<Effective>)>>
+    {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 // ------------------------------------------------------------------ Codename helpers

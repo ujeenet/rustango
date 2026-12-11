@@ -108,6 +108,7 @@
 #[cfg(feature = "openapi")]
 mod openapi;
 
+use crate::auth::access::Need;
 use crate::fk_target::{self, narrow, FkTarget};
 
 use std::collections::HashMap;
@@ -150,7 +151,8 @@ const OPEN_WRITES_FIX: &str =
     "set `read_only`, or `allow_anonymous` behind your own auth layer if this is intended";
 
 /// Permission codenames required for each `ViewSet` action. The user
-/// needs every codename in the list; an empty vec skips the check.
+/// needs every codename in an action's list and, when its `_any` list is
+/// not empty, one codename of that too. Both empty skips the check.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct ViewSetPerms {
@@ -164,6 +166,16 @@ pub struct ViewSetPerms {
     pub update: Vec<String>,
     /// Codenames required to call `DELETE /{pk}` (destroy).
     pub destroy: Vec<String>,
+    /// For list, one of these codenames is required as well.
+    pub list_any: Vec<String>,
+    /// For retrieve, one of these codenames is required as well.
+    pub retrieve_any: Vec<String>,
+    /// For create, one of these codenames is required as well.
+    pub create_any: Vec<String>,
+    /// For update, one of these codenames is required as well.
+    pub update_any: Vec<String>,
+    /// For destroy, one of these codenames is required as well.
+    pub destroy_any: Vec<String>,
 }
 
 with_setters!(ViewSetPerms {
@@ -172,7 +184,49 @@ with_setters!(ViewSetPerms {
     with_create => create: Vec<String>,
     with_update => update: Vec<String>,
     with_destroy => destroy: Vec<String>,
+    with_list_any => list_any: Vec<String>,
+    with_retrieve_any => retrieve_any: Vec<String>,
+    with_create_any => create_any: Vec<String>,
+    with_update_any => update_any: Vec<String>,
+    with_destroy_any => destroy_any: Vec<String>,
 });
+
+impl ViewSetPerms {
+    pub(crate) fn list_need(&self) -> Need<'_> {
+        Need {
+            all: &self.list,
+            any: &self.list_any,
+        }
+    }
+
+    pub(crate) fn retrieve_need(&self) -> Need<'_> {
+        Need {
+            all: &self.retrieve,
+            any: &self.retrieve_any,
+        }
+    }
+
+    pub(crate) fn create_need(&self) -> Need<'_> {
+        Need {
+            all: &self.create,
+            any: &self.create_any,
+        }
+    }
+
+    pub(crate) fn update_need(&self) -> Need<'_> {
+        Need {
+            all: &self.update,
+            any: &self.update_any,
+        }
+    }
+
+    pub(crate) fn destroy_need(&self) -> Need<'_> {
+        Need {
+            all: &self.destroy,
+            any: &self.destroy_any,
+        }
+    }
+}
 
 /// A fixed-window throttle: at most `max` requests per `window_secs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1197,6 +1251,7 @@ impl ViewSet {
             create: vec![cn("add")],
             update: vec![cn("change")],
             destroy: vec![cn("delete")],
+            ..ViewSetPerms::default()
         };
         self
     }
@@ -1277,9 +1332,12 @@ impl ViewSet {
     fn action_gates(&self) -> Vec<(&'static str, crate::auth::access::Gate)> {
         use crate::auth::access::Gate;
         let p = &self.perms;
-        let gate = |codenames: &[String], write: bool| {
-            if !codenames.is_empty() {
-                Gate::Codenames(codenames.to_vec())
+        let gate = |need: Need<'_>, write: bool| {
+            if !need.is_empty() {
+                Gate::Codenames {
+                    all: need.all.to_vec(),
+                    any: need.any.to_vec(),
+                }
             } else if write && !self.allow_anonymous {
                 Gate::Undecided
             } else {
@@ -1287,16 +1345,16 @@ impl ViewSet {
             }
         };
         let mut gates = vec![
-            ("list", gate(&p.list, false)),
-            ("retrieve", gate(&p.retrieve, false)),
+            ("list", gate(p.list_need(), false)),
+            ("retrieve", gate(p.retrieve_need(), false)),
         ];
-        for (name, action, codenames) in [
-            ("create", WriteAction::Create, &p.create),
-            ("update", WriteAction::Update, &p.update),
-            ("destroy", WriteAction::Destroy, &p.destroy),
+        for (name, action, need) in [
+            ("create", WriteAction::Create, p.create_need()),
+            ("update", WriteAction::Update, p.update_need()),
+            ("destroy", WriteAction::Destroy, p.destroy_need()),
         ] {
             if self.mounts(action) {
-                gates.push((name, gate(codenames, true)));
+                gates.push((name, gate(need, true)));
             }
         }
         gates
@@ -1822,22 +1880,24 @@ impl ViewSetState {
         Ok(AcquiredConn { pool, scope })
     }
 
-    /// Permission gate: every codename is required. An empty `codenames` skips the check.
-    /// Superusers are allowed straight away; everyone else goes to
-    /// the `auth::permissions` engine.
+    /// Permission gate for `need`; an empty one skips the check.
+    /// Superusers are allowed straight away; everyone else's codenames are
+    /// read once per request.
     async fn check_perm(
         &self,
-        codenames: &[String],
+        need: Need<'_>,
         parts: &axum::http::request::Parts,
         conn: &mut AcquiredConn,
     ) -> PermOutcome {
         // Empty is public: a read, or a write mount let through as anonymous.
-        if codenames.is_empty() {
+        if need.is_empty() {
             return PermOutcome::Allow;
         }
         match Self::caller(parts, conn) {
             Ok(caller) => {
-                crate::auth::access::check_codenames(codenames, caller.as_ref(), &conn.pool).await
+                let perms = crate::auth::access::RequestPerms::of(&parts.extensions);
+                crate::auth::access::check_codenames(need, caller.as_ref(), &conn.pool, &perms)
+                    .await
             }
             Err(refused) => refused,
         }
@@ -1870,12 +1930,18 @@ impl ViewSetState {
         )>,
         PermOutcome,
     > {
-        if self.vs.perms.destroy.is_empty() {
+        if self.vs.perms.destroy_need().is_empty() {
             return Ok(Vec::new());
         }
         let caller = Self::caller(parts, conn)?;
-        crate::auth::access::lacking_cascade_perms(self.vs.schema, caller.as_ref(), &conn.pool)
-            .await
+        let perms = crate::auth::access::RequestPerms::of(&parts.extensions);
+        crate::auth::access::lacking_cascade_perms(
+            self.vs.schema,
+            caller.as_ref(),
+            &conn.pool,
+            &perms,
+        )
+        .await
     }
 
     fn pk_field(&self) -> Option<&'static crate::core::FieldSchema> {
@@ -2488,10 +2554,9 @@ use crate::auth::access::Outcome as PermOutcome;
 async fn enter(
     state: &Arc<ViewSetState>,
     req: axum::extract::Request,
-    codenames: &[String],
+    need: Need<'_>,
     action: &'static str,
 ) -> Result<(axum::http::request::Parts, Body, AcquiredConn), Response> {
-    #[cfg_attr(not(feature = "tenancy"), allow(unused_mut))]
     let (mut parts, body) = req.into_parts();
     // Resolve, throttle, then connect: the budget is per tenant, and a
     // throttled request must not touch the tenant pool (#2076).
@@ -2524,7 +2589,9 @@ async fn enter(
         return Err(resp);
     }
     let mut acq = state.connect(scope, &parts).await?;
-    match state.check_perm(codenames, &parts, &mut acq).await {
+    // One codename read serves this gate, the cascade and read-back checks.
+    crate::auth::access::RequestPerms::install(&mut parts.extensions);
+    match state.check_perm(need, &parts, &mut acq).await {
         PermOutcome::Allow => {}
         refused => return Err(perm_refusal(refused, &parts)),
     }
@@ -2878,7 +2945,7 @@ async fn handle_list(
     Query(params): Query<HashMap<String, String>>,
     req: axum::extract::Request,
 ) -> Response {
-    let (parts, _body, acq) = match enter(&state, req, &state.vs.perms.list, "list").await {
+    let (parts, _body, acq) = match enter(&state, req, state.vs.perms.list_need(), "list").await {
         Ok(x) => x,
         Err(resp) => return resp,
     };
@@ -3248,7 +3315,7 @@ async fn handle_query(
     // `enter` reads only `parts`, so the body is still unconsumed
     // and the params can be parsed from it here. QUERY spends the list
     // throttle: it returns the same rows as GET (#1997).
-    let (parts, body, acq) = match enter(&state, req, &state.vs.perms.list, "list").await {
+    let (parts, body, acq) = match enter(&state, req, state.vs.perms.list_need(), "list").await {
         Ok(x) => x,
         Err(resp) => return resp,
     };
@@ -3759,7 +3826,7 @@ async fn handle_retrieve(
     req: axum::extract::Request,
 ) -> Response {
     let (parts, _body, mut acq) =
-        match enter(&state, req, &state.vs.perms.retrieve, "retrieve").await {
+        match enter(&state, req, state.vs.perms.retrieve_need(), "retrieve").await {
             Ok(x) => x,
             Err(resp) => return resp,
         };
@@ -3838,10 +3905,11 @@ async fn handle_create(
     State(state): State<Arc<ViewSetState>>,
     req: axum::extract::Request,
 ) -> Response {
-    let (parts, body, mut acq) = match enter(&state, req, &state.vs.perms.create, "create").await {
-        Ok(x) => x,
-        Err(resp) => return resp,
-    };
+    let (parts, body, mut acq) =
+        match enter(&state, req, state.vs.perms.create_need(), "create").await {
+            Ok(x) => x,
+            Err(resp) => return resp,
+        };
 
     // The read-back is scoped: a row created outside it is not echoed.
     let scope = scope_filters(&state, &parts, &HashMap::new());
@@ -4585,10 +4653,11 @@ async fn update_inner(
     req: axum::extract::Request,
     partial: bool,
 ) -> Response {
-    let (parts, body, mut acq) = match enter(&state, req, &state.vs.perms.update, "update").await {
-        Ok(x) => x,
-        Err(resp) => return resp,
-    };
+    let (parts, body, mut acq) =
+        match enter(&state, req, state.vs.perms.update_need(), "update").await {
+            Ok(x) => x,
+            Err(resp) => return resp,
+        };
     // Scope first: an update must not reach a row this principal cannot see.
     let scope = scope_filters(&state, &parts, &HashMap::new());
     let read_back = ReadBack::for_write(&state, &parts, &mut acq, scope.clone()).await;
@@ -4806,11 +4875,11 @@ async fn handle_destroy(
     Path(pk_raw): Path<String>,
     req: axum::extract::Request,
 ) -> Response {
-    let (parts, _body, mut acq) = match enter(&state, req, &state.vs.perms.destroy, "destroy").await
-    {
-        Ok(x) => x,
-        Err(resp) => return resp,
-    };
+    let (parts, _body, mut acq) =
+        match enter(&state, req, state.vs.perms.destroy_need(), "destroy").await {
+            Ok(x) => x,
+            Err(resp) => return resp,
+        };
     let scope = scope_filters(&state, &parts, &HashMap::new());
 
     let pk_field = match pk_field_or_500(&state) {
@@ -4925,7 +4994,10 @@ impl ReadBack {
         acq: &mut AcquiredConn,
         scope: Vec<WhereExpr>,
     ) -> Self {
-        let pk_only = match state.check_perm(&state.vs.perms.retrieve, parts, acq).await {
+        let pk_only = match state
+            .check_perm(state.vs.perms.retrieve_need(), parts, acq)
+            .await
+        {
             PermOutcome::Allow => false,
             PermOutcome::Unauthenticated | PermOutcome::Forbidden => true,
             // The write is done; echo only the key rather than fail it.

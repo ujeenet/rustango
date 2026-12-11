@@ -1801,6 +1801,7 @@ jobs:
           binary(=admin_self_deactivate_tri) |
           binary(=single_db_admin_tri) |
           binary(=permissions_inactive_tri) |
+          binary(=permissions_request_cache_tri) |
           binary(=viewset_superuser_fields_tri) |
           binary(=viewset_object_permissions_tri) |
           binary(=login_throttle_mysql_live) |

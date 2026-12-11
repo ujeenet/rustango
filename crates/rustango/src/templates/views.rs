@@ -578,8 +578,8 @@ impl ViewAccess {
                 .collect()
         };
         Self {
-            read: Gate::Codenames(codenames(read)),
-            write: Gate::Codenames(codenames(write)),
+            read: Gate::codenames(codenames(read)),
+            write: Gate::codenames(codenames(write)),
         }
     }
 }
@@ -610,7 +610,7 @@ macro_rules! cbv_access {
         #[must_use]
         pub fn permissions(mut self, codenames: &[&str]) -> Self {
             let codenames = codenames.iter().map(|&c| c.to_owned()).collect();
-            self.access = ViewAccess::both(Gate::Codenames(codenames));
+            self.access = ViewAccess::both(Gate::codenames(codenames));
             self
         }
 
@@ -774,11 +774,14 @@ async fn view_outcome(
         Ok(caller) => caller,
         Err(refused) => return Ok(refused),
     };
-    let outcome = gate.check(caller.as_ref(), &pool).await;
-    if let (crate::auth::access::Outcome::Allow, Gate::Codenames(_), Some(model)) =
+    let perms = crate::auth::access::RequestPerms::install(&mut parts.extensions);
+    let outcome = gate.check(caller.as_ref(), &pool, &perms).await;
+    if let (crate::auth::access::Outcome::Allow, Gate::Codenames { .. }, Some(model)) =
         (&outcome, gate, deletes)
     {
-        match crate::auth::access::lacking_cascade_perms(model, caller.as_ref(), &pool).await {
+        match crate::auth::access::lacking_cascade_perms(model, caller.as_ref(), &pool, &perms)
+            .await
+        {
             Ok(denied) => {
                 parts.extensions.insert(CascadeDenied(denied));
             }

@@ -258,14 +258,16 @@ async fn perm_middleware(
     // Same tenant as the credential was checked against —
     // a permission read against the wrong database is how tenant A's
     // admin became tenant B's admin.
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
     let pool = match tenant_pool(&parts, &parts.extensions).await {
         Ok((_, p)) => p,
         Err(resp) => return resp,
     };
+    // Read once per request: the next gate and the handler's checks reuse it.
+    let perms = permissions::RequestPerms::install(&mut parts.extensions);
     let req = Request::from_parts(parts, body);
     // A failed read is an outage, not a missing permission.
-    let ok = match permissions::has_perm(user.id(), state.codename, &pool).await {
+    let ok = match perms.has(user.id(), state.codename, &pool).await {
         Ok(ok) => ok,
         Err(e) => {
             let status = StatusCode::SERVICE_UNAVAILABLE;
