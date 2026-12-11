@@ -1,0 +1,26 @@
+{
+  "engine": 2,
+  "format": 1,
+  "id": "0004_contract",
+  "app": "project",
+  "target": "tenant",
+  "parents": ["0003_backfill"],
+  "phase": "contract",
+  "operations": [
+    {
+      "op": "alter_column",
+      "v": 1,
+      "table": "qa_items",
+      "column": "score",
+      "changes": {"nullable": {"from": true, "to": false}}
+    },
+    {
+      "op": "drop_column",
+      "v": 1,
+      "table": "qa_items",
+      "column": "legacy_code",
+      "was": {"column": "legacy_code", "ty": "string", "max_length": 64, "nullable": false},
+      "restore": "archive"
+    }
+  ]
+}

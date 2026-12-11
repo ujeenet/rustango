@@ -737,6 +737,12 @@ name              = "sqlite_app_demo"
 path              = "examples/sqlite_app_demo.rs"
 required-features = ["sqlite", "runserver"]
 
+# Disposable CLI and boot fixture for docs/migrations-v2-test-runbook.md.
+[[example]]
+name              = "migration_v2_lab"
+path              = "examples/migration_v2_lab.rs"
+required-features = ["manage"]
+
 # Epic #246 demo — full GenericForeignKey surface: generic_fk
 # accessor/setter codegen, list-view target links, register_admin_inline_generic!
 # panels (read-only + editable), CT <select> picker. SQLite-backed,

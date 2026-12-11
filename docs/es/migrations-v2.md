@@ -14,6 +14,7 @@ Más páginas sobre el motor v2:
 - [Pasos de datos en Rust](migrations-v2-data-steps.md): `#[data_step]`, lotes, undo, reanudación y pruebas.
 - [Una tabla creada a mano](migrations-v2-adopt.md): `adopt_table` y `adopt_column`, el reemplazo de `--fake`.
 - [Revertir](migrations-v2-rollback.md): `down N`, `down --to`, volver a cero, `--cascade`.
+- Pruebas de versión: la [matriz de pruebas](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-matrix.md) y la [guía práctica](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-runbook.md) (en inglés).
 
 ## Verbos
 

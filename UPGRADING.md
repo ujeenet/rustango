@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- **`dbmigrate apply <app>:<id>` no longer runs other databases' pending files.** With a target on a `database` alias, the default database and the other aliases keep their pending files; run a plain `dbmigrate apply` for them. A target of another database than `--database` names is refused.
 - **`assign_role_tx` and `remove_role_tx` return `TenancyError`.** They returned `ExecError`; now they match every other permission function. A caller that matched `ExecError` reads it from `TenancyError::Exec`.
 - **`AzureConfig` has two new fields**, `identity` and `token_url` (Entra ID). It is `#[non_exhaustive]`, so `AzureConfig::new` keeps working; set them with `AzureConfig::entra(..)` and `.token_url(..)`.
 - **`RouterAuthExt` has a new method, `resolve_subject`.** Only a type of your own that implements the trait needs to add it.

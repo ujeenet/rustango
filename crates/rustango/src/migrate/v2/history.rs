@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use super::format::{File, Kind};
-use super::ledger::Row;
+use super::ledger::{Row, RowState};
 use super::replay::{apply_file, Ctx};
 use super::state::State;
 use super::{Code, LoadError};
@@ -241,6 +241,10 @@ impl<'r> History<'r> {
         let Some(pos) = self.position(target)? else {
             return Ok(None);
         };
+        // A failed, stopped or running row resumes forward.
+        if self.rows[pos].state != RowState::Applied {
+            return Ok(None);
+        }
         Ok(Some(
             self.descendants(pos)
                 .into_iter()
@@ -333,6 +337,26 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(h.position("orders:0001_a").unwrap(), Some(1));
+    }
+
+    /// `apply <id>` on a failed, stopped or running row resumes it: only an
+    /// applied row means rolling back to it.
+    #[test]
+    fn an_unfinished_row_is_not_applied() {
+        use super::super::ledger::ReadState;
+        for state in [
+            ReadState::Known(RowState::Failed),
+            ReadState::Known(RowState::Running),
+            ReadState::Known(RowState::RollingBack),
+            ReadState::Newer("paused".into()),
+        ] {
+            let mut last = mig("0002_b", &["0001_a"]);
+            last.state = state;
+            let rows = [mig("0001_a", &[]), last];
+            let h = History::read(rows.iter().collect()).unwrap();
+            assert_eq!(h.after("0002_b").unwrap(), None);
+            assert_eq!(h.after("0001_a").unwrap().unwrap(), ["project:0002_b"]);
+        }
     }
 
     /// A checkpoint recorded last over the rows it replaces plans as if it
