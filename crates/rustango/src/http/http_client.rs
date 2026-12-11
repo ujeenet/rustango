@@ -44,7 +44,7 @@
 //! per request. An https to http hop, or a 307/308 that would resend a
 //! body to another origin, is not followed: its 3xx comes back. Add
 //! [`HttpClientBuilder::egress`] when the URLs come from users: every URL,
-//! redirects included, must then pass the [`Egress`](crate::http::outbound::Egress) address check.
+//! redirects included, must then pass the [`Egress`] address check.
 //!
 //! [`HttpClient`]: crate::http::http_client::HttpClient
 //! [`RequestBuilder::send_with_retry`]: crate::http::http_client::RequestBuilder::send_with_retry
