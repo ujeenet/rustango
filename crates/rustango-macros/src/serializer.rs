@@ -82,6 +82,13 @@ pub(crate) struct SerializerFieldAttrs {
     /// `#[serializer(max = N)]` — inclusive
     /// integer upper bound; overrides the model's `max` when given.
     max: Option<i64>,
+    /// `#[serializer(requires_perm = "codename")]` — left out of
+    /// `to_value_in` output, and defaulted by `from_model_in`, for a
+    /// caller without the codename.
+    requires_perm: Option<String>,
+    /// `#[serializer(method = "fn", context)]` — the method also takes
+    /// the caller: `fn(model: &T, ctx: &SerializerContext)`.
+    context: bool,
 }
 
 pub(crate) fn parse_serializer_container_attrs(
@@ -366,11 +373,20 @@ pub(crate) fn parse_serializer_field_attrs(
                 out.max = Some(lit.base10_parse::<i64>()?);
                 return Ok(());
             }
+            if meta.path.is_ident("requires_perm") {
+                let s: LitStr = meta.value()?.parse()?;
+                out.requires_perm = Some(s.value());
+                return Ok(());
+            }
+            if meta.path.is_ident("context") {
+                out.context = true;
+                return Ok(());
+            }
             Err(meta.error(
                 "unknown serializer field attribute (supported: \
                  `read_only`, `write_only`, `source`, `skip`, `method`, \
                  `validate`, `nested`, `many`, `slug`, `max_length`, \
-                 `min_length`, `min`, `max`)",
+                 `min_length`, `min`, `max`, `requires_perm`, `context`)",
             ))
         })?;
     }
@@ -386,6 +402,18 @@ pub(crate) fn parse_serializer_field_attrs(
             field,
             "`method` and `source` are mutually exclusive — `method` computes \
              the value from a method, `source` reads it from a different model field",
+        ));
+    }
+    if out.context && out.method.is_none() {
+        return Err(syn::Error::new_spanned(
+            field,
+            "`context` goes with `method`: it passes the caller to that method",
+        ));
+    }
+    if out.requires_perm.is_some() && out.write_only {
+        return Err(syn::Error::new_spanned(
+            field,
+            "`requires_perm` hides an output field; a `write_only` field has no output",
         ));
     }
     if out.slug.is_some() && (out.method.is_some() || out.nested || out.many.is_some()) {
@@ -456,7 +484,11 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
     }
 
     // Generate from_model body: struct literal with each field assigned.
-    let from_model_fields = fields_info.iter().map(|fi| {
+    // `in_ctx`: the `from_model_in` twin, which hands `__ctx` down.
+    let root_ref = &root;
+    let from_model_fields = |in_ctx: bool| {
+        fields_info.iter().map(move |fi| {
+        let root = root_ref;
         let ident = &fi.ident;
         if let Some(_inner) = &fi.attrs.many {
             // Many — collection field. Initialize empty; caller
@@ -468,7 +500,16 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             // compute the value. Method signature must be
             // `fn <method>(model: &T) -> <field type>`.
             let method_ident = syn::Ident::new(method, ident.span());
-            quote! { #ident: Self::#method_ident(model) }
+            if fi.attrs.context {
+                let ctx = if in_ctx {
+                    quote!(__ctx)
+                } else {
+                    quote!(&#root::__rt::serializer::SerializerContext::anonymous())
+                };
+                quote! { #ident: Self::#method_ident(model, #ctx) }
+            } else {
+                quote! { #ident: Self::#method_ident(model) }
+            }
         } else if let Some(slug_field) = &fi.attrs.slug {
             // v0.44 — SlugRelatedField. Source defaults to the field
             // name on this struct; override via `source = "..."`. The
@@ -522,10 +563,15 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             } else {
                 quote! { ::core::default::Default::default }
             };
+            let child = if in_ctx {
+                quote!(#root::__rt::serializer::ModelSerializer::from_model_in(__loaded, __ctx))
+            } else {
+                quote!(#root::__rt::serializer::ModelSerializer::from_model(__loaded))
+            };
             quote! {
                 #ident: #root::__rt::serializer::LoadedRelation::render(
                     &model.#src_ident,
-                    |__loaded| #root::__rt::serializer::ModelSerializer::from_model(__loaded),
+                    |__loaded| #child,
                     #unloaded,
                 )
             }
@@ -538,7 +584,8 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         } else {
             quote! { #ident: ::core::clone::Clone::clone(&model.#ident) }
         }
-    });
+    })
+    };
 
     // is_writable predicate (also used by writable_lits /
     // writable_source_lits below).
@@ -966,9 +1013,14 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                     )
                 }
             });
+            // A `requires_perm` field is absent for some callers.
             let required_lits: Vec<_> = output_fields
                 .iter()
-                .filter(|fi| !is_option(&fi.ty) && fi.serde.skip_ser_if.is_none())
+                .filter(|fi| {
+                    !is_option(&fi.ty)
+                        && fi.serde.skip_ser_if.is_none()
+                        && fi.attrs.requires_perm.is_none()
+                })
                 .map(|fi| fi.ser_name.clone())
                 .collect();
             quote! {
@@ -1011,9 +1063,136 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
         })
     });
 
+    // `from_model_in`: a field the caller lacks the codename for is defaulted.
+    let hide_resets = fields_info.iter().filter_map(|fi| {
+        let perm = fi.attrs.requires_perm.as_ref()?;
+        let ident = &fi.ident;
+        Some(quote! {
+            if !__ctx.has_perm(#perm) {
+                __s.#ident = ::core::default::Default::default();
+            }
+        })
+    });
+    // `to_value_in`: the output fields this caller may see; nested ones
+    // render for the caller too.
+    let value_in_fields = output_fields.iter().map(|fi| {
+        let ident = &fi.ident;
+        let name_lit = &fi.ser_name;
+        let value = if fi.attrs.nested || fi.attrs.many.is_some() {
+            quote!(#root::__rt::serializer::RenderIn::render_in(&self.#ident, __ctx))
+        } else {
+            quote! {
+                #root::__rt::serde_json::to_value(&self.#ident)
+                    .unwrap_or(#root::__rt::serde_json::Value::Null)
+            }
+        };
+        let mut insert = quote! { __m.insert(::std::string::String::from(#name_lit), #value); };
+        if let Some(pred) = &fi.serde.skip_ser_if {
+            insert = quote! { if !#pred(&self.#ident) { #insert } };
+        }
+        if let Some(perm) = &fi.attrs.requires_perm {
+            insert = quote! { if __ctx.has_perm(#perm) { #insert } };
+        }
+        insert
+    });
+    let own_context = fields_info
+        .iter()
+        .any(|fi| fi.attrs.requires_perm.is_some() || fi.attrs.context);
+    let child_context = fields_info
+        .iter()
+        .filter(|fi| fi.attrs.nested || fi.attrs.many.is_some())
+        .map(|fi| {
+            let ty = &fi.ty;
+            quote!(|| <#ty as #root::__rt::serializer::RenderIn>::uses_context())
+        });
+    // `prefetch_many`: one arm per `many` field, keyed by its relation
+    // (`source`, else the field name).
+    let prefetch_arms: Vec<_> = fields_info
+        .iter()
+        .filter_map(|fi| {
+            let inner = fi.attrs.many.as_ref()?;
+            let ident = &fi.ident;
+            let relation = fi
+                .attrs
+                .source
+                .clone()
+                .unwrap_or_else(|| ident_name(&fi.ident));
+            Some(quote! {
+                #relation => ::core::option::Option::Some(batch.run::<
+                    <#inner as #root::__rt::serializer::ModelSerializer>::Model,
+                >(#relation, |__s, __kids, __ctx| {
+                    __s.#ident = __kids
+                        .iter()
+                        .map(|__k| <#inner as #root::__rt::serializer::ModelSerializer>::from_model_in(__k, __ctx))
+                        .collect();
+                })),
+            })
+        })
+        .collect();
+    let prefetch_many = if prefetch_arms.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            fn prefetch_many<'__a>(
+                relation: &str,
+                batch: #root::__rt::serializer::PrefetchBatch<'__a, Self>,
+            ) -> ::core::option::Option<#root::__rt::serializer::PrefetchRun<'__a>>
+            where
+                Self: '__a,
+            {
+                match relation {
+                    #( #prefetch_arms )*
+                    _ => ::core::option::Option::None,
+                }
+            }
+        }
+    };
+    let from_model_plain = from_model_fields(false).collect::<Vec<_>>();
+    // The trait defaults fit a serializer that neither reads the caller
+    // nor holds a serializer that might.
+    let has_children = fields_info
+        .iter()
+        .any(|fi| fi.attrs.nested || fi.attrs.many.is_some());
+    let context_methods = if own_context || has_children {
+        let from_model_ctx = from_model_fields(true).collect::<Vec<_>>();
+        quote! {
+            fn from_model_in(
+                model: &Self::Model,
+                __ctx: &#root::__rt::serializer::SerializerContext,
+            ) -> Self {
+                #[allow(unused_mut)]
+                let mut __s = Self {
+                    #( #from_model_ctx ),*
+                };
+                #( #hide_resets )*
+                __s
+            }
+
+            fn to_value_in(
+                &self,
+                __ctx: &#root::__rt::serializer::SerializerContext,
+            ) -> #root::__rt::serde_json::Value {
+                #[allow(unused_mut)]
+                let mut __m = #root::__rt::serde_json::Map::new();
+                #( #value_in_fields )*
+                #root::__rt::serde_json::Value::Object(__m)
+            }
+
+            fn uses_context() -> bool {
+                #own_context #( #child_context )*
+            }
+        }
+    } else {
+        quote! {}
+    };
+
     Ok(quote! {
         impl #root::__rt::serializer::ModelSerializer for #struct_name {
             type Model = #model_path;
+
+            #context_methods
+
+            #prefetch_many
 
             fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
                 ::std::vec![ #( #related_tables ),* ]
@@ -1021,7 +1200,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
 
             fn from_model(model: &Self::Model) -> Self {
                 Self {
-                    #( #from_model_fields ),*
+                    #( #from_model_plain ),*
                 }
             }
 

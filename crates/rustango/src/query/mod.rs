@@ -2695,7 +2695,7 @@ fn temp_fk_target(to: &str) -> String {
     format!("`{to}` is a temporary table, which a lookup cannot follow; join it with `join(Join)`")
 }
 
-fn lower_select_related(
+pub(crate) fn lower_select_related(
     model: &'static ModelSchema,
     names: &[String],
 ) -> Result<Vec<crate::core::Join>, QueryError> {

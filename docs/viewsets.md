@@ -446,11 +446,55 @@ SQLite alike.
 | `#[serializer(read_only)]` | included in output |
 | `#[serializer(write_only)]` | **omitted** from output |
 
-> **`nested` / `many` caveat.** Nested and collection serializer fields render
-> only when the related rows were loaded (via `select_related` / an eager
-> fetch); otherwise they fall back to their default. The auto ViewSet list
-> query loads the base row — wire relations explicitly if a nested field must
-> be populated.
+### Related rows: `select_related` and `prefetch_related`
+
+A `nested` or `slug` field needs its FK row, a `many` field its child rows.
+Name them on the builder and the list, retrieve and write responses load them:
+
+```rust
+let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
+    .serializer::<PostOut>()
+    .select_related(&["author"])            // FK, joined in the same query
+    .prefetch_related(&["tags", "comments"]) // M2M / reverse FK, one query each
+    .router("/api/posts", pool);
+```
+
+A page costs the same queries for 3 rows as for 100: the page, its count, and
+one per prefetched relation. A `many` field fills from the relation its name
+(or `source`) names; `prefetch_related_filtered("comments", qs)` reads the
+children through your own `QuerySet` (filtered, ordered).
+
+Related rows stay inside their own model's scopes: a soft-deleted parent or a
+row a queryset scope hides is not loaded, so its field renders as its default
+(an empty list for `many`). A related table with a `"view"` hook panics at
+mount, unless `skip_object_permissions()`. Fields not loaded render as their
+default too.
+
+### Rendering for the caller
+
+Rows render through `from_model_in` / `to_value_in` with a
+`SerializerContext`: the signed-in user and the codenames they hold.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub id: i64,
+    #[serializer(source = "body", requires_perm = "posts.audit")]
+    pub raw_body: String,                 // left out without the codename
+    #[serializer(method = "is_mine", context)]
+    pub mine: bool,
+}
+
+impl PostOut {
+    fn is_mine(p: &Post, ctx: &SerializerContext) -> bool {
+        ctx.user_id().is_some_and(|u| u.get() == p.author_id)
+    }
+}
+```
+
+`requires_perm` hides output only; gate writes with `read_only` or
+`permissions`. Codenames are read only when a serializer uses the context.
 
 ### Input — requests are validated and filtered
 
@@ -611,6 +655,8 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | Method | Purpose |
 |---|---|
 | `serializer::<S>()` | Wire a serializer for typed output + input (tri-dialect). |
+| `select_related(&["author"])` | Join FK rows for `nested` / `slug` fields. |
+| `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | Load `many` fields, one query per relation. |
 | `filter_fields(&["…"])` | Enable `?field=value` filtering. |
 | `search_fields(&["…"])` | Enable `?search=`. |
 | `ordering(&[("field", desc)])` | Default sort order. |
@@ -633,7 +679,7 @@ fields responses render and bodies may write. Every other method returns `Self`:
 | `filter_backend(closure)` | Add custom `WHERE` predicates beyond `filter_fields`. |
 | `throttle(…)` / `throttle_all(max, secs)` | Per-action fixed-window rate limits; `QUERY` spends the list budget. |
 | `skip_object_permissions()` | Skip the app's object-permission hooks and queryset scopes, for an API that guards its rows itself. The framework's own hooks still run. |
-| `view_hook_scan_cap(n)` | Most rows a list reads to run the `"view"` hook (default 2 000, the admin's is 10 000; at most 100 000); past it a page or offset list is a `400` (cursor lists keep working). A serializer `nested` / `many` / `slug` field onto a table with a `view` hook or queryset scope panics at mount, unless `skip_object_permissions()`. |
+| `view_hook_scan_cap(n)` | Most rows a list reads to run the `"view"` hook (default 2 000, the admin's is 10 000; at most 100 000); past it a page or offset list is a `400` (cursor lists keep working). A serializer `nested` / `many` / `slug` field onto a table with a `view` hook panics at mount, unless `skip_object_permissions()`; queryset scopes apply to the related rows. |
 | `router(prefix, pool)` | Mount tri-dialect (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(tenancy)* mount with per-request tenant resolution. |
 

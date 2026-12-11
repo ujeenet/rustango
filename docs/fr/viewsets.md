@@ -452,11 +452,57 @@ Les réponses de `list`, `retrieve`, `create` et `update` sont produites par
 | `#[serializer(read_only)]` | inclus dans la sortie |
 | `#[serializer(write_only)]` | **omis** de la sortie |
 
-> **Mise en garde `nested` / `many`.** Les champs de sérialiseur imbriqués et de collection ne sont rendus
-> que lorsque les lignes liées ont été chargées (via `select_related` / une récupération
-> anticipée) ; sinon ils reviennent à leur valeur par défaut. La requête de liste automatique du ViewSet
-> charge la ligne de base — branchez les relations explicitement si un champ imbriqué doit
-> être renseigné.
+### Lignes liées : `select_related` et `prefetch_related`
+
+Un champ `nested` ou `slug` a besoin de sa ligne FK, un champ `many` de ses
+lignes enfants. Nommez-les sur le builder et les réponses de list, retrieve et
+des écritures les chargent :
+
+```rust
+let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
+    .serializer::<PostOut>()
+    .select_related(&["author"])            // FK, jointe dans la même requête
+    .prefetch_related(&["tags", "comments"]) // M2M / FK inverse, une requête chacune
+    .router("/api/posts", pool);
+```
+
+Une page coûte les mêmes requêtes pour 3 lignes que pour 100 : la page, son
+`count` et une par relation préchargée. Un champ `many` se remplit depuis la
+relation que son nom (ou `source`) désigne ; `prefetch_related_filtered("comments", qs)`
+lit les enfants via votre propre `QuerySet` (filtré, trié).
+
+Les lignes liées restent dans les scopes de leur propre modèle : un parent
+supprimé en douceur (soft delete) ou une ligne qu'un scope de queryset masque n'est
+pas chargé, son champ rend donc sa valeur par défaut (une liste vide pour `many`).
+Une table liée avec un hook `"view"` fait paniquer le montage, sauf avec
+`skip_object_permissions()`. Les champs non chargés rendent aussi leur valeur par défaut.
+
+### Rendre pour l'appelant
+
+Les lignes sont rendues via `from_model_in` / `to_value_in` avec un
+`SerializerContext` : l'utilisateur connecté et les codenames qu'il détient.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub id: i64,
+    #[serializer(source = "body", requires_perm = "posts.audit")]
+    pub raw_body: String,                 // omis sans le codename
+    #[serializer(method = "is_mine", context)]
+    pub mine: bool,
+}
+
+impl PostOut {
+    fn is_mine(p: &Post, ctx: &SerializerContext) -> bool {
+        ctx.user_id().is_some_and(|u| u.get() == p.author_id)
+    }
+}
+```
+
+`requires_perm` masque seulement la sortie ; protégez les écritures avec
+`read_only` ou `permissions`. Les codenames ne sont lus que si un sérialiseur
+utilise le contexte.
 
 ### Entrée — les requêtes sont validées et filtrées
 
@@ -619,6 +665,8 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | Méthode | But |
 |---|---|
 | `serializer::<S>()` | Brancher un sérialiseur pour une sortie + entrée typées (tri-dialecte). |
+| `select_related(&["author"])` | Joindre les lignes FK pour les champs `nested` / `slug`. |
+| `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | Charger les champs `many`, une requête par relation. |
 | `filter_fields(&["…"])` | Activer le filtrage `?field=value`. |
 | `search_fields(&["…"])` | Activer `?search=`. |
 | `ordering(&[("field", desc)])` | Ordre de tri par défaut. |
@@ -641,7 +689,7 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | `filter_backend(closure)` | Ajouter des prédicats `WHERE` personnalisés au-delà de `filter_fields`. |
 | `throttle(…)` / `throttle_all(max, secs)` | Limites de débit à fenêtre fixe par action ; `QUERY` consomme le budget de la liste. |
 | `skip_object_permissions()` | Ignore les hooks de permission objet et les scopes de queryset de l'application, pour une API qui protège ses lignes elle-même. Les hooks du framework s'exécutent toujours. |
-| `view_hook_scan_cap(n)` | Nombre maximal de lignes qu'une liste lit pour le hook `"view"` (2 000 par défaut, 10 000 dans l'admin ; au plus 100 000) ; au-delà, une liste paginée ou à offset donne un `400` (le mode curseur fonctionne toujours). Un champ de serializer `nested` / `many` / `slug` vers une table avec un hook `view` ou un scope de queryset fait paniquer le montage, sauf avec `skip_object_permissions()`. |
+| `view_hook_scan_cap(n)` | Nombre maximal de lignes qu'une liste lit pour le hook `"view"` (2 000 par défaut, 10 000 dans l'admin ; au plus 100 000) ; au-delà, une liste paginée ou à offset donne un `400` (le mode curseur fonctionne toujours). Un champ de serializer `nested` / `many` / `slug` vers une table avec un hook `view` fait paniquer le montage, sauf avec `skip_object_permissions()` ; les scopes de queryset s'appliquent aux lignes liées. |
 | `router(prefix, pool)` | Monter en tri-dialecte (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(multi-location)* monter avec résolution du locataire par requête. |
 

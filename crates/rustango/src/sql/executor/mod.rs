@@ -2774,6 +2774,8 @@ pub use prefetch::{
     fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
     fetch_with_prefetch_related_on,
 };
+#[cfg(feature = "serializer")]
+pub(crate) use prefetch::{check_prefetch_related, prefetch_related_of};
 
 /// [`select_rows_pool`] that also decodes `select_related` joins.
 /// With no joins it takes the same fast path. With joins it fetches
@@ -2803,7 +2805,59 @@ where
     E: SqlExecutor<'c>,
     T: DecodeModel,
 {
-    select_rows_mapped_on(exec, query, None, |_, t| t).await
+    select_rows_mapped_on(exec, query, None, Missing::Error, |_, t| t).await
+}
+
+/// [`select_rows_pool_with_related`] for joins whose `ON` also scopes the
+/// target: a parent the scope hides reads as not loaded, not as an error.
+#[cfg(feature = "serializer")]
+pub(crate) async fn select_rows_scoped_related<T: DecodeModel>(
+    query: &SelectQuery,
+    pool: &Pool,
+) -> Result<Vec<T>, ExecError> {
+    select_rows_mapped_on(pool, query, None, Missing::Unloaded, |_, t| t).await
+}
+
+/// What a `select_related` join that matched no row means.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    /// The key names no row: an error.
+    Error,
+    /// The join's scope hid the row: the chain loads up to the hop before it.
+    #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+    Unloaded,
+}
+
+/// The longest prefix of the chain `leaf` whose every hop joined a row.
+#[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+fn joined_prefix<R>(
+    row: &R,
+    query: &SelectQuery,
+    leaf: &'static str,
+) -> Result<Option<&'static str>, sqlx::Error>
+where
+    R: sqlx::Row,
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+{
+    let mut reached = None;
+    // Hops are lowered in chain order, so each prefix precedes its extensions.
+    for join in &query.joins {
+        let a = join.alias;
+        let on_chain =
+            leaf == a || (leaf.starts_with(a) && leaf.as_bytes()[a.len()..].starts_with(b"__"));
+        if !on_chain || !query.select_related.contains(&a) {
+            continue;
+        }
+        let Some(pk) = join.target.primary_key() else {
+            break;
+        };
+        let label = crate::core::joins::joined_label(a, pk.column);
+        if sqlx::ValueRef::is_null(&row.try_get_raw(label.as_str())?) {
+            break;
+        }
+        reached = Some(a);
+    }
+    Ok(reached)
 }
 
 /// [`select_rows_with_related_on`], each row paired with its `key` result
@@ -2817,7 +2871,7 @@ where
     E: SqlExecutor<'c>,
     T: DecodeModel,
 {
-    select_rows_mapped_on(exec, query, Some(key), |k, t| (k, t)).await
+    select_rows_mapped_on(exec, query, Some(key), Missing::Error, |k, t| (k, t)).await
 }
 
 /// Decode each row and its `key` cell (`Null` without one) through `out`.
@@ -2825,6 +2879,7 @@ async fn select_rows_mapped_on<'c, T, E, U>(
     exec: E,
     query: &SelectQuery,
     key: Option<(&str, Option<crate::core::FieldType>)>,
+    missing: Missing,
     out: fn(SqlValue, T) -> U,
 ) -> Result<Vec<U>, ExecError>
 where
@@ -2841,29 +2896,53 @@ where
         #[cfg(feature = "postgres")]
         RowRef::Postgres(row) => {
             let mut t = <T as sqlx::FromRow<PgRow>>::from_row(row)?;
-            for &(alias, first_hop) in leaves {
-                let _ = t.__rustango_load_related(row, alias, first_hop)?;
+            for &(leaf, first_hop) in leaves {
+                if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
+                    let _ = t.__rustango_load_related(row, alias, first_hop)?;
+                }
             }
             Ok(out(key_cell(row, key)?, t))
         }
         #[cfg(feature = "mysql")]
         RowRef::Mysql(row) => {
             let mut t = <T as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(row)?;
-            for &(alias, first_hop) in leaves {
-                let _ = t.__rustango_load_related_my(row, alias, first_hop)?;
+            for &(leaf, first_hop) in leaves {
+                if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
+                    let _ = t.__rustango_load_related_my(row, alias, first_hop)?;
+                }
             }
             Ok(out(key_cell(row, key)?, t))
         }
         #[cfg(feature = "sqlite")]
         RowRef::Sqlite(row) => {
             let mut t = <T as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(row)?;
-            for &(alias, first_hop) in leaves {
-                let _ = t.__rustango_load_related_sqlite(row, alias, first_hop)?;
+            for &(leaf, first_hop) in leaves {
+                if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
+                    let _ = t.__rustango_load_related_sqlite(row, alias, first_hop)?;
+                }
             }
             Ok(out(key_cell(row, key)?, t))
         }
     })
     .await
+}
+
+/// The alias to decode the chain `leaf` from: all of it, or under
+/// [`Missing::Unloaded`] its joined prefix (`None`: not even the first hop).
+fn chain_to_load<R>(
+    row: &R,
+    query: &SelectQuery,
+    leaf: &'static str,
+    missing: Missing,
+) -> Result<Option<&'static str>, sqlx::Error>
+where
+    R: sqlx::Row,
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+{
+    match missing {
+        Missing::Error => Ok(Some(leaf)),
+        Missing::Unloaded => joined_prefix(row, query, leaf),
+    }
 }
 
 /// The `key` column of `row`; `Null` when there is none.

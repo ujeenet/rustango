@@ -380,20 +380,25 @@ type PatchCheck<'a> = Pin<
 >;
 
 trait SerializerBridge: Send + Sync {
-    /// Fetch every row matching `q` and render it through the
-    /// serializer (replaces the default field-level projection).
+    /// Fetch every row matching `q`, its `related` rows loaded, and render
+    /// it through the serializer (replaces the default field-level projection).
     fn render_rows<'a>(
         &'a self,
         acq: &'a mut AcquiredConn,
         q: &'a SelectQuery,
+        related: &'a Related,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Value>, crate::sql::ExecError>> + Send + 'a>>;
 
-    /// Fetch the first row matching `q` and render it, or `None`.
-    fn render_one<'a>(
-        &'a self,
-        acq: &'a mut AcquiredConn,
-        q: &'a SelectQuery,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, crate::sql::ExecError>> + Send + 'a>>;
+    /// Whether rendering reads the caller's codenames.
+    #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+    fn uses_context(&self) -> bool;
+
+    /// The table `relation`'s `many` field renders, or why it cannot load.
+    fn prefetch_table(
+        &self,
+        relation: &str,
+        children: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Result<&'static str, String>;
 
     /// Validate a JSON request body: parse the writable fields, then
     /// call the serializer's `validate()` hook. `Err` carries
@@ -446,23 +451,47 @@ where
         &'a self,
         acq: &'a mut AcquiredConn,
         q: &'a SelectQuery,
+        related: &'a Related,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Value>, crate::sql::ExecError>> + Send + 'a>> {
+        use crate::api::serializer::{PrefetchBatch, PrefetchRun};
         Box::pin(async move {
-            let models = acq.select_rows_typed::<S::Model>(q).await?;
-            Ok(models.iter().map(|m| S::from_model(m).to_value()).collect())
+            let q = related.load(q);
+            let models = acq.select_rows_typed::<S::Model>(&q).await?;
+            let ctx = &related.ctx;
+            let mut out: Vec<S> = models.iter().map(|m| S::from_model_in(m, ctx)).collect();
+            let scope = |m: &'static ModelSchema| related.child_scope(m.table);
+            for p in &related.prefetch {
+                let batch = PrefetchBatch::load(
+                    (&models, &mut out),
+                    &acq.pool,
+                    p.children.as_deref(),
+                    &scope,
+                    ctx,
+                );
+                // Mount checked every relation, so a load is all that can come back.
+                if let Some(PrefetchRun::Load(fill)) = S::prefetch_many(&p.relation, batch) {
+                    fill.await?;
+                }
+            }
+            Ok(out.iter().map(|s| s.to_value_in(ctx)).collect())
         })
     }
 
-    fn render_one<'a>(
-        &'a self,
-        acq: &'a mut AcquiredConn,
-        q: &'a SelectQuery,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Value>, crate::sql::ExecError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let models = acq.select_rows_typed::<S::Model>(q).await?;
-            Ok(models.first().map(|m| S::from_model(m).to_value()))
-        })
+    fn uses_context(&self) -> bool {
+        S::uses_context()
+    }
+
+    fn prefetch_table(
+        &self,
+        relation: &str,
+        children: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Result<&'static str, String> {
+        use crate::api::serializer::{PrefetchBatch, PrefetchRun};
+        match S::prefetch_many(relation, PrefetchBatch::check(children)) {
+            Some(PrefetchRun::Checked(r)) => r,
+            Some(PrefetchRun::Load(_)) => Err("not a check".to_owned()),
+            None => Err("the serializer has no `many` field over it".to_owned()),
+        }
     }
 
     fn validate_body(&self, body: &Value) -> Result<(), crate::forms::FormErrors> {
@@ -906,6 +935,53 @@ pub struct ViewSet {
     related_filters: Vec<(String, std::sync::Arc<dyn ViewSetFilter>)>,
     /// The write bodies it reads. See [`ViewSet::accept_forms`].
     bodies: Bodies,
+    /// FK joins a serializer render loads. See [`ViewSet::select_related`].
+    related_joins: Vec<crate::core::Join>,
+    /// Relations a serializer's `many` fields load. See [`ViewSet::prefetch_related`].
+    prefetch: Vec<Prefetch>,
+}
+
+/// One relation [`ViewSet::prefetch_related`] loads.
+#[derive(Clone)]
+struct Prefetch {
+    relation: String,
+    /// The child `QuerySet<C>` from [`ViewSet::prefetch_related_filtered`].
+    children: Option<Arc<dyn std::any::Any + Send + Sync>>,
+}
+
+/// What one request's serializer render loads, scoped to what the caller
+/// may see, and the caller it renders for.
+#[derive(Default)]
+#[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+struct Related {
+    /// The `select_related` joins, each `ON` narrowed by its target's row scope.
+    joins: Vec<crate::core::Join>,
+    prefetch: Vec<Prefetch>,
+    /// Queryset-scope filters per prefetched table; the child queryset
+    /// applies the global scopes itself.
+    child_scopes: Vec<(&'static str, Vec<WhereExpr>)>,
+    #[cfg(feature = "serializer")]
+    ctx: crate::api::serializer::SerializerContext,
+}
+
+impl Related {
+    /// `q` with the joins added; a hidden parent decodes as not loaded.
+    #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+    fn load(&self, q: &SelectQuery) -> SelectQuery {
+        let mut q = q.clone();
+        q.select_related = self.joins.iter().map(|j| j.alias).collect();
+        q.joins.extend(self.joins.iter().cloned());
+        q
+    }
+
+    #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+    fn child_scope(&self, table: &str) -> Vec<WhereExpr> {
+        self.child_scopes
+            .iter()
+            .find(|(t, _)| *t == table)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// The write bodies a ViewSet reads; any other `Content-Type` is a 415.
@@ -969,6 +1045,8 @@ impl ViewSet {
             view_hook_scan_cap: crate::query::list_params::DEFAULT_VIEW_HOOK_SCAN_CAP,
             related_filters: Vec::new(),
             bodies: Bodies::Json,
+            related_joins: Vec::new(),
+            prefetch: Vec::new(),
         };
         vs.assert_known_names("fields", fields.iter().copied(), false);
         vs
@@ -984,8 +1062,16 @@ impl ViewSet {
     /// over. Works on all three backends.
     ///
     /// `nested` and `many` fields need related rows a flat fetch does
-    /// not load, so they render as their `Default` unless the query
-    /// used `select_related`. The other overrides always apply.
+    /// not load, so they render as their `Default` unless
+    /// [`Self::select_related`] / [`Self::prefetch_related`] load them.
+    /// The other overrides always apply.
+    ///
+    /// Rows render through [`ModelSerializer::from_model_in`] and
+    /// [`ModelSerializer::to_value_in`] for the signed-in caller, so
+    /// `requires_perm` fields hide from callers without the codename.
+    ///
+    /// [`ModelSerializer::from_model_in`]: crate::api::serializer::ModelSerializer::from_model_in
+    /// [`ModelSerializer::to_value_in`]: crate::api::serializer::ModelSerializer::to_value_in
     #[cfg(feature = "serializer")]
     #[must_use]
     pub fn serializer<S>(mut self) -> Self
@@ -995,6 +1081,76 @@ impl ViewSet {
     {
         self.serializer = Some(Arc::new(Bridge::<S>(PhantomData)));
         self
+    }
+
+    /// Load these FK paths (`"author"`, `"author__country"`) in the same
+    /// query, so the serializer's `nested` and `slug` fields fill. A related
+    /// row outside its model's scopes (soft-deleted, or hidden by a queryset
+    /// scope) is not loaded, so its field renders as its `Default`.
+    ///
+    /// # Panics
+    /// If a path is not a chain of FK fields. At mount, without a serializer.
+    #[cfg(feature = "serializer")]
+    #[must_use]
+    pub fn select_related(mut self, paths: &[&str]) -> Self {
+        let names: Vec<String> = paths.iter().map(|&p| p.to_owned()).collect();
+        let joins = crate::query::lower_select_related(self.schema, &names)
+            .unwrap_or_else(|e| panic!("ViewSet `{}`: {e}", self.schema.table));
+        for join in joins {
+            if !self.related_joins.iter().any(|j| j.alias == join.alias) {
+                self.related_joins.push(join);
+            }
+        }
+        self
+    }
+
+    /// Load these reverse-FK or many-to-many relations, one query each per
+    /// page, into the serializer `many` fields over them (the field name, or
+    /// its `source`). Child rows outside their model's scopes are left out.
+    ///
+    /// # Panics
+    /// At mount, without a serializer, or when no `many` field renders a
+    /// relation or the model has no such relation.
+    #[cfg(feature = "serializer")]
+    #[must_use]
+    pub fn prefetch_related(mut self, relations: &[&str]) -> Self {
+        for &relation in relations {
+            self.push_prefetch(relation, None);
+        }
+        self
+    }
+
+    /// [`Self::prefetch_related`] for one relation, its children read
+    /// through `children` (filtered, ordered). A limit on it is global, not
+    /// per parent.
+    ///
+    /// # Panics
+    /// As [`Self::prefetch_related`]; also when `C` is not the relation's model.
+    #[cfg(feature = "serializer")]
+    #[must_use]
+    pub fn prefetch_related_filtered<C>(
+        mut self,
+        relation: &str,
+        children: crate::query::QuerySet<C>,
+    ) -> Self
+    where
+        C: crate::core::Model + Send + Sync + 'static,
+    {
+        self.push_prefetch(relation, Some(Arc::new(children)));
+        self
+    }
+
+    #[cfg(feature = "serializer")]
+    fn push_prefetch(
+        &mut self,
+        relation: &str,
+        children: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    ) {
+        self.prefetch.retain(|p| p.relation != relation);
+        self.prefetch.push(Prefetch {
+            relation: relation.to_owned(),
+            children,
+        });
     }
 
     /// Switch to cursor-based pagination on `field`. This skips the
@@ -1513,7 +1669,7 @@ impl ViewSet {
 
     fn router_with_source(self, prefix: &str, pool_source: PoolSource) -> Router {
         self.assert_cursor_is_rendered();
-        self.assert_related_rows_are_unhooked();
+        let prefetch_tables = self.assert_related_rows_are_unhooked();
         self.assert_no_credential_fields();
         let gates = self.action_gates();
         let routes: Vec<(&str, &crate::auth::access::Gate)> =
@@ -1528,6 +1684,7 @@ impl ViewSet {
             pool_source,
             vs: self.clone(),
             throttle_store: Arc::new(ThrottleStore::new(MAX_THROTTLE_KEYS)),
+            prefetch_tables,
         });
         let prefix = prefix.trim_end_matches('/').to_owned();
         let collection = prefix.clone();
@@ -1585,6 +1742,9 @@ struct ViewSetState {
     /// Process-local fixed-window throttle counters, keyed by
     /// `{table}:{action}:{tenant}:{client}` and shared across requests.
     throttle_store: Arc<ThrottleStore>,
+    /// The table of each `vs.prefetch` relation, resolved at mount.
+    #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+    prefetch_tables: Vec<&'static str>,
 }
 
 /// Distinct throttle keys kept before the store sweeps (#1999).
@@ -1738,7 +1898,8 @@ impl AcquiredConn {
     }
 
     /// Decode every row matching `q` into the model struct `T`, on
-    /// any backend. Used by the serializer render path
+    /// any backend; a joined parent its scope hides is not loaded.
+    /// Used by the serializer render path
     /// ([`SerializerBridge`]) in place of
     /// [`Self::select_rows_as_json`]. Goes through the same pool, so
     /// it inherits the same tenant scoping.
@@ -1750,7 +1911,7 @@ impl AcquiredConn {
     where
         T: crate::sql::DecodeModel,
     {
-        crate::sql::select_rows_pool_with_related::<T>(q, &self.pool).await
+        crate::sql::select_rows_scoped_related::<T>(q, &self.pool).await
     }
 
     /// Insert a row and return its primary key; audited models write a `create` row.
@@ -1806,22 +1967,55 @@ impl ViewSet {
             .map(|(_, key)| *key)
     }
 
-    /// A serializer field may not render another table's rows when that
-    /// table hides rows: the related rows would skip its hooks and scopes.
-    fn assert_related_rows_are_unhooked(&self) {
+    /// The tables of the related rows a render loads. Each must have no
+    /// "view" hook: it judges rows one by one, which a join or prefetch
+    /// skips. Scopes are fine: the loads apply them.
+    ///
+    /// # Panics
+    /// On a relation that cannot load, or a loaded table with a "view" hook.
+    fn assert_related_rows_are_unhooked(&self) -> Vec<&'static str> {
         let Some(bridge) = &self.serializer else {
-            return;
-        };
-        for (field, table) in bridge.related_tables() {
-            let hidden = self.hooks.any(table, "view") || !self.hooks.scope_filters_empty(table);
             assert!(
-                !hidden,
-                "ViewSet `{}`: serializer field `{field}` renders rows of `{table}`, which has \
-                 a \"view\" hook or queryset scope those rows would skip. Drop the field or \
-                 call .skip_object_permissions()",
+                self.related_joins.is_empty() && self.prefetch.is_empty(),
+                "ViewSet `{}`: select_related / prefetch_related fill serializer fields; \
+                 call .serializer::<S>() too",
+                self.schema.table
+            );
+            return Vec::new();
+        };
+        let mut loaded: Vec<(String, &'static str)> = self
+            .related_joins
+            .iter()
+            .map(|j| (j.alias.to_owned(), j.target.table))
+            .collect();
+        let mut prefetched = Vec::new();
+        for p in &self.prefetch {
+            let table = bridge
+                .prefetch_table(&p.relation, p.children.as_deref())
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "ViewSet `{}`: prefetch_related(\"{}\"): {e}",
+                        self.schema.table, p.relation
+                    )
+                });
+            loaded.push((p.relation.clone(), table));
+            prefetched.push(table);
+        }
+        loaded.extend(
+            bridge
+                .related_tables()
+                .into_iter()
+                .map(|(f, t)| (f.to_owned(), t)),
+        );
+        for (field, table) in loaded {
+            assert!(
+                !self.hooks.any(table, "view"),
+                "ViewSet `{}`: `{field}` renders rows of `{table}`, which has a \"view\" hook \
+                 those rows would skip. Drop the field or call .skip_object_permissions()",
                 self.schema.table
             );
         }
+        prefetched
     }
 
     /// No field list, nor the serializer, may name a credential column.
@@ -1979,6 +2173,99 @@ impl ViewSetState {
             }
             Err(refused) => refused,
         }
+    }
+
+    /// What a serializer render loads for this request, inside the
+    /// related models' scopes, and the caller it renders for.
+    async fn related(
+        &self,
+        parts: &axum::http::request::Parts,
+        conn: &mut AcquiredConn,
+    ) -> Related {
+        #[cfg(not(feature = "serializer"))]
+        {
+            // Only `.serializer::<S>()` sets a bridge.
+            let _ = (parts, conn);
+            Related::default()
+        }
+        #[cfg(feature = "serializer")]
+        self.serializer_related(parts, conn).await
+    }
+
+    #[cfg(feature = "serializer")]
+    async fn serializer_related(
+        &self,
+        parts: &axum::http::request::Parts,
+        conn: &mut AcquiredConn,
+    ) -> Related {
+        let Some(bridge) = &self.vs.serializer else {
+            return Related::default();
+        };
+        let hooks = self.vs.hooks;
+        let joins = self
+            .vs
+            .related_joins
+            .iter()
+            .map(|j| {
+                let mut j = j.clone();
+                // Bare scope columns in the ON resolve to the joined alias.
+                j.on = narrow(j.on, hooks.row_scope(j.target, parts));
+                j
+            })
+            .collect();
+        let child_scopes = self
+            .prefetch_tables
+            .iter()
+            .map(|&t| (t, hooks.scope_where(t, parts)))
+            .collect();
+        Related {
+            joins,
+            prefetch: self.vs.prefetch.clone(),
+            child_scopes,
+            ctx: if bridge.uses_context() {
+                self.serializer_context(parts, conn).await
+            } else {
+                crate::api::serializer::SerializerContext::anonymous()
+            },
+        }
+    }
+
+    /// The signed-in caller and the codenames they hold here; anonymous
+    /// when none. A failed read holds nothing, so `requires_perm` fields hide.
+    #[cfg(feature = "serializer")]
+    async fn serializer_context(
+        &self,
+        parts: &axum::http::request::Parts,
+        conn: &AcquiredConn,
+    ) -> crate::api::serializer::SerializerContext {
+        use crate::api::serializer::SerializerContext;
+        let Ok(Some(caller)) = Self::caller(parts, conn) else {
+            return SerializerContext::anonymous();
+        };
+        #[cfg(feature = "tenancy")]
+        {
+            let perms = crate::auth::access::RequestPerms::of(&parts.extensions);
+            match perms.get(caller.id, &conn.pool).await {
+                Ok(held) => {
+                    let (superuser, codenames) = held.parts();
+                    SerializerContext::for_user(
+                        caller.id,
+                        caller.is_superuser || superuser,
+                        codenames.iter().cloned(),
+                    )
+                }
+                Err(e) => {
+                    tracing::warn!(target: "rustango::viewset", error = %e, "permission read failed; rendering without codenames");
+                    SerializerContext::for_user(
+                        caller.id,
+                        caller.is_superuser,
+                        Vec::<String>::new(),
+                    )
+                }
+            }
+        }
+        #[cfg(not(feature = "tenancy"))]
+        SerializerContext::for_user(caller.id, caller.is_superuser, Vec::<String>::new())
     }
 
     /// The signed-in caller codenames are read for, on this connection's scope.
@@ -3201,6 +3488,8 @@ async fn run_list(
             Err(e) => return json_server_error("viewset::list::view_hook", &e),
         }
     }
+    let related = state.related(parts, &mut acq).await;
+    let related = &related;
 
     match &state.vs.pagination {
         PaginationStyle::PageNumber => {
@@ -3235,9 +3524,11 @@ async fn run_list(
             // when there is one, else the default
             // `select_rows_as_json` projection.
             let results = if hooked {
-                or_500!(render_admitted(&state, &mut acq, parts, select_q, &fields).await)
+                or_500!(
+                    render_admitted(&state, (&mut acq, parts, related), select_q, &fields).await
+                )
             } else {
-                or_500!(render_list(&state, &mut acq, &select_q, &fields).await)
+                or_500!(render_list(&state, &mut acq, (&select_q, related), &fields).await)
             };
             let (count, last_page) = if state.vs.count {
                 let count = or_500!(acq.count_rows(&count_q).await);
@@ -3261,7 +3552,7 @@ async fn run_list(
         } => {
             handle_list_cursor(
                 state.as_ref(),
-                (&mut acq, parts),
+                (&mut acq, parts, related),
                 params,
                 where_clause,
                 search_clause,
@@ -3307,9 +3598,11 @@ async fn run_list(
                 source: None,
             };
             let results = if hooked {
-                or_500!(render_admitted(&state, &mut acq, parts, select_q, &fields).await)
+                or_500!(
+                    render_admitted(&state, (&mut acq, parts, related), select_q, &fields).await
+                )
             } else {
-                or_500!(render_list(&state, &mut acq, &select_q, &fields).await)
+                or_500!(render_list(&state, &mut acq, (&select_q, related), &fields).await)
             };
             let count = if state.vs.count {
                 Some(or_500!(acq.count_rows(&count_q).await))
@@ -3332,8 +3625,7 @@ async fn run_list(
 /// a row may have changed since the scan.
 async fn render_admitted(
     state: &ViewSetState,
-    acq: &mut AcquiredConn,
-    parts: &axum::http::request::Parts,
+    (acq, parts, related): (&mut AcquiredConn, &axum::http::request::Parts, &Related),
     window: SelectQuery,
     fields: &[&'static crate::core::FieldSchema],
 ) -> Result<Vec<Value>, crate::sql::ExecError> {
@@ -3354,7 +3646,7 @@ async fn render_admitted(
         order_by: window.order_by,
         ..SelectQuery::new(schema)
     };
-    render_list(state, acq, &q, fields).await
+    render_list(state, acq, (&q, related), fields).await
 }
 
 /// `.ordering(..)`, else the model's `default_order`, as ListView and the admin do (#2047).
@@ -3479,7 +3771,7 @@ fn json_value_to_param(v: &Value) -> String {
 
 async fn handle_list_cursor(
     state: &ViewSetState,
-    (acq, parts): (&mut AcquiredConn, &axum::http::request::Parts),
+    (acq, parts, related): (&mut AcquiredConn, &axum::http::request::Parts, &Related),
     params: HashMap<String, String>,
     where_clause: WhereExpr,
     search_clause: Option<SearchClause>,
@@ -3566,7 +3858,8 @@ async fn handle_list_cursor(
         };
         let cursor = (cursor_schema, tiebreak, desc);
         let page = (&fields[..], page_size);
-        return cursor_page_admitted(state, (acq, parts), (scan, filters), cursor, page).await;
+        let conn = (acq, parts, related);
+        return cursor_page_admitted(state, conn, (scan, filters), cursor, page).await;
     }
 
     // Fetch `page_size + 1` rows to tell whether a next page exists.
@@ -3577,7 +3870,7 @@ async fn handle_list_cursor(
         limit: Some(page_size + 1),
         ..SelectQuery::new(state.vs.schema)
     };
-    let mut rows = or_500!(render_list(state, acq, &select_q, &fields).await);
+    let mut rows = or_500!(render_list(state, acq, (&select_q, related), &fields).await);
 
     let has_more = rows.len() as i64 > page_size;
     rows.truncate(usize::try_from(page_size).unwrap_or(usize::MAX));
@@ -3695,7 +3988,7 @@ const CURSOR_HIDDEN_WINDOWS: usize = 10;
 /// admits. `next` resumes after the last admitted row, never a hidden one.
 async fn cursor_page_admitted(
     state: &ViewSetState,
-    (acq, parts): (&mut AcquiredConn, &axum::http::request::Parts),
+    (acq, parts, related): (&mut AcquiredConn, &axum::http::request::Parts, &Related),
     (scan, filters): (SelectQuery, WhereExpr),
     cursor: (
         &'static crate::core::FieldSchema,
@@ -3770,7 +4063,7 @@ async fn cursor_page_admitted(
         order_by: scan.order_by,
         ..SelectQuery::new(schema)
     };
-    let results = or_500!(render_list(state, acq, &q, fields).await);
+    let results = or_500!(render_list(state, acq, (&q, related), fields).await);
     let next = resume.and_then(|row| {
         let pk = match tiebreak {
             Some(pk) => Some(cursor_value_of(row, pk.name)?),
@@ -3927,7 +4220,8 @@ async fn handle_retrieve(
     select_q.where_clause = narrow(select_q.where_clause, scope);
 
     let fields = state.effective_fields();
-    match render_single(&state, &mut acq, &select_q, &fields).await {
+    let related = state.related(&parts, &mut acq).await;
+    match render_single(&state, &mut acq, (&select_q, &related), &fields).await {
         Ok(Some(row)) => json_response(row),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "not found"),
         Err(e) => json_server_error("viewset::retrieve", &e),
@@ -5060,6 +5354,8 @@ fn wrote(state: &ViewSetState) {
 struct ReadBack {
     pk_only: bool,
     scope: Vec<WhereExpr>,
+    /// What the echoed row's serializer loads.
+    related: Related,
     /// The request, kept only when a "view" hook judges the row.
     view_gate: Option<axum::http::request::Parts>,
 }
@@ -5084,9 +5380,15 @@ impl ReadBack {
             }
         };
         let hooked = state.vs.hooks.any(state.vs.schema.table, "view");
+        let related = if pk_only {
+            Related::default()
+        } else {
+            state.related(parts, acq).await
+        };
         Self {
             pk_only,
             scope,
+            related,
             view_gate: hooked.then(|| parts.clone()),
         }
     }
@@ -5131,7 +5433,7 @@ impl ReadBack {
         if self.pk_only {
             acq.select_rows_as_json(q, &[pk_field]).await
         } else {
-            render_list(state, acq, q, fields).await
+            render_list(state, acq, (q, &self.related), fields).await
         }
     }
 }
@@ -5157,7 +5459,7 @@ async fn fetch_by_pk_scoped(
     if read_back.pk_only {
         acq.select_one_as_json(&select_q, &[pk_field]).await
     } else {
-        render_single(state, acq, &select_q, fields).await
+        render_single(state, acq, (&select_q, &read_back.related), fields).await
     }
 }
 
@@ -5168,11 +5470,11 @@ async fn fetch_by_pk_scoped(
 async fn render_list(
     state: &ViewSetState,
     acq: &mut AcquiredConn,
-    select_q: &SelectQuery,
+    (select_q, related): (&SelectQuery, &Related),
     fields: &[&'static crate::core::FieldSchema],
 ) -> Result<Vec<Value>, crate::sql::ExecError> {
     match &state.vs.serializer {
-        Some(bridge) => bridge.render_rows(acq, select_q).await,
+        Some(bridge) => bridge.render_rows(acq, select_q, related).await,
         None => acq.select_rows_as_json(select_q, fields).await,
     }
 }
@@ -5183,11 +5485,15 @@ async fn render_list(
 async fn render_single(
     state: &ViewSetState,
     acq: &mut AcquiredConn,
-    select_q: &SelectQuery,
+    (select_q, related): (&SelectQuery, &Related),
     fields: &[&'static crate::core::FieldSchema],
 ) -> Result<Option<Value>, crate::sql::ExecError> {
     match &state.vs.serializer {
-        Some(bridge) => bridge.render_one(acq, select_q).await,
+        Some(bridge) => Ok(bridge
+            .render_rows(acq, select_q, related)
+            .await?
+            .into_iter()
+            .next()),
         None => acq.select_one_as_json(select_q, fields).await,
     }
 }

@@ -1805,6 +1805,7 @@ jobs:
           binary(=permissions_request_cache_tri) |
           binary(=viewset_superuser_fields_tri) |
           binary(=viewset_object_permissions_tri) |
+          binary(=viewset_related_tri) |
           binary(=login_throttle_mysql_live) |
           binary(=view_global_scopes_tri) |
           binary(=template_views_typed_binds_tri) |
