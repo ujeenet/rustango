@@ -480,7 +480,7 @@ padre borrado de forma lógica (soft delete) o una fila que oculta un scope de
 queryset no se carga, así que su campo se renderiza con su valor por defecto (una
 lista vacía en `many`). Una tabla relacionada con hook `"view"` hace fallar el
 montaje, salvo con `skip_object_permissions()`. Los campos no cargados también
-usan su valor por defecto.
+usan su valor por defecto; uno `nested(strict)` se renderiza `null`.
 
 ### Renderizar para quien llama
 
@@ -505,9 +505,9 @@ impl PostOut {
 }
 ```
 
-`requires_perm` solo oculta la salida; protege las escrituras con `read_only`
-o `permissions`. Los codenames se leen solo cuando un serializador usa el
-contexto.
+Sin el codename, un create, update o partial update que envía un campo
+`requires_perm` recibe un `403`. Los codenames se leen solo cuando un
+serializador usa el contexto.
 
 ### Entrada — las peticiones se validan y filtran
 

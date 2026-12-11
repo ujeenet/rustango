@@ -45,7 +45,8 @@ pub(crate) struct SerializerFieldAttrs {
     /// panic-on-unloaded behavior for tests.
     nested: bool,
     /// `#[serializer(nested, strict)]` — opt back into the v0.18.1
-    /// strict behavior: panic when the FK isn't loaded. Useful in
+    /// strict behavior: `from_model` panics when the FK isn't loaded; a
+    /// ViewSet renders it `null` instead. Useful in
     /// test code where forgetting `select_related` must trip a hard
     /// failure rather than render a blank nested object.
     nested_strict: bool,
@@ -84,7 +85,7 @@ pub(crate) struct SerializerFieldAttrs {
     max: Option<i64>,
     /// `#[serializer(requires_perm = "codename")]` — left out of
     /// `to_value_in` output, and defaulted by `from_model_in`, for a
-    /// caller without the codename.
+    /// caller without the codename; a ViewSet write sending it is a 403.
     requires_perm: Option<String>,
     /// `#[serializer(method = "fn", context)]` — the method also takes
     /// the caller: `fn(model: &T, ctx: &SerializerContext)`.
@@ -485,8 +486,10 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
 
     // Generate from_model body: struct literal with each field assigned.
     // `in_ctx`: the `from_model_in` twin, which hands `__ctx` down.
+    // `strict_panics`: only plain `from_model` panics on an unloaded
+    // `nested(strict)`; request and PATCH paths must not.
     let root_ref = &root;
-    let from_model_fields = |in_ctx: bool| {
+    let from_model_fields = |in_ctx: bool, strict_panics: bool| {
         fields_info.iter().map(move |fi| {
         let root = root_ref;
         let ident = &fi.ident;
@@ -554,7 +557,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             //                   field (JSON null), strict or not.
             let src_name = fi.attrs.source.as_deref().unwrap_or(&ident_name(&fi.ident)).to_owned();
             let src_ident = ident_from_name(&src_name, ident.span());
-            let unloaded = if fi.attrs.nested_strict {
+            let unloaded = if fi.attrs.nested_strict && strict_panics {
                 let panic_msg = format!(
                     "nested(strict) serializer for `{ident}` requires `model.{src_name}` to be loaded — \
                      call .get(&pool).await? or .select_related(\"{src_name}\") on the model first",
@@ -1118,9 +1121,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 .clone()
                 .unwrap_or_else(|| ident_name(&fi.ident));
             Some(quote! {
-                #relation => ::core::option::Option::Some(batch.run::<
-                    <#inner as #root::__rt::serializer::ModelSerializer>::Model,
-                >(#relation, |__s, __kids, __ctx| {
+                #relation => ::core::option::Option::Some(batch.run::<#inner>(#relation, |__s, __kids, __ctx| {
                     __s.#ident = __kids
                         .iter()
                         .map(|__k| <#inner as #root::__rt::serializer::ModelSerializer>::from_model_in(__k, __ctx))
@@ -1147,14 +1148,83 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             }
         }
     };
-    let from_model_plain = from_model_fields(false).collect::<Vec<_>>();
+    let from_model_plain = from_model_fields(false, true).collect::<Vec<_>>();
+    let any_strict = fields_info.iter().any(|fi| fi.attrs.nested_strict);
+    // PATCH overlays the body on the stored row, whose FKs are not loaded.
+    let patch_base = if any_strict {
+        let lenient = from_model_fields(false, false);
+        quote!({
+            let model = __stored;
+            Self { #( #lenient ),* }
+        })
+    } else {
+        quote!(<Self as #root::__rt::serializer::ModelSerializer>::from_model(__stored))
+    };
+    // A ViewSet renders an unloaded `nested(strict)` field as `null`.
+    let null_nested: Vec<_> = fields_info
+        .iter()
+        .filter(|fi| fi.attrs.nested)
+        .map(|fi| {
+            let ty = &fi.ty;
+            let key = &fi.ser_name;
+            let strict = fi.attrs.nested_strict;
+            let src_name = fi
+                .attrs
+                .source
+                .clone()
+                .unwrap_or_else(|| ident_name(&fi.ident));
+            let src_ident = ident_from_name(&src_name, fi.ident.span());
+            quote! {
+                #root::__rt::serializer::null_unloaded_nested::<
+                    _,
+                    <#ty as #root::__rt::serializer::RenderIn>::Ser,
+                >(&model.#src_ident, #strict, __out, #key);
+            }
+        })
+        .collect();
+    let null_unloaded = if null_nested.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            fn null_unloaded(
+                model: &Self::Model,
+                __out: &mut #root::__rt::serde_json::Value,
+            ) {
+                #( #null_nested )*
+            }
+        }
+    };
+    let has_strict_nested = if any_strict {
+        quote! { fn has_strict_nested() -> bool { true } }
+    } else {
+        quote! {}
+    };
+    // Writable fields a caller without the codename may not send.
+    let write_perm_lits: Vec<_> = fields_info
+        .iter()
+        .filter(is_writable)
+        .filter_map(|fi| {
+            let perm = fi.attrs.requires_perm.as_ref()?;
+            let key = &fi.de_name;
+            Some(quote!((#key, #perm)))
+        })
+        .collect();
+    let write_perms = if write_perm_lits.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            fn write_perms() -> &'static [(&'static str, &'static str)] {
+                &[ #( #write_perm_lits ),* ]
+            }
+        }
+    };
     // The trait defaults fit a serializer that neither reads the caller
     // nor holds a serializer that might.
     let has_children = fields_info
         .iter()
         .any(|fi| fi.attrs.nested || fi.attrs.many.is_some());
     let context_methods = if own_context || has_children {
-        let from_model_ctx = from_model_fields(true).collect::<Vec<_>>();
+        let from_model_ctx = from_model_fields(true, false).collect::<Vec<_>>();
         quote! {
             fn from_model_in(
                 model: &Self::Model,
@@ -1181,6 +1251,8 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             fn uses_context() -> bool {
                 #own_context #( #child_context )*
             }
+
+            #null_unloaded
         }
     } else {
         quote! {}
@@ -1193,6 +1265,10 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
             #context_methods
 
             #prefetch_many
+
+            #has_strict_nested
+
+            #write_perms
 
             fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
                 ::std::vec![ #( #related_tables ),* ]
@@ -1242,7 +1318,7 @@ pub(crate) fn expand_serializer(input: &DeriveInput) -> syn::Result<TokenStream2
                 let mut __errors = #root::__rt::forms::FormErrors::default();
                 let __obj = __body.as_object();
                 #[allow(unused_mut)]
-                let mut __merged = <Self as #root::__rt::serializer::ModelSerializer>::from_model(__stored);
+                let mut __merged = #patch_base;
                 #( #patch_overlays )*
                 if !__errors.is_empty() {
                     return ::core::result::Result::Err(__errors);

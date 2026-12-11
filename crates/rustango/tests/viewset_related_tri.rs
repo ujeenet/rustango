@@ -1,16 +1,17 @@
 //! A ViewSet loads a serializer's `nested` and `many` fields with
 //! `select_related` / `prefetch_related` in a fixed number of queries, keeps
-//! related rows inside their scopes, and renders for the caller.
+//! related rows inside their scopes, and renders for the caller. A
+//! `requires_perm` field is also refused on write without the codename.
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "serializer"))]
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use rustango::api::serializer::SerializerContext;
 use rustango::api::viewset::ViewSet;
 use rustango::auth::AuthenticatedUser;
 use rustango::core::{Filter, Model as _, Op, SqlValue};
-use rustango::sql::{Auto, ForeignKey, Pool};
+use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
 use rustango::testkit::assertions::QueryCounter;
 use rustango::tri_dialect_test;
 use serde_json::Value;
@@ -28,7 +29,10 @@ pub struct Country {
 }
 
 #[derive(rustango::Model, Debug, Clone)]
-#[rustango(table = "vrel_author")]
+#[rustango(
+    table = "vrel_author",
+    reverse_has(name = "posts", child = "Post", child_fk_column = "author_id")
+)]
 pub struct Author {
     #[rustango(primary_key)]
     pub id: i64,
@@ -89,6 +93,17 @@ pub struct Comment {
     pub body: String,
 }
 
+#[derive(rustango::Model, Debug, Clone)]
+#[rustango(table = "vrel_memo")]
+pub struct Memo {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 64)]
+    pub body: String,
+    #[rustango(default = "false")]
+    pub pinned: bool,
+}
+
 /// Secret tags show only to a request carrying `x-see-secret`.
 fn tag_scope(parts: &axum::http::request::Parts) -> Vec<Filter> {
     if parts.headers.contains_key("x-see-secret") {
@@ -145,6 +160,43 @@ pub struct PostOut {
     pub audit_title: String,
 }
 
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Author)]
+pub struct AuthorStrict {
+    pub name: String,
+    #[serializer(nested(strict))]
+    pub country: CountryOut,
+}
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Post)]
+pub struct PostStrict {
+    #[serializer(read_only)]
+    pub id: i64,
+    pub title: String,
+    #[serializer(nested(strict))]
+    pub author: AuthorStrict,
+}
+
+/// An author with their posts, whose strict `author` a prefetch never loads.
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Author)]
+pub struct AuthorPosts {
+    pub id: i64,
+    #[serializer(many = PostStrict)]
+    pub posts: Vec<PostStrict>,
+}
+
+#[derive(rustango::Serializer, serde::Deserialize, Default, Debug)]
+#[serializer(model = Memo)]
+pub struct MemoIn {
+    #[serializer(read_only)]
+    pub id: Auto<i64>,
+    pub body: String,
+    #[serializer(requires_perm = "vrel_memo.pin")]
+    pub pinned: bool,
+}
+
 impl PostOut {
     fn viewer(_: &Post, ctx: &SerializerContext) -> i64 {
         ctx.user_id().map_or(0, rustango::core::UserId::get)
@@ -166,6 +218,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Post>(pool).await;
     fresh_table::<PostTag>(pool).await;
     fresh_table::<Comment>(pool).await;
+    fresh_table::<Memo>(pool).await;
 }
 
 /// `posts` posts by authors 1, 3 and 2 in turn: 1 is live in live country
@@ -393,6 +446,134 @@ async fn a_filtered_prefetch_narrows_the_children(pool: &Pool) {
     assert_eq!(one["tags"], serde_json::json!([]), "not prefetched: {one}");
 }
 
+/// A strict nested row its scope hides renders `null`, not a panic; PATCH
+/// over the stored row (FKs not loaded) does not panic either.
+async fn a_hidden_strict_relation_renders_null(pool: &Pool) {
+    seed(pool, 3).await;
+    let app = || {
+        ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
+            .allow_anonymous()
+            .ordering(&[("id", false)])
+            .serializer::<PostStrict>()
+            .select_related(&["author__country"])
+            .router("/posts", pool.clone())
+    };
+    let (status, body) = get(app(), "/posts", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows = &body["results"];
+    assert_eq!(rows[0]["author"]["country"]["name"], "c1", "{body}");
+    assert_eq!(rows[1]["author"]["name"], "a3", "{body}");
+    assert_eq!(rows[1]["author"]["country"], Value::Null, "{body}");
+    assert_eq!(rows[2]["author"], Value::Null, "{body}");
+    let (status, one) = get(app(), "/posts/3", None).await;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(one["author"], Value::Null, "{one}");
+    let (status, patched) =
+        send(app(), Method::PATCH, "/posts/1", r#"{"title":"new"}"#, None).await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["title"], "new", "{patched}");
+}
+
+/// A signed-in user named uniquely: the users table is shared on a live server.
+async fn signed_in(pool: &Pool, codename: Option<&str>) -> AuthenticatedUser {
+    let name = format!(
+        "vrel-{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let mut u = rustango::testkit::user();
+    u.username = name.clone();
+    u.insert(pool).await.expect("user");
+    let uid = *u.id.get().expect("pk");
+    if let Some(codename) = codename {
+        rustango::auth::permissions::set_user_perm(
+            rustango::auth::permissions::UserId::new(uid),
+            codename,
+            true,
+            pool,
+        )
+        .await
+        .expect("grant");
+    }
+    AuthenticatedUser::new(rustango::auth::UserId::new(uid), name)
+}
+
+async fn send(
+    app: axum::Router,
+    method: Method,
+    uri: &str,
+    body: &str,
+    user: Option<&AuthenticatedUser>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    if let Some(user) = user {
+        req.extensions_mut().insert(user.clone());
+    }
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn memos(pool: &Pool) -> Vec<(String, bool)> {
+    let mut rows: Vec<Memo> = Memo::objects().fetch(pool).await.expect("memos");
+    rows.sort_by_key(|m| *m.id.get().expect("pk"));
+    rows.into_iter().map(|m| (m.body, m.pinned)).collect()
+}
+
+/// A `requires_perm` field is refused on create, bulk create and PATCH for a
+/// caller without the codename; the other fields still write.
+async fn a_perm_field_is_refused_on_write_without_the_codename(pool: &Pool) {
+    let app = || {
+        ViewSet::for_model(Memo::SCHEMA, &["id", "body", "pinned"])
+            .allow_anonymous()
+            .serializer::<MemoIn>()
+            .router("/memos", pool.clone())
+    };
+    let member = signed_in(pool, None).await;
+    let pinner = signed_in(pool, Some("vrel_memo.pin")).await;
+    let m = Some(&member);
+    let pinned = r#"{"body":"m","pinned":true}"#;
+    let (status, v) = send(app(), Method::POST, "/memos", pinned, m).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    let bulk = r#"[{"body":"b"},{"body":"b","pinned":true}]"#;
+    let (status, v) = send(app(), Method::POST, "/memos", bulk, m).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    let (status, v) = send(app(), Method::POST, "/memos", pinned, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "anonymous: {v}");
+    assert!(memos(pool).await.is_empty());
+    let (status, v) = send(app(), Method::POST, "/memos", r#"{"body":"m"}"#, m).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_i64().expect("id");
+    let uri = format!("/memos/{id}");
+    let (status, v) = send(app(), Method::PATCH, &uri, r#"{"pinned":true}"#, m).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    let (status, v) = send(app(), Method::PUT, &uri, pinned, m).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    let (status, v) = send(app(), Method::PATCH, &uri, r#"{"body":"m2"}"#, m).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(memos(pool).await, [("m2".to_owned(), false)]);
+    let p = Some(&pinner);
+    let (status, v) = send(app(), Method::PATCH, &uri, r#"{"pinned":true}"#, p).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["pinned"], true, "{v}");
+    let (status, v) = send(app(), Method::POST, "/memos", pinned, p).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        memos(pool).await,
+        [("m2".to_owned(), true), ("m".to_owned(), true)]
+    );
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -401,6 +582,8 @@ tri_dialect_test!(
         related_rows_stay_inside_their_scopes,
         the_serializer_renders_for_the_caller,
         a_filtered_prefetch_narrows_the_children,
+        a_hidden_strict_relation_renders_null,
+        a_perm_field_is_refused_on_write_without_the_codename,
     ],
 );
 
@@ -445,6 +628,14 @@ async fn relations_that_cannot_load_are_refused_at_mount() {
     assert!(msg.contains("not over `Tag`"), "{msg}");
     let msg = mount_panic(|| base().select_related(&["title"]).router("/p", pool.clone()));
     assert!(msg.contains("not a `ForeignKey<T>` field"), "{msg}");
+    let msg = mount_panic(|| {
+        ViewSet::for_model(Author::SCHEMA, &["id"])
+            .read_only()
+            .serializer::<AuthorPosts>()
+            .prefetch_related(&["posts"])
+            .router("/a", pool.clone())
+    });
+    assert!(msg.contains("nested(strict)"), "{msg}");
 }
 
 /// The derived schema documents nested and many fields, and a
