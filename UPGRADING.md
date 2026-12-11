@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- **`assign_role_tx` and `remove_role_tx` return `TenancyError`.** They returned `ExecError`; now they match every other permission function. A caller that matched `ExecError` reads it from `TenancyError::Exec`.
 - **`AzureConfig` has two new fields**, `identity` and `token_url` (Entra ID). It is `#[non_exhaustive]`, so `AzureConfig::new` keeps working; set them with `AzureConfig::entra(..)` and `.token_url(..)`.
 - **`RouterAuthExt` has a new method, `resolve_subject`.** Only a type of your own that implements the trait needs to add it.
 - **ViewSet serializer fields may render scoped tables.** A `nested` / `many` / `slug` field onto a table with a queryset scope now mounts, and its loaded rows go through that scope; only a `"view"` hook still panics at mount. `ModelSerializer` gained default methods (`from_model_in`, `to_value_in`, `uses_context`), which a hand-written impl inherits.

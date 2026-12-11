@@ -992,7 +992,7 @@ mod store {
         tx: &mut PoolTx<'_>,
         user_id: i64,
         names: &[String],
-    ) -> Result<Vec<String>, ExecError> {
+    ) -> Result<Vec<String>, crate::tenancy::TenancyError> {
         let found = roles_named_tx(tx, names).await?;
         let user = crate::auth::permissions::UserId::new(user_id);
         for r in &found {
@@ -1052,13 +1052,13 @@ mod store {
                 (true, false) => {
                     crate::auth::permissions::assign_role_tx(&mut tx, user, id)
                         .await
-                        .map_err(storage)?;
+                        .map_err(|e| Denied::Storage(format!("role sync: {e}")))?;
                     out.added.push(r.name.clone());
                 }
                 (false, true) => {
                     crate::auth::permissions::remove_role_tx(&mut tx, user, id)
                         .await
-                        .map_err(storage)?;
+                        .map_err(|e| Denied::Storage(format!("role sync: {e}")))?;
                     out.removed.push(r.name.clone());
                 }
                 _ => {}
