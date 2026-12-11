@@ -324,8 +324,9 @@ impl<DB: TenantDb> Builder<DB> {
 
     /// Resolve the tenant from a request header when no host matched.
     ///
-    /// Off by default, since the client picks the value (#1856). Pair
-    /// it with [`HeaderResolver::allow_only`] or tenant-scoped credentials.
+    /// Off by default, since the client picks the value (#1856). On the
+    /// prod tier [`Self::into_router`] refuses it without
+    /// [`HeaderResolver::allow_only`] or [`HeaderResolver::allow_any_tenant`].
     #[must_use]
     pub fn header_resolver(mut self, resolver: HeaderResolver) -> Self {
         self.header_resolver = Some(resolver);
@@ -899,6 +900,9 @@ impl<DB: TenantDb> Builder<DB> {
     /// Pre-warm and bootstrap failures surfaced during assembly.
     pub async fn into_router(mut self) -> Result<Router, Box<dyn std::error::Error>> {
         self.routes = self.routes.with_env_overrides()?;
+        if let Some(h) = &self.header_resolver {
+            h.check_boot(&crate::env::tier_from_env())?;
+        }
         // A sealed field's first write would panic instead.
         #[cfg(feature = "casts")]
         if let Some(problem) = crate::orm::casts::sealed_key_problem() {
@@ -2159,6 +2163,28 @@ pub(crate) mod resolver_tests {
         let opted = Builder::<sqlx::Sqlite>::from_pool(sq.clone(), url, "localhost")
             .header_resolver(HeaderResolver::default());
         assert_eq!(x_org_pick(&opted, &sq).await.as_deref(), Some("acme"));
+    }
+
+    /// On the prod tier a header resolver with no allow list does not boot.
+    #[tokio::test]
+    async fn an_open_header_resolver_does_not_boot_on_prod() {
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_ENV", "prod");
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = registry().await;
+        let err = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .header_resolver(HeaderResolver::default())
+            .into_router()
+            .await
+            .err()
+            .expect("an open header resolver must not boot on prod");
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::tenancy::TenancyError>(),
+                Some(crate::tenancy::TenancyError::OpenHeaderResolver { .. })
+            ),
+            "{err}"
+        );
     }
 
     /// One request through a Builder router; status and body.

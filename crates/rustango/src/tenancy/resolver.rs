@@ -773,12 +773,25 @@ impl ApexPathPrefixResolver {
 /// tenant-scoped this is fine; for ambient-cookie deployments,
 /// always pair this resolver with `allow_only`.
 ///
+/// On the prod tier `server::Builder` and `Cli` refuse to boot with it
+/// until [`Self::allow_only`] or [`Self::allow_any_tenant`] is set.
+///
 /// Not in [`ChainResolver::standard`]: push it yourself (#1856).
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct HeaderResolver {
     pub header_name: HeaderName,
-    allowed_slugs: Option<std::collections::HashSet<String>>,
+    allowed: HeaderAllow,
+}
+
+/// Which tenants a [`HeaderResolver`] lets the client pick.
+#[derive(Clone)]
+enum HeaderAllow {
+    /// Nothing said: refused at boot on the prod tier.
+    Unset,
+    Only(std::collections::HashSet<String>),
+    /// Any tenant, with the app's reason.
+    Any(&'static str),
 }
 
 impl HeaderResolver {
@@ -787,7 +800,7 @@ impl HeaderResolver {
     pub fn new(header_name: HeaderName) -> Self {
         Self {
             header_name,
-            allowed_slugs: None,
+            allowed: HeaderAllow::Unset,
         }
     }
 
@@ -805,18 +818,53 @@ impl HeaderResolver {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.allowed_slugs = Some(slugs.into_iter().map(Into::into).collect());
+        self.allowed = HeaderAllow::Only(slugs.into_iter().map(Into::into).collect());
         self
+    }
+
+    /// Let the client pick any registered tenant, with no allow list.
+    /// Fine when every credential is tenant-scoped (API keys, JWTs);
+    /// `reason` is logged at boot.
+    ///
+    /// # Panics
+    /// If `reason` is blank.
+    #[must_use]
+    pub fn allow_any_tenant(mut self, reason: &'static str) -> Self {
+        assert!(
+            !reason.trim().is_empty(),
+            "HeaderResolver::allow_any_tenant: say why any tenant may be picked"
+        );
+        self.allowed = HeaderAllow::Any(reason);
+        self
+    }
+
+    /// Refuse to boot on the prod tier when the client may pick any
+    /// tenant and the app never said so.
+    pub(crate) fn check_boot(&self, tier: &str) -> Result<(), TenancyError> {
+        match &self.allowed {
+            HeaderAllow::Unset if crate::env::is_prod_tier(tier) => {
+                Err(TenancyError::OpenHeaderResolver {
+                    header: self.header_name.to_string(),
+                })
+            }
+            HeaderAllow::Any(reason) => {
+                tracing::warn!(
+                    target: "rustango::tenancy",
+                    header = %self.header_name,
+                    reason,
+                    "the tenant header resolver lets a client pick any tenant",
+                );
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 }
 
 impl Default for HeaderResolver {
     /// `X-Org` is the recommended default header.
     fn default() -> Self {
-        Self {
-            header_name: HeaderName::from_static("x-org"),
-            allowed_slugs: None,
-        }
+        Self::new(HeaderName::from_static("x-org"))
     }
 }
 
@@ -839,7 +887,7 @@ impl HeaderResolver {
             return Ok(None);
         }
         // v0.43 — allowlist short-circuit, before the DB lookup.
-        if let Some(allowed) = &self.allowed_slugs {
+        if let HeaderAllow::Only(allowed) = &self.allowed {
             if !allowed.contains(slug) {
                 return Ok(None);
             }
@@ -1182,9 +1230,36 @@ mod tests {
     fn default_has_no_allowlist() {
         let r = HeaderResolver::default();
         assert!(
-            r.allowed_slugs.is_none(),
+            matches!(r.allowed, HeaderAllow::Unset),
             "default resolver should not have an allowlist"
         );
+    }
+
+    /// With no allow list and no reason, the prod tier refuses to boot.
+    #[test]
+    fn a_bare_header_resolver_refuses_the_prod_tier() {
+        let bare = HeaderResolver::default();
+        for tier in ["prod", "Production"] {
+            assert!(
+                matches!(
+                    bare.check_boot(tier),
+                    Err(TenancyError::OpenHeaderResolver { ref header }) if header == "x-org"
+                ),
+                "{tier}"
+            );
+        }
+        for tier in ["", "dev", "test", "staging"] {
+            assert!(bare.check_boot(tier).is_ok(), "{tier}");
+        }
+        assert!(bare.clone().allow_only(["acme"]).check_boot("prod").is_ok());
+        let any = bare.allow_any_tenant("every credential is tenant-scoped");
+        assert!(any.check_boot("prod").is_ok());
+    }
+
+    #[test]
+    #[should_panic(expected = "say why any tenant may be picked")]
+    fn allow_any_tenant_refuses_a_blank_reason() {
+        let _ = HeaderResolver::default().allow_any_tenant("");
     }
 
     /// #1856 — `APP.test` is the apex, not a tenant host to fall through on.
@@ -1346,7 +1421,9 @@ mod tests {
     #[test]
     fn allow_only_stores_slugs() {
         let r = HeaderResolver::default().allow_only(["acme", "globex"]);
-        let set = r.allowed_slugs.expect("allow_only sets the slug set");
+        let HeaderAllow::Only(set) = r.allowed else {
+            panic!("allow_only sets the slug set");
+        };
         assert_eq!(set.len(), 2);
         assert!(set.contains("acme"));
         assert!(set.contains("globex"));
@@ -1358,9 +1435,9 @@ mod tests {
         // `Into<String>` bound — verify Vec<String> also works.
         let slugs: Vec<String> = vec!["a".into(), "b".into()];
         let r = HeaderResolver::default().allow_only(slugs);
-        assert_eq!(
-            r.allowed_slugs.expect("allow_only sets the slug set").len(),
-            2
-        );
+        let HeaderAllow::Only(set) = r.allowed else {
+            panic!("allow_only sets the slug set");
+        };
+        assert_eq!(set.len(), 2);
     }
 }

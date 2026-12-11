@@ -600,6 +600,13 @@ tenant, à `/admin` (`RouteConfig::admin_url` ; la valeur par défaut `/__admin`
 du `Builder` seul ne s'applique pas). Les anciens liens `/__admin` y mènent
 toujours, sauf si `RouteConfig::legacy()` fait de `/__admin` le chemin principal.
 
+Un `TenantAdminBuilder` construit à la main doit choisir son authentification
+avant `build()` : `.with_session(secret)` pour la connexion du tenant, ou
+`.without_auth("raison")` pour une démo ou un intranet de confiance, où tout
+visiteur peut lire et modifier le tenant. Sans l'un ou l'autre, `build()` ne
+compile pas ; la raison est journalisée au démarrage. `server::Builder` et `Cli`
+ajoutent la session pour vous.
+
 L'admin du tenant prend son nom dans `brand_name` de la ligne `Org`, sinon
 `[admin] title`, sinon `[brand] name`, sinon le nom affiché du tenant ; la
 barre latérale, le `<title>` et le titre l'affichent. Le reste vient de la

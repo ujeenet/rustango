@@ -110,6 +110,7 @@ async fn database_mode_admin_serves_tenant_data() {
     let resolver = HeaderResolver::default();
     let app = TenantAdminBuilder::new(pools, url.clone(), resolver)
         .show_only(["ten_admin_widget"])
+        .without_auth("test: the tenant admin without a login")
         .build();
 
     let req = Request::builder()
@@ -139,7 +140,9 @@ async fn no_tenant_match_returns_404() {
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
-    let app = TenantAdminBuilder::new(pools, url, HeaderResolver::default()).build();
+    let app = TenantAdminBuilder::new(pools, url, HeaderResolver::default())
+        .without_auth("test: the tenant admin without a login")
+        .build();
 
     // No X-Org header → resolver returns None → 404.
     let req = Request::builder().uri("/").body(Body::empty()).unwrap();
@@ -160,7 +163,9 @@ async fn unknown_slug_in_header_returns_404() {
     rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
-    let app = TenantAdminBuilder::new(pools, url, HeaderResolver::default()).build();
+    let app = TenantAdminBuilder::new(pools, url, HeaderResolver::default())
+        .without_auth("test: the tenant admin without a login")
+        .build();
 
     let req = Request::builder()
         .uri("/")
@@ -252,6 +257,7 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = TenantAdminBuilder::new(pools, url.clone(), HeaderResolver::default())
         .show_only(["ten_admin_widget"])
+        .without_auth("test: the tenant admin without a login")
         .build();
 
     // Acme view: must contain acme_only_widget, NOT globex_only_widget.
@@ -322,6 +328,7 @@ async fn subdomain_chain_resolves_via_host_header() {
         .push(HeaderResolver::default());
     let app = TenantAdminBuilder::new(pools, url, resolver)
         .show_only(["rustango_orgs"])
+        .without_auth("test: the tenant admin without a login")
         .build();
 
     let req = Request::builder()

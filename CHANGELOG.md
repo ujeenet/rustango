@@ -35,6 +35,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `SsoProvider` and `SsoSharedOverride` are `#[non_exhaustive]`: build them with `SsoProvider::new(slug, kind, client_id, client_secret)` and `SsoSharedOverride::new(shared_slug)`.
 - A `#[rustango(soft_delete)]` model hides soft-deleted rows from every queryset by default (an implicit `"soft_delete"` global scope); `.with_trashed()` lifts it. Lookups from a held row still see them.
 - `get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms and `find_or_insert` refuse with `ExecError::SoftDeleted` when only a soft-deleted row matches, instead of adding a duplicate, overwriting the row, or failing on a key conflict. `find_or_insert` now runs through `get_or_create`.
 - The `RuleChanged` schema-alias refusal points at the "Changing the rule" docs section.
@@ -116,6 +117,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Every tenancy boot path, the manage verbs and `migrate_tenants` refuse a registry whose name the alias pattern matches; only the server build checked.
 - The schema-alias names cache drops one entry at its cap instead of all of them.
 - `#[rustango(schema = "…")]` over 63 bytes is a compile error; it compiled and failed at boot.
+
+### Security
+
+- `TenantAdminBuilder::build()` compiles only after `with_session(secret)` or `without_auth("reason")`; the reason is logged at boot. `server::Builder` and `Cli` are unchanged.
+- On the prod tier `server::Builder` and `Cli` refuse to boot with a `HeaderResolver` that has neither `allow_only(..)` nor `allow_any_tenant("reason")` (`TenancyError::OpenHeaderResolver`).
+- ViewSets read only JSON write bodies; any other `Content-Type`, or none, is a 415. `accept_forms()` (`#[viewset(accept_forms)]`) reads urlencoded again. JSON is matched on the media type, so `text/plain; x=application/json` is refused.
+- The grant tables (`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`) are `admin_only`: a ViewSet or template view refuses to mount on them.
 
 ## [0.90.0] — 2026-12-05
 

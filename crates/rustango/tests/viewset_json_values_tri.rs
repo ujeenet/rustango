@@ -263,6 +263,7 @@ async fn a_nul_byte_in_a_body_is_400(pool: &Pool) {
     }
     let app = ViewSet::for_model(Item::SCHEMA, &["id", "nickname", "qty", "label"])
         .allow_anonymous()
+        .accept_forms()
         .router("/items", pool.clone());
     let req = Request::builder()
         .method(Method::POST)
@@ -303,6 +304,7 @@ async fn null_on_a_not_null_field_is_refused(pool: &Pool) {
 async fn post_form(pool: &Pool, body: &str) -> StatusCode {
     let app = ViewSet::for_model(Item::SCHEMA, &["id", "nickname", "qty", "label", "flag"])
         .allow_anonymous()
+        .accept_forms()
         .router("/items", pool.clone());
     let req = Request::builder()
         .method(Method::POST)

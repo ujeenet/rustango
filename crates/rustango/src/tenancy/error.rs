@@ -117,6 +117,16 @@ pub enum TenancyError {
     /// A registry row whose stored storage mode or backend no variant reads.
     #[error("tenancy validation: {0}")]
     BadOrgRow(crate::core::tenant::BadOrgRow),
+
+    /// A [`super::HeaderResolver`] with no allow list on the prod tier: any
+    /// client could pick any tenant.
+    #[error(
+        "tenancy validation: the `{header}` header resolver lets any client pick any tenant; \
+         set `HeaderResolver::allow_only([..])`, or `allow_any_tenant(\"reason\")` when every \
+         credential is tenant-scoped"
+    )]
+    #[non_exhaustive]
+    OpenHeaderResolver { header: String },
 }
 crate::sql::from_driver!(TenancyError, Driver);
 
@@ -175,6 +185,7 @@ impl TenancyError {
             | Self::MissingDatabaseUrl { .. }
             | Self::BackendMismatch { .. }
             | Self::BadOrgRow(_)
+            | Self::OpenHeaderResolver { .. }
             | Self::SchemaAlias(_)
             | Self::SiblingRights { .. } => {
                 let text = self.to_string();

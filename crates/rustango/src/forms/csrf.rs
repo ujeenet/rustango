@@ -976,13 +976,7 @@ fn media_type(req: &Request<Body>) -> Option<String> {
         .get(axum::http::header::CONTENT_TYPE)?
         .to_str()
         .ok()?;
-    Some(
-        ct.split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase(),
-    )
+    Some(crate::http::content_negotiation::media_type(ct))
 }
 
 /// Tiny form-encoded parser scoped to extracting one named field.

@@ -1681,7 +1681,6 @@ async fn check_deploy_does_not_wait_on_silent_tenants() {
 #[tokio::test]
 async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
     use rustango::auth::sso::{link::create_link, resolve_by_slug, LinkSource, SsoProvider};
-    use rustango::sql::Auto;
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
         return;
@@ -1725,42 +1724,9 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
     user.username = "ann".into();
     user.email = Some("ann@example.com".into());
     user.insert(&tenant).await.unwrap();
-    SsoProvider {
-        id: Auto::default(),
-        slug: "corp".into(),
-        label: "corp".into(),
-        kind: "oidc".into(),
-        issuer_url: Some("https://idp.example".into()),
-        client_id: "cid".into(),
-        client_secret: rustango::orm::casts::Cast::new("s3cret".into()),
-        enabled: true,
-        sort_order: 0,
-        scopes: None,
-        allow_email_link: false,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: Auto::default(),
-        updated_at: Auto::default(),
-    }
-    .insert(&tenant)
-    .await
-    .unwrap();
+    let mut corp = SsoProvider::new("corp", "oidc", "cid", "s3cret");
+    corp.issuer_url = Some("https://idp.example".into());
+    corp.insert(&tenant).await.unwrap();
 
     let dir = fresh_dir("sso_schema");
     let line = format!("[sso] tenant `{slug}`: provider `corp` has allow_email_link off");

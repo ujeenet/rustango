@@ -401,7 +401,9 @@ async fn tenant_admin_renders_brand_overrides() {
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let resolver = HeaderResolver::default();
-    let app = TenantAdminBuilder::new(pools, url.clone(), resolver).build();
+    let app = TenantAdminBuilder::new(pools, url.clone(), resolver)
+        .without_auth("test: the tenant admin without a login")
+        .build();
 
     let req = Request::builder()
         .uri("/")

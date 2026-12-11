@@ -117,39 +117,12 @@ impl AccountLookup for Racing<'_> {
 }
 
 async fn provider(pool: &Pool, slug: &str, allow_email_link: bool) {
-    let mut p = SsoProvider {
-        id: Auto::default(),
-        slug: slug.into(),
-        label: format!("Sign in with {slug}"),
-        kind: "oidc".into(),
-        issuer_url: Some("https://idp.example".into()),
-        client_id: "cid".into(),
-        client_secret: Cast::new("s3cret".into()),
-        enabled: true,
-        sort_order: 3,
-        scopes: Some("openid email".into()),
-        allow_email_link,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: Auto::default(),
-        updated_at: Auto::default(),
-    };
+    let mut p = SsoProvider::new(slug, "oidc", "cid", "s3cret");
+    p.label = format!("Sign in with {slug}");
+    p.issuer_url = Some("https://idp.example".into());
+    p.sort_order = 3;
+    p.scopes = Some("openid email".into());
+    p.allow_email_link = allow_email_link;
     p.insert(pool).await.expect("insert provider");
 }
 

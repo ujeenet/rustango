@@ -479,8 +479,12 @@ En `create` y `update`, cuando hay un serializador registrado:
    resuelven a la columna del modelo. Así, un cliente no puede establecer un
    campo controlado por el servidor incluyéndolo en el cuerpo.
 
-> **Los cuerpos form-urlencoded** (frente a JSON) omiten `validate()` — no hay un
-> valor tipado que validar — pero aún reciben el filtrado de campos escribibles.
+> **Por defecto los cuerpos son solo JSON.** Cualquier otro `Content-Type`, o
+> ninguno, da `415 unsupported_media_type`, para que un formulario HTML de otro
+> sitio no pueda escribir. `accept_forms()` lee también
+> `application/x-www-form-urlencoded`; con autenticación por cookie o HTTP Basic,
+> monta además una capa CSRF. Los cuerpos de formulario omiten `validate()` — no
+> hay un valor tipado que validar — pero aún reciben el filtrado de campos escribibles.
 
 Por debajo, esto son los métodos `validate()`, `writable_source_fields()` y
 `from_writable_json()` del trait `ModelSerializer`, todos generados por
@@ -606,6 +610,7 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
 | `page_size` | `20` | 20 | Filas por página (el `?page_size=` del cliente se limita a 100). |
 | `read_only` | *(flag)* | apagado | Expone solo GET (list + retrieve). |
 | `allow_anonymous` | *(flag)* | apagado | Indica que las acciones de escritura sin codenames deben ser abiertas; sin él (ni `read_only`) no se montan. |
+| `accept_forms` | *(flag)* | apagado | Lee también cuerpos urlencoded; sin él solo se lee JSON y lo demás da `415`. |
 | `permissions(...)` | `permissions(create = "posts.add")` | ninguno | Codenames de permiso por acción; requiere `tenancy`. |
 
 ---
@@ -631,6 +636,7 @@ que las respuestas muestran y los bodies pueden escribir. Cada otro método devu
 | `related_filter(fk_field, backend)` | Limita qué filas destino puede nombrar una FK del cuerpo; cualquier otra es un `422`. |
 | `read_only()` | Solo GET. |
 | `allow_anonymous()` | Las escrituras sin codenames son intencionadas; sin él no se montan. |
+| `accept_forms()` | Lee también cuerpos urlencoded (por defecto: solo JSON, si no `415`). |
 | `max_bulk_create(n)` | Máximo de filas que puede llevar una creación masiva (1000 por defecto). |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Compuertas de codename por acción; ambas requieren `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Paginación por keyset (omite `COUNT(*)`). Cualquier columna NOT NULL de orden total: entero, timestamp, fecha, uuid o cadena. |
@@ -828,7 +834,9 @@ es un `400`: añade un scope de queryset o usa paginación por cursor). Los scop
 comprueba la fila guardada. `auth::object_permissions::Actor::of(&parts)` le dice a un
 hook quién pregunta; un token de agente nunca es superuser. `ViewSet::for_model`
 y las cinco vistas de plantilla rechazan `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`,
-`rustango_operators`, `rustango_admin_users` y las tablas SSO.
+`rustango_operators`, `rustango_admin_users`, las tablas de permisos
+(`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)
+y las tablas SSO.
 
 **El throttling** aplica límites de ventana fija por cliente, por acción:
 

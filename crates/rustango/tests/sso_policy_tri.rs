@@ -140,42 +140,10 @@ impl AccountLookup for One {
 }
 
 async fn provider(pool: &Pool, slug: &str, allow_email_link: bool) {
-    SsoProvider {
-        id: Auto::default(),
-        slug: slug.into(),
-        label: slug.into(),
-        kind: "oidc".into(),
-        issuer_url: Some("https://idp.example".into()),
-        client_id: "cid".into(),
-        client_secret: Cast::new("s3cret".into()),
-        enabled: true,
-        sort_order: 0,
-        scopes: None,
-        allow_email_link,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: Auto::default(),
-        updated_at: Auto::default(),
-    }
-    .insert(pool)
-    .await
-    .expect("insert provider");
+    let mut p = SsoProvider::new(slug, "oidc", "cid", "s3cret");
+    p.issuer_url = Some("https://idp.example".into());
+    p.allow_email_link = allow_email_link;
+    p.insert(pool).await.expect("insert provider");
 }
 
 /// Write one column straight through the ORM, past the admin's parsers.
@@ -1830,23 +1798,15 @@ async fn shared_roles_need_tenant_approval(pool: &Pool) {
     }
     // A stored override row parses into the same rule.
     rustango::testkit::matrix::fresh_table::<SsoSharedOverride>(pool).await;
-    let row = |slug: &str| SsoSharedOverride {
-        id: Auto::default(),
-        shared_slug: slug.into(),
-        shared_provider_id: None,
-        shared_issuer: None,
-        allowed_email_domains: None,
-        blocked_email_domains: Some("x.org".into()),
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: Some("closed".into()),
-        allow_email_link: Some(false),
-        allow_email_link_staff: None,
-        sso_only: Some(true),
-        session_ttl_secs: Some(60),
-        superuser_session_ttl_secs: None,
-        allowed_roles: Some(viewer.clone()),
+    let row = |slug: &str| {
+        let mut o = SsoSharedOverride::new(slug);
+        o.blocked_email_domains = Some("x.org".into());
+        o.signup_mode = Some("closed".into());
+        o.allow_email_link = Some(false);
+        o.sso_only = Some(true);
+        o.session_ttl_secs = Some(60);
+        o.allowed_roles = Some(viewer.clone());
+        o
     };
     row("sh").insert(pool).await.unwrap();
     // The shared row as a sign-in sees it.

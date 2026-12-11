@@ -473,8 +473,12 @@ Bei `create` und `update`, wenn ein Serializer registriert ist:
    Spalte aufgelöst. So kann ein Client kein servergesteuertes Feld setzen, indem er es in den
    Body einschließt.
 
-> **Form-urlencoded-Bodies** (vs. JSON) überspringen `validate()` — es gibt keinen typisierten
-> Wert zu validieren — bekommen aber trotzdem die Filterung schreibbarer Felder.
+> **Standardmäßig nur JSON-Bodies.** Jeder andere `Content-Type`, oder keiner,
+> ergibt `415 unsupported_media_type`, damit ein fremdes HTML-Formular nicht
+> schreiben kann. `accept_forms()` liest auch `application/x-www-form-urlencoded`;
+> mit Cookie- oder HTTP-Basic-Anmeldung gehört dann ein CSRF-Layer dazu.
+> Formular-Bodies überspringen `validate()` — es gibt keinen typisierten Wert zu
+> validieren — bekommen aber trotzdem die Filterung schreibbarer Felder.
 
 Unter der Haube sind dies die Methoden `validate()`, `writable_source_fields()`
 und `from_writable_json()` des `ModelSerializer`-Traits, alle generiert von
@@ -599,6 +603,7 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
 | `page_size` | `20` | 20 | Zeilen pro Seite (Client-`?page_size=` gedeckelt bei 100). |
 | `read_only` | *(Flag)* | aus | Nur GET (list + retrieve) exponieren. |
 | `allow_anonymous` | *(Flag)* | aus | Erklärt, dass Schreibaktionen ohne Codenamen offen sein sollen; ohne es (oder `read_only`) verweigern sie das Einhängen. |
+| `accept_forms` | *(Flag)* | aus | Liest auch urlencoded-Bodies; ohne es nur JSON, alles andere ist ein `415`. |
 | `permissions(...)` | `permissions(create = "posts.add")` | keiner | Berechtigungs-Codenamen pro Aktion; braucht `tenancy`. |
 
 ---
@@ -625,6 +630,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `related_filter(fk_field, backend)` | Begrenzt, welche Zielzeilen ein FK im Body nennen darf; jede andere ist ein `422`. |
 | `read_only()` | Nur GET. |
 | `allow_anonymous()` | Schreibzugriffe ohne Codenamen sind gewollt; ohne es verweigern sie das Einhängen. |
+| `accept_forms()` | Liest auch urlencoded-Bodies (Standard: nur JSON, sonst `415`). |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Codename-Gates pro Aktion; beide brauchen `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Keyset-Paginierung (überspringt `COUNT(*)`). Jede total geordnete NOT-NULL-Spalte: Integer, Timestamp, Datum, UUID oder String. |
 | `limit_offset_pagination()` | `?limit=&offset=`-Fensterung. |
@@ -803,7 +809,9 @@ Offset-Liste ein `400`: Queryset-Scope ergänzen oder Cursor-Paginierung nutzen)
 `change` prüft nur die gespeicherte Zeile. `auth::object_permissions::Actor::of(&parts)`
 sagt einem Hook, wer fragt; ein Agent-Token ist nie Superuser.
 `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, `rustango_operators`,
-`rustango_admin_users` und die SSO-Tabellen lehnen
+`rustango_admin_users`, die Rechte-Tabellen
+(`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)
+und die SSO-Tabellen lehnen
 `ViewSet::for_model` und die fünf Template-Views ab.
 
 **Drosselung** wendet Limits pro Client mit festem Zeitfenster an, pro Aktion:

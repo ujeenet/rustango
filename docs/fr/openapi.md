@@ -147,9 +147,10 @@ PATCH, DELETE), et il reste synchronisé avec la configuration du ViewSet :
   omises.
 - **Choix** → un champ `choices` ou `text_enum` porte un `enum` de ses noms
   stockés (les alias d'une enum n'y figurent pas).
-- **Corps et erreurs** → create, PUT et PATCH acceptent des corps JSON ou
-  urlencoded et documentent `422 validation_failed`, `400` pour un corps
-  malformé et `413` pour un corps trop gros. L'opération create décrit la
+- **Corps et erreurs** → create, PUT et PATCH acceptent des corps JSON
+  (urlencoded aussi avec `accept_forms()`) et documentent `422 validation_failed`,
+  `400` pour un corps malformé, `413` pour un corps trop gros et `415` pour un
+  autre type. L'opération create décrit la
   forme tableau en masse dans son texte (les schémas restent à une ligne). List
   documente un `400` quand ses filtres peuvent refuser une valeur ; retrieve et
   DELETE documentent `400` pour une pk malformée.

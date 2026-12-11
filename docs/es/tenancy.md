@@ -88,7 +88,10 @@ cadena de resolvers en orden, y gana el primero que coincide:
    elige tenant.
 4. **Cabecera (opcional).** `Builder::header_resolver` añade una cabecera al
    estilo `X-Org` después de las demás. Úsala con
-   `HeaderResolver::allow_only`: el cliente elige el valor de la cabecera.
+   `HeaderResolver::allow_only`: el cliente elige el valor de la cabecera. En
+   el nivel prod el servidor no arranca sin él
+   (`TenancyError::OpenHeaderResolver`), salvo que llames a
+   `.allow_any_tenant("motivo")` porque cada credencial está ligada a un tenant.
 
 Solo coinciden los tenants **activos**. El apex solo (`RUSTANGO_APEX_DOMAIN`)
 no resuelve a ningún tenant: sirve la consola de operador. El apex más un

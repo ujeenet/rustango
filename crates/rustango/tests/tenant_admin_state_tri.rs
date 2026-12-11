@@ -67,7 +67,8 @@ fn wire<DB: TenantDb>(pools: Arc<TenantPools<DB>>, url: &str, session: bool) -> 
         ))
         .build()
     } else {
-        b.build()
+        b.without_auth("test: the tenant admin without a login")
+            .build()
     }
 }
 

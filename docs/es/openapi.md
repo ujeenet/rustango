@@ -149,9 +149,9 @@ DELETE), y se mantiene sincronizado con la configuración del ViewSet:
   registrado. Un campo que un filter backend fija por petición sigue apareciendo (y
   puede aparecer como obligatorio); el servidor ignora el valor del cuerpo para él. Un campo `choices` o `text_enum`
   lleva un `enum` de sus nombres guardados (los alias de un enum no aparecen).
-- **Cuerpos y errores** → create, PUT y PATCH aceptan cuerpos JSON o urlencoded y
-  documentan `422 validation_failed`, `400` para un cuerpo mal formado y `413` para
-  uno demasiado grande. La operación create describe la forma de array masivo en su
+- **Cuerpos y errores** → create, PUT y PATCH aceptan cuerpos JSON (también
+  urlencoded con `accept_forms()`) y documentan `422 validation_failed`, `400` para
+  un cuerpo mal formado, `413` para uno demasiado grande y `415` para otro tipo. La operación create describe la forma de array masivo en su
   texto (los esquemas siguen siendo de una fila). List documenta un `400` cuando sus
   filtros pueden rechazar un valor; retrieve y DELETE documentan `400` para un pk mal
   formado.

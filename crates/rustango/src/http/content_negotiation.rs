@@ -18,6 +18,26 @@
 //!
 //! It reads RFC 7231 `Accept` headers, including `q=` values.
 
+/// A `Content-Type` value's media type: lowercased, parameters dropped.
+#[cfg_attr(
+    not(any(feature = "admin", feature = "tenancy", feature = "csrf")),
+    allow(dead_code)
+)]
+pub(crate) fn media_type(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// `application/json` or a `+json` type such as `application/merge-patch+json`.
+#[cfg_attr(not(any(feature = "admin", feature = "tenancy")), allow(dead_code))]
+pub(crate) fn is_json(media_type: &str) -> bool {
+    media_type == "application/json" || media_type.ends_with("+json")
+}
+
 /// Choose the media type to send back.
 ///
 /// `accept` is the raw header, such as
