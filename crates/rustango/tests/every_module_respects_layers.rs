@@ -193,6 +193,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("auth::password_hashers", L3),
     ("auth::password_validators", L3),
     ("auth::jwt", L3),
+    ("auth::jwks", L3),
     ("auth::jti_store", L3),
     ("auth::totp", L3),
     ("auth::passkey", L3),

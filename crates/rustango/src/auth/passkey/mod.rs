@@ -41,6 +41,7 @@
 //!
 //! [`ensure_table`]: crate::auth::passkey::ensure_table
 
+#[cfg(any(feature = "admin", feature = "tenancy"))]
 use crate::orm::shortcuts::PkShortcuts as _;
 pub mod ceremony;
 pub mod error;
