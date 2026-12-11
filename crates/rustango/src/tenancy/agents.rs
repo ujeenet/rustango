@@ -914,8 +914,7 @@ pub async fn unmap_skill_from_permission(
 
 /// The skill ids `owner` is **entitled** to. `Ok(None)` means a superuser
 /// (entitled to every skill); `Ok(Some(ids))` is the set of skills mapped
-/// to a permission the owner currently holds (may be empty). `owner` must
-/// be active: the caller read the row in this request.
+/// to a permission the owner currently holds (may be empty; none when inactive).
 ///
 /// # Errors
 /// Propagates DB / permission-lookup errors.
@@ -930,7 +929,7 @@ async fn user_entitled_skill_ids(
         return Ok(None);
     }
     let uid = owner.user_id()?;
-    let perms = crate::auth::permissions::permissions_of_active_user(uid, pool).await?;
+    let perms = crate::auth::permissions::user_permissions(uid, pool).await?;
     if perms.is_empty() {
         return Ok(Some(Vec::new()));
     }

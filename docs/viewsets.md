@@ -791,6 +791,11 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .tenant_router("/api/posts");
 ```
 
+Each action also takes an any-of list, `with_list_any(…)` … `with_destroy_any(…)`:
+the user then needs one of those codenames as well, say `posts.view` or
+`posts.change`. A request reads the user's codenames once, however many
+checks it runs.
+
 On `tenant_router` the user must belong to the routed tenant. On a fixed-pool
 `.router(prefix, pool)` only a user your own single-database auth layer put on
 the request counts; a tenant's user (`require_auth`, a session) is refused with

@@ -6,6 +6,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `ViewSetPerms::with_list_any(…)` … `with_destroy_any(…)`: an action can require one of several codenames, on top of its all-of list.
+- `auth::jwt::Validation` with `decode_with` / `decode_at_with`: opt-in `iss`, `aud` and clock-skew leeway checks; a mismatch is `JwtError::InvalidIssuer` / `InvalidAudience`. `decode` is unchanged.
 - `raw_execute_on` / `raw_query_on` run raw SQL on a held `PoolConn` (advisory locks around DDL, session variables, temp tables).
 - A failed bind (`runserver` and every serve path) names the address and the ways to change it (`--bind`, `RUSTANGO_BIND`, `[server] bind`).
 - Strict ORM ordering: `Post::views.desc()` / `.asc()`, with `.nulls_first()` / `.nulls_last()`, in `order_by` / `reorder`, `aggregate().order_by` and a window's `order_by` (no NULL placement there).
@@ -44,6 +46,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A `#[rustango(soft_delete)]` model hides soft-deleted rows from every queryset by default (an implicit `"soft_delete"` global scope); `.with_trashed()` lifts it. Lookups from a held row still see them.
 - `get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms and `find_or_insert` refuse with `ExecError::SoftDeleted` when only a soft-deleted row matches, instead of adding a duplicate, overwriting the row, or failing on a key conflict. `find_or_insert` now runs through `get_or_create`.
 - The `RuleChanged` schema-alias refusal points at the "Changing the rule" docs section.
+- A request reads the caller's codenames once for all its permission checks (ViewSet gates and read-back, cascade checks, template views, `require_perm`, `permission_required`); `has_perm`, `has_any_perm`, `has_all_perms` and `user_permissions` share that one-query read. Codenames compare exactly on every backend, MySQL included.
 - One identity type per job: `AuthUser` is gone and `AuthBackend` returns `AuthenticatedUser`. `Principal` and `AuthenticatedUser` have private fields, accessors and builders (`Principal::user(id).superuser(true).tenant(t)`); a principal's tenant is a `TenantSlug` and `PrincipalKind::Agent` carries the `AgentId`.
 - `UserId` lives in `rustango::core`, re-exported from `auth`, so `sessions` names a user without `tenancy`. The JWT issue methods, `JwtClaims::user_id_in`, `Principal::may_access`, `McpAgent` and `issue_agent_token` take or return typed ids; `JwtClaims.typ` is a `TokenType`.
 - `SessionStore::{login, sessions_of, revoke, revoke_all}` take `impl Into<SessionOwner>` and `Session::user()` returns one; the stored format is unchanged.

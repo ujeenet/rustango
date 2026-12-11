@@ -128,7 +128,7 @@ impl ViewSet {
         if self.list_can_refuse() {
             list_op = list_op.response("400", bad_list_criteria());
         }
-        p = p.get(self.gated(list_op, &self.perms.list, "list"));
+        p = p.get(self.gated(list_op, self.perms.list_need(), "list"));
 
         // -------- create (POST)
         if self.mounts(WriteAction::Create) {
@@ -170,7 +170,7 @@ impl ViewSet {
                 )
                 .response("415", unsupported_body())
                 .response("422", validation_failed());
-            p = p.post(self.gated(create_op, &self.perms.create, "create"));
+            p = p.post(self.gated(create_op, self.perms.create_need(), "create"));
         }
 
         // -------- query (QUERY, RFC 10008)
@@ -228,7 +228,7 @@ impl ViewSet {
                     "422",
                     Response::new("body is not a JSON object of criteria"),
                 );
-            p = p.query(self.gated(query_op, &self.perms.list, "list"));
+            p = p.query(self.gated(query_op, self.perms.list_need(), "list"));
         }
 
         p
@@ -250,7 +250,7 @@ impl ViewSet {
         if self.pk_can_be_malformed() {
             retrieve_op = retrieve_op.response("400", malformed_pk());
         }
-        p = p.get(self.gated(retrieve_op, &self.perms.retrieve, "retrieve"));
+        p = p.get(self.gated(retrieve_op, self.perms.retrieve_need(), "retrieve"));
         // PUT/PATCH share one 400 for the path pk and the body.
         let bad_write = if self.pk_can_be_malformed() {
             Response::new("malformed primary key or body, or a value that does not parse")
@@ -275,7 +275,7 @@ impl ViewSet {
                 .response("413", body_too_large())
                 .response("415", unsupported_body())
                 .response("422", validation_failed());
-            p = p.put(self.gated(update_op, &self.perms.update, "update"));
+            p = p.put(self.gated(update_op, self.perms.update_need(), "update"));
 
             let patch_op = Operation::new()
                 .summary(format!("Partially update {tag}"))
@@ -293,7 +293,7 @@ impl ViewSet {
                 .response("413", body_too_large())
                 .response("415", unsupported_body())
                 .response("422", validation_failed());
-            p = p.patch(self.gated(patch_op, &self.perms.update, "update"));
+            p = p.patch(self.gated(patch_op, self.perms.update_need(), "update"));
         }
 
         if self.mounts(WriteAction::Destroy) {
@@ -307,7 +307,7 @@ impl ViewSet {
             if self.pk_can_be_malformed() {
                 destroy_op = destroy_op.response("400", malformed_pk());
             }
-            p = p.delete(self.gated(destroy_op, &self.perms.destroy, "destroy"));
+            p = p.delete(self.gated(destroy_op, self.perms.destroy_need(), "destroy"));
         }
 
         p
@@ -315,8 +315,13 @@ impl ViewSet {
 
     /// What `enter()` answers before the handler: 401/403 from the
     /// action's codenames, 429 from its throttle.
-    fn gated(&self, mut op: Operation, codenames: &[String], action: &str) -> Operation {
-        if !codenames.is_empty() {
+    fn gated(
+        &self,
+        mut op: Operation,
+        need: crate::auth::access::Need<'_>,
+        action: &str,
+    ) -> Operation {
+        if !need.is_empty() {
             // Without tenancy there is no principal, so `check_perm` only denies.
             #[cfg(feature = "tenancy")]
             {
@@ -341,7 +346,7 @@ impl ViewSet {
         let Some(pk) = self
             .schema
             .primary_key()
-            .filter(|_| !self.perms.retrieve.is_empty())
+            .filter(|_| !self.perms.retrieve_need().is_empty())
         else {
             return item;
         };

@@ -10,7 +10,7 @@ HS256 en interne.
 [![JWT autonome dans Rustango : les Claims portent des champs sub/exp/personnalisés, encode() signe avec un secret partagé, decode() vérifie la signature + l'expiration](../img/auth-jwt.png)](../img/auth-jwt.png)
 
 > **Source :** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
-> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — derrière la fonctionnalité `jwt` (dans `batteries`,
+> `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — derrière la fonctionnalité `jwt` (dans `batteries`,
 > pas dans l'ensemble par défaut). Pour une **API** access+refresh clé en main avec révocation, voir
 > [API d'authentification JWT](auth-jwt-api.md).
 >
@@ -146,14 +146,18 @@ impérativement :
 
 1. **`decode` ne valide PAS `iss` / `aud`.** Une signature valide prouve que le
    token a été forgé avec votre secret, pas qu'il a été forgé *pour votre
-   service*. Si vous définissez `iss`/`aud` à l'émission, **vérifiez-les
-   vous-même** sur les claims décodés :
+   service*. Si vous définissez `iss`/`aud` à l'émission, vérifiez avec
+   `decode_with` et une `Validation`. Un écart donne
+   `JwtError::InvalidIssuer` / `InvalidAudience` :
 
    ```rust
-   let c = decode(&token, secret)?;
-   if c.get::<String>("aud").as_deref() != Some("web-client") {
-       return Err("wrong audience");
-   }
+   use rustango::auth::jwt::{decode_with, Validation};
+
+   let check = Validation::new()
+       .issuer("api.example.com")
+       .audience("web-client")             // répéter pour en accepter plusieurs
+       .leeway(Duration::from_secs(30));   // dérive d'horloge sur exp / nbf
+   let c = decode_with(&token, secret, &check)?;
    ```
 
 2. **Le secret doit faire ≥ 32 octets** — `encode` refuse de signer avec une clé
@@ -169,9 +173,9 @@ impérativement :
    l'en-tête ou du payload casse la signature — vérifiée par une comparaison à
    temps constant.
 
-Il n'y a **aucune tolérance de dérive d'horloge** : `exp`/`nbf` se comparent à la
-seconde courante exacte. Si les horloges de l'émetteur et du vérificateur
-dérivent, soustrayez quelques secondes via `decode_at`.
+`decode` n'accorde **aucune tolérance de dérive d'horloge** : `exp`/`nbf` se
+comparent à la seconde courante exacte. Si les horloges de l'émetteur et du
+vérificateur dérivent, définissez `Validation::leeway`.
 
 ---
 

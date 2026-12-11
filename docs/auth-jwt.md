@@ -9,7 +9,7 @@ them back, HS256 under the hood.
 [![Standalone JWT in Rustango: Claims carry sub/exp/custom fields, encode() signs with a shared secret, decode() verifies signature + expiry](img/auth-jwt.png)](img/auth-jwt.png)
 
 > **Source:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
-> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — behind the `jwt` feature (in `batteries`, not in the default set).
+> `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — behind the `jwt` feature (in `batteries`, not in the default set).
 > For a batteries-included access+refresh **API** with revocation, see
 > [JWT auth API](auth-jwt-api.md).
 >
@@ -141,14 +141,17 @@ This is auth-boundary code — three things you must know:
 
 1. **`decode` does NOT validate `iss` / `aud`.** A valid signature proves the
    token was minted with your secret, not that it was minted *for your service*.
-   If you set `iss`/`aud` at issue time, **check them yourself** on the decoded
-   claims:
+   If you set `iss`/`aud` at issue time, verify with `decode_with` and a
+   `Validation`. A mismatch is `JwtError::InvalidIssuer` / `InvalidAudience`:
 
    ```rust
-   let c = decode(&token, secret)?;
-   if c.get::<String>("aud").as_deref() != Some("web-client") {
-       return Err("wrong audience");
-   }
+   use rustango::auth::jwt::{decode_with, Validation};
+
+   let check = Validation::new()
+       .issuer("api.example.com")
+       .audience("web-client")             // repeat to accept several
+       .leeway(Duration::from_secs(30));   // clock skew on exp / nbf
+   let c = decode_with(&token, secret, &check)?;
    ```
 
 2. **The secret must be ≥ 32 bytes** — `encode` refuses to sign with a shorter
@@ -162,9 +165,8 @@ This is auth-boundary code — three things you must know:
    "alg: none" forgery is refused), and any change to the header or payload
    breaks the signature — verified by a constant-time comparison.
 
-There is **no clock-skew leeway**: `exp`/`nbf` compare against the exact current
-second. If issuer and verifier clocks drift, subtract a few seconds via
-`decode_at`.
+`decode` allows **no clock-skew leeway**: `exp`/`nbf` compare against the exact
+current second. If issuer and verifier clocks drift, set `Validation::leeway`.
 
 ---
 

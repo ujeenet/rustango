@@ -10,7 +10,7 @@ und Zurücklesen, HS256 unter der Haube.
 [![Eigenständiges JWT in Rustango: Claims tragen sub-/exp-/benutzerdefinierte Felder, encode() signiert mit einem gemeinsamen Secret, decode() verifiziert Signatur + Ablauf](../img/auth-jwt.png)](../img/auth-jwt.png)
 
 > **Quelle:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
-> `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — hinter dem Feature `jwt` (in `batteries`,
+> `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — hinter dem Feature `jwt` (in `batteries`,
 > nicht im Standardsatz). Für eine schlüsselfertige Access+Refresh-**API** mit Widerruf siehe
 > [JWT-Auth-API](auth-jwt-api.md).
 >
@@ -146,13 +146,17 @@ Dies ist Code an der Auth-Grenze — drei Dinge, die Sie wissen müssen:
 1. **`decode` validiert `iss` / `aud` NICHT.** Eine gültige Signatur beweist,
    dass der Token mit Ihrem Secret erzeugt wurde, nicht dass er *für Ihren
    Dienst* erzeugt wurde. Wenn Sie `iss`/`aud` bei der Ausstellung setzen,
-   **prüfen Sie sie selbst** an den decodierten Claims:
+   verifizieren Sie mit `decode_with` und einer `Validation`. Eine Abweichung
+   ist `JwtError::InvalidIssuer` / `InvalidAudience`:
 
    ```rust
-   let c = decode(&token, secret)?;
-   if c.get::<String>("aud").as_deref() != Some("web-client") {
-       return Err("wrong audience");
-   }
+   use rustango::auth::jwt::{decode_with, Validation};
+
+   let check = Validation::new()
+       .issuer("api.example.com")
+       .audience("web-client")             // wiederholen, um mehrere zu akzeptieren
+       .leeway(Duration::from_secs(30));   // Uhren-Skew bei exp / nbf
+   let c = decode_with(&token, secret, &check)?;
    ```
 
 2. **Das Secret muss ≥ 32 Bytes sein** — `encode` weigert sich, mit einem
@@ -168,9 +172,9 @@ Dies ist Code an der Auth-Grenze — drei Dinge, die Sie wissen müssen:
    Header oder Payload bricht die Signatur — verifiziert durch einen Vergleich
    in konstanter Zeit.
 
-Es gibt **keinen Spielraum für Uhren-Skew**: `exp`/`nbf` vergleichen mit der
-exakten aktuellen Sekunde. Wenn die Uhren von Aussteller und Verifizierer
-auseinanderdriften, ziehen Sie ein paar Sekunden über `decode_at` ab.
+`decode` erlaubt **keinen Spielraum für Uhren-Skew**: `exp`/`nbf` vergleichen mit
+der exakten aktuellen Sekunde. Wenn die Uhren von Aussteller und Verifizierer
+auseinanderdriften, setzen Sie `Validation::leeway`.
 
 ---
 

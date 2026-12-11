@@ -664,8 +664,9 @@ impl MediaAuthorizer for MediaPerms {
             );
             return MediaDecision::Forbidden;
         }
+        let perms = crate::auth::permissions::RequestPerms::of(&parts.extensions);
         for cn in codenames {
-            match crate::auth::permissions::has_perm(auth.id(), cn, &self.pool).await {
+            match perms.has(auth.id(), cn, &self.pool).await {
                 Ok(true) => {}
                 Ok(false) => return MediaDecision::Forbidden,
                 Err(e) => {

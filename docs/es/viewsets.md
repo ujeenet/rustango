@@ -809,6 +809,11 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .tenant_router("/api/posts");
 ```
 
+Cada acción acepta también una lista «uno de», `with_list_any(…)` … `with_destroy_any(…)`:
+el usuario necesita además uno de esos codenames, por ejemplo `posts.view` o
+`posts.change`. Una petición lee los codenames del usuario una sola vez, haga las
+comprobaciones que haga.
+
 En `tenant_router` el usuario debe pertenecer al tenant enrutado. En un
 `.router(prefix, pool)` con pool fijo solo cuenta un usuario que tu propia capa
 de auth de base única puso en la petición; el usuario de un tenant (`require_auth`,
