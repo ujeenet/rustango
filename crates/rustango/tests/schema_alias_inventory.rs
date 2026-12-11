@@ -183,7 +183,8 @@ fn engine_v2_boot_migrates_and_serves_beside_a_placed_model() {
             panic!("boot ended instead of serving: {r:?}");
         }
         let ok = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok_and(|mut c| {
-            let _ = c.write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let _ =
+                c.write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
             let mut buf = [0u8; 12];
             c.read_exact(&mut buf).is_ok() && buf.starts_with(b"HTTP/1.1 200")
         });
@@ -199,7 +200,9 @@ fn engine_v2_boot_migrates_and_serves_beside_a_placed_model() {
         .unwrap()
         .block_on(async {
             let url = format!("sqlite:{}", db.display());
-            let lite = rustango::sql::sqlx::SqlitePool::connect(&url).await.unwrap();
+            let lite = rustango::sql::sqlx::SqlitePool::connect(&url)
+                .await
+                .unwrap();
             rustango::sql::sqlx::query_as("SELECT name FROM sqlite_master WHERE name = 'sai_near'")
                 .fetch_all(&lite)
                 .await

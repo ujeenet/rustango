@@ -69,7 +69,9 @@ fn nested_and_slug_read_a_loaded_nullable_relation() {
         id: Auto::Set(7),
         name: "ada".into(),
     };
-    let s = NoteSerializer::from_model(&note(Some(ForeignKey::from_parent(ada).expect("saved parent"))));
+    let s = NoteSerializer::from_model(&note(Some(
+        ForeignKey::from_parent(ada).expect("saved parent"),
+    )));
     assert_eq!(s.author.unwrap().name, "ada");
     assert_eq!(s.author_name.as_deref(), Some("ada"));
 }
@@ -94,7 +96,10 @@ fn strict_nested_renders_a_null_row_in_a_list_as_null() {
         id: Auto::Set(7),
         name: "ada".into(),
     };
-    let rows = [note(Some(ForeignKey::from_parent(ada).expect("saved parent"))), note(None)];
+    let rows = [
+        note(Some(ForeignKey::from_parent(ada).expect("saved parent"))),
+        note(None),
+    ];
     let v = StrictNoteSerializer::many_to_value(&rows);
     assert_eq!(v[0]["author"]["name"], "ada");
     assert_eq!(v[1]["author"], serde_json::Value::Null);

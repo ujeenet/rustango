@@ -162,7 +162,11 @@ pub struct StringPkChild {
     #[rustango(primary_key)]
     id: i64,
     #[rustango(max_length = 36)]
-    parent: rustango::sql::ForeignKey<StringPkParent, String, rustango::col!(StringPkParent::user_uuid)>,
+    parent: rustango::sql::ForeignKey<
+        StringPkParent,
+        String,
+        rustango::col!(StringPkParent::user_uuid),
+    >,
     body: String,
 }
 
@@ -254,7 +258,11 @@ pub struct NullableStrChild {
     /// + non-i64 PK.
     #[rustango(max_length = 36)]
     parent: Option<
-        rustango::sql::ForeignKey<NullableStrParent, String, rustango::col!(NullableStrParent::user_uuid)>,
+        rustango::sql::ForeignKey<
+            NullableStrParent,
+            String,
+            rustango::col!(NullableStrParent::user_uuid),
+        >,
     >,
     label: String,
 }

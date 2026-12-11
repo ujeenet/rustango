@@ -17,10 +17,7 @@ const CLOSED: &[(&str, &str)] = &[
         "src/sql/auto.rs:Auto",
         "two-state value wrapper users and the derive match on",
     ),
-    (
-        "src/core/column.rs:Pk",
-        "uninhabited marker type",
-    ),
+    ("src/core/column.rs:Pk", "uninhabited marker type"),
     (
         "src/orm/casts/encrypted.rs:EncryptedString",
         "uninhabited marker type",
