@@ -29,6 +29,7 @@ pub(crate) mod handwritten;
 pub(crate) mod inspectdb;
 #[doc(hidden)]
 pub mod invert;
+mod lock_wait;
 #[doc(hidden)]
 pub mod make;
 pub(crate) mod places;
@@ -168,4 +169,6 @@ pub use runner::{
 };
 #[doc(hidden)]
 pub use runner::{registered_models, sqlmigrate_one};
+pub use lock_wait::{with_table_lock_timeout, TableLockTimeout};
+pub(crate) use lock_wait::Scope as LockWaitScope;
 pub use snapshot::{FieldSnapshot, IndexSnapshot, RelationSnapshot, SchemaSnapshot, TableSnapshot};

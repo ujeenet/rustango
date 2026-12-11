@@ -189,6 +189,14 @@ sur une seule base). Un passage par tenant envoie le signal une fois par
 tenant avec le pool de ce tenant, sur chaque backend, donc un receiver
 `post_migrate` peut initialiser les données de chaque tenant.
 
+## Délai de verrou
+
+Chaque instruction d'une migration attend au plus `[migrate] table_lock_timeout_secs` (5 s) un verrou tenu par une autre session, par exemple une transaction ouverte qui a lu la table. La migration échoue alors avec `MigrateError::TableLocked`, qui nomme la table ; une migration atomique est annulée. Relancez-la quand cette session se termine, ou augmentez le délai : `manage migrate --table-lock-timeout 30`, ou dans le code `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30), migrate(&pool, dir))`. PostgreSQL utilise `lock_timeout`, MySQL `lock_wait_timeout` et `innodb_lock_wait_timeout` ; SQLite attend le busy timeout de son pool.
+
+## Noms d'index, de CHECK et d'EXCLUDE
+
+Deux modèles ne peuvent pas déclarer un même nom d'index, de CHECK ou d'EXCLUDE avec des définitions différentes : `makemigrations` et `check` le refusent avec `MigrateError::NameClash`, en nommant les deux modèles. Donnez un autre `name` à l'un d'eux.
+
 ## Une nouvelle clé unique sur des lignes en double
 
 Avant qu'une migration n'ajoute un index unique ou une colonne unique à une table existante, `migrate` vérifie qu'aucune paire de lignes ne partage la clé (les lignes ayant un NULL dedans sont ignorées). Si c'est le cas, il s'arrête avant tout DDL et affiche un `SELECT … GROUP BY … HAVING COUNT(*) > 1` qui les liste. La vérification parcourt la table une fois par nouvelle clé : sur une grande table, elle coûte donc un parcours complet. Elle est sautée après une étape de données dans la même migration, qui peut être celle qui supprime les doublons, et pour les tables ou colonnes que la migration crée ou renomme elle-même.

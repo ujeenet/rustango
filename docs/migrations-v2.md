@@ -61,6 +61,7 @@ An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that se
 | `--database <alias>` | `apply`, `down`, `status` | Work on that configured database's `database` chain. |
 | `--registry`, `--tenant <slug>`, `--all-tenants` | `down` (tenancy) | What to roll back; one is required. Tenants roll back before the registry. |
 | `--abandon-fleet-run` | `apply`, `down` (tenancy) | Replace an unfinished fleet run instead of refusing. |
+| `--table-lock-timeout <secs>` | any verb that migrates | How long a statement waits for a lock; beats `[migrate] table_lock_timeout_secs` (5 s). |
 
 A flag a verb does not know is refused; nothing runs.
 
@@ -70,6 +71,14 @@ holder's heartbeat is fresh (refreshed every 30 s) and exits non-zero only when 
 `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` applies to engine v1 only. On SQLite
 a long unit holds the one write lock, so the holder also beats in a file next to the database (`<db file>-rgo-beat`,
 removed when the run ends); the waiter reads that one.
+
+### Lock timeout
+
+Every unit waits at most `[migrate] table_lock_timeout_secs` (5 s) for a lock another session holds, such as an open
+transaction that read the table; `--table-lock-timeout <secs>` overrides it for one run. Then the run stops with
+`MigrateError::TableLocked`, naming the table, and the next run resumes. PostgreSQL uses `lock_timeout`, MySQL
+`lock_wait_timeout` and `innodb_lock_wait_timeout`; SQLite waits its pool's busy timeout. Two models declaring one
+index, CHECK or EXCLUDE name with different definitions are refused by `make` and `check` (`MigrateError::NameClash`).
 
 ### Rolling deploys
 

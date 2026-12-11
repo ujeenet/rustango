@@ -351,6 +351,11 @@ whole file back. Set `"atomic": false` in the JSON to opt out — you need
 that for statements like `CREATE INDEX CONCURRENTLY` that can't run in a
 transaction.
 
+A statement waits at most `[migrate] table_lock_timeout_secs` (5 s) for a lock
+another session holds, then the migration fails with `MigrateError::TableLocked`.
+`--table-lock-timeout <secs>` overrides it for one run of any verb that migrates,
+`runserver` included. See [Lock timeout](migrations.md#lock-timeout).
+
 In **tenancy mode** (`Cli::tenancy()`), `migrate` is scope-aware: it
 first applies registry migrations to the shared registry database, then
 applies tenant migrations across every active tenant. For finer control,

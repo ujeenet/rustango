@@ -189,6 +189,14 @@ enthält den `pool` des Laufs und seinen `tenant`-Slug
 Tenant-Lauf sendet einmal pro Tenant mit dem Pool dieses Tenants, auf jedem
 Backend, sodass ein `post_migrate`-Receiver jeden Tenant befüllen kann.
 
+## Lock-Timeout
+
+Jede Anweisung einer Migration wartet höchstens `[migrate] table_lock_timeout_secs` (5 s) auf eine Sperre, die eine andere Sitzung hält, etwa eine offene Transaktion, die die Tabelle gelesen hat. Dann schlägt die Migration mit `MigrateError::TableLocked` fehl und nennt die Tabelle; eine atomare Migration wird zurückgerollt. Wiederhole sie, wenn die Sitzung endet, oder erhöhe das Limit: `manage migrate --table-lock-timeout 30`, oder im Code `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30), migrate(&pool, dir))`. PostgreSQL nutzt `lock_timeout`, MySQL `lock_wait_timeout` und `innodb_lock_wait_timeout`; SQLite wartet den Busy-Timeout seines Pools.
+
+## Namen von Indizes, CHECK und EXCLUDE
+
+Zwei Modelle dürfen einen Index-, CHECK- oder EXCLUDE-Namen nicht mit verschiedenen Definitionen deklarieren: `makemigrations` und `check` lehnen das mit `MigrateError::NameClash` ab und nennen beide Modelle. Gib einem davon einen anderen `name`.
+
 ## Ein neuer Unique-Schlüssel über doppelte Zeilen
 
 Bevor eine Migration einer bestehenden Tabelle einen Unique-Index oder eine Unique-Spalte hinzufügt, prüft `migrate`, dass sich keine zwei Zeilen den Schlüssel teilen (Zeilen mit einem NULL darin werden ignoriert). Tun es welche, stoppt es vor jeder DDL und gibt ein `SELECT … GROUP BY … HAVING COUNT(*) > 1` aus, das sie auflistet. Die Prüfung liest die Tabelle einmal pro neuem Schlüssel, kostet auf einer großen Tabelle also einen vollständigen Scan. Sie wird nach einem Datenschritt in derselben Migration übersprungen, denn der könnte die Duplikate gerade entfernen, und für Tabellen oder Spalten, die die Migration selbst anlegt oder umbenennt.

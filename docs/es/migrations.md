@@ -196,6 +196,14 @@ contexto lleva el `pool` de la ejecución y su slug `tenant`
 tenant envía la señal una vez por tenant con el pool de ese tenant, en todos los
 backends, así que un receptor `post_migrate` puede sembrar datos en cada tenant.
 
+## Tiempo de espera de bloqueo
+
+Cada sentencia de una migración espera como máximo `[migrate] table_lock_timeout_secs` (5 s) un bloqueo que tiene otra sesión, por ejemplo una transacción abierta que leyó la tabla. Después la migración falla con `MigrateError::TableLocked`, que nombra la tabla; una migración atómica se revierte. Repítela cuando esa sesión termine, o sube el límite: `manage migrate --table-lock-timeout 30`, o en código `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30), migrate(&pool, dir))`. PostgreSQL usa `lock_timeout`, MySQL `lock_wait_timeout` e `innodb_lock_wait_timeout`; SQLite espera el busy timeout de su pool.
+
+## Nombres de índices, CHECK y EXCLUDE
+
+Dos modelos no pueden declarar un mismo nombre de índice, CHECK o EXCLUDE con definiciones distintas: `makemigrations` y `check` lo rechazan con `MigrateError::NameClash`, nombrando ambos modelos. Da otro `name` a uno de ellos.
+
 ## Una clave única nueva sobre filas duplicadas
 
 Antes de que una migración añada un índice único o una columna única a una tabla existente, `migrate` comprueba que no haya dos filas que compartan la clave (las filas con un NULL en ella se ignoran). Si las hay, se detiene antes de cualquier DDL e imprime un `SELECT … GROUP BY … HAVING COUNT(*) > 1` que las lista. La comprobación recorre la tabla una vez por clave nueva, así que en una tabla grande cuesta un escaneo completo. Se omite tras un paso de datos en la misma migración, que puede ser el que elimina los duplicados, y para tablas o columnas que la propia migración crea o renombra.

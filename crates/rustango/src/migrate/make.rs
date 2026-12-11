@@ -982,6 +982,7 @@ pub(crate) fn models_ahead_of(prior: &[Migration], scoped: bool) -> Result<bool,
 pub(crate) fn check_models() -> Result<(), MigrateError> {
     crate::sql::schema_alias::check_table_schemas()?;
     super::snapshot::check_registry_junctions()?;
+    super::snapshot::check_registry_object_names()?;
     super::snapshot::check_relation_targets()
 }
 

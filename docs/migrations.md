@@ -189,6 +189,14 @@ the run's `pool` and its `tenant` slug (`None` for the registry or a
 single-database run). A tenant run sends once per tenant with that tenant's
 pool, on every backend, so a `post_migrate` receiver can seed each tenant.
 
+## Lock timeout
+
+Every statement a migration runs waits at most `[migrate] table_lock_timeout_secs` (5 s) for a lock another session holds, such as an open transaction that read the table. Then the migration fails with `MigrateError::TableLocked`, naming the table; an atomic migration rolls back (MySQL: see partial applies). Retry once that session ends, or raise the timeout: `manage migrate --table-lock-timeout 30`, or `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30), migrate(&pool, dir))` in code. PostgreSQL uses `lock_timeout`, MySQL `lock_wait_timeout` and `innodb_lock_wait_timeout`; SQLite waits its pool's busy timeout.
+
+## Index, CHECK and EXCLUDE names
+
+Two models may not declare one index, CHECK or EXCLUDE name with different definitions: `makemigrations` and `check` refuse it with `MigrateError::NameClash`, naming both models. Give one of them another `name`.
+
 ## A new unique key over duplicate rows
 
 Before a migration adds a unique index or a unique column to an existing table, `migrate` checks that no two rows share the key (rows with a NULL in it are ignored). If some do, it stops before any DDL and prints a `SELECT … GROUP BY … HAVING COUNT(*) > 1` that lists them. The check scans the table once per new key, so on a large table it costs one full scan. It is skipped after a data step in the same migration, which may be the one removing the duplicates, and for tables or columns the migration itself creates or renames.

@@ -67,30 +67,20 @@ fn derived_index_names_fit_and_differ() {
     assert_eq!(unique.len(), names.len(), "{names:?}");
 }
 
-/// The snapshot keys CHECKs by name, so one of the two tables loses its:
-/// makemigrations says so, and still runs.
-#[cfg(feature = "runtime")]
+/// The snapshot keys CHECKs by name, so it could keep only one of the two
+/// tables' CHECKs: makemigrations refuses, naming both models.
 #[test]
-fn check_name_on_two_tables_warns() {
-    let buf = rustango::testkit::CaptureWriter::default();
-    let sink = buf.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || sink.clone())
-        .with_max_level(tracing::Level::WARN)
-        .finish();
+fn check_name_on_two_tables_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
-    tracing::subscriber::with_default(subscriber, || {
-        rustango::migrate::make_migrations(dir.path(), None).expect("makemigrations still runs")
-    });
-    let logs = buf.contents();
-    assert!(
-        logs.contains("mr_ck_positive")
-            && logs.contains("mr_ck_a")
-            && logs.contains("mr_ck_b")
-            && logs.contains("MySQL"),
-        "{logs}"
-    );
+    let e = rustango::migrate::make_migrations(dir.path(), None).expect_err("refused");
+    match &e {
+        rustango::migrate::MigrateError::NameClash { kind, name, .. } => {
+            assert_eq!((*kind, name.as_str()), ("CHECK", "mr_ck_positive"));
+        }
+        other => panic!("expected NameClash, got {other:?}"),
+    }
+    let msg = e.to_string();
+    assert!(msg.contains("CkA (mr_ck_a)") && msg.contains("CkB (mr_ck_b)"), "{msg}");
 }
 
 /// The model's indexes create on every backend.
@@ -1308,6 +1298,60 @@ fn id() -> Value {
 fn col(name: &str, nullable: bool) -> Value {
     json!({"name": name, "column": name, "ty": "i64", "nullable": nullable,
            "primary_key": false})
+}
+
+/// A column added behind another session's open transaction on the table
+/// gives up after the table lock timeout, naming the table, and applies once
+/// the lock is free. SQLite waits its busy timeout instead.
+async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
+    use rustango::migrate::{with_table_lock_timeout, MigrateError, TableLockTimeout};
+    if pool.dialect().name() == "sqlite" {
+        return;
+    }
+    let t = "mr_lt_item";
+    let ledger = "mr_lt_ledger";
+    let dir = fresh(pool, &[t], ledger).await;
+    let step = |fields: Vec<Value>| {
+        make_migrations_from(dir.path(), &snap(vec![table(t, fields)]), None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    step(vec![id()]);
+    migrate_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    step(vec![id(), col("n", true)]);
+    let mut holder = pool.acquire().await.expect("holder");
+    let mut htx = holder.begin().await.expect("begin");
+    let qt = pool.dialect().quote_ident(t);
+    let _: Vec<(i64,)> =
+        rustango::sql::raw_query_tx(&format!("SELECT COUNT(*) FROM {qt}"), Vec::new(), &mut htx)
+            .await
+            .expect("read under the holder");
+    let blocked = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        with_table_lock_timeout(
+            TableLockTimeout::from_secs(1),
+            migrate_with_ledger(pool, dir.path(), ledger),
+        ),
+    )
+    .await;
+    htx.rollback().await.expect("release");
+    drop(holder);
+    let e = blocked
+        .expect("the lock timeout ends the wait")
+        .expect_err("blocked");
+    match &e {
+        MigrateError::TableLocked { table, .. } => assert_eq!(table.as_deref(), Some(t)),
+        other => panic!("expected TableLocked on {}, got {other:?}", pool.dialect().name()),
+    }
+    assert!(e.to_string().contains("table_lock_timeout_secs"), "{e}");
+    migrate_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("applies once the lock is free");
+    for t in [t, ledger] {
+        drop_table(pool, t).await;
+    }
 }
 
 /// Retyping, resizing, filling NULLs and commenting columns in one migration
@@ -2746,6 +2790,7 @@ async fn silent_server_fails_the_lock_in_time() {
 tri_dialect_test!(
     setup: no_setup,
     scenarios: [
+        a_blocked_alter_gives_up_after_the_lock_timeout,
         long_index_names_apply,
         referenced_key_widens,
         composite_referenced_key_widens,

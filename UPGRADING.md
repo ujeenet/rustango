@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- **Migrations give up on a held lock after 5 s.** Every migration statement, in both engines, now fails with `MigrateError::TableLocked` when another session holds its table longer than `[migrate] table_lock_timeout_secs` (5 s). Retry when the lock is gone, or raise the setting or pass `--table-lock-timeout <secs>`; embedded runs use `with_table_lock_timeout`.
+- **One index, CHECK or EXCLUDE name, one definition.** `makemigrations`, `dbmigrate make` and `check` refuse two models declaring the same name differently with `MigrateError::NameClash`; before, one was kept and the other never migrated. A CHECK name on two tables is refused too. Rename one of them. `MigrateError` has two new variants (`TableLocked`, `NameClash`).
 - **`assign_role_tx` and `remove_role_tx` return `TenancyError`.** They returned `ExecError`; now they match every other permission function. A caller that matched `ExecError` reads it from `TenancyError::Exec`.
 - **`AzureConfig` has two new fields**, `identity` and `token_url` (Entra ID). It is `#[non_exhaustive]`, so `AzureConfig::new` keeps working; set them with `AzureConfig::entra(..)` and `.token_url(..)`.
 - **`RouterAuthExt` has a new method, `resolve_subject`.** Only a type of your own that implements the trait needs to add it.
