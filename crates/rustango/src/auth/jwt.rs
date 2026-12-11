@@ -10,7 +10,8 @@
 //!
 //! ## Algorithm
 //!
-//! [`encode`] / [`decode`] are HS256: both sides share one secret.
+//! [`encode`](crate::auth::jwt::encode) / [`decode`](crate::auth::jwt::decode) are HS256:
+//! both sides share one secret.
 //! With `jwt-asym`, `encode_with_key` / `decode_with_key` sign with a
 //! private key and verify with a public one (RS256, ES256), and with
 //! `jwt-jwks`, `Jwks` verifies against an identity provider's key set.

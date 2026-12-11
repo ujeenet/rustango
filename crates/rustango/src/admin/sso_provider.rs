@@ -3,6 +3,6 @@
 //! so end-user SSO can build without the auto-admin.
 //!
 //! This keeps the older `crate::admin::sso_provider::…` paths working
-//! for callers such as [`crate::tenancy::sso`].
+//! for callers such as `crate::tenancy::sso`.
 
 pub use crate::auth::sso::provider::*;

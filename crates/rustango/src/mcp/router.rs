@@ -115,7 +115,7 @@ pub fn tenant_router() -> Router {
 /// `POST {prefix}/token`, which trades a `{name, secret}` pair for a
 /// scoped JWT, and puts the JSON-RPC endpoint behind a token pinned
 /// to one tenant. Tokens are signed with `RUSTANGO_SESSION_SECRET`;
-/// see [`default_jwt`].
+/// see `default_jwt`.
 #[must_use]
 pub fn secure_tenant_router() -> Router {
     tenant_router_authed(default_jwt())

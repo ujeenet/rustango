@@ -22,7 +22,7 @@
 //! 4. A one-shot `rustango-admin` router runs on that pool and its
 //!    response is returned as-is.
 //!
-//! Resolution is cached (see [`super::resolver_cache`]), so the
+//! Resolution is cached (see `super::resolver_cache`), so the
 //! registry lookup is not per request.
 //!
 //! ## Per-tenant auth

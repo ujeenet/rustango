@@ -2,7 +2,7 @@
 //! `sso` feature.
 //!
 //! This module is the **shared core** used by every SSO surface: the
-//! bare admin, the tenant admin console ([`crate::tenancy::sso`]), and
+//! bare admin, the tenant admin console (`crate::tenancy::sso`), and
 //! the member / end-user flow ([`crate::tenancy::member_auth`]). It has
 //! no dependency on the auto-admin, so member SSO can build without
 //! pulling in `crate::admin`. Providers are DB rows managed from the

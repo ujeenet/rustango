@@ -34,7 +34,7 @@
 //!     .fetch(&pool).await?;
 //!
 //! // Template rendering — emit the 1, 2, …, 12, 13, 14, …, 49, 50 pager:
-//! for mark in paginator.get_elided_page_range(page.number, 3, 2) { … }
+//! for mark in paginator.get_elided_page_range(page.number, 3, 2) { /* … */ }
 //! ```
 //!
 //! When total pages are `<= (on_each_side + on_ends) * 2`,

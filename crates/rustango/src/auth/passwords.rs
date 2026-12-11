@@ -2,7 +2,7 @@
 //!
 //! argon2id hashing plus a small strength heuristic, with no tenancy
 //! types involved. For the tenancy-integrated helpers see
-//! [`crate::tenancy::password`].
+//! `crate::tenancy::password`.
 //!
 //! ## Quick start
 //!

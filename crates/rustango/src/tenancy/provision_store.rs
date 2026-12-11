@@ -334,7 +334,7 @@ pub async fn open_run(
 /// a run's `error` (#2212).
 ///
 /// Built only from fixed text, an operator-facing [`TenancyError`], or a
-/// cause [`RunLog`] logged and withheld, so driver text cannot be stored.
+/// cause `RunLog` logged and withheld, so driver text cannot be stored.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunText(String);
 

@@ -1116,7 +1116,7 @@ impl<M: Model, const N: usize> IntoWindowOrder for [TypedOrder<M>; N] {
 /// ```
 ///
 /// It converts into a plain `Expr` (`.into()`), for the builders in
-/// [`funcs`](crate::core::funcs) and [`case`](crate::core::case); the
+/// [`funcs`](crate::core::funcs) and [`case`](mod@crate::core::case); the
 /// model check stops there.
 #[must_use]
 pub struct ModelExpr<M: Model> {

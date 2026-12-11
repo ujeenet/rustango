@@ -54,7 +54,7 @@ impl Default for ServerConfig {
 
 impl ServerConfig {
     /// Read overrides from env: `RUSTANGO_BIND` and the apex from
-    /// [`apex_domain`]. Anything unset uses the default.
+    /// `apex_domain`. Anything unset uses the default.
     #[must_use]
     pub fn from_env() -> Self {
         let mut cfg = Self::default();

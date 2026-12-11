@@ -45,7 +45,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-/// Typed PostgreSQL array column — see the [module docs](self).
+/// Typed PostgreSQL array column — see the module docs.
 ///
 /// Transparent newtype over `Vec<T>`: `Deref`s to the inner vector,
 /// converts from/into `Vec<T>`, and (de)serializes as a plain JSON

@@ -509,7 +509,7 @@ impl RateLimitLayer {
             .as_ref()
     }
 
-    /// Override the distinct-bucket ceiling (default [`MAX_BUCKETS`]).
+    /// Override the distinct-bucket ceiling (default `MAX_BUCKETS`).
     ///
     /// Raise it if you really serve more than 100k distinct clients
     /// inside one `refill_period` and have the memory. Lower it on a

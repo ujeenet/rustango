@@ -3,7 +3,7 @@
 //! auto-provisioning.
 //!
 //! This is the member-facing analogue of the admin/tenant-console SSO
-//! ([`crate::tenancy::sso`], [`crate::admin::sso`]). It reuses the exact
+//! (`crate::tenancy::sso`, [`crate::admin::sso`]). It reuses the exact
 //! same admin-INDEPENDENT [`crate::auth::sso`] OAuth2 core and the DB-backed
 //! [`SsoProvider`] rows that already live in each tenant's storage — the
 //! difference is the *session it mints*. Because the core lives in the
@@ -230,7 +230,7 @@ pub fn decode(
 
 /// `"; Secure"` on the prod tier (HTTPS), empty in dev so local-HTTP SSO
 /// works — the framework's session-cookie posture (audit H2), same as
-/// the tenant login cookie ([`crate::tenancy::sso`]).
+/// the tenant login cookie (`crate::tenancy::sso`).
 fn secure_suffix() -> &'static str {
     if secure_cookies() {
         "; Secure"

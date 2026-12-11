@@ -253,7 +253,7 @@ impl Pool {
     }
 
     /// [`Self::connect`] with its own acquire timeout. That already
-    /// has a bounded default, see [`ACQUIRE_TIMEOUT_ENV`], so use
+    /// has a bounded default, see `ACQUIRE_TIMEOUT_ENV`, so use
     /// this only when one pool must differ from the rest.
     ///
     /// # Errors
@@ -703,7 +703,7 @@ impl Pool {
     }
 
     /// Connect to SQLite. This also applies the framework's pragmas
-    /// through [`sqlite_connect_options`]: WAL for a file-backed
+    /// through `sqlite_connect_options`: WAL for a file-backed
     /// database, and `?mode=rwc` so a missing file is created.
     ///
     /// # Errors
@@ -846,7 +846,7 @@ pub struct PoolTuning {
     pub min_connections: Option<u32>,
     /// How long a caller waits for a connection, whether dialling a
     /// new one or queueing for a free one. See
-    /// [`ACQUIRE_TIMEOUT_DEFAULT_SECS`].
+    /// `ACQUIRE_TIMEOUT_DEFAULT_SECS`.
     pub acquire_timeout: Option<Duration>,
     /// Close a connection idle this long. This guards against the
     /// other end dropping it first, which shows up as a broken

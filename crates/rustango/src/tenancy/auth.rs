@@ -109,7 +109,7 @@ pub struct Operator {
 
 impl Operator {
     /// An unsaved active operator; `password_hash` is a PHC string from
-    /// [`super::password::hash`].
+    /// `super::password::hash`.
     #[must_use]
     pub fn new(username: impl Into<String>, password_hash: impl Into<String>) -> Self {
         Self {

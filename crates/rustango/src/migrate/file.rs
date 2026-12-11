@@ -226,7 +226,7 @@ pub(crate) fn private_tempdir(prefix: &str) -> std::io::Result<tempfile::TempDir
 ///
 /// A missing `dir` gives an empty list, which is what a fresh project
 /// needs. Each file is validated by [`load`], and the `prev` chain by
-/// [`validate_chain`], so a migration naming a predecessor that is not
+/// `validate_chain`, so a migration naming a predecessor that is not
 /// there fails here with a clear error instead of deep inside
 /// `unapply` or `migrate_to`.
 ///

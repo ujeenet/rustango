@@ -31,11 +31,11 @@
 //!
 //! ## Module layout
 //!
-//! - [`urls`]: `router(pool)`, `Builder`, `Config`, `AppState`.
-//! - [`views`]: one async fn per route.
-//! - [`helpers`]: model lookup, FK joins, cell and form rendering, pager.
-//! - [`templates`]: the bundled Tera registry and the render entry point.
-//! - [`errors`]: `AdminError` and its `IntoResponse` impl.
+//! - `urls`: `router(pool)`, `Builder`, `Config`, `AppState`.
+//! - `views`: one async fn per route.
+//! - `helpers`: model lookup, FK joins, cell and form rendering, pager.
+//! - `templates`: the bundled Tera registry and the render entry point.
+//! - `errors`: `AdminError` and its `IntoResponse` impl.
 //! - `forms`, `render`, `auth`: value parsing, HTML rendering, HTTP
 //!   Basic auth middleware.
 

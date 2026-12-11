@@ -5,9 +5,10 @@
 //! `use rustango::prelude::*;`. Only the write core (`objects`, `insert`,
 //! `save`, `save_if`, `delete` and their `_on` / `_tx` forms) is inherent.
 //!
-//! - [`ModelShortcuts`]: every model.
-//! - [`PkShortcuts`]: models with a primary key.
-//! - [`SoftDeleteShortcuts`]: models with a `soft_delete` column.
+//! - [`ModelShortcuts`](crate::orm::shortcuts::ModelShortcuts): every model.
+//! - [`PkShortcuts`](crate::orm::shortcuts::PkShortcuts): models with a primary key.
+//! - [`SoftDeleteShortcuts`](crate::orm::shortcuts::SoftDeleteShortcuts): models with a
+//!   `soft_delete` column.
 //!
 //! A field or inherent method of the same name wins over a shortcut; the
 //! shortcut stays reachable fully qualified:
@@ -30,7 +31,7 @@
 //! # fn main() {}
 //! ```
 //!
-//! A model without a primary key has no [`PkShortcuts`]:
+//! A model without a primary key has no [`PkShortcuts`](crate::orm::shortcuts::PkShortcuts):
 //!
 //! ```compile_fail,E0599
 //! use rustango::prelude::*;

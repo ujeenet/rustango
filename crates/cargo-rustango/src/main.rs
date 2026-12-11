@@ -30,16 +30,18 @@
 //!
 //! Each template writes a self-contained Cargo project into `<cwd>/<name>/`:
 //!
-//!   <name>/
-//!     Cargo.toml
-//!     .env.example
-//!     docker-compose.yml
-//!     migrations/
-//!     src/
-//!       main.rs        ← Cli::new()[.tenancy()].api(...).run() — single binary
-//!       models.rs
-//!       views.rs
-//!       urls.rs
+//! ```text
+//! <name>/
+//!   Cargo.toml
+//!   .env.example
+//!   docker-compose.yml
+//!   migrations/
+//!   src/
+//!     main.rs        ← Cli::new()[.tenancy()].api(...).run() — single binary
+//!     models.rs
+//!     views.rs
+//!     urls.rs
+//! ```
 //!
 //! Once written, `new` prints `templates::next_steps`: cargo on the host,
 //! compose for the database only.

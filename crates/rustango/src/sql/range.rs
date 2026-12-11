@@ -62,7 +62,7 @@
 
 use std::ops::Bound;
 
-/// Typed PostgreSQL range column — see the [module docs](self).
+/// Typed PostgreSQL range column — see the module docs.
 ///
 /// A lower + upper [`Bound`]. Build via [`Self::closed_open`] /
 /// [`Self::new`] / `From<std::ops::Range<T>>` (`a..b` → `[a, b)`).

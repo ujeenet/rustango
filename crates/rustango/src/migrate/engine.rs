@@ -96,7 +96,7 @@ pub enum ProjectEngine {
 
 impl ProjectEngine {
     /// Classify the files in `folders`: the project's app folders. The
-    /// `system` folder does not decide the engine (see [`Self::of_project`]).
+    /// `system` folder does not decide the engine (see `Self::of_project`).
     ///
     /// # Errors
     /// [`MigrateError::Io`] when a folder or file cannot be read.

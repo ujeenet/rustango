@@ -1283,7 +1283,7 @@ impl MediaManager {
     /// List media in `collection_id`. When `recursive`, descends into
     /// every nested collection.
     ///
-    /// **Returns at most [`DEFAULT_LIST_CAP`] rows** (100). Use
+    /// **Returns at most `DEFAULT_LIST_CAP` rows** (100). Use
     /// [`Self::list_in_collection_paged`] to choose the page.
     pub async fn list_in_collection(
         &self,
@@ -1700,7 +1700,7 @@ impl MediaManager {
     }
 
     /// Top tags by usage count, descending. Limit clamped to
-    /// `1..=`[`MAX_LIST_LIMIT`].
+    /// `1..=MAX_LIST_LIMIT`.
     ///
     /// The count aggregates every link before the limit applies, so the
     /// cost grows with the link table, not the page.

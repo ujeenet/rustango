@@ -136,7 +136,7 @@ async fn fetch_values_dict_on<'c, E: SqlExecutor<'c>>(
     .await
 }
 
-/// [`fetch_values_dict`] for an [`AggregateQuery`]: each row comes
+/// `fetch_values_dict` for an [`AggregateQuery`]: each row comes
 /// back keyed by output-column alias. Backs
 /// [`crate::query::AggregateBuilder::fetch`].
 ///

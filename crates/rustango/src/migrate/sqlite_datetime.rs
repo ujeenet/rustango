@@ -20,7 +20,7 @@
 //!
 //! - other dialects return at once;
 //! - it rewrites a value only when `strftime` can parse it *and* it
-//!   does not already match [`crate::sql::SQLITE_CANONICAL_GLOB`], so a
+//!   does not already match `crate::sql::SQLITE_CANONICAL_GLOB`, so a
 //!   second run changes nothing;
 //! - it visits only datetime columns the model registry declares.
 //!
@@ -75,7 +75,7 @@ impl Normalised {
 }
 
 /// Rewrite every legacy-format `SQLite` datetime value onto
-/// [`SQLITE_DATETIME_FORMAT`].
+/// `SQLITE_DATETIME_FORMAT`.
 ///
 /// Does nothing on Postgres and `MySQL`, which have real datetime
 /// types.

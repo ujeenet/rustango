@@ -41,7 +41,7 @@
 pub const SRID_WGS84: u32 = 4326;
 
 /// A 2-D point in a PostGIS `geometry(Point, SRID)` column — see the
-/// [module docs](self). Carries its SRID so it round-trips losslessly
+/// module docs. Carries its SRID so it round-trips losslessly
 /// through the EWKB wire format.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {

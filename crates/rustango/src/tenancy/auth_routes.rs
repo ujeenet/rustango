@@ -3,7 +3,7 @@
 //! The framework already ships every primitive needed to issue and
 //! verify JWTs against the per-tenant `rustango_users` table —
 //! [`crate::tenancy::jwt_lifecycle::JwtLifecycle`] for the token
-//! lifecycle, [`crate::tenancy::password::verify`] for the Argon2id
+//! lifecycle, `crate::tenancy::password::verify` for the Argon2id
 //! check, [`crate::auth::User`] for the user row. But every
 //! tenancy project re-implements the same `POST /api/auth/login`
 //! handler, ~50 lines of boilerplate. This module is that handler,

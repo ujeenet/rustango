@@ -218,7 +218,8 @@ impl ContentType {
 
     /// Every registered ContentType ordered by `(app_label,
     /// model_name)`. Tri-dialect. The order-aware companion of the
-    /// macro-emitted [`Self::all`] (which returns unordered rows).
+    /// macro-emitted [`ModelShortcuts::all`](crate::orm::shortcuts::ModelShortcuts::all)
+    /// (which returns unordered rows).
     ///
     /// Renamed from `all` to `all_ordered` 2026-06-07 because the
     /// macro now emits `Model::all` on every model (Eloquent bare-
@@ -836,7 +837,7 @@ pub async fn fetch_reverse_generic(
 ///
 /// # Errors
 /// - `Parent`'s ContentType not seeded (run
-///   [`ensure_seeded`](crate::orm::contenttypes::ensure_seeded) first).
+///   [`ensure_seeded`] first).
 /// - Driver / SELECT failures from [`fetch_reverse_generic`].
 pub async fn reverse_generic_for<Parent: crate::core::Model>(
     pool: &crate::sql::Pool,

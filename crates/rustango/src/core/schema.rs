@@ -1011,7 +1011,7 @@ pub struct ModelSchema {
     pub is_view: bool,
     /// `verbose_name`: a readable singular label for
     /// the model, from `#[rustango(verbose_name = "blog post")]`. Used
-    /// in admin headers, breadcrumbs and "Add <X>" buttons. When
+    /// in admin headers, breadcrumbs and "Add `<X>`" buttons. When
     /// `None`, fall back to [`Self::name`].
     pub verbose_name: Option<&'static str>,
     /// `verbose_name_plural`: the plural of

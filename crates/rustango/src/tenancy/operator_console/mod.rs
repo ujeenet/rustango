@@ -49,7 +49,7 @@
 //! not fit one HTTP form. The edit routes cover the knobs an operator
 //! changes live: display name, host pattern, port, path prefix, active
 //! flag, and `database_url` for database-mode tenants. Only
-//! `database_url` rebuilds a pool — see [`org_edit_submit`].
+//! `database_url` rebuilds a pool — see `org_edit_submit`.
 //!
 //! ## Wiring
 //!

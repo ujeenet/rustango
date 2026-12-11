@@ -12,7 +12,7 @@
 //! adds the [`SsoLink`](crate::auth::sso::SsoLink) row. The refusal log names the subject.
 //!
 //! The re-export below keeps the older `crate::admin::sso::…` paths
-//! working for callers such as [`crate::tenancy::sso`].
+//! working for callers such as `crate::tenancy::sso`.
 
 pub use crate::auth::sso::*;
 

@@ -358,7 +358,7 @@ const CACHE_MAX: usize = 1024;
 /// Call after any write to `rustango_orgs`, so the pod that made the
 /// change sees it immediately rather than waiting out the TTL. Other
 /// pods converge via the registry fingerprint — see
-/// [`sync_org_generation`].
+/// `sync_org_generation`.
 ///
 /// Clearing the extra-host cache as well is not incidental. It holds whole
 /// `Org` rows now, and it previously re-ran the active-filtered lookup on every

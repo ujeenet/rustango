@@ -39,7 +39,7 @@
 //! redirect an attacker can use for phishing.
 //!
 //! ```ignore
-//! async fn login_post(Query(q): Query<HashMap<String, String>>, …) -> Response {
+//! async fn login_post(Query(q): Query<HashMap<String, String>> /* , … */) -> Response {
 //!     // … verify credentials …
 //!     let next = auth_decorators::extract_next(&q)
 //!         .and_then(|n| auth_decorators::safe_next(&n))

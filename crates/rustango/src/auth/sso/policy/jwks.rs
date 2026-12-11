@@ -1,6 +1,6 @@
 //! id_token verification: the signature against the issuer's JWKS (RS256 or
 //! ES256), then `aud`, `azp`, `exp`, `nbf` and `iss`. Keys, parsing and the
-//! key set cache are the shared ones in [`crate::auth::jwks`].
+//! key set cache are the shared ones in `crate::auth::jwks`.
 
 use serde_json::{Map, Value};
 

@@ -1816,7 +1816,7 @@ impl<T: Model> QuerySet<T> {
     ///
     /// Both column names are checked against the schema at
     /// `compile()` time, through
-    /// [`WhereExpr::ExprCompare`](crate::core::WhereExpr::ExprCompare).
+    /// [`WhereExpr::ExprCompare`].
     ///
     /// ```ignore
     /// // Eloquent: User::whereColumn('first_name', 'last_name');

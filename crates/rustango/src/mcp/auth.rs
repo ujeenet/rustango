@@ -7,10 +7,10 @@
 //! `typ` for access and refresh. These are plain functions, testable
 //! without HTTP.
 //!
-//! **HTTP handlers.** [`agent_token`] trades a `{name, secret}` pair
-//! for a scoped JWT, and [`post_authed`] is the JSON-RPC endpoint
+//! **HTTP handlers.** `agent_token` trades a `{name, secret}` pair
+//! for a scoped JWT, and `post_authed` is the JSON-RPC endpoint
 //! behind such a token. Both resolve the tenant with the
-//! [`TenantScope`](crate::tenancy::extractors::TenantScope) extractor (any mounted
+//! [`TenantScope`] extractor (any mounted
 //! backend) and work on that tenant's pool, so a token minted for
 //! one tenant is refused on another.
 
@@ -510,7 +510,7 @@ async fn post_authed_in(
 /// immediate. That is fresher than the snapshot a JWT carries.
 ///
 /// The Argon2 check is the expensive part, so a successful one is
-/// remembered for [`RAW_KEY_CACHE_TTL`] in a small bounded cache,
+/// remembered for `RAW_KEY_CACHE_TTL` in a small bounded cache,
 /// keyed by tenant and token hash. Only the hash check is skipped on
 /// a hit; liveness and grants are never cached.
 ///

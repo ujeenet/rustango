@@ -30,14 +30,14 @@
 //!
 //! ## Crate-internal layout
 //!
-//! - [`tenants`] — `create-tenant`, `drop-tenant`, `purge-tenant`,
+//! - `tenants` — `create-tenant`, `drop-tenant`, `purge-tenant`,
 //!   `list-tenants` plus the database-mode admin-DROP helper.
-//! - [`users`] — `create-operator`, `create-user`, plus the
+//! - `users` — `create-operator`, `create-user`, plus the
 //!   schema-scoped pool builder used to land tenant inserts.
-//! - [`migrations`] — `init-tenancy`, `migrate`, `migrate-registry`,
+//! - `migrations` — `init-tenancy`, `migrate`, `migrate-registry`,
 //!   `migrate-tenants` and the tenant migration report formatter.
-//! - [`server`] — `run-server`, refused with a pointer to `manage::Cli`.
-//! - [`args`] — shared positional / flag parsing helpers.
+//! - `server` — `run-server`, refused with a pointer to `manage::Cli`.
+//! - `args` — shared positional / flag parsing helpers.
 
 // Agent / skill verbs are MCP-only (see `super::agents`, gated the same way).
 #[cfg(feature = "mcp")]

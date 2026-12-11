@@ -214,8 +214,9 @@ tenant_conn_host!("sqlite", sqlx::Sqlite, Sqlite);
 /// One connection that owns temporary tables for its lifetime.
 ///
 /// ```no_run
+/// use rustango::prelude::*;
 /// use rustango::query::QuerySet;
-/// use rustango::sql::{FetcherPool as _, Pool, TempConn};
+/// use rustango::sql::{Pool, TempConn};
 ///
 /// #[derive(rustango::Model)]
 /// #[rustango(table = "product")]

@@ -32,14 +32,14 @@
 //! `tera.render` takes a finished `Context`, so there is no place to
 //! splice processors in behind your back. The framework's class-based
 //! views call
-//! [`apply_to_context`](crate::templates::context_processors::apply_to_context)
+//! [`apply_to_context`]
 //! for you; a hand-written handler
 //! calls it itself, or skips the merge.
 //!
 //! ## Key collisions
 //!
 //! The handler wins.
-//! [`apply_to_context`](crate::templates::context_processors::apply_to_context)
+//! [`apply_to_context`]
 //! only adds keys that are not
 //! there yet, so one page can override a sitewide default without
 //! unregistering the processor.

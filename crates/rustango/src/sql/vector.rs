@@ -44,7 +44,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-/// pgvector embedding column — see the [module docs](self). Transparent
+/// pgvector embedding column — see the module docs. Transparent
 /// newtype over `Vec<f32>`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Vector(pub Vec<f32>);

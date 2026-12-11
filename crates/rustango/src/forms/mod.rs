@@ -1141,7 +1141,7 @@ impl PreparedSave {
     /// parsed value before commit.
     ///
     /// Unknown field names are a no-op — callers that care can
-    /// inspect [`Self::columns`] / [`Self::has`] first.
+    /// inspect `Self::columns` / [`Self::has`] first.
     pub fn set(&mut self, field: &str, value: impl Into<SqlValue>) -> &mut Self {
         let Some(target_col) = self
             .schema
@@ -1855,7 +1855,7 @@ mod dynamic_form_tests {
 #[derive(Debug)]
 pub struct ModelFormFor<T: crate::core::Model> {
     /// Column names in the same declaration order as the model
-    /// schema (sans Auto<T> PK on create).
+    /// schema (sans `Auto<T>` PK on create).
     columns: Vec<&'static str>,
     /// Parsed `SqlValue`s, parallel to `columns`.
     values: Vec<crate::core::SqlValue>,

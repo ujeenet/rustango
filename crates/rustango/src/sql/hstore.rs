@@ -47,7 +47,7 @@
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
-/// Typed PostgreSQL `hstore` column — see the [module docs](self).
+/// Typed PostgreSQL `hstore` column — see the module docs.
 ///
 /// Transparent newtype over `BTreeMap<String, Option<String>>`:
 /// `Deref`s to the inner map and (de)serializes as a JSON object.
