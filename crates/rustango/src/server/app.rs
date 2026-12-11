@@ -202,12 +202,9 @@ impl AppBuilder {
     /// an error.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
         let app = self.into_app();
-        let listener = crate::server::shutdown::bind_announced(
-            addr,
-            None,
-            crate::server::shutdown::AddrFrom::Code,
-        )
-        .await?;
+        let listener =
+            crate::server::bind_announced(addr, None, crate::server::shutdown::AddrFrom::Code)
+                .await?;
         crate::server::shutdown::serve_until_drained(
             listener,
             app,

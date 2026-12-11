@@ -233,6 +233,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware", L3),
     ("middleware::cors", L3),
     ("middleware::rate_limit", L3),
+    ("middleware::rate_limit_cache", L3),
     ("middleware::request_id", L3),
     ("middleware::ip_filter", L3),
     ("middleware::host_validation", L3),
@@ -284,7 +285,6 @@ const LAYERS: &[(&str, Layer)] = &[
     ("middleware::debug_panel", L4),
     ("middleware::livereload", L4),
     ("middleware::idempotency", L4),
-    ("middleware::rate_limit_cache", L4),
     // testkit::
     ("testkit", L4),
     ("testkit::support", L4),
