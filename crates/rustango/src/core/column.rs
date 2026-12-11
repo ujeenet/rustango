@@ -1469,6 +1469,7 @@ mod fk_sealed {
 
 /// `On` for a foreign key to its target's primary key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(clippy::exhaustive_enums)] // Uninhabited type-level marker: no value to match.
 pub enum Pk {}
 
 impl<T: __PkKey, K> FkTarget<T, K> for Pk
