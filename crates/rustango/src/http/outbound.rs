@@ -392,7 +392,7 @@ pub(crate) async fn bounded_text(mut resp: reqwest::Response, max: usize) -> Str
 
 /// Read `resp`'s whole body, or fail once it passes `max` bytes, so a
 /// hostile server cannot make us buffer an unbounded answer.
-#[cfg(feature = "oauth2")]
+#[cfg(any(feature = "oauth2", feature = "jwt-jwks"))]
 pub(crate) async fn capped_body(
     mut resp: reqwest::Response,
     max: usize,
@@ -408,14 +408,14 @@ pub(crate) async fn capped_body(
 }
 
 /// Why [`capped_body`] failed.
-#[cfg(feature = "oauth2")]
+#[cfg(any(feature = "oauth2", feature = "jwt-jwks"))]
 #[derive(Debug)]
 pub(crate) enum BodyError {
     TooLarge { max: usize },
     Read(reqwest::Error),
 }
 
-#[cfg(feature = "oauth2")]
+#[cfg(any(feature = "oauth2", feature = "jwt-jwks"))]
 impl std::fmt::Display for BodyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -423,6 +423,19 @@ impl std::fmt::Display for BodyError {
             Self::Read(e) => write!(f, "read body: {e}"),
         }
     }
+}
+
+/// A response's `Cache-Control: max-age`, in seconds.
+#[cfg(any(feature = "sso", feature = "jwt-jwks"))]
+pub(crate) fn max_age(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.split(',')
+                .filter_map(|d| d.trim().strip_prefix("max-age="))
+                .find_map(|n| n.trim().parse::<u64>().ok())
+        })
 }
 
 async fn check_host(url: &reqwest::Url, allow: &Allowlist) -> Result<(), TargetError> {

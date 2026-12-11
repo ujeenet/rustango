@@ -10,12 +10,15 @@ them back, HS256 under the hood.
 
 > **Source:** `rustango::auth::jwt` (`Claims`, `encode`, `decode`, `decode_at`,
 > `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — behind the `jwt` feature (in `batteries`, not in the default set).
+> RS256 / ES256 (`PublicKey`, `PrivateKey`, `encode_with_key`, `decode_with_key`) are
+> behind `jwt-asym`, and `Jwks` behind `jwt-jwks`; neither is in `batteries`.
 > For a batteries-included access+refresh **API** with revocation, see
 > [JWT auth API](auth-jwt-api.md).
 >
 > **Runnable version:** snippets are copied from the tested
 > [`auth_demo`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/auth_demo/tests/auth_jwt.rs) —
-> `cargo test -p auth_demo --test auth_jwt`.
+> `cargo test -p auth_demo --test auth_jwt`. The key-pair snippets:
+> `cargo test -p rustango --features jwt-jwks --test auth_jwt_asym_doc`.
 
 > **New to a term here?** *JWT*, *claims*, *stateless*, *secret* — see the
 > [glossary](glossary.md).
@@ -28,7 +31,8 @@ them back, HS256 under the hood.
 ## Table of contents
 - [Quick start](#quick-start) · [When to use it](#when-to-use-standalone-jwt)
 - [Building claims](#building-claims) · [Verifying](#verifying-a-token)
-- [Security model](#security-model) — read this · [Inspecting without trust](#inspecting-without-verifying)
+- [Security model](#security-model) — read this · [Public keys and JWKS](#public-keys-and-jwks)
+- [Inspecting without trust](#inspecting-without-verifying)
 - [Notes & limits](#notes-and-limits)
 
 ---
@@ -158,8 +162,8 @@ This is auth-boundary code — three things you must know:
    key and returns `JwtError::Decode` (a short key is guessable, and a guessable HMAC key means forgeable
    tokens). HS256 is symmetric: anyone with the verify secret can also *mint*
    tokens, so it stays inside your trust boundary (single service / shared
-   backend). Cross-org token issuance wants asymmetric RS256/ES256, which this
-   module deliberately doesn't ship.
+   backend). Cross-org token issuance wants asymmetric RS256/ES256: see
+   [Public keys and JWKS](#public-keys-and-jwks).
 
 3. **`alg=none` and tampering are rejected.** `decode` pins HS256 (the classic
    "alg: none" forgery is refused), and any change to the header or payload
@@ -167,6 +171,55 @@ This is auth-boundary code — three things you must know:
 
 `decode` allows **no clock-skew leeway**: `exp`/`nbf` compare against the exact
 current second. If issuer and verifier clocks drift, set `Validation::leeway`.
+
+---
+
+## Public keys and JWKS
+
+With the `jwt-asym` feature, a private key signs and a public key verifies
+(RS256 or ES256). A service that only verifies holds the public key, so it
+cannot mint tokens. With `jwt-jwks`, `Jwks` verifies tokens from an identity
+provider against its key set URL.
+
+```rust
+use rustango::auth::jwt::{decode_with_key, encode_with_key, PrivateKey, PublicKey, Validation};
+
+// Issuer: a PKCS#8 `PRIVATE KEY` (or PKCS#1 `RSA PRIVATE KEY`) PEM.
+let signing = PrivateKey::from_pem(&private_pem)?.kid("2026-12");
+let token = encode_with_key(&claims, &signing)?;
+
+// Verifier: a `PUBLIC KEY` PEM. An RSA key verifies RS256, a P-256 key ES256.
+let key = PublicKey::from_pem(&public_pem)?;
+let check = Validation::new().issuer("auth.example.com").audience("api");
+let verified = decode_with_key(&token, &key, &check)?;
+```
+
+```rust
+use rustango::auth::jwt::{Algorithm, Jwks, Validation};
+
+// The key set is cached process-wide per URL.
+let jwks = Jwks::new("https://idp.example.com/.well-known/jwks.json")
+    .algorithms([Algorithm::Rs256]);   // optional: RS256 and ES256 by default
+let check = Validation::new()
+    .issuer("https://idp.example.com/")
+    .audience("my-api")
+    .leeway(Duration::from_secs(30));
+let claims = jwks.decode(&token, &check).await?;
+```
+
+- **Algorithm pinning.** A verifier accepts only its own algorithms: a public
+  key its one, `Jwks` the ones you list. Any other `alg` header, `none` and
+  HS256 included, is `JwtError::UnsupportedAlg`. A public key is never used
+  as an HMAC secret.
+- **Key rotation.** The set is cached for its `Cache-Control: max-age`
+  (5 minutes to 1 day, 1 hour without one). A token with an unknown `kid`
+  refetches the set at most once a minute; until then it fails with
+  `JwtError::UnknownKey`.
+- **Network.** The fetch refuses private and loopback hosts; list an internal
+  identity provider in `RUSTANGO_OUTBOUND_ALLOW`. A failed fetch is
+  `JwtError::Key`.
+- **Keys.** RSA keys need 2048 bits or more. Convert a SEC1
+  `EC PRIVATE KEY` first: `openssl pkcs8 -topk8 -nocrypt -in ec.pem`.
 
 ---
 
@@ -190,8 +243,9 @@ guarantee.
 
 ## Notes and limits
 
-- **HS256 only** — symmetric, single shared secret. No RS256/ES256 (keeps the
-  always-on dep tree small; most single-service apps use HS256 anyway).
+- **HS256 by default** — `encode` / `decode` use one shared secret. RS256,
+  ES256 and JWKS are opt-in (`jwt-asym`, `jwt-jwks`): they add `ring`, and
+  `jwt-jwks` an HTTP client.
 - **Stateless = not revocable.** A plain JWT is valid until `exp`. If you need
   "log out now" / per-token revocation, use [JWT auth API](auth-jwt-api.md) (JTI
   blocklist) or a [Session](auth-sessions.md) (delete the server entry).

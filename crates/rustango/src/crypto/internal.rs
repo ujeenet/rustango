@@ -355,18 +355,18 @@ mod tests {
 
 /// How an ES256 signature is encoded: ASN.1 DER (WebAuthn) or the fixed
 /// `r || s` of a JWS.
-#[cfg(any(feature = "sso", feature = "passkey"))]
+#[cfg(any(feature = "sso", feature = "jwt-asym", feature = "passkey"))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Es256Encoding {
     #[cfg_attr(not(feature = "passkey"), allow(dead_code))]
     Der,
-    #[cfg_attr(not(feature = "sso"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "sso", feature = "jwt-asym")), allow(dead_code))]
     Fixed,
 }
 
 /// Whether `sig` signs `msg` under the uncompressed SEC1 P-256 `point`.
 /// The one ES256 check: JWKS tokens and passkey assertions both use it.
-#[cfg(any(feature = "sso", feature = "passkey"))]
+#[cfg(any(feature = "sso", feature = "jwt-asym", feature = "passkey"))]
 pub(crate) fn es256_verifies(point: &[u8], msg: &[u8], sig: &[u8], enc: Es256Encoding) -> bool {
     use ring::signature as s;
     let alg = match enc {

@@ -23,11 +23,15 @@ pub mod password_hashers;
 /// `CommonPasswordValidator`.
 pub mod password_validators;
 
-/// Standalone HS256 JWT — sign / verify / decode for magic links,
+/// Standalone JWT (HS256; RS256 / ES256 with `jwt-asym`) — sign / verify / decode for magic links,
 /// microservice tokens, third-party SSO. See [`jwt::encode`] +
 /// [`jwt::decode`].
 #[cfg(feature = "jwt")]
 pub mod jwt;
+
+/// RS256 / ES256 keys and the JWKS cache shared by SSO and `jwt`.
+#[cfg(any(feature = "sso", feature = "jwt-asym"))]
+pub(crate) mod jwks;
 
 /// Pluggable JTI revocation / single-use store. The JWT routers default
 /// to `tenancy::DbJtiStore`; implement [`jti_store::JtiStore`] for another.
