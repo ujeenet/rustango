@@ -42,7 +42,7 @@
 //! [`HttpClientBuilder::redirects`]. A hop to another origin (scheme, host
 //! or port) carries none of your headers, default or per request. Add
 //! [`HttpClientBuilder::egress`] when the URLs come from users: every URL,
-//! redirects included, must then pass the [`Egress`] address check.
+//! redirects included, must then pass the [`Egress`](crate::http::outbound::Egress) address check.
 //!
 //! [`HttpClient`]: crate::http::http_client::HttpClient
 //! [`RequestBuilder::send_with_retry`]: crate::http::http_client::RequestBuilder::send_with_retry
