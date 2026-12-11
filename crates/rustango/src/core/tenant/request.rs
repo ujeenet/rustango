@@ -6,9 +6,8 @@
 
 use std::sync::Arc;
 
-use axum::body::Body;
 use axum::http::request::Parts;
-use axum::http::{Extensions, Request};
+use axum::http::Extensions;
 use futures_util::future::BoxFuture;
 
 use super::{Org, TenantSlug};
@@ -77,10 +76,13 @@ impl RequestTenant {
     }
 
     /// [`Self::resolve`] for a whole request.
-    pub(crate) async fn resolve_request(req: Request<Body>) -> (Request<Body>, Self) {
+    #[cfg(feature = "cache-page")]
+    pub(crate) async fn resolve_request(
+        req: axum::http::Request<axum::body::Body>,
+    ) -> (axum::http::Request<axum::body::Body>, Self) {
         let (mut parts, body) = req.into_parts();
         let tenant = Self::resolve(&mut parts).await;
-        (Request::from_parts(parts, body), tenant)
+        (axum::http::Request::from_parts(parts, body), tenant)
     }
 
     /// The answer for a resolver's result. An org without an id cannot be
@@ -219,7 +221,11 @@ mod tests {
     use super::*;
 
     fn parts() -> Parts {
-        Request::builder().body(()).unwrap().into_parts().0
+        axum::http::Request::builder()
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0
     }
 
     #[tokio::test]

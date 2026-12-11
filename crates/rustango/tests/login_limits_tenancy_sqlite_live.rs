@@ -24,6 +24,7 @@ use rustango::auth::principal::CurrentUser;
 use rustango::auth::user::User;
 use rustango::core::tenant::Org;
 use rustango::core::Column as _;
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
     ensure_api_keys_table, ApiKeyBackend, AuthBackend, AuthError, ModelBackend,
@@ -39,6 +40,9 @@ use rustango::tenancy::{
 use tower::ServiceExt as _;
 
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One request a minute per user, behind `require_bearer` on every env.
+static PER_USER: std::sync::LazyLock<RateLimitLayer> =
+    std::sync::LazyLock::new(|| RateLimitLayer::per_user(1, Duration::from_secs(60)));
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 const IP_LIMIT: u32 = 3;
@@ -237,6 +241,16 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
                 .route_layer(axum::middleware::from_fn_with_state(
                     jwt.clone(),
                     rustango::tenancy::auth_routes::require_bearer_for::<sqlx::Sqlite>,
+                )),
+        )
+        .merge(
+            // One limiter for every env: the tenants share its buckets.
+            Router::new()
+                .route("/limited", get(|| async { "ok" }))
+                .rate_limit(PER_USER.clone())
+                .route_layer(axum::middleware::from_fn_with_state(
+                    jwt.clone(),
+                    rustango::tenancy::auth_routes::require_bearer,
                 )),
         )
         .layer(axum::middleware::from_fn(
@@ -916,6 +930,34 @@ async fn a_token_from_another_tenant_is_refused_with_the_same_hash() {
     assert_eq!(
         acme.bearer_status("/bearer", &token).await,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+/// The same user id in two tenants behind `require_bearer`: a per-user
+/// limit spent in one leaves the other open.
+#[tokio::test]
+async fn a_per_user_limit_counts_each_tenant_apart() {
+    let _g = SUITE.lock().await;
+    let acme = boot().await;
+    let globex = boot().await;
+    let name = unique("rl");
+    let acme_id = acme.user(&name).await;
+    let globex_id = globex.user(&name).await;
+    assert_eq!(acme_id, globex_id, "both tenant databases start at id 1");
+    let (in_acme, in_globex) = (acme.access(&name).await, globex.access(&name).await);
+
+    assert_eq!(
+        acme.bearer_status("/limited", &in_acme).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        acme.bearer_status("/limited", &in_acme).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        globex.bearer_status("/limited", &in_globex).await,
+        StatusCode::OK,
+        "another tenant's user with the same id"
     );
 }
 

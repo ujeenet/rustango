@@ -198,7 +198,10 @@ layer (`.rate_limit(..)` before `.require_auth()`), and fall back to the client
 IP when no user or key is present, as does a custom closure that returns
 `None`. Without `tenancy` there is no built-in user, so `User` is `Ip`.
 Give each distinct custom closure its own `name`: limiters on a shared cache
-tell each other apart by it. `.on_limited(|info, req| ..)` on `RateLimitLayer`
+tell each other apart by it. With `tenancy`, `Header`, custom and the user and
+key buckets count per tenant: the tenant the credential is bound to, else the
+request's. A request with tenancy mounted and no tenant resolved counts in one
+bucket set of its own. `.on_limited(|info, req| ..)` on `RateLimitLayer`
 and `CacheRateLimitLayer` shapes the `429` body; `Retry-After` and the
 `x-ratelimit-*` headers are added if you leave them out. The default body stays
 the framework error shape.

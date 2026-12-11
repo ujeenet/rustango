@@ -871,3 +871,80 @@ async fn the_password_page_shows_no_crafted_message() {
         .await;
     assert!(page.contains("did not match"), "{page}");
 }
+
+/// A second org on the env's registry, with every framework table; its
+/// host and pool.
+async fn second_org(env: &Env) -> (String, rustango::sql::Pool) {
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        env._dir.path().join("t2.db").display()
+    );
+    let slug = unique("t");
+    let host = format!("{slug}.app.test");
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.database_url = Some(url.clone());
+        o.host_pattern = Some(host.clone());
+    });
+    org.insert(&env._pools.registry_pool())
+        .await
+        .expect("seed org");
+    let pool = rustango::sql::Pool::connect(&url).await.expect("tenant");
+    rustango::testkit::migrate_framework(&pool)
+        .await
+        .expect("framework tables");
+    (host, pool)
+}
+
+/// A superuser `name` with password `pw-123456789`; its id.
+async fn seed_user(pool: &rustango::sql::Pool, name: &str) -> i64 {
+    let mut user = rustango::testkit::user();
+    user.username = name.to_owned();
+    user.is_superuser = true;
+    user.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+    user.insert(pool).await.expect("seed user");
+    user.id.get().copied().unwrap()
+}
+
+impl Env {
+    /// `POST /__login` on `host`; the status and whether a session was set.
+    async fn login_at(&self, host: &str, name: &str, pw: &str) -> (StatusCode, bool) {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/__login")
+            .header(header::HOST, host)
+            .header(header::COOKIE, "rustango_csrf=t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("_csrf=t&username={name}&password={pw}")))
+            .unwrap();
+        let res = self.admin.clone().oneshot(req).await.unwrap();
+        let session = res.headers().get_all(header::SET_COOKIE).iter().any(|c| {
+            c.to_str()
+                .unwrap_or("")
+                .starts_with(&format!("{COOKIE_NAME}="))
+        });
+        (res.status(), session)
+    }
+}
+
+/// The same username and user id in two orgs on one registry: a lockout
+/// in one leaves the other open.
+#[tokio::test]
+async fn a_lockout_in_one_org_leaves_the_other() {
+    let env = boot().await;
+    let (other, other_pool) = second_org(&env).await;
+    let name = unique("lk");
+    let id = seed_user(&env.tenant, &name).await;
+    assert_eq!(id, seed_user(&other_pool, &name).await, "same id in both");
+
+    for _ in 0..rustango::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
+        let (status, session) = env.login_at(&env.host, &name, "wrong").await;
+        assert_eq!((status, session), (StatusCode::SEE_OTHER, false));
+    }
+    let (status, _) = env.login_at(&env.host, &name, "pw-123456789").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "locked");
+    let (status, session) = env.login_at(&other, &name, "pw-123456789").await;
+    assert!(session, "the other org shares the lock: {status}");
+}

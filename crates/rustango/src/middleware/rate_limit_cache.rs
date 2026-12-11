@@ -51,28 +51,8 @@ use axum::Router;
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, OnStoreError};
 use crate::middleware::rate_limit::{
-    key_of, limited_response, KeyBy, OnLimited, RateLimitLayer, RateLimited, TenantBucket,
+    key_of, limited_response, Bucket, KeyBy, OnLimited, RateLimitLayer, RateLimited,
 };
-
-/// Where a request counts.
-enum Bucket {
-    /// A platform-wide discriminator: IP, header hash, or a fixed name.
-    Shared(String),
-    /// One tenant's [`KeyBy::Tenant`] bucket.
-    #[cfg(feature = "tenancy")]
-    Tenant(crate::core::tenant::TenantSlug),
-}
-
-impl Bucket {
-    /// The in-process limiter's key for the same bucket.
-    fn local_key(&self) -> String {
-        match self {
-            Self::Shared(key) => key.clone(),
-            #[cfg(feature = "tenancy")]
-            Self::Tenant(t) => t.namespace(),
-        }
-    }
-}
 
 /// Fixed-window counter rate limiter backed by a [`Cache`](crate::cache::Cache).
 ///
@@ -141,21 +121,6 @@ impl CacheRateLimitLayer {
         self
     }
 
-    /// The bucket; [`KeyBy::Tenant`] may resolve the tenant first.
-    async fn bucket(&self, req: Request<Body>) -> (Request<Body>, Bucket) {
-        if matches!(self.key_by, KeyBy::Tenant) {
-            let (req, bucket) = crate::middleware::rate_limit::tenant_bucket(req).await;
-            let bucket = match bucket {
-                #[cfg(feature = "tenancy")]
-                TenantBucket::Tenant(t) => Bucket::Tenant(t),
-                TenantBucket::Fixed(name) => Bucket::Shared(name.to_owned()),
-            };
-            return (req, bucket);
-        }
-        let (req, key) = key_of(&self.key_by, req);
-        (req, Bucket::Shared(key))
-    }
-
     fn window_secs(&self) -> u64 {
         self.window.as_secs().max(1)
     }
@@ -172,17 +137,18 @@ impl CacheRateLimitLayer {
         self.bucket_cache_key(&Bucket::Shared(key.to_owned()), window_start)
     }
 
-    /// `<prefix>:<key>:<window>`; `tenant:#org:<id>:<slug>:rl:<prefix>:<window>` for a tenant.
+    /// `<prefix>:<key>:<window>`; under `tenant:#org:<id>:<slug>:rl:` for a
+    /// tenant's key, so a tenant purge drops it.
     fn bucket_cache_key(&self, bucket: &Bucket, window_start: u64) -> String {
         let prefix = self.key_prefix.as_str();
+        let rest = |key: &str| match key {
+            "" => format!("{prefix}:{window_start}"),
+            key => format!("{prefix}:{key}:{window_start}"),
+        };
         match bucket {
-            Bucket::Shared(key) => {
-                KeySpace::Global.key(Area::Rl, &format!("{prefix}:{key}:{window_start}"))
-            }
+            Bucket::Shared(key) => KeySpace::Global.key(Area::Rl, &rest(key)),
             #[cfg(feature = "tenancy")]
-            Bucket::Tenant(t) => {
-                KeySpace::Tenant(t.clone()).key(Area::Rl, &format!("{prefix}:{window_start}"))
-            }
+            Bucket::Tenant(t, key) => KeySpace::Tenant(t.clone()).key(Area::Rl, &rest(key)),
         }
     }
 
@@ -353,7 +319,7 @@ pub(crate) async fn serve(
     req: Request<Body>,
     next: Next,
 ) -> Response<Body> {
-    let (req, bucket) = cfg.bucket(req).await;
+    let (req, bucket) = key_of(&cfg.key_by, req).await;
     match cfg.take_in(&bucket, fallback).await {
         Ok((count, reset_at)) => {
             let mut response = next.run(req).await;

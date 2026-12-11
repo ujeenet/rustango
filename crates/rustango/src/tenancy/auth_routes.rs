@@ -1111,9 +1111,11 @@ async fn bearer_in(
     };
     let principal = crate::auth::Principal::user(authed.id())
         .superuser(authed.is_superuser())
-        .tenant(tenant);
+        .tenant(tenant.clone());
     req.extensions_mut().insert(authed);
     req.extensions_mut().insert(principal);
+    // As `require_auth` does: layers further in read the bound tenant from it.
+    req.extensions_mut().insert(tenant);
     next.run(req).await
 }
 

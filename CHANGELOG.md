@@ -156,6 +156,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Security
 
 - The database job queue uses only the job tables in its connection's own schema: a schema tenant without its own tables gets `JobError::TableMissing` instead of the tables a later search-path schema holds. `reclaim_stuck_jobs` and `purge_failed_jobs` check this too and return `JobError`.
+- Per-user, per-key, per-header and custom rate-limit buckets count per tenant on both limiters, from the tenant the credential is bound to (`require_bearer` included), else the request's; with tenancy mounted and no tenant resolved they count apart, never in a bare user bucket. `require_bearer` now also sets the request's `TenantSlug`.
+- `account_lockout`: `record_failure_for` / `is_locked_for` / `clear_for` take a `UserAccount` (`Tenant(tenant, id)` or `Global(id)`), so the same user id in two tenants never shares a lock. They replace the `_by_id` functions.
+- Login limits check the per-IP limit before reserving the account, so one IP past its limit writes no account keys.
 - Agent skills match permission and skill codenames exactly on every backend; on MySQL a codename that differed only in case (`POST.VIEW` for `post.view`) gave a personal key a skill its owner does not hold.
 - `TenantAdminBuilder::build()` compiles only after `with_session(secret)` or `without_auth("reason")`; the reason is logged at boot. `server::Builder` and `Cli` are unchanged.
 - On the prod tier `server::Builder` and `Cli` refuse to boot with a `HeaderResolver` that has neither `allow_only(..)` nor `allow_any_tenant("reason")` (`TenancyError::OpenHeaderResolver`).

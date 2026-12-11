@@ -45,6 +45,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::cache::{Cache, CacheError};
+use crate::core::UserId;
 
 /// Default attempts before lockout.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 5;
@@ -69,6 +70,30 @@ pub enum Reservation {
 pub struct ReservedSlot {
     /// `None` when the cache could not count it.
     window: Option<String>,
+}
+
+/// A resolved user, for [`Lockout::record_failure_for`] and its siblings.
+/// User ids repeat across tenants, so a tenant's user names its tenant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UserAccount {
+    /// A user of the app's one user table, with no tenant. Give a second
+    /// table (operators, say) a `Lockout` with its own `key_prefix`.
+    Global(UserId),
+    /// A user of one tenant's table.
+    #[cfg(feature = "tenancy")]
+    Tenant(crate::core::tenant::TenantSlug, UserId),
+}
+
+impl UserAccount {
+    /// `uid:<id>`, or `uid:#org:<id>:<slug>:<id>` for a tenant's user.
+    fn key(&self) -> String {
+        match self {
+            Self::Global(id) => format!("uid:{id}"),
+            #[cfg(feature = "tenancy")]
+            Self::Tenant(t, id) => format!("uid:{}:{id}", t.namespace()),
+        }
+    }
 }
 
 /// Per-account lockout tracker.
@@ -177,8 +202,9 @@ impl Lockout {
     /// from a login form, **an attacker can lock any user out** by
     /// sending failed logins for that name — a denial of service. Key
     /// on something the attacker cannot pick:
-    /// - [`Self::record_failure_by_id`], which takes a resolved user id.
-    /// - Or your own `uid:{id}` key, built only when the user exists.
+    /// - [`Self::record_failure_for`], which takes a resolved user and,
+    ///   in a tenancy app, its tenant.
+    /// - Or your own key, built only when the user exists.
     /// - Plus per-IP rate limiting upstream.
     pub async fn record_failure(&self, account: &str) -> u32 {
         // A failure while locked neither extends nor restarts the lock.
@@ -480,26 +506,24 @@ impl Lockout {
             .await;
     }
 
-    // Typed-user-id variants. They stamp a `uid:` prefix on the key,
-    // so id counters group together. The prefix is not an isolation
-    // barrier: a caller who passes the literal username `uid:42` to
+    // Resolved-user variants. Their `uid:` keys are not an isolation
+    // barrier: a caller who passes the literal name `uid:42` to
     // `record_failure` still hits the same key.
 
-    /// User-id variant of [`Self::record_failure`]. Prefer this in
-    /// production: the caller has already resolved a real user, so an
-    /// attacker cannot lock out a name of their choosing.
-    pub async fn record_failure_by_id(&self, user_id: i64) -> u32 {
-        self.record_failure(&format!("uid:{user_id}")).await
+    /// [`Self::record_failure`] for a resolved user. Prefer this in
+    /// production: an attacker cannot lock out a name of their choosing.
+    pub async fn record_failure_for(&self, user: &UserAccount) -> u32 {
+        self.record_failure(&user.key()).await
     }
 
-    /// User-id variant of [`Self::is_locked`].
-    pub async fn is_locked_by_id(&self, user_id: i64) -> bool {
-        self.is_locked(&format!("uid:{user_id}")).await
+    /// [`Self::is_locked`] for a resolved user.
+    pub async fn is_locked_for(&self, user: &UserAccount) -> bool {
+        self.is_locked(&user.key()).await
     }
 
-    /// User-id variant of [`Self::clear`].
-    pub async fn clear_by_id(&self, user_id: i64) {
-        self.clear(&format!("uid:{user_id}")).await
+    /// [`Self::clear`] for a resolved user.
+    pub async fn clear_for(&self, user: &UserAccount) {
+        self.clear(&user.key()).await
     }
 
     /// The counter key of the account's current window. `open` starts a
@@ -896,31 +920,54 @@ mod tests {
         );
     }
 
-    // ---- typed-user-id variants ----
+    // ---- resolved-user variants ----
+
+    fn uid(id: i64) -> UserAccount {
+        UserAccount::Global(UserId::new(id))
+    }
 
     #[tokio::test]
     async fn by_id_namespace_is_isolated_from_username() {
-        // The by_id variants always stamp the `uid:` prefix. Today a
-        // literal username of `uid:42` produces the same key
+        // The global variant stamps the `uid:` prefix. Today a literal
+        // username of `uid:42` produces the same key
         // (`lockout:window:uid:42`); this test pins the behaviour
         // and would catch a real isolation prefix being added later.
         let l = lockout(3);
-        l.record_failure_by_id(42).await;
-        l.record_failure_by_id(42).await;
-        l.record_failure_by_id(42).await;
-        assert!(l.is_locked_by_id(42).await);
+        l.record_failure_for(&uid(42)).await;
+        l.record_failure_for(&uid(42)).await;
+        l.record_failure_for(&uid(42)).await;
+        assert!(l.is_locked_for(&uid(42)).await);
+        assert!(l.is_locked("uid:42").await);
     }
 
     #[tokio::test]
     async fn by_id_lifecycle_round_trips() {
         let l = lockout(3);
-        assert!(!l.is_locked_by_id(99).await);
-        l.record_failure_by_id(99).await;
-        l.record_failure_by_id(99).await;
-        l.record_failure_by_id(99).await;
-        assert!(l.is_locked_by_id(99).await);
-        l.clear_by_id(99).await;
-        assert!(!l.is_locked_by_id(99).await);
+        assert!(!l.is_locked_for(&uid(99)).await);
+        l.record_failure_for(&uid(99)).await;
+        l.record_failure_for(&uid(99)).await;
+        l.record_failure_for(&uid(99)).await;
+        assert!(l.is_locked_for(&uid(99)).await);
+        l.clear_for(&uid(99)).await;
+        assert!(!l.is_locked_for(&uid(99)).await);
+    }
+
+    /// Ids repeat across tenants: a lock on user 5 in one leaves user 5
+    /// in another, and the global user 5, open.
+    #[cfg(feature = "tenancy")]
+    #[tokio::test]
+    async fn the_same_user_id_locks_per_tenant() {
+        use crate::core::tenant::TenantSlug;
+        let in_org =
+            |org, slug: &str| UserAccount::Tenant(TenantSlug::new(org, slug), UserId::new(5));
+        let l = lockout(1);
+        l.record_failure_for(&in_org(1, "a")).await;
+        assert!(l.is_locked_for(&in_org(1, "a")).await);
+        assert!(!l.is_locked_for(&in_org(2, "b")).await);
+        assert!(!l.is_locked_for(&in_org(2, "a")).await, "a reused slug");
+        assert!(!l.is_locked_for(&uid(5)).await);
+        l.clear_for(&in_org(1, "a")).await;
+        assert!(!l.is_locked_for(&in_org(1, "a")).await);
     }
 
     #[tokio::test]
