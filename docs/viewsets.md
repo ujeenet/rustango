@@ -932,6 +932,41 @@ says, an update never moves the row, and a write with no principal is a 403.
 Superusers are not special by default; `.superuser_sees_all()` opts in, because
 "admins see everything" is a product decision, not a framework one.
 
+#### Scoping by an acting subject
+
+Some apps sign in one account that acts for another row: staff working a
+customer's record, a portal user tied to a person. `OwnedBy::subject(kind, column)`
+scopes to that subject instead of the user, on the same actions and with the same
+write pin.
+
+```rust
+use rustango::auth::{ActingSubject, Principal, SubjectResolver};
+use rustango::tenancy::middleware::RouterAuthExt as _;
+
+struct PortalCustomer;
+
+impl SubjectResolver for PortalCustomer {
+    async fn resolve(&self, p: &Principal, parts: &mut Parts) -> Option<ActingSubject> {
+        let id = customer_of(p.user_id(), parts).await?; // your verified lookup
+        Some(ActingSubject::new("customer", id))
+    }
+}
+
+ViewSet::for_model(Invoice::SCHEMA, &["id", "customer_id", "total"])
+    .filter_backend(OwnedBy::subject("customer", "customer_id"))
+    .tenant_router("/api/invoices")
+    .resolve_subject(PortalCustomer) // inside the auth layer
+    .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+```
+
+The subject comes only from your `SubjectResolver`, mounted with
+`resolve_subject` inside the auth layer. It runs once per signed-in request; a
+header, a body field or an `ActingSubject` inserted by other code is never read.
+No subject, or one of another kind, fails closed like a missing principal: an
+empty list, a 404 on items and a 403 on writes. For a `register_queryset_scope!`
+hook, `ActingSubject::scope(parts, "customer", "customer_id")` gives the same
+filter.
+
 #### Where the identity comes from
 
 [`Principal`] is the one identity type, resolved from whatever verified the

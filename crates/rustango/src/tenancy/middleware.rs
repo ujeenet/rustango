@@ -325,6 +325,11 @@ pub trait RouterAuthExt<S> {
     /// [`AuthenticatedUser`]. Must be placed inside (closer to handlers
     /// than) a `require_auth` layer.
     fn require_perm(self, codename: &'static str) -> Self;
+
+    /// Publish the [`ActingSubject`](crate::auth::ActingSubject) `resolver`
+    /// decides for each signed-in request. Must be placed inside (closer to
+    /// handlers than) the auth layer; outside it sees no principal and sets none.
+    fn resolve_subject<R: crate::auth::SubjectResolver>(self, resolver: R) -> Self;
 }
 
 impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
@@ -348,4 +353,21 @@ impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
         let state = PermState { codename };
         self.layer(axum::middleware::from_fn_with_state(state, perm_middleware))
     }
+
+    fn resolve_subject<R: crate::auth::SubjectResolver>(self, resolver: R) -> Self {
+        self.layer(axum::middleware::from_fn_with_state(
+            Arc::new(resolver),
+            subject_middleware::<R>,
+        ))
+    }
+}
+
+async fn subject_middleware<R: crate::auth::SubjectResolver>(
+    State(resolver): State<Arc<R>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    let (mut parts, body) = req.into_parts();
+    crate::auth::subject::publish(resolver.as_ref(), &mut parts).await;
+    next.run(Request::from_parts(parts, body)).await
 }

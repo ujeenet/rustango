@@ -189,6 +189,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("fk_target", L3),
     // auth::
     ("auth::passwords", L3),
+    ("auth::subject", L3),
     ("auth::password_hashers", L3),
     ("auth::password_validators", L3),
     ("auth::jwt", L3),

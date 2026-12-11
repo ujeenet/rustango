@@ -83,6 +83,10 @@ pub mod permissions;
 #[cfg(feature = "tenancy")]
 pub mod principal;
 
+/// Who a request acts for: [`ActingSubject`], set by a [`SubjectResolver`].
+#[cfg(feature = "tenancy")]
+pub mod subject;
+
 /// The per-tenant [`User`] model.
 #[cfg(feature = "tenancy")]
 pub mod user;
@@ -94,6 +98,8 @@ pub use crate::core::{AgentId, UserId};
 pub use principal::{
     AuthenticatedUser, CurrentUser, OptionalPrincipal, Principal, PrincipalKind, Unauthenticated,
 };
+#[cfg(feature = "tenancy")]
+pub use subject::{ActingSubject, SubjectResolver};
 #[cfg(feature = "tenancy")]
 pub use user::User;
 
