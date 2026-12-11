@@ -217,6 +217,8 @@ pub struct Cli {
     /// `None` keeps the v0.27 defaults.
     #[cfg(feature = "tenancy")]
     routes: Option<crate::tenancy::RouteConfig>,
+    /// See [`Cli::request_id`].
+    request_id: crate::middleware::request_id::RequestIdLayer,
     /// See [`Cli::tenant_header`].
     #[cfg(feature = "tenancy")]
     tenant_header: Option<crate::tenancy::HeaderResolver>,
@@ -316,6 +318,7 @@ impl Cli {
             migrations_dir: PathBuf::from("./migrations"),
             migrate_on_boot: None,
             tenancy: false,
+            request_id: crate::middleware::request_id::RequestIdLayer::default(),
             #[cfg(feature = "tenancy")]
             routes: None,
             #[cfg(feature = "tenancy")]
@@ -440,6 +443,15 @@ impl Cli {
                 "password_hashers was already set; this call is ignored"
             );
         }
+        self
+    }
+
+    /// Settings for the request-id layer the framework mounts, e.g.
+    /// `RequestIdLayer::always_generate()` to ignore ids from upstream.
+    /// Don't also add the layer on your router: the outer one wins.
+    #[must_use]
+    pub fn request_id(mut self, layer: crate::middleware::request_id::RequestIdLayer) -> Self {
+        self.request_id = layer;
         self
     }
 
@@ -1670,6 +1682,7 @@ impl Cli {
         let mut builder = builder
             .observability(self.access_log_layer())
             .span_redact(self.span_redact_params())
+            .request_id(self.request_id.clone())
             .drain_timeout(self.drain_timeout());
         if let Some(h) = &self.tenant_header {
             builder = builder.header_resolver(h.clone());
@@ -1802,6 +1815,7 @@ impl Cli {
             api,
             self.access_log_layer(),
             self.span_redact_params(),
+            self.request_id.clone(),
         )
     }
 

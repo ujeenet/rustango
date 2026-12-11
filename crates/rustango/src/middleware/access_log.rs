@@ -259,6 +259,7 @@ pub(crate) fn mount_observability(
     router: Router,
     access_log: Option<AccessLogLayer>,
     redact: Vec<String>,
+    request_id: crate::middleware::request_id::RequestIdLayer,
 ) -> Router {
     use crate::middleware::request_id::RequestIdRouterExt as _;
     // One arm, not two. The span used to fall back to the default
@@ -266,7 +267,7 @@ pub(crate) fn mount_observability(
     // access_log = false` silently narrowed an `[audit]` setting
     // and a configured param was logged in clear text (#1610).
     let span = crate::middleware::tracing_layer::TracingLayer::new().redact(redact);
-    let router = router.request_id(crate::middleware::request_id::RequestIdLayer::default());
+    let router = router.request_id(request_id);
     let router = match access_log {
         Some(l) => router.access_log(l),
         None => router,
@@ -823,6 +824,7 @@ mod observability_mount_tests {
             ),
             access_log,
             redact,
+            crate::middleware::request_id::RequestIdLayer::default(),
         );
         let resp = app
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
@@ -913,6 +915,7 @@ mod observability_mount_tests {
             )),
             Some(AccessLogLayer::default()),
             default_redact_params(),
+            crate::middleware::request_id::RequestIdLayer::default(),
         );
         let resp = app
             .oneshot(
@@ -950,6 +953,7 @@ mod observability_mount_tests {
             Router::new().route("/", get(|| async { "ok" })),
             Some(AccessLogLayer::default()),
             default_redact_params(),
+            crate::middleware::request_id::RequestIdLayer::default(),
         );
         app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
@@ -997,6 +1001,7 @@ mod observability_mount_tests {
                 Router::new().route("/", get(|| async { "ok" })),
                 Some(AccessLogLayer::default()),
                 default_redact_params(),
+                crate::middleware::request_id::RequestIdLayer::default(),
             );
             app.oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
                 .await
@@ -1057,5 +1062,31 @@ mod observability_mount_tests {
             !out.contains("url.path=/health/live"),
             "subpath logged:\n{out}"
         );
+    }
+
+    /// The framework-mounted request id honours the layer the app passes:
+    /// `always_generate` drops an id a trusted proxy sent.
+    #[tokio::test]
+    async fn the_mounted_request_id_layer_is_configurable() {
+        use crate::middleware::request_id::RequestIdLayer;
+        let served = |layer: RequestIdLayer| async move {
+            let app = mount_observability(
+                Router::new().route("/", get(|| async { "ok" })),
+                None,
+                default_redact_params(),
+                layer,
+            );
+            let mut req = Request::builder()
+                .uri("/")
+                .header("x-request-id", "edge-7")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut()
+                .insert(crate::middleware::real_ip::TrustedPeer);
+            let resp = app.oneshot(req).await.unwrap();
+            resp.headers()["x-request-id"].to_str().unwrap().to_owned()
+        };
+        assert_eq!(served(RequestIdLayer::default()).await, "edge-7");
+        assert_ne!(served(RequestIdLayer::always_generate()).await, "edge-7");
     }
 }

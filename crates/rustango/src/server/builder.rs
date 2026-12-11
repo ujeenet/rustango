@@ -88,6 +88,8 @@ pub struct Builder<DB: TenantDb> {
     /// The access-log layer, when request logging is on. `None` with
     /// `observability == true` means "span and request id, no log line".
     access_log: Option<crate::middleware::access_log::AccessLogLayer>,
+    /// The request-id layer `observability` mounts.
+    request_id: crate::middleware::request_id::RequestIdLayer,
     /// Query params the span redacts, when the caller has named them.
     ///
     /// `None` means **derive from `access_log`**, which is what the
@@ -201,6 +203,7 @@ impl<DB: TenantDb> Builder<DB> {
             observability: false,
             access_log: None,
             span_redact: None,
+            request_id: crate::middleware::request_id::RequestIdLayer::default(),
             #[cfg(feature = "admin")]
             security_headers: None,
             #[cfg(feature = "admin")]
@@ -396,6 +399,15 @@ impl<DB: TenantDb> Builder<DB> {
     ) -> Self {
         self.observability = true;
         self.access_log = access_log;
+        self
+    }
+
+    /// Settings for the request-id layer `observability` mounts, e.g.
+    /// `RequestIdLayer::always_generate()` to ignore ids from upstream.
+    /// Don't also add the layer on a router: the outer one wins.
+    #[must_use]
+    pub fn request_id(mut self, layer: crate::middleware::request_id::RequestIdLayer) -> Self {
+        self.request_id = layer;
         self
     }
 
@@ -1329,7 +1341,12 @@ impl<DB: TenantDb> Builder<DB> {
             // One definition, shared with `Cli::mount_observability` —
             // see `access_log::mount_observability` for the ordering
             // rules and why they live in one place.
-            crate::middleware::access_log::mount_observability(app, access_log, redact)
+            crate::middleware::access_log::mount_observability(
+                app,
+                access_log,
+                redact,
+                self.request_id.clone(),
+            )
         } else {
             app
         };
