@@ -564,11 +564,35 @@ The test confirms the callback fires exactly once for a `Fatal` job, with the
 job's `name` and `error` intact.
 
 On the database queue a dead job first moves to `rustango_jobs_failed` (name,
-payload, attempts, error, context), then the callback runs. A panicking or
-missing callback loses nothing. Delete old rows on a schedule:
+payload, attempts, error, context, queue name and unique key), then the callback
+runs. A panicking or missing callback loses nothing. The callback runs at most
+once: a crash between the move and the callback skips it, so treat the table,
+not the callback, as the record. Delete old rows on a schedule:
 
 ```rust
 DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
+```
+
+`ensure_table` creates the table. A queue refuses to dispatch or run jobs
+(`JobError::TableMissing`) until both tables exist, so a hand-written
+migration needs this too (Postgres types; MySQL uses `JSON` / `DATETIME(6)` /
+`VARCHAR(255)`, SQLite `TEXT`):
+
+```sql
+CREATE TABLE rustango_jobs_failed (
+    id         BIGSERIAL   PRIMARY KEY,
+    job_id     BIGINT      NOT NULL,
+    name       TEXT        NOT NULL,
+    payload    JSONB       NOT NULL,
+    attempts   INTEGER     NOT NULL,
+    error      TEXT        NOT NULL,
+    context    JSONB,
+    queue_name TEXT,
+    unique_key TEXT,
+    created_at TIMESTAMPTZ,
+    failed_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
 ```
 
 ---
@@ -627,9 +651,10 @@ let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(
 
 Jobs run at least once: a reclaimed job runs again, so key the job's own
 writes on `(ctx.id(), ctx.attempt())`. A queue sweeps only its own rows (its
-`queue_name`, or unnamed rows for an unnamed queue), so queues sharing a table
-with different heartbeats do not free each other's jobs. `reclaim_stuck_jobs`
-sweeps every queue's rows.
+`queue_name`, or unnamed rows for an unnamed queue), so differently named queues
+sharing a table do not free each other's jobs. Unnamed queues share the unnamed
+rows, so unnamed queues in several processes need the same `heartbeat_interval`.
+`reclaim_stuck_jobs` sweeps every queue's rows.
 
 A running job refreshes its lock every `heartbeat_interval` (10 s by default), so
 keep the threshold well above it. Lock times come from the database's clock, so

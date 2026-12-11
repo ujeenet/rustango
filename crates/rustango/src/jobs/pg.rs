@@ -54,7 +54,25 @@
 //! );
 //! ```
 //!
-//! Dead jobs move to `rustango_jobs_failed`; see [`PgJobQueue::purge_failed_jobs`].
+//! Dead jobs move to `rustango_jobs_failed`, which a queue needs too; see
+//! [`PgJobQueue::purge_failed_jobs`]:
+//!
+//! ```sql
+//! CREATE TABLE rustango_jobs_failed (
+//!     id         BIGSERIAL   PRIMARY KEY,
+//!     job_id     BIGINT      NOT NULL, -- its id in rustango_jobs
+//!     name       TEXT        NOT NULL,
+//!     payload    JSONB       NOT NULL,
+//!     attempts   INTEGER     NOT NULL,
+//!     error      TEXT        NOT NULL,
+//!     context    JSONB,
+//!     queue_name TEXT,
+//!     unique_key TEXT,
+//!     created_at TIMESTAMPTZ,
+//!     failed_at  TIMESTAMPTZ NOT NULL
+//! );
+//! CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+//! ```
 //!
 //! ## Several queues on one table
 //!
@@ -148,14 +166,24 @@ impl TableShape {
     }
 }
 
+/// Both tables must exist: a missing `rustango_jobs_failed` would show only
+/// at the first dead job.
 async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
     let cols = live_column_types(pool, "rustango_jobs")
         .await
-        .map_err(|e| JobError::Queue(format!("reading rustango_jobs' columns failed: {e}")))?;
+        .map_err(JobError::Store)?;
     if cols.is_empty() {
-        return Err(JobError::Queue(
-            "rustango_jobs does not exist; call PgJobQueue::ensure_table".to_owned(),
-        ));
+        return Err(JobError::TableMissing {
+            table: "rustango_jobs",
+        });
+    }
+    let failed = live_column_types(pool, "rustango_jobs_failed")
+        .await
+        .map_err(JobError::Store)?;
+    if failed.is_empty() {
+        return Err(JobError::TableMissing {
+            table: "rustango_jobs_failed",
+        });
     }
     let want = context_type(pool).to_ascii_lowercase();
     let context = match cols.get("context") {
@@ -182,8 +210,8 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
     })
 }
 
-/// `table`'s columns and lowercased types in the connection's schema. Joins
-/// an open block on `pool`.
+/// The columns and lowercased types of the `table` an unqualified name finds.
+/// Joins an open block on `pool`.
 async fn live_column_types(
     pool: &Pool,
     table: &str,
@@ -351,6 +379,7 @@ CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
     error      TEXT        NOT NULL,
     context    JSONB,
     queue_name TEXT,
+    unique_key TEXT,
     created_at TIMESTAMPTZ,
     failed_at  TIMESTAMPTZ NOT NULL
 );
@@ -367,6 +396,7 @@ CREATE TABLE IF NOT EXISTS `rustango_jobs_failed` (
     `error`      TEXT         NOT NULL,
     `context`    JSON,
     `queue_name` VARCHAR(255),
+    `unique_key` VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
     `created_at` DATETIME(6),
     `failed_at`  DATETIME(6)  NOT NULL
 );
@@ -383,6 +413,7 @@ CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
     error      TEXT    NOT NULL,
     context    TEXT,
     queue_name TEXT,
+    unique_key TEXT,
     created_at TEXT,
     failed_at  TEXT    NOT NULL
 );
@@ -925,8 +956,10 @@ async fn worker_loop(
                 .map(|queue| (columns, queue))
                 .map_err(|e| JobError::Queue(e.to_owned()))
         }) {
-            Ok((columns, queue)) => pick_one(&pool, &worker.id, columns.context, queue).await,
-            Err(e) => Err(sqlx::Error::Protocol(e.to_string())),
+            Ok((columns, queue)) => pick_one(&pool, &worker.id, columns.context, queue)
+                .await
+                .map_err(|e| JobError::Store(e.into())),
+            Err(e) => Err(e),
         };
         match picked {
             // Stop fired during the pick: hand the row back unrun.
@@ -1498,15 +1531,25 @@ async fn handle_dead_letter(
     if !heartbeat(pool, &worker.id, job.id).await {
         return;
     }
-    // Kept before the callback runs, which may panic or be unset.
-    match bury(pool, worker, job, error).await {
+    // Kept before the callback runs, which may panic or be unset. The
+    // callback is at most once: a crash after the move skips it.
+    let buried = match worker.shape.get(pool).await {
+        Ok(columns) => bury(pool, worker, job, columns, error)
+            .await
+            .map_err(JobError::Store),
+        Err(e) => Err(e),
+    };
+    match buried {
         Ok(true) => {}
-        Ok(false) => return, // the lease went: not ours to finish
+        // The lease went: not ours to finish.
+        Ok(false) | Err(JobError::Store(crate::sql::ExecError::AtomicAborted)) => return,
         Err(e) => {
-            // Left locked, not deleted: a reclaim brings it back here.
+            // Left in place, its attempts spent: a reclaim dead-letters it
+            // again instead of running it.
+            spend_attempts(pool, worker, job.id, error).await;
             tracing::error!(
                 target: "rustango::jobs::pg", id = job.id, job = entry.name, error = %e,
-                "keeping a dead job failed; it stays locked in rustango_jobs. \
+                "keeping a dead job failed; it stays in rustango_jobs. \
                  Call PgJobQueue::ensure_table to add rustango_jobs_failed"
             );
             return;
@@ -1531,68 +1574,91 @@ async fn handle_dead_letter(
     }
 }
 
-/// Move a dead job to `rustango_jobs_failed` in one transaction. `false`
-/// when this worker no longer holds the row.
+/// Move a dead job to `rustango_jobs_failed` in one transaction, copying
+/// its row. `false`, or `AtomicAborted`, when this worker no longer holds it.
 async fn bury(
     pool: &Pool,
     worker: &Worker,
     job: &PickedJob,
+    columns: Columns,
     error: &str,
 ) -> Result<bool, crate::sql::ExecError> {
     use crate::core::SqlValue;
     let d = pool.dialect();
+    let mut to = vec!["job_id", "name", "payload", "attempts", "created_at"];
+    let mut from = vec!["id", "name", "payload", "attempt", "created_at"];
+    for (present, col) in [
+        (columns.context, "context"),
+        (columns.queue_name, "queue_name"),
+        (columns.unique_key, "unique_key"),
+    ] {
+        if present {
+            to.push(col);
+            from.push(col);
+        }
+    }
+    let copy = format!(
+        "INSERT INTO rustango_jobs_failed ({}, error, failed_at) \
+         SELECT {}, {}, {} FROM rustango_jobs WHERE id = {} AND locked_by = {}",
+        to.join(", "),
+        from.join(", "),
+        d.placeholder(1),
+        d.placeholder(2),
+        d.placeholder(3),
+        d.placeholder(4),
+    );
+    let copy_binds = vec![
+        SqlValue::String(crate::migrate::ddl::clip(error, LAST_ERROR_MAX_BYTES).to_owned()),
+        SqlValue::DateTime(whole_micros(local_now())),
+        SqlValue::I64(job.id),
+        SqlValue::String(worker.id.clone()),
+    ];
     let delete = format!(
         "DELETE FROM rustango_jobs WHERE id = {} AND locked_by = {}",
         d.placeholder(1),
         d.placeholder(2),
     );
     let delete_binds = vec![SqlValue::I64(job.id), SqlValue::String(worker.id.clone())];
-    // Only the values present: a typed NULL bind does not fit every column.
-    let mut cols = vec![
-        "job_id",
-        "name",
-        "payload",
-        "attempts",
-        "error",
-        "failed_at",
-    ];
-    let mut binds = vec![
-        SqlValue::I64(job.id),
-        SqlValue::String(job.name.clone()),
-        SqlValue::Json(job.payload.clone()),
-        SqlValue::I32(job.attempt),
-        SqlValue::String(crate::migrate::ddl::clip(error, LAST_ERROR_MAX_BYTES).to_owned()),
-        SqlValue::DateTime(whole_micros(local_now())),
-    ];
-    if let Some(ctx) = job.context.to_stored() {
-        cols.push("context");
-        binds.push(SqlValue::Json(ctx));
-    }
-    if let Some(name) = &worker.queue_name {
-        cols.push("queue_name");
-        binds.push(SqlValue::String(name.to_string()));
-    }
-    if let Some(at) = job.created_at {
-        cols.push("created_at");
-        binds.push(SqlValue::DateTime(at));
-    }
-    let vals: Vec<String> = (1..=binds.len()).map(|n| d.placeholder(n)).collect();
-    let insert = format!(
-        "INSERT INTO rustango_jobs_failed ({}) VALUES ({})",
-        cols.join(", "),
-        vals.join(", ")
-    );
     crate::sql::atomic(pool, move |tx| {
         Box::pin(async move {
             let mut tx = tx.lock().await?;
-            if crate::sql::raw_execute_tx(&delete, delete_binds, &mut tx).await? == 0 {
+            if crate::sql::raw_execute_tx(&copy, copy_binds, &mut tx).await? == 0 {
                 return Ok(false);
             }
-            crate::sql::raw_execute_tx(&insert, binds, &mut tx).await?;
+            // Lost between the two: roll the copy back.
+            if crate::sql::raw_execute_tx(&delete, delete_binds, &mut tx).await? == 0 {
+                return Err(crate::sql::ExecError::AtomicAborted);
+            }
             Ok(true)
         })
     })
     .await
+}
+
+/// Spend a dead job's attempts, so a reclaim dead-letters it again
+/// instead of running it.
+async fn spend_attempts(pool: &Pool, worker: &Worker, id: i64, error: &str) {
+    use crate::core::SqlValue;
+    let d = pool.dialect();
+    let sql = format!(
+        "UPDATE rustango_jobs SET attempt = CASE WHEN max_attempts > attempt \
+         THEN max_attempts ELSE attempt END, last_error = {} \
+         WHERE id = {} AND locked_by = {}",
+        d.placeholder(1),
+        d.placeholder(2),
+        d.placeholder(3),
+    );
+    let binds = vec![
+        SqlValue::String(crate::migrate::ddl::clip(error, LAST_ERROR_MAX_BYTES).to_owned()),
+        SqlValue::I64(id),
+        SqlValue::String(worker.id.clone()),
+    ];
+    log_finish(
+        "attempt spend",
+        id,
+        worker,
+        crate::sql::raw_execute_pool(&sql, binds, pool).await,
+    );
 }
 
 /// Best-effort hostname with no extra dependency: read the env var

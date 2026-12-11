@@ -109,7 +109,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
-- The database job queue keeps dead jobs: a job out of attempts or failed fatally moves to `rustango_jobs_failed` before its dead-letter callback runs, so a panicking or missing callback no longer deletes it. `PgJobQueue::purge_failed_jobs` deletes old rows.
+- The database job queue keeps dead jobs: a job out of attempts or failed fatally moves to `rustango_jobs_failed` before its dead-letter callback runs, so a panicking or missing callback no longer deletes it. `PgJobQueue::purge_failed_jobs` deletes old rows. A queue without either table fails with the new `JobError::TableMissing`; a failed queue read is `JobError::Store`.
 - The database job queue's first dispatch inside an `atomic` block reads the table's columns on the block's connection, so a small pool no longer stalls and the job keeps its enqueuer's context. A failed read is an error instead of a job queued without context.
 - `tenancy_manage_mysql_live` runs in its own registry and tenant databases, so it no longer collides with `tenancy_manage_tri` on one MySQL server.
 - A `QuerySet` `IN` / `NOT IN` list bound one key per bind drops exact duplicates and, past the bind cap, returns `ExecError::InListUnsplittable` instead of a driver error. `in_bulk_on` drops them before it checks the cap, as `in_bulk` does.
