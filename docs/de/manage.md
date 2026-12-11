@@ -1676,15 +1676,21 @@ mehr Replikas hält jeder Pod seine eigene Kopie:
 - **Cache.** Der Standard `[cache] backend = "memory"` ist eine Map pro Prozess.
   Nutzen Sie Redis oder den Datenbank-Cache ([Caching](caching.md)), damit
   Zähler, Sperren und Einmal-Marken geteilt werden.
-- **Rate Limits.** `RateLimitLayer` zählt pro Prozess; das echte Limit ist also
-  das Limit mal die Zahl der Replikas. Nutzen Sie `CacheRateLimitLayer` mit einem
-  geteilten Cache.
-- **Login-Drossel und Sperre.** Die Login-Limits pro IP und global und die
-  Benutzernamen-Sperre zählen pro Prozess, bis Sie geteilte mit
-  `auth::login_throttle::configure_shared` und `auth::account_lockout::configure_shared`
-  installieren ([Sicherheit](security.md)).
+- **Rate Limits, Login-Drossel, Sperre, HMAC-Nonces.** `RateLimitLayer`, die
+  Login-Limits pro IP und global, die Benutzernamen-Sperre und der HMAC-Nonce-Store
+  zählen im geteilten Cache der App: `[cache] backend = "redis"` (die `Cli` verbindet
+  ihn bei `runserver`) oder `cache::configure_shared(cache)` beim Start. Ohne ihn
+  zählen sie pro Prozess, das echte Limit ist also das Limit mal die Zahl der
+  Replikas, und der Start loggt eine Warnung, die jeden solchen Store nennt. Ein
+  Store mit eigenem Cache behält ihn.
 - **Sperren.** Ein `DistributedLock` auf dem In-Memory-Cache sperrt nur einen
   Prozess.
+- **Cache-Ausfälle.** Bei einem Cache-Fehler lassen diese Prüfungen die Anfrage
+  durch und loggen es. `.on_store_error(OnStoreError::Deny)` auf `RateLimitLayer`,
+  `CacheRateLimitLayer`, `LoginThrottle`, `HmacAuthLayer` oder `IdempotencyLayer`
+  lehnt stattdessen ab: `429` von einem Limiter, sonst `503`. Deny tauscht
+  Verfügbarkeit gegen Schutz: Wer den Cache stören kann, blockiert dann diese
+  Anfragen.
 - **JWT-Widerruf.** Der Standard `InMemoryJtiStore` meldet anderen Replikas kein
   widerrufenes Token. Installieren Sie einen geteilten Store mit `with_jti_store`.
 - **i18n-Overrides.** Jeder Prozess hält eine eigene Kopie. Andere Replikas sehen

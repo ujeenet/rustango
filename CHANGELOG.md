@@ -34,6 +34,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Engine v1 runs placed tables too: reconcile reads a placed table where it lives, and `makemigrations` refuses a changed `schema` with `MigrateError::MovedTable`, which points at engine v2. A run with no per-tenant names for a placed table (a tenant with no rule, or `no_tenant = "logical"`) is refused before any DDL.
 - Every built-in password login (tenant, tenant admin, operator console, admin, JWT and HTTP Basic) verifies through one `PasswordHasherChain`. Install one with `Cli::password_hashers(chain)` or `auth::password_hashers::configure_password_hashers`, and users with an older hash (bcrypt, …) sign in and get an argon2id hash. The default stays argon2id alone. `auth::passwords::verify_login` runs the chain for an app's own login.
 - The operator console's sign-in page says it is the operator console and that site users sign in at their site's own address (`your-site.<apex>`).
+- `cache::configure_shared(cache)` installs the app's shared cache, and the `Cli` connects `[cache] backend = "redis"` at `runserver`. Account lockout, the login limits, `RateLimitLayer` and the HMAC nonce store count in it unless given their own cache.
+- `cache::OnStoreError::{Allow, Deny}` and `.on_store_error(..)` on `RateLimitLayer`, `CacheRateLimitLayer`, `LoginThrottle`, `HmacAuthLayer` and `IdempotencyLayer`: `Deny` refuses while the cache fails (`429` from a limiter, `503` otherwise); `Allow` stays the default.
+- Boot logs one warning for each security store that counts per process or stores nothing; `cache::warn_weak_stores()` does the same for an app served another way.
 
 ### Changed
 

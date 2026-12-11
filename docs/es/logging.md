@@ -154,6 +154,7 @@ Cada evento lleva un **target**, y es contra eso que casa
 | `rustango::real_ip` | Cabeceras reenviadas sin proxies de confianza |
 | `rustango::request_timeout` | Timeout por petición |
 | `rustango::scheduler` | Cron / tareas programadas |
+| `rustango::security_stores` | Almacenes de seguridad que cuentan por proceso al arrancar, y un Redis de `[cache]` inalcanzable |
 | `rustango::server` | Arranque y apagado del servidor |
 | `rustango::session` | Archivos de clave de sesión y secretos: cargados, generados, permisos restringidos |
 | `rustango::sessions` | Fallos del almacén de sesiones en `SessionLayer` |

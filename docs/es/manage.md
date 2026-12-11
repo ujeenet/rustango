@@ -1658,15 +1658,21 @@ réplicas, cada pod guarda su propia copia:
 - **Caché.** El valor por defecto `[cache] backend = "memory"` es un mapa por
   proceso. Use Redis o la caché en base de datos ([caché](caching.md)) para
   compartir contadores, bloqueos y marcas de un solo uso.
-- **Límites de tasa.** `RateLimitLayer` cuenta por proceso, así que el límite
-  real es el límite por el número de réplicas. Use `CacheRateLimitLayer` con una
-  caché compartida.
-- **Freno y bloqueo de inicio de sesión.** Los límites de inicio de sesión por
-  IP y globales y el bloqueo por nombre de usuario cuentan por proceso hasta que
-  instale unos compartidos con `auth::login_throttle::configure_shared` y
-  `auth::account_lockout::configure_shared` ([seguridad](security.md)).
+- **Límites de tasa, freno de inicio de sesión, bloqueo, nonces HMAC.**
+  `RateLimitLayer`, los límites de inicio de sesión por IP y globales, el bloqueo
+  por nombre de usuario y el almacén de nonces HMAC cuentan en la caché compartida
+  de la app: `[cache] backend = "redis"` (la `Cli` la conecta en `runserver`) o
+  `cache::configure_shared(cache)` al arrancar. Sin ella cuentan por proceso, así
+  que el límite real es el límite por el número de réplicas, y el arranque registra
+  un aviso que nombra cada uno. Un almacén con su propia caché la conserva.
 - **Bloqueos.** Un `DistributedLock` sobre la caché en memoria solo bloquea un
   proceso.
+- **Caídas de la caché.** Ante un error de caché, estas comprobaciones dejan pasar
+  la solicitud y lo registran. `.on_store_error(OnStoreError::Deny)` en
+  `RateLimitLayer`, `CacheRateLimitLayer`, `LoginThrottle`, `HmacAuthLayer` o
+  `IdempotencyLayer` la rechaza en su lugar: `429` desde un limitador, `503` en otro
+  caso. Deny cambia disponibilidad por protección: quien pueda romper la caché
+  bloquea entonces esas solicitudes.
 - **Revocación de JWT.** El `InMemoryJtiStore` por defecto no avisa a otras
   réplicas de un token revocado. Instale un store compartido con `with_jti_store`.
 - **Overrides de i18n.** Cada proceso tiene su propia copia. Las otras réplicas

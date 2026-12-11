@@ -1844,6 +1844,11 @@ impl Cli {
             )
             .into());
         }
+        // Before the first login builds the lockout and throttle on it.
+        #[cfg(all(feature = "config", feature = "cache"))]
+        if let Some(s) = &self.settings_for_layers {
+            crate::cache::install_shared_from_settings(&s.cache).await;
+        }
         #[cfg(feature = "tenancy")]
         if self.tenancy {
             return self.runserver_tenancy().await;
@@ -2515,7 +2520,9 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
         || a.login_global_window_secs.is_some()
     {
         use crate::auth::login_throttle::{configure_from_settings, LoginLimits, LoginThrottle};
-        if !configure_from_settings(LoginThrottle::new(LoginLimits::from_settings(a))) {
+        if !configure_from_settings(LoginThrottle::on_shared_cache(LoginLimits::from_settings(
+            a,
+        ))) {
             ignored("login_*");
         }
     }
@@ -2524,7 +2531,7 @@ fn apply_login_settings(a: &crate::config::AuthSettings) {
         use crate::auth::account_lockout::{
             configure_from_settings, Lockout, DEFAULT_LOCKOUT_DURATION_SECS, DEFAULT_MAX_ATTEMPTS,
         };
-        let lockout = Lockout::new(std::sync::Arc::new(crate::cache::InMemoryCache::new()))
+        let lockout = Lockout::on_shared_cache()
             .max_attempts(a.lockout_threshold.unwrap_or(DEFAULT_MAX_ATTEMPTS))
             .lockout_duration(std::time::Duration::from_secs(
                 a.lockout_duration_secs

@@ -184,6 +184,17 @@ impl ApiError {
         Self::from_status(StatusCode::SERVICE_UNAVAILABLE, message)
     }
 
+    /// The `503` with `Retry-After: 1` a check set to `OnStoreError::Deny`
+    /// sends while its cache is down.
+    #[cfg(all(feature = "cache", any(feature = "hmac-auth", feature = "admin")))]
+    pub(crate) fn store_unavailable_response() -> Response {
+        let mut resp =
+            Self::service_unavailable("temporarily unavailable, try again").into_response();
+        resp.headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, 1u64.into());
+        resp
+    }
+
     /// Render the error as JSON, without building a response.
     #[must_use]
     pub fn to_json(&self) -> Value {

@@ -20,8 +20,11 @@
 //! - On each request, one token is removed. If empty, return 429.
 //! - Tokens refill at `capacity / refill_period` per second.
 //! - Buckets live in an in-process map, so each process limits on its
-//!   own. For one shared limit across processes, use the
-//!   `rate_limit_cache` module instead.
+//!   own, unless the app installed a shared cache
+//!   (`cache::configure_shared` or `[cache] backend = "redis"`): then the
+//!   limiter counts there, in fixed windows of `refill_period`, so every
+//!   replica shares one limit. Limiters with the same key, capacity and
+//!   period share one counter there.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -211,6 +214,12 @@ pub struct RateLimitLayer {
     max_buckets: usize,
     /// Shared bucket store across all requests.
     store: Arc<tokio::sync::Mutex<HashMap<String, Bucket>>>,
+    /// The app's shared cache, picked at the first request; `None` counts in `store`.
+    #[cfg(all(feature = "admin", feature = "cache"))]
+    shared:
+        Arc<std::sync::OnceLock<Option<crate::middleware::rate_limit_cache::CacheRateLimitLayer>>>,
+    #[cfg(all(feature = "admin", feature = "cache"))]
+    on_store_error: crate::cache::OnStoreError,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -245,7 +254,53 @@ impl RateLimitLayer {
             key_by,
             max_buckets: MAX_BUCKETS,
             store: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            #[cfg(all(feature = "admin", feature = "cache"))]
+            shared: Arc::default(),
+            #[cfg(all(feature = "admin", feature = "cache"))]
+            on_store_error: crate::cache::OnStoreError::Allow,
         }
+    }
+
+    /// What an error of the app's shared cache does:
+    /// [`OnStoreError::Allow`](crate::cache::OnStoreError::Allow) (the
+    /// default) counts the request in process;
+    /// [`OnStoreError::Deny`](crate::cache::OnStoreError::Deny) answers `429`.
+    #[cfg(all(feature = "admin", feature = "cache"))]
+    #[must_use]
+    pub fn on_store_error(mut self, policy: crate::cache::OnStoreError) -> Self {
+        self.on_store_error = policy;
+        self
+    }
+
+    /// The limiter on the app's shared cache, if one is installed.
+    #[cfg(all(feature = "admin", feature = "cache"))]
+    fn shared_limiter(&self) -> Option<&crate::middleware::rate_limit_cache::CacheRateLimitLayer> {
+        self.shared
+            .get_or_init(|| {
+                let key_by = match &self.key_by {
+                    KeyBy::Ip => "ip".to_owned(),
+                    KeyBy::Header(h) => format!("header={h}"),
+                    KeyBy::Global => "global".to_owned(),
+                    KeyBy::Tenant => "tenant".to_owned(),
+                };
+                // Same on every replica, distinct per limit.
+                let prefix = format!(
+                    "auto:{key_by}:{}:{}",
+                    self.capacity,
+                    self.refill_period.as_millis()
+                );
+                crate::cache::shared_store().map(|cache| {
+                    crate::middleware::rate_limit_cache::CacheRateLimitLayer::new(
+                        cache,
+                        self.capacity,
+                        self.refill_period,
+                    )
+                    .key_by(self.key_by.clone())
+                    .key_prefix(prefix)
+                    .on_store_error(self.on_store_error)
+                })
+            })
+            .as_ref()
     }
 
     /// Override the distinct-bucket ceiling (default [`MAX_BUCKETS`]).
@@ -421,6 +476,13 @@ pub trait RateLimitRouterExt {
 
 impl<S: Clone + Send + Sync + 'static> RateLimitRouterExt for Router<S> {
     fn rate_limit(self, layer: RateLimitLayer) -> Self {
+        #[cfg(all(feature = "admin", feature = "cache"))]
+        crate::cache::note_on_shared(crate::cache::SecurityStore::RateLimit);
+        #[cfg(all(feature = "cache", not(feature = "admin")))]
+        crate::cache::note_weak_store(
+            crate::cache::SecurityStore::RateLimit,
+            crate::cache::Weakness::ProcessLocal,
+        );
         let cfg = Arc::new(layer);
         self.layer(axum::middleware::from_fn(
             move |req: Request<Body>, next: Next| {
@@ -432,6 +494,10 @@ impl<S: Clone + Send + Sync + 'static> RateLimitRouterExt for Router<S> {
 }
 
 async fn handle(cfg: Arc<RateLimitLayer>, req: Request<Body>, next: Next) -> Response<Body> {
+    #[cfg(all(feature = "admin", feature = "cache"))]
+    if let Some(shared) = cfg.shared_limiter() {
+        return crate::middleware::rate_limit_cache::serve(shared, Some(&cfg), req, next).await;
+    }
     let (req, key) = cfg.bucket_key(req).await;
     match cfg.take(&key).await {
         Ok((remaining, _)) => {
@@ -577,6 +643,58 @@ mod tests {
         assert_eq!(key(&long), key(&long));
         assert_ne!(key(&long), key("other"));
         assert!(!key("secret-api-key").contains("secret"));
+    }
+
+    /// With the app's shared cache installed, the limiter counts there.
+    #[cfg(all(feature = "admin", feature = "cache"))]
+    mod on_the_shared_cache {
+        use super::*;
+        use crate::cache::testing::{Down, SharedMemory};
+        use crate::cache::{with_test_shared, BoxedCache, OnStoreError};
+        use tower::ServiceExt as _;
+
+        fn app(l: RateLimitLayer) -> Router {
+            Router::new()
+                .route("/", axum::routing::get(|| async { "ok" }))
+                .rate_limit(l)
+        }
+
+        async fn hit(app: &Router) -> u16 {
+            let req = Request::builder().uri("/").body(Body::empty()).unwrap();
+            app.clone().oneshot(req).await.unwrap().status().as_u16()
+        }
+
+        fn minute() -> Duration {
+            Duration::from_secs(60)
+        }
+
+        /// Two replicas share one limit; another limit counts apart.
+        #[tokio::test]
+        async fn replicas_share_the_limit() {
+            let shared: BoxedCache = Arc::new(SharedMemory::default());
+            with_test_shared(Some(shared), async {
+                let a = app(RateLimitLayer::global(1, minute()));
+                let b = app(RateLimitLayer::global(1, minute()));
+                assert_eq!(hit(&a).await, 200);
+                assert_eq!(hit(&b).await, 429, "replicas count apart");
+                assert_eq!(hit(&app(RateLimitLayer::global(2, minute()))).await, 200);
+            })
+            .await;
+        }
+
+        /// A cache error counts in process by default and answers 429 under `Deny`.
+        #[tokio::test]
+        async fn a_cache_error_follows_the_policy() {
+            let down: BoxedCache = Arc::new(Down);
+            with_test_shared(Some(down), async {
+                let allow = app(RateLimitLayer::global(1, minute()));
+                assert_eq!(hit(&allow).await, 200);
+                assert_eq!(hit(&allow).await, 429, "the in-process fallback counts");
+                let deny = RateLimitLayer::global(5, minute()).on_store_error(OnStoreError::Deny);
+                assert_eq!(hit(&app(deny)).await, 429);
+            })
+            .await;
+        }
     }
 
     #[cfg(feature = "admin")]
