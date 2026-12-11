@@ -191,7 +191,7 @@ tenant avec le pool de ce tenant, sur chaque backend, donc un receiver
 
 ## Délai de verrou
 
-Chaque instruction d'une migration attend au plus `[migrate] table_lock_timeout_secs` (5 s) un verrou tenu par une autre session, par exemple une transaction ouverte qui a lu la table. La migration échoue alors avec `MigrateError::TableLocked`, qui nomme la table ; une migration atomique est annulée. Relancez-la quand cette session se termine, ou augmentez le délai : `manage migrate --table-lock-timeout 30`, ou dans le code `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30), migrate(&pool, dir))`. PostgreSQL utilise `lock_timeout`, MySQL `lock_wait_timeout` et `innodb_lock_wait_timeout` ; SQLite attend le busy timeout de son pool.
+Chaque instruction d'une migration attend au plus `[migrate] table_lock_timeout_secs` (5 s) un verrou tenu par une autre session, par exemple une transaction ouverte qui a lu la table. La migration échoue alors avec `MigrateError::TableLocked`, qui nomme la table ; une migration atomique est annulée. Relancez-la quand cette session se termine, ou augmentez le délai : `manage migrate --table-lock-timeout 30`, ou dans le code `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30)?, migrate(&pool, dir))`. PostgreSQL utilise `lock_timeout`, MySQL `lock_wait_timeout` et `innodb_lock_wait_timeout` ; SQLite attend le busy timeout de son pool.
 
 ## Noms d'index, de CHECK et d'EXCLUDE
 

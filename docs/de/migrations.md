@@ -191,7 +191,7 @@ Backend, sodass ein `post_migrate`-Receiver jeden Tenant befüllen kann.
 
 ## Lock-Timeout
 
-Jede Anweisung einer Migration wartet höchstens `[migrate] table_lock_timeout_secs` (5 s) auf eine Sperre, die eine andere Sitzung hält, etwa eine offene Transaktion, die die Tabelle gelesen hat. Dann schlägt die Migration mit `MigrateError::TableLocked` fehl und nennt die Tabelle; eine atomare Migration wird zurückgerollt. Wiederhole sie, wenn die Sitzung endet, oder erhöhe das Limit: `manage migrate --table-lock-timeout 30`, oder im Code `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30), migrate(&pool, dir))`. PostgreSQL nutzt `lock_timeout`, MySQL `lock_wait_timeout` und `innodb_lock_wait_timeout`; SQLite wartet den Busy-Timeout seines Pools.
+Jede Anweisung einer Migration wartet höchstens `[migrate] table_lock_timeout_secs` (5 s) auf eine Sperre, die eine andere Sitzung hält, etwa eine offene Transaktion, die die Tabelle gelesen hat. Dann schlägt die Migration mit `MigrateError::TableLocked` fehl und nennt die Tabelle; eine atomare Migration wird zurückgerollt. Wiederhole sie, wenn die Sitzung endet, oder erhöhe das Limit: `manage migrate --table-lock-timeout 30`, oder im Code `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30)?, migrate(&pool, dir))`. PostgreSQL nutzt `lock_timeout`, MySQL `lock_wait_timeout` und `innodb_lock_wait_timeout`; SQLite wartet den Busy-Timeout seines Pools.
 
 ## Namen von Indizes, CHECK und EXCLUDE
 

@@ -1818,11 +1818,7 @@ async fn session_timeouts(
         Backend::Postgres => return Ok(()),
         Backend::Mysql => format!(
             "{}, SESSION max_execution_time = {}",
-            lock.sql(
-                crate::sql::DialectKind::Mysql,
-                crate::migrate::LockWaitScope::Session
-            )
-            .unwrap_or_default(),
+            lock.mysql(),
             stmt.as_millis()
         ),
         Backend::Sqlite => format!("PRAGMA busy_timeout = {}", lock.duration().as_millis()),
@@ -3261,12 +3257,7 @@ impl Runner<'_> {
         if self.b == Backend::Postgres {
             tx.execute_unprepared(&format!(
                 "{}; SET LOCAL statement_timeout = {}",
-                self.lock_timeout()
-                    .sql(
-                        crate::sql::DialectKind::Postgres,
-                        crate::migrate::LockWaitScope::Tx
-                    )
-                    .unwrap_or_default(),
+                self.lock_timeout().pg(crate::migrate::LockWaitScope::Tx),
                 self.statement_timeout().as_millis()
             ))
             .await

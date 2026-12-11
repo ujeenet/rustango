@@ -1317,15 +1317,22 @@ pub(crate) fn check_registry_junctions() -> Result<(), super::MigrateError> {
     Ok(())
 }
 
-/// [`check_object_names`] over the models a snapshot holds, per scope: a
-/// registry and a tenant table never share a snapshot.
-pub(crate) fn check_registry_object_names() -> Result<(), super::MigrateError> {
-    let owners = one_owner_per_table(
+/// The models [`SchemaSnapshot::from_registry`] holds.
+fn registry_owners() -> Vec<&'static ModelSchema> {
+    one_owner_per_table(
         inventory::iter::<ModelEntry>
             .into_iter()
             .filter(|e| e.schema.owns_table()),
-    );
-    let models: Vec<&ModelSchema> = owners.into_iter().map(|e| e.schema).collect();
+    )
+    .into_iter()
+    .map(|e| e.schema)
+    .collect()
+}
+
+/// [`check_object_names`] per scope, as [`SchemaSnapshot::from_registry_for_scope`]
+/// builds them: a registry and a tenant table never share that snapshot.
+pub(crate) fn check_registry_object_names() -> Result<(), super::MigrateError> {
+    let models = registry_owners();
     let scopes: std::collections::HashSet<crate::core::ModelScope> =
         models.iter().map(|m| m.scope).collect();
     for scope in scopes {
@@ -1335,32 +1342,43 @@ pub(crate) fn check_registry_object_names() -> Result<(), super::MigrateError> {
     Ok(())
 }
 
+/// [`check_object_names`] over every scope at once, as
+/// [`SchemaSnapshot::from_registry`] and `from_registry_for_app` build them.
+pub(crate) fn check_unscoped_object_names() -> Result<(), super::MigrateError> {
+    check_object_names(&registry_owners())
+}
+
 /// Two models declaring one index, CHECK or EXCLUDE name with different
 /// definitions: a snapshot keeps one, so this refuses it. Identical copies collapse.
 pub(crate) fn check_object_names(models: &[&ModelSchema]) -> Result<(), super::MigrateError> {
     let mut models = models.to_vec();
     models.sort_by_key(|m| (m.table, m.name));
-    first_clash("index", &models, |m| gather_indexes(std::iter::once(m)), |i| &i.name)?;
-    first_clash("CHECK", &models, |m| gather_checks(std::iter::once(m)), |c| &c.name)?;
-    first_clash("EXCLUDE", &models, |m| gather_excludes(std::iter::once(m)), |x| &x.name)
+    let exact = |n: &str| n.to_owned();
+    first_clash("index", &models, |m| gather_indexes(std::iter::once(m)), |i| exact(&i.name))?;
+    // MySQL compares CHECK names without case, schema-wide.
+    first_clash("CHECK", &models, |m| gather_checks(std::iter::once(m)), |c| {
+        c.name.to_lowercase()
+    })?;
+    first_clash("EXCLUDE", &models, |m| gather_excludes(std::iter::once(m)), |x| exact(&x.name))
 }
 
+/// `key` is the name as the database compares it.
 fn first_clash<T: PartialEq>(
     kind: &'static str,
     models: &[&ModelSchema],
     gather: impl Fn(&ModelSchema) -> Vec<T>,
-    name: impl Fn(&T) -> &str,
+    key: impl Fn(&T) -> String,
 ) -> Result<(), super::MigrateError> {
     let label = |m: &ModelSchema| format!("{} ({})", m.name, m.table);
     let mut seen: Vec<(T, &ModelSchema)> = Vec::new();
     for m in models {
         for obj in gather(m) {
-            match seen.iter().find(|(o, _)| name(o) == name(&obj)) {
+            match seen.iter().find(|(o, _)| key(o) == key(&obj)) {
                 Some((o, _)) if *o == obj => {}
                 Some((_, first)) => {
                     return Err(super::MigrateError::NameClash {
                         kind,
-                        name: name(&obj).to_owned(),
+                        name: key(&obj),
                         first: label(first),
                         second: label(m),
                     });

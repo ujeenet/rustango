@@ -2,13 +2,15 @@
 //! setting for both engines, set on every connection a migration writes on.
 
 use crate::sql::{sqlx, DialectKind, PoolConn, PoolTx, PooledConn};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// How long a migration statement waits for a lock another session holds
 /// before it fails with [`MigrateError::TableLocked`](super::MigrateError::TableLocked).
 /// `[migrate] table_lock_timeout_secs` or `--table-lock-timeout`; 5 s by default.
 /// PostgreSQL `lock_timeout`, MySQL `lock_wait_timeout` and
-/// `innodb_lock_wait_timeout`; SQLite waits its pool's busy timeout.
+/// `innodb_lock_wait_timeout`; on SQLite engine v2 data steps set
+/// `busy_timeout` from it, other statements wait the pool's busy timeout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TableLockTimeout(Duration);
 
@@ -16,12 +18,59 @@ tokio::task_local! {
     static TABLE_LOCK_TIMEOUT: TableLockTimeout;
 }
 
+/// The process default [`TableLockTimeout::install`] set, in ms; 0 is unset.
+static INSTALLED_MS: AtomicU64 = AtomicU64::new(0);
+
 /// Run `fut` with migrations whose statements wait at most `timeout` for a lock.
 pub async fn with_table_lock_timeout<F: std::future::Future>(
     timeout: TableLockTimeout,
     fut: F,
 ) -> F::Output {
     TABLE_LOCK_TIMEOUT.scope(timeout, fut).await
+}
+
+/// `fut` under this task's migrate timeouts (this one and
+/// [`with_lock_timeout`](super::with_lock_timeout)), for a task it spawns:
+/// a spawned task starts without task-locals.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+pub(crate) fn carry<F: std::future::Future>(fut: F) -> impl std::future::Future<Output = F::Output> {
+    let table = TABLE_LOCK_TIMEOUT.try_with(|t| *t).ok();
+    let lock = super::runner::lock_timeout_in_scope();
+    async move {
+        let fut = async move {
+            match table {
+                Some(t) => TABLE_LOCK_TIMEOUT.scope(t, fut).await,
+                None => fut.await,
+            }
+        };
+        match lock {
+            Some(d) => super::with_lock_timeout(d, fut).await,
+            None => fut.await,
+        }
+    }
+}
+
+/// Take `--table-lock-timeout <secs>` out of `args`, wherever it is.
+///
+/// # Errors
+/// A missing or out-of-range value.
+pub(crate) fn take_flag(
+    args: &mut Vec<String>,
+) -> Result<Option<TableLockTimeout>, super::MigrateError> {
+    let Some(i) = args.iter().position(|a| a == "--table-lock-timeout") else {
+        return Ok(None);
+    };
+    let secs = args
+        .get(i + 1)
+        .and_then(|v| v.trim_end_matches('s').parse::<u64>().ok())
+        .ok_or_else(|| {
+            super::MigrateError::Validation(
+                "`--table-lock-timeout` needs whole seconds, e.g. 30".into(),
+            )
+        })?;
+    let t = TableLockTimeout::from_secs(secs)?;
+    args.drain(i..=i + 1);
+    Ok(Some(t))
 }
 
 impl Default for TableLockTimeout {
@@ -34,10 +83,22 @@ impl TableLockTimeout {
     /// Five seconds.
     pub const DEFAULT: Self = Self(Duration::from_secs(5));
 
-    /// At least one second: MySQL counts whole seconds.
-    #[must_use]
-    pub fn from_secs(secs: u64) -> Self {
-        Self(Duration::from_secs(secs.max(1)))
+    /// The most PostgreSQL takes: `lock_timeout` is an `int` of milliseconds.
+    pub const MAX_SECS: u64 = i32::MAX as u64 / 1000;
+
+    /// `secs` seconds; whole seconds, since MySQL counts them.
+    ///
+    /// # Errors
+    /// [`MigrateError::Validation`](super::MigrateError::Validation) for 0
+    /// or more than [`Self::MAX_SECS`].
+    pub fn from_secs(secs: u64) -> Result<Self, super::MigrateError> {
+        if secs == 0 || secs > Self::MAX_SECS {
+            return Err(super::MigrateError::Validation(format!(
+                "a table lock timeout of {secs}s: give 1 to {} seconds",
+                Self::MAX_SECS
+            )));
+        }
+        Ok(Self(Duration::from_secs(secs)))
     }
 
     #[must_use]
@@ -45,24 +106,44 @@ impl TableLockTimeout {
         self.0
     }
 
-    /// The timeout [`with_table_lock_timeout`] set for this task, else the default.
-    pub(crate) fn current() -> Self {
-        TABLE_LOCK_TIMEOUT.try_with(|t| *t).unwrap_or_default()
+    /// Make this the process default, for every task with no
+    /// [`with_table_lock_timeout`] of its own; the `Cli` installs the setting.
+    pub fn install(self) {
+        let ms = u64::try_from(self.0.as_millis()).unwrap_or(u64::MAX);
+        INSTALLED_MS.store(ms, Ordering::Relaxed);
     }
 
-    /// The statement that bounds lock waits. PG `SET LOCAL` ends with its
-    /// transaction; a session-wide setting needs a connection closed after.
-    pub(crate) fn sql(self, kind: DialectKind, scope: Scope) -> Option<String> {
+    /// This task's [`with_table_lock_timeout`], else the installed default, else 5 s.
+    pub(crate) fn current() -> Self {
+        TABLE_LOCK_TIMEOUT.try_with(|t| *t).unwrap_or_else(|_| {
+            match INSTALLED_MS.load(Ordering::Relaxed) {
+                0 => Self::DEFAULT,
+                ms => Self(Duration::from_millis(ms)),
+            }
+        })
+    }
+
+    /// PG's setting: `SET LOCAL` in a transaction ends with it; a session
+    /// setting needs its connection closed after.
+    pub(crate) fn pg(self, scope: Scope) -> String {
+        format!(
+            "SET {}lock_timeout = {}",
+            if scope == Scope::Tx { "LOCAL " } else { "" },
+            self.0.as_millis()
+        )
+    }
+
+    /// MySQL's setting, always the session's: close its connection after.
+    pub(crate) fn mysql(self) -> String {
         let secs = self.0.as_secs().max(1);
+        format!("SET SESSION lock_wait_timeout = {secs}, SESSION innodb_lock_wait_timeout = {secs}")
+    }
+
+    /// The session setting on `kind`; SQLite has none.
+    fn session(self, kind: DialectKind) -> Option<String> {
         match kind {
-            DialectKind::Postgres => Some(format!(
-                "SET {}lock_timeout = {}",
-                if scope == Scope::Tx { "LOCAL " } else { "" },
-                self.0.as_millis()
-            )),
-            DialectKind::Mysql => Some(format!(
-                "SET SESSION lock_wait_timeout = {secs}, SESSION innodb_lock_wait_timeout = {secs}"
-            )),
+            DialectKind::Postgres => Some(self.pg(Scope::Session)),
+            DialectKind::Mysql => Some(self.mysql()),
             _ => None,
         }
     }
@@ -80,7 +161,7 @@ impl TableLockTimeout {
     where
         for<'c> &'c mut DB::Connection: sqlx::Executor<'c, Database = DB>,
     {
-        if let Some(sql) = self.sql(kind, Scope::Session) {
+        if let Some(sql) = self.session(kind) {
             conn.close_on_drop();
             sqlx::Executor::execute(&mut **conn, crate::sql::audited::raw_sql(sql)).await?;
         }
@@ -117,9 +198,7 @@ impl TableLockTimeout {
         }
         let mut tx = conn.begin_write().await?;
         if kind == DialectKind::Postgres {
-            if let Some(sql) = self.sql(kind, Scope::Tx) {
-                tx.execute_unprepared(&sql).await?;
-            }
+            tx.execute_unprepared(&self.pg(Scope::Tx)).await?;
         }
         Ok(tx)
     }
@@ -148,10 +227,10 @@ impl TableLockTimeout {
     }
 }
 
-/// Where a lock timeout setting lasts.
+/// Where PG's lock timeout setting lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
-    /// Until the open transaction ends (PG only; MySQL has no such setting).
+    /// Until the open transaction ends.
     Tx,
     /// Until the connection closes.
     Session,
@@ -178,4 +257,44 @@ fn is_lock_wait(e: &sqlx::Error) -> bool {
         return db.code().as_deref() == Some("55P03");
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_and_values_past_the_pg_limit_are_refused() {
+        assert!(TableLockTimeout::from_secs(0).is_err());
+        assert!(TableLockTimeout::from_secs(TableLockTimeout::MAX_SECS + 1).is_err());
+        let max = TableLockTimeout::from_secs(TableLockTimeout::MAX_SECS).unwrap();
+        assert!(max.duration().as_millis() <= i32::MAX as u128);
+    }
+
+    /// A spawned task keeps the scope's timeouts through [`carry`].
+    #[tokio::test]
+    async fn a_spawned_task_keeps_the_timeouts() {
+        let t = TableLockTimeout::from_secs(7).unwrap();
+        let lock = Duration::from_secs(9);
+        let (seen, bare) = with_table_lock_timeout(
+            t,
+            super::super::with_lock_timeout(lock, async {
+                let seen = tokio::spawn(carry(async {
+                    (
+                        TableLockTimeout::current(),
+                        super::super::runner::lock_timeout_in_scope(),
+                    )
+                }))
+                .await
+                .unwrap();
+                let bare = tokio::spawn(async { TABLE_LOCK_TIMEOUT.try_with(|t| *t).is_ok() })
+                    .await
+                    .unwrap();
+                (seen, bare)
+            }),
+        )
+        .await;
+        assert_eq!(seen, (t, Some(lock)));
+        assert!(!bare, "a bare spawn loses the scope");
+    }
 }

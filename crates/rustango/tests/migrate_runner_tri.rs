@@ -1331,7 +1331,7 @@ async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
     let blocked = tokio::time::timeout(
         std::time::Duration::from_secs(20),
         with_table_lock_timeout(
-            TableLockTimeout::from_secs(1),
+            TableLockTimeout::from_secs(1).unwrap(),
             migrate_with_ledger(pool, dir.path(), ledger),
         ),
     )
@@ -1350,6 +1350,126 @@ async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
         .await
         .expect("applies once the lock is free");
     for t in [t, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A non-atomic `CREATE INDEX CONCURRENTLY` waits out an older open
+/// transaction instead of timing out into an INVALID index (PG only).
+async fn a_concurrent_index_waits_out_an_old_transaction(pool: &Pool) {
+    use rustango::migrate::{with_table_lock_timeout, TableLockTimeout};
+    if pool.dialect().name() != "postgres" {
+        return;
+    }
+    let t = "mr_cic_item";
+    let ledger = "mr_cic_ledger";
+    let dir = fresh(pool, &[t], ledger).await;
+    write(dir.path(), &creates("0001_cic", None, &[t], &[t], &[]));
+    migrate_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    let mut cic = creates("0002_cic", Some("0001_cic"), &[], &[t], &[]);
+    cic.atomic = false;
+    cic.forward.push(Operation::Data(DataOp {
+        sql: format!("CREATE INDEX CONCURRENTLY IF NOT EXISTS mr_cic_n ON {t} (n)"),
+        reverse_sql: None,
+        reversible: false,
+    }));
+    write(dir.path(), &cic);
+    // An open transaction that wrote the table: CONCURRENTLY waits for it.
+    let holder_pool = pool.clone();
+    let (held_tx, held) = tokio::sync::oneshot::channel();
+    let holder = tokio::spawn(async move {
+        let mut conn = holder_pool.acquire().await.expect("holder");
+        let mut tx = conn.begin().await.expect("begin");
+        rustango::sql::raw_execute_tx(
+            "INSERT INTO mr_cic_item (id, n) VALUES (1, 1)",
+            Vec::new(),
+            &mut tx,
+        )
+        .await
+        .expect("write");
+        held_tx.send(()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        tx.rollback().await.expect("release");
+    });
+    held.await.unwrap();
+    let r = with_table_lock_timeout(
+        TableLockTimeout::from_secs(1).unwrap(),
+        migrate_with_ledger(pool, dir.path(), ledger),
+    )
+    .await;
+    holder.await.unwrap();
+    r.expect("waits for the old transaction, then builds the index");
+    let valid: Vec<(bool,)> = rustango::sql::raw_query_pool(
+        "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid \
+         WHERE c.relname = 'mr_cic_n'",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("catalog");
+    assert_eq!(valid, [(true,)]);
+    for t in [t, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A data op that times out after a schema op names no table: the schema
+/// op's table is not the one it waited for (PG: one transaction).
+async fn a_timed_out_data_op_names_no_table(pool: &Pool) {
+    use rustango::migrate::{with_table_lock_timeout, MigrateError, TableLockTimeout};
+    if pool.dialect().name() != "postgres" {
+        return;
+    }
+    let (t, other) = ("mr_tn_item", "mr_tn_other");
+    let ledger = "mr_tn_ledger";
+    let dir = fresh(pool, &[t, other], ledger).await;
+    write(dir.path(), &creates("0001_tn", None, &[t, other], &[t, other], &[]));
+    migrate_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    exec(pool, &format!("INSERT INTO {other} (id, n) VALUES (1, 0)"))
+        .await
+        .expect("row");
+    let mut next = creates("0002_tn", Some("0001_tn"), &[], &[], &[]);
+    next.snapshot = snap(vec![
+        table(t, vec![id(), col("n", true), col("m", true)]),
+        table(other, vec![id(), col("n", true)]),
+    ]);
+    next.forward = vec![
+        Operation::Schema(SchemaChange::AddColumn {
+            table: t.into(),
+            column: "m".into(),
+        }),
+        Operation::Data(DataOp {
+            sql: format!("UPDATE {other} SET n = 1 WHERE id = 1"),
+            reverse_sql: None,
+            reversible: false,
+        }),
+    ];
+    write(dir.path(), &next);
+    let mut holder = pool.acquire().await.expect("holder");
+    let mut htx = holder.begin().await.expect("begin");
+    rustango::sql::raw_execute_tx(
+        &format!("UPDATE {other} SET n = 2 WHERE id = 1"),
+        Vec::new(),
+        &mut htx,
+    )
+    .await
+    .expect("row lock");
+    let r = with_table_lock_timeout(
+        TableLockTimeout::from_secs(1).unwrap(),
+        migrate_with_ledger(pool, dir.path(), ledger),
+    )
+    .await;
+    htx.rollback().await.expect("release");
+    drop(holder);
+    match r {
+        Err(MigrateError::TableLocked { table, .. }) => assert_eq!(table, None),
+        other => panic!("expected TableLocked, got {other:?}"),
+    }
+    for t in [t, other, ledger] {
         drop_table(pool, t).await;
     }
 }
@@ -2791,6 +2911,8 @@ tri_dialect_test!(
     setup: no_setup,
     scenarios: [
         a_blocked_alter_gives_up_after_the_lock_timeout,
+        a_concurrent_index_waits_out_an_old_transaction,
+        a_timed_out_data_op_names_no_table,
         long_index_names_apply,
         referenced_key_widens,
         composite_referenced_key_widens,

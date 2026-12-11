@@ -2693,6 +2693,11 @@ pub async fn with_lock_timeout<F: std::future::Future>(
     LOCK_TIMEOUT.scope(timeout, fut).await
 }
 
+/// The [`with_lock_timeout`] this task runs under, if any.
+pub(crate) fn lock_timeout_in_scope() -> Option<std::time::Duration> {
+    LOCK_TIMEOUT.try_with(|d| *d).ok()
+}
+
 /// The database a MySQL lock is named for: the URL's, never the session's,
 /// so pools without one cannot all share a single lock.
 #[cfg(feature = "mysql")]
@@ -3128,7 +3133,7 @@ impl<C: sqlx::Connection> LockSession<C> {
         use sqlx::ConnectOptions as _;
         use std::hash::{BuildHasher as _, Hasher as _};
         use std::time::{Duration, Instant};
-        let limit = LOCK_TIMEOUT.try_with(|d| *d).ok();
+        let limit = lock_timeout_in_scope();
         let start = Instant::now();
         let mut pause = Duration::from_millis(10);
         let mut logged = false;
@@ -5073,7 +5078,8 @@ async fn atomic_mysql(
     lock_wait
         .on_driver(crate::sql::DialectKind::Mysql, &mut conn)
         .await?;
-    let mut table: Option<&str> = None;
+    // The table of the op in flight, for a lock timeout's error.
+    let mut table: Option<&str>;
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut dropped = DroppedFks::default();
@@ -5161,6 +5167,7 @@ async fn atomic_mysql(
                 deferred_fks.extend(step.batch.deferred_fks);
             }
             Operation::Data(d) => {
+                table = None;
                 sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(d.sql.clone()))
                     .await
                     .map_err(|e| stuck!(e))?;
@@ -5169,6 +5176,8 @@ async fn atomic_mysql(
         }
         applied += 1;
     }
+    // Deferred FKs and restores name no one table.
+    table = None;
     for stmt in deferred_fks {
         crate::sql::audited::query(stmt)
             .execute(&mut *tx)
@@ -5478,9 +5487,8 @@ async fn pg_lock_bounded_tx(
     lock: super::TableLockTimeout,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
     let mut tx = pg.begin().await?;
-    if let Some(sql) = lock.sql(crate::sql::DialectKind::Postgres, super::LockWaitScope::Tx) {
-        sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(sql)).await?;
-    }
+    let sql = lock.pg(super::LockWaitScope::Tx);
+    sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(sql)).await?;
     Ok(tx)
 }
 
@@ -5490,6 +5498,18 @@ async fn execute_bounded(pool: &crate::sql::Pool, sql: &str) -> Result<(), Migra
     super::TableLockTimeout::current()
         .on_conn(&mut conn)
         .await?;
+    conn.execute_unprepared(sql).await?;
+    Ok(())
+}
+
+/// A data op of a non-atomic migration. PG runs it with no lock timeout:
+/// such a file is for `CREATE INDEX CONCURRENTLY`, which a timeout leaves
+/// INVALID (an `IF NOT EXISTS` rerun keeps it); its wait blocks no writer.
+async fn execute_nonatomic_data(pool: &crate::sql::Pool, sql: &str) -> Result<(), MigrateError> {
+    if pool.dialect().kind() != crate::sql::DialectKind::Postgres {
+        return execute_bounded(pool, sql).await;
+    }
+    let mut conn = pool.acquire().await?;
     conn.execute_unprepared(sql).await?;
     Ok(())
 }
@@ -5612,6 +5632,7 @@ async fn apply_atomic_pool(
                         deferred_fks.extend(step.batch.deferred_fks);
                     }
                     Operation::Data(d) => {
+                        table = None;
                         sqlx::Executor::execute(
                             &mut *tx,
                             crate::sql::audited::raw_sql(d.sql.clone()),
@@ -5621,6 +5642,7 @@ async fn apply_atomic_pool(
                     Operation::Callback(c) => return Err(callback_in_atomic(&mig.name, c)),
                 }
             }
+            table = None;
             for stmt in deferred_fks.into_iter().chain(moved) {
                 crate::sql::audited::query(stmt).execute(&mut *tx).await?;
             }
@@ -5708,7 +5730,7 @@ async fn apply_nonatomic_pool(
                 deferred_fks.extend(step);
             }
             Operation::Data(d) => {
-                execute_bounded(pool, &d.sql)
+                execute_nonatomic_data(pool, &d.sql)
                     .await
                     .map_err(|e| lock.name(e, &mig.name, None))?;
             }
@@ -6429,6 +6451,7 @@ async fn unapply_atomic_pool(
                         deferred_fks.extend(step.batch.deferred_fks);
                     }
                     Operation::Data(d) => {
+                        table = None;
                         sqlx::Executor::execute(
                             &mut *tx,
                             crate::sql::audited::raw_sql(d.sql.clone()),
@@ -6438,6 +6461,7 @@ async fn unapply_atomic_pool(
                     Operation::Callback(c) => return Err(callback_in_atomic(&target.name, c)),
                 }
             }
+            table = None;
             for stmt in deferred_fks.into_iter().chain(moved) {
                 crate::sql::audited::query(stmt).execute(&mut *tx).await?;
             }
@@ -6570,7 +6594,7 @@ async fn unapply_nonatomic_pool(
                 deferred_fks.extend(step);
             }
             Operation::Data(d) => {
-                execute_bounded(pool, &d.sql)
+                execute_nonatomic_data(pool, &d.sql)
                     .await
                     .map_err(|e| lock.name(e, &target.name, None))?;
             }

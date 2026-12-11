@@ -191,7 +191,7 @@ pool, on every backend, so a `post_migrate` receiver can seed each tenant.
 
 ## Lock timeout
 
-Every statement a migration runs waits at most `[migrate] table_lock_timeout_secs` (5 s) for a lock another session holds, such as an open transaction that read the table. Then the migration fails with `MigrateError::TableLocked`, naming the table; an atomic migration rolls back (MySQL: see partial applies). Retry once that session ends, or raise the timeout: `manage migrate --table-lock-timeout 30`, or `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30), migrate(&pool, dir))` in code. PostgreSQL uses `lock_timeout`, MySQL `lock_wait_timeout` and `innodb_lock_wait_timeout`; SQLite waits its pool's busy timeout.
+Every statement a migration runs waits at most `[migrate] table_lock_timeout_secs` (5 s) for a lock another session holds, such as an open transaction that read the table. Then the migration fails with `MigrateError::TableLocked`, naming the table; an atomic migration rolls back (MySQL: see partial applies). Retry once that session ends, or raise the timeout: `manage migrate --table-lock-timeout 30`, or `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30)?, migrate(&pool, dir))` in code. PostgreSQL uses `lock_timeout`, MySQL `lock_wait_timeout` and `innodb_lock_wait_timeout`; SQLite waits its pool's busy timeout. A data operation of an `"atomic": false` migration runs with no lock timeout on PostgreSQL: such a file is for `CREATE INDEX CONCURRENTLY`, which a timeout would leave INVALID. The setting takes 1 to 2147483 seconds.
 
 ## Index, CHECK and EXCLUDE names
 

@@ -77,7 +77,8 @@ removed when the run ends); the waiter reads that one.
 Every unit waits at most `[migrate] table_lock_timeout_secs` (5 s) for a lock another session holds, such as an open
 transaction that read the table; `--table-lock-timeout <secs>` overrides it for one run. Then the run stops with
 `MigrateError::TableLocked`, naming the table, and the next run resumes. PostgreSQL uses `lock_timeout`, MySQL
-`lock_wait_timeout` and `innodb_lock_wait_timeout`; SQLite waits its pool's busy timeout. Two models declaring one
+`lock_wait_timeout` and `innodb_lock_wait_timeout`. On SQLite data steps set `busy_timeout` from it; schema units wait
+the pool's busy timeout. Two models declaring one
 index, CHECK or EXCLUDE name with different definitions are refused by `make` and `check` (`MigrateError::NameClash`).
 
 ### Rolling deploys

@@ -195,7 +195,23 @@ pub(crate) async fn run_with_writer_for<W: Write + Send, F: crate::migrate::v2::
     writer: &mut W,
     verbs: &[&[&str]],
 ) -> Result<(), MigrateError> {
-    let args: Vec<String> = args.into_iter().collect();
+    let mut args: Vec<String> = args.into_iter().collect();
+    // `--table-lock-timeout` goes with every verb that migrates.
+    let flag = crate::migrate::take_table_lock_flag(&mut args)?;
+    let run = Box::pin(dispatch_verb(route, dir, args, writer, verbs));
+    match flag {
+        Some(t) => crate::migrate::with_table_lock_timeout(t, run).await,
+        None => run.await,
+    }
+}
+
+async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
+    route: crate::migrate::v2::cli::Route<'_, F>,
+    dir: &Path,
+    args: Vec<String>,
+    writer: &mut W,
+    verbs: &[&[&str]],
+) -> Result<(), MigrateError> {
     let cmd = args.first().map_or("", String::as_str);
     if crate::cli_verbs::ENGINE_V1_VERBS.contains(&cmd) {
         crate::cli_verbs::require_v1_for(&args, dir)?;

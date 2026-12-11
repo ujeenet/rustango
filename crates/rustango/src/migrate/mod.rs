@@ -171,4 +171,7 @@ pub use runner::{
 pub use runner::{registered_models, sqlmigrate_one};
 pub use lock_wait::{with_table_lock_timeout, TableLockTimeout};
 pub(crate) use lock_wait::Scope as LockWaitScope;
+pub(crate) use lock_wait::take_flag as take_table_lock_flag;
+#[cfg(feature = "tenancy")]
+pub(crate) use lock_wait::carry as carry_timeouts;
 pub use snapshot::{FieldSnapshot, IndexSnapshot, RelationSnapshot, SchemaSnapshot, TableSnapshot};

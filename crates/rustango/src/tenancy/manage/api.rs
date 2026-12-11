@@ -148,7 +148,9 @@ pub async fn create_tenant<DB: TenantDb>(
         migrations_dir.to_owned(),
         slug.to_owned(),
     );
-    tokio::spawn(async move { create_tenant_inner(&pools, &url, &dir, &slug, opts).await })
+    tokio::spawn(crate::migrate::carry_timeouts(async move {
+        create_tenant_inner(&pools, &url, &dir, &slug, opts).await
+    }))
         .await
         .map_err(|e| TenancyError::Validation(format!("the create task stopped: {e}")))?
 }
