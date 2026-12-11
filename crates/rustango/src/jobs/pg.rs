@@ -54,6 +54,8 @@
 //! );
 //! ```
 //!
+//! Dead jobs move to `rustango_jobs_failed`; see [`PgJobQueue::purge_failed_jobs`].
+//!
 //! ## Several queues on one table
 //!
 //! Queues sharing `rustango_jobs` pick each other's jobs unless each has
@@ -65,10 +67,11 @@
 //!
 //! ## Lock recovery
 //!
-//! [`PgJobQueue::reclaim_stuck_jobs`] clears `locked_at` on rows
-//! locked longer than a threshold. Run it on a schedule so jobs from a
-//! crashed worker get picked up again, or let the queue do it with
-//! [`PgJobQueue::reclaim_stuck_after`]. A running job refreshes its lock
+//! A running queue unlocks rows locked longer than five minutes, so jobs
+//! from a crashed worker run again; tune it with
+//! [`PgJobQueue::reclaim_stuck_after`] or turn it off with
+//! [`PgJobQueue::no_reclaim`] and call [`PgJobQueue::reclaim_stuck_jobs`]
+//! on a schedule instead. A running job refreshes its lock
 //! every [`PgJobQueue::heartbeat_interval`], so keep the threshold well
 //! above that. Lock times are the database's clock, not the hosts'.
 //! `attempt` counts at pickup: a job that crashes its process still
@@ -113,45 +116,85 @@ pub struct PgJobQueue {
     notify: Arc<Notify>,
     worker_id_prefix: String,
     heartbeat_interval: Duration,
-    context_column: ContextColumn,
+    shape: TableShape,
     queue_name: Option<Arc<str>>,
-    queue_column: OptionalColumn,
-    unique_column: OptionalColumn,
     reclaim_after: Option<Duration>,
     sweeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// [`PgJobQueue::allow_unregistered_dispatch`].
     allow_unregistered: bool,
 }
 
-/// Whether `rustango_jobs` has an optional column (`queue_name`,
-/// `unique_key`). Decided once per queue.
-#[derive(Clone)]
-struct OptionalColumn {
-    name: &'static str,
-    known: Arc<tokio::sync::OnceCell<bool>>,
+/// [`PgJobQueue::reclaim_stuck_after`]'s default.
+const DEFAULT_RECLAIM_AFTER: Duration = Duration::from_secs(300);
+
+/// The columns an older or hand-written `rustango_jobs` may lack.
+#[derive(Clone, Copy)]
+struct Columns {
+    /// `context`, with the type `ensure_table` gives it.
+    context: bool,
+    queue_name: bool,
+    unique_key: bool,
 }
 
-impl OptionalColumn {
-    fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            known: Arc::default(),
-        }
-    }
+/// [`Columns`], read once per queue: warmed at `start`, else on first use
+/// through the caller's open block, so it never waits on a second connection.
+#[derive(Clone, Default)]
+struct TableShape(Arc<tokio::sync::OnceCell<Columns>>);
 
-    async fn present(&self, pool: &Pool) -> bool {
-        let probe = || async {
-            let cols = crate::migrate::ensure::live_columns(pool, "rustango_jobs")
-                .await
-                .map_err(|_| ())?;
-            // No table yet: ask again once `ensure_table` ran.
-            if cols.is_empty() {
-                return Err(());
-            }
-            Ok(cols.contains(self.name))
-        };
-        self.known.get_or_try_init(probe).await.is_ok_and(|p| *p)
+impl TableShape {
+    /// A failed read is an error, not a missing column, and is not cached.
+    async fn get(&self, pool: &Pool) -> Result<Columns, JobError> {
+        self.0.get_or_try_init(|| read_columns(pool)).await.copied()
     }
+}
+
+async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
+    let cols = live_column_types(pool, "rustango_jobs")
+        .await
+        .map_err(|e| JobError::Queue(format!("reading rustango_jobs' columns failed: {e}")))?;
+    if cols.is_empty() {
+        return Err(JobError::Queue(
+            "rustango_jobs does not exist; call PgJobQueue::ensure_table".to_owned(),
+        ));
+    }
+    let want = context_type(pool).to_ascii_lowercase();
+    let context = match cols.get("context") {
+        Some(ty) if *ty == want => true,
+        Some(ty) => {
+            tracing::warn!(
+                target: "rustango::jobs::pg", "rustango_jobs.context is `{ty}`, not `{want}`; jobs run as `system`. \
+                 Fix the column type, then restart (#1229)."
+            );
+            false
+        }
+        None => {
+            tracing::warn!(
+                target: "rustango::jobs::pg", "rustango_jobs has no `context` column; jobs run as `system`. \
+                 Call PgJobQueue::ensure_table, then restart (#1229)."
+            );
+            false
+        }
+    };
+    Ok(Columns {
+        context,
+        queue_name: cols.contains_key("queue_name"),
+        unique_key: cols.contains_key("unique_key"),
+    })
+}
+
+/// `table`'s columns and lowercased types in the connection's schema. Joins
+/// an open block on `pool`.
+async fn live_column_types(
+    pool: &Pool,
+    table: &str,
+) -> Result<std::collections::HashMap<String, String>, crate::sql::ExecError> {
+    let sql = pool.dialect().column_types_sql();
+    let binds = vec![crate::core::SqlValue::String(table.to_owned())];
+    let rows: Vec<(String, String)> = crate::sql::raw_query_pool(sql, binds, pool).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, ty)| (name, ty.to_ascii_lowercase()))
+        .collect())
 }
 
 /// Which rows a queue claims and counts.
@@ -186,12 +229,8 @@ const NO_QUEUE_COLUMN: &str = "rustango_jobs has no `queue_name` column, so a na
      cannot run; call PgJobQueue::ensure_table, then restart";
 
 impl<'a> QueueFilter<'a> {
-    async fn of(
-        name: Option<&'a str>,
-        column: &OptionalColumn,
-        pool: &Pool,
-    ) -> Result<QueueFilter<'a>, &'static str> {
-        match (name, column.present(pool).await) {
+    fn of(name: Option<&'a str>, columns: Columns) -> Result<QueueFilter<'a>, &'static str> {
+        match (name, columns.queue_name) {
             (Some(name), true) => Ok(Self::Named(name)),
             (Some(_), false) => Err(NO_QUEUE_COLUMN),
             (None, true) => Ok(Self::Unnamed),
@@ -213,46 +252,6 @@ impl<'a> QueueFilter<'a> {
             Self::Named(name) => Some(name),
             Self::All | Self::Unnamed => None,
         }
-    }
-}
-
-/// Whether `rustango_jobs` has a usable `context` column. A table from a
-/// hand-written migration may lack it or give it another type; its jobs
-/// then run with no context. Decided once per queue.
-#[derive(Clone, Default)]
-struct ContextColumn(Arc<tokio::sync::OnceCell<bool>>);
-
-impl ContextColumn {
-    async fn present(&self, pool: &Pool) -> bool {
-        let probe = || async {
-            let cols = crate::migrate::ensure::live_column_types(pool, "rustango_jobs")
-                .await
-                .map_err(|_| ())?;
-            // No table yet: ask again once `ensure_table` ran.
-            if cols.is_empty() {
-                return Err(());
-            }
-            let want = context_type(pool).to_ascii_lowercase();
-            let usable = match cols.get("context") {
-                Some(ty) if *ty == want => true,
-                Some(ty) => {
-                    tracing::warn!(
-                        target: "rustango::jobs::pg", "rustango_jobs.context is `{ty}`, not `{want}`; jobs run as `system`. \
-                         Fix the column type, then restart (#1229)."
-                    );
-                    false
-                }
-                None => {
-                    tracing::warn!(
-                        target: "rustango::jobs::pg", "rustango_jobs has no `context` column; jobs run as `system`. \
-                         Call PgJobQueue::ensure_table, then restart (#1229)."
-                    );
-                    false
-                }
-            };
-            Ok(usable)
-        };
-        self.0.get_or_try_init(probe).await.is_ok_and(|p| *p)
     }
 }
 
@@ -337,6 +336,61 @@ CREATE INDEX IF NOT EXISTS rustango_jobs_locked_idx
     )
 }
 
+/// Dead jobs: a job that ran out of attempts or failed fatally moves here,
+/// whatever its dead-letter callback does. `job_id` is its old row id.
+fn create_failed_table_sql(kind: DialectKind) -> &'static str {
+    match kind {
+        DialectKind::Postgres => {
+            "\
+CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
+    id         BIGSERIAL PRIMARY KEY,
+    job_id     BIGINT      NOT NULL,
+    name       TEXT        NOT NULL,
+    payload    JSONB       NOT NULL,
+    attempts   INTEGER     NOT NULL,
+    error      TEXT        NOT NULL,
+    context    JSONB,
+    queue_name TEXT,
+    created_at TIMESTAMPTZ,
+    failed_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at)"
+        }
+        DialectKind::Mysql => {
+            "\
+CREATE TABLE IF NOT EXISTS `rustango_jobs_failed` (
+    `id`         BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `job_id`     BIGINT       NOT NULL,
+    `name`       VARCHAR(255) NOT NULL,
+    `payload`    JSON         NOT NULL,
+    `attempts`   INT          NOT NULL,
+    `error`      TEXT         NOT NULL,
+    `context`    JSON,
+    `queue_name` VARCHAR(255),
+    `created_at` DATETIME(6),
+    `failed_at`  DATETIME(6)  NOT NULL
+);
+CREATE INDEX `rustango_jobs_failed_at_idx` ON `rustango_jobs_failed` (`failed_at`)"
+        }
+        DialectKind::Sqlite => {
+            "\
+CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id     INTEGER NOT NULL,
+    name       TEXT    NOT NULL,
+    payload    TEXT    NOT NULL,
+    attempts   INTEGER NOT NULL,
+    error      TEXT    NOT NULL,
+    context    TEXT,
+    queue_name TEXT,
+    created_at TEXT,
+    failed_at  TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at)"
+        }
+    }
+}
+
 impl PgJobQueue {
     /// `((database, queue name), queue)`: the jobs this queue claims, and
     /// this queue across its clones.
@@ -376,11 +430,9 @@ impl PgJobQueue {
             notify: Arc::new(Notify::new()),
             worker_id_prefix: id_prefix,
             heartbeat_interval: Duration::from_secs(10),
-            context_column: ContextColumn::default(),
+            shape: TableShape::default(),
             queue_name: None,
-            queue_column: OptionalColumn::new("queue_name"),
-            unique_column: OptionalColumn::new("unique_key"),
-            reclaim_after: None,
+            reclaim_after: Some(DEFAULT_RECLAIM_AFTER),
             sweeper: Mutex::new(None),
             allow_unregistered: false,
         }
@@ -423,7 +475,7 @@ impl PgJobQueue {
     }
 
     /// While running, unlock rows locked longer than `older_than`: at
-    /// `start`, then every `min(older_than, 60s)`. Off by default (#2331).
+    /// `start`, then every `min(older_than, 60s)`. Default: 5 minutes.
     ///
     /// A worker killed mid-job never reaches `shutdown`, so this is what
     /// frees its rows. `older_than` is raised to three of this queue's
@@ -432,6 +484,14 @@ impl PgJobQueue {
     #[must_use]
     pub fn reclaim_stuck_after(mut self, older_than: Duration) -> Self {
         self.reclaim_after = Some(older_than);
+        self
+    }
+
+    /// Never unlock stuck rows; run [`Self::reclaim_stuck_jobs`] yourself,
+    /// or a killed worker's jobs stay locked.
+    #[must_use]
+    pub fn no_reclaim(mut self) -> Self {
+        self.reclaim_after = None;
         self
     }
 
@@ -458,8 +518,8 @@ impl PgJobQueue {
     }
 
     /// Set a callback invoked for jobs that exhaust retries or return
-    /// [`JobError::Fatal`]. The job row is deleted after the callback
-    /// returns — persist anything you need before that.
+    /// [`JobError::Fatal`]. The job is already in `rustango_jobs_failed`
+    /// when it runs, so a panic here loses nothing.
     pub async fn on_dead_letter<F, Fut>(&self, callback: F)
     where
         F: Fn(JobDeadLetter) -> Fut + Send + Sync + 'static,
@@ -470,8 +530,9 @@ impl PgJobQueue {
     }
 
     /// Create the `rustango_jobs` table, its pickup index and its
-    /// `locked_at` reclaim index if they are missing. Safe to call every
-    /// boot. MySQL gets plain indexes because it has no partial indexes.
+    /// `locked_at` reclaim index if they are missing, and
+    /// `rustango_jobs_failed` for dead jobs. Safe to call every boot.
+    /// MySQL gets plain indexes because it has no partial indexes.
     ///
     /// # Errors
     /// The driver's DDL error.
@@ -482,12 +543,12 @@ impl PgJobQueue {
             DialectKind::Postgres => CREATE_JOBS_TABLE_SQL_PG.to_owned(),
         };
         crate::sql::run_ddl_idempotent(&ddl, pool).await?;
+        crate::sql::run_ddl_idempotent(create_failed_table_sql(pool.dialect().kind()), pool)
+            .await?;
         // An older table lacks `context` (before 0.60.1) or
         // `queue_name` (before 0.61.2). Look first: on PG even a no-op
         // ADD COLUMN takes ACCESS EXCLUSIVE.
-        let cols = crate::migrate::ensure::live_columns(pool, "rustango_jobs")
-            .await
-            .map_err(|e| crate::sql::ExecError::from(sqlx::Error::Protocol(e.to_string())))?;
+        let cols = live_column_types(pool, "rustango_jobs").await?;
         let mysql = pool.dialect().kind() == DialectKind::Mysql;
         let queue_type = if mysql { "VARCHAR(255)" } else { "TEXT" };
         // Binary on MySQL, so keys compare as on the other backends.
@@ -502,7 +563,7 @@ impl PgJobQueue {
             ("unique_key", unique_type),
         ]
         .into_iter()
-        .filter(|(col, _)| !cols.contains(*col))
+        .filter(|(col, _)| !cols.contains_key(*col))
         .map(|(col, ty)| format!("ALTER TABLE rustango_jobs ADD COLUMN {col} {ty}"))
         .collect();
         if !add.is_empty() {
@@ -627,6 +688,29 @@ impl PgJobQueue {
         }
         Ok(reclaimed)
     }
+
+    /// Delete dead jobs that moved to `rustango_jobs_failed` at least
+    /// `older_than` ago, by this host's clock. Returns the rows deleted.
+    ///
+    /// # Errors
+    /// The driver error.
+    pub async fn purge_failed_jobs(
+        pool: &Pool,
+        older_than: Duration,
+    ) -> Result<u64, crate::sql::ExecError> {
+        use crate::core::SqlValue;
+        let Some(cutoff) = chrono::Duration::from_std(older_than)
+            .ok()
+            .and_then(|age| local_now().checked_sub_signed(age))
+        else {
+            return Ok(0);
+        };
+        let sql = format!(
+            "DELETE FROM rustango_jobs_failed WHERE failed_at <= {}",
+            pool.dialect().placeholder(1)
+        );
+        crate::sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(cutoff)], pool).await
+    }
 }
 
 impl JobQueue for PgJobQueue {
@@ -684,14 +768,14 @@ impl JobQueue for PgJobQueue {
             SqlValue::DateTime(opts.run_at().unwrap_or(now)),
             SqlValue::DateTime(now),
         ];
+        let columns = self.shape.get(&self.pool).await?;
         if let Some(ctx) = crate::core::task_context::TaskContext::capture().to_stored() {
-            if self.context_column.present(&self.pool).await {
+            if columns.context {
                 cols.push("context");
                 binds.push(SqlValue::Json(ctx));
             }
         }
-        let queue = QueueFilter::of(self.queue_name.as_deref(), &self.queue_column, &self.pool)
-            .await
+        let queue = QueueFilter::of(self.queue_name.as_deref(), columns)
             .map_err(|e| JobError::Queue(e.to_owned()))?;
         if let Some(name) = queue.name() {
             cols.push("queue_name");
@@ -699,7 +783,7 @@ impl JobQueue for PgJobQueue {
         }
         let unique = opts.unique_key();
         if let Some(key) = unique {
-            if !self.unique_column.present(&self.pool).await {
+            if !columns.unique_key {
                 return Err(JobError::Queue(NO_UNIQUE_COLUMN.to_owned()));
             }
             cols.push("unique_key");
@@ -746,8 +830,8 @@ impl JobQueue for PgJobQueue {
                 "`{id}` is not an id this queue gave out"
             )));
         };
-        let queue = QueueFilter::of(self.queue_name.as_deref(), &self.queue_column, &self.pool)
-            .await
+        let columns = self.shape.get(&self.pool).await?;
+        let queue = QueueFilter::of(self.queue_name.as_deref(), columns)
             .map_err(|e| JobError::Queue(e.to_owned()))?;
         let d = self.pool.dialect();
         let mut sql = format!(
@@ -775,6 +859,10 @@ impl JobQueue for PgJobQueue {
         if slot.is_some() {
             return;
         }
+        // Before any dispatch inside a block can need it.
+        if let Err(e) = self.shape.get(&self.pool).await {
+            tracing::error!(target: "rustango::jobs::pg", error = %e, "job queue start");
+        }
         let (mut run, stop) = Running::new();
         for n in 0..self.worker_count {
             let pool = self.pool.clone();
@@ -786,9 +874,8 @@ impl JobQueue for PgJobQueue {
             let worker = Worker {
                 id: self.worker_id(n),
                 heartbeat: self.heartbeat_interval,
-                context_column: self.context_column.clone(),
+                shape: self.shape.clone(),
                 queue_name: self.queue_name.clone(),
-                queue_column: self.queue_column.clone(),
             };
             let h = tokio::spawn(async move {
                 worker_loop(pool, registry, dead_letter, stop, notify, poll, worker).await;
@@ -818,9 +905,10 @@ impl JobQueue for PgJobQueue {
 
     async fn pending_count(&self) -> usize {
         use crate::core::SqlValue;
-        let Ok(queue) =
-            QueueFilter::of(self.queue_name.as_deref(), &self.queue_column, &self.pool).await
-        else {
+        let Ok(columns) = self.shape.get(&self.pool).await else {
+            return 0;
+        };
+        let Ok(queue) = QueueFilter::of(self.queue_name.as_deref(), columns) else {
             return 0;
         };
         let sql = format!(
@@ -846,9 +934,8 @@ impl JobQueue for PgJobQueue {
 struct Worker {
     id: String,
     heartbeat: Duration,
-    context_column: ContextColumn,
+    shape: TableShape,
     queue_name: Option<Arc<str>>,
-    queue_column: OptionalColumn,
 }
 
 async fn worker_loop(
@@ -861,16 +948,13 @@ async fn worker_loop(
     worker: Worker,
 ) {
     while !stop.is_set() {
-        let with_context = worker.context_column.present(&pool).await;
-        let picked = match QueueFilter::of(
-            worker.queue_name.as_deref(),
-            &worker.queue_column,
-            &pool,
-        )
-        .await
-        {
-            Ok(queue) => pick_one(&pool, &worker.id, with_context, queue).await,
-            Err(e) => Err(sqlx::Error::Protocol(e.to_owned())),
+        let picked = match worker.shape.get(&pool).await.and_then(|columns| {
+            QueueFilter::of(worker.queue_name.as_deref(), columns)
+                .map(|queue| (columns, queue))
+                .map_err(|e| JobError::Queue(e.to_owned()))
+        }) {
+            Ok((columns, queue)) => pick_one(&pool, &worker.id, columns.context, queue).await,
+            Err(e) => Err(sqlx::Error::Protocol(e.to_string())),
         };
         match picked {
             // Stop fired during the pick: hand the row back unrun.
@@ -1374,6 +1458,20 @@ async fn handle_dead_letter(
     if !heartbeat(pool, &worker.id, job.id).await {
         return;
     }
+    // Kept before the callback runs, which may panic or be unset.
+    match bury(pool, worker, job, error).await {
+        Ok(true) => {}
+        Ok(false) => return, // the lease went: not ours to finish
+        Err(e) => {
+            // Left locked, not deleted: a reclaim brings it back here.
+            tracing::error!(
+                target: "rustango::jobs::pg", id = job.id, job = entry.name, error = %e,
+                "keeping a dead job failed; it stays locked in rustango_jobs. \
+                 Call PgJobQueue::ensure_table to add rustango_jobs_failed"
+            );
+            return;
+        }
+    }
     let cb = dead_letter.lock().await.clone();
     if let Some(cb) = cb {
         let attempts = u32::try_from(job.attempt).unwrap_or(0);
@@ -1388,10 +1486,73 @@ async fn handle_dead_letter(
             target: "rustango::jobs::pg", job = entry.name,
             attempts = job.attempt,
             error,
-            "job queue dead-letter (no callback configured)"
+            "job dead-lettered into rustango_jobs_failed (no callback configured)"
         );
     }
-    finish_job(pool, worker, job.id).await;
+}
+
+/// Move a dead job to `rustango_jobs_failed` in one transaction. `false`
+/// when this worker no longer holds the row.
+async fn bury(
+    pool: &Pool,
+    worker: &Worker,
+    job: &PickedJob,
+    error: &str,
+) -> Result<bool, crate::sql::ExecError> {
+    use crate::core::SqlValue;
+    let d = pool.dialect();
+    let delete = format!(
+        "DELETE FROM rustango_jobs WHERE id = {} AND locked_by = {}",
+        d.placeholder(1),
+        d.placeholder(2),
+    );
+    let delete_binds = vec![SqlValue::I64(job.id), SqlValue::String(worker.id.clone())];
+    // Only the values present: a typed NULL bind does not fit every column.
+    let mut cols = vec![
+        "job_id",
+        "name",
+        "payload",
+        "attempts",
+        "error",
+        "failed_at",
+    ];
+    let mut binds = vec![
+        SqlValue::I64(job.id),
+        SqlValue::String(job.name.clone()),
+        SqlValue::Json(job.payload.clone()),
+        SqlValue::I32(job.attempt),
+        SqlValue::String(crate::migrate::ddl::clip(error, LAST_ERROR_MAX_BYTES).to_owned()),
+        SqlValue::DateTime(whole_micros(local_now())),
+    ];
+    if let Some(ctx) = job.context.to_stored() {
+        cols.push("context");
+        binds.push(SqlValue::Json(ctx));
+    }
+    if let Some(name) = &worker.queue_name {
+        cols.push("queue_name");
+        binds.push(SqlValue::String(name.to_string()));
+    }
+    if let Some(at) = job.created_at {
+        cols.push("created_at");
+        binds.push(SqlValue::DateTime(at));
+    }
+    let vals: Vec<String> = (1..=binds.len()).map(|n| d.placeholder(n)).collect();
+    let insert = format!(
+        "INSERT INTO rustango_jobs_failed ({}) VALUES ({})",
+        cols.join(", "),
+        vals.join(", ")
+    );
+    crate::sql::atomic(pool, move |tx| {
+        Box::pin(async move {
+            let mut tx = tx.lock().await?;
+            if crate::sql::raw_execute_tx(&delete, delete_binds, &mut tx).await? == 0 {
+                return Ok(false);
+            }
+            crate::sql::raw_execute_tx(&insert, binds, &mut tx).await?;
+            Ok(true)
+        })
+    })
+    .await
 }
 
 /// Best-effort hostname with no extra dependency: read the env var
@@ -1533,9 +1694,8 @@ mod tests {
         let worker = Worker {
             id: "w".into(),
             heartbeat: Duration::from_millis(20),
-            context_column: ContextColumn::default(),
+            shape: TableShape::default(),
             queue_name: None,
-            queue_column: OptionalColumn::new("queue_name"),
         };
         let job = async {
             let _conn = sqlite.acquire().await.expect("conn");

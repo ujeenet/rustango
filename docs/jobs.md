@@ -563,6 +563,14 @@ async fn run(&self) -> Result<(), JobError> {
 The test confirms the callback fires exactly once for a `Fatal` job, with the
 job's `name` and `error` intact.
 
+On the database queue a dead job first moves to `rustango_jobs_failed` (name,
+payload, attempts, error, context), then the callback runs. A panicking or
+missing callback loses nothing. Delete old rows on a schedule:
+
+```rust
+DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
+```
+
 ---
 
 ## The persistent queue (production)
@@ -596,23 +604,30 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
+**Payloads are stored as plain text.** `rustango_jobs` and
+`rustango_jobs_failed` keep the payload as you passed it, and a queued email
+carries its body, password-reset links included. Keep secrets out of payloads
+(pass an id and load the secret in `run`), and limit who can read these tables.
+
 **Dispatch inside a transaction.** Inside an `atomic` block on the queue's own
 pool, `dispatch` joins the block: the job is rolled back with it, and no worker
 wakes before the commit. Don't hold the block's `TxGuard` across the call.
 
-**Recovering crashed workers.** If a worker dies mid-job, the row stays locked.
-Run a periodic sweep to release locks older than a threshold so another worker
-picks the job back up:
+**Recovering crashed workers.** If a worker dies mid-job, its row stays locked
+until a sweep frees it. A started queue sweeps its own pool at `start` and then
+every `min(threshold, 60s)`, unlocking rows locked longer than 5 minutes; the
+threshold is raised to at least three heartbeats. Change it with
+`.reclaim_stuck_after(Duration::from_secs(600))`, or turn it off with
+`.no_reclaim()` and sweep yourself:
 
 ```rust
 // e.g. from a scheduled task every few minutes:
 let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(300)).await?;
 ```
 
-Or let the queue do it: `.reclaim_stuck_after(Duration::from_secs(300))` on the
-builder sweeps the queue's own pool at `start` and then every
-`min(threshold, 60s)`. It is off by default, and the threshold is raised to at
-least three heartbeats.
+Jobs run at least once: a reclaimed job runs again, so key the job's own
+writes on `(ctx.id(), ctx.attempt())`. Queues sharing one table each sweep the
+whole table, so give them the same `heartbeat_interval`.
 
 A running job refreshes its lock every `heartbeat_interval` (10 s by default), so
 keep the threshold well above it. Lock times come from the database's clock, so
@@ -700,8 +715,8 @@ afterwards.
 **Known limits.** The framework does not do the fan-out for you: there is no
 per-tenant worker supervisor, no `Job::run(&ctx)` with the tenant attached,
 and no tenant-aware `reclaim_stuck_jobs` sweep — you loop over tenants
-yourself, as above (`.reclaim_stuck_after(..)` on each tenant's queue sweeps that
-tenant's pool). New tenants provisioned after boot get no workers until
+yourself, as above (each started tenant queue sweeps its own pool, every 5
+minutes by default). New tenants provisioned after boot get no workers until
 the process restarts. This is a known gap.
 
 **Ambient context: audit source and timezone only.** `InMemoryJobQueue`

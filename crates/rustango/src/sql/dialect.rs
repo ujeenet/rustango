@@ -1035,6 +1035,11 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// `(name, type)` rows, lowercase or not, of one table in the
+    /// connection's own schema, binding `(table)`. No rows when it is missing.
+    #[doc(hidden)]
+    fn column_types_sql(&self) -> &'static str;
+
     /// One row, one text column: the schema (MySQL: database) unqualified
     /// names land in. `NULL` when the connection is on none.
     #[doc(hidden)]

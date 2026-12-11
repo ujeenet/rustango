@@ -49,6 +49,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `PgJobQueue` reclaims stuck rows by default: a started queue unlocks rows locked longer than 5 minutes (at least three heartbeats), so a killed worker's jobs run again. `.no_reclaim()` turns it off.
 - `auth::permissions::assign_role_tx` and `remove_role_tx` return `TenancyError` instead of `ExecError`, like the other permission functions.
 - `SsoProvider` and `SsoSharedOverride` are `#[non_exhaustive]`: build them with `SsoProvider::new(slug, kind, client_id, client_secret)` and `SsoSharedOverride::new(shared_slug)`.
 - A `#[rustango(soft_delete)]` model hides soft-deleted rows from every queryset by default (an implicit `"soft_delete"` global scope); `.with_trashed()` lifts it. Lookups from a held row still see them.
@@ -108,6 +109,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- The database job queue keeps dead jobs: a job out of attempts or failed fatally moves to `rustango_jobs_failed` before its dead-letter callback runs, so a panicking or missing callback no longer deletes it. `PgJobQueue::purge_failed_jobs` deletes old rows.
+- The database job queue's first dispatch inside an `atomic` block reads the table's columns on the block's connection, so a small pool no longer stalls and the job keeps its enqueuer's context. A failed read is an error instead of a job queued without context.
 - `tenancy_manage_mysql_live` runs in its own registry and tenant databases, so it no longer collides with `tenancy_manage_tri` on one MySQL server.
 - A `QuerySet` `IN` / `NOT IN` list bound one key per bind drops exact duplicates and, past the bind cap, returns `ExecError::InListUnsplittable` instead of a driver error. `in_bulk_on` drops them before it checks the cap, as `in_bulk` does.
 - `aead` no longer calls generic-array's deprecated `from_slice`, so `auth_demo` builds warning-free on generic-array 0.14.9.
