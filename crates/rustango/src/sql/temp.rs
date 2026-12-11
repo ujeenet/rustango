@@ -236,7 +236,7 @@ tenant_conn_host!("sqlite", sqlx::Sqlite, Sqlite);
 ///     pub sku: String,
 /// }
 ///
-/// async fn run(pool: &Pool, rows: &[ImportRow]) -> Result<(), rustango::sql::ExecError> {
+/// async fn run(pool: &Pool, rows: &mut [ImportRow]) -> Result<(), rustango::sql::ExecError> {
 ///     let mut t = TempConn::open(pool.acquire().await?).await?;
 ///     t.create::<ImportRow>().await?;
 ///     ImportRow::bulk_insert_on(rows, &mut t).await?;
