@@ -122,12 +122,21 @@ impl<S: Send + Sync> FromRequestParts<S> for RequestId {
 }
 
 async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) -> Response<Body> {
+    // A second mounted instance reuses the outer one's id, so the extension,
+    // span and response header all carry the same value.
+    let inherited = req
+        .extensions()
+        .get::<RequestId>()
+        .map(|r| r.0.clone())
+        .filter(|s| !s.is_empty());
     // Any client can send the header, so only a trusted proxy's is kept.
     let trusted = req
         .extensions()
         .get::<crate::middleware::real_ip::TrustedPeer>()
         .is_some();
-    let id = if cfg.always_generate || !trusted {
+    let id = if let Some(id) = inherited {
+        id
+    } else if cfg.always_generate || !trusted {
         generate_id()
     } else {
         req.headers()
@@ -271,6 +280,27 @@ mod tests {
             served_id_from("edge-3", [203, 0, 113, 9], None).await,
             "edge-3"
         );
+    }
+
+    /// Two mounted layers still give one id: handler, response header and
+    /// the outer layer's id agree.
+    #[tokio::test]
+    async fn double_mounted_layer_keeps_one_id() {
+        use tower::ServiceExt as _;
+        let app = Router::new()
+            .route(
+                "/",
+                axum::routing::get(|id: RequestId| async move { id.0 }),
+            )
+            .request_id(RequestIdLayer::default())
+            .request_id(RequestIdLayer::default());
+        let resp = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let header = resp.headers()[HEADER_NAME].to_str().unwrap().to_owned();
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(header.as_bytes(), &body[..]);
     }
 
     #[test]

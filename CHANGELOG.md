@@ -108,6 +108,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A second `RequestIdLayer` (the framework mounts one) no longer overwrites the response `X-Request-Id` with a different id: one id per request, the same in the handler, the log span and the header.
 - `tenancy_manage_mysql_live` runs in its own registry and tenant databases, so it no longer collides with `tenancy_manage_tri` on one MySQL server.
 - A `QuerySet` `IN` / `NOT IN` list bound one key per bind drops exact duplicates and, past the bind cap, returns `ExecError::InListUnsplittable` instead of a driver error. `in_bulk_on` drops them before it checks the cap, as `in_bulk` does.
 - `aead` no longer calls generic-array's deprecated `from_slice`, so `auth_demo` builds warning-free on generic-array 0.14.9.

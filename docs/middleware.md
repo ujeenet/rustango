@@ -78,12 +78,15 @@ There are two shapes, and you'll use both:
 
    ```rust
    let app = router
-       .request_id(RequestIdLayer::default())
        .access_log(AccessLogLayer::default())
        .rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)))
        .cors(CorsLayer::new().allow_origins(vec!["https://app.example.com"]))
        .security_headers(SecurityHeadersLayer::strict());
    ```
+
+   The framework already mounts `RequestIdLayer` for you, so don't add it. If
+   you do, it is harmless: the outermost layer's id is the one the handler, the
+   logs and the `X-Request-Id` response header all carry.
 
 2. **A function via `axum::middleware::from_fn`** — the quickest way to write a
    one-off. You get the `Request` and a `Next`; you call `next.run(req)` to
