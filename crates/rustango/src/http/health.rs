@@ -262,7 +262,8 @@ impl HealthRouter {
     }
 
     /// Probe that sends a GET with
-    /// [`HttpClient`](crate::http::http_client::HttpClient) and wants a 2xx.
+    /// [`HttpClient`](crate::http::http_client::HttpClient) and wants a 2xx
+    /// or 3xx: a redirect (e.g. to a login page) still means the target is up.
     #[cfg(feature = "http-client")]
     #[must_use]
     pub fn http_probe(
@@ -284,7 +285,7 @@ impl HealthRouter {
                     .await
                     .map_err(|e| format!("{label}: {e}"))?;
                 let status = resp.status();
-                if status.is_success() {
+                if status.is_success() || status.is_redirection() {
                     Ok(())
                 } else {
                     Err(format!("{label}: status {status}"))
@@ -844,6 +845,40 @@ mod tests {
             !err.contains("PASSWD") && !err.contains("SECRETTOKEN"),
             "{err}"
         );
+    }
+
+    /// A target that redirects (e.g. to a login page) is up.
+    #[cfg(feature = "http-client")]
+    #[tokio::test]
+    async fn http_probe_counts_a_redirect_as_up() {
+        let target = axum::Router::new().route(
+            "/",
+            get(|| async { (StatusCode::FOUND, [("location", "/login")]) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move { axum::serve(listener, target).await.unwrap() });
+        let client = crate::http::http_client::HttpClient::builder()
+            .retry_policy(crate::http::http_client::RetryPolicy::off())
+            .build()
+            .unwrap();
+        let app = HealthRouter::new(lazy_pool())
+            .skip_db_probe()
+            .show_errors()
+            .http_probe("upstream", client, url)
+            .into_router();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/ready")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let v = body_json(resp).await;
+        assert_eq!(v["checks"]["upstream"]["status"], "ok", "{v}");
+        srv.abort();
     }
 
     #[cfg(feature = "cache")]

@@ -779,9 +779,11 @@ let client = HttpClient::builder().egress(Egress::public()?).redirects(3).build(
 let resp = client.get(user_url.as_str()).send().await?; // HttpError::Target if private
 ```
 
-`HttpClient` follows no redirects unless you call `.redirects(n)`. A hop to
-another scheme, host or port carries none of your headers (`default_header`
-or per-request), only the User-Agent.
+`HttpClient` follows no redirects unless you call `.redirects(n)`. Once a
+chain moves to another scheme, host or port, no later hop carries your headers
+(`default_header` or per-request), only the User-Agent. An https to http hop,
+or a 307/308 that would resend a body to another origin, is not followed: the
+3xx comes back to you.
 
 ---
 

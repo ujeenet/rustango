@@ -39,8 +39,10 @@
 //! ## Redirects
 //!
 //! Off by default: a 3xx comes back to the caller. Opt in with
-//! [`HttpClientBuilder::redirects`]. A hop to another origin (scheme, host
-//! or port) carries none of your headers, default or per request. Add
+//! [`HttpClientBuilder::redirects`]. Once a chain leaves the first origin
+//! (scheme, host or port), no later hop carries your headers, default or
+//! per request. An https to http hop, or a 307/308 that would resend a
+//! body to another origin, is not followed: its 3xx comes back. Add
 //! [`HttpClientBuilder::egress`] when the URLs come from users: every URL,
 //! redirects included, must then pass the [`Egress`](crate::http::outbound::Egress) address check.
 //!
@@ -90,6 +92,7 @@ impl reqwest::FromReqwest for HttpClient {
             transport: Transport::Plain(client),
             policy: Arc::new(RetryPolicy::default()),
             default_headers: Arc::new(HeaderMap::new()),
+            default_content_type: None,
             redirects: 0,
         }
     }
@@ -149,6 +152,8 @@ pub struct HttpClient {
     policy: Arc<RetryPolicy>,
     /// Sent only to the origin of the URL a request starts at.
     default_headers: Arc<HeaderMap>,
+    /// Kept out of `default_headers`: it describes a body and goes with it.
+    default_content_type: Option<HeaderValue>,
     redirects: u32,
 }
 
@@ -156,8 +161,11 @@ pub struct HttpClient {
 #[derive(Clone)]
 enum Transport {
     Plain(::reqwest::Client),
-    /// Every URL passes the egress check before it is sent.
-    Checked(Egress),
+    /// Every URL passes the egress check, bounded by `lookup`, before it is sent.
+    Checked {
+        egress: Egress,
+        lookup: Duration,
+    },
 }
 
 impl Transport {
@@ -168,11 +176,13 @@ impl Transport {
     ) -> Result<::reqwest::RequestBuilder, HttpError> {
         match self {
             Self::Plain(client) => Ok(client.request(method, url.clone())),
-            Self::Checked(egress) => Ok(egress
-                .check(url.as_str())
-                .await
-                .map_err(HttpError::Target)?
-                .request(method)),
+            Self::Checked { egress, lookup } => {
+                Ok(tokio::time::timeout(*lookup, egress.check(url.as_str()))
+                    .await
+                    .map_err(|_| HttpError::Target(TargetError::Dns("lookup timed out".into())))?
+                    .map_err(HttpError::Target)?
+                    .request(method))
+            }
         }
     }
 }
@@ -223,7 +233,7 @@ impl HttpClient {
             url: url.into_url(),
             headers: HeaderMap::new(),
             body: None,
-            content_type: None,
+            content_type: self.default_content_type.clone(),
             retry_override: None,
         }
     }
@@ -325,8 +335,9 @@ impl HttpClientBuilder {
         self
     }
 
-    /// Build the client. Defaults: 30s overall timeout, 10s connect
-    /// timeout, `rustango-http/<crate version>` User-Agent, no redirects.
+    /// Build the client. Defaults: 30s timeout per attempt (each retry and
+    /// redirect hop gets its own), 10s connect timeout (also bounds the
+    /// egress lookup), `rustango-http/<crate version>` User-Agent, no redirects.
     ///
     /// # Errors
     /// Returns the reqwest builder error when the TLS or runtime config
@@ -342,12 +353,16 @@ impl HttpClientBuilder {
         // The User-Agent is ours, so it stays on the client across origins.
         let mut default_headers = self.default_headers;
         default_headers.remove(::reqwest::header::USER_AGENT);
+        let default_content_type = default_headers.remove(CONTENT_TYPE);
         let builder = reqwest::client_builder()
             .timeout(timeout)
             .connect_timeout(connect)
             .user_agent(ua);
         let transport = match self.egress {
-            Some(egress) => Transport::Checked(egress.rebuild(builder).map_err(HttpError::Target)?),
+            Some(egress) => Transport::Checked {
+                egress: egress.rebuild(builder).map_err(HttpError::Target)?,
+                lookup: connect,
+            },
             None => Transport::Plain(
                 builder
                     .redirect(::reqwest::redirect::Policy::none())
@@ -359,6 +374,7 @@ impl HttpClientBuilder {
             transport,
             policy: Arc::new(self.policy.unwrap_or_default()),
             default_headers: Arc::new(default_headers),
+            default_content_type,
             redirects: self.redirects,
         })
     }
@@ -389,7 +405,8 @@ impl RequestBuilder {
         self
     }
 
-    /// Add a header to this request.
+    /// Add a header to this request. `content-type` describes the body
+    /// and is dropped with it.
     ///
     /// # Errors
     /// Returns `HttpError::Header` when the value isn't valid.
@@ -397,7 +414,11 @@ impl RequestBuilder {
         let name = HeaderName::from_static(name);
         let value =
             HeaderValue::from_str(value.as_ref()).map_err(|e| HttpError::Header(e.to_string()))?;
-        self.headers.insert(name, value);
+        if name == CONTENT_TYPE {
+            self.content_type = Some(value);
+        } else {
+            self.headers.insert(name, value);
+        }
         Ok(self)
     }
 
@@ -438,9 +459,12 @@ impl RequestBuilder {
             content_type: self.content_type,
         };
         let mut hops = 0;
+        // Sticky: a hop back to the first origin went where another one chose.
+        let mut crossed = false;
         loop {
+            crossed |= hop.url.origin() != start.origin();
             // Caller headers (API keys, tokens) never leave the first origin.
-            let headers = (hop.url.origin() == start.origin()).then_some(&caller);
+            let headers = (!crossed).then_some(&caller);
             let retry_on = self
                 .retry_override
                 .unwrap_or_else(|| is_method_idempotent(&hop.method));
@@ -448,7 +472,7 @@ impl RequestBuilder {
             if hops >= self.client.redirects {
                 return Ok(resp);
             }
-            match hop.redirected(&resp) {
+            match hop.redirected(&resp, &start) {
                 Some(next) => hop = next,
                 None => return Ok(resp),
             }
@@ -466,9 +490,10 @@ struct Hop {
 }
 
 impl Hop {
-    /// The request `resp` redirects to. 301-303 turn into a bodyless GET
-    /// (HEAD stays HEAD); 307/308 resend the same request.
-    fn redirected(&self, resp: &Response) -> Option<Self> {
+    /// The request `resp` redirects to, or `None` to hand `resp` back.
+    /// 301-303 turn into a bodyless GET (HEAD stays HEAD); 307/308 resend
+    /// the same request, but a body only to `start`'s origin. Never https to http.
+    fn redirected(&self, resp: &Response, start: &Url) -> Option<Self> {
         let keep = match resp.status().as_u16() {
             301..=303 => false,
             307 | 308 => true,
@@ -476,10 +501,14 @@ impl Hop {
         };
         let location = resp.headers().get(LOCATION)?.to_str().ok()?;
         let url = self.url.join(location).ok()?;
-        if !matches!(url.scheme(), "http" | "https") {
+        let downgrade = self.url.scheme() == "https" && url.scheme() == "http";
+        if downgrade || !matches!(url.scheme(), "http" | "https") {
             return None;
         }
         if keep {
+            if self.body.is_some() && url.origin() != start.origin() {
+                return None;
+            }
             return Some(Self {
                 url,
                 method: self.method.clone(),
@@ -1040,32 +1069,33 @@ mod tests {
         other_srv.abort();
     }
 
+    /// Echoes method, Content-Type and body.
+    fn echo_request() -> axum::routing::MethodRouter {
+        axum::routing::any(
+            |m: Method, req: axum::http::Request<axum::body::Body>| async move {
+                let ct = req
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                let body = axum::body::to_bytes(req.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                format!("{m} {ct} {}", String::from_utf8_lossy(&body))
+            },
+        )
+    }
+
     #[tokio::test]
-    async fn redirect_307_resends_the_json_body_and_303_turns_into_get() {
-        let other = Router::new().route(
-            "/",
-            axum::routing::any(
-                |m: Method, req: axum::http::Request<axum::body::Body>| async move {
-                    let ct = req
-                        .headers()
-                        .get("content-type")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_owned();
-                    let body = axum::body::to_bytes(req.into_body(), 1 << 16)
-                        .await
-                        .unwrap();
-                    format!("{m} {ct} {}", String::from_utf8_lossy(&body))
-                },
-            ),
-        );
-        let (other_url, other_srv) = start(other).await;
+    async fn redirect_307_resends_the_body_and_303_drops_it_with_its_type() {
         let app = Router::new()
+            .route("/echo", echo_request())
             .route(
                 "/307",
                 redirect_to(
                     axum::http::StatusCode::TEMPORARY_REDIRECT,
-                    format!("{other_url}/"),
+                    "/echo".into(),
                     StdArc::default(),
                 ),
             )
@@ -1073,24 +1103,149 @@ mod tests {
                 "/303",
                 redirect_to(
                     axum::http::StatusCode::SEE_OTHER,
-                    format!("{other_url}/"),
+                    "/echo".into(),
                     StdArc::default(),
                 ),
             );
         let (url, srv) = start(app).await;
 
         let client = HttpClient::builder().redirects(1).build().unwrap();
-        let send = |path: &str| {
-            let req = client
+        let send =
+            |req: RequestBuilder| async move { req.send().await.unwrap().text().await.unwrap() };
+        let json = |path: &str| {
+            client
                 .post(format!("{url}{path}"))
                 .json(&serde_json::json!({"k": 1}))
-                .unwrap();
-            async move { req.send().await.unwrap().text().await.unwrap() }
+                .unwrap()
         };
-        assert_eq!(send("/307").await, r#"POST application/json {"k":1}"#);
-        assert_eq!(send("/303").await, "GET  ");
+        assert_eq!(send(json("/307")).await, r#"POST application/json {"k":1}"#);
+        assert_eq!(send(json("/303")).await, "GET  ");
+        // A Content-Type set by hand goes with the body too.
+        let typed = client
+            .post(format!("{url}/303"))
+            .header("content-type", "text/plain")
+            .unwrap()
+            .body(b"x".to_vec());
+        assert_eq!(send(typed).await, "GET  ");
+        let typed_client = HttpClient::builder()
+            .redirects(1)
+            .default_header("content-type", "text/plain")
+            .unwrap()
+            .build()
+            .unwrap();
+        let typed = typed_client.post(format!("{url}/303")).body(b"x".to_vec());
+        assert_eq!(send(typed).await, "GET  ");
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn redirect_307_does_not_resend_a_body_to_another_origin() {
+        let hits = StdArc::new(AtomicUsize::new(0));
+        let other = Router::new().route(
+            "/",
+            redirect_to(axum::http::StatusCode::OK, String::new(), hits.clone()),
+        );
+        let (other_url, other_srv) = start(other).await;
+        let app = Router::new().route(
+            "/",
+            redirect_to(
+                axum::http::StatusCode::TEMPORARY_REDIRECT,
+                format!("{other_url}/"),
+                StdArc::default(),
+            ),
+        );
+        let (url, srv) = start(app).await;
+
+        let client = HttpClient::builder().redirects(2).build().unwrap();
+        let resp = client
+            .post(url)
+            .body(b"secret".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 307);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
         srv.abort();
         other_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn headers_stay_off_after_the_chain_returns_to_the_first_origin() {
+        let other = Router::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other_url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/key", echo("x-api-key")).route(
+            "/",
+            redirect_to(
+                axum::http::StatusCode::FOUND,
+                format!("{other_url}/back"),
+                StdArc::default(),
+            ),
+        );
+        let (url, srv) = start(app).await;
+        // The other origin sends the chain back to the first one.
+        let other = other.route(
+            "/back",
+            redirect_to(
+                axum::http::StatusCode::FOUND,
+                format!("{url}/key"),
+                StdArc::default(),
+            ),
+        );
+        let other_srv = tokio::spawn(async move { axum::serve(listener, other).await.unwrap() });
+
+        let client = HttpClient::builder()
+            .redirects(3)
+            .default_header("x-api-key", "k1")
+            .unwrap()
+            .build()
+            .unwrap();
+        let resp = client.get(url).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.text().await.unwrap(), "");
+        srv.abort();
+        other_srv.abort();
+    }
+
+    #[test]
+    fn an_https_to_http_hop_is_not_followed() {
+        let start: Url = "https://a.test/".parse().unwrap();
+        let hop = Hop {
+            url: start.clone(),
+            method: Method::GET,
+            body: None,
+            content_type: None,
+        };
+        let to = |loc: &str| -> Response {
+            axum::http::Response::builder()
+                .status(301)
+                .header("location", loc)
+                .body(Vec::<u8>::new())
+                .unwrap()
+                .into()
+        };
+        assert!(hop.redirected(&to("http://a.test/x"), &start).is_none());
+        assert!(hop.redirected(&to("https://a.test/x"), &start).is_some());
+    }
+
+    #[tokio::test]
+    async fn egress_guard_refuses_a_loopback_first_hop() {
+        let hits = StdArc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/",
+            redirect_to(axum::http::StatusCode::OK, String::new(), hits.clone()),
+        );
+        let (url, srv) = start(app).await;
+
+        let egress = crate::http::outbound::Egress::public().unwrap();
+        let client = HttpClient::builder().egress(egress).build().unwrap();
+        let err = client.get(url).send().await.unwrap_err();
+        assert!(
+            matches!(err, HttpError::Target(TargetError::Blocked)),
+            "{err:?}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        srv.abort();
     }
 
     #[tokio::test]
