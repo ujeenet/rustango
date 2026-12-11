@@ -1693,7 +1693,6 @@ jobs:
         run: |
           mysql -h 127.0.0.1 -P 3306 -uroot -prustango -e "
             GRANT ALL PRIVILEGES ON *.* TO 'rustango'@'%' WITH GRANT OPTION;
-            CREATE DATABASE IF NOT EXISTS rustango_tenant_test;
             FLUSH PRIVILEGES;"
       # Every suite with a MySQL arm, from the `--all-features` archive
       # `tests_compile` built; `every_live_suite_runs_in_ci` checks the list.

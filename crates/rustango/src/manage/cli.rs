@@ -1914,13 +1914,23 @@ impl Cli {
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
             let app = self.assemble_app(pool.clone())?;
-            let listener = crate::server::shutdown::bind_announced(&self.bind, None).await?;
+            let listener = crate::server::shutdown::bind_announced(
+                &self.bind,
+                None,
+                crate::server::shutdown::AddrFrom::RunServer,
+            )
+            .await?;
             crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
             run_shutdown_hook(self.on_shutdown).await;
             return Ok(());
         }
         let gate = boot_gate::BootGate::default();
-        let listener = crate::server::shutdown::bind_announced(&self.bind, None).await?;
+        let listener = crate::server::shutdown::bind_announced(
+            &self.bind,
+            None,
+            crate::server::shutdown::AddrFrom::RunServer,
+        )
+        .await?;
         let serving = tokio::spawn(crate::server::shutdown::serve_until_drained(
             listener,
             gate.router(),
@@ -2095,7 +2105,9 @@ async fn serve_tenancy<DB: crate::tenancy::TenantDb>(
                     .seed_with(move |_pools, registry, _url| hooks(registry))
                     .await?;
             }
-            builder.serve(bind).await
+            builder
+                .serve_from(bind, crate::server::shutdown::AddrFrom::RunServer)
+                .await
         }
     }
 }

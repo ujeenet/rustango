@@ -1401,7 +1401,13 @@ impl<DB: TenantDb> Builder<DB> {
     {
         let drain = self.drain_timeout;
         let gate = crate::manage::boot_gate::BootGate::default();
-        let listener = crate::server::shutdown::bind_announced(addr, Some(&self.apex)).await?;
+        // Only `run-server` serves after a boot fleet.
+        let listener = crate::server::shutdown::bind_announced(
+            addr,
+            Some(&self.apex),
+            crate::server::shutdown::AddrFrom::RunServer,
+        )
+        .await?;
         let port = listener.local_addr()?.port();
         let serving = tokio::spawn(crate::server::shutdown::serve_until_drained(
             listener,
@@ -1447,11 +1453,21 @@ impl<DB: TenantDb> Builder<DB> {
     /// # Errors
     /// As [`Self::into_router`], plus a bind failure on `addr`.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.serve_from(addr, crate::server::shutdown::AddrFrom::Code)
+            .await
+    }
+
+    /// [`Self::serve`], a bind failure worded for where `addr` came from.
+    pub(crate) async fn serve_from(
+        self,
+        addr: &str,
+        from: crate::server::shutdown::AddrFrom,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let drain = self.drain_timeout;
         let apex = self.apex.clone();
         self.warn_email_gaps();
         let app = self.into_router().await?;
-        let listener = crate::server::shutdown::bind_announced(addr, Some(&apex)).await?;
+        let listener = crate::server::shutdown::bind_announced(addr, Some(&apex), from).await?;
         let app = tag_listener_port(app, &listener)?;
         crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
         Ok(())

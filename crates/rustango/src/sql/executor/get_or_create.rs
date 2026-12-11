@@ -6,7 +6,8 @@
 //! closure.
 
 use super::{
-    atomic, select_rows_tx_with_related, DecodeModel, ExecError, FetcherPool, PoolTx, SqlExecutor,
+    atomic, select_rows_tx_with_related, select_rows_with_related_on, DecodeModel, ExecError,
+    FetcherPool, PoolTx, SqlExecutor,
 };
 use crate::core::{Model, SelectQuery};
 use crate::sql::Pool;
@@ -68,13 +69,29 @@ where
     F: FnOnce(Pool) -> Fut,
     Fut: std::future::Future<Output = Result<T, ExecError>>,
 {
-    match fetch_at_most_one(qs.clone(), "get_or_create", pool).await? {
+    get_or_create_as("get_or_create", qs, create_fn, pool).await
+}
+
+/// [`get_or_create`] whose errors name `op`, for sugar built on it.
+#[doc(hidden)]
+pub async fn get_or_create_as<T, F, Fut>(
+    op: &'static str,
+    qs: crate::query::QuerySet<T>,
+    create_fn: F,
+    pool: &Pool,
+) -> Result<(T, bool), ExecError>
+where
+    T: Model + DecodeModel,
+    F: FnOnce(Pool) -> Fut,
+    Fut: std::future::Future<Output = Result<T, ExecError>>,
+{
+    match fetch_at_most_one(qs.clone(), op, pool).await? {
         Some(row) => Ok((row, false)),
         None => {
-            refuse_trashed(trashed_twin(&qs), "get_or_create", pool).await?;
+            refuse_trashed(trashed_twin(&qs), op, pool, None).await?;
             match create(create_fn, pool).await {
                 Ok(row) => Ok((row, true)),
-                Err(e) => Ok((lost_race(qs, e, "get_or_create", pool, true).await?, false)),
+                Err(e) => Ok((lost_race(qs, e, op, pool, true).await?, false)),
             }
         }
     }
@@ -121,8 +138,8 @@ where
     )? {
         Some(row) => Ok((row, false)),
         None => {
-            refuse_trashed(twin, "get_or_create", &mut *tx).await?;
-            create_or_winner_tx(select, create_fn, tx, "get_or_create", true).await
+            refuse_trashed(twin.clone(), "get_or_create", &mut *tx, None).await?;
+            create_or_winner_tx(select, twin, create_fn, tx, "get_or_create", true).await
         }
     }
 }
@@ -160,8 +177,10 @@ where
     let existing = match at_most_one(found, "update_or_create")? {
         Some(row) => row,
         None => {
-            refuse_trashed(twin, "update_or_create", &mut *tx).await?;
-            match create_or_winner_tx(select, create_fn, tx, "update_or_create", false).await? {
+            refuse_trashed(twin.clone(), "update_or_create", &mut *tx, None).await?;
+            match create_or_winner_tx(select, twin, create_fn, tx, "update_or_create", false)
+                .await?
+            {
                 (row, true) => return Ok((row, true)),
                 (row, false) => row,
             }
@@ -174,6 +193,7 @@ where
 /// concurrent writer inserted first, with `(row, created)`.
 async fn create_or_winner_tx<'t, T, F>(
     select: SelectQuery,
+    twin: Option<crate::query::QuerySet<T>>,
     create_fn: F,
     tx: &mut PoolTx<'t>,
     op: &'static str,
@@ -205,8 +225,13 @@ where
         return Err(err);
     }
     let select = winner_read(select, tx.dialect(), share);
-    let row = at_most_one(select_rows_tx_with_related(&select, tx).await?, op)?.ok_or(err)?;
-    Ok((row, false))
+    match at_most_one(select_rows_tx_with_related(&select, tx).await?, op)? {
+        Some(row) => Ok((row, false)),
+        None => {
+            refuse_trashed(twin, op, tx, Some(share)).await?;
+            Err(err)
+        }
+    }
 }
 
 /// The re-read after a lost race: MySQL's repeatable-read snapshot predates
@@ -239,18 +264,28 @@ fn trashed_twin<T: Model>(qs: &crate::query::QuerySet<T>) -> Option<crate::query
 }
 
 /// After a miss: [`ExecError::SoftDeleted`] when a hidden soft-deleted row
-/// matches (`twin`), which a create would duplicate or overwrite.
+/// matches (`twin`), which a create would duplicate or overwrite. After a
+/// lost race, `relock` reads it as [`winner_read`] does: a twin inserted
+/// concurrently is newer than a MySQL snapshot.
 async fn refuse_trashed<'c, T, E>(
     twin: Option<crate::query::QuerySet<T>>,
     op: &'static str,
     executor: E,
+    relock: Option<bool>,
 ) -> Result<(), ExecError>
 where
-    T: Model + Send,
+    T: Model + DecodeModel,
     E: SqlExecutor<'c>,
 {
-    let Some(twin) = twin else { return Ok(()) };
-    if twin.exists_on(executor).await? {
+    let Some(mut select) = twin.map(|q| q.compile_unless_none()).transpose()?.flatten() else {
+        return Ok(());
+    };
+    select.cap_one_row();
+    if let Some(share) = relock {
+        select = winner_read(select, executor.dialect(), share);
+    }
+    let found: Vec<T> = select_rows_with_related_on(executor, &select).await?;
+    if !found.is_empty() {
         return Err(ExecError::SoftDeleted {
             op,
             table: T::SCHEMA.table,
@@ -301,15 +336,19 @@ where
     }
     // Only a block's re-read joins a snapshot. `update_or_create` takes the
     // update lock at once, so two losers cannot deadlock upgrading.
+    let twin = trashed_twin(&qs);
     let mut select = qs.compile()?;
-    if atomic::in_block(pool) {
+    let relock = atomic::in_block(pool).then_some(share);
+    if relock.is_some() {
         select = winner_read(select, pool.dialect(), share);
     }
-    at_most_one(
-        super::select_rows_pool_with_related(&select, pool).await?,
-        op,
-    )?
-    .ok_or(err)
+    match at_most_one(select_rows_with_related_on(pool, &select).await?, op)? {
+        Some(row) => Ok(row),
+        None => {
+            refuse_trashed(twin, op, pool, relock).await?;
+            Err(err)
+        }
+    }
 }
 
 /// v0.45 — `update_or_create`. Runs the queryset; if
@@ -361,7 +400,7 @@ where
     let existing = match fetch_at_most_one(qs.clone(), "update_or_create", pool).await? {
         Some(row) => row,
         None => {
-            refuse_trashed(trashed_twin(&qs), "update_or_create", pool).await?;
+            refuse_trashed(trashed_twin(&qs), "update_or_create", pool, None).await?;
             match create(create_fn, pool).await {
                 Ok(row) => return Ok((row, true)),
                 Err(e) => lost_race(qs, e, "update_or_create", pool, false).await?,

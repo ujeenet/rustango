@@ -93,7 +93,8 @@ pub(crate) fn emit_pk_reads(cx: &ModelCtx, pk_ident: &syn::Ident, runs: &BulkRun
         where
             F: ::core::ops::FnOnce() -> Self,
         {
-            let (_row, _created) = #root::__rt::sql::get_or_create(
+            let (_row, _created) = #root::__rt::sql::get_or_create_as(
+                "find_or_insert",
                 #root::__rt::query::QuerySet::<Self>::default().where_key(pk),
                 move |_pool: #root::__rt::sql::Pool| async move {
                     let mut _new = fallback();

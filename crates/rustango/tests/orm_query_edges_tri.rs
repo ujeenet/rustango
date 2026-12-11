@@ -378,6 +378,20 @@ async fn in_bulk_on_past_the_bind_cap(pool: &Pool) {
     assert_eq!(got.expect("one list bind").len(), 2);
 }
 
+/// Repeated keys that only fit once deduped: a NULL keeps the list one bind
+/// per key on every backend.
+async fn in_bulk_on_dedupes_before_the_bind_cap(pool: &Pool) {
+    Bucket { id: 1 }.insert(pool).await.expect("bucket");
+    let mut ids = vec![None];
+    ids.extend(std::iter::repeat_n(Some(1_i64), 70_000));
+    let mut conn = pool.acquire().await.expect("conn");
+    let got = Bucket::objects()
+        .in_bulk_on(Bucket::id, ids, |b| Some(b.id), &mut conn)
+        .await
+        .expect("two distinct keys fit");
+    assert_eq!(got.keys().collect::<Vec<_>>(), [&Some(1)]);
+}
+
 /// `prefetch_soft` takes the FK's column, which may differ from its field.
 async fn prefetch_soft_by_a_renamed_column(pool: &Pool) {
     Owner { id: 1 }.insert(pool).await.expect("owner");
@@ -1404,6 +1418,7 @@ tri_dialect_test! {
         ad_hoc_join_equal_to_the_relation_join,
         long_select_related_chains,
         in_bulk_on_past_the_bind_cap,
+        in_bulk_on_dedupes_before_the_bind_cap,
         prefetch_soft_by_a_renamed_column,
         prefetch_reverse_generic_by_a_renamed_column,
         generic_reads_apply_global_scopes,

@@ -159,12 +159,13 @@ pub use executor::{
     bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx, explain_pool,
     fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool, fetch_datetimes_pool,
     fetch_paginated_pool, fetch_with_prefetch, fetch_with_prefetch_filtered, get_or_create,
-    get_or_create_tx, in_atomic, insert_or_ignore, insert_pool, insert_tx, on_commit,
-    on_commit_pending, outside_atomic, own_transaction, raw_execute_on, raw_execute_pool,
-    raw_execute_tx, raw_query_on, raw_query_pool, raw_query_tx, run_ddl_idempotent,
-    select_one_row_as_json, select_one_row_pool, select_rows_as_json, select_rows_pool,
-    transaction_pool, try_get_flat, try_get_flat_my, try_get_flat_scaled, try_get_flat_sqlite,
-    update_or_create, update_or_create_tx, update_pool, update_tx, write_transaction,
+    get_or_create_as, get_or_create_tx, in_atomic, insert_or_ignore, insert_pool, insert_tx,
+    on_commit, on_commit_pending, outside_atomic, own_transaction, raw_execute_on,
+    raw_execute_pool, raw_execute_tx, raw_query_on, raw_query_pool, raw_query_tx,
+    run_ddl_idempotent, select_one_row_as_json, select_one_row_pool, select_rows_as_json,
+    select_rows_pool, transaction_pool, try_get_flat, try_get_flat_my, try_get_flat_scaled,
+    try_get_flat_sqlite, update_or_create, update_or_create_tx, update_pool, update_tx,
+    write_transaction,
 };
 // Derive plumbing: related-row reads and the per-backend RETURNING row.
 #[doc(hidden)]
