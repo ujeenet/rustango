@@ -1116,7 +1116,8 @@ impl ::rustango::__rt::shortcuts::PkShortcuts for Task {
     where
         F: ::core::ops::FnOnce() -> Self,
     {
-        let (_row, _created) = ::rustango::__rt::sql::get_or_create(
+        let (_row, _created) = ::rustango::__rt::sql::get_or_create_as(
+                "find_or_insert",
                 ::rustango::__rt::query::QuerySet::<Self>::default().where_key(pk),
                 move |_pool: ::rustango::__rt::sql::Pool| async move {
                     let mut _new = fallback();

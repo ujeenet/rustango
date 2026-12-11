@@ -22,8 +22,18 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "tenancy/extractors/mounted.rs",
-        "TenantContext<sqlx::Postgres>",
+        "Pg(&'a Arc<TenantContext<sqlx::Postgres>>),",
+        "the Postgres variant of the any-backend dispatcher",
+    ),
+    (
+        "tenancy/extractors/mounted.rs",
+        "pick!(Pg, TenantContext<sqlx::Postgres>);",
         "the Postgres arm of the any-backend dispatcher",
+    ),
+    (
+        "tenancy/extractors/mounted.rs",
+        "copy!(TenantContext<sqlx::Postgres>);",
+        "the Postgres arm of the any-backend context copy",
     ),
 ];
 

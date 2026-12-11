@@ -698,10 +698,12 @@ fn write_in_list(
         }
         None => {
             // One bind per key: exact duplicates would only spend binds.
-            let mut seen = std::collections::HashSet::new();
             let mut keys = 0;
             b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
-            for elem in elements.iter().filter(|e| seen.insert(dedupe_key(e))) {
+            for (elem, first) in elements.iter().zip(firsts(elements)) {
+                if !first {
+                    continue;
+                }
                 if keys > 0 {
                     b.sql.push_str(", ");
                 }
@@ -710,7 +712,8 @@ fn write_in_list(
             }
             b.sql.push(')');
             if b.in_list.is_none_or(|(_, k)| k < keys) {
-                let table = b.scope_model().map_or("", |m| m.table);
+                // Every statement writer opens a scope; this names a list without one.
+                let table = b.scope_model().map_or("(no model)", |m| m.table);
                 b.in_list = Some((table, keys));
             }
         }
@@ -731,12 +734,58 @@ fn list_bind(d: &dyn Dialect, elements: &[SqlValue]) -> Option<ListBind> {
 }
 
 /// One key per distinct value: `I32(1)` and `I64(1)` name the same row.
-pub(crate) fn dedupe_key(k: &SqlValue) -> String {
+/// Common key types borrow; the rest fall back to their `Debug` text.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DedupeKey<'a> {
+    Int(i64),
+    Bool(bool),
+    Text(&'a str),
+    Uuid(uuid::Uuid),
+    DateTime(chrono::DateTime<chrono::Utc>),
+    Date(chrono::NaiveDate),
+    Time(chrono::NaiveTime),
+    Other(String),
+}
+
+pub(crate) fn dedupe_key(k: &SqlValue) -> DedupeKey<'_> {
     match k {
-        SqlValue::I16(n) => format!("{:?}", SqlValue::I64(i64::from(*n))),
-        SqlValue::I32(n) => format!("{:?}", SqlValue::I64(i64::from(*n))),
-        other => format!("{other:?}"),
+        SqlValue::I16(n) => DedupeKey::Int(i64::from(*n)),
+        SqlValue::I32(n) => DedupeKey::Int(i64::from(*n)),
+        SqlValue::I64(n) => DedupeKey::Int(*n),
+        SqlValue::Bool(v) => DedupeKey::Bool(*v),
+        SqlValue::String(s) => DedupeKey::Text(s),
+        SqlValue::Uuid(u) => DedupeKey::Uuid(*u),
+        SqlValue::DateTime(t) => DedupeKey::DateTime(*t),
+        SqlValue::Date(d) => DedupeKey::Date(*d),
+        SqlValue::Time(t) => DedupeKey::Time(*t),
+        other => DedupeKey::Other(format!("{other:?}")),
     }
+}
+
+/// Whether each of `keys` is the first with its value.
+pub(crate) fn firsts(keys: &[SqlValue]) -> impl Iterator<Item = bool> + '_ {
+    let mut seen = std::collections::HashSet::with_capacity(keys.len());
+    keys.iter().map(move |k| seen.insert(dedupe_key(k)))
+}
+
+/// `items` without later repeats of their `keys`, by [`dedupe_key`].
+pub(crate) fn dedupe_by<T>(items: Vec<T>, keys: &[SqlValue]) -> Vec<T> {
+    let keep: Vec<bool> = firsts(keys).collect();
+    keep_where(items, keep)
+}
+
+/// `keys` without later repeats, by [`dedupe_key`].
+pub(crate) fn dedupe(keys: Vec<SqlValue>) -> Vec<SqlValue> {
+    let keep: Vec<bool> = firsts(&keys).collect();
+    keep_where(keys, keep)
+}
+
+fn keep_where<T>(items: Vec<T>, keep: Vec<bool>) -> Vec<T> {
+    items
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(item, keep)| keep.then_some(item))
+        .collect()
 }
 
 /// The binds an `IN` list over `elements` takes on `d`.

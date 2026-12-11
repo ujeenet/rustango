@@ -203,23 +203,35 @@ fn in_batches(
     keys: Vec<SqlValue>,
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
     let room = bind_room(dialect, base)?;
-    // One `= ANY($n)` bind holds the whole list where arrays bind.
-    if room > 0 && crate::sql::writers::in_list_binds(dialect, &keys) <= room {
-        return Ok(vec![keys]);
-    }
-    let mut seen = std::collections::HashSet::new();
-    let keys: Vec<SqlValue> = keys
-        .into_iter()
-        .filter(|k| seen.insert(dedupe_key(k)))
-        .collect();
-    if room > 0 && crate::sql::writers::in_list_binds(dialect, &keys) <= room {
-        return Ok(vec![keys]);
-    }
+    let keys = match one_in_list(dialect, room, keys) {
+        Ok(keys) => return Ok(vec![keys]),
+        Err(keys) => keys,
+    };
     let size = in_chunk_size(base.model.table, keys.len(), room, sliced)?;
     Ok(keys.chunks(size).map(<[SqlValue]>::to_vec).collect())
 }
 
-use crate::sql::writers::dedupe_key;
+/// `keys` as one `IN` list in `room` binds, deduped by the writer's key when
+/// they do not fit as given. `Err` with the deduped keys past `room`.
+fn one_in_list(
+    dialect: &dyn Dialect,
+    room: usize,
+    keys: Vec<SqlValue>,
+) -> Result<Vec<SqlValue>, Vec<SqlValue>> {
+    // One `= ANY($n)` bind holds the whole list where arrays bind.
+    let fits = |k: &[SqlValue]| room > 0 && crate::sql::writers::in_list_binds(dialect, k) <= room;
+    if fits(&keys) {
+        return Ok(keys);
+    }
+    let keys = dedupe(keys);
+    if fits(&keys) {
+        Ok(keys)
+    } else {
+        Err(keys)
+    }
+}
+
+use crate::sql::writers::{dedupe, dedupe_by};
 
 /// `keys` as the `IN` lists one statement over `T` can bind, for the
 /// `find_many` / `destroy` shortcuts.
@@ -240,10 +252,11 @@ pub fn __rustango_in_batches<T: Model>(
 #[doc(hidden)]
 #[must_use]
 pub fn __rustango_dedupe_by_pk<T: HasPkValue>(rows: Vec<T>) -> Vec<T> {
-    let mut seen = std::collections::HashSet::new();
-    rows.into_iter()
-        .filter(|r| seen.insert(dedupe_key(&r.__rustango_pk_value_impl())))
-        .collect()
+    let pks: Vec<SqlValue> = rows
+        .iter()
+        .map(HasPkValue::__rustango_pk_value_impl)
+        .collect();
+    dedupe_by(rows, &pks)
 }
 
 /// Binds left for an `IN` list beside the ones `base` already carries.
@@ -409,13 +422,13 @@ where
             return Ok(std::collections::HashMap::new());
         }
         let room = bind_room(executor.dialect(), &self.clone().compile()?)?;
-        if crate::sql::writers::in_list_binds(executor.dialect(), &id_values) > room {
-            return Err(ExecError::InListUnsplittable {
+        let id_values = one_in_list(executor.dialect(), room, id_values).map_err(|keys| {
+            ExecError::InListUnsplittable {
                 table: T::SCHEMA.table,
-                keys: id_values.len(),
+                keys: keys.len(),
                 max: room,
-            });
-        }
+            }
+        })?;
         let rows = self
             .filter_op(
                 C::NAME,
@@ -1611,9 +1624,10 @@ pub async fn raw_execute_tx(
     execute_tx(tx, sql, BindParams::check(tx.dialect(), binds)?).await
 }
 
-/// [`raw_execute_pool`] on a held [`PoolConn`]: statements that must share
-/// one session without a transaction (MySQL `GET_LOCK` around DDL,
-/// `SET` variables, temp tables).
+/// [`raw_execute_pool`] on any [`SqlExecutor`]: a held [`PoolConn`] for
+/// statements that must share one session without a transaction (MySQL
+/// `GET_LOCK` around DDL, `SET` variables, temp tables), a [`PoolTx`], or
+/// a [`Pool`].
 ///
 /// ```no_run
 /// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
@@ -1625,13 +1639,13 @@ pub async fn raw_execute_tx(
 ///
 /// # Errors
 /// Driver / SQL failures.
-pub async fn raw_execute_on(
+pub async fn raw_execute_on<'c, E: SqlExecutor<'c>>(
     sql: &str,
     binds: Vec<SqlValue>,
-    conn: &mut PoolConn,
+    executor: E,
 ) -> Result<u64, ExecError> {
-    let params = BindParams::check(conn.dialect(), binds)?;
-    write_on(conn, sql, params).await
+    let params = BindParams::check(executor.dialect(), binds)?;
+    write_on(executor, sql, params).await
 }
 
 /// [`raw_execute_tx`] for an already-checked statement.
@@ -2483,7 +2497,7 @@ where
     query_tx_checked(tx, sql, BindParams::check(tx.dialect(), binds)?).await
 }
 
-/// [`raw_query_pool`] on a held [`PoolConn`]; see [`raw_execute_on`].
+/// [`raw_query_pool`] on any [`SqlExecutor`]; see [`raw_execute_on`].
 ///
 /// ```no_run
 /// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
@@ -2496,16 +2510,17 @@ where
 /// # Errors
 /// [`ExecError`] if the driver rejects the SQL, or a column does not
 /// decode into `T`.
-pub async fn raw_query_on<T>(
+// `impl` keeps the `raw_query_on::<T>(…)` turbofish working.
+pub async fn raw_query_on<'c, T>(
     sql: &str,
     binds: Vec<SqlValue>,
-    conn: &mut PoolConn,
+    executor: impl SqlExecutor<'c>,
 ) -> Result<Vec<T>, ExecError>
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    let params = BindParams::check(conn.dialect(), binds)?;
-    run_on(conn, sql, params, from_row::<T>).await
+    let params = BindParams::check(executor.dialect(), binds)?;
+    run_on(executor, sql, params, from_row::<T>).await
 }
 
 async fn query_tx_checked<T>(
@@ -3296,7 +3311,9 @@ where
 }
 
 mod get_or_create;
-pub use get_or_create::{get_or_create, get_or_create_tx, update_or_create, update_or_create_tx};
+pub use get_or_create::{
+    get_or_create, get_or_create_as, get_or_create_tx, update_or_create, update_or_create_tx,
+};
 
 /// Give the queryset a deterministic order before taking one row.
 /// An existing `order_by` is kept, or flipped when `reverse`;
@@ -3380,9 +3397,14 @@ mod in_chunk_tests {
 
     #[test]
     fn integer_widths_dedupe_as_one_key() {
+        use crate::sql::writers::dedupe_key;
         assert_eq!(dedupe_key(&SqlValue::I32(1)), dedupe_key(&SqlValue::I64(1)));
         assert_eq!(dedupe_key(&SqlValue::I16(1)), dedupe_key(&SqlValue::I64(1)));
         assert_ne!(dedupe_key(&SqlValue::I64(1)), dedupe_key(&SqlValue::I64(2)));
+        assert_ne!(
+            dedupe_key(&SqlValue::String("1".into())),
+            dedupe_key(&SqlValue::I64(1))
+        );
     }
 
     #[test]

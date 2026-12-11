@@ -150,6 +150,34 @@ async fn raw_on_shares_one_session(pool: &Pool) {
     }
 }
 
+/// `raw_*_on` take any executor: a tx sees its own write and rolls it
+/// back; a `&Pool` reads the committed rows.
+async fn raw_on_runs_on_a_tx_and_a_pool(pool: &Pool) {
+    use rustango::sql::{raw_execute_on, raw_query_on};
+    let ph = pool.dialect().placeholder(1);
+    let insert = format!("INSERT INTO pc_author (id, name) VALUES ({ph}, 'Cy')");
+    let count = "SELECT COUNT(*) FROM pc_author";
+    let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
+    let n = raw_execute_on(&insert, vec![SqlValue::I64(3)], &mut tx)
+        .await
+        .expect("insert in tx");
+    assert_eq!(n, 1);
+    let got: Vec<(i64,)> = raw_query_on(count, vec![], &mut tx)
+        .await
+        .expect("tx count");
+    assert_eq!(got, vec![(3,)]);
+    tx.rollback().await.expect("rollback");
+    let got = raw_query_on::<(i64,)>(count, vec![], pool)
+        .await
+        .expect("pool count");
+    assert_eq!(got, vec![(2,)]);
+    let n = raw_execute_on(&insert, vec![SqlValue::I64(3)], pool)
+        .await
+        .expect("insert on pool");
+    assert_eq!(n, 1);
+    assert_eq!(by_id().count(pool).await.unwrap(), 3);
+}
+
 fn by_id() -> QuerySet<Author> {
     Author::objects().order_by(&[("id", false)])
 }
@@ -578,6 +606,7 @@ tri_dialect_test!(
     scenarios: [
         held_conn_is_one_session,
         raw_on_shares_one_session,
+        raw_on_runs_on_a_tx_and_a_pool,
         on_conn_matches_pool,
         queries_run_on_the_held_session,
         on_tx_sees_its_writes,

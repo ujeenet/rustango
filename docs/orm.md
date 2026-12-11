@@ -1897,7 +1897,8 @@ use rustango::tenancy::extractors::Tenant;
 
 async fn handler(t: Tenant<Sqlite>) -> Result<usize, Box<dyn std::error::Error>> {
     // One connection from the tenant's own pool; it takes every `_on` call.
-    // On Postgres, `t.conn()` lends a `&mut PgConnection` that works too.
+    // It runs outside any `atomic` block on the pool (`atomic_requests`):
+    // to join the block, pass `t.pool()` itself, or on Postgres `t.conn()`.
     let mut conn = t.pool().acquire().await?;
     let posts = Post::objects().fetch_on(&mut conn).await?;
     Ok(posts.len())
@@ -1912,7 +1913,7 @@ tenant's schema in schema mode, the tenant's database in database mode
 (SQLite, MySQL or Postgres). Every pool method works on it, writes included.
 A handler that only uses the pool should take `TenantScope`, which holds no
 connection until a query runs. A connection from `t.pool().acquire()` holds
-one connection and takes any `_on` method.
+one connection and takes any `_on` method, outside any `atomic` block on the pool.
 
 For example `post.insert(t.pool())` and `Post::objects().count(t.pool())`;
 the `sqlite_tenant_demo` example does exactly this.

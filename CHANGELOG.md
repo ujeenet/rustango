@@ -6,8 +6,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- `raw_execute_on` / `raw_query_on` run raw SQL on a held `PoolConn` (advisory locks around DDL, session variables, temp tables).
-- A failed bind (`runserver` and every serve path) names the address and the ways to change it (`--bind`, `RUSTANGO_BIND`, `[server] bind`).
+- `raw_execute_on` / `raw_query_on` run raw SQL on any executor: a held `PoolConn` (advisory locks around DDL, session variables, temp tables), a `PoolTx` or a `Pool`.
+- A failed bind (`runserver` and every serve path) names the address and how to change it: `--bind`, `RUSTANGO_BIND` or `[server] bind` under `run-server`, the `serve(addr)` argument otherwise.
 - Strict ORM ordering: `Post::views.desc()` / `.asc()`, with `.nulls_first()` / `.nulls_last()`, in `order_by` / `reorder`, `aggregate().order_by` and a window's `order_by` (no NULL placement there).
 - Strict ORM expressions: `Post::views.f()` (a `ModelExpr<Post>`) and bare columns in `set_expr`, `eq_expr` and the other `*_expr`, and `order_by_expr`; arithmetic or a compare with another model's column does not compile.
 - Strict ORM relations and aggregates: `select_related(Post::author)` and `fetch_with_prefetch(qs, Post::author, ..)` take only a `ForeignKey` column; `sum` / `count` / `avg` / `min` / `max`, the window functions, `partition_by`, `group_by` and the queryset `sum::<U>(col, ..)` take typed columns. The string forms stay.
@@ -37,7 +37,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - `SsoProvider` and `SsoSharedOverride` are `#[non_exhaustive]`: build them with `SsoProvider::new(slug, kind, client_id, client_secret)` and `SsoSharedOverride::new(shared_slug)`.
 - A `#[rustango(soft_delete)]` model hides soft-deleted rows from every queryset by default (an implicit `"soft_delete"` global scope); `.with_trashed()` lifts it. Lookups from a held row still see them.
-- `get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms and `find_or_insert` refuse with `ExecError::SoftDeleted` when only a soft-deleted row matches, instead of adding a duplicate, overwriting the row, or failing on a key conflict. `find_or_insert` now runs through `get_or_create`.
+- `get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms and `find_or_insert` refuse with `ExecError::SoftDeleted` when only a soft-deleted row matches, instead of adding a duplicate, overwriting the row, or failing on a key conflict, also when the soft-deleted row lands between the check and the insert. `find_or_insert` now runs through `get_or_create`; its errors name `find_or_insert`.
 - The `RuleChanged` schema-alias refusal points at the "Changing the rule" docs section.
 - One identity type per job: `AuthUser` is gone and `AuthBackend` returns `AuthenticatedUser`. `Principal` and `AuthenticatedUser` have private fields, accessors and builders (`Principal::user(id).superuser(true).tenant(t)`); a principal's tenant is a `TenantSlug` and `PrincipalKind::Agent` carries the `AgentId`.
 - `UserId` lives in `rustango::core`, re-exported from `auth`, so `sessions` names a user without `tenancy`. The JWT issue methods, `JwtClaims::user_id_in`, `Principal::may_access`, `McpAgent` and `issue_agent_token` take or return typed ids; `JwtClaims.typ` is a `TokenType`.
@@ -93,7 +93,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - `tenancy_manage_mysql_live` runs in its own registry and tenant databases, so it no longer collides with `tenancy_manage_tri` on one MySQL server.
-- A `QuerySet` `IN` / `NOT IN` list bound one key per bind drops exact duplicates and, past the bind cap, returns `ExecError::InListUnsplittable` instead of a driver error.
+- A `QuerySet` `IN` / `NOT IN` list bound one key per bind drops exact duplicates and, past the bind cap, returns `ExecError::InListUnsplittable` instead of a driver error. `in_bulk_on` drops them before it checks the cap, as `in_bulk` does.
 - `aead` no longer calls generic-array's deprecated `from_slice`, so `auth_demo` builds warning-free on generic-array 0.14.9.
 - The admin's change-password and TOTP pages refuse an impersonating operator instead of acting on user id 0, and `SessionUser` no longer looks up user 0 for an impersonation cookie.
 - A pair from `JwtLifecycle::refresh` or `refresh_with` keeps the login's `iat`, so logout-all and a password change now end a refreshed chain. Before, each refresh stamped a new `iat`, and a refresh token kept working after logout-all.

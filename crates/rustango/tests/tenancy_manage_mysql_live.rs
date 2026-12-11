@@ -13,21 +13,10 @@
 
 use rustango::sql::sqlx;
 use rustango::tenancy::TenantPools;
-use tokio::sync::Mutex;
 
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
 use scratch_db::ScratchDb;
-
-/// Suite-wide lock. Both tests in this file `DROP TABLE` the shared
-/// registry tables and then re-run `migrate-registry`; without
-/// serialization the parallel harness races and trips MySQL error 1050
-/// or partial-drop FK errors.
-fn live_lock() -> &'static Mutex<()> {
-    use std::sync::OnceLock;
-    static M: OnceLock<Mutex<()>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(()))
-}
 
 /// Each run owns its registry and tenant databases, so a parallel suite on
 /// the same server cannot drop the tables under it. The guards drop them.
@@ -55,7 +44,6 @@ async fn pools_or_skip() -> Option<(TenantPools<sqlx::MySql>, String, Dbs)> {
 
 #[tokio::test]
 async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
-    let _g = live_lock().lock().await;
     let Some((pools, url, dbs)) = pools_or_skip().await else {
         eprintln!("MYSQL_TEST_URL unset — skipping");
         return;
@@ -186,7 +174,6 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
 
 #[tokio::test]
 async fn tenancy_manage_run_rejects_schema_mode_on_mysql_with_friendly_error() {
-    let _g = live_lock().lock().await;
     let Some((pools, url, _dbs)) = pools_or_skip().await else {
         eprintln!("MYSQL_TEST_URL unset — skipping");
         return;

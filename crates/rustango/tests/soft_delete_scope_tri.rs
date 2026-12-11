@@ -200,7 +200,16 @@ async fn find_or_insert_refuses_a_trashed_key(pool: &Pool) {
     let rows = seed(pool).await;
     let t = pk(&rows[2]);
     let fresh = Post::find_or_insert(t, pool, || post(Auto::default(), "dup")).await;
-    assert!(is_soft_deleted(fresh), "a new row beside a trashed key");
+    assert!(
+        matches!(
+            &fresh,
+            Err(ExecError::SoftDeleted {
+                op: "find_or_insert",
+                ..
+            })
+        ),
+        "a new row beside a trashed key, named by its own op: {fresh:?}"
+    );
     let same = Post::find_or_insert(t, pool, || post(Auto::Set(t), "back")).await;
     assert!(is_soft_deleted(same), "a trashed row overwritten");
     let kept = rows[2].fresh(pool).await.unwrap().expect("trashed row");
@@ -274,6 +283,68 @@ async fn get_or_create_refuses_a_trashed_match(pool: &Pool) {
     assert!(created && row.title == "new");
 }
 
+/// Gives a capturing closure the higher-ranked signature `_tx` wants.
+fn tx_fn<F>(f: F) -> F
+where
+    F: for<'a, 't> FnOnce(&'a mut PoolTx<'t>) -> BoxedRow<'a>,
+{
+    f
+}
+
+/// Inserts `id` as a trashed row on its own connection, then `id` live:
+/// a concurrent writer's trashed twin, landing after the miss was checked.
+async fn insert_after_trashed_twin(pool: Pool, id: i64) -> Result<Post, ExecError> {
+    let mut twin = post(Auto::Set(id), "twin");
+    twin.insert(&pool).await.expect("twin");
+    twin.soft_delete(&pool).await.expect("trash twin");
+    let mut p = post(Auto::Set(id), "live");
+    p.insert(&pool).await?;
+    Ok(p)
+}
+
+/// A trashed twin that lands after the miss check is still `SoftDeleted`
+/// when the create loses to it, not the raw unique violation.
+async fn lost_race_to_a_trashed_twin_is_soft_deleted(pool: &Pool) {
+    seed(pool).await;
+    let q = |id: i64| Post::objects().filter("id", id);
+    let r = q(100)
+        .get_or_create(|p: Pool| insert_after_trashed_twin(p, 100), pool)
+        .await;
+    assert!(is_soft_deleted(r), "get_or_create");
+    let keep = |_: Pool, p: Post| async move { Ok(p) };
+    let r = q(101)
+        .update_or_create(keep, |p: Pool| insert_after_trashed_twin(p, 101), pool)
+        .await;
+    assert!(is_soft_deleted(r), "update_or_create");
+
+    // SQLite: the twin's own connection would wait on the open write lock.
+    if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
+        return;
+    }
+    let mut tx = transaction_pool(pool).await.unwrap();
+    let other = pool.clone();
+    let r = get_or_create_tx(
+        q(102),
+        tx_fn(move |tx| {
+            Box::pin(async move {
+                let mut twin = post(Auto::Set(102), "twin");
+                twin.insert(&other).await.expect("twin");
+                twin.soft_delete(&other).await.expect("trash twin");
+                let mut p = post(Auto::Set(102), "live");
+                p.insert_on(&mut *tx).await?;
+                Ok(p)
+            })
+        }),
+        &mut tx,
+    )
+    .await;
+    assert!(
+        matches!(r, Err(ExecError::SoftDeleted { .. })),
+        "get_or_create_tx: {r:?}"
+    );
+    tx.rollback().await.unwrap();
+}
+
 async fn relations_hide_trashed_children(pool: &Pool) {
     let rows = seed(pool).await;
     for (post, trash) in [(&rows[0], false), (&rows[1], true)] {
@@ -305,5 +376,6 @@ tri_dialect_test! {
         relations_hide_trashed_children,
         find_or_insert_refuses_a_trashed_key,
         get_or_create_refuses_a_trashed_match,
+        lost_race_to_a_trashed_twin_is_soft_deleted,
     ],
 }

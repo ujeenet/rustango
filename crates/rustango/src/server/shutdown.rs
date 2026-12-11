@@ -240,17 +240,15 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Shutdown {
 pub(crate) async fn bind_announced(
     addr: &str,
     apex: Option<&str>,
+    from: AddrFrom,
 ) -> Result<tokio::net::TcpListener, BindError> {
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|source| BindError {
-            addr: addr.to_owned(),
-            source,
-        })?;
-    let bound = listener.local_addr().map_err(|source| BindError {
+    let fail = |source| BindError {
         addr: addr.to_owned(),
+        from,
         source,
-    })?;
+    };
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(fail)?;
+    let bound = listener.local_addr().map_err(fail)?;
     match apex {
         Some(apex) => tracing::info!(
             target: "rustango::server",
@@ -265,12 +263,28 @@ pub(crate) async fn bind_announced(
     Ok(listener)
 }
 
-/// A failed bind, worded for the operator: which address, why, and the
-/// three ways to pick another. `Debug` prints the same text so a `main`
-/// returning it shows no struct dump.
+/// Where the address being bound came from, so a failure names the knob
+/// that changes it.
+#[cfg_attr(
+    not(all(feature = "manage", any(feature = "runserver", feature = "tenancy"))),
+    allow(dead_code)
+)]
+#[cfg(feature = "_axum")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AddrFrom {
+    /// `run-server`: the `--bind` flag, `RUSTANGO_BIND` or `[server] bind`.
+    RunServer,
+    /// The address passed to `serve(addr)` in code.
+    Code,
+}
+
+/// A failed bind, worded for the operator: which address, why, and how to
+/// pick another. `Debug` prints the same text so a `main` returning it
+/// shows no struct dump.
 #[cfg(feature = "_axum")]
 pub struct BindError {
     addr: String,
+    from: AddrFrom,
     source: std::io::Error,
 }
 
@@ -288,27 +302,31 @@ impl std::fmt::Display for BindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let addr = &self.addr;
         match self.source.kind() {
-            std::io::ErrorKind::AddrInUse => {
-                write!(
-                    f,
-                    "{addr} is already in use by another program.\nStop that program, or "
-                )?;
-            }
-            std::io::ErrorKind::PermissionDenied => {
-                write!(f, "not allowed to listen on {addr} (low ports need privileges).\nUse a port above 1024, e.g. ")?;
-            }
+            std::io::ErrorKind::AddrInUse => write!(
+                f,
+                "{addr} is already in use by another program.\n\
+                 Stop that program, or pick another address"
+            )?,
+            std::io::ErrorKind::PermissionDenied => write!(
+                f,
+                "not allowed to listen on {addr} (low ports need privileges).\n\
+                 Pick a port of 1024 or above"
+            )?,
             _ => write!(
                 f,
-                "cannot listen on {addr}: {}.\nUse a valid host:port, e.g. ",
+                "cannot listen on {addr}: {}.\nPick a valid host:port",
                 self.source
             )?,
         }
-        write!(
-            f,
-            "run on another address:\n    run-server --bind 127.0.0.1:8081\n    \
-             RUSTANGO_BIND=127.0.0.1:8081 (PowerShell: $env:RUSTANGO_BIND = \"127.0.0.1:8081\")\n\
-             or set [server] bind in config/<env>_settings.toml"
-        )
+        match self.from {
+            AddrFrom::RunServer => write!(
+                f,
+                ", e.g.:\n    run-server --bind 127.0.0.1:8081\n    \
+                 RUSTANGO_BIND=127.0.0.1:8081 (PowerShell: $env:RUSTANGO_BIND = \"127.0.0.1:8081\")\n    \
+                 or set [server] bind in config/<env>_settings.toml"
+            ),
+            AddrFrom::Code => write!(f, " for serve(), e.g. serve(\"127.0.0.1:8081\")"),
+        }
     }
 }
 
@@ -527,7 +545,7 @@ mod tests {
                 .with_writer(out.clone())
                 .with_ansi(false)
                 .finish();
-            let listener = bind_announced("127.0.0.1:0", apex)
+            let listener = bind_announced("127.0.0.1:0", apex, AddrFrom::Code)
                 .with_subscriber(sub)
                 .await
                 .unwrap();
@@ -545,9 +563,13 @@ mod tests {
     #[cfg(feature = "runtime")]
     #[tokio::test]
     async fn bind_in_use_says_how_to_pick_another() {
-        let first = bind_announced("127.0.0.1:0", None).await.unwrap();
+        let first = bind_announced("127.0.0.1:0", None, AddrFrom::Code)
+            .await
+            .unwrap();
         let addr = first.local_addr().unwrap().to_string();
-        let err = bind_announced(&addr, None).await.unwrap_err();
+        let err = bind_announced(&addr, None, AddrFrom::RunServer)
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
         let msg = err.to_string();
         for want in [
@@ -560,8 +582,33 @@ mod tests {
             assert!(msg.contains(&want), "{want} missing: {msg}");
         }
         assert_eq!(format!("{err:?}"), msg);
-        let bad = bind_announced("not-an-address", None).await.unwrap_err();
+        let bad = bind_announced("not-an-address", None, AddrFrom::RunServer)
+            .await
+            .unwrap_err();
         assert!(bad.to_string().contains("not-an-address"), "{bad}");
+        assert!(bad.to_string().contains("valid host:port, e.g.:"), "{bad}");
+
+        // An address from code: no CLI or config hints.
+        let code = bind_announced(&addr, None, AddrFrom::Code)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(code.contains("serve(\"127.0.0.1:8081\")"), "{code}");
+        for cli in ["--bind", "RUSTANGO_BIND", "[server] bind"] {
+            assert!(!code.contains(cli), "{cli} in: {code}");
+        }
+    }
+
+    /// A low port says which ports work.
+    #[test]
+    fn denied_port_names_1024_or_above() {
+        let err = BindError {
+            addr: "0.0.0.0:80".into(),
+            from: AddrFrom::Code,
+            source: std::io::ErrorKind::PermissionDenied.into(),
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("port of 1024 or above for serve()"), "{msg}");
     }
 
     /// A request that never ends (long-poll, SSE) must not hold
