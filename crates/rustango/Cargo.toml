@@ -693,6 +693,8 @@ dotenvy        = { workspace = true }
 # Signs id_tokens for the fake IdP in the SSO tests.
 ring           = { workspace = true }
 tempfile       = "3"
+# A real `$2y$` legacy hash for the hasher-chain login tests.
+bcrypt         = "0.17"
 # Local TLS fake server for the reqwest tests; ring only, never aws-lc.
 tokio-rustls   = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # The row-copy bench (`benches/row_copies.rs`).

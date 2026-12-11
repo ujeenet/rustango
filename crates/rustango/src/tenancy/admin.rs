@@ -1339,10 +1339,16 @@ async fn login_submit(
 
     // Verify before the active check so active vs inactive accounts take
     // the same time (audit H1).
-    let ok = match super::password::verify_async(&form.password, &user.password_hash).await {
-        Ok(ok) => ok,
+    let (ok, upgrade) = match super::password::verify_login_in(
+        super::password::HashLane::Login,
+        &form.password,
+        &user.password_hash,
+    )
+    .await
+    {
+        Ok(outcome) => (outcome.is_match(), outcome.rehash().map(str::to_owned)),
         Err(super::TenancyError::Busy) => return LoginRefused::Busy.into_response(),
-        Err(_) => false,
+        Err(_) => (false, None),
     };
 
     // Only after a right password, so the refusal reads as a wrong one.
@@ -1361,12 +1367,12 @@ async fn login_submit(
     }
 
     attempt.succeeded().await;
-    user.password_hash = crate::auth::passwords::upgrade_stored_hash(
+    user.password_hash = crate::auth::passwords::store_upgrade(
         tenant_pool,
         <super::auth::User as crate::core::Model>::SCHEMA,
         uid,
-        &form.password,
         &user.password_hash,
+        upgrade,
     )
     .await;
     let Some(tenant) = TenantSlug::of(org) else {

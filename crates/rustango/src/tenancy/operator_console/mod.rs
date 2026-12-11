@@ -1378,9 +1378,22 @@ struct LoginQuery {
 async fn login_form(
     State(state): State<ConsoleState>,
     Query(q): Query<LoginQuery>,
+    apex: Option<Extension<crate::tenancy::server::LinkApex>>,
+    headers: HeaderMap,
 ) -> Response<Body> {
     let mut ctx = Context::new();
     inject_op_brand(&mut ctx, &state.op_brand);
+    // A tenant user on the apex is told where to sign in. Static: it
+    // never says whether an account exists anywhere.
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let apex = apex.map(|Extension(a)| a).unwrap_or_default().get();
+    ctx.insert(
+        "tenant_apex",
+        &format!(
+            "{apex}{}",
+            crate::tenancy::server::tenant_port_suffix(None, host)
+        ),
+    );
     ctx.insert("next", &q.next.unwrap_or_else(|| "/".into()));
     ctx.insert("error", &q.error);
     render(&state, "op_login.html", &ctx)
@@ -2710,6 +2723,40 @@ mod flash_tests {
         let page = login_page("error=Call+0800+PHISH+now").await;
         assert!(page.contains("<form"), "{page}");
         assert!(!page.contains("PHISH"), "{page}");
+    }
+
+    /// A tenant user who lands on the apex is told to use the site's own host.
+    #[tokio::test]
+    async fn the_login_page_points_tenant_users_to_their_host() {
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let pools = crate::tenancy::TenantPools::new(pool.as_sqlite().unwrap().clone());
+        let app = super::OperatorConsole::new(
+            std::sync::Arc::new(pools),
+            super::SessionSecret::from_bytes(vec![3; 32]),
+        )
+        .read_only()
+        .router()
+        .layer(axum::Extension(crate::tenancy::server::LinkApex::new(
+            "apps.test",
+        )));
+        let req = Request::get("/login")
+            .header(axum::http::header::HOST, "apps.test:8080")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let page = String::from_utf8_lossy(&body);
+        // No tagline configured: the default subtitle names the console.
+        assert!(
+            page.contains(r#"<p class="sub">Operator console</p>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains("<code>your-site.apps.test:8080</code>"),
+            "{page}"
+        );
     }
 }
 

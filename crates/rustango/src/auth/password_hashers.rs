@@ -36,6 +36,13 @@
 //! Verification uses the first hasher that claims the hash, so order
 //! only matters for `hash()`, which always takes the first entry.
 //!
+//! ## The built-in logins
+//!
+//! Every built-in password login verifies with `password_hashers()` and
+//! stores the upgrade. Install your chain at boot with
+//! `Cli::password_hashers` or `configure_password_hashers`; the default
+//! is argon2id alone.
+//!
 //! [`PasswordHasher`]: crate::auth::password_hashers::PasswordHasher
 //! [`PasswordHasher::identify`]: crate::auth::password_hashers::PasswordHasher::identify
 
@@ -265,12 +272,46 @@ impl PasswordHasher for Argon2idHasher {
         crate::auth::passwords::verify(password, stored)
             .map_err(|e| HasherError::Malformed(e.to_string()))
     }
+    /// Any argon2 variant: `verify` checks them all, and `needs_rehash`
+    /// moves argon2i/argon2d to argon2id.
     fn identify(&self, stored: &str) -> bool {
-        stored.starts_with("$argon2id$")
+        stored.starts_with("$argon2")
     }
     fn needs_rehash(&self, stored: &str) -> bool {
         crate::auth::passwords::needs_rehash(stored)
     }
+}
+
+// ------------------------------------------------------------------ Login chain
+
+#[cfg(feature = "passwords")]
+static LOGIN_CHAIN: crate::boot_slot::BootSlot<PasswordHasherChain> =
+    crate::boot_slot::BootSlot::new();
+
+/// Install the chain every built-in password login verifies with, so
+/// users with an older hash sign in and get an argon2id one. Call at
+/// boot; `false` if an earlier call won.
+///
+/// # Panics
+/// When the first hasher does not claim argon2id hashes: every other
+/// path writes argon2id, so the upgrade must too.
+#[cfg(feature = "passwords")]
+pub fn configure_password_hashers(chain: PasswordHasherChain) -> bool {
+    // Any argon2id PHC string; `identify` reads only the format.
+    const ARGON2ID: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2g";
+    assert!(
+        chain.hashers.first().is_some_and(|h| h.identify(ARGON2ID)),
+        "the first password hasher must be argon2id (Argon2idHasher)"
+    );
+    LOGIN_CHAIN.set_explicit(chain)
+}
+
+/// The chain the built-in logins verify with: argon2id alone unless
+/// [`configure_password_hashers`] installed another.
+#[cfg(feature = "passwords")]
+#[must_use]
+pub fn password_hashers() -> &'static PasswordHasherChain {
+    LOGIN_CHAIN.get(|| PasswordHasherChain::new().with(Box::new(Argon2idHasher)))
 }
 
 // ------------------------------------------------------------------ Tests
@@ -492,6 +533,37 @@ mod tests {
         assert!(!crate::auth::passwords::needs_rehash(new_hash));
         let again = chain.verify("hunter2", new_hash).unwrap();
         assert_eq!(again, VerifyOutcome::Match { needs_rehash: None });
+    }
+
+    #[cfg(feature = "passwords")]
+    #[test]
+    fn argon2id_hasher_claims_every_argon2_variant() {
+        let h = Argon2idHasher;
+        assert!(h.identify("$argon2i$v=19$m=8,t=1,p=1$c2FsdA$aGFzaA"));
+        assert!(h.needs_rehash("$argon2i$v=19$m=8,t=1,p=1$c2FsdA$aGFzaA"));
+    }
+
+    /// No chain configured: argon2id alone, so a legacy hash is refused as before.
+    #[cfg(feature = "passwords")]
+    #[test]
+    fn the_default_login_chain_is_argon2id_only() {
+        let chain = password_hashers();
+        assert_eq!(chain.len(), 1);
+        assert!(matches!(
+            chain.verify("hunter2", "legacy$hunter2"),
+            Err(HasherError::NoMatchingHasher)
+        ));
+    }
+
+    #[cfg(feature = "passwords")]
+    #[test]
+    #[should_panic(expected = "must be argon2id")]
+    fn a_login_chain_must_start_with_argon2id() {
+        configure_password_hashers(
+            PasswordHasherChain::new()
+                .with(Box::new(LegacyPlainHasher::new()))
+                .with(Box::new(Argon2idHasher)),
+        );
     }
 
     #[cfg(feature = "passwords")]
