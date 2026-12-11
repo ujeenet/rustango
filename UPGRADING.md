@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- **Job tables must be in the connection's own schema.** On Postgres a queue, `reclaim_stuck_jobs` and `purge_failed_jobs` no longer use a `rustango_jobs` or `rustango_jobs_failed` found later on the search path (for example `public` under a schema tenant); they return `JobError::TableMissing`. Run `ensure_table` on each tenant's DDL pool. `reclaim_stuck_jobs` and `purge_failed_jobs` now return `JobError` (was `ExecError`); the driver error is `JobError::Store`.
 - **The database job queue reclaims stuck rows by default.** A started `PgJobQueue` unlocks rows locked longer than 5 minutes, so a killed worker's job runs again: jobs run at least once, so key a job's own writes on `(ctx.id(), ctx.attempt())`. Each queue frees only its own rows. Keep the old behaviour with `.no_reclaim()`.
 - **Dead jobs are kept in `rustango_jobs_failed`.** Run `PgJobQueue::ensure_table` (with DDL rights) after upgrading to create it, or add it to your own migration (DDL in `docs/jobs.md`); until then the queue refuses to dispatch or run jobs with `JobError::TableMissing`. The dead-letter callback now runs at most once, after the move. Delete old rows with `PgJobQueue::purge_failed_jobs`.
 - **`JobError` has two new variants**, `TableMissing { table }` and `Store(ExecError)`, for a missing job table and a failed queue read or write. It is `#[non_exhaustive]`, so only matches that listed every variant change.

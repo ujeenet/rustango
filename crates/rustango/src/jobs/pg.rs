@@ -169,22 +169,8 @@ impl TableShape {
 /// Both tables must exist: a missing `rustango_jobs_failed` would show only
 /// at the first dead job.
 async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
-    let cols = live_column_types(pool, "rustango_jobs")
-        .await
-        .map_err(JobError::Store)?;
-    if cols.is_empty() {
-        return Err(JobError::TableMissing {
-            table: "rustango_jobs",
-        });
-    }
-    let failed = live_column_types(pool, "rustango_jobs_failed")
-        .await
-        .map_err(JobError::Store)?;
-    if failed.is_empty() {
-        return Err(JobError::TableMissing {
-            table: "rustango_jobs_failed",
-        });
-    }
+    let cols = own_table(pool, "rustango_jobs").await?;
+    own_table(pool, "rustango_jobs_failed").await?;
     let want = context_type(pool).to_ascii_lowercase();
     let context = match cols.get("context") {
         Some(ty) if *ty == want => true,
@@ -210,8 +196,23 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
     })
 }
 
-/// The columns and lowercased types of the `table` an unqualified name finds.
-/// Joins an open block on `pool`.
+/// `table`'s columns, or `TableMissing` when the connection's own schema lacks
+/// it: a schema tenant never uses another schema's job tables.
+async fn own_table(
+    pool: &Pool,
+    table: &'static str,
+) -> Result<std::collections::HashMap<String, String>, JobError> {
+    let cols = live_column_types(pool, table)
+        .await
+        .map_err(JobError::Store)?;
+    if cols.is_empty() {
+        return Err(JobError::TableMissing { table });
+    }
+    Ok(cols)
+}
+
+/// The columns and lowercased types of the `table` an unqualified name finds,
+/// if it is in the connection's own schema. Joins an open block on `pool`.
 async fn live_column_types(
     pool: &Pool,
     table: &str,
@@ -677,24 +678,24 @@ impl PgJobQueue {
     /// Returns the number of rows reclaimed.
     ///
     /// # Errors
-    /// The driver error.
-    pub async fn reclaim_stuck_jobs(
-        pool: &Pool,
-        older_than: Duration,
-    ) -> Result<u64, crate::sql::ExecError> {
-        reclaim_in(pool, older_than, QueueFilter::All).await
+    /// [`JobError::TableMissing`] when the connection's own schema has no
+    /// `rustango_jobs`; [`JobError::Store`] for the driver error.
+    pub async fn reclaim_stuck_jobs(pool: &Pool, older_than: Duration) -> Result<u64, JobError> {
+        own_table(pool, "rustango_jobs").await?;
+        reclaim_in(pool, older_than, QueueFilter::All)
+            .await
+            .map_err(JobError::Store)
     }
 
     /// Delete dead jobs that moved to `rustango_jobs_failed` at least
     /// `older_than` ago, by this host's clock. Returns the rows deleted.
     ///
     /// # Errors
-    /// The driver error.
-    pub async fn purge_failed_jobs(
-        pool: &Pool,
-        older_than: Duration,
-    ) -> Result<u64, crate::sql::ExecError> {
+    /// [`JobError::TableMissing`] when the connection's own schema has no
+    /// `rustango_jobs_failed`; [`JobError::Store`] for the driver error.
+    pub async fn purge_failed_jobs(pool: &Pool, older_than: Duration) -> Result<u64, JobError> {
         use crate::core::SqlValue;
+        own_table(pool, "rustango_jobs_failed").await?;
         let Some(cutoff) = chrono::Duration::from_std(older_than)
             .ok()
             .and_then(|age| local_now().checked_sub_signed(age))
@@ -705,7 +706,9 @@ impl PgJobQueue {
             "DELETE FROM rustango_jobs_failed WHERE failed_at <= {}",
             pool.dialect().placeholder(1)
         );
-        crate::sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(cutoff)], pool).await
+        crate::sql::raw_execute_pool(&sql, vec![SqlValue::DateTime(cutoff)], pool)
+            .await
+            .map_err(JobError::Store)
     }
 }
 

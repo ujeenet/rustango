@@ -1,4 +1,4 @@
-#![cfg(all(feature = "mysql", feature = "jobs-postgres"))]
+#![cfg(all(feature = "mysql", feature = "jobs-postgres", feature = "testkit"))]
 //! v0.41 — live MySQL parity for the tri-dialect job queue.
 //!
 //! Mirrors `jobs_sqlite_live.rs`. MySQL 8.0+ uses `FOR UPDATE SKIP
@@ -35,7 +35,8 @@ fn serial_lock() -> &'static tokio::sync::Mutex<()> {
 }
 
 async fn mysql_pool() -> Option<Pool> {
-    let url = std::env::var("MYSQL_TEST_URL").ok()?;
+    // Skips without a URL, unless the run requires mysql.
+    let url = rustango::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql")?;
     let mp = sqlx::mysql::MySqlPoolOptions::new()
         .max_connections(5)
         .connect(&url)
