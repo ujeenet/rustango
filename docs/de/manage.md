@@ -84,7 +84,7 @@ Ein Projekt aus `cargo rustango new` läuft auf [Engine v2](migrations-v2.md): S
 | Verb | Was es tut |
 |---|---|
 | `dbmigrate make [name] [--app <app>]` | Schreibt die nächste Migration aus den Modellen |
-| `dbmigrate apply [<id>] [--plan]` | Wendet ausstehende Migrationen an; `--plan` zeigt sie und führt nichts aus |
+| `dbmigrate apply [<id>] [--plan]` | Wendet ausstehende Migrationen an; `--plan` zeigt sie und führt nichts aus. Mit `<app>:<id>` nur diese Datei und ihre Vorfahren: siehe [Gezieltes Apply](migrations-v2.md#gezieltes-apply) |
 | `dbmigrate down [<n> \| --to <id>] [--plan]` | Rollt zurück; unter Tenancy mit `--registry`, `--tenant <slug>` oder `--all-tenants` |
 | `dbmigrate status` | Angewendete und ausstehende Migrationen |
 | `dbmigrate check [--offline \| --drift]` | Prüft die Dateien; `--drift` vergleicht die Datenbank |
@@ -350,6 +350,10 @@ Jede Datei läuft standardmäßig innerhalb einer Transaktion, sodass ein Fehler
 die gesamte Datei zurückrollt. Setzen Sie `"atomic": false` im JSON, um sich
 abzumelden — das brauchen Sie für Anweisungen wie
 `CREATE INDEX CONCURRENTLY`, die nicht in einer Transaktion laufen können.
+
+Eine Anweisung wartet höchstens `[migrate] table_lock_timeout_secs` (5 s) auf eine Sperre, die eine andere Sitzung
+hält; dann schlägt die Migration mit `MigrateError::TableLocked` fehl. `--table-lock-timeout <secs>` überschreibt das
+für einen Lauf jedes Verbs, das migriert, auch für `runserver`. Siehe [Lock-Timeout](migrations.md#lock-timeout).
 
 Im **Tenancy-Modus** (`Cli::tenancy()`) ist `migrate` scope-bewusst: es wendet
 zuerst Registry-Migrationen auf die gemeinsame Registry-Datenbank an, dann

@@ -365,6 +365,11 @@ pub struct UserPermission {
 
 // ------------------------------------------------------------------ ensure_tables (DDL)
 
+/// Create the five permission tables (`Permission`, `Role`, `RolePermission`,
+/// `UserRole`, `UserPermission`) on `pool` if they are missing; safe to repeat.
+///
+/// # Errors
+/// Driver failures other than "already exists".
 pub async fn ensure_tables(pool: &crate::sql::Pool) -> Result<(), crate::sql::ExecError> {
     // Drift-free (v0.47): emit the permission tables straight from their
     // `Model::SCHEMA` via the migration engine's render path — tables +

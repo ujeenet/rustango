@@ -17,6 +17,10 @@ use super::pools::{TenantDb, TenantPools};
 /// Who owns a name on one server: the registry's record of each tenant's
 /// own database (Postgres schema mode: schema) and siblings. Purge and
 /// grants act on these rows, never on what the rule renders now.
+///
+/// One row claims `physical` for `org_slug` on `place`; `logical` is the
+/// model schema it serves, or `None` for the tenant's own name. A name is
+/// unique per place, so two tenants cannot hold the same one.
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(
     table = "rustango_tenant_siblings",

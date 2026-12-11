@@ -256,6 +256,11 @@ tenant (cross-tenant replay → 401). Rotating the secret or deactivating the ag
 refuses its tokens on the next request; a JTI revoked through the
 `JwtLifecycle` is refused too.
 
+An agent token's subject is a `core::AgentId` (a `rustango_agents.id`), never a user id. Read it from verified claims
+with `claims.agent_id_in(&tenant)`: it returns the `AgentId` only for an agent token pinned to that tenant, and a
+`ClaimsError` otherwise (`NotAnAgentToken` for a user token, a tenant error for another tenant's). `user_id_in` is its
+counterpart and refuses an agent token with `NotAUserToken`.
+
 ### User-owned keys (permission-driven capabilities)
 
 The agents above are standalone machine identities. A member can instead

@@ -247,17 +247,18 @@ siguen funcionando sin cambios — simplemente revocan menos. Envíalo. Ambas
 mitades están fijadas al inquilino que llama, de modo que un subdominio no puede
 revocar el token de otro.
 
-La lista negra reside en un `JtiStore` intercambiable. El `InMemoryJtiStore` por
-defecto es **de un solo proceso y pierde las revocaciones al reiniciar** — bien
-para una sola instancia. Cualquier despliegue con múltiples réplicas DEBE
-instalar un almacén compartido y duradero (Redis / BD) para que un cierre de
-sesión en una réplica sea respetado por todas:
+La lista negra reside en un `JtiStore` intercambiable. El valor por defecto es un `DbJtiStore` (la tabla
+`rustango_used_jti` de la base de registry), de modo que un cierre de sesión en una réplica es respetado por todas y
+sobrevive a un reinicio. `JwtAuth` y el router MCP lo enlazan a la registry del contexto de tenant que sirven; hasta
+que una petición lo hace, el lifecycle rechaza todos los tokens. Un `JwtLifecycle` usado en otro lugar necesita su
+propio almacén:
 
 ```rust
-use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::JtiStore;
+use rustango::tenancy::DbJtiStore;
 use std::sync::Arc;
 
-let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // sustituir por Redis en prod
+let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));
 let a = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let b = JwtLifecycle::new(secret).with_jti_store(Arc::clone(&shared));
 
@@ -266,10 +267,12 @@ a.revoke(&pair.access).await;
 assert!(b.verify_access(&pair.access).await.is_none());   // B ve la revocación de A
 ```
 
-> Sin un almacén compartido, `/logout` es, en el mejor de los casos, «best-effort»:
-> un token revocado puede seguir siendo aceptado en otra réplica hasta su
-> expiración natural. Este es el ajuste de producción más importante para la
-> autenticación JWT.
+> `InMemoryJtiStore` es la opción para un solo proceso: olvida las revocaciones al reiniciar, y un token revocado allí
+> sigue siendo aceptado en otra réplica.
+
+`DbJtiStore::new(pool).with_spent_cache(capacity)` guarda en memoria hasta `capacity` ids leídos como gastados, de modo
+que un token revocado que se presenta otra vez no cuesta ninguna consulta. Un id se mantiene solo mientras su fila
+pueda existir (su `exp` más 5 minutos), y una respuesta «no gastado» nunca se guarda en caché. La caché es por proceso.
 
 ### Escribir un almacén duradero
 
@@ -289,7 +292,11 @@ impl JtiStore for PgJtiStore {
     }
 
     fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
-        Box::pin(async move { self.insert_if_absent(jti, exp_unix).await.map_err(JtiStoreError::new) })
+        Box::pin(async move {
+            // Una escritura condicional — atómica y visible de inmediato para cada réplica.
+            // `INSERT … ON CONFLICT DO NOTHING` (o Redis `SET NX`); nunca una lectura seguida de una escritura.
+            self.insert_if_absent(jti, exp_unix).await.map_err(JtiStoreError::new)
+        })
     }
 }
 ```
@@ -298,7 +305,8 @@ impl JtiStore for PgJtiStore {
 exactamente una debe obtener `true` — una única escritura condicional
 (`INSERT … ON CONFLICT DO NOTHING`, Redis `SET NX`), nunca una lectura seguida de
 una escritura. De lo contrario se pierde la garantía de un solo uso de los tokens
-de refresco. Otros tres métodos tienen valor por defecto: `any_used` (una llamada para varios
+de refresco. Devuelve `Err` cuando el backend falla: el framework rechaza entonces el token, así que una caída
+nunca se lee como «no revocado». Otros tres métodos tienen valor por defecto: `any_used` (una llamada para varios
 ids; el valor por defecto consulta `is_used` por cada uno, así que un almacén de
 base de datos debería sobrescribirlo con una sola consulta), `approx_size` (`None`,
 lo usa `blacklist_size`) y `is_process_local` (`false`; devuelve `true` solo en

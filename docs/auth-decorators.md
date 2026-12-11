@@ -166,6 +166,11 @@ async fn login_post(Query(q): Query<HashMap<String, String>>, /* … */) -> Resp
 }
 ```
 
+A bare URL is a `LoginRequiredConfig` with the default `next` field. To name another query parameter, pass a config to
+`login_required`, `user_passes_test` or any other redirecting gate:
+`LoginRequiredConfig::default().with_login_url("/signin".to_owned()).with_redirect_field("return_to".to_owned())`.
+Read the value back with `extract_next_named(&query, "return_to")`.
+
 `safe_next` only accepts same-origin, root-relative paths — it rejects absolute
 URLs, scheme-relative `//host`, backslash variants, their percent-encoded
 forms, control characters and empty values:

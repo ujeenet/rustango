@@ -83,7 +83,7 @@ Un proyecto creado con `cargo rustango new` funciona con el [motor v2](migration
 | Verbo | Qué hace |
 |---|---|
 | `dbmigrate make [name] [--app <app>]` | Escribe la siguiente migración a partir de los modelos |
-| `dbmigrate apply [<id>] [--plan]` | Aplica las migraciones pendientes; `--plan` las muestra sin ejecutar nada |
+| `dbmigrate apply [<id>] [--plan]` | Aplica las migraciones pendientes; `--plan` las muestra sin ejecutar nada. Con `<app>:<id>`, solo ese archivo y sus ancestros: ver [Apply dirigido](migrations-v2.md#apply-dirigido) |
 | `dbmigrate down [<n> \| --to <id>] [--plan]` | Revierte; con tenancy añade `--registry`, `--tenant <slug>` o `--all-tenants` |
 | `dbmigrate status` | Migraciones aplicadas y pendientes |
 | `dbmigrate check [--offline \| --drift]` | Valida los archivos; `--drift` compara la base de datos |
@@ -345,6 +345,11 @@ Cada archivo se ejecuta dentro de una transacción por defecto, de modo que un
 fallo revierte todo el archivo. Establece `"atomic": false` en el JSON para no
 usarla — la necesitas para sentencias como `CREATE INDEX CONCURRENTLY` que no
 pueden ejecutarse dentro de una transacción.
+
+Una sentencia espera como máximo `[migrate] table_lock_timeout_secs` (5 s) un bloqueo que tiene otra sesión; después la
+migración falla con `MigrateError::TableLocked`. `--table-lock-timeout <secs>` lo reemplaza en una ejecución de
+cualquier verbo que migre, `runserver` incluido. Ver
+[Tiempo de espera de bloqueo](migrations.md#tiempo-de-espera-de-bloqueo).
 
 En **modo tenancy** (`Cli::tenancy()`), `migrate` es consciente del scope:
 primero aplica las migraciones de registry a la base de datos de registry

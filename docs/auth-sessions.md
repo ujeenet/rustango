@@ -130,8 +130,8 @@ store.revoke(user_id, &key).await?;                 // one device
 store.revoke_all(user_id, session.id().as_deref()).await?; // all but this one
 ```
 
-The owner is a `UserId` or any key your app picks, such as `"op:1"` for an
-operator. It is stored as text, so `UserId::new(1)` and `"op:1"` never share
+The owner is a `SessionOwner`: a `UserId` or any key your app picks, such as `"op:1"` for an
+operator (`SessionOwner::from("op:1")`). It is stored as text, so `UserId::new(1)` and `"op:1"` never share
 sessions; `session.user()?.user_id()` reads a user back.
 
 `key` names a session in listings; it is not the session id, so a listing never

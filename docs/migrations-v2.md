@@ -21,7 +21,7 @@ More pages on engine v2:
 | Verb | What it does |
 |---|---|
 | `make [name]` | Writes the next file from your models. Contract ops (drops, renames, moves, NOT NULL on an existing column) go in a second `phase: contract` file. |
-| `apply [<id>]` | Applies pending files, resuming a run that stopped. With an id, applies that file and its ancestors (parents, `depends_on`) only. `--plan` prints the SQL and runs nothing. |
+| `apply [<id>]` | Applies pending files, resuming a run that stopped. With an id, applies that file and its ancestors (parents, `depends_on`) only. `--plan` prints the SQL and runs nothing. `<app>:<id>` names the app; see [Targeted apply](#targeted-apply). |
 | `down [N]` / `down --to <id>` | Rolls back the last N files, or the descendants of `<id>`. Planned in full before anything runs; `--plan` prints that plan and runs nothing. |
 | `status` | Lists applied, pending and partial files. |
 | `check` | Checks files, defaults and data steps; online it also warns about long moves and a contract file shipped with its expand file (`MV2-W012`). |
@@ -72,6 +72,16 @@ holder's heartbeat is fresh (refreshed every 30 s) and exits non-zero only when 
 `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` applies to engine v1 only. On SQLite
 a long unit holds the one write lock, so the holder also beats in a file next to the database (`<db file>-rgo-beat`,
 removed when the run ends); the waiter reads that one.
+
+### Targeted apply
+
+`apply <app>:<id>` (or a bare id no other app has) applies that file and its ancestors only; a typo is refused and
+nothing runs. For a file with a `database` alias, the run goes to that alias's own database, with or without
+`--database`; the other chains run nothing. Two refusals:
+
+- The target is already applied and later files follow it: `apply` would roll them back, so it asks for
+  `--allow-rollback` (or use `down`).
+- `--database <alias>` with a file of another database: refused, nothing runs.
 
 ### Lock timeout
 
@@ -291,6 +301,17 @@ rustango::migrate::migrate_embedded_v2(&pool, &[
 ```
 
 It migrates one database. Registry files are refused: a tenancy project migrates with `manage dbmigrate apply`.
+
+### Errors in code
+
+A run from code returns a `MigrateError`, which is `#[non_exhaustive]`: end a match with `_ =>`. Three variants matter here.
+
+- `MigrateError::V2 { code, at, msg }`: a file or the project is refused. `code` is a `rustango::migrate::v2::Code`
+  (also `#[non_exhaustive]`); `code.as_str()` and its `Display` give the stable `MV2-E…` id. `at` is the file and JSON
+  pointer, or `project`.
+- `MigrateError::Stopped(why)`: a planned stop (a shutdown signal, `--max-duration`, a batch cap), a failed unit or a
+  lost lock. The next run resumes.
+- `MigrateError::TableLocked`: see [Lock timeout](#lock-timeout).
 
 ## Switching from engine v1
 

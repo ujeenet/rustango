@@ -89,7 +89,7 @@ A project from `cargo rustango new` runs on [engine v2](migrations-v2.md): its m
 | Verb | What it does |
 |---|---|
 | `dbmigrate make [name] [--app <app>]` | Write the next migration from the models |
-| `dbmigrate apply [<id>] [--plan]` | Apply pending migrations; `--plan` prints them and runs nothing |
+| `dbmigrate apply [<id>] [--plan]` | Apply pending migrations; `--plan` prints them and runs nothing. With `<app>:<id>`, only that file and its ancestors: see [targeted apply](migrations-v2.md#targeted-apply) |
 | `dbmigrate down [<n> \| --to <id>] [--plan]` | Roll back; under tenancy add `--registry`, `--tenant <slug>` or `--all-tenants` |
 | `dbmigrate status` | Applied and pending migrations |
 | `dbmigrate check [--offline \| --drift]` | Validate the files; `--drift` compares the database |

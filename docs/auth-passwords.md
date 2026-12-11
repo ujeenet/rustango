@@ -296,6 +296,24 @@ not argon2id v19). After a successful login:
   it in the row's `password_hash` column, but only if that column still holds
   `stored`, and returns the hash now in force.
 
+### Moving users off an older hash format
+
+A user base with bcrypt or pbkdf2 hashes moves to argon2id on login, with no reset. Implement `PasswordHasher` for the
+old format (`algorithm`, `hash`, `verify`, `identify`, and `needs_rehash` if its cost can be too low), and put it after
+`Argon2idHasher` in a `PasswordHasherChain`. Install the chain once at boot with `Cli::password_hashers(chain)`, or
+`auth::password_hashers::configure_password_hashers(chain)` in code.
+
+- The first hasher writes every new hash and mints every upgrade, so it must be argon2id: `configure_password_hashers`
+  panics otherwise. It returns `false` and keeps the first chain if one is already installed; `Cli::password_hashers`
+  logs a warning then.
+- `verify` uses the first hasher that identifies the stored hash. When that is not the first one, or the first one finds
+  its hash below today's cost, a match carries a fresh argon2id hash to store.
+- Every built-in password login (tenant, tenant admin, operator console, admin, JWT and HTTP Basic) verifies through the
+  chain and stores that upgrade after a successful login. With no chain installed it is `Argon2idHasher` alone.
+- For your own login, `auth::passwords::verify_login(password, &stored).await?` runs the chain on the hash queue and
+  returns a `VerifyOutcome`: `Match { needs_rehash: Some(new_hash) }` carries the hash to store. A hash no hasher
+  reads is `PasswordError::Verify`.
+
 ---
 
 ## Notes and limits

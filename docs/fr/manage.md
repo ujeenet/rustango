@@ -85,7 +85,7 @@ Un projet issu de `cargo rustango new` tourne sur le [moteur v2](migrations-v2.m
 | Verbe | Ce qu'il fait |
 |---|---|
 | `dbmigrate make [name] [--app <app>]` | Écrit la migration suivante à partir des modèles |
-| `dbmigrate apply [<id>] [--plan]` | Applique les migrations en attente ; `--plan` les affiche sans rien exécuter |
+| `dbmigrate apply [<id>] [--plan]` | Applique les migrations en attente ; `--plan` les affiche sans rien exécuter. Avec `<app>:<id>`, seulement ce fichier et ses ancêtres : voir [Apply ciblé](migrations-v2.md#apply-ciblé) |
 | `dbmigrate down [<n> \| --to <id>] [--plan]` | Annule ; avec tenancy ajoutez `--registry`, `--tenant <slug>` ou `--all-tenants` |
 | `dbmigrate status` | Migrations appliquées et en attente |
 | `dbmigrate check [--offline \| --drift]` | Valide les fichiers ; `--drift` compare la base |
@@ -357,6 +357,10 @@ annule tout le fichier. Réglez `"atomic": false` dans le JSON pour
 désactiver ce comportement — nécessaire pour des instructions comme
 `CREATE INDEX CONCURRENTLY` qui ne peuvent pas s'exécuter dans une
 transaction.
+
+Une instruction attend au plus `[migrate] table_lock_timeout_secs` (5 s) un verrou tenu par une autre session ; la
+migration échoue ensuite avec `MigrateError::TableLocked`. `--table-lock-timeout <secs>` le remplace pour une exécution
+de tout verbe qui migre, `runserver` compris. Voir [Délai de verrou](migrations.md#délai-de-verrou).
 
 En **mode tenancy** (`Cli::tenancy()`), `migrate` connaît le scope : elle
 applique d'abord les migrations registry à la base de données registry

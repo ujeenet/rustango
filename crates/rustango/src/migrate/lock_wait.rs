@@ -103,6 +103,7 @@ impl TableLockTimeout {
         Ok(Self(Duration::from_secs(secs)))
     }
 
+    /// The timeout as a [`Duration`].
     #[must_use]
     pub fn duration(self) -> Duration {
         self.0

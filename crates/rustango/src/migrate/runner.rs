@@ -1140,7 +1140,7 @@ pub async fn ensure_ledger(pool: &crate::sql::Pool) -> Result<(), MigrateError> 
 
 /// Ensure a custom-named ledger table exists. Pair with the other
 /// `*_pool_with_ledger` entry points to operate against a non-default
-/// ledger. Issue #146 — operator-controlled ledger naming.
+/// ledger.
 pub async fn ensure_ledger_with_ledger(
     pool: &crate::sql::Pool,
     ledger: &str,
@@ -1204,7 +1204,7 @@ pub async fn applied_set(pool: &crate::sql::Pool) -> Result<HashSet<String>, Mig
 
 /// Read the applied-migration name set from a custom-named ledger
 /// table. Pairs with [`ensure_ledger_with_ledger`] / the other
-/// `*_pool_with_ledger` entry points. Issue #146.
+/// `*_pool_with_ledger` entry points.
 pub async fn applied_set_with_ledger(
     pool: &crate::sql::Pool,
     ledger: &str,
@@ -1286,7 +1286,7 @@ pub async fn migrate_with_ledger_fake_initial_with_progress(
 
 /// Apply every pending migration in `dir` against a custom-named
 /// ledger table. Sibling of [`migrate`] with operator-supplied
-/// ledger name (issue #146). Use for multi-tenant / multi-app
+/// ledger name. Use for multi-tenant / multi-app
 /// deployments where two migration directories share a database and
 /// must not collide on the default `__rustango_migrations__`
 /// bookkeeping table.
@@ -5790,7 +5790,7 @@ pub async fn migrate_to(
 }
 
 /// Migrate to a specific target against a custom-named ledger.
-/// Sibling of [`migrate_to`] (issue #146).
+/// Sibling of [`migrate_to`] with a custom ledger.
 ///
 /// # Errors
 /// As [`migrate_to`].
@@ -5897,7 +5897,7 @@ pub async fn downgrade(
 }
 
 /// Roll back `steps` migrations against a custom-named ledger.
-/// Sibling of [`downgrade`] (issue #146).
+/// Sibling of [`downgrade`] with a custom ledger.
 ///
 /// # Errors
 /// As [`downgrade`].
@@ -6139,7 +6139,7 @@ pub async fn unapply(
 }
 
 /// Unapply a single named migration against a custom-named ledger.
-/// Sibling of [`unapply`] (issue #146).
+/// Sibling of [`unapply`] with a custom ledger.
 ///
 /// # Errors
 /// As [`unapply`].
@@ -6198,7 +6198,7 @@ pub async fn migrate_dry_run(
 }
 
 /// Dry-run pending migrations against a custom-named ledger.
-/// Sibling of [`migrate_dry_run`] (issue #146).
+/// Sibling of [`migrate_dry_run`] with a custom ledger.
 ///
 /// # Errors
 /// As [`migrate_dry_run`].

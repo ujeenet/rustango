@@ -198,6 +198,12 @@ injects it for your handlers to read via [`CurrentUser`](auth-backends.md).
 
 The key lives in one tenant's database, so it only works on that tenant.
 
+When a stored key proved the request, `require_auth` leaves its `auth::ApiKeyId` in the request extensions, and
+`HmacAuthLayer` does the same for the signed `keyId`. Read it for audit lines or a per-key limit
+(`KeyBy::ApiKey`): `ApiKeyId::as_str()` is a stable text that differs per kind of key (`row:<id>` for a stored key,
+`hmac:<keyId>` for a signed one), never the secret. A stored key's id repeats across tenants, so pair it with the
+tenant. Only those layers insert it, so a handler can trust it.
+
 ---
 
 ## Security notes

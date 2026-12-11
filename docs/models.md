@@ -624,6 +624,10 @@ resolved once per database name and cached.
   rule, bare connections and `CurrentTask` in `fut` use `names`.
 - `rustango::sql::compile_with_names(names, || dialect.compile_select(&q))`
   compiles one statement with `names`, for SQL you run yourself.
+- `tenant_schema` takes any `SchemaSource`: a pool, a transaction, a tenant
+  extractor, `SchemaNames` or `CurrentTask`. `source.own_name()` is the
+  tenant's own database name (Postgres schema mode: its schema), or `None`
+  when the source is not a tenant's.
 - `SchemaNames::mapped(tenant, [(logical, physical)])` builds names by
   hand; `names.physical(logical)` reads one.
 - A rule built in code: `SchemaAliasRule::new(pattern, NoTenant::Error, map)`,
