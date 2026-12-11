@@ -14,6 +14,7 @@ Weitere Seiten zu Engine v2:
 - [Rust-Datenschritte](migrations-v2-data-steps.md): `#[data_step]`, Batches, Undo, Wiederaufnahme und Tests.
 - [Eine von Hand angelegte Tabelle](migrations-v2-adopt.md): `adopt_table` und `adopt_column`, der Ersatz für `--fake`.
 - [Zurückrollen](migrations-v2-rollback.md): `down N`, `down --to`, zurück auf null, `--cascade`.
+- Release-Tests: die [Testmatrix](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-matrix.md) und das [Praxis-Runbook](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-runbook.md) (Englisch).
 
 ## Verben
 

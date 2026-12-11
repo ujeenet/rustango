@@ -1059,6 +1059,74 @@ async fn cli_apply_stops_on_a_shutdown(b: B) {
     assert_eq!(columns(pool, "rv_author").await, ["id", "name", "bio"]);
 }
 
+/// `apply <id>` naming a stopped file resumes it: its ledger row is not
+/// an applied one to roll back to.
+async fn a_targeted_apply_resumes_a_stopped_file(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = project();
+    let signalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut out = Vec::new();
+    super::super::cli::apply(pool, &dir, &[], &mut out, signalled)
+        .await
+        .expect_err("a stopped apply fails");
+    assert_eq!(rows(pool).await.last().unwrap().1, RowState::Failed);
+    let calm = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let target = ["project:0002_bio".to_owned()];
+    let mut out = Vec::new();
+    super::super::cli::apply(pool, &dir, &target, &mut out, calm)
+        .await
+        .unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("Applied 0002_bio"), "{out}");
+    assert_eq!(columns(pool, "rv_author").await, ["id", "name", "bio"]);
+    assert_eq!(rows(pool).await.last().unwrap().1, RowState::Applied);
+}
+
+/// `--plan` and an online `check` estimate a batched move's rows over a
+/// table an earlier pending file makes: unknown, never a missing-table error.
+async fn previews_a_batch_before_its_table_exists(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir(&dir).unwrap();
+    for (name, body) in [
+        (
+            "0001_initial.json",
+            include_str!("../../../tests/fixtures/migration_v2_lab/migrations/0001_initial.json"),
+        ),
+        (
+            "0002_expand.json",
+            include_str!("../../../tests/fixtures/migration_v2_lab/migrations/0002_expand.json"),
+        ),
+        (
+            "0003_backfill.json",
+            include_str!("../../../tests/fixtures/migration_v2_lab/migrations/0003_backfill.json"),
+        ),
+        (
+            "0004_contract.json",
+            include_str!("../../../tests/fixtures/migration_v2_lab/migrations/0004_contract.json"),
+        ),
+    ] {
+        std::fs::write(dir.join(name), body).unwrap();
+    }
+    let dry = Options {
+        dry_run: true,
+        ..opts()
+    };
+    let plan = migrate(&db.pool, &dir, &dry).await.unwrap().planned;
+    assert!(
+        plan.iter()
+            .any(|l| l.contains("batched move over `qa_items`") && l.contains("~unknown rows")),
+        "{plan:?}"
+    );
+    super::super::check::check(&dir, &[backend_of(&db.pool)], None, Some(&db.pool))
+        .await
+        .unwrap();
+    assert!(columns(&db.pool, "qa_items").await.is_empty());
+    untouched(&db.pool, b).await;
+}
+
 /// A boot waiter waits on a live holder past the flat lock timeout boot
 /// sets for engine v1: only a stale heartbeat ends its wait (6.11).
 async fn a_boot_waiter_outlasts_the_flat_lock_timeout(b: B) {
@@ -5891,6 +5959,8 @@ per_backend!(
     every_database_and_database_targets,
     upgrade_from_0_69_runs_no_ddl,
     cli_apply_stops_on_a_shutdown,
+    a_targeted_apply_resumes_a_stopped_file,
+    previews_a_batch_before_its_table_exists,
     a_boot_waiter_outlasts_the_flat_lock_timeout,
     a_squash_marker_rolls_back_what_follows,
     rollback_preflight_sees_narrowing_and_partial_uniques,

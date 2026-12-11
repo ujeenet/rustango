@@ -1176,6 +1176,14 @@ pub(crate) async fn estimate_rows(pool: &Pool, at: &TableRef) -> Result<Option<i
             rows.into_iter().next().and_then(|r| r.0)
         }
         DialectKind::Sqlite => {
+            // Unlike the PG and MySQL catalogs, `COUNT(*)` fails on a missing
+            // table, and a preview meets tables an earlier pending file makes.
+            if !table_exists(pool, at)
+                .await
+                .map_err(|e| CatalogError(e.to_string()))?
+            {
+                return Ok(None);
+            }
             let sql = format!("SELECT COUNT(*) FROM {}", at.quoted(pool.dialect()));
             let rows: Vec<(i64,)> = raw_query_pool(&sql, Vec::new(), pool).await?;
             rows.into_iter().next().map(|r| r.0)

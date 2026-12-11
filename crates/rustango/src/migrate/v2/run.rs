@@ -965,6 +965,14 @@ async fn migrate_project(
     // Each configured database's chain, once, after this database's run.
     if own && opts.run_as.runs_databases() && stopped.is_none() && !reached {
         for db in super::load::databases(project) {
+            // `apply <id>` leaves a database holding neither it nor an ancestor alone.
+            let order: Vec<usize> =
+                super::load::chain(project, Target::Database, Some(db)).collect();
+            if up_to_files(project, &order, Target::Database, opts.up_to.as_deref())
+                .is_some_and(|w| w.is_empty())
+            {
+                continue;
+            }
             let Some(other) = crate::orm::databases::get(db) else {
                 return Err(refused(
                     Code::State,
@@ -1074,11 +1082,14 @@ fn kept_rest<'p>(
     Ok(Some(out))
 }
 
-/// `apply <id>`: its file and that file's ancestors in `order` (parents and
-/// `depends_on`); `None` with no target, or a target in another chain.
+/// `apply <id>`: its file and that file's ancestors (parents and
+/// `depends_on`) among `order`, the files of `chain` on one database.
+/// `None` with no target, or one in another chain that runs before or
+/// after this one; a `database` file shares nothing with the other chains.
 fn up_to_files(
     project: &Project,
     order: &[usize],
+    chain: Target,
     target: Option<&str>,
 ) -> Option<std::collections::BTreeSet<usize>> {
     let t = target?;
@@ -1088,11 +1099,22 @@ fn up_to_files(
             project.files[i].file.id.as_str(),
         )
     };
-    let at = order.iter().copied().find(|&i| {
+    let at = (0..project.files.len()).find(|&i| {
         let (a, id) = key(i);
         names(t, a, id)
     })?;
-    let by_key: HashMap<(&str, &str), usize> = order.iter().map(|&i| (key(i), i)).collect();
+    let of = project.files[at].file.target;
+    if of != chain {
+        let linked = of != Target::Database && chain != Target::Database;
+        return if linked {
+            None
+        } else {
+            Some(std::collections::BTreeSet::new())
+        };
+    }
+    // Across every database of the chain: an ancestor may run on another.
+    let whole = project.order.get(&of).map_or(&[][..], Vec::as_slice);
+    let by_key: HashMap<(&str, &str), usize> = whole.iter().map(|&i| (key(i), i)).collect();
     let mut out = std::collections::BTreeSet::new();
     let mut todo = vec![at];
     while let Some(i) = todo.pop() {
@@ -1116,6 +1138,8 @@ fn up_to_files(
             }
         }
     }
+    let here: std::collections::HashSet<usize> = order.iter().copied().collect();
+    out.retain(|i| here.contains(i));
     Some(out)
 }
 
@@ -1379,14 +1403,25 @@ pub(crate) fn named_at<'a>(
 /// descendants, newest last); `None` when it is not applied.
 ///
 /// # Errors
-/// Driver failures; a load error; a bare id several apps have.
+/// Driver failures; a load error; a bare id several apps have; a target
+/// of another database than the one `--database` selects.
 pub(crate) async fn applied_after(
     pool: &Pool,
     dir: &Path,
     opts: &Options,
     target: &str,
 ) -> Result<Option<Vec<String>>, RunError> {
-    named_in(&load_project(dir)?, target)?;
+    let project = load_project(dir)?;
+    if let (Some(i), Some(db)) = (named_in(&project, target)?, opts.database.as_deref()) {
+        let f = &project.files[i];
+        if f.file.database.as_deref() != Some(db) {
+            return Err(refused(
+                Code::Graph,
+                &f.at,
+                format!("migration `{target}` does not run on database `{db}`; nothing ran"),
+            ));
+        }
+    }
     let rows = Ledger::of(opts).rows(pool).await?;
     Ok(History::read(rows.iter().collect())?.after(target)?)
 }
@@ -2268,7 +2303,7 @@ impl Runner<'_> {
         // from the kept files first, then records its marker (item 30).
         let mut steps: Vec<(Option<usize>, &Loaded)> = Vec::new();
         let mut partial: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-        let wanted = up_to_files(project, &order, self.opts.up_to.as_deref());
+        let wanted = up_to_files(project, &order, self.chain, self.opts.up_to.as_deref());
         for &i in &order {
             let f = &project.files[i];
             if let Some(rest) = kept_rest(project, f, &rows)? {
