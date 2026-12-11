@@ -261,6 +261,7 @@ static PENDING_RELEASES: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>> =
 
 /// Wait, up to `timeout`, for the releases of dropped runs to finish, so a
 /// process that exits right after still frees its windows.
+#[cfg(feature = "scheduler")]
 pub(crate) async fn drain_pending_releases(timeout: Duration) {
     let tasks = std::mem::take(&mut *PENDING_RELEASES.lock().unwrap_or_else(|e| e.into_inner()));
     let _ = tokio::time::timeout(timeout, async {
