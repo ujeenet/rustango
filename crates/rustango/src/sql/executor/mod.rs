@@ -2810,7 +2810,7 @@ where
 
 /// [`select_rows_pool_with_related`] for joins whose `ON` also scopes the
 /// target: a parent the scope hides reads as not loaded, not as an error.
-#[cfg(feature = "serializer")]
+#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
 pub(crate) async fn select_rows_scoped_related<T: DecodeModel>(
     query: &SelectQuery,
     pool: &Pool,
@@ -2824,12 +2824,18 @@ enum Missing {
     /// The key names no row: an error.
     Error,
     /// The join's scope hid the row: the chain loads up to the hop before it.
-    #[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+    #[cfg_attr(
+        not(all(feature = "serializer", any(feature = "admin", feature = "tenancy"))),
+        allow(dead_code)
+    )]
     Unloaded,
 }
 
 /// The longest prefix of the chain `leaf` whose every hop joined a row.
-#[cfg_attr(not(feature = "serializer"), allow(dead_code))]
+#[cfg_attr(
+        not(all(feature = "serializer", any(feature = "admin", feature = "tenancy"))),
+        allow(dead_code)
+    )]
 fn joined_prefix<R>(
     row: &R,
     query: &SelectQuery,

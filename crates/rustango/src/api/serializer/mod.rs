@@ -343,6 +343,7 @@ pub enum PrefetchRun<'a> {
 
 impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
     /// A mount-time check of the relation and `children`.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn check(children: Option<&'a ChildQuery>) -> Self {
         Self {
             children,
@@ -352,6 +353,7 @@ impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
 
     /// Fill `out` (rendered from `models`, in order) from one query, its
     /// child rows narrowed by `scope` of their table.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn load(
         (models, out): (&'a [S::Model], &'a mut [S]),
         pool: &'a crate::sql::Pool,

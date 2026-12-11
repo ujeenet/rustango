@@ -303,6 +303,7 @@ pub(crate) struct Need<'a> {
 
 impl Need<'_> {
     /// Nothing required: the route is not gated on codenames.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
     pub(crate) fn is_empty(&self) -> bool {
         self.all.is_empty() && self.any.is_empty()
     }
@@ -329,6 +330,8 @@ impl RequestPerms {
     pub(crate) fn install(_: &mut axum::http::Extensions) -> Self {
         Self
     }
+    // Read by the ViewSet, which needs `admin` without `tenancy`.
+    #[cfg(feature = "admin")]
     pub(crate) fn of(_: &axum::http::Extensions) -> Self {
         Self
     }

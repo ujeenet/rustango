@@ -148,9 +148,10 @@ pub(crate) use executor::{
 };
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
 #[cfg(feature = "serializer")]
-pub(crate) use executor::{
-    check_prefetch_related, prefetch_related_of, select_rows_scoped_related,
-};
+pub(crate) use executor::{check_prefetch_related, prefetch_related_of};
+// Only the ViewSet's serializer render path reads hidden parents as unloaded.
+#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
 // The executor's entry points. `FetcherPool` & co are derive-implemented:
