@@ -245,6 +245,14 @@ impl Placed {
         snaps: &[&SchemaSnapshot],
         dialect: &dyn Dialect,
     ) -> Result<Option<Self>, MigrateError> {
+        #[cfg(feature = "tenancy")]
+        if let (Some(rule), Some(snap)) =
+            (crate::sql::schema_alias::schema_alias_rule(), snaps.last())
+        {
+            if let Some(msg) = shared_refusal(&rule, snap) {
+                return Err(MigrateError::Validation(msg));
+            }
+        }
         if dialect.kind() != crate::sql::DialectKind::Sqlite && placement.names.needs_rule() {
             if let Some(msg) = rule_refusal(logical_tables(snaps)) {
                 return Err(MigrateError::Validation(msg));
@@ -275,6 +283,54 @@ impl Placed {
     pub(crate) fn header(&self) -> &str {
         &self.header
     }
+}
+
+/// What both engines refuse on a shared name: a managed model there (every
+/// tenant would create and write it) or an FK into a table there.
+#[cfg(feature = "tenancy")]
+pub(crate) fn shared_refusal(
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    snap: &SchemaSnapshot,
+) -> Option<String> {
+    let schema_of = |table: &str| -> Option<String> {
+        match snap.tables.iter().find(|t| t.name == table) {
+            Some(t) => t.schema.clone(),
+            None => crate::core::ModelEntry::for_table(table)
+                .and_then(|e| e.schema.table_schema)
+                .map(str::to_owned),
+        }
+    };
+    let fks = snap
+        .tables
+        .iter()
+        .flat_map(|t| {
+            let one = t
+                .fields
+                .iter()
+                .filter_map(|f| f.fk.as_ref().map(|fk| &fk.to));
+            let many = t.composite_fks.iter().map(|c| &c.to);
+            one.chain(many)
+                .map(move |to| (t.name.as_str(), to.as_str()))
+        })
+        .chain(snap.m2m_tables.iter().flat_map(|m| {
+            [m.src_table.as_str(), m.dst_table.as_str()].map(|to| (m.through.as_str(), to))
+        }));
+    for (from, to) in fks {
+        if let Some(s) = schema_of(to).filter(|s| rule.is_shared(s)) {
+            return Some(format!(
+                "`{from}` has an FK into `{to}`, which is on the shared name `{s}`: every \
+                 tenant reads those rows, so keep the column plain"
+            ));
+        }
+    }
+    snap.tables.iter().find_map(|t| {
+        let s = t.schema.as_deref().filter(|s| rule.is_shared(s))?;
+        Some(format!(
+            "`{}` is a managed tenant model on the shared name `{s}`: every tenant would \
+             create it there; mark it `managed = false`",
+            t.name
+        ))
+    })
 }
 
 /// Whether any table of `snaps` is placed.

@@ -270,6 +270,68 @@ mod rules {
         assert!(batches.is_ok(), "{batches:?}");
     }
 
+    /// A model on a shared name is read-only on every dialect: each write
+    /// statement is refused when it is built, a read is not.
+    #[test]
+    fn every_write_to_a_shared_name_is_refused() {
+        use rustango::core::{
+            Assignment, BulkInsertQuery, BulkUpdateQuery, DeleteQuery, InsertQuery, Model as _,
+            SqlValue, UpdateQuery, WhereExpr,
+        };
+        use rustango::sql::{SchemaAliasError, SqlError};
+        let _rule = super::RULE_LOCK.blocking_lock();
+        rustango::testkit::reset_schema_aliases();
+        rustango::tenancy::install_schema_aliases(rule(&[("warehouse", "sae_shared")]).unwrap())
+            .unwrap();
+        let fact = super::Fact::SCHEMA;
+        let row = || vec![SqlValue::from("a"), SqlValue::from(1_i64)];
+        let insert = InsertQuery::new(fact, vec!["label", "amount"], row());
+        let bulk = BulkInsertQuery::new(fact, vec!["label", "amount"], vec![row(), row()]);
+        let update = UpdateQuery::new(
+            fact,
+            vec![Assignment::new("amount", SqlValue::from(9_i64))],
+            WhereExpr::And(Vec::new()),
+        );
+        let bulk_update = BulkUpdateQuery::new(
+            fact,
+            vec!["amount"],
+            vec![vec![SqlValue::from(1_i64), SqlValue::from(5_i64)]],
+        );
+        let delete = DeleteQuery::new(fact, WhereExpr::And(Vec::new()));
+        let names = rustango::sql::SchemaNames::mapped(
+            "app_000000000001_web",
+            [("warehouse", "sae_shared")],
+        )
+        .unwrap();
+        for (d, _) in super::dialects() {
+            let shared = |what: &str, r: Result<rustango::sql::CompiledStatement, SqlError>| {
+                assert!(
+                    matches!(
+                        &r,
+                        Err(SqlError::SchemaAlias(SchemaAliasError::SharedReadOnly { physical, .. }))
+                            if physical == "sae_shared"
+                    ),
+                    "{} {what}: {r:?}",
+                    d.name()
+                );
+            };
+            let under = |f: &dyn Fn() -> Result<rustango::sql::CompiledStatement, SqlError>| {
+                rustango::sql::compile_with_names(names.clone(), f)
+            };
+            shared("insert", under(&|| d.compile_insert(&insert)));
+            shared("bulk insert", under(&|| d.compile_bulk_insert(&bulk)));
+            shared("update", under(&|| d.compile_update(&update)));
+            shared(
+                "bulk update",
+                under(&|| d.compile_bulk_update(&bulk_update)),
+            );
+            shared("delete", under(&|| d.compile_delete(&delete)));
+            let select = super::Fact::objects().compile().unwrap();
+            assert!(under(&|| d.compile_select(&select)).is_ok(), "{}", d.name());
+        }
+        rustango::testkit::reset_schema_aliases();
+    }
+
     #[test]
     fn a_model_name_the_map_lacks_is_refused_at_install() {
         let _rule = super::RULE_LOCK.blocking_lock();

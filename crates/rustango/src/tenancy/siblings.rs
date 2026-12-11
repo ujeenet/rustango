@@ -142,6 +142,41 @@ impl ServerPlace {
     }
 }
 
+/// Where a claimed name must be unique. Postgres: its place. MySQL: the
+/// whole registry, as one server spelled two ways (`localhost`,
+/// `127.0.0.1`) is one namespace; every tenant uses the registry's backend.
+#[derive(Debug, Clone, Copy)]
+struct Scope {
+    fleet: bool,
+}
+
+impl Scope {
+    fn of(registry: &Pool) -> Self {
+        Self {
+            fleet: registry.dialect().kind() == crate::sql::DialectKind::Mysql,
+        }
+    }
+
+    /// The part of `place` two claims must share to clash.
+    fn key(self, place: &str) -> &str {
+        if self.fleet {
+            ""
+        } else {
+            place
+        }
+    }
+}
+
+/// A name another tenant owns: the error names no tenant, the log does.
+fn taken_by_other(name: String, owner: &str) -> SchemaAliasError {
+    tracing::warn!(target: "rustango::tenancy", name = %name, owner = %owner,
+        "schema aliases: name owned by another tenant");
+    SchemaAliasError::Collision {
+        name,
+        with: "another tenant".to_owned(),
+    }
+}
+
 /// `DROP DATABASE IF EXISTS` (MySQL) or `DROP SCHEMA IF EXISTS … CASCADE`
 /// (Postgres) for each of `siblings`, on `pool`. `dropped` gets each one
 /// gone, also when a later drop fails.
@@ -310,6 +345,36 @@ pub(crate) fn per_tenant_siblings(own: &str) -> Vec<SiblingName> {
     out
 }
 
+/// The siblings claimed, at `registry`'s place, for the schema tenant whose
+/// own schema is `schema`: the only ones its login is granted.
+///
+/// # Errors
+/// Driver errors.
+#[cfg(feature = "postgres")]
+pub(crate) async fn claimed_by_schema(
+    registry: &Pool,
+    schema: &str,
+) -> Result<Vec<String>, TenancyError> {
+    let Some(place) = ServerPlace::of_pool(registry) else {
+        return Ok(Vec::new());
+    };
+    let here: Vec<TenantSibling> = TenantSibling::objects()
+        .where_(TenantSibling::place.eq(place.as_str().to_owned()))
+        .fetch(registry)
+        .await?;
+    let Some(owner) = here
+        .iter()
+        .find(|c| c.logical.is_none() && c.physical == schema)
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(here
+        .iter()
+        .filter(|c| c.org_slug == owner.org_slug && c.logical.is_some())
+        .map(|c| c.physical.clone())
+        .collect())
+}
+
 /// The wants `claims` (one tenant's) lack. A logical name claimed as
 /// another name or place means the rule changed: refused.
 fn unclaimed(
@@ -356,11 +421,28 @@ fn claim_row(org: &Org, place: &ServerPlace, w: Want) -> TenantSibling {
 }
 
 /// Insert `rows` in one transaction. A name another tenant claimed first
-/// refuses them all, naming that tenant; the same claims made by a
-/// concurrent run of the same tenant are fine.
+/// refuses them all; the same claims made by a concurrent run of the same
+/// tenant are fine.
 async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyError> {
     if rows.is_empty() {
         return Ok(());
+    }
+    let scope = Scope::of(registry);
+    if scope.fleet {
+        // The unique index covers one place; a MySQL name clashes at any.
+        let physical: Vec<String> = rows.iter().map(|r| r.physical.clone()).collect();
+        let held: Vec<TenantSibling> = TenantSibling::objects()
+            .where_(TenantSibling::physical.is_in(physical))
+            .fetch(registry)
+            .await?;
+        for r in &rows {
+            if let Some(h) = held
+                .iter()
+                .find(|h| h.physical == r.physical && h.org_slug != r.org_slug)
+            {
+                return Err(taken_by_other(h.physical.clone(), &h.org_slug).into());
+            }
+        }
     }
     let keys: Vec<(String, String, String, Option<String>)> = rows
         .iter()
@@ -398,14 +480,21 @@ async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyE
             }
             let other = keys.iter().find_map(|(place, physical, slug, _)| {
                 held.iter()
-                    .find(|h| &h.place == place && &h.physical == physical && &h.org_slug != slug)
+                    .find(|h| {
+                        scope.key(&h.place) == scope.key(place)
+                            && &h.physical == physical
+                            && &h.org_slug != slug
+                    })
                     .map(|h| (physical.clone(), h.org_slug.clone()))
             });
-            let (name, with) = other.map_or_else(
-                || (keys[0].1.clone(), "a concurrent claim".to_owned()),
-                |(n, slug)| (n, format!("tenant `{slug}`")),
-            );
-            Err(SchemaAliasError::Collision { name, with }.into())
+            Err(match other {
+                Some((name, slug)) => taken_by_other(name, &slug),
+                None => SchemaAliasError::Collision {
+                    name: keys[0].1.clone(),
+                    with: "a concurrent claim".to_owned(),
+                },
+            }
+            .into())
         }
         Err(e) => Err(e.into()),
     }
@@ -668,10 +757,16 @@ pub(crate) async fn backfill<DB: TenantDb>(
     };
     let registry = pools.registry();
     let registry_place = ServerPlace::of_pool(registry);
+    let scope = Scope::of(registry);
     let claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
     let mut owner: BTreeMap<(String, String), String> = claims
         .iter()
-        .map(|c| ((c.place.clone(), c.physical.clone()), c.org_slug.clone()))
+        .map(|c| {
+            (
+                (scope.key(&c.place).to_owned(), c.physical.clone()),
+                c.org_slug.clone(),
+            )
+        })
         .collect();
     let mut rows = Vec::new();
     for org in Org::objects().fetch(registry).await? {
@@ -702,13 +797,9 @@ pub(crate) async fn backfill<DB: TenantDb>(
         }
         let mine: Vec<&TenantSibling> = claims.iter().filter(|c| c.org_slug == org.slug).collect();
         for w in unclaimed(&place, &wants, &mine)? {
-            let key = (place.as_str().to_owned(), w.physical.clone());
+            let key = (scope.key(place.as_str()).to_owned(), w.physical.clone());
             if let Some(other) = owner.get(&key).filter(|o| **o != org.slug) {
-                return Err(SchemaAliasError::Collision {
-                    name: w.physical,
-                    with: format!("tenant `{other}`"),
-                }
-                .into());
+                return Err(taken_by_other(w.physical, other).into());
             }
             owner.insert(key, org.slug.clone());
             rows.push(claim_row(&org, &place, w));
@@ -766,13 +857,18 @@ pub(crate) struct NewTenant {
 
 /// Before a tenant is created: refuse a name the rule gives it (its own
 /// or a sibling) that is taken, claimed by another tenant at its place, or
-/// (schema mode) another tenant's schema. Reads only; the claims' unique
-/// indexes make it race-free when the names are claimed.
+/// (schema mode) another tenant's schema, and an own name the rule renders
+/// as an existing tenant's sibling, claimed or not. Reads only; the claims'
+/// unique indexes make it race-free when the names are claimed.
 ///
 /// # Errors
 /// [`SchemaAliasError::Collision`], a sibling name the rule renders badly,
 /// driver errors.
-pub(crate) async fn check_unique(registry: &Pool, new: &NewTenant) -> Result<(), TenancyError> {
+pub(crate) async fn check_unique(
+    registry: &Pool,
+    secrets: &super::TenantSecrets,
+    new: &NewTenant,
+) -> Result<(), TenancyError> {
     let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
         return Ok(());
     };
@@ -795,18 +891,14 @@ pub(crate) async fn check_unique(registry: &Pool, new: &NewTenant) -> Result<(),
     for w in &wants {
         taken.check(&w.physical)?;
     }
-    let physical: Vec<String> = wants.iter().map(|w| w.physical.clone()).collect();
-    let held: Vec<TenantSibling> = TenantSibling::objects()
-        .where_(TenantSibling::place.eq(new.place.as_str().to_owned()))
-        .where_(TenantSibling::physical.is_in(physical))
-        .fetch(registry)
-        .await?;
-    if let Some(h) = held.iter().find(|h| h.org_slug != new.slug) {
-        return Err(SchemaAliasError::Collision {
-            name: h.physical.clone(),
-            with: format!("tenant `{}`", h.org_slug),
-        }
-        .into());
+    let scope = Scope::of(registry);
+    let claims: Vec<TenantSibling> = TenantSibling::objects().fetch(registry).await?;
+    if let Some(h) = claims.iter().find(|h| {
+        h.org_slug != new.slug
+            && scope.key(&h.place) == scope.key(new.place.as_str())
+            && wants.iter().any(|w| w.physical == h.physical)
+    }) {
+        return Err(taken_by_other(h.physical.clone(), &h.org_slug).into());
     }
     if new.schema_mode {
         for w in wants.iter().filter(|w| w.logical.is_some()) {
@@ -817,6 +909,59 @@ pub(crate) async fn check_unique(registry: &Pool, new: &NewTenant) -> Result<(),
                 }
                 .into());
             }
+        }
+    }
+    if new.claim_own {
+        refuse_unclaimed_sibling(registry, secrets, &rule, &claims, scope, new).await?;
+    }
+    Ok(())
+}
+
+/// Refuse `new`'s own name when it is a sibling the rule renders for an
+/// existing tenant that has not claimed it yet (its run claims it later).
+async fn refuse_unclaimed_sibling(
+    registry: &Pool,
+    secrets: &super::TenantSecrets,
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    claims: &[TenantSibling],
+    scope: Scope,
+    new: &NewTenant,
+) -> Result<(), TenancyError> {
+    use super::secrets::SecretsResolver as _;
+    let registry_place = ServerPlace::of_pool(registry);
+    for org in Org::objects().fetch(registry).await? {
+        let claimed = |l: &str| {
+            claims
+                .iter()
+                .any(|c| c.org_slug == org.slug && c.logical.as_deref() == Some(l))
+        };
+        if org.slug == new.slug || !separate(&org) || rule.per_tenant().all(claimed) {
+            continue;
+        }
+        let target = if org.storage_mode == StorageMode::Schema {
+            registry_place
+                .clone()
+                .map(|p| (p, org.effective_schema().to_owned()))
+        } else {
+            let Some(reference) = org.database_url.as_deref() else {
+                continue;
+            };
+            match secrets.resolve(reference).await {
+                Ok(url) => ServerPlace::of_url(&url).zip(super::db_identity::url_database(&url)),
+                Err(e) => {
+                    tracing::warn!(target: "rustango::tenancy", tenant = %org.slug, error = %e,
+                        "schema aliases: tenant URL unreadable; its siblings were not checked");
+                    None
+                }
+            }
+        };
+        let Some((place, own)) = target else {
+            continue;
+        };
+        if scope.key(place.as_str()) == scope.key(new.place.as_str())
+            && rule.rendered_siblings(&own).contains(&new.own)
+        {
+            return Err(taken_by_other(new.own.clone(), &org.slug).into());
         }
     }
     Ok(())

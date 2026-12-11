@@ -2,6 +2,8 @@
 //! `select_related` / `prefetch_related` in a fixed number of queries, keeps
 //! related rows inside their scopes, and renders for the caller. A
 //! `requires_perm` field is also refused on write without the codename.
+//! Under tenant dispatch (Postgres schema mode, MySQL database mode) each
+//! host loads only its own tenant's rows and grants.
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "serializer"))]
 
@@ -586,6 +588,272 @@ tri_dialect_test!(
         a_perm_field_is_refused_on_write_without_the_codename,
     ],
 );
+
+// ------------------------------------------------- under tenant dispatch
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+#[path = "support/scratch_db.rs"]
+mod scratch_db;
+
+/// Tenant `t`'s rows: post 1 with its own author, country, tag and two
+/// comments, all named after `t`; and user 1.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn seed_tenant(pool: &Pool, t: &str) {
+    setup(pool).await;
+    Country {
+        id: 1,
+        name: format!("{t}-country"),
+        deleted_at: None,
+    }
+    .insert(pool)
+    .await
+    .expect("country");
+    Author {
+        id: 1,
+        name: format!("{t}-author"),
+        country: ForeignKey::new(1),
+        deleted_at: None,
+    }
+    .insert(pool)
+    .await
+    .expect("author");
+    Tag {
+        id: 1,
+        name: format!("{t}-tag"),
+        secret: false,
+    }
+    .insert(pool)
+    .await
+    .expect("tag");
+    Post {
+        id: 1,
+        title: format!("{t}-post"),
+        author: ForeignKey::new(1),
+    }
+    .insert(pool)
+    .await
+    .expect("post");
+    PostTag {
+        id: Auto::default(),
+        post_id: 1,
+        tag_id: 1,
+    }
+    .insert(pool)
+    .await
+    .expect("link");
+    for n in 0..2 {
+        Comment {
+            id: 10 + n,
+            post_id: 1,
+            body: format!("{t}-comment{n}"),
+        }
+        .insert(pool)
+        .await
+        .expect("comment");
+    }
+    let mut u = rustango::testkit::user();
+    u.username = format!("vrel-{t}");
+    u.insert(pool).await.expect("user");
+    assert_eq!(u.id.get().copied(), Some(1), "user 1 on every tenant");
+}
+
+/// `GET /posts/1` on `org`'s host as its user 1.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn tenant_get(app: &axum::Router, org: &rustango::core::tenant::Org) -> Value {
+    let mut req = Request::builder()
+        .uri("/posts/1")
+        .header("x-org", &org.slug)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(AuthenticatedUser::new(
+        rustango::auth::UserId::new(1),
+        format!("vrel-{}", org.slug),
+    ));
+    req.extensions_mut()
+        .insert(rustango::core::tenant::TenantSlug::of(org).expect("saved org"));
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert_eq!(status, StatusCode::OK, "{}: {body}", org.slug);
+    body
+}
+
+/// Tenants `a` and `b` both have post 1 and user 1; only `a`'s user 1 holds
+/// the codename. Each host shows its own tenant's post, author, tags and
+/// comments, and the `requires_perm` field follows that tenant's grants.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn each_host_loads_its_own_relations<DB: rustango::tenancy::TenantDb>(
+    pools: std::sync::Arc<rustango::tenancy::TenantPools<DB>>,
+    a: &rustango::core::tenant::Org,
+    b: &rustango::core::tenant::Org,
+) {
+    use rustango::tenancy::{session::SessionSecret, ChainResolver, HeaderResolver};
+    for (o, t) in [(a, "a"), (b, "b")] {
+        seed_tenant(&pools.scoped_pool(o).await.expect("tenant pool"), t).await;
+    }
+    rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::UserId::new(1),
+        "vrel_post.audit",
+        true,
+        &pools.scoped_pool(a).await.unwrap(),
+    )
+    .await
+    .expect("grant on a");
+    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext::new(
+        pools,
+        ChainResolver::new().push(HeaderResolver::default()),
+        SessionSecret::from_bytes(vec![3; 32]),
+        SessionSecret::from_bytes(vec![4; 32]),
+    ));
+    let app = ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
+        .read_only()
+        .serializer::<PostOut>()
+        .select_related(&["author__country"])
+        .prefetch_related(&["tags", "comments"])
+        .tenant_router("/posts")
+        .layer(axum::Extension(ctx));
+    // `b` first: a cache keyed on the user alone would hand `a` its answer.
+    for (o, t, other, audit) in [
+        (b, "b", "a", false),
+        (a, "a", "b", true),
+        (b, "b", "a", false),
+    ] {
+        let body = tenant_get(&app, o).await;
+        assert_eq!(body["title"], format!("{t}-post"), "{body}");
+        assert_eq!(body["author"]["name"], format!("{t}-author"), "{body}");
+        assert_eq!(
+            body["author"]["country"]["name"],
+            format!("{t}-country"),
+            "{body}"
+        );
+        assert_eq!(names(&body["tags"]), [format!("{t}-tag")], "{body}");
+        let comments: Vec<_> = body["comments"]
+            .as_array()
+            .expect("comments")
+            .iter()
+            .filter_map(|c| c["body"].as_str())
+            .collect();
+        assert_eq!(
+            comments,
+            [format!("{t}-comment0"), format!("{t}-comment1")],
+            "{body}"
+        );
+        assert_eq!(body["viewer"], 1, "{body}");
+        assert!(
+            !body.to_string().contains(&format!("\"{other}-")),
+            "{t}'s host shows {other}'s rows: {body}"
+        );
+        if audit {
+            assert_eq!(body["audit_title"], format!("{t}-post"), "{body}");
+        } else {
+            assert!(
+                body.get("audit_title").is_none(),
+                "{t} used a's grant: {body}"
+            );
+        }
+    }
+}
+
+/// Two Postgres schema tenants behind one router.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_schema_tenants_load_only_their_own_relations() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) =
+        Backend::Postgres.admin_url("pg_schema_tenants_load_only_their_own_relations")
+    else {
+        return;
+    };
+    rustango::testkit::reset_org_cache();
+    let db = scratch_db::ScratchDb::create(&admin, "rustango_vrel").await;
+    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
+        .await
+        .unwrap();
+    let reg = Pool::from(raw.clone());
+    let pools =
+        std::sync::Arc::new(rustango::tenancy::TenantPools::new(raw.clone()).config(
+            rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false),
+        ));
+    migrate_registry(&*pools, db.url()).await;
+    let mut orgs = Vec::new();
+    for t in ['a', 'b'] {
+        let schema = format!("vrel{}{t}", std::process::id());
+        rustango::sql::raw_execute_pool(&format!("CREATE SCHEMA \"{schema}\""), vec![], &reg)
+            .await
+            .unwrap();
+        let mut o = rustango::core::tenant::Org::new(format!("vrel{t}"));
+        o.storage_mode = "schema".parse().unwrap();
+        o.backend_kind = "postgres".parse().unwrap();
+        o.schema_name = Some(schema);
+        o.insert(&reg).await.unwrap();
+        orgs.push(o);
+    }
+    each_host_loads_its_own_relations(pools, &orgs[0], &orgs[1]).await;
+    raw.close().await;
+}
+
+/// Two MySQL database tenants behind one router.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_database_tenants_load_only_their_own_relations() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) =
+        Backend::MySql.admin_url("mysql_database_tenants_load_only_their_own_relations")
+    else {
+        return;
+    };
+    rustango::testkit::reset_org_cache();
+    let db = scratch_db::ScratchDb::create(&admin, "rustango_vrel").await;
+    let raw = rustango::sql::sqlx::MySqlPool::connect(db.url())
+        .await
+        .unwrap();
+    let reg = Pool::from(raw.clone());
+    let pools = std::sync::Arc::new(rustango::tenancy::TenantPools::new(raw.clone()));
+    migrate_registry(&*pools, db.url()).await;
+    let mut orgs = Vec::new();
+    let mut dbs = Vec::new();
+    for t in ['a', 'b'] {
+        let tenant = scratch_db::ScratchDb::create(&admin, &format!("vrel_{t}")).await;
+        let mut o = rustango::core::tenant::Org::new(format!("vrel{t}"));
+        o.storage_mode = "database".parse().unwrap();
+        o.backend_kind = "mysql".parse().unwrap();
+        o.database_url = Some(on_db(&admin, tenant.name()));
+        o.insert(&reg).await.unwrap();
+        orgs.push(o);
+        dbs.push(tenant);
+    }
+    each_host_loads_its_own_relations(pools, &orgs[0], &orgs[1]).await;
+    raw.close().await;
+}
+
+/// `url` pointed at database `db`.
+#[cfg(feature = "mysql")]
+fn on_db(url: &str, db: &str) -> String {
+    let (base, rest) = url.rsplit_once('/').unwrap();
+    let query = rest.split_once('?').map(|(_, q)| format!("?{q}"));
+    format!("{base}/{db}{}", query.unwrap_or_default())
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn migrate_registry<DB: rustango::tenancy::TenantDb>(
+    pools: &rustango::tenancy::TenantPools<DB>,
+    url: &str,
+) {
+    let migrations = tempfile::tempdir().unwrap();
+    let mut buf: Vec<u8> = Vec::new();
+    rustango::tenancy::manage::run_with_writer(
+        pools,
+        url,
+        migrations.path(),
+        vec!["migrate-registry".to_owned()],
+        &mut buf,
+    )
+    .await
+    .expect("migrate-registry");
+}
 
 /// The mount message of `build`, which must panic.
 #[cfg(feature = "sqlite")]

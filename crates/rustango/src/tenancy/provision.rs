@@ -1681,7 +1681,7 @@ pub(crate) async fn checked_request(
         source,
     };
     if let Some(new) = checked.names(registry) {
-        super::siblings::check_unique(registry, &new).await?;
+        super::siblings::check_unique(registry, secrets, &new).await?;
     }
     Ok(checked)
 }

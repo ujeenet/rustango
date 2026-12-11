@@ -122,49 +122,14 @@ fn refuse_by_rule(
     at: &str,
 ) -> Result<(), LoadError> {
     let refuse = |msg: String| Err(err(Code::AliasRule, at, msg));
-    let schema_of = |table: &str| -> Option<String> {
-        match tenant.tables.iter().find(|t| t.name == table) {
-            Some(t) => t.schema.clone(),
-            None => crate::core::ModelEntry::for_table(table)
-                .and_then(|e| e.schema.table_schema)
-                .map(str::to_owned),
-        }
-    };
-    let fks = tenant
-        .tables
-        .iter()
-        .flat_map(|t| {
-            let one = t
-                .fields
-                .iter()
-                .filter_map(|f| f.fk.as_ref().map(|fk| &fk.to));
-            let many = t.composite_fks.iter().map(|c| &c.to);
-            one.chain(many)
-                .map(move |to| (t.name.as_str(), to.as_str()))
-        })
-        .chain(tenant.m2m_tables.iter().flat_map(|m| {
-            [m.src_table.as_str(), m.dst_table.as_str()].map(|to| (m.through.as_str(), to))
-        }));
-    for (from, to) in fks {
-        if let Some(s) = schema_of(to).filter(|s| rule.is_shared(s)) {
-            return refuse(format!(
-                "`{from}` has an FK into `{to}`, which is on the shared name `{s}`: every \
-                 tenant reads those rows, so keep the column plain"
-            ));
-        }
+    if let Some(msg) = crate::migrate::places::shared_refusal(rule, tenant) {
+        return refuse(msg);
     }
     for t in &tenant.tables {
         if let Some(s) = &t.schema {
             if !rule.maps(s) {
                 return refuse(format!(
                     "`{}` has `schema = \"{s}\"`, which [tenancy.schema_aliases.map] lacks",
-                    t.name
-                ));
-            }
-            if rule.is_shared(s) {
-                return refuse(format!(
-                    "`{}` is a managed tenant model on the shared name `{s}`: every tenant would \
-                     create it there; mark it `managed = false`",
                     t.name
                 ));
             }
