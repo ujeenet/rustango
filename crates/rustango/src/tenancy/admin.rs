@@ -8,7 +8,7 @@
 //!         pools.clone(),
 //!         registry_url,
 //!         ChainResolver::standard("app.example.com"),
-//!     ).read_only(["audit_log"]).build());
+//!     ).read_only(["audit_log"]).with_session(secret).build());
 //! ```
 //!
 //! Per request:
@@ -27,7 +27,8 @@
 //!
 //! ## Per-tenant auth
 //!
-//! Opt in with `TenantAdminBuilder::with_session(SessionSecret)`:
+//! `build()` needs an auth choice: `with_session(SessionSecret)`, or
+//! `without_auth("reason")` for a demo or trusted intranet. With a session:
 //!
 //! * Anonymous traffic is redirected to `/__login`.
 //! * `POST /__login` checks the password on the resolved
@@ -70,13 +71,23 @@ use crate::storage::BoxedStorage;
 /// Schema mode is Postgres-only: on another backend
 /// `TenantPools::scoped_pool` rejects a schema-mode tenant, so
 /// that arm is never reached.
-pub struct TenantAdminBuilder<DB: TenantDb> {
+///
+/// `build()` exists only once auth is chosen, with [`Self::with_session`]
+/// or [`Self::without_auth`]:
+///
+/// ```compile_fail
+/// # use rustango::tenancy::{admin::TenantAdminBuilder, HeaderResolver, TenantPools};
+/// # fn f(pools: std::sync::Arc<TenantPools<rustango::sql::sqlx::Sqlite>>) {
+/// let _ = TenantAdminBuilder::new(pools, "sqlite::memory:", HeaderResolver::default()).build();
+/// # }
+/// ```
+pub struct TenantAdminBuilder<DB: TenantDb, A = AuthUnset> {
     pools: Arc<TenantPools<DB>>,
     registry_url: String,
     resolver: Arc<dyn OrgResolver>,
     show_only: Option<Vec<String>>,
     read_only: Vec<String>,
-    session: Option<TenantSessionConfig>,
+    auth: A,
     jti_store: Option<Arc<dyn crate::auth::jti_store::JtiStore>>,
     actions: Vec<RegisteredAction>,
     title: Option<String>,
@@ -86,6 +97,19 @@ pub struct TenantAdminBuilder<DB: TenantDb> {
     routes: Arc<super::routes::RouteConfig>,
     link_apex: super::server::LinkApex,
     _phantom: PhantomData<DB>,
+}
+
+/// A [`TenantAdminBuilder`] whose auth is not chosen yet: it cannot `build()`.
+#[non_exhaustive]
+pub struct AuthUnset;
+
+/// A [`TenantAdminBuilder`] whose auth is chosen: a session, or none on purpose.
+pub struct AuthChosen(AuthMode);
+
+enum AuthMode {
+    Session(TenantSessionConfig),
+    /// No auth, with the app's reason.
+    Open(&'static str),
 }
 
 /// One registered admin action. Re-applied on every request, when the
@@ -149,7 +173,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             resolver: Arc::new(resolver),
             show_only: None,
             read_only: Vec::new(),
-            session: None,
+            auth: AuthUnset,
             jti_store: None,
             actions: Vec::new(),
             title: None,
@@ -160,7 +184,9 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             _phantom: PhantomData,
         }
     }
+}
 
+impl<DB: TenantDb, A> TenantAdminBuilder<DB, A> {
     /// The apex an ended impersonation goes back to, the one the server
     /// dispatches on. Default: `RUSTANGO_APEX_DOMAIN` / settings.
     #[must_use]
@@ -279,24 +305,61 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
     /// You can share the `SessionSecret` with the operator console;
     /// the two use different cookie names.
     ///
-    /// Without this the tenant admin has no auth at all, which suits
-    /// demos and trusted intranets only.
+    /// `build()` needs this or [`Self::without_auth`].
     #[must_use]
-    pub fn with_session(mut self, secret: tenant_console::SessionSecret) -> Self {
-        let tera = tenant_tera();
-        self.session = Some(TenantSessionConfig {
+    pub fn with_session(
+        self,
+        secret: tenant_console::SessionSecret,
+    ) -> TenantAdminBuilder<DB, AuthChosen> {
+        let session = TenantSessionConfig {
             secret,
-            tera,
+            tera: tenant_tera(),
             // Shared and durable by default: an ended impersonation stays
             // ended on every replica and after a restart.
             jti: super::impersonation_handoff::JtiBlacklist::with_store(
                 super::used_jti::default_store(self.pools.registry_pool()),
             ),
             link_apex: super::server::LinkApex::default(),
-        });
-        self
+        };
+        self.choose(AuthMode::Session(session))
     }
 
+    /// Serve the admin with no auth: any visitor on a tenant host can read
+    /// and write that tenant's data. For demos and trusted intranets only;
+    /// `reason` is logged at `build()`.
+    ///
+    /// # Panics
+    /// If `reason` is blank.
+    #[must_use]
+    pub fn without_auth(self, reason: &'static str) -> TenantAdminBuilder<DB, AuthChosen> {
+        assert!(
+            !reason.trim().is_empty(),
+            "TenantAdminBuilder::without_auth: say why the tenant admin needs no auth"
+        );
+        self.choose(AuthMode::Open(reason))
+    }
+
+    fn choose(self, auth: AuthMode) -> TenantAdminBuilder<DB, AuthChosen> {
+        TenantAdminBuilder {
+            pools: self.pools,
+            registry_url: self.registry_url,
+            resolver: self.resolver,
+            show_only: self.show_only,
+            read_only: self.read_only,
+            auth: AuthChosen(auth),
+            jti_store: self.jti_store,
+            actions: self.actions,
+            title: self.title,
+            subtitle: self.subtitle,
+            brand_storage: self.brand_storage,
+            routes: self.routes,
+            link_apex: self.link_apex,
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
     /// Build the tenant-aware `axum::Router`. Catches every request
     /// via a fallback handler — mount it under whatever prefix you
     /// want via `Router::nest`.
@@ -308,12 +371,23 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
         let show_only = Arc::new(self.show_only);
         let read_only = Arc::new(self.read_only);
         let jti_store = self.jti_store;
-        if jti_store.is_some() && self.session.is_none() {
-            warn!(
-                target: "rustango::tenancy::admin",
-                "impersonation_jti_store is unused: the tenant admin has no with_session",
-            );
-        }
+        let session = match self.auth.0 {
+            AuthMode::Session(s) => Some(s),
+            AuthMode::Open(reason) => {
+                warn!(
+                    target: "rustango::tenancy::admin",
+                    reason,
+                    "the tenant admin has no auth: any visitor on a tenant host can read and write it",
+                );
+                if jti_store.is_some() {
+                    warn!(
+                        target: "rustango::tenancy::admin",
+                        "impersonation_jti_store is unused: the tenant admin has no with_session",
+                    );
+                }
+                None
+            }
+        };
         let link_apex = self.link_apex;
         if jti_store.as_ref().is_some_and(|s| s.is_process_local()) {
             warn!(
@@ -322,7 +396,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
                  again on other replicas and after a restart",
             );
         }
-        let session = self.session.map(|mut s| {
+        let session = session.map(|mut s| {
             if let Some(store) = jti_store {
                 s.jti = super::impersonation_handoff::JtiBlacklist::with_store(store);
             }
@@ -468,8 +542,7 @@ async fn handle_request<DB: TenantDb>(
         }
     };
 
-    // Per-tenant auth is opt-in. Without `with_session`, every request
-    // goes straight to the inner admin.
+    // Without a session (`without_auth`), every request goes straight to the inner admin.
     let mut user_perms: Option<std::collections::HashSet<String>> = None;
     // Who the session acts as: the chrome, the audit source and the
     // impersonation banner all come from it.
@@ -2354,6 +2427,16 @@ mod resolver_error_tests {
             .unwrap();
         let text = String::from_utf8_lossy(&body);
         assert!(!text.contains("registry-db"), "{text}");
+    }
+
+    /// An admin with no auth must say why.
+    #[tokio::test]
+    #[should_panic(expected = "say why the tenant admin needs no auth")]
+    async fn without_auth_refuses_a_blank_reason() {
+        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
+        let resolver = crate::tenancy::HeaderResolver::default();
+        let _ = TenantAdminBuilder::new(pools, "", resolver).without_auth(" ");
     }
 }
 

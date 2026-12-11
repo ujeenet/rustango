@@ -224,6 +224,7 @@ async fn prefix_tenant_admin_serves_its_favicon() {
         t.url.clone(),
         rustango::tenancy::PathPrefixResolver,
     )
+    .without_auth("test: the tenant admin without a login")
     .build();
 
     let resp = send(&app, "localhost", &format!("/{}/admin", t.slug)).await;
@@ -273,8 +274,9 @@ async fn builder_brand_storage_serves_from_the_given_disk() {
 async fn tenant_admin_pages_use_the_tenant_favicon() {
     let _g = SUITE.lock().await;
     let t = tenant().await;
-    let app =
-        TenantAdminBuilder::new(t.pools.clone(), t.url.clone(), HeaderResolver::default()).build();
+    let app = TenantAdminBuilder::new(t.pools.clone(), t.url.clone(), HeaderResolver::default())
+        .without_auth("test: the tenant admin without a login")
+        .build();
     let host = format!("{}.localhost", t.slug);
 
     let resp = send(&app, &host, "/").await;
@@ -297,6 +299,7 @@ async fn brand_url_with_a_trailing_slash_still_serves() {
     let routes = rustango::tenancy::RouteConfig::default().with_brand_url("/_brand/".to_owned());
     let app = TenantAdminBuilder::new(t.pools.clone(), t.url.clone(), HeaderResolver::default())
         .routes(routes)
+        .without_auth("test: the tenant admin without a login")
         .build();
     let host = format!("{}.localhost", t.slug);
 

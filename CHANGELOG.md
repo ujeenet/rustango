@@ -114,6 +114,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Security
 
+- `TenantAdminBuilder::build()` compiles only after `with_session(secret)` or `without_auth("reason")`; the reason is logged at boot. `server::Builder` and `Cli` are unchanged.
 - The grant tables (`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`) are `admin_only`: a ViewSet or template view refuses to mount on them.
 
 ## [0.90.0] — 2026-12-05

@@ -555,6 +555,12 @@ In a tenancy project each tenant's admin is served on that tenant's host at
 not apply). Old `/__admin` links still reach it, unless
 `RouteConfig::legacy()` makes `/__admin` the main path.
 
+A hand-built `TenantAdminBuilder` must choose its auth before `build()`:
+`.with_session(secret)` for the tenant login, or `.without_auth("reason")` for
+a demo or trusted intranet, where any visitor can read and write the tenant.
+Without either, `build()` does not compile; the reason is logged at boot.
+`server::Builder` and `Cli` add the session for you.
+
 The tenant admin takes its name from the tenant's `Org` row `brand_name`, else
 `[admin] title`, else `[brand] name`, else the tenant's display name; the
 sidebar, the page `<title>` and the heading all show it. The rest comes from

@@ -563,6 +563,13 @@ In einem Tenancy-Projekt läuft der Admin jedes Tenants auf dessen Host unter
 nicht). Alte `/__admin`-Links erreichen ihn weiterhin, außer
 `RouteConfig::legacy()` macht `/__admin` zum Hauptpfad.
 
+Ein selbst gebauter `TenantAdminBuilder` muss vor `build()` seine Anmeldung
+wählen: `.with_session(secret)` für den Tenant-Login oder
+`.without_auth("Grund")` für eine Demo oder ein vertrautes Intranet, in dem
+jeder Besucher den Tenant lesen und ändern kann. Ohne eins von beiden kompiliert
+`build()` nicht; der Grund wird beim Start geloggt. `server::Builder` und `Cli`
+fügen die Session selbst hinzu.
+
 Der Tenant-Admin nimmt seinen Namen aus `brand_name` der `Org`-Zeile, sonst
 `[admin] title`, sonst `[brand] name`, sonst dem Anzeigenamen des Tenants;
 Seitenleiste, `<title>` und Überschrift zeigen ihn. Der Rest kommt aus der

@@ -567,6 +567,13 @@ ese inquilino, en `/admin` (`RouteConfig::admin_url`; el valor por defecto
 siguen llegando a él, salvo que `RouteConfig::legacy()` haga de `/__admin` la
 ruta principal.
 
+Un `TenantAdminBuilder` montado a mano debe elegir su autenticación antes de
+`build()`: `.with_session(secret)` para el login del inquilino, o
+`.without_auth("motivo")` para una demo o una intranet de confianza, donde
+cualquier visitante puede leer y modificar el inquilino. Sin ninguno de los dos,
+`build()` no compila; el motivo se registra al arrancar. `server::Builder` y
+`Cli` añaden la sesión por ti.
+
 El admin de inquilino toma su nombre de `brand_name` de la fila `Org`, o si no
 de `[admin] title`, o de `[brand] name`, o del nombre visible del tenant; la
 barra lateral, el `<title>` y el encabezado lo muestran. El resto viene de la
