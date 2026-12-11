@@ -288,10 +288,7 @@ mod tests {
     async fn double_mounted_layer_keeps_one_id() {
         use tower::ServiceExt as _;
         let app = Router::new()
-            .route(
-                "/",
-                axum::routing::get(|id: RequestId| async move { id.0 }),
-            )
+            .route("/", axum::routing::get(|id: RequestId| async move { id.0 }))
             .request_id(RequestIdLayer::default())
             .request_id(RequestIdLayer::default());
         let resp = app
