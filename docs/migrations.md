@@ -3,6 +3,9 @@
 > **Engine v1.** This page covers migrations engine v1, which MariaDB projects and projects not yet
 > switched use. A project from `cargo rustango new` starts on [engine v2](migrations-v2.md) (`manage dbmigrate`).
 
+> **Frozen for 1.x.** Engine v1 gets bug fixes only. New features land in [engine v2](migrations-v2.md).
+> MariaDB projects stay on engine v1, since engine v2 does not support MariaDB.
+
 **Rustango** ships a model-driven migration engine: you edit your models,
 run `makemigrations` to generate a versioned JSON file describing the
 schema change, and `migrate` to apply it. Since **0.48** the framework
@@ -96,7 +99,7 @@ automatic and depends entirely on what's already there:
 |---|---|
 | fresh — no history, no tables | runs the squash for real |
 | every replaced migration is in the ledger | records it, tombstones the predecessors, **no DDL** |
-| tables exist but the ledger has no history | records it, **no DDL** (the [guarded fake-initial](#the-guarded-fake-initial-reconcile)) |
+| tables exist but the ledger has no history | records it, **no DDL** (the [guarded fake-initial](#the-guarded-fake-initial-reconcile)), once their columns match |
 | only *some* replaced rows / tables present | **refused** — names what's missing, tells you to resolve by hand |
 
 The **partial** case is a hard error on purpose: no automatic choice is
@@ -130,6 +133,13 @@ without running any DDL**, and existing data is left untouched. If only
 *some* of its tables exist, the chain creates just the missing ones
 (`CREATE TABLE IF NOT EXISTS` semantics) and leaves the rest alone.
 
+Before it records a migration over existing tables (here, and for a squash),
+the runner reads each table's columns and compares them with the
+migration's snapshot: every column must be there, with the same type and
+nullability. If not, `migrate` stops with `MigrateError::DefinitionMismatch`,
+which lists each difference. Make the tables match, or `migrate --fake` the
+migration once you have checked them.
+
 The guard is deliberately narrow:
 
 - **Scoped to the framework's own system chain.** User migrations use the
@@ -151,10 +161,8 @@ repair.
 
 ## Repairing drift by hand — `migrate --fake`
 
-> **Needs the `tenancy` feature.** `--fake`, `--system` and `--all-tenants`
-> are parsed only by the tenancy dispatcher. On a single-tenant build the
-> `migrate` verb takes a positional target, `--dry-run` and `--squash`, and
-> rejects anything else with `unknown flag`.
+> `--fake` and `--system` work on every build. `--all-tenants` needs the
+> `tenancy` feature.
 
 When the database is already in the target state but the ledger doesn't
 know it (a DB set up out-of-band, a dropped ledger, a partially-succeeded
@@ -181,6 +189,27 @@ repeated to repair a stretch of rows in one command.
 
 ---
 
+## Partly applied migrations
+
+A migration can fail after part of it committed: an `"atomic": false` file
+commits each operation on its own on every backend, and MySQL commits at each
+DDL statement. The error is `MigrateError::PartiallyApplied`. The runner
+records the migration as unfinished (table `__rustango_migrations_unfinished`),
+and the next `migrate` refuses it with `MigrateError::Unfinished` instead of
+running its first operations twice. To recover, finish its remaining work by
+hand (`sqlmigrate <name>` prints it), then `migrate --fake <name>`, which
+records it and clears the mark. To run it from the top instead, undo what it
+did and delete its row from the unfinished table.
+
+## Rolling back a drop
+
+`downgrade` and `migrate <target>` undo a `DropTable` or `DropColumn` by
+creating the table or column again, **empty**: its data is gone. So they
+refuse with `MigrateError::DataLoss`, naming each table and column, and run
+nothing. Pass `--accept-data-loss` (`downgrade --accept-data-loss`,
+`migrate <target> --accept-data-loss`) or, in code,
+`Builder::new().accept_data_loss(true)` to roll back anyway.
+
 ## Migrate signals
 
 `rustango::orm::signals::migrate::connect_pre_migrate` and `connect_post_migrate`
@@ -196,8 +225,9 @@ pool, on every backend, so a `post_migrate` receiver can seed each tenant.
 - `Builder::new().ledger("__myapp_migrations__")` keeps an app's applied names in its own table, so two apps in one
   database do not collide.
 - `.fake_initial(true)` records a pending migration without running it when it only creates tables and every one of
-  them already exists. It is for a subsystem whose tables an older release made outside migrations. Any other pending
-  migration runs as usual.
+  them already exists with the columns of its snapshot. It is for a subsystem whose tables an older release made
+  outside migrations. Any other pending migration runs as usual.
+- `.accept_data_loss(true)` lets `downgrade`, `migrate_to` and `unapply` re-create dropped tables and columns empty.
 - `Builder::migrate_with_progress(&pool, dir, &observer)` calls the observer with a `MigrationEvent`: `Planned`, then
   `Started` and `Finished` per migration, or `Failed`. `Finished` carries an `Outcome` (`Ran`, `RanPartial`, `Faked`)
   and the time it took. The observer is any `Fn(MigrationEvent)` or a `MigrationObserver`. It runs while the migrate
@@ -256,7 +286,8 @@ tenant; the runner resolves it for the database it migrates.
   on its own, so a migration over two databases can fail halfway. As with
   every engine v1 migration on MySQL, the failure is
   `MigrateError::PartiallyApplied`: make the database match the migration by
-  hand, then `migrate --fake` it. Engine v2 resumes instead.
+  hand, then `migrate --fake` it. Engine v2 resumes instead. See
+  [partly applied migrations](#partly-applied-migrations).
 - **No per-tenant names, no run.** A tenant run with no rule installed, or
   under `no_tenant = "logical"`, is refused before any DDL: every tenant
   would share one literal database. Configure the rule, or mark the model

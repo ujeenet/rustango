@@ -1,8 +1,8 @@
 //! The v2 runner: migrate and downgrade with units, fenced on a run id,
 //! resumable from the frozen unit plan (6.2, 6.3, 6.5, 7.1, 9.2).
 //!
-//! Single database only: a project with registry files (tenancy) is refused
-//! until phase 5. No batching yet (phase 3).
+//! Runs a single database, a tenancy registry or one tenant ([`RunAs`]);
+//! batched ops move in batches, capped per run on the CLI.
 
 use std::collections::HashMap;
 use std::path::Path;

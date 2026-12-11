@@ -33,6 +33,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `JwtLifecycle::issue_pair_for_user` / `issue_pair_for_tenant_user` stamp `iat` after the user's last logout-all, so `JwtBackend` accepts a pair minted in that second.
 - Constructors for the structs that became `#[non_exhaustive]`: `Operator::new`, `OrgHost::new`, `TenantDatabase::new`, `UsedJti::new`, `SharedSsoProvider::new`, `SchemaSnapshot::new`, `IndexSnapshot::new`, `Join::inner` / `left` / `new`, `WindowFrame::rows` / `range` / `new`, `PageInfo::new`, `NormalizedUser::new`, `TokenResponse::new`, the OpenAPI `Info` / `Server` / `Tag` / `License` / `MediaType` / `Header` constructors, and the other query IR structs' `new`.
 - `migrate::Builder::fake_initial(bool)` and `Builder::migrate_with_progress`, so the builder covers every v1 runner permutation.
+- Engine v1: `migrate --fake <name> [--system]` on a single database, `--accept-data-loss` on `downgrade` and `migrate <target>`, and `Builder::accept_data_loss` / `Builder::downgrade_plan`.
 - `SessionSecret::try_from(bytes)` refuses a key under 32 bytes without panicking; `auth::passwords::generate(length)` makes a random password.
 - `auth::User::new(username, password_hash)` and `admin::AdminUser::new(username, password_hash)`.
 - `MigrateError::V2 { code, .. }` with a public `migrate::v2::Code`, and `MigrateError::Stopped`, so a caller can branch on an MV2 code or a resumable stop.
@@ -113,6 +114,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- Engine v1 no longer runs a partly applied `"atomic": false` migration again from its first operation, re-creates a dropped table or column empty on rollback without `--accept-data-loss`, or records a squash or fake-initial migration over tables whose columns differ from its snapshot.
 - Schema-mode tenancy refuses a `tenant` migration's `create_extension` (in `migrate` and tenant provisioning) unless the extension is already in `extensions`, instead of installing it in the first tenant's schema where the other tenants cannot see it.
 - A second `RequestIdLayer` (the framework mounts one) no longer overwrites the response `X-Request-Id` with a different id: one id per request, the same in the handler, the log span and the header.
 - `scheduler::Handle::shutdown` now waits for aborted jobs (up to `Scheduler::shutdown_grace`, 10s by default) and the release of their `once_per_period` locks. Before, a process exiting right after shutdown left the window held for twice the period, so a rolling deploy skipped a run on every pod. A hard kill still keeps the window until its TTL ends.

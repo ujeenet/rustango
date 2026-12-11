@@ -103,8 +103,8 @@ project and name the `dbmigrate` verb to use.
 | Verb | What it does |
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Generate a migration from the model diff |
-| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Apply pending migrations (`--squash` single-database only, `--fake` tenancy only) |
-| `downgrade [N \| <target>] [--plan]` | Roll back the last N applied migrations, or those of `<target>`'s folder applied after it (tenant scope); `--plan` prints the SQL only |
+| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Apply pending migrations (`--squash` single-database only, `--fake --all-tenants` tenancy only) |
+| `downgrade [N \| <target>] [--plan] [--accept-data-loss]` | Roll back the last N applied migrations, or those of `<target>`'s folder applied after it (tenant scope); `--plan` prints the SQL only; a drop rolls back only with `--accept-data-loss` |
 | `showmigrations` / `status` | List migrations and their applied state |
 | `sqlmigrate <name>` | Print the SQL a migration would run, without running it |
 | `forget-pending <name>` | Delete an un-applied migration JSON no later file builds on |
@@ -426,8 +426,8 @@ rather than a known-equivalent history.
 
 ### `migrate --fake <name>`
 
-Tenancy projects only (`Cli::tenancy()`): the single-database `migrate`
-refuses `--fake` as an unknown flag.
+`--all-tenants` needs a tenancy project (`Cli::tenancy()`); `--fake` and
+`--system` work on a single database too.
 
 Stamps a migration as applied **without running its SQL** — the operator
 escape hatch when the database is already in the target state but the

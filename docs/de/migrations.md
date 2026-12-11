@@ -3,6 +3,9 @@
 > **Engine v1.** Diese Seite behandelt Migrations-Engine v1, die MariaDB-Projekte und noch nicht umgestellte
 > Projekte nutzen. Ein Projekt aus `cargo rustango new` startet auf [Engine v2](migrations-v2.md) (`manage dbmigrate`).
 
+> **Eingefroren für 1.x.** Engine v1 erhält nur noch Fehlerkorrekturen. Neue Funktionen kommen in
+> [Engine v2](migrations-v2.md). MariaDB-Projekte bleiben auf Engine v1, da Engine v2 MariaDB nicht unterstützt.
+
 **Rustango** liefert eine modellgetriebene Migrations-Engine: Sie bearbeiten Ihre Modelle,
 führen `makemigrations` aus, um eine versionierte JSON-Datei zu generieren, die die
 Schemaänderung beschreibt, und `migrate`, um sie anzuwenden. Seit **0.48** migriert das Framework
@@ -150,10 +153,8 @@ System-Kette des Frameworks führt die stückweise „erstelle die fehlenden“-
 
 ## Drift von Hand reparieren — `migrate --fake`
 
-> **Benötigt das Feature `tenancy`.** `--fake`, `--system` und `--all-tenants`
-> werden nur vom Tenancy-Dispatcher ausgewertet. In einem Single-Tenant-Build
-> nimmt das Verb `migrate` ein positionales Ziel, `--dry-run` und `--squash`
-> und lehnt alles andere mit `unknown flag` ab.
+> `--fake` und `--system` funktionieren in jedem Build. `--all-tenants` benötigt
+> das Feature `tenancy`.
 
 Wenn die Datenbank bereits im Zielzustand ist, aber das Ledger es nicht
 weiß (eine außerhalb der Reihe aufgesetzte DB, ein gelöschtes Ledger, eine teilweise
@@ -179,6 +180,28 @@ keine falsche Zeile landen kann; das Stempeln ist idempotent, und das Flag kann
 wiederholt werden, um eine Reihe von Zeilen in einem Befehl zu reparieren.
 
 ---
+
+## Teilweise angewendete Migrationen
+
+Eine Migration kann scheitern, nachdem ein Teil davon schon committet ist: eine
+`"atomic": false`-Datei committet jede Operation einzeln auf jedem Backend, und
+MySQL committet bei jeder DDL-Anweisung. Der Fehler ist
+`MigrateError::PartiallyApplied`. Der Runner vermerkt die Migration als
+unvollständig (Tabelle `__rustango_migrations_unfinished`), und das nächste
+`migrate` lehnt sie mit `MigrateError::Unfinished` ab, statt ihre ersten
+Operationen ein zweites Mal auszuführen. Zur Behebung erledigen Sie den Rest von
+Hand (`sqlmigrate <name>` zeigt ihn), dann `migrate --fake <name>`, das sie
+einträgt und den Vermerk löscht. Um sie stattdessen von vorn laufen zu lassen,
+machen Sie ihre Änderungen rückgängig und löschen ihre Zeile aus der Tabelle.
+
+## Ein Drop zurückrollen
+
+`downgrade` und `migrate <target>` machen ein `DropTable` oder `DropColumn`
+rückgängig, indem sie die Tabelle oder Spalte neu anlegen, **leer**: die Daten
+sind weg. Deshalb lehnen sie mit `MigrateError::DataLoss` ab, nennen jede
+Tabelle und Spalte und führen nichts aus. Mit `--accept-data-loss`
+(`downgrade --accept-data-loss`, `migrate <target> --accept-data-loss`) oder im
+Code `Builder::new().accept_data_loss(true)` wird trotzdem zurückgerollt.
 
 ## Migrate-Signale
 

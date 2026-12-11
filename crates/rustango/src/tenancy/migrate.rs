@@ -514,6 +514,7 @@ pub(crate) async fn migrate_registry_to(
     registry: &crate::sql::Pool,
     dir: &Path,
     target: &str,
+    allow: crate::migrate::invert::Allow,
 ) -> Result<Option<MovedTo>, TenancyError> {
     let project = ScopedProject::of(dir, MigrationScope::Registry).await?;
     let holds = |d: &PathBuf| {
@@ -531,6 +532,7 @@ pub(crate) async fn migrate_registry_to(
         crate::migrate::Signals::Skip,
         target_dir,
         target,
+        allow,
     )
     .await?
     else {

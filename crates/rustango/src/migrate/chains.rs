@@ -91,6 +91,7 @@ pub(crate) async fn migrate_chains_to(
     signals: Signals<'_>,
     dir: &Path,
     target: &str,
+    allow: super::invert::Allow,
 ) -> Result<Option<Applied>, MigrateError> {
     let run = Box::pin(locked_chains(
         pool,
@@ -99,7 +100,7 @@ pub(crate) async fn migrate_chains_to(
         project_dirs,
         None,
         ProjectRun::To { dir, target },
-        |held| runner::migrate_to_locked(held, pool, dir, target, runner::LEDGER_TABLE),
+        |held| runner::migrate_to_locked(held, pool, dir, target, runner::LEDGER_TABLE, allow),
     ));
     with_signals(run, pool, signals).await
 }
@@ -1221,6 +1222,7 @@ mod tests {
             Signals::Skip,
             &dir,
             "0001_a",
+            crate::migrate::invert::Allow::default(),
         )
         .await
         .unwrap();
