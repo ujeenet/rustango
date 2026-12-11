@@ -931,6 +931,41 @@ le corps, la mise à jour ne déplace jamais la ligne, et une écriture sans pri
 Les superusers ne sont pas spéciaux par défaut ; `.superuser_sees_all()` active l'option, parce que
 « les admins voient tout » est une décision produit, pas une décision du framework.
 
+#### Restreindre à un sujet agissant
+
+Certaines apps connectent un compte qui agit pour une autre ligne : un employé sur le
+dossier d'un client, un utilisateur de portail lié à une personne.
+`OwnedBy::subject(kind, column)` restreint à ce sujet plutôt qu'à l'utilisateur, sur
+les mêmes actions et avec la même épingle d'écriture.
+
+```rust
+use rustango::auth::{ActingSubject, Principal, SubjectResolver};
+use rustango::tenancy::middleware::RouterAuthExt as _;
+
+struct PortalCustomer;
+
+impl SubjectResolver for PortalCustomer {
+    async fn resolve(&self, p: &Principal, parts: &mut Parts) -> Option<ActingSubject> {
+        let id = customer_of(p.user_id(), parts).await?; // votre recherche vérifiée
+        Some(ActingSubject::new("customer", id))
+    }
+}
+
+ViewSet::for_model(Invoice::SCHEMA, &["id", "customer_id", "total"])
+    .filter_backend(OwnedBy::subject("customer", "customer_id"))
+    .tenant_router("/api/invoices")
+    .resolve_subject(PortalCustomer) // à l'intérieur de la couche d'auth
+    .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+```
+
+Le sujet vient uniquement de votre `SubjectResolver`, monté avec
+`resolve_subject` à l'intérieur de la couche d'auth. Il s'exécute une fois par
+requête authentifiée ; un en-tête, un champ du corps ou un `ActingSubject` inséré
+par un autre code n'est jamais lu. Sans sujet, ou avec un sujet d'un autre type,
+l'accès échoue fermé comme sans principal : une liste vide, un 404 sur les éléments
+et un 403 à l'écriture. Pour un hook `register_queryset_scope!`,
+`ActingSubject::scope(parts, "customer", "customer_id")` donne le même filtre.
+
 #### D'où vient l'identité
 
 [`Principal`] est le seul type d'identité, résolu depuis ce qui a vérifié la

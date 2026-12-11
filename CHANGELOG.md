@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `OwnedBy::subject(kind, column)` scopes ViewSet rows to the request's `ActingSubject` (a customer, a person) instead of the user, on every action and with the create pin. Only an app `SubjectResolver` mounted with `RouterAuthExt::resolve_subject` sets it; no subject fails closed.
 - `ViewSetPerms::with_list_any(…)` … `with_destroy_any(…)`: an action can require one of several codenames, on top of its all-of list.
 - `auth::jwt::Validation` with `decode_with` / `decode_at_with`: opt-in `iss`, `aud` and clock-skew leeway checks; a mismatch is `JwtError::InvalidIssuer` / `InvalidAudience`. `decode` is unchanged.
 - `raw_execute_on` / `raw_query_on` run raw SQL on any executor: a held `PoolConn` (advisory locks around DDL, session variables, temp tables), a `PoolTx` or a `Pool`.
