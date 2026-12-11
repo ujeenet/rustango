@@ -459,3 +459,204 @@ async fn a_qualified_target_leaves_other_databases_pending() {
         );
     }
 }
+
+/// Two aliases, `dep_reports` and `dep_archive`, each with one pending
+/// `entries` file, and a default database with one.
+struct Lab {
+    _tmp: tempfile::TempDir,
+    dir: std::path::PathBuf,
+    reports_dir: std::path::PathBuf,
+    archive_dir: std::path::PathBuf,
+    pool: Pool,
+    primary: sqlx::SqlitePool,
+    reports: sqlx::SqlitePool,
+    archive: sqlx::SqlitePool,
+}
+
+const R: &str = "dep_reports";
+const A: &str = "dep_archive";
+
+async fn lab() -> Lab {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join("migrations");
+    let reports_dir = root.join("reports/migrations");
+    let archive_dir = root.join("archive/migrations");
+    write_migration(
+        &dir,
+        initial("project", "0001_primary", "primary_items", None),
+    );
+    write_migration(
+        &reports_dir,
+        initial("reports", "0001_entries", "entries", Some(R)),
+    );
+    write_migration(
+        &archive_dir,
+        initial("archive", "0001_entries", "entries", Some(A)),
+    );
+    let primary = sqlite(root, "primary.db").await;
+    let reports = sqlite(root, "reports.db").await;
+    let archive = sqlite(root, "archive.db").await;
+    databases::register(R, reports.clone());
+    databases::register(A, archive.clone());
+    Lab {
+        pool: primary.clone().into(),
+        _tmp: tmp,
+        dir,
+        reports_dir,
+        archive_dir,
+        primary,
+        reports,
+        archive,
+    }
+}
+
+/// `down --to` on a database with no ledger refuses and writes nothing,
+/// on the default database and on an alias, planned or not.
+#[tokio::test]
+async fn down_to_on_an_empty_database_writes_nothing() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    for flags in [&["--plan"][..], &[]] {
+        for (target, db) in [
+            ("project:0001_primary", None),
+            ("reports:0001_entries", Some(R)),
+        ] {
+            let mut args = vec!["down", "--to", target];
+            if let Some(db) = db {
+                args.extend(["--database", db]);
+            }
+            args.extend(flags);
+            cli(&l.pool, &l.dir, &args)
+                .await
+                .expect_err("nothing to roll back to");
+        }
+        assert!(catalog(&l.primary).await.is_empty(), "{flags:?}");
+        assert!(catalog(&l.reports).await.is_empty(), "{flags:?}");
+    }
+}
+
+/// `sql <id>` refuses a bare id two apps have, as `apply` does.
+#[tokio::test]
+async fn sql_refuses_an_id_two_apps_share() {
+    let _aliases = aliases().lock().await;
+    let l = lab().await;
+    let e = cli(
+        &l.pool,
+        &l.dir,
+        &["sql", "0001_entries", "--dialect", "sqlite"],
+    )
+    .await
+    .expect_err("a bare id two apps share")
+    .to_string();
+    assert!(
+        e.contains("archive:0001_entries") && e.contains("reports:0001_entries"),
+        "{e}"
+    );
+    let one = cli(
+        &l.pool,
+        &l.dir,
+        &["sql", "reports:0001_entries", "--dialect", "sqlite"],
+    )
+    .await
+    .unwrap();
+    assert!(one.contains("CREATE TABLE"), "{one}");
+}
+
+/// Applied: every `0001`, and `reports:0002_reviewed`. Pending:
+/// `archive:0002_archived` and `reports:0003_publish`, which depends on it.
+async fn lab_with_a_cross_alias_dependency() -> Lab {
+    let l = lab().await;
+    write_migration(
+        &l.reports_dir,
+        add_column(
+            "reports",
+            "0002_reviewed",
+            "0001_entries",
+            "reviewed",
+            Some(R),
+        ),
+    );
+    cli(&l.pool, &l.dir, &["apply"]).await.unwrap();
+    write_migration(
+        &l.archive_dir,
+        add_column(
+            "archive",
+            "0002_archived",
+            "0001_entries",
+            "archived",
+            Some(A),
+        ),
+    );
+    let mut publish = add_column(
+        "reports",
+        "0003_publish",
+        "0002_reviewed",
+        "published",
+        Some(R),
+    );
+    publish["depends_on"] = json!(["archive:0002_archived"]);
+    write_migration(&l.reports_dir, publish);
+    l
+}
+
+/// A run on one alias (`--database`) refuses a pending dependency on
+/// another alias before it writes; without `--database` the dependency is
+/// an ancestor and runs first.
+#[tokio::test]
+async fn a_pending_dependency_on_another_alias_is_refused() {
+    let _aliases = aliases().lock().await;
+    let l = lab_with_a_cross_alias_dependency().await;
+    let archive_schema = catalog(&l.archive).await;
+    let reports_schema = catalog(&l.reports).await;
+    for args in [
+        &["apply", "reports:0003_publish", "--database", R, "--plan"][..],
+        &["apply", "reports:0003_publish", "--database", R],
+        &["apply", "--database", R],
+    ] {
+        let e = cli(&l.pool, &l.dir, args)
+            .await
+            .expect_err("a pending dependency on another database")
+            .to_string();
+        assert!(
+            e.contains("archive:0002_archived") && e.contains(A) && e.contains("nothing ran"),
+            "{args:?}: {e}"
+        );
+        assert_eq!(catalog(&l.reports).await, reports_schema, "{args:?}");
+        assert_eq!(catalog(&l.archive).await, archive_schema, "{args:?}");
+    }
+    let out = cli(&l.pool, &l.dir, &["apply", "reports:0003_publish"])
+        .await
+        .unwrap();
+    assert_eq!(out, "Applied 0002_archived\nApplied 0003_publish\n");
+    assert_eq!(
+        entry_columns(&l.reports).await,
+        ["id", "label", "reviewed", "published"]
+    );
+}
+
+/// `squash --prune --app <app>` of an alias app reads that alias's ledger.
+#[tokio::test]
+async fn prune_reads_the_alias_ledger() {
+    let _aliases = aliases().lock().await;
+    let l = lab_with_a_cross_alias_dependency().await;
+    cli(&l.pool, &l.dir, &["apply"]).await.unwrap();
+    cli(
+        &l.pool,
+        &l.dir,
+        &["squash", "reports", "0001_entries..0002_reviewed"],
+    )
+    .await
+    .unwrap();
+    let prune = ["squash", "--prune", "0002_squash", "--app", "reports"];
+    cli(&l.pool, &l.dir, &prune)
+        .await
+        .expect_err("the alias has not recorded the checkpoint");
+    assert!(l.reports_dir.join("0001_entries.json").is_file());
+    cli(&l.pool, &l.dir, &["apply", "--database", R])
+        .await
+        .unwrap();
+    cli(&l.pool, &l.dir, &prune).await.unwrap();
+    assert!(!l.reports_dir.join("0001_entries.json").exists());
+    assert!(l.reports_dir.join("0002_squash.json").is_file());
+}

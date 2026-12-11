@@ -178,6 +178,11 @@ alle 5 s: Ein Tenant, den ein späterer CLI-Lauf fehlgeschlagen oder zurückgero
 erneut aus (alle Dateien), sobald der Code nicht mehr braucht, was die Contract-Datei droppt. `apply <id>` lehnt eine ID ab, die keine Datei
 hat; es läuft nichts.
 
+Konfigurierte Datenbanken laufen nach der Standarddatenbank, jede vor jeder Datenbank, deren Dateien per `depends_on`
+auf ihre Dateien verweisen; Datenbanken, die voneinander abhängen, werden beim Laden des Projekts abgelehnt. Mit
+`--database` wird eine Datei, deren `depends_on` eine auf einer anderen Datenbank noch offene Datei nennt, abgelehnt,
+bevor etwas läuft.
+
 ## Eine Datei von Hand schreiben
 
 `make` schreibt Schema-Operationen. Schreibe Daten- und Raw-SQL-Operationen von Hand in eine neue Datei (die nächste Nummer, `parents` auf das
@@ -203,7 +208,7 @@ aktuelle Leaf gesetzt) und führe dann `check` aus.
 - `data_sql`: `up` und `down` ordnen ein Backend (`postgres`, `mysql`, `sqlite`) oder `any` einer Anweisung zu. Schreibe
   `{{t:table}}` und `{{c:column}}` für Namen (pro Backend gequotet, gegen `tables` geprüft) und `{{?}}` für einen
   Wert aus `binds`. `down` ist SQL, `{"noop": "<why>"}` oder `{"irreversible": "<why>"}`. `on_fresh: "skip"` lässt
-  den Schritt bei einer frischen Installation weg.
+  den Schritt bei einer frischen Installation weg, auch wenn eine gestoppte Installation weiterläuft; ein Rollback lässt die Daten dieses Schritts unberührt.
 - `batch: {table, key, size}` führt den Schritt in Batches von `size` Zeilen über den eindeutigen `key` aus, jeder Batch eine eigene
   Transaktion; die Anweisung muss `{{batch_range}}` dort verwenden, wo der Schlüsselbereich hingehört. Ein abgebrochener Lauf setzt mitten in der Verschiebung fort.
 - `raw_sql`: eine Anweisung pro Backend; ein Backend ohne Eintrag führt nichts aus. `state` listet die Schema-Operationen, die das SQL
