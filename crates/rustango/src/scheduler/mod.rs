@@ -36,9 +36,12 @@
 //!   instead (#1256).
 //! - **Context**: each tick runs with the audit source and timezone that
 //!   were active when the task was registered with `every()` (#1229).
-//! - **Shutdown**: `Handle::shutdown()` stops every task loop *and*
+//! - **Shutdown**: `Handle::shutdown().await` stops every task loop *and*
 //!   aborts any job currently in flight — a running job does not outlive
-//!   shutdown (#1256).
+//!   shutdown (#1256). It also waits (up to 10s) for an aborted
+//!   `once_per_period` run to free its locks, so await it before `main`
+//!   returns. A hard kill (SIGKILL, OOM) frees nothing; the window stays
+//!   until its TTL ends.
 //!
 //! ## Production note
 //!
@@ -148,11 +151,12 @@ impl Scheduler {
     /// [`Handle`] for graceful shutdown.
     pub fn start(self) -> Handle {
         let tasks = self.tasks.into_inner().expect("scheduler tasks poisoned");
+        let (stop, stopped) = tokio::sync::watch::channel(false);
         let mut handles = Vec::with_capacity(tasks.len());
         for t in tasks {
-            handles.push(spawn_task_loop(t));
+            handles.push(spawn_task_loop(t, stopped.clone()));
         }
-        Handle { handles }
+        Handle { handles, stop }
     }
 }
 
@@ -167,7 +171,7 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-fn spawn_task_loop(task: Task) -> JoinHandle<()> {
+fn spawn_task_loop(task: Task, mut stopped: tokio::sync::watch::Receiver<bool>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = interval(task.period);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -175,7 +179,10 @@ fn spawn_task_loop(task: Task) -> JoinHandle<()> {
         // happens after one full period.
         tick.tick().await;
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = stopped.changed() => return,
+            }
             let factory = task.factory.clone();
             let context = task.context.clone();
             let name = task.name.clone();
@@ -188,9 +195,21 @@ fn spawn_task_loop(task: Task) -> JoinHandle<()> {
             let mut job = AbortOnDrop(tokio::spawn(async move {
                 context.install(async move { (factory)().await }).await;
             }));
-            if let Err(e) = (&mut job.0).await {
-                if e.is_panic() {
+            let outcome = tokio::select! {
+                r = &mut job.0 => Some(r),
+                _ = stopped.changed() => None,
+            };
+            match outcome {
+                Some(Err(e)) if e.is_panic() => {
                     tracing::error!(target: "rustango::scheduler", task = %name, "scheduled job panicked");
+                }
+                Some(_) => {}
+                None => {
+                    // Shutdown: cancel the job and wait until its future is
+                    // dropped, so its cleanup has started before we return.
+                    job.0.abort();
+                    let _ = (&mut job.0).await;
+                    return;
                 }
             }
             // Normal completion: `job` drops here and aborts an
@@ -202,7 +221,11 @@ fn spawn_task_loop(task: Task) -> JoinHandle<()> {
 /// Handle to a running scheduler — drop or call `shutdown()` to stop.
 pub struct Handle {
     handles: Vec<JoinHandle<()>>,
+    stop: tokio::sync::watch::Sender<bool>,
 }
+
+/// How long `shutdown` waits for in-flight jobs to cancel and release their locks.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 impl Handle {
     /// Number of currently-running task loops.
@@ -211,13 +234,25 @@ impl Handle {
         self.handles.len()
     }
 
-    /// Abort every running task. After this call no more ticks fire.
+    /// Stop every task loop, cancel in-flight jobs and wait (up to 10s) for
+    /// their cancellation and `once_per_period` lock release, so a process
+    /// exiting right after leaves no window held. After this no ticks fire.
     pub async fn shutdown(mut self) {
+        let _ = self.stop.send(true);
         let handles = std::mem::take(&mut self.handles);
-        for h in handles {
-            h.abort();
-            let _ = h.await; // ignore JoinError from abort
+        let started = std::time::Instant::now();
+        for mut h in handles {
+            let left = SHUTDOWN_GRACE.saturating_sub(started.elapsed());
+            if tokio::time::timeout(left, &mut h).await.is_err() {
+                h.abort();
+                let _ = h.await;
+            }
         }
+        #[cfg(feature = "cache")]
+        crate::cache::distributed_lock::drain_pending_releases(
+            SHUTDOWN_GRACE.saturating_sub(started.elapsed()),
+        )
+        .await;
     }
 }
 
@@ -277,6 +312,47 @@ mod tests {
             0,
             "in-flight job kept running after shutdown",
         );
+    }
+
+    /// `shutdown` must wait for an aborted `once_per_period` run to free its
+    /// window, even when the runtime is dropped right after.
+    #[cfg(feature = "cache")]
+    #[test]
+    fn shutdown_frees_the_window_before_the_runtime_drops() {
+        use crate::cache::{distributed_lock::DistributedLock, BoxedCache, InMemoryCache};
+        let lock = DistributedLock::new(Arc::new(InMemoryCache::new()) as BoxedCache);
+        let day = Duration::from_secs(86_400);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let s = Scheduler::new();
+            let l = lock.clone();
+            s.every("j", Duration::from_millis(20), move || {
+                let (l, tx) = (l.clone(), started_tx.clone());
+                async move {
+                    let _ = l
+                        .once_per_period("j", day, || async move {
+                            let _ = tx.send(());
+                            tokio::time::sleep(Duration::from_secs(3600)).await;
+                            Ok::<_, ()>(())
+                        })
+                        .await;
+                }
+            });
+            let handle = s.start();
+            tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
+                .await
+                .unwrap();
+            handle.shutdown().await;
+        });
+        drop(rt);
+        let rt2 = tokio::runtime::Runtime::new().unwrap();
+        let again = rt2.block_on(lock.once_per_period("j", day, || async { Ok::<_, ()>(()) }));
+        assert_eq!(again, Some(Ok(())), "shutdown left the window held");
     }
 
     /// #1229 — a tick runs with the context active at `every()`, not the

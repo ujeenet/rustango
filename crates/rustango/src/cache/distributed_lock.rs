@@ -164,7 +164,9 @@ impl DistributedLock {
     /// While `body` runs it also holds the plain `name` lock (TTL one
     /// period), so a run that outlasts its window is not overlapped by the
     /// next one, provided `body` ends within a period. A run dropped
-    /// mid-way, such as an aborted task, frees both.
+    /// mid-way, such as an aborted task, frees both; the scheduler's
+    /// `Handle::shutdown` waits for that release. A hard kill (SIGKILL, OOM)
+    /// cannot run it, so the window key stays until its TTL (twice the period).
     pub async fn once_per_period<F, Fut, T, E>(
         &self,
         name: &str,
@@ -242,12 +244,31 @@ impl Drop for ReleaseOnDrop {
         if let (Some((window, running)), Ok(rt)) =
             (self.0.take(), tokio::runtime::Handle::try_current())
         {
-            rt.spawn(async move {
+            let task = rt.spawn(async move {
                 running.release().await;
                 window.release().await;
             });
+            let mut pending = PENDING_RELEASES.lock().unwrap_or_else(|e| e.into_inner());
+            pending.retain(|t| !t.is_finished());
+            pending.push(task);
         }
     }
+}
+
+/// Releases spawned by [`ReleaseOnDrop`]. Holds join handles only, no tenant data.
+static PENDING_RELEASES: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Wait, up to `timeout`, for the releases of dropped runs to finish, so a
+/// process that exits right after still frees its windows.
+pub(crate) async fn drain_pending_releases(timeout: Duration) {
+    let tasks = std::mem::take(&mut *PENDING_RELEASES.lock().unwrap_or_else(|e| e.into_inner()));
+    let _ = tokio::time::timeout(timeout, async {
+        for t in tasks {
+            let _ = t.await;
+        }
+    })
+    .await;
 }
 
 /// Holds a lock until released or until the TTL expires.
