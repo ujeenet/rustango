@@ -41,6 +41,7 @@ cola de tareas, íntegramente en Rust.
 - [La cola persistente (producción)](#la-cola-persistente-producción)
 - [Trabajos con multi-tenancy](#trabajos-con-multi-tenancy)
 - [Barridos programados con multi-tenancy](#barridos-programados-con-multi-tenancy)
+- [Apagado del scheduler](#apagado-del-scheduler)
 - [Referencia](#referencia)
 - [Véase también](#véase-también)
 
@@ -461,10 +462,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Despliégalo como su propio contenedor/servicio y escálalo a **N réplicas** —
 todas extraen de la tabla compartida de forma segura. El proceso web entonces
-solo necesita `dispatch`, pero debe `register` cada tipo de job que despacha (sin `start()`), o construir su cola con `.allow_unregistered_dispatch()`; un dispatch no registrado se rechaza. Empareja el worker
-con un barrido periódico
-[`reclaim_stuck_jobs`](#la-cola-persistente-producción) para recuperar
-trabajos de un worker que se ha caído.
+solo necesita `dispatch`, pero debe `register` cada tipo de job que despacha (sin `start()`), o construir su cola con `.allow_unregistered_dispatch()`; un dispatch no registrado se rechaza. Una cola iniciada libera por sí misma las filas de un worker caído (véase
+[Recuperar workers caídos](#la-cola-persistente-producción)).
 
 Dos colas distintas sobre una tabla (por ejemplo, un mailer y un generador de
 informes con sus propios handlers) se quitan los trabajos entre sí. Da a cada una
@@ -581,6 +580,39 @@ async fn run(&self) -> Result<(), JobError> {
 El test confirma que el callback se dispara exactamente una vez para un trabajo
 `Fatal`, con el `name` y el `error` del trabajo intactos.
 
+En la cola de base de datos, un trabajo muerto pasa primero a `rustango_jobs_failed`
+(nombre, payload, intentos, error, contexto, nombre de cola y clave única) y luego se
+ejecuta el callback. Un callback que entra en pánico o falta no pierde nada. El callback
+se ejecuta como máximo una vez: un fallo entre el traslado y el callback lo omite, así
+que trata la tabla, no el callback, como el registro. Borra las filas antiguas según un
+calendario:
+
+```rust
+DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
+```
+
+`ensure_table` crea la tabla. Una cola se niega a despachar o ejecutar trabajos
+(`JobError::TableMissing`) hasta que existan ambas tablas, así que una migración
+escrita a mano también las necesita (tipos de Postgres; MySQL usa `JSON` /
+`DATETIME(6)` / `VARCHAR(255)`, SQLite `TEXT`):
+
+```sql
+CREATE TABLE rustango_jobs_failed (
+    id         BIGSERIAL   PRIMARY KEY,
+    job_id     BIGINT      NOT NULL,
+    name       TEXT        NOT NULL,
+    payload    JSONB       NOT NULL,
+    attempts   INTEGER     NOT NULL,
+    error      TEXT        NOT NULL,
+    context    JSONB,
+    queue_name TEXT,
+    unique_key TEXT,
+    created_at TIMESTAMPTZ,
+    failed_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+```
+
 ---
 
 ## La cola persistente (producción)
@@ -615,24 +647,36 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
+**Los payloads se guardan como texto plano.** `rustango_jobs` y
+`rustango_jobs_failed` guardan el payload tal como lo pasaste, y un correo en cola
+lleva su cuerpo, enlaces de restablecimiento de contraseña incluidos. Mantén los
+secretos fuera de los payloads (pasa un id y carga el secreto en `run`) y limita
+quién puede leer estas tablas.
+
 **Despachar dentro de una transacción.** Dentro de un bloque `atomic` sobre el
 propio pool de la cola, `dispatch` se une al bloque: el trabajo se revierte con
 él, y ningún worker despierta antes del commit. No mantengas el `TxGuard` del
 bloque durante la llamada.
 
 **Recuperar workers caídos.** Si un worker muere a mitad de un trabajo, la fila
-queda bloqueada. Ejecuta un barrido periódico para liberar los bloqueos más
-antiguos que un umbral, de modo que otro worker retome el trabajo:
+queda bloqueada hasta que un barrido la libera. Una cola iniciada barre su propio pool
+al hacer `start` y luego cada `min(umbral, 60s)`, y desbloquea las filas bloqueadas
+más de 5 minutos; el umbral se eleva al menos a tres heartbeats. Cámbialo con
+`.reclaim_stuck_after(Duration::from_secs(600))`, o apaga el barrido con
+`.no_reclaim()` y barre tú mismo:
 
 ```rust
 // e.g. from a scheduled task every few minutes:
 let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(300)).await?;
 ```
 
-O deja que lo haga la cola: `.reclaim_stuck_after(Duration::from_secs(300))` en el
-builder barre el pool de la cola al hacer `start` y luego cada
-`min(umbral, 60s)`. Está apagado por defecto, y el umbral se eleva al menos a tres
-heartbeats.
+Los trabajos se ejecutan al menos una vez: un trabajo recuperado se ejecuta de nuevo,
+así que indexa las escrituras propias del trabajo por `(ctx.id(), ctx.attempt())`. Una
+cola solo barre sus propias filas (su `queue_name`, o las filas sin nombre en una cola
+sin nombre), así que colas con nombres distintos en una misma tabla no se liberan los
+trabajos entre sí. Las colas sin nombre comparten las filas sin nombre, así que las
+colas sin nombre en varios procesos necesitan el mismo `heartbeat_interval`.
+`reclaim_stuck_jobs` barre las filas de todas las colas.
 
 Un trabajo en curso renueva su bloqueo cada `heartbeat_interval` (10 s por
 defecto), así que mantén el umbral muy por encima. Las horas de bloqueo salen
@@ -723,8 +767,8 @@ compartida por razones operativas, resuelve el pool del tenant como lo
 **Límites conocidos.** El framework no hace el fan-out por ti: no hay
 supervisor de workers por tenant, ni `Job::run(&ctx)` con el tenant adjunto, ni
 un barrido `reclaim_stuck_jobs` consciente del tenant — iteras sobre los
-tenants tú mismo, como arriba (`.reclaim_stuck_after(..)` en la cola de cada
-tenant barre el pool de ese tenant). Los tenants provisionados después del arranque
+tenants tú mismo, como arriba (cada cola de tenant iniciada
+barre su propio pool, cada 5 minutos por defecto). Los tenants provisionados después del arranque
 no obtienen workers hasta que el proceso se reinicia. Es una carencia conocida.
 
 **Contexto ambiental: solo fuente de auditoría y zona horaria.**
@@ -799,6 +843,23 @@ Sin acotar, todos los tenants compiten por un único `lock:nightly_prune`: el
 primero gana y el resto se omite durante toda la TTL, en silencio — un acquire
 rechazado es el resultado esperado, así que no se registra nada. Es una carencia conocida.
 
+## Apagado del scheduler
+
+`Handle::shutdown().await` detiene los bucles de tareas y espera a los trabajos en
+curso, hasta `Scheduler::shutdown_grace` (10 s por defecto). Los trabajos que sigan
+corriendo después se cancelan. También libera sus bloqueos `once_per_period`, así que
+haz `await` antes de que `main` retorne. Un kill brusco (SIGKILL, OOM) no libera
+nada: la ventana se mantiene hasta que acaba su TTL.
+
+```rust
+let handle = Scheduler::new()
+    .shutdown_grace(Duration::from_secs(30))
+    // .every(..) tasks
+    .start();
+// Con SIGTERM:
+handle.shutdown().await;
+```
+
 ---
 
 ## Referencia
@@ -817,6 +878,8 @@ rechazado es el resultado esperado, así que no se registra nada. Es una carenci
 | `Retryable(String)` | reencolar con backoff exponencial, hasta `MAX_ATTEMPTS` |
 | `Fatal(String)` | omitir reintentos → dead-letter de inmediato |
 | `Queue(String)` | error interno de la cola (serialización/registro) |
+| `TableMissing { table }` | falta una tabla de trabajos; ejecuta `ensure_table` |
+| `Store(ExecError)` | falló la lectura o escritura propia de la cola |
 
 **Métodos de `JobQueue`:** `register::<T>()` · `dispatch(&payload)` · `start()` ·
 `register_with::<T, _, _>(handler)` · `shutdown()` · `pending_count()` (trabajos
@@ -824,7 +887,8 @@ esperando a ser recogidos). `Job::run_with` recibe un `JobCtx` (`id`, `attempt`,
 `stopping`). Ambas colas tienen `on_dead_letter` y
 `shutdown_grace`. `DatabaseJobQueue` añade `ensure_table`,
 `with_workers`, `new`, `poll_interval`, `heartbeat_interval`,
-`queue_name`, `reclaim_stuck_after` y `reclaim_stuck_jobs`.
+`queue_name`, `reclaim_stuck_after`, `no_reclaim`,
+`reclaim_stuck_jobs` y `purge_failed_jobs`.
 `jobs::inmemory_from_settings(&settings.jobs)` construye una `InMemoryJobQueue`
 con `[jobs] concurrency` workers (4 por defecto).
 

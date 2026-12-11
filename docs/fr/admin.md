@@ -112,7 +112,7 @@ exerce presque tous les réglages :
         ordering           = "-published_at",
         list_per_page      = 10,
         date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, body, status | Publishing: author_id, published_at, view_count",
+        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
         actions            = "publish, archive",
     ),
     audit(track = "title, body, status"),
@@ -204,8 +204,8 @@ sections titrées ; sans lui, tous les champs modifiables apparaissent en un
 seul bloc.
 
 Un formulaire de création qui omet une colonne obligatoire (not null, sans valeur par
-défaut) ne peut pas enregistrer, sauf si un hook fixe la valeur. L'admin journalise au
-démarrage un avertissement qui nomme ces colonnes ; il ne refuse pas de démarrer.
+défaut) ne pourrait jamais enregistrer : la construction de l'admin panique et nomme le
+modèle et la colonne. Une table `read_only` est exemptée.
 
 [![Le formulaire de modification de Post regroupé en fieldsets Content et Publishing, chaque champ avec le widget de saisie adapté à son type](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 

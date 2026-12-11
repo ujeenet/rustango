@@ -744,6 +744,22 @@ zusätzlich die Hosts und CIDRs in `RUSTANGO_OUTBOUND_ALLOW` durch. Für einen
 rohen Socket löst `outbound::resolve_public(host, port)` einmal auf und gibt
 nur öffentliche Adressen zurück: Verbinde dich zu diesen, nie erneut zum Namen.
 
+`HttpClient` nimmt denselben Schutz und prüft dann jede URL, an die es sendet,
+Redirect-Ziele eingeschlossen:
+
+```rust
+use rustango::http::{http_client::HttpClient, outbound::Egress};
+
+let client = HttpClient::builder().egress(Egress::public()?).redirects(3).build()?;
+let resp = client.get(user_url.as_str()).send().await?; // HttpError::Target if private
+```
+
+`HttpClient` folgt keinen Redirects, solange du nicht `.redirects(n)` aufrufst. Sobald
+eine Kette zu einem anderen Schema, Host oder Port wechselt, trägt kein späterer Hop
+deine Header (`default_header` oder pro Anfrage), nur den User-Agent. Ein Hop von https
+auf http oder ein 307/308, der einen Body an einen anderen Origin erneut senden würde,
+wird nicht verfolgt: Das 3xx kommt an dich zurück.
+
 ---
 
 ## Secrets aus deinen Logs heraushalten
@@ -801,7 +817,10 @@ Um die ID auf jede Log-Zeile der Anfrage zu bringen, mounte auch `tracing_layer:
 In einem Zero-Trust-Setup, in dem du IDs, die von Upstream-Services gesendet werden, nicht vertraust, erstelle immer deine eigene:
 
 ```rust
-router.request_id(RequestIdLayer::always_generate());
+// Unter `Cli` (oder `server::Builder::request_id`), das den Layer mountet:
+let cli = Cli::new().request_id(RequestIdLayer::always_generate());
+// Ein einfacher `Router` mountet ihn selbst:
+let router = router.request_id(RequestIdLayer::always_generate());
 ```
 
 ---

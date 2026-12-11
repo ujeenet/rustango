@@ -90,6 +90,11 @@ Il existe deux formes, et vous utiliserez les deux :
        .security_headers(SecurityHeadersLayer::strict());
    ```
 
+   `Cli` et `server::Builder` montent `RequestIdLayer` pour vous : n'y mettez donc
+   pas `.request_id(...)` (réglez-le avec `Cli::request_id`) ; un simple
+   `Router` doit l'ajouter lui-même. Une seconde couche est sans danger : l'ID le plus
+   externe est celui que portent le handler, les journaux et l'en-tête `X-Request-Id`.
+
 2. **Une fonction via `axum::middleware::from_fn`** — le moyen le plus rapide
    d'en écrire un ponctuel. Vous recevez la `Request` et un `Next` ; vous
    appelez `next.run(req)` pour continuer, et vous pouvez faire du travail de

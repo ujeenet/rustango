@@ -747,6 +747,22 @@ brut, `outbound::resolve_public(host, port)` résout une seule fois et ne renvoi
 que des adresses publiques : connectez-vous à celles-ci, jamais de nouveau au
 nom.
 
+`HttpClient` prend la même garde, puis contrôle chaque URL vers laquelle il envoie,
+cibles de redirection comprises :
+
+```rust
+use rustango::http::{http_client::HttpClient, outbound::Egress};
+
+let client = HttpClient::builder().egress(Egress::public()?).redirects(3).build()?;
+let resp = client.get(user_url.as_str()).send().await?; // HttpError::Target if private
+```
+
+`HttpClient` ne suit aucune redirection sauf si vous appelez `.redirects(n)`. Dès
+qu'une chaîne passe à un autre schéma, hôte ou port, aucun saut suivant ne porte vos
+en-têtes (`default_header` ou par requête), seulement le User-Agent. Un saut de https
+vers http, ou un 307/308 qui renverrait un corps vers une autre origine, n'est pas
+suivi : le 3xx vous est renvoyé.
+
 ---
 
 ## Garder les secrets hors de vos journaux
@@ -804,7 +820,10 @@ Pour mettre l'ID sur chaque ligne de journal de la requête, montez aussi `traci
 Dans une configuration zero-trust, où vous ne faites pas confiance aux IDs envoyés par les services en amont, générez toujours le vôtre :
 
 ```rust
-router.request_id(RequestIdLayer::always_generate());
+// Sous `Cli` (ou `server::Builder::request_id`), qui monte la couche :
+let cli = Cli::new().request_id(RequestIdLayer::always_generate());
+// Un `Router` simple la monte lui-même :
+let router = router.request_id(RequestIdLayer::always_generate());
 ```
 
 ---

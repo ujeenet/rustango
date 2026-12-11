@@ -751,6 +751,21 @@ comprobación (DNS rebinding) no llega a ninguna parte.
 `outbound::resolve_public(host, port)` resuelve una vez y devuelve solo
 direcciones públicas: conéctate a esas, nunca al nombre de nuevo.
 
+`HttpClient` toma la misma protección y luego comprueba cada URL a la que envía,
+incluidos los destinos de redirección:
+
+```rust
+use rustango::http::{http_client::HttpClient, outbound::Egress};
+
+let client = HttpClient::builder().egress(Egress::public()?).redirects(3).build()?;
+let resp = client.get(user_url.as_str()).send().await?; // HttpError::Target if private
+```
+
+`HttpClient` no sigue redirecciones salvo que llames a `.redirects(n)`. En cuanto una
+cadena pasa a otro esquema, host o puerto, ningún salto posterior lleva tus cabeceras
+(`default_header` o por petición), solo el User-Agent. Un salto de https a http, o un
+307/308 que reenviaría un cuerpo a otro origen, no se sigue: el 3xx te vuelve a ti.
+
 ---
 
 ## Mantener los secretos fuera de tus registros
@@ -808,7 +823,10 @@ Para poner el ID en cada línea de log de la petición, monta también `tracing_
 En una configuración de confianza cero, donde no confías en los IDs enviados por los servicios upstream, genera siempre el tuyo propio:
 
 ```rust
-router.request_id(RequestIdLayer::always_generate());
+// Bajo `Cli` (o `server::Builder::request_id`), que monta la capa:
+let cli = Cli::new().request_id(RequestIdLayer::always_generate());
+// Un `Router` simple la monta por sí mismo:
+let router = router.request_id(RequestIdLayer::always_generate());
 ```
 
 ---
