@@ -1399,6 +1399,16 @@ pub(crate) fn named_at<'a>(
     Ok(hits.first().map(|(n, _)| *n))
 }
 
+/// The configured database `target`'s file runs on: `None` for a file of
+/// another target, or no such file.
+///
+/// # Errors
+/// A load error; a bare id several apps have.
+pub(crate) fn database_of(dir: &Path, target: &str) -> Result<Option<String>, RunError> {
+    let project = load_project(dir)?;
+    Ok(named_in(&project, target)?.and_then(|i| project.files[i].file.database.clone()))
+}
+
 /// For an applied `target`, the rows `down --to <target>` rolls back (its
 /// descendants, newest last); `None` when it is not applied.
 ///

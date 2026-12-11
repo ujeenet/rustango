@@ -135,9 +135,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Every tenancy boot path, the manage verbs and `migrate_tenants` refuse a registry whose name the alias pattern matches; only the server build checked.
 - The schema-alias names cache drops one entry at its cap instead of all of them.
 - `#[rustango(schema = "…")]` over 63 bytes is a compile error; it compiled and failed at boot.
-- `dbmigrate apply <app>:<id>` runs that file and its ancestors only: pending files on the default database and on other `database` aliases stay pending. They all ran before.
+- `dbmigrate apply <app>:<id>` on a `database` alias runs that file and its ancestors only: pending files on the default database and on other aliases stay pending. They all ran before. A target on an alias reads that alias's ledger, so an applied one asks for `--allow-rollback` as with `--database`.
 - `dbmigrate apply <id> --database <alias>` refuses a file of another database; it ran every pending file of `<alias>`.
-- `dbmigrate apply <id>` naming a failed or stopped file resumes it; it answered "Nothing to apply."
+- `dbmigrate apply <id>` naming a failed or stopped file resumes it; it answered "Nothing to apply." A ledger state a newer release wrote is refused.
 - On SQLite, `apply --plan` and an online `check` no longer fail on a batched move over a table an earlier pending file creates; its row estimate is unknown.
 
 ### Security
