@@ -1023,7 +1023,9 @@ mod store {
             return Ok(RoleSync::default());
         };
         let mut out = RoleSync::default();
-        let storage = |e: ExecError| Denied::Storage(format!("role sync: {e}"));
+        fn storage(e: impl std::fmt::Display) -> Denied {
+            Denied::Storage(format!("role sync: {e}"))
+        }
         // Reads first: on SQLite take the write lock up front.
         let mut tx = crate::sql::write_tx(pool).await.map_err(storage)?;
         let roles = roles_named_tx(&mut tx, &managed).await.map_err(storage)?;
@@ -1052,13 +1054,13 @@ mod store {
                 (true, false) => {
                     crate::auth::permissions::assign_role_tx(&mut tx, user, id)
                         .await
-                        .map_err(|e| Denied::Storage(format!("role sync: {e}")))?;
+                        .map_err(storage)?;
                     out.added.push(r.name.clone());
                 }
                 (false, true) => {
                     crate::auth::permissions::remove_role_tx(&mut tx, user, id)
                         .await
-                        .map_err(|e| Denied::Storage(format!("role sync: {e}")))?;
+                        .map_err(storage)?;
                     out.removed.push(r.name.clone());
                 }
                 _ => {}
