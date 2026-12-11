@@ -155,7 +155,10 @@ pub(crate) async fn publish<R: SubjectResolver>(resolver: &R, parts: &mut Parts)
         RequestTenant::Unknown => return,
         routed => routed.tenant().cloned(),
     };
-    let fits = match (crate::auth::access::Binding::to(parts, tenant.as_ref()), &tenant) {
+    let fits = match (
+        crate::auth::access::Binding::to(parts, tenant.as_ref()),
+        &tenant,
+    ) {
         (crate::auth::access::Binding::Fits, Some(_))
         | (crate::auth::access::Binding::Untenanted, None) => true,
         _ => false,

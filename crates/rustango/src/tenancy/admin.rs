@@ -2468,7 +2468,10 @@ mod resolver_error_tests {
         let listed = admin(HeaderResolver::default().allow_only(["acme"]));
         let chain = catch_unwind(|| ChainResolver::new().push(HeaderResolver::default())).is_ok();
         env.remove("RUSTANGO_ENV");
-        assert!(!open, "an open header resolver built a tenant admin on prod");
+        assert!(
+            !open,
+            "an open header resolver built a tenant admin on prod"
+        );
         assert!(listed);
         assert!(!chain, "an open header resolver joined a chain on prod");
     }

@@ -860,7 +860,6 @@ impl HeaderResolver {
         self.allowed = HeaderAllow::Any(reason);
         self
     }
-
 }
 
 impl Default for HeaderResolver {

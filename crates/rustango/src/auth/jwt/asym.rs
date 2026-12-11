@@ -669,7 +669,9 @@ mod tests {
                 jwks.decode_at(
                     &by_old,
                     NOW,
-                    &Validation::new().issuer("https://evil.test").audience("api")
+                    &Validation::new()
+                        .issuer("https://evil.test")
+                        .audience("api")
                 )
                 .await,
                 Err(JwtError::InvalidIssuer)
@@ -724,7 +726,10 @@ mod tests {
             let doc = json!({"keys": [jwk(&key, "k")]});
             let (url, hits) = server(doc.clone(), doc).await;
             let token = encode_with_key(&claims(), &key).unwrap();
-            for v in [Validation::new(), Validation::new().issuer("https://idp.test")] {
+            for v in [
+                Validation::new(),
+                Validation::new().issuer("https://idp.test"),
+            ] {
                 assert!(matches!(
                     local(&url).decode_at(&token, NOW, &v).await,
                     Err(JwtError::AudienceRequired)

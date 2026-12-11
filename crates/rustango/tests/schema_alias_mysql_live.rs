@@ -793,7 +793,11 @@ async fn flow() {
     );
     assert_eq!(env.count(D1, "sal_facts").await, d1_facts, "and its rows");
     assert!(dbs.contains(&T1.to_owned()), "{dbs:?}");
-    assert_eq!(env.tables(T1).await, t1_tables, "t1's database kept its tables");
+    assert_eq!(
+        env.tables(T1).await,
+        t1_tables,
+        "t1's database kept its tables"
+    );
     for (t, n) in t1_tables.iter().zip(&t1_rows) {
         assert_eq!(env.count(T1, t).await, *n, "t1's {t} kept its rows");
     }

@@ -676,7 +676,10 @@ mod tests {
         #[cfg(all(feature = "tenancy", feature = "postgres"))]
         {
             let p = load_project(&dir).unwrap();
-            assert!(super::super::run::declared_extensions(&p, &[Target::EveryDatabase]).contains_key("citext"));
+            assert!(
+                super::super::run::declared_extensions(&p, &[Target::EveryDatabase])
+                    .contains_key("citext")
+            );
         }
         // A checkpoint an older release wrote names it in its state only.
         v["operations"] = json!([]);
@@ -688,7 +691,10 @@ mod tests {
             "{ops:?}"
         );
         #[cfg(all(feature = "tenancy", feature = "postgres"))]
-        assert!(super::super::run::declared_extensions(&p, &[Target::EveryDatabase]).contains_key("citext"));
+        assert!(
+            super::super::run::declared_extensions(&p, &[Target::EveryDatabase])
+                .contains_key("citext")
+        );
     }
 
     /// A kept raw_sql runs on the final schema: a later rename, or a check
