@@ -224,11 +224,7 @@ The app's modules live in the library target (`src/lib.rs`), and `src/main.rs` r
 
 `Cargo.toml` is the dependency manifest (like `composer.json` or a `Gemfile`). Open it and confirm `rustango` is listed under `[dependencies]`.
 
-> **Confirm the `[features]` block — pick a database backend.** `#[derive(Model)]`
-> cfg-gates its generated `FromRow` / `LoadRelated` impls on **your** crate's
-> features (a `cfg` inside a derive macro resolves against the destination crate,
-> not **Rustango**), so a backend feature must be enabled here or the first model
-> won't compile. A current scaffold includes:
+> **The `[features]` block picks the database backend.** A current scaffold includes:
 >
 > ```toml
 > [features]
@@ -238,10 +234,9 @@ The app's modules live in the library target (`src/lib.rs`), and `src/main.rs` r
 > mysql    = ["rustango/mysql"]
 > ```
 >
-> If your generated `Cargo.toml` has **no** `[features]` block (an older
-> `cargo-rustango`), add the one above by hand — that always fixes it. Without it
-> the build fails with *"the trait bound `…: MaybePgFromRow` is not satisfied"*
-> plus a tell-tale `warning: unexpected cfg condition value: postgres`.
+> It is only a switch, as in `cargo run --no-default-features --features sqlite`.
+> A hand-written `Cargo.toml` does not need it: the backend features on the
+> `rustango` dependency are enough (Postgres is on by default).
 
 ---
 

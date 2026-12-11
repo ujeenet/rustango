@@ -40,9 +40,7 @@ dotenvy = "0.15"
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
-# Backend selector — `#[derive(Model)]`'s FromRow impls are cfg-gated on THIS
-# crate's backend feature (a cfg inside a derive resolves against the
-# destination crate). postgres is default so `cargo run -- migrate` + `cargo
+# Backend selector. postgres is default so `cargo run -- migrate` + `cargo
 # test` work with no flags; the CI matrix and local SQLite runs flip it.
 [features]
 default = ["postgres"]

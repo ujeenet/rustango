@@ -5,25 +5,19 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
 pub(crate) fn emit_aliased_row_helper(cx: &ModelCtx) -> TokenStream2 {
-    let ModelCtx { fields, .. } = *cx;
+    let ModelCtx {
+        struct_name,
+        fields,
+        ..
+    } = *cx;
     let root = &cx.root;
+    // Decodes `select_related`'s aliased columns (`{prefix}__{col}`) into a
+    // fresh instance; gated in rustango like its MySQL / SQLite twins.
     let from_aliased_row_inits = &fields.from_aliased_row_inits;
     quote! {
-        /// Decode a row's aliased target columns (produced by
-        /// `select_related`'s LEFT JOIN) into a fresh instance of
-        /// this model. Reads each column via
-        /// `format!("{prefix}__{col}")`, matching the alias the
-        /// SELECT writer emitted. Slice 9.0d.
-        #[doc(hidden)]
-        #[cfg(feature = "postgres")]
-        pub fn __rustango_from_aliased_row(
-            row: &#root::__rt::sql::sqlx::postgres::PgRow,
-            prefix: &str,
-        ) -> ::core::result::Result<Self, #root::__rt::sql::sqlx::Error> {
-            ::core::result::Result::Ok(Self {
-                #( #from_aliased_row_inits ),*
-            })
-        }
+        #root::__rt::__impl_pg_aliased_row_decoder!(#struct_name, |row, prefix| {
+            #( #from_aliased_row_inits ),*
+        });
     }
 }
 

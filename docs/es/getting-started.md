@@ -227,11 +227,7 @@ Los módulos de la app viven en el target de librería (`src/lib.rs`), y `src/ma
 
 `Cargo.toml` es el manifiesto de dependencias (como `composer.json` o un `Gemfile`). Ábrelo y confirma que `rustango` aparece bajo `[dependencies]`.
 
-> **Confirma el bloque `[features]` — elige un backend de base de datos.** `#[derive(Model)]`
-> aplica cfg-gates a sus impls `FromRow` / `LoadRelated` generadas según las features
-> de **tu** crate (un `cfg` dentro de una macro derive se resuelve contra la crate de
-> destino, no contra **Rustango**), así que aquí debe estar habilitada una feature de
-> backend o el primer modelo no compilará. Un andamiaje actual incluye:
+> **El bloque `[features]` elige el backend de base de datos.** Un proyecto generado reciente incluye:
 >
 > ```toml
 > [features]
@@ -241,10 +237,9 @@ Los módulos de la app viven en el target de librería (`src/lib.rs`), y `src/ma
 > mysql    = ["rustango/mysql"]
 > ```
 >
-> Si tu `Cargo.toml` generado **no** tiene un bloque `[features]` (un `cargo-rustango`
-> más antiguo), añade el de arriba a mano — eso siempre lo arregla. Sin él, la
-> compilación falla con *"the trait bound `…: MaybePgFromRow` is not satisfied"*
-> más un revelador `warning: unexpected cfg condition value: postgres`.
+> Es solo un interruptor, como en `cargo run --no-default-features --features sqlite`.
+> Un `Cargo.toml` escrito a mano no lo necesita: bastan las features de backend de la
+> dependencia `rustango` (Postgres está activado por defecto).
 
 ---
 

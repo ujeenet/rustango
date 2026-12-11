@@ -275,6 +275,7 @@ pub mod __rt {
     pub use crate::http::static_files;
     pub use crate::{
         __impl_my_aliased_row_decoder, __impl_my_from_row, __impl_my_load_related,
+        __impl_pg_aliased_row_decoder, __impl_pg_from_row, __impl_pg_load_related,
         __impl_sqlite_aliased_row_decoder, __impl_sqlite_from_row, __impl_sqlite_load_related,
         __text_column_impls,
     };

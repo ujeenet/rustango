@@ -51,10 +51,7 @@ External-crate paths (`serde`, `serde_json`, `tracing`, `uuid`, `axum`) follow t
 
 ## Why postgres-gated
 
-The smoke crate's body lives in a `#[cfg(feature = "postgres")] mod gated { ... }` block. Two reasons:
-
-1. The macro emits `#[cfg(feature = "postgres")] impl LoadRelated for #Struct` etc. against the CONSUMER's feature flags. Without postgres on the consumer side, those impls don't emit and the trait bounds elsewhere go unsatisfied.
-2. The litmus build (`cargo build -p rustango --no-default-features --features sqlite,tenancy`) runs from the workspace root. Under those flags this crate's postgres feature is OFF, so the body compiles to nothing and the litmus build keeps passing.
+The smoke crate's body lives in a `#[cfg(feature = "postgres")] mod gated { ... }` block, behind its own `postgres = ["orm/postgres"]` feature. The derive no longer needs that feature; keeping it here shows an app that still declares one builds. `rustango-rgo-smoke` covers an app with none.
 
 ## Running the smoke test
 

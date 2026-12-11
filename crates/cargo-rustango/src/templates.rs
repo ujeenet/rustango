@@ -117,11 +117,8 @@ edition = "2021"
 [dev-dependencies]
 tokio = {{ version = "1", features = ["macros", "rt-multi-thread"] }}
 
-# The `#[derive(Model)]` FromRow / LoadRelated impls are
-# `#[cfg(feature = "...")]`-gated on THIS crate's features, so a backend
-# feature must be enabled here for them to compile. `default` picks the
-# one `cargo run` uses; switch with e.g.
-# `cargo run --no-default-features --features sqlite`.
+# Backend switch: `default` picks the one `cargo run` uses; switch with
+# e.g. `cargo run --no-default-features --features sqlite`.
 [features]
 default = ["{default_backend}"]
 postgres = ["{krate}/postgres"]

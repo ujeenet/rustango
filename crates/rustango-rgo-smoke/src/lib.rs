@@ -1,14 +1,12 @@
 //! Builds only if `#[derive(Model)]` resolves its paths through a
 //! dependency renamed `rgo` and reads `#[rgo(...)]` like `#[rustango(...)]`.
 //!
-//! The body is gated on this crate's `postgres` feature for the reason
-//! `rustango-renamed-smoke` gives: the derive's impls follow the
-//! consumer's features, and the sqlite litmus build turns it off.
+//! It also declares no backend feature of its own: the derive's backend
+//! impls must follow rustango's features, not this crate's.
 
 #![allow(dead_code)]
 
-#[cfg(feature = "postgres")]
-mod gated {
+mod smoke {
     use rgo::prelude::*;
 
     #[derive(Model, Debug, Clone)]
@@ -32,6 +30,13 @@ mod gated {
         #[rgo(max_length = 80, related_name = "+")]
         pub author_name: rgo::sql::ForeignKey<Author, String, rgo::col!(Author::name)>,
     }
+
+    /// Fails to build if any enabled backend lost its row decoders.
+    const _: fn() = || {
+        fn decodes<T: rgo::sql::DecodeModel>() {}
+        decodes::<Author>();
+        decodes::<Post>();
+    };
 
     #[cfg(feature = "serializer")]
     #[derive(rgo::Serializer, Default)]

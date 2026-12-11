@@ -171,7 +171,7 @@ fn tenant_template_compiles() {
 // The generated manifest documents `cargo run --no-default-features --features
 // sqlite`. That invocation used to be the one that *broke* the build: the
 // dependency pinned `rustango/postgres` while the project's own `postgres`
-// feature was off, and `#[derive(Model)]` gates its emissions on the project's
+// feature was off, and `#[derive(Model)]` gated its emissions on the project's
 // features — so rustango demanded `MaybePgFromRow` and the derive had skipped
 // it (#1211).
 
