@@ -937,6 +937,41 @@ Los superusuarios no son especiales por defecto; `.superuser_sees_all()` lo
 habilita, porque "los admins ven todo" es una decisión de producto, no del
 framework.
 
+#### Restringir a un sujeto que actúa
+
+Algunas apps inician sesión con una cuenta que actúa por otra fila: personal
+trabajando el registro de un cliente, un usuario de portal ligado a una persona.
+`OwnedBy::subject(kind, column)` restringe a ese sujeto en lugar del usuario, en las
+mismas acciones y con el mismo pin de escritura.
+
+```rust
+use rustango::auth::{ActingSubject, Principal, SubjectResolver};
+use rustango::tenancy::middleware::RouterAuthExt as _;
+
+struct PortalCustomer;
+
+impl SubjectResolver for PortalCustomer {
+    async fn resolve(&self, p: &Principal, parts: &mut Parts) -> Option<ActingSubject> {
+        let id = customer_of(p.user_id(), parts).await?; // tu búsqueda verificada
+        Some(ActingSubject::new("customer", id))
+    }
+}
+
+ViewSet::for_model(Invoice::SCHEMA, &["id", "customer_id", "total"])
+    .filter_backend(OwnedBy::subject("customer", "customer_id"))
+    .tenant_router("/api/invoices")
+    .resolve_subject(PortalCustomer) // dentro de la capa de auth
+    .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+```
+
+El sujeto viene solo de tu `SubjectResolver`, montado con
+`resolve_subject` dentro de la capa de auth. Se ejecuta una vez por petición
+autenticada; nunca se lee una cabecera, un campo del cuerpo ni un `ActingSubject`
+insertado por otro código. Sin sujeto, o con uno de otro tipo, falla cerrado como
+sin principal: una lista vacía, un 404 en los elementos y un 403 al escribir. Para
+un hook `register_queryset_scope!`,
+`ActingSubject::scope(parts, "customer", "customer_id")` da el mismo filtro.
+
 #### De dónde viene la identidad
 
 [`Principal`] es el único tipo de identidad, resuelto a partir de lo que sea que

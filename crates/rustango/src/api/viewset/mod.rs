@@ -640,12 +640,38 @@ impl WritePin {
 /// table. This is the second line of defence, not the first — pair it
 /// with an auth layer that rejects those requests.
 ///
+/// [`OwnedBy::subject`] scopes to the [`ActingSubject`] instead, for an
+/// account that acts for another row (a customer, a person).
+///
 /// [`Principal`]: crate::auth::Principal
+/// [`ActingSubject`]: crate::auth::ActingSubject
 #[cfg(feature = "tenancy")]
 #[derive(Clone, Copy, Debug)]
 pub struct OwnedBy {
     column: &'static str,
+    owner: Owner,
     superuser_sees_all: bool,
+}
+
+/// Whose id fills the owner column.
+#[cfg(feature = "tenancy")]
+#[derive(Clone, Copy, Debug)]
+enum Owner {
+    /// The principal's user id.
+    User,
+    /// The verified acting subject of this kind.
+    Subject(&'static str),
+}
+
+/// What [`OwnedBy`] decides for one request; reads and writes share it.
+#[cfg(feature = "tenancy")]
+enum Ownership {
+    /// A superuser let through: no scope, no pin.
+    All,
+    /// Scope to, and pin, this owner id.
+    Owner(SqlValue),
+    /// No owner to scope to: no row, no write.
+    Nobody,
 }
 
 #[cfg(feature = "tenancy")]
@@ -655,6 +681,23 @@ impl OwnedBy {
     pub const fn column(column: &'static str) -> Self {
         Self {
             column,
+            owner: Owner::User,
+            superuser_sees_all: false,
+        }
+    }
+
+    /// Scope to `column = <acting subject's id>`, for a subject of `kind`.
+    ///
+    /// The subject comes only from a
+    /// [`SubjectResolver`](crate::auth::SubjectResolver) mounted with
+    /// [`resolve_subject`](crate::tenancy::middleware::RouterAuthExt::resolve_subject),
+    /// never from the request. No subject, or one of another kind, fails
+    /// closed like a missing principal.
+    #[must_use]
+    pub const fn subject(kind: &'static str, column: &'static str) -> Self {
+        Self {
+            column,
+            owner: Owner::Subject(kind),
             superuser_sees_all: false,
         }
     }
@@ -670,6 +713,22 @@ impl OwnedBy {
             superuser_sees_all: true,
             ..self
         }
+    }
+
+    fn ownership(&self, parts: &axum::http::request::Parts) -> Ownership {
+        let Some(principal) = crate::auth::Principal::from_parts(parts) else {
+            return Ownership::Nobody;
+        };
+        if self.superuser_sees_all && principal.is_superuser() {
+            return Ownership::All;
+        }
+        let id = match self.owner {
+            Owner::User => Some(SqlValue::from(principal.user_id())),
+            Owner::Subject(kind) => {
+                crate::auth::ActingSubject::id_for(parts, kind).map(SqlValue::from)
+            }
+        };
+        id.map_or(Ownership::Nobody, Ownership::Owner)
     }
 }
 
@@ -691,12 +750,11 @@ impl ViewSetFilter for OwnedBy {
         _params: &HashMap<String, String>,
         schema: &'static ModelSchema,
     ) -> Vec<WhereExpr> {
-        let Some(principal) = crate::auth::Principal::from_parts(parts) else {
-            return vec![match_nothing(schema)];
+        let owner = match self.ownership(parts) {
+            Ownership::All => return Vec::new(),
+            Ownership::Nobody => return vec![match_nothing(schema)],
+            Ownership::Owner(id) => id,
         };
-        if self.superuser_sees_all && principal.is_superuser() {
-            return Vec::new();
-        }
         let Some(field) = schema.field(self.column) else {
             // The column named at mount time is not on this model.
             // Deny: there is no owner to scope to.
@@ -710,7 +768,7 @@ impl ViewSetFilter for OwnedBy {
         vec![WhereExpr::Predicate(Filter {
             column: field.column,
             op: Op::Eq,
-            value: SqlValue::from(principal.user_id()),
+            value: owner,
         })]
     }
 
@@ -719,14 +777,12 @@ impl ViewSetFilter for OwnedBy {
         parts: &axum::http::request::Parts,
         _schema: &'static ModelSchema,
     ) -> Vec<WritePin> {
-        // Same decision as `filter_with`: no principal means no write.
-        let Some(principal) = crate::auth::Principal::from_parts(parts) else {
-            return vec![WritePin::Deny];
-        };
-        if self.superuser_sees_all && principal.is_superuser() {
-            return Vec::new();
+        // Same decision as `filter_with`: no owner means no write.
+        match self.ownership(parts) {
+            Ownership::All => Vec::new(),
+            Ownership::Nobody => vec![WritePin::Deny],
+            Ownership::Owner(id) => vec![WritePin::field(self.column, id)],
         }
-        vec![WritePin::field(self.column, principal.user_id())]
     }
 }
 

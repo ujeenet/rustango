@@ -909,6 +909,41 @@ Body steht, Update verschiebt die Zeile nie, und ein Schreibzugriff ohne Princip
 Superuser sind standardmäßig nicht besonders; `.superuser_sees_all()` schaltet das frei, denn
 „Admins sehen alles" ist eine Produktentscheidung, keine des Frameworks.
 
+#### Nach einem handelnden Subjekt eingrenzen
+
+Manche Apps melden ein Konto an, das für eine andere Zeile handelt: Mitarbeiter am
+Datensatz eines Kunden, ein Portal-Nutzer, der an eine Person gebunden ist.
+`OwnedBy::subject(kind, column)` grenzt auf dieses Subjekt statt auf den Nutzer ein,
+bei denselben Aktionen und mit demselben Schreib-Pin.
+
+```rust
+use rustango::auth::{ActingSubject, Principal, SubjectResolver};
+use rustango::tenancy::middleware::RouterAuthExt as _;
+
+struct PortalCustomer;
+
+impl SubjectResolver for PortalCustomer {
+    async fn resolve(&self, p: &Principal, parts: &mut Parts) -> Option<ActingSubject> {
+        let id = customer_of(p.user_id(), parts).await?; // Ihre verifizierte Abfrage
+        Some(ActingSubject::new("customer", id))
+    }
+}
+
+ViewSet::for_model(Invoice::SCHEMA, &["id", "customer_id", "total"])
+    .filter_backend(OwnedBy::subject("customer", "customer_id"))
+    .tenant_router("/api/invoices")
+    .resolve_subject(PortalCustomer) // innerhalb der Auth-Schicht
+    .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+```
+
+Das Subjekt kommt nur aus Ihrem `SubjectResolver`, eingebunden mit
+`resolve_subject` innerhalb der Auth-Schicht. Er läuft einmal pro angemeldeter
+Anfrage; ein Header, ein Body-Feld oder ein von anderem Code eingefügtes
+`ActingSubject` wird nie gelesen. Kein Subjekt, oder eines anderer Art, scheitert
+geschlossen wie ein fehlender Principal: eine leere Liste, 404 auf Einträgen und 403
+beim Schreiben. Für einen `register_queryset_scope!`-Hook liefert
+`ActingSubject::scope(parts, "customer", "customer_id")` denselben Filter.
+
 #### Woher die Identität kommt
 
 [`Principal`] ist der eine Identitätstyp, aufgelöst aus dem, was die Anfrage
