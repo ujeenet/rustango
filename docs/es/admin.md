@@ -108,7 +108,7 @@ controles:
         ordering           = "-published_at",
         list_per_page      = 10,
         date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, body, status | Publishing: author_id, published_at, view_count",
+        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
         actions            = "publish, archive",
     ),
     audit(track = "title, body, status"),
@@ -194,8 +194,8 @@ renderizan el formulario. `fieldsets` agrupa las entradas en secciones con títu
 él, todos los campos editables aparecen en un solo bloque.
 
 Un formulario de creación que omite una columna obligatoria (not null, sin valor por
-defecto) no puede guardar, salvo que un hook fije el valor. El admin registra un aviso
-al arrancar que nombra esas columnas; no se niega a arrancar.
+defecto) nunca podría guardar, así que la construcción del admin entra en pánico y nombra el
+modelo y la columna. Una tabla `read_only` está exenta.
 
 [![El formulario de cambio de Post agrupado en los conjuntos de campos Content y Publishing, cada campo con el widget de entrada adecuado para su tipo](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 

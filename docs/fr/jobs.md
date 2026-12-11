@@ -41,6 +41,7 @@ en Rust.
 - [La file persistante (production)](#la-file-persistante-production)
 - [Les tâches en multi-tenancy](#les-tâches-en-multi-tenancy)
 - [Les balayages planifiés en multi-tenancy](#les-balayages-planifiés-en-multi-tenancy)
+- [Arrêt du scheduler](#arrêt-du-scheduler)
 - [Référence](#référence)
 - [Voir aussi](#voir-aussi)
 
@@ -468,9 +469,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Déployez-le comme son propre conteneur/service et mettez-le à l'échelle sur **N
 réplicas** — ils tirent tous de la table partagée en toute sécurité. Le
-processus web n'a alors besoin que de `dispatch`, mais doit `register` chaque type de job qu'il envoie (sans `start()`), ou construire sa file avec `.allow_unregistered_dispatch()` ; un dispatch non enregistré est refusé. Associez le worker à un balayage périodique
-[`reclaim_stuck_jobs`](#la-file-persistante-production) pour récupérer les
-tâches d'un worker crashé.
+processus web n'a alors besoin que de `dispatch`, mais doit `register` chaque type de job qu'il envoie (sans `start()`), ou construire sa file avec `.allow_unregistered_dispatch()` ; un dispatch non enregistré est refusé. Une file démarrée libère elle-même les lignes d'un worker crashé (voir
+[Récupérer les workers crashés](#la-file-persistante-production)).
 
 Deux files différentes sur une même table (par exemple un mailer et un
 générateur de rapports, avec leurs propres handlers) prennent les tâches l'une
@@ -589,6 +589,39 @@ async fn run(&self) -> Result<(), JobError> {
 Le test confirme que le callback se déclenche exactement une fois pour une tâche
 `Fatal`, avec le `name` et l'`error` de la tâche intacts.
 
+Sur la file en base, une tâche morte passe d'abord dans `rustango_jobs_failed`
+(nom, payload, tentatives, erreur, contexte, nom de file et clé d'unicité), puis le
+callback s'exécute. Un callback qui panique ou manque ne fait rien perdre. Le callback
+s'exécute au plus une fois : un crash entre le déplacement et le callback le saute,
+considérez donc la table, et non le callback, comme le registre. Supprimez les
+anciennes lignes selon un calendrier :
+
+```rust
+DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
+```
+
+`ensure_table` crée la table. Une file refuse de dispatcher ou d'exécuter des tâches
+(`JobError::TableMissing`) tant que les deux tables n'existent pas : une migration
+écrite à la main en a donc aussi besoin (types Postgres ; MySQL utilise `JSON` /
+`DATETIME(6)` / `VARCHAR(255)`, SQLite `TEXT`) :
+
+```sql
+CREATE TABLE rustango_jobs_failed (
+    id         BIGSERIAL   PRIMARY KEY,
+    job_id     BIGINT      NOT NULL,
+    name       TEXT        NOT NULL,
+    payload    JSONB       NOT NULL,
+    attempts   INTEGER     NOT NULL,
+    error      TEXT        NOT NULL,
+    context    JSONB,
+    queue_name TEXT,
+    unique_key TEXT,
+    created_at TIMESTAMPTZ,
+    failed_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+```
+
 ---
 
 ## La file persistante (production)
@@ -623,24 +656,37 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
+**Les payloads sont stockés en clair.** `rustango_jobs` et
+`rustango_jobs_failed` gardent le payload tel que vous l'avez passé, et un e-mail
+en file porte son corps, liens de réinitialisation de mot de passe compris. Gardez
+les secrets hors des payloads (passez un id et chargez le secret dans `run`) et
+limitez qui peut lire ces tables.
+
 **Dispatcher dans une transaction.** Dans un bloc `atomic` sur le pool propre
 de la file, `dispatch` rejoint le bloc : la tâche est annulée avec lui, et aucun
 worker ne se réveille avant le commit. Ne gardez pas le `TxGuard` du bloc
 pendant l'appel.
 
 **Récupérer les workers crashés.** Si un worker meurt en cours de tâche, la
-ligne reste verrouillée. Lancez un balayage périodique pour relâcher les verrous
-plus anciens qu'un seuil afin qu'un autre worker reprenne la tâche :
+ligne reste verrouillée jusqu'à ce qu'un balayage la libère. Une file démarrée
+balaie son propre pool au `start`, puis toutes les `min(seuil, 60s)`, et déverrouille
+les lignes verrouillées depuis plus de 5 minutes ; le seuil est relevé à au moins
+trois heartbeats. Changez-le avec
+`.reclaim_stuck_after(Duration::from_secs(600))`, ou désactivez le balayage avec
+`.no_reclaim()` et balayez vous-même :
 
 ```rust
 // e.g. from a scheduled task every few minutes:
 let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(300)).await?;
 ```
 
-Ou laissez la file le faire : `.reclaim_stuck_after(Duration::from_secs(300))` sur
-le builder balaie le pool de la file au `start`, puis toutes les
-`min(seuil, 60s)`. C'est désactivé par défaut, et le seuil est relevé à au moins
-trois heartbeats.
+Les tâches s'exécutent au moins une fois : une tâche récupérée s'exécute de nouveau,
+donc indexez les écritures propres de la tâche sur `(ctx.id(), ctx.attempt())`. Une
+file ne balaie que ses propres lignes (son `queue_name`, ou les lignes sans nom pour
+une file sans nom) : des files de noms différents sur une même table ne libèrent donc
+pas les tâches des autres. Les files sans nom partagent les lignes sans nom, donc des
+files sans nom dans plusieurs processus ont besoin du même `heartbeat_interval`.
+`reclaim_stuck_jobs` balaie les lignes de toutes les files.
 
 Une tâche en cours rafraîchit son verrou toutes les `heartbeat_interval` (10 s
 par défaut) : gardez donc le seuil bien au-dessus. Les heures de verrou viennent
@@ -732,8 +778,8 @@ ensuite.
 **Limites connues.** Le framework ne fait pas le fan-out pour vous : pas de
 superviseur de workers par tenant, pas de `Job::run(&ctx)` avec le tenant
 attaché, et pas de balayage `reclaim_stuck_jobs` conscient du tenant —
-vous itérez vous-même sur les tenants, comme ci-dessus (`.reclaim_stuck_after(..)`
-sur la file de chaque tenant balaie le pool de ce tenant). Les tenants
+vous itérez vous-même sur les tenants, comme ci-dessus (chaque file de tenant démarrée
+balaie son propre pool, toutes les 5 minutes par défaut). Les tenants
 provisionnés après le démarrage n'ont aucun worker jusqu'au redémarrage du
 processus. C'est une lacune connue.
 
@@ -809,6 +855,23 @@ Non cadré, tous les tenants se disputent un unique `lock:nightly_prune` : le
 premier gagne et les autres sont ignorés pendant toute la TTL, en silence — un
 acquire refusé est le résultat attendu, donc rien n'est journalisé. C'est une lacune connue.
 
+## Arrêt du scheduler
+
+`Handle::shutdown().await` arrête les boucles de tâches et attend les jobs en cours,
+jusqu'à `Scheduler::shutdown_grace` (10 s par défaut). Les jobs encore en cours après
+ce délai sont annulés. Il libère aussi leurs verrous `once_per_period` : attendez-le
+donc avant que `main` ne retourne. Un kill brutal (SIGKILL, OOM) ne libère rien : la
+fenêtre reste jusqu'à la fin de son TTL.
+
+```rust
+let handle = Scheduler::new()
+    .shutdown_grace(Duration::from_secs(30))
+    // .every(..) tasks
+    .start();
+// Sur SIGTERM :
+handle.shutdown().await;
+```
+
 ---
 
 ## Référence
@@ -827,6 +890,8 @@ acquire refusé est le résultat attendu, donc rien n'est journalisé. C'est une
 | `Retryable(String)` | remise en file avec backoff exponentiel, jusqu'à `MAX_ATTEMPTS` |
 | `Fatal(String)` | passe les nouvelles tentatives → dead-letter immédiatement |
 | `Queue(String)` | erreur de file interne (sérialisation/enregistrement) |
+| `TableMissing { table }` | une table de tâches manque ; lancez `ensure_table` |
+| `Store(ExecError)` | la lecture ou l'écriture propre de la file a échoué |
 
 **Méthodes de `JobQueue` :** `register::<T>()` · `dispatch(&payload)` · `start()` ·
 `register_with::<T, _, _>(handler)` · `shutdown()` · `pending_count()` (tâches en
@@ -834,7 +899,8 @@ attente de prise en charge). `Job::run_with` reçoit un `JobCtx` (`id`, `attempt
 `stopping`). Les deux files ont `on_dead_letter` et
 `shutdown_grace`. `DatabaseJobQueue` ajoute `ensure_table`,
 `with_workers`, `new`, `poll_interval`, `heartbeat_interval`,
-`queue_name`, `reclaim_stuck_after` et `reclaim_stuck_jobs`.
+`queue_name`, `reclaim_stuck_after`, `no_reclaim`,
+`reclaim_stuck_jobs` et `purge_failed_jobs`.
 `jobs::inmemory_from_settings(&settings.jobs)` construit une `InMemoryJobQueue`
 avec `[jobs] concurrency` workers (4 par défaut).
 

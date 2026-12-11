@@ -108,7 +108,7 @@ ausübt:
         ordering           = "-published_at",
         list_per_page      = 10,
         date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, body, status | Publishing: author_id, published_at, view_count",
+        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
         actions            = "publish, archive",
     ),
     audit(track = "title, body, status"),
@@ -192,8 +192,8 @@ Spalte hinzu, unter Verwendung der tri-dialektalen Datumsextraktion (PostgreSQL
 Abschnitte; ohne es erscheinen alle bearbeitbaren Felder in einem Block.
 
 Ein Erstellen-Formular, das eine Pflichtspalte weglässt (not null, ohne Default), lässt
-sich nicht speichern, wenn kein Hook den Wert setzt. Der Admin loggt beim Start eine
-Warnung, die solche Spalten nennt; er verweigert den Start nicht.
+sich nie speichern, daher panikt der Aufbau des Admins und nennt Modell und Spalte.
+Eine `read_only`-Tabelle ist ausgenommen.
 
 [![Das Post-Änderungsformular gegliedert in die Feldgruppen Content und Publishing, jedes Feld mit dem passenden Eingabe-Widget für seinen Typ](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 

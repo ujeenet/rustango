@@ -88,6 +88,11 @@ Es gibt zwei Formen, und du wirst beide verwenden:
        .security_headers(SecurityHeadersLayer::strict());
    ```
 
+   `Cli` und `server::Builder` mounten `RequestIdLayer` für dich, also lässt du dort
+   `.request_id(...)` weg (setze ihn mit `Cli::request_id`); ein einfacher
+   `Router` muss ihn selbst hinzufügen. Ein zweiter Layer ist harmlos: Die äußerste ID
+   ist die, die Handler, Logs und der `X-Request-Id`-Header alle tragen.
+
 2. **Eine Funktion über `axum::middleware::from_fn`** — der schnellste Weg, eine
    einmalige zu schreiben. Du erhältst den `Request` und ein `Next`; du rufst
    `next.run(req)` auf, um fortzufahren, und du kannst auf beiden Seiten dieses

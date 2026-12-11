@@ -38,6 +38,7 @@ failures.
 - [The persistent queue (production)](#the-persistent-queue-production)
 - [Jobs under multi-tenancy](#jobs-under-multi-tenancy)
 - [Scheduled sweeps under multi-tenancy](#scheduled-sweeps-under-multi-tenancy)
+- [Scheduler shutdown](#scheduler-shutdown)
 - [Reference](#reference)
 - [See also](#see-also)
 
@@ -449,9 +450,8 @@ Deploy it as its own container/service and scale to **N replicas** — they all
 pull from the shared table safely. The web process only dispatches: it must
 still `register` every job type it dispatches (no `start()` needed), or build
 its queue with `.allow_unregistered_dispatch()`; an unregistered dispatch is
-refused. Pair the worker with a
-periodic [`reclaim_stuck_jobs`](#the-persistent-queue-production) sweep to
-recover jobs from a crashed worker.
+refused. A started queue frees a crashed worker's rows itself (see
+[Recovering crashed workers](#the-persistent-queue-production)).
 
 Two different queues on one table (say, a mailer and a report runner with their
 own handlers) pick each other's jobs. Give each its own name with
@@ -818,6 +818,25 @@ the expected outcome, so nothing is logged. This is a known gap.
 
 ---
 
+## Scheduler shutdown
+
+`Handle::shutdown().await` stops the task loops and waits for running jobs, up
+to `Scheduler::shutdown_grace` (default 10 s). Jobs still running after that are
+cancelled. It also releases their `once_per_period` locks, so await it before
+`main` returns. A hard kill (SIGKILL, OOM) frees nothing: the window stays until
+its TTL ends.
+
+```rust
+let handle = Scheduler::new()
+    .shutdown_grace(Duration::from_secs(30))
+    // .every(..) tasks
+    .start();
+// on SIGTERM:
+handle.shutdown().await;
+```
+
+---
+
 ## Reference
 
 **Backends**
@@ -834,6 +853,8 @@ the expected outcome, so nothing is logged. This is a known gap.
 | `Retryable(String)` | re-queue with exponential backoff, up to `MAX_ATTEMPTS` |
 | `Fatal(String)` | skip retries → dead-letter immediately |
 | `Queue(String)` | internal queue error (serialization/registration) |
+| `TableMissing { table }` | a job table is missing; run `ensure_table` |
+| `Store(ExecError)` | the queue's own read or write failed |
 
 **`JobQueue` methods:** `register::<T>()` · `dispatch(&payload)` ·
 `dispatch_at(&payload, when)` · `enqueue(&payload, Dispatch)` · `cancel(&id)` · `start()` ·
@@ -842,7 +863,8 @@ waiting to be picked up). `Job::run_with` gets a `JobCtx` (`id`, `attempt`,
 `stopping`). Both queues have `on_dead_letter` and
 `shutdown_grace`. The `DatabaseJobQueue` adds `ensure_table`,
 `with_workers`, `new`, `poll_interval`, `heartbeat_interval`,
-`queue_name`, `reclaim_stuck_after` and `reclaim_stuck_jobs`.
+`queue_name`, `reclaim_stuck_after`, `no_reclaim`, `reclaim_stuck_jobs` and
+`purge_failed_jobs`.
 `jobs::inmemory_from_settings(&settings.jobs)` builds an `InMemoryJobQueue` with
 `[jobs] concurrency` workers (default 4).
 
