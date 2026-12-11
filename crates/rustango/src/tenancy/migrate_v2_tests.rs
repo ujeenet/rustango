@@ -5202,9 +5202,9 @@ async fn a_placed_table_goes_to_the_tenants_sibling<DB: TenantDb>(
     let rule = test_rule::warehouse(NoTenant::Error).await;
     let hex = format!("{:012x}", u64::from(std::process::id()) * 1000 + 700);
     let (own, dw, wh) = (
-        format!("deep_{hex}_web"),
-        format!("deep_{hex}_dw"),
-        format!("deep_{hex}_wh"),
+        format!("app_{hex}_web"),
+        format!("app_{hex}_dw"),
+        format!("app_{hex}_wh"),
     );
     let a = Pool::connect(admin).await.unwrap();
     let d = a.dialect();
@@ -5293,7 +5293,7 @@ async fn a_placed_table_goes_to_the_tenants_sibling<DB: TenantDb>(
     drop(rule);
     let _rule = test_rule::install(
         SchemaAliasRule::new(
-            r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+            r"^(?P<prefix>app_[0-9a-f]{12})_web$",
             NoTenant::Error,
             [("warehouse", "{prefix}_wh")],
         )
@@ -5375,13 +5375,13 @@ async fn a_tenant_login_gets_rows_in_its_sibling<DB: TenantDb>(
     let mut r = Scratch::create(admin, "alg").await;
     let hex = format!("{:012x}", u64::from(std::process::id()) * 1000 + 710);
     let (own, dw, shared) = (
-        format!("deep_{hex}_web"),
-        format!("deep_{hex}_dw"),
+        format!("app_{hex}_web"),
+        format!("app_{hex}_dw"),
         format!("al_shared_{hex}"),
     );
     let _rule = test_rule::install(
         SchemaAliasRule::new(
-            r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+            r"^(?P<prefix>app_[0-9a-f]{12})_web$",
             NoTenant::Error,
             [("warehouse", "{prefix}_dw"), ("lookup", shared.as_str())],
         )

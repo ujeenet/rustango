@@ -1,5 +1,5 @@
 //! Engine v2 on tables the rule places in a sibling, live on PG and MySQL:
-//! a tenant database `deep_<hex>_web` with its sibling `deep_<hex>_dw`
+//! a tenant database `app_<hex>_web` with its sibling `app_<hex>_dw`
 //! (Postgres: a schema inside it). Apply, resume, roll back, move with FKs
 //! both ways, and the name-clash refusal.
 
@@ -39,7 +39,7 @@ impl Tenant {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let hex = format!("{:012x}", u64::from(std::process::id()) * 1000 + 600 + n);
-        let (own, dw) = (format!("deep_{hex}_web"), format!("deep_{hex}_dw"));
+        let (own, dw) = (format!("app_{hex}_web"), format!("app_{hex}_dw"));
         drop_dbs(&admin, &[&own, &dw]).await;
         let a = Pool::connect(&admin).await.unwrap();
         let sql = format!("CREATE DATABASE {}", a.dialect().quote_ident(&own));

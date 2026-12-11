@@ -390,7 +390,7 @@ neuen Host.
   Geschwister aller anderen Tenants. Auf einem gespeicherten Server beansprucht
   und legt `create-tenant` die Geschwister mit dem Admin-Login an und vergibt
   dem neuen Login diese Rechte auf jeden genauen Namen (`_` maskiert, sodass
-  `deep_a_dw` nie `deepxa_dw` abdeckt); ein bereits vorhandenes Geschwister
+  `app_a_dw` nie `appxa_dw` abdeckt); ein bereits vorhandenes Geschwister
   wird abgelehnt. Jedes Anlegen lehnt einen Tenant ab, dessen eigener oder
   Geschwister-Name von einem anderen Tenant beansprucht ist, bevor etwas
   angelegt wird. Ein Slug mit Bindestrich, den die Regel trifft, wird

@@ -542,13 +542,13 @@ base.
 
 #### Noms par tenant avec `[tenancy.schema_aliases]`
 
-Quand chaque tenant a ses propres sœurs (`deep_<hex>_web` à côté de
-`deep_<hex>_dw`), faites de `schema` un nom logique et donnez la règle qui
+Quand chaque tenant a ses propres sœurs (`app_<hex>_web` à côté de
+`app_<hex>_dw`), faites de `schema` un nom logique et donnez la règle qui
 transforme le nom de base d'un tenant en nom physique :
 
 ```toml
 [tenancy.schema_aliases]
-pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
 no_tenant = "error"            # ou "logical"
 [tenancy.schema_aliases.map]
 data_warehouse = "{prefix}_dw"
@@ -562,7 +562,7 @@ pub struct Fact { /* … */ }
 
 La règle est comparée à la base dans laquelle se trouve la connexion de la
 requête (mode schéma Postgres : le schéma du tenant). Le tenant
-`deep_0123456789ab_web` lit `deep_0123456789ab_dw`.`facts` ; un autre tenant
+`app_0123456789ab_web` lit `app_0123456789ab_dw`.`facts` ; un autre tenant
 lit la sienne. Les querysets, `select_related`, les filtres de relation, les
 insertions, mises à jour, suppressions, écritures en masse, les ViewSets,
 l'admin et les permissions le résolvent tous, tout comme les transactions et
@@ -574,7 +574,7 @@ sont résolus une fois par nom de base et mis en cache.
   propre d'un outil) reçoit une erreur sur toute requête aliasée avec
   `"error"`, le nom logique avec `"logical"`. Le démarrage refuse un registry
   dont le nom de base correspond au pattern.
-- Le pattern porte sur le nom entier : `deep_0123456789ab_web_old` ne
+- Le pattern porte sur le nom entier : `app_0123456789ab_web_old` ne
   correspond pas au pattern ci-dessus, avec ou sans `^` et `$`.
 - Un modèle de nom avec captures doit utiliser chaque capture nommée du
   pattern, pour que deux tenants n'obtiennent jamais un même nom. Un modèle

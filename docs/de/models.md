@@ -549,13 +549,13 @@ Datenbanknamen hat.
 
 #### Namen pro Tenant: `[tenancy.schema_aliases]`
 
-Hat jeder Tenant seine eigenen Geschwister (`deep_<hex>_dw` neben
-`deep_<hex>_web`), mach `schema` zu einem logischen Namen und gib die Regel an,
+Hat jeder Tenant seine eigenen Geschwister (`app_<hex>_dw` neben
+`app_<hex>_web`), mach `schema` zu einem logischen Namen und gib die Regel an,
 die den Datenbanknamen eines Tenants in den physischen Namen übersetzt:
 
 ```toml
 [tenancy.schema_aliases]
-pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
 no_tenant = "error"            # oder "logical"
 [tenancy.schema_aliases.map]
 data_warehouse = "{prefix}_dw"
@@ -569,7 +569,7 @@ pub struct Fact { /* … */ }
 
 Die Regel wird gegen die Datenbank geprüft, in der die Verbindung der Abfrage
 ist (Postgres-Schema-Modus: das Schema des Tenants). Tenant
-`deep_0123456789ab_web` liest `deep_0123456789ab_dw`.`facts`; ein anderer
+`app_0123456789ab_web` liest `app_0123456789ab_dw`.`facts`; ein anderer
 Tenant liest seine eigene. Querysets, `select_related`, Relationsfilter,
 Inserts, Updates, Deletes, Bulk-Writes, ViewSets, der Admin und Berechtigungen
 lösen den Namen auf, ebenso Transaktionen und Verbindungen aus einem
@@ -581,7 +581,7 @@ und gecacht.
   der eigene Pool eines Tools), bekommt bei jeder Alias-Abfrage mit `"error"`
   einen Fehler, mit `"logical"` den logischen Namen. Der Start verweigert eine
   Registry, deren Datenbankname auf das Pattern passt.
-- Das Pattern passt auf den ganzen Namen: `deep_0123456789ab_web_old` passt
+- Das Pattern passt auf den ganzen Namen: `app_0123456789ab_web_old` passt
   nicht auf das Pattern oben, mit oder ohne `^` und `$`.
 - Eine Vorlage mit Captures muss jede benannte Capture des Patterns nutzen,
   damit zwei Tenants nie einen Namen bekommen. Eine Vorlage ohne Capture ist

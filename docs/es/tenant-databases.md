@@ -382,8 +382,8 @@ apunta el servidor guardado al host nuevo con `edit-db-server`.
   exacto: un prefijo como `` `deep\_%` `` daría también a este login las
   hermanas de todos los demás tenants. En un servidor guardado, `create-tenant`
   reclama y crea las hermanas con el login admin y concede esos permisos al
-  login nuevo en cada nombre exacto (`_` escapado, de modo que `deep_a_dw` nunca
-  cubre `deepxa_dw`); una hermana que ya existe se rechaza. Cualquier alta
+  login nuevo en cada nombre exacto (`_` escapado, de modo que `app_a_dw` nunca
+  cubre `appxa_dw`); una hermana que ya existe se rechaza. Cualquier alta
   rechaza un tenant cuyo nombre propio o de hermana reclamó otro tenant, antes de
   crear nada. Un slug con guion que la regla reconoce se rechaza: un nombre de
   hermana solo lleva minúsculas, dígitos y `_`.

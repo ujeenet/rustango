@@ -426,14 +426,14 @@ mod tests {
 
     fn names(n: u8) -> SchemaNames {
         SchemaNames::mapped(
-            format!("deep_{n}_web"),
-            [("warehouse", format!("deep_{n}_dw"))],
+            format!("app_{n}_web"),
+            [("warehouse", format!("app_{n}_dw"))],
         )
         .unwrap()
     }
 
     fn placement(n: u8) -> Placement {
-        Placement::for_test(names(n), &format!("deep_{n}_web"))
+        Placement::for_test(names(n), &format!("app_{n}_web"))
     }
 
     #[cfg(any(feature = "mysql", feature = "postgres"))]
@@ -454,31 +454,31 @@ mod tests {
         let d = &crate::sql::MySql;
         for n in [1, 2] {
             let all = render(d, n, &changes()).join("\n");
-            let other = if n == 1 { "deep_2" } else { "deep_1" };
+            let other = if n == 1 { "app_2" } else { "app_1" };
             assert!(
-                all.contains(&format!("CREATE TABLE `deep_{n}_dw`.`facts`")),
+                all.contains(&format!("CREATE TABLE `app_{n}_dw`.`facts`")),
                 "{all}"
             );
             assert!(
-                all.contains(&format!("ON `deep_{n}_dw`.`facts`")),
+                all.contains(&format!("ON `app_{n}_dw`.`facts`")),
                 "index: {all}"
             );
             assert!(
-                all.contains(&format!("ALTER TABLE `deep_{n}_dw`.`facts` ADD")),
+                all.contains(&format!("ALTER TABLE `app_{n}_dw`.`facts` ADD")),
                 "{all}"
             );
             assert!(
-                all.contains(&format!("DROP TABLE `deep_{n}_dw`.`facts`")),
+                all.contains(&format!("DROP TABLE `app_{n}_dw`.`facts`")),
                 "{all}"
             );
             // A sibling's FK names its parent in the tenant's database.
             assert!(
-                all.contains(&format!("REFERENCES `deep_{n}_web`.`users`")),
+                all.contains(&format!("REFERENCES `app_{n}_web`.`users`")),
                 "{all}"
             );
             // A tenant table's FK names the sibling.
             assert!(
-                all.contains(&format!("REFERENCES `deep_{n}_dw`.`facts`")),
+                all.contains(&format!("REFERENCES `app_{n}_dw`.`facts`")),
                 "{all}"
             );
             assert!(!all.contains(other), "{all}");
@@ -493,15 +493,15 @@ mod tests {
         for n in [1, 2] {
             let all = render(d, n, &changes()).join("\n");
             assert!(
-                all.contains(&format!(r#"CREATE TABLE "deep_{n}_dw"."facts""#)),
+                all.contains(&format!(r#"CREATE TABLE "app_{n}_dw"."facts""#)),
                 "{all}"
             );
             assert!(
-                all.contains(&format!(r#"REFERENCES "deep_{n}_dw"."facts""#)),
+                all.contains(&format!(r#"REFERENCES "app_{n}_dw"."facts""#)),
                 "{all}"
             );
             assert!(
-                all.contains(&format!(r#"DROP TABLE "deep_{n}_dw"."facts""#)),
+                all.contains(&format!(r#"DROP TABLE "app_{n}_dw"."facts""#)),
                 "{all}"
             );
             assert!(!all.contains("warehouse"), "{all}");
@@ -534,7 +534,7 @@ mod tests {
             )
             .unwrap();
             let all = b.immediate.join("\n");
-            assert!(!all.contains("deep_"), "{all}");
+            assert!(!all.contains("app_"), "{all}");
         }
     }
 
@@ -548,7 +548,7 @@ mod tests {
         let d = &crate::sql::MySql;
         let p = placement(1);
         let placed = Placed::new(Place::Run(&p), &[&snap()], d).unwrap();
-        assert_eq!(placed.unwrap().siblings(), ["deep_1_dw"]);
+        assert_eq!(placed.unwrap().siblings(), ["app_1_dw"]);
     }
 
     /// An offline MySQL preview names `<own>` only as an FK target, so the
@@ -598,7 +598,7 @@ mod tests {
             assert!(e.contains("`facts` (schema `warehouse`)"), "{e}");
             assert!(e.contains("managed = false"), "{e}");
         };
-        let tenant = Placement::for_test(SchemaNames::refused(Refusal::NeedsRule), "deep_1_web");
+        let tenant = Placement::for_test(SchemaNames::refused(Refusal::NeedsRule), "app_1_web");
         refused(&tenant);
         let logical = Placement::for_test(SchemaNames::logical(), "plain");
         {
@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(logical.header(), "-- places: logical");
         let p = placement(1);
         let run = Placed::new(Place::Run(&p), &[&snap()], d).unwrap().unwrap();
-        assert_eq!(run.header(), "-- places: warehouse = deep_1_dw");
+        assert_eq!(run.header(), "-- places: warehouse = app_1_dw");
     }
 
     #[cfg(feature = "postgres")]

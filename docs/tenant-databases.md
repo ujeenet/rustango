@@ -370,7 +370,7 @@ point the saved server at the new host with `edit-db-server`.
   `GRANT` for each sibling it may not use (a right held only through a role
   is not read). On a saved server, `create-tenant` claims and creates the
   siblings with the admin login and grants the new login those rights on
-  each exact name (`_` escaped, so `deep_a_dw` never covers `deepxa_dw`),
+  each exact name (`_` escaped, so `app_a_dw` never covers `appxa_dw`),
   for the login's own account only. A sibling that exists already is
   refused. Any create refuses a tenant whose own or sibling name another
   tenant claimed, before anything is made.

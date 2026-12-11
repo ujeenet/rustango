@@ -252,7 +252,7 @@ serves every tenant. Changing a model's `schema` writes a [`move_table`](migrati
 - **Each tenant's run** claims the tenant's names in `rustango_tenant_siblings`, creates its siblings, grants them
   and then runs; the first fleet run claims every tenant's names before any tenant runs. See
   [multi-tenancy](tenancy.md#per-tenant-sibling-databases).
-- **Plans.** `apply --plan` and `down --plan` print `-- places: data_warehouse = deep_0123456789ab_dw` per database,
+- **Plans.** `apply --plan` and `down --plan` print `-- places: data_warehouse = app_0123456789ab_dw` per database,
   then the SQL with the physical names. Resume probes look where each unit wrote, even if the rule changed since.
 - **A changed rule is refused** before any write: the run's names must equal the claimed ones. Changing the rule for
   existing tenants is not supported: the operator must not do it, and no verb accepts new names. The tenant's

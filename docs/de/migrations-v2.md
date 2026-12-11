@@ -260,7 +260,7 @@ schreibt das eine [`move_table`](migrations-v2-operations.md#move_table).
   bevor ein Tenant läuft. Siehe
   [Multi-Tenancy](tenancy.md#geschwister-datenbanken-pro-tenant).
 - **Pläne.** `apply --plan` und `down --plan` geben pro Datenbank
-  `-- places: data_warehouse = deep_0123456789ab_dw` aus, dann das SQL mit den
+  `-- places: data_warehouse = app_0123456789ab_dw` aus, dann das SQL mit den
   physischen Namen. Resume-Proben schauen dorthin, wo jede Einheit geschrieben
   hat, auch wenn sich die Regel inzwischen geändert hat.
 - **Eine geänderte Regel wird abgelehnt**, vor jedem Schreiben: Die Namen des

@@ -228,7 +228,7 @@ Tenant dient; der Runner löst ihn für die Datenbank auf, die er migriert.
 - **Pläne zeigen beide Namen.** `migrate --dry-run` und `downgrade --plan`
   (unter Tenancy auch `downgrade --tenant <slug> --plan`) beginnen eine
   Migration mit platzierten Tabellen mit
-  `-- places: data_warehouse = deep_0123456789ab_dw`; `sqlmigrate`, das keine
+  `-- places: data_warehouse = app_0123456789ab_dw`; `sqlmigrate`, das keine
   Datenbank hat, zeigt `-- places: logical`.
 - **Halb gelaufene Migrationen** werden nicht fortgesetzt. MySQL committet
   jede DDL-Anweisung einzeln, also kann eine Migration über zwei Datenbanken
@@ -249,7 +249,7 @@ Tenant dient; der Runner löst ihn für die Datenbank auf, die er migriert.
 - **Idempotent**: `create-tenant --resume` und `migrate` über Tenants
   können jederzeit erneut laufen. Ein scheiternder Tenant stoppt die
   anderen nie; der Bericht nennt den Tenant und seine Datenbanken:
-  `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
+  `✗ acme [app_0123456789ab_web, app_0123456789ab_dw]: …`.
 - Geteilte Geschwister (ein Map-Eintrag ohne Capture) enthalten nur
   nicht verwaltete Modelle: keine Migration legt sie an.
 

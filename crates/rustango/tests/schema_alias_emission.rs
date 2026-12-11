@@ -37,8 +37,8 @@ pub struct Note {
 
 fn tenant(n: u8) -> SchemaNames {
     SchemaNames::mapped(
-        format!("deep_00000000000{n}_web"),
-        [("warehouse", format!("deep_00000000000{n}_dw"))],
+        format!("app_00000000000{n}_web"),
+        [("warehouse", format!("app_00000000000{n}_dw"))],
     )
     .unwrap()
 }
@@ -64,11 +64,11 @@ fn per_tenant(f: impl Fn(&'static dyn Dialect) -> String) {
         let one = compile_with_names(tenant(1), || f(d));
         let two = compile_with_names(tenant(2), || f(d));
         assert!(
-            one.contains(&q("deep_000000000001_dw", "sae_facts")),
+            one.contains(&q("app_000000000001_dw", "sae_facts")),
             "{one}"
         );
         assert!(
-            two.contains(&q("deep_000000000002_dw", "sae_facts")),
+            two.contains(&q("app_000000000002_dw", "sae_facts")),
             "{two}"
         );
         assert!(!one.contains("000000000002"), "{one}");
@@ -166,7 +166,7 @@ fn delete_names_each_tenants_sibling() {
 
 #[test]
 fn a_logical_name_the_names_lack_is_an_error_not_a_guess() {
-    let names = SchemaNames::mapped("deep_000000000001_web", [("other", "x_other")]).unwrap();
+    let names = SchemaNames::mapped("app_000000000001_web", [("other", "x_other")]).unwrap();
     for (d, _) in dialects() {
         let q = Fact::objects().compile().unwrap();
         let err = compile_with_names(names.clone(), || d.compile_select(&q)).unwrap_err();
@@ -197,7 +197,7 @@ fn the_raw_helper_reads_the_same_names() {
     let names = tenant(1);
     assert_eq!(
         rustango::sql::tenant_schema("warehouse", &names).unwrap(),
-        "deep_000000000001_dw"
+        "app_000000000001_dw"
     );
     assert!(rustango::sql::tenant_schema("nope", &names).is_err());
 }
@@ -208,7 +208,7 @@ mod rules {
 
     fn rule(map: &[(&str, &str)]) -> Result<SchemaAliasRule, String> {
         SchemaAliasRule::new(
-            r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+            r"^(?P<prefix>app_[0-9a-f]{12})_web$",
             NoTenant::Error,
             map.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
         )

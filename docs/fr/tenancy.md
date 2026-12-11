@@ -344,14 +344,14 @@ Un modèle avec `#[rustango(schema = "data_warehouse")]` peut vivre dans une bas
 
 ```toml
 [tenancy.schema_aliases]
-pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
 no_tenant = "error"                       # ou "logical"
 [tenancy.schema_aliases.map]
 data_warehouse = "{prefix}_dw"           # par tenant : utilise chaque capture
 reference = "shared_reference"           # partagé : aucune capture
 ```
 
-La base de tenant `deep_0123456789ab_web` lit `deep_0123456789ab_dw`. Les clés
+La base de tenant `app_0123456789ab_web` lit `app_0123456789ab_dw`. Les clés
 sont dans [modèles](models.md#noms-par-tenant-avec-tenancyschema_aliases). Toute
 requête passant par un pool, une transaction ou une connexion de tenant utilise
 les noms de ce tenant ; de même `with_tenant`, `for_each_tenant`, les jobs et le

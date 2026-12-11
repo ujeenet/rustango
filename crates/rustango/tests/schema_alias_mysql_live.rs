@@ -81,14 +81,14 @@ pub struct Kind {
     pub name: String,
 }
 
-const T1: &str = "deep_aaaaaaaaaaaa_web";
-const T2: &str = "deep_bbbbbbbbbbbb_web";
-const D1: &str = "deep_aaaaaaaaaaaa_dw";
-const D2: &str = "deep_bbbbbbbbbbbb_dw";
+const T1: &str = "app_aaaaaaaaaaaa_web";
+const T2: &str = "app_bbbbbbbbbbbb_web";
+const D1: &str = "app_aaaaaaaaaaaa_dw";
+const D2: &str = "app_bbbbbbbbbbbb_dw";
 
 fn install(template: &str) {
     let rule = rustango::tenancy::SchemaAliasRule::new(
-        r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+        r"^(?P<prefix>app_[0-9a-f]{12})_web$",
         rustango::tenancy::NoTenant::Error,
         [("warehouse", template)],
     )
@@ -126,7 +126,7 @@ fn env() -> Option<(String, String, String)> {
 const TENANT_LOGIN: &str = "sal_tenant";
 const TENANT_PASSWORD: &str = "sal_tenant_pw";
 
-/// The tenant login: every `deep_*` database, nothing else.
+/// The tenant login: every `app_*` database, nothing else.
 async fn tenant_login(env: &Env) {
     for sql in [
         format!("DROP USER IF EXISTS '{TENANT_LOGIN}'@'%'"),
@@ -208,7 +208,7 @@ async fn reset(env: &Env) {
         .await
         .unwrap();
     for db in env.databases().await {
-        if db.starts_with("deep_") {
+        if db.starts_with("app_") {
             rustango::testkit::sql::query(format!("DROP DATABASE `{db}`"))
                 .execute(&mut *conn)
                 .await
@@ -783,13 +783,13 @@ async fn flow() {
         "{registry_tables:?}"
     );
 
-    // Nothing was made outside `deep_*` and the registry. Other suites make
+    // Nothing was made outside `app_*` and the registry. Other suites make
     // databases meanwhile: only names this suite could make count.
     let ours = |d: &str| d.contains("warehouse") || d.contains("deep") || d.starts_with("alias");
     for d in env.databases().await {
         if ours(&d) && !before.contains(&d) {
             assert!(
-                d.starts_with("deep_") || d == "alias_registry",
+                d.starts_with("app_") || d == "alias_registry",
                 "unexpected database {d}"
             );
         }

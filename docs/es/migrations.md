@@ -234,7 +234,7 @@ cada tenant; el runner lo resuelve para la base de datos que migra.
 - **Los planes muestran ambos nombres.** `migrate --dry-run` y
   `downgrade --plan` (también `downgrade --tenant <slug> --plan` bajo
   tenancy) empiezan una migración con tablas ubicadas con
-  `-- places: data_warehouse = deep_0123456789ab_dw`; `sqlmigrate`, que no
+  `-- places: data_warehouse = app_0123456789ab_dw`; `sqlmigrate`, que no
   tiene base de datos, muestra `-- places: logical`.
 - **Las migraciones a medio ejecutar no se reanudan.** MySQL confirma cada
   sentencia DDL por separado, así que una migración sobre dos bases puede
@@ -254,7 +254,7 @@ cada tenant; el runner lo resuelve para la base de datos que migra.
 - **Idempotente**: `create-tenant --resume` y `migrate` sobre tenants
   pueden volver a ejecutarse en cualquier momento. Un tenant que falla nunca
   detiene a los demás; el informe nombra el tenant y sus bases:
-  `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
+  `✗ acme [app_0123456789ab_web, app_0123456789ab_dw]: …`.
 - Las hermanas compartidas (una entrada del map sin captura) solo contienen
   modelos no gestionados: ninguna migración las crea.
 

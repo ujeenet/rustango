@@ -452,7 +452,7 @@ enum Entry {
 /// use rustango::tenancy::{NoTenant, SchemaAliasRule};
 ///
 /// let rule = SchemaAliasRule::new(
-///     r"(?P<prefix>deep_[0-9a-f]{12})_web",
+///     r"(?P<prefix>app_[0-9a-f]{12})_web",
 ///     NoTenant::Error,
 ///     [("data_warehouse", "{prefix}_dw")],
 /// )
@@ -1775,7 +1775,7 @@ mod tests {
 
     fn rule(on: NoTenant) -> SchemaAliasRule {
         SchemaAliasRule::new(
-            r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+            r"^(?P<prefix>app_[0-9a-f]{12})_web$",
             on,
             [
                 ("data_warehouse", "{prefix}_dw"),
@@ -1787,24 +1787,24 @@ mod tests {
 
     #[test]
     fn a_match_renders_each_template() {
-        let n = rule(NoTenant::Error).resolve("deep_0123456789ab_web");
+        let n = rule(NoTenant::Error).resolve("app_0123456789ab_web");
         assert_eq!(
             n.physical("data_warehouse").unwrap(),
-            "deep_0123456789ab_dw"
+            "app_0123456789ab_dw"
         );
-        assert_eq!(n.physical("entity_config").unwrap(), "deep_0123456789ab_ec");
-        assert_eq!(n.tenant(), Some("deep_0123456789ab_web"));
+        assert_eq!(n.physical("entity_config").unwrap(), "app_0123456789ab_ec");
+        assert_eq!(n.tenant(), Some("app_0123456789ab_web"));
         assert_eq!(
             n.siblings(),
-            vec!["deep_0123456789ab_dw", "deep_0123456789ab_ec"]
+            vec!["app_0123456789ab_dw", "app_0123456789ab_ec"]
         );
     }
 
     #[test]
     fn two_tenants_get_two_names() {
         let r = rule(NoTenant::Error);
-        let a = r.resolve("deep_aaaaaaaaaaaa_web");
-        let b = r.resolve("deep_bbbbbbbbbbbb_web");
+        let a = r.resolve("app_aaaaaaaaaaaa_web");
+        let b = r.resolve("app_bbbbbbbbbbbb_web");
         assert_ne!(
             a.physical("data_warehouse").unwrap(),
             b.physical("data_warehouse").unwrap()
@@ -1831,7 +1831,7 @@ mod tests {
 
     #[test]
     fn a_name_missing_from_the_map_is_an_error_even_on_a_match() {
-        let n = rule(NoTenant::Logical).resolve("deep_0123456789ab_web");
+        let n = rule(NoTenant::Logical).resolve("app_0123456789ab_web");
         let err = n.physical("datamarts").unwrap_err().to_string();
         assert!(err.contains("no entry"), "{err}");
     }
@@ -1947,7 +1947,7 @@ mod tests {
 
     fn warehouse(no_tenant: NoTenant) -> SchemaAliasRule {
         SchemaAliasRule::new(
-            r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+            r"^(?P<prefix>app_[0-9a-f]{12})_web$",
             no_tenant,
             [("warehouse", "{prefix}_dw")],
         )
@@ -1957,10 +1957,10 @@ mod tests {
     #[test]
     fn two_tenants_render_their_own_names() {
         let r = warehouse(NoTenant::Error);
-        let a = r.resolve("deep_aaaaaaaaaaaa_web");
-        let b = r.resolve("deep_bbbbbbbbbbbb_web");
-        assert_eq!(a.physical("warehouse").unwrap(), "deep_aaaaaaaaaaaa_dw");
-        assert_eq!(b.physical("warehouse").unwrap(), "deep_bbbbbbbbbbbb_dw");
+        let a = r.resolve("app_aaaaaaaaaaaa_web");
+        let b = r.resolve("app_bbbbbbbbbbbb_web");
+        assert_eq!(a.physical("warehouse").unwrap(), "app_aaaaaaaaaaaa_dw");
+        assert_eq!(b.physical("warehouse").unwrap(), "app_bbbbbbbbbbbb_dw");
     }
 
     #[test]
@@ -1977,28 +1977,28 @@ mod tests {
     #[test]
     fn the_pattern_matches_the_whole_name_only() {
         let r = SchemaAliasRule::new(
-            r"(?P<prefix>deep_[0-9a-f]{12})_web",
+            r"(?P<prefix>app_[0-9a-f]{12})_web",
             NoTenant::Error,
             [("warehouse", "{prefix}_dw")],
         )
         .unwrap();
         assert_eq!(
-            r.resolve("deep_0123456789ab_web")
+            r.resolve("app_0123456789ab_web")
                 .physical("warehouse")
                 .unwrap(),
-            "deep_0123456789ab_dw"
+            "app_0123456789ab_dw"
         );
         for partial in [
-            "xdeep_0123456789ab_web",
-            "deep_0123456789ab_web_old",
-            "deep_0123456789ab_web\n",
+            "xapp_0123456789ab_web",
+            "app_0123456789ab_web_old",
+            "app_0123456789ab_web\n",
         ] {
             assert!(!r.matches(partial), "{partial:?}");
             assert!(
                 matches!(
                     r.resolve(partial).physical("warehouse"),
                     Err(SchemaAliasError::NoMatch { pattern, .. })
-                        if pattern == r"(?P<prefix>deep_[0-9a-f]{12})_web"
+                        if pattern == r"(?P<prefix>app_[0-9a-f]{12})_web"
                 ),
                 "{partial:?}"
             );
@@ -2158,11 +2158,11 @@ pub(crate) mod test_rule {
         }
     }
 
-    /// `^(?P<prefix>deep_[0-9a-f]{12})_web$`, `warehouse = "{prefix}_dw"`.
+    /// `^(?P<prefix>app_[0-9a-f]{12})_web$`, `warehouse = "{prefix}_dw"`.
     pub(crate) async fn warehouse(no_tenant: super::NoTenant) -> Installed {
         install(
             super::SchemaAliasRule::new(
-                r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+                r"^(?P<prefix>app_[0-9a-f]{12})_web$",
                 no_tenant,
                 [("warehouse", "{prefix}_dw")],
             )
@@ -2188,9 +2188,9 @@ mod connection_names {
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     use crate::sql::{PoolRole, TenantPlace};
 
-    const A: &str = "deep_aaaaaaaaaaaa_web";
+    const A: &str = "app_aaaaaaaaaaaa_web";
     #[cfg(any(feature = "postgres", feature = "mysql"))]
-    const B: &str = "deep_bbbbbbbbbbbb_web";
+    const B: &str = "app_bbbbbbbbbbbb_web";
 
     fn dw(n: &SchemaNames) -> Result<&str, SchemaAliasError> {
         n.physical("warehouse")
@@ -2224,8 +2224,8 @@ mod connection_names {
             p.tag(PoolRole::Tenant(TenantPlace::Schema(schema.to_owned())));
             p
         };
-        assert_eq!(dw(&for_pool(&pg(A))).unwrap(), "deep_aaaaaaaaaaaa_dw");
-        assert_eq!(dw(&for_pool(&pg(B))).unwrap(), "deep_bbbbbbbbbbbb_dw");
+        assert_eq!(dw(&for_pool(&pg(A))).unwrap(), "app_aaaaaaaaaaaa_dw");
+        assert_eq!(dw(&for_pool(&pg(B))).unwrap(), "app_bbbbbbbbbbbb_dw");
     }
 
     #[cfg(feature = "mysql")]
@@ -2234,7 +2234,7 @@ mod connection_names {
         let _r = warehouse(NoTenant::Logical).await;
         assert_eq!(
             dw(&for_pool(&mysql(A, tenant(A)))).unwrap(),
-            "deep_aaaaaaaaaaaa_dw"
+            "app_aaaaaaaaaaaa_dw"
         );
         // The registry, or a pool opened by hand: `no_tenant`.
         assert_eq!(
@@ -2302,7 +2302,7 @@ mod connection_names {
             ),
             "an off-pattern schema on a bare connection read the shared one"
         );
-        assert_eq!(dw(&names_for_place(A)).unwrap(), "deep_aaaaaaaaaaaa_dw");
+        assert_eq!(dw(&names_for_place(A)).unwrap(), "app_aaaaaaaaaaaa_dw");
     }
 
     /// Every boot path, the manage verbs and migrate-all included, refuses
@@ -2346,9 +2346,9 @@ mod connection_names {
             ),
             "a bare connection outside any scope took the no_tenant names"
         );
-        let names = SchemaNames::mapped(A, [("warehouse", "deep_aaaaaaaaaaaa_dw")]).unwrap();
+        let names = SchemaNames::mapped(A, [("warehouse", "app_aaaaaaaaaaaa_dw")]).unwrap();
         let inside = with_schema_names(names, async { current_names() }).await;
-        assert_eq!(dw(&inside).unwrap(), "deep_aaaaaaaaaaaa_dw");
+        assert_eq!(dw(&inside).unwrap(), "app_aaaaaaaaaaaa_dw");
     }
 
     #[cfg(feature = "mysql")]
@@ -2366,11 +2366,11 @@ mod connection_names {
             (for_pool(&mysql(B, tenant(B))), current_names())
         })
         .await;
-        assert_eq!(dw(&other).unwrap(), "deep_bbbbbbbbbbbb_dw");
-        assert_eq!(dw(&names).unwrap(), "deep_aaaaaaaaaaaa_dw");
+        assert_eq!(dw(&other).unwrap(), "app_bbbbbbbbbbbb_dw");
+        assert_eq!(dw(&names).unwrap(), "app_aaaaaaaaaaaa_dw");
         // A schema tenant's seed is its schema, with no pool behind it.
         let schema = request_scope(Seed::Schema(B.to_owned()), async { current_names() }).await;
-        assert_eq!(dw(&schema).unwrap(), "deep_bbbbbbbbbbbb_dw");
+        assert_eq!(dw(&schema).unwrap(), "app_bbbbbbbbbbbb_dw");
         // The same seed again keeps it; another tenant's refuses both.
         let (same, second) = request_scope(Seed::Tenant(Arc::clone(&a)), async {
             let same = request_scope(Seed::Tenant(Arc::clone(&a)), async { current_names() }).await;
@@ -2378,7 +2378,7 @@ mod connection_names {
             (same, second)
         })
         .await;
-        assert_eq!(dw(&same).unwrap(), "deep_aaaaaaaaaaaa_dw");
+        assert_eq!(dw(&same).unwrap(), "app_aaaaaaaaaaaa_dw");
         assert!(dw(&second).is_err(), "the second tenant's seed was taken");
         // A tenant whose pool was not looked up yet is refused, not guessed.
         let pending = request_scope(Seed::Tenant(Arc::default()), async { current_names() }).await;
@@ -2402,7 +2402,7 @@ mod connection_names {
         let names = tokio::spawn(captured.scope(async { current_names() }))
             .await
             .unwrap();
-        assert_eq!(dw(&names).unwrap(), "deep_aaaaaaaaaaaa_dw");
+        assert_eq!(dw(&names).unwrap(), "app_aaaaaaaaaaaa_dw");
     }
 
     /// The default `"$user", public` on a login with no schema of its own
@@ -2487,10 +2487,10 @@ mod strict_names {
     #[cfg(feature = "mysql")]
     #[tokio::test]
     async fn a_name_outside_the_map_and_the_tenant_is_refused() {
-        const A: &str = "deep_aaaaaaaaaaaa_web";
+        const A: &str = "app_aaaaaaaaaaaa_web";
         let _r = test_rule::install(
             SchemaAliasRule::new(
-                r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+                r"^(?P<prefix>app_[0-9a-f]{12})_web$",
                 NoTenant::Logical,
                 [("warehouse", "{prefix}_dw"), ("lookup", "shared_lookup")],
             )
@@ -2500,7 +2500,7 @@ mod strict_names {
         let pool = mysql(A, tenant(A));
         assert_eq!(
             tenant_schema_strict("warehouse", &pool).unwrap(),
-            "deep_aaaaaaaaaaaa_dw"
+            "app_aaaaaaaaaaaa_dw"
         );
         assert_eq!(
             tenant_schema_strict("lookup", &pool).unwrap(),
@@ -2508,12 +2508,12 @@ mod strict_names {
         );
         assert_eq!(tenant_schema_strict(A, &pool).unwrap(), A);
         assert_eq!(
-            tenant_schema_strict("deep_aaaaaaaaaaaa_dw", &pool).unwrap(),
-            "deep_aaaaaaaaaaaa_dw"
+            tenant_schema_strict("app_aaaaaaaaaaaa_dw", &pool).unwrap(),
+            "app_aaaaaaaaaaaa_dw"
         );
         for other in [
-            "deep_bbbbbbbbbbbb_web",
-            "deep_bbbbbbbbbbbb_dw",
+            "app_bbbbbbbbbbbb_web",
+            "app_bbbbbbbbbbbb_dw",
             "shared_lookup",
             "mysql",
         ] {
@@ -2524,7 +2524,7 @@ mod strict_names {
         }
         assert_eq!(
             tenant_databases(&pool).unwrap(),
-            [A, "deep_aaaaaaaaaaaa_dw"]
+            [A, "app_aaaaaaaaaaaa_dw"]
         );
         assert_eq!(pool.own_name().as_deref(), Some(A));
         // The registry names no tenant, whatever `no_tenant` says.

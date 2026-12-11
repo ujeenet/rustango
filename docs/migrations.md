@@ -225,7 +225,7 @@ tenant; the runner resolves it for the database it migrates.
   emptied sibling stays until the tenant is purged.
 - **Plans show both names.** `migrate --dry-run` and `downgrade --plan`
   (also `downgrade --tenant <slug> --plan` under tenancy) start a migration
-  with placed tables with `-- places: data_warehouse = deep_0123456789ab_dw`;
+  with placed tables with `-- places: data_warehouse = app_0123456789ab_dw`;
   `sqlmigrate`, which has no database, shows `-- places: logical`.
 - **Half-run migrations** are not resumed. MySQL commits each DDL statement
   on its own, so a migration over two databases can fail halfway. As with
@@ -244,7 +244,7 @@ tenant; the runner resolves it for the database it migrates.
 - **Idempotent**: `create-tenant --resume` and `migrate` across tenants
   can run again at any point. One tenant failing never stops the others;
   the report names the tenant and its databases:
-  `✗ acme [deep_0123456789ab_web, deep_0123456789ab_dw]: …`.
+  `✗ acme [app_0123456789ab_web, app_0123456789ab_dw]: …`.
 - Shared siblings (a map entry with no capture) hold unmanaged models only:
   no migration creates them.
 

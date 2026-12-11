@@ -565,7 +565,7 @@ mod tests {
 
     #[test]
     fn sibling_name_is_lowercase_and_never_reserved() {
-        for ok in ["acme_dw", "d1", "deep_0123456789ab_dw"] {
+        for ok in ["acme_dw", "d1", "app_0123456789ab_dw"] {
             assert_eq!(SiblingName::new(ok).unwrap().as_str(), ok);
         }
         for bad in [

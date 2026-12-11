@@ -543,13 +543,13 @@ the same database names.
 
 #### Per-tenant names: `[tenancy.schema_aliases]`
 
-When each tenant has its own siblings (`deep_<hex>_web` next to
-`deep_<hex>_dw`), make `schema` a logical name and give the rule that
+When each tenant has its own siblings (`app_<hex>_web` next to
+`app_<hex>_dw`), make `schema` a logical name and give the rule that
 turns a tenant's database name into the physical one:
 
 ```toml
 [tenancy.schema_aliases]
-pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
 no_tenant = "error"            # or "logical"
 [tenancy.schema_aliases.map]
 data_warehouse = "{prefix}_dw"
@@ -562,8 +562,8 @@ pub struct Fact { /* … */ }
 ```
 
 The rule is matched against the database the query's connection is in
-(Postgres schema mode: the tenant's schema). Tenant `deep_0123456789ab_web`
-reads `deep_0123456789ab_dw`.`facts`; another tenant reads its own. Querysets,
+(Postgres schema mode: the tenant's schema). Tenant `app_0123456789ab_web`
+reads `app_0123456789ab_dw`.`facts`; another tenant reads its own. Querysets,
 `select_related`, relation filters, inserts, updates, deletes, bulk writes,
 ViewSets, the admin and permissions all resolve it, and so do transactions
 and connections taken from a tenant pool, `with_tenant` / `for_each_tenant`,
@@ -574,7 +574,7 @@ resolved once per database name and cached.
   tool's own pool) gets an error on any aliased query with `"error"`, the
   logical name with `"logical"`. Boot refuses a registry whose database
   name matches the pattern.
-- The pattern matches the whole name: `deep_0123456789ab_web_old` does
+- The pattern matches the whole name: `app_0123456789ab_web_old` does
   not match the pattern above, with or without `^` and `$`.
 - A template with captures must use every named capture of the pattern,
   so two tenants never get one name. A template with no capture is one

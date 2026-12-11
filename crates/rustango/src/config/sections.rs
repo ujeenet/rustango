@@ -423,7 +423,7 @@ pub struct TenancySettings {
 ///
 /// ```toml
 /// [tenancy.schema_aliases]
-/// pattern = '^(?P<prefix>deep_[0-9a-f]{12})_web$'
+/// pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
 /// no_tenant = "error"
 /// [tenancy.schema_aliases.map]
 /// data_warehouse = "{prefix}_dw"

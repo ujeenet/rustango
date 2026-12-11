@@ -2430,7 +2430,7 @@ mod seed_tests {
             let org = crate::testkit::org_with(|o| {
                 o.slug = "acme".into();
                 o.storage_mode = crate::core::tenant::StorageMode::Schema;
-                o.schema_name = Some("deep_aaaaaaaaaaaa_web".into());
+                o.schema_name = Some("app_aaaaaaaaaaaa_web".into());
             });
             crate::core::tenant::store_dispatched::<()>(
                 req.extensions_mut(),
@@ -2443,7 +2443,7 @@ mod seed_tests {
                 .unwrap();
             assert_eq!(
                 String::from_utf8_lossy(&body),
-                "deep_aaaaaaaaaaaa_dw",
+                "app_aaaaaaaaaaaa_dw",
                 "{path} did not name the dispatched schema tenant"
             );
         }
