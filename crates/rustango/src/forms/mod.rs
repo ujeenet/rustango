@@ -1141,7 +1141,7 @@ impl PreparedSave {
     /// parsed value before commit.
     ///
     /// Unknown field names are a no-op — callers that care can
-    /// inspect `Self::columns` / [`Self::has`] first.
+    /// inspect [`Self::has`] first.
     pub fn set(&mut self, field: &str, value: impl Into<SqlValue>) -> &mut Self {
         let Some(target_col) = self
             .schema

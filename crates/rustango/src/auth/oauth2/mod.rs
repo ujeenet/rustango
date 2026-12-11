@@ -1035,7 +1035,7 @@ pub fn seal_flow(flow: &OAuth2Flow, scope: FlowScope<'_>, secret: &[u8]) -> Stri
 }
 
 /// Verify and decode a flow sealed with [`seal_flow`]; a flow sealed for
-/// another `scope`, or older than `MAX_FLOW_AGE_SECS`, is refused.
+/// another `scope`, or older than 600 s, is refused.
 pub fn open_flow(
     sealed: &str,
     scope: FlowScope<'_>,

@@ -253,7 +253,7 @@ impl Pool {
     }
 
     /// [`Self::connect`] with its own acquire timeout. That already
-    /// has a bounded default, see `ACQUIRE_TIMEOUT_ENV`, so use
+    /// has a bounded default (`RUSTANGO_DB_ACQUIRE_TIMEOUT_SECS`), so use
     /// this only when one pool must differ from the rest.
     ///
     /// # Errors
@@ -845,8 +845,7 @@ pub struct PoolTuning {
     /// first request after a quiet spell pays for a new connection.
     pub min_connections: Option<u32>,
     /// How long a caller waits for a connection, whether dialling a
-    /// new one or queueing for a free one. See
-    /// `ACQUIRE_TIMEOUT_DEFAULT_SECS`.
+    /// new one or queueing for a free one. Default 5 s.
     pub acquire_timeout: Option<Duration>,
     /// Close a connection idle this long. This guards against the
     /// other end dropping it first, which shows up as a broken

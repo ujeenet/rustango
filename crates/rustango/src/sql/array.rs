@@ -1,51 +1,52 @@
-//! `Array<T>` — typed PostgreSQL array column wrapper (issue #341).
-//!
-//! Declare a native PG array column on a model:
-//!
-//! ```ignore
-//! #[derive(Model)]
-//! #[rustango(table = "post")]
-//! struct Post {
-//!     #[rustango(primary_key)]
-//!     id: Auto<i64>,
-//!     #[rustango(max_length = 200)]
-//!     title: String,
-//!     // → DDL `tags text[]`; round-trips as a Rust `Vec<String>`.
-//!     tags: Array<String>,
-//! }
-//! ```
-//!
-//! The element type drives the column type emitted by the migration
-//! writer: `Array<String>` → `text[]`, `Array<i32>` → `integer[]`,
-//! `Array<i64>` → `bigint[]`. Pairs with the already-shipped value-layer
-//! array operators ([`crate::core::Op::ArrayContains`] / `ArrayContainedBy`
-//! / `ArrayOverlap`, PG `@>` / `<@` / `&&`).
-//!
-//! ## PostgreSQL only, by language semantics
-//!
-//! Native typed arrays are a Postgres feature; MySQL and SQLite have no
-//! equivalent column type. Like trigram / full-text / pgvector, `Array<T>`
-//! is **PG-only by language semantics**: the migration writer emits a
-//! degraded `TEXT` column on MySQL / SQLite, and the [`sqlx::Decode`] /
-//! `SqlValue` bind paths on those backends return / raise a clear error
-//! rather than silently mis-storing. Use `Array<T>` only on a Postgres
-//! deployment. The type still *compiles* under every backend (the
-//! per-backend [`sqlx::Type`] / [`sqlx::Decode`] impls below are total)
-//! so the `sqlite,tenancy` litmus build keeps passing.
-//!
-//! ## Why a newtype rather than a bare `Vec<T>`
-//!
-//! `#[derive(Model)]` emits one shared `FromRow` body reused across the
-//! Postgres / MySQL / SQLite decoders (`Row::try_get::<FieldTy>(…)`).
-//! `Vec<String>` implements `sqlx::Decode` only for Postgres, so a bare
-//! `Vec<String>` field would fail to compile the SQLite / MySQL decoder
-//! arms. `Array<T>` carries total `Decode` / `Type` impls for all three
-//! backends (real on PG, erroring stubs elsewhere), so the shared
-//! `FromRow` body compiles everywhere. Same pattern as [`crate::sql::Auto`].
+//! `Array<T>`: typed PostgreSQL array column; see [`Array`](crate::sql::Array).
 
 use std::ops::{Deref, DerefMut};
 
-/// Typed PostgreSQL array column — see the module docs.
+/// Typed PostgreSQL array column.
+///
+/// Declare a native PG array column on a model:
+///
+/// ```ignore
+/// #[derive(Model)]
+/// #[rustango(table = "post")]
+/// struct Post {
+///     #[rustango(primary_key)]
+///     id: Auto<i64>,
+///     #[rustango(max_length = 200)]
+///     title: String,
+///     // → DDL `tags text[]`; round-trips as a Rust `Vec<String>`.
+///     tags: Array<String>,
+/// }
+/// ```
+///
+/// The element type drives the column type emitted by the migration
+/// writer: `Array<String>` → `text[]`, `Array<i32>` → `integer[]`,
+/// `Array<i64>` → `bigint[]`. Pairs with the already-shipped value-layer
+/// array operators ([`crate::core::Op::ArrayContains`] / `ArrayContainedBy`
+/// / `ArrayOverlap`, PG `@>` / `<@` / `&&`).
+///
+/// ## PostgreSQL only, by language semantics
+///
+/// Native typed arrays are a Postgres feature; MySQL and SQLite have no
+/// equivalent column type. Like trigram / full-text / pgvector, `Array<T>`
+/// is **PG-only by language semantics**: the migration writer emits a
+/// degraded `TEXT` column on MySQL / SQLite, and the [`sqlx::Decode`] /
+/// `SqlValue` bind paths on those backends return / raise a clear error
+/// rather than silently mis-storing. Use `Array<T>` only on a Postgres
+/// deployment. The type still *compiles* under every backend (the
+/// per-backend [`sqlx::Type`] / [`sqlx::Decode`] impls are total)
+/// so the `sqlite,tenancy` litmus build keeps passing.
+///
+/// ## Why a newtype rather than a bare `Vec<T>`
+///
+/// `#[derive(Model)]` emits one shared `FromRow` body reused across the
+/// Postgres / MySQL / SQLite decoders (`Row::try_get::<FieldTy>(…)`).
+/// `Vec<String>` implements `sqlx::Decode` only for Postgres, so a bare
+/// `Vec<String>` field would fail to compile the SQLite / MySQL decoder
+/// arms. `Array<T>` carries total `Decode` / `Type` impls for all three
+/// backends (real on PG, erroring stubs elsewhere), so the shared
+/// `FromRow` body compiles everywhere. Same pattern as [`crate::sql::Auto`].
+///
 ///
 /// Transparent newtype over `Vec<T>`: `Deref`s to the inner vector,
 /// converts from/into `Vec<T>`, and (de)serializes as a plain JSON

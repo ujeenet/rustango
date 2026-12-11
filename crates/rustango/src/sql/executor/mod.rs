@@ -2832,10 +2832,6 @@ enum Missing {
 }
 
 /// The longest prefix of the chain `leaf` whose every hop joined a row.
-#[cfg_attr(
-    not(all(feature = "serializer", any(feature = "admin", feature = "tenancy"))),
-    allow(dead_code)
-)]
 fn joined_prefix<R>(
     row: &R,
     query: &SelectQuery,

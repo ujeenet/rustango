@@ -50,6 +50,7 @@
 //! [`RequestBuilder::send_with_retry`]: crate::http::http_client::RequestBuilder::send_with_retry
 //! [`HttpClientBuilder::redirects`]: crate::http::http_client::HttpClientBuilder::redirects
 //! [`HttpClientBuilder::egress`]: crate::http::http_client::HttpClientBuilder::egress
+//! [`Egress`]: crate::http::outbound::Egress
 
 use std::sync::Arc;
 use std::time::Duration;

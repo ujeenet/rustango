@@ -146,6 +146,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `dbmigrate apply <id> --database <alias>` refuses a file of another database; it ran every pending file of `<alias>`.
 - `dbmigrate apply <id>` naming a failed or stopped file resumes it; it answered "Nothing to apply."
 - On SQLite, `apply --plan` and an online `check` no longer fail on a batched move over a table an earlier pending file creates; its row estimate is unknown.
+- `tri_dialect_test!` gates each backend's tests on rustango's features, not the calling crate's; an app without its own backend features got no tests at all.
 
 ### Security
 

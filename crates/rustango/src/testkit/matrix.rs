@@ -788,9 +788,9 @@ impl<T> Divergence<T> {
 /// ```
 ///
 /// generates `tri_postgres::returns_plan_text`, `tri_mysql::returns_plan_text`,
-/// `tri_sqlite::returns_plan_text`, and so on — each gated on its backend's
-/// feature, so a build without `mysql` simply has no MySQL tests rather
-/// than tests that skip.
+/// `tri_sqlite::returns_plan_text`, and so on — each gated on rustango's
+/// backend feature (not the calling crate's), so a build without `mysql`
+/// simply has no MySQL tests rather than tests that skip.
 #[macro_export]
 macro_rules! tri_dialect_test {
     // The common case: tables come from a model's schema, SQLite is
@@ -843,66 +843,69 @@ macro_rules! tri_dialect_test {
         setup = $setup:expr,
         scenarios = [ $($name:ident),* ]
     ) => {
-        #[cfg(feature = "postgres")]
-        mod tri_postgres {
-            use super::*;
+        $crate::__if_pg! {
+            mod tri_postgres {
+                use super::*;
 
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    let _guard = $crate::testkit::matrix::live_lock().lock().await;
-                    let Some(pool) =
-                        $crate::testkit::matrix::Backend::Postgres.pool().await
-                    else {
-                        $crate::testkit::matrix::Backend::Postgres.skip_arm(stringify!($name));
-                        return;
-                    };
-                    ($setup)(&pool).await;
-                    super::$name(&pool).await;
-                }
-            )*
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        let _guard = $crate::testkit::matrix::live_lock().lock().await;
+                        let Some(pool) =
+                            $crate::testkit::matrix::Backend::Postgres.pool().await
+                        else {
+                            $crate::testkit::matrix::Backend::Postgres.skip_arm(stringify!($name));
+                            return;
+                        };
+                        ($setup)(&pool).await;
+                        super::$name(&pool).await;
+                    }
+                )*
+            }
         }
 
-        #[cfg(feature = "mysql")]
-        mod tri_mysql {
-            use super::*;
+        $crate::__if_my! {
+            mod tri_mysql {
+                use super::*;
 
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    let _guard = $crate::testkit::matrix::live_lock().lock().await;
-                    let Some(pool) =
-                        $crate::testkit::matrix::Backend::MySql.pool().await
-                    else {
-                        $crate::testkit::matrix::Backend::MySql.skip_arm(stringify!($name));
-                        return;
-                    };
-                    ($setup)(&pool).await;
-                    super::$name(&pool).await;
-                }
-            )*
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        let _guard = $crate::testkit::matrix::live_lock().lock().await;
+                        let Some(pool) =
+                            $crate::testkit::matrix::Backend::MySql.pool().await
+                        else {
+                            $crate::testkit::matrix::Backend::MySql.skip_arm(stringify!($name));
+                            return;
+                        };
+                        ($setup)(&pool).await;
+                        super::$name(&pool).await;
+                    }
+                )*
+            }
         }
 
-        #[cfg(feature = "sqlite")]
-        mod tri_sqlite {
-            use super::*;
+        $crate::__if_sqlite! {
+            mod tri_sqlite {
+                use super::*;
 
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    // The database is private, but signals and caches are
-                    // process-global and shared with the live arms.
-                    let _guard = $crate::testkit::matrix::live_lock().lock().await;
-                    let pool = $sqlite_pool.await;
-                    let Some(pool) = Into::<Option<$crate::sql::Pool>>::into(
-                        $crate::testkit::matrix::IntoPoolOption(pool)
-                    ) else {
-                        unreachable!("SQLite is always available")
-                    };
-                    ($setup)(&pool).await;
-                    super::$name(&pool).await;
-                }
-            )*
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        // The database is private, but signals and caches are
+                        // process-global and shared with the live arms.
+                        let _guard = $crate::testkit::matrix::live_lock().lock().await;
+                        let pool = $sqlite_pool.await;
+                        let Some(pool) = Into::<Option<$crate::sql::Pool>>::into(
+                            $crate::testkit::matrix::IntoPoolOption(pool)
+                        ) else {
+                            unreachable!("SQLite is always available")
+                        };
+                        ($setup)(&pool).await;
+                        super::$name(&pool).await;
+                    }
+                )*
+            }
         }
     };
 }
