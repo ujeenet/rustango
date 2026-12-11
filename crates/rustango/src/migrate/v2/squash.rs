@@ -13,7 +13,7 @@ use super::format::{Kind, Op};
 use super::invert::{invert, Allow};
 use super::load::{load_project, Project};
 use super::replay::{apply_file, Ctx};
-use super::state::{Backend, HashMemo, State, Target};
+use super::state::{HashMemo, State, Target};
 use super::{Code, LoadError};
 
 fn err(code: Code, at: impl Into<String>, msg: impl Into<String>) -> LoadError {
@@ -216,9 +216,7 @@ pub(crate) fn squash(
                 }
                 if env.op.kept_by_squash() {
                     kept.push((raw["operations"][n]).clone());
-                    if matches!(env.op, Op::DataSql { .. } | Op::DataRust { .. }) {
-                        refuse_changed_later(&project, &range, i, n, &l.at)?;
-                    }
+                    refuse_changed_later(&project, &range, i, n, &l.at)?;
                 }
                 state = after;
             }
@@ -293,6 +291,11 @@ fn refuse_changed_later(
     op: usize,
     at: &str,
 ) -> Result<(), LoadError> {
+    match &project.files[file].file.operations[op].op {
+        Op::RawSql { id, .. } => return refuse_reshaped_later(project, range, file, op, id),
+        Op::DataSql { .. } | Op::DataRust { .. } => {}
+        _ => return Ok(()),
+    }
     match changed_later(project, range, file, op)? {
         None => Ok(()),
         Some((later, w)) => Err(err(
@@ -305,6 +308,105 @@ fn refuse_changed_later(
             ),
         )),
     }
+}
+
+/// A kept `raw_sql` runs on the final schema, and what it names is not
+/// known: no later op in the range may rename, drop or move a table or
+/// column, or add an expression that may use what the SQL made.
+fn refuse_reshaped_later(
+    project: &Project,
+    range: &[usize],
+    file: usize,
+    op: usize,
+    id: &str,
+) -> Result<(), LoadError> {
+    let start = range.iter().position(|&i| i == file).expect("in range");
+    for (si, &i) in range.iter().enumerate().skip(start) {
+        let m = &project.files[i];
+        for (n, env) in m.file.operations.iter().enumerate() {
+            if si == start && n <= op {
+                continue;
+            }
+            let at = format!("{}#/operations/{n}", m.at);
+            let mut ops = vec![env.op.clone()];
+            ops.extend(env.op.nested(&at)?);
+            if let Some(what) = ops.iter().find_map(reshapes) {
+                return Err(err(
+                    Code::Checkpoint,
+                    at,
+                    format!(
+                        "`{}` {what} after the raw_sql `{id}` of `{}`, which the checkpoint \
+                         keeps and a fresh install runs on the final schema: squash before \
+                         that change, or give the raw_sql a state",
+                        m.file.id, project.files[file].file.id
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What `op` does that a kept `raw_sql` before it may depend on.
+fn reshapes(op: &Op) -> Option<String> {
+    let expr = |t: &Option<String>| t.as_deref().is_some_and(|t| !literal(t));
+    let col = |c: &super::state::ColumnDef| expr(&c.default) || c.generated_as.is_some();
+    let sql_check = |c: &super::state::CheckDef| matches!(c.body, super::state::CheckBody::Sql(_));
+    match op {
+        Op::RenameTable { from, .. } => Some(format!("renames table `{from}`")),
+        Op::DropTable { table, .. } => Some(format!("drops table `{table}`")),
+        Op::MoveTable { table, .. } => Some(format!("moves table `{table}`")),
+        Op::RenameColumn { table, from, .. } => Some(format!("renames `{table}.{from}`")),
+        Op::DropColumn { table, column, .. } => Some(format!("drops `{table}.{column}`")),
+        Op::CreateTable {
+            table,
+            indexes,
+            checks,
+        } if table.fields.iter().any(|f| col(&f.column))
+            || indexes.iter().any(|i| i.predicate.is_some())
+            || checks.iter().any(sql_check) =>
+        {
+            Some(format!("creates `{}` with an expression", table.name))
+        }
+        Op::AddColumn {
+            table,
+            column,
+            fill,
+        } if col(&column.column) || expr(fill) => Some(format!(
+            "adds `{table}.{}` with an expression",
+            column.column.column
+        )),
+        Op::AlterColumn {
+            table,
+            column,
+            changes,
+            ..
+        } if changes.default.as_ref().is_some_and(|c| expr(&c.to))
+            || changes.generated_as.as_ref().is_some_and(|c| c.to.is_some()) =>
+        {
+            Some(format!("changes `{table}.{column}`"))
+        }
+        Op::AddIndex { table, index, .. } if index.predicate.is_some() => {
+            Some(format!("adds partial index `{}` on `{table}`", index.name))
+        }
+        Op::AddCheck { table, check } if sql_check(check) => {
+            Some(format!("adds check `{}` on `{table}`", check.name))
+        }
+        _ => None,
+    }
+}
+
+/// Whether SQL text is a plain literal: a number, a string, a boolean or NULL.
+fn literal(sql: &str) -> bool {
+    use super::norm::Tok;
+    super::norm::tokenize(crate::sql::DialectKind::Postgres, sql).is_ok_and(|toks| {
+        toks.iter().all(|t| match &t.tok {
+            Tok::Str(_) | Tok::Num(_) => true,
+            Tok::Op(o) => o == "-" || o == "+",
+            Tok::Ident(i) => matches!(i.as_str(), "true" | "false" | "null"),
+            _ => false,
+        })
+    })
 }
 
 /// The fresh fast path's rule (8.5): every fresh data op (`(file, op)` in
@@ -372,36 +474,6 @@ fn changed_later(
         }
     }
     Ok(None)
-}
-
-/// A file's `create_extension` ops; a squash checkpoint adds those only its
-/// state names (one written before squash kept them), as PG-only ops.
-pub(crate) fn extension_ops(file: &super::format::File) -> Vec<super::format::OpEnvelope> {
-    let mut out: Vec<super::format::OpEnvelope> = file
-        .operations
-        .iter()
-        .filter(|e| matches!(e.op, Op::CreateExtension { .. }))
-        .cloned()
-        .collect();
-    if file.kind == Kind::Checkpoint && !file.replaces.is_empty() {
-        for name in file.state.iter().flat_map(|d| &d.extensions) {
-            let kept = out
-                .iter()
-                .any(|e| matches!(&e.op, Op::CreateExtension { name: n, .. } if n == name));
-            if !kept {
-                out.push(super::format::OpEnvelope {
-                    op: Op::CreateExtension {
-                        name: name.clone(),
-                        schema: None,
-                        skipped_on: vec![Backend::Mysql, Backend::Sqlite],
-                    },
-                    tx: None,
-                    allow: Vec::new(),
-                });
-            }
-        }
-    }
-    out
 }
 
 /// A checkpoint's `depends_on`: its `(app, id)` links into other apps, so
@@ -598,12 +670,49 @@ mod tests {
         v["operations"] = json!([]);
         std::fs::write(&path, v.to_string()).unwrap();
         let p = load_project(&dir).unwrap();
-        let ops = extension_ops(&p.files[0].file);
+        let ops = p.files[0].file.extension_ops();
         assert!(
             matches!(&ops[..], [e] if matches!(&e.op, Op::CreateExtension { name, .. } if name == "citext")),
             "{ops:?}"
         );
         #[cfg(all(feature = "tenancy", feature = "postgres"))]
         assert!(super::super::run::registry_extensions(&p).contains("citext"));
+    }
+
+    /// A kept raw_sql runs on the final schema: a later rename, or a check
+    /// that may call what it made, is refused at squash time; a literal
+    /// default is not.
+    #[test]
+    fn a_change_after_kept_raw_sql_is_refused() {
+        let run = |later: Value| {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("migrations");
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = |id: &str, parents: Value, ops: Value| {
+                json!({"engine": 2, "format": 1, "id": id, "app": "project",
+                       "target": "tenant", "parents": parents, "operations": ops})
+            };
+            let a = f("0001_a", json!([]), json!([
+                {"op": "create_table", "v": 1, "table": {"name": "sq_old", "scope": "tenant",
+                    "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}},
+                {"op": "raw_sql", "v": 1, "id": "trg", "up": {"any": "CREATE TRIGGER t AFTER INSERT ON sq_old"},
+                 "state": []}]));
+            let b = f("0002_b", json!(["0001_a"]), later);
+            for (id, body) in [("0001_a", a), ("0002_b", b)] {
+                std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
+            }
+            squash(&dir, &dir, "project", "0001_a", "0002_b").map(|_| ())
+        };
+        let e = run(json!([{"op": "rename_table", "v": 1, "from": "sq_old", "to": "sq_new"}]))
+            .unwrap_err();
+        assert_eq!(e.code, Code::Checkpoint);
+        assert!(e.to_string().contains("squash before that change"), "{e}");
+        let e = run(json!([{"op": "add_check", "v": 1, "table": "sq_old", "name": "c",
+                            "expr": "f(id)"}]))
+        .unwrap_err();
+        assert_eq!(e.code, Code::Checkpoint, "{e}");
+        run(json!([{"op": "add_column", "v": 1, "table": "sq_old",
+                    "column": {"column": "n", "ty": "i32", "nullable": false, "default": "0"}}]))
+        .unwrap_or_else(|e| panic!("a literal default: {e}"));
     }
 }

@@ -306,25 +306,34 @@ pub(crate) async fn drift(
     Ok(out)
 }
 
-/// PG: each extension `state` names that the database lacks. Extensions
-/// are PG-only, so MySQL and SQLite report none.
+/// What [`missing_extensions`] reports for an extension in another schema.
+pub(crate) const EXTENSION_SCHEMA: &str = "extension schema";
+
+/// PG: each of `names` the database lacks, or, with `home`, holds outside
+/// it (`pg_catalog` passes too). Extensions are PG-only: elsewhere none.
 ///
 /// # Errors
 /// Catalog read failures.
-pub(crate) async fn missing_extensions(
+pub(crate) async fn missing_extensions<'a>(
     pool: &Pool,
-    state: &State,
+    names: impl IntoIterator<Item = &'a String>,
+    home: Option<&str>,
 ) -> Result<Vec<Mismatch>, CatalogError> {
     if pool.dialect().kind() != DialectKind::Postgres {
         return Ok(Vec::new());
     }
     let have = super::catalog::extensions(pool).await?;
-    Ok(state
-        .extensions
-        .iter()
-        .filter(|e| !have.contains(e))
-        .map(|e| mm(e, "extension", "present", "absent"))
-        .collect())
+    let mut out = Vec::new();
+    for name in names {
+        match (have.iter().find(|(e, _)| e == name), home) {
+            (None, _) => out.push(mm(name, "extension", "present", "absent")),
+            (Some((_, schema)), Some(h)) if schema != h && schema != "pg_catalog" => {
+                out.push(mm(name, EXTENSION_SCHEMA, h, schema.as_str()));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 /// Where `place` puts `t`, and its FK parents outside the own schema.

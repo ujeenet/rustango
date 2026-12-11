@@ -1036,7 +1036,9 @@ pub(crate) async fn drift_lines(
     let state = hist.state_before(hist.len(), &ctx).map_err(load)?;
     let placement = crate::migrate::places::Placement::for_run(pool).await?;
     let catalog = |e: super::catalog::CatalogError| MigrateError::Validation(e.to_string());
-    let mut found = super::probe::missing_extensions(pool, &state)
+    // The registry database keeps them where tenant paths find them (8.2).
+    let home = (target == Target::Registry).then_some(super::render::EXTENSIONS_SCHEMA);
+    let mut found = super::probe::missing_extensions(pool, &state.extensions, home)
         .await
         .map_err(catalog)?;
     found.extend(

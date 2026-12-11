@@ -221,7 +221,9 @@ aktuelle Leaf gesetzt) und führe dann `check` aus.
   `"state": []` (Trigger, Funktionen, Views) und Datenoperationen mit `on_fresh: "run"`. Eine frische Installation legt
   zuerst die Erweiterungen an, dann die Tabellen, und führt den Rest auf dem Endschema aus. Ein `raw_sql`, das Zustand
   deklariert, geht im Zustand auf. Ändert eine spätere Datei im Bereich, was ein behaltenes `raw_sql` nennt, schlägt die
-  frische Installation fehl: squashe vor dieser Änderung.
+  frische Installation fehl. Daher lehnt `squash` (`MV2-E015`) eine spätere Operation im Bereich ab, die eine Tabelle oder
+  Spalte umbenennt, löscht oder verschiebt oder einen Ausdruck (Check, nicht-literaler Default, partieller Index) nach
+  einem behaltenen `raw_sql` hinzufügt: squashe vor dieser Änderung.
 
 ## Viele-zu-viele-Felder
 

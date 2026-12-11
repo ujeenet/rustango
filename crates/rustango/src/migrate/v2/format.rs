@@ -840,6 +840,37 @@ impl Op {
 }
 
 impl File {
+    /// Its `create_extension` ops; a squash checkpoint adds those only its
+    /// state names (one written before squash kept them). Those lose any
+    /// `schema` the original op had.
+    pub(crate) fn extension_ops(&self) -> Vec<OpEnvelope> {
+        let mut out: Vec<OpEnvelope> = self
+            .operations
+            .iter()
+            .filter(|e| matches!(e.op, Op::CreateExtension { .. }))
+            .cloned()
+            .collect();
+        if self.kind == Kind::Checkpoint && !self.replaces.is_empty() {
+            for name in self.state.iter().flat_map(|d| &d.extensions) {
+                let kept = out
+                    .iter()
+                    .any(|e| matches!(&e.op, Op::CreateExtension { name: n, .. } if n == name));
+                if !kept {
+                    out.push(OpEnvelope {
+                        op: Op::CreateExtension {
+                            name: name.clone(),
+                            schema: None,
+                            skipped_on: extension_skips(),
+                        },
+                        tx: None,
+                        allow: Vec::new(),
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Whether the file places a table in a named schema: an op that does,
     /// or a checkpoint state holding a placed table.
     pub(crate) fn places(&self) -> bool {
@@ -862,6 +893,15 @@ impl File {
             1
         }
     }
+}
+
+/// The backends a `create_extension` skips: those whose dialect has no
+/// extensions (none names one for case-insensitive text).
+pub(crate) fn extension_skips() -> Vec<Backend> {
+    Backend::ALL
+        .into_iter()
+        .filter(|b| super::render::dialect(*b).ci_text_extension().is_none())
+        .collect()
 }
 
 /// Stamp `body`, a file a writer made, with the lowest `format` and op `v`

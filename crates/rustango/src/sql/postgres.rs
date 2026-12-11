@@ -527,7 +527,12 @@ impl Dialect for Postgres {
     }
 
     fn ci_text_extension_sql(&self) -> Option<&'static str> {
-        Some("CREATE EXTENSION IF NOT EXISTS citext SCHEMA public;")
+        static SQL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        SQL.get_or_init(|| {
+            self.ci_text_extension()
+                .map(|e| format!("CREATE EXTENSION IF NOT EXISTS {e} SCHEMA public;"))
+        })
+        .as_deref()
     }
 
     fn ci_text_extension(&self) -> Option<&'static str> {
