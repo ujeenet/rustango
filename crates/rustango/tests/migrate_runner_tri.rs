@@ -775,7 +775,9 @@ async fn dropped_column_takes_its_check_and_index(pool: &Pool) {
     exec(pool, &format!("DELETE FROM {}", d.quote_ident(t)))
         .await
         .expect("clear");
-    unapply_with_ledger(pool, dir.path(), &drop.name, ledger)
+    runner_on(ledger)
+        .accept_data_loss(true)
+        .unapply(pool, dir.path(), &drop.name)
         .await
         .unwrap_or_else(|e| panic!("unapply on {}: {e}", d.name()));
     assert_eq!(index_names(pool, t).await, ["mr_dc_ab"], "{}", d.name());
@@ -908,7 +910,9 @@ async fn referenced_key_widens_beside_new_fks(pool: &Pool) {
         (1, 1, 0),
         "FKs on {name}"
     );
-    unapply_with_ledger(pool, dir.path(), &mig.name, ledger)
+    runner_on(ledger)
+        .accept_data_loss(true)
+        .unapply(pool, dir.path(), &mig.name)
         .await
         .unwrap_or_else(|e| panic!("narrowing on {name}: {e}"));
     assert_eq!(
@@ -1145,7 +1149,9 @@ async fn rollback_of_a_renamed_dropped_table_restores_its_check_once(pool: &Pool
         migrate_with_ledger(pool, dir.path(), ledger)
             .await
             .unwrap_or_else(|e| panic!("drop on {name}: {e}"));
-        unapply_with_ledger(pool, dir.path(), &mig.name, ledger)
+        runner_on(ledger)
+            .accept_data_loss(true)
+            .unapply(pool, dir.path(), &mig.name)
             .await
             .unwrap_or_else(|e| panic!("rollback on {name}: {e}"));
         let q = pool.dialect().quote_ident(t);
@@ -2536,7 +2542,9 @@ async fn refused_downgrade(pool: &Pool, t: &str, atomic: bool) {
     exec(pool, &format!("INSERT INTO {q} (z) VALUES (0)"))
         .await
         .unwrap();
-    let err = unapply_with_ledger(pool, dir.path(), &mig.name, &ledger)
+    let err = runner_on(&ledger)
+        .accept_data_loss(true)
+        .unapply(pool, dir.path(), &mig.name)
         .await
         .expect_err("NOT NULL with no default is refused");
     assert!(err.to_string().contains("NOT NULL"), "{err}");
@@ -2553,6 +2561,129 @@ async fn refused_downgrade(pool: &Pool, t: &str, atomic: bool) {
     assert_eq!(n[0].0, 1, "still applied");
     for d in [t, &ledger] {
         drop_table(pool, d).await;
+    }
+}
+
+/// A builder for a test's own ledger.
+fn runner_on(ledger: &str) -> rustango::migrate::Builder {
+    rustango::migrate::Builder::default().ledger(Box::leak(ledger.to_owned().into_boxed_str()))
+}
+
+/// Rolling back a dropped column would bring it back empty: refused, with
+/// nothing run, unless the caller accepts the data loss.
+async fn downgrade_over_a_drop_needs_accept_data_loss(pool: &Pool) {
+    let (t, ledger) = ("mr_dl_item", "mr_dl_ledger");
+    let dir = fresh(pool, &[t], ledger).await;
+    let with = |cols: Vec<Value>| {
+        make_migrations_from(dir.path(), &snap(vec![table(t, cols)]), None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    with(vec![id(), col("gone", true)]);
+    let drop = with(vec![id()]);
+    assert!(
+        drop.forward.iter().any(|op| matches!(
+            op,
+            Operation::Schema(SchemaChange::DropColumn { column, .. }) if column == "gone"
+        )),
+        "{:?}",
+        drop.forward
+    );
+    let d = pool.dialect();
+    let runner = runner_on(ledger);
+    runner.migrate(pool, dir.path()).await.expect("migrate");
+    for err in [
+        runner.downgrade(pool, dir.path(), 1).await.map(|_| ()),
+        runner.downgrade_plan(pool, dir.path(), 1).await.map(|_| ()),
+        runner
+            .unapply(pool, dir.path(), &drop.name)
+            .await
+            .map(|_| ()),
+    ] {
+        match err {
+            Err(rustango::migrate::MigrateError::DataLoss { ref lost, .. }) => {
+                assert_eq!(lost, &[format!("{t}.gone")], "{}", d.name());
+            }
+            other => panic!("expected DataLoss on {}: {other:?}", d.name()),
+        }
+    }
+    assert!(ledger_rows(pool, ledger).await.contains(&drop.name));
+    let q = d.quote_ident(t);
+    // An UPDATE, not a SELECT: SQLite reads an unknown quoted name as a string.
+    let set_gone = format!("UPDATE {q} SET {} = NULL", d.quote_ident("gone"));
+    exec(pool, &set_gone).await.expect_err("still dropped");
+    runner
+        .accept_data_loss(true)
+        .downgrade(pool, dir.path(), 1)
+        .await
+        .unwrap_or_else(|e| panic!("accepted on {}: {e}", d.name()));
+    exec(pool, &set_gone)
+        .await
+        .unwrap_or_else(|e| panic!("back on {}: {e}", d.name()));
+    assert!(!ledger_rows(pool, ledger).await.contains(&drop.name));
+    for x in [t, ledger] {
+        drop_table(pool, x).await;
+    }
+}
+
+/// Fake-initial records a create-only migration over existing tables only
+/// when their columns match its snapshot.
+async fn fake_initial_checks_the_columns(pool: &Pool) {
+    let (t, first, second) = ("mr_fi_item", "mr_fi_ledger", "mr_fi_ledger2");
+    let dir = fresh(pool, &[t, second], first).await;
+    let mig = make_migrations_from(
+        dir.path(),
+        &snap(vec![table(t, vec![id(), col("n", false)])]),
+        None,
+    )
+    .expect("makemigrations")
+    .expect("a migration");
+    let d = pool.dialect();
+    // Tables the migration made itself match: faked under another ledger.
+    runner_on(first)
+        .migrate(pool, dir.path())
+        .await
+        .expect("migrate");
+    let faked = runner_on(second)
+        .fake_initial(true)
+        .migrate(pool, dir.path())
+        .await
+        .unwrap_or_else(|e| panic!("matching table on {}: {e}", d.name()));
+    assert_eq!(faked.len(), 1);
+    assert_eq!(ledger_rows(pool, second).await, [mig.name.clone()]);
+
+    // A file whose snapshot has a column the table lacks: refused, the
+    // ledger left as it was.
+    let third = "mr_fi_ledger3";
+    drop_table(pool, third).await;
+    let other = tempfile::tempdir().expect("tempdir");
+    make_migrations_from(
+        other.path(),
+        &snap(vec![table(t, vec![id(), col("n", false), col("m", true)])]),
+        None,
+    )
+    .expect("makemigrations")
+    .expect("a migration");
+    let err = runner_on(third)
+        .fake_initial(true)
+        .migrate(pool, other.path())
+        .await
+        .expect_err("a missing column is refused");
+    match &err {
+        rustango::migrate::MigrateError::DefinitionMismatch { differences, .. } => {
+            assert_eq!(
+                differences,
+                &[format!("`{t}.m` is missing")],
+                "{}",
+                d.name()
+            );
+        }
+        other => panic!("expected DefinitionMismatch on {}: {other}", d.name()),
+    }
+    assert!(ledger_rows(pool, third).await.is_empty());
+    drop_table(pool, third).await;
+    for x in [t, first, second] {
+        drop_table(pool, x).await;
     }
 }
 
@@ -2941,6 +3072,8 @@ tri_dialect_test!(
         applying_a_branch_keeps_the_others_column,
         refused_downgrade_runs_nothing,
         refused_loose_downgrade_runs_nothing,
+        downgrade_over_a_drop_needs_accept_data_loss,
+        fake_initial_checks_the_columns,
         replaced_targets_are_refused,
         embedded_squash_reconciles,
         unique_key_over_duplicates_is_refused,

@@ -99,7 +99,7 @@ moteur v2 et indiquent le verbe `dbmigrate` à utiliser.
 | Verbe | Ce qu'il fait |
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Génère une migration à partir du diff des modèles |
-| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Applique les migrations en attente (`--squash` base unique seulement, `--fake` multi-tenant seulement) |
+| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Applique les migrations en attente (`--squash` base unique seulement, `--fake --all-tenants` multi-tenant seulement) |
 | `downgrade [N \| <target>] [--plan]` | Annule les N dernières migrations, ou celles après `<target>` (portée tenant) ; `--plan` affiche seulement le SQL |
 | `showmigrations` / `status` | Liste les migrations et leur état d'application |
 | `sqlmigrate <name>` | Affiche le SQL qu'une migration exécuterait, sans l'exécuter |
@@ -438,8 +438,8 @@ bruyamment, car il s'agit d'un vrai conflit et non d'un historique
 
 ### `migrate --fake <name>`
 
-Projets multi-tenant seulement (`Cli::tenancy()`) : le `migrate` à base unique
-refuse `--fake` comme flag inconnu.
+`--all-tenants` demande un projet multi-tenant (`Cli::tenancy()`) ; `--fake` et
+`--system` fonctionnent aussi sur une base unique.
 
 Marque une migration comme appliquée **sans exécuter son SQL** —
 l'échappatoire opérateur pour quand la base de données est déjà dans

@@ -97,7 +97,7 @@ motor v2 e indican el verbo `dbmigrate` que toca.
 | Verbo | Qué hace |
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Genera una migración a partir del diff de modelos |
-| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Aplica las migraciones pendientes (`--squash` solo base única, `--fake` solo multi-tenant) |
+| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Aplica las migraciones pendientes (`--squash` solo base única, `--fake --all-tenants` solo multi-tenant) |
 | `downgrade [N \| <target>] [--plan]` | Revierte las últimas N migraciones, o las posteriores a `<target>` (ámbito tenant); `--plan` solo imprime el SQL |
 | `showmigrations` / `status` | Lista las migraciones y su estado de aplicación |
 | `sqlmigrate <name>` | Imprime el SQL que ejecutaría una migración, sin ejecutarlo |
@@ -422,8 +422,8 @@ un conflicto real y no un historial conocido-equivalente.
 
 ### `migrate --fake <name>`
 
-Solo proyectos multi-tenant (`Cli::tenancy()`): el `migrate` de base única
-rechaza `--fake` como flag desconocido.
+`--all-tenants` necesita un proyecto multi-tenant (`Cli::tenancy()`); `--fake` y
+`--system` funcionan también con una base única.
 
 Marca una migración como aplicada **sin ejecutar su SQL** — la escotilla de
 escape del operador para cuando la base de datos ya está en el estado de destino

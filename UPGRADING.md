@@ -155,6 +155,11 @@ untouched.
 
 ## Unreleased
 
+- **Engine v1 is frozen for 1.x**: bug fixes only, new features land in engine v2. MariaDB projects stay on engine v1.
+- **Engine v1 rollbacks over a drop are refused.** `downgrade`, `migrate <target>`, `unapply` and their `Builder` methods return `MigrateError::DataLoss` instead of re-creating a dropped table or column empty. Pass `--accept-data-loss` or `Builder::accept_data_loss(true)`.
+- **Engine v1 records a partly applied migration.** A failed `"atomic": false` migration (or one MySQL committed part of) is recorded in `__rustango_migrations_unfinished`, and the next `migrate` refuses it with `MigrateError::Unfinished` instead of running its first operations again. Finish it by hand, then `migrate --fake <name>`. A non-atomic failure after its first operation is now `MigrateError::PartiallyApplied`.
+- **Engine v1 checks columns before it records a migration over existing tables.** A squash over existing tables and `fake_initial` refuse with `MigrateError::DefinitionMismatch` when a column is missing or has another type or nullability.
+- `MigrateError` has three new variants: `Unfinished`, `DataLoss` and `DefinitionMismatch`.
 - **`Scheduler` `Handle::shutdown` now waits.** It waits for running jobs up to `Scheduler::shutdown_grace` (default 10 s) and releases their `once_per_period` locks. A process that exited right after calling it now takes up to that long.
 - **A second `RequestIdLayer` reuses the first one's id.** `Cli` and `server::Builder` already mount the layer, so an app layer added under them now gets the same id in the handler, the log span and the `X-Request-Id` header (before, the header carried a different one). To change the mounted layer, for example `RequestIdLayer::always_generate()`, use `Cli::request_id(..)` / `Builder::request_id(..)` instead of adding a second layer.
 - **Job tables must be in the connection's own schema.** On Postgres a queue, `reclaim_stuck_jobs` and `purge_failed_jobs` no longer use a `rustango_jobs` or `rustango_jobs_failed` found later on the search path (for example `public` under a schema tenant); they return `JobError::TableMissing`. Run `ensure_table` on each tenant's DDL pool. `reclaim_stuck_jobs` and `purge_failed_jobs` now return `JobError` (was `ExecError`); the driver error is `JobError::Store`.

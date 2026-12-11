@@ -3,6 +3,9 @@
 > **Moteur v1.** Cette page couvre le moteur de migrations v1, qu'utilisent les projets MariaDB et les projets
 > pas encore basculés. Un projet créé par `cargo rustango new` démarre sur le [moteur v2](migrations-v2.md) (`manage dbmigrate`).
 
+> **Gelé pour 1.x.** Le moteur v1 ne reçoit plus que des corrections de bugs. Les nouvelles fonctions arrivent dans le
+> [moteur v2](migrations-v2.md). Les projets MariaDB restent sur le moteur v1, car le moteur v2 ne prend pas en charge MariaDB.
+
 **Rustango** livre un moteur de migration piloté par les modèles : vous éditez vos modèles,
 lancez `makemigrations` pour générer un fichier JSON versionné décrivant le
 changement de schéma, et `migrate` pour l'appliquer. Depuis la **0.48**, le framework
@@ -150,10 +153,8 @@ chaîne système du framework effectue la réparation « créer celles qui manqu
 
 ## Réparer un dérive à la main — `migrate --fake`
 
-> **Nécessite la feature `tenancy`.** `--fake`, `--system` et `--all-tenants`
-> ne sont analysés que par le répartiteur tenancy. Sur un build mono-tenant,
-> le verbe `migrate` accepte une cible positionnelle, `--dry-run` et `--squash`,
-> et rejette tout le reste avec `unknown flag`.
+> `--fake` et `--system` fonctionnent sur tout build. `--all-tenants` nécessite
+> la feature `tenancy`.
 
 Lorsque la base de données est déjà dans l'état cible mais que le registre ne le
 sait pas (une BDD montée hors-bande, un registre supprimé, une migration partiellement
@@ -179,6 +180,28 @@ ne peut pas faire atterrir une ligne bidon ; l'estampillage est idempotent, et l
 répété pour réparer une série de lignes en une seule commande.
 
 ---
+
+## Migrations appliquées en partie
+
+Une migration peut échouer après qu'une partie a été validée : un fichier
+`"atomic": false` valide chaque opération séparément sur chaque backend, et
+MySQL valide à chaque instruction DDL. L'erreur est
+`MigrateError::PartiallyApplied`. Le runner marque la migration comme
+inachevée (table `__rustango_migrations_unfinished`), et le `migrate` suivant
+la refuse avec `MigrateError::Unfinished` au lieu de rejouer ses premières
+opérations. Pour réparer, terminez le reste à la main (`sqlmigrate <name>` le
+montre), puis `migrate --fake <name>`, qui l'enregistre et efface la marque.
+Pour la relancer depuis le début, annulez ce qu'elle a fait et supprimez sa
+ligne de cette table.
+
+## Annuler une suppression
+
+`downgrade` et `migrate <target>` annulent un `DropTable` ou un `DropColumn` en
+recréant la table ou la colonne, **vide** : ses données sont perdues. Ils
+refusent donc avec `MigrateError::DataLoss`, en nommant chaque table et colonne,
+et n'exécutent rien. Passez `--accept-data-loss` (`downgrade
+--accept-data-loss`, `migrate <target> --accept-data-loss`) ou, dans le code,
+`Builder::new().accept_data_loss(true)` pour annuler quand même.
 
 ## Signaux de migration
 

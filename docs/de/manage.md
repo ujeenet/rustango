@@ -98,7 +98,7 @@ Engine-v2-Projekt ab und nennen das passende `dbmigrate`-Verb.
 | Verb | Was es tut |
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Erzeugt eine Migration aus dem Model-Diff |
-| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Wendet ausstehende Migrationen an (`--squash` nur Single-Database, `--fake` nur Tenancy) |
+| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Wendet ausstehende Migrationen an (`--squash` nur Single-Database, `--fake --all-tenants` nur Tenancy) |
 | `downgrade [N \| <target>] [--plan]` | Rollt die letzten N Migrationen zurück, oder die nach `<target>` (Tenant-Scope); `--plan` zeigt nur das SQL |
 | `showmigrations` / `status` | Listet Migrationen und ihren Anwendungsstand |
 | `sqlmigrate <name>` | Gibt das SQL einer Migration aus, ohne es auszuführen |
@@ -428,8 +428,8 @@ denn das ist ein echter Konflikt und keine bekannt-äquivalente Historie.
 
 ### `migrate --fake <name>`
 
-Nur in Tenancy-Projekten (`Cli::tenancy()`): das Single-Database-`migrate`
-lehnt `--fake` als unbekanntes Flag ab.
+`--all-tenants` braucht ein Tenancy-Projekt (`Cli::tenancy()`); `--fake` und
+`--system` funktionieren auch mit einer einzelnen Datenbank.
 
 Stempelt eine Migration als angewendet **ohne ihr SQL auszuführen** — der
 Betreiber-Notausgang, wenn die Datenbank bereits im Zielzustand ist, das

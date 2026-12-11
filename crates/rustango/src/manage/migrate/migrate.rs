@@ -10,17 +10,30 @@ pub(super) async fn migrate<W: Write>(
 ) -> Result<(), MigrateError> {
     let mut dry_run = false;
     let mut squash = false;
+    let mut accept_data_loss = false;
+    let mut fakes: Vec<String> = Vec::new();
+    let mut system = false;
     let mut positional: Option<&str> = None;
-    for arg in args {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--dry-run" => dry_run = true,
             "--squash" => squash = true,
+            "--accept-data-loss" => accept_data_loss = true,
+            "--system" => system = true,
+            "--fake" => fakes.push(iter.next().ok_or_else(|| missing_value("--fake"))?.clone()),
             "--help" | "-h" => {
                 writeln!(
                     w,
                     "migrate                    apply pending migrations\n\
                      migrate <target>           forward or back to <target> (`zero` wipes)\n\
+                     migrate <target> --accept-data-loss\n\
+                                                roll back over dropped tables/columns (re-created empty)\n\
                      migrate --dry-run          preview the SQL without writing\n\
+                     migrate --fake <name>      record <name> as applied WITHOUT running its SQL\n\
+                                                (after a partial apply, once the database matches it)\n\
+                     migrate --fake <name> --system\n\
+                                                record a migration of the framework's system chain\n\
                      migrate --squash           delete every pending (un-applied) migration JSON\n\
                                                 and regenerate a single fresh diff. Dev-iteration\n\
                                                 escape hatch — refuses to touch applied rows."
@@ -38,6 +51,29 @@ pub(super) async fn migrate<W: Write>(
             }
         }
     }
+
+    if !fakes.is_empty() {
+        if dry_run || squash || accept_data_loss || positional.is_some() {
+            return Err(MigrateError::Validation(
+                "`migrate --fake <name>` takes no other flag but `--system`".into(),
+            ));
+        }
+        let scope = if system {
+            runner::FakeScope::System
+        } else {
+            runner::FakeScope::Project
+        };
+        let (fake_dir, ledger) = scope.resolve(dir);
+        return runner::fake_cmd(pool, &fake_dir, ledger, &fakes, "database", w).await;
+    }
+    if system {
+        return Err(MigrateError::Validation(
+            "--system only applies to `--fake <name>`".into(),
+        ));
+    }
+    let allow = crate::migrate::invert::Allow {
+        data_loss: accept_data_loss,
+    };
 
     if squash {
         if dry_run || positional.is_some() {
@@ -77,6 +113,7 @@ pub(super) async fn migrate<W: Write>(
                 runner::Signals::Fire { tenant: None },
                 dir,
                 target,
+                allow,
             )
             .await?;
             // `None`: applied meanwhile, so the move is backward.
@@ -87,7 +124,10 @@ pub(super) async fn migrate<W: Write>(
                 return after_chains(pool, &applied, w).await;
             }
         }
-        let touched = runner::migrate_to(pool, dir, target).await?;
+        let touched = runner::Builder::default()
+            .accept_data_loss(accept_data_loss)
+            .migrate_to(pool, dir, target)
+            .await?;
         if touched.is_empty() {
             writeln!(w, "already at {target}")?;
         } else {
@@ -755,7 +795,12 @@ pub(super) async fn downgrade<W: Write>(
     w: &mut W,
 ) -> Result<(), MigrateError> {
     let plan_only = args.iter().any(|a| a == "--plan");
-    let steps: usize = if let Some(arg) = args.iter().find(|a| *a != "--plan") {
+    let runner =
+        runner::Builder::default().accept_data_loss(args.iter().any(|a| a == "--accept-data-loss"));
+    let steps: usize = if let Some(arg) = args
+        .iter()
+        .find(|a| *a != "--plan" && *a != "--accept-data-loss")
+    {
         arg.parse().map_err(|_| {
             MigrateError::Validation(format!(
                 "invalid step count: {arg} (expected a non-negative integer)"
@@ -765,7 +810,7 @@ pub(super) async fn downgrade<W: Write>(
         1
     };
     if plan_only {
-        let previews = runner::downgrade_plan(pool, dir, steps).await?;
+        let previews = runner.downgrade_plan(pool, dir, steps).await?;
         if previews.is_empty() {
             writeln!(w, "nothing to downgrade")?;
         }
@@ -777,7 +822,7 @@ pub(super) async fn downgrade<W: Write>(
         }
         return Ok(());
     }
-    let touched = runner::downgrade(pool, dir, steps).await?;
+    let touched = runner.downgrade(pool, dir, steps).await?;
     if touched.is_empty() {
         writeln!(w, "nothing to downgrade")?;
     } else {

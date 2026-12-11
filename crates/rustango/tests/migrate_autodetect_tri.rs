@@ -9,8 +9,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::migrate::{
-    make_migrations_from, migrate_with_ledger, unapply_with_ledger, Migration, Operation,
-    SchemaChange, SchemaSnapshot,
+    make_migrations_from, migrate_with_ledger, Migration, Operation, SchemaChange, SchemaSnapshot,
 };
 use rustango::sql::{raw_execute_pool, Pool};
 use rustango::testkit::matrix::drop_table;
@@ -143,9 +142,13 @@ impl Chain {
             .map_err(|e| e.to_string())
     }
 
-    /// `migrate` back past the head migration `name`.
+    /// `migrate` back past the head migration `name`; a drop comes back empty.
     async fn undo(&self, pool: &Pool, name: &str) -> Result<(), String> {
-        unapply_with_ledger(pool, self.dir.path(), name, &self.ledger)
+        let ledger: &'static str = Box::leak(self.ledger.clone().into_boxed_str());
+        rustango::migrate::Builder::default()
+            .ledger(ledger)
+            .accept_data_loss(true)
+            .unapply(pool, self.dir.path(), name)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())

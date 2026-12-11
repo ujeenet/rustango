@@ -37,29 +37,29 @@ pub enum MigrateError {
     #[error("another run held the migrate lock for over {0:?}; nothing was applied")]
     LockTimeout(std::time::Duration),
 
-    /// A migration failed **after** MySQL committed part of it. The
-    /// database moved and the ledger did not.
+    /// A migration failed **after** part of it committed. The database
+    /// moved and the ledger did not.
     ///
     /// MySQL commits the open transaction at the first DDL statement,
     /// even one that fails, and runs later operations in autocommit. So
     /// the transaction around an `atomic: true` migration only protects
-    /// the data operations before the first DDL.
+    /// the data operations before the first DDL. An `atomic: false`
+    /// migration commits each operation on its own on every backend.
     ///
-    /// **Re-running does not fix this.** The migration replays from
-    /// the top and fails in a new way, because its earlier work is
-    /// still there. Recovery: compare the schema against the
-    /// migration, then run `manage migrate --fake <name>` once they
+    /// The runner records the migration as unfinished, so the next
+    /// `migrate` refuses it with [`Self::Unfinished`] instead of running
+    /// its first operations twice. Recovery: compare the schema against
+    /// the migration, then run `manage migrate --fake <name>` once they
     /// match.
     ///
     /// Raised **only** when something really committed. A failure
-    /// before the first DDL statement rolls back and returns the
-    /// driver error unchanged.
+    /// before that rolls back and returns the error unchanged.
     #[error(
         "migration `{migration}` failed after committing {applied} of {total} operations \
          and {ddl_applied} DDL statement(s).\n\
-         MySQL commits the open transaction at the first DDL statement, so that work is \
-         still applied and could not be undone. The ledger row was not written, so \
-         re-running replays from the top and will fail differently.\n\
+         That work is still applied and could not be undone (MySQL commits at every DDL \
+         statement; a non-atomic migration commits each operation). The ledger row was not \
+         written and `migrate` will refuse to run it again.\n\
          Recovery: inspect the database against this migration, then \
          `manage migrate --fake {migration}` once it matches (add `--all-tenants` under \
          tenancy).\n\
@@ -81,6 +81,55 @@ pub enum MigrateError {
         ddl_applied: usize,
         /// The driver error that stopped it.
         source: Box<sqlx::Error>,
+    },
+
+    /// A pending migration an earlier run left [`Self::PartiallyApplied`]:
+    /// running it again would repeat the operations that committed.
+    #[error(
+        "migration `{migration}` stopped after {applied} of {total} operations on an earlier \
+         run, so `migrate` will not run it again (its first operations would run twice).\n\
+         Recovery: finish its remaining work by hand (`sqlmigrate {migration}` shows it), then \
+         `manage migrate --fake {migration}` (add `--all-tenants` under tenancy). To run it \
+         from the top instead, undo what it did and delete its row from `{marker}`."
+    )]
+    #[non_exhaustive]
+    Unfinished {
+        migration: String,
+        /// Operations that committed before it failed.
+        applied: usize,
+        /// Operations in the migration.
+        total: usize,
+        /// The table holding the unfinished record.
+        marker: String,
+    },
+
+    /// A rollback would re-create dropped tables or columns empty: the data
+    /// they held is gone. Pass `--accept-data-loss` (`Builder::accept_data_loss`).
+    #[error(
+        "rolling back `{migration}` re-creates {} empty: their data is gone. \
+         Pass `--accept-data-loss` to roll back anyway",
+        .lost.join(", ")
+    )]
+    #[non_exhaustive]
+    DataLoss {
+        migration: String,
+        /// The tables (`t`) and columns (`t.c`) it would re-create.
+        lost: Vec<String>,
+    },
+
+    /// A migration the runner would record without running (a squash over
+    /// existing tables, fake-initial) whose tables differ from its snapshot.
+    #[error(
+        "migration `{migration}`: its tables exist but differ from its snapshot, so it is not \
+         recorded as applied:\n  - {}\n\
+         Make the tables match, or `manage migrate --fake {migration}` to record it anyway",
+        .differences.join("\n  - ")
+    )]
+    #[non_exhaustive]
+    DefinitionMismatch {
+        migration: String,
+        /// One line per column that is missing or has another type or nullability.
+        differences: Vec<String>,
     },
 
     /// A model's `schema = "…"` changed on an existing table: engine v1

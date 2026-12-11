@@ -23,7 +23,7 @@ use crate::sql::sqlx::PgPool;
 
 use super::diff::At;
 use super::file::{self, Migration, Operation};
-use super::invert::invert_migration;
+use super::invert::{invert_migration, Allow};
 use super::places::{Place, Placed, Placement};
 use super::progress::{emit, MigrationEvent, MigrationObserver, Outcome};
 use super::snapshot::SchemaSnapshot;
@@ -53,8 +53,9 @@ pub(crate) struct LedgerTable {
     pub(crate) legacy_datetime: Option<&'static str>,
 }
 
-/// Every ledger table: v1's two and engine v2's four (derived from
-/// [`LEDGER_TABLE`] by [`v2_ledger`]). The one list every reader uses.
+/// Every ledger table: v1's two with their unfinished records, and engine
+/// v2's four (derived from [`LEDGER_TABLE`] by [`v2_ledger`]). The one list
+/// every reader uses.
 #[cfg_attr(
     not(any(feature = "sqlite", all(feature = "tenancy", feature = "postgres"))),
     allow(dead_code)
@@ -67,6 +68,15 @@ pub(crate) const LEDGER_TABLES: &[LedgerTable] = &[
     LedgerTable {
         name: SYSTEM_LEDGER_TABLE,
         legacy_datetime: Some("applied_at"),
+    },
+    // `Unfinished::table` of the two above.
+    LedgerTable {
+        name: "__rustango_migrations_unfinished",
+        legacy_datetime: None,
+    },
+    LedgerTable {
+        name: "__rustango_system_migrations_unfinished",
+        legacy_datetime: None,
     },
     LedgerTable {
         name: "__rustango_migrations_v2",
@@ -144,6 +154,7 @@ async fn refuse_switched_db(pool: &crate::sql::Pool, ledger: &str) -> Result<(),
 pub struct Builder {
     ledger: &'static str,
     fake_initial: bool,
+    accept_data_loss: bool,
 }
 
 impl Default for Builder {
@@ -151,6 +162,7 @@ impl Default for Builder {
         Self {
             ledger: LEDGER_TABLE,
             fake_initial: false,
+            accept_data_loss: false,
         }
     }
 }
@@ -191,6 +203,21 @@ impl Builder {
     pub fn fake_initial(mut self, on: bool) -> Self {
         self.fake_initial = on;
         self
+    }
+
+    /// Let rollbacks re-create dropped tables and columns empty. Off by
+    /// default: a rollback over a drop is refused with
+    /// [`MigrateError::DataLoss`].
+    #[must_use]
+    pub fn accept_data_loss(mut self, on: bool) -> Self {
+        self.accept_data_loss = on;
+        self
+    }
+
+    fn allow(&self) -> Allow {
+        Allow {
+            data_loss: self.accept_data_loss,
+        }
     }
 
     /// As [`migrate`], with this builder's ledger.
@@ -247,7 +274,7 @@ impl Builder {
         dir: &Path,
         target: &str,
     ) -> Result<Vec<Migration>, MigrateError> {
-        migrate_to_with_ledger(pool, dir, target, self.ledger).await
+        migrate_to_opts(pool, dir, target, self.ledger, self.allow()).await
     }
 
     /// As [`migrate_embedded`], with this builder's ledger.
@@ -284,7 +311,20 @@ impl Builder {
         dir: &Path,
         steps: usize,
     ) -> Result<Vec<Migration>, MigrateError> {
-        downgrade_with_ledger(pool, dir, steps, self.ledger).await
+        downgrade_opts(pool, dir, steps, self.ledger, self.allow()).await
+    }
+
+    /// As [`downgrade_plan`], with this builder's ledger.
+    ///
+    /// # Errors
+    /// As [`downgrade_plan`].
+    pub async fn downgrade_plan(
+        &self,
+        pool: &crate::sql::Pool,
+        dir: &Path,
+        steps: usize,
+    ) -> Result<Vec<MigrationPreview>, MigrateError> {
+        downgrade_plan_opts(pool, dir, steps, self.ledger, self.allow()).await
     }
 
     /// As [`unapply`], with this builder's ledger.
@@ -297,7 +337,7 @@ impl Builder {
         dir: &Path,
         name: &str,
     ) -> Result<Migration, MigrateError> {
-        unapply_with_ledger(pool, dir, name, self.ledger).await
+        unapply_opts(pool, dir, name, self.ledger, self.allow()).await
     }
 
     /// As [`unapply_force`], with this builder's ledger.
@@ -310,7 +350,7 @@ impl Builder {
         dir: &Path,
         name: &str,
     ) -> Result<Migration, MigrateError> {
-        unapply_force_with_ledger(pool, dir, name, self.ledger).await
+        unapply_force_with_ledger(pool, dir, name, self.ledger, self.allow()).await
     }
 
     /// As [`applied_set`], with this builder's ledger.
@@ -1517,6 +1557,7 @@ async fn reconcile_and_apply(
     fake_initial: bool,
     places: &mut RunPlacement,
 ) -> Result<Outcome, MigrateError> {
+    Unfinished::refuse(pool, ledger, &mig.name).await?;
     let before = snapshot_before(all, mig)?;
     let placed = places.placed(pool, &[&before, &mig.snapshot]).await?;
     let placed = placed.as_ref();
@@ -1723,6 +1764,7 @@ async fn reconcile(
         }
         let existing = count_existing_tables(pool, &targets, placed).await?;
         if existing == targets.len() {
+            verify_tables(pool, mig, &targets, placed).await?;
             // Its changes to other tables: run them if none ran, fake if all did.
             let outside: Vec<&super::SchemaChange> = mig
                 .forward
@@ -1796,6 +1838,7 @@ async fn reconcile(
                 }
                 present
             };
+            verify_tables(pool, mig, &existing, placed).await?;
             if existing.len() == tables.len() {
                 tracing::warn!(
                     target: "rustango::migrate::runner", migration = %mig.name,
@@ -1838,6 +1881,67 @@ async fn reconcile(
         }
     }
     Ok(ReconcileAction::Run)
+}
+
+/// Refuse to record `mig` over its existing `tables` unless each column of
+/// its snapshot is there with the same type and nullability.
+async fn verify_tables(
+    pool: &crate::sql::Pool,
+    mig: &Migration,
+    tables: &[String],
+    placed: Option<&Placed>,
+) -> Result<(), MigrateError> {
+    use super::v2::norm::norm_type;
+    let kind = pool.dialect().kind();
+    let mut differences = Vec::new();
+    for t in tables {
+        // A junction table has no table snapshot: its columns are the FKs.
+        let Some(want) = mig.snapshot.table(t) else {
+            continue;
+        };
+        let at = super::v2::render::TableRef {
+            table: t.clone(),
+            schema: placed.and_then(|p| p.schema_of(t)).map(str::to_owned),
+        };
+        let live = super::v2::catalog::read_table(pool, at)
+            .await
+            .map_err(|e| MigrateError::Validation(format!("reading `{t}`: {}", e.0)))?;
+        let Some(live) = live else {
+            differences.push(format!("`{t}` is missing"));
+            continue;
+        };
+        for f in &want.fields {
+            let Some(got) = live.columns.iter().find(|c| c.name == f.column) else {
+                differences.push(format!("`{t}.{}` is missing", f.column));
+                continue;
+            };
+            let want_ty = super::diff::sql_type_with_dialect(f, pool.dialect());
+            let (want_ty, got_ty) = (norm_type(kind, &want_ty), norm_type(kind, &got.raw_type));
+            if want_ty != got_ty {
+                differences.push(format!(
+                    "`{t}.{}` is {got_ty}, the migration has {want_ty}",
+                    f.column
+                ));
+            }
+            let want_null = f.nullable && !f.primary_key;
+            if want_null != got.nullable {
+                let null = |n: bool| if n { "NULL" } else { "NOT NULL" };
+                differences.push(format!(
+                    "`{t}.{}` is {}, the migration has {}",
+                    f.column,
+                    null(got.nullable),
+                    null(want_null)
+                ));
+            }
+        }
+    }
+    if differences.is_empty() {
+        return Ok(());
+    }
+    Err(MigrateError::DefinitionMismatch {
+        migration: mig.name.clone(),
+        differences,
+    })
 }
 
 /// A copy of `mig` with every operation that targets an already-present
@@ -2576,6 +2680,83 @@ async fn fake_apply_pool(
             ))
         })?;
     }
+    Ok(())
+}
+
+/// Which migration chain a `migrate --fake` records into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FakeScope {
+    /// The project's own migrations.
+    Project,
+    /// The framework's system chain (`system/migrations/`).
+    System,
+}
+
+impl FakeScope {
+    /// The `(directory, ledger)` this scope records into, from the
+    /// project's migrations dir.
+    pub(crate) fn resolve(self, dir: &Path) -> (std::path::PathBuf, &'static str) {
+        match self {
+            Self::Project => (dir.to_path_buf(), LEDGER_TABLE),
+            Self::System => (super::make::SystemChain::dir_for(dir), SYSTEM_LEDGER_TABLE),
+        }
+    }
+}
+
+/// `migrate --fake <name>…`: record each of `names`, a file in `dir`, as
+/// applied in `ledger` without running it, and clear its unfinished record.
+/// `label` names the database in the output.
+///
+/// # Errors
+/// A name not in `dir`, or a ledger write.
+pub(crate) async fn fake_cmd<W: std::io::Write>(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    ledger: &str,
+    names: &[String],
+    label: &str,
+    w: &mut W,
+) -> Result<(), MigrateError> {
+    file::v1_folder(dir)?;
+    let all = file::list_dir(dir)?;
+    let migs = names
+        .iter()
+        .map(|n| {
+            all.iter().find(|m| &m.name == n).ok_or_else(|| {
+                MigrateError::Validation(format!(
+                    "--fake: no migration named `{n}` in {} \
+                     (run `showmigrations` to list available names)",
+                    dir.display()
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let faked = with_migrate_lock_pool(pool, ledger, async {
+        let applied = applied_set_with_ledger(pool, ledger).await?;
+        let mut out = Vec::with_capacity(migs.len());
+        for mig in migs {
+            let new = !applied.contains(&mig.name);
+            if new {
+                fake_apply_pool(pool, mig, ledger).await?;
+            }
+            Unfinished::clear(pool, ledger, &mig.name).await?;
+            out.push((mig.name.as_str(), new));
+        }
+        Ok(out)
+    })
+    .await?;
+    for (name, new) in faked {
+        if new {
+            writeln!(w, "  + faked {name} (no SQL run; ledger row inserted)")?;
+        } else {
+            writeln!(w, "  · {name} already in ledger — left untouched")?;
+        }
+    }
+    writeln!(
+        w,
+        "{label}: {} fake row(s) processed. Run `migrate` to apply any actually-pending migrations.",
+        names.len()
+    )?;
     Ok(())
 }
 
@@ -5361,20 +5542,32 @@ impl SegmentFailed {
             );
             return Ok(());
         }
-        if applied == 0 {
-            return Err(error);
-        }
-        let source = match error {
-            MigrateError::Driver(d) => d,
-            other => sqlx::Error::Protocol(other.to_string()),
-        };
-        Err(MigrateError::PartiallyApplied {
-            migration: name.to_owned(),
-            applied,
-            total,
-            ddl_applied,
-            source: Box::new(source),
-        })
+        Err(partially_applied(name, applied, total, ddl_applied, error))
+    }
+}
+
+/// `error` as [`MigrateError::PartiallyApplied`] once `applied` operations
+/// committed; unchanged before that.
+fn partially_applied(
+    name: &str,
+    applied: usize,
+    total: usize,
+    ddl_applied: usize,
+    error: MigrateError,
+) -> MigrateError {
+    if applied == 0 {
+        return error;
+    }
+    let source = match error {
+        MigrateError::Driver(d) => d,
+        other => sqlx::Error::Protocol(other.to_string()),
+    };
+    MigrateError::PartiallyApplied {
+        migration: name.to_owned(),
+        applied,
+        total,
+        ddl_applied,
+        source: Box::new(source),
     }
 }
 
@@ -5721,46 +5914,55 @@ async fn apply_nonatomic_pool(
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut dropped = DroppedFks::default();
     let lock = super::TableLockTimeout::current();
-    for op in &mig.forward {
-        match op {
-            Operation::Schema(change) => {
-                let step = run_step_pool(pool, steps.next_step(), &mut dropped)
-                    .await
-                    .map_err(|e| lock.name(e, &mig.name, Some(change.table())))?;
-                deferred_fks.extend(step);
+    // Each operation commits on its own: a failure after one is partial.
+    let (mut applied, mut ddl_applied) = (0usize, 0usize);
+    let ran: Result<(), MigrateError> = async {
+        for op in &mig.forward {
+            match op {
+                Operation::Schema(change) => {
+                    let step = run_step_pool(pool, steps.next_step(), &mut dropped)
+                        .await
+                        .map_err(|e| lock.name(e, &mig.name, Some(change.table())))?;
+                    deferred_fks.extend(step);
+                    ddl_applied += 1;
+                }
+                Operation::Data(d) => {
+                    execute_nonatomic_data(pool, &d.sql)
+                        .await
+                        .map_err(|e| lock.name(e, &mig.name, None))?;
+                }
+                Operation::Callback(c) => {
+                    callbacks.run(c, pool.clone()).await?;
+                }
             }
-            Operation::Data(d) => {
-                execute_nonatomic_data(pool, &d.sql)
-                    .await
-                    .map_err(|e| lock.name(e, &mig.name, None))?;
-            }
-            Operation::Callback(c) => {
-                callbacks.run(c, pool.clone()).await?;
-            }
+            applied += 1;
         }
+        for stmt in std::mem::take(&mut deferred_fks) {
+            execute_bounded(pool, &stmt)
+                .await
+                .map_err(|e| lock.name(e, &mig.name, None))?;
+        }
+        while let Some(stmt) = dropped.next() {
+            execute_bounded(pool, &stmt)
+                .await
+                .map_err(|e| lock.name(e, &mig.name, None))?;
+            dropped.restored();
+        }
+        let insert_sql = ledger_insert_sql(pool.dialect(), ledger);
+        crate::sql::raw_execute_pool(
+            &insert_sql,
+            ::std::vec![
+                crate::core::SqlValue::String(mig.name.clone()),
+                crate::core::SqlValue::DateTime(chrono::Utc::now()),
+            ],
+            pool,
+        )
+        .await?;
+        Ok(())
     }
-    for stmt in deferred_fks {
-        execute_bounded(pool, &stmt)
-            .await
-            .map_err(|e| lock.name(e, &mig.name, None))?;
-    }
-    while let Some(stmt) = dropped.next() {
-        execute_bounded(pool, &stmt)
-            .await
-            .map_err(|e| lock.name(e, &mig.name, None))?;
-        dropped.restored();
-    }
-    let insert_sql = ledger_insert_sql(pool.dialect(), ledger);
-    crate::sql::raw_execute_pool(
-        &insert_sql,
-        ::std::vec![
-            crate::core::SqlValue::String(mig.name.clone()),
-            crate::core::SqlValue::DateTime(chrono::Utc::now()),
-        ],
-        pool,
-    )
-    .await?;
-    Ok(())
+    .await;
+    let total = mig.forward.len();
+    ran.map_err(|e| partially_applied(&mig.name, applied, total, ddl_applied, e))
 }
 
 // ====================================================================
@@ -5800,10 +6002,20 @@ pub async fn migrate_to_with_ledger(
     target: &str,
     ledger: &str,
 ) -> Result<Vec<Migration>, MigrateError> {
+    migrate_to_opts(pool, dir, target, ledger, Allow::default()).await
+}
+
+async fn migrate_to_opts(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    target: &str,
+    ledger: &str,
+    allow: Allow,
+) -> Result<Vec<Migration>, MigrateError> {
     // Before the lock: a refused folder must leave no ledger behind.
     file::v1_folder(dir)?;
     let moved = with_migrate_lock_held(pool, |held| {
-        migrate_to_locked(held, pool, dir, target, ledger)
+        migrate_to_locked(held, pool, dir, target, ledger, allow)
     })
     .await?;
     Ok(moved.unapplied.into_iter().chain(moved.applied).collect())
@@ -5837,12 +6049,13 @@ pub(crate) async fn migrate_to_locked(
     dir: &Path,
     target: &str,
     ledger: &str,
+    allow: Allow,
 ) -> Result<Moved, MigrateError> {
     let all = file::list_dir(dir)?;
     let applied = ledger_names(held, pool, ledger).await?;
 
     if target == "zero" {
-        let unapplied = unapply_all_in_order_pool(pool, dir, &all, &applied, ledger).await?;
+        let unapplied = unapply_all_in_order_pool(pool, dir, &all, &applied, ledger, allow).await?;
         return Ok(Moved {
             unapplied,
             applied: Vec::new(),
@@ -5861,7 +6074,7 @@ pub(crate) async fn migrate_to_locked(
     };
     let mut places = RunPlacement::default();
     for mig in backward_from(&all, &applied, target) {
-        unapply_locked_pool(pool, dir, &mig.name, ledger, &mut places).await?;
+        unapply_locked_pool(pool, dir, &mig.name, ledger, allow, &mut places).await?;
         applied.remove(&mig.name);
         moved.unapplied.push(mig);
     }
@@ -5907,12 +6120,23 @@ pub async fn downgrade_with_ledger(
     steps: usize,
     ledger: &str,
 ) -> Result<Vec<Migration>, MigrateError> {
+    downgrade_opts(pool, dir, steps, ledger, Allow::default()).await
+}
+
+async fn downgrade_opts(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    steps: usize,
+    ledger: &str,
+    allow: Allow,
+) -> Result<Vec<Migration>, MigrateError> {
     // Before the lock: a refused folder must leave no ledger behind.
     file::v1_folder(dir)?;
     if steps == 0 {
         return Ok(Vec::new());
     }
-    let plan = rollback_pool(pool, &[dir.to_path_buf()], Rollback::Steps(steps), ledger).await?;
+    let dirs = [dir.to_path_buf()];
+    let plan = rollback_pool(pool, &dirs, Rollback::Steps(steps), ledger, allow).await?;
     Ok(plan.unapply.into_iter().map(|(_, m)| m).collect())
 }
 
@@ -5927,17 +6151,22 @@ pub async fn downgrade_plan(
     dir: &Path,
     steps: usize,
 ) -> Result<Vec<MigrationPreview>, MigrateError> {
+    downgrade_plan_opts(pool, dir, steps, LEDGER_TABLE, Allow::default()).await
+}
+
+async fn downgrade_plan_opts(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    steps: usize,
+    ledger: &str,
+    allow: Allow,
+) -> Result<Vec<MigrationPreview>, MigrateError> {
     file::v1_folder(dir)?;
     if steps == 0 {
         return Ok(Vec::new());
     }
-    rollback_previews(
-        pool,
-        &[dir.to_path_buf()],
-        Rollback::Steps(steps),
-        LEDGER_TABLE,
-    )
-    .await
+    let dirs = [dir.to_path_buf()];
+    rollback_previews(pool, &dirs, Rollback::Steps(steps), ledger, allow).await
 }
 
 /// The SQL of `rollback` over `dirs` on `pool`, head first, unrun.
@@ -5946,6 +6175,7 @@ pub(crate) async fn rollback_previews(
     dirs: &[std::path::PathBuf],
     rollback: Rollback<'_>,
     ledger: &str,
+    allow: Allow,
 ) -> Result<Vec<MigrationPreview>, MigrateError> {
     let order = ApplyOrder::read(pool, ledger).await?;
     let plan = rollback.plan(dirs, &order)?;
@@ -5955,7 +6185,7 @@ pub(crate) async fn rollback_previews(
     for (d, target) in &plan.unapply {
         let all = file::list_dir(d)?;
         let prev = prev_snapshot(&all, target, d)?;
-        let inverted = invert_migration(target, &prev)?;
+        let inverted = invert_migration(target, &prev, allow)?;
         let placed = places.placed(pool, &[&prev, &target.snapshot]).await?;
         let after = super::make::rollback_snapshot(&all, &applied, target, prev);
         let down = Migration {
@@ -6110,12 +6340,13 @@ pub(crate) async fn rollback_pool(
     dirs: &[std::path::PathBuf],
     rollback: Rollback<'_>,
     ledger: &str,
+    allow: Allow,
 ) -> Result<RollbackPlan, MigrateError> {
     with_migrate_lock_pool(pool, ledger, async {
         let plan = rollback.plan(dirs, &ApplyOrder::read(pool, ledger).await?)?;
         let mut places = RunPlacement::default();
         for (dir, mig) in &plan.unapply {
-            unapply_locked_pool(pool, dir, &mig.name, ledger, &mut places).await?;
+            unapply_locked_pool(pool, dir, &mig.name, ledger, allow, &mut places).await?;
         }
         Ok(plan)
     })
@@ -6149,11 +6380,22 @@ pub async fn unapply_with_ledger(
     name: &str,
     ledger: &str,
 ) -> Result<Migration, MigrateError> {
+    unapply_opts(pool, dir, name, ledger, Allow::default()).await
+}
+
+async fn unapply_opts(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    name: &str,
+    ledger: &str,
+    allow: Allow,
+) -> Result<Migration, MigrateError> {
     // Before the lock: a refused folder must leave no ledger behind.
     file::v1_folder(dir)?;
     with_migrate_lock_pool(pool, ledger, async {
         check_is_head_pool(pool, dir, name, ledger).await?;
-        unapply_locked_pool(pool, dir, name, ledger, &mut RunPlacement::default()).await
+        let mut places = RunPlacement::default();
+        unapply_locked_pool(pool, dir, name, ledger, allow, &mut places).await
     })
     .await
 }
@@ -6169,7 +6411,7 @@ pub async fn unapply_force(
     dir: &Path,
     name: &str,
 ) -> Result<Migration, MigrateError> {
-    unapply_force_with_ledger(pool, dir, name, LEDGER_TABLE).await
+    unapply_force_with_ledger(pool, dir, name, LEDGER_TABLE, Allow::default()).await
 }
 
 async fn unapply_force_with_ledger(
@@ -6177,11 +6419,12 @@ async fn unapply_force_with_ledger(
     dir: &Path,
     name: &str,
     ledger: &str,
+    allow: Allow,
 ) -> Result<Migration, MigrateError> {
     // Before the lock: a refused folder must leave no ledger behind.
     file::v1_folder(dir)?;
     let mut places = RunPlacement::default();
-    let unapply = unapply_locked_pool(pool, dir, name, ledger, &mut places);
+    let unapply = unapply_locked_pool(pool, dir, name, ledger, allow, &mut places);
     with_migrate_lock_pool(pool, ledger, unapply).await
 }
 
@@ -6221,10 +6464,115 @@ async fn apply_one_pool(
     placed: Option<&Placed>,
 ) -> Result<(), MigrateError> {
     refuse_duplicate_keys(pool, mig, At::new(None, placed)).await?;
-    if mig.atomic {
+    let ran = if mig.atomic {
         apply_atomic_pool(pool, mig, before, ledger, placed).await
     } else {
         apply_nonatomic_pool(pool, mig, before, ledger, placed).await
+    };
+    if let Err(MigrateError::PartiallyApplied {
+        migration,
+        applied,
+        total,
+        ..
+    }) = &ran
+    {
+        if let Err(e) = Unfinished::record(pool, ledger, migration, *applied, *total).await {
+            tracing::error!(
+                target: "rustango::migrate::runner", migration = %migration,
+                "could not record the migration as unfinished: {e}"
+            );
+        }
+    }
+    ran
+}
+
+/// The record of migrations an earlier run left [`MigrateError::PartiallyApplied`],
+/// beside `ledger`, made on the first one. `migrate` refuses them until
+/// `migrate --fake` records them applied.
+struct Unfinished;
+
+impl Unfinished {
+    /// The marker table for `ledger`.
+    fn table(ledger: &str) -> String {
+        format!("{}_unfinished", ledger.trim_end_matches('_'))
+    }
+
+    async fn record(
+        pool: &crate::sql::Pool,
+        ledger: &str,
+        name: &str,
+        applied: usize,
+        total: usize,
+    ) -> Result<(), MigrateError> {
+        let table = Self::table(ledger);
+        let create = format!(
+            "CREATE TABLE IF NOT EXISTS {table} (name VARCHAR(255) PRIMARY KEY, \
+             applied BIGINT NOT NULL, total BIGINT NOT NULL)"
+        );
+        crate::sql::raw_execute_pool(&create, Vec::new(), pool).await?;
+        let insert = {
+            let d = pool.dialect();
+            format!(
+                "INSERT INTO {table} (name, applied, total) VALUES ({}, {}, {})",
+                d.placeholder(1),
+                d.placeholder(2),
+                d.placeholder(3),
+            )
+        };
+        let n = |v: usize| crate::core::SqlValue::I64(i64::try_from(v).unwrap_or(i64::MAX));
+        let values = vec![
+            crate::core::SqlValue::String(name.to_owned()),
+            n(applied),
+            n(total),
+        ];
+        crate::sql::raw_execute_pool(&insert, values, pool).await?;
+        Ok(())
+    }
+
+    /// `Err(Unfinished)` when an earlier run left `name` partially applied.
+    async fn refuse(pool: &crate::sql::Pool, ledger: &str, name: &str) -> Result<(), MigrateError> {
+        let table = Self::table(ledger);
+        if !try_table_exists_here(pool, &table).await? {
+            return Ok(());
+        }
+        let sql = format!(
+            "SELECT applied, total FROM {table} WHERE name = {}",
+            pool.dialect().placeholder(1)
+        );
+        let rows: Vec<(i64, i64)> = crate::sql::raw_query_pool(
+            &sql,
+            vec![crate::core::SqlValue::String(name.to_owned())],
+            pool,
+        )
+        .await?;
+        match rows.first() {
+            None => Ok(()),
+            Some(&(applied, total)) => Err(MigrateError::Unfinished {
+                migration: name.to_owned(),
+                applied: usize::try_from(applied).unwrap_or_default(),
+                total: usize::try_from(total).unwrap_or_default(),
+                marker: table,
+            }),
+        }
+    }
+
+    /// Drop `name`'s record: it is applied now.
+    async fn clear(pool: &crate::sql::Pool, ledger: &str, name: &str) -> Result<(), MigrateError> {
+        let table = Self::table(ledger);
+        if !try_table_exists_here(pool, &table).await? {
+            return Ok(());
+        }
+        let sql = format!(
+            "DELETE FROM {table} WHERE name = {}",
+            pool.dialect().placeholder(1)
+        );
+        crate::sql::raw_execute_pool(
+            &sql,
+            vec![crate::core::SqlValue::String(name.to_owned())],
+            pool,
+        )
+        .await?;
+        Ok(())
     }
 }
 
@@ -6312,6 +6660,7 @@ async fn unapply_all_in_order_pool(
     all: &[Migration],
     applied: &HashSet<String>,
     ledger: &str,
+    allow: Allow,
 ) -> Result<Vec<Migration>, MigrateError> {
     let mut to_unapply: Vec<Migration> = all
         .iter()
@@ -6322,7 +6671,7 @@ async fn unapply_all_in_order_pool(
     let mut touched = Vec::with_capacity(to_unapply.len());
     let mut places = RunPlacement::default();
     for mig in to_unapply {
-        unapply_locked_pool(pool, dir, &mig.name, ledger, &mut places).await?;
+        unapply_locked_pool(pool, dir, &mig.name, ledger, allow, &mut places).await?;
         touched.push(mig);
     }
     Ok(touched)
@@ -6335,6 +6684,7 @@ async fn unapply_locked_pool(
     dir: &Path,
     name: &str,
     ledger: &str,
+    allow: Allow,
     places: &mut RunPlacement,
 ) -> Result<Migration, MigrateError> {
     let all = file::list_dir(dir)?;
@@ -6356,7 +6706,7 @@ async fn unapply_locked_pool(
     }
     let prev_snapshot = prev_snapshot(&all, &target, dir)?;
 
-    let inverted = invert_migration(&target, &prev_snapshot)?;
+    let inverted = invert_migration(&target, &prev_snapshot, allow)?;
     let placed = places
         .placed(pool, &[&prev_snapshot, &target.snapshot])
         .await?;
@@ -6694,7 +7044,10 @@ mod tests {
         let names: Vec<&str> = super::LEDGER_TABLES.iter().map(|t| t.name).collect();
         let v2 = super::v2_ledger(super::LEDGER_TABLE);
         assert_eq!(v2, "__rustango_migrations_v2");
+        let unfinished =
+            [super::LEDGER_TABLE, super::SYSTEM_LEDGER_TABLE].map(super::Unfinished::table);
         let mut want = vec![super::LEDGER_TABLE, super::SYSTEM_LEDGER_TABLE];
+        want.extend(unfinished.iter().map(String::as_str));
         let system = crate::migrate::v2::ledger::SYSTEM_LEDGER;
         let derived: Vec<String> = [v2.as_str(), system]
             .iter()
