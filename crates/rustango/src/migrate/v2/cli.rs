@@ -352,6 +352,8 @@ fn make<W: Write>(
         tenancy: tenancy || args.iter().any(|a| a == "--tenancy"),
     };
     crate::migrate::make::check_models()?;
+    // Its snapshots hold every scope at once.
+    crate::migrate::snapshot::check_unscoped_object_names()?;
     let (folder, models): (PathBuf, _) = match value(args, "--app")? {
         Some(app) => (
             crate::migrate::file::project_root_of(dir)
@@ -921,6 +923,8 @@ async fn check<W: Write>(
         return drift(pool, dir, args, w).await;
     }
     crate::migrate::make::check_models()?;
+    // Its snapshots hold every scope at once.
+    crate::migrate::snapshot::check_unscoped_object_names()?;
     // The project app, then each app with files of its own.
     let project = super::load::load_project(dir).map_err(load)?;
     let root = crate::migrate::file::project_root_of(dir);

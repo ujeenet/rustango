@@ -519,10 +519,10 @@ pub(super) async fn provision_resume(
     // The slot lives in the task, which outlives a dropped request: the
     // resume keeps running, so a second click must still be refused.
     let (provisioner, by) = (provisioner.clone(), op.username.clone());
-    let outcome = tokio::spawn(async move {
+    let outcome = tokio::spawn(crate::migrate::carry_timeouts(async move {
         let _slot = slot;
         provisioner.resume(&request, Some(&by)).await
-    })
+    }))
     .await
     .unwrap_or_else(|e| {
         Err(crate::tenancy::TenancyError::Validation(format!(

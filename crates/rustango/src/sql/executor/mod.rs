@@ -1697,38 +1697,6 @@ pub async fn run_ddl_idempotent(ddl: &str, pool: &Pool) -> Result<(), ExecError>
     Ok(())
 }
 
-/// Run bind-free SQL unprepared, so a script of several statements runs on
-/// every backend (PG and MySQL refuse that as one prepared statement).
-///
-/// # Errors
-/// The driver's [`sqlx::Error`].
-pub(crate) async fn execute_unprepared_pool(pool: &Pool, sql: &str) -> Result<(), ExecError> {
-    use sqlx::Executor as _;
-    crate::sql::query_counter::bump();
-    on_pool!(
-        pool,
-        atomic::Stmt::Plain,
-        |tx| Ok(tx.execute_unprepared(sql).await?),
-        Ok(match pool {
-            #[cfg(feature = "postgres")]
-            Pool::Postgres(p) => p
-                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
-                .await
-                .map(drop),
-            #[cfg(feature = "mysql")]
-            Pool::Mysql(p) => p
-                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
-                .await
-                .map(drop),
-            #[cfg(feature = "sqlite")]
-            Pool::Sqlite(p) => p
-                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
-                .await
-                .map(drop),
-        }?)
-    )
-}
-
 /// Which DDL [`refuse_ddl_in_block`] is asked about.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ddl {

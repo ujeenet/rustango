@@ -254,6 +254,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("migrate.fleet_canaries", F),
     key("migrate.fleet_max_failures", F),
     key("migrate.fleet_active_only", F),
+    key("migrate.table_lock_timeout_secs", F),
     key("errors.enabled", F),
     key("errors.templates", F),
     key("errors.htmx_target", F),

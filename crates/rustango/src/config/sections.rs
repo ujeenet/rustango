@@ -1351,6 +1351,7 @@ read_only_tables = ["audit_log"]
 /// fleet_canaries = ["acme"]     # migrated first; a failure stops the fleet
 /// fleet_max_failures = 10       # stop after more tenants failed
 /// fleet_active_only = false     # inactive tenants are migrated too by default
+/// table_lock_timeout_secs = 5   # a migration statement waits this long for a lock
 /// ```
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -1368,4 +1369,7 @@ pub struct MigrateSettings {
     pub fleet_max_failures: Option<usize>,
     /// The boot fleet leaves inactive tenants out.
     pub fleet_active_only: bool,
+    /// How long a migration statement waits for a table or row lock, both
+    /// engines; `--table-lock-timeout` beats it. `None` means 5.
+    pub table_lock_timeout_secs: Option<u64>,
 }

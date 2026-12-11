@@ -172,16 +172,15 @@ pub async fn run_with_writer_and_init<W: Write + Send, DB: TenantDb>(
     writer: &mut W,
     init_fn: InitTenancyFn,
 ) -> Result<(), TenancyError> {
+    let mut args: Vec<String> = args.into_iter().collect();
+    // `--table-lock-timeout` goes with every verb that migrates.
+    let flag = crate::migrate::take_table_lock_flag(&mut args)?;
     // Boxed: inline, dispatch's state overflows a 2 MiB test thread in debug builds.
-    Box::pin(dispatch(
-        pools,
-        registry_url,
-        dir,
-        args.into_iter().collect(),
-        writer,
-        init_fn,
-    ))
-    .await
+    let run = Box::pin(dispatch(pools, registry_url, dir, args, writer, init_fn));
+    match flag {
+        Some(t) => crate::migrate::with_table_lock_timeout(t, run).await,
+        None => run.await,
+    }
 }
 
 /// What `Cli` knows about the deployment that a verb cannot see.

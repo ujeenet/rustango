@@ -67,30 +67,20 @@ fn derived_index_names_fit_and_differ() {
     assert_eq!(unique.len(), names.len(), "{names:?}");
 }
 
-/// The snapshot keys CHECKs by name, so one of the two tables loses its:
-/// makemigrations says so, and still runs.
-#[cfg(feature = "runtime")]
+/// The snapshot keys CHECKs by name, so it could keep only one of the two
+/// tables' CHECKs: makemigrations refuses, naming both models.
 #[test]
-fn check_name_on_two_tables_warns() {
-    let buf = rustango::testkit::CaptureWriter::default();
-    let sink = buf.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || sink.clone())
-        .with_max_level(tracing::Level::WARN)
-        .finish();
+fn check_name_on_two_tables_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
-    tracing::subscriber::with_default(subscriber, || {
-        rustango::migrate::make_migrations(dir.path(), None).expect("makemigrations still runs")
-    });
-    let logs = buf.contents();
-    assert!(
-        logs.contains("mr_ck_positive")
-            && logs.contains("mr_ck_a")
-            && logs.contains("mr_ck_b")
-            && logs.contains("MySQL"),
-        "{logs}"
-    );
+    let e = rustango::migrate::make_migrations(dir.path(), None).expect_err("refused");
+    match &e {
+        rustango::migrate::MigrateError::NameClash { kind, name, .. } => {
+            assert_eq!((*kind, name.as_str()), ("CHECK", "mr_ck_positive"));
+        }
+        other => panic!("expected NameClash, got {other:?}"),
+    }
+    let msg = e.to_string();
+    assert!(msg.contains("CkA (mr_ck_a)") && msg.contains("CkB (mr_ck_b)"), "{msg}");
 }
 
 /// The model's indexes create on every backend.
@@ -1308,6 +1298,180 @@ fn id() -> Value {
 fn col(name: &str, nullable: bool) -> Value {
     json!({"name": name, "column": name, "ty": "i64", "nullable": nullable,
            "primary_key": false})
+}
+
+/// A column added behind another session's open transaction on the table
+/// gives up after the table lock timeout, naming the table, and applies once
+/// the lock is free. SQLite waits its busy timeout instead.
+async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
+    use rustango::migrate::{with_table_lock_timeout, MigrateError, TableLockTimeout};
+    if pool.dialect().name() == "sqlite" {
+        return;
+    }
+    let t = "mr_lt_item";
+    let ledger = "mr_lt_ledger";
+    let dir = fresh(pool, &[t], ledger).await;
+    let step = |fields: Vec<Value>| {
+        make_migrations_from(dir.path(), &snap(vec![table(t, fields)]), None)
+            .expect("makemigrations")
+            .expect("a migration")
+    };
+    step(vec![id()]);
+    migrate_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    step(vec![id(), col("n", true)]);
+    let mut holder = pool.acquire().await.expect("holder");
+    let mut htx = holder.begin().await.expect("begin");
+    let qt = pool.dialect().quote_ident(t);
+    let _: Vec<(i64,)> =
+        rustango::sql::raw_query_tx(&format!("SELECT COUNT(*) FROM {qt}"), Vec::new(), &mut htx)
+            .await
+            .expect("read under the holder");
+    let blocked = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        with_table_lock_timeout(
+            TableLockTimeout::from_secs(1).unwrap(),
+            migrate_with_ledger(pool, dir.path(), ledger),
+        ),
+    )
+    .await;
+    htx.rollback().await.expect("release");
+    drop(holder);
+    let e = blocked
+        .expect("the lock timeout ends the wait")
+        .expect_err("blocked");
+    match &e {
+        MigrateError::TableLocked { table, .. } => assert_eq!(table.as_deref(), Some(t)),
+        other => panic!("expected TableLocked on {}, got {other:?}", pool.dialect().name()),
+    }
+    assert!(e.to_string().contains("table_lock_timeout_secs"), "{e}");
+    migrate_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("applies once the lock is free");
+    for t in [t, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A non-atomic `CREATE INDEX CONCURRENTLY` waits out an older open
+/// transaction instead of timing out into an INVALID index (PG only).
+async fn a_concurrent_index_waits_out_an_old_transaction(pool: &Pool) {
+    use rustango::migrate::{with_table_lock_timeout, TableLockTimeout};
+    if pool.dialect().name() != "postgres" {
+        return;
+    }
+    let t = "mr_cic_item";
+    let ledger = "mr_cic_ledger";
+    let dir = fresh(pool, &[t], ledger).await;
+    write(dir.path(), &creates("0001_cic", None, &[t], &[t], &[]));
+    migrate_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    let mut cic = creates("0002_cic", Some("0001_cic"), &[], &[t], &[]);
+    cic.atomic = false;
+    cic.forward.push(Operation::Data(DataOp {
+        sql: format!("CREATE INDEX CONCURRENTLY IF NOT EXISTS mr_cic_n ON {t} (n)"),
+        reverse_sql: None,
+        reversible: false,
+    }));
+    write(dir.path(), &cic);
+    // An open transaction that wrote the table: CONCURRENTLY waits for it.
+    let holder_pool = pool.clone();
+    let (held_tx, held) = tokio::sync::oneshot::channel();
+    let holder = tokio::spawn(async move {
+        let mut conn = holder_pool.acquire().await.expect("holder");
+        let mut tx = conn.begin().await.expect("begin");
+        rustango::sql::raw_execute_tx(
+            "INSERT INTO mr_cic_item (id, n) VALUES (1, 1)",
+            Vec::new(),
+            &mut tx,
+        )
+        .await
+        .expect("write");
+        held_tx.send(()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        tx.rollback().await.expect("release");
+    });
+    held.await.unwrap();
+    let r = with_table_lock_timeout(
+        TableLockTimeout::from_secs(1).unwrap(),
+        migrate_with_ledger(pool, dir.path(), ledger),
+    )
+    .await;
+    holder.await.unwrap();
+    r.expect("waits for the old transaction, then builds the index");
+    let valid: Vec<(bool,)> = rustango::sql::raw_query_pool(
+        "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid \
+         WHERE c.relname = 'mr_cic_n'",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .expect("catalog");
+    assert_eq!(valid, [(true,)]);
+    for t in [t, ledger] {
+        drop_table(pool, t).await;
+    }
+}
+
+/// A data op that times out after a schema op names no table: the schema
+/// op's table is not the one it waited for (PG: one transaction).
+async fn a_timed_out_data_op_names_no_table(pool: &Pool) {
+    use rustango::migrate::{with_table_lock_timeout, MigrateError, TableLockTimeout};
+    if pool.dialect().name() != "postgres" {
+        return;
+    }
+    let (t, other) = ("mr_tn_item", "mr_tn_other");
+    let ledger = "mr_tn_ledger";
+    let dir = fresh(pool, &[t, other], ledger).await;
+    write(dir.path(), &creates("0001_tn", None, &[t, other], &[t, other], &[]));
+    migrate_with_ledger(pool, dir.path(), ledger)
+        .await
+        .expect("initial");
+    exec(pool, &format!("INSERT INTO {other} (id, n) VALUES (1, 0)"))
+        .await
+        .expect("row");
+    let mut next = creates("0002_tn", Some("0001_tn"), &[], &[], &[]);
+    next.snapshot = snap(vec![
+        table(t, vec![id(), col("n", true), col("m", true)]),
+        table(other, vec![id(), col("n", true)]),
+    ]);
+    next.forward = vec![
+        Operation::Schema(SchemaChange::AddColumn {
+            table: t.into(),
+            column: "m".into(),
+        }),
+        Operation::Data(DataOp {
+            sql: format!("UPDATE {other} SET n = 1 WHERE id = 1"),
+            reverse_sql: None,
+            reversible: false,
+        }),
+    ];
+    write(dir.path(), &next);
+    let mut holder = pool.acquire().await.expect("holder");
+    let mut htx = holder.begin().await.expect("begin");
+    rustango::sql::raw_execute_tx(
+        &format!("UPDATE {other} SET n = 2 WHERE id = 1"),
+        Vec::new(),
+        &mut htx,
+    )
+    .await
+    .expect("row lock");
+    let r = with_table_lock_timeout(
+        TableLockTimeout::from_secs(1).unwrap(),
+        migrate_with_ledger(pool, dir.path(), ledger),
+    )
+    .await;
+    htx.rollback().await.expect("release");
+    drop(holder);
+    match r {
+        Err(MigrateError::TableLocked { table, .. }) => assert_eq!(table, None),
+        other => panic!("expected TableLocked, got {other:?}"),
+    }
+    for t in [t, other, ledger] {
+        drop_table(pool, t).await;
+    }
 }
 
 /// Retyping, resizing, filling NULLs and commenting columns in one migration
@@ -2746,6 +2910,9 @@ async fn silent_server_fails_the_lock_in_time() {
 tri_dialect_test!(
     setup: no_setup,
     scenarios: [
+        a_blocked_alter_gives_up_after_the_lock_timeout,
+        a_concurrent_index_waits_out_an_old_transaction,
+        a_timed_out_data_op_names_no_table,
         long_index_names_apply,
         referenced_key_widens,
         composite_referenced_key_widens,

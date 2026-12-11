@@ -35,8 +35,6 @@ pub(crate) struct Options {
     pub(crate) stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The engine v1 ledger name whose v2 ledger this app uses; `None` = default.
     pub(crate) ledger: Option<String>,
-    /// A data unit waits this long for a row or table lock; `None` = 5 s.
-    pub(crate) data_lock_timeout: Option<std::time::Duration>,
     /// `--accept-step-change <id> --reason <why>`: resume a partial or
     /// failed data step whose code changed, recording the new hash.
     pub(crate) accept_step_change: Option<(String, String)>,
@@ -728,6 +726,7 @@ async fn run_system(
             planned: Vec::new(),
             sweep: None,
             adopted_later: Vec::new(),
+            op_tables: Vec::new(),
         };
         runner.apply_project(&project).await?;
     }
@@ -886,6 +885,7 @@ async fn migrate_project(
                         planned: Vec::new(),
                         sweep: sweep.take(),
                         adopted_later: Vec::new(),
+                        op_tables: Vec::new(),
                     };
                     let result = runner.apply_project(project).await;
                     planned.append(&mut runner.planned);
@@ -1506,6 +1506,7 @@ async fn rollback(
             planned: Vec::new(),
             sweep: None,
             adopted_later: Vec::new(),
+            op_tables: Vec::new(),
         };
         let done = runner.downgrade(back, &project).await?;
         Ok((done, runner.planned))
@@ -1680,7 +1681,9 @@ fn backoff(tries: u32) -> std::time::Duration {
 async fn schema_tx(
     conn: &mut crate::sql::PoolConn,
 ) -> Result<crate::sql::PoolTx<'_>, MigrateError> {
-    let mut tx = conn.begin_write().await?;
+    let mut tx = crate::migrate::TableLockTimeout::current()
+        .begin(conn)
+        .await?;
     if tx.dialect().kind() == crate::sql::DialectKind::Sqlite {
         raw_execute_tx(crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new(), &mut tx).await?;
     }
@@ -1853,19 +1856,17 @@ async fn advances(
 async fn session_timeouts(
     c: &mut crate::sql::PoolConn,
     b: Backend,
-    lock: std::time::Duration,
+    lock: crate::migrate::TableLockTimeout,
     stmt: std::time::Duration,
 ) -> Result<(), RunError> {
     let sql = match b {
         Backend::Postgres => return Ok(()),
         Backend::Mysql => format!(
-            "SET SESSION innodb_lock_wait_timeout = {}, SESSION lock_wait_timeout = {}, \
-             SESSION max_execution_time = {}",
-            lock.as_secs().max(1),
-            lock.as_secs().max(1),
+            "{}, SESSION max_execution_time = {}",
+            lock.mysql(),
             stmt.as_millis()
         ),
-        Backend::Sqlite => format!("PRAGMA busy_timeout = {}", lock.as_millis()),
+        Backend::Sqlite => format!("PRAGMA busy_timeout = {}", lock.duration().as_millis()),
     };
     let mut tx = c.begin().await?;
     tx.execute_unprepared(&sql)
@@ -2156,6 +2157,8 @@ struct Runner<'a> {
     /// `(table, column)` a pending `adopt_column` takes over: an
     /// `adopt_table` before it accepts that live column (design item 22).
     adopted_later: Vec<(String, ColumnDef, Vec<super::state::IndexDef>)>,
+    /// The table each op of the file being run locks, for a lock timeout's error.
+    op_tables: Vec<Option<String>>,
 }
 
 fn renamed_name(r: &super::probe::Renamed) -> &str {
@@ -3029,7 +3032,15 @@ impl Runner<'_> {
     /// Run `units` from `from`, then mark the row applied.
     async fn finish(&mut self, f: &Loaded, units: &[Unit], from: usize) -> Result<(), RunError> {
         let k = key(&f.file);
-        if let Err(e) = self.run_units(k, units, from).await {
+        self.op_tables = f
+            .file
+            .operations
+            .iter()
+            .map(|o| o.op.locks().map(str::to_owned))
+            .collect();
+        let ran = self.run_units(k, units, from).await;
+        self.op_tables.clear();
+        if let Err(e) = ran {
             if let RunError::Stopped(why) = &e {
                 // A planned stop: failed with class `stopped`, the event says why.
                 self.ledger
@@ -3186,7 +3197,7 @@ impl Runner<'_> {
             let reaped = super::session::reap(
                 self.pool,
                 s,
-                self.lock_timeout(),
+                self.lock_timeout().duration(),
                 self.opts.accept_failover.is_some(),
             )
             .await
@@ -3294,8 +3305,8 @@ impl Runner<'_> {
             .map_err(|e| retry_or_fatal(e.into()))?;
         if self.b == Backend::Postgres {
             tx.execute_unprepared(&format!(
-                "SET LOCAL lock_timeout = {}; SET LOCAL statement_timeout = {}",
-                self.lock_timeout().as_millis(),
+                "{}; SET LOCAL statement_timeout = {}",
+                self.lock_timeout().pg(crate::migrate::LockWaitScope::Tx),
                 self.statement_timeout().as_millis()
             ))
             .await
@@ -3310,8 +3321,6 @@ impl Runner<'_> {
             .unwrap_or(std::time::Duration::from_secs(300))
     }
 
-    /// The lock timeout of data and DDL units; also how long a reaped
-    /// session may take to go.
     /// Replay context of this run's target.
     fn ctx(&self) -> Ctx<'static> {
         // On the registry database an `every_database` file renders as a
@@ -3333,10 +3342,16 @@ impl Runner<'_> {
         requires_met(f, self.opts)
     }
 
-    fn lock_timeout(&self) -> std::time::Duration {
-        self.opts
-            .data_lock_timeout
-            .unwrap_or(std::time::Duration::from_secs(5))
+    /// The lock timeout of every unit; also how long a reaped session may take to go.
+    fn lock_timeout(&self) -> crate::migrate::TableLockTimeout {
+        crate::migrate::TableLockTimeout::current()
+    }
+
+    /// `e` as [`MigrateError::TableLocked`] when `u`'s lock wait ran out.
+    fn locked(&self, k: (&str, &str), u: &Unit, e: MigrateError) -> MigrateError {
+        let table = self.op_tables.get(u.op).and_then(Option::as_deref);
+        self.lock_timeout()
+            .name(e, &format!("{}:{}", k.0, k.1), table)
     }
 
     /// Run units `from..`, each committing with its fenced position update.
@@ -3386,7 +3401,9 @@ impl Runner<'_> {
                         return Err(MigrateError::Validation("test crash".into()).into());
                     }
                     for s in &u.sql {
-                        ddl.execute(s).await.map_err(MigrateError::Driver)?;
+                        ddl.execute(s)
+                            .await
+                            .map_err(|e| self.locked(k, u, MigrateError::Driver(e)))?;
                     }
                     drop(ddl);
                     #[cfg(test)]
@@ -3990,7 +4007,9 @@ impl Runner<'_> {
         }
         let mut tx = schema_tx(&mut conn).await?;
         for s in &u.sql {
-            raw_execute_tx(s, Vec::new(), &mut tx).await?;
+            raw_execute_tx(s, Vec::new(), &mut tx)
+                .await
+                .map_err(|e| self.locked(k, u, e.into()))?;
         }
         let (sql, binds) = self.ledger.advance(self.pool, k, self.run_id, n - 1, n);
         let moved = raw_execute_tx(&sql, binds, &mut tx).await?;

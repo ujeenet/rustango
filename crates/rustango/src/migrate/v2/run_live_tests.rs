@@ -112,6 +112,10 @@ async fn fresh(b: B) -> Option<Db> {
     })
 }
 
+fn lock_secs(n: u64) -> crate::migrate::TableLockTimeout {
+    crate::migrate::TableLockTimeout::from_secs(n).unwrap()
+}
+
 fn put(dir: &Path, name: &str, v: &Value) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
@@ -1906,12 +1910,12 @@ async fn a_blocked_data_unit_times_out(b: B) {
     )
     .await
     .unwrap();
-    let quick = Options {
-        data_lock_timeout: Some(Duration::from_secs(1)),
-        ..Options::default()
-    };
     let started = std::time::Instant::now();
-    let r = tokio::time::timeout(Duration::from_secs(30), migrate(pool, &dir, &quick)).await;
+    let r = tokio::time::timeout(
+        Duration::from_secs(30),
+        crate::migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())),
+    )
+    .await;
     let waited = started.elapsed();
     // Release the holder before any assertion can unwind past it.
     htx.rollback().await.unwrap();
@@ -2854,11 +2858,11 @@ async fn a_dropped_run_frees_the_lock(b: B) {
     )
     .await
     .unwrap();
-    let slow = Options {
-        data_lock_timeout: Some(Duration::from_secs(60)),
-        ..Options::default()
-    };
-    let cut = tokio::time::timeout(Duration::from_secs(3), migrate(pool, &dir, &slow)).await;
+    let cut = tokio::time::timeout(
+        Duration::from_secs(3),
+        crate::migrate::with_table_lock_timeout(lock_secs(60), migrate(pool, &dir, &opts())),
+    )
+    .await;
     // SQLite runs in-process: the dropped run's statement still waits on the
     // worker thread, and the lock stays until it lands, so a next run never
     // races its late write. Release the row first there.
@@ -4652,12 +4656,14 @@ async fn pool_session_state_is_unchanged_after_migrate(b: B) {
         &vs("0002_mark", &["0001_user"], json!([batched_sql(2), ix])),
     );
     let quick = Options {
-        data_lock_timeout: Some(Duration::from_secs(2)),
         data_statement_timeout: Some(Duration::from_secs(30)),
         ..Options::default()
     };
     assert_eq!(
-        migrate(&pool, &dir, &quick).await.unwrap().applied,
+        crate::migrate::with_table_lock_timeout(lock_secs(2), migrate(&pool, &dir, &quick))
+            .await
+            .unwrap()
+            .applied,
         ["0002_mark"]
     );
     assert_eq!(pool_sessions(&pool, 2).await, before);
@@ -5375,6 +5381,47 @@ async fn a_verified_restore_rolls_back_a_drop(b: B) {
     }
 }
 
+/// A column added behind another session's open transaction on the table
+/// gives up after the table lock timeout, naming the table and the setting,
+/// and applies once the lock is free. SQLite waits its busy timeout instead.
+async fn a_blocked_add_column_gives_up_after_the_lock_timeout(b: B) {
+    if b == B::Lite {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = project();
+    std::fs::remove_file(dir.join("0002_bio.json")).unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    put(
+        &dir,
+        "0002_bio",
+        &v2("0002_bio", &["0001_author"], add_bio()),
+    );
+    let holder = hold_author(b, &db.url, 8000).await;
+    let started = std::time::Instant::now();
+    let r = tokio::time::timeout(
+        Duration::from_secs(6),
+        crate::migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())),
+    )
+    .await;
+    let waited = started.elapsed();
+    holder.await.unwrap();
+    let e = r
+        .unwrap_or_else(|_| panic!("{b:?}: the lock timeout did not end the wait"))
+        .expect_err("blocked");
+    let msg = e.to_string();
+    assert!(
+        msg.contains("table `rv_author`") && msg.contains("table_lock_timeout_secs"),
+        "{b:?}: {msg}"
+    );
+    assert!(waited < Duration::from_secs(5), "{b:?}: {waited:?}");
+    assert_eq!(
+        migrate(pool, &dir, &opts()).await.unwrap().applied,
+        ["0002_bio"]
+    );
+}
+
 /// A MySQL reverse DDL that fails (a lock wait timeout) leaves the row
 /// `rolling_back`; the next `downgrade` probes the cut unit and finishes.
 async fn a_failed_mysql_reverse_ddl_resumes_by_probe(b: B) {
@@ -5386,11 +5433,7 @@ async fn a_failed_mysql_reverse_ddl_resumes_by_probe(b: B) {
     let (_root, dir) = project();
     migrate(pool, &dir, &opts()).await.unwrap();
     let holder = hold_author(b, &db.url, 3000).await;
-    let quick = Options {
-        data_lock_timeout: Some(Duration::from_secs(1)),
-        ..Options::default()
-    };
-    let e = downgrade(pool, &dir, 1, &quick)
+    let e = crate::migrate::with_table_lock_timeout(lock_secs(1), downgrade(pool, &dir, 1, &opts()))
         .await
         .expect_err("lock wait timeout");
     assert!(e.to_string().to_lowercase().contains("lock"), "{e}");
@@ -5801,11 +5844,7 @@ async fn a_held_lock_is_retried(b: B) {
         drop(hconn);
         hp.close().await;
     });
-    let quick = Options {
-        data_lock_timeout: Some(Duration::from_secs(1)),
-        ..Options::default()
-    };
-    let rep = migrate(pool, &dir, &quick).await;
+    let rep = crate::migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())).await;
     holder.await.unwrap();
     assert_eq!(rep.unwrap().applied, ["0002_mark"]);
     assert_eq!(
@@ -5935,6 +5974,7 @@ per_backend!(
     an_id_two_apps_share_is_refused,
     a_verified_restore_rolls_back_a_drop,
     a_failed_mysql_reverse_ddl_resumes_by_probe,
+    a_blocked_add_column_gives_up_after_the_lock_timeout,
     apply_rollback_cycles_leave_nothing_stale,
     an_archived_drop_rolls_back_with_its_data,
     a_batched_sql_down_undoes_every_batch,

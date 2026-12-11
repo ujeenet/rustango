@@ -1164,9 +1164,15 @@ impl Cli {
     /// As [`Cli::run`].
     pub async fn run_with_args(
         mut self,
-        args: Vec<String>,
+        mut args: Vec<String>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.command_set = command::CommandSet::build(&self.commands)?;
+        // The setting is the process default, so tasks the server spawns see it too.
+        if let Some(t) = self.table_lock_setting()? {
+            t.install();
+        }
+        let table_lock = crate::migrate::take_table_lock_flag(&mut args)?
+            .unwrap_or_else(crate::migrate::TableLockTimeout::current);
         let verb = args.first().map_or("", String::as_str);
         // A management verb's stdout is its output (`dumpdata > fx.json`),
         // so its logs go to stderr, also through `#[rustango::main]`'s subscriber.
@@ -1198,24 +1204,45 @@ impl Cli {
         } else {
             None
         };
-        match verb {
-            // v0.31.1 (#1): the hyphenated `run-server` form is what
-            // `--help` has advertised since the start, but only the
-            // unhyphenated `runserver` reached `runserver()` — the
-            // hyphenated form fell through to `dispatch()` →
-            // `tenancy::manage::run_with_init`, which **silently
-            // skipped the `.seed()` hook**. Accept both forms.
-            v if crate::logging::is_server_verb(v) => {
-                match self.take_serve_args(args.get(1..).unwrap_or_default())? {
-                    Some(help) => {
-                        println!("{help}");
-                        Ok(())
+        let run = async move {
+            let verb = args.first().map_or("", String::as_str);
+            match verb {
+                // v0.31.1 (#1): the hyphenated `run-server` form is what
+                // `--help` has advertised since the start, but only the
+                // unhyphenated `runserver` reached `runserver()` — the
+                // hyphenated form fell through to `dispatch()` →
+                // `tenancy::manage::run_with_init`, which **silently
+                // skipped the `.seed()` hook**. Accept both forms.
+                v if crate::logging::is_server_verb(v) => {
+                    match self.take_serve_args(args.get(1..).unwrap_or_default())? {
+                        Some(help) => {
+                            println!("{help}");
+                            Ok(())
+                        }
+                        None => self.runserver().await,
                     }
-                    None => self.runserver().await,
                 }
+                _ => self.dispatch(args).await,
             }
-            _ => self.dispatch(args).await,
+        };
+        // Boxed: the server future is large, and a test thread's stack is small.
+        crate::migrate::with_table_lock_timeout(table_lock, Box::pin(run)).await
+    }
+
+    /// `[migrate] table_lock_timeout_secs`, checked.
+    #[allow(clippy::unused_self)]
+    fn table_lock_setting(
+        &self,
+    ) -> Result<Option<crate::migrate::TableLockTimeout>, crate::migrate::MigrateError> {
+        #[cfg(feature = "config")]
+        if let Some(n) = self
+            .settings_for_layers
+            .as_ref()
+            .and_then(|s| s.migrate.table_lock_timeout_secs)
+        {
+            return crate::migrate::TableLockTimeout::from_secs(n).map(Some);
         }
+        Ok(None)
     }
 
     /// Apply `run-server`'s flags; `Some` is the usage text to print instead.
@@ -2779,6 +2806,38 @@ mod tests {
             Cli::new().with_settings(&s).boot_stale_after(),
             std::time::Duration::from_secs(7)
         );
+    }
+
+    /// `[migrate] table_lock_timeout_secs` is read and checked; 0 is refused.
+    #[cfg(feature = "config")]
+    #[test]
+    fn table_lock_setting_comes_from_the_migrate_section() {
+        use crate::migrate::TableLockTimeout;
+        assert_eq!(Cli::new().table_lock_setting().unwrap(), None);
+        let mut s = crate::config::Settings::default();
+        s.migrate.table_lock_timeout_secs = Some(9);
+        assert_eq!(
+            Cli::new().with_settings(&s).table_lock_setting().unwrap(),
+            Some(TableLockTimeout::from_secs(9).unwrap())
+        );
+        s.migrate.table_lock_timeout_secs = Some(0);
+        assert!(Cli::new().with_settings(&s).table_lock_setting().is_err());
+    }
+
+    /// `--table-lock-timeout` is taken out of the arguments; 0 is refused.
+    #[test]
+    fn table_lock_flag_is_taken_out_of_the_args() {
+        use crate::migrate::{take_table_lock_flag, TableLockTimeout};
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let mut flagged = args(&["dbmigrate", "apply", "--table-lock-timeout", "2"]);
+        assert_eq!(
+            take_table_lock_flag(&mut flagged).unwrap(),
+            Some(TableLockTimeout::from_secs(2).unwrap())
+        );
+        assert_eq!(flagged, args(&["dbmigrate", "apply"]));
+        let mut plain = args(&["migrate"]);
+        assert_eq!(take_table_lock_flag(&mut plain).unwrap(), None);
+        assert!(take_table_lock_flag(&mut args(&["migrate", "--table-lock-timeout", "0"])).is_err());
     }
 
     /// Skip never runs the migrate.

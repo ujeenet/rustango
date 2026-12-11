@@ -179,6 +179,43 @@ pub enum MigrateError {
     /// the next run resumes.
     #[error("{}: {}", super::v2::run::STOPPED, .0)]
     Stopped(String),
+
+    /// A migration statement waited longer than the
+    /// [`TableLockTimeout`](super::TableLockTimeout) for a lock another session holds.
+    #[error(
+        "migration `{migration}` waited over {}s for a lock on {} that another session \
+         holds; retry once it ends, or raise `[migrate] table_lock_timeout_secs` \
+         (`--table-lock-timeout <secs>`)",
+        .waited.as_secs(),
+        .table.as_deref().map_or_else(|| "a table".to_owned(), |t| format!("table `{t}`"))
+    )]
+    #[non_exhaustive]
+    TableLocked {
+        /// The migration whose statement gave up.
+        migration: String,
+        /// The table it waited for, when the run knows it.
+        table: Option<String>,
+        /// The timeout it ran with.
+        waited: std::time::Duration,
+    },
+
+    /// Two models declare an index, CHECK or EXCLUDE under one name with
+    /// different definitions; a snapshot can hold only one of them.
+    #[error(
+        "{kind} `{name}` is declared differently by models `{first}` and `{second}`; \
+         give one of them another name"
+    )]
+    #[non_exhaustive]
+    NameClash {
+        /// `index`, `CHECK` or `EXCLUDE`.
+        kind: &'static str,
+        /// The shared name.
+        name: String,
+        /// One model, as `Model (table)`.
+        first: String,
+        /// The other model.
+        second: String,
+    },
 }
 crate::sql::from_driver!(MigrateError, Driver);
 

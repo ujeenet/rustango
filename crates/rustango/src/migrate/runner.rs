@@ -2693,6 +2693,11 @@ pub async fn with_lock_timeout<F: std::future::Future>(
     LOCK_TIMEOUT.scope(timeout, fut).await
 }
 
+/// The [`with_lock_timeout`] this task runs under, if any.
+pub(crate) fn lock_timeout_in_scope() -> Option<std::time::Duration> {
+    LOCK_TIMEOUT.try_with(|d| *d).ok()
+}
+
 /// The database a MySQL lock is named for: the URL's, never the session's,
 /// so pools without one cannot all share a single lock.
 #[cfg(feature = "mysql")]
@@ -3128,7 +3133,7 @@ impl<C: sqlx::Connection> LockSession<C> {
         use sqlx::ConnectOptions as _;
         use std::hash::{BuildHasher as _, Hasher as _};
         use std::time::{Duration, Instant};
-        let limit = LOCK_TIMEOUT.try_with(|d| *d).ok();
+        let limit = lock_timeout_in_scope();
         let start = Instant::now();
         let mut pause = Duration::from_millis(10);
         let mut logged = false;
@@ -5066,7 +5071,16 @@ async fn atomic_mysql(
     }
     let empty = EmptyTables::probe(&my.clone().into(), ops, after, at).await;
     let mut steps = render_steps(ops, before, after, &crate::sql::MySql, at, &empty)?;
-    let mut tx = my.begin().await?;
+    // Every statement waits at most this long for a lock; the session's
+    // setting ends with this connection.
+    let lock_wait = super::TableLockTimeout::current();
+    let mut conn = my.acquire().await?;
+    lock_wait
+        .on_driver(crate::sql::DialectKind::Mysql, &mut conn)
+        .await?;
+    // The table of the op in flight, for a lock timeout's error.
+    let mut table: Option<&str>;
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut dropped = DroppedFks::default();
     // What has already committed when something fails.
@@ -5083,7 +5097,7 @@ async fn atomic_mysql(
         ($e:expr) => {{
             let e: sqlx::Error = $e;
             if !ddl_sent || (applied == 0 && ddl_applied == 0) {
-                MigrateError::Driver(e)
+                lock_wait.name(MigrateError::Driver(e), name, table)
             } else {
                 MigrateError::PartiallyApplied {
                     migration: name.to_owned(),
@@ -5098,6 +5112,7 @@ async fn atomic_mysql(
     for op in ops {
         match op {
             Operation::Schema(change) => {
+                table = Some(change.table());
                 let step = steps.next_step();
                 // A refusal after DDL committed still says what survived it.
                 let stmts = mysql_statements(&mut tx, &step, &mut dropped)
@@ -5115,7 +5130,9 @@ async fn atomic_mysql(
                     if !ddl_sent {
                         tx.commit().await?;
                         ddl_sent = true;
-                        tx = my.begin().await.map_err(|e| stuck!(e))?;
+                        tx = sqlx::Connection::begin(&mut *conn)
+                            .await
+                            .map_err(|e| stuck!(e))?;
                     }
                     let adds = &step.batch.deferred_fks;
                     replace_fk_locked(&mut tx, &lock, &stmts, adds, std::future::ready(()))
@@ -5137,7 +5154,9 @@ async fn atomic_mysql(
                         tx.commit().await?;
                         // Committed now: a failed `begin` must say so.
                         ddl_sent = true;
-                        tx = my.begin().await.map_err(|e| stuck!(e))?;
+                        tx = sqlx::Connection::begin(&mut *conn)
+                            .await
+                            .map_err(|e| stuck!(e))?;
                     }
                     crate::sql::audited::query(stmt)
                         .execute(&mut *tx)
@@ -5148,6 +5167,7 @@ async fn atomic_mysql(
                 deferred_fks.extend(step.batch.deferred_fks);
             }
             Operation::Data(d) => {
+                table = None;
                 sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(d.sql.clone()))
                     .await
                     .map_err(|e| stuck!(e))?;
@@ -5156,6 +5176,8 @@ async fn atomic_mysql(
         }
         applied += 1;
     }
+    // Deferred FKs and restores name no one table.
+    table = None;
     for stmt in deferred_fks {
         crate::sql::audited::query(stmt)
             .execute(&mut *tx)
@@ -5458,6 +5480,40 @@ async fn atomic_sqlite_segment(
     finished.map_err(|e| fail(true, e.into()))
 }
 
+/// A PG migration transaction whose lock waits end at `lock`.
+#[cfg(feature = "postgres")]
+async fn pg_lock_bounded_tx(
+    pg: &sqlx::PgPool,
+    lock: super::TableLockTimeout,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pg.begin().await?;
+    let sql = lock.pg(super::LockWaitScope::Tx);
+    sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(sql)).await?;
+    Ok(tx)
+}
+
+/// One bind-free statement of a non-atomic migration, its lock wait bounded.
+async fn execute_bounded(pool: &crate::sql::Pool, sql: &str) -> Result<(), MigrateError> {
+    let mut conn = pool.acquire().await?;
+    super::TableLockTimeout::current()
+        .on_conn(&mut conn)
+        .await?;
+    conn.execute_unprepared(sql).await?;
+    Ok(())
+}
+
+/// A data op of a non-atomic migration. PG runs it with no lock timeout:
+/// such a file is for `CREATE INDEX CONCURRENTLY`, which a timeout leaves
+/// INVALID (an `IF NOT EXISTS` rerun keeps it); its wait blocks no writer.
+async fn execute_nonatomic_data(pool: &crate::sql::Pool, sql: &str) -> Result<(), MigrateError> {
+    if pool.dialect().kind() != crate::sql::DialectKind::Postgres {
+        return execute_bounded(pool, sql).await;
+    }
+    let mut conn = pool.acquire().await?;
+    conn.execute_unprepared(sql).await?;
+    Ok(())
+}
+
 /// Run `step` for the non-atomic runners, on any backend.
 async fn run_step_pool(
     pool: &crate::sql::Pool,
@@ -5486,6 +5542,9 @@ async fn run_step_pool(
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
             let mut conn = my.acquire().await?;
+            super::TableLockTimeout::current()
+                .on_driver(crate::sql::DialectKind::Mysql, &mut conn)
+                .await?;
             for stmt in mysql_statements(&mut conn, &step, dropped).await? {
                 crate::sql::audited::query(stmt).execute(&mut *conn).await?;
             }
@@ -5494,6 +5553,9 @@ async fn run_step_pool(
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => {
             let mut conn = pg.acquire().await?;
+            super::TableLockTimeout::current()
+                .on_driver(crate::sql::DialectKind::Postgres, &mut conn)
+                .await?;
             let mut readds = Vec::new();
             let stmts = pg_statements(&mut conn, &step, &mut readds).await?;
             readds.into_iter().for_each(|sql| dropped.push(sql));
@@ -5544,13 +5606,17 @@ async fn apply_atomic_pool(
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => {
             let empty = EmptyTables::probe(pool, &mig.forward, &mig.snapshot, at).await;
-            let mut tx = pg.begin().await?;
+            let lock = super::TableLockTimeout::current();
+            let mut table: Option<&str> = None;
+            let ran: Result<(), MigrateError> = async {
+            let mut tx = pg_lock_bounded_tx(pg, lock).await?;
             let mut deferred_fks: Vec<String> = Vec::new();
             // A rollback undoes the drops too, so these need no restore log.
             let mut moved: Vec<String> = Vec::new();
             for op in &mig.forward {
                 match op {
                     Operation::Schema(change) => {
+                        table = Some(change.table());
                         let step = render_step(
                             change,
                             &mig.forward,
@@ -5566,6 +5632,7 @@ async fn apply_atomic_pool(
                         deferred_fks.extend(step.batch.deferred_fks);
                     }
                     Operation::Data(d) => {
+                        table = None;
                         sqlx::Executor::execute(
                             &mut *tx,
                             crate::sql::audited::raw_sql(d.sql.clone()),
@@ -5575,6 +5642,7 @@ async fn apply_atomic_pool(
                     Operation::Callback(c) => return Err(callback_in_atomic(&mig.name, c)),
                 }
             }
+            table = None;
             for stmt in deferred_fks.into_iter().chain(moved) {
                 crate::sql::audited::query(stmt).execute(&mut *tx).await?;
             }
@@ -5584,6 +5652,10 @@ async fn apply_atomic_pool(
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
+            Ok(())
+            }
+            .await;
+            ran.map_err(|e| lock.name(e, &mig.name, table))?;
         }
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
@@ -5648,13 +5720,19 @@ async fn apply_nonatomic_pool(
     )?;
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut dropped = DroppedFks::default();
+    let lock = super::TableLockTimeout::current();
     for op in &mig.forward {
         match op {
-            Operation::Schema(_) => {
-                deferred_fks.extend(run_step_pool(pool, steps.next_step(), &mut dropped).await?);
+            Operation::Schema(change) => {
+                let step = run_step_pool(pool, steps.next_step(), &mut dropped)
+                    .await
+                    .map_err(|e| lock.name(e, &mig.name, Some(change.table())))?;
+                deferred_fks.extend(step);
             }
             Operation::Data(d) => {
-                crate::sql::execute_unprepared_pool(pool, &d.sql).await?;
+                execute_nonatomic_data(pool, &d.sql)
+                    .await
+                    .map_err(|e| lock.name(e, &mig.name, None))?;
             }
             Operation::Callback(c) => {
                 callbacks.run(c, pool.clone()).await?;
@@ -5662,10 +5740,14 @@ async fn apply_nonatomic_pool(
         }
     }
     for stmt in deferred_fks {
-        crate::sql::raw_execute_pool(&stmt, ::std::vec::Vec::new(), pool).await?;
+        execute_bounded(pool, &stmt)
+            .await
+            .map_err(|e| lock.name(e, &mig.name, None))?;
     }
     while let Some(stmt) = dropped.next() {
-        crate::sql::raw_execute_pool(&stmt, ::std::vec::Vec::new(), pool).await?;
+        execute_bounded(pool, &stmt)
+            .await
+            .map_err(|e| lock.name(e, &mig.name, None))?;
         dropped.restored();
     }
     let insert_sql = ledger_insert_sql(pool.dialect(), ledger);
@@ -6343,13 +6425,17 @@ async fn unapply_atomic_pool(
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => {
             let empty = EmptyTables::probe(pool, inverted, snapshot, at).await;
-            let mut tx = pg.begin().await?;
+            let lock = super::TableLockTimeout::current();
+            let mut table: Option<&str> = None;
+            let ran: Result<(), MigrateError> = async {
+            let mut tx = pg_lock_bounded_tx(pg, lock).await?;
             let mut deferred_fks: Vec<String> = Vec::new();
             // A rollback undoes the drops too, so these need no restore log.
             let mut moved: Vec<String> = Vec::new();
             for op in inverted {
                 match op {
                     Operation::Schema(change) => {
+                        table = Some(change.table());
                         let step = render_step(
                             change,
                             inverted,
@@ -6365,6 +6451,7 @@ async fn unapply_atomic_pool(
                         deferred_fks.extend(step.batch.deferred_fks);
                     }
                     Operation::Data(d) => {
+                        table = None;
                         sqlx::Executor::execute(
                             &mut *tx,
                             crate::sql::audited::raw_sql(d.sql.clone()),
@@ -6374,6 +6461,7 @@ async fn unapply_atomic_pool(
                     Operation::Callback(c) => return Err(callback_in_atomic(&target.name, c)),
                 }
             }
+            table = None;
             for stmt in deferred_fks.into_iter().chain(moved) {
                 crate::sql::audited::query(stmt).execute(&mut *tx).await?;
             }
@@ -6382,6 +6470,10 @@ async fn unapply_atomic_pool(
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
+            Ok(())
+            }
+            .await;
+            ran.map_err(|e| lock.name(e, &target.name, table))?;
         }
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
@@ -6492,13 +6584,19 @@ async fn unapply_nonatomic_pool(
     )?;
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut dropped = DroppedFks::default();
+    let lock = super::TableLockTimeout::current();
     for op in inverted {
         match op {
-            Operation::Schema(_) => {
-                deferred_fks.extend(run_step_pool(pool, steps.next_step(), &mut dropped).await?);
+            Operation::Schema(change) => {
+                let step = run_step_pool(pool, steps.next_step(), &mut dropped)
+                    .await
+                    .map_err(|e| lock.name(e, &target.name, Some(change.table())))?;
+                deferred_fks.extend(step);
             }
             Operation::Data(d) => {
-                crate::sql::execute_unprepared_pool(pool, &d.sql).await?;
+                execute_nonatomic_data(pool, &d.sql)
+                    .await
+                    .map_err(|e| lock.name(e, &target.name, None))?;
             }
             Operation::Callback(c) => {
                 callbacks.run(c, pool.clone()).await?;
@@ -6506,10 +6604,14 @@ async fn unapply_nonatomic_pool(
         }
     }
     for stmt in deferred_fks {
-        crate::sql::raw_execute_pool(&stmt, ::std::vec::Vec::new(), pool).await?;
+        execute_bounded(pool, &stmt)
+            .await
+            .map_err(|e| lock.name(e, &target.name, None))?;
     }
     while let Some(stmt) = dropped.next() {
-        crate::sql::raw_execute_pool(&stmt, ::std::vec::Vec::new(), pool).await?;
+        execute_bounded(pool, &stmt)
+            .await
+            .map_err(|e| lock.name(e, &target.name, None))?;
         dropped.restored();
     }
     let placeholder = pool.dialect().placeholder(1);

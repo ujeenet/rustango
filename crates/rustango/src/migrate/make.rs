@@ -62,6 +62,7 @@ pub fn make_migrations_with(
     drops: DropAndAdd,
 ) -> Result<Option<Migration>, MigrateError> {
     check_models()?;
+    super::snapshot::check_unscoped_object_names()?;
     let current = SchemaSnapshot::from_registry();
     make_migrations_from_with(dir, &current, name_override, drops)
 }
@@ -142,6 +143,7 @@ pub fn make_migrations_for_app_with(
         std::fs::create_dir_all(&app_dir)?;
     }
     check_models()?;
+    super::snapshot::check_unscoped_object_names()?;
     let current = SchemaSnapshot::from_registry_for_app(app);
     make_migrations_from_with(&app_dir, &current, name_override, drops)
 }
@@ -212,6 +214,7 @@ pub(crate) fn planned_migrations(
     check_models()?;
     let prior = file::list_dir(dir)?;
     if !tenancy {
+        super::snapshot::check_unscoped_object_names()?;
         return Ok(plan_from(
             &prior,
             &SchemaSnapshot::from_registry(),
@@ -962,6 +965,7 @@ pub(crate) fn models_ahead_of(prior: &[Migration], scoped: bool) -> Result<bool,
     use crate::core::ModelScope;
     check_models()?;
     if !scoped {
+        super::snapshot::check_unscoped_object_names()?;
         let current = SchemaSnapshot::from_registry();
         return Ok(plan_from(prior, &current, None, DropAndAdd::Allow)?.is_some());
     }
@@ -982,6 +986,7 @@ pub(crate) fn models_ahead_of(prior: &[Migration], scoped: bool) -> Result<bool,
 pub(crate) fn check_models() -> Result<(), MigrateError> {
     crate::sql::schema_alias::check_table_schemas()?;
     super::snapshot::check_registry_junctions()?;
+    super::snapshot::check_registry_object_names()?;
     super::snapshot::check_relation_targets()
 }
 

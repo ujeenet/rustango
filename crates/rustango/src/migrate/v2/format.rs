@@ -735,6 +735,42 @@ const NOT_ENABLED: [&str; 7] = [
 const ENVELOPE: [&str; 4] = ["v", "tx", "label", "allow"];
 
 impl Op {
+    /// The table whose lock the op waits for, as a lock timeout names it.
+    pub(crate) fn locks(&self) -> Option<&str> {
+        match self {
+            Self::CreateTable { table, .. }
+            | Self::AdoptTable { table, .. }
+            | Self::CreateAdopted { table, .. } => Some(&table.name),
+            Self::RenameTable { from, .. } => Some(from),
+            Self::DropTable { table, .. }
+            | Self::MoveTable { table, .. }
+            | Self::AlterTableComment { table, .. }
+            | Self::AddColumn { table, .. }
+            | Self::AdoptColumn { table, .. }
+            | Self::DropColumn { table, .. }
+            | Self::RenameColumn { table, .. }
+            | Self::AlterColumn { table, .. }
+            | Self::AddFk { table, .. }
+            | Self::DropFk { table, .. }
+            | Self::AddCompositeFk { table, .. }
+            | Self::DropCompositeFk { table, .. }
+            | Self::AddIndex { table, .. }
+            | Self::DropIndex { table, .. }
+            | Self::RenameIndex { table, .. }
+            | Self::AddCheck { table, .. }
+            | Self::DropCheck { table, .. }
+            | Self::ExternTable { table, .. }
+            | Self::ArchiveRestore { table, .. } => Some(table),
+            Self::DataSql { tables, .. } | Self::DataRust { tables, .. } => {
+                tables.write_tables().next()
+            }
+            Self::RawSql { .. }
+            | Self::StateOnly { .. }
+            | Self::CreateExtension { .. }
+            | Self::ArchiveDrop { .. } => None,
+        }
+    }
+
     /// Whether this op is a `move_table`, or declares one nested: a kind
     /// an older reader does not know (format 2).
     pub(crate) fn moves(&self) -> bool {
