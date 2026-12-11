@@ -425,6 +425,9 @@ trait SerializerBridge: Send + Sync {
     /// field declares `#[serializer(source = "…")]`.
     fn writable_field_names(&self) -> &'static [&'static str];
 
+    /// `(JSON key, codename)` of each writable `requires_perm` field.
+    fn write_perms(&self) -> &'static [(&'static str, &'static str)];
+
     /// The model fields the serializer renders; the `?ordering=` fallback.
     fn readable_model_fields(&self) -> &'static [&'static str];
 
@@ -473,7 +476,15 @@ where
                     fill.await?;
                 }
             }
-            Ok(out.iter().map(|s| s.to_value_in(ctx)).collect())
+            Ok(out
+                .iter()
+                .zip(&models)
+                .map(|(s, m)| {
+                    let mut v = s.to_value_in(ctx);
+                    S::null_unloaded(m, &mut v);
+                    v
+                })
+                .collect())
         })
     }
 
@@ -521,6 +532,10 @@ where
 
     fn writable_field_names(&self) -> &'static [&'static str] {
         S::writable_fields()
+    }
+
+    fn write_perms(&self) -> &'static [(&'static str, &'static str)] {
+        S::write_perms()
     }
 
     fn readable_model_fields(&self) -> &'static [&'static str] {
@@ -2268,6 +2283,50 @@ impl ViewSetState {
         SerializerContext::for_user(caller.id, caller.is_superuser, Vec::<String>::new())
     }
 
+    /// The serializer fields this caller may not write: their
+    /// `requires_perm` codename is not held.
+    async fn perm_locked(
+        &self,
+        parts: &axum::http::request::Parts,
+        conn: &AcquiredConn,
+    ) -> PermLocked {
+        let Some(bridge) = &self.vs.serializer else {
+            return PermLocked::default();
+        };
+        let perms = bridge.write_perms();
+        if perms.is_empty() {
+            return PermLocked::default();
+        }
+        #[cfg(not(feature = "serializer"))]
+        {
+            // Only `.serializer::<S>()` sets a bridge.
+            let _ = (parts, conn);
+            PermLocked::default()
+        }
+        #[cfg(feature = "serializer")]
+        {
+            let ctx = self.serializer_context(parts, conn).await;
+            let keys: Vec<&'static str> = perms
+                .iter()
+                .filter(|(_, codename)| !ctx.has_perm(codename))
+                .map(|&(key, _)| key)
+                .collect();
+            let writable = || {
+                bridge
+                    .writable_field_names()
+                    .iter()
+                    .zip(bridge.writable_model_fields())
+            };
+            // A column an open key also writes stays writable through that key.
+            let fields = writable()
+                .filter(|(n, _)| keys.contains(n))
+                .map(|(_, m)| *m)
+                .filter(|m| !writable().any(|(n, m2)| m2 == m && !keys.contains(n)))
+                .collect();
+            PermLocked { keys, fields }
+        }
+    }
+
     /// The signed-in caller codenames are read for, on this connection's scope.
     fn caller(
         parts: &axum::http::request::Parts,
@@ -2520,6 +2579,8 @@ struct WriteSet {
     pinned: Vec<(&'static crate::core::FieldSchema, SqlValue)>,
     /// Superuser-only fields this principal may not write, as in the admin.
     superuser_only: Vec<&'static str>,
+    /// Serializer fields whose `requires_perm` codename this principal lacks.
+    perm_locked: PermLocked,
     /// FK fields whose target rows are narrowed for this principal.
     fk_targets: Vec<FkTarget>,
     /// The request and hooks a target's "view" hook judges with.
@@ -2529,6 +2590,15 @@ struct WriteSet {
     ),
     /// The rows of this model the request reaches.
     owner_scope: Vec<WhereExpr>,
+}
+
+/// The serializer fields one principal may not write (`requires_perm`).
+#[derive(Default)]
+struct PermLocked {
+    /// JSON keys a body may not send: a 403.
+    keys: Vec<&'static str>,
+    /// Model fields only those keys write, kept out of the write.
+    fields: Vec<&'static str>,
 }
 
 /// Every FK of `writable` whose target hides rows: its global scopes,
@@ -2586,6 +2656,7 @@ impl WriteSet {
         state: &ViewSetState,
         parts: &axum::http::request::Parts,
         write: crate::core::WriteKind,
+        perm_locked: PermLocked,
     ) -> Result<Self, Response> {
         let schema = state.vs.schema;
         let mut pinned: Vec<(&'static crate::core::FieldSchema, SqlValue)> = Vec::new();
@@ -2628,6 +2699,7 @@ impl WriteSet {
             // Only DELETE stamps the soft-delete column; a body never sets it (#2074).
             .filter(|f| schema.soft_delete_column != Some(f.column))
             .filter(|f| !superuser_only.contains(&f.name))
+            .filter(|f| !perm_locked.fields.contains(&f.name))
             .collect();
         let fk_targets = fk_targets(state, parts, &writable);
         Ok(Self {
@@ -2635,6 +2707,7 @@ impl WriteSet {
             writable,
             pinned,
             superuser_only,
+            perm_locked,
             fk_targets,
             view_gate: (parts.clone(), state.vs.hooks),
             owner_scope: scope_filters(state, parts, &HashMap::new()),
@@ -2687,6 +2760,20 @@ impl WriteSet {
 
     fn is_writable(&self, name: &str) -> bool {
         self.writable.iter().any(|f| f.name == name)
+    }
+
+    /// A 403 when the body sends a field whose codename this principal lacks.
+    fn refuse_perm_locked(&self, json: &Value) -> Result<(), Response> {
+        let sent = json.as_object().is_some_and(|obj| {
+            self.perm_locked
+                .keys
+                .iter()
+                .any(|key| obj.contains_key(*key))
+        });
+        if sent {
+            return Err(json_error(StatusCode::FORBIDDEN, "forbidden"));
+        }
+        Ok(())
     }
 
     /// `true` when `form` carries a field this principal may not write.
@@ -4283,10 +4370,12 @@ async fn handle_create(
     // The read-back is scoped: a row created outside it is not echoed.
     let scope = scope_filters(&state, &parts, &HashMap::new());
     let read_back = ReadBack::for_write(&state, &parts, &mut acq, scope).await;
-    let write_set = match WriteSet::for_request(&state, &parts, crate::core::WriteKind::Insert) {
-        Ok(w) => w,
-        Err(resp) => return resp,
-    };
+    let perm_locked = state.perm_locked(&parts, &acq).await;
+    let write_set =
+        match WriteSet::for_request(&state, &parts, crate::core::WriteKind::Insert, perm_locked) {
+            Ok(w) => w,
+            Err(resp) => return resp,
+        };
     let add_hooks = match WrittenRow::created(&state, &parts) {
         Ok(h) => h,
         Err(resp) => return resp,
@@ -4726,6 +4815,9 @@ async fn create_one(
     read_back: &ReadBack,
     collection: &str,
 ) -> Response {
+    if let Err(resp) = write_set.refuse_perm_locked(json) {
+        return resp;
+    }
     if let Err(resp) = serializer_validate(state, json, None) {
         return resp;
     }
@@ -4801,6 +4893,9 @@ async fn create_many(
     let mut prepared: Vec<(Vec<(&'static str, SqlValue)>, RoutingClaims)> =
         Vec::with_capacity(rows.len());
     for (i, (row, json)) in rows.iter().enumerate() {
+        if let Err(resp) = write_set.refuse_perm_locked(json) {
+            return resp;
+        }
         if let Err(resp) = serializer_validate(state, json, Some(i)) {
             return resp;
         }
@@ -5031,10 +5126,12 @@ async fn update_inner(
     // Scope first: an update must not reach a row this principal cannot see.
     let scope = scope_filters(&state, &parts, &HashMap::new());
     let read_back = ReadBack::for_write(&state, &parts, &mut acq, scope.clone()).await;
-    let write_set = match WriteSet::for_request(&state, &parts, crate::core::WriteKind::Update) {
-        Ok(w) => w,
-        Err(resp) => return resp,
-    };
+    let perm_locked = state.perm_locked(&parts, &acq).await;
+    let write_set =
+        match WriteSet::for_request(&state, &parts, crate::core::WriteKind::Update, perm_locked) {
+            Ok(w) => w,
+            Err(resp) => return resp,
+        };
 
     let pk_field = match pk_field_or_500(&state) {
         Ok(f) => f,
@@ -5089,6 +5186,9 @@ async fn update_inner(
         Encoding::Form
     };
     let json = write_json(&state, &form, json);
+    if let Err(resp) = write_set.refuse_perm_locked(&json) {
+        return resp;
+    }
 
     // PATCH checks only the sent fields, over the stored row.
     let validated = match &state.vs.serializer {

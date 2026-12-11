@@ -475,7 +475,7 @@ Les lignes liées restent dans les scopes de leur propre modèle : un parent
 supprimé en douceur (soft delete) ou une ligne qu'un scope de queryset masque n'est
 pas chargé, son champ rend donc sa valeur par défaut (une liste vide pour `many`).
 Une table liée avec un hook `"view"` fait paniquer le montage, sauf avec
-`skip_object_permissions()`. Les champs non chargés rendent aussi leur valeur par défaut.
+`skip_object_permissions()`. Les champs non chargés rendent aussi leur valeur par défaut ; un champ `nested(strict)` rend `null`.
 
 ### Rendre pour l'appelant
 
@@ -500,8 +500,8 @@ impl PostOut {
 }
 ```
 
-`requires_perm` masque seulement la sortie ; protégez les écritures avec
-`read_only` ou `permissions`. Les codenames ne sont lus que si un sérialiseur
+Sans le codename, un create, update ou partial update qui envoie un champ
+`requires_perm` reçoit un `403`. Les codenames ne sont lus que si un sérialiseur
 utilise le contexte.
 
 ### Entrée — les requêtes sont validées et filtrées

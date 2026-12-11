@@ -475,7 +475,7 @@ Verwandte Zeilen bleiben in den Scopes ihres eigenen Modells: Ein soft-gelöscht
 Elterndatensatz oder eine Zeile, die ein Queryset-Scope verbirgt, wird nicht
 geladen, sein Feld rendert also seinen Standardwert (eine leere Liste bei `many`).
 Eine verwandte Tabelle mit `"view"`-Hook lässt das Einhängen paniken, außer mit
-`skip_object_permissions()`. Nicht geladene Felder rendern ebenfalls ihren Standardwert.
+`skip_object_permissions()`. Nicht geladene Felder rendern ebenfalls ihren Standardwert; ein `nested(strict)`-Feld rendert `null`.
 
 ### Für den Aufrufer rendern
 
@@ -500,9 +500,9 @@ impl PostOut {
 }
 ```
 
-`requires_perm` verbirgt nur die Ausgabe; Schreibzugriffe sicherst du mit
-`read_only` oder `permissions`. Codenamen werden nur gelesen, wenn ein Serializer
-den Kontext nutzt.
+Ohne den Codenamen ist ein Create, Update oder Partial Update, das ein
+`requires_perm`-Feld sendet, ein `403`. Codenamen werden nur gelesen, wenn ein
+Serializer den Kontext nutzt.
 
 ### Eingabe — Anfragen werden validiert und gefiltert
 

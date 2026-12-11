@@ -468,7 +468,7 @@ Related rows stay inside their own model's scopes: a soft-deleted parent or a
 row a queryset scope hides is not loaded, so its field renders as its default
 (an empty list for `many`). A related table with a `"view"` hook panics at
 mount, unless `skip_object_permissions()`. Fields not loaded render as their
-default too.
+default too; a `nested(strict)` one renders `null`.
 
 ### Rendering for the caller
 
@@ -493,8 +493,9 @@ impl PostOut {
 }
 ```
 
-`requires_perm` hides output only; gate writes with `read_only` or
-`permissions`. Codenames are read only when a serializer uses the context.
+Without the codename, a create, update or partial update that sends a
+`requires_perm` field is a `403`. Codenames are read only when a serializer uses
+the context.
 
 ### Input — requests are validated and filtered
 
