@@ -1,6 +1,6 @@
 //! Token-bucket rate limiting middleware for axum routers.
 //!
-//! Configurable per-IP or per-user limits with burst allowance. Returns
+//! Configurable per-IP, per-user, per-API-key or custom-key limits with burst allowance. Returns
 //! `429 Too Many Requests` when the bucket is exhausted.
 //!
 //! ## Quick start
@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::Request;
+use axum::http::request::Parts;
 use axum::http::{HeaderValue, Response};
 use axum::middleware::Next;
 use axum::Router;
@@ -85,8 +86,8 @@ pub(crate) fn warn_missing_discriminator(what: &str) {
 /// [`TrustedRealIp`]: crate::middleware::real_ip::TrustedRealIp
 /// [`RealIp`]: crate::middleware::real_ip::RealIp
 /// [`RealIpLayer::trust_proxies`]: crate::middleware::real_ip::RealIpLayer::trust_proxies
-pub(crate) fn client_ip_key(req: &Request<Body>) -> String {
-    crate::middleware::real_ip::client_ip(req.extensions(), req.headers()).map_or_else(
+pub(crate) fn client_ip_key(parts: &Parts) -> String {
+    crate::middleware::real_ip::client_ip(&parts.extensions, &parts.headers).map_or_else(
         || {
             warn_missing_discriminator("IP (ConnectInfo missing)");
             "<no-ip>".to_owned()
@@ -137,6 +138,182 @@ pub enum KeyBy {
     /// and counts every request in the failed-resolution bucket. Without
     /// `tenancy` it is [`Self::Global`].
     Tenant,
+    /// One bucket per authenticated user (and tenant), from the
+    /// [`Principal`](crate::auth::Principal) an auth layer left in the request
+    /// extensions. Mount the limiter *inside* the auth layer, or it sees no
+    /// user. Anonymous requests, and every request without `tenancy`, fall
+    /// back to [`Self::Ip`].
+    User,
+    /// One bucket per API key, by the key's id, never its secret: the row
+    /// id of a `require_auth` API key, or the `keyId` of a verified HMAC
+    /// request. Mount inside the auth layer. A request without a key falls
+    /// back to [`Self::Ip`].
+    ApiKey,
+    /// [`Self::User`] per route: one bucket per user and matched route
+    /// pattern, so `/items/1` and `/items/2` count together. Same fallback.
+    UserRoute,
+    /// A bucket named by your closure; see [`KeyBy::custom`].
+    Custom(CustomKey),
+}
+
+impl KeyBy {
+    /// Key by `key_fn`, which returns `None` to fall back to [`Self::Ip`].
+    /// `name` tells limiters apart in a shared cache: give each distinct
+    /// closure its own. The returned value is hashed, so it may be a secret.
+    #[must_use]
+    pub fn custom(
+        name: &'static str,
+        key_fn: impl Fn(&Parts) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Custom(CustomKey {
+            name,
+            f: Arc::new(key_fn),
+        })
+    }
+
+    /// The part of a shared-cache key that names this strategy.
+    #[cfg(all(feature = "admin", feature = "cache"))]
+    fn cache_name(&self) -> String {
+        match self {
+            Self::Ip => "ip".to_owned(),
+            Self::Header(h) => format!("header={h}"),
+            Self::Global => "global".to_owned(),
+            Self::Tenant => "tenant".to_owned(),
+            Self::User => "user".to_owned(),
+            Self::ApiKey => "api_key".to_owned(),
+            Self::UserRoute => "user_route".to_owned(),
+            Self::Custom(c) => format!("custom={}", c.name),
+        }
+    }
+}
+
+/// A [`KeyBy::custom`] closure with its name.
+#[derive(Clone)]
+pub struct CustomKey {
+    name: &'static str,
+    f: Arc<dyn Fn(&Parts) -> Option<String> + Send + Sync>,
+}
+
+impl std::fmt::Debug for CustomKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Custom").field(&self.name).finish()
+    }
+}
+
+/// The bucket key of `parts` under `key_by`. Both limiters call this one
+/// function. [`KeyBy::Tenant`] is resolved by the caller, not here.
+pub(crate) fn extract_key(key_by: &KeyBy, parts: &Parts) -> String {
+    match key_by {
+        KeyBy::Ip => client_ip_key(parts),
+        // Hashed: a raw value can be hundreds of KB per bucket, or a secret.
+        KeyBy::Header(name) => parts
+            .headers
+            .get(*name)
+            .and_then(|v| v.to_str().ok())
+            .map(hash_discriminator)
+            .unwrap_or_else(|| {
+                warn_missing_discriminator(name);
+                "<no-header>".to_owned()
+            }),
+        KeyBy::Global | KeyBy::Tenant => "<global>".to_owned(),
+        KeyBy::User => user_key(parts).unwrap_or_else(|| client_ip_key(parts)),
+        KeyBy::ApiKey => api_key_key(parts).unwrap_or_else(|| client_ip_key(parts)),
+        KeyBy::UserRoute => user_key(parts)
+            .map(|user| format!("{user}|{}", route_of(parts)))
+            .unwrap_or_else(|| client_ip_key(parts)),
+        KeyBy::Custom(c) => (c.f)(parts)
+            .map(|v| format!("custom:{}", hash_discriminator(&v)))
+            .unwrap_or_else(|| client_ip_key(parts)),
+    }
+}
+
+/// The tenant part of a user or key bucket: ids repeat across tenants.
+#[cfg(feature = "tenancy")]
+fn tenant_part(parts: &Parts) -> String {
+    parts
+        .extensions
+        .get::<crate::core::tenant::TenantSlug>()
+        .map_or_else(String::new, |t| format!("{}:", t.namespace()))
+}
+
+#[cfg(feature = "tenancy")]
+fn user_key(parts: &Parts) -> Option<String> {
+    let p = crate::auth::Principal::from_parts(parts)?;
+    Some(format!("user:{}{}", tenant_part(parts), p.user_id()))
+}
+
+#[cfg(not(feature = "tenancy"))]
+fn user_key(_: &Parts) -> Option<String> {
+    None
+}
+
+#[cfg(any(feature = "tenancy", feature = "hmac-auth"))]
+fn api_key_key(parts: &Parts) -> Option<String> {
+    let id = parts.extensions.get::<crate::auth::ApiKeyId>()?;
+    #[cfg(feature = "tenancy")]
+    let tenant = tenant_part(parts);
+    #[cfg(not(feature = "tenancy"))]
+    let tenant = "";
+    Some(format!("api_key:{tenant}{}", id.as_str()))
+}
+
+#[cfg(not(any(feature = "tenancy", feature = "hmac-auth")))]
+fn api_key_key(_: &Parts) -> Option<String> {
+    None
+}
+
+/// The matched route pattern; one fixed name for a request no route matched,
+/// so a scan of random paths cannot make buckets.
+fn route_of(parts: &Parts) -> String {
+    parts
+        .extensions
+        .get::<axum::extract::MatchedPath>()
+        .map_or_else(|| "<unmatched>".to_owned(), |m| m.as_str().to_owned())
+}
+
+/// The 429 a limiter is about to send, for [`RateLimitLayer::on_limited`].
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct RateLimited {
+    /// Seconds until a request can pass, as in `Retry-After`.
+    pub retry_after: u64,
+    /// The limiter's capacity.
+    pub limit: u32,
+}
+
+/// The hook that shapes a `429` body.
+pub(crate) type OnLimited =
+    Arc<dyn Fn(&RateLimited, &Request<Body>) -> Response<Body> + Send + Sync>;
+
+/// The `429` for `req`: the app's hook body, or the framework error shape.
+/// `Retry-After` and the `x-ratelimit-*` headers are set either way.
+pub(crate) fn limited_response(
+    hook: Option<&OnLimited>,
+    req: &Request<Body>,
+    retry_after: u64,
+    limit: u32,
+) -> Response<Body> {
+    let mut resp = match hook {
+        Some(f) => f(&RateLimited { retry_after, limit }, req),
+        None => crate::http::api_errors::ApiError::rate_limited_response(
+            "rate limit exceeded",
+            retry_after,
+        ),
+    };
+    let h = resp.headers_mut();
+    if !h.contains_key(axum::http::header::RETRY_AFTER) {
+        h.insert(axum::http::header::RETRY_AFTER, retry_after.into());
+    }
+    h.insert("x-ratelimit-limit", limit.into());
+    h.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+    resp
+}
+
+/// `req` with its bucket key under `key_by`.
+pub(crate) fn key_of(key_by: &KeyBy, req: Request<Body>) -> (Request<Body>, String) {
+    let (parts, body) = req.into_parts();
+    let key = extract_key(key_by, &parts);
+    (Request::from_parts(parts, body), key)
 }
 
 /// A [`KeyBy::Tenant`] bucket.
@@ -220,6 +397,7 @@ pub struct RateLimitLayer {
         Arc<std::sync::OnceLock<Option<crate::middleware::rate_limit_cache::CacheRateLimitLayer>>>,
     #[cfg(all(feature = "admin", feature = "cache"))]
     on_store_error: crate::cache::OnStoreError,
+    on_limited: Option<OnLimited>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -258,7 +436,39 @@ impl RateLimitLayer {
             shared: Arc::default(),
             #[cfg(all(feature = "admin", feature = "cache"))]
             on_store_error: crate::cache::OnStoreError::Allow,
+            on_limited: None,
         }
+    }
+
+    /// New per-user rate limit; see [`KeyBy::User`].
+    #[must_use]
+    pub fn per_user(capacity: u32, refill_period: Duration) -> Self {
+        Self::new(capacity, refill_period, KeyBy::User)
+    }
+
+    /// New per-API-key rate limit; see [`KeyBy::ApiKey`].
+    #[must_use]
+    pub fn per_api_key(capacity: u32, refill_period: Duration) -> Self {
+        Self::new(capacity, refill_period, KeyBy::ApiKey)
+    }
+
+    /// New rate limit with any [`KeyBy`], such as [`KeyBy::custom`].
+    #[must_use]
+    pub fn keyed(key_by: KeyBy, capacity: u32, refill_period: Duration) -> Self {
+        Self::new(capacity, refill_period, key_by)
+    }
+
+    /// Shape the `429` body: `hook` gets the limit and the request and
+    /// returns the response. `Retry-After` and `x-ratelimit-*` are added if
+    /// the hook left them out. Without a hook the body is the framework
+    /// error shape.
+    #[must_use]
+    pub fn on_limited(
+        mut self,
+        hook: impl Fn(&RateLimited, &Request<Body>) -> Response<Body> + Send + Sync + 'static,
+    ) -> Self {
+        self.on_limited = Some(Arc::new(hook));
+        self
     }
 
     /// What an error of the app's shared cache does:
@@ -277,12 +487,7 @@ impl RateLimitLayer {
     fn shared_limiter(&self) -> Option<&crate::middleware::rate_limit_cache::CacheRateLimitLayer> {
         self.shared
             .get_or_init(|| {
-                let key_by = match &self.key_by {
-                    KeyBy::Ip => "ip".to_owned(),
-                    KeyBy::Header(h) => format!("header={h}"),
-                    KeyBy::Global => "global".to_owned(),
-                    KeyBy::Tenant => "tenant".to_owned(),
-                };
+                let key_by = self.key_by.cache_name();
                 // Same on every replica, distinct per limit.
                 let prefix = format!(
                     "auto:{key_by}:{}:{}",
@@ -298,6 +503,7 @@ impl RateLimitLayer {
                     .key_by(self.key_by.clone())
                     .key_prefix(prefix)
                     .on_store_error(self.on_store_error)
+                    .on_limited_hook(self.on_limited.clone())
                 })
             })
             .as_ref()
@@ -440,30 +646,12 @@ impl RateLimitLayer {
         retry.max(1)
     }
 
-    fn extract_key(&self, req: &Request<Body>) -> String {
-        match &self.key_by {
-            KeyBy::Ip => client_ip_key(req),
-            // Hashed: a raw value can be hundreds of KB per bucket.
-            KeyBy::Header(name) => req
-                .headers()
-                .get(*name)
-                .and_then(|v| v.to_str().ok())
-                .map(hash_discriminator)
-                .unwrap_or_else(|| {
-                    warn_missing_discriminator(name);
-                    "<no-header>".to_owned()
-                }),
-            KeyBy::Global | KeyBy::Tenant => "<global>".to_owned(),
-        }
-    }
-
     /// The bucket key; [`KeyBy::Tenant`] may resolve the tenant first.
     async fn bucket_key(&self, req: Request<Body>) -> (Request<Body>, String) {
         if matches!(self.key_by, KeyBy::Tenant) {
             return tenant_key(req).await;
         }
-        let key = self.extract_key(&req);
-        (req, key)
+        key_of(&self.key_by, req)
     }
 }
 
@@ -513,14 +701,7 @@ async fn handle(cfg: Arc<RateLimitLayer>, req: Request<Body>, next: Next) -> Res
             response
         }
         Err(retry_secs) => {
-            let mut resp = crate::http::api_errors::ApiError::rate_limited_response(
-                "rate limit exceeded",
-                retry_secs,
-            );
-            let h = resp.headers_mut();
-            h.insert("x-ratelimit-limit", cfg.capacity.into());
-            h.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
-            resp
+            limited_response(cfg.on_limited.as_ref(), &req, retry_secs, cfg.capacity)
         }
     }
 }
@@ -591,7 +772,7 @@ mod tests {
             let mut req = axum::http::Request::builder().body(Body::empty()).unwrap();
             req.extensions_mut()
                 .insert(ConnectInfo(addr.parse::<SocketAddr>().unwrap()));
-            l.extract_key(&req)
+            key_of(&l.key_by, req).1
         };
         assert_eq!(
             key("[2001:db8:1:2::1]:4000"),
@@ -636,13 +817,194 @@ mod tests {
                 .header("x-key", v)
                 .body(Body::empty())
                 .unwrap();
-            l.extract_key(&req)
+            key_of(&l.key_by, req).1
         };
         let long = "s".repeat(64 * 1024);
         assert_eq!(key(&long).len(), 16);
         assert_eq!(key(&long), key(&long));
         assert_ne!(key(&long), key("other"));
         assert!(!key("secret-api-key").contains("secret"));
+    }
+
+    /// Per-user, per-key, per-route and custom keys, and the 429 hook.
+    mod keys {
+        use super::*;
+        use tower::ServiceExt as _;
+
+        /// A stand-in for an auth layer: `x-user` and `x-key` name who the
+        /// request "proved"; `x-ip` is the connecting address.
+        async fn fake_auth(mut req: Request<Body>, next: Next) -> Response<Body> {
+            let headers = req.headers().clone();
+            let get = |h: &str| {
+                headers
+                    .get(h)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned)
+            };
+            #[cfg(feature = "tenancy")]
+            if let Some(id) = get("x-user") {
+                let uid = crate::core::UserId::new(id.parse().unwrap());
+                req.extensions_mut()
+                    .insert(crate::auth::Principal::user(uid));
+            }
+            #[cfg(feature = "tenancy")]
+            if let Some(id) = get("x-key") {
+                req.extensions_mut()
+                    .insert(crate::auth::ApiKeyId::row(id.parse().unwrap()));
+            }
+            if let Some(ip) = get("x-ip") {
+                let addr: SocketAddr = format!("{ip}:1").parse().unwrap();
+                req.extensions_mut().insert(ConnectInfo(addr));
+            }
+            next.run(req).await
+        }
+
+        fn app(l: RateLimitLayer) -> Router {
+            Router::new()
+                .route("/a", axum::routing::get(|| async { "ok" }))
+                .route("/items/{id}", axum::routing::get(|| async { "ok" }))
+                .rate_limit(l)
+                .layer(axum::middleware::from_fn(fake_auth))
+        }
+
+        async fn hit(app: &Router, path: &str, headers: &[(&str, &str)]) -> u16 {
+            let mut b = Request::builder().uri(path);
+            for (k, v) in headers {
+                b = b.header(*k, *v);
+            }
+            let req = b.body(Body::empty()).unwrap();
+            app.clone().oneshot(req).await.unwrap().status().as_u16()
+        }
+
+        fn minute() -> Duration {
+            Duration::from_secs(60)
+        }
+
+        #[cfg(feature = "tenancy")]
+        #[tokio::test]
+        async fn per_user_separates_users() {
+            let app = app(RateLimitLayer::per_user(1, minute()));
+            assert_eq!(hit(&app, "/a", &[("x-user", "1")]).await, 200);
+            assert_eq!(hit(&app, "/a", &[("x-user", "1")]).await, 429);
+            assert_eq!(hit(&app, "/a", &[("x-user", "2")]).await, 200);
+        }
+
+        #[cfg(feature = "tenancy")]
+        #[tokio::test]
+        async fn per_api_key_separates_keys() {
+            let app = app(RateLimitLayer::per_api_key(1, minute()));
+            assert_eq!(hit(&app, "/a", &[("x-key", "1")]).await, 200);
+            assert_eq!(hit(&app, "/a", &[("x-key", "1")]).await, 429);
+            assert_eq!(hit(&app, "/a", &[("x-key", "2")]).await, 200);
+            // The same key id for another user is still the same key.
+            assert_eq!(
+                hit(&app, "/a", &[("x-key", "1"), ("x-user", "9")]).await,
+                429
+            );
+        }
+
+        #[cfg(feature = "tenancy")]
+        #[tokio::test]
+        async fn user_route_counts_per_user_and_route_pattern() {
+            let app = app(RateLimitLayer::keyed(KeyBy::UserRoute, 1, minute()));
+            let u1 = [("x-user", "1")];
+            assert_eq!(hit(&app, "/a", &u1).await, 200);
+            assert_eq!(hit(&app, "/a", &u1).await, 429);
+            assert_eq!(hit(&app, "/items/1", &u1).await, 200, "another route");
+            assert_eq!(hit(&app, "/items/2", &u1).await, 429, "same route pattern");
+            assert_eq!(hit(&app, "/a", &[("x-user", "2")]).await, 200);
+        }
+
+        /// No user: each IP has its own bucket, as with `KeyBy::Ip`.
+        #[tokio::test]
+        async fn without_a_user_the_key_is_the_ip() {
+            let app = app(RateLimitLayer::keyed(KeyBy::User, 1, minute()));
+            assert_eq!(hit(&app, "/a", &[("x-ip", "10.0.0.1")]).await, 200);
+            assert_eq!(hit(&app, "/a", &[("x-ip", "10.0.0.1")]).await, 429);
+            assert_eq!(hit(&app, "/a", &[("x-ip", "10.0.0.2")]).await, 200);
+            let app = app_key(KeyBy::ApiKey);
+            assert_eq!(hit(&app, "/a", &[("x-ip", "10.0.0.1")]).await, 200);
+            assert_eq!(hit(&app, "/a", &[("x-ip", "10.0.0.1")]).await, 429);
+            assert_eq!(hit(&app, "/a", &[("x-ip", "10.0.0.2")]).await, 200);
+        }
+
+        fn app_key(k: KeyBy) -> Router {
+            app(RateLimitLayer::keyed(k, 1, minute()))
+        }
+
+        #[tokio::test]
+        async fn a_custom_closure_picks_the_key_and_none_falls_back_to_ip() {
+            let by_tier = KeyBy::custom("tier", |p: &Parts| {
+                p.headers.get("x-tier")?.to_str().ok().map(str::to_owned)
+            });
+            let app = app_key(by_tier);
+            let (gold, silver) = ([("x-tier", "gold")], [("x-tier", "silver")]);
+            assert_eq!(hit(&app, "/a", &gold).await, 200);
+            assert_eq!(hit(&app, "/a", &gold).await, 429);
+            assert_eq!(hit(&app, "/a", &silver).await, 200);
+            // None: the IP bucket.
+            let ip = [("x-ip", "10.0.0.7")];
+            assert_eq!(hit(&app, "/a", &ip).await, 200);
+            assert_eq!(hit(&app, "/a", &ip).await, 429);
+        }
+
+        #[tokio::test]
+        async fn the_hook_shapes_the_429_body() {
+            let l = RateLimitLayer::global(1, minute()).on_limited(|info, _req| {
+                Response::builder()
+                    .status(429)
+                    .body(Body::from(format!("slow down, limit {}", info.limit)))
+                    .unwrap()
+            });
+            let app = app(l);
+            assert_eq!(hit(&app, "/a", &[]).await, 200);
+            let req = Request::builder().uri("/a").body(Body::empty()).unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), 429);
+            assert!(resp.headers().contains_key("retry-after"));
+            assert_eq!(resp.headers()["x-ratelimit-limit"], "1");
+            let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            assert_eq!(&body[..], b"slow down, limit 1");
+        }
+
+        /// The default body is untouched without a hook.
+        #[tokio::test]
+        async fn without_a_hook_the_body_is_the_framework_error() {
+            let app = app(RateLimitLayer::global(1, minute()));
+            hit(&app, "/a", &[]).await;
+            let req = Request::builder().uri("/a").body(Body::empty()).unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), 429);
+            assert!(resp.headers().contains_key("retry-after"));
+            let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            assert!(String::from_utf8_lossy(&body).contains("rate limit exceeded"));
+        }
+
+        /// The cache-backed limiter uses the same keys and the same hook.
+        #[cfg(all(feature = "admin", feature = "cache", feature = "tenancy"))]
+        #[tokio::test]
+        async fn the_shared_cache_limiter_keys_and_hooks_alike() {
+            use crate::cache::testing::SharedMemory;
+            use crate::cache::{with_test_shared, BoxedCache};
+            let shared: BoxedCache = Arc::new(SharedMemory::default());
+            with_test_shared(Some(shared), async {
+                let l = RateLimitLayer::per_user(1, minute())
+                    .on_limited(|_, _| Response::new(Body::from("hooked")));
+                let app = app(l);
+                assert_eq!(hit(&app, "/a", &[("x-user", "1")]).await, 200);
+                assert_eq!(hit(&app, "/a", &[("x-user", "2")]).await, 200);
+                let req = Request::builder()
+                    .uri("/a")
+                    .header("x-user", "1")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(req).await.unwrap();
+                assert!(resp.headers().contains_key("retry-after"));
+                let body = axum::body::to_bytes(resp.into_body(), 64).await.unwrap();
+                assert_eq!(&body[..], b"hooked");
+            })
+            .await;
+        }
     }
 
     /// With the app's shared cache installed, the limiter counts there.

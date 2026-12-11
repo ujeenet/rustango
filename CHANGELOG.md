@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- Rate limits keyed by the signed-in user, the API key's id, a user per route (`KeyBy::User` / `ApiKey` / `UserRoute`) or your own closure (`KeyBy::custom`), plus an `on_limited` hook to shape the 429 body, on both limiters. Both fall back to the client IP when no user or key is present.
 - `raw_execute_on` / `raw_query_on` run raw SQL on a held `PoolConn` (advisory locks around DDL, session variables, temp tables).
 - A failed bind (`runserver` and every serve path) names the address and the ways to change it (`--bind`, `RUSTANGO_BIND`, `[server] bind`).
 - Strict ORM ordering: `Post::views.desc()` / `.asc()`, with `.nulls_first()` / `.nulls_last()`, in `order_by` / `reorder`, `aggregate().order_by` and a window's `order_by` (no NULL placement there).

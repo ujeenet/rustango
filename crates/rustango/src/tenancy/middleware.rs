@@ -222,6 +222,9 @@ async fn auth_middleware(
 
     match authenticated {
         Some(user) => {
+            if let Some(key) = user.api_key_id() {
+                req.extensions_mut().insert(key.clone());
+            }
             req.extensions_mut().insert(user);
             req.extensions_mut().insert(tenant);
             // A bare connection in the handler names this tenant's schemas.

@@ -50,7 +50,9 @@ use axum::Router;
 
 use crate::cache::keyspace::{Area, KeySpace};
 use crate::cache::{BoxedCache, OnStoreError};
-use crate::middleware::rate_limit::{KeyBy, RateLimitLayer, TenantBucket};
+use crate::middleware::rate_limit::{
+    key_of, limited_response, KeyBy, OnLimited, RateLimitLayer, RateLimited, TenantBucket,
+};
 
 /// Where a request counts.
 enum Bucket {
@@ -72,25 +74,6 @@ impl Bucket {
     }
 }
 
-/// Warn once per process that the limiter could not derive a
-/// per-client key and fell back to one shared bucket, which turns it
-/// into a site-wide throttle. One line only, so a hot path cannot
-/// flood the logs.
-fn warn_missing_discriminator(what: &str) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    if !WARNED.swap(true, Ordering::Relaxed) {
-        tracing::warn!(
-            target: "rustango::rate_limit",
-            discriminator = %what,
-            "rate limiter could not derive a per-client key; ALL such requests \
-             share ONE bucket, so one client throttles everyone. For IP keying, \
-             serve with `into_make_service_with_connect_info::<SocketAddr>()`; \
-             for header keying, ensure the header is present.",
-        );
-    }
-}
-
 /// Fixed-window counter rate limiter backed by a [`Cache`](crate::cache::Cache).
 ///
 /// Cheap to clone (everything is `Arc`-wrapped or `Copy`).
@@ -104,6 +87,7 @@ pub struct CacheRateLimitLayer {
     /// the same cache (e.g. `"login"` vs `"signup"`).
     key_prefix: Arc<String>,
     on_store_error: OnStoreError,
+    on_limited: Option<OnLimited>,
 }
 
 impl CacheRateLimitLayer {
@@ -117,6 +101,7 @@ impl CacheRateLimitLayer {
             key_by: KeyBy::Ip,
             key_prefix: Arc::new("rl".to_owned()),
             on_store_error: OnStoreError::Allow,
+            on_limited: None,
         }
     }
 
@@ -125,6 +110,22 @@ impl CacheRateLimitLayer {
     #[must_use]
     pub fn on_store_error(mut self, policy: OnStoreError) -> Self {
         self.on_store_error = policy;
+        self
+    }
+
+    /// Shape the `429` body; see [`RateLimitLayer::on_limited`].
+    #[must_use]
+    pub fn on_limited(
+        mut self,
+        hook: impl Fn(&RateLimited, &Request<Body>) -> Response<Body> + Send + Sync + 'static,
+    ) -> Self {
+        self.on_limited = Some(Arc::new(hook));
+        self
+    }
+
+    /// [`Self::on_limited`] with a hook the in-process limiter already holds.
+    pub(crate) fn on_limited_hook(mut self, hook: Option<OnLimited>) -> Self {
+        self.on_limited = hook;
         self
     }
 
@@ -140,27 +141,6 @@ impl CacheRateLimitLayer {
         self
     }
 
-    fn extract_key(&self, req: &Request<Body>) -> String {
-        match &self.key_by {
-            KeyBy::Ip => crate::middleware::rate_limit::client_ip_key(req),
-            // Hash the header value, never store it raw. With
-            // `authorization` or `x-api-key` the value is a live
-            // credential, and this counter lives in a shared cache, so
-            // a raw key would hand it to anyone who can list keys
-            // (`SCAN`, an RDB dump).
-            KeyBy::Header(name) => req
-                .headers()
-                .get(*name)
-                .and_then(|v| v.to_str().ok())
-                .map(crate::middleware::rate_limit::hash_discriminator)
-                .unwrap_or_else(|| {
-                    warn_missing_discriminator(name);
-                    "<no-header>".to_owned()
-                }),
-            KeyBy::Global | KeyBy::Tenant => "<global>".to_owned(),
-        }
-    }
-
     /// The bucket; [`KeyBy::Tenant`] may resolve the tenant first.
     async fn bucket(&self, req: Request<Body>) -> (Request<Body>, Bucket) {
         if matches!(self.key_by, KeyBy::Tenant) {
@@ -172,7 +152,7 @@ impl CacheRateLimitLayer {
             };
             return (req, bucket);
         }
-        let key = self.extract_key(&req);
+        let (req, key) = key_of(&self.key_by, req);
         (req, Bucket::Shared(key))
     }
 
@@ -398,14 +378,7 @@ pub(crate) async fn serve(
             response
         }
         Err(retry_secs) => {
-            let mut resp = crate::http::api_errors::ApiError::rate_limited_response(
-                "rate limit exceeded",
-                retry_secs,
-            );
-            let h = resp.headers_mut();
-            h.insert("x-ratelimit-limit", cfg.capacity.into());
-            h.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
-            resp
+            limited_response(cfg.on_limited.as_ref(), &req, retry_secs, cfg.capacity)
         }
     }
 }

@@ -55,6 +55,12 @@ pub mod hmac_auth;
 #[cfg(feature = "api_keys")]
 pub mod api_keys;
 
+/// The id of the API key a request proved: [`ApiKeyId`].
+#[cfg(any(feature = "tenancy", feature = "hmac-auth"))]
+mod api_key_id;
+#[cfg(any(feature = "tenancy", feature = "hmac-auth"))]
+pub use api_key_id::ApiKeyId;
+
 /// The `Authorization: Bearer` credential: [`bearer::token`] reads it the
 /// way every built-in token login does.
 #[cfg(feature = "_axum")]

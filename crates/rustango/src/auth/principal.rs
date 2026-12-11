@@ -325,6 +325,7 @@ pub struct AuthenticatedUser {
     id: UserId,
     username: String,
     is_superuser: bool,
+    api_key: Option<crate::auth::ApiKeyId>,
 }
 
 impl AuthenticatedUser {
@@ -336,7 +337,21 @@ impl AuthenticatedUser {
             id,
             username: username.into(),
             is_superuser: false,
+            api_key: None,
         }
+    }
+
+    /// Record the API key that proved this user.
+    #[must_use]
+    pub(crate) fn via_api_key(mut self, key: crate::auth::ApiKeyId) -> Self {
+        self.api_key = Some(key);
+        self
+    }
+
+    /// The API key that proved this user, if one did.
+    #[must_use]
+    pub fn api_key_id(&self) -> Option<&crate::auth::ApiKeyId> {
+        self.api_key.as_ref()
     }
 
     /// The `user` row as an identity, with its superuser flag.
