@@ -244,6 +244,37 @@ async fn explicit_database_cli_targets_leave_other_databases_untouched() {
     );
     assert_eq!(entry_columns(&reports).await, ["id", "label", "reviewed"]);
 
+    // An alias target reads its own ledger, `--database` or not.
+    for database in [&[][..], &["--database", "reports"]] {
+        let back = cli(
+            &pool,
+            &dir,
+            &[&["apply", "reports:0001_entries"][..], database].concat(),
+        )
+        .await
+        .expect_err("an applied target with later rows");
+        assert!(
+            back.to_string().contains("--allow-rollback")
+                && back.to_string().contains("reports:0002_reviewed"),
+            "{back}"
+        );
+        assert_eq!(
+            cli(
+                &pool,
+                &dir,
+                &[&["apply", "reports:0002_reviewed"][..], database].concat()
+            )
+            .await
+            .unwrap(),
+            "Nothing to apply.\n"
+        );
+    }
+    assert_eq!(
+        applied(&reports).await,
+        ["reports:0001_entries", "reports:0002_reviewed"]
+    );
+    assert_eq!(entry_columns(&reports).await, ["id", "label", "reviewed"]);
+
     let plan = cli(
         &pool,
         &dir,

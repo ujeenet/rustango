@@ -142,9 +142,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - The schema-alias names cache drops one entry at its cap instead of all of them.
 - `#[rustango(schema = "…")]` over 63 bytes is a compile error; it compiled and failed at boot.
 - `#[derive(Model)]` no longer emits `cfg(feature = "postgres")` into the app: its Postgres impls follow rustango's features, as MySQL and SQLite already did. An app without its own `postgres` feature failed with hundreds of `MaybePgFromRow` errors.
-- `dbmigrate apply <app>:<id>` runs that file and its ancestors only: pending files on the default database and on other `database` aliases stay pending. They all ran before.
+- `dbmigrate apply <app>:<id>` on a `database` alias runs that file and its ancestors only: pending files on the default database and on other aliases stay pending. They all ran before. A target on an alias reads that alias's ledger, so an applied one asks for `--allow-rollback` as with `--database`.
 - `dbmigrate apply <id> --database <alias>` refuses a file of another database; it ran every pending file of `<alias>`.
-- `dbmigrate apply <id>` naming a failed or stopped file resumes it; it answered "Nothing to apply."
+- `dbmigrate apply <id>` naming a failed or stopped file resumes it; it answered "Nothing to apply." A ledger state a newer release wrote is refused.
 - On SQLite, `apply --plan` and an online `check` no longer fail on a batched move over a table an earlier pending file creates; its row estimate is unknown.
 - `tri_dialect_test!` gates each backend's tests on rustango's features, not the calling crate's; an app without its own backend features got no tests at all.
 

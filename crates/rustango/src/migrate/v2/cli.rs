@@ -96,16 +96,18 @@ fn positional<'a>(args: &'a [String], with_value: &[&str]) -> Option<&'a str> {
 /// `--database <alias>`: that configured database, whose `database` chain
 /// the verb works on.
 fn database(args: &[String]) -> Result<Option<(String, Pool)>, MigrateError> {
-    let Some(db) = value(args, "--database")? else {
-        return Ok(None);
-    };
+    value(args, "--database")?.map(alias_pool).transpose()
+}
+
+/// Configured database `db` and its pool.
+fn alias_pool(db: &str) -> Result<(String, Pool), MigrateError> {
     let pool = crate::orm::databases::get(db).ok_or_else(|| {
         usage(format!(
             "database `{db}` is not configured: register it with \
              `rustango::orm::databases::register(\"{db}\", pool)`"
         ))
     })?;
-    Ok(Some((db.to_owned(), pool)))
+    Ok((db.to_owned(), pool))
 }
 
 fn backend_named(s: &str) -> Result<Backend, MigrateError> {
@@ -685,6 +687,24 @@ pub(crate) async fn apply<W: Write>(
     };
     // An applied target with later rows means rolling back (decision 6).
     if let Some(t) = target {
+        // An alias file's ledger is on its own database, `--database` or not.
+        let alias = match &db {
+            Some(_) => None,
+            None => super::run::database_of(dir, t)
+                .map_err(run_err)?
+                .map(|d| alias_pool(&d))
+                .transpose()?,
+        };
+        let (pool, opts) = match &alias {
+            Some((d, p)) => (
+                p,
+                super::run::Options {
+                    database: Some(d.clone()),
+                    ..opts.clone()
+                },
+            ),
+            None => (pool, opts.clone()),
+        };
         let later = super::run::applied_after(pool, dir, &opts, t)
             .await
             .map_err(run_err)?;
