@@ -63,6 +63,13 @@ impl<DB: Database> TenantConn<DB> {
         }
     }
 
+    /// The tenant's own schema, else its pool's tagged database.
+    pub(crate) fn own_name(&self) -> Option<String> {
+        self.schema
+            .clone()
+            .or_else(|| crate::sql::schema_alias::tagged_tenant(self.pool.pool()))
+    }
+
     /// The driver connection and its pool, for a [`crate::sql::TempConn`].
     /// Only a connection with no session state to reset may leave.
     #[cfg(any(feature = "mysql", feature = "sqlite"))]
@@ -85,6 +92,12 @@ impl<DB: Database> crate::sql::schema_alias::sealed::Sealed for TenantConn<DB> {
 impl<DB: Database> crate::sql::SchemaSource for TenantConn<DB> {
     fn schema_names(&self) -> crate::sql::SchemaNames {
         TenantConn::schema_names(self)
+    }
+    fn own_name(&self) -> Option<String> {
+        TenantConn::own_name(self)
+    }
+    fn dialect_kind(&self) -> Option<crate::sql::DialectKind> {
+        Some(self.pool.pool().dialect().kind())
     }
 }
 

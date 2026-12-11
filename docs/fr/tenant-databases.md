@@ -28,6 +28,7 @@ voir [Multi-tenancy](tenancy.md).
 - [Notes PostgreSQL](#notes-postgresql)
 - [Notes MySQL](#notes-mysql)
 - [Changer la règle](#changer-la-règle)
+- [Noms lus dans les données](#noms-lus-dans-les-données)
 - [Développement local avec Docker](#développement-local-avec-docker)
 
 ## Avant de commencer
@@ -407,6 +408,30 @@ que ce soit ; l'erreur nomme le nom revendiqué et le nouveau. Rétablissez la
 règle. Aucune commande n'accepte de nouveaux noms. Ajouter une entrée de map pour
 un nouveau nom logique est correct : un nom sans revendication est nouveau. Une
 purge refuse la même différence.
+
+## Noms lus dans les données
+
+Une app lit parfois un nom de base ou de schéma dans des données enregistrées,
+comme un réglage « schéma source ». Passez-le par
+`rustango::sql::tenant_schema_strict(name, &pool)` avant qu'il n'entre dans du
+SQL :
+
+- Une clé de `[tenancy.schema_aliases.map]` donne le nom physique du tenant.
+- Une des bases propres du tenant (la sienne, ou une base sœur par tenant)
+  est renvoyée telle quelle.
+- Tout le reste est refusé avec `SchemaAliasError::NotOwn`, quoi que dise
+  `no_tenant` : le nom d'un autre tenant, un nom partagé, une base système.
+  Un nom avec des guillemets, des points ou des backticks est refusé comme
+  `InvalidName`.
+- `rustango::sql::tenant_databases(&pool)` liste les bases propres du tenant,
+  la sienne en premier. Vérifiez un nom avec elle quand les données sont
+  enregistrées.
+- Sans règle, le seul nom propre du tenant est sa base (mode schéma
+  Postgres : son schéma), lu depuis son pool.
+- La source doit nommer un tenant : son pool, `TenantConn`, `Tenant` ou
+  `TenantScope`. Le registre, ou un pool ouvert à la main, est refusé.
+  `tenant_schema_strict_on` et `tenant_databases_on` prennent une connexion.
+- SQLite est refusé (`Unsupported`).
 
 ## Développement local avec Docker
 

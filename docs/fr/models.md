@@ -621,6 +621,10 @@ sont résolus une fois par nom de base et mis en cache.
   connexion. Un `&mut PgConnection` brut dans la requête d'un autre tenant
   prend les noms de cette requête : utilisez `&mut TenantConn` ou le pool du
   tenant.
+- Un nom lu dans des données : `rustango::sql::tenant_schema_strict(name, &pool)`
+  accepte une clé de la map ou une des bases propres du tenant et refuse tout
+  autre nom ; `tenant_databases(&pool)` les liste (voir
+  [noms lus dans les données](tenant-databases.md#noms-lus-dans-les-données)).
 - Code qu'aucun scope de tenant n'englobe (une tâche CLI, un test, une
   connexion que vous avez ouverte) : exécutez-le dans
   `rustango::sql::with_schema_names(names, fut)`. Sous une règle, les

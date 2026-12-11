@@ -158,6 +158,11 @@ pub enum SchemaAliasError {
         other: String,
         other_schema: Option<String>,
     },
+    /// The strict resolver got a name that is neither a map key nor one of
+    /// the tenant's own databases.
+    #[error("`{name}` is neither a schema alias nor one of tenant `{tenant}`'s own databases")]
+    #[non_exhaustive]
+    NotOwn { name: String, tenant: String },
 }
 
 fn schema_label(schema: Option<&str>) -> String {
@@ -347,6 +352,14 @@ impl SchemaNames {
                 }
             }),
             Inner::Refused(why) => Err(why.error(logical)),
+        }
+    }
+
+    /// The map's physical name for `logical`, when these names are mapped.
+    fn mapped_name(&self, logical: &str) -> Option<&str> {
+        match &self.0 {
+            Inner::Mapped(m) => m.names.get(logical).map(String::as_str),
+            _ => None,
         }
     }
 
@@ -870,10 +883,7 @@ fn cache() -> &'static Cache {
 /// rule sees it. `None` on SQLite.
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
 pub(crate) fn pool_target_name(pool: &Pool) -> Option<String> {
-    let tagged = pool.with_role(|r| match r {
-        Some(super::PoolRole::Tenant(place)) => Some(place.name().to_owned()),
-        _ => None,
-    });
+    let tagged = tagged_tenant(pool);
     if tagged.is_some() {
         return tagged;
     }
@@ -885,6 +895,14 @@ pub(crate) fn pool_target_name(pool: &Pool) -> Option<String> {
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(_) => None,
     }
+}
+
+/// The schema or database `pool` was tagged with as a tenant's.
+pub(crate) fn tagged_tenant(pool: &Pool) -> Option<String> {
+    pool.with_role(|r| match r {
+        Some(super::PoolRole::Tenant(place)) => Some(place.name().to_owned()),
+        _ => None,
+    })
 }
 
 /// The names queries through `pool` use: a tenant's pool resolves from its
@@ -1282,12 +1300,26 @@ pub(crate) mod sealed {
 pub trait SchemaSource: sealed::Sealed {
     /// The names its queries use.
     fn schema_names(&self) -> SchemaNames;
+
+    /// The tenant's own database (Postgres schema mode: its schema), when
+    /// this source is a tenant's: the rule's match, else its pool's tag.
+    fn own_name(&self) -> Option<String>;
+
+    /// Its backend, when it knows one.
+    #[doc(hidden)]
+    fn dialect_kind(&self) -> Option<super::DialectKind>;
 }
 
 impl sealed::Sealed for SchemaNames {}
 impl SchemaSource for SchemaNames {
     fn schema_names(&self) -> SchemaNames {
         self.clone()
+    }
+    fn own_name(&self) -> Option<String> {
+        self.tenant().map(str::to_owned)
+    }
+    fn dialect_kind(&self) -> Option<super::DialectKind> {
+        None
     }
 }
 
@@ -1296,12 +1328,24 @@ impl SchemaSource for Pool {
     fn schema_names(&self) -> SchemaNames {
         for_pool(self)
     }
+    fn own_name(&self) -> Option<String> {
+        tagged_tenant(self)
+    }
+    fn dialect_kind(&self) -> Option<super::DialectKind> {
+        Some(self.dialect().kind())
+    }
 }
 
 impl sealed::Sealed for super::PoolTx<'_> {}
 impl SchemaSource for super::PoolTx<'_> {
     fn schema_names(&self) -> SchemaNames {
         self.schema_names()
+    }
+    fn own_name(&self) -> Option<String> {
+        self.own_name()
+    }
+    fn dialect_kind(&self) -> Option<super::DialectKind> {
+        Some(self.dialect().kind())
     }
 }
 
@@ -1310,12 +1354,24 @@ impl SchemaSource for super::PoolConn {
     fn schema_names(&self) -> SchemaNames {
         self.schema_names()
     }
+    fn own_name(&self) -> Option<String> {
+        self.own_name()
+    }
+    fn dialect_kind(&self) -> Option<super::DialectKind> {
+        Some(self.dialect().kind())
+    }
 }
 
 impl<C: super::TempHost> sealed::Sealed for super::TempConn<C> {}
 impl<C: super::TempHost> SchemaSource for super::TempConn<C> {
     fn schema_names(&self) -> SchemaNames {
         self.conn_ref().schema_names()
+    }
+    fn own_name(&self) -> Option<String> {
+        self.conn_ref().own_name()
+    }
+    fn dialect_kind(&self) -> Option<super::DialectKind> {
+        Some(self.conn_ref().dialect().kind())
     }
 }
 
@@ -1327,6 +1383,12 @@ macro_rules! sqlx_pool_source {
         impl SchemaSource for sqlx::Pool<$db> {
             fn schema_names(&self) -> SchemaNames {
                 for_pool(&Pool::from(self.clone()))
+            }
+            fn own_name(&self) -> Option<String> {
+                tagged_tenant(&Pool::from(self.clone()))
+            }
+            fn dialect_kind(&self) -> Option<super::DialectKind> {
+                Some(Pool::from(self.clone()).dialect().kind())
             }
         }
     };
@@ -1344,6 +1406,12 @@ impl sealed::Sealed for CurrentTask {}
 impl SchemaSource for CurrentTask {
     fn schema_names(&self) -> SchemaNames {
         current_names()
+    }
+    fn own_name(&self) -> Option<String> {
+        current_names().tenant().map(str::to_owned)
+    }
+    fn dialect_kind(&self) -> Option<super::DialectKind> {
+        None
     }
 }
 
@@ -1384,8 +1452,195 @@ where
     if !schema_aliases_configured() {
         return Ok(logical.to_owned());
     }
+    let at = located_on(logical, conn).await?;
+    Ok(at.names.physical(logical)?.to_owned())
+}
+
+/// The physical name for `name`, a schema or database name read from data:
+/// a map key gives its physical name, one of the tenant's own databases
+/// ([`tenant_databases`]) is itself, anything else is refused, whatever
+/// `no_tenant` says.
+///
+/// ```
+/// use rustango::sql::{tenant_schema_strict, SchemaAliasError, SchemaNames};
+/// let names = SchemaNames::mapped("t1_web", [("dw", "t1_dw")])?;
+/// assert_eq!(tenant_schema_strict("dw", &names)?, "t1_dw");
+/// assert_eq!(tenant_schema_strict("t1_web", &names)?, "t1_web");
+/// let err = tenant_schema_strict("t2_dw", &names).unwrap_err();
+/// assert!(matches!(err, SchemaAliasError::NotOwn { .. }));
+/// # Ok::<(), SchemaAliasError>(())
+/// ```
+///
+/// # Errors
+/// [`SchemaAliasError::InvalidName`] for a name that is no identifier,
+/// [`SchemaAliasError::NotOwn`] for another tenant's or a shared name,
+/// [`SchemaAliasError::Unsupported`] on SQLite or for a source that names
+/// no tenant, or as [`SchemaNames::physical`] when the names are refused.
+pub fn tenant_schema_strict<S: SchemaSource + ?Sized>(
+    name: &str,
+    source: &S,
+) -> Result<String, SchemaAliasError> {
+    Located::of(source).strict(name)
+}
+
+/// The tenant's own databases (Postgres schema mode: schemas), its own
+/// first, then its per-tenant siblings; never a shared one. For checking
+/// a name before it is saved.
+///
+/// # Errors
+/// As [`tenant_schema_strict`]; an error's logical name is `*`.
+pub fn tenant_databases<S: SchemaSource + ?Sized>(
+    source: &S,
+) -> Result<Vec<String>, SchemaAliasError> {
+    Located::of(source).own(ANY_SCHEMA).map(Own::into_vec)
+}
+
+/// [`tenant_schema_strict`] for any connection, read as
+/// [`tenant_schema_on`] reads it. With no rule a bare driver connection
+/// names no tenant, so it is refused.
+///
+/// # Errors
+/// The query failing, or as [`tenant_schema_strict`].
+pub async fn tenant_schema_strict_on<'c, E>(name: &str, conn: E) -> Result<String, super::ExecError>
+where
+    E: super::SqlExecutor<'c>,
+{
+    check_identifier(name, STRICT_NAME)?;
+    Ok(located_on(name, conn).await?.strict(name)?)
+}
+
+/// [`tenant_databases`] for any connection, read as [`tenant_schema_on`]
+/// reads it.
+///
+/// # Errors
+/// The query failing, or as [`tenant_databases`].
+pub async fn tenant_databases_on<'c, E>(conn: E) -> Result<Vec<String>, super::ExecError>
+where
+    E: super::SqlExecutor<'c>,
+{
+    let at = located_on(ANY_SCHEMA, conn).await?;
+    Ok(at.own(ANY_SCHEMA).map(Own::into_vec)?)
+}
+
+/// The logical name [`tenant_databases`] errors carry: it resolves no one name.
+const ANY_SCHEMA: &str = "*";
+
+const STRICT_NAME: &str = "schema name";
+
+const NAMES_NO_TENANT: &str = "the strict resolver needs a tenant and this source names none: \
+                               pass the tenant's pool, connection or `Tenant` extractor";
+
+/// What a strict lookup reads: the source's names, its own name, its backend.
+struct Located {
+    names: SchemaNames,
+    own: Option<String>,
+    kind: Option<super::DialectKind>,
+}
+
+/// A tenant's own databases.
+struct Own {
+    tenant: String,
+    siblings: Vec<String>,
+}
+
+impl Own {
+    fn into_vec(self) -> Vec<String> {
+        std::iter::once(self.tenant).chain(self.siblings).collect()
+    }
+}
+
+impl Located {
+    fn of<S: SchemaSource + ?Sized>(source: &S) -> Self {
+        Self {
+            names: source.schema_names(),
+            own: source.own_name(),
+            kind: source.dialect_kind(),
+        }
+    }
+
+    /// The tenant's own databases; `name` labels the errors.
+    fn own(&self, name: &str) -> Result<Own, SchemaAliasError> {
+        let unsupported = |reason| SchemaAliasError::Unsupported {
+            logical: name.to_owned(),
+            reason,
+        };
+        if self.kind == Some(super::DialectKind::Sqlite) {
+            return Err(unsupported(SQLITE_UNSUPPORTED));
+        }
+        match &self.names.0 {
+            Inner::Refused(why) => Err(why.error(name)),
+            Inner::Mapped(m) => {
+                let mut siblings: Vec<String> = m
+                    .names
+                    .iter()
+                    .filter(|(logical, physical)| **physical != m.tenant && !is_shared(logical))
+                    .map(|(_, physical)| physical.clone())
+                    .collect();
+                siblings.sort_unstable();
+                siblings.dedup();
+                Ok(Own {
+                    tenant: m.tenant.clone(),
+                    siblings,
+                })
+            }
+            // Under a rule only its match names a tenant.
+            Inner::Logical if schema_aliases_configured() => Err(unsupported(NAMES_NO_TENANT)),
+            Inner::Logical => match &self.own {
+                Some(own) => Ok(Own {
+                    tenant: own.clone(),
+                    siblings: Vec::new(),
+                }),
+                None => Err(unsupported(NAMES_NO_TENANT)),
+            },
+        }
+    }
+
+    /// A map key's physical name, or `name` when it is the tenant's own.
+    fn strict(&self, name: &str) -> Result<String, SchemaAliasError> {
+        check_identifier(name, STRICT_NAME)?;
+        let own = self.own(name)?;
+        if let Some(physical) = self.names.mapped_name(name) {
+            return Ok(physical.to_owned());
+        }
+        if own.tenant == name || own.siblings.iter().any(|s| s == name) {
+            return Ok(name.to_owned());
+        }
+        Err(SchemaAliasError::NotOwn {
+            name: name.to_owned(),
+            tenant: own.tenant,
+        })
+    }
+}
+
+/// `true` when the installed rule gives `logical` one name for every tenant.
+fn is_shared(logical: &str) -> bool {
+    #[cfg(feature = "tenancy")]
+    if let Some(rule) = schema_alias_rule() {
+        return rule.is_shared(logical);
+    }
+    let _ = logical;
+    false
+}
+
+/// What `conn`'s queries resolve from. One that names its tenant answers
+/// from that; a bare driver connection asks the server which database it
+/// is on, and with no rule names no tenant. `logical` labels the errors.
+async fn located_on<'c, E>(logical: &str, conn: E) -> Result<Located, super::ExecError>
+where
+    E: super::SqlExecutor<'c>,
+{
+    let kind = Some(conn.dialect().kind());
     if let Some(names) = conn.schema_names() {
-        return Ok(names.physical(logical)?.to_owned());
+        let own = conn.own_name();
+        return Ok(Located { names, own, kind });
+    }
+    let bare = |names| Located {
+        names,
+        own: None,
+        kind,
+    };
+    if !schema_aliases_configured() {
+        return Ok(bare(SchemaNames::logical()));
     }
     let unsupported = |reason| SchemaAliasError::Unsupported {
         logical: logical.to_owned(),
@@ -1422,10 +1677,10 @@ where
         .as_deref()
         .and_then(|db| database_tenant_names(&name, db))
     {
-        return Ok(names.physical(logical)?.to_owned());
+        return Ok(bare(names));
     }
     let _ = database;
-    Ok(names_for_place(&name).physical(logical)?.to_owned())
+    Ok(bare(names_for_place(&name)))
 }
 
 /// Postgres, as [`pool_target_name`] reads a pool: a schema the rule
@@ -2176,5 +2431,163 @@ mod connection_names {
             Some("bob")
         );
         assert_eq!(first_path_entry("", "u"), None);
+    }
+}
+
+/// The strict resolver takes a map key or the tenant's own name, nothing else.
+#[cfg(all(test, feature = "tenancy"))]
+mod strict_names {
+    use super::*;
+    #[cfg(feature = "mysql")]
+    use crate::sql::{PoolRole, TenantPlace};
+
+    #[cfg(feature = "mysql")]
+    fn mysql(db: &str, role: Option<PoolRole>) -> Pool {
+        let pool = Pool::Mysql(
+            sqlx::MySqlPool::connect_lazy(&format!("mysql://u@127.0.0.1:1/{db}")).unwrap(),
+        );
+        if let Some(r) = role {
+            pool.tag(r);
+        }
+        pool
+    }
+
+    #[cfg(feature = "mysql")]
+    fn tenant(db: &str) -> Option<PoolRole> {
+        Some(PoolRole::Tenant(TenantPlace::Database(db.to_owned())))
+    }
+
+    fn not_own(r: Result<String, SchemaAliasError>) -> bool {
+        matches!(r, Err(SchemaAliasError::NotOwn { .. }))
+    }
+
+    #[test]
+    fn quotes_dots_and_backticks_are_refused() {
+        let names = SchemaNames::mapped("t1_web", [("dw", "t1_dw")]).unwrap();
+        for bad in [
+            "t1_web.x",
+            "t1`dw",
+            "t1\"dw",
+            "t1'dw",
+            "t1 dw",
+            "",
+            &"a".repeat(64),
+        ] {
+            assert!(
+                matches!(
+                    tenant_schema_strict(bad, &names),
+                    Err(SchemaAliasError::InvalidName { .. })
+                ),
+                "{bad:?} passed"
+            );
+        }
+    }
+
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn a_name_outside_the_map_and_the_tenant_is_refused() {
+        const A: &str = "deep_aaaaaaaaaaaa_web";
+        let _r = test_rule::install(
+            SchemaAliasRule::new(
+                r"^(?P<prefix>deep_[0-9a-f]{12})_web$",
+                NoTenant::Logical,
+                [("warehouse", "{prefix}_dw"), ("lookup", "shared_lookup")],
+            )
+            .unwrap(),
+        )
+        .await;
+        let pool = mysql(A, tenant(A));
+        assert_eq!(
+            tenant_schema_strict("warehouse", &pool).unwrap(),
+            "deep_aaaaaaaaaaaa_dw"
+        );
+        assert_eq!(
+            tenant_schema_strict("lookup", &pool).unwrap(),
+            "shared_lookup"
+        );
+        assert_eq!(tenant_schema_strict(A, &pool).unwrap(), A);
+        assert_eq!(
+            tenant_schema_strict("deep_aaaaaaaaaaaa_dw", &pool).unwrap(),
+            "deep_aaaaaaaaaaaa_dw"
+        );
+        for other in [
+            "deep_bbbbbbbbbbbb_web",
+            "deep_bbbbbbbbbbbb_dw",
+            "shared_lookup",
+            "mysql",
+        ] {
+            assert!(
+                not_own(tenant_schema_strict(other, &pool)),
+                "{other} passed"
+            );
+        }
+        assert_eq!(
+            tenant_databases(&pool).unwrap(),
+            [A, "deep_aaaaaaaaaaaa_dw"]
+        );
+        assert_eq!(pool.own_name().as_deref(), Some(A));
+        // The registry names no tenant, whatever `no_tenant` says.
+        let registry = mysql("reg", Some(PoolRole::Registry));
+        assert_eq!(tenant_schema("warehouse", &registry).unwrap(), "warehouse");
+        assert!(matches!(
+            tenant_schema_strict("warehouse", &registry),
+            Err(SchemaAliasError::Unsupported { .. })
+        ));
+        assert!(tenant_databases(&registry).is_err());
+        // An off-pattern tenant keeps its refusal.
+        let legacy = mysql("legacy", tenant("legacy"));
+        assert!(matches!(
+            tenant_schema_strict("legacy", &legacy),
+            Err(SchemaAliasError::NoMatch { .. })
+        ));
+    }
+
+    #[cfg(feature = "mysql")]
+    #[tokio::test]
+    async fn with_no_rule_only_the_tagged_name_passes() {
+        let _lock = test_rule::LOCK.lock().await;
+        uninstall_for_tests();
+        let pool = mysql("app_t1", tenant("app_t1"));
+        assert_eq!(tenant_schema_strict("app_t1", &pool).unwrap(), "app_t1");
+        for other in ["app_t2", "warehouse"] {
+            assert!(
+                not_own(tenant_schema_strict(other, &pool)),
+                "{other} passed"
+            );
+        }
+        assert_eq!(tenant_databases(&pool).unwrap(), ["app_t1"]);
+        let untagged = mysql("app_t1", None);
+        assert!(matches!(
+            tenant_schema_strict("app_t1", &untagged),
+            Err(SchemaAliasError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            tenant_schema_strict("app_t1", &CurrentTask),
+            Err(SchemaAliasError::Unsupported { .. })
+        ));
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn sqlite_is_unsupported_with_or_without_a_rule() {
+        let pool = Pool::Sqlite(sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap());
+        let check = |pool: &Pool| {
+            for r in [
+                tenant_schema_strict("t1", pool).map(|_| ()),
+                tenant_databases(pool).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(&r, Err(SchemaAliasError::Unsupported { reason, .. }) if reason.contains("SQLite")),
+                    "{r:?}"
+                );
+            }
+        };
+        {
+            let _lock = test_rule::LOCK.lock().await;
+            uninstall_for_tests();
+            check(&pool);
+        }
+        let _r = test_rule::warehouse(NoTenant::Logical).await;
+        check(&pool);
     }
 }

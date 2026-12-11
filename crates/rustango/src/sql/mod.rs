@@ -108,7 +108,8 @@ pub use geometry::{Point, SRID_WGS84};
 pub use hstore::HStore;
 pub use range::Range;
 pub use schema_alias::{
-    compile_with_names, tenant_schema, tenant_schema_on, with_schema_names, CurrentTask,
+    compile_with_names, tenant_databases, tenant_databases_on, tenant_schema, tenant_schema_on,
+    tenant_schema_strict, tenant_schema_strict_on, with_schema_names, CurrentTask,
     SchemaAliasError, SchemaNames, SchemaSource,
 };
 pub use server::{

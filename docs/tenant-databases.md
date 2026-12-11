@@ -27,6 +27,7 @@ How the two storage modes, pools and routing fit together is on
 - [PostgreSQL notes](#postgresql-notes)
 - [MySQL notes](#mysql-notes)
 - [Changing the rule](#changing-the-rule)
+- [Names from stored data](#names-from-stored-data)
 - [Local development with Docker](#local-development-with-docker)
 
 ## Before you start
@@ -391,6 +392,27 @@ refused before it creates or grants anything; the error names the claimed and
 the new name. Restore the rule. There is no command to accept new names.
 Adding a map entry for a new logical name is fine: a name with no claim yet is
 new. A purge refuses the same difference.
+
+## Names from stored data
+
+An app may read a database or schema name from stored data, such as a
+"source schema" setting. Pass it through
+`rustango::sql::tenant_schema_strict(name, &pool)` before it goes into SQL:
+
+- A `[tenancy.schema_aliases.map]` key gives the tenant's physical name.
+- One of the tenant's own databases (its own, or a per-tenant sibling) is
+  returned as it is.
+- Anything else is refused with `SchemaAliasError::NotOwn`, whatever
+  `no_tenant` says: another tenant's name, a shared name, a system database.
+  A name with quotes, dots or backticks is refused as `InvalidName`.
+- `rustango::sql::tenant_databases(&pool)` lists the tenant's own databases,
+  its own first. Check a name against it when the data is saved.
+- With no rule, the tenant's only own name is its database (Postgres schema
+  mode: its schema), read from its pool.
+- The source must name a tenant: its pool, `TenantConn`, `Tenant` or
+  `TenantScope`. The registry, or a pool opened by hand, is refused.
+  `tenant_schema_strict_on` and `tenant_databases_on` take a connection.
+- SQLite is refused (`Unsupported`).
 
 ## Local development with Docker
 

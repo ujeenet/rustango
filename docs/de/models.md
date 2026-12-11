@@ -626,6 +626,10 @@ und gecacht.
   Tenant der Task; `tenant_schema_on(…, &mut conn)` fragt die Verbindung.
   Eine rohe `&mut PgConnection` im Request eines anderen Tenants nimmt die
   Namen des Requests: Nutze `&mut TenantConn` oder den Pool des Tenants.
+- Ein Name aus Daten: `rustango::sql::tenant_schema_strict(name, &pool)`
+  nimmt einen Schlüssel der Map oder eine der eigenen Datenbanken des Tenants
+  und lehnt jeden anderen ab; `tenant_databases(&pool)` listet sie auf (siehe
+  [Namen aus gespeicherten Daten](tenant-databases.md#namen-aus-gespeicherten-daten)).
 - Code, den kein Tenant-Scope umschließt (eine CLI-Task, ein Test, eine
   selbst geöffnete Verbindung): Führe ihn in
   `rustango::sql::with_schema_names(names, fut)` aus. Unter einer Regel nutzen

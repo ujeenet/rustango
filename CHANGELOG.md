@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `sql::tenant_schema_strict` / `tenant_databases` (and `_on`) for schema or database names read from data: only a schema-alias key or the tenant's own databases pass, anything else is a typed `SchemaAliasError::NotOwn`. `SchemaSource::own_name()` names the source's tenant.
 - `raw_execute_on` / `raw_query_on` run raw SQL on a held `PoolConn` (advisory locks around DDL, session variables, temp tables).
 - A failed bind (`runserver` and every serve path) names the address and the ways to change it (`--bind`, `RUSTANGO_BIND`, `[server] bind`).
 - Strict ORM ordering: `Post::views.desc()` / `.asc()`, with `.nulls_first()` / `.nulls_last()`, in `order_by` / `reorder`, `aggregate().order_by` and a window's `order_by` (no NULL placement there).

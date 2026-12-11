@@ -158,6 +158,15 @@ impl<'a> PoolTx<'a> {
         }
     }
 
+    /// The tenant's own database or schema: its opener's names, else its
+    /// pool's tag.
+    pub(crate) fn own_name(&self) -> Option<String> {
+        self.names
+            .as_ref()
+            .and_then(|n| n.tenant().map(str::to_owned))
+            .or_else(|| crate::sql::schema_alias::tagged_tenant(self.pool.pool()))
+    }
+
     /// Compile with this transaction's schema names.
     pub(crate) fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
         let d = self.dialect();

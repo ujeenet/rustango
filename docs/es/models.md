@@ -628,6 +628,10 @@ una vez por nombre de base de datos y se guardan en caché.
   de la tarea; `tenant_schema_on(…, &mut conn)` pregunta a la conexión. Un
   `&mut PgConnection` crudo dentro de la petición de otro tenant toma los
   nombres de esa petición: usa `&mut TenantConn` o el pool del tenant.
+- Un nombre leído de datos: `rustango::sql::tenant_schema_strict(name, &pool)`
+  acepta una clave del mapa o una de las bases de datos propias del tenant y
+  rechaza cualquier otro; `tenant_databases(&pool)` las lista (ver
+  [nombres desde datos guardados](tenant-databases.md#nombres-desde-datos-guardados)).
 - Código que ningún scope de tenant envuelve (una tarea de CLI, un test, una
   conexión que abriste tú): ejecútalo dentro de
   `rustango::sql::with_schema_names(names, fut)`. Con una regla, las

@@ -615,6 +615,10 @@ resolved once per database name and cached.
   task's tenant; `tenant_schema_on(…, &mut conn)` asks the connection.
   A raw `&mut PgConnection` inside another tenant's request takes the
   request's names: use `&mut TenantConn` or the tenant's pool.
+- A name read from data: `rustango::sql::tenant_schema_strict(name, &pool)`
+  takes a map key or one of the tenant's own databases and refuses any
+  other; `tenant_databases(&pool)` lists them (see
+  [names from stored data](tenant-databases.md#names-from-stored-data)).
 - Code no tenant scope wraps (a CLI task, a test, a connection you opened):
   run it inside `rustango::sql::with_schema_names(names, fut)`. Under a
   rule, bare connections and `CurrentTask` in `fut` use `names`.

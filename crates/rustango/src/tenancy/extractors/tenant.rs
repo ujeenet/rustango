@@ -397,12 +397,24 @@ impl<DB: TenantDb> crate::sql::SchemaSource for Tenant<DB> {
     fn schema_names(&self) -> crate::sql::SchemaNames {
         crate::sql::schema_alias::for_pool(&self.pool)
     }
+    fn own_name(&self) -> Option<String> {
+        crate::sql::schema_alias::tagged_tenant(&self.pool)
+    }
+    fn dialect_kind(&self) -> Option<crate::sql::DialectKind> {
+        Some(self.pool.dialect().kind())
+    }
 }
 
 impl crate::sql::schema_alias::sealed::Sealed for TenantScope {}
 impl crate::sql::SchemaSource for TenantScope {
     fn schema_names(&self) -> crate::sql::SchemaNames {
         crate::sql::schema_alias::for_pool(&self.pool)
+    }
+    fn own_name(&self) -> Option<String> {
+        crate::sql::schema_alias::tagged_tenant(&self.pool)
+    }
+    fn dialect_kind(&self) -> Option<crate::sql::DialectKind> {
+        Some(self.pool.dialect().kind())
     }
 }
 
