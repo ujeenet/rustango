@@ -5433,9 +5433,10 @@ async fn a_failed_mysql_reverse_ddl_resumes_by_probe(b: B) {
     let (_root, dir) = project();
     migrate(pool, &dir, &opts()).await.unwrap();
     let holder = hold_author(b, &db.url, 3000).await;
-    let e = crate::migrate::with_table_lock_timeout(lock_secs(1), downgrade(pool, &dir, 1, &opts()))
-        .await
-        .expect_err("lock wait timeout");
+    let e =
+        crate::migrate::with_table_lock_timeout(lock_secs(1), downgrade(pool, &dir, 1, &opts()))
+            .await
+            .expect_err("lock wait timeout");
     assert!(e.to_string().to_lowercase().contains("lock"), "{e}");
     let row = ledger_row(pool, "0002_bio").await;
     assert_eq!(row.state, RowState::RollingBack);
@@ -5844,7 +5845,8 @@ async fn a_held_lock_is_retried(b: B) {
         drop(hconn);
         hp.close().await;
     });
-    let rep = crate::migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())).await;
+    let rep =
+        crate::migrate::with_table_lock_timeout(lock_secs(1), migrate(pool, &dir, &opts())).await;
     holder.await.unwrap();
     assert_eq!(rep.unwrap().applied, ["0002_mark"]);
     assert_eq!(
@@ -8501,14 +8503,28 @@ async fn a_squash_installs_its_extension_and_raw_sql_fresh(b: B) {
     let dir = root.path().join("migrations");
     let ci = json!({"column": "name", "ty": "string", "max_length": 50, "nullable": true,
                     "case_insensitive": true});
-    put(&dir, "0001_a", &v2("0001_a", &[], json!([
+    put(
+        &dir,
+        "0001_a",
+        &v2(
+            "0001_a",
+            &[],
+            json!([
         {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]},
         {"op": "create_table", "v": 1, "table": {"name": "sq_item", "scope": "tenant", "fields": [
             {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}, ci]}},
         {"op": "create_table", "v": 1, "table": {"name": "sq_log", "scope": "tenant", "fields": [
             {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false},
-            {"column": "name", "ty": "string", "max_length": 50, "nullable": true}]}}])));
-    put(&dir, "0002_trg", &v2("0002_trg", &["0001_a"], json!([
+            {"column": "name", "ty": "string", "max_length": 50, "nullable": true}]}}]),
+        ),
+    );
+    put(
+        &dir,
+        "0002_trg",
+        &v2(
+            "0002_trg",
+            &["0001_a"],
+            json!([
         {"op": "raw_sql", "v": 1, "id": "sq_fn", "state": [],
          "up": {"postgres": "CREATE FUNCTION sq_log_fn() RETURNS trigger LANGUAGE plpgsql AS $$ \
                 BEGIN INSERT INTO sq_log (name) VALUES (NEW.name); RETURN NEW; END $$",
@@ -8527,10 +8543,20 @@ async fn a_squash_installs_its_extension_and_raw_sql_fresh(b: B) {
             "postgres": "SELECT 1 FROM pg_trigger WHERE tgname = 'sq_t'",
             "mysql": "SELECT 1 FROM information_schema.triggers \
                       WHERE trigger_schema = DATABASE() AND trigger_name = 'sq_t'",
-            "sqlite": "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'sq_t'"}}}])));
-    put(&dir, "0003_x", &v2("0003_x", &["0002_trg"], json!([
+            "sqlite": "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'sq_t'"}}}]),
+        ),
+    );
+    put(
+        &dir,
+        "0003_x",
+        &v2(
+            "0003_x",
+            &["0002_trg"],
+            json!([
         {"op": "add_column", "v": 1, "table": "sq_item",
-         "column": {"column": "x", "ty": "i32", "nullable": true}}])));
+         "column": {"column": "x", "ty": "i32", "nullable": true}}]),
+        ),
+    );
     super::super::squash::squash(&dir, &dir, "project", "0001_a", "0003_x").unwrap();
     for id in ["0001_a", "0002_trg", "0003_x"] {
         std::fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
@@ -8546,7 +8572,11 @@ async fn a_squash_installs_its_extension_and_raw_sql_fresh(b: B) {
     )
     .await
     .unwrap();
-    assert_eq!(count(pool, "SELECT COUNT(*) FROM sq_log").await, 1, "{b:?}: the trigger");
+    assert_eq!(
+        count(pool, "SELECT COUNT(*) FROM sq_log").await,
+        1,
+        "{b:?}: the trigger"
+    );
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
     if b == B::Pg {
         let ext = "SELECT COUNT(*) FROM pg_extension WHERE extname = 'citext'";

@@ -2139,25 +2139,61 @@ async fn squashed_chains_install_extensions_and_raw_sql_fresh() {
     f.with_orgs(&["t1"]).await;
     let dir = f.dir();
     let pg = |sql: &str| json!({"postgres": sql, "mysql": null, "sqlite": null});
-    put(&dir, "0001_ext", &file("0001_ext", &[], "every_database", json!([
-        {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]}])));
-    put(&dir, "0002_marks", &file("0002_marks", &["0001_ext"], "every_database", json!([
+    put(
+        &dir,
+        "0001_ext",
+        &file(
+            "0001_ext",
+            &[],
+            "every_database",
+            json!([
+        {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]}]),
+        ),
+    );
+    put(
+        &dir,
+        "0002_marks",
+        &file(
+            "0002_marks",
+            &["0001_ext"],
+            "every_database",
+            json!([
         {"op": "create_table", "v": 1, "table": {"name": "sqx_marks", "scope": "every_database",
-            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])));
-    put(&dir, "0003_items", &file("0003_items", &[], "tenant", json!([
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        ),
+    );
+    put(
+        &dir,
+        "0003_items",
+        &file(
+            "0003_items",
+            &[],
+            "tenant",
+            json!([
         {"op": "create_table", "v": 1, "table": {"name": "sqx_items", "scope": "tenant", "fields": [
             {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
             {"column": "name", "ty": "string", "nullable": true, "case_insensitive": true}]}},
         {"op": "create_table", "v": 1, "table": {"name": "sqx_log", "scope": "tenant", "fields": [
             {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false},
-            {"column": "name", "ty": "string", "nullable": true}]}}])));
-    put(&dir, "0004_trg", &file("0004_trg", &["0003_items"], "tenant", json!([
+            {"column": "name", "ty": "string", "nullable": true}]}}]),
+        ),
+    );
+    put(
+        &dir,
+        "0004_trg",
+        &file(
+            "0004_trg",
+            &["0003_items"],
+            "tenant",
+            json!([
         {"op": "raw_sql", "v": 1, "id": "fn", "state": [],
          "up": pg("CREATE FUNCTION sqx_log_fn() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$ \
                    BEGIN INSERT INTO sqx_log (name) VALUES (NEW.name); RETURN NEW; END $$")},
         {"op": "raw_sql", "v": 1, "id": "trg", "state": [],
          "up": pg("CREATE TRIGGER sqx_t AFTER INSERT ON sqx_items FOR EACH ROW \
-                   EXECUTE FUNCTION sqx_log_fn()")}])));
+                   EXECUTE FUNCTION sqx_log_fn()")}]),
+        ),
+    );
     let sq = crate::migrate::v2::squash::squash;
     sq(&dir, &dir, "project", "0001_ext", "0002_marks").unwrap();
     sq(&dir, &dir, "project", "0003_items", "0004_trg").unwrap();

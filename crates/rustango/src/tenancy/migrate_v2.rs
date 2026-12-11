@@ -1166,7 +1166,9 @@ async fn refuse_missing_extensions(
                     m.got
                 )
             } else {
-                format!("`{name}` is not installed: run `CREATE EXTENSION {name} SCHEMA {EXTENSIONS}`")
+                format!(
+                    "`{name}` is not installed: run `CREATE EXTENSION {name} SCHEMA {EXTENSIONS}`"
+                )
             }
         })
         .collect();

@@ -254,7 +254,9 @@ pub(crate) fn make(
             }
         });
     }
-    let ext = extension_file(&project, &replayed, &app, folder, models, opts, tenancy, next)?;
+    let ext = extension_file(
+        &project, &replayed, &app, folder, models, opts, tenancy, next,
+    )?;
     Ok(match (out, ext) {
         (out, None) => out,
         (None, Some(e)) => Some(e),

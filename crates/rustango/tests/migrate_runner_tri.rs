@@ -80,7 +80,10 @@ fn check_name_on_two_tables_is_refused() {
         other => panic!("expected NameClash, got {other:?}"),
     }
     let msg = e.to_string();
-    assert!(msg.contains("CkA (mr_ck_a)") && msg.contains("CkB (mr_ck_b)"), "{msg}");
+    assert!(
+        msg.contains("CkA (mr_ck_a)") && msg.contains("CkB (mr_ck_b)"),
+        "{msg}"
+    );
 }
 
 /// The model's indexes create on every backend.
@@ -1343,7 +1346,10 @@ async fn a_blocked_alter_gives_up_after_the_lock_timeout(pool: &Pool) {
         .expect_err("blocked");
     match &e {
         MigrateError::TableLocked { table, .. } => assert_eq!(table.as_deref(), Some(t)),
-        other => panic!("expected TableLocked on {}, got {other:?}", pool.dialect().name()),
+        other => panic!(
+            "expected TableLocked on {}, got {other:?}",
+            pool.dialect().name()
+        ),
     }
     assert!(e.to_string().contains("table_lock_timeout_secs"), "{e}");
     migrate_with_ledger(pool, dir.path(), ledger)
@@ -1425,7 +1431,10 @@ async fn a_timed_out_data_op_names_no_table(pool: &Pool) {
     let (t, other) = ("mr_tn_item", "mr_tn_other");
     let ledger = "mr_tn_ledger";
     let dir = fresh(pool, &[t, other], ledger).await;
-    write(dir.path(), &creates("0001_tn", None, &[t, other], &[t, other], &[]));
+    write(
+        dir.path(),
+        &creates("0001_tn", None, &[t, other], &[t, other], &[]),
+    );
     migrate_with_ledger(pool, dir.path(), ledger)
         .await
         .expect("initial");

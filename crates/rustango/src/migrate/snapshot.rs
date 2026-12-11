@@ -1336,7 +1336,11 @@ pub(crate) fn check_registry_object_names() -> Result<(), super::MigrateError> {
     let scopes: std::collections::HashSet<crate::core::ModelScope> =
         models.iter().map(|m| m.scope).collect();
     for scope in scopes {
-        let of: Vec<&ModelSchema> = models.iter().copied().filter(|m| m.scope == scope).collect();
+        let of: Vec<&ModelSchema> = models
+            .iter()
+            .copied()
+            .filter(|m| m.scope == scope)
+            .collect();
         check_object_names(&of)?;
     }
     Ok(())
@@ -1354,12 +1358,25 @@ pub(crate) fn check_object_names(models: &[&ModelSchema]) -> Result<(), super::M
     let mut models = models.to_vec();
     models.sort_by_key(|m| (m.table, m.name));
     let exact = |n: &str| n.to_owned();
-    first_clash("index", &models, |m| gather_indexes(std::iter::once(m)), |i| exact(&i.name))?;
+    first_clash(
+        "index",
+        &models,
+        |m| gather_indexes(std::iter::once(m)),
+        |i| exact(&i.name),
+    )?;
     // MySQL compares CHECK names without case, schema-wide.
-    first_clash("CHECK", &models, |m| gather_checks(std::iter::once(m)), |c| {
-        c.name.to_lowercase()
-    })?;
-    first_clash("EXCLUDE", &models, |m| gather_excludes(std::iter::once(m)), |x| exact(&x.name))
+    first_clash(
+        "CHECK",
+        &models,
+        |m| gather_checks(std::iter::once(m)),
+        |c| c.name.to_lowercase(),
+    )?;
+    first_clash(
+        "EXCLUDE",
+        &models,
+        |m| gather_excludes(std::iter::once(m)),
+        |x| exact(&x.name),
+    )
 }
 
 /// `key` is the name as the database compares it.

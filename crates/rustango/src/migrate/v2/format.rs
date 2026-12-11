@@ -2006,7 +2006,11 @@ mod tests {
         assert!(decode(&v, "f.json").is_ok());
         v["operations"] = json!([raw(json!([{"op": "add_index", "v": 1, "table": "t",
                                               "name": "t_x", "columns": ["x"]}]))]);
-        assert_eq!(code(&v), Code::Checkpoint, "its state is in the checkpoint's");
+        assert_eq!(
+            code(&v),
+            Code::Checkpoint,
+            "its state is in the checkpoint's"
+        );
     }
 
     #[test]

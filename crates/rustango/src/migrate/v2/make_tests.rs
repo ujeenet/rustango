@@ -1272,7 +1272,9 @@ fn a_registry_extension_does_not_cover_every_database() {
     };
     let made = make(&dir, &dir, &m, &o).unwrap().unwrap();
     assert!(
-        made.written.iter().any(|p| p.to_string_lossy().ends_with("_citext.json")),
+        made.written
+            .iter()
+            .any(|p| p.to_string_lossy().ends_with("_citext.json")),
         "{made:?}"
     );
 }

@@ -27,7 +27,10 @@ pub struct OrderCustomer {
 fn assert_clash(e: &MigrateError) {
     match e {
         MigrateError::NameClash { kind, name, .. } => {
-            assert_eq!((*kind, name.as_str()), ("index", "nc_order_customer_ref_idx"));
+            assert_eq!(
+                (*kind, name.as_str()),
+                ("index", "nc_order_customer_ref_idx")
+            );
         }
         other => panic!("expected NameClash, got {other:?}"),
     }

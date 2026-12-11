@@ -1788,10 +1788,7 @@ mod tests {
     #[test]
     fn a_match_renders_each_template() {
         let n = rule(NoTenant::Error).resolve("app_0123456789ab_web");
-        assert_eq!(
-            n.physical("data_warehouse").unwrap(),
-            "app_0123456789ab_dw"
-        );
+        assert_eq!(n.physical("data_warehouse").unwrap(), "app_0123456789ab_dw");
         assert_eq!(n.physical("entity_config").unwrap(), "app_0123456789ab_ec");
         assert_eq!(n.tenant(), Some("app_0123456789ab_web"));
         assert_eq!(
@@ -2522,10 +2519,7 @@ mod strict_names {
                 "{other} passed"
             );
         }
-        assert_eq!(
-            tenant_databases(&pool).unwrap(),
-            [A, "app_aaaaaaaaaaaa_dw"]
-        );
+        assert_eq!(tenant_databases(&pool).unwrap(), [A, "app_aaaaaaaaaaaa_dw"]);
         assert_eq!(pool.own_name().as_deref(), Some(A));
         // The registry names no tenant, whatever `no_tenant` says.
         let registry = mysql("reg", Some(PoolRole::Registry));

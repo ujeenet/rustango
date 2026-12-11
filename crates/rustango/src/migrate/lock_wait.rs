@@ -33,7 +33,9 @@ pub async fn with_table_lock_timeout<F: std::future::Future>(
 /// [`with_lock_timeout`](super::with_lock_timeout)), for a task it spawns:
 /// a spawned task starts without task-locals.
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-pub(crate) fn carry<F: std::future::Future>(fut: F) -> impl std::future::Future<Output = F::Output> {
+pub(crate) fn carry<F: std::future::Future>(
+    fut: F,
+) -> impl std::future::Future<Output = F::Output> {
     let table = TABLE_LOCK_TIMEOUT.try_with(|t| *t).ok();
     let lock = super::runner::lock_timeout_in_scope();
     async move {

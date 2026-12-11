@@ -2,7 +2,9 @@
 //! both scopes in one snapshot, so it refuses; a per-scope make does not.
 
 use rustango::core::ModelScope;
-use rustango::migrate::{make_migrations, make_migrations_for_scope_with, DropAndAdd, MigrateError};
+use rustango::migrate::{
+    make_migrations, make_migrations_for_scope_with, DropAndAdd, MigrateError,
+};
 use rustango::Model;
 
 #[derive(Model)]

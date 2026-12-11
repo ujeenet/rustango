@@ -382,7 +382,10 @@ fn reshapes(op: &Op) -> Option<String> {
             changes,
             ..
         } if changes.default.as_ref().is_some_and(|c| expr(&c.to))
-            || changes.generated_as.as_ref().is_some_and(|c| c.to.is_some()) =>
+            || changes
+                .generated_as
+                .as_ref()
+                .is_some_and(|c| c.to.is_some()) =>
         {
             Some(format!("changes `{table}.{column}`"))
         }
@@ -637,19 +640,28 @@ mod tests {
             json!({"engine": 2, "format": 1, "id": id, "app": "project",
                    "target": "every_database", "parents": parents, "operations": ops})
         };
-        let a = f("0001_a", json!([]), json!([
+        let a = f(
+            "0001_a",
+            json!([]),
+            json!([
             {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]},
             {"op": "create_table", "v": 1, "table": {"name": "sq_e", "scope": "every_database",
-                "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]));
-        let b = f("0002_b", json!(["0001_a"]), json!([
+                "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        );
+        let b = f(
+            "0002_b",
+            json!(["0001_a"]),
+            json!([
             {"op": "raw_sql", "v": 1, "id": "v", "up": {"any": "CREATE VIEW sq_v AS SELECT id FROM sq_e"},
              "state": []},
             {"op": "add_column", "v": 1, "table": "sq_e",
-             "column": {"column": "x", "ty": "i32", "nullable": true}}]));
+             "column": {"column": "x", "ty": "i32", "nullable": true}}]),
+        );
         for (id, body) in [("0001_a", a), ("0002_b", b)] {
             std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
         }
-        let path = squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap_or_else(|e| panic!("{e}"));
+        let path =
+            squash(&dir, &dir, "project", "0001_a", "0002_b").unwrap_or_else(|e| panic!("{e}"));
         let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         let kinds: Vec<&str> = v["operations"]
             .as_array()
@@ -692,11 +704,15 @@ mod tests {
                 json!({"engine": 2, "format": 1, "id": id, "app": "project",
                        "target": "tenant", "parents": parents, "operations": ops})
             };
-            let a = f("0001_a", json!([]), json!([
+            let a = f(
+                "0001_a",
+                json!([]),
+                json!([
                 {"op": "create_table", "v": 1, "table": {"name": "sq_old", "scope": "tenant",
                     "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}},
                 {"op": "raw_sql", "v": 1, "id": "trg", "up": {"any": "CREATE TRIGGER t AFTER INSERT ON sq_old"},
-                 "state": []}]));
+                 "state": []}]),
+            );
             let b = f("0002_b", json!(["0001_a"]), later);
             for (id, body) in [("0001_a", a), ("0002_b", b)] {
                 std::fs::write(dir.join(format!("{id}.json")), body.to_string()).unwrap();
@@ -707,8 +723,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code, Code::Checkpoint);
         assert!(e.to_string().contains("squash before that change"), "{e}");
-        let e = run(json!([{"op": "add_check", "v": 1, "table": "sq_old", "name": "c",
-                            "expr": "f(id)"}]))
+        let e = run(
+            json!([{"op": "add_check", "v": 1, "table": "sq_old", "name": "c",
+                            "expr": "f(id)"}]),
+        )
         .unwrap_err();
         assert_eq!(e.code, Code::Checkpoint, "{e}");
         run(json!([{"op": "add_column", "v": 1, "table": "sq_old",

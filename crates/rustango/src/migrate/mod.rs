@@ -162,6 +162,11 @@ pub(crate) use runner::{v2_ledger, with_migrate_lock_held_v2, LockScope};
 pub(crate) use runner::{LockHeld, Signals};
 // Always on: entry points that work on PG, MySQL and SQLite through the
 // `Pool` enum, plus the inventory and builder surface.
+#[cfg(feature = "tenancy")]
+pub(crate) use lock_wait::carry as carry_timeouts;
+pub(crate) use lock_wait::take_flag as take_table_lock_flag;
+pub(crate) use lock_wait::Scope as LockWaitScope;
+pub use lock_wait::{with_table_lock_timeout, TableLockTimeout};
 pub use runner::{
     applied_set, apply_all, downgrade, downgrade_plan, drop_all, ensure_ledger, migrate,
     migrate_dry_run, migrate_embedded, migrate_to, unapply, unapply_force, with_lock_timeout,
@@ -169,9 +174,4 @@ pub use runner::{
 };
 #[doc(hidden)]
 pub use runner::{registered_models, sqlmigrate_one};
-pub use lock_wait::{with_table_lock_timeout, TableLockTimeout};
-pub(crate) use lock_wait::Scope as LockWaitScope;
-pub(crate) use lock_wait::take_flag as take_table_lock_flag;
-#[cfg(feature = "tenancy")]
-pub(crate) use lock_wait::carry as carry_timeouts;
 pub use snapshot::{FieldSnapshot, IndexSnapshot, RelationSnapshot, SchemaSnapshot, TableSnapshot};

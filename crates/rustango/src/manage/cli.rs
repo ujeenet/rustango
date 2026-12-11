@@ -2837,7 +2837,9 @@ mod tests {
         assert_eq!(flagged, args(&["dbmigrate", "apply"]));
         let mut plain = args(&["migrate"]);
         assert_eq!(take_table_lock_flag(&mut plain).unwrap(), None);
-        assert!(take_table_lock_flag(&mut args(&["migrate", "--table-lock-timeout", "0"])).is_err());
+        assert!(
+            take_table_lock_flag(&mut args(&["migrate", "--table-lock-timeout", "0"])).is_err()
+        );
     }
 
     /// Skip never runs the migrate.

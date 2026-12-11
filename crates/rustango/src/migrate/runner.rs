@@ -5609,50 +5609,50 @@ async fn apply_atomic_pool(
             let lock = super::TableLockTimeout::current();
             let mut table: Option<&str> = None;
             let ran: Result<(), MigrateError> = async {
-            let mut tx = pg_lock_bounded_tx(pg, lock).await?;
-            let mut deferred_fks: Vec<String> = Vec::new();
-            // A rollback undoes the drops too, so these need no restore log.
-            let mut moved: Vec<String> = Vec::new();
-            for op in &mig.forward {
-                match op {
-                    Operation::Schema(change) => {
-                        table = Some(change.table());
-                        let step = render_step(
-                            change,
-                            &mig.forward,
-                            before,
-                            &mig.snapshot,
-                            dialect,
-                            at,
-                            &empty,
-                        )?;
-                        for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
-                            crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                let mut tx = pg_lock_bounded_tx(pg, lock).await?;
+                let mut deferred_fks: Vec<String> = Vec::new();
+                // A rollback undoes the drops too, so these need no restore log.
+                let mut moved: Vec<String> = Vec::new();
+                for op in &mig.forward {
+                    match op {
+                        Operation::Schema(change) => {
+                            table = Some(change.table());
+                            let step = render_step(
+                                change,
+                                &mig.forward,
+                                before,
+                                &mig.snapshot,
+                                dialect,
+                                at,
+                                &empty,
+                            )?;
+                            for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
+                                crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                            }
+                            deferred_fks.extend(step.batch.deferred_fks);
                         }
-                        deferred_fks.extend(step.batch.deferred_fks);
+                        Operation::Data(d) => {
+                            table = None;
+                            sqlx::Executor::execute(
+                                &mut *tx,
+                                crate::sql::audited::raw_sql(d.sql.clone()),
+                            )
+                            .await?;
+                        }
+                        Operation::Callback(c) => return Err(callback_in_atomic(&mig.name, c)),
                     }
-                    Operation::Data(d) => {
-                        table = None;
-                        sqlx::Executor::execute(
-                            &mut *tx,
-                            crate::sql::audited::raw_sql(d.sql.clone()),
-                        )
-                        .await?;
-                    }
-                    Operation::Callback(c) => return Err(callback_in_atomic(&mig.name, c)),
                 }
-            }
-            table = None;
-            for stmt in deferred_fks.into_iter().chain(moved) {
-                crate::sql::audited::query(stmt).execute(&mut *tx).await?;
-            }
-            crate::sql::audited::query(ledger_insert_sql(&crate::sql::Postgres, ledger))
-                .bind(&mig.name)
-                .bind(chrono::Utc::now())
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            Ok(())
+                table = None;
+                for stmt in deferred_fks.into_iter().chain(moved) {
+                    crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                }
+                crate::sql::audited::query(ledger_insert_sql(&crate::sql::Postgres, ledger))
+                    .bind(&mig.name)
+                    .bind(chrono::Utc::now())
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(())
             }
             .await;
             ran.map_err(|e| lock.name(e, &mig.name, table))?;
@@ -6428,49 +6428,49 @@ async fn unapply_atomic_pool(
             let lock = super::TableLockTimeout::current();
             let mut table: Option<&str> = None;
             let ran: Result<(), MigrateError> = async {
-            let mut tx = pg_lock_bounded_tx(pg, lock).await?;
-            let mut deferred_fks: Vec<String> = Vec::new();
-            // A rollback undoes the drops too, so these need no restore log.
-            let mut moved: Vec<String> = Vec::new();
-            for op in inverted {
-                match op {
-                    Operation::Schema(change) => {
-                        table = Some(change.table());
-                        let step = render_step(
-                            change,
-                            inverted,
-                            &target.snapshot,
-                            snapshot,
-                            pool.dialect(),
-                            at,
-                            &empty,
-                        )?;
-                        for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
-                            crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                let mut tx = pg_lock_bounded_tx(pg, lock).await?;
+                let mut deferred_fks: Vec<String> = Vec::new();
+                // A rollback undoes the drops too, so these need no restore log.
+                let mut moved: Vec<String> = Vec::new();
+                for op in inverted {
+                    match op {
+                        Operation::Schema(change) => {
+                            table = Some(change.table());
+                            let step = render_step(
+                                change,
+                                inverted,
+                                &target.snapshot,
+                                snapshot,
+                                pool.dialect(),
+                                at,
+                                &empty,
+                            )?;
+                            for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
+                                crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                            }
+                            deferred_fks.extend(step.batch.deferred_fks);
                         }
-                        deferred_fks.extend(step.batch.deferred_fks);
+                        Operation::Data(d) => {
+                            table = None;
+                            sqlx::Executor::execute(
+                                &mut *tx,
+                                crate::sql::audited::raw_sql(d.sql.clone()),
+                            )
+                            .await?;
+                        }
+                        Operation::Callback(c) => return Err(callback_in_atomic(&target.name, c)),
                     }
-                    Operation::Data(d) => {
-                        table = None;
-                        sqlx::Executor::execute(
-                            &mut *tx,
-                            crate::sql::audited::raw_sql(d.sql.clone()),
-                        )
-                        .await?;
-                    }
-                    Operation::Callback(c) => return Err(callback_in_atomic(&target.name, c)),
                 }
-            }
-            table = None;
-            for stmt in deferred_fks.into_iter().chain(moved) {
-                crate::sql::audited::query(stmt).execute(&mut *tx).await?;
-            }
-            crate::sql::audited::query(format!("DELETE FROM {ledger} WHERE name = $1"))
-                .bind(&target.name)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            Ok(())
+                table = None;
+                for stmt in deferred_fks.into_iter().chain(moved) {
+                    crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                }
+                crate::sql::audited::query(format!("DELETE FROM {ledger} WHERE name = $1"))
+                    .bind(&target.name)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(())
             }
             .await;
             ran.map_err(|e| lock.name(e, &target.name, table))?;
