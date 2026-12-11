@@ -182,6 +182,45 @@ must also vary on the tenant header (`X-Org`), or it will mix tenants itself.
 
 The next sections walk the ones the request asked for in detail.
 
+### Rate-limit keys and the 429 body
+
+`KeyBy` picks who shares a bucket: `Ip`, `Header`, `Global`, `Tenant`, and
+`User` (the authenticated user, per tenant), `ApiKey` (the key's id, never its
+secret: a `require_auth` API key or an HMAC `keyId`), `UserRoute` (a user on
+one matched route pattern) and `KeyBy::custom(name, |parts| ..)` for your own
+key. `User`, `ApiKey` and `UserRoute` need the limiter **inside** the auth
+layer (`.rate_limit(..)` before `.require_auth()`), and fall back to the client
+IP when no user or key is present, as does a custom closure that returns
+`None`. Without `tenancy` there is no built-in user, so `User` is `Ip`.
+Give each distinct custom closure its own `name`: limiters on a shared cache
+tell each other apart by it. `.on_limited(|info, req| ..)` on `RateLimitLayer`
+and `CacheRateLimitLayer` shapes the `429` body; `Retry-After` and the
+`x-ratelimit-*` headers are added if you leave them out. The default body stays
+the framework error shape.
+
+```rust
+use rustango::middleware::rate_limit::{KeyBy, RateLimitLayer, RateLimitRouterExt};
+use std::time::Duration;
+
+let minute = Duration::from_secs(60);
+let app = Router::new()
+    // 10 requests a minute per signed-in user.
+    .route("/reports", get(reports))
+    .rate_limit(RateLimitLayer::per_user(10, minute))
+    // Any key you like; `None` falls back to the client IP.
+    .rate_limit(RateLimitLayer::keyed(
+        KeyBy::custom("plan", |parts| {
+            parts.headers.get("x-plan")?.to_str().ok().map(str::to_owned)
+        }),
+        100,
+        minute,
+    ))
+    // Your own 429 body; `Retry-After` is still set.
+    .rate_limit(RateLimitLayer::global(1000, minute).on_limited(|info, _req| {
+        (StatusCode::TOO_MANY_REQUESTS, format!("retry in {}s", info.retry_after)).into_response()
+    }));
+```
+
 ---
 
 ## Locale-aware middleware

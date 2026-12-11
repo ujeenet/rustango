@@ -188,6 +188,45 @@ debe variar según la cabecera del tenant (`X-Org`), o mezclará tenants ella mi
 
 Las siguientes secciones recorren en detalle las que pidió la petición.
 
+### Claves de límite de tasa y el cuerpo del 429
+
+`KeyBy` decide quién comparte un bucket: `Ip`, `Header`, `Global`, `Tenant`,
+y además `User` (el usuario autenticado, por tenant), `ApiKey` (el id de la
+clave, nunca su secreto: una clave de API de `require_auth` o el `keyId` HMAC),
+`UserRoute` (un usuario en un patrón de ruta) y `KeyBy::custom(name, |parts| ..)`
+para tu propia clave. `User`, `ApiKey` y `UserRoute` necesitan el limitador
+**dentro** de la capa de autenticación (`.rate_limit(..)` antes de
+`.require_auth()`) y recurren a la IP del cliente si no hay usuario ni clave, igual
+que un closure propio que devuelva `None`. Sin `tenancy` no hay usuario
+integrado, así que `User` equivale a `Ip`. Da a cada closure propio su `name`:
+los limitadores en una caché compartida se distinguen por él.
+`.on_limited(|info, req| ..)` en `RateLimitLayer` y `CacheRateLimitLayer` da
+forma al cuerpo del `429`; `Retry-After` y las cabeceras `x-ratelimit-*` se
+añaden si las omites. Sin hook, el cuerpo sigue siendo el error del framework.
+
+```rust
+use rustango::middleware::rate_limit::{KeyBy, RateLimitLayer, RateLimitRouterExt};
+use std::time::Duration;
+
+let minute = Duration::from_secs(60);
+let app = Router::new()
+    // 10 requests a minute per signed-in user.
+    .route("/reports", get(reports))
+    .rate_limit(RateLimitLayer::per_user(10, minute))
+    // Any key you like; `None` falls back to the client IP.
+    .rate_limit(RateLimitLayer::keyed(
+        KeyBy::custom("plan", |parts| {
+            parts.headers.get("x-plan")?.to_str().ok().map(str::to_owned)
+        }),
+        100,
+        minute,
+    ))
+    // Your own 429 body; `Retry-After` is still set.
+    .rate_limit(RateLimitLayer::global(1000, minute).on_limited(|info, _req| {
+        (StatusCode::TOO_MANY_REQUESTS, format!("retry in {}s", info.retry_after)).into_response()
+    }));
+```
+
 ---
 
 ## Middleware consciente del locale

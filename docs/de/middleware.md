@@ -190,6 +190,45 @@ sonst mischt es selbst Tenants.
 Die nächsten Abschnitte gehen die im Detail durch, nach denen der Request
 gefragt hat.
 
+### Rate-Limit-Schlüssel und der 429-Body
+
+`KeyBy` bestimmt, wer sich einen Bucket teilt: `Ip`, `Header`, `Global`,
+`Tenant` sowie `User` (der angemeldete Nutzer, je Mandant), `ApiKey` (die ID
+des Schlüssels, nie sein Secret: ein `require_auth`-API-Key oder die HMAC-`keyId`),
+`UserRoute` (ein Nutzer auf einem Routenmuster) und `KeyBy::custom(name, |parts| ..)`
+für einen eigenen Schlüssel. `User`, `ApiKey` und `UserRoute` brauchen den
+Limiter **innerhalb** der Auth-Schicht (`.rate_limit(..)` vor `.require_auth()`)
+und fallen auf die Client-IP zurück, wenn kein Nutzer oder Schlüssel da ist; ebenso
+eine eigene Closure, die `None` liefert. Ohne `tenancy` gibt es keinen eingebauten
+Nutzer, dort ist `User` gleich `Ip`. Gib jeder eigenen Closure einen eigenen
+`name`: Limiter in einem geteilten Cache unterscheiden sich darüber.
+`.on_limited(|info, req| ..)` an `RateLimitLayer` und `CacheRateLimitLayer`
+formt den `429`-Body; `Retry-After` und die `x-ratelimit-*`-Header werden ergänzt,
+falls du sie weglässt. Ohne Hook bleibt der Body die Fehlerform des Frameworks.
+
+```rust
+use rustango::middleware::rate_limit::{KeyBy, RateLimitLayer, RateLimitRouterExt};
+use std::time::Duration;
+
+let minute = Duration::from_secs(60);
+let app = Router::new()
+    // 10 requests a minute per signed-in user.
+    .route("/reports", get(reports))
+    .rate_limit(RateLimitLayer::per_user(10, minute))
+    // Any key you like; `None` falls back to the client IP.
+    .rate_limit(RateLimitLayer::keyed(
+        KeyBy::custom("plan", |parts| {
+            parts.headers.get("x-plan")?.to_str().ok().map(str::to_owned)
+        }),
+        100,
+        minute,
+    ))
+    // Your own 429 body; `Retry-After` is still set.
+    .rate_limit(RateLimitLayer::global(1000, minute).on_limited(|info, _req| {
+        (StatusCode::TOO_MANY_REQUESTS, format!("retry in {}s", info.retry_after)).into_response()
+    }));
+```
+
 ---
 
 ## Locale-bewusste Middleware

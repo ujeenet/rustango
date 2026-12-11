@@ -354,7 +354,7 @@ async fn verify_request(
     let path = signed.path().to_owned();
     let query = signed.query().unwrap_or("").to_owned();
 
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
     let bytes = match to_bytes(body, cfg.body_limit).await {
         Ok(b) => b,
         Err(_) => return Err(too_large()),
@@ -421,6 +421,9 @@ async fn verify_request(
         }
     }
 
+    parts
+        .extensions
+        .insert(crate::auth::ApiKeyId::signed(&parsed.key_id));
     Ok(Request::from_parts(parts, Body::from(bytes)))
 }
 

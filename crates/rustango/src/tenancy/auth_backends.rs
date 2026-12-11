@@ -546,7 +546,11 @@ impl AuthBackend for ApiKeyBackend {
             return Err(AuthError::Inactive);
         }
 
-        Ok(Some(AuthenticatedUser::of(&user)?))
+        let authed = AuthenticatedUser::of(&user)?;
+        Ok(Some(match key.id.get() {
+            Some(id) => authed.via_api_key(crate::auth::ApiKeyId::row(*id)),
+            None => authed,
+        }))
     }
 }
 
