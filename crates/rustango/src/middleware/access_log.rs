@@ -259,7 +259,7 @@ pub(crate) fn mount_observability(
     router: Router,
     access_log: Option<AccessLogLayer>,
     redact: Vec<String>,
-    request_id: crate::middleware::request_id::RequestIdLayer,
+    request_id: Option<crate::middleware::request_id::RequestIdLayer>,
 ) -> Router {
     use crate::middleware::request_id::RequestIdRouterExt as _;
     // One arm, not two. The span used to fall back to the default
@@ -267,7 +267,8 @@ pub(crate) fn mount_observability(
     // access_log = false` silently narrowed an `[audit]` setting
     // and a configured param was logged in clear text (#1610).
     let span = crate::middleware::tracing_layer::TracingLayer::new().redact(redact);
-    let router = router.request_id(request_id);
+    // `None` = the default layer; built here so no caller hand-rolls one.
+    let router = router.request_id(request_id.unwrap_or_default());
     let router = match access_log {
         Some(l) => router.access_log(l),
         None => router,
@@ -824,7 +825,7 @@ mod observability_mount_tests {
             ),
             access_log,
             redact,
-            crate::middleware::request_id::RequestIdLayer::default(),
+            None,
         );
         let resp = app
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
@@ -915,7 +916,7 @@ mod observability_mount_tests {
             )),
             Some(AccessLogLayer::default()),
             default_redact_params(),
-            crate::middleware::request_id::RequestIdLayer::default(),
+            None,
         );
         let resp = app
             .oneshot(
@@ -953,7 +954,7 @@ mod observability_mount_tests {
             Router::new().route("/", get(|| async { "ok" })),
             Some(AccessLogLayer::default()),
             default_redact_params(),
-            crate::middleware::request_id::RequestIdLayer::default(),
+            None,
         );
         app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
@@ -1001,7 +1002,7 @@ mod observability_mount_tests {
                 Router::new().route("/", get(|| async { "ok" })),
                 Some(AccessLogLayer::default()),
                 default_redact_params(),
-                crate::middleware::request_id::RequestIdLayer::default(),
+                None,
             );
             app.oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
                 .await
@@ -1074,7 +1075,7 @@ mod observability_mount_tests {
                 Router::new().route("/", get(|| async { "ok" })),
                 None,
                 default_redact_params(),
-                layer,
+                Some(layer),
             );
             let mut req = Request::builder()
                 .uri("/")

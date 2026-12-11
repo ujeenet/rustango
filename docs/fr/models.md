@@ -648,7 +648,7 @@ Limites :
   les bases sœurs.
 - Les tables de jonction M2M vivent dans la base propre du tenant.
 - Le login de la connexion a besoin de droits sur l'autre base (MySQL : par
-  exemple ``GRANT ALL ON `deep\_0123456789ab\_dw`.*``, sur ce nom exact).
+  exemple ``GRANT ALL ON `app\_0123456789ab\_dw`.*``, sur ce nom exact).
 
 ### Au niveau du champ (sur un champ)
 

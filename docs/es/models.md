@@ -655,7 +655,7 @@ Límites:
   sus tablas hijas en las bases de datos hermanas.
 - Las tablas de unión M2M viven en la base de datos propia del tenant.
 - El login de la conexión necesita derechos sobre la otra base de datos
-  (MySQL: por ejemplo ``GRANT ALL ON `deep\_0123456789ab\_dw`.*``, sobre ese
+  (MySQL: por ejemplo ``GRANT ALL ON `app\_0123456789ab\_dw`.*``, sobre ese
   nombre exacto).
 
 ### A nivel de campo (sobre un campo)

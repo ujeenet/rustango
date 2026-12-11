@@ -92,7 +92,7 @@ pub(crate) use dialect::is_uuid_expr;
 pub(crate) use dialect::quote_qualified;
 // Its callers outside `sql` (media listing, inspectdb) are feature-gated.
 #[allow(unused_imports)]
-pub(crate) use mysql::ByServer;
+pub(crate) use mysql::{ByServer, DATA_TYPE as MYSQL_DATA_TYPE};
 // Its callers are feature-gated (PG schemas, SQLite inspectdb).
 #[allow(unused_imports)]
 pub(crate) use dialect::quote_with;

@@ -70,6 +70,15 @@ impl ByServer<'_> {
     }
 }
 
+/// `DATA_TYPE` of `information_schema.columns` aliased `c`, with MariaDB's
+/// JSON (LONGTEXT plus a `json_valid` CHECK named for the column) as `json`.
+pub(crate) const DATA_TYPE: ByServer<'static> = ByServer {
+    mysql: "c.DATA_TYPE",
+    mariadb: "IF(EXISTS (SELECT 1 FROM information_schema.CHECK_CONSTRAINTS k \
+         WHERE k.CONSTRAINT_SCHEMA = c.TABLE_SCHEMA AND k.TABLE_NAME = c.TABLE_NAME \
+         AND k.CHECK_CLAUSE = CONCAT('json_valid(`', c.COLUMN_NAME, '`)')), 'json', c.DATA_TYPE)",
+};
+
 /// `sql` as one server reads it: its own `/*!80000 …*/` or `/*M! …*/`
 /// text unwrapped, the other's dropped. `None` for any other comment,
 /// which this cannot read.
@@ -713,8 +722,16 @@ impl Dialect for MySql {
     }
 
     fn column_types_sql(&self) -> &'static str {
-        "SELECT CAST(COLUMN_NAME AS CHAR), CAST(DATA_TYPE AS CHAR) FROM information_schema.COLUMNS \
-         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
+        static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let mut sql = "SELECT CAST(c.COLUMN_NAME AS CHAR), CAST(".to_owned();
+            DATA_TYPE.write(&mut sql);
+            sql.push_str(
+                " AS CHAR) FROM information_schema.columns c \
+                 WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME = ?",
+            );
+            sql
+        });
+        &SQL
     }
 
     fn default_schemas_sql(&self) -> Option<&'static str> {

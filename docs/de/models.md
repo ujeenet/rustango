@@ -652,7 +652,7 @@ Grenzen:
   ihre Kindtabellen in den Geschwister-Datenbanken.
 - M2M-Verknüpfungstabellen liegen in der eigenen Datenbank des Tenants.
 - Der Login der Verbindung braucht Rechte auf der anderen Datenbank (MySQL:
-  zum Beispiel ``GRANT ALL ON `deep\_0123456789ab\_dw`.*``, auf genau diesen
+  zum Beispiel ``GRANT ALL ON `app\_0123456789ab\_dw`.*``, auf genau diesen
   Namen).
 
 ### Auf Feldebene (auf einem Feld)

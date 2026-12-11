@@ -363,6 +363,8 @@ mod tests {
     }
 
     /// The inherited id is not recorded on the span a second time.
+    // `runtime` gates `tracing_subscriber`, which renders the span here.
+    #[cfg(feature = "runtime")]
     #[tokio::test]
     async fn double_mounted_layer_records_the_id_once() {
         use tower::ServiceExt as _;
@@ -377,13 +379,17 @@ mod tests {
             .route(
                 "/",
                 axum::routing::get(|| async {
-                    tracing::info!("in handler");
+                    tracing::info!(target: "rustango::request_id::tests", "in handler");
                     "ok"
                 }),
             )
             .request_id(RequestIdLayer::default())
             .request_id(RequestIdLayer::default());
-        let span = tracing::info_span!("req", request_id = tracing::field::Empty);
+        let span = tracing::info_span!(
+            target: "rustango::request_id::tests",
+            "req",
+            request_id = tracing::field::Empty
+        );
         app.oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
             .instrument(span)
             .await

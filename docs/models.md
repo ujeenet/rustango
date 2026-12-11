@@ -640,7 +640,7 @@ Limits:
   tables in the sibling databases.
 - M2M junction tables live in the tenant's own database.
 - The connection's login needs rights on the other database (MySQL:
-  for example ``GRANT ALL ON `deep\_0123456789ab\_dw`.*``, on that exact name).
+  for example ``GRANT ALL ON `app\_0123456789ab\_dw`.*``, on that exact name).
 
 ### Field-level (on a field)
 
