@@ -851,7 +851,7 @@ async fn fleet_work<DB: TenantDb>(
     if registry.dialect().kind() == crate::sql::DialectKind::Postgres
         && orgs.iter().any(|o| o.storage_mode == StorageMode::Schema)
     {
-        refuse_missing_extensions(registry, &run::registry_extensions(project)).await?;
+        refuse_misplaced_extensions(registry, project).await?;
     }
     crate::migrate::v2::ledger::cache_ensure(registry).await?;
     let run_id = report.run_id.clone();
@@ -1135,45 +1135,61 @@ async fn extensions_home(registry: &crate::sql::Pool) -> Result<(), TenancyError
     Ok(())
 }
 
-/// `open` before the first tenant statement (8.2): every extension the
-/// registry chain declares is installed and on the tenant path.
+/// `open` before the first schema-mode tenant statement (8.2): every
+/// extension the migrations declare is installed in `extensions`. A tenant
+/// file's would install it in the first tenant's schema, so one missing
+/// there is refused, as is one it names another schema for.
 ///
 /// # Errors
 /// A missing extension, or one in a schema that stays off tenant paths.
 #[cfg(feature = "postgres")]
-async fn refuse_missing_extensions(
+async fn refuse_misplaced_extensions(
     registry: &crate::sql::Pool,
-    needed: &std::collections::BTreeSet<String>,
+    project: &crate::migrate::v2::load::Project,
 ) -> Result<(), TenancyError> {
     use crate::migrate::v2::probe::{missing_extensions, EXTENSION_SCHEMA};
-    if needed.is_empty() {
+    use crate::migrate::v2::state::Target as T;
+    let shared = run::declared_extensions(project, &[T::Registry, T::EveryDatabase]);
+    let tenant = run::declared_extensions(project, &[T::Tenant]);
+    let mut wrong: Vec<String> = tenant
+        .iter()
+        .filter_map(|(name, schema)| {
+            let s = schema.as_deref().filter(|s| *s != EXTENSIONS)?;
+            Some(format!(
+                "a tenant migration puts `{name}` in schema `{s}`: declare it in an \
+                 `every_database` file, without `schema`"
+            ))
+        })
+        .collect();
+    let needed: Vec<&String> = shared.keys().chain(tenant.keys()).collect();
+    if needed.is_empty() && wrong.is_empty() {
         return Ok(());
     }
     let found = missing_extensions(registry, needed, Some(EXTENSIONS))
         .await
         .map_err(|e| crate::migrate::MigrateError::Validation(e.to_string()))?;
-    if found.is_empty() {
+    wrong.extend(found.iter().map(|m| {
+        let name = &m.object;
+        if m.what == EXTENSION_SCHEMA {
+            format!(
+                "`{name}` is in schema `{}`, which tenant paths leave out: run \
+                 `ALTER EXTENSION {name} SET SCHEMA {EXTENSIONS}`",
+                m.got
+            )
+        } else if !shared.contains_key(name) {
+            format!(
+                "`{name}` is not installed and only a tenant migration creates it, which would \
+                 put it in one tenant's schema: declare it in an `every_database` file"
+            )
+        } else {
+            format!("`{name}` is not installed: run `CREATE EXTENSION {name} SCHEMA {EXTENSIONS}`")
+        }
+    }));
+    if wrong.is_empty() {
         return Ok(());
     }
-    let wrong: Vec<String> = found
-        .iter()
-        .map(|m| {
-            let name = &m.object;
-            if m.what == EXTENSION_SCHEMA {
-                format!(
-                    "`{name}` is in schema `{}`, which tenant paths leave out: run \
-                     `ALTER EXTENSION {name} SET SCHEMA {EXTENSIONS}`",
-                    m.got
-                )
-            } else {
-                format!(
-                    "`{name}` is not installed: run `CREATE EXTENSION {name} SCHEMA {EXTENSIONS}`"
-                )
-            }
-        })
-        .collect();
     Err(TenancyError::Validation(format!(
-        "no tenant was changed; extensions the registry chain declares: {}",
+        "no tenant was changed; extensions the migrations declare: {}",
         wrong.join("; ")
     )))
 }
@@ -1911,6 +1927,13 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
         parallel: 1,
         fo: &fo,
     };
+    // Provisioning is a fresh install: the fleet's extension rule holds.
+    #[cfg(feature = "postgres")]
+    if registry.dialect().kind() == crate::sql::DialectKind::Postgres
+        && org.storage_mode == StorageMode::Schema
+    {
+        refuse_misplaced_extensions(&registry, &project).await?;
+    }
     let migrator = MigratorLogin::from_env();
     let target = target_as(pools, org, registry_url, migrator.as_ref()).await?;
     prepare(pools, &target).await?;

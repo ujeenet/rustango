@@ -757,6 +757,22 @@ async fn flow() {
     // --- purge tenant 2: its sibling goes, tenant 1's stays
     let d1_tables = env.tables(D1).await;
     let d1_facts = env.count(D1, "sal_facts").await;
+    // The purge crosses an FK from t2's sibling into t2's own database.
+    let cross: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE \
+         WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_SCHEMA = ?",
+    )
+    .bind(D2)
+    .bind(T2)
+    .fetch_one(&env.root)
+    .await
+    .unwrap();
+    assert!(cross > 0, "an FK from {D2} into {T2}");
+    let t1_tables = env.tables(T1).await;
+    let mut t1_rows = Vec::new();
+    for t in &t1_tables {
+        t1_rows.push(env.count(T1, t).await);
+    }
     let out = run(
         &pools,
         &env,
@@ -776,6 +792,11 @@ async fn flow() {
         "t1's sibling kept its tables"
     );
     assert_eq!(env.count(D1, "sal_facts").await, d1_facts, "and its rows");
+    assert!(dbs.contains(&T1.to_owned()), "{dbs:?}");
+    assert_eq!(env.tables(T1).await, t1_tables, "t1's database kept its tables");
+    for (t, n) in t1_tables.iter().zip(&t1_rows) {
+        assert_eq!(env.count(T1, t).await, *n, "t1's {t} kept its rows");
+    }
     let registry_tables = env.tables("alias_registry").await;
     assert!(
         registry_tables.contains(&"rustango_orgs".to_owned())

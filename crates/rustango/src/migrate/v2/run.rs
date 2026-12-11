@@ -564,19 +564,24 @@ fn fast_cover(project: &Project, order: &[usize]) -> String {
     format!("{tip} {hash}")
 }
 
-/// The extensions the registry and `every_database` chains create in the
-/// registry database on PG (8.2).
+/// The extensions `targets`' chains create on PG, each with the `schema`
+/// its op names (8.2).
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
-pub(crate) fn registry_extensions(project: &Project) -> std::collections::BTreeSet<String> {
+pub(crate) fn declared_extensions(
+    project: &Project,
+    targets: &[Target],
+) -> std::collections::BTreeMap<String, Option<String>> {
     project
         .files
         .iter()
-        .filter(|f| matches!(f.file.target, Target::Registry | Target::EveryDatabase))
+        .filter(|f| targets.contains(&f.file.target))
         .flat_map(|f| f.file.extension_ops())
         .filter_map(|env| match env.op {
             Op::CreateExtension {
-                name, skipped_on, ..
-            } if !skipped_on.contains(&Backend::Postgres) => Some(name),
+                name,
+                schema,
+                skipped_on,
+            } if !skipped_on.contains(&Backend::Postgres) => Some((name, schema)),
             _ => None,
         })
         .collect()
