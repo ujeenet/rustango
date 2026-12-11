@@ -176,6 +176,10 @@ every 5 s, so a tenant that a later CLI run leaves failed or rolled back (`down 
 again (all files) once the code no longer needs what the contract file drops. `apply <id>` refuses an id no file
 has; nothing runs.
 
+Configured databases run after the default one, each before any database whose files `depends_on` its files;
+databases that depend on each other are refused when the project loads. With `--database`, a file whose
+`depends_on` names a file still pending on another database is refused before anything runs.
+
 ## Writing a file by hand
 
 `make` writes schema ops. Write data and raw SQL ops by hand in a new file (the next number, `parents` set to the
@@ -201,7 +205,7 @@ current leaf), then run `check`.
 - `data_sql`: `up` and `down` map a backend (`postgres`, `mysql`, `sqlite`) or `any` to one statement. Write
   `{{t:table}}` and `{{c:column}}` for names (quoted per backend, checked against `tables`), and `{{?}}` for a
   value from `binds`. `down` is SQL, `{"noop": "<why>"}` or `{"irreversible": "<why>"}`. `on_fresh: "skip"` leaves
-  the step out of a fresh install.
+  the step out of a fresh install, also when a stopped install resumes; a rollback leaves that step's data alone.
 - `batch: {table, key, size}` runs the step in batches of `size` rows by the unique `key`, each batch its own
   transaction; the statement must use `{{batch_range}}` where the key range goes. A killed run resumes mid-move.
 - `raw_sql`: one statement per backend; a backend with no entry runs nothing. `state` lists the schema ops the SQL

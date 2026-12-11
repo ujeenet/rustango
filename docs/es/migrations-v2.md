@@ -176,6 +176,10 @@ cada 5 s: un tenant que una ejecución posterior de la CLI deja fallido o revert
 otra vez (todos los archivos) cuando el código ya no necesite lo que borra el archivo contract. `apply <id>` rechaza un id que ningún archivo
 tiene; no se ejecuta nada.
 
+Las bases configuradas corren después de la base por defecto, cada una antes de cualquier base cuyos archivos la
+nombran en `depends_on`; bases que dependen una de otra se rechazan al cargar el proyecto. Con `--database`, un
+archivo cuyo `depends_on` nombra un archivo aún pendiente en otra base se rechaza antes de ejecutar nada.
+
 ## Escribir un archivo a mano
 
 `make` escribe operaciones de esquema. Escribe las operaciones de datos y de SQL crudo a mano en un archivo nuevo (el siguiente número, con `parents` puesto en el
@@ -201,7 +205,7 @@ leaf actual) y ejecuta `check`.
 - `data_sql`: `up` y `down` asocian un backend (`postgres`, `mysql`, `sqlite`) o `any` a una sentencia. Escribe
   `{{t:table}}` y `{{c:column}}` para los nombres (entrecomillados por backend, comprobados contra `tables`) y `{{?}}` para un
   valor de `binds`. `down` es SQL, `{"noop": "<why>"}` o `{"irreversible": "<why>"}`. `on_fresh: "skip"` deja
-  el paso fuera de una instalación nueva.
+  el paso fuera de una instalación nueva, también al reanudar una instalación detenida; una reversión deja intactos los datos de ese paso.
 - `batch: {table, key, size}` ejecuta el paso en lotes de `size` filas por la `key` única, cada lote en su propia
   transacción; la sentencia debe usar `{{batch_range}}` donde va el rango de claves. Una ejecución interrumpida reanuda a mitad del movimiento.
 - `raw_sql`: una sentencia por backend; un backend sin entrada no ejecuta nada. `state` lista las operaciones de esquema que el SQL

@@ -969,7 +969,7 @@ async fn migrate_project(
     });
     // Each configured database's chain, once, after this database's run.
     if own && opts.run_as.runs_databases() && stopped.is_none() && !reached {
-        for db in super::load::databases(project) {
+        for db in super::load::databases(project)? {
             // `apply <id>` leaves a database holding neither it nor an ancestor alone.
             let order: Vec<usize> =
                 super::load::chain(project, Target::Database, Some(db)).collect();
@@ -1150,7 +1150,7 @@ fn up_to_files(
 
 /// The file `target` names in `project`; a bare id several apps have is
 /// refused, whichever of them a database ran.
-fn named_in(project: &Project, target: &str) -> Result<Option<usize>, LoadError> {
+pub(crate) fn named_in(project: &Project, target: &str) -> Result<Option<usize>, LoadError> {
     named_at(
         target,
         project
@@ -1404,6 +1404,69 @@ pub(crate) fn named_at<'a>(
     Ok(hits.first().map(|(n, _)| *n))
 }
 
+/// A run on one configured database (`--database`) refuses, before it
+/// writes, a file whose `depends_on` names a file another database has not
+/// applied: without `--database`, that database runs first.
+///
+/// # Errors
+/// Driver failures; a load error; [`Code::Graph`] naming the pending file.
+pub(crate) async fn refuse_pending_alias_deps(
+    pool: &Pool,
+    dir: &Path,
+    opts: &Options,
+) -> Result<(), RunError> {
+    let Some(here) = opts.database.as_deref() else {
+        return Ok(());
+    };
+    let project = load_project(dir)?;
+    let order: Vec<usize> = super::load::chain(&project, Target::Database, Some(here)).collect();
+    let wanted = up_to_files(&project, &order, Target::Database, opts.up_to.as_deref());
+    let ledger = Ledger::of(opts);
+    let rows = ledger.rows(pool).await?;
+    let mut theirs: HashMap<&str, Vec<Row>> = HashMap::new();
+    for &i in &order {
+        let f = &project.files[i];
+        if wanted.as_ref().is_some_and(|w| !w.contains(&i))
+            || ran_ids(rows.iter(), &f.file.app)?.contains(&f.file.id)
+        {
+            continue;
+        }
+        for (app, id) in &f.file.depends_on {
+            let Some(there) = project
+                .files
+                .iter()
+                .find(|l| l.file.app == *app && l.file.id == *id)
+                .and_then(|l| l.file.database.as_deref())
+                .filter(|d| *d != here)
+            else {
+                continue;
+            };
+            if !theirs.contains_key(there) {
+                let other = crate::orm::databases::get(there).ok_or_else(|| {
+                    refused(
+                        Code::State,
+                        there,
+                        format!("database `{there}` is not configured; nothing ran"),
+                    )
+                })?;
+                theirs.insert(there, ledger.rows(&other).await?);
+            }
+            if !ran_ids(theirs[there].iter(), app)?.contains(id) {
+                return Err(refused(
+                    Code::Graph,
+                    &f.at,
+                    format!(
+                        "`{}:{}` depends on `{app}:{id}`, pending on database `{there}`: apply \
+                         it there first, or run without `--database`; nothing ran",
+                        f.file.app, f.file.id
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The configured database `target`'s file runs on: `None` for a file of
 /// another target, or no such file.
 ///
@@ -1493,7 +1556,9 @@ async fn rollback(
         if lock.took_lock() {
             return Err(RunError::Stopped(STOPPED_WAITING.to_owned()));
         }
-        if !opts.dry_run {
+        // No ledger, nothing to roll back: the refusal makes none.
+        let rows = ledger.rows(pool).await?;
+        if !opts.dry_run && !rows.is_empty() {
             ledger.ensure(pool).await?;
         }
         let mut runner = Runner {
@@ -1513,7 +1578,7 @@ async fn rollback(
             adopted_later: Vec::new(),
             op_tables: Vec::new(),
         };
-        let done = runner.downgrade(back, &project).await?;
+        let done = runner.downgrade(back, &project, &rows).await?;
         Ok((done, runner.planned))
     });
     let (rolled_back, planned) = lock
@@ -1662,6 +1727,48 @@ const ROLLBACK_BEGAN: &str = "rollback_began";
 /// The event on a fast fresh install's first row; its reason is
 /// [`fast_cover`] of the files the install covers.
 const FAST_FRESH: &str = "fast_fresh";
+
+/// A fresh install's choice to leave a file's `on_fresh: "skip"` steps
+/// out, recorded before its first unit so a resumed install keeps it.
+const FRESH_SKIP: &str = "fresh_skip";
+
+fn skip_on_fresh(env: &OpEnvelope) -> bool {
+    matches!(
+        env.op,
+        Op::DataSql {
+            on_fresh: super::format::OnFresh::Skip,
+            ..
+        } | Op::DataRust {
+            on_fresh: super::format::OnFresh::Skip,
+            ..
+        }
+    )
+}
+
+/// `f` as a fresh install runs it: each `on_fresh: "skip"` step a no-op
+/// in place, so op positions hold and its `down` never runs. The checksum
+/// stays the file's.
+fn fresh_body(f: &Loaded) -> Result<std::borrow::Cow<'_, Loaded>, RunError> {
+    if !f.file.operations.iter().any(skip_on_fresh) {
+        return Ok(std::borrow::Cow::Borrowed(f));
+    }
+    let mut body: serde_json::Value = serde_json::from_str(&f.body).map_err(MigrateError::from)?;
+    for (i, _) in f
+        .file
+        .operations
+        .iter()
+        .enumerate()
+        .filter(|(_, env)| skip_on_fresh(env))
+    {
+        body["operations"][i] = serde_json::json!({"op": "state_only", "v": 1,
+            "reason": "data step skipped on a fresh install", "ops": []});
+    }
+    Ok(std::borrow::Cow::Owned(Loaded {
+        file: super::format::decode(&body, &f.at)?,
+        body: body.to_string(),
+        ..f.clone()
+    }))
+}
 
 /// The largest archive a drop makes without `--accept-archive-size`.
 const ARCHIVE_LIMIT: u64 = 256 << 20;
@@ -2335,6 +2442,7 @@ impl Runner<'_> {
             }
             steps.push((Some(i), f));
         }
+        let fresh_files = self.fresh_skips(&steps, &rows, fresh).await?;
         let mut state = State::default();
         let mut memo = HashMemo::default();
         let mut applied = Vec::new();
@@ -2454,7 +2562,12 @@ impl Runner<'_> {
                 }
                 None => {
                     self.check_requires(f)?;
-                    state = self.forward(f, state, &mut memo).await?;
+                    let f = if fresh_files.contains(&k) {
+                        fresh_body(f)?
+                    } else {
+                        std::borrow::Cow::Borrowed(f)
+                    };
+                    state = self.forward(&f, state, &mut memo).await?;
                     applied.push(f.file.id.clone());
                 }
             }
@@ -2471,6 +2584,96 @@ impl Runner<'_> {
             }
         }
         Ok(applied)
+    }
+
+    /// The files whose `on_fresh: "skip"` steps this run leaves out. A fresh
+    /// install decides, and records it before its first unit; a later run
+    /// keeps a recorded choice until the file rolls back or changes.
+    async fn fresh_skips(
+        &self,
+        steps: &[(Option<usize>, &Loaded)],
+        rows: &HashMap<(String, String), Row>,
+        fresh: bool,
+    ) -> Result<std::collections::HashSet<(String, String)>, RunError> {
+        let file_key = |f: &Loaded| (f.file.app.clone(), f.file.id.clone());
+        let selected: Vec<&Loaded> = steps
+            .iter()
+            .map(|(_, f)| *f)
+            .take_while(|f| {
+                !self.opts.stop_before_contract
+                    || f.file.phase != Phase::Contract
+                    || rows
+                        .get(&file_key(f))
+                        .is_some_and(|r| r.state == RowState::Applied)
+            })
+            .collect();
+        let candidates: Vec<&Loaded> = selected
+            .iter()
+            .copied()
+            .filter(|f| {
+                f.file.kind == Kind::Migration
+                    && !rows.contains_key(&file_key(f))
+                    && f.file.operations.iter().any(skip_on_fresh)
+            })
+            .collect();
+        let mut skipped = std::collections::HashSet::new();
+        if candidates.is_empty() {
+            return Ok(skipped);
+        }
+        if !fresh {
+            for f in candidates {
+                let Some((event, Some(checksum))) = self
+                    .ledger
+                    .last_event(self.pool, key(&f.file), FRESH_SKIP)
+                    .await?
+                else {
+                    continue;
+                };
+                let k = file_key(f);
+                if checksum == f.checksum
+                    && !self
+                        .ledger
+                        .rolled_back_since(self.pool, event)
+                        .await?
+                        .contains(&k)
+                {
+                    skipped.insert(k);
+                }
+            }
+            return Ok(skipped);
+        }
+        // A switched v1 database or an adopted table holds the app's rows:
+        // that is an upgrade, never a fresh install.
+        if selected.iter().any(|f| f.file.base.is_some())
+            && !legacy_applied(self.pool, self.opts).await?.is_empty()
+        {
+            return Ok(skipped);
+        }
+        for f in &selected {
+            for env in &f.file.operations {
+                if let Op::AdoptTable { table, .. } = &env.op {
+                    if crate::migrate::try_table_exists_here(self.pool, &table.name).await? {
+                        return Ok(skipped);
+                    }
+                }
+            }
+        }
+        for f in candidates {
+            if !self.opts.dry_run {
+                self.ledger
+                    .event(
+                        self.pool,
+                        FRESH_SKIP,
+                        key(&f.file),
+                        Some(&f.checksum),
+                        self.run_id,
+                        Some(&f.checksum),
+                    )
+                    .await?;
+            }
+            skipped.insert(file_key(f));
+        }
+        Ok(skipped)
     }
 
     /// The fresh fast path (8.5): `None` when the target is not fresh or a
@@ -2560,8 +2763,12 @@ impl Runner<'_> {
         for (pos, &i) in order.iter().enumerate() {
             let f = &project.files[i];
             let mine: &[Unit] = if pos == 0 { &units } else { &[] };
-            self.insert_running(f, mine, (&hashes[pos].0, &hashes[pos].1))
-                .await?;
+            self.insert_running(
+                fresh_body(f)?.as_ref(),
+                mine,
+                (&hashes[pos].0, &hashes[pos].1),
+            )
+            .await?;
             if pos == 0 {
                 // Names the last file the install covers: a resume records
                 // the rest up to it with no SQL (item 30).
@@ -2631,7 +2838,8 @@ impl Runner<'_> {
             return Ok(after);
         }
         let hashes = (state.hash(memo), after.hash(memo));
-        self.insert_running(f, &[], (&hashes.0, &hashes.1)).await?;
+        self.insert_running(fresh_body(f)?.as_ref(), &[], (&hashes.0, &hashes.1))
+            .await?;
         self.finish(f, &[], 0).await?;
         Ok(after)
     }
@@ -2662,14 +2870,20 @@ impl Runner<'_> {
     /// `adopt_table` (3.7): a table that exists is verified against the
     /// op's full definition and runs no DDL; a missing one is created. A
     /// `create_table` over a table that exists is refused, naming `adopt_table`.
-    async fn adopt_tables(&self, f: &Loaded, state: &State) -> Result<File, RunError> {
+    /// Also returns, per op of the result, the file op it came from.
+    async fn adopt_tables(
+        &self,
+        f: &Loaded,
+        state: &State,
+    ) -> Result<(File, Vec<usize>), RunError> {
+        let mut from: Vec<usize> = (0..f.file.operations.len()).collect();
         if !f.file.operations.iter().any(|e| {
             matches!(
                 e.op,
                 Op::AdoptTable { .. } | Op::AdoptColumn { .. } | Op::CreateTable { .. }
             )
         }) {
-            return Ok(f.file.clone());
+            return Ok((f.file.clone(), from));
         }
         let mut file = f.file.clone();
         let mut before = state.clone();
@@ -2839,6 +3053,22 @@ impl Runner<'_> {
                         }),
                 );
                 if !made.is_empty() {
+                    // The column is adopted first (with the indexes it has), so
+                    // new indexes render against it and the live ones stay in state.
+                    if has_col || in_state {
+                        made.insert(
+                            0,
+                            Op::AdoptColumn {
+                                table: table.clone(),
+                                column: column.clone(),
+                                indexes: indexes
+                                    .iter()
+                                    .filter(|i| has_ix(&i.name))
+                                    .cloned()
+                                    .collect(),
+                            },
+                        );
+                    }
                     replace.push((i, made));
                 }
             }
@@ -2846,6 +3076,7 @@ impl Runner<'_> {
         }
         // An op made of several (a column and its indexes) takes its place.
         for (i, made) in replace.into_iter().rev() {
+            from.splice(i..=i, std::iter::repeat_n(i, made.len()));
             let env = file.operations.remove(i);
             for (k, op) in made.into_iter().enumerate() {
                 file.operations.insert(
@@ -2858,7 +3089,7 @@ impl Runner<'_> {
                 );
             }
         }
-        Ok(file)
+        Ok((file, from))
     }
 
     /// Render, record `running` with the frozen plan, run its units.
@@ -2868,8 +3099,13 @@ impl Runner<'_> {
         state: State,
         memo: &mut HashMemo,
     ) -> Result<State, RunError> {
-        let file = self.adopt_tables(f, &state).await?;
-        let (units, after) = render_plan(&state, &file, &f.at, &self.ctx(), self.b, self.place())?;
+        let (file, from) = self.adopt_tables(f, &state).await?;
+        let (mut units, after) =
+            render_plan(&state, &file, &f.at, &self.ctx(), self.b, self.place())?;
+        // The ledger's units name the file's ops, as rollback and resume read them.
+        for u in &mut units {
+            u.op = from[u.op];
+        }
         let moves = self.long_moves(&units).await?;
         let archives = self.archive_sizes(&f.file, &state, &f.at).await?;
         self.refuse_clashes(&file, &state, &f.at).await?;
@@ -3128,7 +3364,9 @@ impl Runner<'_> {
             }
         }
         let from_op = touched.into_iter().min().unwrap_or(m);
-        let (units, _) = render_plan(before, &f.file, &f.at, &self.ctx(), self.b, self.place())?;
+        // What ran is the stored body: a fresh install's skips stay out.
+        let ran = super::history::body(row)?;
+        let (units, _) = render_plan(before, &ran, &f.at, &self.ctx(), self.b, self.place())?;
         let first = units
             .iter()
             .position(|u| u.op >= from_op)
@@ -4304,8 +4542,8 @@ impl Runner<'_> {
         &mut self,
         back: Back<'_>,
         project: &Project,
+        rows: &[Row],
     ) -> Result<Vec<String>, RunError> {
-        let rows = self.ledger.rows(self.pool).await?;
         // Applied rows, and a partial one: its forward work in effect rolls back (7.6).
         let applied: Vec<&Row> = rows
             .iter()

@@ -1112,6 +1112,8 @@ async fn previews_a_batch_before_its_table_exists(b: B) {
             include_str!("../../../tests/fixtures/migration_v2_lab/migrations/0004_contract.json"),
         ),
     ] {
+        // A fresh install leaves an `on_fresh: "skip"` move out: plan it.
+        let body = body.replace("\"on_fresh\": \"skip\"", "\"on_fresh\": \"run\"");
         std::fs::write(dir.join(name), body).unwrap();
     }
     let dry = Options {
@@ -5999,6 +6001,10 @@ per_backend!(
     adopt_column_verifies_adds_or_refuses,
     adopt_column_indexes_verify_or_create,
     every_database_and_database_targets,
+    aliases_run_in_dependency_order,
+    down_to_on_an_empty_database_creates_no_ledger,
+    fresh_skip_survives_resume_and_rollback,
+    a_hand_added_column_gets_its_missing_index,
     upgrade_from_0_69_runs_no_ddl,
     cli_apply_stops_on_a_shutdown,
     a_targeted_apply_resumes_a_stopped_file,
@@ -8816,4 +8822,244 @@ async fn the_sqlite_beat_file_comes_before_the_ledger_beat() {
     };
     drop(unit);
     assert!(age.is_some_and(|a| a < Duration::from_secs(2)), "{age:?}");
+}
+
+/// A `database` file that depends on another alias's file runs after it,
+/// whatever the aliases' names: here the dependent alias sorts first.
+async fn aliases_run_in_dependency_order(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (first, second) = (fresh(b).await.unwrap(), fresh(b).await.unwrap());
+    let early = format!("mv2_aa_{b:?}").to_lowercase();
+    let late = format!("mv2_zz_{b:?}").to_lowercase();
+    crate::orm::databases::register(early.clone(), first.pool.clone());
+    crate::orm::databases::register(late.clone(), second.pool.clone());
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(&dir, "0001_items", &v2("0001_items", &[], json!([])));
+    let file = |app: &str, id: &str, alias: &str, table: &str| {
+        let mut v = v2(
+            id,
+            &[],
+            json!([{"op": "create_table", "v": 1, "table": {"name": table, "scope": "database",
+                "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        );
+        v["app"] = json!(app);
+        v["target"] = json!("database");
+        v["database"] = json!(alias);
+        v
+    };
+    let mut archived = file("archive", "0001_archived", &early, "dep_archived");
+    archived["depends_on"] = json!(["reports:0001_publish"]);
+    put(
+        &root.path().join("archive/migrations"),
+        "0001_archived",
+        &archived,
+    );
+    put(
+        &root.path().join("reports/migrations"),
+        "0001_publish",
+        &file("reports", "0001_publish", &late, "dep_publish"),
+    );
+    let rep = migrate(&db.pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(
+        rep.applied,
+        ["0001_items", "0001_publish", "0001_archived"],
+        "{b:?}"
+    );
+}
+
+/// `down --to` on a database with no ledger refuses before it makes one.
+async fn down_to_on_an_empty_database_creates_no_ledger(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = project();
+    for dry_run in [true, false] {
+        let o = Options { dry_run, ..opts() };
+        downgrade_to(&db.pool, &dir, "project:0001_author", &o)
+            .await
+            .expect_err("nothing is applied");
+        untouched(&db.pool, b).await;
+        let events = Ledger::default_names().events;
+        assert!(
+            !crate::migrate::try_table_exists_here(&db.pool, &events)
+                .await
+                .unwrap(),
+            "{b:?}: `{events}`"
+        );
+    }
+}
+
+/// A fresh install leaves an `on_fresh: "skip"` step out, through a resume
+/// and on the fast path, and its `down` never runs on rollback.
+async fn fresh_skip_survives_resume_and_rollback(b: B) {
+    let Some(interrupted) = fresh(b).await else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    put(
+        &dir,
+        "0001_scores",
+        &v2(
+            "0001_scores",
+            &[],
+            json!([
+                {"op":"create_table", "v":1, "table":{"name":"fresh_scores", "scope":"tenant", "fields":[
+                    {"column":"id","ty":"i64","primary_key":true,"nullable":false},
+                    {"column":"score","ty":"i64","nullable":false}]}}
+            ]),
+        ),
+    );
+    put(
+        &dir,
+        "0002_seed",
+        &v2(
+            "0002_seed",
+            &["0001_scores"],
+            json!([
+                {"op":"data_sql", "v":1, "id":"seed_scores", "tables":{"write":["fresh_scores"]},
+                    "up":{"any":"INSERT INTO {{t:fresh_scores}} ({{c:id}}, {{c:score}}) VALUES (1, 0)"},
+                    "down":{"any":"DELETE FROM {{t:fresh_scores}} WHERE {{c:id}} = 1"}}
+            ]),
+        ),
+    );
+    put(
+        &dir,
+        "0003_upgrade",
+        &v2(
+            "0003_upgrade",
+            &["0002_seed"],
+            json!([
+                {"op":"data_sql", "v":1, "id":"upgrade_scores", "on_fresh":"skip",
+                    "tables":{"write":["fresh_scores.score"]},
+                    "up":{"any":"UPDATE {{t:fresh_scores}} SET {{c:score}} = {{c:score}} + 10"},
+                    "down":{"any":"UPDATE {{t:fresh_scores}} SET {{c:score}} = {{c:score}} - 10"}}
+            ]),
+        ),
+    );
+    let score = |db: &Db| {
+        let pool = db.pool.clone();
+        async move { count(&pool, "SELECT score FROM fresh_scores WHERE id = 1").await }
+    };
+    let crashing = Options {
+        crash: Some(Crash::BeforeUnit(1)),
+        ..opts()
+    };
+    migrate(&interrupted.pool, &dir, &crashing)
+        .await
+        .expect_err("interrupted before the upgrade step");
+    assert!(!rows(&interrupted.pool)
+        .await
+        .iter()
+        .any(|(id, _)| id == "0003_upgrade"));
+    // An upgrade (seeded first, then the rest) runs the step.
+    let staged = fresh(b).await.unwrap();
+    let to_seed = Options {
+        up_to: Some("0002_seed".into()),
+        ..opts()
+    };
+    migrate(&staged.pool, &dir, &to_seed).await.unwrap();
+    migrate(&staged.pool, &dir, &opts()).await.unwrap();
+    assert_eq!(score(&staged).await, 10, "{b:?}");
+    let fast = fresh(b).await.unwrap();
+    for (db, fast_fresh) in [(&interrupted, false), (&fast, true)] {
+        let o = Options {
+            fast_fresh,
+            ..opts()
+        };
+        migrate(&db.pool, &dir, &o).await.unwrap();
+        assert_eq!(score(db).await, 0, "{b:?} fast {fast_fresh}");
+        downgrade(&db.pool, &dir, 1, &opts()).await.unwrap();
+        assert_eq!(
+            score(db).await,
+            0,
+            "{b:?} fast {fast_fresh}: a skipped step's down ran"
+        );
+        migrate(&db.pool, &dir, &opts()).await.unwrap();
+        assert_eq!(
+            score(db).await,
+            10,
+            "{b:?} fast {fast_fresh}: a reapply is an upgrade"
+        );
+    }
+}
+
+/// `adopt_column` over a column added by hand that the state lacks gets
+/// its missing index, and the file's later ops keep their positions.
+async fn a_hand_added_column_gets_its_missing_index(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = author_only();
+    migrate(&db.pool, &dir, &opts()).await.unwrap();
+    let ty = if b == B::Lite { "TEXT" } else { "VARCHAR(40)" };
+    raw_execute_pool(
+        &format!("ALTER TABLE rv_author ADD COLUMN contact {ty}"),
+        Vec::new(),
+        &db.pool,
+    )
+    .await
+    .unwrap();
+    raw_execute_pool(
+        "INSERT INTO rv_author (id, name, contact) VALUES (1, 'before', 'keep')",
+        Vec::new(),
+        &db.pool,
+    )
+    .await
+    .unwrap();
+    put(
+        &dir,
+        "0002_contact",
+        &v2(
+            "0002_contact",
+            &["0001_author"],
+            json!([
+                {"op": "adopt_column", "v": 1, "table": "rv_author",
+                    "column": {"column": "contact", "ty": "string", "max_length": 40, "nullable": true},
+                    "indexes": [{"name": "rv_author_contact_idx", "columns": ["contact"]}]},
+                {"op": "data_sql", "v": 1, "id": "mark_author",
+                    "tables": {"write": ["rv_author.name"]},
+                    "up": {"any": "UPDATE {{t:rv_author}} SET {{c:name}} = 'after' WHERE {{batch_range}}"},
+                    "down": {"any": "UPDATE {{t:rv_author}} SET {{c:name}} = 'before' WHERE {{batch_range}}"},
+                    "batch": {"table": "rv_author", "key": "id", "size": 1}}
+            ]),
+        ),
+    );
+    migrate(&db.pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    let row = Ledger::default_names()
+        .rows(&db.pool)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let plan = row.units().unwrap();
+    assert!(
+        plan.iter().any(|u| u.op == 1 && u.batch.is_some()),
+        "{b:?}: the batch unit names op 1"
+    );
+    let contents = |name: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            let got: Vec<(String, String)> = crate::sql::raw_query_pool(
+                "SELECT name, contact FROM rv_author WHERE id = 1",
+                Vec::new(),
+                &pool,
+            )
+            .await
+            .unwrap();
+            assert_eq!(got, [(name.to_owned(), "keep".to_owned())], "{b:?}");
+            assert!(
+                shape(&pool, "rv_author")
+                    .await
+                    .indexes
+                    .iter()
+                    .any(|i| i.name == "rv_author_contact_idx"),
+                "{b:?}: no index"
+            );
+        }
+    };
+    contents("after").await;
+    downgrade(&db.pool, &dir, 1, &opts()).await.unwrap();
+    contents("before").await;
 }

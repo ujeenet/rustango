@@ -176,6 +176,10 @@ toutes les 5 s : un tenant qu'une exécution CLI ultérieure laisse en échec ou
 (tous les fichiers) quand le code n'a plus besoin de ce que supprime le fichier contract. `apply <id>` refuse un id qu'aucun fichier
 n'a ; rien ne s'exécute.
 
+Les bases configurées passent après la base par défaut, chacune avant toute base dont les fichiers la citent dans
+`depends_on` ; des bases qui dépendent l'une de l'autre sont refusées au chargement du projet. Avec `--database`, un
+fichier dont `depends_on` nomme un fichier encore en attente sur une autre base est refusé avant toute exécution.
+
 ## Écrire un fichier à la main
 
 `make` écrit les opérations de schéma. Écrivez à la main les opérations de données et de SQL brut dans un nouveau fichier (le numéro suivant, `parents` réglé sur le
@@ -201,7 +205,7 @@ leaf actuel), puis lancez `check`.
 - `data_sql` : `up` et `down` associent un backend (`postgres`, `mysql`, `sqlite`) ou `any` à une instruction. Écrivez
   `{{t:table}}` et `{{c:column}}` pour les noms (entre guillemets selon le backend, vérifiés par rapport à `tables`) et `{{?}}` pour une
   valeur de `binds`. `down` est du SQL, `{"noop": "<why>"}` ou `{"irreversible": "<why>"}`. `on_fresh: "skip"` laisse
-  l'étape hors d'une installation neuve.
+  l'étape hors d'une installation neuve, y compris à la reprise d'une installation interrompue ; un retour arrière laisse les données de cette étape intactes.
 - `batch: {table, key, size}` exécute l'étape par lots de `size` lignes selon la `key` unique, chaque lot dans sa propre
   transaction ; l'instruction doit utiliser `{{batch_range}}` là où va la plage de clés. Une exécution interrompue reprend en plein déplacement.
 - `raw_sql` : une instruction par backend ; un backend sans entrée n'exécute rien. `state` liste les opérations de schéma que le SQL

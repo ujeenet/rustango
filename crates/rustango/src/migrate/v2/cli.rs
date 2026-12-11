@@ -398,13 +398,15 @@ async fn prune_gate<F: Fleet>(
     }
     let folder = app_folder(dir, args)?;
     let project = super::load::load_project(dir).map_err(load)?;
-    let app = super::squash::squash_checkpoint(&project, &folder, id)
+    let checkpoint = &super::squash::squash_checkpoint(&project, &folder, id)
         .map_err(load)?
-        .file
-        .app
-        .clone();
+        .file;
+    let app = checkpoint.app.clone();
     match route {
         Route::Single(pool) => {
+            // An alias app's checkpoint is recorded on its own database.
+            let db = checkpoint.database.as_deref().map(alias_pool).transpose()?;
+            let pool = db.as_ref().map_or(pool, |(_, p)| p);
             let rows = super::ledger::Ledger::default_names().rows(pool).await?;
             let state = rows
                 .iter()
@@ -727,6 +729,9 @@ pub(crate) async fn apply<W: Write>(
             return write_back(w, None, &report, opts.dry_run);
         }
     }
+    super::run::refuse_pending_alias_deps(pool, dir, &opts)
+        .await
+        .map_err(run_err)?;
     let report = super::run::migrate(pool, dir, &opts)
         .await
         .map_err(run_err)?;
@@ -1069,13 +1074,8 @@ fn sql<W: Write>(
         None => defaults.to_vec(),
     };
     let project = super::load::load_project(dir).map_err(load)?;
-    let (app, id) = target
-        .split_once(':')
-        .map_or((None, target), |(a, i)| (Some(a), i));
-    let idx = project
-        .files
-        .iter()
-        .position(|f| f.file.id == id && app.is_none_or(|a| a == f.file.app))
+    let idx = super::run::named_in(&project, target)
+        .map_err(load)?
         .ok_or_else(|| usage(format!("no migration `{target}`")))?;
     // Logical names: no connection says where each schema is.
     let mut logical: Vec<String> = Vec::new();

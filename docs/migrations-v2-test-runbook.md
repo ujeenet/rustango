@@ -6,6 +6,8 @@ Run M01–M07 against the actual CLI on each backend listed for the case. M08 ad
 
 Run commands in a Bash or Zsh session. Build from the repository root, then work in a fresh temporary directory and database for each case. Use a private local test server or disposable staging database. These cases intentionally change schema, interrupt processes and roll back migrations.
 
+For the native ARM64 lane, check `uname -m` and the host in `rustc -vV`. Start each Docker database with `--platform linux/arm64` and check that `uname -m` inside the container reports `aarch64`.
+
 ```sh
 QA_REPO="$PWD"
 cargo build --locked -p rustango --example migration_v2_lab \
@@ -122,7 +124,7 @@ diff -u evidence/M01-applied.events evidence/M01-repeat.events
 
 Pass when the plan creates no tables or ledger, the application table matches the contracted definition in the native catalog, and all four fixture files are applied once. `qa_items.score` is required and `legacy_code` is absent. The fresh install has zero item rows and no committed backfill batches because the fixture marks the step `on_fresh: "skip"`. Drift exits zero and the second apply is a no-op. Capture the schema, the item row count and the complete project ledger. Check that an unknown migration ID and an unsupported flag both exit nonzero and preserve those snapshots.
 
-**Open finding.** The standard CLI on a clean SQLite database recorded one backfill batch with zero affected rows despite `on_fresh: "skip"`. A second fresh run confirmed a data change. Keep `0001_initial` and `0002_expand`, move the contract file outside `migrations`, and insert a `0003_seed` migration with a reversible `data_sql` op that adds `(id, label, amount, legacy_code) = (1, 'seeded', 5, 'keep')`. Rename the existing backfill to `0004_backfill`, update its ID and parent, and keep `on_fresh: "skip"`. A full `qa apply` on an empty database should leave the seeded row's score NULL. The SQLite run stored `15` and recorded one batch affecting one row.
+**Fresh-install check.** Keep `0001_initial` and `0002_expand`, move the contract file outside `migrations`, and add a reversible `0003_seed` migration that inserts `(id, label, amount, legacy_code) = (1, 'seeded', 5, 'keep')`. Rename the backfill to `0004_backfill`, update its ID and parent, and keep `on_fresh: "skip"`. A full `qa apply` on an empty database must leave the row's score NULL, and the events must show no backfill batches. `qa down 1` must keep the score, and the next `qa apply` must set it to `15`. Repeat from empty with a full apply interrupted before the backfill starts: the retry keeps the fresh-install skip.
 
 ## M02 · Switch a legacy database and compare a fresh v2 install
 

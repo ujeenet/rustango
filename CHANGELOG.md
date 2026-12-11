@@ -151,6 +151,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `dbmigrate apply <app>:<id>` on a `database` alias runs that file and its ancestors only: pending files on the default database and on other aliases stay pending. They all ran before. A target on an alias reads that alias's ledger, so an applied one asks for `--allow-rollback` as with `--database`.
 - `dbmigrate apply <id> --database <alias>` refuses a file of another database; it ran every pending file of `<alias>`.
 - `dbmigrate apply <id>` naming a failed or stopped file resumes it; it answered "Nothing to apply." A ledger state a newer release wrote is refused.
+- `dbmigrate apply` runs configured databases in `depends_on` order, not by name; databases that depend on each other are refused when the project loads.
+- `dbmigrate apply --database <alias>` refuses, before it writes, a file whose `depends_on` names a file still pending on another database; it ran it anyway.
+- `dbmigrate down --to` on a database with no ledger refuses without creating the ledger tables.
+- `dbmigrate sql <id>` refuses an id two apps share, as `apply` does; it printed the first one.
+- `dbmigrate squash --prune --app <app>` reads the ledger of the database the app runs on; for an alias app it read the default one and always refused.
+- A fresh install leaves `on_fresh: "skip"` steps out on the normal path too, keeps that choice when a stopped install resumes, and records them as no-ops so a rollback never runs their `down`. Before, only the fleet's fast path skipped them.
+- `adopt_column` over a column added by hand that no migration knows creates its missing indexes; it failed with "no column". The ledger's unit plan keeps naming the file's own ops.
 - On SQLite, `apply --plan` and an online `check` no longer fail on a batched move over a table an earlier pending file creates; its row estimate is unknown.
 - `tri_dialect_test!` gates each backend's tests on rustango's features, not the calling crate's; an app without its own backend features got no tests at all.
 
