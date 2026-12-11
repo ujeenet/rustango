@@ -215,8 +215,8 @@ impl EgressCache {
             client
         };
         Ok(Egress {
-            proxied: key.1.is_some(),
             policy: key.0,
+            proxy: key.1,
             client,
         })
     }
@@ -282,7 +282,7 @@ impl reqwest::dns::Resolve for CheckingResolver {
 pub struct Egress {
     policy: TargetPolicy,
     client: reqwest::Client,
-    proxied: bool,
+    proxy: Option<String>,
 }
 
 impl Egress {
@@ -311,6 +311,18 @@ impl Egress {
         shared(TargetPolicy::from_env())
     }
 
+    /// The same policy and proxy on a client from `builder` (own timeouts, UA).
+    #[cfg(feature = "http-client")]
+    pub(crate) fn rebuild(&self, builder: reqwest::ClientBuilder) -> Result<Self, TargetError> {
+        let client = build_client(&self.policy, self.proxy.as_deref(), builder)
+            .map_err(|e| TargetError::Client(crate::http::reqwest::chain(&e)))?;
+        Ok(Self {
+            policy: self.policy.clone(),
+            proxy: self.proxy.clone(),
+            client,
+        })
+    }
+
     /// Parse `url` and check it. Behind a proxy this is the only check:
     /// the proxy resolves the name itself.
     ///
@@ -319,7 +331,7 @@ impl Egress {
     pub async fn check(&self, url: &str) -> Result<CheckedTarget, TargetError> {
         let url = check_url(url, &self.policy).await.map_err(|e| match e {
             // Fail closed: without local DNS nothing checks the target.
-            TargetError::Dns(m) if self.proxied => TargetError::Dns(format!(
+            TargetError::Dns(m) if self.proxy.is_some() => TargetError::Dns(format!(
                 "{m} (the target check needs local DNS even with {PROXY_ENV} set)"
             )),
             e => e,
