@@ -136,6 +136,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Security
 
+- Agent skills match permission and skill codenames exactly on every backend; on MySQL a codename that differed only in case (`POST.VIEW` for `post.view`) gave a personal key a skill its owner does not hold.
 - `TenantAdminBuilder::build()` compiles only after `with_session(secret)` or `without_auth("reason")`; the reason is logged at boot. `server::Builder` and `Cli` are unchanged.
 - On the prod tier `server::Builder` and `Cli` refuse to boot with a `HeaderResolver` that has neither `allow_only(..)` nor `allow_any_tenant("reason")` (`TenancyError::OpenHeaderResolver`).
 - ViewSets read only JSON write bodies; any other `Content-Type`, or none, is a 415. `accept_forms()` (`#[viewset(accept_forms)]`) reads urlencoded again. JSON is matched on the media type, so `text/plain; x=application/json` is refused.

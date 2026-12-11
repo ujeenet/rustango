@@ -729,13 +729,8 @@ async fn resolve_ids(
         .into_iter()
         .next()
         .ok_or_else(|| AgentError::NotFound(agent_name.to_owned()))?;
-    let skill = AgentSkill::objects()
-        .where_(AgentSkill::codename.eq(skill_codename))
-        .limit(1)
-        .fetch(pool)
+    let skill = skill_named(pool, skill_codename)
         .await?
-        .into_iter()
-        .next()
         .ok_or_else(|| AgentError::NotFound(skill_codename.to_owned()))?;
     Ok((agent.id.require()?, skill.id.require()?))
 }
@@ -848,13 +843,8 @@ pub async fn map_skill_to_permission(
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
 
-    let skill_id = AgentSkill::objects()
-        .where_(AgentSkill::codename.eq(skill_codename))
-        .limit(1)
-        .fetch(pool)
+    let skill_id = skill_named(pool, skill_codename)
         .await?
-        .into_iter()
-        .next()
         .ok_or_else(|| AgentError::NotFound(skill_codename.to_owned()))?
         .id
         .get()
@@ -864,10 +854,12 @@ pub async fn map_skill_to_permission(
     let existing: Vec<AgentSkillPermission> = AgentSkillPermission::objects()
         .where_(AgentSkillPermission::skill_id.eq(skill_id))
         .where_(AgentSkillPermission::permission_codename.eq(permission_codename))
-        .limit(1)
         .fetch(pool)
         .await?;
-    if existing.is_empty() {
+    if !existing
+        .iter()
+        .any(|r| r.permission_codename == permission_codename)
+    {
         let mut row = AgentSkillPermission {
             id: Auto::default(),
             skill_id,
@@ -890,13 +882,8 @@ pub async fn unmap_skill_from_permission(
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
 
-    let Some(skill_id) = AgentSkill::objects()
-        .where_(AgentSkill::codename.eq(skill_codename))
-        .limit(1)
-        .fetch(pool)
+    let Some(skill_id) = skill_named(pool, skill_codename)
         .await?
-        .into_iter()
-        .next()
         .and_then(|s| s.id.get().copied())
     else {
         return Err(AgentError::NotFound(skill_codename.to_owned()));
@@ -906,10 +893,26 @@ pub async fn unmap_skill_from_permission(
         .where_(AgentSkillPermission::permission_codename.eq(permission_codename))
         .fetch(pool)
         .await?;
-    for row in rows {
+    for row in rows
+        .into_iter()
+        .filter(|r| r.permission_codename == permission_codename)
+    {
         row.delete(pool).await?;
     }
     Ok(())
+}
+
+/// The skill named exactly `codename`: MySQL's collation also matches other
+/// cases, so the candidates are filtered in Rust.
+async fn skill_named(pool: &Pool, codename: &str) -> Result<Option<AgentSkill>, AgentError> {
+    use crate::core::Column as _;
+    use crate::sql::FetcherPool as _;
+    Ok(AgentSkill::objects()
+        .where_(AgentSkill::codename.eq(codename))
+        .fetch(pool)
+        .await?
+        .into_iter()
+        .find(|s| s.codename == codename))
 }
 
 /// The skill ids `owner` is **entitled** to. `Ok(None)` means a superuser
@@ -934,11 +937,14 @@ async fn user_entitled_skill_ids(
         return Ok(Some(Vec::new()));
     }
     let mapped: Vec<AgentSkillPermission> = AgentSkillPermission::objects()
-        .where_(AgentSkillPermission::permission_codename.is_in(perms))
+        .where_(AgentSkillPermission::permission_codename.is_in(perms.clone()))
         .fetch(pool)
         .await?;
     let mut ids: Vec<i64> = Vec::new();
-    for m in mapped {
+    for m in mapped
+        .into_iter()
+        .filter(|m| perms.contains(&m.permission_codename))
+    {
         if !ids.contains(&m.skill_id) {
             ids.push(m.skill_id);
         }
@@ -1085,9 +1091,6 @@ pub async fn create_user_key(
     label: &str,
     skills: &[String],
 ) -> Result<AgentSecret, AgentError> {
-    use crate::core::Column as _;
-    use crate::sql::FetcherPool as _;
-
     // Resolve + entitlement-check every requested skill up front, so an invalid
     // request fails before any key row is written.
     let mut skill_ids: Vec<i64> = Vec::new();
@@ -1098,13 +1101,8 @@ pub async fn create_user_key(
             None => Some(Vec::new()),
         };
         for codename in skills {
-            let skill = AgentSkill::objects()
-                .where_(AgentSkill::codename.eq(codename.clone()))
-                .limit(1)
-                .fetch(pool)
+            let skill = skill_named(pool, codename)
                 .await?
-                .into_iter()
-                .next()
                 .ok_or_else(|| AgentError::NotFound(codename.clone()))?;
             let sid = skill.id.require()?;
             let entitled_to_it = match &entitled {
@@ -1436,16 +1434,8 @@ pub async fn add_skill_resource(
     mime: &str,
     body: &str,
 ) -> Result<AgentSkillResource, AgentError> {
-    use crate::core::Column as _;
-    use crate::sql::FetcherPool as _;
-
-    let skill_id = AgentSkill::objects()
-        .where_(AgentSkill::codename.eq(skill_codename))
-        .limit(1)
-        .fetch(pool)
+    let skill_id = skill_named(pool, skill_codename)
         .await?
-        .into_iter()
-        .next()
         .ok_or_else(|| AgentError::NotFound(skill_codename.to_owned()))?
         .id
         .get()
@@ -1481,7 +1471,10 @@ pub async fn skills_by_codenames(
         .where_(AgentSkill::codename.is_in(codenames.to_vec()))
         .order_by(&[("codename", false)])
         .fetch(pool)
-        .await?)
+        .await?
+        .into_iter()
+        .filter(|s| codenames.contains(&s.codename))
+        .collect())
 }
 
 /// Fetch the resources of the agent's granted skills (by skill codename).
@@ -1502,6 +1495,7 @@ pub async fn resources_for_skills(
         .fetch(pool)
         .await?
         .into_iter()
+        .filter(|s| codenames.contains(&s.codename))
         .map(|s| s.id.require())
         .collect::<Result<_, _>>()?;
     if skill_ids.is_empty() {

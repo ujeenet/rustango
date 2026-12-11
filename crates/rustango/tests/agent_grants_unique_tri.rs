@@ -3,15 +3,20 @@
 
 #![cfg(all(feature = "tenancy", feature = "mcp", feature = "testkit"))]
 
+use rustango::auth::permissions::set_user_perm;
 use rustango::sql::{CounterPool as _, FetcherPool as _, Pool};
 use rustango::tenancy::{
-    create_agent, create_skill, grant_skill, map_skill_to_permission, Agent, AgentGrant,
-    AgentSkill, AgentSkillPermission, AgentSkillResource, AgentSkillTool,
+    create_agent, create_skill, create_user_key, grant_skill, map_skill_to_permission,
+    resolve_user_agent_grants, Agent, AgentGrant, AgentSkill, AgentSkillPermission,
+    AgentSkillResource, AgentSkillTool,
 };
 use rustango::testkit::matrix::{drop_table, fresh_table};
 use rustango::tri_dialect_test;
 
 async fn setup(pool: &Pool) {
+    rustango::testkit::migrate_framework(pool)
+        .await
+        .expect("framework tables");
     use rustango::core::Model as _;
     for t in [
         AgentSkillPermission::SCHEMA.table,
@@ -71,7 +76,44 @@ async fn a_duplicate_grant_row_is_refused(pool: &Pool) {
     assert!(perm().insert(pool).await.is_err());
 }
 
+/// A permission or skill codename that differs only in case grants nothing.
+async fn skill_codenames_match_exactly(pool: &Pool) {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut u = rustango::testkit::user();
+    u.username = format!("sk{n}");
+    u.insert(pool).await.unwrap();
+    let uid = u.user_id().unwrap();
+    set_user_perm(uid, "post.view", true, pool).await.unwrap();
+    for (skill, perm) in [
+        ("k_ok", "post.view"),
+        ("k_upper", "POST.VIEW"),
+        ("k_mixed", "Post.Delete"),
+    ] {
+        create_skill(pool, skill, skill, "", "", &[]).await.unwrap();
+        map_skill_to_permission(pool, skill, perm).await.unwrap();
+    }
+    let key = create_user_key(pool, uid.get(), "k", &[]).await.unwrap();
+    let id = key.agent.id.get().copied().unwrap();
+    let (skills, _) = resolve_user_agent_grants(pool, id, uid.get())
+        .await
+        .unwrap();
+    assert_eq!(skills, vec!["k_ok".to_owned()]);
+
+    // A skill name in another case is no skill.
+    assert!(map_skill_to_permission(pool, "K_OK", "x.y").await.is_err());
+    assert!(create_user_key(pool, uid.get(), "k2", &["K_OK".to_owned()])
+        .await
+        .is_err());
+}
+
 tri_dialect_test!(
     setup: setup,
-    scenarios: [concurrent_grants_leave_one_row, a_duplicate_grant_row_is_refused]
+    scenarios: [
+        concurrent_grants_leave_one_row,
+        a_duplicate_grant_row_is_refused,
+        skill_codenames_match_exactly
+    ]
 );
