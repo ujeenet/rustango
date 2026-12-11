@@ -77,6 +77,7 @@ struct Task {
 /// Scheduler configuration — register tasks, then `start()` to spawn the runner.
 pub struct Scheduler {
     tasks: Mutex<Vec<Task>>,
+    shutdown_grace: Duration,
 }
 
 impl Default for Scheduler {
@@ -91,7 +92,16 @@ impl Scheduler {
     pub fn new() -> Self {
         Self {
             tasks: Mutex::new(Vec::new()),
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
         }
+    }
+
+    /// How long `Handle::shutdown` waits for in-flight jobs to cancel and
+    /// free their `once_per_period` locks. Default: 10s.
+    #[must_use]
+    pub fn shutdown_grace(mut self, grace: Duration) -> Self {
+        self.shutdown_grace = grace;
+        self
     }
 
     /// Register a task to run every `period`. The first invocation occurs
@@ -151,12 +161,25 @@ impl Scheduler {
     /// [`Handle`] for graceful shutdown.
     pub fn start(self) -> Handle {
         let tasks = self.tasks.into_inner().expect("scheduler tasks poisoned");
+        #[cfg(feature = "cache")]
+        let releases = crate::cache::distributed_lock::ReleaseRegistry::default();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let mut handles = Vec::with_capacity(tasks.len());
         for t in tasks {
-            handles.push(spawn_task_loop(t, stopped.clone()));
+            handles.push(spawn_task_loop(
+                t,
+                stopped.clone(),
+                #[cfg(feature = "cache")]
+                releases.clone(),
+            ));
         }
-        Handle { handles, stop }
+        Handle {
+            handles,
+            stop,
+            shutdown_grace: self.shutdown_grace,
+            #[cfg(feature = "cache")]
+            releases,
+        }
     }
 }
 
@@ -171,7 +194,11 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-fn spawn_task_loop(task: Task, mut stopped: tokio::sync::watch::Receiver<bool>) -> JoinHandle<()> {
+fn spawn_task_loop(
+    task: Task,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+    #[cfg(feature = "cache")] releases: crate::cache::distributed_lock::ReleaseRegistry,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = interval(task.period);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -192,8 +219,12 @@ fn spawn_task_loop(task: Task, mut stopped: tokio::sync::watch::Receiver<bool>) 
             // an in-flight job is aborted with it rather than left
             // running detached (#1256) — dropping a bare `JoinHandle`
             // does NOT stop its task.
+            let run = context.install(async move { (factory)().await });
+            // Lets a `once_per_period` run dropped by shutdown register its release.
+            #[cfg(feature = "cache")]
+            let run = releases.scope(run);
             let mut job = AbortOnDrop(tokio::spawn(async move {
-                context.install(async move { (factory)().await }).await;
+                run.await;
             }));
             let outcome = tokio::select! {
                 r = &mut job.0 => Some(r),
@@ -222,10 +253,12 @@ fn spawn_task_loop(task: Task, mut stopped: tokio::sync::watch::Receiver<bool>) 
 pub struct Handle {
     handles: Vec<JoinHandle<()>>,
     stop: tokio::sync::watch::Sender<bool>,
+    shutdown_grace: Duration,
+    #[cfg(feature = "cache")]
+    releases: crate::cache::distributed_lock::ReleaseRegistry,
 }
 
-/// How long `shutdown` waits for in-flight jobs to cancel and release their locks.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 impl Handle {
     /// Number of currently-running task loops.
@@ -234,25 +267,25 @@ impl Handle {
         self.handles.len()
     }
 
-    /// Stop every task loop, cancel in-flight jobs and wait (up to 10s) for
-    /// their cancellation and `once_per_period` lock release, so a process
+    /// Stop every task loop, cancel in-flight jobs and wait (up to the grace) for
+    /// their cancellation and `once_per_period` lock release (see
+    /// [`Scheduler::shutdown_grace`]), so a process
     /// exiting right after leaves no window held. After this no ticks fire.
     pub async fn shutdown(mut self) {
         let _ = self.stop.send(true);
         let handles = std::mem::take(&mut self.handles);
         let started = std::time::Instant::now();
         for mut h in handles {
-            let left = SHUTDOWN_GRACE.saturating_sub(started.elapsed());
+            let left = self.shutdown_grace.saturating_sub(started.elapsed());
             if tokio::time::timeout(left, &mut h).await.is_err() {
                 h.abort();
                 let _ = h.await;
             }
         }
         #[cfg(feature = "cache")]
-        crate::cache::distributed_lock::drain_pending_releases(
-            SHUTDOWN_GRACE.saturating_sub(started.elapsed()),
-        )
-        .await;
+        self.releases
+            .drain(self.shutdown_grace.saturating_sub(started.elapsed()))
+            .await;
     }
 }
 
@@ -314,28 +347,77 @@ mod tests {
         );
     }
 
-    /// `shutdown` must wait for an aborted `once_per_period` run to free its
-    /// window, even when the runtime is dropped right after.
+    /// A cache whose `delete` is slow, so a release not awaited by `shutdown`
+    /// is still running when the runtime drops.
     #[cfg(feature = "cache")]
-    #[test]
-    fn shutdown_frees_the_window_before_the_runtime_drops() {
-        use crate::cache::{distributed_lock::DistributedLock, BoxedCache, InMemoryCache};
-        let lock = DistributedLock::new(Arc::new(InMemoryCache::new()) as BoxedCache);
+    struct SlowDelete(crate::cache::InMemoryCache);
+
+    #[cfg(feature = "cache")]
+    #[async_trait::async_trait]
+    impl crate::cache::Cache for SlowDelete {
+        async fn get(&self, k: &str) -> Result<Option<String>, crate::cache::CacheError> {
+            self.0.get(k).await
+        }
+        async fn set(
+            &self,
+            k: &str,
+            v: &str,
+            ttl: Option<Duration>,
+        ) -> Result<(), crate::cache::CacheError> {
+            self.0.set(k, v, ttl).await
+        }
+        async fn add(
+            &self,
+            k: &str,
+            v: &str,
+            ttl: Option<Duration>,
+        ) -> Result<bool, crate::cache::CacheError> {
+            self.0.add(k, v, ttl).await
+        }
+        async fn delete(&self, k: &str) -> Result<(), crate::cache::CacheError> {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            self.0.delete(k).await
+        }
+        async fn exists(&self, k: &str) -> Result<bool, crate::cache::CacheError> {
+            self.0.exists(k).await
+        }
+        async fn touch(
+            &self,
+            k: &str,
+            ttl: Option<Duration>,
+        ) -> Result<bool, crate::cache::CacheError> {
+            self.0.touch(k, ttl).await
+        }
+        async fn clear(&self) -> Result<(), crate::cache::CacheError> {
+            self.0.clear().await
+        }
+    }
+
+    #[cfg(feature = "cache")]
+    fn slow_lock() -> crate::cache::distributed_lock::DistributedLock {
+        let cache: crate::cache::BoxedCache =
+            Arc::new(SlowDelete(crate::cache::InMemoryCache::new()));
+        crate::cache::distributed_lock::DistributedLock::new(cache)
+    }
+
+    /// Start a scheduler on `rt` whose job holds `name` inside `once_per_period`;
+    /// returns once the job is running.
+    #[cfg(feature = "cache")]
+    fn start_holding(
+        rt: &tokio::runtime::Runtime,
+        lock: &crate::cache::distributed_lock::DistributedLock,
+        name: &'static str,
+    ) -> Handle {
         let day = Duration::from_secs(86_400);
         let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
+        let l = lock.clone();
+        let handle = rt.block_on(async {
             let s = Scheduler::new();
-            let l = lock.clone();
-            s.every("j", Duration::from_millis(20), move || {
+            s.every(name, Duration::from_millis(20), move || {
                 let (l, tx) = (l.clone(), started_tx.clone());
                 async move {
                     let _ = l
-                        .once_per_period("j", day, || async move {
+                        .once_per_period(name, day, || async move {
                             let _ = tx.send(());
                             tokio::time::sleep(Duration::from_secs(3600)).await;
                             Ok::<_, ()>(())
@@ -343,16 +425,71 @@ mod tests {
                         .await;
                 }
             });
-            let handle = s.start();
-            tokio::task::spawn_blocking(move || started_rx.recv().unwrap())
-                .await
-                .unwrap();
-            handle.shutdown().await;
+            s.start()
         });
+        started_rx.recv().unwrap();
+        handle
+    }
+
+    #[cfg(feature = "cache")]
+    fn new_rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// `shutdown` must wait for an aborted `once_per_period` run to free its
+    /// window, even when the runtime is dropped right after.
+    #[cfg(feature = "cache")]
+    #[test]
+    fn shutdown_frees_the_window_before_the_runtime_drops() {
+        let lock = slow_lock();
+        let day = Duration::from_secs(86_400);
+        let rt = new_rt();
+        let handle = start_holding(&rt, &lock, "j");
+        rt.block_on(handle.shutdown());
         drop(rt);
-        let rt2 = tokio::runtime::Runtime::new().unwrap();
+        let rt2 = new_rt();
         let again = rt2.block_on(lock.once_per_period("j", day, || async { Ok::<_, ()>(()) }));
         assert_eq!(again, Some(Ok(())), "shutdown left the window held");
+    }
+
+    /// Two schedulers on two runtimes shutting down together each free their
+    /// own window; neither takes the other's release to wait on.
+    #[cfg(feature = "cache")]
+    #[test]
+    fn schedulers_shutting_down_together_each_free_their_window() {
+        let lock = slow_lock();
+        let day = Duration::from_secs(86_400);
+        let (rt_a, rt_b) = (new_rt(), new_rt());
+        let a = start_holding(&rt_a, &lock, "a");
+        let b = start_holding(&rt_b, &lock, "b");
+        let go = Arc::new(std::sync::Barrier::new(2));
+        let spawn = |rt: tokio::runtime::Runtime, h: Handle, go: Arc<std::sync::Barrier>| {
+            std::thread::spawn(move || {
+                go.wait();
+                rt.block_on(h.shutdown());
+                // The runtime drops here, as at the end of `main`.
+            })
+        };
+        let (ta, tb) = (spawn(rt_a, a, go.clone()), spawn(rt_b, b, go));
+        ta.join().unwrap();
+        tb.join().unwrap();
+        let rt = new_rt();
+        for name in ["a", "b"] {
+            let again = rt.block_on(lock.once_per_period(name, day, || async { Ok::<_, ()>(()) }));
+            assert_eq!(again, Some(Ok(())), "{name} left its window held");
+        }
+    }
+
+    /// A short `shutdown_grace` still shuts down cleanly.
+    #[tokio::test]
+    async fn shutdown_grace_is_configurable() {
+        let s = Scheduler::new().shutdown_grace(Duration::from_millis(5));
+        s.every("t", Duration::from_millis(10), || async {});
+        s.start().shutdown().await;
     }
 
     /// #1229 — a tick runs with the context active at `every()`, not the
