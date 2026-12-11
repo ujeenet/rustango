@@ -181,10 +181,6 @@ const OPEN_STRUCTS: &[(&str, &str)] = &[
         "model row built by the derive",
     ),
     (
-        "src/auth/sso/provider.rs:SsoProvider",
-        "model row built by the derive",
-    ),
-    (
         "src/mcp/types.rs:JsonRpcRequest",
         "JSON-RPC wire shape, closed by the spec",
     ),

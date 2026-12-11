@@ -126,6 +126,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("http::reqwest", L0),
     ("http::webhook", L0),
     ("auth::login_field", L0),
+    ("auth::api_key_id", L0),
     // opaque error bodies; reads env vars only
     ("error::body", L0),
     // ORM heart
