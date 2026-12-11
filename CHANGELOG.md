@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `Cli::request_id` / `server::Builder::request_id` set the framework-mounted `RequestIdLayer` (e.g. `always_generate()`). An inner `always_generate` layer also replaces an id taken from a trusted proxy's header.
 - `OwnedBy::subject(kind, column)` scopes ViewSet rows to the request's `ActingSubject` (a customer, a person) instead of the user, on every action and with the create pin. Only an app `SubjectResolver` mounted with `RouterAuthExt::resolve_subject` sets it; no subject fails closed.
 - `ViewSet::select_related` / `prefetch_related` / `prefetch_related_filtered` fill a serializer's `nested`, `slug` and `many` fields in a fixed number of queries per page; related rows stay inside their model's soft-delete and queryset scopes.
 - Serializers render for the caller: `SerializerContext`, `from_model_in` / `to_value_in`, `#[serializer(requires_perm = "…")]` to hide a field without the codename (a ViewSet write sending it is a 403), and `#[serializer(method = "…", context)]`. A ViewSet renders an unloaded `nested(strict)` field as `null` instead of panicking.

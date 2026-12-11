@@ -840,7 +840,10 @@ To put the ID on every log line of the request, also mount `tracing_layer::Traci
 In a zero-trust setup, where you don't trust IDs sent by upstream services, always make your own:
 
 ```rust
-router.request_id(RequestIdLayer::always_generate());
+// Under `Cli` (or `server::Builder::request_id`), which mounts the layer:
+let cli = Cli::new().request_id(RequestIdLayer::always_generate());
+// A plain `Router` mounts it itself:
+let router = router.request_id(RequestIdLayer::always_generate());
 ```
 
 ---

@@ -121,29 +121,47 @@ impl<S: Send + Sync> FromRequestParts<S> for RequestId {
     }
 }
 
+/// Request marker: the id came from a trusted proxy's header.
+#[derive(Clone, Copy)]
+struct FromHeader;
+
+/// Response marker: an inner layer replaced the id, so an outer one must
+/// write this one to the header.
+#[derive(Clone)]
+struct Replaced(String);
+
 async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) -> Response<Body> {
-    // A second mounted instance reuses the outer one's id, so the extension,
-    // span and response header all carry the same value.
+    // A second mounted layer reuses the outer one's id, so the extension,
+    // span and header carry one value. Only `always_generate` over an id
+    // taken from a header replaces it: it was asked to trust no upstream.
     let inherited = req
         .extensions()
         .get::<RequestId>()
-        .map(|r| r.0.clone())
-        .filter(|s| !s.is_empty());
+        .is_some_and(|r| !r.0.is_empty());
+    let replaces =
+        inherited && cfg.always_generate && req.extensions().get::<FromHeader>().is_some();
+    if inherited && !replaces {
+        return next.run(req).await;
+    }
     // Any client can send the header, so only a trusted proxy's is kept.
     let trusted = req
         .extensions()
         .get::<crate::middleware::real_ip::TrustedPeer>()
         .is_some();
-    let id = if let Some(id) = inherited {
-        id
-    } else if cfg.always_generate || !trusted {
-        generate_id()
-    } else {
-        req.headers()
+    let from_header = !cfg.always_generate
+        && trusted
+        && req
+            .headers()
             .get(HEADER_NAME)
             .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.is_empty() && is_safe(s))
-            .map_or_else(generate_id, str::to_owned)
+            .is_some_and(|s| !s.is_empty() && is_safe(s));
+    let id = if from_header {
+        req.headers()[HEADER_NAME]
+            .to_str()
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        generate_id()
     };
 
     // Put the id on the enclosing request span so every event during
@@ -151,10 +169,22 @@ async fn handle(cfg: Arc<RequestIdLayer>, mut req: Request<Body>, next: Next) ->
     // the extractor below still works.
     record(&id);
 
+    req.extensions_mut().remove::<FromHeader>();
+    if from_header {
+        req.extensions_mut().insert(FromHeader);
+    }
     req.extensions_mut().insert(RequestId(id.clone()));
     let mut response = next.run(req).await;
+    // An inner layer that replaced the id wins over this one's.
+    let id = response
+        .extensions()
+        .get::<Replaced>()
+        .map_or(id, |r| r.0.clone());
     if let Ok(v) = HeaderValue::from_str(&id) {
         response.headers_mut().insert(HEADER_NAME, v);
+    }
+    if replaces {
+        response.extensions_mut().insert(Replaced(id));
     }
     response
 }
@@ -298,6 +328,67 @@ mod tests {
         let header = resp.headers()[HEADER_NAME].to_str().unwrap().to_owned();
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(header.as_bytes(), &body[..]);
+    }
+
+    /// An inner `always_generate` layer replaces an id the outer one took
+    /// from a trusted proxy, and handler and header agree on the new one.
+    #[tokio::test]
+    async fn inner_always_generate_replaces_an_inbound_id() {
+        use crate::middleware::real_ip::{RealIpLayer, RealIpRouterExt as _};
+        use tower::ServiceExt as _;
+        let app = Router::new()
+            .route("/", axum::routing::get(|id: RequestId| async move { id.0 }))
+            .request_id(RequestIdLayer::always_generate())
+            .request_id(RequestIdLayer::default())
+            .real_ip(
+                RealIpLayer::default()
+                    .trust_proxies(["10.0.0.0/8"])
+                    .unwrap(),
+            );
+        let mut req = Request::builder()
+            .uri("/")
+            .header(HEADER_NAME, "edge-9")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [10, 0, 0, 1],
+                4000,
+            ))));
+        let resp = app.oneshot(req).await.unwrap();
+        let header = resp.headers()[HEADER_NAME].to_str().unwrap().to_owned();
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_ne!(header, "edge-9");
+        assert_eq!(header.as_bytes(), &body[..]);
+    }
+
+    /// The inherited id is not recorded on the span a second time.
+    #[tokio::test]
+    async fn double_mounted_layer_records_the_id_once() {
+        use tower::ServiceExt as _;
+        use tracing::Instrument as _;
+        let buf = crate::testkit::CaptureWriter::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .finish();
+        let _g = tracing::subscriber::set_default(sub);
+        let app = Router::new()
+            .route(
+                "/",
+                axum::routing::get(|| async {
+                    tracing::info!("in handler");
+                    "ok"
+                }),
+            )
+            .request_id(RequestIdLayer::default())
+            .request_id(RequestIdLayer::default());
+        let span = tracing::info_span!("req", request_id = tracing::field::Empty);
+        app.oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .instrument(span)
+            .await
+            .unwrap();
+        assert_eq!(buf.contents().matches("request_id=").count(), 1);
     }
 
     #[test]
