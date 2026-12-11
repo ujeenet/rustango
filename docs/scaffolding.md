@@ -140,6 +140,7 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 | `csrf` | CSRF protection middleware for form POSTs |
 | `sso` / `admin-sso` | OIDC single sign-on, for application users / for the admin site |
 | `passkey` | WebAuthn / passkey authentication |
+| `jwt-asym` / `jwt-jwks` | RS256 / ES256 JWTs / verification against a cached JWKS URL |
 | `cache-redis` / `cache-page` | Redis cache backend / whole-page response caching |
 | `jobs` / `jobs-postgres` | Background job queue, in-process / database-backed so it survives restarts |
 | `scheduler` | Fixed-interval background tasks |

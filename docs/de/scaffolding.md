@@ -144,6 +144,7 @@ Eine Vorlage schaltet einen sinnvollen Satz ein; `--features` ergänzt die Opt-i
 | `csrf` | CSRF-Schutz-Middleware für Formular-POSTs |
 | `sso` / `admin-sso` | OIDC Single Sign-on, für App-Benutzer / für die Admin-Site |
 | `passkey` | WebAuthn-/Passkey-Authentifizierung |
+| `jwt-asym` / `jwt-jwks` | RS256-/ES256-JWTs / Prüfung gegen eine zwischengespeicherte JWKS-URL |
 | `cache-redis` / `cache-page` | Redis-Cache-Backend / Caching ganzer Seiten |
 | `jobs` / `jobs-postgres` | Hintergrund-Job-Queue, prozessintern / datenbankgestützt und damit neustartfest |
 | `scheduler` | Hintergrundaufgaben in festen Intervallen |

@@ -333,6 +333,8 @@ pub const OPTIONAL_FEATURES: &[(&str, &str)] = &[
     ("sso", "OIDC single sign-on for application users"),
     ("admin-sso", "OIDC single sign-on for the admin site"),
     ("passkey", "WebAuthn / passkey authentication"),
+    ("jwt-asym", "RS256 / ES256 signing and verifying for JWTs"),
+    ("jwt-jwks", "JWT verification against a cached JWKS URL"),
     ("cache-redis", "Redis cache backend"),
     ("cache-page", "whole-page response caching"),
     ("jobs", "background job queue (in-process worker pool)"),

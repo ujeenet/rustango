@@ -140,6 +140,7 @@ Una plantilla enciende un conjunto razonable; `--features` añade las opciones q
 | `csrf` | Middleware de protección CSRF para POST de formularios |
 | `sso` / `admin-sso` | Inicio de sesión único OIDC, para usuarios de la app / para el sitio de admin |
 | `passkey` | Autenticación WebAuthn / passkey |
+| `jwt-asym` / `jwt-jwks` | JWT RS256 / ES256 / verificación con una URL JWKS en caché |
 | `cache-redis` / `cache-page` | Backend de caché Redis / caché de páginas completas |
 | `jobs` / `jobs-postgres` | Cola de trabajos en segundo plano, en proceso / respaldada por la base de datos y por tanto resistente a reinicios |
 | `scheduler` | Tareas en segundo plano a intervalos fijos |
