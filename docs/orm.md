@@ -290,6 +290,8 @@ Composes with prior `.where_()` filters — the `IN`-list AND-joins with the exi
 
 Tenant-scoped sibling: `in_bulk_on(column, ids, extract, &executor)` takes any `SqlExecutor` — pair with `tenant.conn().await?` for schema-mode tenants.
 
+A statement holds at most 65535 binds (32766 on SQLite). `in_bulk`, `find_many`, `destroy` and prefetches given a pool split a long key list over several statements. Where a list cannot be split, the call returns `ExecError::InListUnsplittable { table, keys, max }`, with `max` the binds left. That happens for an `IN` list in a `QuerySet` filter that goes past the cap, for a prefetch or `in_bulk` whose limit or offset would apply per batch, and for `in_bulk_on` with more keys than one list holds, since one executor runs one statement. The statement is not sent. Run it on a pool, or send fewer keys.
+
 ### Locking rows for update
 
 Lock the rows you select so no other transaction can change them until you commit — the standard way to claim work or prevent lost updates. Call `.select_for_update()`; it appends `SELECT … FOR UPDATE` (or a variant) and the lock lasts for the surrounding transaction.
@@ -1715,7 +1717,7 @@ Lookups that start from a row you already hold still see a soft-deleted row: the
 
 A find-or-create (`get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms, `find_or_insert`) that finds no live row but a soft-deleted one returns `ExecError::SoftDeleted` and writes nothing, so it never duplicates or overwrites that row. Restore it, or look it up with `.with_trashed()`.
 
-Global scopes apply to every `QuerySet` and to the `Model` shortcuts built on one (`count`, `sum`, `avg`, `min`, `max`, `destroy`, `delete_where`, …). They do not apply to `Model::truncate`, which empties the whole table, or to the instance methods keyed by the primary key (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): those act on the row you already hold.
+Global scopes apply to every `QuerySet` and to the `Model` shortcuts built on one (`count`, `exists`, `destroy`, `delete_where`, …). They do not apply to `Model::truncate`, which empties the whole table, or to the instance methods keyed by the primary key (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): those act on the row you already hold.
 
 ---
 
@@ -1803,6 +1805,8 @@ let rows = raw_query_pool::<(i64,)>(
 ).await?;
 let count = rows.first().map(|r| r.0).unwrap_or(0);
 ```
+
+`raw_query_on` and `raw_execute_on` take the same arguments but run on whatever you pass last: a `&Pool`, a `&mut PoolTx`, or a `&mut PoolConn` you hold from `pool.acquire().await?`. Use a held connection when statements must share one session without a transaction: an advisory lock or MySQL `GET_LOCK` around DDL, `SET` variables, temp tables. The connection is yours to keep; nothing else runs on it between your calls.
 
 ---
 

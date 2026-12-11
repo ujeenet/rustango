@@ -33,12 +33,12 @@
 //!   scheduled jobs keep running. The panic is logged via `tracing::error!`.
 //! - **Zero period is clamped**: `every(_, Duration::ZERO, _)` would
 //!   panic tokio's timer at spawn; it is clamped to 1s with a warning
-//!   instead (#1256).
+//!   instead.
 //! - **Context**: each tick runs with the audit source and timezone that
-//!   were active when the task was registered with `every()` (#1229).
+//!   were active when the task was registered with `every()`.
 //! - **Shutdown**: `Handle::shutdown().await` stops every task loop *and*
 //!   aborts any job currently in flight — a running job does not outlive
-//!   shutdown (#1256). It also waits (up to 10s) for an aborted
+//!   shutdown. It also waits (up to 10s) for an aborted
 //!   `once_per_period` run to free its locks, so await it before `main`
 //!   returns. A hard kill (SIGKILL, OOM) frees nothing; the window stays
 //!   until its TTL ends.

@@ -251,17 +251,18 @@ geschrieben wurden, unverändert weiterlaufen — sie widerrufen einfach weniger
 Senden Sie ihn. Beide Hälften sind an den aufrufenden Mandanten gebunden, sodass
 eine Subdomain den Token einer anderen nicht widerrufen kann.
 
-Die Sperrliste liegt in einem austauschbaren `JtiStore`. Der Standard
-`InMemoryJtiStore` ist **einprozessig und verliert Widerrufe beim Neustart** —
-in Ordnung für eine einzelne Instanz. Jede Multi-Replica-Bereitstellung MUSS
-einen gemeinsamen, dauerhaften Speicher (Redis / DB) installieren, damit ein
-Logout auf einer Replica von allen respektiert wird:
+Die Sperrliste liegt in einem austauschbaren `JtiStore`. Der Standard ist ein `DbJtiStore` (die Tabelle
+`rustango_used_jti` in der Registry-Datenbank), sodass ein Logout auf einer Replica von allen respektiert wird und einen
+Neustart überlebt. `JwtAuth` und der MCP-Router binden ihn an die Registry des Tenant-Kontexts, den sie bedienen; bis
+eine Anfrage das tut, verweigert der Lifecycle jeden Token. Ein `JwtLifecycle`, der anderswo verwendet wird, braucht
+einen eigenen Speicher:
 
 ```rust
-use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::JtiStore;
+use rustango::tenancy::DbJtiStore;
 use std::sync::Arc;
 
-let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // in Prod durch Redis ersetzen
+let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));
 let a = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let b = JwtLifecycle::new(secret).with_jti_store(Arc::clone(&shared));
 
@@ -270,10 +271,13 @@ a.revoke(&pair.access).await;
 assert!(b.verify_access(&pair.access).await.is_none());   // B sieht As Widerruf
 ```
 
-> Ohne gemeinsamen Speicher ist `/logout` bestenfalls „best-effort“: Ein
-> widerrufener Token kann auf einer anderen Replica bis zu seinem natürlichen
-> Ablauf noch akzeptiert werden. Dies ist die einzelne wichtigste
-> Produktionseinstellung für JWT-Auth.
+> `InMemoryJtiStore` ist die Wahl für einen einzelnen Prozess: Er vergisst Widerrufe beim Neustart, und ein dort
+> widerrufener Token wird auf einer anderen Replica weiter akzeptiert.
+
+`DbJtiStore::new(pool).with_spent_cache(capacity)` hält bis zu `capacity` als verbraucht gelesene IDs im Speicher,
+sodass ein widerrufener Token, der erneut vorgelegt wird, keine Abfrage kostet. Eine ID bleibt nur so lange im Cache,
+wie ihre Zeile noch existieren kann (`exp` plus 5 Minuten), und eine Antwort „nicht verbraucht“ wird nie
+zwischengespeichert. Der Cache gilt pro Prozess.
 
 ### Einen dauerhaften Speicher schreiben
 
@@ -293,7 +297,11 @@ impl JtiStore for PgJtiStore {
     }
 
     fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
-        Box::pin(async move { self.insert_if_absent(jti, exp_unix).await.map_err(JtiStoreError::new) })
+        Box::pin(async move {
+            // Ein bedingter Schreibvorgang — atomar und sofort für jede Replica sichtbar.
+            // `INSERT … ON CONFLICT DO NOTHING` (oder Redis `SET NX`); niemals Lesen, dann Schreiben.
+            self.insert_if_absent(jti, exp_unix).await.map_err(JtiStoreError::new)
+        })
     }
 }
 ```
@@ -302,6 +310,8 @@ impl JtiStore for PgJtiStore {
 darf genau einer `true` sehen — ein einziger bedingter Schreibvorgang
 (`INSERT … ON CONFLICT DO NOTHING`, Redis `SET NX`), niemals Lesen-dann-Schreiben.
 Sonst ist die Einmalverwendungs-Garantie für Refresh-Tokens verloren.
+Geben Sie `Err` zurück, wenn das Backend ausfällt: Das Framework verweigert dann den Token, sodass ein Ausfall
+nie als „nicht widerrufen“ gilt.
 Drei weitere Methoden haben Standardwerte: `any_used` (ein Aufruf für mehrere IDs;
 der Standard fragt `is_used` je ID ab, ein Datenbank-Store sollte es mit einer
 Abfrage überschreiben), `approx_size` (`None`, genutzt von

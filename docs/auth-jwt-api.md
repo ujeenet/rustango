@@ -261,6 +261,10 @@ assert!(b.verify_access(&pair.access).await.is_none());   // B sees A's revocati
 > `InMemoryJtiStore` is the opt-in for a single process: it forgets revocations
 > on restart, and a token revoked there is still accepted on another replica.
 
+`DbJtiStore::new(pool).with_spent_cache(capacity)` keeps up to `capacity` ids read as spent in memory, so a revoked
+token presented again costs no query. An id stays cached only while its row may still exist (its `exp` plus 5
+minutes), and a "not spent" answer is never cached. The cache is per process.
+
 ### Writing a durable store
 
 `JtiStore` is async (since v0.52), so a durable implementation is one

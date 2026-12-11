@@ -611,6 +611,18 @@ The operator console has the same second factor, optional per operator or requir
 
 ---
 
+### Passkeys
+
+The `passkey` feature adds WebAuthn. `RegistrationOptions` and `AuthenticationOptions` build the JSON for
+`navigator.credentials.create()` and `get()`; `verify_registration` and `verify_authentication` check the browser's
+answer. Keep the challenge between the two steps with `seal_challenge` and `open_challenge`; an opened challenge cannot
+be used twice.
+
+User verification (a PIN or biometric, not just a touch) is **required by default**: the options ask for
+`userVerification: "required"`, and `UserVerification::default()` is `Required`. Pass the same policy to
+`verify_registration` / `verify_authentication`; a touch-only key then fails with `PasskeyError::UserNotVerified`.
+`UserVerification::Preferred` and `Discouraged` are opt-in, set with `.user_verification(..)` on the options.
+
 ## Sending signed URLs (magic links)
 
 A signed URL carries a tamper-proof signature, so you can trust it without a session — perfect for magic-link logins, password resets, and time-limited download links. You `sign` a URL (optionally with an expiry) and `verify` it when the user clicks.

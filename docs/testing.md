@@ -157,6 +157,29 @@ This is the [ViewSets](viewsets.md) test from that guide — the same `TestClien
 
 ---
 
+### One scenario, three backends
+
+`tri_dialect_test!` fans a list of scenario functions out into one `#[tokio::test]` per backend. Each scenario is an
+`async fn(&Pool)`:
+
+```rust
+tri_dialect_test! {
+    model: Account,
+    scenarios: [credits_the_balance, refuses_a_negative_balance],
+}
+```
+
+This generates `tri_postgres::credits_the_balance`, `tri_mysql::credits_the_balance` and
+`tri_sqlite::credits_the_balance`, and so on. Each test takes a shared lock, opens its backend, creates the model's
+table from its schema, and calls the scenario. `setup: path` in place of `model:` runs your own `async fn(&Pool)`
+instead, and `sqlite: file` gives SQLite a file-backed database.
+
+The backends are gated on **rustango's** features, not your app's: a build of rustango without `mysql` has no MySQL
+tests at all, rather than tests that skip. A backend that is built but has no URL (`DATABASE_URL` for PostgreSQL,
+`MYSQL_TEST_URL` for MySQL) skips, and a URL that is set but unreachable fails the test. SQLite always runs, in
+memory. Use `by_dialect!` inside a scenario for an assertion that differs by backend; it will not compile with an arm
+missing. The macro needs the `testkit` feature.
+
 ## Database tests with rollback
 
 Tests that write to a database must not leak state into each other.

@@ -21,7 +21,7 @@ Más páginas sobre el motor v2:
 | Verbo | Qué hace |
 |---|---|
 | `make [name]` | Escribe el siguiente archivo a partir de tus modelos. Las operaciones de contract (drops, renombrados, traslados, NOT NULL en una columna existente) van a un segundo archivo con `phase: contract`. |
-| `apply [<id>]` | Aplica los archivos pendientes y reanuda una ejecución interrumpida. Con un id, aplica solo ese archivo y sus ancestros (padres, `depends_on`). `--plan` imprime el SQL y no ejecuta nada. |
+| `apply [<id>]` | Aplica los archivos pendientes y reanuda una ejecución interrumpida. Con un id, aplica solo ese archivo y sus ancestros (padres, `depends_on`). `--plan` imprime el SQL y no ejecuta nada. `<app>:<id>` nombra la app; ver [Apply dirigido](#apply-dirigido). |
 | `down [N]` / `down --to <id>` | Revierte los últimos N archivos, o los descendientes de `<id>`. Se planifica por completo antes de ejecutar nada; `--plan` imprime ese plan y no ejecuta nada. |
 | `status` | Lista los archivos aplicados, pendientes y parciales. |
 | `check` | Revisa archivos, valores por defecto y pasos de datos; en línea también avisa de movimientos largos y de un archivo contract enviado junto con su archivo expand (`MV2-W012`). |
@@ -62,6 +62,7 @@ Un `<id>` es `<app>:<id>` (`orders:0002_fields`) o un id solo. Un id solo que ti
 | `--database <alias>` | `apply`, `down`, `status` | Trabaja en la cadena `database` de esa base de datos configurada. |
 | `--registry`, `--tenant <slug>`, `--all-tenants` | `down` (tenancy) | Qué revertir; uno es obligatorio. Los tenants se revierten antes que el registro. |
 | `--abandon-fleet-run` | `apply`, `down` (tenancy) | Reemplaza una ejecución de flota sin terminar en vez de rechazar. |
+| `--table-lock-timeout <secs>` | cualquier verbo que migre | Cuánto espera una sentencia un bloqueo; tiene prioridad sobre `[migrate] table_lock_timeout_secs` (5 s). |
 
 Un flag que un verbo no conoce se rechaza; no se ejecuta nada.
 
@@ -70,6 +71,26 @@ SIGTERM o Ctrl-C durante `apply` (o un arranque con el motor v2) termina la unid
 el latido del titular sea reciente (se renueva cada 30 s) y sale con código distinto de cero solo cuando es más antiguo que
 `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` solo se aplica al motor v1. En SQLite una unidad larga tiene el único bloqueo de escritura, así que el poseedor también
 late en un archivo junto a la base de datos (`<archivo de la base>-rgo-beat`, se borra al acabar la ejecución); quien espera lee ese.
+
+### Apply dirigido
+
+`apply <app>:<id>` (o un id solo que ninguna otra app tenga) aplica únicamente ese archivo y sus ancestros; un error de
+escritura se rechaza y no se ejecuta nada. Para un archivo con un alias `database`, la ejecución va a la base propia de
+ese alias, con o sin `--database`; las demás cadenas no ejecutan nada. Dos rechazos:
+
+- El destino ya está aplicado y le siguen más archivos: `apply` los revertiría, así que pide `--allow-rollback`
+  (o usa `down`).
+- `--database <alias>` con un archivo de otra base: rechazado, no se ejecuta nada.
+
+### Tiempo de espera de bloqueo
+
+Cada unidad espera como máximo `[migrate] table_lock_timeout_secs` (5 s) un bloqueo que tiene otra sesión, como una
+transacción abierta que leyó la tabla; `--table-lock-timeout <secs>` lo reemplaza en una ejecución. Entonces la
+ejecución se detiene con `MigrateError::TableLocked`, que nombra la tabla, y la siguiente continúa. PostgreSQL usa
+`lock_timeout`, MySQL `lock_wait_timeout` e `innodb_lock_wait_timeout`. En SQLite los pasos de datos fijan
+`busy_timeout` a partir de él; las unidades de esquema esperan el busy timeout del pool. Dos modelos que declaran un
+mismo nombre de índice, CHECK o EXCLUDE con definiciones distintas son rechazados por `make` y `check`
+(`MigrateError::NameClash`).
 
 ### Despliegues progresivos
 
@@ -290,6 +311,18 @@ rustango::migrate::migrate_embedded_v2(&pool, &[
 ```
 
 Migra una sola base de datos. Los archivos del registro se rechazan: un proyecto con tenancy migra con `manage dbmigrate apply`.
+
+### Errores en el código
+
+Una ejecución desde el código devuelve un `MigrateError`, que es `#[non_exhaustive]`: termina un `match` con `_ =>`.
+Aquí importan tres variantes.
+
+- `MigrateError::V2 { code, at, msg }`: un archivo o el proyecto es rechazado. `code` es un
+  `rustango::migrate::v2::Code` (también `#[non_exhaustive]`); `code.as_str()` y su `Display` dan el id estable
+  `MV2-E…`. `at` es el archivo y el puntero JSON, o `project`.
+- `MigrateError::Stopped(why)`: una parada planificada (una señal de apagado, `--max-duration`, un límite de lote),
+  una unidad fallida o un bloqueo perdido. La siguiente ejecución continúa.
+- `MigrateError::TableLocked`: ver [Tiempo de espera de bloqueo](#tiempo-de-espera-de-bloqueo).
 
 ## Pasar del motor v1
 

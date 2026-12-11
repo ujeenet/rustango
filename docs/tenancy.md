@@ -362,6 +362,23 @@ An engine v2 tenancy server migrates the registry and every tenant at boot
 migrates on boot: run `migrate` as a deploy step. The console can migrate
 one tenant; `migrate-tenants` takes no slug.
 
+### Running the fleet from code
+
+`rustango::tenancy::migrate_tenants(&pools, dir, MigrateOptions::new())` is the one fleet entry point. It migrates the
+registry, then every tenant, with the engine the project in `dir` uses (engine v2's fleet run, or engine v1's
+registry and tenant passes). The `migrate_tenants_*` variants are hidden; use this one.
+
+- It returns a `TenantMigrationReport`: `registry` lists the registry migrations applied, and `tenants` holds one
+  `TenantMigrationOutcome` per tenant (`slug`, `applied`, `error`, `databases`).
+- A tenant that fails is reported in its outcome's `error`, not returned; the others still run.
+- It returns `Err` for the registry chain, for a refusal before any write (engine v2: a blocker, or another unfinished
+  fleet plan), for a registry whose name the `[tenancy.schema_aliases]` pattern matches, and when the orgs cannot be read.
+- `MigrateOptions::new().registry_url(url)` gives the registry's URL. Only schema-mode tenants need it: their migration
+  pools log in as the registry.
+- `MigrateOptions::new().observer(&obs)` takes an `Fn(TenantMigrationEvent)` or a `TenantMigrationObserver`. Engine v1
+  streams every event; engine v2 reports the plan and each tenant's result once the fleet run ends. The observer must
+  not block.
+
 ### Per-tenant sibling databases
 
 A model with `#[rustango(schema = "data_warehouse")]` can live in a database

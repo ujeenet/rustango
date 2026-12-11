@@ -1223,7 +1223,7 @@ fn not_recorded(cause: impl std::fmt::Display) -> Response {
     resp
 }
 
-/// An `ApiError` body; a 5xx cause is logged, not sent (#1684).
+/// An `ApiError` body; a 5xx cause is logged, not sent.
 fn err(status: StatusCode, msg: impl std::fmt::Display) -> Response {
     crate::http::api_errors::ApiError::logged(status, "auth_routes", msg).into_response()
 }

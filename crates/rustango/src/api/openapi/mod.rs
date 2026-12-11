@@ -83,6 +83,7 @@ impl OpenApiSpec {
         }
     }
 
+    /// The API's description, shown under the title (CommonMark).
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.info.description = Some(d.into());
@@ -373,16 +374,19 @@ impl PathItem {
         self
     }
 
+    /// A description for every operation on this path.
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
         self
     }
+    /// The `HEAD` operation for this path.
     #[must_use]
     pub fn head(mut self, op: Operation) -> Self {
         self.head = Some(op);
         self
     }
+    /// The `OPTIONS` operation for this path.
     #[must_use]
     pub fn options(mut self, op: Operation) -> Self {
         self.options = Some(op);
@@ -424,6 +428,7 @@ impl Operation {
         self
     }
 
+    /// A longer explanation of what the operation does (CommonMark).
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
@@ -547,6 +552,7 @@ impl Parameter {
             example: None,
         }
     }
+    /// A cookie parameter; set `required` and `description` as for a query one.
     #[must_use]
     pub fn cookie(name: impl Into<String>, schema: Schema) -> Self {
         Self {
@@ -560,11 +566,13 @@ impl Parameter {
         self.required = r;
         self
     }
+    /// What the parameter is for.
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
         self
     }
+    /// An example value, serialized to JSON; a value that does not serialize is left out.
     #[must_use]
     pub fn example(mut self, v: impl Serialize) -> Self {
         self.example = serde_json::to_value(v).ok();
@@ -633,6 +641,7 @@ impl RequestBody {
         self
     }
 
+    /// What the request body is for.
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
@@ -711,6 +720,7 @@ impl MediaType {
         }
     }
 
+    /// An example body, serialized to JSON; a value that does not serialize is left out.
     #[must_use]
     pub fn example(mut self, v: impl Serialize) -> Self {
         self.example = serde_json::to_value(v).ok();
@@ -728,6 +738,7 @@ impl Header {
         }
     }
 
+    /// What the header means.
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
@@ -1035,6 +1046,7 @@ impl Schema {
         self
     }
 
+    /// What the schema describes.
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
@@ -1047,6 +1059,7 @@ impl Schema {
         self
     }
 
+    /// An example value, serialized to JSON; a value that does not serialize is left out.
     #[must_use]
     pub fn example(mut self, v: impl Serialize) -> Self {
         self.example = serde_json::to_value(v).ok();

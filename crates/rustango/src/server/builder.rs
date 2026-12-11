@@ -327,7 +327,7 @@ impl<DB: TenantDb> Builder<DB> {
 
     /// Resolve the tenant from a request header when no host matched.
     ///
-    /// Off by default, since the client picks the value (#1856). On the
+    /// Off by default, since the client picks the value. On the
     /// prod tier [`Self::into_router`] refuses it without
     /// [`HeaderResolver::allow_only`] or [`HeaderResolver::allow_any_tenant`].
     #[must_use]

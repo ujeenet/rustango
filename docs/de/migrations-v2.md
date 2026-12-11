@@ -21,7 +21,7 @@ Weitere Seiten zu Engine v2:
 | Verb | Was es tut |
 |---|---|
 | `make [name]` | Schreibt die nächste Datei aus deinen Modellen. Contract-Operationen (Drops, Umbenennungen, Verschiebungen, NOT NULL auf einer bestehenden Spalte) landen in einer zweiten Datei mit `phase: contract`. |
-| `apply [<id>]` | Wendet ausstehende Dateien an und setzt einen abgebrochenen Lauf fort. Mit einer ID wendet es nur diese Datei und ihre Vorfahren an (Eltern, `depends_on`). `--plan` gibt das SQL aus und führt nichts aus. |
+| `apply [<id>]` | Wendet ausstehende Dateien an und setzt einen abgebrochenen Lauf fort. Mit einer ID wendet es nur diese Datei und ihre Vorfahren an (Eltern, `depends_on`). `--plan` gibt das SQL aus und führt nichts aus. `<app>:<id>` nennt die App; siehe [Gezieltes Apply](#gezieltes-apply). |
 | `down [N]` / `down --to <id>` | Rollt die letzten N Dateien zurück, oder die Nachfahren von `<id>`. Wird vollständig geplant, bevor etwas läuft; `--plan` gibt diesen Plan aus und führt nichts aus. |
 | `status` | Listet angewendete, ausstehende und teilweise angewendete Dateien. |
 | `check` | Prüft Dateien, Defaults und Datenschritte; online warnt es auch vor langen Verschiebungen und vor einer Contract-Datei, die zusammen mit ihrer Expand-Datei ausgeliefert wird (`MV2-W012`). |
@@ -62,6 +62,7 @@ Eine `<id>` ist `<app>:<id>` (`orders:0002_fields`) oder eine bloße ID. Eine bl
 | `--database <alias>` | `apply`, `down`, `status` | Arbeitet auf der `database`-Kette dieser konfigurierten Datenbank. |
 | `--registry`, `--tenant <slug>`, `--all-tenants` | `down` (Tenancy) | Was zurückgerollt wird; eines ist Pflicht. Tenants werden vor der Registry zurückgerollt. |
 | `--abandon-fleet-run` | `apply`, `down` (Tenancy) | Ersetzt einen unfertigen Fleet-Lauf, statt abzulehnen. |
+| `--table-lock-timeout <secs>` | jedes Verb, das migriert | Wie lange eine Anweisung auf eine Sperre wartet; hat Vorrang vor `[migrate] table_lock_timeout_secs` (5 s). |
 
 Ein Flag, das ein Verb nicht kennt, wird abgelehnt; es läuft nichts.
 
@@ -71,6 +72,26 @@ das Migrate-Lock, solange der Heartbeat des Halters frisch ist (alle 30 s erneue
 Wert ungleich null, wenn er älter ist als `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs`
 gilt nur für Engine v1. Unter SQLite hält eine lange Einheit das eine Schreib-Lock, daher schreibt der Halter seinen
 Heartbeat zusätzlich in eine Datei neben der Datenbank (`<db-Datei>-rgo-beat`, am Ende des Laufs gelöscht); der Wartende liest diese.
+
+### Gezieltes Apply
+
+`apply <app>:<id>` (oder eine nackte ID, die keine andere App hat) wendet nur diese Datei und ihre Vorfahren an; ein
+Tippfehler wird abgelehnt, und nichts läuft. Bei einer Datei mit einem `database`-Alias läuft der Lauf auf der eigenen
+Datenbank dieses Alias, mit oder ohne `--database`; die anderen Ketten führen nichts aus. Zwei Ablehnungen:
+
+- Das Ziel ist schon angewendet, und danach folgen weitere Dateien: `apply` würde sie zurückrollen und verlangt deshalb
+  `--allow-rollback` (oder nutze `down`).
+- `--database <alias>` mit einer Datei einer anderen Datenbank: abgelehnt, nichts läuft.
+
+### Lock-Timeout
+
+Jede Einheit wartet höchstens `[migrate] table_lock_timeout_secs` (5 s) auf eine Sperre, die eine andere Sitzung hält,
+etwa eine offene Transaktion, die die Tabelle gelesen hat; `--table-lock-timeout <secs>` überschreibt das für einen
+Lauf. Dann hält der Lauf mit `MigrateError::TableLocked` an, nennt die Tabelle, und der nächste Lauf setzt fort.
+PostgreSQL nutzt `lock_timeout`, MySQL `lock_wait_timeout` und `innodb_lock_wait_timeout`. Unter SQLite setzen
+Datenschritte daraus `busy_timeout`; Schema-Einheiten warten den Busy-Timeout des Pools. Zwei Modelle, die einen
+Index-, CHECK- oder EXCLUDE-Namen mit verschiedenen Definitionen deklarieren, werden von `make` und `check`
+abgelehnt (`MigrateError::NameClash`).
 
 ### Rolling Deploys
 
@@ -292,6 +313,18 @@ rustango::migrate::migrate_embedded_v2(&pool, &[
 ```
 
 Er migriert eine Datenbank. Registry-Dateien werden abgelehnt: Ein Tenancy-Projekt migriert mit `manage dbmigrate apply`.
+
+### Fehler im Code
+
+Ein Lauf aus dem Code gibt einen `MigrateError` zurück, der `#[non_exhaustive]` ist: beende ein `match` mit `_ =>`. Drei
+Varianten sind hier wichtig.
+
+- `MigrateError::V2 { code, at, msg }`: Eine Datei oder das Projekt wird abgelehnt. `code` ist ein
+  `rustango::migrate::v2::Code` (ebenfalls `#[non_exhaustive]`); `code.as_str()` und sein `Display` liefern die stabile
+  `MV2-E…`-ID. `at` ist die Datei samt JSON-Pointer, oder `project`.
+- `MigrateError::Stopped(why)`: ein geplanter Halt (ein Shutdown-Signal, `--max-duration`, eine Batch-Grenze), eine
+  fehlgeschlagene Einheit oder ein verlorenes Lock. Der nächste Lauf setzt fort.
+- `MigrateError::TableLocked`: siehe [Lock-Timeout](#lock-timeout).
 
 ## Wechsel von Engine v1
 
