@@ -392,16 +392,19 @@ not supported.
   them (see [tenant databases](tenant-databases.md#6-purge-a-tenant)).
 - **Shared siblings** (a name with no capture) are one database for every
   tenant, so every tenant sees the same rows. They hold unmanaged models
-  only (`managed = false`): nothing migrates, creates or drops them, and
-  engine v2 refuses an FK into one.
+  only (`managed = false`): nothing migrates, creates or drops them, the ORM
+  refuses writes to them, and both engines refuse an FK into one.
 - **Claims.** The registry table `rustango_tenant_siblings` records which
   tenant owns each name (its own database too) on each server, one owner
-  per name by unique index. Purge, grants and the rule check act on these
-  claims, never on what the rule renders today. A tenant's claims are made
+  per name by unique index; on MySQL one owner per name across every
+  spelling of the server (`localhost`, `127.0.0.1`). Purge, grants and the
+  rule check act on these claims, never on what the rule renders today. A
+  new tenant whose own name another tenant's rule renders is refused, even
+  before that tenant claimed it. A tenant's claims are made
   by its first migration run, or by the first fleet run for every tenant.
   Sibling names are lowercase letters, digits and `_`.
 - **Grants on Postgres.** A tenant's role gets `USAGE` on each of its
-  per-tenant sibling schemas, rows (`SELECT`, `INSERT`, `UPDATE`, `DELETE`)
+  claimed per-tenant sibling schemas, rows (`SELECT`, `INSERT`, `UPDATE`, `DELETE`)
   on their tables and the sequences, and default privileges for tables made
   later. A shared schema gets `USAGE` and `SELECT` only. Migrations refresh
   these with the role's other grants. MySQL grants are in

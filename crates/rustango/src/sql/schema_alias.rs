@@ -163,6 +163,13 @@ pub enum SchemaAliasError {
     #[error("`{name}` is neither a schema alias nor one of tenant `{tenant}`'s own databases")]
     #[non_exhaustive]
     NotOwn { name: String, tenant: String },
+    /// A write to a model on a shared name: every tenant reads those rows.
+    #[error(
+        "schema `{logical}` is the shared `{physical}`, which every tenant reads: writes to it \
+         are refused"
+    )]
+    #[non_exhaustive]
+    SharedReadOnly { logical: String, physical: String },
 }
 
 fn schema_label(schema: Option<&str>) -> String {
@@ -529,6 +536,17 @@ impl SchemaAliasRule {
                     reason: "it is empty",
                 });
             }
+            // `{a}{b}` renders `xy_z` for both `x`,`y_z` and `xy`,`_z`.
+            if parts
+                .windows(2)
+                .any(|w| matches!(w, [Part::Capture(_), Part::Capture(_)]))
+            {
+                return Err(SchemaAliasError::BadTemplate {
+                    logical,
+                    template,
+                    reason: "two captures next to each other: put text between them",
+                });
+            }
             for p in &parts {
                 match p {
                     Part::Capture(c) if !captures.contains(&c.as_str()) => {
@@ -626,9 +644,17 @@ impl SchemaAliasRule {
                 }
             }
             let checked = check_identifier(&physical, "physical name").and_then(|()| {
-                // A sibling, unless it is the tenant's own name: never reserved.
+                // A sibling, unless it is the tenant's own name: never reserved,
+                // and never a name another tenant's own database could have.
                 if physical == tenant {
                     Ok(())
+                } else if self.pattern.is_match(&physical) {
+                    Err(SchemaAliasError::Collision {
+                        name: physical.clone(),
+                        with: "the [tenancy.schema_aliases] pattern: another tenant's own \
+                               database could have that name"
+                            .to_owned(),
+                    })
                 } else {
                     super::server::refuse_reserved(&physical)
                 }
@@ -642,6 +668,35 @@ impl SchemaAliasRule {
             tenant: tenant.to_owned(),
             names,
         }))))
+    }
+
+    /// The per-tenant names the templates give `tenant`, other than its own,
+    /// before any check: what another tenant's own name must not be.
+    pub(crate) fn rendered_siblings(&self, tenant: &str) -> Vec<String> {
+        let Some(caps) = self.pattern.captures(tenant) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = self
+            .map
+            .values()
+            .filter_map(|e| match e {
+                Entry::PerTenant(parts) => Some(parts),
+                Entry::Shared(_) => None,
+            })
+            .map(|parts| {
+                parts
+                    .iter()
+                    .map(|p| match p {
+                        Part::Text(t) => t.as_str(),
+                        Part::Capture(c) => caps.name(c).map_or("", |m| m.as_str()),
+                    })
+                    .collect::<String>()
+            })
+            .filter(|p| p != tenant)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The names with no tenant (the registry, the apex, a CLI verb):
@@ -836,6 +891,25 @@ fn one_schema_per_table<'a>(
             other_schema: w[1].table_schema.map(str::to_owned),
         }),
     }
+}
+
+/// Refuse a write to a model on `logical` when the installed rule makes it
+/// a shared name: read-only to every tenant whatever the login may do.
+///
+/// # Errors
+/// [`SchemaAliasError::SharedReadOnly`].
+pub(crate) fn refuse_shared_write(logical: &str) -> Result<(), SchemaAliasError> {
+    #[cfg(feature = "tenancy")]
+    if let Some(rule) = schema_alias_rule() {
+        if let Some(Entry::Shared(name)) = rule.map.get(logical) {
+            return Err(SchemaAliasError::SharedReadOnly {
+                logical: logical.to_owned(),
+                physical: name.as_str().to_owned(),
+            });
+        }
+    }
+    let _ = logical;
+    Ok(())
 }
 
 /// The installed rule, if any.
@@ -1878,6 +1952,53 @@ mod tests {
             .contains("not a valid identifier"));
     }
 
+    /// A sibling the pattern matches could be another tenant's own name: the
+    /// tenant `acme_dw` would get `acme`'s sibling as its own database.
+    #[test]
+    fn a_sibling_the_pattern_matches_is_refused() {
+        let r = SchemaAliasRule::new(
+            r"tenant_(?P<s>[a-z0-9_]+)",
+            NoTenant::Error,
+            [("dw", "tenant_{s}_dw"), ("own", "tenant_{s}")],
+        )
+        .unwrap();
+        let n = r.resolve("tenant_acme");
+        assert!(
+            matches!(n.physical("dw"), Err(SchemaAliasError::Collision { name, .. })
+                if name == "tenant_acme_dw"),
+            "{n:?}"
+        );
+        assert!(n.siblings().is_empty());
+        // Before any check: what a new tenant's own name must not be.
+        assert_eq!(r.rendered_siblings("tenant_acme"), ["tenant_acme_dw"]);
+        assert!(r.rendered_siblings("other").is_empty());
+        // The tenant's own name is no sibling.
+        let own =
+            SchemaAliasRule::new(r"t_(?P<s>[a-z]+)", NoTenant::Error, [("own", "t_{s}")]).unwrap();
+        assert_eq!(own.resolve("t_a").physical("own").unwrap(), "t_a");
+    }
+
+    /// `{a}{b}` renders `xy_z` for `x`,`y_z` and for `xy`,`_z`.
+    #[test]
+    fn adjacent_captures_are_refused() {
+        let e = SchemaAliasRule::new(
+            r"t_(?P<a>[a-z_]+)-(?P<b>[a-z_]+)",
+            NoTenant::Error,
+            [("dw", "w_{a}{b}")],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&e, SchemaAliasError::BadTemplate { logical, .. } if logical == "dw"),
+            "{e:?}"
+        );
+        SchemaAliasRule::new(
+            r"t_(?P<a>[a-z]+)-(?P<b>[a-z]+)",
+            NoTenant::Error,
+            [("dw", "w_{a}_{b}")],
+        )
+        .unwrap();
+    }
+
     #[test]
     fn a_fixed_template_maps_to_itself() {
         let r = SchemaAliasRule::new(r"^(?P<p>.*)_web$", NoTenant::Error, [("shared", "shared")])
@@ -2038,10 +2159,13 @@ mod tests {
         let r = SchemaAliasRule::new(
             r"(?P<region>[a-z]*)_(?P<id>[0-9]+)_web",
             NoTenant::Error,
-            [("warehouse", "w{region}{id}")],
+            [("warehouse", "w{region}_{id}")],
         )
         .unwrap();
-        assert_eq!(r.resolve("eu_1_web").physical("warehouse").unwrap(), "weu1");
+        assert_eq!(
+            r.resolve("eu_1_web").physical("warehouse").unwrap(),
+            "weu_1"
+        );
         let empty = r.resolve("_1_web");
         assert!(
             matches!(empty.physical("warehouse"),

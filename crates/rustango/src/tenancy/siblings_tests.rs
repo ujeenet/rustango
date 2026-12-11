@@ -89,12 +89,7 @@ async fn a_second_org_cannot_claim_a_name(b: Backend) {
         .await
         .unwrap_err();
     assert!(e.is_unique_violation(), "{e}");
-    // Another server may hold the same name.
-    sibling("b", "db2:3306", Some("dw"), "acme_dw")
-        .insert(&pool)
-        .await
-        .unwrap();
-    // `claim` names the holder and writes none of its rows.
+    // `claim` names no holder and writes none of its rows.
     let e = claim(
         &pool,
         vec![
@@ -106,7 +101,7 @@ async fn a_second_org_cannot_claim_a_name(b: Backend) {
     .unwrap_err();
     assert!(
         matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, with })
-            if name == "acme_dw" && with == "tenant `a`"),
+            if name == "acme_dw" && with == "another tenant"),
         "{e:?}"
     );
     assert!(claims(&pool).await.iter().all(|c| c.0 != "c"));
@@ -120,6 +115,18 @@ async fn a_second_org_cannot_claim_a_name(b: Backend) {
     )
     .await
     .unwrap();
+    // Another Postgres place may hold the same name; on MySQL any place is
+    // the same server spelled another way.
+    let other_place = claim(&pool, vec![sibling("b", "db2:3306", Some("dw"), "acme_dw")]).await;
+    if b == Backend::MySql {
+        assert!(
+            matches!(&other_place, Err(TenancyError::SchemaAlias(SchemaAliasError::Collision { name, with }))
+                if name == "acme_dw" && with == "another tenant"),
+            "{other_place:?}"
+        );
+    } else {
+        other_place.unwrap();
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -215,7 +222,7 @@ async fn the_backfill_claims_every_tenants_names_once() {
     let e = backfill(&pools, &taken).await.unwrap_err();
     assert!(
         matches!(&e, TenancyError::SchemaAlias(SchemaAliasError::Collision { name, with })
-            if name == "app_aaaaaaaaaaaa_web" && with == "tenant `a`"),
+            if name == "app_aaaaaaaaaaaa_web" && with == "another tenant"),
         "{e:?}"
     );
     assert_eq!(claims(&pool).await.len(), 4);

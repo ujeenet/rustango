@@ -400,6 +400,9 @@ fn plan_scoped(
     //   2. Add every `rustango_*` table the registry knows. The
     //      framework owns that prefix, so an app migration must
     //      never create one of those tables.
+    if model_scope == crate::core::ModelScope::Tenant {
+        refuse_shared(current)?;
+    }
     let prev_snapshot = legacy_baseline(&prior_scoped, current, model_scope);
     let mut current = current.clone();
     current.keep_unmanaged(&prev_snapshot);
@@ -898,6 +901,7 @@ fn plan_from(
 ) -> Result<Option<Migration>, MigrateError> {
     let chain: Vec<&Migration> = prior.iter().collect();
     refuse_branched(&chain)?;
+    refuse_shared(current)?;
     let mut prev_snapshot = prior
         .last()
         .map_or_else(empty_snapshot, |m| effective_snapshot(&chain, m));
@@ -954,6 +958,19 @@ fn plan_from(
         snapshot: current.clone(),
         forward: changes.into_iter().map(Operation::Schema).collect(),
     }))
+}
+
+/// Under a schema-alias rule, refuse what engine v2's make refuses on a
+/// shared name.
+fn refuse_shared(current: &SchemaSnapshot) -> Result<(), MigrateError> {
+    #[cfg(feature = "tenancy")]
+    if let Some(rule) = crate::sql::schema_alias::schema_alias_rule() {
+        if let Some(msg) = super::places::shared_refusal(&rule, current) {
+            return Err(MigrateError::Validation(msg));
+        }
+    }
+    let _ = current;
+    Ok(())
 }
 
 /// Whether today's models hold a change no file in `prior` has yet; one

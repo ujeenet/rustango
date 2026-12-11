@@ -338,6 +338,27 @@ where
     Ok(all)
 }
 
+/// Before any tenant's names are claimed or made, refuse a managed model on
+/// a shared name, or an FK into one, at the head of each tenant chain.
+fn refuse_shared_names(project: &ScopedProject) -> Result<(), TenancyError> {
+    let Some(rule) = crate::sql::schema_alias::schema_alias_rule() else {
+        return Ok(());
+    };
+    for dir in project.dirs() {
+        let chain = crate::migrate::file::list_dir(dir)?;
+        let head = chain
+            .iter()
+            .rev()
+            .find(|m| m.scope == MigrationScope::Tenant);
+        if let Some(msg) =
+            head.and_then(|m| crate::migrate::places::shared_refusal(&rule, &m.snapshot))
+        {
+            return Err(MigrateError::Validation(msg).into());
+        }
+    }
+    Ok(())
+}
+
 /// A project's migration dirs cut down to one scope, in apply order, and
 /// the root its one system chain lives under.
 pub(crate) struct ScopedProject {
@@ -637,6 +658,7 @@ async fn migrate_tenants_opts(
     observer: Option<&dyn TenantMigrationObserver>,
 ) -> Result<TenantMigrationReport, TenancyError> {
     let project = ScopedProject::of(dir, MigrationScope::Tenant).await?;
+    refuse_shared_names(&project)?;
     let chain = project.system_chain(crate::core::ModelScope::Tenant)?;
     let migrations_in_scope = rustango::migrate::file::list_each(project.dirs())
         .map(|m| m.len())
@@ -817,6 +839,7 @@ pub async fn migrate_one_tenant<DB: TenantDb>(
         return Ok(out.applied.into_iter().map(named_only).collect());
     }
     let project = ScopedProject::of(dir, MigrationScope::Tenant).await?;
+    refuse_shared_names(&project)?;
     let chain = project.system_chain(crate::core::ModelScope::Tenant)?;
     let taken = super::siblings::Taken::build(pools.registry()).await?;
 
@@ -879,6 +902,7 @@ async fn migrate_tenants_db_opts<DB: TenantDb>(
     observer: Option<&dyn TenantMigrationObserver>,
 ) -> Result<TenantMigrationReport, TenancyError> {
     let project = ScopedProject::of(dir, MigrationScope::Tenant).await?;
+    refuse_shared_names(&project)?;
     let chain = project.system_chain(crate::core::ModelScope::Tenant)?;
 
     let registry_pool = pools.registry_pool();

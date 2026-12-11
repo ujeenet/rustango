@@ -168,6 +168,9 @@ pub(crate) async fn ensure(
 ) -> Result<(), TenancyError> {
     let pg = crate::sql::Postgres;
     let (r, s) = (q(&role.name), q(schema));
+    let claimed =
+        super::siblings::claimed_by_schema(&crate::sql::Pool::from(registry.clone()), schema)
+            .await?;
     // Role DDL runs on a registry connection of its own.
     let mut tx = registry.begin().await?;
     // One process at a time per role, so two first logins don't race.
@@ -210,12 +213,20 @@ pub(crate) async fn ensure(
         format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT EXECUTE ON FUNCTIONS TO {r}"),
         format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT USAGE ON TYPES TO {r}"),
     ];
-    // Each sibling schema `[tenancy.schema_aliases]` gave the tenant; one
-    // not made yet gets its grants from the run that makes it.
+    // Each sibling schema `[tenancy.schema_aliases]` gave the tenant and the
+    // registry holds claimed for it; one not made or claimed yet gets its
+    // grants from the run that claims and makes it.
     let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
         .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
         .unwrap_or_default();
     for sib in crate::sql::schema_alias::names_cached(schema).siblings() {
+        let rights = if shared.iter().any(|s| s == sib) {
+            SiblingRights::Read
+        } else if claimed.iter().any(|c| c == sib) {
+            SiblingRights::Rows
+        } else {
+            continue;
+        };
         let made: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
         )
@@ -225,11 +236,6 @@ pub(crate) async fn ensure(
         if !made {
             continue;
         }
-        let rights = if shared.iter().any(|s| s == sib) {
-            SiblingRights::Read
-        } else {
-            SiblingRights::Rows
-        };
         stmts.extend(sibling_grants(sib, &role.name, rights));
     }
     for ext in extension_schemas {

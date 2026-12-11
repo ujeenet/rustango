@@ -53,15 +53,31 @@ fn shared() -> String {
 /// Per tenant `warehouse` = `<own>_dw`; `lookup` is the shared name.
 async fn install() -> Installed {
     let guard = RULE_LOCK.lock().await;
+    put_rule(r"^(?P<t>pur[0-9]+[a-z])$", &shared());
+    Installed(guard)
+}
+
+/// Replace the installed rule; the caller holds `RULE_LOCK`.
+fn put_rule(pattern: &str, shared: &str) {
     let rule = SchemaAliasRule::new(
-        r"^(?P<t>pur[0-9]+[a-z])$",
+        pattern,
         NoTenant::Error,
-        [("warehouse", "{t}_dw".to_owned()), ("lookup", shared())],
+        [
+            ("warehouse", "{t}_dw".to_owned()),
+            ("lookup", shared.to_owned()),
+        ],
     )
     .expect("rule");
     rustango::testkit::reset_schema_aliases();
     rustango::tenancy::install_schema_aliases(rule).expect("install");
-    Installed(guard)
+}
+
+/// A rule whose `{t}_dw` is a name its own pattern matches.
+fn put_wide_rule() {
+    put_rule(
+        r"^(?P<t>pur[0-9]+[a-z_]*)$",
+        &format!("pur_{}ref", std::process::id()),
+    );
 }
 
 async fn manage<DB: TenantDb>(
@@ -150,6 +166,7 @@ fn collision(err: &str, name: &str, with: &str) {
         err.contains(&format!("`{name}`")) && err.contains(with),
         "expected `{name}` refused for {with}: {err}"
     );
+    assert!(!err.contains("`other`"), "names the other tenant: {err}");
 }
 
 // ------------------------------------------------------------------ Postgres
@@ -182,6 +199,7 @@ async fn pg_schema_exists(reg: &Pool, name: &str) -> bool {
 #[cfg(feature = "postgres")]
 async fn pg_registry(
     admin: &str,
+    roles: bool,
 ) -> (
     scratch_db::ScratchDb,
     Pool,
@@ -192,12 +210,39 @@ async fn pg_registry(
     let raw = rustango::sql::sqlx::PgPool::connect(db.url())
         .await
         .unwrap();
-    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false);
-    let pools = TenantPools::new(raw.clone()).config(cfg);
+    let cfg = rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(roles);
+    let pools = TenantPools::new(raw.clone())
+        .config(cfg)
+        .tenant_role_secret(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![5; 32],
+        ));
     manage(&pools, db.url(), &["migrate-registry"])
         .await
         .expect("migrate-registry");
     (db, Pool::from(raw), pools)
+}
+
+/// Whether `role` may use schema `name`.
+#[cfg(feature = "postgres")]
+async fn pg_usage(reg: &Pool, role: &str, name: &str) -> bool {
+    let n: Vec<(bool,)> = raw_query_pool(
+        "SELECT has_schema_privilege($1, $2, 'USAGE')",
+        vec![role.to_owned().into(), name.to_owned().into()],
+        reg,
+    )
+    .await
+    .unwrap();
+    n[0].0
+}
+
+/// `o`'s query pool, which sets its login up, and that login.
+#[cfg(feature = "postgres")]
+async fn pg_login<DB: TenantDb>(pools: &TenantPools<DB>, o: &Org) -> String {
+    let pool = pools.scoped_pool(o).await.unwrap();
+    let user: Vec<(String,)> = raw_query_pool("SELECT current_user::text", vec![], &pool)
+        .await
+        .unwrap();
+    user[0].0.clone()
 }
 
 /// A schema tenant `t` with its schema and its `warehouse` sibling made.
@@ -231,7 +276,7 @@ async fn pg_a_create_whose_names_are_taken_makes_nothing() {
         return;
     };
     let _rule = install().await;
-    let (db, reg, pools) = pg_registry(&admin).await;
+    let (db, reg, pools) = pg_registry(&admin, false).await;
 
     // An off-pattern schema tenant whose schema is `a`'s sibling.
     exec(&reg, &format!("CREATE SCHEMA \"{}\"", dw('a'))).await;
@@ -258,7 +303,7 @@ async fn pg_a_create_whose_names_are_taken_makes_nothing() {
     let err = manage(&pools, db.url(), &["create-tenant", &b, "--mode", "schema"])
         .await
         .unwrap_err();
-    collision(&err, &dw('b'), "tenant `other`");
+    collision(&err, &dw('b'), "another tenant");
     assert!(org(&reg, &b).await.is_none());
     assert!(!pg_schema_exists(&reg, &b).await);
     assert_eq!(claims(&reg).await, [("other".to_owned(), dw('b'))]);
@@ -269,6 +314,90 @@ async fn pg_a_create_whose_names_are_taken_makes_nothing() {
         .await
         .expect("create c");
     assert!(org(&reg, &c).await.is_some());
+}
+
+/// A tenant whose names are not claimed yet still owns what the rule
+/// renders for it: no new tenant's schema may be its sibling, and no login
+/// is granted a sibling the registry has not claimed for its tenant.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pg_an_unclaimed_sibling_is_no_new_tenants_schema() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) =
+        Backend::Postgres.admin_url("pg_an_unclaimed_sibling_is_no_new_tenants_schema")
+    else {
+        return;
+    };
+    let _rule = install().await;
+    put_wide_rule();
+    let (db, reg, pools) = pg_registry(&admin, true).await;
+    let mut a = Org::new(own('a'));
+    a.storage_mode = "schema".parse().unwrap();
+    a.backend_kind = "postgres".parse().unwrap();
+    a.schema_name = Some(own('a'));
+    a.host_pattern = Some(format!("{}.localhost", own('a')));
+    exec(&reg, &format!("CREATE SCHEMA \"{}\"", own('a'))).await;
+    a.insert(&reg).await.unwrap();
+
+    // `a`'s sibling as a new tenant's schema.
+    let slug = format!("{}-dw", own('a'));
+    let err = manage(
+        &pools,
+        db.url(),
+        &[
+            "create-tenant",
+            &slug,
+            "--mode",
+            "schema",
+            "--schema-name",
+            &dw('a'),
+        ],
+    )
+    .await
+    .unwrap_err();
+    collision(&err, &dw('a'), "another tenant");
+    assert!(!err.contains(&format!("`{}`", own('a'))), "{err}");
+    assert!(org(&reg, &slug).await.is_none());
+    assert!(!pg_schema_exists(&reg, &dw('a')).await);
+
+    // Made anyway (by hand, or before the rule): `a`'s login never gets it.
+    exec(&reg, &format!("CREATE SCHEMA \"{}\"", dw('a'))).await;
+    let login = pg_login(&pools, &a).await;
+    assert!(pg_usage(&reg, &login, &own('a')).await);
+    assert!(
+        !pg_usage(&reg, &login, &dw('a')).await,
+        "granted b's schema"
+    );
+
+    // A well-formed sibling no run claimed yet is not granted either.
+    put_rule(r"^(?P<t>pur[0-9]+[a-z])$", &shared());
+    let c = pg_tenant(&reg, 'c').await;
+    let login = pg_login(&pools, &c).await;
+    assert!(!pg_usage(&reg, &login, &dw('c')).await, "granted unclaimed");
+    // Claimed (as its run would), it is granted when the login is set up again.
+    let place = pg_place(db.url());
+    plant_claim(&reg, &c.slug, &place, "warehouse", &dw('c')).await;
+    exec(
+        &reg,
+        &format!(
+            "INSERT INTO rustango_tenant_siblings (org_slug, place, physical, created_at) \
+             VALUES ('{}', '{place}', '{}', CURRENT_TIMESTAMP)",
+            c.slug,
+            own('c')
+        ),
+    )
+    .await;
+    exec(
+        &reg,
+        &format!("REVOKE ALL ON SCHEMA \"{}\" FROM \"{login}\"", own('c')),
+    )
+    .await;
+    pools.invalidate(&c.slug).await;
+    let login = pg_login(&pools, &c).await;
+    assert!(
+        pg_usage(&reg, &login, &dw('c')).await,
+        "the claimed sibling"
+    );
 }
 
 /// Purge drops the siblings the tenant claimed and its claims, and leaves
@@ -284,7 +413,7 @@ async fn pg_purge_drops_only_the_tenants_claimed_siblings() {
         return;
     };
     let _rule = install().await;
-    let (db, reg, pools) = pg_registry(&admin).await;
+    let (db, reg, pools) = pg_registry(&admin, false).await;
     let place = pg_place(db.url());
     exec(&reg, &format!("CREATE SCHEMA \"{}\"", shared())).await;
     pg_tenant(&reg, 'a').await;
@@ -304,7 +433,7 @@ async fn pg_purge_drops_only_the_tenants_claimed_siblings() {
     assert_eq!(claims(&reg).await, want, "a's claims are gone, b's stay");
 
     let err = purge(&pools, db.url(), &own('c')).await.unwrap_err();
-    collision(&err, &dw('c'), "tenant `other`");
+    collision(&err, &dw('c'), "another tenant");
     assert!(pg_schema_exists(&reg, &dw('c')).await);
     assert!(pg_schema_exists(&reg, &own('c')).await);
     assert!(org(&reg, &own('c')).await.is_some_and(|o| o.active));
@@ -322,7 +451,7 @@ async fn pg_an_outside_dependent_refuses_the_purge() {
         return;
     };
     let _rule = install().await;
-    let (db, reg, pools) = pg_registry(&admin).await;
+    let (db, reg, pools) = pg_registry(&admin, false).await;
     pg_tenant(&reg, 'd').await;
     exec(
         &reg,
@@ -355,7 +484,7 @@ async fn pg_a_shared_name_survives_the_purge() {
         return;
     };
     let _rule = install().await;
-    let (db, reg, pools) = pg_registry(&admin).await;
+    let (db, reg, pools) = pg_registry(&admin, false).await;
     exec(&reg, &format!("CREATE SCHEMA \"{}\"", shared())).await;
     exec(
         &reg,
@@ -482,19 +611,42 @@ async fn mysql_a_create_whose_names_are_taken_makes_nothing() {
     let err = my_tenant(&pools, db.url(), &admin, &root, 'a')
         .await
         .unwrap_err();
-    collision(&err, &dw('a'), "tenant `other`");
+    collision(&err, &dw('a'), "another tenant");
     assert!(org(&reg, &own('a')).await.is_none());
     assert!(
         !my_database_exists(&root, &dw('a')).await,
         "a sibling was made"
     );
 
+    // The same server spelled another way is the same server.
+    plant_claim(
+        &reg,
+        "other",
+        &format!("alias-{place}"),
+        "archive",
+        &dw('b'),
+    )
+    .await;
+    let err = my_tenant(&pools, db.url(), &admin, &root, 'b')
+        .await
+        .unwrap_err();
+    collision(&err, &dw('b'), "another tenant");
+    assert!(org(&reg, &own('b')).await.is_none());
+    exec(
+        &reg,
+        &format!(
+            "DELETE FROM rustango_tenant_siblings WHERE physical = '{}'",
+            dw('b')
+        ),
+    )
+    .await;
+
     // `b`'s database is a name another tenant claimed as its sibling.
     plant_claim(&reg, "other", &place, "archive", &own('b')).await;
     let err = my_tenant(&pools, db.url(), &admin, &root, 'b')
         .await
         .unwrap_err();
-    collision(&err, &own('b'), "tenant `other`");
+    collision(&err, &own('b'), "another tenant");
     assert!(org(&reg, &own('b')).await.is_none());
     assert_eq!(
         claims(&reg).await.len(),
@@ -502,6 +654,57 @@ async fn mysql_a_create_whose_names_are_taken_makes_nothing() {
         "a refused create claims nothing"
     );
 
+    my_reset(&root, &all).await;
+}
+
+/// A database tenant whose names are not claimed yet still owns its
+/// sibling: no new tenant's database may be it.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_an_unclaimed_sibling_is_no_new_tenants_database() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) =
+        Backend::MySql.admin_url("mysql_an_unclaimed_sibling_is_no_new_tenants_database")
+    else {
+        return;
+    };
+    let _rule = install().await;
+    put_wide_rule();
+    let (db, reg, root, pools) = my_registry(&admin).await;
+    let dw_dw = format!("{}_dw", dw('a'));
+    let all = [own('a'), dw('a'), dw_dw.clone()];
+    my_reset(&root, &all).await;
+    exec(&root, &format!("CREATE DATABASE `{}`", own('a'))).await;
+    let mut a = Org::new(own('a'));
+    a.storage_mode = "database".parse().unwrap();
+    a.backend_kind = "mysql".parse().unwrap();
+    a.database_url = Some(on_db(&admin, &own('a')));
+    a.insert(&reg).await.unwrap();
+
+    exec(&root, &format!("CREATE DATABASE `{}`", dw('a'))).await;
+    let slug = format!("{}-dw", own('a'));
+    let err = manage(
+        &pools,
+        db.url(),
+        &[
+            "create-tenant",
+            &slug,
+            "--mode",
+            "database",
+            "--database-url",
+            &on_db(&admin, &dw('a')),
+        ],
+    )
+    .await
+    .unwrap_err();
+    collision(&err, &dw('a'), "another tenant");
+    assert!(!err.contains(&format!("`{}`", own('a'))), "{err}");
+    assert!(org(&reg, &slug).await.is_none());
+    assert!(
+        claims(&reg).await.is_empty(),
+        "a refused create claims nothing"
+    );
+    assert!(!my_database_exists(&root, &dw_dw).await);
     my_reset(&root, &all).await;
 }
 
@@ -570,7 +773,7 @@ async fn mysql_purge_drops_only_the_tenants_claimed_siblings() {
     assert_eq!(claims(&reg).await, want, "a's claims are gone, b's stay");
 
     let err = purge(&pools, db.url(), &own('c')).await.unwrap_err();
-    collision(&err, &dw('c'), "tenant `other`");
+    collision(&err, &dw('c'), "another tenant");
     assert!(my_database_exists(&root, &dw('c')).await);
     assert!(my_database_exists(&root, &own('c')).await);
     assert!(org(&reg, &own('c')).await.is_some_and(|o| o.active));

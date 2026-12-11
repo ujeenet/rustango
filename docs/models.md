@@ -581,7 +581,9 @@ resolved once per database name and cached.
   name all tenants share. A tenant whose name leaves a capture empty is
   refused.
 - No shared name, and with `no_tenant = "logical"` no map key, may match
-  the pattern: a tenant's own database could have that name.
+  the pattern: a tenant's own database could have that name. A per-tenant
+  name the pattern matches, other than the tenant's own, is refused for
+  that tenant, and a template may not put two captures side by side.
 - One table name takes one schema: two models on one table with
   different `schema` values are refused at startup and by the
   migration commands.
@@ -599,7 +601,10 @@ resolved once per database name and cached.
   [names in your own code](#names-in-your-own-code).
 - **Shared names** (a map entry with no capture) are one database for every
   tenant: only `managed = false` models may sit there, tenants read the same
-  rows, and they get `SELECT` only.
+  rows, and they get `SELECT` only. The ORM refuses every insert, update and
+  delete on such a model (`SchemaAliasError::SharedReadOnly`), whatever the
+  login may do; both migration engines refuse a managed model there or an
+  FK into one.
 - **Managed tables** need the rule: migrations create, alter and drop
   them in the physical database (see [migrations](migrations.md#tables-in-another-database)).
   Without a rule, a managed model with `schema` is refused when migrations

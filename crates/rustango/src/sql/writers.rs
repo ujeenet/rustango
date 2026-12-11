@@ -326,9 +326,15 @@ impl<'d> Sql<'d> {
         self.write_table_in(schema, model.table, alias);
     }
 
-    /// `model`'s table as an INSERT, UPDATE or DELETE target.
+    /// `model`'s table as an INSERT, UPDATE or DELETE target: every write
+    /// goes through here, so a shared name's rows stay read-only.
     pub(super) fn write_model_target(&mut self, model: &'static ModelSchema) {
         let schema = self.schema_of(model);
+        if let TableSchema::Logical(logical) = schema {
+            if let Err(e) = super::schema_alias::refuse_shared_write(logical) {
+                self.alias_error.get_or_insert(e);
+            }
+        }
         self.write_in(schema, model.table);
     }
 

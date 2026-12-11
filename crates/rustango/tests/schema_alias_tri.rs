@@ -42,6 +42,78 @@ pub struct Fact {
     pub created: Auto<chrono::DateTime<chrono::Utc>>,
 }
 
+/// In the shared `sat_lookup`: every tenant reads it, none writes it.
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "sat_lookup_rows", schema = "lookup", managed = false)]
+pub struct LookupRow {
+    #[rustango(primary_key)]
+    pub id: i64,
+    #[rustango(max_length = 50)]
+    pub label: String,
+}
+
+/// `sat_lookup.sat_lookup_rows` with one row, made by the admin.
+async fn make_shared(admin: &Pool, at: &str) {
+    for sql in [
+        format!("CREATE TABLE {at} (id BIGINT PRIMARY KEY, label VARCHAR(50) NOT NULL)"),
+        format!("INSERT INTO {at} (id, label) VALUES (1, 'shared')"),
+    ] {
+        raw_execute_pool(&sql, vec![], admin).await.unwrap();
+    }
+}
+
+/// Every ORM write to the shared name is refused before it reaches the
+/// server, whatever the login may do; reads still work.
+async fn shared_writes_are_refused(pool: &Pool) {
+    let refused = |what: &str, e: Option<rustango::sql::ExecError>| {
+        let e = e.unwrap_or_else(|| panic!("{what} wrote the shared name"));
+        assert!(
+            matches!(
+                e,
+                rustango::sql::ExecError::Sql(rustango::sql::SqlError::SchemaAlias(
+                    SchemaAliasError::SharedReadOnly { .. }
+                ))
+            ),
+            "{what}: {e:?}"
+        );
+    };
+    let row = |id| LookupRow {
+        id,
+        label: "x".to_owned(),
+    };
+    refused("insert", row(2).insert(pool).await.err());
+    refused(
+        "bulk insert",
+        LookupRow::bulk_insert(&mut [row(3), row(4)], pool)
+            .await
+            .err(),
+    );
+    refused(
+        "update where",
+        LookupRow::update_where("id", 1_i64, "label", "y", pool)
+            .await
+            .err(),
+    );
+    refused(
+        "update",
+        LookupRow::objects()
+            .update()
+            .set("label", "y")
+            .execute(pool)
+            .await
+            .err(),
+    );
+    refused(
+        "delete where",
+        LookupRow::delete_where("id", 1_i64, pool).await.err(),
+    );
+    let rows = LookupRow::objects().fetch(pool).await.expect("read shared");
+    assert_eq!(
+        rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+        ["shared"]
+    );
+}
+
 /// The rule is process-wide: one test at a time installs it.
 static RULE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -242,6 +314,35 @@ fn v1_squash() -> tempfile::TempDir {
     dir
 }
 
+/// A v1 project whose one migration makes `sat_lookup_rows` on the shared
+/// name, plus `sat_refs` in the tenant's own schema with an FK into it.
+fn v1_shared_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let field = |name: &str, ty: &str, pk: bool| {
+        serde_json::json!({ "name": name, "column": name, "ty": ty,
+            "nullable": false, "primary_key": pk })
+    };
+    let mut fk = field("lookup_id", "i64", false);
+    fk["fk"] = serde_json::json!({ "kind": "fk", "to": "sat_lookup_rows", "on": "id" });
+    let mig = serde_json::json!({
+        "name": "0001_shared",
+        "created_at": "2026-12-11T00:00:00+00:00",
+        "atomic": true,
+        "snapshot": { "tables": [
+            { "name": "sat_lookup_rows", "model": "LookupRow", "schema": "lookup",
+              "fields": [field("id", "i64", true), field("label", "i64", false)] },
+            { "name": "sat_refs", "model": "Ref",
+              "fields": [field("id", "i64", true), fk] }
+        ] },
+        "forward": [
+            { "schema": { "CreateTable": "sat_lookup_rows" } },
+            { "schema": { "CreateTable": "sat_refs" } }
+        ]
+    });
+    std::fs::write(dir.path().join("0001_shared.json"), mig.to_string()).unwrap();
+    dir
+}
+
 /// The names the registry holds claimed for `slug`.
 async fn claims(registry: &Pool, slug: &str) -> Vec<String> {
     let rows: Vec<(String,)> = raw_query_pool(
@@ -363,6 +464,12 @@ async fn pg_schema_tenants_name_their_own_siblings() {
         orgs.push(o);
     }
     let (a_dw, b_dw) = (names('a').1, names('b').1);
+    raw_execute_pool("CREATE SCHEMA sat_lookup", vec![], &reg)
+        .await
+        .unwrap();
+    make_shared(&reg, "sat_lookup.sat_lookup_rows").await;
+    // No tenant logins: only the ORM keeps the shared name read-only.
+    shared_writes_are_refused(&pools.scoped_pool(&orgs[0]).await.unwrap()).await;
 
     // The cached query pool: names and rows in each tenant's own sibling.
     for (o, dw, label) in [(&orgs[0], &a_dw, "a1"), (&orgs[1], &b_dw, "b1")] {
@@ -516,6 +623,77 @@ async fn a_v1_pg_schema_run_claims_and_fills_its_sibling() {
     raw.close().await;
 }
 
+/// Engine v1 refuses a managed model on the shared name, and an FK into
+/// it, for the whole fleet before anything is claimed or made.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_v1_run_refuses_a_managed_model_on_a_shared_name() {
+    use rustango::testkit::matrix::Backend;
+    let test = "a_v1_run_refuses_a_managed_model_on_a_shared_name";
+    let Some(admin) = Backend::Postgres.admin_url(test) else {
+        return;
+    };
+    let _rule = install(NoTenant::Error).await;
+    rustango::testkit::reset_org_cache();
+    let db = scratch_db::ScratchDb::create(&admin, "rustango_sat").await;
+    let raw = rustango::sql::sqlx::PgPool::connect(db.url())
+        .await
+        .unwrap();
+    let reg = Pool::from(raw.clone());
+    let cfg = TenantPoolsConfig::default().with_schema_tenant_roles(false);
+    let pools = TenantPools::new(raw.clone()).config(cfg);
+    migrate_registry(&pools, db.url()).await;
+    for t in ['a', 'b'] {
+        let (own, _) = names(t);
+        raw_execute_pool(&format!("CREATE SCHEMA \"{own}\""), vec![], &reg)
+            .await
+            .unwrap();
+        let mut o = org(&format!("t{t}"), "schema", "postgres", None, Some(own));
+        o.insert(&reg).await.unwrap();
+    }
+    let project = v1_shared_project();
+    let err = rustango::tenancy::migrate_tenants(
+        &pools,
+        project.path(),
+        rustango::tenancy::MigrateOptions::new().registry_url(db.url()),
+    )
+    .await
+    .expect_err("a managed model on the shared name");
+    let msg = err.to_string();
+    assert!(msg.contains("shared name `lookup`"), "{msg}");
+    let made: Vec<(String,)> = raw_query_pool(
+        "SELECT nspname::text FROM pg_namespace WHERE nspname LIKE 'sat%' ORDER BY 1",
+        vec![],
+        &reg,
+    )
+    .await
+    .unwrap();
+    let made: Vec<String> = made.into_iter().map(|r| r.0).collect();
+    assert_eq!(made, [names('a').0, names('b').0], "no schema was made");
+    let tables: Vec<(String,)> = raw_query_pool(
+        "SELECT table_name::text FROM information_schema.tables \
+         WHERE table_name IN ('sat_lookup_rows', 'sat_refs')",
+        vec![],
+        &reg,
+    )
+    .await
+    .unwrap();
+    assert!(tables.is_empty(), "{tables:?}");
+    for t in ["ta", "tb"] {
+        assert!(claims(&reg, t).await.is_empty(), "{t} claimed names");
+    }
+    // `makemigrations` refuses the same models.
+    let file = std::fs::read_to_string(project.path().join("0001_shared.json")).unwrap();
+    let mig: serde_json::Value = serde_json::from_str(&file).unwrap();
+    let snap: rustango::migrate::SchemaSnapshot =
+        serde_json::from_value(mig["snapshot"].clone()).unwrap();
+    let fresh = tempfile::tempdir().unwrap();
+    let err = rustango::migrate::make_migrations_from(fresh.path(), &snap, None)
+        .expect_err("make wrote a managed model on the shared name");
+    assert!(err.to_string().contains("shared name `lookup`"), "{err}");
+    raw.close().await;
+}
+
 /// A bare connection to a Postgres database tenant sits on `public`: the
 /// server's database names the tenant.
 #[cfg(feature = "postgres")]
@@ -567,6 +745,10 @@ async fn pg_tenant_logins_reach_only_their_own_sibling() {
         ));
     migrate_registry(&pools, db.url()).await;
     let mut orgs = Vec::new();
+    raw_execute_pool("CREATE SCHEMA sat_lookup", vec![], &reg)
+        .await
+        .unwrap();
+    make_shared(&reg, "sat_lookup.sat_lookup_rows").await;
     for t in ['a', 'b'] {
         let (own, _) = names(t);
         raw_execute_pool(&format!("CREATE SCHEMA \"{own}\""), vec![], &reg)
@@ -585,6 +767,13 @@ async fn pg_tenant_logins_reach_only_their_own_sibling() {
     .await
     .expect("v1 fleet run");
     assert!(report.all_ok(), "{:?}", report.tenants);
+    for t in ['a', 'b'] {
+        let sql = format!(
+            "CREATE TABLE \"{}\".sat_marker (id BIGINT PRIMARY KEY)",
+            names(t).0
+        );
+        raw_execute_pool(&sql, vec![], &reg).await.unwrap();
+    }
     let registry_user: Vec<(String,)> = raw_query_pool("SELECT current_user::text", vec![], &reg)
         .await
         .unwrap();
@@ -603,6 +792,22 @@ async fn pg_tenant_logins_reach_only_their_own_sibling() {
         let err = raw_query_pool::<(String,)>(&theirs, vec![], &pool)
             .await
             .expect_err("read the other tenant's sibling");
+        assert!(err.to_string().contains("permission denied"), "{err}");
+        // The other tenant's own schema is out of reach too.
+        let own = format!("SELECT id FROM \"{}\".sat_marker", names(other).0);
+        let err = raw_query_pool::<(i64,)>(&own, vec![], &pool)
+            .await
+            .expect_err("read the other tenant's own schema");
+        assert!(err.to_string().contains("permission denied"), "{err}");
+        // The shared name: the ORM refuses the write, and so does the login.
+        shared_writes_are_refused(&pool).await;
+        let err = raw_execute_pool(
+            "INSERT INTO sat_lookup.sat_lookup_rows (id, label) VALUES (9, 'x')",
+            vec![],
+            &pool,
+        )
+        .await
+        .expect_err("wrote the shared name");
         assert!(err.to_string().contains("permission denied"), "{err}");
     }
     raw.close().await;
@@ -808,6 +1013,11 @@ async fn mysql_database_tenants_name_their_own_siblings() {
     };
     let (ta, tb) = f.two().await;
     let (a_dw, b_dw) = (names('a').1, names('b').1);
+    // One login for every tenant: only the ORM keeps the shared name read-only.
+    f._dbs
+        .push(scratch_db::ScratchDb::named(&f.admin_url, "sat_lookup").await);
+    make_shared(&f.admin, "`sat_lookup`.sat_lookup_rows").await;
+    shared_writes_are_refused(&f.pools.scoped_pool(&ta).await.unwrap()).await;
 
     for (o, dw, label) in [(&ta, &a_dw, "a1"), (&tb, &b_dw, "b1")] {
         let pool = f.pools.scoped_pool(o).await.unwrap();
