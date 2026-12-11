@@ -230,6 +230,8 @@ mod jobs {
             )",
         )
         .await;
+        // Adds the dead-job table a queue needs; the legacy defaults stay.
+        PgJobQueue::ensure_table(&pool).await.expect("ensure_table");
 
         let queue = PgJobQueue::with_workers(pool.clone(), 0);
         queue.register::<Noop>().await;

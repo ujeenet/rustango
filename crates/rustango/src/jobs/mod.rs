@@ -78,6 +78,15 @@ pub enum JobError {
     /// Internal error in the queue itself (serialization, registration, etc.).
     #[error("queue error: {0}")]
     Queue(String),
+    /// A table the database queue needs is missing.
+    #[error("job table `{table}` does not exist; call PgJobQueue::ensure_table")]
+    TableMissing {
+        /// `rustango_jobs` or `rustango_jobs_failed`.
+        table: &'static str,
+    },
+    /// The database queue's own read or write failed.
+    #[error("job store: {0}")]
+    Store(#[source] crate::sql::ExecError),
 }
 
 // ------------------------------------------------------------------ Job trait

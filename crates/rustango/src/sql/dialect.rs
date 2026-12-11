@@ -1041,8 +1041,8 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
-    /// `(name, type)` rows, lowercase or not, of one table in the
-    /// connection's own schema, binding `(table)`. No rows when it is missing.
+    /// `(name, type)` rows, lowercase or not, of the table an unqualified
+    /// name resolves to, binding `(table)`. No rows when it is missing.
     #[doc(hidden)]
     fn column_types_sql(&self) -> &'static str;
 

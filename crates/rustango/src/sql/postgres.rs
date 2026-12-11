@@ -70,8 +70,10 @@ impl Dialect for Postgres {
     }
 
     fn column_types_sql(&self) -> &'static str {
-        "SELECT column_name::text, udt_name::text FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = $1"
+        // `to_regclass`: the table the search path finds, as DML does.
+        "SELECT a.attname::text, t.typname::text FROM pg_attribute a \
+         JOIN pg_type t ON t.oid = a.atttypid \
+         WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped"
     }
 
     fn default_schemas_sql(&self) -> Option<&'static str> {

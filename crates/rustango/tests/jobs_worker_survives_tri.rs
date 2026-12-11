@@ -1850,6 +1850,9 @@ tri_dialect_test! {
         a_dead_job_that_cannot_be_kept_stays_queued,
         a_default_queue_reclaims_a_stale_row,
         a_sweep_leaves_another_queues_rows_alone,
+        a_fatal_job_that_cannot_be_kept_does_not_run_again,
+        a_queue_without_the_failed_table_is_refused,
+        a_queue_finds_its_table_on_the_search_path,
     ],
 }
 
@@ -1979,11 +1982,12 @@ async fn a_dead_job_is_kept_whatever_its_callback_does(pool: &Pool) {
 /// With nowhere to keep it, a dead job stays in `rustango_jobs` and no
 /// callback fires.
 async fn a_dead_job_that_cannot_be_kept_stays_queued(pool: &Pool) {
-    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
     let tok = token(pool, "unkept");
     let q = queue(pool, 1, Duration::from_secs(60)).await;
     let dead = dead_letters(&q).await;
+    // The dispatch reads the tables; the failed one goes after.
     q.dispatch(&Boom { token: tok.clone() }).await.unwrap();
+    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
     q.start().await;
     wait_for("the run", || counts(&tok).0 == 1).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2090,4 +2094,84 @@ mod multi_thread {
         setup(&pool).await;
         a_blocking_handler_is_not_run_twice(&pool).await;
     }
+}
+
+/// A job that failed fatally and could not be kept is not run again by a
+/// reclaim: its attempts are spent.
+async fn a_fatal_job_that_cannot_be_kept_does_not_run_again(pool: &Pool) {
+    let tok = token(pool, "fatal_unkept");
+    let q = queue(pool, 1, Duration::from_millis(10))
+        .await
+        .reclaim_stuck_after(Duration::from_millis(50));
+    q.dispatch(&FailFirst {
+        token: tok.clone(),
+        first_ms: 0,
+    })
+    .await
+    .unwrap();
+    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    q.start().await;
+    wait_for("the first run", || counts(&tok).0 >= 1).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    q.shutdown().await;
+    assert_eq!(counts(&tok).0, 1, "a reclaim ran the fatal job again");
+    assert_eq!(job_rows(pool).await, 1, "the dead job vanished");
+}
+
+/// A queue without `rustango_jobs_failed` refuses at once, not at the
+/// first dead job.
+async fn a_queue_without_the_failed_table_is_refused(pool: &Pool) {
+    rustango::testkit::matrix::drop_table(pool, "rustango_jobs_failed").await;
+    let q = queue(pool, 1, Duration::from_secs(60)).await;
+    let got = q
+        .dispatch(&Tick {
+            token: token(pool, "no_failed_table"),
+        })
+        .await;
+    assert!(
+        matches!(
+            got,
+            Err(JobError::TableMissing {
+                table: "rustango_jobs_failed"
+            })
+        ),
+        "{got:?}"
+    );
+}
+
+/// A schema-mode pool finds the tables through its search path, as its
+/// inserts do, though they live in `public`.
+async fn a_queue_finds_its_table_on_the_search_path(pool: &Pool) {
+    #[cfg(feature = "postgres")]
+    #[allow(irrefutable_let_patterns)]
+    if let Pool::Postgres(pg) = pool {
+        let run = |sql: &'static str| rustango::sql::raw_execute_pool(sql, Vec::new(), pool);
+        run("DROP SCHEMA IF EXISTS jobs_sp_tenant CASCADE")
+            .await
+            .expect("drop");
+        run("CREATE SCHEMA jobs_sp_tenant").await.expect("schema");
+        let opts = (*pg.connect_options())
+            .clone()
+            .options([("search_path", "jobs_sp_tenant,public")]);
+        let scoped = Pool::Postgres(
+            rustango::sql::sqlx::postgres::PgPoolOptions::new()
+                .max_connections(2)
+                .connect_with(opts)
+                .await
+                .unwrap(),
+        );
+        let q = queue(&scoped, 1, Duration::from_secs(60)).await;
+        let got = q
+            .dispatch(&Tick {
+                token: token(pool, "search_path"),
+            })
+            .await;
+        run("DROP SCHEMA jobs_sp_tenant CASCADE")
+            .await
+            .expect("drop");
+        got.expect("dispatch through the search path");
+        assert_eq!(job_rows(pool).await, 1);
+    }
+    #[cfg(not(feature = "postgres"))]
+    let _ = pool;
 }
