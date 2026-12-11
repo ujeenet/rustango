@@ -155,6 +155,7 @@ untouched.
 
 ## Unreleased
 
+- **`SsoProvider` and `SsoSharedOverride` are `#[non_exhaustive]`.** Replace struct literals with `SsoProvider::new(slug, kind, client_id, client_secret)` / `SsoSharedOverride::new(shared_slug)` and set the other public fields after.
 - **Soft-deleted rows are hidden by default.** On a `#[rustango(soft_delete)]` model every queryset and the `Model` shortcuts on one (`all`, `find`, `count`, `exists`, aggregates, bulk `update` / `delete`, `destroy`, `delete_where`, reverse relations, `where_has`) skip rows whose soft-delete column is set. For the old behaviour, add `.with_trashed()` (or `.without_global_scope("soft_delete")`); `Model::with_trashed(&pool)` returns every row. `fresh`, `refresh_from_db`, `save`, `delete`, `increment`, a forward `ForeignKey::get` and `select_related` still see soft-deleted rows. `active` / `with_trashed` / `only_trashed` no longer stack: the last call wins. A model that declared its own `deleted_at IS NULL` scope can drop it.
 
 - **`DefaultTenantDb` and the default `DB` parameter are gone.** `Tenant`, `TenantContext`, `TenantPools`, `TenantConn`, `TenantAdminBuilder` and `Builder` no longer default to Postgres (else SQLite, else MySQL), so enabling `postgres` in one crate cannot change what `Tenant` means in another. Name the backend, or take the backend-free `TenantScope`:

@@ -33,6 +33,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `SsoProvider` and `SsoSharedOverride` are `#[non_exhaustive]`: build them with `SsoProvider::new(slug, kind, client_id, client_secret)` and `SsoSharedOverride::new(shared_slug)`.
 - A `#[rustango(soft_delete)]` model hides soft-deleted rows from every queryset by default (an implicit `"soft_delete"` global scope); `.with_trashed()` lifts it. Lookups from a held row still see them.
 - One identity type per job: `AuthUser` is gone and `AuthBackend` returns `AuthenticatedUser`. `Principal` and `AuthenticatedUser` have private fields, accessors and builders (`Principal::user(id).superuser(true).tenant(t)`); a principal's tenant is a `TenantSlug` and `PrincipalKind::Agent` carries the `AgentId`.
 - `UserId` lives in `rustango::core`, re-exported from `auth`, so `sessions` names a user without `tenancy`. The JWT issue methods, `JwtClaims::user_id_in`, `Principal::may_access`, `McpAgent` and `issue_agent_token` take or return typed ids; `JwtClaims.typ` is a `TokenType`.
@@ -110,6 +111,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Every tenancy boot path, the manage verbs and `migrate_tenants` refuse a registry whose name the alias pattern matches; only the server build checked.
 - The schema-alias names cache drops one entry at its cap instead of all of them.
 - `#[rustango(schema = "…")]` over 63 bytes is a compile error; it compiled and failed at boot.
+
 
 ## [0.90.0] — 2026-12-05
 

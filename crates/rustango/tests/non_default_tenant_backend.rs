@@ -356,7 +356,7 @@ async fn member_sso_router_serves_a_non_default_backend() {
     use axum::Json;
     use rustango::auth::sso::SsoProvider;
     use rustango::auth::User;
-    use rustango::sql::{Auto, FetcherPool as _};
+    use rustango::sql::FetcherPool as _;
     use rustango::tenancy::member_auth::{member_sso_router_for, CurrentMember, MemberAuthConfig};
 
     let _g = SUITE.lock().await;
@@ -401,39 +401,8 @@ async fn member_sso_router_serves_a_non_default_backend() {
     rustango::auth::sso::link::ensure_table(&env.tenant)
         .await
         .unwrap();
-    let mut provider = SsoProvider {
-        id: Auto::default(),
-        slug: "idp".into(),
-        label: "idp".into(),
-        kind: "oidc".into(),
-        issuer_url: Some(issuer.clone()),
-        client_id: "cid".into(),
-        client_secret: rustango::orm::casts::Cast::new("csecret".into()),
-        enabled: true,
-        sort_order: 0,
-        scopes: None,
-        allow_email_link: false,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: Auto::default(),
-        updated_at: Auto::default(),
-    };
+    let mut provider = SsoProvider::new("idp", "oidc", "cid", "csecret");
+    provider.issuer_url = Some(issuer.clone());
     provider.insert(&env.tenant).await.unwrap();
     let app = env.mount(
         member_sso_router_for::<sqlx::Sqlite>(

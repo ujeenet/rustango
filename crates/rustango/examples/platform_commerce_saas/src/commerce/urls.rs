@@ -335,7 +335,7 @@ async fn whoami(t: Tenant<crate::Db>, user: SessionUser) -> Json<serde_json::Val
 async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
     use rustango::auth::sso::SsoProvider;
     use rustango::auth::User;
-    use rustango::sql::{Auto, FetcherPool as _};
+    use rustango::sql::FetcherPool as _;
     probes::gate()?;
     let pool = t.pool();
     let err = |e: &dyn std::fmt::Display| rustango::server_error(e);
@@ -350,38 +350,12 @@ async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
         if !have.is_empty() {
             continue;
         }
-        let mut row = SsoProvider {
-            id: Auto::default(),
-            slug: slug.into(),
-            label: format!("Sign in with {slug}"),
-            kind: "oidc".into(),
-            issuer_url: Some(issuer.clone()),
-            client_id: "soak-client".into(),
-            client_secret: rustango::orm::casts::Cast::new("soak-client-secret".into()),
-            enabled: true,
-            sort_order: 0,
-            scopes: None,
-            allow_email_link,
-            allowed_email_domains: None,
-            blocked_email_domains: None,
-            allowed_idp_tenants: None,
-            allowed_hosted_domains: None,
-            required_claims: serde_json::json!({}),
-            signup_mode: None,
-            default_roles: None,
-            role_map: serde_json::json!({}),
-            role_claims: None,
-            sync_roles_on_login: false,
-            username_from: "email_local".into(),
-            username_clash: "suffix".into(),
-            sync_profile: false,
-            allow_email_link_staff: false,
-            sso_only: false,
-            auto_deactivate_after_days: None,
-            session_ttl_secs: None,
-            superuser_session_ttl_secs: None,
-            created_at: Auto::default(),
-            updated_at: Auto::default(),
+        let mut row = {
+            let mut p = SsoProvider::new(slug, "oidc", "soak-client", "soak-client-secret");
+            p.label = format!("Sign in with {slug}");
+            p.issuer_url = Some(issuer.clone());
+            p.allow_email_link = allow_email_link;
+            p
         };
         row.insert(pool).await.map_err(|e| err(&e))?;
     }

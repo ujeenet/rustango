@@ -37,6 +37,19 @@ pub mod provider;
 pub use link::{LinkSource, ProviderKey, SsoLink, StaleLinks};
 pub use provider::{list_enabled, resolve_by_slug, ResolvedProvider, SsoProvider};
 
+/// New columns must not break callers: build the rows with `new`.
+///
+/// ```compile_fail
+/// use rustango::auth::sso::SsoProvider;
+/// let _ = SsoProvider { ..SsoProvider::new("corp", "oidc", "cid", "secret") };
+/// ```
+/// ```compile_fail
+/// use rustango::auth::sso::policy::SsoSharedOverride;
+/// let _ = SsoSharedOverride { ..SsoSharedOverride::new("corp") };
+/// ```
+#[cfg(doctest)]
+pub struct SsoRowsStayNonExhaustive;
+
 use crate::auth::oauth2::{providers, OAuth2Provider, OAuthError};
 use crate::http::outbound::TargetPolicy;
 use crate::http::reqwest::{ClientConfig, WithClientConfig};

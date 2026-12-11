@@ -436,39 +436,10 @@ async fn refused_rules(pool: &Pool, provider: &str, subject: &str) -> Vec<String
 }
 
 fn provider_row(issuer: &str, slug: &str, allow_email_link: bool) -> SsoProvider {
-    SsoProvider {
-        id: Auto::default(),
-        slug: slug.into(),
-        label: slug.into(),
-        kind: "oidc".into(),
-        issuer_url: Some(issuer.to_owned()),
-        client_id: "cid".into(),
-        client_secret: rustango::orm::casts::Cast::new("csecret".into()),
-        enabled: true,
-        sort_order: 0,
-        scopes: None,
-        allow_email_link,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: Auto::default(),
-        updated_at: Auto::default(),
-    }
+    let mut p = SsoProvider::new(slug, "oidc", "cid", "csecret");
+    p.issuer_url = Some(issuer.to_owned());
+    p.allow_email_link = allow_email_link;
+    p
 }
 
 impl Env {
@@ -4133,27 +4104,9 @@ async fn a_shared_override_row_tightens_the_tenant_console() {
     rustango::testkit::create_tables_for::<SsoSharedOverride>(env.pool())
         .await
         .unwrap();
-    SsoSharedOverride {
-        id: Auto::default(),
-        shared_slug: "corp".into(),
-        shared_provider_id: None,
-        shared_issuer: None,
-        allowed_email_domains: None,
-        blocked_email_domains: Some("example.com".into()),
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        allow_email_link: None,
-        allow_email_link_staff: None,
-        sso_only: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        allowed_roles: None,
-    }
-    .insert(env.pool())
-    .await
-    .unwrap();
+    let mut corp = SsoSharedOverride::new("corp");
+    corp.blocked_email_domains = Some("example.com".into());
+    corp.insert(env.pool()).await.unwrap();
     assert_eq!(
         env.sso("corp", "sub-ann", "ann@example.com").await,
         Err("nouser".into()),

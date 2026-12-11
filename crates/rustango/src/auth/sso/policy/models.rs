@@ -93,6 +93,7 @@ pub struct SsoInvite {
         readonly_fields = "shared_provider_id, shared_issuer",
     )
 )]
+#[non_exhaustive]
 pub struct SsoSharedOverride {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -182,6 +183,32 @@ pub struct SsoSharedOverride {
     )]
     #[rustango(verbose_name = "Roles it may grant")]
     pub allowed_roles: Option<String>,
+}
+
+impl SsoSharedOverride {
+    /// An unsaved override of the shared provider `shared_slug` that
+    /// narrows nothing yet.
+    #[must_use]
+    pub fn new(shared_slug: impl Into<String>) -> Self {
+        Self {
+            id: Auto::Unset,
+            shared_slug: shared_slug.into(),
+            shared_provider_id: None,
+            shared_issuer: None,
+            allowed_email_domains: None,
+            blocked_email_domains: None,
+            allowed_idp_tenants: None,
+            allowed_hosted_domains: None,
+            required_claims: serde_json::json!({}),
+            signup_mode: None,
+            allow_email_link: None,
+            allow_email_link_staff: None,
+            sso_only: None,
+            session_ttl_secs: None,
+            superuser_session_ttl_secs: None,
+            allowed_roles: None,
+        }
+    }
 }
 
 /// The tenant-wide SSO settings: one row, named `default`.
