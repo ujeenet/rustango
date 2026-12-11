@@ -543,6 +543,7 @@ fn remember<K: std::hash::Hash + Eq + Clone>(
 
 /// One SSO button for a login page — the template loops over these.
 #[derive(Debug, Clone, serde::Serialize)]
+#[non_exhaustive]
 pub struct ProviderButton {
     /// Route key (`{login}/sso/{slug}`).
     pub slug: String,
@@ -550,6 +551,22 @@ pub struct ProviderButton {
     pub label: String,
     /// Absolute-or-relative href the button links to.
     pub login_url: String,
+}
+
+impl ProviderButton {
+    /// A button for `slug`, shown as `label`, linking to `login_url`.
+    #[must_use]
+    pub fn new(
+        slug: impl Into<String>,
+        label: impl Into<String>,
+        login_url: impl Into<String>,
+    ) -> Self {
+        Self {
+            slug: slug.into(),
+            label: label.into(),
+            login_url: login_url.into(),
+        }
+    }
 }
 
 /// Parse a stored space-separated scope string into the `ResolvedSso`

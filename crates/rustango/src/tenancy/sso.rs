@@ -385,11 +385,7 @@ fn merge_provider_buttons(
         if seen.insert(slug.clone()) && enabled {
             out.push((
                 sort_order,
-                ProviderButton {
-                    login_url: format!("{login_base}/sso/{slug}"),
-                    slug,
-                    label,
-                },
+                ProviderButton::new(slug.clone(), label, format!("{login_base}/sso/{slug}")),
             ));
         }
     }

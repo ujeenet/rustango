@@ -808,10 +808,9 @@ pub async fn list_enabled(pool: &Pool, login_base: &str) -> Vec<ProviderButton> 
     rows.retain(|r| r.enabled);
     rows.sort_by_key(|r| r.sort_order);
     rows.into_iter()
-        .map(|r| ProviderButton {
-            login_url: format!("{login_base}/sso/{}", r.slug),
-            slug: r.slug,
-            label: r.label,
+        .map(|r| {
+            let url = format!("{login_base}/sso/{}", r.slug);
+            ProviderButton::new(r.slug, r.label, url)
         })
         .collect()
 }
