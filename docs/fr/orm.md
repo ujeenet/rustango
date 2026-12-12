@@ -1610,7 +1610,7 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 `all` renvoie des ids `i64` ; pour des clés `String` ou `Uuid`, utilisez `all::<K>(&pool)`.
 
-La table de jonction (`post_tags`) est créée automatiquement par `dbmigrate make` avec une PK composite + deux FK `ON DELETE CASCADE`. Actuellement, la jonction n'a que les deux colonnes FK — pour des colonnes supplémentaires (added_by, order, created_at), vous définirez un modèle séparé et le parcourrez manuellement jusqu'à ce que le « modèle through personnalisé » arrive.
+La table de jonction (`post_tags`) est créée automatiquement par `dbmigrate make` avec une PK composite + deux FK `ON DELETE CASCADE`. `set` ne supprime que les liaisons qui partent et n'insère que les nouvelles. Pour un `id` ou des colonnes en plus sur les lignes de liaison, nommez un modèle : `through = PostTag` (voir [Plusieurs-à-plusieurs via un modèle](models.md#plusieurs-à-plusieurs-via-un-modèle)).
 
 ### Plusieurs-à-plusieurs polymorphe
 

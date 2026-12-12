@@ -1610,7 +1610,7 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 `all` liefert `i64`-IDs; für `String`- oder `Uuid`-Schlüssel verwende `all::<K>(&pool)`.
 
-Die Verknüpfungstabelle (`post_tags`) wird von `dbmigrate make` automatisch erstellt mit zusammengesetztem PK + zwei FKs `ON DELETE CASCADE`. Derzeit hat die Verknüpfungstabelle nur die zwei FK-Spalten — für zusätzliche Spalten (added_by, order, created_at) definierst du ein separates Model und traversierst manuell, bis "custom through model" landet.
+Die Verknüpfungstabelle (`post_tags`) wird von `dbmigrate make` automatisch erstellt mit zusammengesetztem PK + zwei FKs `ON DELETE CASCADE`. `set` löscht nur wegfallende Verknüpfungen und fügt nur neue ein. Für eine `id` oder zusätzliche Spalten an den Verknüpfungszeilen nenne ein Model: `through = PostTag` (siehe [Viele-zu-viele über ein Model](models.md#viele-zu-viele-über-ein-model)).
 
 ### Polymorphes Many-to-many
 
