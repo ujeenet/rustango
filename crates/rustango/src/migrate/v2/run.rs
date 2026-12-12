@@ -3503,7 +3503,7 @@ impl Runner<'_> {
             }
             ResumeAt::Rebuild(n, names) => {
                 let mut ddl =
-                    super::session::DdlConn::open(self.pool, "", self.lock_timeout()).await?;
+                    super::session::DdlConn::open(self.pool, &[], self.lock_timeout()).await?;
                 for name in names {
                     let sql = format!(
                         "DROP INDEX CONCURRENTLY {}",
@@ -3622,9 +3622,8 @@ impl Runner<'_> {
                 UnitKind::Data => self.data_unit(k, u, n).await?,
                 UnitKind::Autocommit => {
                     // MySQL units are one statement (6.1 rule 3): the session names it.
-                    let first = u.sql.first().map_or("", String::as_str);
                     let mut ddl =
-                        super::session::DdlConn::open(self.pool, first, self.lock_timeout())
+                        super::session::DdlConn::open(self.pool, &u.sql, self.lock_timeout())
                             .await?;
                     self.ledger
                         .start_unit(self.pool, k, self.run_id, n, ddl.session.as_ref())

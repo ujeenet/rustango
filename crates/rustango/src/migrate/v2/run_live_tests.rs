@@ -4784,6 +4784,212 @@ async fn the_heartbeat_ticks_during_a_long_unit(b: B) {
     assert_eq!(run.await.unwrap().unwrap().applied, ["0002_slow"]);
 }
 
+/// Long transactional units stamp the heartbeat when they commit, not when
+/// their transaction began: a boot waiter does not take the holder for hung.
+async fn a_long_tx_unit_does_not_age_the_heartbeat(b: B) {
+    if b == B::Lite {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let sleep = |id: &str| {
+        // `own`: three units, so the heartbeat is stamped between them.
+        json!({"op": "raw_sql", "v": 1, "id": id, "state": [], "tx": "own", "up": {
+            "postgres": "SELECT pg_sleep(3)", "mysql": "SELECT SLEEP(3)", "sqlite": "SELECT 1"}})
+    };
+    put(
+        &dir,
+        "0001_slow",
+        &v2(
+            "0001_slow",
+            &[],
+            json!([sleep("a"), sleep("b"), sleep("c")]),
+        ),
+    );
+    // The loop beats at the lock only: the waiter sees the units' own stamps.
+    let holding = Options {
+        heartbeat_every: Some(Duration::from_secs(60)),
+        ..opts()
+    };
+    let hpool = Pool::connect(&db.url).await.unwrap();
+    let d = dir.clone();
+    let holder = tokio::spawn(async move {
+        let r = migrate(&hpool, &d, &holding).await;
+        hpool.close().await;
+        r
+    });
+    for _ in 0..250 {
+        let rows = Ledger::default_names().rows(&db.pool).await;
+        if rows.is_ok_and(|r| r.iter().any(|r| r.id == "0001_slow")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let booting = Options {
+        stale_after: Some(Duration::from_secs(3)),
+        ..opts()
+    };
+    let waited = migrate(&db.pool, &dir, &booting)
+        .await
+        .unwrap_or_else(|e| panic!("{b:?} waiter: {e}"));
+    assert!(waited.applied.is_empty(), "{waited:?}");
+    let held = holder
+        .await
+        .unwrap()
+        .unwrap_or_else(|e| panic!("{b:?} holder: {e}"));
+    assert_eq!(held.applied, ["0001_slow"]);
+}
+
+/// A TCP proxy to `url`'s server that stops forwarding, its sockets left
+/// open, once the flag is set: a black-holed path. Returns the proxied URL.
+async fn freezing_proxy(url: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    async fn pump(
+        mut r: tokio::net::tcp::OwnedReadHalf,
+        mut w: tokio::net::tcp::OwnedWriteHalf,
+        frozen: std::sync::Arc<AtomicBool>,
+    ) {
+        let mut buf = vec![0_u8; 16 * 1024];
+        loop {
+            let n = match r.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            if frozen.load(SeqCst) {
+                return std::future::pending().await;
+            }
+            if w.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+        }
+    }
+    let (head, rest) = url.split_once('@').unwrap();
+    let (upstream, path) = rest.split_once('/').unwrap();
+    let upstream = upstream.to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxied = format!("{head}@{}/{path}", listener.local_addr().unwrap());
+    let frozen = std::sync::Arc::new(AtomicBool::new(false));
+    let f = frozen.clone();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let Ok(server) = tokio::net::TcpStream::connect(&upstream).await else {
+                continue;
+            };
+            let (cr, cw) = client.into_split();
+            let (sr, sw) = server.into_split();
+            tokio::spawn(pump(cr, sw, f.clone()));
+            tokio::spawn(pump(sr, cw, f.clone()));
+        }
+    });
+    (proxied, frozen)
+}
+
+/// A lock session whose path goes silent (no reset, no answer) stops its
+/// run within the check's timeout instead of waiting on TCP for hours.
+async fn a_silent_lock_session_stops_the_run(b: B) {
+    if b == B::Lite {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let (url, frozen) = freezing_proxy(&db.url).await;
+    let pool = Pool::connect(&url).await.unwrap();
+    let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
+    let run = tokio::spawn(async move {
+        crate::migrate::with_migrate_lock_held_v2(
+            &pool,
+            &crate::migrate::LockScope::Session,
+            || async move {
+                held_tx.send(()).unwrap();
+                tokio::time::sleep(Duration::from_secs(100)).await;
+                Ok(())
+            },
+        )
+        .await
+    });
+    held.await.unwrap();
+    frozen.store(true, std::sync::atomic::Ordering::SeqCst);
+    let e = tokio::time::timeout(Duration::from_secs(40), run)
+        .await
+        .unwrap_or_else(|_| panic!("{b:?}: a silent lock session hung the run"))
+        .unwrap()
+        .expect_err("a silent lock session is a lost lock");
+    assert!(e.to_string().contains("lock lost"), "{b:?}: {e}");
+}
+
+/// PG never ends a recorded DDL session's backend that now runs another
+/// statement: behind a pooler that backend serves another client.
+async fn a_pg_backend_running_something_else_is_not_reaped(b: B) {
+    #[cfg(feature = "postgres")]
+    if b == B::Pg {
+        pg_backend_running_something_else(b).await;
+    }
+    #[cfg(not(feature = "postgres"))]
+    let _ = b;
+}
+
+#[cfg(feature = "postgres")]
+async fn pg_backend_running_something_else(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    use crate::sql::sqlx::Connection as _;
+    let mut app = crate::sql::sqlx::PgConnection::connect(&db.url)
+        .await
+        .unwrap();
+    let (pid, backend_start): (i32, String) = crate::sql::sqlx::query_as(
+        "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+    )
+    .fetch_one(&mut app)
+    .await
+    .unwrap();
+    crate::sql::sqlx::query("SELECT 1")
+        .execute(&mut app)
+        .await
+        .unwrap();
+    let s = super::super::session::Session::Postgres {
+        pid: i64::from(pid),
+        backend_start,
+        statements: vec!["CREATE INDEX CONCURRENTLY rv_ix ON rv_author (name)".to_owned()],
+    };
+    let r = super::super::session::reap(&db.pool, &s, Duration::from_secs(2), false).await;
+    assert!(
+        matches!(r, Err(super::super::session::ReapError::Mismatch(..))),
+        "{r:?}"
+    );
+    crate::sql::sqlx::query("SELECT 1")
+        .execute(&mut app)
+        .await
+        .expect("the app's session lives");
+}
+
+/// A transaction-mode pooler (PgBouncer) between the migrator and the
+/// server: its session lock would leak and re-enter, so it is refused.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_transaction_pooler_is_refused() {
+    let Some(url) = crate::testkit::matrix::live_url("PGBOUNCER_TEST_URL", "pgbouncer") else {
+        return;
+    };
+    bounded(async {
+        let pool = Pool::connect(&url).await.unwrap();
+        for _ in 0..2 {
+            let e = crate::migrate::with_migrate_lock_held_v2(
+                &pool,
+                &crate::migrate::LockScope::Session,
+                || async { Ok(()) },
+            )
+            .await
+            .expect_err("a transaction pooler is refused");
+            assert!(
+                matches!(e, crate::migrate::MigrateError::TransactionPooler),
+                "{e}"
+            );
+        }
+        pool.close().await;
+    })
+    .await;
+}
+
 /// MySQL never kills a thread it cannot prove is the unit's: a recorded id
 /// now held by another connection (a recycled id), or a session from
 /// another server, is refused with the diff and left running (14 item 15).
@@ -5968,6 +6174,9 @@ per_backend!(
     pool_session_state_is_unchanged_after_migrate,
     a_long_move_warns_w011,
     the_heartbeat_ticks_during_a_long_unit,
+    a_long_tx_unit_does_not_age_the_heartbeat,
+    a_silent_lock_session_stops_the_run,
+    a_pg_backend_running_something_else_is_not_reaped,
     a_recycled_thread_id_is_never_killed,
     nulls_written_since_block_the_rollback,
     example_d_rolls_back_from_mid_batch,

@@ -113,6 +113,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- Migrations v2 on PostgreSQL: a long transactional unit no longer stamps the heartbeat with its transaction's start, which made the holder look hung to booting replicas. `F::Now` on PostgreSQL is now the statement's time (`statement_timestamp()`), as on MySQL and SQLite.
+- The migrate lock's session check gives up after 10 s and stops the run as a lost lock, instead of waiting on a silent connection for hours. On PostgreSQL it checks `pg_locks` for the lock's own backend, and the server drops a silent lock session after about a minute.
+- The migrate lock refuses a transaction-mode pooler such as PgBouncer (`MigrateError::TransactionPooler`), where its session lock leaked to other clients and two runs could both take it. On PostgreSQL a resumed run ends a recorded DDL session only while that backend still runs the unit's statement.
 - Schema-mode tenancy refuses a `tenant` migration's `create_extension` (in `migrate` and tenant provisioning) unless the extension is already in `extensions`, instead of installing it in the first tenant's schema where the other tenants cannot see it.
 - A second `RequestIdLayer` (the framework mounts one) no longer overwrites the response `X-Request-Id` with a different id: one id per request, the same in the handler, the log span and the header.
 - `scheduler::Handle::shutdown` now waits for aborted jobs (up to `Scheduler::shutdown_grace`, 10s by default) and the release of their `once_per_period` locks. Before, a process exiting right after shutdown left the window held for twice the period, so a rolling deploy skipped a run on every pod. A hard kill still keeps the window until its TTL ends.

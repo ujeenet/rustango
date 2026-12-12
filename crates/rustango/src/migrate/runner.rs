@@ -2761,7 +2761,21 @@ fn lock_lost() -> MigrateError {
     )
 }
 
-/// `body`, stopped once `held` says `conn` no longer holds the lock.
+/// How long a lock check, the release or the close waits for its answer:
+/// a silent path (no reset) would otherwise hold the run for TCP's hours.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+const LOCK_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A run under a held lock: its result, and whether the lock's session
+/// still answered at the end (a silent one is dropped, not released).
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+struct HeldRun<R> {
+    result: Result<R, MigrateError>,
+    answers: bool,
+}
+
+/// `body`, stopped once `held` says `conn` no longer holds the lock, or
+/// gives no answer within `timeout`.
 ///
 /// A check in flight when `body` ends runs to its reply: dropped mid-query,
 /// it left the session out of step and the release misread it as lost.
@@ -2770,31 +2784,60 @@ async fn while_held<C, F, R>(
     conn: &mut C,
     mut body: std::pin::Pin<Box<F>>,
     every: std::time::Duration,
+    timeout: std::time::Duration,
     held: impl for<'c> Fn(&'c mut C) -> TryLock<'c>,
-) -> Result<R, MigrateError>
+) -> HeldRun<R>
 where
     F: std::future::Future<Output = Result<R, MigrateError>>,
 {
     loop {
         tokio::select! {
             biased;
-            r = &mut body => return r,
+            r = &mut body => return HeldRun { result: r, answers: true },
             () = tokio::time::sleep(every) => {}
         }
         let mut check = held(conn);
+        let deadline = tokio::time::Instant::now() + timeout;
         let alive = tokio::select! {
             biased;
             r = &mut body => {
                 // The release after this confirms the lock.
-                let _ = check.await;
-                return r;
+                let answers = tokio::time::timeout_at(deadline, check).await.is_ok();
+                return HeldRun { result: r, answers };
             }
-            alive = &mut check => alive,
+            alive = tokio::time::timeout_at(deadline, &mut check) => alive,
         };
-        if !matches!(alive, Ok(true)) {
-            return Err(lock_lost());
+        match alive {
+            Ok(Ok(true)) => {}
+            Ok(_) => {
+                return HeldRun {
+                    result: Err(lock_lost()),
+                    answers: true,
+                }
+            }
+            Err(_) => {
+                return HeldRun {
+                    result: Err(lock_lost()),
+                    answers: false,
+                }
+            }
         }
     }
+}
+
+/// The release's answer, if the session still answers in time.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn bounded_release<T, E>(
+    answers: bool,
+    release: impl std::future::Future<Output = Result<T, E>>,
+) -> Option<T> {
+    if !answers {
+        return None;
+    }
+    tokio::time::timeout(LOCK_CHECK_TIMEOUT, release)
+        .await
+        .ok()?
+        .ok()
 }
 
 /// A run's result once its lock was released: a lock not held at the end
@@ -2832,35 +2875,49 @@ where
                 Some(key) => key,
                 None => pg_migrate_lock_key(pg).await?,
             };
-            let mut held =
-                LockSession::<sqlx::PgConnection>::wait(&opts, connect_timeout, |conn| {
-                    let sql = acquire.clone();
-                    Box::pin(async move {
-                        crate::sql::audited::query_scalar::<_, bool>(sql)
-                            .bind(key)
-                            .fetch_one(&mut *conn)
-                            .await
-                    })
-                })
-                .await?;
-            // Boxed, like `body`: these futures sit in every migrate's stack.
-            let result = Box::pin(while_held(held.conn(), body, LOCK_CHECK_EVERY, |conn| {
+            let mut conn =
+                LockSession::<sqlx::PgConnection>::connect(&opts, connect_timeout).await?;
+            let pid = Box::pin(pg_lock_session(&mut conn, pg)).await?;
+            let mut held = LockSession::wait_on(conn, |conn| {
+                let sql = acquire.clone();
                 Box::pin(async move {
-                    sqlx::query_scalar::<_, bool>("SELECT TRUE")
+                    crate::sql::audited::query_scalar::<_, bool>(sql)
+                        .bind(key)
                         .fetch_one(&mut *conn)
                         .await
                 })
-            }))
+            })
+            .await?;
+            // A pooler the pid probe missed: the lock went to another backend.
+            let ours =
+                tokio::time::timeout(LOCK_CHECK_TIMEOUT, pg_lock_held(held.conn(), key, pid)).await;
+            if !matches!(ours, Ok(Ok(true))) {
+                let unlock = crate::sql::audited::query_scalar::<_, bool>(release.clone())
+                    .bind(key)
+                    .fetch_one(held.conn());
+                let _ = Box::pin(bounded_release(ours.is_ok(), unlock)).await;
+                held.close(ours.is_ok()).await;
+                return match ours {
+                    Ok(Err(e)) => Err(e.into()),
+                    _ => Err(MigrateError::TransactionPooler),
+                };
+            }
+            // Boxed, like `body`: these futures sit in every migrate's stack.
+            let run = Box::pin(while_held(
+                held.conn(),
+                body,
+                LOCK_CHECK_EVERY,
+                LOCK_CHECK_TIMEOUT,
+                |conn| pg_lock_held(conn, key, pid),
+            ))
             .await;
             // A failed release means the session, and so the lock, went mid-run.
-            let released = Box::pin(
-                crate::sql::audited::query_scalar::<_, bool>(release)
-                    .bind(key)
-                    .fetch_one(held.conn()),
-            )
-            .await;
-            held.close().await;
-            after_release(result, released.ok() == Some(true))
+            let unlock = crate::sql::audited::query_scalar::<_, bool>(release)
+                .bind(key)
+                .fetch_one(held.conn());
+            let released = Box::pin(bounded_release(run.answers, unlock)).await;
+            held.close(run.answers).await;
+            after_release(run.result, released == Some(true))
         }
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
@@ -2890,28 +2947,32 @@ where
                 .await?;
             let check = crate::sql::mysql::session_lock_held_sql();
             // Boxed, like `body`: these futures sit in every migrate's stack.
-            let result = Box::pin(while_held(held.conn(), body, LOCK_CHECK_EVERY, |conn| {
-                let (sql, database) = (check.clone(), database.clone());
-                Box::pin(async move {
-                    let held: Option<i64> = crate::sql::audited::query_scalar(sql)
-                        .bind(name)
-                        .bind(database)
-                        .fetch_one(&mut *conn)
-                        .await?;
-                    Ok(held == Some(1))
-                })
-            }))
+            let run = Box::pin(while_held(
+                held.conn(),
+                body,
+                LOCK_CHECK_EVERY,
+                LOCK_CHECK_TIMEOUT,
+                |conn| {
+                    let (sql, database) = (check.clone(), database.clone());
+                    Box::pin(async move {
+                        let held: Option<i64> = crate::sql::audited::query_scalar(sql)
+                            .bind(name)
+                            .bind(database)
+                            .fetch_one(&mut *conn)
+                            .await?;
+                        Ok(held == Some(1))
+                    })
+                },
+            ))
             .await;
             // 1: released; 0 or NULL: another session had it, or nobody.
-            let released: Result<Option<i64>, _> = Box::pin(
-                crate::sql::audited::query_scalar(release)
-                    .bind(name)
-                    .bind(&database)
-                    .fetch_one(held.conn()),
-            )
-            .await;
-            held.close().await;
-            after_release(result, matches!(released, Ok(Some(1))))
+            let unlock = crate::sql::audited::query_scalar::<_, Option<i64>>(release)
+                .bind(name)
+                .bind(&database)
+                .fetch_one(held.conn());
+            let released = Box::pin(bounded_release(run.answers, unlock)).await;
+            held.close(run.answers).await;
+            after_release(run.result, released == Some(Some(1)))
         }
         #[cfg(feature = "sqlite")]
         crate::sql::Pool::Sqlite(sq) => {
@@ -2993,7 +3054,7 @@ impl SqliteLockGuard {
         let _ = crate::sql::audited::query(release.to_owned())
             .execute(held.conn())
             .await;
-        held.close().await;
+        held.close(true).await;
     }
 }
 
@@ -3122,6 +3183,7 @@ impl<C: sqlx::Connection> LockSession<C> {
     /// Poll `try_lock` until it takes the lock. A waiting run holds no pool
     /// connection, so the holder's body can borrow one.
     /// The connect gives up after the pool's own acquire timeout.
+    #[cfg_attr(not(any(feature = "mysql", feature = "sqlite")), allow(dead_code))]
     async fn wait<F>(
         opts: &C::Options,
         connect_timeout: std::time::Duration,
@@ -3130,16 +3192,31 @@ impl<C: sqlx::Connection> LockSession<C> {
     where
         F: for<'c> Fn(&'c mut C) -> TryLock<'c>,
     {
+        Self::wait_on(Self::connect(opts, connect_timeout).await?, try_lock).await
+    }
+
+    /// A connection of the lock's own, outside the pool.
+    async fn connect(
+        opts: &C::Options,
+        connect_timeout: std::time::Duration,
+    ) -> Result<C, MigrateError> {
         use sqlx::ConnectOptions as _;
+        Ok(tokio::time::timeout(connect_timeout, opts.connect())
+            .await
+            .map_err(|_| sqlx::Error::PoolTimedOut)??)
+    }
+
+    /// [`Self::wait`] on a connection already open.
+    async fn wait_on<F>(mut conn: C, try_lock: F) -> Result<Self, MigrateError>
+    where
+        F: for<'c> Fn(&'c mut C) -> TryLock<'c>,
+    {
         use std::hash::{BuildHasher as _, Hasher as _};
         use std::time::{Duration, Instant};
         let limit = lock_timeout_in_scope();
         let start = Instant::now();
         let mut pause = Duration::from_millis(10);
         let mut logged = false;
-        let mut conn = tokio::time::timeout(connect_timeout, opts.connect())
-            .await
-            .map_err(|_| sqlx::Error::PoolTimedOut)??;
         loop {
             if try_lock(&mut conn).await? {
                 return Ok(Self(conn));
@@ -3164,9 +3241,50 @@ impl<C: sqlx::Connection> LockSession<C> {
         &mut self.0
     }
 
-    async fn close(self) {
-        let _ = self.0.close().await;
+    /// Close it, bounded; a session that went silent is only dropped.
+    async fn close(self, answers: bool) {
+        if answers {
+            let _ = tokio::time::timeout(LOCK_CLOSE_TIMEOUT, self.0.close()).await;
+        }
     }
+}
+
+/// The lock as the server sees it: backend `pid`, this session's, holds `key`.
+#[cfg(feature = "postgres")]
+fn pg_lock_held(conn: &mut sqlx::PgConnection, key: i64, pid: i32) -> TryLock<'_> {
+    Box::pin(async move {
+        crate::sql::audited::query_scalar::<_, bool>(crate::sql::postgres::session_lock_held_sql())
+            .bind(key)
+            .bind(pid)
+            .fetch_one(&mut *conn)
+            .await
+    })
+}
+
+/// How long closing a lock's session may take: past it, it is dropped.
+const LOCK_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The lock session's backend pid, refused behind a transaction-mode pooler
+/// (PgBouncer): a pool connection asked while this one is idle gets the same
+/// backend there, never on a direct one. Then the server's TCP keepalive,
+/// so a client gone silent frees the lock in about a minute.
+#[cfg(feature = "postgres")]
+async fn pg_lock_session(
+    conn: &mut sqlx::PgConnection,
+    pool: &sqlx::PgPool,
+) -> Result<i32, MigrateError> {
+    const PID: &str = "SELECT pg_backend_pid()";
+    let pid: i32 = sqlx::query_scalar(PID).fetch_one(&mut *conn).await?;
+    // The run's own pool: no connection beyond those the run opens anyway.
+    let theirs: i32 = sqlx::query_scalar(PID).fetch_one(pool).await?;
+    if theirs == pid {
+        return Err(MigrateError::TransactionPooler);
+    }
+    // Best effort: a server without TCP keepalive support keeps its default.
+    let _ = sqlx::raw_sql(crate::sql::postgres::SESSION_KEEPALIVE_SQL)
+        .execute(&mut *conn)
+        .await;
+    Ok(pid)
 }
 
 /// One schema op rendered for the runner.
@@ -6645,6 +6763,7 @@ mod tests {
                 &mut conn,
                 body,
                 Duration::from_millis(5),
+                Duration::from_secs(5),
                 move |_: &mut ()| {
                     let replies = Arc::clone(&replies);
                     Box::pin(async move {
@@ -6655,6 +6774,7 @@ mod tests {
                 },
             )
             .await
+            .result
         }
         let replies = Arc::new(AtomicUsize::new(0));
         let ended = run(30, Arc::clone(&replies)).await;
@@ -6667,6 +6787,34 @@ mod tests {
         let slow = run(400, Arc::clone(&replies)).await;
         assert_eq!(slow.expect("slow checks mid-run"), 7);
         assert!(replies.load(Ordering::SeqCst) >= 3);
+    }
+
+    /// A lock check that never answers is a lost lock once its timeout
+    /// passes, and the session is marked silent so nothing waits on it.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[tokio::test]
+    async fn a_silent_lock_check_is_a_lost_lock() {
+        use std::time::Duration;
+        let body = Box::pin(async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(())
+        });
+        let mut conn = ();
+        let run = tokio::time::timeout(
+            Duration::from_secs(5),
+            super::while_held(
+                &mut conn,
+                body,
+                Duration::from_millis(5),
+                Duration::from_millis(200),
+                |_: &mut ()| Box::pin(std::future::pending()),
+            ),
+        )
+        .await
+        .expect("a silent check must not hang the run");
+        assert!(!run.answers);
+        let e = run.result.expect_err("lost");
+        assert!(e.to_string().contains("lock lost"), "{e}");
     }
 
     /// A schema scope takes the key v1 takes for that schema (6.6): v1 and

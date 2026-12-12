@@ -155,6 +155,8 @@ untouched.
 
 ## Unreleased
 
+- **Migrations refuse a transaction-mode pooler.** Behind PgBouncer in transaction mode, `migrate`, `dbmigrate` and boot migrations fail with the new `MigrateError::TransactionPooler` before taking the lock. Give the migrator a URL to the server itself or to a session-mode pool.
+- **`F::Now` on PostgreSQL is the statement's time.** It emits `statement_timestamp()` instead of `NOW()`, so inside a transaction each statement gets its own time, as on MySQL and SQLite.
 - **`Scheduler` `Handle::shutdown` now waits.** It waits for running jobs up to `Scheduler::shutdown_grace` (default 10 s) and releases their `once_per_period` locks. A process that exited right after calling it now takes up to that long.
 - **A second `RequestIdLayer` reuses the first one's id.** `Cli` and `server::Builder` already mount the layer, so an app layer added under them now gets the same id in the handler, the log span and the `X-Request-Id` header (before, the header carried a different one). To change the mounted layer, for example `RequestIdLayer::always_generate()`, use `Cli::request_id(..)` / `Builder::request_id(..)` instead of adding a second layer.
 - **Job tables must be in the connection's own schema.** On Postgres a queue, `reclaim_stuck_jobs` and `purge_failed_jobs` no longer use a `rustango_jobs` or `rustango_jobs_failed` found later on the search path (for example `public` under a schema tenant); they return `JobError::TableMissing`. Run `ensure_table` on each tenant's DDL pool. `reclaim_stuck_jobs` and `purge_failed_jobs` now return `JobError` (was `ExecError`); the driver error is `JobError::Store`.

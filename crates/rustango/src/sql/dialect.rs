@@ -401,8 +401,9 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     }
 
     /// The database's current time in UTC, comparable with a bound
-    /// `DateTime<Utc>`, whatever the session time zone. `F::Now` emits it;
-    /// a lease uses it too, as its writers' clocks may disagree.
+    /// `DateTime<Utc>`, whatever the session time zone, at the statement's
+    /// start (never the transaction's). `F::Now` emits it; a lease and the
+    /// migrate heartbeat use it too, as their writers' clocks may disagree.
     #[doc(hidden)]
     fn utc_now_sql(&self) -> String {
         self.current_timestamp_default()

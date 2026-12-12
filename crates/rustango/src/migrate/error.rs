@@ -36,6 +36,14 @@ pub enum MigrateError {
     /// [`with_lock_timeout`](super::with_lock_timeout) allowed.
     #[error("another run held the migrate lock for over {0:?}; nothing was applied")]
     LockTimeout(std::time::Duration),
+    /// The migrate lock's connection goes through a transaction-mode pooler
+    /// (PgBouncer), where its session lock and settings do not hold.
+    #[error(
+        "the migrate lock's connection goes through a transaction-mode pooler (such as \
+         PgBouncer): its session lock would leak to other clients; nothing was applied. \
+         Connect the migrator straight to the server, or through a session-mode pool"
+    )]
+    TransactionPooler,
 
     /// A migration failed **after** MySQL committed part of it. The
     /// database moved and the ledger did not.

@@ -44,7 +44,12 @@ fn now_emits_a_utc_instant_on_every_dialect() {
     // column doesn't matter, only the SQL string.
     let q = update_set(now());
     let pg = Postgres.compile_update(&q).unwrap();
-    assert!(pg.sql.contains("= NOW() WHERE"), "PG: {}", pg.sql);
+    // The statement's time, not the transaction's (`NOW()`), as MySQL's.
+    assert!(
+        pg.sql.contains("= statement_timestamp() WHERE"),
+        "PG: {}",
+        pg.sql
+    );
 
     // `NOW(6)` follows the session time zone; bound datetimes are UTC.
     let my = MySql.compile_update(&q).unwrap();
