@@ -66,12 +66,28 @@ An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that se
 
 A flag a verb does not know is refused; nothing runs.
 
-SIGTERM or Ctrl-C during `apply` (or an engine v2 boot) finishes the unit in flight, records the migration as
-`stopped`, and exits non-zero; the next run resumes. A booting replica waits on the migrate lock as long as the
+SIGTERM or Ctrl-C during `apply` or `down` (or an engine v2 boot) finishes the unit in flight, records a `stopped`
+event, and exits 75; the next run resumes (a stopped `down` leaves its row `rolling_back`). `--max-duration` and
+`max_batches_per_run` stop the same way, also with 75, never 0. The exit codes are in
+[manage.md](manage.md#exit-codes): 0 done, 65 refused, 69 lock lost or lock wait timed out, 75 resumable, 1 any other
+error. A rollback refreshes its heartbeat as an `apply` does. A booting replica waits on the migrate lock as long as the
 holder's heartbeat is fresh (refreshed every 30 s) and exits non-zero only when it is older than
 `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs` applies to engine v1 only. On SQLite
 a long unit holds the one write lock, so the holder also beats in a file next to the database (`<db file>-rgo-beat`,
 removed when the run ends); the waiter reads that one.
+
+### Statement timeouts
+
+A schema unit runs with no statement timeout (PostgreSQL `statement_timeout = 0`, MySQL `max_execution_time = 0`),
+so a role or database default cannot kill a long DDL or index build. A data unit's statement runs at most 300 s.
+
+### Boot modes
+
+`[migrate] boot = "migrate"` (the default) applies at boot; `"wait"` never migrates and keeps `/ready` at 503 until
+the database, and under tenancy the registry and every tenant, holds every migration of this binary (rows a newer
+release added do not hold it back); `"off"` does neither. With `"wait"`, run `manage dbmigrate apply` as a Job or
+initContainer. `[migrate] engine = "v2"` makes boot refuse a missing migrations dir or engine v1 files; without it,
+a missing dir still refuses when the database holds an engine v2 ledger. See [manage.md](manage.md#runserver--run-server).
 
 ### Targeted apply
 
@@ -137,8 +153,8 @@ work per database: the registry first, then every tenant (inactive ones included
 - `status` and `check --drift` list the registry, then each tenant.
 - A failed tenant is listed with its error. Every refusal (another plan's unfinished run, a blocker in any tenant,
   an unknown `--canary`) comes before any write; boot's `[migrate] fleet_canaries` warns about an unknown slug and skips it. Canaries run first, in the order given.
-- SIGTERM or Ctrl-C during `apply`: each tenant finishes its unit in flight, no other tenant starts, and the
-  command exits non-zero. The next run resumes.
+- SIGTERM or Ctrl-C during `apply` or `down`: each tenant finishes its unit in flight, no other database starts,
+  and the command exits 75. The next run resumes.
 - Database-mode tenants are reached through short-lived connections, never the app's tenant pools: about three
   per tenant in flight, so the peak follows `--parallel`.
 
@@ -153,6 +169,11 @@ it so a long rollout fits your deploy timeout). Another replica booting meanwhil
 as the run's heartbeat is fresh (refreshed every 30 s); it exits non-zero only when the heartbeat is older than
 `[migrate] boot_stale_after_secs` (120 s). `[server] migrate_lock_timeout_secs` does not apply here. A SIGTERM
 during the boot fleet stops it as above, and the server exits without opening `/ready`.
+
+A fleet run that was killed (a SIGKILLed Job) leaves its record `running`. The next run with the same plan resumes
+it. One with another plan takes it over, marking it `taken_over`, once its heartbeat has stayed older than
+`[migrate] boot_stale_after_secs` (120 s for the CLI); before that it refuses, since the run may still be alive.
+`--abandon-fleet-run` replaces it at once.
 
 A tenant that failed at boot answers 503 maintenance on every request that opens its database (a handler that
 never touches the tenant database still answers) until a run applies it. A running server reads the registry

@@ -6036,6 +6036,11 @@ per_backend!(
     an_adopt_with_a_cross_app_fk_installs_fresh,
     a_squash_over_an_existing_table_is_refused_before_any_write,
     a_squash_installs_its_extension_and_raw_sql_fresh,
+    a_missing_dir_never_boots_engine_v1,
+    down_stops_on_a_shutdown_and_records_it,
+    cli_exit_codes_tell_retry_from_fix,
+    a_ddl_unit_outlives_the_database_statement_timeout,
+    boot_wait_opens_once_another_pool_applies,
 );
 
 // ---- bug hunt round 2 (item 31) ----
@@ -7056,7 +7061,7 @@ fn old_system_chain(sys: &Path) -> Vec<(String, String)> {
         old,
         create.into_iter().map(Operation::Schema).collect(),
     );
-    let moved = step("0002_auto", Some("0001_initial"), current, Vec::new());
+    let moved = step("0002_slow", Some("0001_initial"), current, Vec::new());
     for m in [made, moved] {
         crate::migrate::file::write(&sys.join(format!("{}.json", m.name)), &m).unwrap();
     }
@@ -9062,4 +9067,239 @@ async fn a_hand_added_column_gets_its_missing_index(b: B) {
     contents("after").await;
     downgrade(&db.pool, &dir, 1, &opts()).await.unwrap();
     contents("before").await;
+}
+
+// ---- Kubernetes readiness ----
+
+/// Boot never runs engine v1 for a missing migrations dir on a v2
+/// database, or when `[migrate] engine` says v2.
+async fn a_missing_dir_never_boots_engine_v1(b: B) {
+    use crate::migrate::{DeclaredEngine, MigrateError, ProjectEngine};
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let gone = tempfile::tempdir().unwrap().path().join("migrations");
+    // A fresh database and no setting: engine v1, as before.
+    assert_eq!(
+        ProjectEngine::for_boot(pool, &gone, None).await.unwrap(),
+        ProjectEngine::V1
+    );
+    let e = ProjectEngine::for_boot(pool, &gone, Some(DeclaredEngine::V2))
+        .await
+        .expect_err("declared v2");
+    assert!(
+        matches!(e, MigrateError::MigrationsDirMissing { .. }),
+        "{e}"
+    );
+    let (_root, dir) = project();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let e = ProjectEngine::for_boot(pool, &gone, None)
+        .await
+        .expect_err("a v2 ledger");
+    assert!(
+        matches!(e, MigrateError::MigrationsDirMissing { .. }),
+        "{e}"
+    );
+    assert!(e.to_string().contains("engine v2"), "{e}");
+    assert_eq!(crate::migrate::MigrateExit::of(&e).code(), 65);
+    // An empty dir under a declared v2 boots v2, never v1.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        ProjectEngine::for_boot(pool, empty.path(), Some(DeclaredEngine::V2))
+            .await
+            .unwrap(),
+        ProjectEngine::V2 { .. }
+    ));
+}
+
+/// `down` under a shutdown signal: the unit in flight ends, the row stays
+/// `rolling_back` with a `stopped` event, the command exits 75; a rerun finishes.
+async fn down_stops_on_a_shutdown_and_records_it(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = project();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let signalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut out = Vec::new();
+    let e = super::super::cli::down(pool, &dir, &["2".to_owned()], &mut out, signalled)
+        .await
+        .expect_err("a stopped down fails");
+    assert_eq!(crate::migrate::MigrateExit::of(&e).code(), 75, "{e}");
+    let half: Vec<String> = rows(pool)
+        .await
+        .into_iter()
+        .filter(|r| r.1 == RowState::RollingBack)
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(half.len(), 1, "{b:?}: {half:?}");
+    let kinds = Ledger::default_names()
+        .event_kinds(pool, ("project", &half[0]))
+        .await
+        .unwrap();
+    assert!(kinds.iter().any(|k| k == "stopped"), "{kinds:?}");
+    let calm = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    super::super::cli::down(pool, &dir, &["2".to_owned()], &mut out, calm)
+        .await
+        .unwrap();
+    assert!(rows(pool).await.is_empty(), "{b:?}");
+}
+
+/// `dbmigrate apply`'s exit classes: a resumable stop with work pending is
+/// 75 (`--max-duration` exited 0 before), a lock wait timeout 69, a
+/// refusal or bad input 65.
+async fn cli_exit_codes_tell_retry_from_fix(b: B) {
+    use crate::migrate::MigrateExit;
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let ids: Vec<i64> = (1..=30).collect();
+    let (_root, dir) = ed_project(pool, &ids).await;
+    put(
+        &dir,
+        "0002_mark",
+        &vs("0002_mark", &["0001_user"], json!([batched_sql(10)])),
+    );
+    let calm = || std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let apply = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let dir = dir.clone();
+        async move { super::super::cli::apply(pool, &dir, &args, &mut Vec::new(), calm()).await }
+    };
+    let e = apply(&["--max-duration", "0"])
+        .await
+        .expect_err("work pending");
+    assert_eq!(MigrateExit::of(&e), MigrateExit::Resumable, "{e}");
+    assert_eq!(MigrateExit::of(&e).code(), 75);
+    // Another run holds the lock past this one's wait.
+    let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+    let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+    let holder = Pool::connect(&db.url).await.unwrap();
+    let hold = tokio::spawn(async move {
+        crate::migrate::with_migrate_lock_held_v2(
+            &holder,
+            &crate::migrate::LockScope::Session,
+            || async {
+                let _ = held_tx.send(());
+                let _ = go_rx.await;
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        holder.close().await;
+    });
+    held_rx.await.unwrap();
+    let e = crate::migrate::with_lock_timeout(Duration::from_millis(300), apply(&[]))
+        .await
+        .expect_err("lock busy");
+    assert_eq!(MigrateExit::of(&e).code(), 69, "{e}");
+    let _ = go_tx.send(());
+    hold.await.unwrap();
+    apply(&[]).await.unwrap();
+    // A refusal or bad input: rerunning changes nothing.
+    for args in [&["no_such_migration"][..], &["--no-such-flag"]] {
+        let e = apply(args).await.expect_err("refused");
+        assert_eq!(MigrateExit::of(&e).code(), 65, "{args:?}: {e}");
+    }
+}
+
+/// A database default `statement_timeout` does not kill a schema unit:
+/// each sets its own (none), in a transaction or autocommit (PG).
+async fn a_ddl_unit_outlives_the_database_statement_timeout(b: B) {
+    if b != B::Pg {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let name: Vec<(String,)> =
+        crate::sql::raw_query_pool("SELECT current_database()", Vec::new(), &db.pool)
+            .await
+            .unwrap();
+    raw_execute_pool(
+        &format!(
+            "ALTER DATABASE \"{}\" SET statement_timeout = '1s'",
+            name[0].0
+        ),
+        Vec::new(),
+        &db.pool,
+    )
+    .await
+    .unwrap();
+    // New sessions get the default.
+    let pool = &Pool::connect(&db.url).await.unwrap();
+    let e = raw_execute_pool("SELECT pg_sleep(2)", Vec::new(), pool)
+        .await
+        .expect_err("the default applies");
+    assert!(e.to_string().contains("statement timeout"), "{e}");
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let slow = |id: &str, extra: Value| {
+        let mut op = json!({"op": "raw_sql", "v": 1, "id": id, "state": [],
+            "up": {"any": "SELECT pg_sleep(2)"}, "down": {"any": "SELECT 1"}});
+        if let Value::Object(m) = extra {
+            for (k, v) in m {
+                op[k] = v;
+            }
+        }
+        json!([op])
+    };
+    put(
+        &dir,
+        "0001_tx",
+        &v2("0001_tx", &[], slow("in_tx", json!({}))),
+    );
+    put(
+        &dir,
+        "0002_slow",
+        &v2(
+            "0002_slow",
+            &["0001_tx"],
+            slow(
+                "auto",
+                json!({"tx": "autocommit", "probe": {"idempotent": true}}),
+            ),
+        ),
+    );
+    let rep = migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(rep.applied, ["0001_tx", "0002_slow"]);
+    pool.close().await;
+}
+
+/// Boot wait mode: never migrates, waits while the database is behind this
+/// binary's head, returns once another pool applied it; a shutdown ends it.
+async fn boot_wait_opens_once_another_pool_applies(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = project();
+    let project = super::super::load::load_project(&dir).unwrap();
+    let waiter = Pool::connect(&db.url).await.unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let o = opts();
+    let behind = || async {
+        Ok::<_, RunError>(if reached_head(&waiter, &project, &o).await? {
+            Vec::new()
+        } else {
+            vec!["db".to_owned()]
+        })
+    };
+    let wait = wait_for_head(&stop, Duration::from_millis(50), behind);
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut wait)
+            .await
+            .is_err(),
+        "{b:?}: opened on a database behind its head"
+    );
+    assert!(
+        rows(&db.pool).await.is_empty(),
+        "{b:?}: the waiter migrated"
+    );
+    migrate(&db.pool, &dir, &opts()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), wait)
+        .await
+        .expect("opens after the apply")
+        .unwrap();
+    let stopped = std::sync::atomic::AtomicBool::new(true);
+    let never = || async { Ok::<_, RunError>(vec!["db".to_owned()]) };
+    let e = wait_for_head(&stopped, Duration::from_millis(50), never)
+        .await
+        .expect_err("a shutdown ends the wait");
+    assert_eq!(crate::migrate::MigrateExit::of(&e).code(), 75);
+    waiter.close().await;
 }

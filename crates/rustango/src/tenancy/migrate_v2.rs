@@ -561,10 +561,8 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
         if lock.took_lock() {
             return Ok(Err(stopped()));
         }
-        // Fresh heartbeats from the lock on, a dead run's record's too.
         // Boxed: the fleet future is large in debug builds.
-        let body = Box::pin(fleet_body(pools, &registry, dir, registry_url, fo));
-        Ok(beating(&registry, fo.heartbeat_every, body).await)
+        Ok(Box::pin(fleet_body(pools, &registry, dir, registry_url, fo)).await)
     });
     let wait = async {
         match fo.stale_after {
@@ -584,6 +582,69 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
     }
 }
 
+/// Boot wait mode (6.11): the registry, then each tenant the boot fleet
+/// would migrate, that has not reached this binary's head; empty once all
+/// have. Reads only: a schema not made yet or an unreachable tenant is behind.
+///
+/// # Errors
+/// Loading the project, or reading the registry.
+#[cfg(feature = "manage")]
+pub(crate) async fn fleet_behind<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    dir: &Path,
+    registry_url: &str,
+    fo: &FleetOptions,
+) -> Result<Vec<String>, TenancyError> {
+    use futures_util::StreamExt as _;
+    let registry = pools.registry_pool();
+    let project = crate::migrate::v2::load::load_project(dir)
+        .map_err(|e| migrate_err(run::RunError::Load(e)))?;
+    let reg = Options {
+        run_as: RunAs::Registry,
+        ..Options::default()
+    };
+    if !run::reached_head(&registry, &project, &reg)
+        .await
+        .map_err(migrate_err)?
+    {
+        return Ok(vec!["the registry".to_owned()]);
+    }
+    let (orgs, _) = fleet_orgs(&registry, fo).await?;
+    let project = &project;
+    let one = |org: Org| async move {
+        let target = match target_with(
+            pools,
+            &org,
+            registry_url,
+            fo.migrator.as_ref(),
+            Setup::ReadOnly,
+        )
+        .await
+        {
+            Ok(Some(t)) => t,
+            Ok(None) => return Some(org.slug),
+            Err(e) => return Some(format!("{} ({e})", org.slug)),
+        };
+        let open = match target.open().await {
+            Ok(o) => o,
+            Err(e) => return Some(format!("{} ({e})", org.slug)),
+        };
+        let reached = run::reached_head(&open.pool, project, &tenant_opts(&target)).await;
+        open.close().await;
+        match reached {
+            Ok(true) => None,
+            Ok(false) => Some(org.slug),
+            Err(e) => Some(format!("{} ({e})", org.slug)),
+        }
+    };
+    Ok(futures_util::stream::iter(orgs)
+        .map(one)
+        .buffered(fo.parallel.max(1))
+        .filter_map(std::future::ready)
+        .collect()
+        .await)
+}
+
 /// Resolves with an error once the fleet lock's holder has a fleet record
 /// whose heartbeat is older than `stale`, while this run still waits; pends
 /// after that ([`run::stale_lock_holder`]).
@@ -600,10 +661,11 @@ async fn stale_fleet_holder(
             .flatten()
     };
     let (run, age) = run::stale_lock_holder(stale, got_lock, probe).await;
-    TenancyError::Validation(format!(
-        "the fleet lock is held by fleet run {run} whose heartbeat is {age}s old: it looks hung; \
-         stopping instead of waiting on it"
-    ))
+    TenancyError::Migrate(crate::migrate::MigrateError::HungLockHolder {
+        lock: "fleet",
+        holder: format!("fleet run {run}"),
+        age_secs: age,
+    })
 }
 
 /// `fut` under the fleet lock while the running fleet records' heartbeat
@@ -727,6 +789,7 @@ async fn fleet_body<DB: TenantDb>(
         "up",
         &run::plan_hash(&project),
         fo.abandon,
+        fo.stale_after.unwrap_or(run::STALE_AFTER),
         None,
     )
     .await?;
@@ -742,7 +805,9 @@ async fn fleet_body<DB: TenantDb>(
         unknown,
         &mut report,
     ));
-    let result = work.await;
+    // Beats start once the record is open: before, a dead run's record keeps
+    // its last beat, which its takeover reads.
+    let result = beating(registry, fo.heartbeat_every, work).await;
     let state = if report.shutdown {
         "stopped"
     } else if result.is_err() || report.failed().next().is_some() || report.stopped {

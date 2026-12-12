@@ -251,7 +251,11 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
             let on_signal = crate::server::shutdown::StopOnSignal::listen();
             apply(pool, dir, rest, w, on_signal.flag()).await
         }
-        ("down", Route::Single(pool)) => down(pool, dir, rest, w).await,
+        ("down", Route::Single(pool)) => {
+            // As `apply`: the unit in flight finishes, the row records `stopped`.
+            let on_signal = crate::server::shutdown::StopOnSignal::listen();
+            down(pool, dir, rest, w, on_signal.flag()).await
+        }
         ("status", Route::Single(pool)) => status(pool, dir, rest, w).await,
         ("check", Route::Single(pool)) if rest.iter().any(|a| a == "--drift") => {
             drift(pool, dir, rest, w).await
@@ -630,7 +634,7 @@ pub(crate) fn write_back<W: Write + ?Sized>(
     for id in &report.rolled_back {
         writeln!(w, "{head}Rolled back {id}").map_err(io)?;
     }
-    if report.rolled_back.is_empty() {
+    if report.rolled_back.is_empty() && report.stopped.is_none() {
         writeln!(w, "{head}nothing to roll back").map_err(io)?;
     }
     Ok(())
@@ -726,7 +730,8 @@ pub(crate) async fn apply<W: Write>(
             let report = super::run::downgrade_to(pool, dir, t, &opts)
                 .await
                 .map_err(run_err)?;
-            return write_back(w, None, &report, opts.dry_run);
+            write_back(w, None, &report, opts.dry_run)?;
+            return stopped(w, report.stopped);
         }
     }
     super::run::refuse_pending_alias_deps(pool, dir, &opts)
@@ -745,24 +750,25 @@ pub(crate) async fn apply<W: Write>(
     for id in report.applied.iter().filter(|_| !opts.dry_run) {
         writeln!(w, "Applied {id}").map_err(io)?;
     }
-    if let Some(why) = &report.stopped {
+    if let Some(why) = report.stopped {
         writeln!(w, "{}: {why}", super::run::STOPPED).map_err(io)?;
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(MigrateError::Stopped(
-                "a shutdown signal stopped the run".to_owned(),
-            ));
-        }
-    } else if !opts.dry_run && report.applied.is_empty() {
+        // Work is pending: the exit code says resumable, never success.
+        return Err(MigrateError::Stopped(why));
+    }
+    if !opts.dry_run && report.applied.is_empty() {
         writeln!(w, "Nothing to apply.").map_err(io)?;
     }
     Ok(())
 }
 
-async fn down<W: Write>(
+/// `down` on one database; `stop` set by a shutdown signal ends it after
+/// the unit in flight, with an error.
+pub(crate) async fn down<W: Write>(
     pool: &Pool,
     dir: &Path,
     args: &[String],
     w: &mut W,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), MigrateError> {
     let p = crate::cli_args::parse(args, &DOWN)?;
     let back = Back::of(&p)?;
@@ -770,10 +776,26 @@ async fn down<W: Write>(
     let pool = db.as_ref().map_or(pool, |(_, p)| p);
     let opts = super::run::Options {
         database: db.as_ref().map(|(d, _)| d.clone()),
+        stop: Some(stop),
         ..back.opts(super::run::Options::default())
     };
     let report = back.run(pool, dir, &opts).await?;
-    write_back(w, None, &report, back.dry_run())
+    write_back(w, None, &report, back.dry_run())?;
+    stopped(w, report.stopped)
+}
+
+/// A planned stop of a rollback: printed, and an error that says it resumes.
+pub(crate) fn stopped<W: Write + ?Sized>(
+    w: &mut W,
+    why: Option<String>,
+) -> Result<(), MigrateError> {
+    match why {
+        Some(why) => {
+            writeln!(w, "{}: {why}", super::run::STOPPED).map_err(io)?;
+            Err(MigrateError::Stopped(why))
+        }
+        None => Ok(()),
+    }
 }
 
 /// How far `down` goes and with which flags; the tenancy CLI parses its

@@ -229,6 +229,49 @@ pub enum MigrateError {
     #[error("{}: {}", super::v2::run::STOPPED, .0)]
     Stopped(String),
 
+    /// The run's migrate lock, or its fencing token, went while it ran.
+    #[error("lock lost: {0}")]
+    LockLost(String),
+
+    /// A waiter gave up on a lock holder whose heartbeat stopped.
+    #[error(
+        "the {lock} lock is held by {holder} whose heartbeat is {age_secs}s old: it looks \
+         hung; stopping instead of waiting on it"
+    )]
+    #[non_exhaustive]
+    HungLockHolder {
+        /// `migrate` or `fleet`.
+        lock: &'static str,
+        /// The run holding it, as the message names it.
+        holder: String,
+        /// Its heartbeat's age.
+        age_secs: i64,
+    },
+
+    /// The configured migrations dir is missing while the database, the
+    /// project or `[migrate] engine` says engine v2: boot never falls back to v1.
+    #[error(
+        "the migrations dir {} does not exist, but {why}: ship it with the binary or point \
+         the app at it; nothing was migrated",
+        .dir.display()
+    )]
+    #[non_exhaustive]
+    MigrationsDirMissing {
+        /// The configured dir.
+        dir: std::path::PathBuf,
+        /// What says engine v2.
+        why: String,
+    },
+
+    /// Tenants of a fleet run failed; each is in the report.
+    #[error("{failed} of {total} tenant(s) failed, {skipped} skipped; see the report above")]
+    #[non_exhaustive]
+    TenantsFailed {
+        failed: usize,
+        total: usize,
+        skipped: usize,
+    },
+
     /// A migration statement waited longer than the
     /// [`TableLockTimeout`](super::TableLockTimeout) for a lock another session holds.
     #[error(

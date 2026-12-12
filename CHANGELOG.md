@@ -51,6 +51,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `cache::configure_shared(cache)` installs the app's shared cache, and the `Cli` connects `[cache] backend = "redis"` at `runserver`. Account lockout, the login limits, `RateLimitLayer` and the HMAC nonce store count in it unless given their own cache.
 - `cache::OnStoreError::{Allow, Deny}` and `.on_store_error(..)` on `RateLimitLayer`, `CacheRateLimitLayer`, `LoginThrottle`, `HmacAuthLayer` and `IdempotencyLayer`: `Deny` refuses while the cache fails (`429` from a limiter, `503` otherwise); `Allow` stays the default.
 - Boot logs one warning for each security store that counts per process or stores nothing; `cache::warn_weak_stores()` does the same for an app served another way.
+- `[migrate] boot = "migrate" | "wait" | "off"` and `Cli::migrate_on_boot(MigrateOnBoot::Wait)`: in wait mode an engine v2 server never migrates and keeps `/ready` at 503 until the database, or the registry and every tenant, reaches its head, for a Job or initContainer that migrates.
+- `[migrate] engine = "v1" | "v2"`: boot refuses a missing migrations dir or files of the other engine.
+- `MigrateExit` and `manage::exit_code`: `dbmigrate apply`, `down` and the fleet exit 0 done, 65 refused, 69 lock lost or timed out, 75 stopped and resumable, 1 otherwise. New `MigrateError` variants `LockLost`, `HungLockHolder`, `MigrationsDirMissing` and `TenantsFailed`.
 
 ### Changed
 
@@ -115,6 +118,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Fixed
 
 - Engine v1 no longer runs a partly applied `"atomic": false` migration again from its first operation, re-creates a dropped table or column empty on rollback without `--accept-data-loss`, or records a squash or fake-initial migration over tables whose columns differ from its snapshot.
+- Engine v2 boot no longer falls back to engine v1 when the migrations dir is missing on a v2 database; it refuses, and `Builder::migrate` creates no directory, so a read-only image boots.
+- A fleet run killed mid-way no longer blocks every later boot: a run of another plan takes over its record once its heartbeat stayed stale past `[migrate] boot_stale_after_secs`; a live one still refuses.
+- `dbmigrate down` stops on SIGTERM after the unit in flight and records `stopped`, and a rollback refreshes its heartbeat. `apply --max-duration` with work left exits 75, not 0.
+- Engine v2 schema units set no statement timeout (PG `statement_timeout`, MySQL `max_execution_time`), so a role or database default cannot kill a long DDL or index build.
 - Schema-mode tenancy refuses a `tenant` migration's `create_extension` (in `migrate` and tenant provisioning) unless the extension is already in `extensions`, instead of installing it in the first tenant's schema where the other tenants cannot see it.
 - A second `RequestIdLayer` (the framework mounts one) no longer overwrites the response `X-Request-Id` with a different id: one id per request, the same in the handler, the log span and the header.
 - `scheduler::Handle::shutdown` now waits for aborted jobs (up to `Scheduler::shutdown_grace`, 10s by default) and the release of their `once_per_period` locks. Before, a process exiting right after shutdown left the window held for twice the period, so a rolling deploy skipped a run on every pod. A hard kill still keeps the window until its TTL ends.

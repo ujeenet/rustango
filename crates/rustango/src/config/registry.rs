@@ -249,6 +249,8 @@ pub(crate) const KEYS: &[Key] = &[
     key("storage.default", STORAGE),
     // Disk entries hold account keys.
     secret("storage.disks", STORAGE),
+    key("migrate.engine", F),
+    key("migrate.boot", F),
     key("migrate.boot_stale_after_secs", F),
     key("migrate.fleet_parallel", F),
     key("migrate.fleet_canaries", F),

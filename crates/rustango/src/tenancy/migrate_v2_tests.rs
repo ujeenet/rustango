@@ -1425,7 +1425,9 @@ async fn boot_binds_before_the_fleet_runs() {
     let b = crate::server::Builder::from_pool(registry.clone(), registry_url, "localhost")
         .with_health();
     let addr = format!("127.0.0.1:{port}");
-    let server = b.serve_after_fleet(&addr, root, |_| async { Ok(()) });
+    let server = b.serve_after_fleet(&addr, root, crate::server::FleetBoot::Migrate, |_| async {
+        Ok(())
+    });
     let client = async {
         let mut health = None;
         for _ in 0..100 {
@@ -5730,4 +5732,126 @@ async fn a_placed_table_without_a_rule_is_refused_postgres() {
     );
     tenant.close().await;
     registry.close().await;
+}
+
+// ---- Kubernetes readiness ----
+
+/// The state of fleet record `run_id`.
+async fn fleet_state(reg: &Pool, run_id: &str) -> String {
+    let sql = format!(
+        "SELECT state FROM {} WHERE run_id = '{run_id}'",
+        crate::migrate::v2::ledger::FLEET_RUNS
+    );
+    let r: Vec<(String,)> = raw_query_pool(&sql, Vec::new(), reg).await.unwrap();
+    r[0].0.clone()
+}
+
+/// A fleet record of another plan left `running` by a killed fleet Job:
+/// a fresh heartbeat (it may still run) refuses; once its heartbeat is
+/// older than `stale_after` the next fleet takes it over and runs.
+async fn a_dead_fleet_record_is_taken_over<F, Fut>(reg: &Pool, fleet: F) -> bool
+where
+    F: Fn(FleetOptions) -> Fut,
+    Fut: std::future::Future<Output = Result<FleetReport, TenancyError>>,
+{
+    use crate::migrate::v2::ledger::FLEET_RUNS;
+    let ago = |secs: i64| match reg.dialect().kind() {
+        crate::sql::DialectKind::Postgres => format!("now() - interval '{secs} seconds'"),
+        crate::sql::DialectKind::Mysql => {
+            format!("UTC_TIMESTAMP(6) - INTERVAL {secs} SECOND")
+        }
+        _ => format!("datetime('now', '-{secs} seconds')"),
+    };
+    raw_execute_pool(
+        &format!(
+            "INSERT INTO {FLEET_RUNS} (run_id, direction, plan_hash, state, heartbeat_at, \
+             started_at) VALUES ('killed', 'up', 'an-older-plan', 'running', {}, {})",
+            ago(0),
+            ago(0)
+        ),
+        Vec::new(),
+        reg,
+    )
+    .await
+    .unwrap();
+    let fo = || FleetOptions {
+        stale_after: Some(std::time::Duration::from_secs(3)),
+        ..FleetOptions::default()
+    };
+    let e = fleet(fo()).await.expect_err("a live record blocks");
+    assert!(e.to_string().contains("may still run"), "{e}");
+    assert_eq!(fleet_state(reg, "killed").await, "running");
+    raw_execute_pool(
+        &format!(
+            "UPDATE {FLEET_RUNS} SET heartbeat_at = {} WHERE run_id = 'killed'",
+            ago(3600)
+        ),
+        Vec::new(),
+        reg,
+    )
+    .await
+    .unwrap();
+    fleet(fo()).await.unwrap();
+    assert_eq!(fleet_state(reg, "killed").await, "taken_over");
+    true
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_dead_fleet_record_is_taken_over_pg() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("takeover").await else {
+        return;
+    };
+    f.with_orgs(&["t1"]).await;
+    put(
+        &f.dir(),
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    let (reg, f) = (f.registry(), &f);
+    assert!(a_dead_fleet_record_is_taken_over(&reg, |fo| async move { f.fleet(&fo).await }).await);
+    assert!(exists_in(&reg, "s_t1", "items").await);
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_dead_fleet_record_is_taken_over_sqlite() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    put(
+        &f.dir(),
+        "0001_x",
+        &file("0001_x", &[], "tenant", lite_table("x1")),
+    );
+    let (reg, f) = (f.registry.clone(), &f);
+    assert!(a_dead_fleet_record_is_taken_over(&reg, |fo| async move { f.fleet(&fo).await }).await);
+    assert!(f.tenant_has("t1.db", "x1").await);
+}
+
+/// Boot wait mode under tenancy: a tenant behind this binary's head holds
+/// the gate; once another process ran the fleet, nothing is behind.
+#[cfg(all(feature = "sqlite", feature = "manage"))]
+#[tokio::test]
+async fn fleet_behind_names_each_tenant_until_the_fleet_ran() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    put(
+        &f.dir(),
+        "0001_x",
+        &file("0001_x", &[], "tenant", lite_table("x1")),
+    );
+    let fo = FleetOptions::default();
+    let behind = fleet_behind(&f.pools, &f.dir(), &f.registry_url, &fo)
+        .await
+        .unwrap();
+    assert_eq!(behind, ["t1"]);
+    assert!(!f.tenant_has("t1.db", "x1").await, "the wait migrated");
+    f.fleet(&fo).await.unwrap();
+    let behind = fleet_behind(&f.pools, &f.dir(), &f.registry_url, &fo)
+        .await
+        .unwrap();
+    assert!(behind.is_empty(), "{behind:?}");
 }

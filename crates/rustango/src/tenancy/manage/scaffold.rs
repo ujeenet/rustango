@@ -32,7 +32,8 @@ pub const TENANCY_MANAGE_BIN: &str =
 async fn main() -> std::process::ExitCode {
     if let Err(e) = rustango::manage::Cli::new().tenancy().run().await {
         eprintln!(\"Error: {e}\");
-        return std::process::ExitCode::FAILURE;
+        // 75: a migrate run stopped and resumes; 69: its lock; 65: refused.
+        return rustango::manage::exit_code(&*e);
     }
     std::process::ExitCode::SUCCESS
 }

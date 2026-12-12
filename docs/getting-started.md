@@ -550,7 +550,7 @@ use myblog::urls;
 async fn main() -> std::process::ExitCode {
     if let Err(e) = run().await {
         eprintln!("Error: {e}");
-        return std::process::ExitCode::FAILURE;
+        return rustango::manage::exit_code(&*e);
     }
     std::process::ExitCode::SUCCESS
 }

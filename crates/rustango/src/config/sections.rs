@@ -693,8 +693,8 @@ pub struct ServerSettings {
     /// are closed. `None` means 20. Keep it under the orchestrator's
     /// grace period (30 s on Kubernetes).
     pub shutdown_timeout_secs: Option<u64>,
-    /// Single-database `runserver` applies migrations before it binds.
-    /// `None` means on. Set `false` when a deploy step runs `migrate`.
+    /// `runserver` applies migrations at boot. `None` means on. Set
+    /// `false` when a deploy step runs them; `[migrate] boot` also has `"wait"`.
     pub migrate_on_boot: Option<bool>,
     /// Seconds a booting server waits for another run's migrate lock
     /// before it exits. `None` means 300.
@@ -1346,6 +1346,8 @@ read_only_tables = ["audit_log"]
 ///
 /// ```toml
 /// [migrate]
+/// engine = "v2"                 # boot refuses files or a missing dir that say otherwise
+/// boot = "migrate"              # "wait": a Job migrates, pods wait at /ready 503; "off"
 /// boot_stale_after_secs = 120   # a booting waiter gives up on a hung lock holder
 /// fleet_parallel = 4            # tenants migrated at once at boot
 /// fleet_canaries = ["acme"]     # migrated first; a failure stops the fleet
@@ -1357,6 +1359,15 @@ read_only_tables = ["audit_log"]
 #[serde(default)]
 #[non_exhaustive]
 pub struct MigrateSettings {
+    /// `"v1"` or `"v2"`: the engine boot runs, whatever the files say. A
+    /// missing migrations dir or files of the other engine refuse boot.
+    /// `None` reads the engine from the files and the database.
+    pub engine: Option<String>,
+    /// What `runserver` does at boot: `"migrate"` (the default), `"wait"`
+    /// (serve `/ready` 503 until the database, and under tenancy every
+    /// tenant, reaches this binary's head; another process migrates) or
+    /// `"off"`. Set it or `[server] migrate_on_boot`, not both.
+    pub boot: Option<String>,
     /// A booting replica waiting for the migrate lock exits when the
     /// holder's heartbeat is older than this. `None` means 120.
     pub boot_stale_after_secs: Option<u64>,
