@@ -43,7 +43,7 @@ let app = Router::new()
     .merge(health::health_router(pool.clone()))         // /health, /ready
     .request_id(RequestIdLayer::default())              // log correlation
     .access_log(AccessLogLayer::default())              // PII-redacted by default
-    .rate_limit(RateLimitLayer::per_ip(60, ONE_MIN))    // 60 req/min/IP
+    .rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60))) // 60 req/min/IP
     .cors(CorsLayer::new().allow_origins(vec!["..."])) // explicit allowlist
     .security_headers(                                   // HSTS + XFO + nosniff + Referrer + CSP
         SecurityHeadersLayer::strict()

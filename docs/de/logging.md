@@ -64,6 +64,8 @@ Er verwendet `RUST_LOG`, wenn gesetzt, sonst `info,sqlx=warn` — den Wert von
 jedes Statement auf `info`, ein ungefiltertes `info` begräbt Ihre eigenen Events
 also unter SQL.
 
+Für JSON-Logs setzen Sie `RUSTANGO__LOGGING__FORMAT=json` (auch `pretty`, `compact`, `full`). Wie `RUST_LOG` wird es aus der Umgebung gelesen, sonst aus `./.env`.
+
 Um mehr als das Level einzustellen, installieren Sie den Subscriber selbst.
 Jeder Installer ist idempotent (darunter `try_init`), ein zusätzlicher Aufruf
 ist also ein No-op und kein Panic:
@@ -206,9 +208,7 @@ die Zeilen oben und behalten ihr Target, wenn Code verschoben wird.
 | `compact` | Entwicklung — knappere Einzelzeile, Span-Felder am Ende | `.with_format(Format::Compact)` |
 | `json` | Produktion — ein Objekt pro Event, für Loki / CloudWatch / Datadog | `.json()` |
 
-Alle vier rendern unterschiedlich, was nicht immer so war: Früher rief
-`install()` weder `.pretty()` noch `.compact()` auf, beide Werte erzeugten also
-`full`-Ausgabe.
+Alle vier rendern unterschiedlich.
 
 ### Farbe
 
@@ -416,7 +416,7 @@ enthält, wortweise verglichen; also zählen `api_key`, `reset_token` und
 `secret`, `key`, `signature`, `auth`, `credential`, `cookie`, `session`,
 `otp`, dazu die OAuth-Namen `code`, `state` und `assertion`. Erweitern mit
 `.redact_additional("ref")`, oder die ganze Liste ersetzen mit
-`.redact(vec![...])`; die Zugangsdaten-Wörter (`password`, `token`, `secret`, `api_key`, ...),
+`.redact(vec![...])`; die Zugangsdaten-Wörter (`password`, `passwd`, `token`, `secret`, `api_key`, `encryption_key`, ...),
 `signature` und `code` bleiben in jedem Fall maskiert, auch in einem
 zusammengesetzten Schlüssel (`secretary` enthält `secret`); eine eigene Liste hebt das nicht auf. Das `url.query` des Request-Spans wird genauso maskiert. Das betrifft **nur Query-Strings**; für den Rest siehe
 [security.md](security.md#secrets-aus-deinen-logs-heraushalten).
@@ -480,8 +480,13 @@ Span beim Schließen ausliest.
 Schon wegen des Mandantenfelds lohnt sich diese Schicht: weil die Felder am
 *Span* hängen, trägt jedes während des Requests emittierte Event — auch die des
 ORM — sie im Span-Kontext, ohne dass irgendein Subsystem wissen muss, was ein
-Mandant ist. Sie ist **nicht** standardmäßig installiert; weder
-`server::Builder` noch `Cli` noch der Scaffolder fügen sie hinzu.
+Mandant ist.
+
+**`Cli` installiert sie für Sie**, auf jedem Serving-Pfad, zusammen mit dem Access-Log.
+
+`[logging] access_log = false` schaltet **nur das Access-Log** ab. Der Request-Span und der Header `X-Request-Id` bleiben gemountet. Die Einstellung benennt das Log, und der Dienst, für den es existiert — einer, der Requests am Rand loggt —, will genau Trace-Kontext und Request-Korrelation behalten.
+
+`server::Builder` mountet sie ebenfalls, wenn `Cli` ihm die Konfiguration übergibt, was auf den Tenancy-Serving-Pfaden geschieht — der Tenant-Admin und die Operator-Konsole liegen hinter einem Host-Dispatch, den der Api-Router nie sieht, daher kommen die Layer auf den äußersten Router statt auf den, den Sie übergeben. Wer einen `server::Builder` komplett von Hand baut, mountet keinen der Layer, die `Cli` hinzufügt: Rufen Sie `.observability(..)` für Span und Access-Log auf sowie `.security_headers(..)`, `.allowed_hosts(..)` und `.ssl_redirect(..)` für die `[security]`-Layer — jeder ist aus, bis Sie es tun.
 
 ## Logging in Tests
 
@@ -509,11 +514,11 @@ auf dem Thread hält, den der Guard abdeckt.
 - **Das eigene Crate ist bei `info` still.** `RUST_LOG=info` gilt für jedes
   Target; wer `RUST_LOG=rustango=info` setzt, hat den eigenen Code
   herausgefiltert. Beides benennen: `RUST_LOG=info,rustango=warn`.
-- **Ein Filter auf `crate::irgendwas` passt auf nichts.** Targets sind Strings,
+- **Ein Filter auf `crate::something` passt auf nichts.** Targets sind Strings,
   siehe den Hinweis unter [Targets](#targets-das-subsystem-benennen).
 - **Datei nach einem Absturz leer.** Der Guard aus `install()` wurde gedroppt,
   oder der Prozess starb vor dem Flush des Appenders. Siehe
   [In eine Datei schreiben](#in-eine-datei-schreiben).
 - **Zwei Subscriber, der zweite ignoriert.** `try_init` heißt: der erste
   gewinnt, stillschweigend. Wer `logging::setup()` *und* `Cli::with_logging()`
-  aufruft, verliert den aus den Settings.
+  aufruft, verliert den aus den Settings. `install()` warnt, wenn das passiert — suchen Sie auf stderr nach `logging setup ignored`. Unter `#[rustango::main]` fügen Sie `logging = false` hinzu.

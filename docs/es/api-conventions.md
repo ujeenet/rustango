@@ -245,10 +245,10 @@ let l = SecurityHeadersLayer::strict()
 ### Struct de configuración: establecer campos directamente, recurrir a `Default`
 
 ```rust
-let mut e = Email::default()
-    .with_to(vec!["ada@example.com".into()])
-    .with_subject("Welcome".into())
-    .with_body("Hello".into());
+let mut e = Email::new()
+    .to("ada@example.com")
+    .subject("Welcome")
+    .body("Hello");
 e.html_body = Some("<p>Hello</p>".into()); // public fields stay assignable
 ```
 

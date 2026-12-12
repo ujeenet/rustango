@@ -46,9 +46,9 @@ framework — y son **conscientes de `#[cfg(feature = …)]`**: una columna o ta
 protegida por una feature es eliminada por el compilador cuando la feature está
 desactivada, de modo que activar una feature hace que `makemigrations` emita un
 `AddColumn` / `CreateTable` y desactivarla emite un `DropColumn` / `DropTable`.
-Los proyectos generados por scaffolding incluyen un `system/migrations/`
+Un proyecto MariaDB generado por scaffolding (motor v1) incluye un `system/migrations/`
 **vacío**; el primer `cargo run -- migrate` lo genera y aplica (consulta
-[scaffolding](scaffolding.md)).
+[scaffolding](scaffolding.md)). En el motor v2 las tablas del framework van dentro del binario y esta carpeta queda vacía.
 
 **Haz commit de `system/migrations/` y despliégalo junto al binario**, como
 hace el `Dockerfile` generado. Los nombres regenerados dependen de las features
@@ -140,6 +140,8 @@ ejecutar ningún DDL**, y los datos existentes se dejan intactos. Si solo
 *algunas* de sus tablas existen, la cadena crea únicamente las que faltan
 (semántica `CREATE TABLE IF NOT EXISTS`) y deja las demás en paz.
 
+Antes de registrar una migración sobre tablas existentes (aquí, y en un squash), el runner lee las columnas de cada tabla y las compara con el snapshot de la migración: cada columna debe estar, con el mismo tipo y la misma nulabilidad. Si no, `migrate` se detiene con `MigrateError::DefinitionMismatch`, que lista cada diferencia. Haz que las tablas coincidan, o ejecuta `migrate --fake` de la migración una vez que las hayas comprobado.
+
 La protección es deliberadamente estrecha:
 
 - **Limitada a la propia cadena del sistema del framework.** Las migraciones de
@@ -230,6 +232,7 @@ backends, así que un receptor `post_migrate` puede sembrar datos en cada tenant
 - `.fake_initial(true)` registra sin ejecutarla una migración pendiente que solo crea tablas cuando todas ya existen.
   Es para un subsistema cuyas tablas creó una versión anterior fuera de las migraciones. Cualquier otra migración
   pendiente se ejecuta como siempre.
+- `.accept_data_loss(true)` deja que `downgrade`, `migrate_to` y `unapply` recreen vacías las tablas y columnas eliminadas.
 - `Builder::migrate_with_progress(&pool, dir, &observer)` llama al observador con un `MigrationEvent`: `Planned`, luego
   `Started` y `Finished` por migración, o `Failed`. `Finished` lleva un `Outcome` (`Ran`, `RanPartial`, `Faked`) y el
   tiempo que tardó. El observador es cualquier `Fn(MigrationEvent)` o un `MigrationObserver`. Se ejecuta mientras se

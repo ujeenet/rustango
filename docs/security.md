@@ -43,7 +43,7 @@ let app = Router::new()
     .merge(health::health_router(pool.clone()))         // /health, /ready
     .request_id(RequestIdLayer::default())              // log correlation
     .access_log(AccessLogLayer::default())              // PII-redacted by default
-    .rate_limit(RateLimitLayer::per_ip(60, ONE_MIN))    // 60 req/min/IP
+    .rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60))) // 60 req/min/IP
     .cors(CorsLayer::new().allow_origins(vec!["..."])) // explicit allowlist
     .security_headers(                                   // HSTS + XFO + nosniff + Referrer + CSP
         SecurityHeadersLayer::strict()
@@ -423,9 +423,8 @@ let app = Router::new()
     .route("/me", get(profile))
     .merge(posts)
     .require_auth(backends);       // outer: resolves the user first
-// No pool: the credential is checked against the tenant resolved from
-// the request's own host. Taking one let a credential from one tenant
-// authenticate on another's — fixed in 0.57.11.
+// No pool argument: the credential is checked against the tenant
+// resolved from the request's own host.
 ```
 
 The middleware tries each backend in order. The first one that succeeds wins; the first one that returns a hard error stops the chain. `require_perm` answers `401` without a user, `403` without the codename and `503` when the permission read fails. `optional_auth(backends)` resolves the user the same way but lets anonymous requests through. All three need the tenancy layer mounted outside them; without a `TenantContext` they fail closed with `500`.

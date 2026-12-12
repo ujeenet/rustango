@@ -128,7 +128,9 @@ Todo se controla con `#[serializer(...)]` en cada campo. El conjunto completo:
 | `skip` | `Default::default()` — lo asignas tú mismo | sí | no |
 | `method = "fn"` | llama a `Self::fn(&model)` | sí | no |
 | `nested` | recorre una FK → `Child::from_model(parent)` | sí | no |
-| `nested(strict)` | igual, pero entra en pánico si la FK no fue cargada | sí | no |
+| `nested(strict)` | igual, pero `from_model` entra en pánico si la FK no fue cargada (un ViewSet renderiza `null` en su lugar) | sí | no |
+| `requires_perm = "codename"` | salida y entrada solo para un llamante que tenga el codename; ver [ViewSets](viewsets.md) | según el llamante | según el llamante |
+| `method = "fn", context` | el método recibe también al llamante: `fn(&Model, &SerializerContext)` | sí | no |
 | `many = ChildSer` | inicializa `Vec::new()`; rellena vía `set_<field>(&[Child])` | sí | no |
 | `slug = "name"` | clona `model.<source>.value()?.name` | sí | no |
 | `validate = "fn"` | validador por campo ejecutado por `validate(&self)` | n/a | n/a |

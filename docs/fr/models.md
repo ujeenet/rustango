@@ -73,7 +73,7 @@ pub struct Post {
 - des méthodes de ligne — **`save`**, **`find`**, **`delete`**, et plus (voir
   [l'API générée](#lapi-générée)).
 
-Le nom de la table prend par défaut le nom du modèle si vous omettez `table` ; les noms de colonnes
+Le nom de la table prend par défaut le nom de la struct en snake_case (`BlogPost` devient `blog_post`) si vous omettez `table` ; les noms de colonnes
 prennent par défaut le nom du champ en snake_case sauf si vous définissez `column`.
 
 ---
@@ -155,6 +155,38 @@ des déploiements PostgreSQL :
 | `HStore` | `hstore` | map plate chaîne→chaîne (nécessite l'extension) |
 | `Vector` + `#[rustango(vector(dims = N))]` | `vector(N)` | embeddings pgvector |
 | `Point` + `#[rustango(geometry(srid = N))]` | `geometry(Point, N)` | PostGIS |
+
+### Types de colonne personnalisés (casts)
+
+Un champ de type `Cast<C>` contient la valeur que vous utilisez en Rust et la stocke en `TEXT` simple via la conversion `C`, donc il fonctionne sur tous les backends. Il demande la fonctionnalité `casts` (dans `batteries`). Le `EncryptedString` intégré scelle la valeur avec `RUSTANGO_SECRET_KEY` (rotation : voir [bases de données de tenant](tenant-databases.md)), et le champ compte comme un identifiant secret : l'admin le masque.
+
+```rust
+use rustango::orm::casts::{Cast, CastError, CastValue, EncryptedString};
+
+#[derive(Model)]
+#[rustango(table = "patient")]
+pub struct Patient {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(secret, max_length = 255)]
+    pub ssn: Cast<EncryptedString>,   // texte chiffré dans la colonne
+}
+
+let p = Patient { id: Auto::default(), ssn: Cast::new("123-45-6789".to_owned()) };
+let plain: &String = &p.ssn;          // `Cast` déréférence vers la valeur ; `into_inner()` la sort
+```
+
+Pour votre propre conversion, implémentez `CastValue` sur un type marqueur : `to_db` ne peut pas échouer, `from_db` peut renvoyer une `CastError` (la lecture échoue alors avec `ColumnDecode`). Écrivez le champ `Cast<MyCast>` ou `Option<Cast<MyCast>>` ; un alias de type est refusé.
+
+```rust
+pub enum Shout {}
+
+impl CastValue for Shout {
+    type Value = String;
+    fn to_db(v: &String) -> String { v.to_uppercase() }
+    fn from_db(s: &str) -> Result<String, CastError> { Ok(s.to_owned()) }
+}
+```
 
 ---
 
@@ -414,7 +446,7 @@ Déclarés sur le **modèle** :
 
 | Attribut | Exemple | Effet |
 |---|---|---|
-| `table = "…"` | `table = "posts"` | nom de la table (par défaut le nom de la struct) |
+| `table = "…"` | `table = "posts"` | nom de la table (par défaut le nom de la struct en snake_case) |
 | `display = "…"` | `display = "title"` | le champ affiché lorsqu'une ligne est référencée (libellés de FK, admin) |
 | `app = "…"` | `app = "blog"` | regroupe le modèle sous une app |
 | `default_order = "…"` | `default_order = "-created_at"` | tri par défaut pour les requêtes |
@@ -461,7 +493,7 @@ Ceci embrouille souvent les gens, il vaut donc la peine de le dire clairement :
 
 Pour la PK `Auto<i64>` par défaut, `save` fait ce qu'il faut automatiquement.
 Pour une **PK assignée par l'application** (un `String`/`Uuid` que vous définissez vous-même), il n'y a
-pas d'état `Unset` — `save` ferait donc un UPDATE sur une ligne (peut-être inexistante).
+pas d'état `Unset` — `save` exécute donc toujours un UPDATE, et une PK sans ligne échoue avec `RowNotFound`.
 Utilisez **`insert`** pour insérer une ligne toute neuve avec une PK personnalisée (vérifié dans le
 test associé).
 

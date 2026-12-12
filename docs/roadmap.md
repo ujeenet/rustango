@@ -8,7 +8,7 @@ The goal is to finish the work that has to happen before 1.0 and stabilise it be
 
 | Release | Target date | Goal |
 |---|---|---|
-| 0.95.0 | December 2026 (target) | The last release that is allowed to break the API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lists each break and its fix. |
+| 0.95.0 | Released 12 December 2026 | The last release that is allowed to break the API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lists each break and its fix. |
 | 0.96.0 | December 2026 (target) | Migrations and jobs reliability, and tenant database logins. |
 | 0.97.0 | December 2026 (target) | ORM reporting (expression aggregates, group by date, join projections), the jobs API, and one error format. |
 | 0.98.0 | December 2026 (target) | Docs, developer experience and CI quality. |

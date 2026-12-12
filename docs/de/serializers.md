@@ -131,7 +131,9 @@ Satz:
 | `skip` | `Default::default()` — setze es selbst | ja | nein |
 | `method = "fn"` | ruft `Self::fn(&model)` auf | ja | nein |
 | `nested` | folgt einem FK → `Child::from_model(parent)` | ja | nein |
-| `nested(strict)` | dasselbe, panickt aber, wenn der FK nicht geladen wurde | ja | nein |
+| `nested(strict)` | dasselbe, aber `from_model` panickt, wenn der FK nicht geladen wurde (ein ViewSet rendert stattdessen `null`) | ja | nein |
+| `requires_perm = "codename"` | Ausgabe und Eingabe nur für einen Aufrufer mit dem Codenamen; siehe [ViewSets](viewsets.md) | je Aufrufer | je Aufrufer |
+| `method = "fn", context` | die Methode erhält auch den Aufrufer: `fn(&Model, &SerializerContext)` | ja | nein |
 | `many = ChildSer` | initialisiert `Vec::new()`; füllt via `set_<field>(&[Child])` | ja | nein |
 | `slug = "name"` | klont `model.<source>.value()?.name` | ja | nein |
 | `validate = "fn"` | Validator pro Feld, ausgeführt von `validate(&self)` | n. v. | n. v. |

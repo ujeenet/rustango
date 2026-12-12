@@ -774,7 +774,7 @@ Order::objects()
 | `extract_year(x)` | `CAST(EXTRACT(YEAR FROM x) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
 | `extract_week(x)` | `EXTRACT(WEEK FROM x)` — ISO 8601, rango 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, a partir del jueves de la semana |
 | `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM x) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
-| `extract_quarter(x)` | `EXTRACT(QUARTER FROM x)` | `QUARTER(x)` | **no soportado** — error |
+| `extract_quarter(x)` | `EXTRACT(QUARTER FROM x)` | `QUARTER(x)` | `((CAST(strftime('%m', x) AS INTEGER) + 2) / 3)` |
 | `trunc_date(x)` | `DATE(x)` | `DATE(x)` | `DATE(x)` |
 | `trunc_year(x)` | `DATE_TRUNC('year', x)` → timestamp | `DATE_FORMAT(x, '%Y-01-01')` → **string** | `strftime('%Y-01-01', x)` → **string** |
 | `trunc_month(x)` | `DATE_TRUNC('month', x)` → timestamp | `DATE_FORMAT(x, '%Y-%m-01')` → **string** | `strftime('%Y-%m-01', x)` → **string** |
@@ -785,7 +785,7 @@ Order::objects()
 - **El tipo de retorno de `trunc_year/month` diverge**: timestamp en PG, texto en MySQL/SQLite. Castea del lado de la aplicación al leer si necesitas un `chrono::NaiveDate` tipado — o guarda el bucket como un entero simple (`extract_year` + `extract_month`) y reconstrúyelo en código.
 - **`extract_weekday` está normalizado a 0 = domingo** en los tres dialectos. El `DAYOFWEEK()` nativo de MySQL devuelve 1=domingo, así que el writer resta 1.
 - **`extract_week` y `__week` son la semana ISO 8601** (inicio en lunes, 1–53) en los tres dialectos: 2023-01-01 es la semana 52.
-- **`extract_quarter` en SQLite da error** con `OpNotSupportedInDialect` — SQLite no tiene un token nativo de trimestre. O bien pon la característica detrás de un `cfg(not(sqlite))` o calcula vía `((extract_month - 1) / 3) + 1` en código de aplicación.
+- **`extract_quarter` en SQLite**: SQLite no tiene un token nativo de trimestre, así que el writer lo calcula a partir del mes: `((month + 2) / 3)`. Funciona en los tres dialectos.
 - **Manejo de zona horaria**: el `EXTRACT` de PG opera en la zona horaria de la columna; el `YEAR()` de MySQL opera en la zona horaria de la sesión (`SET time_zone = ...`); SQLite no tiene soporte real de TZ — trata todo como UTC. Usa `TIMESTAMPTZ` en PG, `DATETIME` en MySQL con la TZ de sesión establecida, strings ISO-8601 en SQLite.
 
 ### Expresiones CASE WHEN
@@ -1520,7 +1520,7 @@ rustango::sql::delete_pool(&stale, &pool).await?;
 
 ## Insertar o actualizar (upsert)
 
-Inserta una fila, o actualízala si ya existe una fila con la misma clave — un upsert. Emite el `ON CONFLICT … DO UPDATE` nativo de la base de datos.
+Inserta una fila, o actualízala si ya existe una fila con la misma clave — un upsert. Emite el upsert nativo de la base de datos: `ON CONFLICT … DO UPDATE` en PostgreSQL y SQLite, `ON DUPLICATE KEY UPDATE` en MySQL.
 
 El `.upsert_on(executor)` de instancia única entra en conflicto sobre el primer `unique_together` del modelo, si no sobre la **primary key**: con una PK `Auto::Unset` el servidor asigna una clave nueva (equivalente a `insert`); con una PK `Auto::Set` la fila se inserta si está ausente o se sobrescriben todas las columnas que no son PK si está presente.
 
@@ -2027,7 +2027,7 @@ Una lista de verificación rápida para mantener las consultas veloces a medida 
 - **`bulk_insert_on` o `bulk_upsert` para lotes** — un solo viaje de ida y vuelta en lugar de N.
 - **`upsert_on` para importaciones idempotentes** — `ON CONFLICT` es más rápido que SELECT-luego-INSERT.
 - **`transaction_pool` / `atomic` para escrituras relacionadas** — reduce la sobrecarga de commit y mantiene la consistencia.
-- **Cachea lecturas calientes** con `cache::get_or_set` — invalida en el handler de la señal `connect_post_save<T>(...)`.
+- **Cachea lecturas calientes** con `cache::get_or_set` — invalida tú mismo tras la escritura (ninguna escritura del ORM dispara los handlers `connect_post_save`; ver [Señales](#señales)).
 
 ---
 

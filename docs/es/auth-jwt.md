@@ -243,10 +243,14 @@ elegir el secreto correcto, y luego llamar a `decode` de verdad.
 
 ```rust
 let peek = rustango::auth::jwt::decode_unverified(&token)?;   // NO fiable
-let kid = peek.get::<String>("kid");
-// ... busca el secreto para `kid`, luego verifica correctamente:
+let kid = peek.get::<String>("key_id");   // tu propio claim, fijado al emitir
+// ... busca el secreto para `key_id`, luego verifica correctamente:
 let claims = decode(&token, &resolved_secret)?;
 ```
+
+Solo lee los claims del payload. La cabecera JOSE, y por tanto un `kid` de
+cabecera, no se devuelve: pon tu propio claim de id de clave en el token si
+rotas secretos.
 
 **Nunca autorices sobre la salida de `decode_unverified`** — no lleva ninguna
 garantía de integridad.

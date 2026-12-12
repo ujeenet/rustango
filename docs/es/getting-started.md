@@ -44,6 +44,8 @@ trabajo de verdad, el [glosario](glossary.md) lo define en lenguaje llano.
 rustc --version    # should print 1.94+
 ```
 
+En una toolchain más antigua, un `Cargo.lock` nuevo puede elegir una versión de dependencia que necesita un Rust más reciente. Define `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback` al generar el archivo de bloqueo, y Cargo elige las versiones más nuevas que tu toolchain puede compilar.
+
 ### Elegir base de datos
 
 **Docker no es obligatorio.** Esta guía lo usa porque un solo comando te da un
@@ -160,7 +162,7 @@ MySQL (`utf8mb4_0900_ai_ci`) ignora mayúsculas y acentos: `.eq("/About")` encue
 `/about` y una columna `unique` rechaza `Hero` junto a `hero`, a diferencia de
 PostgreSQL y SQLite. `utf8mb4_0900_as_cs` compara como ellos. Evita una collation
 `_bin`: el driver no puede leer sus columnas de texto como `String`.
-`manage check --deploy` avisa de ambas cosas.
+`manage check --deploy` avisa de ambas cosas. La collation de conexión propia del pool (`utf8mb4_unicode_ci`) solo se aplica a los literales: la collation de una columna decide `=` y `unique`.
 
 ---
 

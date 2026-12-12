@@ -74,7 +74,7 @@ Aus dieser einen Deklaration generiert das Derive:
 - Zeilenmethoden — **`save`**, **`find`**, **`delete`** und mehr (siehe
   [die generierte API](#die-generierte-api)).
 
-Der Tabellenname ist standardmäßig der Modellname, wenn du `table` weglässt;
+Der Tabellenname ist standardmäßig der Struct-Name in snake_case (`BlogPost` wird zu `blog_post`), wenn du `table` weglässt;
 Spaltennamen sind standardmäßig der snake_case-Feldname, sofern du nicht `column`
 setzt.
 
@@ -158,6 +158,38 @@ Verwende sie nur in PostgreSQL-Deployments:
 | `HStore` | `hstore` | flache String→String-Map (benötigt die Extension) |
 | `Vector` + `#[rustango(vector(dims = N))]` | `vector(N)` | pgvector-Embeddings |
 | `Point` + `#[rustango(geometry(srid = N))]` | `geometry(Point, N)` | PostGIS |
+
+### Eigene Spaltentypen (Casts)
+
+Ein Feld vom Typ `Cast<C>` hält den Wert, den du in Rust nutzt, und speichert ihn über die Umwandlung `C` als einfachen `TEXT`, daher läuft es auf jedem Backend. Es braucht das Feature `casts` (in `batteries`). Das eingebaute `EncryptedString` versiegelt den Wert mit `RUSTANGO_SECRET_KEY` (Rotation: siehe [Tenant-Datenbanken](tenant-databases.md)), und das Feld gilt als Zugangsdatum: Die Admin-Oberfläche maskiert es.
+
+```rust
+use rustango::orm::casts::{Cast, CastError, CastValue, EncryptedString};
+
+#[derive(Model)]
+#[rustango(table = "patient")]
+pub struct Patient {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(secret, max_length = 255)]
+    pub ssn: Cast<EncryptedString>,   // Geheimtext in der Spalte
+}
+
+let p = Patient { id: Auto::default(), ssn: Cast::new("123-45-6789".to_owned()) };
+let plain: &String = &p.ssn;          // `Cast` derefenziert zum Wert; `into_inner()` packt ihn aus
+```
+
+Für eine eigene Umwandlung implementierst du `CastValue` auf einem Marker-Typ: `to_db` kann nicht fehlschlagen, `from_db` kann einen `CastError` liefern (das Lesen scheitert dann mit `ColumnDecode`). Schreibe das Feld als `Cast<MyCast>` oder `Option<Cast<MyCast>>`; ein Typ-Alias wird abgelehnt.
+
+```rust
+pub enum Shout {}
+
+impl CastValue for Shout {
+    type Value = String;
+    fn to_db(v: &String) -> String { v.to_uppercase() }
+    fn from_db(s: &str) -> Result<String, CastError> { Ok(s.to_owned()) }
+}
+```
 
 ---
 
@@ -419,7 +451,7 @@ Auf dem **Modell** deklariert:
 
 | Attribut | Beispiel | Wirkung |
 |---|---|---|
-| `table = "…"` | `table = "posts"` | Tabellenname (standardmäßig der Struct-Name) |
+| `table = "…"` | `table = "posts"` | Tabellenname (standardmäßig der Struct-Name in snake_case) |
 | `display = "…"` | `display = "title"` | das Feld, das angezeigt wird, wenn eine Zeile referenziert wird (FK-Labels, Admin) |
 | `app = "…"` | `app = "blog"` | gruppiert das Modell unter einer App |
 | `default_order = "…"` | `default_order = "-created_at"` | Standardsortierung für Abfragen |
@@ -466,8 +498,8 @@ Das bringt Leute durcheinander, daher ist es die klare Aussage wert:
 
 Für den Standard-`Auto<i64>`-PK macht `save` automatisch das Richtige. Für einen
 **anwendungsseitig zugewiesenen PK** (ein `String`/`Uuid`, den du selbst setzt) gibt es
-keinen `Unset`-Zustand — daher würde `save` eine (möglicherweise nicht existierende)
-Zeile UPDATEn. Verwende **`insert`**, um eine brandneue Zeile mit einem
+keinen `Unset`-Zustand — daher führt `save` immer ein UPDATE aus, und ein PK ohne Zeile schlägt mit
+`RowNotFound` fehl. Verwende **`insert`**, um eine brandneue Zeile mit einem
 benutzerdefinierten PK einzufügen (im begleitenden Test verifiziert).
 
 ---

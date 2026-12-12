@@ -1159,9 +1159,8 @@ let api = urls::api()
 - **El `router(prefix, pool)` de la macro derive** recibe `impl Into<rustango::sql::Pool>`
   — un `PgPool`, `MySqlPool`, `SqlitePool` o el enum `Pool`. No es exclusivo de
   Postgres.
-- **La entrada + salida del serializador** ahora funciona en **los tres backends**
-  (el renderizado por fila es tri-dialecto; la antigua compuerta solo-PG
-  desapareció).
+- **La entrada + salida del serializador** funciona en **los tres backends**
+  (el renderizado por fila es tri-dialecto).
 - El filtrado, la búsqueda, la ordenación, los tres modos de paginación, los
   permisos, el throttling y la creación masiva funcionan todos en los backends
   soportados en la ruta del builder.

@@ -118,10 +118,12 @@ Eine korrekt signierte Anfrage passiert; manipulieren Sie den Body, lassen Sie
 // keyId, die der Resolver ablehnt → 401
 ```
 
-> **Kein Identitäts-Extraktor.** Der Layer verifiziert die Signatur, **injiziert
-> aber nicht**, welche `keyId` signiert hat, in die Anfrage — es gibt keinen
-> `HmacUser`-Extraktor. Wenn ein Handler die Aufrufer-Identität benötigt, umhüllen
-> Sie den Layer oder führen Sie sie selbst mit. Ablehnungen sind
+> **Welcher Schlüssel signiert hat.** Nach einer gültigen Signatur legt der Layer
+> eine `auth::ApiKeyId` (`hmac:<keyId>`, nie das Secret) in die
+> Request-Extensions; lesen Sie sie für Audit-Zeilen oder ein Limit pro Schlüssel
+> (siehe [API-Schlüssel](auth-api-keys.md#anfragen-authentifizieren)). Einen
+> Benutzer-Extraktor gibt es nicht: HMAC belegt die Nachricht, keine
+> Benutzersitzung. Ablehnungen sind
 > JSON-Fehlerantworten, kein typisierter Fehler, auf den Sie matchen: `401` für
 > eine falsche oder fehlende Signatur, ein falsches Datum oder einen unbekannten
 > Schlüssel, `413` für einen zu großen Body und, mit `bind_tenants`, `403` für

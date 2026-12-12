@@ -62,7 +62,7 @@ lo arreglan. Una creación se rechaza antes de crear nada.
 | Base de datos nueva en un servidor guardado | una base de datos nueva con el nombre del slug | el login de administración del servidor, una vez | sí | crear bases de datos, crear logins, conceder permisos |
 | Base de datos, URL existente | la base de datos de la URL | el login de la URL | el de la URL | ninguno: no se crea nada; el login debe poder crear tablas |
 | Base de datos en el servidor del registry | una base de datos existente allí | el del registry (`DATABASE_URL`), compartido | no, sin aislamiento | ninguno: no se crea nada |
-| Esquema (solo PostgreSQL) | un esquema en la base de datos del registry | el del registry (`DATABASE_URL`), compartido | no | `CREATE` sobre la base de datos del registry |
+| Esquema (solo PostgreSQL) | un esquema en la base de datos del registry | el del registry (`DATABASE_URL`), para crearlo | sí, un rol propio por defecto (ver [tenancy](tenancy.md)) | `CREATE` sobre la base de datos del registry, y `CREATEROLE` |
 
 Para dar los permisos a un login, ejecuta como administrador. MySQL / MariaDB,
 como `root`:

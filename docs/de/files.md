@@ -716,25 +716,6 @@ Schema wird als **System-Migration** ausgeliefert und angelegt — pro Tenant, w
 Tabellen, immer wenn du `migrate` ausführst / einen Tenant provisionierst. Es gibt keinen faulen
 Schritt „beim ersten Gebrauch anlegen"; ist das Feature aus, werden die Tabellen nie angelegt.
 
-> **Upgrade von vor 0.51.** Frühere Versionen legten die Medientabellen faul über einen
-> `ensure_table`-DDL-Aufruf statt über eine Migration an. Beim ersten
-> `migrate` (oder Tenant-Provisionierung) nach dem Upgrade **rekonziliert** das Framework
-> **automatisch**:
-> Weil die Tabellen bereits existieren, wird die generierte Medien-Migration im
-> System-Migrations-Ledger verzeichnet, *ohne* ihr `CREATE TABLE` erneut auszuführen, und deine
-> bestehenden Zeilen bleiben unberührt. **Kein manueller Schritt ist erforderlich** — das Upgrade,
-> das andernfalls mit `relation already exists` / `table already exists` fehlschlagen würde,
-> funktioniert jetzt einfach.
->
-> **Upgrade auf 0.51.2 oder neuer, nicht 0.51.1.** 0.51.0 verlegte die
-> Medientabellen auf System-Migrationen, und 0.51.1 versprach diese
-> Reconciliation — versionsübergreifende Tests gegen echte 0.46–0.50-Datenbanken
-> zeigten, dass keine von beiden funktionierte, und **beide sind gezogen
-> (yanked)**. Die Absicherung verlangte, dass eine Migration rein aus
-> `CreateTable` besteht, während eine generierte Initial-Migration Tabellen
-> *und* Indizes enthält, also brach sie bei jeder echten ab. 0.51.2 ist das
-> Release, in dem sie tatsächlich greift.
-
 ---
 
 ## Statische Assets: gehashte Namen, SRI und Ein-Datei-Images
