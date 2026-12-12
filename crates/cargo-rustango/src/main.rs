@@ -1048,7 +1048,7 @@ fn write(root: &Path, rel: &str, body: &str) -> Result<(), String> {
 mod tests {
     #[test]
     fn the_star_note_names_both_repositories() {
-        let note = crate::templates::STAR_NOTE;
+        let note = super::templates::STAR_NOTE;
         assert!(
             note.contains("https://github.com/ujeenet/rustango\n"),
             "{note}"
