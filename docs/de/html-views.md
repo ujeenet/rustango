@@ -272,6 +272,8 @@ sodass die Seite 500 zurückgibt, statt die Meldung anzuzeigen.
 `{{ csrf_input | safe }}` braucht den Filter: Tera escapt `.html` automatisch, ohne ihn wird
 das Token als Text gerendert und jedes POST abgelehnt.
 
+Ein Formular, das eine Datei hochlädt, ist `multipart/form-data`, und `{{ csrf_input | safe }}` allein wird dort mit `403` abgelehnt: `_csrf` wird nur aus urlencoded-Bodies gelesen. Sende den Token stattdessen im Header `X-CSRF-Token` (`fetch`, oder `hx-headers` mit HTMX); siehe [Sicherheit](security.md#schutz-vor-csrf).
+
 **Validierung.** Schema-Regeln (Typ, `max_length`, NOT NULL…) werden automatisch
 erzwungen. Füge mit einem Closure-Validator eigene hinzu — bei `Err` wird das Formular
 mit den Meldungen und einem `422`-Status neu gerendert statt gespeichert:

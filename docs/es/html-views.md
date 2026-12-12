@@ -276,6 +276,8 @@ devuelve 500 en lugar de mostrar el mensaje.
 `{{ csrf_input | safe }}` necesita el filtro: `html_tera` autoescapa todas las plantillas, así que sin él el
 token se renderiza como texto y todo POST es rechazado.
 
+Un formulario que sube un archivo es `multipart/form-data`, y `{{ csrf_input | safe }}` solo se rechaza ahí con `403`: `_csrf` solo se lee de cuerpos urlencoded. Envía el token en la cabecera `X-CSRF-Token` (`fetch`, o `hx-headers` con HTMX); consulta [Seguridad](security.md#protección-contra-csrf).
+
 **Validación.** Las reglas del esquema (tipo, `max_length`, NOT NULL…) se aplican
 automáticamente. Añade las tuyas con un validador de closure — ante un `Err`, el formulario
 se vuelve a renderizar con los mensajes y un estado `422` en lugar de guardar:

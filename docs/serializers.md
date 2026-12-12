@@ -523,6 +523,14 @@ when the project has no `lib.rs`). The command prints the line to add.
 
 ---
 
+## Permissions, context and prefetch
+
+Two things need the `tenancy` feature. `#[serializer(requires_perm = "codename")]` leaves the field out of the output unless the signed-in user holds the codename, and a write that sends it is a `403`. `#[serializer(method = "fn", context)]` gets a `SerializerContext` with the user and their codenames. Both read the user a ViewSet takes from the request; without `tenancy` there is no such user, so a `requires_perm` field is always hidden and a write that sends it is always `403`, even for a superuser. `context` sees no user either. Use these with a ViewSet on `tenant_router` (see [ViewSets](viewsets.md)).
+
+A `nested` or `many` field reads relations the query already loaded: add `select_related` / `prefetch_related` on the ViewSet (see [ViewSets](viewsets.md)); an unloaded relation renders as `null` or an empty list.
+
+---
+
 ## Tweaks and current limits
 
 A few sharp edges and escape hatches worth knowing:

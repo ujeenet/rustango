@@ -155,6 +155,8 @@ Eine Vorlage schaltet einen sinnvollen Satz ein; `--features` ergänzt die Opt-i
 | `test-client` | Prozessinterner HTTP-Testclient, ohne Admin |
 | `testkit` / `test_utils` | Nur-Test-Schema-Builder, Factories und Konstruktoren |
 
+Mit `csrf` ruft die generierte `main.rs` `.with_csrf()` auf, das jede Route abdeckt: Ein Bearer- oder JSON-Client ohne CSRF-Cookie bekommt `403`. Ersetze es durch `.with_csrf_config(CsrfConfig::default().token_api_prefix("/api"))` (dein API-Präfix), damit diese Aufrufe keinen Token brauchen. Siehe [Sicherheit](security.md#schutz-vor-csrf).
+
 `--features tenancy` allein wählt `--template tenant`; mit einer anderen Vorlage wird es abgelehnt, weil nur die `main.rs` der Tenant-Vorlage Tenancy bedient. `cargo rustango new --help` gibt diese Liste aus. Backends sind hier **nicht** gültig — nimm dafür `--backend`. Eines als Feature zu nennen wird abgelehnt, weil es dieses Backend dauerhaft festnageln würde, außer Reichweite des `[features]`-Schalters des Projekts.
 
 ### Ein kürzerer Name: `rgo`

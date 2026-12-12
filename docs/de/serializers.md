@@ -548,6 +548,14 @@ einzufügende Zeile aus.
 
 ---
 
+## Berechtigungen, Kontext und Prefetch
+
+Zwei Dinge brauchen das Feature `tenancy`. `#[serializer(requires_perm = "codename")]` lässt das Feld aus der Ausgabe weg, außer der angemeldete Nutzer hält den Codenamen, und ein Schreibzugriff, der es sendet, ist ein `403`. `#[serializer(method = "fn", context)]` erhält einen `SerializerContext` mit dem Nutzer und seinen Codenamen. Beide lesen den Nutzer, den ein ViewSet aus dem Request nimmt; ohne `tenancy` gibt es ihn nicht, daher ist ein `requires_perm`-Feld immer verborgen und ein Schreibzugriff, der es sendet, immer `403`, auch für einen Superuser. `context` sieht ebenfalls keinen Nutzer. Nutze sie mit einem ViewSet auf `tenant_router` (siehe [ViewSets](viewsets.md)).
+
+Ein `nested`- oder `many`-Feld liest Relationen, die die Abfrage schon geladen hat: Füge `select_related` / `prefetch_related` am ViewSet hinzu (siehe [ViewSets](viewsets.md)); eine nicht geladene Relation wird als `null` oder leere Liste ausgegeben.
+
+---
+
 ## Feinheiten und aktuelle Grenzen
 
 Ein paar scharfe Kanten und Schlupflöcher, die man kennen sollte:
