@@ -159,7 +159,7 @@ This is auth-boundary code — three things you must know:
    ```
 
 2. **The secret must be ≥ 32 bytes** — `encode` refuses to sign with a shorter
-   key and returns `JwtError::Decode` (a short key is guessable, and a guessable HMAC key means forgeable
+   key and returns `JwtError::WeakKey`, and `decode` does the same (a short key is guessable, and a guessable HMAC key means forgeable
    tokens). HS256 is symmetric: anyone with the verify secret can also *mint*
    tokens, so it stays inside your trust boundary (single service / shared
    backend). Cross-org token issuance wants asymmetric RS256/ES256: see

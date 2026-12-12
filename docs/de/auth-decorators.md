@@ -166,6 +166,20 @@ Eine Anfrage liest die Codenamen des Aufrufers einmal, egal welche Gates sie
 passiert. Ein Handler liest dieselbe Menge mit dem Extraktor `CallerPerms`
 (`has`, `has_any`, `has_all`).
 
+Außerhalb einer Anfrage nehmen `has_any_perm(uid, &[..], &pool)` und
+`has_all_perms` in `auth::permissions` eine Liste und lesen die Codenamen einmal.
+Eine leere Liste ist `false`.
+
+### `Principal`
+
+Der `Principal` des Extraktors hat private Felder. Baue einen mit
+`Principal::user(id).superuser(true).tenant(slug)` (`id` ist eine `UserId`, `slug`
+ein `TenantSlug`) oder `Principal::admin(id)` und lies ihn mit `user_id()`,
+`is_superuser()`, `tenant_slug()`, `kind()` und `agent_id()`. `PrincipalKind::Agent`
+trägt die `AgentId`. `principal.may_access(owner, superuser_sees_all)` sagt, ob er
+auf eine Zeile von `owner` (eine `UserId`) zugreifen darf: der Besitzer immer, ein
+Superuser nur, wenn du `true` übergibst.
+
 ---
 
 ## Der `?next=`-Umlauf

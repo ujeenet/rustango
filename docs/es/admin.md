@@ -588,6 +588,11 @@ nombre: solo un superusuario puede crear uno aquí, renombrarlo, borrarlo o
 cambiar `managed`.
 Cada cambio deja una fila de auditoría.
 
+Mientras un operador suplanta, no hay ninguna fila de usuario conectada:
+`AdminSession.user_id` es `None` (un `Option<i64>`), igual que
+`TenantSessionPayload::user_id()`. Las páginas de cambio de contraseña y de TOTP
+del admin rechazan a un operador que suplanta.
+
 El admin de inquilino toma su nombre de `brand_name` de la fila `Org`, o si no
 de `[admin] title`, o de `[brand] name`, o del nombre visible del tenant; la
 barra lateral, el `<title>` y el encabezado lo muestran. El resto viene de la

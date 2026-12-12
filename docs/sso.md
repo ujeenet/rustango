@@ -501,6 +501,17 @@ from userinfo. `sync_roles_on_login` adds or removes only roles named in
 `role_map`; roles granted by hand stay, and a sign-in without any of the
 role claims changes nothing.
 
+A role named in `default_roles`, an invite or `role_map` must be **managed**. A
+role that exists but is not managed is refused (`GrantRefusal::Unmanaged`), and
+the sign-in is refused with it, because any admin user may have made that role.
+Roles made by `create-role`, `create_role` or `get_or_create_role` are managed.
+For a role that predates 0.95.0, run `manage adopt-role <tenant> <name>` once (or
+call `permissions::adopt_role(name, &pool)`); a superuser can also tick Managed in
+the admin.
+
+A user an SSO sign-in creates enters the tenant admin only if a mapped role holds
+`auth.access_admin`.
+
 A new user is never a superuser. Roles go through the permission engine
 (`UserRole`); a role name with no `Role` row is skipped and written to the
 audit log (`sso_role_unknown`). The user, its link (`provisioned = true`),

@@ -167,12 +167,22 @@ match jwt.verify_access(&access).await {
 }
 ```
 
-`JwtLifecycle::new` recibe la clave como `Vec<u8>` y hace panic cuando tiene
-menos de 32 bytes. Los TTL son por defecto 15 min / 7 días; cámbialos con
+`JwtLifecycle::new` recibe un `SessionSecret`; `SessionSecret::try_from(bytes)` rechaza una clave de menos de 32 bytes antes de que llegue al ciclo de vida. Los TTL son por defecto 15 min / 7 días; cámbialos con
 `.with_access_ttl(secs)` y `.with_refresh_ttl(secs)`.
 `issue_access_with(user_id, custom)` emite un token de acceso suelto, sin mitad
 de refresco, y `blacklist_size()` informa aproximadamente cuántos JTI están
 revocados (`0` para un almacén que no sabe contar).
+
+Los claims llevan su clase en `typ`, un `TokenType` (`jwt_lifecycle::TokenType::Access`
+o `Refresh`), no una cadena: compara con esas variantes. `user_id_in(scope)`
+devuelve `Result<UserId, ClaimsError>`, y `agent_id_in(scope)` el `AgentId` de un
+token de agente. Un token sin `iat` se rechaza en todas partes. Un par de
+`refresh` conserva el `iat` del inicio de sesión, así que logout-all y un cambio
+de contraseña terminan también una cadena renovada. Los claims propios llamados
+`iat`, `tenant`, `org_id`, `kind`, `pwf`, `sat` o `fam` se rechazan; emite un token
+ligado a un tenant con `issue_pair_for_tenant` / `issue_access_for_tenant`. Para
+emitir un par justo después de un logout-all, usa `issue_pair_for_user` /
+`issue_pair_for_tenant_user`.
 
 Los tokens de acceso y de refresco **no son intercambiables** — `verify_access`
 rechaza un token de refresco y viceversa, de modo que un token de acceso de corta

@@ -532,6 +532,17 @@ id_token, dans userinfo. `sync_roles_on_login` n'ajoute ou ne retire que
 les rôles nommés dans `role_map` ; les rôles donnés à la main restent, et
 une connexion sans claims de rôles ne change rien.
 
+Un rôle nommé dans `default_roles`, une invitation ou `role_map` doit être **géré**.
+Un rôle qui existe mais n'est pas géré est refusé (`GrantRefusal::Unmanaged`), et
+la connexion avec lui aussi, car n'importe quel utilisateur de l'admin peut avoir
+créé ce rôle. Les rôles de `create-role`, `create_role` ou `get_or_create_role`
+sont gérés. Pour un rôle antérieur à 0.95.0, lancez une fois
+`manage adopt-role <tenant> <name>` (ou appelez `permissions::adopt_role(name, &pool)`) ;
+un superuser peut aussi cocher Managed dans l'admin.
+
+Un utilisateur créé par une connexion SSO n'entre dans l'admin du tenant que si un
+rôle mappé détient `auth.access_admin`.
+
 Un nouvel utilisateur n'est jamais superuser. Les rôles passent par le
 moteur de permissions (`UserRole`) ; un nom de rôle sans ligne `Role` est
 ignoré et noté dans le journal d'audit (`sso_role_unknown`). L'utilisateur,

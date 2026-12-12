@@ -159,7 +159,19 @@ let reports = Router::new()
 
 A request reads the caller's codenames once, whatever gates it passes. A
 handler reads the same set with the `CallerPerms` extractor
-(`has`, `has_any`, `has_all`).
+(`has`, `has_any`, `has_all`). Outside a request, `has_any_perm(uid, &[..], &pool)`
+and `has_all_perms` in `auth::permissions` take a list and read the codenames
+once. An empty list is `false`.
+
+### `Principal`
+
+The extractor's `Principal` has private fields. Build one with
+`Principal::user(id).superuser(true).tenant(slug)` (`id` is a `UserId`, `slug` a
+`TenantSlug`) or `Principal::admin(id)`, and read it with `user_id()`,
+`is_superuser()`, `tenant_slug()`, `kind()` and `agent_id()`. `PrincipalKind::Agent`
+carries the `AgentId`. `principal.may_access(owner, superuser_sees_all)` says
+whether it may act on a row owned by `owner` (a `UserId`): the owner always may,
+a superuser only when you pass `true`.
 
 ---
 

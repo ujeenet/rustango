@@ -28,6 +28,7 @@ Die Middleware-Layer, CSRF und Passwort-Hashing gehören zu den Standard-Feature
 - [Secrets aus deinen Logs heraushalten](#secrets-aus-deinen-logs-heraushalten)
 - [Anfragen über Services hinweg nachverfolgen](#anfragen-über-services-hinweg-nachverfolgen)
 - [Secrets verwalten](#secrets-verwalten)
+- [Sichere Standardwerte](#sichere-standardwerte)
 - [Vor dem Deploy auditieren](#vor-dem-deploy-auditieren)
 
 ---
@@ -470,7 +471,7 @@ let jwt = JwtLifecycle::new(secret)
     .with_jti_store(Arc::new(DbJtiStore::new(registry_pool)));
 ```
 
-Die beiden TTLs sind auch die Standardwerte. `JwtLifecycle::new` bricht mit einem Panic ab, wenn `secret` kürzer als 32 Bytes ist, denn mit einem kurzen Schlüssel kann jeder Tokens prägen. `issue_pair(user_id)` stellt ein Paar ohne eigene Claims aus, `issue_access_with` ein einzelnes Access-Token, und `verify_refresh` prüft ein Refresh-Token.
+Die beiden TTLs sind auch die Standardwerte. `JwtLifecycle::new` nimmt ein `SessionSecret`, das einen Schlüssel unter 32 Bytes ablehnt, denn mit einem kurzen Schlüssel kann jeder Tokens prägen. `issue_pair(user_id)` stellt ein Paar ohne eigene Claims aus, `issue_access_with` ein einzelnes Access-Token, und `verify_refresh` prüft ein Refresh-Token.
 
 ### Ein Token mit benutzerdefinierten Claims ausstellen (kein DB-Lookup beim Verify)
 
@@ -575,6 +576,8 @@ if !verify(&secret, &user_supplied_code, TotpConfig::default()) { // 30 s steps,
 ```
 
 Funktioniert mit Google Authenticator, Authy, 1Password, Bitwarden und anderen Standard-Authenticator-Apps.
+
+Ein `TotpSecret` hält seine Bytes privat. Baue eines aus eigenen Bytes mit `TotpSecret::try_from(vec)`; das schlägt unter `MIN_SECRET_BYTES` (10) mit `SecretTooShort` fehl. Lies die Bytes mit `as_bytes()` zurück. `TotpConfig::default()` sind 30-s-Schritte, 6 Stellen, ein Fenster von 1. `otpauth_url` schreibt die Config in die URL, damit App und Server übereinstimmen.
 
 `verify` akzeptiert denselben Code erneut, bis er abläuft. Für Einmal-Codes rufen Sie stattdessen `matched_step` auf, speichern den zurückgegebenen Schritt und akzeptieren einen Code nur, wenn sein Schritt später ist als der gespeicherte. Der eingebaute Admin-Login macht das so.
 
@@ -845,6 +848,20 @@ let redis_url = secrets.get("REDIS_URL").await?;          // None when unset
 ```
 
 Um Secrets aus Vault, AWS Secrets Manager oder GCP Secret Manager zu ziehen, implementiere das Trait selbst — es ist nur eine async Methode, `get`. In Tests nutze `InMemorySecrets::new().with(&[("DB_PASSWORD", "x")])`.
+
+---
+
+## Sichere Standardwerte
+
+Diese lehnen die unsichere Wahl ab, solange du dich nicht bewusst dagegen entscheidest.
+
+- **`HeaderResolver` auf Prod.** Mit `RUSTANGO_ENV=prod` stoppt ein `HeaderResolver` ohne `.allow_only([..])` und ohne `.allow_any_tenant("Grund")` den Start (`TenancyError::OpenHeaderResolver`). `ChainResolver::push` und `TenantAdminBuilder::build` brechen dafür ebenfalls mit einem Panic ab. Ein Resolver, der einen anderen umschließt, sollte `OrgResolver::check_boot` weiterreichen.
+- **Tenant-Admin-Login.** `TenantAdminBuilder::build()` kompiliert erst nach `.with_session(secret)` oder `.without_auth("Grund")`; der Grund wird beim Start geloggt. Ein Nicht-Superuser kommt nur mit `auth.access_admin` hinein; abschalten mit `require_access_admin(false)`. Siehe [Admin](admin.md).
+- **ViewSet-Bodies.** Create und Update lesen nur `application/json`; alles andere ist ein 415. `accept_forms()` liest urlencoded wieder, und dann fügst du für Cookie- oder Basic-Auth einen CSRF-Layer hinzu. Siehe [ViewSets](viewsets.md).
+- **Grant-Tabellen.** `rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles` und `rustango_user_permissions` sowie die vier Agent-Skill-Tabellen sind nur für den Admin: Ein ViewSet oder eine Template-View bricht beim Mounten darauf mit einem Panic ab.
+- **Vergaben.** Ein Nicht-Superuser ändert nur Codenamen, die er hält, nie seine eigenen, und jede Änderung wird auditiert. Siehe [Auth-Backends](auth-backends.md#wer-vergibt).
+- **MCP.** `mcp::router` und `mcp::tenant_router` müssen in `McpAuth`, eine eigene Auth-Schicht oder `.allow_unauthenticated("Grund")` gepackt werden. Siehe [MCP](mcp.md).
+- **JWT.** Ein Schlüssel unter 32 Bytes ist `JwtError::WeakKey`. Ein Token ohne `iat` wird abgelehnt. `Jwks::decode` braucht eine `Validation` mit Audience (`JwtError::AudienceRequired`). Siehe [JWT](auth-jwt.md).
 
 ---
 

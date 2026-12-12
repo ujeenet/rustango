@@ -163,7 +163,7 @@ obligatoriamente:
    ```
 
 2. **El secreto debe tener ≥ 32 bytes** — `encode` se niega a firmar con una
-   clave más corta y devuelve `JwtError::Decode` (una clave corta es adivinable, y una clave HMAC adivinable
+   clave más corta y devuelve `JwtError::WeakKey`, y `decode` hace lo mismo (una clave corta es adivinable, y una clave HMAC adivinable
    significa tokens falsificables). HS256 es simétrico: cualquiera que tenga el
    secreto de verificación también puede *acuñar* tokens, así que permanece
    dentro de tu frontera de confianza (servicio único / backend compartido). La
