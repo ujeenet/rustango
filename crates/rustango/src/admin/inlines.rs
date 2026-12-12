@@ -1563,9 +1563,9 @@ impl InlinePlan {
     /// Whether the plan writes any row of `table`.
     #[cfg(feature = "tenancy")]
     pub(crate) fn writes(&self, table: &str) -> bool {
-        self.targets.iter().any(|t| {
-            t.child.table == table && !(t.existing.is_empty() && t.inserts.is_empty())
-        })
+        self.targets
+            .iter()
+            .any(|t| t.child.table == table && !(t.existing.is_empty() && t.inserts.is_empty()))
     }
 
     /// The rows this plan will write, for `admin_pre_*`; a new row's PK is

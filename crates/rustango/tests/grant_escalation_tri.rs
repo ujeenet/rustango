@@ -118,8 +118,12 @@ async fn a_role_needs_all_its_codenames(pool: &Pool) {
     assert_eq!(r, not_held("ge_post.delete"));
     assert!(!has_perm(other, "ge_post.delete", pool).await.unwrap());
     let narrow = role_with(pool, &["ge_post.change"]).await;
-    assign_role(g, other, narrow, pool).await.expect("held role");
-    remove_role(g, other, narrow, pool).await.expect("held role");
+    assign_role(g, other, narrow, pool)
+        .await
+        .expect("held role");
+    remove_role(g, other, narrow, pool)
+        .await
+        .expect("held role");
 }
 
 /// Nobody but a superuser changes their own roles or grants.
@@ -163,8 +167,12 @@ async fn each_grant_change_is_audited(pool: &Pool) {
     let g = Grantor::User(by);
     let source = format!("user:{by}");
     let role = role_with(pool, &[]).await;
-    grant_role_perm(g, role, "ge_post.change", pool).await.unwrap();
-    revoke_role_perm(g, role, "ge_post.change", pool).await.unwrap();
+    grant_role_perm(g, role, "ge_post.change", pool)
+        .await
+        .unwrap();
+    revoke_role_perm(g, role, "ge_post.change", pool)
+        .await
+        .unwrap();
     let ops = audit_rows(pool, "rustango_role_permissions", &source).await;
     assert_eq!(ops.len(), 2, "{ops:?}");
     let narrow = role_with(pool, &["ge_post.change"]).await;
@@ -172,18 +180,30 @@ async fn each_grant_change_is_audited(pool: &Pool) {
     remove_role(g, other, narrow, pool).await.unwrap();
     let ops = audit_rows(pool, "rustango_user_roles", &source).await;
     assert_eq!(ops.len(), 2, "{ops:?}");
-    set_user_perm(g, other, "ge_post.change", true, pool).await.unwrap();
-    set_user_perm(g, other, "ge_post.change", false, pool).await.unwrap();
+    set_user_perm(g, other, "ge_post.change", true, pool)
+        .await
+        .unwrap();
+    set_user_perm(g, other, "ge_post.change", false, pool)
+        .await
+        .unwrap();
     // Unchanged: no row.
-    set_user_perm(g, other, "ge_post.change", false, pool).await.unwrap();
-    clear_user_perm(g, other, "ge_post.change", pool).await.unwrap();
+    set_user_perm(g, other, "ge_post.change", false, pool)
+        .await
+        .unwrap();
+    clear_user_perm(g, other, "ge_post.change", pool)
+        .await
+        .unwrap();
     let mut ops = audit_rows(pool, "rustango_user_permissions", &source).await;
     ops.sort();
     assert_eq!(ops, ["create", "delete", "update"], "{ops:?}");
     // A refused change writes nothing.
-    let before = audit_rows(pool, "rustango_user_permissions", &source).await.len();
+    let before = audit_rows(pool, "rustango_user_permissions", &source)
+        .await
+        .len();
     let _ = set_user_perm(g, other, "ge_post.delete", true, pool).await;
-    let after = audit_rows(pool, "rustango_user_permissions", &source).await.len();
+    let after = audit_rows(pool, "rustango_user_permissions", &source)
+        .await
+        .len();
     assert_eq!(before, after);
 }
 

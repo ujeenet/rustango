@@ -91,7 +91,8 @@ async fn user_key_capabilities_follow_permissions_on_mysql() {
     };
 
     let uid = make_user(&pool, "ukmy_alice").await;
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "ukmy.coach",
         true,
@@ -141,7 +142,8 @@ async fn a_user_key_request_reads_each_row_once() {
         return;
     };
     let uid = make_user(&pool, "ukmy_carol").await;
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "ukmy.count",
         true,

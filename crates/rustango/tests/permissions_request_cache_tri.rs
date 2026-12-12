@@ -53,7 +53,15 @@ async fn user_with(pool: &Pool, codenames: &[&str]) -> UserId {
     u.insert(pool).await.expect("user");
     let uid = u.user_id().expect("pk");
     for c in codenames {
-        set_user_perm(rustango::auth::permissions::Grantor::System, uid, c, true, pool).await.expect("grant");
+        set_user_perm(
+            rustango::auth::permissions::Grantor::System,
+            uid,
+            c,
+            true,
+            pool,
+        )
+        .await
+        .expect("grant");
     }
     uid
 }
@@ -169,10 +177,22 @@ async fn any_and_all_read_once(pool: &Pool) {
     let role = create_role(&unique("prc_dup"), "", pool)
         .await
         .expect("role");
-    grant_role_perm(rustango::auth::permissions::Grantor::System, role, "prc_doc.a", pool)
-        .await
-        .expect("role grant");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, role, pool).await.expect("assign");
+    grant_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role,
+        "prc_doc.a",
+        pool,
+    )
+    .await
+    .expect("role grant");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        role,
+        pool,
+    )
+    .await
+    .expect("assign");
     assert_eq!(
         user_permissions(uid, pool).await.unwrap(),
         ["prc_doc.a", "prc_doc.b", "prc_doc.c"]
@@ -200,13 +220,31 @@ async fn any_of_gates_an_action(pool: &Pool) {
     let no_base = user_with(pool, &["prc_doc.view", "prc_doc.edit"]).await;
     let denied = user_with(pool, &["prc_doc.base"]).await;
     let role = create_role(&unique("prc_r"), "", pool).await.expect("role");
-    grant_role_perm(rustango::auth::permissions::Grantor::System, role, "prc_doc.edit", pool)
-        .await
-        .expect("role grant");
-    assign_role(rustango::auth::permissions::Grantor::System, denied, role, pool).await.expect("assign");
-    set_user_perm(rustango::auth::permissions::Grantor::System, denied, "prc_doc.edit", false, pool)
-        .await
-        .expect("deny");
+    grant_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role,
+        "prc_doc.edit",
+        pool,
+    )
+    .await
+    .expect("role grant");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        denied,
+        role,
+        pool,
+    )
+    .await
+    .expect("assign");
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        denied,
+        "prc_doc.edit",
+        false,
+        pool,
+    )
+    .await
+    .expect("deny");
 
     for (who, uid, want) in [
         ("editor", editor, StatusCode::OK),
@@ -257,13 +295,31 @@ async fn codenames_compare_exactly(pool: &Pool) {
     let role = create_role(&unique("prc_case"), "", pool)
         .await
         .expect("role");
-    grant_role_perm(rustango::auth::permissions::Grantor::System, role, "prc_doc.view", pool)
-        .await
-        .expect("role grant");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, role, pool).await.expect("assign");
-    set_user_perm(rustango::auth::permissions::Grantor::System, uid, "PRC_DOC.VIEW", false, pool)
-        .await
-        .expect("deny");
+    grant_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role,
+        "prc_doc.view",
+        pool,
+    )
+    .await
+    .expect("role grant");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        role,
+        pool,
+    )
+    .await
+    .expect("assign");
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        "PRC_DOC.VIEW",
+        false,
+        pool,
+    )
+    .await
+    .expect("deny");
 
     assert!(has_perm(uid, "prc_doc.view", pool).await.unwrap());
     assert!(has_any_perm(uid, &["prc_doc.view"], pool).await.unwrap());

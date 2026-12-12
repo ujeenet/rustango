@@ -74,7 +74,8 @@ async fn raw_credential_resolves_live_rbac_scope() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "alice").await;
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
@@ -104,7 +105,8 @@ async fn raw_credential_resolves_live_rbac_scope() {
 
     // RBAC change reflects on the very next request (grants are never
     // cached), including through the argon2-skip cache-hit path.
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         false,
@@ -129,7 +131,8 @@ async fn revoked_key_is_refused_immediately() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "bob").await;
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
@@ -181,7 +184,8 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "carol").await;
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
@@ -341,7 +345,8 @@ async fn credential_does_not_cross_tenants() {
     skill_world(&globex).await;
 
     let uid = make_user(&acme, "alice").await;
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,

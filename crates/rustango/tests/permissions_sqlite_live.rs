@@ -82,19 +82,36 @@ async fn role_grant_flows_to_has_perm_pool() {
     let role_id = create_role("editor", "Edits posts", &pool)
         .await
         .expect("create_role");
-    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, "perm_sqlite_blog_post.change", &pool)
-        .await
-        .expect("grant_role_perm");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, role_id, &pool).await.expect("assign_role");
+    grant_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role_id,
+        "perm_sqlite_blog_post.change",
+        &pool,
+    )
+    .await
+    .expect("grant_role_perm");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        role_id,
+        &pool,
+    )
+    .await
+    .expect("assign_role");
     let ok = has_perm(uid, "perm_sqlite_blog_post.change", &pool)
         .await
         .expect("has_perm");
     assert!(ok, "user with editor role should have post.change");
 
     // Revoke + re-check.
-    revoke_role_perm(rustango::auth::permissions::Grantor::System, role_id, "perm_sqlite_blog_post.change", &pool)
-        .await
-        .expect("revoke_role_perm");
+    revoke_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role_id,
+        "perm_sqlite_blog_post.change",
+        &pool,
+    )
+    .await
+    .expect("revoke_role_perm");
     let ok = has_perm(uid, "perm_sqlite_blog_post.change", &pool)
         .await
         .expect("has_perm after revoke");
@@ -112,10 +129,22 @@ async fn deactivated_user_with_role_grant_has_no_perm() {
     let role_id = create_role("ed2", "Edits", &pool)
         .await
         .expect("create_role");
-    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, "perm_sqlite_blog_post.change", &pool)
-        .await
-        .expect("grant_role_perm");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, role_id, &pool).await.expect("assign_role");
+    grant_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role_id,
+        "perm_sqlite_blog_post.change",
+        &pool,
+    )
+    .await
+    .expect("grant_role_perm");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        role_id,
+        &pool,
+    )
+    .await
+    .expect("assign_role");
     // While active, the grant flows through.
     assert!(has_perm(uid, "perm_sqlite_blog_post.change", &pool)
         .await
@@ -145,10 +174,22 @@ async fn has_any_perm_pool_short_circuits_on_first_hit() {
     let role_id = create_role("partial", "", &pool)
         .await
         .expect("create_role");
-    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, "perm_sqlite_blog_post.view", &pool)
-        .await
-        .expect("grant_role_perm");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, role_id, &pool).await.expect("assign_role");
+    grant_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role_id,
+        "perm_sqlite_blog_post.view",
+        &pool,
+    )
+    .await
+    .expect("grant_role_perm");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        role_id,
+        &pool,
+    )
+    .await
+    .expect("assign_role");
     let ok = has_any_perm(
         uid,
         &["perm_sqlite_blog_post.delete", "perm_sqlite_blog_post.view"],
@@ -175,11 +216,23 @@ async fn has_all_perms_pool_returns_true_only_when_every_codename_granted() {
     let role_id = create_role("admin", "", &pool).await.expect("create_role");
     for action in ["add", "change", "delete", "view"] {
         let codename = format!("perm_sqlite_blog_post.{action}");
-        grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, &codename, &pool)
-            .await
-            .expect("grant_role_perm");
+        grant_role_perm(
+            rustango::auth::permissions::Grantor::System,
+            role_id,
+            &codename,
+            &pool,
+        )
+        .await
+        .expect("grant_role_perm");
     }
-    assign_role(rustango::auth::permissions::Grantor::System, uid, role_id, &pool).await.expect("assign_role");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        role_id,
+        &pool,
+    )
+    .await
+    .expect("assign_role");
     let all = has_all_perms(
         uid,
         &[
@@ -224,27 +277,44 @@ async fn user_perm_overrides_and_clear_work_via_pool() {
     let pool = sqlite_pool().await;
     let uid = make_user(&pool, "eve_override").await;
     // No role; explicit per-user grant.
-    set_user_perm(rustango::auth::permissions::Grantor::System, uid, "perm_sqlite_blog_post.publish", true, &pool)
-        .await
-        .expect("set_user_perm grant");
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        "perm_sqlite_blog_post.publish",
+        true,
+        &pool,
+    )
+    .await
+    .expect("set_user_perm grant");
     let ok = has_perm(uid, "perm_sqlite_blog_post.publish", &pool)
         .await
         .expect("has_perm after grant");
     assert!(ok, "explicit user grant should win");
 
     // Switch to explicit denial.
-    set_user_perm(rustango::auth::permissions::Grantor::System, uid, "perm_sqlite_blog_post.publish", false, &pool)
-        .await
-        .expect("set_user_perm deny");
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        "perm_sqlite_blog_post.publish",
+        false,
+        &pool,
+    )
+    .await
+    .expect("set_user_perm deny");
     let ok = has_perm(uid, "perm_sqlite_blog_post.publish", &pool)
         .await
         .expect("has_perm after deny");
     assert!(!ok, "explicit denial should override");
 
     // Clear and verify default-false behavior.
-    clear_user_perm(rustango::auth::permissions::Grantor::System, uid, "perm_sqlite_blog_post.publish", &pool)
-        .await
-        .expect("clear_user_perm");
+    clear_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        "perm_sqlite_blog_post.publish",
+        &pool,
+    )
+    .await
+    .expect("clear_user_perm");
     let ok = has_perm(uid, "perm_sqlite_blog_post.publish", &pool)
         .await
         .expect("has_perm after clear");
@@ -257,8 +327,12 @@ async fn user_roles_pool_and_user_roles_qs_pool_return_consistent_results() {
     let uid = make_user(&pool, "frank_multi").await;
     let r1 = create_role("role_a", "", &pool).await.expect("a");
     let r2 = create_role("role_b", "", &pool).await.expect("b");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, r1, &pool).await.expect("assign a");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, r2, &pool).await.expect("assign b");
+    assign_role(rustango::auth::permissions::Grantor::System, uid, r1, &pool)
+        .await
+        .expect("assign a");
+    assign_role(rustango::auth::permissions::Grantor::System, uid, r2, &pool)
+        .await
+        .expect("assign b");
 
     let roles_typed = user_roles(uid, &pool).await.expect("user_roles");
     assert_eq!(roles_typed.len(), 2);
@@ -270,7 +344,9 @@ async fn user_roles_pool_and_user_roles_qs_pool_return_consistent_results() {
     assert_eq!(roles_qs.len(), 2);
 
     // Remove one and re-check.
-    remove_role(rustango::auth::permissions::Grantor::System, uid, r1, &pool).await.expect("remove a");
+    remove_role(rustango::auth::permissions::Grantor::System, uid, r1, &pool)
+        .await
+        .expect("remove a");
     let after = user_roles(uid, &pool).await.expect("user_roles 2");
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].1, "role_b");
@@ -281,13 +357,31 @@ async fn user_permissions_pool_unions_role_and_direct_grants() {
     let pool = sqlite_pool().await;
     let uid = make_user(&pool, "grace_union").await;
     let role_id = create_role("union", "", &pool).await.expect("role");
-    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, "perm_sqlite_blog_post.view", &pool)
-        .await
-        .expect("grant view via role");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, role_id, &pool).await.expect("assign role");
-    set_user_perm(rustango::auth::permissions::Grantor::System, uid, "perm_sqlite_blog_post.export", true, &pool)
-        .await
-        .expect("direct grant export");
+    grant_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role_id,
+        "perm_sqlite_blog_post.view",
+        &pool,
+    )
+    .await
+    .expect("grant view via role");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        role_id,
+        &pool,
+    )
+    .await
+    .expect("assign role");
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        "perm_sqlite_blog_post.export",
+        true,
+        &pool,
+    )
+    .await
+    .expect("direct grant export");
     let mut perms = user_permissions(uid, &pool)
         .await
         .expect("user_permissions");
@@ -310,10 +404,22 @@ async fn typed_facade_has_perm_for_model_pool_routes_through_codename() {
     // string codename, verify the typed lookup matches.
     let codename = rustango::auth::permissions::codename_for::<Post>("change");
     assert_eq!(codename, "perm_sqlite_blog_post.change");
-    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, &codename, &pool)
-        .await
-        .expect("grant");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, role_id, &pool).await.expect("assign");
+    grant_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role_id,
+        &codename,
+        &pool,
+    )
+    .await
+    .expect("grant");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        role_id,
+        &pool,
+    )
+    .await
+    .expect("assign");
 
     let ok = rustango::auth::permissions::has_perm_for_model::<Post>(uid, "change", &pool)
         .await
@@ -322,17 +428,34 @@ async fn typed_facade_has_perm_for_model_pool_routes_through_codename() {
 
     // Same shape for grant + revoke.
     let role2 = create_role("typed2", "", &pool).await.expect("role2");
-    rustango::auth::permissions::grant_role_perm_for_model::<Post>(rustango::auth::permissions::Grantor::System, role2, "delete", &pool)
-        .await
-        .expect("grant typed");
-    assign_role(rustango::auth::permissions::Grantor::System, uid, role2, &pool).await.expect("assign 2");
+    rustango::auth::permissions::grant_role_perm_for_model::<Post>(
+        rustango::auth::permissions::Grantor::System,
+        role2,
+        "delete",
+        &pool,
+    )
+    .await
+    .expect("grant typed");
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        role2,
+        &pool,
+    )
+    .await
+    .expect("assign 2");
     let ok = rustango::auth::permissions::has_perm_for_model::<Post>(uid, "delete", &pool)
         .await
         .expect("has typed delete");
     assert!(ok);
-    rustango::auth::permissions::revoke_role_perm_for_model::<Post>(rustango::auth::permissions::Grantor::System, role2, "delete", &pool)
-        .await
-        .expect("revoke typed");
+    rustango::auth::permissions::revoke_role_perm_for_model::<Post>(
+        rustango::auth::permissions::Grantor::System,
+        role2,
+        "delete",
+        &pool,
+    )
+    .await
+    .expect("revoke typed");
     let gone = rustango::auth::permissions::has_perm_for_model::<Post>(uid, "delete", &pool)
         .await
         .expect("has typed delete after revoke");
@@ -348,27 +471,44 @@ async fn typed_facade_set_and_clear_user_perm_for_model_pool() {
     let uid = make_user(&pool, "ivy_set_clear_typed").await;
 
     // Explicit grant via the typed facade.
-    rustango::auth::permissions::set_user_perm_for_model::<Post>(rustango::auth::permissions::Grantor::System, uid, "approve", true, &pool)
-        .await
-        .expect("set_user_perm_for_model grant");
+    rustango::auth::permissions::set_user_perm_for_model::<Post>(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        "approve",
+        true,
+        &pool,
+    )
+    .await
+    .expect("set_user_perm_for_model grant");
     let ok = rustango::auth::permissions::has_perm_for_model::<Post>(uid, "approve", &pool)
         .await
         .expect("has after grant");
     assert!(ok, "typed grant should win when no role denies");
 
     // Flip to denial.
-    rustango::auth::permissions::set_user_perm_for_model::<Post>(rustango::auth::permissions::Grantor::System, uid, "approve", false, &pool)
-        .await
-        .expect("set_user_perm_for_model deny");
+    rustango::auth::permissions::set_user_perm_for_model::<Post>(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        "approve",
+        false,
+        &pool,
+    )
+    .await
+    .expect("set_user_perm_for_model deny");
     let denied = rustango::auth::permissions::has_perm_for_model::<Post>(uid, "approve", &pool)
         .await
         .expect("has after deny");
     assert!(!denied, "explicit denial should flip the answer");
 
     // Clear via typed facade.
-    rustango::auth::permissions::clear_user_perm_for_model::<Post>(rustango::auth::permissions::Grantor::System, uid, "approve", &pool)
-        .await
-        .expect("clear_user_perm_for_model");
+    rustango::auth::permissions::clear_user_perm_for_model::<Post>(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        "approve",
+        &pool,
+    )
+    .await
+    .expect("clear_user_perm_for_model");
     let gone = rustango::auth::permissions::has_perm_for_model::<Post>(uid, "approve", &pool)
         .await
         .expect("has after clear");

@@ -1049,8 +1049,14 @@ mod tests {
     #[test]
     fn the_star_note_names_both_repositories() {
         let note = crate::templates::STAR_NOTE;
-        assert!(note.contains("https://github.com/ujeenet/rustango\n"), "{note}");
-        assert!(note.contains("https://github.com/ujeenet/rustango-cms"), "{note}");
+        assert!(
+            note.contains("https://github.com/ujeenet/rustango\n"),
+            "{note}"
+        );
+        assert!(
+            note.contains("https://github.com/ujeenet/rustango-cms"),
+            "{note}"
+        );
     }
 
     use super::*;

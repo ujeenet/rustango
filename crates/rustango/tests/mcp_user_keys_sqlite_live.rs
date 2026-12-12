@@ -131,7 +131,8 @@ async fn permission_grants_flow_into_a_user_key() {
     let uid = make_user(&pool, "alice").await;
 
     // Owner holds the coaching permission (direct grant).
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "mcp.coach",
         true,
@@ -441,7 +442,8 @@ async fn user_key_can_be_scoped_to_a_skillset() {
     map_skill_to_permission(&pool, "billing", "mcp.billing")
         .await
         .expect("map billing");
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "mcp.coach",
         true,
@@ -449,7 +451,8 @@ async fn user_key_can_be_scoped_to_a_skillset() {
     )
     .await
     .expect("perm coach");
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "mcp.billing",
         true,
@@ -515,7 +518,8 @@ async fn scoped_key_without_grants_gets_nothing() {
         map_skill_to_permission(&pool, skill, perm)
             .await
             .expect("map");
-        set_user_perm(rustango::auth::permissions::Grantor::System, 
+        set_user_perm(
+            rustango::auth::permissions::Grantor::System,
             rustango::auth::permissions::UserId::new(uid),
             perm,
             true,
@@ -570,7 +574,8 @@ async fn a_pinned_user_key_never_widens() {
     map_skill_to_permission(&pool, "coach", "mcp.coach")
         .await
         .expect("map");
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "mcp.coach",
         true,
@@ -653,7 +658,8 @@ async fn a_pinned_user_key_never_widens() {
 async fn a_user_key_request_reads_each_row_once() {
     let pool = world().await;
     let uid = make_user(&pool, "uksq_carol").await;
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "uksq.count",
         true,

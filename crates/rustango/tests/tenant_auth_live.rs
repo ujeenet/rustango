@@ -508,17 +508,32 @@ async fn non_superuser_session_forces_read_only_admin() {
         let role = get_or_create_role("viewer", "", &pool.clone().into())
             .await
             .unwrap();
-        grant_role_perm(rustango::auth::permissions::Grantor::System, role, "tenauth_widget.view", &pool.clone().into())
-            .await
-            .unwrap();
+        grant_role_perm(
+            rustango::auth::permissions::Grantor::System,
+            role,
+            "tenauth_widget.view",
+            &pool.clone().into(),
+        )
+        .await
+        .unwrap();
         // The tenant admin lets a non-superuser in with this.
         let access = rustango::auth::permissions::ACCESS_ADMIN_CODENAME;
-        grant_role_perm(rustango::auth::permissions::Grantor::System, role, access, &pool.clone().into())
-            .await
-            .unwrap();
-        assign_role(rustango::auth::permissions::Grantor::System, bob.user_id().unwrap(), role, &pool.clone().into())
-            .await
-            .unwrap();
+        grant_role_perm(
+            rustango::auth::permissions::Grantor::System,
+            role,
+            access,
+            &pool.clone().into(),
+        )
+        .await
+        .unwrap();
+        assign_role(
+            rustango::auth::permissions::Grantor::System,
+            bob.user_id().unwrap(),
+            role,
+            &pool.clone().into(),
+        )
+        .await
+        .unwrap();
     }
 
     let mut w = Widget {
