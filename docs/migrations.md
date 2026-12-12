@@ -3,6 +3,8 @@
 > **Engine v1.** This page covers migrations engine v1, which MariaDB projects and projects not yet
 > switched use. A project from `cargo rustango new` starts on [engine v2](migrations-v2.md) (`manage dbmigrate`).
 
+> **Moving to engine v2?** See [Switching from engine v1 to v2](migrations-v2-switch.md).
+
 > **Frozen for 1.x.** Engine v1 gets bug fixes only. New features land in [engine v2](migrations-v2.md).
 > MariaDB projects stay on engine v1, since engine v2 does not support MariaDB.
 

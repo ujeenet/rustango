@@ -16,6 +16,9 @@ Il y a trois façons. Choisissez-en une par déploiement.
 | Job | Un Job avant le déploiement (un hook Helm `pre-upgrade`, un hook Argo CD `PreSync` ou une étape de pipeline) lance `manage dbmigrate apply`. Les pods tournent avec `boot = "wait"`. | La plupart des apps en production. Longues étapes de données, flotte de tenants, ou login de migration différent de celui de l'app. |
 | initContainer | Chaque pod lance `manage dbmigrate apply` dans un initContainer, puis l'app avec `boot = "wait"` ou `"off"`. | Quand vous n'avez pas de hook. Chaque nouveau pod refait l'exécution ; tous sauf un n'ont rien à faire. |
 
+Le Job a besoin d'une session à lui : réglez [`[migrate] database_url`](migrations-v2.md#réglages-migrate) quand l'app se connecte par un pooler en mode transaction. Un projet moteur v1 bascule d'abord : voir
+[Passer du moteur v1 au v2](migrations-v2-switch.md).
+
 Avec la migration au démarrage, un pod qui perd la course au verrou attend tant que le battement de cœur du détenteur
 est récent. Si le détenteur est tué, un pod en attente reprend l'exécution à l'unité où elle s'était arrêtée. Aucun
 batch ne tourne deux fois.
@@ -98,6 +101,8 @@ doit renvoyer `rustango::manage::exit_code(&*e)`, comme le fait un projet géné
 | 65 | Refusé ou entrée invalide : un fichier appliqué modifié, une dérive, un dossier de migrations manquant. Relancer ne change rien. | Ne pas réessayer. Corriger et redéployer. |
 | 69 | Le verrou de migration a été perdu, l'attente a expiré, ou son détenteur est bloqué. | Réessayer. |
 | 75 | Arrêté avec du travail en attente : SIGTERM, `--max-duration`, `max_batches_per_run`. La prochaine exécution reprend. | Réessayer. |
+
+Les classes sont des valeurs de `rustango::migrate::MigrateExit` ; voir [Codes de sortie](migrations-v2.md#codes-de-sortie). Après la mise à niveau vers 0.95.0, le Job applique aussi l'étape système `rustango_tenancy_role_managed` ; lancez ensuite `manage adopt-role <tenant> <name>` pour chaque rôle que vos seeds nomment.
 
 Le `backoffLimit` d'un Job compte chaque échec de la même façon. Utilisez une `podFailurePolicy` pour qu'un refus fasse
 échouer le Job tout de suite et que les autres codes utilisent les nouvelles tentatives :

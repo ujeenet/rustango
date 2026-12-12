@@ -15,6 +15,9 @@ Es gibt drei Wege. Wähle einen pro Deploy.
 | Job | Ein Job vor dem Deploy (ein Helm-`pre-upgrade`-Hook, ein Argo-CD-`PreSync`-Hook oder ein Pipeline-Schritt) führt `manage dbmigrate apply` aus. Die Pods laufen mit `boot = "wait"`. | Die meisten Produktions-Apps. Lange Datenschritte, eine Flotte von Tenants oder ein Migrator-Login, das nicht das der App ist. |
 | initContainer | Jeder Pod führt `manage dbmigrate apply` in einem initContainer aus, dann die App mit `boot = "wait"` oder `"off"`. | Wenn es keinen Hook gibt. Jeder neue Pod wiederholt den Lauf; alle bis auf einen finden nichts zu tun. |
 
+Der Job braucht eine eigene Session: Setze [`[migrate] database_url`](migrations-v2.md#migrate-einstellungen), wenn die App über einen Pooler im Transaction-Modus verbindet. Ein Engine-v1-Projekt wechselt zuerst: siehe
+[Wechsel von Engine v1 zu v2](migrations-v2-switch.md).
+
 Bei der Migration beim Start wartet ein Pod, der das Rennen um die Sperre verliert, solange der Heartbeat des Halters
 frisch ist. Wird der Halter getötet, übernimmt ein wartender Pod den Lauf und setzt ihn an der Einheit fort, an der er
 stand. Kein Batch läuft zweimal.
@@ -97,6 +100,8 @@ Siehe [migrations-v2.md](migrations-v2.md#einzelne-datenbank-erst-expand-dann-co
 | 65 | Verweigert oder ungültige Eingabe: eine geänderte angewendete Datei, Drift, ein fehlendes Migrationsverzeichnis. Ein neuer Lauf ändert nichts. | Nicht erneut versuchen. Korrigieren und neu ausrollen. |
 | 69 | Die Migrationssperre ging verloren, das Warten auf sie lief ab, oder ihr Halter hängt. | Erneut versuchen. |
 | 75 | Mit offener Arbeit gestoppt: SIGTERM, `--max-duration`, `max_batches_per_run`. Der nächste Lauf setzt fort. | Erneut versuchen. |
+
+Die Klassen sind Werte von `rustango::migrate::MigrateExit`; siehe [Exit-Codes](migrations-v2.md#exit-codes). Nach dem Upgrade auf 0.95.0 wendet der Job auch den Systemschritt `rustango_tenancy_role_managed` an; führe danach für jede Rolle, die deine Seeds nennen, `manage adopt-role <tenant> <name>` aus.
 
 `backoffLimit` eines Jobs zählt jeden Fehlschlag gleich. Nutze eine `podFailurePolicy`, damit eine Verweigerung den Job
 sofort scheitern lässt und die anderen Codes die Wiederholungen nutzen:

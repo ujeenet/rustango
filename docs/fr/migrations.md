@@ -3,6 +3,8 @@
 > **Moteur v1.** Cette page couvre le moteur de migrations v1, qu'utilisent les projets MariaDB et les projets
 > pas encore basculés. Un projet créé par `cargo rustango new` démarre sur le [moteur v2](migrations-v2.md) (`manage dbmigrate`).
 
+> **Passer au moteur v2 ?** Voir [Passer du moteur v1 au v2](migrations-v2-switch.md).
+
 > **Gelé pour 1.x.** Le moteur v1 ne reçoit plus que des corrections de bugs. Les nouvelles fonctions arrivent dans le
 > [moteur v2](migrations-v2.md). Les projets MariaDB restent sur le moteur v1, car le moteur v2 ne prend pas en charge MariaDB.
 

@@ -286,7 +286,7 @@ One hardened middleware chain: request IDs, access logging, rate limiting (in-pr
 
 ## The `manage` CLI
 
-Your app's binary doubles as its admin CLI — `cargo run -- <cmd>`. Migrations (`makemigrations` / `migrate` / `inspectdb`), scaffolders (`startapp` / `make:viewset` / `make:serializer`), system commands (`check` / `check --deploy` / `dbshell`), and — with the `tenancy` feature — operator/tenant/superuser provisioning and recovery verbs.
+Your app's binary doubles as its admin CLI — `cargo run -- <cmd>`. Migrations (`dbmigrate make` / `apply` / `down`; `inspectdb`), scaffolders (`startapp` / `make:viewset` / `make:serializer`), system commands (`check` / `check --deploy` / `dbshell`), and — with the `tenancy` feature — operator/tenant/superuser provisioning and recovery verbs.
 
 📖 [manage reference](https://github.com/ujeenet/rustango/blob/main/docs/manage.md)
 
