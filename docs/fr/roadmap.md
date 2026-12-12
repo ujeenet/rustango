@@ -13,7 +13,16 @@ L'objectif est de terminer le travail à faire avant 1.0 et de le stabiliser ava
 | 0.97.0 | Décembre 2026 (cible) | Rapports dans l'ORM (agrégats avec expressions, regroupement par date, projections de jointures), l'API des jobs et un seul format d'erreur. |
 | 0.98.0 | Décembre 2026 (cible) | Documentation, expérience de développement et qualité de la CI. |
 | 1.0.0 | Fin décembre 2026 (cible) | axum 0.9 et le gel de l'API. |
-| 1.1 | T1 2027 (cible) | Sources de permissions et authentification unique partagée. |
+| 1.1.0 | Février 2027 (cible) | Identité et accès : sources de permissions, authentification unique partagée, codes de récupération 2FA, pages prêtes pour l'inscription et la réinitialisation du mot de passe. |
+| 1.2.0 | Avril 2027 (cible) | Observabilité : export OpenTelemetry des traces, métriques et logs, spans des requêtes SQL et des jobs, contexte de trace sur les appels sortants, suivi des erreurs, tableaux de bord. |
+| 1.3.0 | Juin 2027 (cible) | Jobs et planification : expressions cron, chaînes et lots, une file Redis, un tableau de bord des files. |
+| 1.4.0 | Août 2027 (cible) | ORM et données : clés primaires composites, recherche plein texte sur MySQL et SQLite, migrations de données écrites en Rust. |
+| 1.5.0 | Octobre 2027 (cible) | APIs : un serveur d'autorisation OAuth2 et GraphQL. |
+| 1.6.0 | Décembre 2027 (cible) | Exploitation et expérience de développement : un shell interactif, des tests navigateur, un chart Helm, des tableaux de bord dans l'admin. |
+| 1.7.0 | Février 2028 (cible) | Temps réel et front end : canaux de présence et privés avec un client JavaScript, partiels de templates, fichiers `.po`. |
+| 2.0.0 | Second semestre 2028 (cible) | La prochaine version cassante : les valeurs par défaut que 1.x ne peut pas changer, et les prochaines versions majeures d'axum et de sqlx. |
+
+Après 1.0.0, chaque version 1.x ne fait qu'ajouter : le nouveau comportement est optionnel, et rien de ce que tu utilises ne casse avant 2.0.0.
 
 Jusqu'à 1.0.0, une version mineure 0.x peut casser des choses : fixe une version que tu as testée.
 
@@ -41,7 +50,7 @@ Valeurs d'état :
 | Multi-locataire | Logins de base de données par locataire | partial | Des logins existent aujourd'hui ; plus de travail en 0.96.0. |
 | REST | ViewSets, sérialiseurs, pagination, filtres | done | Voir [ViewSets](viewsets.md) et [sérialiseurs](serializers.md). |
 | REST | Un format d'erreur pour toute l'API | partial | Prévu en 0.97.0. |
-| REST | GraphQL | planned | 1.x ou plus tard. |
+| REST | GraphQL | planned | 1.5.0. |
 | OpenAPI | Spécification générée depuis les ViewSets | done | Derrière la feature `openapi`. Voir [OpenAPI](openapi.md). |
 | Auth | Sessions, mots de passe, limitation des connexions | done | Voir [sessions](auth-sessions.md) et [mots de passe](auth-passwords.md). |
 | Auth | JWT : HS256, et RS256/ES256 avec JWKS | done | Les formes à clé publique sont optionnelles (`jwt-asym`, `jwt-jwks`). Voir [JWT](auth-jwt.md). |
@@ -62,7 +71,8 @@ Valeurs d'état :
 | Temps réel | WebSockets et SSE | done | Voir [WebSockets et SSE](websockets.md). |
 | Agents IA | Serveur MCP intégré | done | Derrière la feature `mcp`. Voir [MCP](mcp.md). |
 | Tests | Client de test, fabriques, aides base de données | done | Client de test derrière `admin` ou `test-client`. Voir [tests](testing.md). |
-| Déploiement | Conseils pour Kubernetes | done | [Déployer sur Kubernetes](deploying-kubernetes.md) : Job ou migration au démarrage, sondes, codes de sortie, PgBouncer et déploiement sur une flotte de tenants, testé avec de vraies répliques sur les trois backends. Pas de chart Helm. |
+| Déploiement | Conseils pour Kubernetes | done | [Déployer sur Kubernetes](deploying-kubernetes.md) : Job ou migration au démarrage, sondes, codes de sortie, PgBouncer et déploiement sur une flotte de tenants, testé avec de vraies répliques sur les trois backends. Chart Helm : planned (1.6.0). |
+| Observabilité | Spans de requête, métriques, ids de requête | partial | Les spans portent les noms OpenTelemetry et rejoignent un `traceparent` entrant ; pour les exporter, il faut ta propre couche `tracing-opentelemetry`. Export OpenTelemetry intégré, spans des requêtes SQL et des jobs et suivi des erreurs : planned (1.2.0). Voir [logging](logging.md). |
 | Bases de données | PostgreSQL | done | Le backend par défaut. |
 | Bases de données | MySQL 8 | done | Le moteur v2 demande 8.0.16 ou plus récent. |
 | Bases de données | SQLite | done | 3.35 ou plus récent, embarqué. |
@@ -78,7 +88,7 @@ Valeurs d'état pour la comparaison :
 
 - **done** : intégré aujourd'hui.
 - **partial** : intégré, avec une lacune citée dans la note.
-- **planned (0.9x)** : prévu pour la version citée, avant 1.0.
+- **planned (version)** : prévu pour la version citée.
 - **planned after 1.0** : sur la liste pour après 1.0, sans date pour l'instant.
 - **not planned** : pas de plan pour l'instant ; la note dit quoi utiliser à la place.
 
@@ -88,7 +98,7 @@ Valeurs d'état pour la comparaison :
 |---|---|---|---|
 | Performance (même benchmark de blog) | Django sous gunicorn : 697 req/s index sans cache, 11 012 avec cache ; 224 Mio en charge | done | En avance : Rustango a servi 6 341 / 200 167 req/s à environ 7 Mio dans la même série (0.60.6), puis 17 401 req/s sans cache après les correctifs du tour 2. Un portable, pages surtout en lecture ; voir [benchmarks](benchmarks.md). |
 | Model relations | ForeignKey, OneToOne, ManyToMany, relations génériques | done | Les mêmes quatre, plus le many-to-many polymorphe. Voir [modèles](models.md). |
-| Composite primary keys | `CompositePrimaryKey` | planned after 1.0 | Aujourd'hui : une clé de substitution plus `unique_together`. |
+| Composite primary keys | `CompositePrimaryKey` | planned (1.4.0) | Aujourd'hui : une clé de substitution plus `unique_together`. |
 | Queries and expressions | Q, F, Case, sous-requêtes, union | done | Filtres typés ; dans la variante stricte, une mauvaise colonne ne compile pas. Voir le [guide de l'ORM](orm.md). |
 | Aggregates and GROUP BY | `aggregate`, `annotate`, agrégats conditionnels | partial | Agrégats, agrégats conditionnels et HAVING fonctionnent. Agrégats avec expressions et regroupement par date : planned (0.97.0). |
 | Window functions | Expressions `Window` | done | Sur les trois backends. |
@@ -103,21 +113,21 @@ Valeurs d'état pour la comparaison :
 | Permissions | Permissions de modèle et groupes ; permissions d'objet via django-guardian | done | Rôles, permissions de modèle et permissions d'objet intégrés. Les tables de rôles viennent avec la fonctionnalité `tenancy`. |
 | Password reset | Vues et templates prêts à l'emploi | partial | Jetons signés pour la réinitialisation, la vérification d'e-mail et le lien magique. Tu écris les routes et les templates. Voir [flux d'auth](auth-flows.md). |
 | Social login and SSO | django-allauth | done | Fournisseurs OIDC et OAuth2 (Google, GitHub, Microsoft, Apple, GitLab, Discord, Facebook). Voir [SSO](sso.md). |
-| Two-factor auth | django-allauth MFA, django-otp | partial | TOTP et passkeys. Pas encore de codes de récupération (planned after 1.0). |
+| Two-factor auth | django-allauth MFA, django-otp | partial | TOTP et passkeys. Pas encore de codes de récupération (planned, 1.1.0). |
 | API tokens | Jetons DRF, SimpleJWT | done | Clés d'API, JWT (HS256, RS256, ES256 avec JWKS) et HMAC. |
 | REST framework | Django REST framework | done | ViewSets, sérialiseurs, filtres, pagination, limitation, versionnage, JSON:API. Pas d'API HTML navigable ; Swagger UI sert à explorer. |
 | OpenAPI | drf-spectacular | done | Généré depuis les ViewSets. Voir [OpenAPI](openapi.md). |
-| GraphQL | Graphene, Strawberry | planned after 1.0 | En attendant, utilise async-graphql avec axum. |
+| GraphQL | Graphene, Strawberry | planned (1.5.0) | En attendant, utilise async-graphql avec axum. |
 | Multi-tenancy | django-tenants (schémas PostgreSQL) | done | En avance : un schéma par locataire sur PostgreSQL ou une base par locataire sur les trois backends, avec une console d'opérateur. Voir [multi-locataire](tenancy.md). |
-| Background jobs and scheduling | Framework Tasks ; Celery et Celery beat pour les workers et le cron | partial | Files en mémoire et en base avec reprises, délais, jobs uniques et un gestionnaire de lettres mortes, plus un planificateur à intervalles fixes. Pas de chaînes ni de groupes, pas d'expressions cron (planned after 1.0), pas de moniteur comme Flower. |
+| Background jobs and scheduling | Framework Tasks ; Celery et Celery beat pour les workers et le cron | partial | Files en mémoire et en base avec reprises, délais, jobs uniques et un gestionnaire de lettres mortes, plus un planificateur à intervalles fixes. Pas de chaînes ni de groupes, pas d'expressions cron (planned, 1.3.0), pas de moniteur comme Flower. |
 | Caching | Par vue, fragment, bas niveau ; Redis, Memcached, base, fichier | done | Mémoire, Redis et base ; cache de page et de fragment. Pas de Memcached. |
 | Storage | `FileSystemStorage`, django-storages | done | Disque local, compatible S3 et Azure Blob, plus une médiathèque. |
 | Email | Backends SMTP, console, fichier et en mémoire | done | Les mêmes quatre. Voir [e-mail](email.md). |
 | i18n | Fichiers gettext `.po`, `makemessages`, fuseaux horaires | done | Catalogues JSON avec pluriels, surcharges modifiables à l'exécution, fuseaux horaires. Pas de fichiers `.po`. |
 | Templates | Templates Django, Jinja2, partials de template | done | Tera. Pas d'aide pour rendre un seul bloc d'un template. |
 | Signals and events | Signaux | done | Signaux de modèle et un bus d'événements typé. |
-| Testing | TestCase, client de test, fixtures, serveur live Selenium | partial | Client de test, rollback par test, factories, une suite sur trois backends. Pas de pilote de navigateur. |
-| CLI | `manage.py`, `shell` | done | Commandes manage, générateurs `make:*`, `check --deploy`. Pas de shell interactif. Voir [manage](manage.md). |
+| Testing | TestCase, client de test, fixtures, serveur live Selenium | partial | Client de test, rollback par test, factories, une suite sur trois backends. Pas de pilote de navigateur. Tests navigateur : planned (1.6.0). |
+| CLI | `manage.py`, `shell` | done | Commandes manage, générateurs `make:*`, `check --deploy`. Pas de shell interactif. Voir [manage](manage.md). Shell interactif : planned (1.6.0). |
 | Real time | Channels (paquet) | partial | WebSockets et SSE intégrés. Le bus entre processus est PostgreSQL seulement ; pas de présence. |
 | Compile-time checks | Les erreurs apparaissent à l'exécution | done | En avance : modèles, requêtes et noms de champs sont vérifiés par le compilateur. |
 | Ecosystem | Des milliers de paquets, environ 20 ans d'usage | partial | Bien plus petit. Tout crate axum ou tower fonctionne, mais peu de paquets sont faits pour ce framework. |
@@ -132,30 +142,30 @@ Valeurs d'état pour la comparaison :
 | Window functions | Expressions brutes seulement | done | En avance : une API typée sur les trois backends. |
 | Casts, scopes, soft delete | Casts, accessors, scopes locaux et globaux, `SoftDeletes` | done | Casts, raccourcis de requête, scopes globaux et suppression douce (masquée des requêtes par défaut). |
 | Eager loading | `with()`, `preventLazyLoading` | done | `select_related` et prefetch. Les clés étrangères ne se chargent jamais paresseusement. |
-| Full-text search | `whereFullText` (MySQL, PostgreSQL), Scout | partial | PostgreSQL seulement. |
+| Full-text search | `whereFullText` (MySQL, PostgreSQL), Scout | partial | PostgreSQL seulement. MySQL et SQLite : planned (1.4.0). |
 | Migrations | up/down écrits à la main, rollback, `schema:dump` ; pas d'outil zéro interruption dans le cœur | done | En avance : générées depuis les modèles, rollback vérifié avant de s'exécuter, squash, découpage expand/contract et étapes de données par lots qui reprennent. |
 | Admin panel | Nova (payant), Filament (tiers) | done | Intégré et généré depuis les modèles. Pas de widgets ni de graphiques de tableau de bord. |
 | Validation | Règles de validation, form requests | done | Validateurs de champ, formulaires et validation dans les sérialiseurs. |
 | Auth scaffolding | Starter kits et Fortify : pages de connexion, d'inscription, de réinitialisation et de vérification | partial | Sessions, limitation des connexions et jetons signés pour la réinitialisation, la vérification et le lien magique. Les pages de connexion existent pour l'admin et les consoles de locataire ; tu écris les pages d'inscription et de réinitialisation. |
 | Gates and policies | Gates, policies | done | Permissions de rôle et d'objet, appliquées de la même façon par l'admin, les ViewSets et les vues HTML. |
-| Two-factor auth | Fortify : TOTP et codes de récupération | partial | TOTP et passkeys. Pas encore de codes de récupération (planned after 1.0). |
+| Two-factor auth | Fortify : TOTP et codes de récupération | partial | TOTP et passkeys. Pas encore de codes de récupération (planned, 1.1.0). |
 | Social login | Socialite | done | Fournisseurs OIDC et OAuth2 intégrés. |
 | API tokens and SPA auth | Sanctum | done | Clés d'API, JWT, HMAC et cookies de session. |
-| OAuth2 server | Passport | planned after 1.0 | Seulement le côté client aujourd'hui. |
+| OAuth2 server | Passport | planned (1.5.0) | Seulement le côté client aujourd'hui. |
 | API resources | API resources Eloquent, ressources JSON:API | done | Sérialiseurs et JSON:API. Voir [sérialiseurs](serializers.md). |
 | OpenAPI | Paquets comme Scramble | done | Généré depuis les ViewSets. |
 | Multi-tenancy | Paquets ; équipes dans les starter kits | done | En avance : un schéma ou une base par locataire, intégré. |
-| Queues and dashboard | Pilotes Redis, SQS, base et Beanstalkd ; chaînes et lots ; Horizon | partial | Files en mémoire et en base. Pas de pilote Redis ni SQS, pas de chaînes ni de lots, pas de tableau de bord (planned after 1.0). Changements de l'API des jobs : planned (0.97.0). |
-| Task scheduling | Scheduler avec expressions cron et `onOneServer` | partial | Intervalles fixes et une aide pour verrou distribué. Pas d'expressions cron (planned after 1.0). |
+| Queues and dashboard | Pilotes Redis, SQS, base et Beanstalkd ; chaînes et lots ; Horizon | partial | Files en mémoire et en base. Pas de pilote Redis ni SQS, pas de chaînes ni de lots, pas de tableau de bord (planned, 1.3.0). Changements de l'API des jobs : planned (0.97.0). |
+| Task scheduling | Scheduler avec expressions cron et `onOneServer` | partial | Intervalles fixes et une aide pour verrou distribué. Pas d'expressions cron (planned, 1.3.0). |
 | Cache | Fichier, Redis, Memcached, base, DynamoDB ; verrous atomiques | done | Mémoire, Redis et base ; verrous distribués ; feature flags comme Pennant. |
 | Storage | Local, S3, FTP, SFTP | done | Disque local, compatible S3 et Azure Blob. Pas de FTP ni SFTP. |
 | Mail and notifications | Mailables ; canaux mail, base, broadcast, Slack et SMS | partial | Canaux mail, base et Slack. Pas de canal SMS ni broadcast. |
 | Broadcasting | Reverb, Echo, canaux privés et de présence | partial | WebSockets, SSE et événements par utilisateur. Pas de présence, pas de protocole de canaux privés, pas de client JavaScript. |
 | Events and observers | Événements, listeners, observers de modèle | done | Un bus d'événements typé et des signaux de modèle. |
 | Front end | Blade, Livewire, starter kits Inertia | partial | Vues Tera rendues côté serveur. Pas de couche à la Livewire ou Inertia. |
-| Testing | Pest, tests HTTP, fakes, tests navigateur Dusk | partial | Client de test, un mailer en mémoire, factories, une suite sur trois backends. Pas de tests navigateur. |
-| CLI | Artisan, `make:*`, Tinker | done | Commandes manage et générateurs `make:*`. Pas de REPL comme Tinker. |
-| Monitoring | Telescope, Pulse, Nightwatch | partial | Un panneau de débogage pour le développement, des métriques Prometheus et des ids de requête. Pas de tableau de bord en production. |
+| Testing | Pest, tests HTTP, fakes, tests navigateur Dusk | partial | Client de test, un mailer en mémoire, factories, une suite sur trois backends. Pas de tests navigateur. Tests navigateur : planned (1.6.0). |
+| CLI | Artisan, `make:*`, Tinker | done | Commandes manage et générateurs `make:*`. Pas de REPL comme Tinker. Shell interactif : planned (1.6.0). |
+| Monitoring | Telescope, Pulse, Nightwatch | partial | Un panneau de débogage pour le développement, des métriques Prometheus et des ids de requête. Pas de tableau de bord en production. Export OpenTelemetry et une page de supervision en production : planned (1.2.0). |
 | AI tooling | AI SDK, Boost (MCP) | partial | Un serveur MCP intégré qui connaît les locataires. Pas de SDK LLM (not planned : utilise un crate Rust). |
 | Deployment | Forge, Vapor, Cloud, Octane | partial | Un seul binaire et un Dockerfile généré. Pas de produit d'hébergement (not planned). |
 | Ecosystem | Grand ensemble de paquets officiels et communautaires | partial | Bien plus petit. |
