@@ -615,7 +615,11 @@ Dans les tables des rôles, permissions de rôle, rôles d'utilisateur et
 permissions d'utilisateur, un non-superutilisateur n'accorde ou ne retire que
 les codenames qu'il détient, n'attribue que des rôles dont il détient tous les
 codenames, et ne modifie jamais ses propres rôles ou permissions. Supprimer ou
-renommer un rôle compte comme retirer tous ses codenames. Chaque modification
+renommer un rôle compte comme retirer tous ses codenames. Un rôle marqué géré
+(créé par `create_role`, `get_or_create_role` ou `create-role`) est celui que
+les seeds et les correspondances de rôles SSO trouvent par son nom : seul un
+superutilisateur peut en créer un ici, le renommer, le supprimer ou changer
+`managed`. Chaque modification
 laisse une ligne d'audit.
 
 L'admin du tenant prend son nom dans `brand_name` de la ligne `Org`, sinon

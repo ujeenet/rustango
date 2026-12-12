@@ -582,6 +582,10 @@ En las tablas de roles, permisos de rol, roles de usuario y permisos de
 usuario, un no superusuario concede o retira solo los codenames que tiene,
 asigna solo roles cuyos codenames tiene todos y nunca cambia sus propios roles
 o permisos. Borrar o renombrar un rol cuenta como retirar todos sus codenames.
+Un rol marcado como gestionado (creado por `create_role`, `get_or_create_role` o
+`create-role`) es el que los seeds y los mapas de roles SSO encuentran por su
+nombre: solo un superusuario puede crear uno aquí, renombrarlo, borrarlo o
+cambiar `managed`.
 Cada cambio deja una fila de auditoría.
 
 El admin de inquilino toma su nombre de `brand_name` de la fila `Org`, o si no

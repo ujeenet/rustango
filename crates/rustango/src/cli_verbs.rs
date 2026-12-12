@@ -191,6 +191,7 @@ pub(crate) const TENANCY_VERBS: &[&str] = &[
     "menu",
     "actions",
     "create-role",
+    "adopt-role",
     "list-roles",
     "assign-role",
     "revoke-role",

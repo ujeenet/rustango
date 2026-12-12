@@ -160,7 +160,7 @@ Los dos verbos de caché necesitan la característica `cache`; sin ella no apare
 | `reset-operator-password` / `change-operator-password` | Recuperación de contraseña de operador; `change-operator-password` lee la contraseña actual igual que `change-password` |
 | `set-operator-active` | Activa o desactiva un operador |
 | `reset-operator-totp <username>` | Quita el dispositivo de dos factores de un operador tras perder el teléfono. Auditado en el registry con origen `cli` |
-| `create-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
+| `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
 | `grant-perm` / `revoke-perm` | Permisos por codename |
 | `seed-permissions [--slug <s>]` | Siembra las filas de permisos por defecto |
 | `create-api-key` | Emite una clave de API |
@@ -1442,10 +1442,21 @@ uno a cada usuario; el comando indica con qué campo inicia sesión el usuario.
 ### `create-role <tenant> <name>`
 
 Crea un rol (un paquete con nombre de permisos) dentro
-de un tenant.
+de un tenant. El rol es gestionado: los seeds y los mapas de roles SSO pueden
+usarlo por su nombre.
 
 ```bash
 cargo run -- create-role acme editor
+```
+
+### `adopt-role <tenant> <name>`
+
+Marca un rol existente como gestionado, para que los seeds y los mapas de
+roles SSO puedan usarlo por su nombre. Tras actualizar desde una versión sin
+`managed`, ejecútalo una vez por cada rol que nombren.
+
+```bash
+cargo run -- adopt-role acme editor
 ```
 
 ### `list-roles <tenant>`

@@ -470,6 +470,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
                 .into(),
         )),
         "create-role" => boxed(|| roles::create_role_cmd(pools, &args[1..], writer)).await,
+        "adopt-role" => boxed(|| roles::adopt_role_cmd(pools, &args[1..], writer)).await,
         "list-roles" => boxed(|| roles::list_roles_cmd(pools, &args[1..], writer)).await,
         "assign-role" => boxed(|| roles::assign_role_cmd(pools, &args[1..], writer)).await,
         "revoke-role" => boxed(|| roles::revoke_role_cmd(pools, &args[1..], writer)).await,
@@ -980,6 +981,11 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
     writeln!(w, "ROLES & PERMISSIONS:")?;
     writeln!(w, "  create-role <slug> <name> [--description <s>]")?;
     writeln!(w, "                       Create a named role on a tenant.")?;
+    writeln!(w, "  adopt-role <slug> <name>")?;
+    writeln!(
+        w,
+        "                       Mark a role managed, for seeds and SSO role maps."
+    )?;
     writeln!(
         w,
         "  list-roles  <slug>   List roles and permission counts."

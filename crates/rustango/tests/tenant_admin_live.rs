@@ -348,7 +348,7 @@ async fn subdomain_chain_resolves_via_host_header() {
 
 /// The grant rule's reads run in a schema-mode tenant's own schema, inside
 /// the admin's write transaction: a held codename saves there, one not held
-/// is refused.
+/// is refused, and so is a managed role's delete.
 #[tokio::test]
 async fn schema_mode_admin_refuses_grant_escalation() {
     use axum::http::header;
@@ -390,6 +390,8 @@ async fn schema_mode_admin_refuses_grant_escalation() {
         rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
         "rustango_user_permissions.view",
         "rustango_user_permissions.add",
+        "rustango_roles.view",
+        "rustango_roles.delete",
     ] {
         set_user_perm(Grantor::System, mgr.user_id().unwrap(), p, true, &tenant)
             .await
@@ -443,6 +445,15 @@ async fn schema_mode_admin_refuses_grant_escalation() {
         .map(|r| r.codename)
         .collect();
     assert_eq!(held, ["rustango_user_permissions.view"]);
+    // A managed role, which seeds find by name, is a superuser's to delete.
+    let seeded = rustango::auth::permissions::create_role(&unique("seeded"), "", &tenant)
+        .await
+        .unwrap();
+    let uri = format!("/__admin/rustango_roles/{seeded}/delete");
+    let res = send(&uri, "_csrf=t".into(), &cookie).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let body = body_text(res).await;
+    assert!(body.contains("managed role"), "{body}");
 
     drop_schema(&pool, &schema).await;
     rmig::drop_all(&pool.clone().into()).await.unwrap();

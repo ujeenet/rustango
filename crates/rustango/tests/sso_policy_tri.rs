@@ -1277,6 +1277,30 @@ async fn relink(pool: &Pool, pks: &[SqlValue]) -> Result<(), String> {
     done
 }
 
+/// A role a user made is never mapped by name: sign-in refuses until an
+/// operator adopts it.
+async fn an_unmanaged_role_is_never_mapped(pool: &Pool) {
+    let t = tok();
+    let squat = format!("Sq-{t}");
+    let mut r = rustango::auth::permissions::Role {
+        id: Auto::default(),
+        name: squat.clone(),
+        description: String::new(),
+        data: serde_json::json!({}),
+        managed: false,
+    };
+    r.insert(pool).await.expect("unmanaged role");
+    provider(pool, "managed", false).await;
+    set(pool, "managed", "signup_mode", SqlValue::String("open".into())).await;
+    set(pool, "managed", "default_roles", SqlValue::String(squat.clone())).await;
+    let who = member(&format!("sq-{t}"), &format!("sq-{t}@client.org"), serde_json::json!({}));
+    let err = tenant(pool, "managed", &who).await.err().expect("refused");
+    assert!(err.to_string().contains("not managed"), "{err}");
+    rustango::auth::permissions::adopt_role(&squat, pool).await.unwrap();
+    let uid = tenant(pool, "managed", &who).await.unwrap().user_id;
+    assert_eq!(roles_of(pool, uid).await, [squat]);
+}
+
 /// The role map grants on sign-up and, with sync on, adds and removes only
 /// the roles it names.
 async fn role_sync_touches_only_mapped_roles(pool: &Pool) {
@@ -2244,6 +2268,7 @@ tri_dialect_test!(
         a_relink_invite_links_its_user_once,
         the_relink_action_checks_every_link_first,
         role_sync_touches_only_mapped_roles,
+        an_unmanaged_role_is_never_mapped,
         username_clash_suffix_or_refuse,
         member_auto_provision_is_unchanged,
         password_rules_follow_sso_only,

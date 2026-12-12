@@ -162,7 +162,7 @@ Les deux verbes de cache demandent la fonctionnalité `cache` ; sans elle, ils s
 | `reset-operator-password` / `change-operator-password` | Récupération du mot de passe d'un opérateur ; `change-operator-password` lit le mot de passe actuel comme `change-password` |
 | `set-operator-active` | Active ou désactive un opérateur |
 | `reset-operator-totp <username>` | Supprime l'appareil à deux facteurs d'un opérateur après la perte du téléphone. Audité dans le registry avec la source `cli` |
-| `create-role` / `assign-role` / `revoke-role` / `list-roles` | Rôles |
+| `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Rôles |
 | `grant-perm` / `revoke-perm` | Permissions par codename |
 | `seed-permissions [--slug <s>]` | Initialise les lignes de permission par défaut |
 | `create-api-key` | Émet une clé d'API |
@@ -1491,10 +1491,22 @@ l'utilisateur.
 
 ### `create-role <tenant> <name>`
 
-Crée un rôle (un ensemble nommé de permissions) au sein d'un tenant.
+Crée un rôle (un ensemble nommé de permissions) au sein d'un tenant. Le rôle
+est géré : les seeds et les correspondances de rôles SSO peuvent l'utiliser par
+son nom.
 
 ```bash
 cargo run -- create-role acme editor
+```
+
+### `adopt-role <tenant> <name>`
+
+Marque un rôle existant comme géré, pour que les seeds et les correspondances
+de rôles SSO puissent l'utiliser par son nom. Après une mise à jour depuis une
+version sans `managed`, lancez-le une fois pour chaque rôle qu'ils nomment.
+
+```bash
+cargo run -- adopt-role acme editor
 ```
 
 ### `list-roles <tenant>`
