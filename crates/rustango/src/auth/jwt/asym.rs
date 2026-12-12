@@ -48,8 +48,9 @@ impl PublicKey {
     /// [`JwtError::Key`] for another key type, a bad PEM or an RSA key
     /// under 2048 bits.
     pub fn from_pem(pem: &str) -> Result<Self, JwtError> {
-        let key = jwks::public_key_from_pem(pem)
-            .ok_or_else(|| JwtError::Key("not an RSA, P-256 or Ed25519 public key in PEM".into()))?;
+        let key = jwks::public_key_from_pem(pem).ok_or_else(|| {
+            JwtError::Key("not an RSA, P-256 or Ed25519 public key in PEM".into())
+        })?;
         if key.rsa_bits().is_some_and(|bits| bits < 2048) {
             return Err(JwtError::Key("RSA key under 2048 bits".into()));
         }
@@ -94,33 +95,34 @@ impl PrivateKey {
     pub fn from_pem(pem: &str) -> Result<Self, JwtError> {
         let bad = |why: &str| JwtError::Key(why.to_owned());
         let (label, der) = jwks::pem_decode(pem).ok_or_else(|| bad("not a PEM private key"))?;
-        let pair = match label.as_str() {
-            "PRIVATE KEY" => {
-                if let Ok(rsa) = s::RsaKeyPair::from_pkcs8(&der) {
-                    Pair::Rsa(rsa)
-                } else if let Ok(ec) = s::EcdsaKeyPair::from_pkcs8(
-                    &s::ECDSA_P256_SHA256_FIXED_SIGNING,
-                    &der,
-                    &SystemRandom::new(),
-                ) {
-                    Pair::Ec(ec)
-                } else {
-                    // openssl writes v1 PKCS#8, without the public key.
-                    Pair::Ed(s::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der).map_err(
-                        |_| bad("PKCS#8 key is not RSA (2048-4096 bits), P-256 or Ed25519"),
-                    )?)
+        let pair =
+            match label.as_str() {
+                "PRIVATE KEY" => {
+                    if let Ok(rsa) = s::RsaKeyPair::from_pkcs8(&der) {
+                        Pair::Rsa(rsa)
+                    } else if let Ok(ec) = s::EcdsaKeyPair::from_pkcs8(
+                        &s::ECDSA_P256_SHA256_FIXED_SIGNING,
+                        &der,
+                        &SystemRandom::new(),
+                    ) {
+                        Pair::Ec(ec)
+                    } else {
+                        // openssl writes v1 PKCS#8, without the public key.
+                        Pair::Ed(s::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der).map_err(
+                            |_| bad("PKCS#8 key is not RSA (2048-4096 bits), P-256 or Ed25519"),
+                        )?)
+                    }
                 }
-            }
-            "RSA PRIVATE KEY" => {
-                Pair::Rsa(s::RsaKeyPair::from_der(&der).map_err(|_| bad("RSA key does not parse"))?)
-            }
-            "EC PRIVATE KEY" => {
-                return Err(bad(
-                    "SEC1 EC key: convert it with `openssl pkcs8 -topk8 -nocrypt`",
-                ))
-            }
-            _ => return Err(bad("not a PEM private key")),
-        };
+                "RSA PRIVATE KEY" => Pair::Rsa(
+                    s::RsaKeyPair::from_der(&der).map_err(|_| bad("RSA key does not parse"))?,
+                ),
+                "EC PRIVATE KEY" => {
+                    return Err(bad(
+                        "SEC1 EC key: convert it with `openssl pkcs8 -topk8 -nocrypt`",
+                    ))
+                }
+                _ => return Err(bad("not a PEM private key")),
+            };
         Ok(Self { pair, kid: None })
     }
 
@@ -819,7 +821,11 @@ mod tests {
             let v = Validation::new().issuer("https://idp.test").audience("api");
             let token = encode_with_key(&claims(), &key).unwrap();
             assert_eq!(
-                local(&url).decode_at(&token, NOW, &v).await.unwrap().subject(),
+                local(&url)
+                    .decode_at(&token, NOW, &v)
+                    .await
+                    .unwrap()
+                    .subject(),
                 Some("u1")
             );
             let stranger = encode_with_key(&claims(), &fresh_ed().kid("ed")).unwrap();

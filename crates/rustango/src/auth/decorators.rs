@@ -492,13 +492,16 @@ async fn handle_permission_required(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let perms =
-        match crate::auth::permissions::CallerPerms::read(&mut parts.extensions, uid, tenant.pool())
-            .await
-        {
-            Ok(perms) => perms,
-            Err(e) => return perm_read_failed(&e),
-        };
+    let perms = match crate::auth::permissions::CallerPerms::read(
+        &mut parts.extensions,
+        uid,
+        tenant.pool(),
+    )
+    .await
+    {
+        Ok(perms) => perms,
+        Err(e) => return perm_read_failed(&e),
+    };
     let has = perms.satisfies(&rule);
     if has {
         let req = Request::from_parts(parts, body);
@@ -617,13 +620,16 @@ async fn handle_permission_required_or_403(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let perms =
-        match crate::auth::permissions::CallerPerms::read(&mut parts.extensions, uid, tenant.pool())
-            .await
-        {
-            Ok(perms) => perms,
-            Err(e) => return perm_read_failed(&e),
-        };
+    let perms = match crate::auth::permissions::CallerPerms::read(
+        &mut parts.extensions,
+        uid,
+        tenant.pool(),
+    )
+    .await
+    {
+        Ok(perms) => perms,
+        Err(e) => return perm_read_failed(&e),
+    };
     let has = perms.satisfies(&rule);
     if has {
         let req = Request::from_parts(parts, body);

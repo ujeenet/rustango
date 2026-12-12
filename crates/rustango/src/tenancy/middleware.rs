@@ -275,8 +275,7 @@ async fn perm_middleware(
         Err(resp) => return resp,
     };
     if !perms.satisfies(&state.rule) {
-        return ApiError::forbidden(format!("permission required: {}", state.rule))
-            .into_response();
+        return ApiError::forbidden(format!("permission required: {}", state.rule)).into_response();
     }
     next.run(Request::from_parts(parts, body)).await
 }
@@ -312,7 +311,9 @@ async fn read_perms(
 ) -> Result<permissions::CallerPerms, Response> {
     permissions::CallerPerms::read(&mut parts.extensions, uid, pool)
         .await
-        .map_err(|e| ApiError::logged(StatusCode::SERVICE_UNAVAILABLE, "require_perm", e).into_response())
+        .map_err(|e| {
+            ApiError::logged(StatusCode::SERVICE_UNAVAILABLE, "require_perm", e).into_response()
+        })
 }
 
 /// The handler's caller is the auth layer's user, else the tenant session's,

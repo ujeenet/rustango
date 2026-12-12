@@ -234,9 +234,13 @@ async fn racing_writes_audit_one_create(pool: &Pool) {
             let (p, name, start) = (pool.clone(), name.clone(), start.clone());
             tokio::spawn(async move {
                 start.wait().await;
-                grant_role_perm(g, role, "ge_race.go", &p).await.expect("grant");
+                grant_role_perm(g, role, "ge_race.go", &p)
+                    .await
+                    .expect("grant");
                 assign_role(g, other, role, &p).await.expect("assign");
-                set_user_perm(g, other, "ge_race.go", true, &p).await.expect("set");
+                set_user_perm(g, other, "ge_race.go", true, &p)
+                    .await
+                    .expect("set");
                 get_or_create_role(&name, "", &p).await.expect("role")
             })
         };
@@ -245,15 +249,33 @@ async fn racing_writes_audit_one_create(pool: &Pool) {
         assert_eq!(a, b);
         assert_eq!(creates(pool, "rustango_roles", a.get()).await, 1, "role");
         let id = |r: &rustango::sql::Auto<i64>| *r.get().unwrap();
-        let perm = RolePermission::objects().filter("role_id", role.get()).fetch(pool);
+        let perm = RolePermission::objects()
+            .filter("role_id", role.get())
+            .fetch(pool);
         let perm = id(&perm.await.unwrap()[0].id);
-        assert_eq!(creates(pool, "rustango_role_permissions", perm).await, 1, "role perm");
-        let member = UserRole::objects().filter("role_id", role.get()).fetch(pool);
+        assert_eq!(
+            creates(pool, "rustango_role_permissions", perm).await,
+            1,
+            "role perm"
+        );
+        let member = UserRole::objects()
+            .filter("role_id", role.get())
+            .fetch(pool);
         let member = id(&member.await.unwrap()[0].id);
-        assert_eq!(creates(pool, "rustango_user_roles", member).await, 1, "membership");
-        let own = UserPermission::objects().filter("user_id", other.get()).fetch(pool);
+        assert_eq!(
+            creates(pool, "rustango_user_roles", member).await,
+            1,
+            "membership"
+        );
+        let own = UserPermission::objects()
+            .filter("user_id", other.get())
+            .fetch(pool);
         let own = id(&own.await.unwrap()[0].id);
-        assert_eq!(creates(pool, "rustango_user_permissions", own).await, 1, "user perm");
+        assert_eq!(
+            creates(pool, "rustango_user_permissions", own).await,
+            1,
+            "user perm"
+        );
     }
 }
 
@@ -280,18 +302,26 @@ async fn seeds_find_only_managed_roles(pool: &Pool) {
     let squat = unique("gesq");
     let id = unmanaged_role(pool, &squat).await;
     match get_or_create_role(&squat, "", pool).await {
-        Err(TenancyError::GrantRefused(GrantRefusal::Unmanaged { name })) => assert_eq!(name, squat),
+        Err(TenancyError::GrantRefused(GrantRefusal::Unmanaged { name })) => {
+            assert_eq!(name, squat)
+        }
         other => panic!("expected an unmanaged refusal, got {other:?}"),
     }
-    let adopted = rustango::auth::permissions::adopt_role(&squat, pool).await.unwrap();
-    assert_eq!(adopted.get(), id);
-    assert_eq!(get_or_create_role(&squat, "", pool).await.unwrap().get(), id);
-    let ops: Vec<String> = rustango::orm::audit::fetch_for_entity(pool, "rustango_roles", &id.to_string())
+    let adopted = rustango::auth::permissions::adopt_role(&squat, pool)
         .await
-        .unwrap()
-        .into_iter()
-        .map(|e| e.operation)
-        .collect();
+        .unwrap();
+    assert_eq!(adopted.get(), id);
+    assert_eq!(
+        get_or_create_role(&squat, "", pool).await.unwrap().get(),
+        id
+    );
+    let ops: Vec<String> =
+        rustango::orm::audit::fetch_for_entity(pool, "rustango_roles", &id.to_string())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.operation)
+            .collect();
     assert!(ops.contains(&"update".to_owned()), "{ops:?}");
 }
 

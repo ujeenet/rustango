@@ -239,7 +239,9 @@ impl Tenant {
         row.insert(&self.db).await.unwrap();
         let role = row.role_id().unwrap();
         for c in codenames {
-            grant_role_perm(Grantor::System, role, c, &self.db).await.unwrap();
+            grant_role_perm(Grantor::System, role, c, &self.db)
+                .await
+                .unwrap();
         }
         for m in members {
             assign_role(Grantor::System, m.user_id().unwrap(), role, &self.db)
@@ -251,7 +253,11 @@ impl Tenant {
 
     async fn role_name(&self, id: i64) -> Option<String> {
         use rustango::auth::permissions::Role;
-        let rows = Role::objects().filter("id", id).fetch(&self.db).await.unwrap();
+        let rows = Role::objects()
+            .filter("id", id)
+            .fetch(&self.db)
+            .await
+            .unwrap();
         rows.into_iter().next().map(|r| r.name)
     }
 
@@ -268,11 +274,23 @@ impl Tenant {
     /// The ids of the grant rows that hang off role `role`.
     async fn role_rows(&self, role: i64) -> (Vec<i64>, Vec<i64>) {
         use rustango::auth::permissions::{RolePermission, UserRole};
-        let perms = RolePermission::objects().filter("role_id", role).fetch(&self.db);
+        let perms = RolePermission::objects()
+            .filter("role_id", role)
+            .fetch(&self.db);
         let members = UserRole::objects().filter("role_id", role).fetch(&self.db);
         (
-            perms.await.unwrap().iter().map(|r| *r.id.get().unwrap()).collect(),
-            members.await.unwrap().iter().map(|r| *r.id.get().unwrap()).collect(),
+            perms
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| *r.id.get().unwrap())
+                .collect(),
+            members
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| *r.id.get().unwrap())
+                .collect(),
         )
     }
 }
@@ -399,7 +417,10 @@ async fn a_cascade_audits_its_grant_rows(pool: &Pool) {
         .map(|r| *r.id.get().unwrap())
         .collect();
     assert!(!own.is_empty());
-    let uri = format!("/__admin/rustango_users/{}/delete", member.id.get().unwrap());
+    let uri = format!(
+        "/__admin/rustango_users/{}/delete",
+        member.id.get().unwrap()
+    );
     let (status, body, _) = env.send("POST", &uri, "_csrf=t".into(), &cookie).await;
     assert!(status.is_redirection(), "{status}: {body}");
     for (table, id) in own
@@ -429,7 +450,10 @@ async fn managed_roles_are_superuser_only(pool: &Pool) {
     let cookie = env.login(&mgr).await;
     let edit = |id: i64, name: &str, managed: bool| {
         let flag = if managed { "&managed=on" } else { "" };
-        (format!("/__admin/rustango_roles/{id}"), format!("{}{flag}", role_form(name)))
+        (
+            format!("/__admin/rustango_roles/{id}"),
+            format!("{}{flag}", role_form(name)),
+        )
     };
     let was = env.role_name(seeded).await.unwrap();
     for (uri, form) in [
@@ -446,12 +470,16 @@ async fn managed_roles_are_superuser_only(pool: &Pool) {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("managed role"), "{body}");
     let create = format!("{}&managed=on", role_form(&unique("n")));
-    let (_, body, _) = env.send("POST", "/__admin/rustango_roles", create, &cookie).await;
+    let (_, body, _) = env
+        .send("POST", "/__admin/rustango_roles", create, &cookie)
+        .await;
     assert!(body.contains("managed role"), "{body}");
     assert_eq!(env.role_name(seeded).await.unwrap(), was);
     // An unmanaged role of their own making is theirs to change.
     let made = role_form(&unique("n"));
-    let (status, body, _) = env.send("POST", "/__admin/rustango_roles", made, &cookie).await;
+    let (status, body, _) = env
+        .send("POST", "/__admin/rustango_roles", made, &cookie)
+        .await;
     assert!(status.is_redirection(), "{status}: {body}");
     // A superuser may.
     let root = env.login(&boss).await;

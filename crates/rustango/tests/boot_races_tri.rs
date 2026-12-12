@@ -211,7 +211,9 @@ async fn get_or_create_role_survives_concurrent_callers(backend: &Pool) {
         .await
         .expect("roles table");
     // A created role leaves an audit row.
-    rustango::orm::audit::ensure_table(&pool).await.expect("audit table");
+    rustango::orm::audit::ensure_table(&pool)
+        .await
+        .expect("audit table");
     let ids = race("get_or_create_role", &pool, &[], |p, round| async move {
         get_or_create_role(&format!("pool{round}"), "", &p)
             .await
@@ -234,7 +236,9 @@ async fn pg_get_or_create_role_survives_concurrent_callers(backend: &Pool) {
         rustango::testkit::create_tables(&pool, &[rustango::auth::permissions::Role::SCHEMA])
             .await
             .expect("roles table");
-        rustango::orm::audit::ensure_table(&pool).await.expect("audit table");
+        rustango::orm::audit::ensure_table(&pool)
+            .await
+            .expect("audit table");
         let Pool::Postgres(pg) = &pool else {
             unreachable!()
         };

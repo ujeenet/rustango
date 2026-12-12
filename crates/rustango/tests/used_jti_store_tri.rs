@@ -231,18 +231,39 @@ async fn the_cache_store_is_single_use_on_a_database_cache(pool: &Pool) {
     db.ensure_table().await.expect("cache table");
     db.clear().await.expect("empty");
     let root: BoxedCache = std::sync::Arc::new(db);
-    let (a, b) = (CacheJtiStore::new(root.clone()).unwrap(), CacheJtiStore::new(root.clone()).unwrap());
+    let (a, b) = (
+        CacheJtiStore::new(root.clone()).unwrap(),
+        CacheJtiStore::new(root.clone()).unwrap(),
+    );
     assert!(a.mark_used("c1", now() + 60).await.unwrap());
     assert!(!b.mark_used("c1", now() + 60).await.unwrap(), "a replay");
     assert!(b.is_used("c1").await.unwrap());
     assert!(b.any_used(&["x", "c1"]).await.unwrap());
-    let (x, y) = tokio::join!(a.mark_used("race", now() + 60), b.mark_used("race", now() + 60));
+    let (x, y) = tokio::join!(
+        a.mark_used("race", now() + 60),
+        b.mark_used("race", now() + 60)
+    );
     assert!(x.unwrap() ^ y.unwrap(), "exactly one wins");
-    let acme = CacheScope::for_tenant(root.clone(), &rustango::core::tenant::TenantSlug::new(1, "acme"));
-    assert!(!CacheJtiStore::in_scope(&acme).unwrap().is_used("c1").await.unwrap());
-    assert!(CacheJtiStore::in_scope(&acme).unwrap().mark_used("c1", now() + 60).await.unwrap());
+    let acme = CacheScope::for_tenant(
+        root.clone(),
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+    );
+    assert!(!CacheJtiStore::in_scope(&acme)
+        .unwrap()
+        .is_used("c1")
+        .await
+        .unwrap());
+    assert!(CacheJtiStore::in_scope(&acme)
+        .unwrap()
+        .mark_used("c1", now() + 60)
+        .await
+        .unwrap());
     acme.purge().await.unwrap();
-    assert!(!CacheJtiStore::in_scope(&acme).unwrap().is_used("c1").await.unwrap());
+    assert!(!CacheJtiStore::in_scope(&acme)
+        .unwrap()
+        .is_used("c1")
+        .await
+        .unwrap());
     assert!(a.is_used("c1").await.unwrap(), "the purge keeps global ids");
 }
 

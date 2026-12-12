@@ -1291,12 +1291,30 @@ async fn an_unmanaged_role_is_never_mapped(pool: &Pool) {
     };
     r.insert(pool).await.expect("unmanaged role");
     provider(pool, "managed", false).await;
-    set(pool, "managed", "signup_mode", SqlValue::String("open".into())).await;
-    set(pool, "managed", "default_roles", SqlValue::String(squat.clone())).await;
-    let who = member(&format!("sq-{t}"), &format!("sq-{t}@client.org"), serde_json::json!({}));
+    set(
+        pool,
+        "managed",
+        "signup_mode",
+        SqlValue::String("open".into()),
+    )
+    .await;
+    set(
+        pool,
+        "managed",
+        "default_roles",
+        SqlValue::String(squat.clone()),
+    )
+    .await;
+    let who = member(
+        &format!("sq-{t}"),
+        &format!("sq-{t}@client.org"),
+        serde_json::json!({}),
+    );
     let err = tenant(pool, "managed", &who).await.err().expect("refused");
     assert!(err.to_string().contains("not managed"), "{err}");
-    rustango::auth::permissions::adopt_role(&squat, pool).await.unwrap();
+    rustango::auth::permissions::adopt_role(&squat, pool)
+        .await
+        .unwrap();
     let uid = tenant(pool, "managed", &who).await.unwrap().user_id;
     assert_eq!(roles_of(pool, uid).await, [squat]);
 }

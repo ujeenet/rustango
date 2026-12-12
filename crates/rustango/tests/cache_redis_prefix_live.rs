@@ -242,7 +242,10 @@ async fn the_cache_jti_store_is_single_use_and_apart_from_app_keys() {
     redis.clear().await.expect("start from an empty db");
     let root: BoxedCache = Arc::new(redis);
     let exp = chrono::Utc::now().timestamp() + 60;
-    let (a, b) = (CacheJtiStore::new(root.clone()).unwrap(), CacheJtiStore::new(root.clone()).unwrap());
+    let (a, b) = (
+        CacheJtiStore::new(root.clone()).unwrap(),
+        CacheJtiStore::new(root.clone()).unwrap(),
+    );
     assert!(a.mark_used("r1", exp).await.unwrap());
     assert!(!b.mark_used("r1", exp).await.unwrap(), "a replay");
     assert!(b.any_used(&["x", "r1"]).await.unwrap());

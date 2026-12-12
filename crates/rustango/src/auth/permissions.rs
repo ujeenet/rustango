@@ -527,7 +527,9 @@ pub async fn adopt_role(name: &str, pool: &crate::sql::Pool) -> Result<RoleId, T
         Box::pin(async move {
             let rows = roles_named(&[name_s.clone()]).fetch_on(&mut *tx).await?;
             let Some(role) = rows.into_iter().find(|r| r.name == name_s) else {
-                return Err(TenancyError::Validation(format!("no role is named `{name_s}`")));
+                return Err(TenancyError::Validation(format!(
+                    "no role is named `{name_s}`"
+                )));
             };
             let Some(id) = role.id.get().copied().filter(|_| !role.managed) else {
                 return Ok(());
@@ -538,17 +540,29 @@ pub async fn adopt_role(name: &str, pool: &crate::sql::Pool) -> Result<RoleId, T
                 where_clause: WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
             };
             crate::sql::update_tx(&adopt, tx).await?;
-            let now = Role { managed: true, ..role.clone() };
+            let now = Role {
+                managed: true,
+                ..role.clone()
+            };
             let diff = crate::orm::audit::diff_changes(&role_fields(&role), &role_fields(&now));
             let op = crate::orm::audit::AuditOp::Update;
-            emit_grants(tx, vec![grant_entry(Role::SCHEMA.table, &role.id, op, Grantor::System, diff)])
-                .await
+            emit_grants(
+                tx,
+                vec![grant_entry(
+                    Role::SCHEMA.table,
+                    &role.id,
+                    op,
+                    Grantor::System,
+                    diff,
+                )],
+            )
+            .await
         })
     })
     .await?;
-    managed_role_by_name(name, pool).await?.ok_or_else(|| {
-        TenancyError::Validation(format!("role `{name}` was not adopted"))
-    })
+    managed_role_by_name(name, pool)
+        .await?
+        .ok_or_else(|| TenancyError::Validation(format!("role `{name}` was not adopted")))
 }
 
 fn role_fields(r: &Role) -> [(&'static str, serde_json::Value); 3] {
@@ -569,7 +583,10 @@ fn roles_named(names: &[String]) -> crate::query::QuerySet<Role> {
 /// Of `rows`, the roles named exactly `names`; refused when one is not managed,
 /// so a role a user made never stands in for one the framework looks up.
 fn only_managed(rows: Vec<Role>, names: &[String]) -> Result<Vec<Role>, GrantRefusal> {
-    let named: Vec<Role> = rows.into_iter().filter(|r| names.contains(&r.name)).collect();
+    let named: Vec<Role> = rows
+        .into_iter()
+        .filter(|r| names.contains(&r.name))
+        .collect();
     match named.iter().find(|r| !r.managed) {
         Some(r) => Err(GrantRefusal::Unmanaged {
             name: r.name.clone(),

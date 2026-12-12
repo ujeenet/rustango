@@ -124,9 +124,9 @@ pub(crate) use executor::atomic_request;
 #[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
 pub(crate) use executor::in_any_block;
 #[cfg(feature = "tenancy")]
-pub(crate) use executor::lock_on;
-#[cfg(feature = "tenancy")]
 pub(crate) use executor::insert_or_ignore_tx;
+#[cfg(feature = "tenancy")]
+pub(crate) use executor::lock_on;
 #[cfg(feature = "jobs-postgres")]
 pub(crate) use executor::raw_insert_id;
 #[cfg(any(feature = "jobs-postgres", all(feature = "sse", feature = "postgres")))]

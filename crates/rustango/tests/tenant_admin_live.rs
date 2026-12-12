@@ -423,7 +423,12 @@ async fn schema_mode_admin_refuses_grant_escalation() {
         .get_all(header::SET_COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .find(|v| v.starts_with(&format!("{}=", rustango::tenancy::tenant_console::COOKIE_NAME)))
+        .find(|v| {
+            v.starts_with(&format!(
+                "{}=",
+                rustango::tenancy::tenant_console::COOKIE_NAME
+            ))
+        })
         .map(|v| v.split(';').next().unwrap().to_owned())
         .unwrap_or_else(|| panic!("no session: {}", res.status()));
 
@@ -434,8 +439,15 @@ async fn schema_mode_admin_refuses_grant_escalation() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = body_text(res).await;
     assert!(body.contains("you do not hold"), "{body}");
-    let res = send(uri, grant("rustango_user_permissions.view"), &cookie).await.unwrap();
-    assert_eq!(res.status(), StatusCode::SEE_OTHER, "{}", body_text(res).await);
+    let res = send(uri, grant("rustango_user_permissions.view"), &cookie)
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::SEE_OTHER,
+        "{}",
+        body_text(res).await
+    );
     let held: Vec<String> = UserPermission::objects()
         .filter("user_id", other_id)
         .fetch(&tenant)

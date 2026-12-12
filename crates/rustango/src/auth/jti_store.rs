@@ -470,7 +470,10 @@ mod tests {
         let (a, b) = (global(), global());
         assert!(!a.is_used("t1").await.unwrap());
         assert!(a.mark_used("t1", exp).await.unwrap());
-        assert!(!b.mark_used("t1", exp).await.unwrap(), "a replay on the other");
+        assert!(
+            !b.mark_used("t1", exp).await.unwrap(),
+            "a replay on the other"
+        );
         assert!(b.is_used("t1").await.unwrap());
         assert!(b.any_used(&["x", "t1"]).await.unwrap());
         assert!(!b.any_used(&["x", "y"]).await.unwrap());
@@ -487,7 +490,10 @@ mod tests {
         };
         let acme = CacheScope::for_tenant(root.clone(), &TenantSlug::new(1, "acme"));
         let globex = CacheScope::for_tenant(root.clone(), &TenantSlug::new(2, "globex"));
-        assert!(!scoped(&acme).is_used("t1").await.unwrap(), "not the global id");
+        assert!(
+            !scoped(&acme).is_used("t1").await.unwrap(),
+            "not the global id"
+        );
         assert!(scoped(&acme).mark_used("t2", exp).await.unwrap());
         assert!(!scoped(&acme).mark_used("t2", exp).await.unwrap());
         assert!(!scoped(&globex).is_used("t2").await.unwrap());

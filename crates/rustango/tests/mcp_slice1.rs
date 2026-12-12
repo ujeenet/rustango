@@ -166,9 +166,17 @@ async fn anonymous_ping(app: axum::Router) -> StatusCode {
 #[tokio::test]
 async fn with_auth_puts_the_gate_in_front() {
     use rustango::mcp::McpAuth;
-    for auth in [McpAuth::signed_in(), McpAuth::superuser(), McpAuth::permission("mcp.use")] {
+    for auth in [
+        McpAuth::signed_in(),
+        McpAuth::superuser(),
+        McpAuth::permission("mcp.use"),
+    ] {
         let app = rustango::mcp::tenant_router().with_auth(auth.clone());
-        assert_eq!(anonymous_ping(app).await, StatusCode::UNAUTHORIZED, "{auth:?}");
+        assert_eq!(
+            anonymous_ping(app).await,
+            StatusCode::UNAUTHORIZED,
+            "{auth:?}"
+        );
     }
 }
 
@@ -186,8 +194,8 @@ async fn with_custom_auth_puts_the_layer_in_front() {
 #[test]
 #[should_panic(expected = "say what the layer checks")]
 fn with_custom_auth_needs_a_reason() {
-    let _ = rustango::mcp::tenant_router()
-        .with_custom_auth(tower::layer::util::Identity::new(), "");
+    let _ =
+        rustango::mcp::tenant_router().with_custom_auth(tower::layer::util::Identity::new(), "");
 }
 
 /// `allow_unauthenticated` needs a reason.
