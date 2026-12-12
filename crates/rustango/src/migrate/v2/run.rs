@@ -2116,10 +2116,8 @@ async fn heartbeats(
     }
     let file = Gone(file);
     let path = &file.0;
-    let beat = move || async move {
-        crate::migrate::runner::sqlite_beat(path)
-            .map_err(MigrateError::Io)
-    };
+    let beat =
+        move || async move { crate::migrate::runner::sqlite_beat(path).map_err(MigrateError::Io) };
     // The file first: the ledger beat can wait behind this run's own unit,
     // and a waiter must not take a holder with no beat yet for a hung one.
     if let Err(e) = beat().await {

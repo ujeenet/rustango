@@ -355,9 +355,11 @@ impl HttpClientBuilder {
             .connect_timeout(connect)
             .user_agent(ua);
         let transport = match self.egress {
-            Some(egress) => {
-                Transport::Checked(egress.rebuild(builder, connect).map_err(HttpError::Target)?)
-            }
+            Some(egress) => Transport::Checked(
+                egress
+                    .rebuild(builder, connect)
+                    .map_err(HttpError::Target)?,
+            ),
             None => Transport::Plain(
                 builder
                     .redirect(::reqwest::redirect::Policy::none())

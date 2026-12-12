@@ -380,7 +380,11 @@ async fn moved_exactly_once(pool: &Pool, rows: i64) -> Vec<String> {
     let mut unique = batches.clone();
     unique.sort();
     unique.dedup();
-    assert_eq!(unique.len(), batches.len(), "a batch committed twice: {batches:?}");
+    assert_eq!(
+        unique.len(),
+        batches.len(),
+        "a batch committed twice: {batches:?}"
+    );
     assert!(
         i64::try_from(batches.len()).unwrap() >= rows,
         "{rows} rows in {} batches",
@@ -394,9 +398,7 @@ async fn moved_exactly_once(pool: &Pool, rows: i64) -> Vec<String> {
     assert_eq!(applied, 4, "every fixture file applied");
     let mut runs = strings(
         pool,
-        &format!(
-            "SELECT run_id FROM {EVENTS} WHERE mig = '0003_backfill' AND kind = 'batch'"
-        ),
+        &format!("SELECT run_id FROM {EVENTS} WHERE mig = '0003_backfill' AND kind = 'batch'"),
     )
     .await;
     runs.sort();
@@ -437,7 +439,11 @@ async fn replicas_boot_together(b: B) {
     work.paused(&mut procs).await;
     for p in &mut procs {
         p.live().await;
-        assert_eq!(p.http("/ready").await, Some(503), "{b:?}: ready mid-migrate");
+        assert_eq!(
+            p.http("/ready").await,
+            Some(503),
+            "{b:?}: ready mid-migrate"
+        );
     }
     work.release();
     all_ready(&mut procs).await;
@@ -474,7 +480,11 @@ async fn holder_killed_mid_batch(b: B) {
     work.release();
     all_ready(&mut procs).await;
     let runs = moved_exactly_once(&work.pool().await, 8).await;
-    assert_eq!(runs.len(), 2, "{b:?}: the killed run and its taker: {runs:?}");
+    assert_eq!(
+        runs.len(),
+        2,
+        "{b:?}: the killed run and its taker: {runs:?}"
+    );
     for p in &mut procs {
         assert_eq!(p.term().await, 0, "{b:?}");
     }
@@ -501,7 +511,11 @@ async fn holder_stopped_mid_batch(b: B) {
     )
     .await;
     assert_eq!(class, ["stopped"], "{b:?}");
-    let moved = count(&pool, "SELECT COUNT(*) FROM qa_items WHERE score IS NOT NULL").await;
+    let moved = count(
+        &pool,
+        "SELECT COUNT(*) FROM qa_items WHERE score IS NOT NULL",
+    )
+    .await;
     assert_eq!(moved, 3, "{b:?}: the batch in flight committed, no more");
     work.pause = None;
     assert_eq!(work.dbmigrate(&["apply"]).await, 0, "{b:?}: resumes");
@@ -521,7 +535,11 @@ async fn wait_mode_opens_after_the_job(b: B) {
     let until = Instant::now() + Duration::from_secs(5);
     while Instant::now() < until {
         for p in &procs {
-            assert_eq!(p.http("/ready").await, Some(503), "{b:?}: ready before the Job");
+            assert_eq!(
+                p.http("/ready").await,
+                Some(503),
+                "{b:?}: ready before the Job"
+            );
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -545,7 +563,11 @@ async fn exit_codes_tell_retry_from_fix(b: B) {
     let Some(mut work) = single(b, "exits", 4, config).await else {
         return;
     };
-    assert_eq!(work.dbmigrate(&["apply", "no_such_migration"]).await, 65, "{b:?}");
+    assert_eq!(
+        work.dbmigrate(&["apply", "no_such_migration"]).await,
+        65,
+        "{b:?}"
+    );
     // A v2 database and no migrations dir: refused, never booted as v1.
     let away = work.root.path().join("away");
     std::fs::rename(work.dir(), &away).unwrap();
@@ -567,7 +589,11 @@ async fn exit_codes_tell_retry_from_fix(b: B) {
     all_ready(std::slice::from_mut(&mut holder)).await;
     moved_exactly_once(&work.pool().await, 4).await;
     assert_eq!(holder.term().await, 0, "{b:?}");
-    assert_eq!(work.dbmigrate(&["apply"]).await, 0, "{b:?}: nothing to apply");
+    assert_eq!(
+        work.dbmigrate(&["apply"]).await,
+        0,
+        "{b:?}: nothing to apply"
+    );
 }
 
 const TENANTS: usize = 20;
@@ -598,7 +624,9 @@ async fn fleet_holder_killed_mid_fleet(b: B) {
     };
     let registry = work.pool().await;
     for i in 0..TENANTS {
-        let db = database(b, work.root.path(), &format!("t{i}")).await.unwrap();
+        let db = database(b, work.root.path(), &format!("t{i}"))
+            .await
+            .unwrap();
         let slug = format!("t{i}");
         let mut org = rustango::testkit::org_with(|o| {
             o.slug = slug.clone();

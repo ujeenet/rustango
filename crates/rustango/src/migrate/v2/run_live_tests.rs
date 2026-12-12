@@ -9535,7 +9535,9 @@ async fn boot_wait_waits_for_each_configured_database(b: B) {
     );
     let project = super::super::load::load_project(&dir).unwrap();
     assert_eq!(
-        behind_head(&db.pool, &project, &opts(), "db").await.unwrap(),
+        behind_head(&db.pool, &project, &opts(), "db")
+            .await
+            .unwrap(),
         [format!("database `{alias}`")],
         "{b:?}"
     );
