@@ -90,7 +90,7 @@ testkit = []
 
 # Test-only: engine v2 pause points read from `RUSTANGO_MV2_PAUSE`, which the
 # multi-process harness (`tests/migrate_v2_k8s_tri.rs`) drives. Never ship it.
-failpoints = []
+_failpoints = []
 
 # MySQL 8.0+ backend. Fully tri-dialect since v0.38: every framework
 # surface (ORM, migrations, admin, tenancy database-mode, jobs queue,

@@ -7,7 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `docs/deploying-kubernetes.md` (also de, es, fr): Job, initContainer or boot migrate, probes, expand/contract order, exit codes for a Job's `podFailurePolicy`, PgBouncer, keepalive, fleet rollouts and read-only images.
-- `migrate_v2_k8s_tri`: real `runserver` and `dbmigrate` processes on PostgreSQL, MySQL and SQLite, killed or stopped mid-batch, in wait mode and over a 20-tenant fleet. The test-only `failpoints` feature adds its pause point.
+- `migrate_v2_k8s_tri`: real `runserver` and `dbmigrate` processes on PostgreSQL, MySQL and SQLite, killed or stopped mid-batch, in wait mode and over a 20-tenant fleet. The test-only `_failpoints` feature adds its pause point.
 - `openapi_router` (`/openapi.json`, `/docs`, `/redoc`) now needs only the `openapi` feature, so hand-written routes get docs without `admin`.
 - `docs/roadmap.md` (also de, es, fr): the road to 1.0 and a done / partial / planned / not planned table for every feature area.
 - `docs/roadmap.md` (also de, es, fr): the road to 1.0 with target dates, a done / partial / planned / not planned table for every feature area, and parity tables against Django, Laravel and Cot.

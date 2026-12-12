@@ -1,5 +1,5 @@
 //! Pause points for the multi-process harness, built only with the
-//! `failpoints` feature. `RUSTANGO_MV2_PAUSE=mid_batch:<n>` pauses the first
+//! `_failpoints` feature. `RUSTANGO_MV2_PAUSE=mid_batch:<n>` pauses the first
 //! process to reach its batch `n` (from 0, counted per process), with the
 //! batch's transaction open: it writes its pid to `RUSTANGO_MV2_PAUSE_FILE`
 //! and waits until that file is removed. A `<file>.claimed` beside it makes

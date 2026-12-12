@@ -5778,6 +5778,7 @@ async fn a_placed_table_without_a_rule_is_refused_postgres() {
 // ---- Kubernetes readiness ----
 
 /// The state of fleet record `run_id`.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 async fn fleet_state(reg: &Pool, run_id: &str) -> String {
     let sql = format!(
         "SELECT state FROM {} WHERE run_id = '{run_id}'",
@@ -5790,6 +5791,7 @@ async fn fleet_state(reg: &Pool, run_id: &str) -> String {
 /// A fleet record of another plan left `running` by a killed fleet Job:
 /// a fresh heartbeat (it may still run) refuses; once its heartbeat is
 /// older than `stale_after` the next fleet takes it over and runs.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 async fn a_dead_fleet_record_is_taken_over<F, Fut>(reg: &Pool, fleet: F) -> bool
 where
     F: Fn(FleetOptions) -> Fut,

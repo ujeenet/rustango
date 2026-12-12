@@ -3,7 +3,7 @@
 //! Engine v2 as Kubernetes runs it: replicas of the migration lab (this
 //! test binary, run again as `lab_replica`) boot together, are killed or
 //! stopped at a pause point mid-batch, and wait for a migrate Job, on every
-//! backend. The `failpoints` feature builds the pause point.
+//! backend. The `_failpoints` feature builds the pause point.
 //!
 //! The fixture's backfill sets `score = COALESCE(score, amount) + 10` one
 //! row per batch, so a batch that ran twice leaves `amount + 20`.
@@ -14,7 +14,7 @@
     feature = "config",
     feature = "tenancy",
     feature = "testkit",
-    feature = "failpoints",
+    feature = "_failpoints",
     feature = "postgres",
     feature = "mysql",
     feature = "sqlite"
