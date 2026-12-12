@@ -28,6 +28,7 @@ The middleware layers, CSRF and password hashing are in the default features. JW
 - [Keeping secrets out of your logs](#keeping-secrets-out-of-your-logs)
 - [Tracing requests across services](#tracing-requests-across-services)
 - [Managing secrets](#managing-secrets)
+- [Secure defaults](#secure-defaults)
 - [Auditing before you deploy](#auditing-before-you-deploy)
 
 ---
@@ -497,7 +498,7 @@ let jwt = JwtLifecycle::new(secret)
     .with_jti_store(Arc::new(DbJtiStore::new(registry_pool)));
 ```
 
-The two TTLs are also the defaults. `JwtLifecycle::new` panics when `secret` is shorter than 32 bytes, because a short key lets anyone mint tokens. `issue_pair(user_id)` issues a pair with no custom claims, `issue_access_with` a single access token, and `verify_refresh` checks a refresh token.
+The two TTLs are also the defaults. `JwtLifecycle::new` takes a `SessionSecret`, which refuses a key under 32 bytes, because a short key lets anyone mint tokens. `issue_pair(user_id)` issues a pair with no custom claims, `issue_access_with` a single access token, and `verify_refresh` checks a refresh token.
 
 ### Issuing a token with custom claims (no DB lookup on verify)
 
@@ -609,6 +610,8 @@ if !verify(&secret, &user_supplied_code, TotpConfig::default()) { // 30 s steps,
 ```
 
 Works with Google Authenticator, Authy, 1Password, Bitwarden, and other standard authenticator apps.
+
+A `TotpSecret` keeps its bytes private. Build one from your own bytes with `TotpSecret::try_from(vec)`, which fails with `SecretTooShort` under `MIN_SECRET_BYTES` (10); read them back with `as_bytes()`. `TotpConfig::default()` is 30 s steps, 6 digits, a window of 1. `otpauth_url` writes the config into the URL, so the app and the server agree.
 
 `verify` accepts the same code again until it expires. To make codes single use, call `matched_step` instead, store the step it returns, and accept a code only when its step is later than the stored one. The built-in admin login does this.
 
@@ -894,6 +897,20 @@ let redis_url = secrets.get("REDIS_URL").await?;          // None when unset
 ```
 
 To pull secrets from Vault, AWS Secrets Manager, or GCP Secret Manager, implement the trait yourself — it's just one async method, `get`. In tests use `InMemorySecrets::new().with(&[("DB_PASSWORD", "x")])`.
+
+---
+
+## Secure defaults
+
+These refuse the unsafe choice unless you opt out, so you do not have to remember them.
+
+- **`HeaderResolver` on prod.** With `RUSTANGO_ENV=prod`, a `HeaderResolver` with neither `.allow_only([..])` nor `.allow_any_tenant("reason")` stops the boot (`TenancyError::OpenHeaderResolver`). `ChainResolver::push` and `TenantAdminBuilder::build` panic for it too. A resolver that wraps another should forward `OrgResolver::check_boot`.
+- **Tenant admin login.** `TenantAdminBuilder::build()` compiles only after `.with_session(secret)` or `.without_auth("reason")`; the reason is logged at boot. A non-superuser enters only with `auth.access_admin`; opt out with `require_access_admin(false)`. See [admin](admin.md).
+- **ViewSet bodies.** A create or update reads only `application/json`; anything else is a 415. `accept_forms()` reads urlencoded again, and then you add a CSRF layer for cookie or Basic auth. See [ViewSets](viewsets.md).
+- **Grant tables.** `rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles` and `rustango_user_permissions`, and the four agent skill tables, are admin-only: a ViewSet or template view panics at mount on them.
+- **Grants.** A non-superuser changes only codenames they hold, never their own, and every change is audited. See [auth backends](auth-backends.md#who-is-granting).
+- **MCP.** `mcp::router` and `mcp::tenant_router` must be wrapped in `McpAuth`, your own auth layer, or `.allow_unauthenticated("reason")`. See [MCP](mcp.md).
+- **JWT.** A key under 32 bytes is `JwtError::WeakKey`. A token with no `iat` is refused. `Jwks::decode` needs a `Validation` with an audience (`JwtError::AudienceRequired`). See [JWT](auth-jwt.md).
 
 ---
 

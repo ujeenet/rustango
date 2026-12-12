@@ -248,6 +248,68 @@ assign_role(Grantor::System, user.user_id()?, editor, &pool).await?;
 set_user_perm(Grantor::System, UserId::new(42), "post.add", true, &pool).await?;
 ```
 
+### Quién concede
+
+El primer argumento de cada ayudante de concesión es un `Grantor`:
+`grant_role_perm`, `revoke_role_perm`, `assign_role`, `remove_role`,
+`set_user_perm`, `clear_user_perm`, sus formas `_for_model`, y
+`assign_role_tx` / `remove_role_tx` (estos dos toman primero `tx`, luego el
+grantor).
+
+- `Grantor::System` es código de la app, un seed o un job. Es de confianza y no se comprueba.
+- `Grantor::User(id)` es un usuario conectado que actúa a través de tu código. Un superusuario pasa. Cualquier otro concede o revoca solo los codenames que tiene, asigna solo roles cuyos codenames tiene todos, y nunca cambia sus propios roles o permisos.
+
+Un cambio rechazado devuelve `TenancyError::GrantRefused(GrantRefusal)`. Las
+variantes de `GrantRefusal` son `NotHeld { codename }`, `OwnGrants`,
+`Unidentified`, `Managed { name }` y `Unmanaged { name }`. El admin aplica la
+misma regla y responde 403 (`AdminError::GrantRefused`).
+
+```rust
+use rustango::auth::permissions::{assign_role, Grantor};
+use rustango::tenancy::TenancyError;
+
+match assign_role(Grantor::User(acting_user), target, role, &pool).await {
+    Err(TenancyError::GrantRefused(why)) => eprintln!("refused: {why}"),
+    other => other?,
+}
+```
+
+`assign_role_tx` y `remove_role_tx` devuelven `TenancyError`, como las demás
+funciones de permisos. Úsalas para cambiar un rol dentro de tu propia transacción.
+
+Cada cambio de roles, permisos de rol, roles de usuario y permisos de usuario
+escribe una fila de auditoría en la misma transacción. La fila nombra al
+grantor. `ensure_tables` crea también la tabla de auditoría.
+
+### Roles gestionados
+
+Un rol tiene una marca `managed`. `create_role`, `get_or_create_role` y el verbo
+`create-role` crean roles gestionados. `get_or_create_role` y los mapeos de roles
+SSO usan un rol por nombre solo si está gestionado. Un rol no gestionado con ese
+nombre se rechaza con `GrantRefusal::Unmanaged`, porque cualquier usuario del
+admin pudo crearlo. Solo un superusuario puede crear, renombrar, borrar o
+cambiar un rol gestionado en el admin.
+
+Los roles anteriores a 0.95.0 no están gestionados. Adopta una vez, tras
+`migrate`, cada rol que nombren tus seeds o mapeos SSO:
+
+```rust
+use rustango::auth::permissions::adopt_role;
+
+let editor: RoleId = adopt_role("editor", &pool).await?;
+```
+
+`adopt_role` devuelve `TenancyError::Validation` cuando ningún rol tiene ese
+nombre. La forma CLI es `manage adopt-role <tenant> <name>`; véase [manage](manage.md).
+
+### Comprobar varios codenames
+
+`has_perm` comprueba un codename. `has_any_perm(uid, &["a", "b"], &pool)` y
+`has_all_perms(uid, &[..], &pool)` comprueban varios; una lista vacía es
+`false`. Todos comparten una sola lectura de los codenames del usuario por
+petición. Los codenames se comparan exactamente en cada backend, MySQL incluido:
+escribe cada uno siempre igual.
+
 `ViewSet` y las vistas de plantilla leen el mismo usuario para sus codenames,
 pero solo en `tenant_router`. En un `.router(..)` con pool fijo rechazan al
 usuario que resolvieron estos backends (`403`): ese pool no guarda usuarios de ningún tenant.

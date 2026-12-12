@@ -14,7 +14,8 @@ per-agent, **fail-closed** authorization and OAuth 2.1 built in.
 
 > **Source:** `rustango::mcp` (`router`, `tenant_router`, `secure_tenant_router`,
 > `secure_tenant_router_from_settings`, `register_mcp_tool!`,
-> `register_mcp_resource!`, `McpContext`, `issue_agent_token`) and the
+> `register_mcp_resource!`, `McpContext`, `McpAgent`, `McpAuth`, `UnauthedMcpRouter`,
+> `issue_agent_token`) and the
 > `rustango::tenancy` agent/skill helpers — behind the **`mcp` feature** (OFF by
 > default; pulls `tenancy, sse, serializer, openapi, jwt`).
 >
@@ -137,7 +138,7 @@ under a prefix (conventionally `/mcp`):
 | `mcp::router(pool)` | single-tenant | your auth layer, or none on purpose | transport only (`initialize`/`ping`) |
 | `mcp::tenant_router()` | multi-tenant | your auth layer, or none on purpose | transport only (per-request pool) |
 
-`mcp::router(pool)` and `mcp::tenant_router()` check no agent token, so they are not a `Router` yet: mount one with `.with_auth(McpAuth::signed_in())` (or `McpAuth::superuser()`, `McpAuth::permission("codename")`), with `.with_custom_auth(layer, "what it checks")` for your own auth layer, or with `.allow_unauthenticated("reason")`. The last two log the reason. Either way only `initialize` and `ping` answer without an agent.
+`mcp::router(pool)` and `mcp::tenant_router()` check no agent token, so they return an `UnauthedMcpRouter`, not a `Router`. `.with_auth(..)`, `.with_custom_auth(..)` and `.allow_unauthenticated(..)` each turn it into the `Router`; nothing else mounts it. To mount one: mount one with `.with_auth(McpAuth::signed_in())` (or `McpAuth::superuser()`, `McpAuth::permission("codename")`), with `.with_custom_auth(layer, "what it checks")` for your own auth layer, or with `.allow_unauthenticated("reason")`. The last two log the reason. Either way only `initialize` and `ping` answer without an agent.
 
 Tools require the **authed** path (an agent context), so production servers use
 `secure_tenant_router*`:
@@ -262,6 +263,21 @@ An agent token's subject is a `core::AgentId` (a `rustango_agents.id`), never a 
 with `claims.agent_id_in(&tenant)`: it returns the `AgentId` only for an agent token pinned to that tenant, and a
 `ClaimsError` otherwise (`NotAnAgentToken` for a user token, a tenant error for another tenant's). `user_id_in` is its
 counterpart and refuses an agent token with `NotAUserToken`.
+
+### Who the handler sees
+
+A tool handler gets the verified agent as `ctx.agent`, a `McpAgent`:
+`agent_id` (an `AgentId`), `tenant`, `org_id`, `skills`, `tools`, `jti`, and
+`user_id`, an `Option<UserId>`: `Some` for a user-owned key, `None` for a machine
+agent. Scope a handler's queries to `user_id` so a personal key never reads
+another member's rows. `.get()` on either id gives the raw `i64`.
+`mcp::auth::issue_agent_token` takes the same typed ids.
+
+The skill tables (`rustango_agent_skills`, `rustango_agent_skill_tools`,
+`rustango_agent_skill_permissions`, `rustango_agent_skill_resources`) are
+admin-only: `ViewSet::for_model` and the template views panic at mount on them.
+The admin still serves them. Skill and permission codenames match exactly on every
+backend, so `POST.VIEW` does not grant what `post.view` does.
 
 ### User-owned keys (permission-driven capabilities)
 

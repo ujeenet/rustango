@@ -516,6 +516,18 @@ Userinfo aus Userinfo. `sync_roles_on_login` fügt nur in `role_map`
 genannte Rollen hinzu oder entfernt sie; von Hand vergebene Rollen
 bleiben, und eine Anmeldung ohne Rollen-Claims ändert nichts.
 
+Eine Rolle in `default_roles`, einer Einladung oder `role_map` muss **verwaltet** sein.
+Eine vorhandene, aber nicht verwaltete Rolle wird abgelehnt
+(`GrantRefusal::Unmanaged`), und die Anmeldung damit auch, weil jeder
+Admin-Benutzer diese Rolle angelegt haben kann. Rollen aus `create-role`,
+`create_role` oder `get_or_create_role` sind verwaltet. Für eine Rolle aus der
+Zeit vor 0.95.0 führe einmal `manage adopt-role <tenant> <name>` aus (oder rufe
+`permissions::adopt_role(name, &pool)` auf); ein Superuser kann auch im Admin
+Managed ankreuzen.
+
+Ein Benutzer, den eine SSO-Anmeldung anlegt, kommt nur in den Tenant-Admin, wenn
+eine zugeordnete Rolle `auth.access_admin` hält.
+
 Ein neuer Benutzer ist nie Superuser. Rollen laufen über die
 Berechtigungs-Engine (`UserRole`); ein Rollenname ohne `Role`-Zeile wird
 übersprungen und im Audit-Log vermerkt (`sso_role_unknown`). Benutzer,

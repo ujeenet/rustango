@@ -167,6 +167,20 @@ Une requête lit les codenames de l'appelant une seule fois, quelles que soient
 les gardes traversées. Un handler lit le même ensemble avec l'extracteur
 `CallerPerms` (`has`, `has_any`, `has_all`).
 
+Hors d'une requête, `has_any_perm(uid, &[..], &pool)` et `has_all_perms` dans
+`auth::permissions` prennent une liste et lisent les codenames une seule fois.
+Une liste vide donne `false`.
+
+### `Principal`
+
+Le `Principal` de l'extracteur a des champs privés. Construisez-en un avec
+`Principal::user(id).superuser(true).tenant(slug)` (`id` est un `UserId`, `slug`
+un `TenantSlug`) ou `Principal::admin(id)`, et lisez-le avec `user_id()`,
+`is_superuser()`, `tenant_slug()`, `kind()` et `agent_id()`. `PrincipalKind::Agent`
+porte l'`AgentId`. `principal.may_access(owner, superuser_sees_all)` dit s'il peut
+agir sur une ligne appartenant à `owner` (un `UserId`) : le propriétaire toujours,
+un superuser seulement si vous passez `true`.
+
 ---
 
 ## L'aller-retour `?next=`

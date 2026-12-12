@@ -160,12 +160,22 @@ match jwt.verify_access(&access).await {
 }
 ```
 
-`JwtLifecycle::new` takes the key as a `Vec<u8>` and panics when it is under
-32 bytes. The TTLs default to 15 min / 7 days; change them with
+`JwtLifecycle::new` takes a `SessionSecret`, so a key under 32 bytes is refused by
+`SessionSecret::try_from(bytes)` before it reaches the lifecycle. The TTLs default to 15 min / 7 days; change them with
 `.with_access_ttl(secs)` and `.with_refresh_ttl(secs)`.
 `issue_access_with(user_id, custom)` mints a lone access token with no refresh
 half, and `blacklist_size()` reports roughly how many JTIs are revoked (`0`
 for a store that cannot count).
+
+Claims carry their kind in `typ`, a `TokenType` (`jwt_lifecycle::TokenType::Access`
+or `Refresh`), not a string: compare with those variants. `user_id_in(scope)`
+returns `Result<UserId, ClaimsError>`, and `agent_id_in(scope)` gives the `AgentId`
+of an agent token. A token with no `iat` is refused everywhere. A pair from
+`refresh` keeps the login's `iat`, so logout-all and a password change end a
+refreshed chain too. Custom claims named `iat`, `tenant`, `org_id`, `kind`, `pwf`,
+`sat` or `fam` are refused; mint a tenant-bound token with
+`issue_pair_for_tenant` / `issue_access_for_tenant`. To mint a pair right after a
+logout-all, use `issue_pair_for_user` / `issue_pair_for_tenant_user`.
 
 Access and refresh tokens are **not interchangeable** — `verify_access` rejects
 a refresh token and vice versa, so a stolen short-lived access token can't be

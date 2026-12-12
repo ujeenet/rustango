@@ -583,6 +583,11 @@ all ihrer Codenamen. Eine als verwaltet markierte Rolle (angelegt von
 SSO-Rollenzuordnungen über ihren Namen; nur ein Superuser darf hier eine
 anlegen, sie umbenennen oder löschen oder `managed` ändern. Jede solche Änderung hinterlässt eine Audit-Zeile.
 
+Solange ein Operator impersoniert, ist kein Benutzerdatensatz angemeldet:
+`AdminSession.user_id` ist `None` (ein `Option<i64>`), ebenso
+`TenantSessionPayload::user_id()`. Die Seiten für Passwortänderung und TOTP im
+Admin lehnen einen impersonierenden Operator ab.
+
 Der Tenant-Admin nimmt seinen Namen aus `brand_name` der `Org`-Zeile, sonst
 `[admin] title`, sonst `[brand] name`, sonst dem Anzeigenamen des Tenants;
 Seitenleiste, `<title>` und Überschrift zeigen ihn. Der Rest kommt aus der

@@ -512,6 +512,17 @@ de userinfo. `sync_roles_on_login` solo añade o quita roles nombrados en
 `role_map`; los roles dados a mano se quedan, y un inicio de sesión sin
 claims de roles no cambia nada.
 
+Un rol nombrado en `default_roles`, una invitación o `role_map` debe estar **gestionado**.
+Un rol que existe pero no está gestionado se rechaza (`GrantRefusal::Unmanaged`), y
+el inicio de sesión con él también, porque cualquier usuario del admin pudo crear
+ese rol. Los roles de `create-role`, `create_role` o `get_or_create_role` están
+gestionados. Para un rol anterior a 0.95.0, ejecuta una vez
+`manage adopt-role <tenant> <name>` (o llama a `permissions::adopt_role(name, &pool)`);
+un superusuario también puede marcar Managed en el admin.
+
+Un usuario que crea un inicio de sesión SSO entra en el admin del tenant solo si
+un rol mapeado tiene `auth.access_admin`.
+
 Un usuario nuevo nunca es superusuario. Los roles pasan por el motor de
 permisos (`UserRole`); un nombre de rol sin fila `Role` se omite y se anota
 en el registro de auditoría (`sso_role_unknown`). El usuario, su enlace

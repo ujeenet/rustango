@@ -622,6 +622,11 @@ superutilisateur peut en créer un ici, le renommer, le supprimer ou changer
 `managed`. Chaque modification
 laisse une ligne d'audit.
 
+Tant qu'un opérateur usurpe une identité, aucune ligne d'utilisateur n'est
+connectée : `AdminSession.user_id` vaut `None` (un `Option<i64>`), tout comme
+`TenantSessionPayload::user_id()`. Les pages de changement de mot de passe et de
+TOTP de l'admin refusent un opérateur qui usurpe.
+
 L'admin du tenant prend son nom dans `brand_name` de la ligne `Org`, sinon
 `[admin] title`, sinon `[brand] name`, sinon le nom affiché du tenant ; la
 barre latérale, le `<title>` et le titre l'affichent. Le reste vient de la

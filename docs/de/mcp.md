@@ -16,7 +16,7 @@ eingebautem OAuth 2.1.
 
 > **Quelle:** `rustango::mcp` (`router`, `tenant_router`, `secure_tenant_router`,
 > `secure_tenant_router_from_settings`, `register_mcp_tool!`,
-> `register_mcp_resource!`, `McpContext`, `issue_agent_token`) und die
+> `register_mcp_resource!`, `McpContext`, `McpAgent`, `McpAuth`, `UnauthedMcpRouter`, `issue_agent_token`) und die
 > Agent/Skill-Helfer aus `rustango::tenancy` — hinter dem **`mcp`-Feature**
 > (standardmäßig AUS; zieht `tenancy, sse, serializer, openapi, jwt` mit).
 >
@@ -143,7 +143,7 @@ zurück, den Sie unter einem Präfix verschachteln (konventionell `/mcp`):
 | `mcp::router(pool)` | single-tenant | deine Auth-Schicht, oder bewusst keine | nur Transport (`initialize`/`ping`) |
 | `mcp::tenant_router()` | multi-tenant | deine Auth-Schicht, oder bewusst keine | nur Transport (Pool pro Anfrage) |
 
-`mcp::router(pool)` und `mcp::tenant_router()` prüfen kein Agent-Token und sind daher noch kein `Router`: Mounte sie mit `.with_auth(McpAuth::signed_in())` (oder `McpAuth::superuser()`, `McpAuth::permission("codename")`), mit `.with_custom_auth(layer, "was er prüft")` für deinen eigenen Auth-Layer oder mit `.allow_unauthenticated("Grund")`. Die letzten beiden loggen den Grund. So oder so antworten ohne Agent nur `initialize` und `ping`.
+`mcp::router(pool)` und `mcp::tenant_router()` prüfen kein Agent-Token und geben daher einen `UnauthedMcpRouter` zurück, keinen `Router`. `.with_auth(..)`, `.with_custom_auth(..)` und `.allow_unauthenticated(..)` machen daraus je den `Router`; nichts anderes mountet ihn. So mountest du einen: `.with_auth(McpAuth::signed_in())` (oder `McpAuth::superuser()`, `McpAuth::permission("codename")`), mit `.with_custom_auth(layer, "was er prüft")` für deinen eigenen Auth-Layer oder mit `.allow_unauthenticated("Grund")`. Die letzten beiden loggen den Grund. So oder so antworten ohne Agent nur `initialize` und `ping`.
 
 Tools benötigen den **authentifizierten** Pfad (einen Agenten-Kontext), daher
 verwenden Produktionsserver `secure_tenant_router*`:
@@ -260,6 +260,23 @@ Tokens sind tenant-gepinnt: Ein für `acme` ausgestelltes Token wird gegen jeden
 anderen Tenant abgelehnt (Cross-Tenant-Replay → 401). Ein rotiertes Secret oder
 ein deaktivierter Agent lässt seine Tokens bei der nächsten Anfrage scheitern;
 eine über den `JwtLifecycle` widerrufene JTI ebenso.
+
+### Was der Handler sieht
+
+Ein Tool-Handler bekommt den geprüften Agent als `ctx.agent`, ein `McpAgent`:
+`agent_id` (eine `AgentId`), `tenant`, `org_id`, `skills`, `tools`, `jti` und
+`user_id`, ein `Option<UserId>`: `Some` bei einem nutzereigenen Key, `None` bei
+einem Maschinen-Agent. Beschränke die Abfragen eines Handlers auf `user_id`, damit
+ein persönlicher Key nie die Zeilen eines anderen Mitglieds liest. `.get()` auf
+beiden IDs liefert den rohen `i64`. `mcp::auth::issue_agent_token` nimmt dieselben
+typisierten IDs.
+
+Die Skill-Tabellen (`rustango_agent_skills`, `rustango_agent_skill_tools`,
+`rustango_agent_skill_permissions`, `rustango_agent_skill_resources`) sind
+nur für den Admin: `ViewSet::for_model` und die Template-Views brechen beim
+Mounten darauf mit einem Panic ab. Der Admin bedient sie weiterhin. Skill- und
+Berechtigungs-Codenamen werden auf jedem Backend exakt verglichen, daher
+gewährt `POST.VIEW` nicht, was `post.view` gewährt.
 
 ### Nutzereigene Keys (berechtigungsgesteuerte Capabilities)
 

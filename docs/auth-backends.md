@@ -247,6 +247,69 @@ assign_role(Grantor::System, user.user_id()?, editor, &pool).await?;
 set_user_perm(Grantor::System, UserId::new(42), "post.add", true, &pool).await?;
 ```
 
+### Who is granting
+
+The first argument of every grant helper is a `Grantor`:
+`grant_role_perm`, `revoke_role_perm`, `assign_role`, `remove_role`,
+`set_user_perm`, `clear_user_perm`, their `_for_model` forms, and
+`assign_role_tx` / `remove_role_tx` (these two take the `tx` first, then the
+grantor).
+
+- `Grantor::System` is app code, a seed or a job. It is trusted and not checked.
+- `Grantor::User(id)` is a signed-in user acting through your code. A superuser
+  passes. Anyone else grants or revokes only codenames they hold, assigns only
+  roles whose codenames they all hold, and never changes their own roles or
+  grants.
+
+A refused change returns `TenancyError::GrantRefused(GrantRefusal)`. The
+`GrantRefusal` variants are `NotHeld { codename }`, `OwnGrants`,
+`Unidentified`, `Managed { name }` and `Unmanaged { name }`. The admin applies the
+same rule and answers 403 (`AdminError::GrantRefused`).
+
+```rust
+use rustango::auth::permissions::{assign_role, Grantor};
+use rustango::tenancy::TenancyError;
+
+match assign_role(Grantor::User(acting_user), target, role, &pool).await {
+    Err(TenancyError::GrantRefused(why)) => eprintln!("refused: {why}"),
+    other => other?,
+}
+```
+
+`assign_role_tx` and `remove_role_tx` return `TenancyError`, like the other
+permission functions. Use them to change a role inside your own transaction.
+
+Every role, role-permission, user-role and user-permission change writes an
+audit row in the same transaction. The row names the grantor.
+`ensure_tables` also creates the audit table.
+
+### Managed roles
+
+A role has a `managed` flag. `create_role`, `get_or_create_role` and the
+`create-role` verb make managed roles. `get_or_create_role` and SSO role maps use
+a role by name only when it is managed. An unmanaged role with that name is
+refused with `GrantRefusal::Unmanaged`, because any admin user may have made it.
+Only a superuser may create, rename, delete or change a managed role in the admin.
+
+Roles that exist from before 0.95.0 are not managed. Adopt each role your seeds
+or SSO maps name, once, after `migrate`:
+
+```rust
+use rustango::auth::permissions::adopt_role;
+
+let editor: RoleId = adopt_role("editor", &pool).await?;
+```
+
+`adopt_role` returns `TenancyError::Validation` when no role has that name. The
+CLI form is `manage adopt-role <tenant> <name>`; see [manage](manage.md).
+
+### Checking more than one codename
+
+`has_perm` checks one codename. `has_any_perm(uid, &["a", "b"], &pool)` and
+`has_all_perms(uid, &[..], &pool)` check several, and an empty list is `false`.
+All of them share one read of the user's codenames per request. Codenames
+compare exactly on every backend, MySQL included, so keep each in one spelling.
+
 `ViewSet` and the template views read the same user for their codename gates,
 but only on `tenant_router`. On a fixed-pool `.router(..)` they refuse a user
 these backends resolved (`403`): that pool holds no tenant's users.

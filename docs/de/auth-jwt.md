@@ -164,7 +164,7 @@ Dies ist Code an der Auth-Grenze — drei Dinge, die Sie wissen müssen:
    ```
 
 2. **Das Secret muss ≥ 32 Bytes sein** — `encode` weigert sich, mit einem
-   kürzeren Schlüssel zu signieren, und liefert `JwtError::Decode` (ein kurzer Schlüssel ist erratbar, und ein
+   kürzeren Schlüssel zu signieren, und liefert `JwtError::WeakKey`, und `decode` tut dasselbe (ein kurzer Schlüssel ist erratbar, und ein
    erratbarer HMAC-Schlüssel bedeutet fälschbare Tokens). HS256 ist symmetrisch:
    Wer das Verifizierungs-Secret besitzt, kann auch Tokens *erzeugen*, es bleibt
    also innerhalb Ihrer Vertrauensgrenze (einzelner Dienst / gemeinsames

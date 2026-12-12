@@ -574,6 +574,10 @@ seeds and SSO role maps find by name, so only a superuser may create one here,
 rename or delete it, or change `managed`. Each such
 change leaves an audit row.
 
+While an operator impersonates, no user row is signed in: `AdminSession.user_id` is
+`None` (an `Option<i64>`), and `TenantSessionPayload::user_id()` is `None`. The
+admin's change-password and TOTP pages refuse an impersonating operator.
+
 The tenant admin takes its name from the tenant's `Org` row `brand_name`, else
 `[admin] title`, else `[brand] name`, else the tenant's display name; the
 sidebar, the page `<title>` and the heading all show it. The rest comes from

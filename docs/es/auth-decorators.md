@@ -166,6 +166,20 @@ Una petición lee los codenames del llamante una vez, pase las puertas que pase.
 Un handler lee el mismo conjunto con el extractor `CallerPerms`
 (`has`, `has_any`, `has_all`).
 
+Fuera de una petición, `has_any_perm(uid, &[..], &pool)` y `has_all_perms` en
+`auth::permissions` reciben una lista y leen los codenames una sola vez. Una
+lista vacía es `false`.
+
+### `Principal`
+
+El `Principal` del extractor tiene campos privados. Construye uno con
+`Principal::user(id).superuser(true).tenant(slug)` (`id` es un `UserId`, `slug`
+un `TenantSlug`) o `Principal::admin(id)`, y léelo con `user_id()`,
+`is_superuser()`, `tenant_slug()`, `kind()` y `agent_id()`. `PrincipalKind::Agent`
+lleva el `AgentId`. `principal.may_access(owner, superuser_sees_all)` dice si puede
+actuar sobre una fila de `owner` (un `UserId`): el dueño siempre, un superusuario
+solo si pasas `true`.
+
 ---
 
 ## El viaje de ida y vuelta de `?next=`

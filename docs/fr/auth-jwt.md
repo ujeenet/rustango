@@ -165,7 +165,7 @@ impérativement :
    ```
 
 2. **Le secret doit faire ≥ 32 octets** — `encode` refuse de signer avec une clé
-   plus courte et renvoie `JwtError::Decode` (une clé courte est devinable, et une clé HMAC devinable signifie
+   plus courte et renvoie `JwtError::WeakKey`, et `decode` fait de même (une clé courte est devinable, et une clé HMAC devinable signifie
    des tokens falsifiables). HS256 est symétrique : quiconque possède le secret
    de vérification peut aussi *forger* des tokens, il reste donc à l'intérieur de
    votre frontière de confiance (service unique / backend partagé). L'émission de
