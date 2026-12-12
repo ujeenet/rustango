@@ -2,6 +2,8 @@
 
 Este recorrido te lleva desde un directorio vacío hasta un blog desplegado: publicaciones, una interfaz de administración, una API JSON con registro e inicio de sesión (JWT) y pruebas. De principio a fin.
 
+[![Míralo primero: crear un proyecto Rustango (vídeo)](https://img.youtube.com/vi/0qRGwJnlBQs/hqdefault.jpg)](https://youtu.be/0qRGwJnlBQs)
+
 > **Tiempo:** ~45 minutos para el recorrido completo, ~10 minutos si solo quieres verlo funcionar.
 >
 > **Versión ejecutable:** cada paso a continuación está replicado en un ejemplo probado y compilable en [`crates/rustango/examples/getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog). Si algún paso parece estar mal, compáralo con ese ejemplo.
