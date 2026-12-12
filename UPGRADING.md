@@ -153,7 +153,7 @@ untouched.
 
 ---
 
-## Unreleased
+## 0.95.0
 
 - **Grant helpers name the grantor.** `grant_role_perm`, `revoke_role_perm`, `assign_role`, `remove_role`, `set_user_perm`, `clear_user_perm`, their `_for_model` forms and `assign_role_tx` / `remove_role_tx` take a `Grantor` first (after `tx`). Pass `Grantor::System` from app code, seeds and jobs; pass `Grantor::User(id)` when acting for a signed-in user, who then grants only codenames they hold and never to themselves.
 - **Grant changes are audited.** The four grant models declare `audit(...)`, and the helpers write an audit row in their own transaction; `permissions::ensure_tables` also creates the audit table. New error variants: `TenancyError::GrantRefused` and `AdminError::GrantRefused { table, refusal }` (a 403, carrying the `GrantRefusal`).

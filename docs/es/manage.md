@@ -854,7 +854,7 @@ Imprime la versión del framework **Rustango**.
 
 ```bash
 $ cargo run -- version
-rustango 0.90.0
+rustango 0.95.0
 ```
 
 ### `about`
@@ -866,7 +866,7 @@ Incluye esto en los tickets de soporte cuando algo va mal.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.90.0
+  version:        0.95.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local

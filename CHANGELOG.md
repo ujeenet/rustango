@@ -4,6 +4,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.95.0] — 2026-12-12
+
+The last release that breaks the API before 1.0.0; see UPGRADING.md. **Upgrade step:** roles now have a `managed` flag, false on existing rows. Seeds and SSO role maps refuse an unmanaged role, so after `migrate` adopt each role they name with `manage adopt-role <tenant> <name>` (or tick Managed as a superuser).
+
 ### Added
 
 - `require_any_perm(&[..])` and `require_all_perm(&[..])` route layers, and `PermRule::any` / `PermRule::all` for `permission_required` and `permission_required_or_403`.
@@ -14,7 +18,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `docs/deploying-kubernetes.md` (also de, es, fr): Job, initContainer or boot migrate, probes, expand/contract order, exit codes for a Job's `podFailurePolicy`, PgBouncer, keepalive, fleet rollouts and read-only images.
 - `migrate_v2_k8s_tri`: real `runserver` and `dbmigrate` processes on PostgreSQL, MySQL and SQLite, killed or stopped mid-batch, in wait mode and over a 20-tenant fleet. The test-only `_failpoints` feature adds its pause point.
 - `openapi_router` (`/openapi.json`, `/docs`, `/redoc`) now needs only the `openapi` feature, so hand-written routes get docs without `admin`.
-- `docs/roadmap.md` (also de, es, fr): the road to 1.0 and a done / partial / planned / not planned table for every feature area.
 - `docs/roadmap.md` (also de, es, fr): the road to 1.0 with target dates, a done / partial / planned / not planned table for every feature area, and parity tables against Django, Laravel and Cot.
 - `Cli::request_id` / `server::Builder::request_id` set the framework-mounted `RequestIdLayer` (e.g. `always_generate()`). An inner `always_generate` layer also replaces an id taken from a trusted proxy's header.
 - `[migrate] table_lock_timeout_secs` and the `--table-lock-timeout <secs>` flag (5 s by default): how long a migration statement waits for a table or row lock, in both engines. `with_table_lock_timeout` sets it for an embedded run and `TableLockTimeout::install` for the process; running out is a typed `MigrateError::TableLocked` naming the table.

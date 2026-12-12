@@ -250,9 +250,9 @@ l'auto-admin ; la connexion membre nécessite aussi `tenancy`, qui en dépend :
 ```toml
 [dependencies]
 # Connexion admin avec SSO :
-rustango = { version = "0.90", features = ["admin-sso"] }
+rustango = { version = "0.95", features = ["admin-sso"] }
 # SSO membre (utilisateur final) ; `tenancy` tire lui-même `admin` :
-rustango = { version = "0.90", features = ["tenancy", "sso"] }
+rustango = { version = "0.95", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` et les anciens chemins du cœur `admin::sso::*` sont

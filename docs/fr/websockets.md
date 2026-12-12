@@ -300,7 +300,7 @@ signal `Lagged` plutôt qu'une croissance mémoire illimitée.
 
 ```toml
 # Cargo.toml — both are in `batteries`, not in the default set.
-rustango = { version = "0.90", features = ["sse", "websocket"] }
+rustango = { version = "0.95", features = ["sse", "websocket"] }
 ```
 
 - **`sse`** — le bus de diffusion `EventBus` (aucune dépendance en plus). Suffisant

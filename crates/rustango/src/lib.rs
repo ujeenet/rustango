@@ -17,10 +17,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rustango = "0.90"                                        # Postgres (the default backend)
+//! rustango = "0.95"                                        # Postgres (the default backend)
 //! # or pick another backend — see [`sql`] for choosing one:
-//! rustango = { version = "0.90", default-features = false, features = ["sqlite", "batteries"] }
-//! rustango = { version = "0.90", default-features = false, features = ["mysql",  "batteries"] }
+//! rustango = { version = "0.95", default-features = false, features = ["sqlite", "batteries"] }
+//! rustango = { version = "0.95", default-features = false, features = ["mysql",  "batteries"] }
 //! ```
 //!
 //! The default features are Postgres plus `manage`, `admin`, `config`,

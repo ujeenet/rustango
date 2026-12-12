@@ -248,9 +248,9 @@ Auto-Admin ab; die Member-Anmeldung braucht außerdem `tenancy`, und das tut es:
 ```toml
 [dependencies]
 # Admin login with SSO:
-rustango = { version = "0.90", features = ["admin-sso"] }
+rustango = { version = "0.95", features = ["admin-sso"] }
 # Member (end-user) SSO; `tenancy` itself pulls in `admin`:
-rustango = { version = "0.90", features = ["tenancy", "sso"] }
+rustango = { version = "0.95", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` und die historischen `admin::sso::*`-Kernpfade sind
