@@ -1,19 +1,44 @@
 # Migrations engine v2: `manage dbmigrate`
 
-Engine v2 projects run every migration command through `manage dbmigrate <verb>`.
+Engine v2 is the migrations engine to use. Every migration command runs through `manage dbmigrate <verb>`.
 A project from `cargo rustango new` starts on engine v2 (its `migrations/0001_initial.json` is the first v2 file).
 An older project switches once with `adopt`; after that the engine v1 verbs refuse it.
 
+Engine v1 (`manage migrate`, `makemigrations`) is frozen at 1.0: it gets bug fixes only. New features land in
+engine v2 only.
+
 Engine v2 runs on PostgreSQL, SQLite and MySQL 8.0.16+. It does not support MariaDB: every verb, `adopt`
-included, refuses a MariaDB server before it writes anything. A MariaDB project stays on engine v1
-(`manage migrate`, `makemigrations`).
+included, refuses a MariaDB server before it writes anything. A MariaDB project stays on engine v1.
 
 Engine v2 was led by [Aleksandr Pastukhanov](https://github.com/apastukhanov). Thank you, Aleksandr.
+
+## Why engine v2
+
+- **Resumable runs.** A run records each unit it finishes. A crash, SIGTERM or `--max-duration` stops it
+  cleanly (exit 75) and the next run continues where it stopped.
+- **Expand and contract.** `make` splits drops, renames, moves and NOT NULL on an existing column into a second
+  `phase: contract` file, so old and new code can run side by side during a rolling deploy.
+- **Rust data steps.** A data change is a `#[data_step]` function with batches, undo, resume and a test. See
+  [Rust data steps](migrations-v2-data-steps.md).
+- **Planned rollbacks.** `down` plans the whole rollback before it runs anything, `--plan` prints it, and resume
+  probes check where each unit really wrote. See [Rolling back](migrations-v2-rollback.md).
+- **Drift check.** `check --drift` compares the database with the state at its applied files.
+- **Three backends.** PostgreSQL, MySQL 8.0.16+ and SQLite, with defaults that must read the same on all of them
+  (`--backends`, [portable defaults](#portable-defaults)).
+- **Tenancy fleet runs.** One `apply` migrates the registry, then every tenant, with canaries, parallelism and a
+  failure budget. See [Under tenancy](#under-tenancy).
+- **Schema aliases.** A model can live in another schema or database that each tenant resolves by name. See
+  [Tables in another database](#tables-in-another-database).
+- **Kubernetes Jobs.** One exit code per outcome, boot modes and probes. See
+  [Deploying on Kubernetes](deploying-kubernetes.md).
+
+Coming from engine v1? See [Switching from engine v1 to v2](migrations-v2-switch.md).
 
 More pages on engine v2:
 
 - [Every operation](migrations-v2-operations.md): each op a file can hold, with its fields and an example.
 - [Rust data steps](migrations-v2-data-steps.md): `#[data_step]`, batches, undo, resume and tests.
+- [Switching from engine v1](migrations-v2-switch.md): `adopt`, the pre-checks, tenancy and rollback limits.
 - [A table you made by hand](migrations-v2-adopt.md): `adopt_table` and `adopt_column`, the replacement for `--fake`.
 - [Rolling back](migrations-v2-rollback.md): `down N`, `down --to`, going to zero, `--cascade`.
 - Release testing: the [test matrix](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-matrix.md) and the [hands-on runbook](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-runbook.md).
@@ -155,7 +180,8 @@ that drops the table from the wrong chain after moving its rows.
 
 ## Under tenancy
 
-Run `dbmigrate` from the tenancy CLI (`Cli::tenancy()`). There `apply`, `down`, `status`, `check --drift` and `sql`
+Run `dbmigrate` from the tenancy CLI (`Cli::tenancy()`). A placed model (a schema alias) is migrated in each
+tenant's own run; see [Tables in another database](#tables-in-another-database). There `apply`, `down`, `status`, `check --drift` and `sql`
 work per database: the registry first, then every tenant (inactive ones included). The engine v1 verbs
 (`migrate`, `migrate-tenants`, `migrate-registry`, `downgrade`) refuse a v2 project and name the `dbmigrate` verb.
 
@@ -306,6 +332,16 @@ and write its rows, but a file that creates, alters, drops or renames one is ref
 `adopt_column` takes over one column the same way, and its `indexes` list takes over indexes on it: each is verified if present and created if missing.
 The system apps run before your project, on their own ledger `__rustango_system_v2`.
 
+### System steps
+
+Each framework table is owned by a system app with its own `0001_initial`. A column added after its table shipped
+gets an app of its own, so a deployed ledger keeps its ids. One is `rustango_tenancy_role_managed`: it adds
+`rustango_roles.managed`, false on existing rows. A run after upgrading to 0.95.0 applies it on its own, before
+your files; you do not write or edit it. Existing roles stay unmanaged, and seeds and SSO role maps refuse an
+unmanaged role. After the run, mark each role they name with
+[`manage adopt-role <tenant> <name>`](manage.md#adopt-role-tenant-name) (or tick Managed as a superuser in the admin).
+`status` lists system steps with the others.
+
 ## Tables in another database
 
 A model with `#[rustango(schema = "data_warehouse")]` and a
@@ -333,6 +369,17 @@ serves every tenant. Changing a model's `schema` writes a [`move_table`](migrati
 | `MV2-E036` | A placed model the rule cannot serve: a `schema` its map lacks, a managed model on a shared name, an FK into a shared name, or a tenancy project with no rule. |
 | `MV2-E037` | A `create_table` or `move_table` into a schema that already holds a name it needs (the table; on Postgres its key, sequence and indexes; on MySQL its checks and FKs), or a MySQL move of a table with triggers. Refused before any statement. |
 
+## `[migrate]` settings
+
+| Key | Default | Meaning |
+|---|---|---|
+| `engine` | from files | `"v1"` or `"v2"`: the engine boot runs. A missing migrations dir or files of the other engine refuse boot. |
+| `boot` | `"migrate"` | `"migrate"`, `"wait"` or `"off"`. See [Boot modes](#boot-modes). |
+| `boot_stale_after_secs` | 120 | A waiting replica exits when the lock holder's heartbeat is older than this. |
+| `fleet_parallel`, `fleet_canaries`, `fleet_max_failures`, `fleet_active_only` | one by one | The boot fleet under tenancy. |
+| `table_lock_timeout_secs` | 5 | How long a statement waits for a lock. See [Lock timeout](#lock-timeout). |
+| `database_url` | the app's URL | The URL migrations connect to, for a pooler in transaction mode. Also `RUSTANGO__MIGRATE__DATABASE_URL`. |
+
 ## Embedding
 
 `embed_migrations!` bakes one folder into the binary. Embed each app folder and apply them together; the run
@@ -349,7 +396,7 @@ It migrates one database. Registry files are refused: a tenancy project migrates
 
 ### Errors in code
 
-A run from code returns a `MigrateError`, which is `#[non_exhaustive]`: end a match with `_ =>`. Three variants matter here.
+A run from code returns a `MigrateError`, which is `#[non_exhaustive]`: end a match with `_ =>`. These variants matter here.
 
 - `MigrateError::V2 { code, at, msg }`: a file or the project is refused. `code` is a `rustango::migrate::v2::Code`
   (also `#[non_exhaustive]`); `code.as_str()` and its `Display` give the stable `MV2-E…` id. `at` is the file and JSON
@@ -357,20 +404,30 @@ A run from code returns a `MigrateError`, which is `#[non_exhaustive]`: end a ma
 - `MigrateError::Stopped(why)`: a planned stop (a shutdown signal, `--max-duration`, a batch cap), a failed unit or a
   lost lock. The next run resumes.
 - `MigrateError::TableLocked`: see [Lock timeout](#lock-timeout).
+- `MigrateError::DataStep(msg)`: a data step's code or statement errored, or a retryable error outlived its
+  retries. It is a failed run, not a refusal: exit 1.
+- `MigrateError::LockLost` and `MigrateError::HungLockHolder`: the migrate lock was lost, or its holder stopped
+  beating. Exit 69; retry.
+- `MigrateError::MigrationsDirMissing`: the migrations folder is missing. A refusal: exit 65.
+- `MigrateError::TenantsFailed { failed, total, skipped }`: some tenants of a fleet run failed; each is in the
+  report. Exit 1.
+
+### Exit codes
+
+`rustango::migrate::MigrateExit::of(&err)` maps a `MigrateError` to a class, and `.code()` gives its process
+exit code. `rustango::manage::exit_code(&*e)` does both for a `manage` run.
+
+| `MigrateExit` | Code | Errors |
+|---|---|---|
+| `Done` | 0 | Everything applied. |
+| `Failed` | 1 | Any other error, `DataStep` and `TenantsFailed` included. |
+| `Refused` | 65 | A refusal or invalid input: `V2`, `Validation`, `MigrationsDirMissing`, `UnsupportedServer` and the like. A rerun changes nothing. |
+| `Lock` | 69 | `LockTimeout`, `LockLost`, `HungLockHolder`, `TableLocked`. Retry. |
+| `Resumable` | 75 | `Stopped`: SIGTERM, `--max-duration`, a batch cap. The next run resumes. |
+
+`MigrateExit` is `#[non_exhaustive]`. See also [Deploying on Kubernetes](deploying-kubernetes.md#exit-codes).
 
 ## Switching from engine v1
 
-1. Bring every database to the engine v1 head with `manage migrate` on 0.71.0. It also repairs framework FKs that
-   releases before 0.61.4 created without their `ON DELETE CASCADE`.
-2. Run `manage dbmigrate adopt` once and commit the result. It writes one checkpoint per app folder and target and
-   deletes the v1 files there (git keeps them). It lists the v1 data ops and callbacks it drops: they do not run on
-   a fresh install after the switch.
-3. Run `manage dbmigrate apply` on each database (under tenancy, once: it covers the registry and every tenant).
-
-Step 1 changes nothing on a database already at that head, so keep it as the safe default. The FK repair matters
-only for a database whose system chain began before 0.61.4. A database whose project files or framework tables are
-behind the head is refused before anything is written; migrate it with `manage migrate` from the commit before
-`adopt`, then apply again.
-
-The switch is one way: v2 rollback stops at the adopt checkpoint. After `adopt`, the `system/migrations` folder and
-the v1 ledger table stay as they were; engine v2 does not read them.
+Run `manage dbmigrate adopt` once. The full steps, checks and limits are in
+[Switching from engine v1 to v2](migrations-v2-switch.md).

@@ -15,6 +15,10 @@ There are three ways. Pick one per deploy.
 | Job | A pre-deploy Job (a Helm `pre-upgrade` hook, an Argo CD `PreSync` hook, or a pipeline step) runs `manage dbmigrate apply`. Pods run with `boot = "wait"`. | Most production apps. Long data steps, a fleet of tenants, or a migrator login different from the app's. |
 | initContainer | Each pod runs `manage dbmigrate apply` in an initContainer, then the app with `boot = "wait"` or `"off"`. | When you have no hook. Every new pod repeats the run; all but one find nothing to do. |
 
+The Job needs a session of its own: set [`[migrate] database_url`](migrations-v2.md#migrate-settings) when the app
+connects through a pooler in transaction mode. An engine v1 project switches first: see
+[Switching from engine v1 to v2](migrations-v2-switch.md).
+
 With boot migrate, a pod that loses the lock race waits as long as the holder's heartbeat is fresh. If the holder
 is killed, a waiting pod takes over the run and resumes it from the unit it stopped at. No batch runs twice.
 
@@ -95,6 +99,10 @@ exits 1 for everything.
 | 65 | Refused or invalid input: an edited applied file, drift, a missing migrations dir. A rerun changes nothing. | Do not retry. Fix and redeploy. |
 | 69 | The migrate lock was lost, a wait for it timed out, or its holder hung. | Retry. |
 | 75 | Stopped with work pending: SIGTERM, `--max-duration`, `max_batches_per_run`. The next run resumes. | Retry. |
+
+The classes are `rustango::migrate::MigrateExit` values; see [Exit codes](migrations-v2.md#exit-codes). After the
+0.95.0 upgrade the Job also applies the system step `rustango_tenancy_role_managed`; run
+`manage adopt-role <tenant> <name>` for each role your seeds name once it finishes.
 
 A Job's `backoffLimit` counts every failure the same way. Use a `podFailurePolicy` so a refusal fails the Job at
 once and the other codes use the retries:

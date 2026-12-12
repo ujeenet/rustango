@@ -15,6 +15,9 @@ Hay tres formas. Elija una por despliegue.
 | Job | Un Job previo al despliegue (un hook `pre-upgrade` de Helm, un hook `PreSync` de Argo CD o un paso del pipeline) ejecuta `manage dbmigrate apply`. Los pods corren con `boot = "wait"`. | La mayoría de las apps en producción. Pasos de datos largos, una flota de tenants, o un login de migración distinto del de la app. |
 | initContainer | Cada pod ejecuta `manage dbmigrate apply` en un initContainer y luego la app con `boot = "wait"` u `"off"`. | Cuando no hay hook. Cada pod nuevo repite la ejecución; todos menos uno no tienen nada que hacer. |
 
+El Job necesita una sesión propia: fije [`[migrate] database_url`](migrations-v2.md#ajustes-de-migrate) cuando la app se conecta por un pooler en modo transacción. Un proyecto del motor v1 cambia primero: vea
+[Pasar del motor v1 al v2](migrations-v2-switch.md).
+
 Con la migración al arrancar, un pod que pierde la carrera por el bloqueo espera mientras el latido del dueño sea
 reciente. Si se mata al dueño, un pod que espera toma la ejecución y la reanuda desde la unidad donde se quedó. Ningún
 batch corre dos veces.
@@ -97,6 +100,8 @@ devolver `rustango::manage::exit_code(&*e)`, como hace un proyecto generado; un 
 | 65 | Rechazado o entrada no válida: un archivo aplicado editado, deriva, un directorio de migraciones que falta. Repetir no cambia nada. | No reintentar. Corregir y volver a desplegar. |
 | 69 | Se perdió el bloqueo de migración, la espera expiró, o su dueño está colgado. | Reintentar. |
 | 75 | Parado con trabajo pendiente: SIGTERM, `--max-duration`, `max_batches_per_run`. La siguiente ejecución reanuda. | Reintentar. |
+
+Las clases son valores de `rustango::migrate::MigrateExit`; vea [Códigos de salida](migrations-v2.md#códigos-de-salida). Tras actualizar a 0.95.0, el Job aplica también el paso del sistema `rustango_tenancy_role_managed`; ejecute después `manage adopt-role <tenant> <name>` para cada rol que nombran sus seeds.
 
 El `backoffLimit` de un Job cuenta igual cada fallo. Use una `podFailurePolicy` para que un rechazo haga fallar el Job
 enseguida y los demás códigos usen los reintentos:

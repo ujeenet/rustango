@@ -1,19 +1,42 @@
 # Motor de migraciones v2: `manage dbmigrate`
 
-Los proyectos con el motor v2 ejecutan todos los comandos de migración con `manage dbmigrate <verb>`.
+El motor v2 es el motor de migraciones que debes usar. Todos los comandos de migración se ejecutan con `manage dbmigrate <verb>`.
 Un proyecto creado con `cargo rustango new` empieza en el motor v2 (su `migrations/0001_initial.json` es el primer archivo v2).
 Un proyecto más antiguo cambia una sola vez con `adopt`; después, los verbos del motor v1 lo rechazan.
 
+El motor v1 (`manage migrate`, `makemigrations`) queda congelado en 1.0: solo correcciones de errores. Las funciones
+nuevas llegan solo al motor v2.
+
 El motor v2 funciona con PostgreSQL, SQLite y MySQL 8.0.16+. No admite MariaDB: todos los verbos, `adopt`
-incluido, rechazan un servidor MariaDB antes de escribir nada. Un proyecto MariaDB se queda en el motor v1
-(`manage migrate`, `makemigrations`).
+incluido, rechazan un servidor MariaDB antes de escribir nada. Un proyecto MariaDB se queda en el motor v1.
 
 El motor v2 se creó bajo la dirección de [Aleksandr Pastukhanov](https://github.com/apastukhanov). Gracias, Aleksandr.
 
-Más páginas sobre el motor v2:
+## Por qué el motor v2
+
+- **Ejecuciones reanudables.** Una ejecución anota cada unidad que termina. Un fallo, un SIGTERM o `--max-duration` la
+  detiene limpiamente (salida 75) y la siguiente continúa donde quedó.
+- **Expand y contract.** `make` pone los drops, renombrados, movimientos y NOT NULL sobre una columna existente en un
+  segundo archivo `phase: contract`, para que el código viejo y el nuevo convivan en un despliegue progresivo.
+- **Pasos de datos en Rust.** Un cambio de datos es una función `#[data_step]` con lotes, undo, reanudación y prueba.
+  Ver [Pasos de datos en Rust](migrations-v2-data-steps.md).
+- **Rollbacks planificados.** `down` planifica todo el rollback antes de ejecutar nada, `--plan` lo imprime, y las
+  sondas de reanudación comprueban dónde escribió de verdad cada unidad. Ver [Revertir](migrations-v2-rollback.md).
+- **Comprobación de deriva.** `check --drift` compara la base con el estado de sus archivos aplicados.
+- **Tres backends.** PostgreSQL, MySQL 8.0.16+ y SQLite, con valores por defecto que deben leerse igual en todos
+  (`--backends`, [valores por defecto portables](#valores-por-defecto-portables)).
+- **Ejecuciones de flota con tenancy.** Un `apply` migra el registro y luego cada tenant, con canarios, paralelismo y
+  presupuesto de fallos. Ver [Con tenancy](#con-tenancy).
+- **Alias de esquema.** Un modelo puede vivir en otro esquema u otra base que cada tenant resuelve por nombre.
+  Ver [Tablas en otra base de datos](#tablas-en-otra-base-de-datos).
+- **Jobs de Kubernetes.** Un código de salida por resultado, modos de arranque y sondas. Ver [Despliegue en Kubernetes](deploying-kubernetes.md).
+
+¿Vienes del motor v1? Ver [Pasar del motor v1 al v2](migrations-v2-switch.md).
+
 
 - [Todas las operaciones](migrations-v2-operations.md): cada operación que puede contener un archivo, con sus campos y un ejemplo.
 - [Pasos de datos en Rust](migrations-v2-data-steps.md): `#[data_step]`, lotes, undo, reanudación y pruebas.
+- [Pasar del motor v1](migrations-v2-switch.md): `adopt`, las comprobaciones previas, tenancy y los límites del rollback.
 - [Una tabla creada a mano](migrations-v2-adopt.md): `adopt_table` y `adopt_column`, el reemplazo de `--fake`.
 - [Revertir](migrations-v2-rollback.md): `down N`, `down --to`, volver a cero, `--cascade`.
 - Pruebas de versión: la [matriz de pruebas](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-matrix.md) y la [guía práctica](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2-test-runbook.md) (en inglés).
@@ -140,7 +163,7 @@ escribe una migración que borre la tabla de la cadena equivocada después de mo
 
 ## Con tenancy
 
-Ejecuta `dbmigrate` desde la CLI de tenancy (`Cli::tenancy()`). Allí `apply`, `down`, `status`, `check --drift` y `sql`
+Ejecuta `dbmigrate` desde la CLI de tenancy (`Cli::tenancy()`). Un modelo colocado (un alias de esquema) se migra en la ejecución de cada tenant; ver [Tablas en otra base de datos](#tablas-en-otra-base-de-datos). Allí `apply`, `down`, `status`, `check --drift` y `sql`
 trabajan por base de datos: primero el registro, luego cada tenant (también los inactivos). Los verbos del motor v1
 (`migrate`, `migrate-tenants`, `migrate-registry`, `downgrade`) rechazan un proyecto v2 y nombran el verbo `dbmigrate`.
 
@@ -293,6 +316,17 @@ y escribir sus filas, pero se rechaza un archivo que cree, altere, borre o renom
 `adopt_column` toma una columna de la misma manera, y su lista `indexes` toma los índices sobre ella: cada uno se verifica si existe y se crea si falta.
 Las apps del sistema se ejecutan antes que tu proyecto, en su propio ledger `__rustango_system_v2`.
 
+### Pasos del sistema
+
+Cada tabla del framework pertenece a una app del sistema con su propia `0001_initial`. Una columna añadida después de su
+tabla recibe una app propia, para que un ledger desplegado conserve sus ids. Una es `rustango_tenancy_role_managed`:
+añade `rustango_roles.managed`, en false en las filas existentes. Una ejecución tras actualizar a 0.95.0 la aplica sola
+antes de tus archivos; tú no la escribes ni la editas. Los roles existentes siguen sin gestionar, y los seeds y los
+mapas de roles SSO rechazan un rol sin gestionar. Tras la ejecución, marca cada rol que nombran con
+[`manage adopt-role <tenant> <name>`](manage.md#adopt-role-tenant-name) (o marca Managed como superusuario en el admin).
+`status` lista los pasos del sistema junto con los demás.
+
+
 ## Tablas en otra base de datos
 
 Un modelo con `#[rustango(schema = "data_warehouse")]` y una regla
@@ -328,6 +362,17 @@ escribe un [`move_table`](migrations-v2-operations.md#move_table).
 | `MV2-E036` | Un modelo ubicado que la regla no puede servir: un `schema` que su map no tiene, un modelo gestionado en un nombre compartido, una FK hacia un nombre compartido, o un proyecto con tenancy sin regla. |
 | `MV2-E037` | Un `create_table` o `move_table` hacia un esquema que ya tiene un nombre necesario (la tabla; en Postgres su clave, secuencia e índices; en MySQL sus checks y FK), o un traslado MySQL de una tabla con triggers. Rechazado antes de cualquier sentencia. |
 
+## Ajustes de `[migrate]`
+
+| Clave | Por defecto | Significado |
+|---|---|---|
+| `engine` | según los archivos | `"v1"` o `"v2"`: el motor que ejecuta el arranque. Una carpeta de migraciones ausente o archivos del otro motor rechazan el arranque. |
+| `boot` | `"migrate"` | `"migrate"`, `"wait"` o `"off"`. Ver [Modos de arranque](#modos-de-arranque). |
+| `boot_stale_after_secs` | 120 | Una réplica en espera termina cuando el heartbeat del titular del bloqueo es más viejo. |
+| `fleet_parallel`, `fleet_canaries`, `fleet_max_failures`, `fleet_active_only` | uno a uno | La flota en el arranque con tenancy. |
+| `table_lock_timeout_secs` | 5 | Cuánto espera una sentencia un bloqueo. Ver [Tiempo de espera de bloqueo](#tiempo-de-espera-de-bloqueo). |
+| `database_url` | la URL de la app | La URL con la que se conectan las migraciones, para un pooler en modo transacción. También `RUSTANGO__MIGRATE__DATABASE_URL`. |
+
 ## Embeber
 
 `embed_migrations!` mete una carpeta en el binario. Embebe cada carpeta de app y aplícalas juntas; la ejecución
@@ -345,7 +390,7 @@ Migra una sola base de datos. Los archivos del registro se rechazan: un proyecto
 ### Errores en el código
 
 Una ejecución desde el código devuelve un `MigrateError`, que es `#[non_exhaustive]`: termina un `match` con `_ =>`.
-Aquí importan tres variantes.
+Aquí importan estas variantes.
 
 - `MigrateError::V2 { code, at, msg }`: un archivo o el proyecto es rechazado. `code` es un
   `rustango::migrate::v2::Code` (también `#[non_exhaustive]`); `code.as_str()` y su `Display` dan el id estable
@@ -353,20 +398,30 @@ Aquí importan tres variantes.
 - `MigrateError::Stopped(why)`: una parada planificada (una señal de apagado, `--max-duration`, un límite de lote),
   una unidad fallida o un bloqueo perdido. La siguiente ejecución continúa.
 - `MigrateError::TableLocked`: ver [Tiempo de espera de bloqueo](#tiempo-de-espera-de-bloqueo).
+- `MigrateError::DataStep(msg)`: el código o una sentencia de un paso de datos falló, o un error reintentable agotó sus
+  reintentos. Una ejecución fallida, no un rechazo: salida 1.
+- `MigrateError::LockLost` y `MigrateError::HungLockHolder`: se perdió el bloqueo de migración, o su titular dejó de
+  latir. Salida 69; reintenta.
+- `MigrateError::MigrationsDirMissing`: falta la carpeta de migraciones. Un rechazo: salida 65.
+- `MigrateError::TenantsFailed { failed, total, skipped }`: fallaron tenants de una ejecución de flota; cada uno está en
+  el informe. Salida 1.
+
+### Códigos de salida
+
+`rustango::migrate::MigrateExit::of(&err)` asigna una clase a un `MigrateError`, y `.code()` da el código de salida del
+proceso. `rustango::manage::exit_code(&*e)` hace ambas cosas para una ejecución de `manage`.
+
+| `MigrateExit` | Código | Errores |
+|---|---|---|
+| `Done` | 0 | Todo aplicado. |
+| `Failed` | 1 | Cualquier otro error, incluidos `DataStep` y `TenantsFailed`. |
+| `Refused` | 65 | Un rechazo o entrada inválida: `V2`, `Validation`, `MigrationsDirMissing`, `UnsupportedServer` y similares. Repetir no cambia nada. |
+| `Lock` | 69 | `LockTimeout`, `LockLost`, `HungLockHolder`, `TableLocked`. Reintentar. |
+| `Resumable` | 75 | `Stopped`: SIGTERM, `--max-duration`, un límite de lote. La siguiente ejecución continúa. |
+
+`MigrateExit` es `#[non_exhaustive]`. Ver también [Despliegue en Kubernetes](deploying-kubernetes.md#códigos-de-salida).
 
 ## Pasar del motor v1
 
-1. Lleva cada base de datos al head del motor v1 con `manage migrate` en 0.71.0. También repara las FK del framework que
-   las versiones anteriores a 0.61.4 crearon sin su `ON DELETE CASCADE`.
-2. Ejecuta `manage dbmigrate adopt` una vez y haz commit del resultado. Escribe un checkpoint por carpeta de app y
-   destino, y borra allí los archivos v1 (git los guarda). Lista las operaciones de datos y callbacks v1 que descarta:
-   no se ejecutan en una instalación nueva tras el cambio.
-3. Ejecuta `manage dbmigrate apply` en cada base de datos (con tenancy, una vez: cubre el registro y todos los tenants).
-
-El paso 1 no cambia nada en una base de datos que ya está en ese head, así que mantenlo como opción segura. La
-reparación de FK solo importa para una base de datos cuya cadena del sistema empezó antes de 0.61.4. Una base de datos
-cuyos archivos del proyecto o tablas del framework van por detrás del head se rechaza antes de que se escriba nada;
-migra con `manage migrate` desde el commit anterior a `adopt` y aplica de nuevo.
-
-El cambio es de un solo sentido: la reversión v2 se detiene en el checkpoint de adopt. Tras `adopt`, la carpeta
-`system/migrations` y la tabla de ledger v1 quedan como estaban; el motor v2 no las lee.
+Ejecuta `manage dbmigrate adopt` una vez. Los pasos completos, las comprobaciones y los límites están en
+[Pasar del motor v1 al v2](migrations-v2-switch.md).
