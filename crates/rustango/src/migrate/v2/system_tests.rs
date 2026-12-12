@@ -67,6 +67,7 @@ const SHIPPED_APPS: &[&str] = &[
     "rustango_tenancy_org_registry",
     "rustango_tenancy_permissions",
     "rustango_tenancy_provision_store_registry",
+    "rustango_tenancy_role_managed",
     "rustango_tenancy_siblings_registry",
     "rustango_tenancy_sso_registry",
     "rustango_tenancy_used_jti_registry",
@@ -158,6 +159,10 @@ const SHIPPED_CHECKSUMS: &[(&str, &str)] = &[
     (
         "rustango_tenancy_provision_store_registry",
         "ec946c6de93fdcb7aae6628d6473d53d07909bbe5e728d3a16542542afeec1fc",
+    ),
+    (
+        "rustango_tenancy_role_managed",
+        "4f520256798370e92b24b93d2929988830b7ca02b61bee766cdbcb29ce1f536f",
     ),
     (
         "rustango_tenancy_sso_registry",

@@ -76,9 +76,11 @@ pub(super) fn app_id(table: &str) -> Option<&'static str> {
 }
 
 /// Columns shipped in an app of their own: `(table, column, app)`. Once
-/// feature-gated; the apps stay, as deployed ledgers hold their ids.
+/// feature-gated, or added after the table's app shipped its `0001`; the
+/// apps stay, as deployed ledgers hold their ids.
 const GATED_COLUMNS: &[(&str, &str, &str)] = &[
     ("rustango_admin_users", "email", "rustango_admin_sso"),
+    ("rustango_roles", "managed", "rustango_tenancy_role_managed"),
     ("rustango_users", "email", "rustango_sso"),
 ];
 
