@@ -746,14 +746,15 @@ async fn fleet_dead(
     age().await
 }
 
-/// Seconds since `heartbeat_at`, by the database clock.
-fn heartbeat_age_sql(pool: &Pool) -> &'static str {
+/// Seconds since `heartbeat_at`, by the clock the stamps are written with.
+fn heartbeat_age_sql(pool: &Pool) -> String {
+    let now = pool.dialect().utc_now_sql();
     match pool.dialect().kind() {
         crate::sql::DialectKind::Postgres => {
-            "CAST(EXTRACT(EPOCH FROM (now() - heartbeat_at)) AS BIGINT)"
+            format!("CAST(EXTRACT(EPOCH FROM ({now} - heartbeat_at)) AS BIGINT)")
         }
-        crate::sql::DialectKind::Mysql => "TIMESTAMPDIFF(SECOND, heartbeat_at, UTC_TIMESTAMP(6))",
-        _ => "CAST((julianday('now') - julianday(heartbeat_at)) * 86400 AS INTEGER)",
+        crate::sql::DialectKind::Mysql => format!("TIMESTAMPDIFF(SECOND, heartbeat_at, {now})"),
+        _ => "CAST((julianday('now') - julianday(heartbeat_at)) * 86400 AS INTEGER)".to_owned(),
     }
 }
 

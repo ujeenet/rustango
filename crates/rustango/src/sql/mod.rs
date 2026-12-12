@@ -60,7 +60,7 @@ mod pool;
 pub(crate) use pool::mysql_connect_options;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 pub(crate) use pool::pg_dial_host;
-mod postgres;
+pub(crate) mod postgres;
 /// Per-task query counts, also at the old path `testkit::assertions::query_counter`.
 pub mod query_counter;
 mod range;

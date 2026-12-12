@@ -76,6 +76,13 @@ holder's heartbeat is fresh (refreshed every 30 s) and exits non-zero only when 
 a long unit holds the one write lock, so the holder also beats in a file next to the database (`<db file>-rgo-beat`,
 removed when the run ends); the waiter reads that one.
 
+The run checks its lock's session every 2 s; a check with no answer in 10 s (a network path gone silent) counts as a
+lost lock and the run stops; the next run resumes. On PostgreSQL the check asks `pg_locks` whether the lock's own
+backend still holds it, and the server drops a silent lock session after about a minute (TCP keepalive). The migrate
+lock is a session lock, so the migrator needs a session of its own: behind PgBouncer in transaction mode (or another
+transaction-mode pooler) the run is refused with `MigrateError::TransactionPooler` before it takes the lock. Point
+the migrator at the server itself, or at a session-mode pool, and keep the pooler for the app.
+
 ### Statement timeouts
 
 A schema unit runs with no statement timeout (PostgreSQL `statement_timeout = 0`, MySQL `max_execution_time = 0`),

@@ -22,6 +22,23 @@ use super::writers::{
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 
+/// Whether this backend (`$2`, its pid) holds the session advisory lock on
+/// key `$1` (a bigint key: `classid` the high half, `objid` the low half).
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+pub(crate) fn session_lock_held_sql() -> &'static str {
+    "SELECT pg_backend_pid() = $2::int4 AND EXISTS (SELECT 1 FROM pg_locks \
+     WHERE locktype = 'advisory' AND granted AND pid = $2::int4 AND objsubid = 1 \
+     AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+     AND classid::bigint = (($1::bigint >> 32) & 4294967295) \
+     AND objid::bigint = ($1::bigint & 4294967295))"
+}
+
+/// Server-side TCP keepalive for one session: a silent client is dropped,
+/// and its session locks freed, after about a minute.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+pub(crate) const SESSION_KEEPALIVE_SQL: &str = "SET tcp_keepalives_idle = 30; \
+     SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 3";
+
 /// A string literal whose meaning does not depend on
 /// `standard_conforming_strings`: `E'…'` once a `\` is present.
 fn escape_string_literal(text: &str) -> String {
@@ -60,8 +77,10 @@ impl Dialect for Postgres {
     }
 
     /// A `TIMESTAMPTZ` instant: the session time zone does not move it.
+    /// The statement's start, as MySQL's: `NOW()` is the transaction's, so a
+    /// stamp at the end of a long transaction would lie about its age.
     fn utc_now_sql(&self) -> String {
-        "NOW()".to_owned()
+        "statement_timestamp()".to_owned()
     }
 
     /// The first path schema that exists; never NULL.
