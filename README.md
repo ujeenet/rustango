@@ -13,6 +13,7 @@
 
 One `#[derive(Model)]` is the whole contract — from it Rustango emits typed queries, migration diffs, admin screens, serializers, and CRUD endpoints. A tri-dialect ORM, first-class auth, and every standard middleware ship in the box: all opt-out via cargo features, and all working on **Postgres, MySQL, and SQLite** from the same source.
 
+🗺️ **Roadmap:** [roadmap and feature status](https://github.com/ujeenet/rustango/blob/main/docs/roadmap.md) — what is done, partial and planned, before 1.0.
 📚 **Docs:** [rustango.com](https://rustango.com) · [in-repo guides](https://github.com/ujeenet/rustango/tree/main/docs/) · [API reference](https://docs.rs/rustango)
 🌍 **Also in:** [Deutsch](https://github.com/ujeenet/rustango/tree/main/docs/de/) · [Español](https://github.com/ujeenet/rustango/tree/main/docs/es/) · [Français](https://github.com/ujeenet/rustango/tree/main/docs/fr/) — every published guide, not a subset.
 🍳 **Cookbook:** [`cookbook_blog/COOKBOOK.md`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) — a runnable, test-backed recipe for every feature below.
