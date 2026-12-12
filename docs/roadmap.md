@@ -46,8 +46,8 @@ Status values:
 | Migrations | Reliability work | planned | 0.96.0. |
 | Multi-tenancy | Schema mode | done | PostgreSQL only; a login role per tenant. See [multi-tenancy](tenancy.md). |
 | Multi-tenancy | Database mode | done | PostgreSQL, MySQL and SQLite; databases and logins made on a saved server (see [tenant databases](tenant-databases.md)). |
-| Multi-tenancy | Schema aliases | done | A model can live in another schema or database; changing the rule for existing tenants is not supported. |
-| Multi-tenancy | Tenant database logins | partial | Logins exist today; more work in 0.96.0. |
+| Multi-tenancy | Schema aliases | done | A model can live in another schema or database; changing the rule for existing tenants is not supported (see [schema aliases](schema-aliases.md)). |
+| Multi-tenancy | Tenant database logins | partial | Logins exist today (see [tenant databases](tenant-databases.md)); more work in 0.96.0. |
 | REST | ViewSets, serializers, pagination, filters | done | See [ViewSets](viewsets.md) and [serializers](serializers.md). |
 | REST | One error format across the API | partial | Planned in 0.97.0. |
 | REST | GraphQL | planned | 1.5.0. |
@@ -64,7 +64,7 @@ Status values:
 | Caching | In-memory, Redis and database backends | done | Redis is behind `cache-redis`. See [caching](caching.md). |
 | Storage | Local disk, S3-compatible, Azure Blob | done | See [files](files.md). |
 | Email | Console, SMTP and in-memory backends | done | SMTP is behind `email-smtp`. See [email](email.md). |
-| Webhooks | Signature checks and queued delivery | done | Behind `webhook` and `webhook-delivery`. |
+| Webhooks | Signature checks and queued delivery | done | Behind `webhook` and `webhook-delivery` (see [security](security.md#webhooks-from-webhook_delivery)). |
 | Rate limiting | Per IP, user, API key or header | done | A shared limit across processes needs the Redis cache. See [middleware](middleware.md). |
 | i18n | Catalogs, plurals, locale resolution | done | See [i18n](i18n.md). |
 | Templates | Server-rendered views | done | Tera templates. See [HTML views](html-views.md). |
@@ -89,7 +89,6 @@ Status values for the comparison:
 - **done**: built in today.
 - **partial**: built in, with a gap named in the note.
 - **planned (version)**: planned for the named release.
-- **planned after 1.0**: on the list for after 1.0, with no date yet.
 - **not planned**: no plan for now; the note says what to use instead.
 
 ## Django parity

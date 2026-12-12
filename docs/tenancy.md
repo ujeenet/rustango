@@ -193,7 +193,7 @@ A tenant pool **refuses to open** when:
 
 **Each schema tenant logs in as its own role.** Tenant pools connect as a
 role (`rgo_t_<hash>`) that can use the tenant's schema and, with
-[`[tenancy.schema_aliases]`](models.md#per-tenant-names-tenancyschema_aliases),
+[`[tenancy.schema_aliases]`](schema-aliases.md#per-tenant-names-tenancyschema_aliases),
 its own sibling schemas (shared ones read-only), and nothing else, so
 tenant SQL that names another tenant's schema, or a registry table, gets
 `permission denied`, even after a `SET ROLE` or `set_config('role', …)`.
@@ -325,6 +325,8 @@ tenant with no `database_url` opens `TenantPools::url_template`'s URL, `{slug}`
 replaced by its slug. `TenantPools::<DB>::with_registry(pool)` takes a registry on
 another backend than the tenants, such as SQLite tenants listed in Postgres.
 
+A database tenant whose `backend_kind` is not the backend of the pools is refused with `TenancyError::BackendMismatch`; fix the row with `repair-tenant --backend` or route the tenant to a matching server. A pool that cannot connect fails with `PoolError::Connect`, which carries a `ConnectDiagnosis`: it names what to change and never shows the password. A SQLite tenant file that stays busy or locked past the acquire timeout gets that diagnosis.
+
 ## Migrations
 
 Each migration file targets the registry or the tenants. In a tenancy project `dbmigrate make` writes the two kinds
@@ -395,7 +397,7 @@ reference = "shared_reference"           # shared: no capture
 ```
 
 Tenant database `app_0123456789ab_web` reads `app_0123456789ab_dw`. The
-keys are in [models](models.md#per-tenant-names-tenancyschema_aliases).
+keys are in [schema aliases](schema-aliases.md#per-tenant-names-tenancyschema_aliases).
 Every query through a tenant pool, transaction or connection uses that
 tenant's names; so do `with_tenant`, `for_each_tenant`, jobs and the
 scheduler, and handlers given a bare connection by the `Tenant` extractor

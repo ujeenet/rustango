@@ -707,15 +707,20 @@ Lookups über ein `__suffix`:
 ?body__isnull=false
 ```
 
-Unterstützte Lookups: `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `contains`,
-`icontains`, `startswith`, `istartswith`, `endswith`, `iendswith`, `isnull`
-(kein Suffix = exakt). Felder, die nicht in `filter_fields` stehen, werden ignoriert.
+Unterstützte Lookups: `iexact`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`,
+`range` (`lo,hi`), `contains`, `icontains`, `startswith`, `istartswith`,
+`endswith`, `iendswith`, `isnull` und die Datumsteile `year`, `month`, `day`,
+`hour`, `minute`, `second`, `quarter`, `week`, `week_day`, `date`, optional
+gefolgt von einem Vergleich (`created_at__date__gte=2026-01-01`). Kein Suffix = exakt.
+Ein reines Datum auf einem Datetime-`__gte` / `__lte` deckt den ganzen UTC-Tag ab.
+
+Ein leerer Wert ist kein Filter. Ein unbekannter Lookup oder ein Wert, der sich nicht parsen lässt, ist ein `400`, das den Parameter nennt; ist ein `filter_backend` registriert, bleibt ein unbekannter Lookup dem Backend überlassen. Die LIKE-Lookups brauchen ein String-Feld. Felder, die nicht in `filter_fields` stehen, werden ignoriert.
 
 **Suche** — `?search=term` durchsucht `search_fields` mit einem Groß-/Kleinschreibung-unabhängigen ODER.
 
 **Sortierung** — `?ordering=field,-other` (`-` = DESC). Jedes Feld, das die Antwort
 zeigt (mit Serializer: die Felder, die er rendert), ist sortierbar, sofern du es nicht mit `.ordering_fields([...])` einschränkst. Ohne Parameter gilt der
-`ordering`-Standard. Alle lassen sich kombinieren.
+`ordering`-Standard, sonst das `default_order` des Models; der Primärschlüssel entscheidet immer Gleichstände. Alle lassen sich kombinieren.
 
 ---
 
@@ -782,8 +787,8 @@ Unabhängig von einem Serializer erzwingt der Schreibpfad immer das **Schema**:
   In einem JSON-Body ist nur `null` gleich `NULL`: `""` auf einem nullbaren `String` bleibt `""`.
 - **Zahlen** — NaN und Unendlich ergeben einen `400`; eine als JSON-Zahl gesendete
   Dezimalzahl behält alle Ziffern.
-- **Datenbank-Constraints** — Unique, Fremdschlüssel und Check-Constraints tauchen
-  als `400` beim INSERT/UPDATE auf.
+- **Datenbank-Constraints** — ein doppelter Schlüssel ist ein `409` (`conflict`); Fremdschlüssel
+  und Check-Constraints tauchen als `400` beim INSERT/UPDATE auf.
 
 Also bekommst du selbst ohne Serializer Typ- + Erforderlich- + DB-Constraint-Validierung;
 verdrahte einen Serializer, um deklarative Längen-/Bereichs-/Auswahl-Prüfungen (automatisch geerbt)

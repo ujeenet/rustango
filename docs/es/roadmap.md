@@ -46,8 +46,8 @@ Valores de estado:
 | Migraciones | Trabajo de fiabilidad | planned | 0.96.0. |
 | Multi-inquilino | Modo esquema | done | Solo PostgreSQL; un rol de login por inquilino. Ver [multi-inquilino](tenancy.md). |
 | Multi-inquilino | Modo base de datos | done | PostgreSQL, MySQL y SQLite; bases de datos y logins creados en un servidor guardado (ver [bases de datos de inquilinos](tenant-databases.md)). |
-| Multi-inquilino | Alias de esquema | done | Un modelo puede vivir en otro esquema o base de datos; cambiar la regla para inquilinos existentes no está soportado. |
-| Multi-inquilino | Logins de base de datos por inquilino | partial | Hoy existen logins; más trabajo en 0.96.0. |
+| Multi-inquilino | Alias de esquema | done | Un modelo puede vivir en otro esquema o base de datos; cambiar la regla para inquilinos existentes no está soportado (ver [alias de esquema](schema-aliases.md)). |
+| Multi-inquilino | Logins de base de datos por inquilino | partial | Hoy existen logins (ver [bases de datos de inquilinos](tenant-databases.md)); más trabajo en 0.96.0. |
 | REST | ViewSets, serializadores, paginación, filtros | done | Ver [ViewSets](viewsets.md) y [serializadores](serializers.md). |
 | REST | Un formato de error para toda la API | partial | Planeado en 0.97.0. |
 | REST | GraphQL | planned | 1.5.0. |
@@ -64,7 +64,7 @@ Valores de estado:
 | Caché | Backends en memoria, Redis y base de datos | done | Redis está tras `cache-redis`. Ver [caché](caching.md). |
 | Almacenamiento | Disco local, compatible con S3, Azure Blob | done | Ver [archivos](files.md). |
 | Correo | Backends de consola, SMTP y memoria | done | SMTP está tras `email-smtp`. Ver [correo](email.md). |
-| Webhooks | Verificación de firma y entrega en cola | done | Tras `webhook` y `webhook-delivery`. |
+| Webhooks | Verificación de firma y entrega en cola | done | Tras `webhook` y `webhook-delivery` (ver [seguridad](security.md#webhooks-de-webhook_delivery)). |
 | Límite de tasa | Por IP, usuario, clave de API o cabecera | done | Un límite compartido entre procesos necesita la caché Redis. Ver [middleware](middleware.md). |
 | i18n | Catálogos, plurales, resolución de idioma | done | Ver [i18n](i18n.md). |
 | Plantillas | Vistas renderizadas en el servidor | done | Plantillas Tera. Ver [vistas HTML](html-views.md). |
@@ -89,7 +89,6 @@ Valores de estado para la comparación:
 - **done**: integrado hoy.
 - **partial**: integrado, con una laguna que cita la nota.
 - **planned (version)**: planeado para la versión citada.
-- **planned after 1.0**: en la lista para después de 1.0, aún sin fecha.
 - **not planned**: sin plan por ahora; la nota dice qué usar en su lugar.
 
 ## Paridad con Django

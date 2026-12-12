@@ -386,6 +386,8 @@ Ein Filter, der Laufzeitzustand braucht (den Übersetzer, ein Asset-Manifest), k
 zuerst auf den `html_tera()`-Wert; rufen Sie danach
 `rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")` auf.
 
+`rustango::templates::default_filters::FILTERS` listet jeden eingebauten Filter nach Template-Namen; `register_filters` installiert sie alle.
+
 Tera 2 hat einige Tera-1-Built-ins gestrichen (`date`, `slice`, `urlencode`, `slugify`,
 `json_encode`, …), andere umbenannt (`linebreaksbr` heißt `newlines_to_br`) und
 nimmt benannte Argumente (`default(value="")`, `truncate(length=20)`).

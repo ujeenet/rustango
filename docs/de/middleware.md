@@ -192,6 +192,8 @@ den Key auf; außerhalb der Tenancy-Schicht sieht er keinen Tenant und cacht
 nicht. Ein CDN davor muss ebenfalls nach dem Tenant-Header (`X-Org`) variieren,
 sonst mischt es selbst Tenants.
 
+**API-Version.** `VersionStrategy` sagt, woher die Version kommt: `Header("X-API-Version")`, `Query("version")` (prozentdekodiert), `UrlPrefix` (`/v1/users` ergibt `v1`) oder `Fixed("v1")`. Binde sie mit `.layer(strategy.as_layer())` ein und lies sie mit dem Extractor `ApiVersion`. `strategy.or_default("v1")` gibt einer Anfrage ohne Version diese Version; ohne es ist `ApiVersion::as_str()` für eine solche Anfrage `None`.
+
 Die nächsten Abschnitte gehen die im Detail durch, nach denen der Request
 gefragt hat.
 

@@ -65,6 +65,12 @@ Un comportamiento tiene un nombre. Estas parejas difieren a propósito:
 - `order_by_asc(col)` / `order_by_desc(col)` y `order_by(&[(col, desc)])`: las dos primeras son atajos de una columna que añaden a la misma lista.
 - `reorder(items)` y `order_by(items)`: `reorder` reemplaza la lista, `order_by` añade.
 
+## Tipos que pueden crecer
+
+- Cada enum público, y los structs solo de salida (informes, resultados, eventos), son `#[non_exhaustive]`. Añadir una variante o un campo no es un cambio incompatible. Termina un `match` sobre ellos con `_`. Unos pocos enums siguen cerrados.
+- Los structs que construyes (config, opciones, ajustes y registros como `Operator`, `TenantContext`, `WebhookState`, `PendingEntry`, `ProvisionPayload`) también son `#[non_exhaustive]`. Constrúyelos con `new` o `Default` y los setters `with_*`, por ejemplo `Operator::new` o `ConflictClause::do_update`. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lista cada tipo y su constructor.
+- Los hooks de reqwest en `rustango::http::reqwest` (`client_builder`, `client`, `ClientConfig`, `FromReqwest`, `WithHttp`, `WithClientConfig`) quedan fuera de semver. Siguen la versión de reqwest.
+
 ## Antes de 1.0
 
 Las versiones anteriores a 1.0.0 (0.x) no siguen estas reglas: una menor 0.x puede romper cosas. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lista cada ruptura y su solución.

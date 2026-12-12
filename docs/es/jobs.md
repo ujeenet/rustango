@@ -99,6 +99,8 @@ se registra con `queue.register_with(move |job: WelcomeEmail| async move { … }
 Esa closure se ejecuta en lugar de `Job::run` y puede guardar valores que muevas a
 ella. Ambas colas incluidas lo admiten. El Paso 4 muestra uno completo.
 
+`Job` y `JobQueue` usan `async fn` nativo: escribe `async fn run(&self)` como arriba, sin `#[async_trait]` ni la dependencia `async-trait`. Solo un trait que usas como `dyn`, como un backend de autenticación, sigue necesitando `#[async_trait]`.
+
 ---
 
 ## Paso 2 — Iniciar una cola

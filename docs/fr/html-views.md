@@ -391,6 +391,8 @@ Un filtre qui a besoin d'un état d'exécution (le traducteur, un manifeste d'as
 se met d'abord sur la valeur `html_tera()` ; appelez ensuite
 `rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")`.
 
+`rustango::templates::default_filters::FILTERS` liste chaque filtre intégré par nom de gabarit ; `register_filters` les installe tous.
+
 Tera 2 a retiré certains filtres intégrés de Tera 1 (`date`, `slice`, `urlencode`,
 `slugify`, `json_encode`, …), en a renommé d'autres (`linebreaksbr` devient
 `newlines_to_br`) et prend des arguments nommés (`default(value="")`, `truncate(length=20)`).

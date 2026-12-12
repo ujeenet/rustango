@@ -271,7 +271,7 @@ Sitzung. Der Login der URL braucht das Recht, sie zu löschen. Eine
 In-Memory-SQLite-Datenbank hat nichts zu löschen.
 
 **Geschwister-Datenbanken.** Mit
-[`[tenancy.schema_aliases]`](models.md#namen-pro-tenant-tenancyschema_aliases) löscht ein Purge auch die Geschwister, die die Regel dem
+[`[tenancy.schema_aliases]`](schema-aliases.md#namen-pro-tenant-tenancyschema_aliases) löscht ein Purge auch die Geschwister, die die Regel dem
 Tenant gibt: MySQL `DROP DATABASE IF EXISTS`, Postgres im Schema-Modus
 `DROP SCHEMA … CASCADE` (Datenbank-Modus: sie gehen mit der Datenbank). Nur die
 Geschwister, die der Tenant in `rustango_tenant_siblings` beansprucht hat, werden
@@ -412,7 +412,7 @@ ein Lauf, dessen Namen davon abweichen, wird abgelehnt, bevor er etwas anlegt
 oder vergibt; der Fehler nennt den beanspruchten und den neuen Namen. Stell die
 Regel wieder her. Es gibt keinen Befehl, neue Namen zu akzeptieren. Ein neuer
 Map-Eintrag für einen neuen logischen Namen ist in Ordnung: Ein Name ohne Claim
-ist neu. Ein Purge lehnt denselben Unterschied ab.
+ist neu. Ein Purge lehnt denselben Unterschied ab. Die Ablehnung ist `SchemaAliasError::RuleChanged`.
 
 ## Namen aus gespeicherten Daten
 

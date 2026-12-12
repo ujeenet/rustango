@@ -46,8 +46,8 @@ Valeurs d'état :
 | Migrations | Travail de fiabilité | planned | 0.96.0. |
 | Multi-locataire | Mode schéma | done | PostgreSQL seulement ; un rôle de login par locataire. Voir [multi-locataire](tenancy.md). |
 | Multi-locataire | Mode base de données | done | PostgreSQL, MySQL et SQLite ; bases et logins créés sur un serveur enregistré (voir [bases de données des locataires](tenant-databases.md)). |
-| Multi-locataire | Alias de schéma | done | Un modèle peut vivre dans un autre schéma ou une autre base ; changer la règle pour des locataires existants n'est pas pris en charge. |
-| Multi-locataire | Logins de base de données par locataire | partial | Des logins existent aujourd'hui ; plus de travail en 0.96.0. |
+| Multi-locataire | Alias de schéma | done | Un modèle peut vivre dans un autre schéma ou une autre base ; changer la règle pour des locataires existants n'est pas pris en charge (voir [alias de schéma](schema-aliases.md)). |
+| Multi-locataire | Logins de base de données par locataire | partial | Des logins existent aujourd'hui (voir [bases de données des locataires](tenant-databases.md)) ; plus de travail en 0.96.0. |
 | REST | ViewSets, sérialiseurs, pagination, filtres | done | Voir [ViewSets](viewsets.md) et [sérialiseurs](serializers.md). |
 | REST | Un format d'erreur pour toute l'API | partial | Prévu en 0.97.0. |
 | REST | GraphQL | planned | 1.5.0. |
@@ -64,7 +64,7 @@ Valeurs d'état :
 | Cache | Backends mémoire, Redis et base de données | done | Redis est derrière `cache-redis`. Voir [cache](caching.md). |
 | Stockage | Disque local, compatible S3, Azure Blob | done | Voir [fichiers](files.md). |
 | E-mail | Backends console, SMTP et mémoire | done | SMTP est derrière `email-smtp`. Voir [e-mail](email.md). |
-| Webhooks | Vérification de signature et envoi en file | done | Derrière `webhook` et `webhook-delivery`. |
+| Webhooks | Vérification de signature et envoi en file | done | Derrière `webhook` et `webhook-delivery` (voir [sécurité](security.md#webhooks-issus-de-webhook_delivery)). |
 | Limitation de débit | Par IP, utilisateur, clé d'API ou en-tête | done | Une limite partagée entre processus demande le cache Redis. Voir [middleware](middleware.md). |
 | i18n | Catalogues, pluriels, résolution de la langue | done | Voir [i18n](i18n.md). |
 | Templates | Vues rendues côté serveur | done | Templates Tera. Voir [vues HTML](html-views.md). |
@@ -89,7 +89,6 @@ Valeurs d'état pour la comparaison :
 - **done** : intégré aujourd'hui.
 - **partial** : intégré, avec une lacune citée dans la note.
 - **planned (version)** : prévu pour la version citée.
-- **planned after 1.0** : sur la liste pour après 1.0, sans date pour l'instant.
 - **not planned** : pas de plan pour l'instant ; la note dit quoi utiliser à la place.
 
 ## Parité avec Django

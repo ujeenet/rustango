@@ -101,6 +101,8 @@ Cette closure s'exécute à la place de `Job::run` et peut garder les valeurs qu
 vous y déplacez. Les deux files intégrées le prennent en charge. L'Étape 4 en
 montre une complète.
 
+`Job` et `JobQueue` utilisent `async fn` natif : écrivez `async fn run(&self)` comme ci-dessus, sans `#[async_trait]` ni dépendance `async-trait`. Seul un trait utilisé en `dyn`, comme un backend d'authentification, a encore besoin de `#[async_trait]`.
+
 ---
 
 ## Étape 2 — Démarrer une file
