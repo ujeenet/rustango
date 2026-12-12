@@ -299,6 +299,8 @@ Ebenfalls verfügbar: `assert_status` / `assert_status_in` / `assert_status_4xx`
 `assert_status_5xx`, `assert_header`, `assert_content_type`,
 `assert_redirect_chain`, `assert_cookie_not_set` und `assert_messages`.
 
+Zum Zählen von Abfragen nutze `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`): Jede Abfrage erhöht ihn, darum liegt er in `sql`. `testkit::assertions::query_counter` exportiert ihn erneut.
+
 ---
 
 ## Siehe auch

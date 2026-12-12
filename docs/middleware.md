@@ -185,6 +185,8 @@ you pass to the server builder. It puts the resolved tenant in the key; outside
 the tenancy layer it cannot see the tenant and does not cache. A CDN in front
 must also vary on the tenant header (`X-Org`), or it will mix tenants itself.
 
+**API version.** `VersionStrategy` says where the version comes from: `Header("X-API-Version")`, `Query("version")` (percent-decoded), `UrlPrefix` (`/v1/users` gives `v1`) or `Fixed("v1")`. Mount it with `.layer(strategy.as_layer())` and read it with the `ApiVersion` extractor. `strategy.or_default("v1")` gives a request that sends no version that one; without it `ApiVersion::as_str()` is `None` for such a request.
+
 The next sections walk the ones the request asked for in detail.
 
 ### Rate-limit keys and the 429 body

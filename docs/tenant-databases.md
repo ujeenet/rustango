@@ -260,7 +260,7 @@ Postgres, a foreign session. The URL's login needs the right to drop it. An
 in-memory SQLite database has nothing to drop.
 
 **Sibling databases.** With
-[`[tenancy.schema_aliases]`](models.md#per-tenant-names-tenancyschema_aliases),
+[`[tenancy.schema_aliases]`](schema-aliases.md#per-tenant-names-tenancyschema_aliases),
 a purge also drops the siblings the rule gives the tenant: MySQL
 `DROP DATABASE IF EXISTS`, Postgres schema mode `DROP SCHEMA … CASCADE`
 (database mode: they go with the database). Only the siblings the tenant
@@ -391,7 +391,7 @@ the names each tenant was given, and a run whose names differ from them is
 refused before it creates or grants anything; the error names the claimed and
 the new name. Restore the rule. There is no command to accept new names.
 Adding a map entry for a new logical name is fine: a name with no claim yet is
-new. A purge refuses the same difference.
+new. A purge refuses the same difference. The refusal is `SchemaAliasError::RuleChanged`.
 
 ## Names from stored data
 

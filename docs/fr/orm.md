@@ -698,7 +698,7 @@ Ou construisez un `Vec<Expr>` et passez-le directement — même forme, même r�
 
 ### Mises en garde
 
-- **`length` octets contre caractères** : PG renvoie des caractères sur `TEXT`/`VARCHAR`, MySQL renvoie des **octets** (utilisez le futur builder `CharLength` du framework ou encapsulez manuellement dans `CHAR_LENGTH` si vous avez besoin d'un comptage de caractères multi-dialecte).
+- **`length` octets contre caractères** : PG renvoie des caractères sur `TEXT`/`VARCHAR`, MySQL renvoie des **octets** (encapsulez vous-même la colonne dans `CHAR_LENGTH` si vous voulez le même nombre de caractères sur chaque backend).
 - **`round(x, n)` sur PG** : la forme à 2 arguments de PG requiert un `numeric`, pas un `double`. Passez soit une colonne entière, soit castez d'abord le flottant ; MySQL et SQLite acceptent l'un ou l'autre type.
 - **`greatest([single_arg])` / `least([single_arg])` sur SQLite** : non pris en charge — le `MAX(x)` de SQLite avec un seul argument est la forme *agrégat*, pas la forme scalaire. Le writer renvoie `OpNotSupportedInDialect`. PG et MySQL acceptent la forme à argument unique comme une opération sans effet renvoyant `x`. Encapsulez avec au moins un littéral pour rester portable.
 - **`substr` avec un début négatif** : PG traite le négatif comme « commencer à la position N » (le ramène en pratique à 0) ; MySQL et SQLite traitent le négatif comme « compter depuis la fin ». Évitez les débuts négatifs dans du code portable.
@@ -1191,7 +1191,7 @@ let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Follow
 **Mises en garde :**
 
 - **`FILTER` + `Window` pas encore pris en charge** : combiner `.filter(...)` avec une fonction de fenêtrage lève `SqlError::NestedAggregateWrapper { wrapper: "Filtered(Window)" }` — la syntaxe sous-jacente varie selon le type de fonction (PG autorise `agg_fn() FILTER (WHERE …) OVER (…)` pour les fonctions agrégat-fenêtre mais pas pour les fonctions de classement), et le writer n'a pas encore appris la répartition. Reporté à un suivi si la demande émerge.
-- **`PercentRank` / `CumeDist` / `NthValue`** ne sont pas dans la v1 — SQL définit davantage de fonctions de fenêtrage que celles couvertes ici. La v1 livre les quatorze ci-dessus ; les trois manquantes peuvent être ajoutées progressivement avec la même forme de builder.
+- **`PercentRank` / `CumeDist` / `NthValue`** ne sont pas intégrées — SQL définit davantage de fonctions de fenêtrage que celles couvertes ici. Les quatorze ci-dessus le sont ; les trois manquantes ne sont pas encore disponibles.
 
 ### Filtrage sur les agrégats (HAVING)
 
@@ -1818,11 +1818,20 @@ let author = post.author.get(&pool).await?;     // fetches if not loaded yet
 
 `get` prend le `&Pool` multi-backend, et `get_on(executor)` prend une connexion ou une transaction.
 
-`ForeignKey::new(key)` (ou `key.into()`) construit une référence non chargée, `ForeignKey::from_parent(row)` une référence chargée, avec la clé de la ligne (une ligne non enregistrée est une erreur).
+`ForeignKey<T, K, On>` est un struct à champs privés. Ses méthodes :
+
+| Méthode | Effet |
+|---|---|
+| `ForeignKey::new(key)` (ou `key.into()`) | une référence non chargée |
+| `ForeignKey::from_parent(row)` | une référence chargée, avec la clé de la ligne ; une ligne non enregistrée renvoie `UnsavedRow`, qui nomme la colonne manquante |
+| `key()` / `into_key()` | la clé, par référence / par valeur |
+| `is_loaded()` | si la ligne parente est détenue |
+| `value()` / `into_value()` | la ligne parente en `Option`, par référence / par valeur |
+| `get(&pool)` / `get_on(executor)` | charge le parent à la demande ; `get_on` prend une connexion ou une transaction |
 
 Deux clés étrangères sont égales quand leurs clés le sont, chargées ou non ; `Hash` n'utilise aussi que la clé.
 
-Une clé étrangère vers une colonne unique qui n'est pas la clé primaire nomme cette colonne dans son type. Utilisez le nom du champ Rust : `ForeignKey<Country, String, rustango::col!(Country::code)>`. Le type de clé doit être celui de la colonne (`i32` pour une clé `i32`) ; sinon c'est une erreur de compilation sur le modèle.
+Une clé étrangère vers une colonne unique qui n'est pas la clé primaire nomme cette colonne dans son type. Utilisez le nom du champ Rust : `ForeignKey<Country, String, rustango::col!(Country::code)>`. Le type de clé doit être celui de la colonne (`i32` pour une clé `i32`) ; sinon c'est une erreur de compilation sur le modèle. `col!` ne nomme qu'un champ `primary_key` ou `unique` de la cible, et `on = "…"` sur un champ `ForeignKey` est une erreur de compilation : nommez plutôt la colonne dans le type. `get` et `get_on` chargent par la colonne que nomme le type de la clé, donc deux clés étrangères vers un modèle sur des colonnes différentes se chargent toutes deux.
 
 Utilisez `select_related("author")` sur le queryset pour précharger un lot.
 
@@ -1930,6 +1939,8 @@ Les méthodes `_on` sont `fetch_on`, `first_on`, `count_on`, `exists_on`,
 `&mut PoolConn`, `&mut PoolTx`, `&Pool`, ou sur Postgres n'importe quel exécuteur
 sqlx (`&PgPool`, `&mut PgConnection`, `t.conn()`).
 
+L'exécuteur est toujours le dernier argument : `qs.explain_on(options, &mut conn)`. `fetch_with_prefetch_related_on(qs, "tags", &mut conn)` est la forme à exécuteur de `fetch_with_prefetch_related`.
+
 Une connexion retourne au pool avec tout état de session que vous y avez défini
 (`SET …`, `@vars` MySQL, `PRAGMA` SQLite) ; l'emprunteur suivant en hérite, ce
 qui, sur un pool de registre, peut être la requête d'un autre tenant. Après un
@@ -1944,7 +1955,7 @@ code qui prend `&Pool`.
 
 ### Tables temporaires
 
-Un modèle marqué `#[rustango(temporary, table = "tmp_…")]` est une table qui vit sur une seule connexion. Chargez-y des clés ou un import et joignez-la aux vraies tables en SQL, au lieu d'envoyer une longue liste `IN`. Ouvrez une `TempConn` sur une connexion à vous (`let mut t = TempConn::open(pool.acquire().await?).await?;`), appelez `t.create::<ImportRow>().await?`, remplissez-la avec `ImportRow::bulk_insert_on(&rows, &mut t)` ou directement depuis une requête avec `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (un seul `INSERT … SELECT` ; `source` est un `values_list(...).compile()?` dans le même ordre, et `execute(&pool)` fait de même entre vraies tables) et interrogez-la avec n'importe quelle méthode `_on` sur `&mut t` : `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists` ou un `Join` sur `ImportRow::SCHEMA`. `t.finish().await?` supprime les tables et rend la connexion propre. La `DatabaseConn` d'un tenant en mode base de données fonctionne de la même façon.
+Un modèle marqué `#[rustango(temporary, table = "tmp_…")]` est une table qui vit sur une seule connexion. Chargez-y des clés ou un import et joignez-la aux vraies tables en SQL, au lieu d'envoyer une longue liste `IN`. Ouvrez une `TempConn` sur une connexion à vous (`let mut t = TempConn::open(pool.acquire().await?).await?;`), appelez `t.create::<ImportRow>().await?`, remplissez-la avec `ImportRow::bulk_insert_on(&rows, &mut t)` ou directement depuis une requête avec `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (un seul `INSERT … SELECT` ; `source` est un `values_list(...).compile()?` dans le même ordre, et `execute(&pool)` fait de même entre vraies tables) et interrogez-la avec n'importe quelle méthode `_on` sur `&mut t` : `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists` ou un `Join` sur `ImportRow::SCHEMA`. `t.finish().await?` supprime les tables et rend la connexion propre.
 
 La table n'existe que sur cette connexion. Une requête qui la nomme ailleurs (`&pool`, une autre connexion, une transaction) est refusée avant l'envoi, avec `ExecError::TempTable(TempTableError::OnWrongConnection)`. Sur PostgreSQL, une `TempConn` est une seule transaction et ses tables sont `ON COMMIT DROP`, donc sûres derrière PgBouncer en mode transaction ; les écritures sur de vraies tables faites dessus sont validées à `finish()`. MySQL et SQLite gardent les tables pour la connexion, et `finish()` les supprime. Abandonnée sans `finish()`, elle annule ou supprime ses tables dans une tâche de fond, et ferme la connexion si cela échoue.
 

@@ -191,6 +191,8 @@ router que pasas al builder del servidor. Mete el tenant resuelto en la clave;
 fuera de la capa de tenancy no ve el tenant y no cachea. Una CDN delante también
 debe variar según la cabecera del tenant (`X-Org`), o mezclará tenants ella misma.
 
+**Versión de API.** `VersionStrategy` indica de dónde viene la versión: `Header("X-API-Version")`, `Query("version")` (decodificada), `UrlPrefix` (`/v1/users` da `v1`) o `Fixed("v1")`. Móntala con `.layer(strategy.as_layer())` y léela con el extractor `ApiVersion`. `strategy.or_default("v1")` da esa versión a una petición que no envía ninguna; sin él, `ApiVersion::as_str()` es `None` para esa petición.
+
 Las siguientes secciones recorren en detalle las que pidió la petición.
 
 ### Claves de límite de tasa y el cuerpo del 429

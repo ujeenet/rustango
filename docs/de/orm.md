@@ -698,7 +698,7 @@ Oder baue ein `Vec<Expr>` und übergib es direkt — gleiche Form, gleiches Erge
 
 ### Vorbehalte
 
-- **`length` Byte-vs-Zeichen**: PG gibt Zeichen bei `TEXT`/`VARCHAR` zurück, MySQL gibt **Bytes** zurück (verwende den zukünftigen `CharLength`-Builder des Frameworks oder umschließe manuell mit `CHAR_LENGTH`, wenn du dialektübergreifende Zeichenzählungen brauchst).
+- **`length` Byte-vs-Zeichen**: PG gibt Zeichen bei `TEXT`/`VARCHAR` zurück, MySQL gibt **Bytes** zurück (umschließe die Spalte selbst mit `CHAR_LENGTH`, wenn du auf jedem Backend dieselbe Zeichenzahl brauchst).
 - **`round(x, n)` auf PG**: PGs 2-arg-Form erfordert `numeric`, nicht `double`. Übergib entweder eine Integer-Spalte oder caste den Float zuerst; MySQL und SQLite akzeptieren beide Typen.
 - **`greatest([single_arg])` / `least([single_arg])` auf SQLite**: nicht unterstützt — SQLites `MAX(x)` mit einem Argument ist die *Aggregat*-, nicht die skalare Form. Der Writer gibt `OpNotSupportedInDialect` zurück. PG und MySQL akzeptieren die Ein-Argument-Form als No-op, die `x` zurückgibt. Umschließe mit mindestens einem Literal, um portabel zu bleiben.
 - **`substr` mit negativem Start**: PG behandelt negativ als "starte ab Zeichenposition N" (klemmt effektiv auf 0); MySQL und SQLite behandeln negativ als "zähle vom Ende". Vermeide negative Starts in portablem Code.
@@ -1191,7 +1191,7 @@ let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Follow
 **Vorbehalte:**
 
 - **`FILTER` + `Window` noch nicht unterstützt**: das Kombinieren von `.filter(...)` mit einer Fensterfunktion wirft `SqlError::NestedAggregateWrapper { wrapper: "Filtered(Window)" }` — die zugrunde liegende Syntax variiert je nach Funktionsart (PG erlaubt `agg_fn() FILTER (WHERE …) OVER (…)` für Aggregat-Fensterfunktionen, aber nicht für Ranking-Funktionen), und dem Writer wurde der Dispatch noch nicht beigebracht. Für eine Nachfolge vorgemerkt, falls Nachfrage aufkommt.
-- **`PercentRank` / `CumeDist` / `NthValue`** sind nicht in v1 — SQL kennt mehr Fensterfunktionen, als hier abgedeckt sind. v1 liefert die vierzehn oben genannten; die fehlenden drei können inkrementell mit derselben Builder-Form hinzugefügt werden.
+- **`PercentRank` / `CumeDist` / `NthValue`** sind nicht eingebaut — SQL kennt mehr Fensterfunktionen, als hier abgedeckt sind. Die vierzehn oben sind es; die fehlenden drei gibt es noch nicht.
 
 ### Auf Aggregaten filtern (HAVING)
 
@@ -1816,11 +1816,20 @@ let author = post.author.get(&pool).await?;     // fetches if not loaded yet
 
 `get` nimmt den Multi-Backend-`&Pool`, und `get_on(executor)` nimmt eine Verbindung oder Transaktion.
 
-`ForeignKey::new(key)` (oder `key.into()`) baut eine ungeladene Referenz, `ForeignKey::from_parent(row)` eine geladene mit dem Schlüssel der Zeile (eine ungespeicherte Zeile ist ein Fehler).
+`ForeignKey<T, K, On>` ist ein Struct mit privaten Feldern. Seine Methoden:
+
+| Methode | Wirkung |
+|---|---|
+| `ForeignKey::new(key)` (oder `key.into()`) | eine ungeladene Referenz |
+| `ForeignKey::from_parent(row)` | eine geladene, mit dem Schlüssel der Zeile; eine ungespeicherte Zeile gibt `UnsavedRow` zurück, das die fehlende Spalte nennt |
+| `key()` / `into_key()` | der Schlüssel, als Referenz / als Wert |
+| `is_loaded()` | ob die Elternzeile gehalten wird |
+| `value()` / `into_value()` | die Elternzeile als `Option`, als Referenz / als Wert |
+| `get(&pool)` / `get_on(executor)` | lädt die Elternzeile bei Bedarf; `get_on` nimmt eine Verbindung oder Transaktion |
 
 Zwei Foreign Keys sind gleich, wenn ihre Schlüssel gleich sind, geladen oder nicht; auch `Hash` nutzt nur den Schlüssel.
 
-Ein Foreign Key auf eine Unique-Spalte, die nicht der Primärschlüssel ist, nennt diese Spalte im Typ. Nimm den Rust-Feldnamen: `ForeignKey<Country, String, rustango::col!(Country::code)>`. Der Schlüsseltyp muss der Typ der Spalte sein (`i32` für einen `i32`-Schlüssel); alles andere ist ein Compile-Fehler am Model.
+Ein Foreign Key auf eine Unique-Spalte, die nicht der Primärschlüssel ist, nennt diese Spalte im Typ. Nimm den Rust-Feldnamen: `ForeignKey<Country, String, rustango::col!(Country::code)>`. Der Schlüsseltyp muss der Typ der Spalte sein (`i32` für einen `i32`-Schlüssel); alles andere ist ein Compile-Fehler am Model. `col!` nennt nur ein `primary_key`- oder `unique`-Feld des Ziels, und `on = "…"` an einem `ForeignKey`-Feld ist ein Compile-Fehler: Nenne die Spalte stattdessen im Typ. `get` und `get_on` laden über die Spalte, die der Schlüsseltyp nennt, sodass zwei Foreign Keys auf ein Model mit verschiedenen Spalten beide laden.
 
 Verwende `select_related("author")` auf dem Queryset, um einen Batch vorzuladen.
 
@@ -1928,6 +1937,8 @@ Die `_on`-Methoden sind `fetch_on`, `first_on`, `count_on`, `exists_on`,
 `SqlExecutor`: `&mut PoolConn`, `&mut PoolTx`, `&Pool` oder auf Postgres jeden
 sqlx-Executor (`&PgPool`, `&mut PgConnection`, `t.conn()`).
 
+Der Executor ist immer das letzte Argument: `qs.explain_on(options, &mut conn)`. `fetch_with_prefetch_related_on(qs, "tags", &mut conn)` ist die Executor-Form von `fetch_with_prefetch_related`.
+
 Eine Verbindung geht mit jedem Sitzungszustand, den du auf ihr gesetzt hast
 (`SET …`, MySQL-`@vars`, SQLite-`PRAGMA`), zurück in den Pool; der nächste
 Ausleiher erbt ihn, und auf einem Registry-Pool kann das der Request eines anderen
@@ -1941,7 +1952,7 @@ in den Timeout. Gib die Verbindung frei, bevor du Code aufrufst, der `&Pool` nim
 
 ### Temporäre Tabellen
 
-Ein Modell mit `#[rustango(temporary, table = "tmp_…")]` ist eine Tabelle, die auf einer Verbindung lebt. Lade Schlüssel oder einen Import hinein und verbinde sie in SQL mit echten Tabellen, statt eine lange `IN`-Liste zu senden. Öffne eine `TempConn` auf einer eigenen Verbindung (`let mut t = TempConn::open(pool.acquire().await?).await?;`), rufe `t.create::<ImportRow>().await?` auf, fülle sie mit `ImportRow::bulk_insert_on(&rows, &mut t)` oder direkt aus einer Abfrage mit `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (ein `INSERT … SELECT`; `source` ist ein `values_list(...).compile()?` in derselben Reihenfolge, und `execute(&pool)` tut dasselbe zwischen echten Tabellen) und frage sie mit jeder `_on`-Methode auf `&mut t` ab: `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists` oder ein `Join` auf `ImportRow::SCHEMA`. `t.finish().await?` löscht die Tabellen und gibt die Verbindung sauber zurück. Die `DatabaseConn` eines Mandanten im Datenbankmodus funktioniert genauso.
+Ein Modell mit `#[rustango(temporary, table = "tmp_…")]` ist eine Tabelle, die auf einer Verbindung lebt. Lade Schlüssel oder einen Import hinein und verbinde sie in SQL mit echten Tabellen, statt eine lange `IN`-Liste zu senden. Öffne eine `TempConn` auf einer eigenen Verbindung (`let mut t = TempConn::open(pool.acquire().await?).await?;`), rufe `t.create::<ImportRow>().await?` auf, fülle sie mit `ImportRow::bulk_insert_on(&rows, &mut t)` oder direkt aus einer Abfrage mit `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (ein `INSERT … SELECT`; `source` ist ein `values_list(...).compile()?` in derselben Reihenfolge, und `execute(&pool)` tut dasselbe zwischen echten Tabellen) und frage sie mit jeder `_on`-Methode auf `&mut t` ab: `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists` oder ein `Join` auf `ImportRow::SCHEMA`. `t.finish().await?` löscht die Tabellen und gibt die Verbindung sauber zurück.
 
 Die Tabelle existiert nur auf dieser Verbindung. Eine Abfrage, die sie anderswo nennt (`&pool`, eine andere Verbindung, eine Transaktion), wird vor dem Senden abgelehnt, mit `ExecError::TempTable(TempTableError::OnWrongConnection)`. Auf PostgreSQL ist eine `TempConn` eine Transaktion und ihre Tabellen sind `ON COMMIT DROP`, also sicher hinter PgBouncer im Transaktionsmodus; Schreibvorgänge auf echte Tabellen über sie werden bei `finish()` committet. MySQL und SQLite behalten die Tabellen für die Verbindung, und `finish()` löscht sie. Ohne `finish()` verworfen, rollt sie zurück oder löscht ihre Tabellen in einer Hintergrundaufgabe und schließt die Verbindung, wenn das fehlschlägt.
 

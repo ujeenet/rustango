@@ -701,7 +701,7 @@ Or build a `Vec<Expr>` and pass it directly — same shape, same result.
 
 ### Caveats
 
-- **`length` byte-vs-char**: PG returns chars on `TEXT`/`VARCHAR`, MySQL returns **bytes** (use the framework's future `CharLength` builder or wrap in `CHAR_LENGTH` manually if you need cross-dialect char counts).
+- **`length` byte-vs-char**: PG returns chars on `TEXT`/`VARCHAR`, MySQL returns **bytes** (wrap the column in `CHAR_LENGTH` yourself if you need the same char count on every backend).
 - **`round(x, n)` on PG**: PG's 2-arg form requires `numeric`, not `double`. Either pass an integer column or cast the float first; MySQL and SQLite accept either type.
 - **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported — SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
 - **`substr` with negative start**: PG treats negative as "start from char position N" (effectively clamps to 0); MySQL and SQLite treat negative as "count from end". Avoid negative starts in portable code.
@@ -1197,7 +1197,7 @@ let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Follow
 **Caveats:**
 
 - **`FILTER` + `Window` not yet supported**: combining `.filter(...)` with a window function raises `SqlError::NestedAggregateWrapper { wrapper: "Filtered(Window)" }` — the underlying syntax varies by function kind (PG allows `agg_fn() FILTER (WHERE …) OVER (…)` for aggregate-window funcs but not for ranking ones), and the writer hasn't been taught the dispatch. Filed for a follow-up if demand surfaces.
-- **`PercentRank` / `CumeDist` / `NthValue`** aren't in v1. It ships the fourteen above; the missing three can be added incrementally with the same builder shape.
+- **`PercentRank` / `CumeDist` / `NthValue`** aren't built in. The fourteen above are; the missing three are not available yet.
 
 ### Filtering on aggregates (HAVING)
 
@@ -1827,11 +1827,20 @@ match comment.post.value() {
 let post = comment.post.get(&pool).await?;     // fetches if not loaded yet
 ```
 
-`get` takes the multi-backend `&Pool`, and `get_on(executor)` takes a connection or transaction. `ForeignKey::new(key)` (or `key.into()`) builds an unloaded reference; `ForeignKey::from_parent(row)` a loaded one, keyed by the row (an unsaved row is an error).
+`ForeignKey<T, K, On>` is a struct with private fields. Its methods:
+
+| Method | What it does |
+|---|---|
+| `ForeignKey::new(key)` (or `key.into()`) | an unloaded reference |
+| `ForeignKey::from_parent(row)` | a loaded one, keyed by the row; an unsaved row returns `UnsavedRow`, which names the column it missed |
+| `key()` / `into_key()` | the key, by reference / by value |
+| `is_loaded()` | whether the parent row is held |
+| `value()` / `into_value()` | the parent row as an `Option`, by reference / by value |
+| `get(&pool)` / `get_on(executor)` | load the parent on demand; `get_on` takes a connection or transaction |
 
 Two foreign keys are equal when their keys are equal, loaded or not; `Hash` uses the key too.
 
-A foreign key to a unique column that is not the primary key names that column in its type. Use the Rust field name: `ForeignKey<Country, String, rustango::col!(Country::code)>`. The key type must be the column's type (`i32` for an `i32` key); anything else is a compile error at the model.
+A foreign key to a unique column that is not the primary key names that column in its type. Use the Rust field name: `ForeignKey<Country, String, rustango::col!(Country::code)>`. The key type must be the column's type (`i32` for an `i32` key); anything else is a compile error at the model. `col!` names only a `primary_key` or `unique` field of the target, and `on = "…"` on a `ForeignKey` field is a compile error: name the column in the type instead. `get` and `get_on` load by the column the key's type names, so two foreign keys to one model on different columns both load.
 
 Use `select_related("author")` on the queryset to pre-load a batch.
 
@@ -1938,6 +1947,8 @@ The `_on` methods are `fetch_on`, `first_on`, `count_on`, `exists_on`,
 `&mut PoolTx`, `&Pool`, or on Postgres any sqlx executor (`&PgPool`,
 `&mut PgConnection`, `t.conn().await?`).
 
+The executor is always the last argument: `qs.explain_on(options, &mut conn)`. `fetch_with_prefetch_related_on(qs, "tags", &mut conn)` is the executor form of `fetch_with_prefetch_related`.
+
 A connection goes back to the pool with any session state you set on it
 (`SET …`, MySQL `@vars`, SQLite `PRAGMA`); the next borrower inherits it, which
 on a registry pool can be another tenant's request. After such a change call
@@ -1950,7 +1961,7 @@ out. Drop the conn before calling code that takes `&Pool`.
 
 ### Temporary tables
 
-A model marked `#[rustango(temporary, table = "tmp_…")]` is a table that lives on one connection. Load keys or an import into it and join it with real tables in SQL, instead of sending a long `IN` list. Open a `TempConn` on a connection you own (`let mut t = TempConn::open(pool.acquire().await?).await?;`), call `t.create::<ImportRow>().await?`, fill it with `ImportRow::bulk_insert_on(&rows, &mut t)` or straight from a query with `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (one `INSERT … SELECT`; `source` is a `values_list(...).compile()?` in the same order, and `execute(&pool)` does the same between real tables), and query it with any `_on` method on `&mut t`: `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists`, or a `Join` on `ImportRow::SCHEMA`. `t.finish().await?` drops the tables and gives the connection back clean. A database-mode tenant's `DatabaseConn` works the same way.
+A model marked `#[rustango(temporary, table = "tmp_…")]` is a table that lives on one connection. Load keys or an import into it and join it with real tables in SQL, instead of sending a long `IN` list. Open a `TempConn` on a connection you own (`let mut t = TempConn::open(pool.acquire().await?).await?;`), call `t.create::<ImportRow>().await?`, fill it with `ImportRow::bulk_insert_on(&rows, &mut t)` or straight from a query with `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (one `INSERT … SELECT`; `source` is a `values_list(...).compile()?` in the same order, and `execute(&pool)` does the same between real tables), and query it with any `_on` method on `&mut t`: `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists`, or a `Join` on `ImportRow::SCHEMA`. `t.finish().await?` drops the tables and gives the connection back clean.
 
 The table exists only on that connection. A query that names it anywhere else (`&pool`, another connection, a transaction) is refused before it is sent, with `ExecError::TempTable(TempTableError::OnWrongConnection)`. On PostgreSQL a `TempConn` is one transaction and its tables are `ON COMMIT DROP`, so it is safe behind PgBouncer in transaction mode; writes to real tables made on it commit at `finish()`. MySQL and SQLite keep the tables for the connection, and `finish()` drops them. Dropped without `finish()`, it rolls back or drops its tables on a background task, and closes the connection if that fails.
 

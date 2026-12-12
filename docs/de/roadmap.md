@@ -46,8 +46,8 @@ Statuswerte:
 | Migrationen | Arbeit an der Zuverlässigkeit | planned | 0.96.0. |
 | Mandantenfähigkeit | Schema-Modus | done | Nur PostgreSQL; eine Login-Rolle pro Mandant. Siehe [Mandantenfähigkeit](tenancy.md). |
 | Mandantenfähigkeit | Datenbank-Modus | done | PostgreSQL, MySQL und SQLite; Datenbanken und Logins auf einem gespeicherten Server (siehe [Mandanten-Datenbanken](tenant-databases.md)). |
-| Mandantenfähigkeit | Schema-Aliase | done | Ein Modell kann in einem anderen Schema oder einer anderen Datenbank liegen; die Regel für bestehende Mandanten zu ändern wird nicht unterstützt. |
-| Mandantenfähigkeit | Datenbank-Logins für Mandanten | partial | Logins gibt es heute; mehr Arbeit in 0.96.0. |
+| Mandantenfähigkeit | Schema-Aliase | done | Ein Modell kann in einem anderen Schema oder einer anderen Datenbank liegen; die Regel für bestehende Mandanten zu ändern wird nicht unterstützt (siehe [Schema-Aliase](schema-aliases.md)). |
+| Mandantenfähigkeit | Datenbank-Logins für Mandanten | partial | Logins gibt es heute (siehe [Mandanten-Datenbanken](tenant-databases.md)); mehr Arbeit in 0.96.0. |
 | REST | ViewSets, Serializer, Paginierung, Filter | done | Siehe [ViewSets](viewsets.md) und [Serializer](serializers.md). |
 | REST | Ein Fehlerformat für die ganze API | partial | Geplant in 0.97.0. |
 | REST | GraphQL | planned | 1.5.0. |
@@ -64,7 +64,7 @@ Statuswerte:
 | Caching | Backends für Speicher, Redis und Datenbank | done | Redis liegt hinter `cache-redis`. Siehe [Caching](caching.md). |
 | Storage | Lokale Platte, S3-kompatibel, Azure Blob | done | Siehe [Dateien](files.md). |
 | E-Mail | Backends für Konsole, SMTP und Speicher | done | SMTP liegt hinter `email-smtp`. Siehe [E-Mail](email.md). |
-| Webhooks | Signaturprüfung und Zustellung per Queue | done | Hinter `webhook` und `webhook-delivery`. |
+| Webhooks | Signaturprüfung und Zustellung per Queue | done | Hinter `webhook` und `webhook-delivery` (siehe [Sicherheit](security.md#webhooks-aus-webhook_delivery)). |
 | Rate Limiting | Pro IP, Benutzer, API-Schlüssel oder Header | done | Ein prozessübergreifendes Limit braucht den Redis-Cache. Siehe [Middleware](middleware.md). |
 | i18n | Kataloge, Plurale, Locale-Auflösung | done | Siehe [i18n](i18n.md). |
 | Templates | Serverseitig gerenderte Views | done | Tera-Templates. Siehe [HTML-Views](html-views.md). |
@@ -89,7 +89,6 @@ Statuswerte für den Vergleich:
 - **done**: heute eingebaut.
 - **partial**: eingebaut, mit einer Lücke, die in der Notiz steht.
 - **planned (version)**: für das genannte Release geplant.
-- **planned after 1.0**: auf der Liste für nach 1.0, noch ohne Datum.
 - **not planned**: vorerst nicht geplant; die Notiz sagt, was du stattdessen nutzt.
 
 ## Django-Parität

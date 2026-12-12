@@ -98,6 +98,8 @@ const UNBACKED: &[(&str, usize)] = &[
     ("release-notes.md", 0),
     // A roadmap and a status table: prose and links, no Rust examples.
     ("roadmap.md", 0),
+    // The schema-alias guide: one Rust model example, the rest is TOML, prose and links.
+    ("schema-aliases.md", 1),
 ];
 
 fn repo_root() -> PathBuf {

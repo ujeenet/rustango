@@ -94,6 +94,8 @@ registered with `queue.register_with(move |job: WelcomeEmail| async move { … }
 That closure runs in place of `Job::run`, and it can hold values you move into
 it. Both built-in queues support it. Step 4 shows a full one.
 
+`Job` and `JobQueue` use native `async fn`: write `async fn run(&self)` as above, with no `#[async_trait]` and no `async-trait` dependency. Only a trait you use as `dyn`, such as an auth backend, still needs `#[async_trait]`.
+
 ---
 
 ## Step 2 — Start a queue

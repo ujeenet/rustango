@@ -305,6 +305,8 @@ assert_cookie_set(&res, "rustango_session", None);
 `assert_status_5xx`, `assert_header`, `assert_content_type`,
 `assert_redirect_chain`, `assert_cookie_not_set`, et `assert_messages`.
 
+Pour compter les requêtes, utilisez `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`) : chaque requête l'incrémente, il vit donc dans `sql`. `testkit::assertions::query_counter` le réexporte.
+
 ---
 
 ## Voir aussi

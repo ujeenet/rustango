@@ -193,6 +193,8 @@ couche tenancy il ne voit pas le tenant et ne met rien en cache. Un CDN devant
 doit aussi varier selon l'en-tête du tenant (`X-Org`), sinon il mélangera
 lui-même les tenants.
 
+**Version d'API.** `VersionStrategy` dit d'où vient la version : `Header("X-API-Version")`, `Query("version")` (décodée du pourcentage), `UrlPrefix` (`/v1/users` donne `v1`) ou `Fixed("v1")`. Montez-la avec `.layer(strategy.as_layer())` et lisez-la avec l'extracteur `ApiVersion`. `strategy.or_default("v1")` donne cette version à une requête qui n'en envoie pas ; sans lui, `ApiVersion::as_str()` vaut `None` pour une telle requête.
+
 Les sections suivantes détaillent celles que la requête a demandées.
 
 ### Clés de limitation et corps du 429

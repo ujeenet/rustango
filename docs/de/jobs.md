@@ -102,6 +102,8 @@ Diese Closure läuft anstelle von `Job::run` und kann Werte halten, die du in si
 verschiebst. Beide eingebauten Queues können das. Schritt 4 zeigt ein
 vollständiges Beispiel.
 
+`Job` und `JobQueue` nutzen natives `async fn`: Schreibe `async fn run(&self)` wie oben, ohne `#[async_trait]` und ohne `async-trait`-Abhängigkeit. Nur ein Trait, den du als `dyn` nutzt, etwa ein Auth-Backend, braucht weiter `#[async_trait]`.
+
 ---
 
 ## Schritt 2 — Eine Queue starten

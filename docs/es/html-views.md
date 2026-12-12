@@ -391,6 +391,8 @@ Un filtro que necesita estado en tiempo de ejecución (el traductor, un manifies
 assets) va primero en el valor de `html_tera()`; después llama a
 `rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")`.
 
+`rustango::templates::default_filters::FILTERS` lista cada filtro incorporado por nombre de plantilla; `register_filters` los instala todos.
+
 Tera 2 eliminó algunos filtros integrados de Tera 1 (`date`, `slice`, `urlencode`,
 `slugify`, `json_encode`, …), renombró otros (`linebreaksbr` es `newlines_to_br`) y
 usa argumentos con nombre (`default(value="")`, `truncate(length=20)`).
