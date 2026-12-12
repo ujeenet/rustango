@@ -330,7 +330,7 @@ storage-azure = ["storage", "_signing", "_reqwest", "dep:http-body"]
 # Optional axum mount at `/openapi.json` + `/docs` (Swagger UI from a
 # CDN). Forwards through to the proc-macro so `#[derive(Serializer)]`
 # also emits an `OpenApiSchema` impl.
-openapi = ["rustango-macros/openapi"]
+openapi = ["rustango-macros/openapi", "_axum"]
 
 # File storage backends (`rustango::storage`) — Storage trait + LocalStorage
 # (filesystem) + InMemoryStorage (tests). S3/GCS/Azure plug in via the trait.

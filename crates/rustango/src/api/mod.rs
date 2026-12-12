@@ -8,7 +8,7 @@ pub mod serializer;
 
 /// OpenAPI 3.1 spec builder + Swagger UI / Redoc viewer routes.
 /// Hand-build a spec with [`openapi::OpenApiSpec`] and mount it under
-/// [`openapi::router::openapi_router`] (requires the `admin` feature).
+/// [`openapi::router::openapi_router`].
 #[cfg(feature = "openapi")]
 pub mod openapi;
 

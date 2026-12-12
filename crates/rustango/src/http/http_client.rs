@@ -162,11 +162,8 @@ pub struct HttpClient {
 #[derive(Clone)]
 enum Transport {
     Plain(::reqwest::Client),
-    /// Every URL passes the egress check, bounded by `lookup`, before it is sent.
-    Checked {
-        egress: Egress,
-        lookup: Duration,
-    },
+    /// Every URL passes the egress check before it is sent.
+    Checked(Egress),
 }
 
 impl Transport {
@@ -177,13 +174,11 @@ impl Transport {
     ) -> Result<::reqwest::RequestBuilder, HttpError> {
         match self {
             Self::Plain(client) => Ok(client.request(method, url.clone())),
-            Self::Checked { egress, lookup } => {
-                Ok(tokio::time::timeout(*lookup, egress.check(url.as_str()))
-                    .await
-                    .map_err(|_| HttpError::Target(TargetError::Dns("lookup timed out".into())))?
-                    .map_err(HttpError::Target)?
-                    .request(method))
-            }
+            Self::Checked(egress) => Ok(egress
+                .check(url.as_str())
+                .await
+                .map_err(HttpError::Target)?
+                .request(method)),
         }
     }
 }
@@ -360,10 +355,9 @@ impl HttpClientBuilder {
             .connect_timeout(connect)
             .user_agent(ua);
         let transport = match self.egress {
-            Some(egress) => Transport::Checked {
-                egress: egress.rebuild(builder).map_err(HttpError::Target)?,
-                lookup: connect,
-            },
+            Some(egress) => {
+                Transport::Checked(egress.rebuild(builder, connect).map_err(HttpError::Target)?)
+            }
             None => Transport::Plain(
                 builder
                     .redirect(::reqwest::redirect::Policy::none())
