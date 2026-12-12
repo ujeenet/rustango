@@ -49,7 +49,7 @@ fn exported_helpers(root: &Path) -> BTreeSet<String> {
     let src = root.join("crates/rustango/src/testkit/assertions.rs");
     let text = std::fs::read_to_string(src).expect("read testkit/assertions.rs");
 
-    let names: BTreeSet<String> = text
+    let mut names: BTreeSet<String> = text
         .lines()
         .filter_map(|l| l.trim().strip_prefix("pub fn "))
         .map(|rest| {
@@ -59,6 +59,14 @@ fn exported_helpers(root: &Path) -> BTreeSet<String> {
         })
         .filter(|n| n.starts_with("assert_"))
         .collect();
+    // Re-exports count too: `pub use query_counter::{assert_num_queries, ..};`.
+    for line in text.lines().filter(|l| l.trim().starts_with("pub use ")) {
+        names.extend(
+            line.split(|c: char| !is_ident(c))
+                .filter(|w| w.starts_with("assert_"))
+                .map(str::to_string),
+        );
+    }
 
     assert!(
         !names.is_empty(),
