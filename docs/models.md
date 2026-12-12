@@ -73,7 +73,7 @@ From that one declaration the derive generates:
 - row methods — **`save`**, **`find`**, **`delete`**, and more (see
   [the generated API](#the-generated-api)).
 
-The table name defaults to the model name if you omit `table`; column names
+The table name defaults to the snake-cased struct name (`BlogPost` becomes `blog_post`) if you omit `table`; column names
 default to the snake-cased field name unless you set `column`.
 
 ---
@@ -155,6 +155,38 @@ PostgreSQL deployments:
 | `HStore` | `hstore` | flat string→string map (needs the extension) |
 | `Vector` + `#[rustango(vector(dims = N))]` | `vector(N)` | pgvector embeddings |
 | `Point` + `#[rustango(geometry(srid = N))]` | `geometry(Point, N)` | PostGIS |
+
+### Custom column types (casts)
+
+A field typed `Cast<C>` holds the value you use in Rust and stores it as plain `TEXT` through the conversion `C`, so it works on every backend. It needs the `casts` feature (in `batteries`). The built-in `EncryptedString` seals the value under `RUSTANGO_SECRET_KEY` (see [tenant databases](tenant-databases.md#the-secret-key-backup-and-rotation) for rotation), and the field counts as a credential: the admin masks it.
+
+```rust
+use rustango::orm::casts::{Cast, CastError, CastValue, EncryptedString};
+
+#[derive(Model)]
+#[rustango(table = "patient")]
+pub struct Patient {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(secret, max_length = 255)]
+    pub ssn: Cast<EncryptedString>,   // ciphertext in the column
+}
+
+let p = Patient { id: Auto::default(), ssn: Cast::new("123-45-6789".to_owned()) };
+let plain: &String = &p.ssn;          // `Cast` derefs to the value; `into_inner()` unwraps it
+```
+
+For your own conversion, implement `CastValue` on a marker type: `to_db` cannot fail, `from_db` can return a `CastError` (a read then fails with `ColumnDecode`). Write the field as `Cast<MyCast>` or `Option<Cast<MyCast>>`; a type alias is refused.
+
+```rust
+pub enum Shout {}
+
+impl CastValue for Shout {
+    type Value = String;
+    fn to_db(v: &String) -> String { v.to_uppercase() }
+    fn from_db(s: &str) -> Result<String, CastError> { Ok(s.to_owned()) }
+}
+```
 
 ---
 
@@ -414,7 +446,7 @@ Declared on the **model**:
 
 | Attribute | Example | Effect |
 |---|---|---|
-| `table = "…"` | `table = "posts"` | table name (defaults to the struct name) |
+| `table = "…"` | `table = "posts"` | table name (defaults to the snake-cased struct name) |
 | `display = "…"` | `display = "title"` | the field shown when a row is referenced (FK labels, admin) |
 | `app = "…"` | `app = "blog"` | groups the model under an app |
 | `default_order = "…"` | `default_order = "-created_at"` | default sort for queries |
@@ -461,9 +493,9 @@ This trips people up, so it's worth stating plainly:
 
 For the default `Auto<i64>` PK, `save` does the right thing automatically.
 For an **application-assigned PK** (a `String`/`Uuid` you set yourself), there's
-no `Unset` state — so `save` would UPDATE a (possibly non-existent) row.
-Use **`insert`** to insert a brand-new row with a custom PK (verified in the
-backing test).
+no `Unset` state — so `save` always runs an UPDATE, and a PK with no row fails
+with `RowNotFound`. Use **`insert`** to insert a brand-new row with a custom PK
+(verified in the backing test).
 
 ---
 

@@ -1149,8 +1149,8 @@ let api = urls::api()
 - **Builder + `router` / `tenant_router`** is **tri-dialect** — PostgreSQL,
   SQLite and MySQL — and is the recommended path.
 - **The derive macro's `router(prefix, pool)`** takes `impl Into<rustango::sql::Pool>` — a `PgPool`, `MySqlPool`, `SqlitePool` or the `Pool` enum. It is not Postgres-only.
-- **Serializer input + output** now works on **all three backends** (the
-  per-row render is tri-dialect; the old PG-only gate is gone).
+- **Serializer input + output** works on **all three backends** (the
+  per-row render is tri-dialect).
 - Filtering, search, ordering, the three pagination modes, permissions,
   throttling and bulk-create all work across the supported backends on the
   builder path.

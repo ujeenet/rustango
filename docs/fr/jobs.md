@@ -785,12 +785,12 @@ balaie son propre pool, toutes les 5 minutes par défaut). Les tenants
 provisionnés après le démarrage n'ont aucun worker jusqu'au redémarrage du
 processus. C'est une lacune connue.
 
-**Contexte ambiant : source d'audit et fuseau horaire seulement.**
+**Contexte ambiant : source d'audit, fuseau horaire et noms d'alias de schéma seulement.**
 `InMemoryJobQueue` les capture au `dispatch` et le scheduler à `every()`, et
 les réinstalle autour de l'exécution. `PgJobQueue` les stocke dans
 `rustango_jobs.context` ; `ensure_table` ajoute la colonne à une table
 plus ancienne. Sans la colonne, les tâches tournent en `AuditSource::System`.
-Aucune file ne porte de session ni de tenant.
+Les noms d'alias sont les noms de base propres au tenant sous [`[tenancy.schema_aliases]`](schema-aliases.md), donc les requêtes d'une tâche les utilisent. Aucune file ne porte de session ni de tenant.
 
 Une source posée par l'admin du tenant nomme un utilisateur de ce tenant : elle
 n'est enregistrée que sur les écritures faites par le pool que

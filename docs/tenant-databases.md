@@ -60,7 +60,7 @@ A create is refused before anything is made.
 | Database, new on a saved server | a new database named as the slug | the server's admin login, once | yes | create databases, create logins, grant |
 | Database, existing URL | the database in the URL | the login in the URL | the URL's | none: nothing is created; the login must create tables |
 | Database on the registry's server | an existing database there | the registry's (`DATABASE_URL`), shared | no, not isolated | none: nothing is created |
-| Schema (PostgreSQL only) | a schema in the registry database | the registry's (`DATABASE_URL`), shared | no | `CREATE` on the registry database |
+| Schema (PostgreSQL only) | a schema in the registry database | the registry's (`DATABASE_URL`), to create it | yes, a role of its own by default (see [tenancy](tenancy.md)) | `CREATE` on the registry database, and `CREATEROLE` |
 
 To give a login the rights, run as an admin. MySQL / MariaDB, as `root`:
 

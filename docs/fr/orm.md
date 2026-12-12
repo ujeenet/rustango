@@ -774,7 +774,7 @@ Order::objects()
 | `extract_year(x)` | `CAST(EXTRACT(YEAR FROM x) AS INTEGER)` | `YEAR(x)` | `CAST(strftime('%Y', x) AS INTEGER)` |
 | `extract_week(x)` | `EXTRACT(WEEK FROM x)` — ISO 8601, plage 1–53 | `WEEK(x, 3)` — ISO 8601 | ISO 8601, à partir du jeudi de la semaine |
 | `extract_weekday(x)` | `CAST(EXTRACT(DOW FROM x) AS INTEGER)` | `(DAYOFWEEK(x) - 1)` | `CAST(strftime('%w', x) AS INTEGER)` |
-| `extract_quarter(x)` | `EXTRACT(QUARTER FROM x)` | `QUARTER(x)` | **non pris en charge** — erreur |
+| `extract_quarter(x)` | `EXTRACT(QUARTER FROM x)` | `QUARTER(x)` | `((CAST(strftime('%m', x) AS INTEGER) + 2) / 3)` |
 | `trunc_date(x)` | `DATE(x)` | `DATE(x)` | `DATE(x)` |
 | `trunc_year(x)` | `DATE_TRUNC('year', x)` → timestamp | `DATE_FORMAT(x, '%Y-01-01')` → **chaîne** | `strftime('%Y-01-01', x)` → **chaîne** |
 | `trunc_month(x)` | `DATE_TRUNC('month', x)` → timestamp | `DATE_FORMAT(x, '%Y-%m-01')` → **chaîne** | `strftime('%Y-%m-01', x)` → **chaîne** |
@@ -785,7 +785,7 @@ Order::objects()
 - **Le type de retour de `trunc_year/month` diverge** : timestamp sur PG, texte sur MySQL/SQLite. Castez côté application à la lecture si vous avez besoin d'un `chrono::NaiveDate` typé — ou stockez l'intervalle sous forme d'entier simple (`extract_year` + `extract_month`) et reconstruisez-le dans le code.
 - **`extract_weekday` est normalisé à 0 = dimanche** sur les trois dialectes. Le `DAYOFWEEK()` natif de MySQL renvoie 1 = dimanche, donc le writer soustrait 1.
 - **`extract_week` et `__week` donnent la semaine ISO 8601** (début lundi, 1–53) sur les trois dialectes : le 2023-01-01 est en semaine 52.
-- **`extract_quarter` sur SQLite génère une erreur** avec `OpNotSupportedInDialect` — SQLite n'a pas de jeton de trimestre natif. Soit vous protégez la fonctionnalité derrière `cfg(not(sqlite))`, soit vous calculez via `((extract_month - 1) / 3) + 1` dans le code applicatif.
+- **`extract_quarter` sur SQLite** : SQLite n'a pas de jeton de trimestre natif, donc le writer le calcule à partir du mois : `((month + 2) / 3)`. Cela fonctionne sur les trois dialectes.
 - **Gestion des fuseaux horaires** : le `EXTRACT` de PG opère dans le fuseau horaire de la colonne ; le `YEAR()` de MySQL opère dans le fuseau horaire de la session (`SET time_zone = ...`) ; SQLite n'a pas de vraie prise en charge des fuseaux — traitez tout comme de l'UTC. Utilisez `TIMESTAMPTZ` sur PG, `DATETIME` sur MySQL avec le fuseau de session défini, des chaînes ISO-8601 sur SQLite.
 
 ### Expressions CASE WHEN
@@ -1520,7 +1520,7 @@ rustango::sql::delete_pool(&stale, &pool).await?;
 
 ## Insertion ou mise à jour (upsert)
 
-Insère une ligne, ou la met à jour si une ligne avec la même clé existe déjà — un upsert. Cela émet le `ON CONFLICT … DO UPDATE` natif de la base de données.
+Insère une ligne, ou la met à jour si une ligne avec la même clé existe déjà — un upsert. Cela émet l'upsert natif de la base de données : `ON CONFLICT … DO UPDATE` sur PostgreSQL et SQLite, `ON DUPLICATE KEY UPDATE` sur MySQL.
 
 Le `.upsert_on(executor)` d'instance unique entre en conflit sur le premier `unique_together` du modèle, sinon sur la **clé primaire** : avec une PK `Auto::Unset`, le serveur assigne une nouvelle clé (équivalent à `insert`) ; avec une PK `Auto::Set`, la ligne est insérée si absente ou toutes les colonnes non-PK sont écrasées si présente.
 
@@ -2028,7 +2028,7 @@ Une liste de contrôle rapide pour garder les requêtes rapides à mesure que le
 - **`bulk_insert_on` ou `bulk_upsert` pour les lots** — un seul aller-retour au lieu de N.
 - **`upsert_on` pour les imports idempotents** — `ON CONFLICT` est plus rapide que SELECT-puis-INSERT.
 - **`transaction_pool` / `atomic` pour les écritures liées** — réduit le surcoût de commit et maintient la cohérence.
-- **Mettez en cache les lectures chaudes** avec `cache::get_or_set` — invalidez sur le gestionnaire de signal `connect_post_save<T>(...)`.
+- **Mettez en cache les lectures chaudes** avec `cache::get_or_set` — invalidez vous-même après l'écriture (aucune écriture de l'ORM ne déclenche les gestionnaires `connect_post_save` ; voir [Signaux](#signaux)).
 
 ---
 
