@@ -222,6 +222,30 @@ async fn a_lifecycle_token_ends_with_the_session(pool: &Pool) {
     }
 }
 
+/// The cache store on a `DatabaseCache`: two stores, one spent id, and a
+/// tenant's ids apart from the global ones.
+async fn the_cache_store_is_single_use_on_a_database_cache(pool: &Pool) {
+    use rustango::auth::jti_store::CacheJtiStore;
+    use rustango::cache::{BoxedCache, Cache as _, CacheScope, DatabaseCache};
+    let db = DatabaseCache::new(pool.clone(), "permjwt_jti_cache");
+    db.ensure_table().await.expect("cache table");
+    db.clear().await.expect("empty");
+    let root: BoxedCache = std::sync::Arc::new(db);
+    let (a, b) = (CacheJtiStore::new(root.clone()), CacheJtiStore::new(root.clone()));
+    assert!(a.mark_used("c1", now() + 60).await.unwrap());
+    assert!(!b.mark_used("c1", now() + 60).await.unwrap(), "a replay");
+    assert!(b.is_used("c1").await.unwrap());
+    assert!(b.any_used(&["x", "c1"]).await.unwrap());
+    let (x, y) = tokio::join!(a.mark_used("race", now() + 60), b.mark_used("race", now() + 60));
+    assert!(x.unwrap() ^ y.unwrap(), "exactly one wins");
+    let acme = CacheScope::for_tenant(root.clone(), &rustango::core::tenant::TenantSlug::new(1, "acme"));
+    assert!(!CacheJtiStore::in_scope(&acme).is_used("c1").await.unwrap());
+    assert!(CacheJtiStore::in_scope(&acme).mark_used("c1", now() + 60).await.unwrap());
+    acme.purge().await.unwrap();
+    assert!(!CacheJtiStore::in_scope(&acme).is_used("c1").await.unwrap());
+    assert!(a.is_used("c1").await.unwrap(), "the purge keeps global ids");
+}
+
 tri_dialect_test! {
     model: UsedJti,
     scenarios: [
@@ -234,5 +258,6 @@ tri_dialect_test! {
         the_spent_cache_keeps_only_spent_ids,
         the_spent_cache_is_bounded,
         a_lifecycle_token_ends_with_the_session,
+        the_cache_store_is_single_use_on_a_database_cache,
     ],
 }

@@ -97,7 +97,7 @@ impl SpentCache {
 
 /// A row stays this long past `exp`, so a replica whose clock runs fast
 /// never prunes one a slower replica still checks.
-const PRUNE_MARGIN_SECS: i64 = 300;
+use crate::auth::jti_store::SKEW_MARGIN_SECS as PRUNE_MARGIN_SECS;
 
 /// Seconds between prunes: one range `DELETE` per write would take gap
 /// locks that deadlock concurrent writers on MySQL.

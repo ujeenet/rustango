@@ -13,7 +13,7 @@ und Zurücklesen, HS256 unter der Haube.
 > `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — hinter dem Feature `jwt` (in `batteries`,
 > nicht im Standardsatz). Für eine schlüsselfertige Access+Refresh-**API** mit Widerruf siehe
 > [JWT-Auth-API](auth-jwt-api.md).
-> RS256 / ES256 (`PublicKey`, `PrivateKey`, `encode_with_key`, `decode_with_key`) liegen
+> RS256 / ES256 / EdDSA (`PublicKey`, `PrivateKey`, `encode_with_key`, `decode_with_key`) liegen
 > hinter `jwt-asym`, `Jwks` hinter `jwt-jwks`; beide sind nicht in `batteries`.
 >
 > **Lauffähige Version:** Die Snippets sind aus dem getesteten
@@ -186,7 +186,7 @@ auseinanderdriften, setzen Sie `Validation::leeway`.
 ## Öffentliche Schlüssel und JWKS
 
 Mit dem Feature `jwt-asym` signiert ein privater Schlüssel und ein öffentlicher
-verifiziert (RS256 oder ES256). Ein Dienst, der nur verifiziert, hält den
+verifiziert (RS256, ES256 oder EdDSA mit Ed25519). Ein Dienst, der nur verifiziert, hält den
 öffentlichen Schlüssel und kann daher keine Tokens erzeugen. Mit `jwt-jwks`
 verifiziert `Jwks` Tokens eines Identity Providers gegen dessen Key-Set-URL.
 
@@ -197,7 +197,8 @@ use rustango::auth::jwt::{decode_with_key, encode_with_key, PrivateKey, PublicKe
 let signing = PrivateKey::from_pem(&private_pem)?.kid("2026-12");
 let token = encode_with_key(&claims, &signing)?;
 
-// Verifizierer: ein PEM `PUBLIC KEY`. Ein RSA-Schlüssel prüft RS256, ein P-256-Schlüssel ES256.
+// Verifizierer: ein PEM `PUBLIC KEY`. Ein RSA-Schlüssel prüft RS256, ein P-256-Schlüssel ES256,
+// ein Ed25519-Schlüssel EdDSA.
 let key = PublicKey::from_pem(&public_pem)?;
 let check = Validation::new().issuer("auth.example.com").audience("api");
 let verified = decode_with_key(&token, &key, &check)?;
@@ -208,13 +209,17 @@ use rustango::auth::jwt::{Algorithm, Jwks, Validation};
 
 // Das Key-Set wird prozessweit pro URL gecacht.
 let jwks = Jwks::new("https://idp.example.com/.well-known/jwks.json")
-    .algorithms([Algorithm::Rs256]);   // optional: standardmäßig RS256 und ES256
+    .algorithms([Algorithm::Rs256]);   // optional: standardmäßig RS256, ES256 und EdDSA
 let check = Validation::new()
     .issuer("https://idp.example.com/")
     .audience("my-api")
     .leeway(Duration::from_secs(30));
 let claims = jwks.decode(&token, &check).await?;
 ```
+
+Der Schlüssel bestimmt immer den Algorithmus: ein Token, dessen `alg` nicht
+der seines Schlüssels ist, wird abgelehnt. In einem Key-Set ist ein
+Ed25519-Schlüssel ein `OKP`-Schlüssel mit `crv: Ed25519`.
 
 - **Algorithmus-Pinning.** Ein Verifizierer akzeptiert nur seine eigenen
   Algorithmen: ein öffentlicher Schlüssel seinen einen, `Jwks` die angegebenen.
@@ -254,7 +259,7 @@ trägt keine Integritätsgarantie.
 ## Hinweise und Grenzen
 
 - **Standardmäßig HS256** — `encode` / `decode` nutzen ein gemeinsames Secret.
-  RS256, ES256 und JWKS sind optional (`jwt-asym`, `jwt-jwks`): sie bringen
+  RS256, ES256, EdDSA und JWKS sind optional (`jwt-asym`, `jwt-jwks`): sie bringen
   `ring` mit, `jwt-jwks` zusätzlich einen HTTP-Client.
 - **Zustandslos = nicht widerrufbar.** Ein einfaches JWT ist gültig bis `exp`.
   Wenn Sie „jetzt abmelden“ / Widerruf pro Token benötigen, verwenden Sie die

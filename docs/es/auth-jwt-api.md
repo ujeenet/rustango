@@ -11,7 +11,7 @@ duración, un token de *refresco* de larga duración, rotación en el refresco, 
 
 > **Fuente:** `rustango::tenancy::jwt_lifecycle` (`JwtLifecycle`, `JwtTokenPair`,
 > `JwtClaims`) y `rustango::tenancy::auth_routes` (`JwtAuth`, `Config`) +
-> `rustango::auth::jti_store` (`JtiStore`, `InMemoryJtiStore`) — tras `jwt` +
+> `rustango::auth::jti_store` (`JtiStore`, `CacheJtiStore`, `InMemoryJtiStore`) — tras `jwt` +
 > `tenancy`.
 >
 > **Versión ejecutable:** el motor de tokens está cubierto por el test
@@ -273,6 +273,24 @@ assert!(b.verify_access(&pair.access).await.is_none());   // B ve la revocación
 `DbJtiStore::new(pool).with_spent_cache(capacity)` guarda en memoria hasta `capacity` ids leídos como gastados, de modo
 que un token revocado que se presenta otra vez no cuesta ninguna consulta. Un id se mantiene solo mientras su fila
 pueda existir (su `exp` más 5 minutos), y una respuesta «no gastado» nunca se guarda en caché. La caché es por proceso.
+
+`CacheJtiStore` guarda los ids gastados en una caché que comparten todas las
+réplicas, como Redis: un `add` atómico por id, guardado hasta el `exp` del token
+(más 5 minutos por desfase de reloj). Úsalo cuando las réplicas comparten Redis
+y escribir en el registro en cada refresh es demasiado. Una caché puede perder
+claves (expulsión, reinicio sin persistencia), y un id perdido es un token
+revocado que vuelve a valer: quédate con `DbJtiStore` si eso no es aceptable.
+`CacheJtiStore::new(cache)` guarda los ids de forma global;
+`CacheJtiStore::in_scope(&CacheScope::for_tenant(cache, &tenant))` los guarda bajo el tenant,
+así su `purge()` los borra.
+
+```rust
+use rustango::auth::jti_store::CacheJtiStore;
+
+// La caché instalada con `rustango::cache::configure_shared`; `None` sin ella.
+let store = CacheJtiStore::shared().expect("a shared cache");
+let jwt = JwtLifecycle::new(secret).with_jti_store(Arc::new(store));
+```
 
 ### Escribir un almacén duradero
 

@@ -229,3 +229,36 @@ async fn delete_prefixes_deletes_exactly_each_prefix() {
     }
     redis.clear().await.ok();
 }
+
+/// The cache JTI store on Redis: an id is spent once across two stores
+/// (`SET NX`), and a tenant's purge drops only its own ids.
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn the_cache_jti_store_is_single_use_and_per_tenant() {
+    use rustango::auth::jti_store::{CacheJtiStore, JtiStore as _};
+    use rustango::cache::CacheScope;
+    use rustango::core::tenant::TenantSlug;
+    let _g = live_lock().lock().await;
+    let Some(redis) = cache().await else {
+        return;
+    };
+    redis.clear().await.expect("start from an empty db");
+    let root: BoxedCache = Arc::new(redis);
+    let exp = chrono::Utc::now().timestamp() + 60;
+    let (a, b) = (CacheJtiStore::new(root.clone()), CacheJtiStore::new(root.clone()));
+    assert!(a.mark_used("r1", exp).await.unwrap());
+    assert!(!b.mark_used("r1", exp).await.unwrap(), "a replay");
+    assert!(b.any_used(&["x", "r1"]).await.unwrap());
+    assert!(!b.is_process_local());
+    let (x, y) = tokio::join!(a.mark_used("race", exp), b.mark_used("race", exp));
+    assert!(x.unwrap() ^ y.unwrap(), "exactly one wins");
+    let acme = CacheScope::for_tenant(root.clone(), &TenantSlug::new(1, "acme"));
+    let globex = CacheScope::for_tenant(root.clone(), &TenantSlug::new(2, "globex"));
+    assert!(CacheJtiStore::in_scope(&acme).mark_used("r2", exp).await.unwrap());
+    assert!(!CacheJtiStore::in_scope(&globex).is_used("r2").await.unwrap());
+    assert!(CacheJtiStore::in_scope(&globex).mark_used("r2", exp).await.unwrap());
+    acme.purge().await.unwrap();
+    assert!(!CacheJtiStore::in_scope(&acme).is_used("r2").await.unwrap());
+    assert!(CacheJtiStore::in_scope(&globex).is_used("r2").await.unwrap());
+    assert!(a.is_used("r1").await.unwrap());
+}

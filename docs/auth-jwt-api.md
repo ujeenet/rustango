@@ -10,7 +10,7 @@ ships that as `JwtLifecycle` — and a batteries-included router that mounts
 
 > **Source:** `rustango::tenancy::jwt_lifecycle` (`JwtLifecycle`, `JwtTokenPair`,
 > `JwtClaims`) and `rustango::tenancy::auth_routes` (`JwtAuth`, `Config`) +
-> `rustango::auth::jti_store` (`JtiStore`, `InMemoryJtiStore`) — behind `jwt` +
+> `rustango::auth::jti_store` (`JtiStore`, `CacheJtiStore`, `InMemoryJtiStore`) — behind `jwt` +
 > `tenancy`.
 >
 > **Runnable version:** the token engine is covered by the tested
@@ -264,6 +264,23 @@ assert!(b.verify_access(&pair.access).await.is_none());   // B sees A's revocati
 `DbJtiStore::new(pool).with_spent_cache(capacity)` keeps up to `capacity` ids read as spent in memory, so a revoked
 token presented again costs no query. An id stays cached only while its row may still exist (its `exp` plus 5
 minutes), and a "not spent" answer is never cached. The cache is per process.
+
+`CacheJtiStore` keeps spent ids in a cache every replica shares, such as Redis:
+one atomic `add` per id, kept until the token's `exp` (plus 5 minutes for clock
+skew). Use it when the replicas share Redis and a write to the registry on each
+refresh is too much. A cache can lose keys (eviction, a restart without
+persistence), and a lost id is a revoked token that works again, so keep
+`DbJtiStore` when that is not acceptable. `CacheJtiStore::new(cache)` keys ids
+globally; `CacheJtiStore::in_scope(&CacheScope::for_tenant(cache, &tenant))` keys them under
+the tenant, so the tenant's `purge()` drops them.
+
+```rust
+use rustango::auth::jti_store::CacheJtiStore;
+
+// The cache installed with `rustango::cache::configure_shared`; `None` without one.
+let store = CacheJtiStore::shared().expect("a shared cache");
+let jwt = JwtLifecycle::new(secret).with_jti_store(Arc::new(store));
+```
 
 ### Writing a durable store
 

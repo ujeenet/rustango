@@ -165,7 +165,7 @@ struct AuthState {
 
 #[derive(Clone)]
 struct PermState {
-    codename: &'static str,
+    rule: Arc<permissions::PermRule>,
 }
 
 // ------------------------------------------------------------------ Middleware handlers
@@ -269,37 +269,46 @@ async fn perm_middleware(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let user = req.extensions().get::<AuthenticatedUser>().cloned();
-    let Some(user) = user else {
-        return crate::auth::bearer::challenge(
+    let (mut parts, body) = req.into_parts();
+    let perms = match caller_perms(&mut parts).await {
+        Ok(perms) => perms,
+        Err(resp) => return resp,
+    };
+    if !perms.satisfies(&state.rule) {
+        return ApiError::forbidden(format!("permission required: {}", state.rule))
+            .into_response();
+    }
+    next.run(Request::from_parts(parts, body)).await
+}
+
+/// The auth layer's user's codenames on this request's tenant, read once per
+/// request: the next gate and the handler's [`permissions::CallerPerms`] reuse it.
+async fn caller_perms(parts: &mut Parts) -> Result<permissions::CallerPerms, Response> {
+    let Some(user) = parts.extensions.get::<AuthenticatedUser>().cloned() else {
+        return Err(crate::auth::bearer::challenge(
             ApiError::unauthorized("authentication required").into_response(),
-            crate::auth::bearer::Sent::of(req.headers()),
-        );
+            crate::auth::bearer::Sent::of(&parts.headers),
+        ));
     };
     // Same tenant as the credential was checked against —
     // a permission read against the wrong database is how tenant A's
     // admin became tenant B's admin.
-    let (mut parts, body) = req.into_parts();
-    let pool = match tenant_pool(&parts, &parts.extensions).await {
-        Ok((_, p)) => p,
-        Err(resp) => return resp,
-    };
-    // Read once per request: the next gate and the handler's checks reuse it.
-    let perms = permissions::RequestPerms::install(&mut parts.extensions);
-    let req = Request::from_parts(parts, body);
-    // A failed read is an outage, not a missing permission.
-    let ok = match perms.has(user.id(), state.codename, &pool).await {
-        Ok(ok) => ok,
-        Err(e) => {
-            let status = StatusCode::SERVICE_UNAVAILABLE;
-            return ApiError::logged(status, "require_perm", e).into_response();
-        }
-    };
-    if !ok {
-        return ApiError::forbidden(format!("permission required: {}", state.codename))
-            .into_response();
+    let (org, pool) = tenant_pool(parts, &parts.extensions).await?;
+    if let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) {
+        refuse_other_binding(&parts.extensions, &tenant)?;
     }
-    next.run(req).await
+    // A failed read is an outage, not a missing permission.
+    permissions::CallerPerms::read(&mut parts.extensions, user.id(), &pool)
+        .await
+        .map_err(|e| ApiError::logged(StatusCode::SERVICE_UNAVAILABLE, "require_perm", e).into_response())
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for permissions::CallerPerms {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
+        caller_perms(parts).await
+    }
 }
 
 // ------------------------------------------------------------------ RouterAuthExt
@@ -344,6 +353,14 @@ pub trait RouterAuthExt<S> {
     /// than) a `require_auth` layer.
     fn require_perm(self, codename: &'static str) -> Self;
 
+    /// Like [`RouterAuthExt::require_perm`], passing a user who holds at
+    /// least one of `codenames`. An empty list admits nobody.
+    fn require_any_perm(self, codenames: &[&str]) -> Self;
+
+    /// Like [`RouterAuthExt::require_perm`], passing a user who holds every
+    /// one of `codenames`. An empty list admits nobody.
+    fn require_all_perm(self, codenames: &[&str]) -> Self;
+
     /// Publish the [`ActingSubject`](crate::auth::ActingSubject) `resolver`
     /// decides for each signed-in request. Must be placed inside (closer to
     /// handlers than) the auth layer; outside it sees no principal and sets none.
@@ -368,8 +385,15 @@ impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
     }
 
     fn require_perm(self, codename: &'static str) -> Self {
-        let state = PermState { codename };
-        self.layer(axum::middleware::from_fn_with_state(state, perm_middleware))
+        perm_layer(self, codename.into())
+    }
+
+    fn require_any_perm(self, codenames: &[&str]) -> Self {
+        perm_layer(self, permissions::PermRule::any(codenames))
+    }
+
+    fn require_all_perm(self, codenames: &[&str]) -> Self {
+        perm_layer(self, permissions::PermRule::all(codenames))
     }
 
     fn resolve_subject<R: crate::auth::SubjectResolver>(self, resolver: R) -> Self {
@@ -378,6 +402,16 @@ impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
             subject_middleware::<R>,
         ))
     }
+}
+
+fn perm_layer<S: Clone + Send + Sync + 'static>(
+    router: Router<S>,
+    rule: permissions::PermRule,
+) -> Router<S> {
+    let state = PermState {
+        rule: Arc::new(rule),
+    };
+    router.layer(axum::middleware::from_fn_with_state(state, perm_middleware))
 }
 
 async fn subject_middleware<R: crate::auth::SubjectResolver>(

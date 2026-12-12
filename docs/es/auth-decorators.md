@@ -150,6 +150,22 @@ let admin = Router::new()
     .layer(permission_required("/login", ACCESS_ADMIN_CODENAME));
 ```
 
+Ambas puertas aceptan también una `PermRule` para varios codenames: uno de
+ellos o todos. Una lista vacía no deja pasar a nadie.
+
+```rust
+use rustango::auth::decorators::permission_required_or_403;
+use rustango::auth::permissions::PermRule;
+
+let reports = Router::new()
+    .route("/reports", get(reports))
+    .layer(permission_required_or_403(PermRule::any(&["report.view", "report.edit"])));
+```
+
+Una petición lee los codenames del llamante una vez, pase las puertas que pase.
+Un handler lee el mismo conjunto con el extractor `CallerPerms`
+(`has`, `has_any`, `has_all`).
+
 ---
 
 ## El viaje de ida y vuelta de `?next=`

@@ -12,7 +12,7 @@ claims, `decode` para verificarlos y volver a leerlos, HS256 por debajo.
 > `decode_with`, `Validation`, `decode_allowing_no_exp`, `decode_unverified`, `JwtError`) — tras la característica `jwt` (en `batteries`,
 > no en el conjunto por defecto). Para una **API** access+refresh lista para usar con revocación, consulta
 > [API de autenticación JWT](auth-jwt-api.md).
-> RS256 / ES256 (`PublicKey`, `PrivateKey`, `encode_with_key`, `decode_with_key`) están
+> RS256 / ES256 / EdDSA (`PublicKey`, `PrivateKey`, `encode_with_key`, `decode_with_key`) están
 > tras `jwt-asym`, y `Jwks` tras `jwt-jwks`; ninguno está en `batteries`.
 >
 > **Versión ejecutable:** los fragmentos están copiados del test
@@ -184,7 +184,7 @@ verificador se desvían, establece `Validation::leeway`.
 ## Claves públicas y JWKS
 
 Con la característica `jwt-asym`, una clave privada firma y una pública
-verifica (RS256 o ES256). Un servicio que solo verifica tiene la clave pública,
+verifica (RS256, ES256 o EdDSA con Ed25519). Un servicio que solo verifica tiene la clave pública,
 así que no puede acuñar tokens. Con `jwt-jwks`, `Jwks` verifica tokens de un
 proveedor de identidad contra la URL de su conjunto de claves.
 
@@ -195,7 +195,8 @@ use rustango::auth::jwt::{decode_with_key, encode_with_key, PrivateKey, PublicKe
 let signing = PrivateKey::from_pem(&private_pem)?.kid("2026-12");
 let token = encode_with_key(&claims, &signing)?;
 
-// Verificador: un PEM `PUBLIC KEY`. Una clave RSA verifica RS256, una P-256 ES256.
+// Verificador: un PEM `PUBLIC KEY`. Una clave RSA verifica RS256, una P-256 ES256,
+// una Ed25519 EdDSA.
 let key = PublicKey::from_pem(&public_pem)?;
 let check = Validation::new().issuer("auth.example.com").audience("api");
 let verified = decode_with_key(&token, &key, &check)?;
@@ -206,13 +207,17 @@ use rustango::auth::jwt::{Algorithm, Jwks, Validation};
 
 // El conjunto de claves se guarda en caché para todo el proceso, por URL.
 let jwks = Jwks::new("https://idp.example.com/.well-known/jwks.json")
-    .algorithms([Algorithm::Rs256]);   // opcional: RS256 y ES256 por defecto
+    .algorithms([Algorithm::Rs256]);   // opcional: RS256, ES256 y EdDSA por defecto
 let check = Validation::new()
     .issuer("https://idp.example.com/")
     .audience("my-api")
     .leeway(Duration::from_secs(30));
 let claims = jwks.decode(&token, &check).await?;
 ```
+
+La clave siempre elige el algoritmo: se rechaza un token cuyo `alg` no es el
+de su clave. En un key set, una clave Ed25519 es una clave `OKP` con
+`crv: Ed25519`.
 
 - **Fijación del algoritmo.** Un verificador acepta solo sus propios
   algoritmos: una clave pública el suyo, `Jwks` los que indiques. Cualquier
@@ -251,7 +256,7 @@ garantía de integridad.
 ## Notas y límites
 
 - **HS256 por defecto** — `encode` / `decode` usan un único secreto compartido.
-  RS256, ES256 y JWKS son opcionales (`jwt-asym`, `jwt-jwks`): añaden `ring`, y
+  RS256, ES256, EdDSA y JWKS son opcionales (`jwt-asym`, `jwt-jwks`): añaden `ring`, y
   `jwt-jwks` un cliente HTTP.
 - **Sin estado = no revocable.** Un JWT simple es válido hasta `exp`. Si
   necesitas «cerrar sesión ahora» / revocación por token, usa la

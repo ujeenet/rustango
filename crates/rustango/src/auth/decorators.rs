@@ -409,12 +409,15 @@ pub fn active_required_or_403() -> impl tower::Layer<
 /// middleware MUST be mounted under the tenant context. A route
 /// without one gets a 500, never an allow.
 ///
-/// **Cost**: two extractor calls, and the caller's codenames are read
-/// once per request: later gates on the same request reuse that read.
+/// `rule` is one codename, or a [`PermRule`](crate::auth::permissions::PermRule)
+/// for any or all of several: `PermRule::any(&["post.view", "post.edit"])`.
+///
+/// **Cost**: one codename read per request, shared with the other gates
+/// and the handler's [`CallerPerms`](crate::auth::permissions::CallerPerms).
 #[cfg(feature = "tenancy")]
 pub fn permission_required(
     login_url: impl Into<LoginRequiredConfig>,
-    codename: &'static str,
+    rule: impl Into<crate::auth::permissions::PermRule>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -428,15 +431,16 @@ pub fn permission_required(
                   + 'static,
 > + Clone {
     let cfg = Arc::new(login_url.into());
+    let rule = Arc::new(rule.into());
     axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
-        let cfg = cfg.clone();
-        async move { handle_permission_required(cfg, codename, req, next).await }
+        let (cfg, rule) = (cfg.clone(), rule.clone());
+        async move { handle_permission_required(cfg, rule, req, next).await }
     })
 }
 
 /// API variant of [`permission_required`]: 401 for anonymous, 403 for
-/// a signed-in user without the codename. Same codename rules and
-/// superuser bypass.
+/// a signed-in user without the codename. Same rules, `PermRule`
+/// included, and superuser bypass.
 ///
 /// ```ignore
 /// use rustango::auth::decorators::permission_required_or_403;
@@ -447,7 +451,7 @@ pub fn permission_required(
 /// ```
 #[cfg(feature = "tenancy")]
 pub fn permission_required_or_403(
-    codename: &'static str,
+    rule: impl Into<crate::auth::permissions::PermRule>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -460,15 +464,17 @@ pub fn permission_required_or_403(
                   + Sync
                   + 'static,
 > + Clone {
-    axum::middleware::from_fn(move |req: Request<Body>, next: Next| async move {
-        handle_permission_required_or_403(codename, req, next).await
+    let rule = Arc::new(rule.into());
+    axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
+        let rule = rule.clone();
+        async move { handle_permission_required_or_403(rule, req, next).await }
     })
 }
 
 #[cfg(feature = "tenancy")]
 async fn handle_permission_required(
     cfg: Arc<LoginRequiredConfig>,
-    codename: &'static str,
+    rule: Arc<crate::auth::permissions::PermRule>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
@@ -486,11 +492,14 @@ async fn handle_permission_required(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let perms = crate::auth::permissions::RequestPerms::install(&mut parts.extensions);
-    let has = match perms.has(uid, codename, tenant.pool()).await {
-        Ok(has) => has,
-        Err(e) => return perm_read_failed(&e),
-    };
+    let perms =
+        match crate::auth::permissions::CallerPerms::read(&mut parts.extensions, uid, tenant.pool())
+            .await
+        {
+            Ok(perms) => perms,
+            Err(e) => return perm_read_failed(&e),
+        };
+    let has = perms.satisfies(&rule);
     if has {
         let req = Request::from_parts(parts, body);
         return next.run(req).await;
@@ -588,7 +597,7 @@ fn perm_read_failed(e: &crate::tenancy::TenancyError) -> Response {
 
 #[cfg(feature = "tenancy")]
 async fn handle_permission_required_or_403(
-    codename: &'static str,
+    rule: Arc<crate::auth::permissions::PermRule>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
@@ -608,11 +617,14 @@ async fn handle_permission_required_or_403(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let perms = crate::auth::permissions::RequestPerms::install(&mut parts.extensions);
-    let has = match perms.has(uid, codename, tenant.pool()).await {
-        Ok(has) => has,
-        Err(e) => return perm_read_failed(&e),
-    };
+    let perms =
+        match crate::auth::permissions::CallerPerms::read(&mut parts.extensions, uid, tenant.pool())
+            .await
+        {
+            Ok(perms) => perms,
+            Err(e) => return perm_read_failed(&e),
+        };
+    let has = perms.satisfies(&rule);
     if has {
         let req = Request::from_parts(parts, body);
         return next.run(req).await;

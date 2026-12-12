@@ -1,4 +1,4 @@
-//! RS256 / ES256: verify with a public key or a JWKS, sign with a private key.
+//! RS256 / ES256 / EdDSA: verify with a public key or a JWKS, sign with a private key.
 //!
 //! Every verifier pins its algorithms: a token whose `alg` header is not
 //! one of them is refused before any signature check, so `none` and an
@@ -35,13 +35,13 @@ fn pinned(alg: Algorithm, accepted: &[Algorithm]) -> Result<(), JwtError> {
     }
 }
 
-/// A public key that verifies RS256 (RSA, 2048 bits or more) or ES256
-/// (P-256) tokens. The key's type fixes its one algorithm.
+/// A public key that verifies RS256 (RSA, 2048 bits or more), ES256
+/// (P-256) or EdDSA (Ed25519) tokens. The key's type fixes its one algorithm.
 #[derive(Debug, Clone)]
 pub struct PublicKey(Key);
 
 impl PublicKey {
-    /// Read a PEM public key: `PUBLIC KEY` (SPKI, RSA or P-256) or
+    /// Read a PEM public key: `PUBLIC KEY` (SPKI, RSA, P-256 or Ed25519) or
     /// `RSA PUBLIC KEY` (PKCS#1).
     ///
     /// # Errors
@@ -49,7 +49,7 @@ impl PublicKey {
     /// under 2048 bits.
     pub fn from_pem(pem: &str) -> Result<Self, JwtError> {
         let key = jwks::public_key_from_pem(pem)
-            .ok_or_else(|| JwtError::Key("not an RSA or P-256 public key in PEM".into()))?;
+            .ok_or_else(|| JwtError::Key("not an RSA, P-256 or Ed25519 public key in PEM".into()))?;
         if key.rsa_bits().is_some_and(|bits| bits < 2048) {
             return Err(JwtError::Key("RSA key under 2048 bits".into()));
         }
@@ -66,9 +66,10 @@ impl PublicKey {
 enum Pair {
     Rsa(s::RsaKeyPair),
     Ec(s::EcdsaKeyPair),
+    Ed(s::Ed25519KeyPair),
 }
 
-/// A private key that signs RS256 or ES256 tokens.
+/// A private key that signs RS256, ES256 or EdDSA tokens.
 pub struct PrivateKey {
     pair: Pair,
     kid: Option<String>,
@@ -84,7 +85,7 @@ impl std::fmt::Debug for PrivateKey {
 }
 
 impl PrivateKey {
-    /// Read a PEM private key: `PRIVATE KEY` (PKCS#8, RSA or P-256) or
+    /// Read a PEM private key: `PRIVATE KEY` (PKCS#8, RSA, P-256 or Ed25519) or
     /// `RSA PRIVATE KEY` (PKCS#1). Convert a SEC1 `EC PRIVATE KEY` with
     /// `openssl pkcs8 -topk8 -nocrypt`.
     ///
@@ -94,17 +95,22 @@ impl PrivateKey {
         let bad = |why: &str| JwtError::Key(why.to_owned());
         let (label, der) = jwks::pem_decode(pem).ok_or_else(|| bad("not a PEM private key"))?;
         let pair = match label.as_str() {
-            "PRIVATE KEY" => match s::RsaKeyPair::from_pkcs8(&der) {
-                Ok(rsa) => Pair::Rsa(rsa),
-                Err(_) => Pair::Ec(
-                    s::EcdsaKeyPair::from_pkcs8(
-                        &s::ECDSA_P256_SHA256_FIXED_SIGNING,
-                        &der,
-                        &SystemRandom::new(),
-                    )
-                    .map_err(|_| bad("PKCS#8 key is not RSA (2048-4096 bits) or P-256"))?,
-                ),
-            },
+            "PRIVATE KEY" => {
+                if let Ok(rsa) = s::RsaKeyPair::from_pkcs8(&der) {
+                    Pair::Rsa(rsa)
+                } else if let Ok(ec) = s::EcdsaKeyPair::from_pkcs8(
+                    &s::ECDSA_P256_SHA256_FIXED_SIGNING,
+                    &der,
+                    &SystemRandom::new(),
+                ) {
+                    Pair::Ec(ec)
+                } else {
+                    // openssl writes v1 PKCS#8, without the public key.
+                    Pair::Ed(s::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der).map_err(
+                        |_| bad("PKCS#8 key is not RSA (2048-4096 bits), P-256 or Ed25519"),
+                    )?)
+                }
+            }
             "RSA PRIVATE KEY" => {
                 Pair::Rsa(s::RsaKeyPair::from_der(&der).map_err(|_| bad("RSA key does not parse"))?)
             }
@@ -131,6 +137,7 @@ impl PrivateKey {
         match self.pair {
             Pair::Rsa(_) => Algorithm::Rs256,
             Pair::Ec(_) => Algorithm::Es256,
+            Pair::Ed(_) => Algorithm::EdDsa,
         }
     }
 
@@ -145,6 +152,7 @@ impl PrivateKey {
                 Ok(sig)
             }
             Pair::Ec(pair) => Ok(pair.sign(&rng, input).map_err(failed)?.as_ref().to_vec()),
+            Pair::Ed(pair) => Ok(pair.sign(input).as_ref().to_vec()),
         }
     }
 
@@ -158,11 +166,13 @@ impl PrivateKey {
             }
             Pair::Ec(pair) => jwks::p256_key(pair.public_key().as_ref())
                 .expect("a P-256 public key is an uncompressed point"),
+            Pair::Ed(pair) => jwks::ed25519_key(pair.public_key().as_ref())
+                .expect("an Ed25519 public key is 32 bytes"),
         })
     }
 }
 
-/// Sign `claims` with `key`: RS256 or ES256 by the key's type.
+/// Sign `claims` with `key`: RS256, ES256 or EdDSA by the key's type.
 ///
 /// # Errors
 /// [`JwtError::Key`] if the signer fails.
@@ -231,7 +241,7 @@ mod remote {
     const BODY_MAX: usize = 1 << 20;
     const TIMEOUT: Duration = Duration::from_secs(15);
 
-    /// Verifies RS256 / ES256 tokens against the JWKS at a URL, such as an
+    /// Verifies RS256 / ES256 / EdDSA tokens against the JWKS at a URL, such as an
     /// identity provider's `jwks_uri`.
     ///
     /// The set is cached for its `max-age` (5 minutes to a day, an hour
@@ -251,13 +261,13 @@ mod remote {
     }
 
     impl Jwks {
-        /// The key set at `url`; RS256 and ES256 tokens are accepted.
+        /// The key set at `url`; RS256, ES256 and EdDSA tokens are accepted.
         /// `RUSTANGO_OUTBOUND_ALLOW` is read here, once.
         #[must_use]
         pub fn new(url: impl Into<String>) -> Self {
             Self {
                 url: url.into(),
-                algorithms: vec![Algorithm::Rs256, Algorithm::Es256],
+                algorithms: vec![Algorithm::Rs256, Algorithm::Es256, Algorithm::EdDsa],
                 egress: TargetPolicy::from_env(),
             }
         }
@@ -355,6 +365,9 @@ mod tests {
     /// Signed by `openssl dgst -sha256 -sign` with the fixture keys; `exp` 4000000000.
     const OPENSSL_RS256: &str = include_str!("testdata/openssl_rs256.jwt");
     const OPENSSL_ES256: &str = include_str!("testdata/openssl_es256.jwt");
+    const ED_PUB: &str = include_str!("testdata/ed25519_pub.pem");
+    /// Signed by `openssl pkeyutl -sign -rawin` with the Ed25519 fixture key.
+    const OPENSSL_EDDSA: &str = include_str!("testdata/openssl_eddsa.jwt");
     const NOW: u64 = 1_800_000_000;
 
     fn pem(label: &str, der: &[u8]) -> String {
@@ -381,6 +394,21 @@ mod tests {
 
     fn ec() -> PrivateKey {
         PrivateKey::from_pem(&pem("PRIVATE KEY", include_bytes!("testdata/ec_pkcs8.der"))).unwrap()
+    }
+
+    /// The openssl-made Ed25519 key, a v1 PKCS#8 without its public key.
+    fn ed() -> PrivateKey {
+        PrivateKey::from_pem(&pem(
+            "PRIVATE KEY",
+            include_bytes!("testdata/ed25519_pkcs8.der"),
+        ))
+        .unwrap()
+    }
+
+    /// An Ed25519 key made per run.
+    fn fresh_ed() -> PrivateKey {
+        let doc = s::Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        PrivateKey::from_pem(&pem("PRIVATE KEY", doc.as_ref())).unwrap()
     }
 
     /// A P-256 key made per run.
@@ -424,6 +452,7 @@ mod tests {
         for (pub_pem, token, alg) in [
             (RSA_PUB, OPENSSL_RS256, Algorithm::Rs256),
             (EC_PUB, OPENSSL_ES256, Algorithm::Es256),
+            (ED_PUB, OPENSSL_EDDSA, Algorithm::EdDsa),
         ] {
             let key = PublicKey::from_pem(pub_pem).unwrap();
             assert_eq!(key.algorithm(), alg);
@@ -444,7 +473,11 @@ mod tests {
     #[test]
     fn rs256_and_es256_round_trip() {
         let check = Validation::new().issuer("https://idp.test").audience("api");
-        for (private, public, alg) in [(rsa(), RSA_PUB, "RS256"), (ec(), EC_PUB, "ES256")] {
+        for (private, public, alg) in [
+            (rsa(), RSA_PUB, "RS256"),
+            (ec(), EC_PUB, "ES256"),
+            (ed(), ED_PUB, "EdDSA"),
+        ] {
             let token = encode_with_key(&claims(), &private.kid("k1")).unwrap();
             let header: serde_json::Value = serde_json::from_slice(
                 &URL_SAFE_NO_PAD
@@ -475,9 +508,43 @@ mod tests {
         let pkcs1 = PublicKey::from_pem(&pem("RSA PUBLIC KEY", pair.public().as_ref())).unwrap();
         assert!(decode_at_with_key(&token, &pkcs1, NOW, &Validation::new()).is_ok());
         assert!(decode_at_with_key(&token, &other.public_key(), NOW, &Validation::new()).is_ok());
-        let e = fresh_ec();
-        let token = encode_with_key(&claims(), &e).unwrap();
-        assert!(decode_at_with_key(&token, &e.public_key(), NOW, &Validation::new()).is_ok());
+        for e in [fresh_ec(), fresh_ed()] {
+            let token = encode_with_key(&claims(), &e).unwrap();
+            assert!(decode_at_with_key(&token, &e.public_key(), NOW, &Validation::new()).is_ok());
+        }
+    }
+
+    /// An Ed25519 key verifies only its own EdDSA tokens: another Ed25519
+    /// key's, a tampered one, or another algorithm's are refused.
+    #[test]
+    fn eddsa_refuses_a_wrong_key_or_algorithm() {
+        let v = Validation::new();
+        let ed_pub = PublicKey::from_pem(ED_PUB).unwrap();
+        let stranger = encode_with_key(&claims(), &fresh_ed()).unwrap();
+        assert!(matches!(
+            decode_at_with_key(&stranger, &ed_pub, NOW, &v),
+            Err(JwtError::BadSignature)
+        ));
+        let mut parts: Vec<String> = encode_with_key(&claims(), &ed())
+            .unwrap()
+            .split('.')
+            .map(str::to_owned)
+            .collect();
+        parts[1] = URL_SAFE_NO_PAD.encode(br#"{"sub":"admin","exp":4000000000}"#);
+        assert!(matches!(
+            decode_at_with_key(&parts.join("."), &ed_pub, NOW, &v),
+            Err(JwtError::BadSignature)
+        ));
+        assert!(matches!(
+            decode_at_with_key(OPENSSL_ES256.trim(), &ed_pub, NOW, &v),
+            Err(JwtError::UnsupportedAlg(a)) if a == "ES256"
+        ));
+        // An EdDSA token against a P-256 key: never tried.
+        let ec_pub = PublicKey::from_pem(EC_PUB).unwrap();
+        assert!(matches!(
+            decode_at_with_key(OPENSSL_EDDSA.trim(), &ec_pub, NOW, &v),
+            Err(JwtError::UnsupportedAlg(a)) if a == "EdDSA"
+        ));
     }
 
     #[test]
@@ -610,6 +677,8 @@ mod tests {
                     json!({"kty": "EC", "crv": "P-256", "kid": kid,
                         "x": URL_SAFE_NO_PAD.encode(&p[1..33]), "y": URL_SAFE_NO_PAD.encode(&p[33..65])})
                 }
+                Pair::Ed(pair) => json!({"kty": "OKP", "crv": "Ed25519", "kid": kid,
+                    "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())}),
             }
         }
 
@@ -738,6 +807,36 @@ mod tests {
             assert_eq!(hits.load(Ordering::SeqCst), 0, "refused before the fetch");
             let v = Validation::new().audience("api");
             assert!(local(&url).decode_at(&token, NOW, &v).await.is_ok());
+        }
+
+        /// An `OKP` Ed25519 key in the set verifies its EdDSA tokens; another
+        /// Ed25519 key under its `kid` does not, nor a verifier pinned elsewhere.
+        #[tokio::test]
+        async fn jwks_verifies_an_okp_ed25519_key() {
+            let key = ed().kid("ed");
+            let doc = json!({"keys": [jwk(&key, "ed"), jwk(&rsa(), "r")]});
+            let (url, _) = server(doc.clone(), doc).await;
+            let v = Validation::new().issuer("https://idp.test").audience("api");
+            let token = encode_with_key(&claims(), &key).unwrap();
+            assert_eq!(
+                local(&url).decode_at(&token, NOW, &v).await.unwrap().subject(),
+                Some("u1")
+            );
+            let stranger = encode_with_key(&claims(), &fresh_ed().kid("ed")).unwrap();
+            assert!(matches!(
+                local(&url).decode_at(&stranger, NOW, &v).await,
+                Err(JwtError::BadSignature)
+            ));
+            let unknown = encode_with_key(&claims(), &fresh_ed().kid("other")).unwrap();
+            assert!(local(&url).decode_at(&unknown, NOW, &v).await.is_err());
+            let rs_only = local(&url).algorithms([Algorithm::Rs256]);
+            assert!(refused_for_alg(rs_only.decode_at(&token, NOW, &v).await));
+            // An Ed25519 JWK naming another `alg` is not loaded.
+            let mut bad = jwk(&key, "ed");
+            bad["alg"] = "ES256".into();
+            let set = jwks::KeySet::from_doc(&json!({"keys": [bad]}));
+            let jws = jwks::split(&token).unwrap();
+            assert!(jwks::check_signature(&set, &jws).is_err());
         }
 
         /// Two key sets on different URLs with the same `kid`: each verifies
