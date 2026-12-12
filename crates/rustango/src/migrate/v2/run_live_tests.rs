@@ -6150,7 +6150,115 @@ async fn a_waiter_finishes_a_killed_move(b: B) {
     );
 }
 
+/// The target of [`MtPost`]'s `tags`.
+#[allow(dead_code)]
+#[derive(crate::Model, Debug, Clone)]
+#[rustango(table = "mt_tag")]
+pub struct MtTag {
+    #[rustango(primary_key)]
+    pub id: crate::Auto<i64>,
+    #[rustango(max_length = 20)]
+    pub name: String,
+}
+
+/// `tags` routes through `mt_post_tag`, which [`MtPostTag`] models.
+#[allow(dead_code)]
+#[derive(crate::Model, Debug, Clone)]
+#[rustango(
+    table = "mt_post",
+    m2m(
+        name = "tags",
+        to = "mt_tag",
+        through = "mt_post_tag",
+        src = "post_id",
+        dst = "tag_id"
+    )
+)]
+pub struct MtPost {
+    #[rustango(primary_key)]
+    pub id: crate::Auto<i64>,
+    #[rustango(max_length = 20)]
+    pub title: String,
+}
+
+/// A model on the junction: its own `id`, a unique pair, a defaulted extra column.
+#[allow(dead_code)]
+#[derive(crate::Model, Debug, Clone)]
+#[rustango(table = "mt_post_tag", unique_together = "post_id, tag_id")]
+pub struct MtPostTag {
+    #[rustango(primary_key)]
+    pub id: crate::Auto<i64>,
+    #[rustango(fk = "mt_post", on = "id")]
+    pub post_id: i64,
+    #[rustango(fk = "mt_tag", on = "id")]
+    pub tag_id: i64,
+    #[rustango(max_length = 20, default = "'member'")]
+    pub role: String,
+}
+
+/// A model declared on an m2m `through` table owns it: `make` writes the
+/// model's table, and both the model and the `<name>_m2m()` manager write it.
+async fn a_model_on_the_through_table_owns_it(b: B) {
+    use crate::core::Model as _;
+    use crate::migrate::v2::make::{make, MakeOptions};
+    use crate::migrate::v2::state::Backend;
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let models = crate::migrate::SchemaSnapshot::from_models(&[
+        MtTag::SCHEMA,
+        MtPost::SCHEMA,
+        MtPostTag::SCHEMA,
+    ]);
+    let o = MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..MakeOptions::default()
+    };
+    make(&dir, &dir, &models, &o).unwrap().unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let mut post = MtPost {
+        id: crate::Auto::default(),
+        title: "p".into(),
+    };
+    post.insert(pool).await.unwrap();
+    let mut tag = MtTag {
+        id: crate::Auto::default(),
+        name: "t".into(),
+    };
+    tag.insert(pool).await.unwrap();
+    let mut other = MtTag {
+        id: crate::Auto::default(),
+        name: "u".into(),
+    };
+    other.insert(pool).await.unwrap();
+    let mut link = MtPostTag {
+        id: crate::Auto::default(),
+        post_id: post.id.get().copied().unwrap(),
+        tag_id: tag.id.get().copied().unwrap(),
+        role: "owner".into(),
+    };
+    link.insert(pool).await.expect("insert through the model");
+    assert_eq!(
+        columns(pool, "mt_post_tag").await,
+        ["id", "post_id", "tag_id", "role"],
+        "{b:?}"
+    );
+    post.tags_m2m()
+        .add(other.id.get().copied().unwrap(), pool)
+        .await
+        .unwrap();
+    post.tags_m2m()
+        .add(other.id.get().copied().unwrap(), pool)
+        .await
+        .unwrap();
+    let mut ids: Vec<i64> = post.tags_m2m().all(pool).await.unwrap();
+    ids.sort_unstable();
+    assert_eq!(ids.len(), 2, "{b:?}");
+}
+
 per_backend!(
+    a_model_on_the_through_table_owns_it,
     apply_rollback_reapply,
     embedded_runs_system_chain_and_apps,
     embedded_refusals_write_nothing,
