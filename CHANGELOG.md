@@ -7,7 +7,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `docs/deploying-kubernetes.md` (also de, es, fr): Job, initContainer or boot migrate, probes, expand/contract order, exit codes for a Job's `podFailurePolicy`, PgBouncer, keepalive, fleet rollouts and read-only images.
-- `migrate_v2_k8s_tri`: real `runserver` and `dbmigrate` processes on PostgreSQL, MySQL and SQLite, killed or stopped mid-batch, in wait mode and over a 20-tenant fleet. The test-only `failpoints` feature adds its pause point.
+- `migrate_v2_k8s_tri`: real `runserver` and `dbmigrate` processes on PostgreSQL, MySQL and SQLite, killed or stopped mid-batch, in wait mode and over a 20-tenant fleet. The test-only `_failpoints` feature adds its pause point.
 - `openapi_router` (`/openapi.json`, `/docs`, `/redoc`) now needs only the `openapi` feature, so hand-written routes get docs without `admin`.
 - `docs/roadmap.md` (also de, es, fr): the road to 1.0 and a done / partial / planned / not planned table for every feature area.
 - `docs/roadmap.md` (also de, es, fr): the road to 1.0 with target dates, a done / partial / planned / not planned table for every feature area, and parity tables against Django, Laravel and Cot.
@@ -62,6 +62,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- `cargo rustango new` closes with links to both repositories, the framework and Rustango CMS, and asks for a star on each; the generated README names the CMS too.
 - `PgJobQueue` reclaims stuck rows by default: a started queue unlocks its own rows (its `queue_name`, or unnamed rows) locked longer than 5 minutes (at least three heartbeats), so a killed worker's jobs run again. `.no_reclaim()` turns it off.
 - `auth::permissions::assign_role_tx` and `remove_role_tx` return `TenancyError` instead of `ExecError`, like the other permission functions.
 - `SsoProvider` and `SsoSharedOverride` are `#[non_exhaustive]`: build them with `SsoProvider::new(slug, kind, client_id, client_secret)` and `SsoSharedOverride::new(shared_slug)`.
@@ -133,6 +134,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `Egress::check` bounds its own DNS lookup, so OAuth2, SSO, webhook and S3 callers no longer wait on a stuck resolver; expiry is `TargetError::Dns("lookup timed out")`.
 - Migrations v2 on PostgreSQL: a long transactional unit no longer stamps the heartbeat with its transaction's start, which made the holder look hung to booting replicas. `F::Now` on PostgreSQL is now the statement's time (`statement_timestamp()`), as on MySQL and SQLite.
 - The migrate lock's session check gives up after 10 s and stops the run as a lost lock, instead of waiting on a silent connection for hours. On PostgreSQL it checks `pg_locks` for the lock's own backend, and the server drops a silent lock session after about a minute.
+- `[migrate] database_url` (also `RUSTANGO__MIGRATE__DATABASE_URL`): boot migrate, wait mode and the migrate verbs connect through it, so the app's URL can go through a transaction-mode pooler. Under tenancy it covers the registry and schema-mode tenants.
+- MySQL: the migrate lock's session idles out after 60 s instead of a year, so a client that went silent frees the lock about a minute later. Its 2 s check keeps a live run's session busy.
 - The migrate lock refuses a transaction-mode pooler such as PgBouncer (`MigrateError::TransactionPooler`), where its session lock leaked to other clients and two runs could both take it. On PostgreSQL a resumed run ends a recorded DDL session only while that backend still runs the unit's statement.
 - Schema-mode tenancy refuses a `tenant` migration's `create_extension` (in `migrate` and tenant provisioning) unless the extension is already in `extensions`, instead of installing it in the first tenant's schema where the other tenants cannot see it.
 - A second `RequestIdLayer` (the framework mounts one) no longer overwrites the response `X-Request-Id` with a different id: one id per request, the same in the handler, the log span and the header.

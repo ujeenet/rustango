@@ -8,7 +8,7 @@ pub(crate) mod checksum;
 pub(crate) mod cli;
 pub(crate) mod commute;
 pub(crate) mod data;
-#[cfg(feature = "failpoints")]
+#[cfg(feature = "_failpoints")]
 pub(crate) mod failpoint;
 pub(crate) mod format;
 pub(crate) mod graph;

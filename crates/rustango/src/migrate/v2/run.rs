@@ -4122,7 +4122,7 @@ impl Runner<'_> {
                 (tx, r)
             }
         };
-        #[cfg(feature = "failpoints")]
+        #[cfg(feature = "_failpoints")]
         if u.batch.is_some() && r.is_ok() {
             super::failpoint::reached(super::failpoint::Point::MidBatch).await;
         }

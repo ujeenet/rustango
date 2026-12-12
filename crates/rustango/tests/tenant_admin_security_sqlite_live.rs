@@ -253,7 +253,8 @@ impl Env {
         user.insert(&self.tenant).await.expect("seed user");
         let uid = user.id.get().copied().unwrap();
         for p in perms {
-            set_user_perm(rustango::auth::permissions::Grantor::System, 
+            set_user_perm(
+                rustango::auth::permissions::Grantor::System,
                 rustango::auth::permissions::UserId::new(uid),
                 p,
                 true,
@@ -1027,17 +1028,29 @@ async fn the_admin_refuses_grant_escalation() {
     let (_, other) = env.login_as(false, &[]).await;
     let post = |user: i64, codename: &str| format!("user_id={user}&codename={codename}&granted=on");
     let (status, body) = env
-        .post("/__admin/rustango_user_permissions", &cookie, &post(other, "sec_note.delete"))
+        .post(
+            "/__admin/rustango_user_permissions",
+            &cookie,
+            &post(other, "sec_note.delete"),
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "the form again: {body}");
     assert!(body.contains("you do not hold"), "{body}");
-    assert!(!user_perm_rows(&env, other).await.contains(&"sec_note.delete".to_owned()));
+    assert!(!user_perm_rows(&env, other)
+        .await
+        .contains(&"sec_note.delete".to_owned()));
     // Not to themselves either, held or not.
     let (_, body) = env
-        .post("/__admin/rustango_user_permissions", &cookie, &post(me, "sec_note.delete"))
+        .post(
+            "/__admin/rustango_user_permissions",
+            &cookie,
+            &post(me, "sec_note.delete"),
+        )
         .await;
     assert!(body.contains("your own"), "{body}");
-    assert!(!user_perm_rows(&env, me).await.contains(&"sec_note.delete".to_owned()));
+    assert!(!user_perm_rows(&env, me)
+        .await
+        .contains(&"sec_note.delete".to_owned()));
     // Nor change their own roles.
     let role = rustango::auth::permissions::create_role(&unique("r"), "", &env.tenant)
         .await
@@ -1052,13 +1065,21 @@ async fn the_admin_refuses_grant_escalation() {
     assert!(body.contains("your own"), "{body}");
     // A held codename goes through, and is audited.
     let (status, body) = env
-        .post("/__admin/rustango_user_permissions", &cookie, &post(other, "sec_note.view"))
+        .post(
+            "/__admin/rustango_user_permissions",
+            &cookie,
+            &post(other, "sec_note.view"),
+        )
         .await;
     assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
-    assert!(user_perm_rows(&env, other).await.contains(&"sec_note.view".to_owned()));
+    assert!(user_perm_rows(&env, other)
+        .await
+        .contains(&"sec_note.view".to_owned()));
     let filter = rustango::orm::audit::AuditFilter::default()
         .with_entity_table(Some("rustango_user_permissions".to_owned()))
         .with_source(Some(format!("user:{me}")));
-    let n = rustango::orm::audit::count(&env.tenant, &filter).await.unwrap();
+    let n = rustango::orm::audit::count(&env.tenant, &filter)
+        .await
+        .unwrap();
     assert_eq!(n, 1, "one audit row for the grant");
 }

@@ -78,10 +78,19 @@ removed when the run ends); the waiter reads that one.
 
 The run checks its lock's session every 2 s; a check with no answer in 10 s (a network path gone silent) counts as a
 lost lock and the run stops; the next run resumes. On PostgreSQL the check asks `pg_locks` whether the lock's own
-backend still holds it, and the server drops a silent lock session after about a minute (TCP keepalive). The migrate
-lock is a session lock, so the migrator needs a session of its own: behind PgBouncer in transaction mode (or another
-transaction-mode pooler) the run is refused with `MigrateError::TransactionPooler` before it takes the lock. Point
-the migrator at the server itself, or at a session-mode pool, and keep the pooler for the app.
+backend still holds it, and the server drops a silent lock session after about a minute (TCP keepalive). On MySQL
+the lock session's `wait_timeout` is 60 s, so the server ends a silent client's session, and frees the lock, about a
+minute later. The migrate lock is a session lock, so the migrator needs a session of its own: behind PgBouncer in
+transaction mode (or another transaction-mode pooler) the run is refused with `MigrateError::TransactionPooler`
+before it takes the lock.
+
+Give the migrator its own URL with `[migrate] database_url` (or `RUSTANGO__MIGRATE__DATABASE_URL`), pointing at the
+server itself or a session-mode pool; the app keeps its pooled URL. Boot migrate, wait mode's head check and the
+migrate verbs (`migrate`, `downgrade`, `forget-pending`, `dbmigrate`, `migrate-tenants`, `migrate-registry`) connect
+through it. Under tenancy it is the registry's URL for migrations: the registry and schema-mode tenants, which share
+the registry's server, migrate through it. A database-mode tenant migrates through its own stored `database_url`, so
+point that at its server or a session-mode pool; behind a transaction-mode pooler that tenant is refused and the
+others go on. Migrations a running server starts (tenant provisioning, the operator console) use the app's pools.
 
 ### Statement timeouts
 

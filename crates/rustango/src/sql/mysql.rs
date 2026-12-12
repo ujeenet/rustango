@@ -1492,6 +1492,12 @@ impl Dialect for MySql {
     }
 }
 
+/// The lock session's idle limit: far above its check cadence, so a live
+/// run never idles out, yet a client gone silent frees the lock in a minute.
+#[cfg_attr(not(feature = "mysql"), allow(dead_code))]
+pub(crate) const LOCK_SESSION_IDLE_SQL: &str =
+    "SET SESSION wait_timeout = 60, interactive_timeout = 60";
+
 /// `1` while this session holds the lock `acquire_session_lock_sql` takes
 /// for the prefix and database bound at the two `?`.
 #[cfg_attr(not(feature = "mysql"), allow(dead_code))]

@@ -165,7 +165,6 @@ impl Row {
 }
 
 /// A ledger row's key, checksum and state ([`Ledger::applied`]).
-#[cfg(feature = "tenancy")]
 #[derive(Debug, Clone)]
 pub(crate) struct Brief {
     pub(crate) app: String,
@@ -1244,7 +1243,6 @@ impl Ledger {
     ///
     /// # Errors
     /// Driver failures, or a state that does not decode.
-    #[cfg(feature = "tenancy")]
     pub(crate) async fn applied(&self, pool: &Pool) -> Result<Vec<Brief>, MigrateError> {
         if !self.present(pool).await? {
             return Ok(Vec::new());

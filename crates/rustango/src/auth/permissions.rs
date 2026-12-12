@@ -858,7 +858,13 @@ pub async fn grant_role_perm(
                 .iter()
                 .map(|r| {
                     let op = crate::orm::audit::AuditOp::Create;
-                    grant_entry(RolePermission::SCHEMA.table, &r.id, op, by, role_perm_snapshot(r))
+                    grant_entry(
+                        RolePermission::SCHEMA.table,
+                        &r.id,
+                        op,
+                        by,
+                        role_perm_snapshot(r),
+                    )
                 })
                 .collect();
             emit_grants(tx, entries).await
@@ -907,7 +913,13 @@ pub async fn revoke_role_perm(
                 .iter()
                 .map(|r| {
                     let op = crate::orm::audit::AuditOp::Delete;
-                    grant_entry(RolePermission::SCHEMA.table, &r.id, op, by, role_perm_snapshot(r))
+                    grant_entry(
+                        RolePermission::SCHEMA.table,
+                        &r.id,
+                        op,
+                        by,
+                        role_perm_snapshot(r),
+                    )
                 })
                 .collect();
             emit_grants(tx, entries).await
@@ -1294,7 +1306,11 @@ async fn grant_rows(
 /// The change one stored or written grant row stands for.
 fn row_change(table: &str, row: &serde_json::Value) -> Option<GrantChange> {
     let int = |k: &str| row.get(k).and_then(serde_json::Value::as_i64);
-    let text = |k: &str| row.get(k).and_then(serde_json::Value::as_str).map(str::to_owned);
+    let text = |k: &str| {
+        row.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
     if table == RolePermission::SCHEMA.table {
         Some(GrantChange::RolePerm {
             role: RoleId(int("role_id")?),

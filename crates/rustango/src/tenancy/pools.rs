@@ -876,8 +876,14 @@ impl<DB: TenantDb> TenantPools<DB> {
 
     /// Same registry, config and secrets resolver; empty caches.
     pub(crate) fn fresh(&self) -> Self {
-        let mut pools = Self::from_registry(self.registry.clone(), self.secrets.clone())
-            .config(self.config.clone());
+        self.on_registry(self.registry.clone())
+    }
+
+    /// [`Self::fresh`] on another registry pool: the migrator's
+    /// (`[migrate] database_url`), so schema-mode tenants derive from it.
+    pub(crate) fn on_registry(&self, registry: crate::sql::Pool) -> Self {
+        let mut pools =
+            Self::from_registry(registry, self.secrets.clone()).config(self.config.clone());
         pools.url_template = self.url_template.clone();
         #[cfg(feature = "postgres")]
         {

@@ -78,7 +78,8 @@ async fn user_key_capabilities_follow_permissions_on_pg() {
 
     // Owner holds the coaching permission; a mapped skill bundles the tool.
     let uid = make_user(&pool, "ukpg_alice").await;
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "ukpg.coach",
         true,
@@ -130,7 +131,8 @@ async fn a_user_key_request_reads_each_row_once() {
         return;
     };
     let uid = make_user(&pool, "ukpg_carol").await;
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "ukpg.count",
         true,

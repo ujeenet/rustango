@@ -275,6 +275,47 @@ async fn schema_tenants_stay_apart() {
     );
 }
 
+/// The app's registry goes through PgBouncer in transaction mode: the
+/// fleet is refused on it, and runs on the migrator's registry, which the
+/// schema tenants derive from (`[migrate] database_url`).
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_migrator_registry_runs_the_fleet_past_a_pooler() {
+    let _g = serial().lock().await;
+    let Some(pgb) = crate::testkit::matrix::live_url("PGBOUNCER_TEST_URL", "pgbouncer") else {
+        return;
+    };
+    let Some(f) = PgFleet::new("mupool").await else {
+        return;
+    };
+    f.with_orgs(&["t1"]).await;
+    put(
+        &f.dir(),
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    let pooled = format!("{}/{}", pgb.rsplit_once('/').unwrap().0, f.db.name);
+    let app = TenantPools::new(sqlx::PgPool::connect(&pooled).await.unwrap());
+    let fo = FleetOptions::default();
+    let e = run_fleet(&app, &f.dir(), &pooled, &fo)
+        .await
+        .expect_err("the pooler is refused");
+    assert!(
+        matches!(
+            e,
+            TenancyError::Migrate(crate::migrate::MigrateError::TransactionPooler)
+        ),
+        "{e}"
+    );
+    let migrator = app.on_registry(f.registry());
+    let rep = run_fleet(&migrator, &f.dir(), &f.db.url, &fo)
+        .await
+        .unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    assert!(exists_in(&f.registry(), "s_t1", "items").await);
+    app.registry_pool().close().await;
+}
+
 /// `requires: registry:<id>` refuses the tenant file, and so the fleet,
 /// until that registry migration is applied; then it runs (8.4).
 #[cfg(feature = "postgres")]
@@ -5737,6 +5778,7 @@ async fn a_placed_table_without_a_rule_is_refused_postgres() {
 // ---- Kubernetes readiness ----
 
 /// The state of fleet record `run_id`.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 async fn fleet_state(reg: &Pool, run_id: &str) -> String {
     let sql = format!(
         "SELECT state FROM {} WHERE run_id = '{run_id}'",
@@ -5749,6 +5791,7 @@ async fn fleet_state(reg: &Pool, run_id: &str) -> String {
 /// A fleet record of another plan left `running` by a killed fleet Job:
 /// a fresh heartbeat (it may still run) refuses; once its heartbeat is
 /// older than `stale_after` the next fleet takes it over and runs.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 async fn a_dead_fleet_record_is_taken_over<F, Fut>(reg: &Pool, fleet: F) -> bool
 where
     F: Fn(FleetOptions) -> Fut,

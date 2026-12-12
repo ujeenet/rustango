@@ -197,14 +197,22 @@ pub(super) async fn grant_perm_cmd<W: Write + Send, DB: TenantDb>(
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     if to_role {
         let role_id = role_id_by_name(&target, &pool).await?;
-        permissions::grant_role_perm(permissions::Grantor::System, role_id, &codename, &pool).await?;
+        permissions::grant_role_perm(permissions::Grantor::System, role_id, &codename, &pool)
+            .await?;
         writeln!(
             w,
             "granted `{codename}` to role `{target}` on tenant `{slug}`"
         )?;
     } else {
         let user_id = user_id_by_username(&target, &pool).await?;
-        permissions::set_user_perm(permissions::Grantor::System, user_id, &codename, true, &pool).await?;
+        permissions::set_user_perm(
+            permissions::Grantor::System,
+            user_id,
+            &codename,
+            true,
+            &pool,
+        )
+        .await?;
         writeln!(
             w,
             "granted `{codename}` to user `{target}` on tenant `{slug}`"
@@ -223,14 +231,22 @@ pub(super) async fn revoke_perm_cmd<W: Write + Send, DB: TenantDb>(
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     if to_role {
         let role_id = role_id_by_name(&target, &pool).await?;
-        permissions::revoke_role_perm(permissions::Grantor::System, role_id, &codename, &pool).await?;
+        permissions::revoke_role_perm(permissions::Grantor::System, role_id, &codename, &pool)
+            .await?;
         writeln!(
             w,
             "revoked `{codename}` from role `{target}` on tenant `{slug}`"
         )?;
     } else {
         let user_id = user_id_by_username(&target, &pool).await?;
-        permissions::set_user_perm(permissions::Grantor::System, user_id, &codename, false, &pool).await?;
+        permissions::set_user_perm(
+            permissions::Grantor::System,
+            user_id,
+            &codename,
+            false,
+            &pool,
+        )
+        .await?;
         writeln!(
             w,
             "denied `{codename}` for user `{target}` on tenant `{slug}`"

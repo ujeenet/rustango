@@ -41,7 +41,8 @@ pub enum MigrateError {
     #[error(
         "the migrate lock's connection goes through a transaction-mode pooler (such as \
          PgBouncer): its session lock would leak to other clients; nothing was applied. \
-         Connect the migrator straight to the server, or through a session-mode pool"
+         Set `[migrate] database_url` (or `RUSTANGO__MIGRATE__DATABASE_URL`) to the server \
+         itself or a session-mode pool; the app keeps its pooled URL"
     )]
     TransactionPooler,
 

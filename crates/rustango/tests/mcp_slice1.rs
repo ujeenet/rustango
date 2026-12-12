@@ -138,10 +138,12 @@ async fn unauthenticated_routers_do_not_mount_the_sse_stream() {
     #[cfg_attr(not(feature = "sqlite"), allow(unused_mut))]
     let mut apps = vec![rustango::mcp::tenant_router().allow_unauthenticated("test")];
     #[cfg(feature = "sqlite")]
-    apps.push(rustango::mcp::router(rustango::sql::Pool::Sqlite(
-        rustango::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-    ))
-    .allow_unauthenticated("test"));
+    apps.push(
+        rustango::mcp::router(rustango::sql::Pool::Sqlite(
+            rustango::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+        ))
+        .allow_unauthenticated("test"),
+    );
     for app in apps {
         let req = Request::get("/").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();

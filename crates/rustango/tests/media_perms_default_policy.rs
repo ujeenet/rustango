@@ -72,7 +72,8 @@ async fn make_user(pool: &Pool, name: &str, superuser: bool) -> i64 {
 }
 
 async fn grant(pool: &Pool, uid: i64, codename: &str) {
-    set_user_perm(rustango::auth::permissions::Grantor::System, 
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         codename,
         true,

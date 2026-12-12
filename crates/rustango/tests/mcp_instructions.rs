@@ -17,7 +17,11 @@ async fn initialize() -> Value {
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).to_string(),
         ))
         .unwrap();
-    let resp = rustango::mcp::tenant_router().allow_unauthenticated("test").oneshot(req).await.unwrap();
+    let resp = rustango::mcp::tenant_router()
+        .allow_unauthenticated("test")
+        .oneshot(req)
+        .await
+        .unwrap();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     body["result"].clone()

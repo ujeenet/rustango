@@ -1441,7 +1441,7 @@ jobs:
       - run: |
           cargo nextest run --profile ci -p rustango \
             --no-default-features \
-            --features sqlite,batteries,tenancy,mcp,admin-sso,passkey,cache-redis,cache-page,email-smtp,http2,static-files,security-headers,test-client,testkit,test_utils,failpoints,jwt-asym,jwt-jwks \
+            --features sqlite,batteries,tenancy,mcp,admin-sso,passkey,cache-redis,cache-page,email-smtp,http2,static-files,security-headers,test-client,testkit,test_utils,_failpoints,jwt-asym,jwt-jwks \
             --test '*_sqlite_live' \
             --test '*_tri' \
             --test sqlite_pragmas_live \

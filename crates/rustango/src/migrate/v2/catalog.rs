@@ -402,14 +402,19 @@ mod my {
             Option<String>,
             String,
         );
+        // MariaDB's JSON is LONGTEXT in `COLUMN_TYPE`; `DATA_TYPE` names it.
+        let mut type_sql = String::new();
+        crate::sql::MYSQL_DATA_TYPE.write(&mut type_sql);
+        let (col_here, col_binds) = place(at, "c.");
         let cols: Vec<ColRow> = raw_query_pool(
             &format!(
-                "SELECT CAST(COLUMN_NAME AS CHAR), CAST(COLUMN_TYPE AS CHAR), CAST(DATA_TYPE AS CHAR), \
-                 CAST(IS_NULLABLE AS CHAR), CAST(COLUMN_DEFAULT AS CHAR), CAST(EXTRA AS CHAR), \
-                 CAST(GENERATION_EXPRESSION AS CHAR), CAST(COLUMN_COMMENT AS CHAR) \
-                 FROM information_schema.COLUMNS WHERE {here} ORDER BY ORDINAL_POSITION"
+                "SELECT CAST(c.COLUMN_NAME AS CHAR), CAST(c.COLUMN_TYPE AS CHAR), \
+                 CAST({type_sql} AS CHAR), CAST(c.IS_NULLABLE AS CHAR), \
+                 CAST(c.COLUMN_DEFAULT AS CHAR), CAST(c.EXTRA AS CHAR), \
+                 CAST(c.GENERATION_EXPRESSION AS CHAR), CAST(c.COLUMN_COMMENT AS CHAR) \
+                 FROM information_schema.COLUMNS c WHERE {col_here} ORDER BY c.ORDINAL_POSITION"
             ),
-            t(table),
+            col_binds,
             pool,
         )
         .await?;
@@ -426,7 +431,11 @@ mod my {
                     });
                     LiveColumn {
                         name,
-                        raw_type,
+                        raw_type: if data_type == "json" {
+                            data_type.clone()
+                        } else {
+                            raw_type
+                        },
                         nullable: nullable.eq_ignore_ascii_case("YES"),
                         default: default
                             .filter(|_| generated.is_none())
