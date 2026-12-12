@@ -517,7 +517,7 @@ fn fleet_runs_table() -> TableState {
             // up | down
             col("direction", "string", false, Some(8)),
             col("plan_hash", "string", false, Some(64)),
-            // running | succeeded | failed | stopped | abandoned | resumed
+            // running | succeeded | failed | stopped | abandoned | resumed | taken_over
             col("state", "string", false, Some(16)),
             col("heartbeat_at", "datetime", true, None),
             col("started_at", "datetime", true, None),
@@ -529,9 +529,10 @@ fn fleet_runs_table() -> TableState {
 }
 
 /// Open a fleet run record. Called under the fleet lock, so a `running`
-/// row is a run that died: the same plan and direction resumes it,
-/// another one refuses unless `abandon`. A `down` run that did not
-/// finish is abandoned: its targets no longer hold.
+/// row is a run that died: the same plan and direction resumes it.
+/// Another one is taken over (`taken_over`) once its heartbeat stayed
+/// older than `take_over` (6.11), and refuses before that unless `abandon`.
+/// A `down` run that did not finish is abandoned: its targets no longer hold.
 ///
 /// # Errors
 /// Another plan's unfinished run, or driver failures.
@@ -542,6 +543,7 @@ pub(crate) async fn fleet_open(
     direction: &str,
     plan_hash: &str,
     abandon: bool,
+    take_over: std::time::Duration,
     detail: Option<&str>,
 ) -> Result<(), MigrateError> {
     let d = registry.dialect();
@@ -565,15 +567,26 @@ pub(crate) async fn fleet_open(
     .await?;
     for (id, dir, plan) in open {
         let same = dir == direction && plan == plan_hash;
-        if !same && !abandon {
-            return Err(MigrateError::Validation(format!(
-                "fleet run {id} ({dir}, plan {}) did not finish and this one has another plan: \
-                 finish it with the release that started it, or pass --abandon-fleet-run",
-                &plan[..plan.len().min(12)]
-            )));
-        }
-        let to = if same { "resumed" } else { "abandoned" };
-        tracing::warn!(target: "rustango::migrate", run = %id, "unfinished fleet run {to}");
+        let to = if same {
+            "resumed"
+        } else if abandon {
+            "abandoned"
+        } else {
+            match fleet_dead(registry, &id, take_over).await? {
+                Ok(()) => "taken_over",
+                Err(why) => {
+                    return Err(MigrateError::Validation(format!(
+                        "fleet run {id} ({dir}, plan {}) did not finish and this one has another \
+                         plan; {why}, so it may still run: it is taken over once its heartbeat \
+                         is {}s old, or finish it with the release that started it, or pass \
+                         --abandon-fleet-run",
+                        &plan[..plan.len().min(12)],
+                        take_over.as_secs()
+                    )))
+                }
+            }
+        };
+        tracing::warn!(target: "rustango::migrate", run = %id, by = %run_id, "unfinished fleet run {to}");
         fleet_set(registry, &id, to).await?;
     }
     raw_execute_pool(
@@ -693,6 +706,44 @@ pub(crate) async fn fleet_stale(
     .await?;
     let limit = i64::try_from(stale.as_secs()).unwrap_or(i64::MAX);
     Ok(rows.into_iter().find(|r| r.1 >= limit))
+}
+
+/// Whether running fleet record `run_id` is dead: its heartbeat is at
+/// least `stale` old and still is one probe later, as a boot waiter
+/// confirms a hung holder. One probe, not the waiter's full window, so the
+/// takeover ends before a waiter could take the old record for this run's.
+/// `Err` says why it may still run; a record with no heartbeat is never dead.
+#[cfg(feature = "tenancy")]
+async fn fleet_dead(
+    registry: &Pool,
+    run_id: &str,
+    stale: std::time::Duration,
+) -> Result<Result<(), String>, MigrateError> {
+    let limit = i64::try_from(stale.as_secs()).unwrap_or(i64::MAX);
+    let age = || async {
+        let rows: Vec<(i64,)> = raw_query_pool(
+            &format!(
+                "SELECT {} FROM {} WHERE run_id = {} AND state = {} AND heartbeat_at IS NOT NULL",
+                heartbeat_age_sql(registry),
+                registry.dialect().quote_ident(FLEET_RUNS),
+                p(registry, 1),
+                p(registry, 2),
+            ),
+            vec![s(run_id), s("running")],
+            registry,
+        )
+        .await?;
+        Ok::<_, MigrateError>(match rows.first() {
+            Some(&(a,)) if a >= limit => Ok(()),
+            Some(&(a,)) => Err(format!("its heartbeat is {a}s old")),
+            None => Err("it has no heartbeat".to_owned()),
+        })
+    };
+    if let Err(why) = age().await? {
+        return Ok(Err(why));
+    }
+    tokio::time::sleep(super::run::stale_watch(stale).0).await;
+    age().await
 }
 
 /// Seconds since `heartbeat_at`, by the database clock.
@@ -1446,7 +1497,7 @@ impl Ledger {
         Ok(())
     }
 
-    /// A `running` row whose heartbeat is older than `stale`, by the DB clock:
+    /// A `running` or `rolling_back` row whose heartbeat is older than `stale`, by the DB clock:
     /// `(app, id, age in seconds)`.
     ///
     /// # Errors
@@ -1457,13 +1508,22 @@ impl Ledger {
         stale: std::time::Duration,
     ) -> Result<Option<(String, String, i64)>, MigrateError> {
         let age = heartbeat_age_sql(pool);
+        // A rollback holds the lock too, and beats its rolling-back row.
         let sql = format!(
-            "SELECT app, id, {age} FROM {} WHERE state = {} AND heartbeat_at IS NOT NULL",
+            "SELECT app, id, {age} FROM {} WHERE state IN ({}, {}) AND heartbeat_at IS NOT NULL",
             self.qt(pool),
             p(pool, 1),
+            p(pool, 2),
         );
-        let rows: Vec<(String, String, i64)> =
-            raw_query_pool(&sql, vec![s(RowState::Running.as_str())], pool).await?;
+        let rows: Vec<(String, String, i64)> = raw_query_pool(
+            &sql,
+            vec![
+                s(RowState::Running.as_str()),
+                s(RowState::RollingBack.as_str()),
+            ],
+            pool,
+        )
+        .await?;
         let limit = i64::try_from(stale.as_secs()).unwrap_or(i64::MAX);
         Ok(rows.into_iter().find(|r| r.2 >= limit))
     }
@@ -2072,8 +2132,8 @@ pub(crate) fn fenced(n: u64) -> Result<(), MigrateError> {
     if n == 1 {
         Ok(())
     } else {
-        Err(MigrateError::Validation(
-            "lock lost: another run owns this migration now; nothing more was written".into(),
+        Err(MigrateError::LockLost(
+            "another run owns this migration now; nothing more was written".into(),
         ))
     }
 }

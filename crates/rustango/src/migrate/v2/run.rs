@@ -507,7 +507,22 @@ pub(crate) async fn survey(
 /// checksum.
 #[cfg(feature = "tenancy")]
 fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief]) -> bool {
-    let files: HashMap<(&str, &str), &str> = chains
+    let files = chain_files(project, chains);
+    rows.iter().all(|r| {
+        r.state == RowState::Applied
+            && (files.contains_key(&(r.app.as_str(), r.id.as_str()))
+                || project
+                    .replaced
+                    .contains_key(&(r.app.clone(), r.id.clone())))
+    }) && holds_files(&files, rows)
+}
+
+/// Each file of `chains`, by `(app, id)`, to its checksum.
+fn chain_files<'p>(
+    project: &'p Project,
+    chains: &[Target],
+) -> HashMap<(&'p str, &'p str), &'p str> {
+    chains
         .iter()
         .flat_map(|&c| super::load::chain(project, c, None))
         .map(|i| {
@@ -517,18 +532,38 @@ fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief
                 f.checksum.as_str(),
             )
         })
-        .collect();
+        .collect()
+}
+
+/// Every one of `files` applied with its checksum; rows past them (a
+/// newer release's) do not count.
+fn holds_files(files: &HashMap<(&str, &str), &str>, rows: &[super::ledger::Brief]) -> bool {
     let have: HashMap<(&str, &str), &str> = rows
         .iter()
+        .filter(|r| r.state == RowState::Applied)
         .map(|r| ((r.app.as_str(), r.id.as_str()), r.checksum.as_str()))
         .collect();
-    rows.iter().all(|r| {
-        r.state == RowState::Applied
-            && (files.contains_key(&(r.app.as_str(), r.id.as_str()))
-                || project
-                    .replaced
-                    .contains_key(&(r.app.clone(), r.id.clone())))
-    }) && files.iter().all(|(k, sum)| have.get(k) == Some(sum))
+    files.iter().all(|(k, sum)| have.get(k) == Some(sum))
+}
+
+/// Whether `pool` holds every file of `project` for `opts`' chains, and of
+/// the shipped system chain, applied as on disk: boot wait mode opens then.
+///
+/// # Errors
+/// Driver failures, or a broken system build.
+#[cfg_attr(not(feature = "manage"), allow(dead_code))]
+pub(crate) async fn reached_head(
+    pool: &Pool,
+    project: &Project,
+    opts: &Options,
+) -> Result<bool, RunError> {
+    let rows = Ledger::of(opts).applied(pool).await?;
+    if !holds_files(&chain_files(project, opts.chains()), &rows) {
+        return Ok(false);
+    }
+    let sys = super::load::system_project()?;
+    let sys_rows = Ledger::system().applied(pool).await?;
+    Ok(holds_files(&chain_files(&sys, opts.chains()), &sys_rows))
 }
 
 /// The fleet's plan: every file of the project and its checksum, hashed,
@@ -1561,37 +1596,53 @@ async fn rollback(
         if !opts.dry_run && !rows.is_empty() {
             ledger.ensure(pool).await?;
         }
-        let mut runner = Runner {
-            pool,
-            placement: &placement,
-            ledger: &ledger,
-            run_id: &run_id,
-            b: backend_of(pool),
-            opts,
-            chain: opts.chains().last().copied().unwrap_or_default(),
-            units_run: 0,
-            batches_run: 0,
-            warnings: Vec::new(),
-            started: std::time::Instant::now(),
-            planned: Vec::new(),
-            sweep: None,
-            adopted_later: Vec::new(),
-            op_tables: Vec::new(),
+        let work = async {
+            let mut runner = Runner {
+                pool,
+                placement: &placement,
+                ledger: &ledger,
+                run_id: &run_id,
+                b: backend_of(pool),
+                opts,
+                chain: opts.chains().last().copied().unwrap_or_default(),
+                units_run: 0,
+                batches_run: 0,
+                warnings: Vec::new(),
+                started: std::time::Instant::now(),
+                planned: Vec::new(),
+                sweep: None,
+                adopted_later: Vec::new(),
+                op_tables: Vec::new(),
+            };
+            let (done, stopped) = runner.downgrade(back, &project, &rows).await?;
+            Ok((done, runner.planned, stopped))
         };
-        let done = runner.downgrade(back, &project, &rows).await?;
-        Ok((done, runner.planned))
+        if opts.dry_run {
+            return work.await;
+        }
+        // As a forward run: the rolling-back row's heartbeat stays fresh.
+        tokio::select! {
+            r = work => r,
+            never = heartbeats(
+                pool,
+                &ledger,
+                opts.heartbeat_every.unwrap_or(HEARTBEAT_EVERY),
+            ) => match never {},
+        }
     });
-    let (rolled_back, planned) = lock
-        .unless_stopped(run)
-        .await
-        .unwrap_or_else(|| Err(RunError::Stopped(STOPPED_WAITING.to_owned())))?;
+    // A planned stop is a report, as a forward run's: the next run resumes.
+    let (rolled_back, planned, stopped) = match lock.unless_stopped(run).await {
+        Some(Err(RunError::Stopped(why))) => (Vec::new(), Vec::new(), Some(why)),
+        Some(r) => r?,
+        None => (Vec::new(), Vec::new(), Some(STOPPED_WAITING.to_owned())),
+    };
     Ok(Report {
         planned,
         system: Vec::new(),
         applied: Vec::new(),
         rolled_back,
         warnings: Vec::new(),
-        stopped: None,
+        stopped,
     })
 }
 
@@ -1796,8 +1847,14 @@ async fn schema_tx(
     let mut tx = crate::migrate::TableLockTimeout::current()
         .begin(conn)
         .await?;
-    if tx.dialect().kind() == crate::sql::DialectKind::Sqlite {
+    let kind = tx.dialect().kind();
+    if kind == crate::sql::DialectKind::Sqlite {
         raw_execute_tx(crate::sql::SQLITE_SCHEMA_RELOAD, Vec::new(), &mut tx).await?;
+    }
+    // MySQL's is the session's: `begin` set its connection to close after.
+    if let Some(sql) = super::session::no_statement_timeout(kind, crate::migrate::LockWaitScope::Tx)
+    {
+        tx.execute_unprepared(sql).await?;
     }
     Ok(tx)
 }
@@ -1991,6 +2048,11 @@ async fn session_timeouts(
 /// Row estimate above which a batched op is a long move (`MV2-W011`).
 pub(crate) const LONG_MOVE_ROWS: u64 = 1_000_000;
 
+/// A holder whose heartbeat is this old counts as hung or dead (6.11):
+/// `[migrate] boot_stale_after_secs` by default, and the CLI fleet's.
+#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
+pub(crate) const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// How often a run holding the lock refreshes its heartbeat.
 pub(crate) const HEARTBEAT_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -2037,6 +2099,70 @@ async fn heartbeats(
         never = beat_every(every, beat) => never,
     }
 }
+
+/// How often boot wait mode reads whether the databases reached its head.
+#[cfg_attr(not(feature = "manage"), allow(dead_code))]
+pub(crate) const BOOT_WAIT_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Boot wait mode (6.11): read `behind`, what has not reached this binary's
+/// head, every `every` until it is empty. A read error is logged and waited
+/// out; a shutdown signal ends the wait as a stop.
+///
+/// # Errors
+/// [`MigrateError::Stopped`] once `stop` is set.
+#[cfg_attr(not(feature = "manage"), allow(dead_code))]
+pub(crate) async fn wait_for_head<F, Fut, E>(
+    stop: &std::sync::atomic::AtomicBool,
+    every: std::time::Duration,
+    behind: F,
+) -> Result<(), MigrateError>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<String>, E>>,
+    E: std::fmt::Display,
+{
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::{Duration, Instant};
+    let mut logged: Option<Instant> = None;
+    loop {
+        let due = logged.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+        match behind().await {
+            Ok(b) if b.is_empty() => {
+                tracing::info!(target: "rustango::migrate", "migrations reached this release's head");
+                return Ok(());
+            }
+            Ok(b) if due => {
+                logged = Some(Instant::now());
+                tracing::info!(
+                    target: "rustango::migrate",
+                    behind = %b.join(", "),
+                    "boot = wait: waiting for another process to migrate"
+                );
+            }
+            Err(e) if due => {
+                logged = Some(Instant::now());
+                tracing::warn!(target: "rustango::migrate", error = %e, "boot = wait: cannot read the ledger yet");
+            }
+            _ => {}
+        }
+        let until = Instant::now() + every;
+        loop {
+            if stop.load(SeqCst) {
+                return Err(MigrateError::Stopped(STOPPED_WAITING_HEAD.to_owned()));
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            tokio::time::sleep(left.min(Duration::from_millis(100))).await;
+        }
+    }
+}
+
+/// Why a boot in wait mode stopped before it opened.
+#[cfg_attr(not(feature = "manage"), allow(dead_code))]
+pub(crate) const STOPPED_WAITING_HEAD: &str =
+    "a shutdown signal came while boot waited for migrations";
 
 /// Why a run that a shutdown signal caught waiting for the lock ran nothing.
 pub(crate) const STOPPED_WAITING: &str = "a shutdown signal came while it waited for the lock";
@@ -2153,10 +2279,21 @@ async fn stale_holder(
         Some((format!("`{app}:{id}`"), age))
     };
     let (holder, age) = stale_lock_holder(stale, got_lock, probe).await;
-    RunError::Db(MigrateError::Validation(format!(
-        "the migrate lock is held by a run of {holder} whose heartbeat is {age}s old: it looks \
-         hung; stopping instead of waiting on it"
-    )))
+    RunError::Db(MigrateError::HungLockHolder {
+        lock: "migrate",
+        holder: format!("a run of {holder}"),
+        age_secs: age,
+    })
+}
+
+/// How often a watch on a holder with staleness `stale` probes it, and how
+/// long its heartbeat must stay stale before the holder counts as dead.
+pub(crate) fn stale_watch(
+    stale: std::time::Duration,
+) -> (std::time::Duration, std::time::Duration) {
+    use std::time::Duration;
+    let every = (stale / 4).clamp(Duration::from_millis(100), Duration::from_secs(5));
+    (every, (stale / 2).min(Duration::from_secs(10)).max(every))
 }
 
 /// A waiter's watch on the lock holder (6.11): resolves with `(holder, age)`
@@ -2175,8 +2312,7 @@ where
 {
     use std::sync::atomic::Ordering::SeqCst;
     use std::time::{Duration, Instant};
-    let every = (stale / 4).clamp(Duration::from_millis(100), Duration::from_secs(5));
-    let confirm = (stale / 2).min(Duration::from_secs(10)).max(every);
+    let (every, confirm) = stale_watch(stale);
     let mut seen: Option<(String, Instant)> = None;
     let mut logged = Instant::now();
     loop {
@@ -4538,12 +4674,13 @@ impl Runner<'_> {
     /// newest first: a blocker anywhere runs zero statements, and every
     /// blocker is printed (7.1).
     #[allow(clippy::too_many_lines)]
+    /// The ids rolled back, and why a planned stop ended it early.
     async fn downgrade(
         &mut self,
         back: Back<'_>,
         project: &Project,
         rows: &[Row],
-    ) -> Result<Vec<String>, RunError> {
+    ) -> Result<(Vec<String>, Option<String>), RunError> {
         // Applied rows, and a partial one: its forward work in effect rolls back (7.6).
         let applied: Vec<&Row> = rows
             .iter()
@@ -4735,12 +4872,15 @@ impl Runner<'_> {
             for (row, units) in &plan {
                 self.plan(&row.id, units);
             }
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let mut done = Vec::new();
         // A half-finished rollback finishes first, from its frozen plan.
         for row in rows.iter().filter(|r| r.state == RowState::RollingBack) {
-            self.finish_rollback(row, &row.units()?, None, &[]).await?;
+            match self.finish_rollback(row, &row.units()?, None, &[]).await {
+                Err(RunError::Stopped(why)) => return Ok((done, Some(why))),
+                r => r?,
+            }
             done.push(row.id.clone());
         }
         for (((row, units), ops), late) in plan.into_iter().zip(in_effect_ops).zip(late) {
@@ -4770,16 +4910,44 @@ impl Runner<'_> {
                 started_unit: None,
                 ..row.clone()
             };
-            self.finish_rollback(&mine, &units, Some(0), &late).await?;
+            match self.finish_rollback(&mine, &units, Some(0), &late).await {
+                Err(RunError::Stopped(why)) => return Ok((done, Some(why))),
+                r => r?,
+            }
             done.push(row.id.clone());
         }
-        Ok(done)
+        Ok((done, None))
+    }
+
+    /// [`Self::roll_units`]; a planned stop leaves the row `rolling_back`,
+    /// resumed by the next rollback, and its event says why.
+    async fn finish_rollback(
+        &mut self,
+        row: &Row,
+        units: &[Unit],
+        from: Option<usize>,
+        late: &[Late],
+    ) -> Result<(), RunError> {
+        let r = self.roll_units(row, units, from, late).await;
+        if let Err(RunError::Stopped(why)) = &r {
+            self.ledger
+                .event(
+                    self.pool,
+                    "stopped",
+                    (&row.app, &row.id),
+                    None,
+                    self.run_id,
+                    Some(why),
+                )
+                .await?;
+        }
+        r
     }
 
     /// Run a rollback's units from `from`, or, for a cut-off one, from where
     /// its probe says, then drop its row. Each `late` need is probed right
     /// before the first reverse unit of its forward op.
-    async fn finish_rollback(
+    async fn roll_units(
         &mut self,
         row: &Row,
         units: &[Unit],

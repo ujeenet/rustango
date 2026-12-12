@@ -18,6 +18,7 @@ pub mod diff;
 mod engine;
 pub(crate) mod ensure;
 mod error;
+mod exit;
 pub mod file;
 // Fixture JSON to SQL values; the engine, `loaddata` and `orm::fixtures` share it.
 pub(crate) mod fixture_values;
@@ -103,12 +104,15 @@ pub use diff::{render_changes, render_changes_split_with_dialect, RenderedBatch}
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) use engine::boot_skips_switched_db;
 pub(crate) use engine::require_v1_project;
+#[cfg_attr(not(feature = "manage"), allow(unused_imports))]
+pub(crate) use engine::DeclaredEngine;
 pub use engine::ProjectEngine;
 pub(crate) use engine::DBMIGRATE;
 #[cfg(all(feature = "admin", feature = "totp"))]
 pub(crate) use ensure::add_columns_idempotent;
 pub(crate) use ensure::apply_idempotent;
 pub use error::MigrateError;
+pub use exit::MigrateExit;
 pub use file::{
     discover_migration_dirs, list_dirs, CallbackOp, DataOp, Migration, MigrationScope, Operation,
 };

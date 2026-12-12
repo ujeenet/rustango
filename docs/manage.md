@@ -1066,14 +1066,53 @@ ends; long-poll and other streams run to the deadline. Provisioning and migratio
 left `running` by a stopped process for over an hour are marked failed at the
 next boot, and a webhook retry with the same `event_id` runs again.
 
-A single-database `runserver` applies pending migrations before it binds, firing
-`pre_migrate` / `post_migrate` like `migrate`. It waits up to
+`[migrate] boot` (`RUSTANGO__MIGRATE__BOOT`) or `Cli::migrate_on_boot(..)` says
+what `runserver` does with migrations at boot:
+
+| Mode | What boot does |
+|---|---|
+| `"migrate"` (default) | Applies pending migrations, then serves. |
+| `"wait"` | Engine v2 only. Never migrates. Serves `/health` 200 and `/ready` 503 until the database (under tenancy: the registry and every tenant) holds every migration of this binary, then opens. |
+| `"off"` | Neither migrates nor waits. |
+
+`[server] migrate_on_boot = false` still means `"off"`; setting both keys refuses
+boot. Use `"wait"` when a Kubernetes Job or initContainer runs
+`manage dbmigrate apply` and the app pods only wait for it.
+
+An engine v2 project binds first: `/health` answers 200 and `/ready` and every
+other route 503 with `Retry-After` until boot has migrated (or, in wait mode,
+until another process has). A replica that finds another run holding the
+migrate lock waits as long as the holder's heartbeat is fresh, and exits only
+when it is older than `[migrate] boot_stale_after_secs` (120 s). The tenancy
+server runs the fleet at boot the same way: the registry, then every tenant.
+Boot refuses, and never falls back to engine v1, when the migrations dir is
+missing while the database holds an engine v2 ledger, other app folders hold
+v2 files, or `[migrate] engine = "v2"` says so. Boot creates no directory, so a
+read-only image works.
+
+An engine v1 single-database `runserver` applies pending migrations before it
+binds, firing `pre_migrate` / `post_migrate` like `migrate`. It waits up to
 `[server] migrate_lock_timeout_secs` (default 300) for another run's lock, then
-exits. Turn it off with `[server] migrate_on_boot = false`
-(`RUSTANGO__SERVER__MIGRATE_ON_BOOT=false`) or `Cli::migrate_on_boot(false)`.
-For a rolling deploy with several replicas, turn it off and run `migrate` once as
-a pre-deploy job, so a pod never migrates while old pods still serve. The tenancy
-server never migrates on boot; run `migrate` yourself.
+exits. An engine v1 tenancy server never migrates on boot; run `migrate` yourself.
+
+For a rolling deploy with several replicas, run `manage dbmigrate apply` (engine
+v1: `migrate`) once as a pre-deploy job and start the pods with `"wait"` (or
+`"off"`), so a pod never migrates while old pods still serve.
+
+#### Exit codes
+
+`manage dbmigrate apply`, `down` and the fleet exit with one code per outcome
+(`rustango::migrate::MigrateExit`). A generated `main` returns
+`rustango::manage::exit_code(&*e)`; an older `main` that returns
+`ExitCode::FAILURE` exits 1 for every error.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | Everything applied. | Nothing. |
+| 1 | Any other error. | Read the log. |
+| 65 | Refused, or invalid input. | Fix the files or flags; a rerun changes nothing. |
+| 69 | The migrate lock was lost, a wait for it timed out, or its holder hung. | Retry. |
+| 75 | Stopped with work pending: SIGTERM, `--max-duration`, `max_batches_per_run`. | Run again; it resumes. |
 
 ### `create-tenant <slug> [options]`
 
@@ -1722,8 +1761,9 @@ One `/ready` answer is reused for 1 second, so a probe flood runs the checks onc
 a second; `HealthRouter::ready_cache(d)` changes it. The server holds at most
 `RUSTANGO_MAX_CONNECTIONS` (10 000) connections; the next waits in the backlog.
 
-For a single-database app, turn off `migrate_on_boot` and run `migrate` once
-as a pre-deploy job (see `runserver` above).
+Run `manage dbmigrate apply` once as a pre-deploy Job and start the app with
+`[migrate] boot = "wait"`: `/ready` stays 503 until the Job has applied every
+migration (see `runserver` above). A Job exit of 75 resumes on a rerun.
 
 ---
 

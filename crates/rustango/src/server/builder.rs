@@ -781,9 +781,11 @@ impl<DB: TenantDb> Builder<DB> {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
         let root = project_root.as_ref();
-        std::fs::create_dir_all(root)?;
+        // Nothing is created before the engine is known: a read-only image
+        // boots, and a missing dir on a v2 registry refuses instead of v1.
         if matches!(
-            crate::migrate::ProjectEngine::of_project(root)?,
+            crate::migrate::ProjectEngine::for_boot(&self.pools.registry_pool(), root, None)
+                .await?,
             crate::migrate::ProjectEngine::V2 { .. }
         ) {
             self.migrate_fleet_v2(root).await?;
@@ -1411,6 +1413,7 @@ impl<DB: TenantDb> Builder<DB> {
         mut self,
         addr: &str,
         dir: std::path::PathBuf,
+        mode: FleetBoot,
         after: H,
     ) -> Result<(), Box<dyn std::error::Error>>
     where
@@ -1435,7 +1438,31 @@ impl<DB: TenantDb> Builder<DB> {
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
         self.fleet.stop = Some(on_signal.flag());
         let booted = async {
-            let b = self.migrate(dir).await?;
+            crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+            // The caller decided the engine: v2.
+            match mode {
+                FleetBoot::Migrate => self.migrate_fleet_v2(&dir).await?,
+                FleetBoot::Wait => {
+                    let stop = on_signal.flag();
+                    crate::migrate::v2::run::wait_for_head(
+                        &stop,
+                        crate::migrate::v2::run::BOOT_WAIT_EVERY,
+                        || {
+                            crate::tenancy::migrate_v2::fleet_behind(
+                                self.pools.as_ref(),
+                                &dir,
+                                &self.registry_url,
+                                &self.fleet,
+                            )
+                        },
+                    )
+                    .await
+                    .map_err(crate::tenancy::TenancyError::Migrate)?;
+                    // A tenant a later CLI run leaves behind is parked.
+                    self.pools.watch_maintenance();
+                }
+            }
+            let b = self;
             // Boot hooks see the migrated registry, before `/ready` opens.
             after(b.registry.clone())
                 .await
@@ -1490,6 +1517,17 @@ impl<DB: TenantDb> Builder<DB> {
         crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
         Ok(())
     }
+}
+
+/// What a v2 tenancy server does with the fleet at boot.
+#[cfg(feature = "manage")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FleetBoot {
+    /// Migrate the registry and every tenant behind the boot gate.
+    Migrate,
+    /// Never migrate: hold the gate until the registry and every tenant
+    /// reach this binary's head (another process migrates them).
+    Wait,
 }
 
 /// The standard chain plus path-prefix tenants on the apex; `run-server` uses it too.

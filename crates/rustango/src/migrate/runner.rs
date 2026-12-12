@@ -2754,9 +2754,8 @@ const LOCK_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 /// The refusal of a run whose lock went while it ran.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 fn lock_lost() -> MigrateError {
-    MigrateError::Validation(
-        "lock lost: the migrate lock's session ended mid-run, so another run may start; \
-         this run stopped"
+    MigrateError::LockLost(
+        "the migrate lock's session ended mid-run, so another run may start; this run stopped"
             .into(),
     )
 }

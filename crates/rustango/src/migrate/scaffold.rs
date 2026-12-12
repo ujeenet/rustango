@@ -852,7 +852,8 @@ pub const SINGLE_TENANT_MANAGE_BIN: &str =
 async fn main() -> std::process::ExitCode {
     if let Err(e) = rustango::manage::Cli::new().run().await {
         eprintln!(\"Error: {e}\");
-        return std::process::ExitCode::FAILURE;
+        // 75: a migrate run stopped and resumes; 69: its lock; 65: refused.
+        return rustango::manage::exit_code(&*e);
     }
     std::process::ExitCode::SUCCESS
 }

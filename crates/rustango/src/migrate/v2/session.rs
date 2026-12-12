@@ -4,6 +4,7 @@
 //!
 //! Hand-written per backend, as the ledger: these are server catalog calls.
 
+use crate::migrate::LockWaitScope as Scope;
 use crate::migrate::MigrateError;
 use crate::sql::Pool;
 use crate::sql::{PoolConn, PooledConn};
@@ -60,6 +61,9 @@ impl DdlConn {
         conn.close_on_drop();
         // The DDL lock timeout (6.6); session-wide, the connection closes after.
         lock.on_conn(&mut conn).await?;
+        if let Some(sql) = no_statement_timeout(conn.dialect().kind(), Scope::Session) {
+            execute(&mut conn, sql).await?;
+        }
         let session = match conn.conn() {
             #[cfg(feature = "postgres")]
             PooledConn::Postgres(c) => {
@@ -107,6 +111,22 @@ impl DdlConn {
     /// Driver failures.
     pub(crate) async fn execute(&mut self, sql: &str) -> Result<(), sqlx::Error> {
         execute(&mut self.conn, sql).await
+    }
+}
+
+/// What lifts the statement timeout for a schema unit: a role or database
+/// default (`statement_timeout`, `max_execution_time`) must not kill a long
+/// DDL or index build. Data units set their own. SQLite has none.
+pub(crate) fn no_statement_timeout(
+    kind: crate::sql::DialectKind,
+    scope: Scope,
+) -> Option<&'static str> {
+    match (kind, scope) {
+        (crate::sql::DialectKind::Postgres, Scope::Tx) => Some("SET LOCAL statement_timeout = 0"),
+        (crate::sql::DialectKind::Postgres, Scope::Session) => Some("SET statement_timeout = 0"),
+        // Always the session's: its connection closes after the unit.
+        (crate::sql::DialectKind::Mysql, _) => Some("SET SESSION max_execution_time = 0"),
+        _ => None,
     }
 }
 
