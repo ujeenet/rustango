@@ -200,7 +200,7 @@ async fn every_codename_is_required() {
     let grant = |codename: &'static str, on: bool| {
         let pool = pool.clone();
         async move {
-            set_user_perm(
+            set_user_perm(rustango::auth::permissions::Grantor::System, 
                 rustango::auth::permissions::UserId::new(7),
                 codename,
                 on,

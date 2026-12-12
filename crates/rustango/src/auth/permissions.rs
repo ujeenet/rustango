@@ -75,7 +75,6 @@
 
 use crate::core::Model as _;
 use crate::core::{ConflictClause, DeleteQuery, Filter, InsertQuery, Op, SqlValue, WhereExpr};
-use crate::orm::shortcuts::PkShortcuts as _;
 use crate::sql::sqlx;
 use crate::sql::Auto;
 use crate::Model;
@@ -116,18 +115,18 @@ pub use crate::core::UserId;
 /// Distinct from [`UserId`] so a swapped `(role, user)` call does not compile.
 ///
 /// ```compile_fail,E0308
-/// use rustango::auth::permissions::{assign_role, RoleId, UserId};
+/// use rustango::auth::permissions::{assign_role, Grantor, RoleId, UserId};
 /// async fn swapped(pool: &rustango::sql::Pool) {
 ///     let (user, role) = (UserId::new(1), RoleId::new(2));
-///     assign_role(role, user, pool).await.unwrap();
+///     assign_role(Grantor::System, role, user, pool).await.unwrap();
 /// }
 /// ```
 ///
 /// ```no_run
-/// use rustango::auth::permissions::{assign_role, RoleId, UserId};
+/// use rustango::auth::permissions::{assign_role, Grantor, RoleId, UserId};
 /// async fn in_order(pool: &rustango::sql::Pool) {
 ///     let (user, role) = (UserId::new(1), RoleId::new(2));
-///     assign_role(user, role, pool).await.unwrap();
+///     assign_role(Grantor::System, user, role, pool).await.unwrap();
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -233,6 +232,7 @@ pub struct Permission {
     app = "tenancy",
     access = "admin_only",
     display = "name",
+    audit(track = "name, description"),
     admin(
         list_display = "name, description",
         search_fields = "name, description",
@@ -270,6 +270,7 @@ pub struct Role {
     access = "admin_only",
     display = "codename",
     unique_together = "role_id, codename",
+    audit(track = "role_id, codename"),
     admin(
         list_display = "role_id, codename",
         search_fields = "codename",
@@ -301,6 +302,7 @@ pub struct RolePermission {
     app = "tenancy",
     access = "admin_only",
     unique_together = "user_id, role_id",
+    audit(track = "user_id, role_id"),
     admin(list_display = "user_id, role_id", ordering = "user_id, role_id",)
 )]
 pub struct UserRole {
@@ -327,6 +329,7 @@ pub struct UserRole {
     access = "admin_only",
     display = "codename",
     unique_together = "user_id, codename",
+    audit(track = "user_id, codename, granted"),
     admin(
         list_display = "user_id, codename, granted",
         search_fields = "codename",
@@ -366,7 +369,8 @@ pub struct UserPermission {
 // ------------------------------------------------------------------ ensure_tables (DDL)
 
 /// Create the five permission tables (`Permission`, `Role`, `RolePermission`,
-/// `UserRole`, `UserPermission`) on `pool` if they are missing; safe to repeat.
+/// `UserRole`, `UserPermission`) and the audit log on `pool` if they are
+/// missing; safe to repeat.
 ///
 /// # Errors
 /// Driver failures other than "already exists".
@@ -384,6 +388,8 @@ pub async fn ensure_tables(pool: &crate::sql::Pool) -> Result<(), crate::sql::Ex
         UserPermission::SCHEMA,
     ]);
     crate::migrate::apply_idempotent(pool, &snapshot).await?;
+    // Every grant change leaves an audit row.
+    crate::orm::audit::ensure_table(pool).await?;
     Ok(())
 }
 
@@ -441,7 +447,7 @@ pub async fn create_role(
 ///
 /// Safe under concurrent callers: insert-or-ignore on the unique `name`,
 /// then a separate read, so the loser sees the winner's committed row.
-/// The insert skips `Role` save hooks.
+/// The insert skips `Role` save hooks; a created role leaves an audit row.
 ///
 /// # Errors
 /// * [`TenancyError::Exec`] on a failed read or insert.
@@ -455,13 +461,46 @@ pub async fn get_or_create_role(
     if let Some(id) = role_id_by_name(name, pool).await? {
         return Ok(id);
     }
-    let mut role = Role {
-        id: Auto::default(),
-        name: name.to_owned(),
-        description: description.to_owned(),
-        data: serde_json::Value::Object(serde_json::Map::new()),
-    };
-    role.insert_or_ignore(pool).await?;
+    let (name_s, description) = (name.to_owned(), description.to_owned());
+    in_write_tx(pool, move |tx| {
+        Box::pin(async move {
+            let query = InsertQuery {
+                model: Role::SCHEMA,
+                columns: vec!["name", "description", "data"],
+                values: vec![
+                    SqlValue::from(name_s.clone()),
+                    SqlValue::from(description.clone()),
+                    SqlValue::Json(serde_json::json!({})),
+                ],
+                returning: vec![],
+                on_conflict: Some(ConflictClause::DoNothing),
+                generated: vec![],
+            };
+            let named = || Role::objects().filter("name", name_s.clone());
+            if named().exists_on(&mut *tx).await? {
+                return Ok(());
+            }
+            crate::sql::insert_tx(&query, tx).await?;
+            // The audited create, as `Role::save` writes it.
+            let rows = Role::objects()
+                .filter("name", name_s.clone())
+                .fetch_on(&mut *tx)
+                .await?;
+            let entries = rows
+                .iter()
+                .map(|r| {
+                    let changes = crate::orm::audit::snapshot_changes(&[
+                        ("name", serde_json::json!(r.name)),
+                        ("description", serde_json::json!(r.description)),
+                    ]);
+                    let op = crate::orm::audit::AuditOp::Create;
+                    grant_entry(Role::SCHEMA.table, &r.id, op, Grantor::System, changes)
+                })
+                .collect();
+            emit_grants(tx, entries).await
+        })
+    })
+    .await?;
     // A new statement, so a fresh snapshot sees a racing winner's row.
     role_id_by_name(name, pool).await?.ok_or_else(|| {
         TenancyError::Validation(format!("role `{name}` was not created and is not there"))
@@ -538,120 +577,393 @@ pub async fn user_roles(
         .collect::<Result<_, crate::sql::UnsavedRow>>()?)
 }
 
-/// Grant `codename` to a role, on every backend.
+// ------------------------------------------------------------------ Grant changes
+
+/// Who changes roles and grants. Every grant write names one, so the
+/// anti-escalation rule in one place can judge it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Grantor {
+    /// App code, a migration, the CLI or SSO role sync: trusted, not checked.
+    System,
+    /// A signed-in user. A superuser passes; anyone else may only grant or
+    /// revoke codenames they hold, and never touch their own roles or grants.
+    User(UserId),
+}
+
+/// Why a role or grant change was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum GrantRefusal {
+    /// The grantor does not hold this codename.
+    #[error("you can only grant or revoke permissions you hold; you do not hold `{codename}`")]
+    NotHeld {
+        /// The codename the grantor lacks.
+        codename: String,
+    },
+    /// The change is to the grantor's own roles or permissions.
+    #[error("you cannot change your own roles or permissions")]
+    OwnGrants,
+    /// No user stands behind the change, so the rule cannot judge it.
+    #[error("only a superuser can change roles or permissions here")]
+    Unidentified,
+}
+
+/// One change to who holds what, as the rule judges it.
+#[derive(Debug, Clone)]
+pub(crate) enum GrantChange {
+    /// A codename granted to or revoked from a role.
+    RolePerm { role: RoleId, codename: String },
+    /// A user added to or removed from a role.
+    Membership { user: UserId, role: RoleId },
+    /// A user's own grant or denial of a codename.
+    UserPerm { user: UserId, codename: String },
+    /// A role deleted, which revokes its codenames from its members.
+    DropRole { role: RoleId },
+}
+
+/// The anti-escalation rule, the one check every grant write goes through:
+/// the helpers here and the admin. Reads in `tx`, so it sees the write's state.
 ///
 /// # Errors
-/// A database error.
-pub async fn grant_role_perm(
-    role_id: RoleId,
-    codename: &str,
-    pool: &crate::sql::Pool,
+/// [`TenancyError::GrantRefused`], or a driver error.
+pub(crate) async fn check_grants(
+    tx: &mut crate::sql::PoolTx<'_>,
+    by: Grantor,
+    changes: &[GrantChange],
 ) -> Result<(), TenancyError> {
-    let query = InsertQuery {
-        model: RolePermission::SCHEMA,
-        columns: vec!["role_id", "codename"],
-        values: vec![
-            SqlValue::from(role_id.get()),
-            SqlValue::from(codename.to_owned()),
-        ],
-        returning: vec![],
-        on_conflict: Some(ConflictClause::DoNothing),
-        generated: vec![],
+    let Grantor::User(uid) = by else {
+        return Ok(());
     };
-    crate::sql::insert_pool(&query, pool).await?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let held = Effective::read_on(uid, &mut *tx).await?;
+    if held.superuser {
+        return Ok(());
+    }
+    for change in changes {
+        let (own, needed) = match change {
+            GrantChange::RolePerm { role, codename } => {
+                (is_member(tx, uid, *role).await?, vec![codename.clone()])
+            }
+            GrantChange::Membership { user, role } => {
+                (*user == uid, role_codenames(tx, *role).await?)
+            }
+            GrantChange::UserPerm { user, codename } => (*user == uid, vec![codename.clone()]),
+            GrantChange::DropRole { role } => (
+                is_member(tx, uid, *role).await?,
+                role_codenames(tx, *role).await?,
+            ),
+        };
+        if own {
+            return Err(GrantRefusal::OwnGrants.into());
+        }
+        if let Some(codename) = needed.into_iter().find(|c| !held.has(c)) {
+            return Err(GrantRefusal::NotHeld { codename }.into());
+        }
+    }
     Ok(())
 }
 
-/// Revoke `codename` from a role, on every backend.
+async fn is_member(
+    tx: &mut crate::sql::PoolTx<'_>,
+    user: UserId,
+    role: RoleId,
+) -> Result<bool, crate::sql::ExecError> {
+    UserRole::objects()
+        .filter("user_id", user.get())
+        .filter("role_id", role.get())
+        .exists_on(&mut *tx)
+        .await
+}
+
+async fn role_codenames(
+    tx: &mut crate::sql::PoolTx<'_>,
+    role: RoleId,
+) -> Result<Vec<String>, crate::sql::ExecError> {
+    let rows = RolePermission::objects()
+        .filter("role_id", role.get())
+        .fetch_on(&mut *tx)
+        .await?;
+    Ok(rows.into_iter().map(|r| r.codename).collect())
+}
+
+/// Run `write` in a write transaction on `pool`: committed on success.
+async fn in_write_tx<F>(pool: &crate::sql::Pool, write: F) -> Result<(), TenancyError>
+where
+    F: for<'t> FnOnce(
+        &'t mut crate::sql::PoolTx<'static>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), TenancyError>> + Send + 't>,
+    >,
+{
+    let mut tx = crate::sql::write_tx(pool).await?;
+    match write(&mut tx).await {
+        Ok(()) => Ok(tx.commit().await?),
+        Err(e) => {
+            // The write's error is the one to report.
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+/// The audit entry of one grant row write, attributed to `by`.
+fn grant_entry(
+    table: &'static str,
+    id: &Auto<i64>,
+    op: crate::orm::audit::AuditOp,
+    by: Grantor,
+    changes: serde_json::Value,
+) -> crate::orm::audit::PendingEntry {
+    use crate::orm::audit::{current_source, AuditSource, PendingEntry};
+    let source = match by {
+        Grantor::User(u) => AuditSource::User { id: u.to_string() },
+        Grantor::System => current_source(),
+    };
+    let pk = id.get().map(ToString::to_string).unwrap_or_default();
+    PendingEntry::new(table, pk, op, source, changes)
+}
+
+async fn emit_grants(
+    tx: &mut crate::sql::PoolTx<'_>,
+    entries: Vec<crate::orm::audit::PendingEntry>,
+) -> Result<(), TenancyError> {
+    if !entries.is_empty() {
+        crate::orm::audit::__emit_many_tx(tx, &entries).await?;
+    }
+    Ok(())
+}
+
+fn role_perm_snapshot(r: &RolePermission) -> serde_json::Value {
+    crate::orm::audit::snapshot_changes(&[
+        ("role_id", serde_json::json!(r.role_id)),
+        ("codename", serde_json::json!(r.codename)),
+    ])
+}
+
+fn user_role_snapshot(r: &UserRole) -> serde_json::Value {
+    crate::orm::audit::snapshot_changes(&[
+        ("user_id", serde_json::json!(r.user_id)),
+        ("role_id", serde_json::json!(r.role_id)),
+    ])
+}
+
+fn user_perm_fields(r: &UserPermission) -> [(&'static str, serde_json::Value); 3] {
+    [
+        ("user_id", serde_json::json!(r.user_id)),
+        ("codename", serde_json::json!(r.codename)),
+        ("granted", serde_json::json!(r.granted)),
+    ]
+}
+
+/// The rows of `role` granting `codename`, by the column's collation.
+async fn role_perm_rows(
+    tx: &mut crate::sql::PoolTx<'_>,
+    role: RoleId,
+    codename: &str,
+) -> Result<Vec<RolePermission>, crate::sql::ExecError> {
+    RolePermission::objects()
+        .filter("role_id", role.get())
+        .filter("codename", codename.to_owned())
+        .fetch_on(&mut *tx)
+        .await
+}
+
+async fn user_role_rows(
+    tx: &mut crate::sql::PoolTx<'_>,
+    user: UserId,
+    role: RoleId,
+) -> Result<Vec<UserRole>, crate::sql::ExecError> {
+    UserRole::objects()
+        .filter("user_id", user.get())
+        .filter("role_id", role.get())
+        .fetch_on(&mut *tx)
+        .await
+}
+
+async fn user_perm_rows(
+    tx: &mut crate::sql::PoolTx<'_>,
+    user: UserId,
+    codename: &str,
+) -> Result<Vec<UserPermission>, crate::sql::ExecError> {
+    UserPermission::objects()
+        .filter("user_id", user.get())
+        .filter("codename", codename.to_owned())
+        .fetch_on(&mut *tx)
+        .await
+}
+
+/// Grant `codename` to a role, on every backend. `by` is judged by the
+/// anti-escalation rule; the grant leaves an audit row.
 ///
 /// # Errors
-/// A database error.
-pub async fn revoke_role_perm(
+/// [`TenancyError::GrantRefused`], or a database error.
+pub async fn grant_role_perm(
+    by: Grantor,
     role_id: RoleId,
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    crate::sql::delete_pool(
-        &DeleteQuery {
-            model: RolePermission::SCHEMA,
-            where_clause: WhereExpr::and_predicates(vec![
-                Filter {
-                    column: "role_id",
-                    op: Op::Eq,
-                    value: SqlValue::from(role_id.get()),
-                },
-                Filter {
-                    column: "codename",
-                    op: Op::Eq,
-                    value: SqlValue::from(codename),
-                },
-            ]),
-        },
-        pool,
-    )
-    .await?;
-    Ok(())
+    let codename = codename.to_owned();
+    in_write_tx(pool, move |tx| {
+        Box::pin(async move {
+            let change = GrantChange::RolePerm {
+                role: role_id,
+                codename: codename.clone(),
+            };
+            check_grants(tx, by, &[change]).await?;
+            if !role_perm_rows(tx, role_id, &codename).await?.is_empty() {
+                return Ok(());
+            }
+            let query = InsertQuery {
+                model: RolePermission::SCHEMA,
+                columns: vec!["role_id", "codename"],
+                values: vec![
+                    SqlValue::from(role_id.get()),
+                    SqlValue::from(codename.clone()),
+                ],
+                returning: vec![],
+                on_conflict: Some(ConflictClause::DoNothing),
+                generated: vec![],
+            };
+            crate::sql::insert_tx(&query, tx).await?;
+            let created = role_perm_rows(tx, role_id, &codename).await?;
+            let entries = created
+                .iter()
+                .map(|r| {
+                    let op = crate::orm::audit::AuditOp::Create;
+                    grant_entry(RolePermission::SCHEMA.table, &r.id, op, by, role_perm_snapshot(r))
+                })
+                .collect();
+            emit_grants(tx, entries).await
+        })
+    })
+    .await
 }
 
-/// Add a user to a role, on every backend.
+/// Revoke `codename` from a role, on every backend. Judged and audited
+/// as [`grant_role_perm`].
+///
+/// # Errors
+/// [`TenancyError::GrantRefused`], or a database error.
+pub async fn revoke_role_perm(
+    by: Grantor,
+    role_id: RoleId,
+    codename: &str,
+    pool: &crate::sql::Pool,
+) -> Result<(), TenancyError> {
+    let codename = codename.to_owned();
+    in_write_tx(pool, move |tx| {
+        Box::pin(async move {
+            let change = GrantChange::RolePerm {
+                role: role_id,
+                codename: codename.clone(),
+            };
+            check_grants(tx, by, &[change]).await?;
+            let gone = role_perm_rows(tx, role_id, &codename).await?;
+            let query = DeleteQuery {
+                model: RolePermission::SCHEMA,
+                where_clause: WhereExpr::and_predicates(vec![
+                    Filter {
+                        column: "role_id",
+                        op: Op::Eq,
+                        value: SqlValue::from(role_id.get()),
+                    },
+                    Filter {
+                        column: "codename",
+                        op: Op::Eq,
+                        value: SqlValue::from(codename.as_str()),
+                    },
+                ]),
+            };
+            crate::sql::delete_tx(&query, tx).await?;
+            let entries = gone
+                .iter()
+                .map(|r| {
+                    let op = crate::orm::audit::AuditOp::Delete;
+                    grant_entry(RolePermission::SCHEMA.table, &r.id, op, by, role_perm_snapshot(r))
+                })
+                .collect();
+            emit_grants(tx, entries).await
+        })
+    })
+    .await
+}
+
+/// Add a user to a role, on every backend. Judged and audited as
+/// [`grant_role_perm`]: a non-superuser must hold every codename of the role.
+///
+/// # Errors
+/// [`TenancyError::GrantRefused`], or a database error.
 pub async fn assign_role(
+    by: Grantor,
     user_id: UserId,
     role_id: RoleId,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    crate::sql::insert_pool(&assign_role_query(user_id, role_id), pool).await?;
-    Ok(())
+    in_write_tx(pool, move |tx| {
+        Box::pin(assign_role_tx(tx, by, user_id, role_id))
+    })
+    .await
 }
 
-fn assign_role_query(user_id: UserId, role_id: RoleId) -> InsertQuery {
-    InsertQuery {
+/// [`assign_role`] inside an open transaction.
+///
+/// # Errors
+/// As [`assign_role`].
+pub async fn assign_role_tx(
+    tx: &mut crate::sql::PoolTx<'_>,
+    by: Grantor,
+    user_id: UserId,
+    role_id: RoleId,
+) -> Result<(), TenancyError> {
+    let change = GrantChange::Membership {
+        user: user_id,
+        role: role_id,
+    };
+    check_grants(tx, by, &[change]).await?;
+    if !user_role_rows(tx, user_id, role_id).await?.is_empty() {
+        return Ok(());
+    }
+    let query = InsertQuery {
         model: UserRole::SCHEMA,
         columns: vec!["user_id", "role_id"],
         values: vec![SqlValue::from(user_id.get()), SqlValue::from(role_id.get())],
         returning: vec![],
         on_conflict: Some(ConflictClause::DoNothing),
         generated: vec![],
-    }
-}
-
-/// [`assign_role`] inside an open transaction.
-///
-/// # Errors
-/// Driver failures.
-pub async fn assign_role_tx(
-    tx: &mut crate::sql::PoolTx<'_>,
-    user_id: UserId,
-    role_id: RoleId,
-) -> Result<(), TenancyError> {
-    crate::sql::insert_tx(&assign_role_query(user_id, role_id), tx).await?;
-    Ok(())
+    };
+    crate::sql::insert_tx(&query, tx).await?;
+    let created = user_role_rows(tx, user_id, role_id).await?;
+    let entries = created
+        .iter()
+        .map(|r| {
+            let op = crate::orm::audit::AuditOp::Create;
+            grant_entry(UserRole::SCHEMA.table, &r.id, op, by, user_role_snapshot(r))
+        })
+        .collect();
+    emit_grants(tx, entries).await
 }
 
 /// [`remove_role`] inside an open transaction.
 ///
 /// # Errors
-/// Driver failures.
+/// As [`remove_role`].
 pub async fn remove_role_tx(
     tx: &mut crate::sql::PoolTx<'_>,
+    by: Grantor,
     user_id: UserId,
     role_id: RoleId,
 ) -> Result<(), TenancyError> {
-    crate::sql::delete_tx(&remove_role_query(user_id, role_id), tx).await?;
-    Ok(())
-}
-
-/// Remove a user from a role, on every backend.
-pub async fn remove_role(
-    user_id: UserId,
-    role_id: RoleId,
-    pool: &crate::sql::Pool,
-) -> Result<(), TenancyError> {
-    crate::sql::delete_pool(&remove_role_query(user_id, role_id), pool).await?;
-    Ok(())
-}
-
-fn remove_role_query(user_id: UserId, role_id: RoleId) -> DeleteQuery {
-    DeleteQuery {
+    let change = GrantChange::Membership {
+        user: user_id,
+        role: role_id,
+    };
+    check_grants(tx, by, &[change]).await?;
+    let gone = user_role_rows(tx, user_id, role_id).await?;
+    let query = DeleteQuery {
         model: UserRole::SCHEMA,
         where_clause: WhereExpr::and_predicates(vec![
             Filter {
@@ -665,62 +977,275 @@ fn remove_role_query(user_id: UserId, role_id: RoleId) -> DeleteQuery {
                 value: SqlValue::from(role_id.get()),
             },
         ]),
-    }
+    };
+    crate::sql::delete_tx(&query, tx).await?;
+    let entries = gone
+        .iter()
+        .map(|r| {
+            let op = crate::orm::audit::AuditOp::Delete;
+            grant_entry(UserRole::SCHEMA.table, &r.id, op, by, user_role_snapshot(r))
+        })
+        .collect();
+    emit_grants(tx, entries).await
 }
 
-/// Grant or deny `codename` to one user, on every backend.
+/// Remove a user from a role, on every backend. Judged and audited as
+/// [`assign_role`].
+///
+/// # Errors
+/// [`TenancyError::GrantRefused`], or a database error.
+pub async fn remove_role(
+    by: Grantor,
+    user_id: UserId,
+    role_id: RoleId,
+    pool: &crate::sql::Pool,
+) -> Result<(), TenancyError> {
+    in_write_tx(pool, move |tx| {
+        Box::pin(remove_role_tx(tx, by, user_id, role_id))
+    })
+    .await
+}
+
+/// Grant or deny `codename` to one user, on every backend. Judged and
+/// audited as [`grant_role_perm`]; a denial counts as a change too.
+///
+/// # Errors
+/// [`TenancyError::GrantRefused`], or a database error.
 pub async fn set_user_perm(
+    by: Grantor,
     user_id: UserId,
     codename: &str,
     granted: bool,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    let query = InsertQuery {
-        model: UserPermission::SCHEMA,
-        columns: vec!["user_id", "codename", "granted", "data"],
-        values: vec![
-            SqlValue::from(user_id.get()),
-            SqlValue::from(codename.to_owned()),
-            SqlValue::from(granted),
-            SqlValue::Json(serde_json::json!({})),
-        ],
-        returning: vec![],
-        on_conflict: Some(ConflictClause::DoUpdate {
-            target: vec!["user_id", "codename"],
-            update_columns: vec!["granted"],
-        }),
-        generated: vec![],
-    };
-    crate::sql::insert_pool(&query, pool).await?;
-    Ok(())
+    let codename = codename.to_owned();
+    in_write_tx(pool, move |tx| {
+        Box::pin(async move {
+            let change = GrantChange::UserPerm {
+                user: user_id,
+                codename: codename.clone(),
+            };
+            check_grants(tx, by, &[change]).await?;
+            let before = user_perm_rows(tx, user_id, &codename).await?;
+            let query = InsertQuery {
+                model: UserPermission::SCHEMA,
+                columns: vec!["user_id", "codename", "granted", "data"],
+                values: vec![
+                    SqlValue::from(user_id.get()),
+                    SqlValue::from(codename.clone()),
+                    SqlValue::from(granted),
+                    SqlValue::Json(serde_json::json!({})),
+                ],
+                returning: vec![],
+                on_conflict: Some(ConflictClause::DoUpdate {
+                    target: vec!["user_id", "codename"],
+                    update_columns: vec!["granted"],
+                }),
+                generated: vec![],
+            };
+            crate::sql::insert_tx(&query, tx).await?;
+            let after = user_perm_rows(tx, user_id, &codename).await?;
+            let table = UserPermission::SCHEMA.table;
+            let entries = after
+                .iter()
+                .filter_map(|r| {
+                    let now = user_perm_fields(r);
+                    match before.iter().find(|b| b.id.get() == r.id.get()) {
+                        None => Some(grant_entry(
+                            table,
+                            &r.id,
+                            crate::orm::audit::AuditOp::Create,
+                            by,
+                            crate::orm::audit::snapshot_changes(&now),
+                        )),
+                        Some(b) if b.granted != r.granted => Some(grant_entry(
+                            table,
+                            &r.id,
+                            crate::orm::audit::AuditOp::Update,
+                            by,
+                            crate::orm::audit::diff_changes(&user_perm_fields(b), &now),
+                        )),
+                        Some(_) => None,
+                    }
+                })
+                .collect();
+            emit_grants(tx, entries).await
+        })
+    })
+    .await
 }
 
 /// Drop a user's own grant or denial of `codename`, on every backend.
+/// Judged and audited as [`set_user_perm`].
+///
+/// # Errors
+/// [`TenancyError::GrantRefused`], or a database error.
 pub async fn clear_user_perm(
+    by: Grantor,
     user_id: UserId,
     codename: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    crate::sql::delete_pool(
-        &DeleteQuery {
-            model: UserPermission::SCHEMA,
-            where_clause: WhereExpr::and_predicates(vec![
-                Filter {
-                    column: "user_id",
-                    op: Op::Eq,
-                    value: SqlValue::from(user_id.get()),
-                },
-                Filter {
-                    column: "codename",
-                    op: Op::Eq,
-                    value: SqlValue::from(codename),
-                },
-            ]),
-        },
-        pool,
-    )
-    .await?;
-    Ok(())
+    let codename = codename.to_owned();
+    in_write_tx(pool, move |tx| {
+        Box::pin(async move {
+            let change = GrantChange::UserPerm {
+                user: user_id,
+                codename: codename.clone(),
+            };
+            check_grants(tx, by, &[change]).await?;
+            let gone = user_perm_rows(tx, user_id, &codename).await?;
+            let query = DeleteQuery {
+                model: UserPermission::SCHEMA,
+                where_clause: WhereExpr::and_predicates(vec![
+                    Filter {
+                        column: "user_id",
+                        op: Op::Eq,
+                        value: SqlValue::from(user_id.get()),
+                    },
+                    Filter {
+                        column: "codename",
+                        op: Op::Eq,
+                        value: SqlValue::from(codename.as_str()),
+                    },
+                ]),
+            };
+            crate::sql::delete_tx(&query, tx).await?;
+            let entries = gone
+                .iter()
+                .map(|r| {
+                    grant_entry(
+                        UserPermission::SCHEMA.table,
+                        &r.id,
+                        crate::orm::audit::AuditOp::Delete,
+                        by,
+                        crate::orm::audit::snapshot_changes(&user_perm_fields(r)),
+                    )
+                })
+                .collect();
+            emit_grants(tx, entries).await
+        })
+    })
+    .await
+}
+
+/// The anti-escalation rule for one admin write on a grant table, in its
+/// transaction: [`Self::before`] reads the rows the write changes,
+/// [`Self::check`] judges them with the rows it leaves.
+pub(crate) struct AdminGrantWrite {
+    /// `None` when the table holds no grants.
+    model: Option<&'static crate::core::ModelSchema>,
+    before: Vec<serde_json::Value>,
+}
+
+impl AdminGrantWrite {
+    /// The rows `pks` of `model` before the write; nothing off the grant tables.
+    ///
+    /// # Errors
+    /// Driver errors.
+    pub(crate) async fn before(
+        tx: &mut crate::sql::PoolTx<'_>,
+        model: &'static crate::core::ModelSchema,
+        pks: &[SqlValue],
+    ) -> Result<Self, crate::sql::ExecError> {
+        if !is_grant_table(model.table) {
+            return Ok(Self {
+                model: None,
+                before: Vec::new(),
+            });
+        }
+        Ok(Self {
+            model: Some(model),
+            before: grant_rows(tx, model, pks).await?,
+        })
+    }
+
+    /// Judge the write: the rows it removed or changed, and `after_pks` as
+    /// written. `by` is `None` when no user stands behind the request.
+    ///
+    /// # Errors
+    /// [`TenancyError::GrantRefused`], or a driver error.
+    pub(crate) async fn check(
+        self,
+        tx: &mut crate::sql::PoolTx<'_>,
+        by: Option<Grantor>,
+        after_pks: &[SqlValue],
+    ) -> Result<(), TenancyError> {
+        let Some(model) = self.model else {
+            return Ok(());
+        };
+        let after = grant_rows(tx, model, after_pks).await?;
+        let id_of = |row: &serde_json::Value| row.get("id").and_then(serde_json::Value::as_i64);
+        let mut changes: Vec<GrantChange> = Vec::new();
+        for row in &self.before {
+            if model.table == Role::SCHEMA.table {
+                // Only a deleted role revokes anything.
+                if let Some(id) = id_of(row).filter(|id| !after.iter().any(|a| id_of(a) == Some(*id))) {
+                    changes.push(GrantChange::DropRole { role: RoleId(id) });
+                }
+            } else {
+                changes.extend(row_change(model.table, row));
+            }
+        }
+        for row in &after {
+            changes.extend(row_change(model.table, row));
+        }
+        match by {
+            Some(by) => check_grants(tx, by, &changes).await,
+            None if changes.is_empty() => Ok(()),
+            None => Err(GrantRefusal::Unidentified.into()),
+        }
+    }
+}
+
+/// The tables that say who holds what.
+pub(crate) const GRANT_TABLES: [&str; 4] = [
+    Role::SCHEMA.table,
+    RolePermission::SCHEMA.table,
+    UserRole::SCHEMA.table,
+    UserPermission::SCHEMA.table,
+];
+
+fn is_grant_table(table: &str) -> bool {
+    GRANT_TABLES.contains(&table)
+}
+
+async fn grant_rows(
+    tx: &mut crate::sql::PoolTx<'_>,
+    model: &'static crate::core::ModelSchema,
+    pks: &[SqlValue],
+) -> Result<Vec<serde_json::Value>, crate::sql::ExecError> {
+    let fields: Vec<_> = model.scalar_fields().collect();
+    let mut rows = Vec::with_capacity(pks.len());
+    for pk in pks {
+        let q = crate::core::SelectQuery::by_pk(model, "id", pk.clone());
+        rows.extend(crate::sql::select_one_row_as_json_tx(tx, &q, &fields).await?);
+    }
+    Ok(rows)
+}
+
+/// The change one stored or written grant row stands for.
+fn row_change(table: &str, row: &serde_json::Value) -> Option<GrantChange> {
+    let int = |k: &str| row.get(k).and_then(serde_json::Value::as_i64);
+    let text = |k: &str| row.get(k).and_then(serde_json::Value::as_str).map(str::to_owned);
+    if table == RolePermission::SCHEMA.table {
+        Some(GrantChange::RolePerm {
+            role: RoleId(int("role_id")?),
+            codename: text("codename")?,
+        })
+    } else if table == UserRole::SCHEMA.table {
+        Some(GrantChange::Membership {
+            user: UserId::new(int("user_id")?),
+            role: RoleId(int("role_id")?),
+        })
+    } else if table == UserPermission::SCHEMA.table {
+        Some(GrantChange::UserPerm {
+            user: UserId::new(int("user_id")?),
+            codename: text("codename")?,
+        })
+    } else {
+        None
+    }
 }
 
 /// The roles `user_id` belongs to, by name, on every backend.
@@ -768,9 +1293,17 @@ impl Effective {
     /// One statement: the active user's row, its role grants and its
     /// per-user rows. No user row means inactive or gone, so nothing held.
     pub(crate) async fn read(uid: UserId, pool: &crate::sql::Pool) -> Result<Self, TenancyError> {
+        Self::read_on(uid, pool).await
+    }
+
+    /// [`Self::read`] on any executor, a write transaction included.
+    pub(crate) async fn read_on<'c, E: crate::sql::SqlExecutor<'c>>(
+        uid: UserId,
+        exec: E,
+    ) -> Result<Self, TenancyError> {
         use crate::core::SqlValue;
         // Raw SQL because the ORM's `union_all` combines one model, and this reads three tables in one round trip.
-        let dialect = pool.dialect();
+        let dialect = exec.dialect();
         let users_t = dialect.quote_ident("rustango_users");
         let user_perms_t = dialect.quote_ident("rustango_user_permissions");
         let user_roles_t = dialect.quote_ident("rustango_user_roles");
@@ -791,7 +1324,7 @@ impl Effective {
         let uid_v = SqlValue::I64(uid.get());
         let binds = crate::sql::BindParams::check(dialect, vec![uid_v.clone(); 3])
             .map_err(crate::sql::ExecError::from)?;
-        let rows = crate::sql::run_on(pool, &sql, binds, decode_effective_row).await?;
+        let rows = crate::sql::run_on(exec, &sql, binds, decode_effective_row).await?;
         Ok(Self::resolve(rows))
     }
 
@@ -1237,11 +1770,12 @@ pub async fn has_perm_for_model<T: crate::core::Model>(
 /// # Errors
 /// As [`grant_role_perm`].
 pub async fn grant_role_perm_for_model<T: crate::core::Model>(
+    by: Grantor,
     role_id: RoleId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    grant_role_perm(role_id, &codename_for::<T>(action), pool).await
+    grant_role_perm(by, role_id, &codename_for::<T>(action), pool).await
 }
 
 /// Revoke a role's `action` on `T`, on any backend.
@@ -1249,11 +1783,12 @@ pub async fn grant_role_perm_for_model<T: crate::core::Model>(
 /// # Errors
 /// As [`revoke_role_perm`].
 pub async fn revoke_role_perm_for_model<T: crate::core::Model>(
+    by: Grantor,
     role_id: RoleId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    revoke_role_perm(role_id, &codename_for::<T>(action), pool).await
+    revoke_role_perm(by, role_id, &codename_for::<T>(action), pool).await
 }
 
 /// Set a user's own grant or denial of `action` on `T`, on any backend.
@@ -1261,12 +1796,13 @@ pub async fn revoke_role_perm_for_model<T: crate::core::Model>(
 /// # Errors
 /// As [`set_user_perm`].
 pub async fn set_user_perm_for_model<T: crate::core::Model>(
+    by: Grantor,
     uid: UserId,
     action: &str,
     granted: bool,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    set_user_perm(uid, &codename_for::<T>(action), granted, pool).await
+    set_user_perm(by, uid, &codename_for::<T>(action), granted, pool).await
 }
 
 /// Clear a user's own grant or denial of `action` on `T`, on any backend.
@@ -1274,11 +1810,12 @@ pub async fn set_user_perm_for_model<T: crate::core::Model>(
 /// # Errors
 /// As [`clear_user_perm`].
 pub async fn clear_user_perm_for_model<T: crate::core::Model>(
+    by: Grantor,
     uid: UserId,
     action: &str,
     pool: &crate::sql::Pool,
 ) -> Result<(), TenancyError> {
-    clear_user_perm(uid, &codename_for::<T>(action), pool).await
+    clear_user_perm(by, uid, &codename_for::<T>(action), pool).await
 }
 
 #[cfg(test)]

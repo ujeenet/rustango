@@ -88,9 +88,15 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "mcp/router.rs",
-        "",
-        "router",
-        "without an agent token only `initialize` and `ping` answer; every other method fails closed",
+        "UnauthedMcpRouter",
+        "with_auth",
+        "puts the caller's auth layer in front",
+    ),
+    (
+        "mcp/router.rs",
+        "UnauthedMcpRouter",
+        "allow_unauthenticated",
+        "the caller said why no auth; without an agent only `initialize` and `ping` answer",
     ),
     (
         "mcp/router.rs",
@@ -115,12 +121,6 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "",
         "secure_tenant_router_from_settings_for",
         "checks an agent token on every request",
-    ),
-    (
-        "mcp/router.rs",
-        "",
-        "tenant_router",
-        "without an agent token only `initialize` and `ping` answer; every other method fails closed",
     ),
     (
         "mcp/router.rs",

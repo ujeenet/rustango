@@ -538,6 +538,7 @@ read_only_tables = ["orders"]
 | `url_prefix` | `/__admin` | `[routes] admin_url` | Prefijo de cada enlace del admin. Anida el router en la misma ruta: `Builder::settings_prefix(&settings)` la devuelve, y el scaffold recurre a `/admin` |
 | `allowed_tables` | `[]`, todos los modelos | | Igual que `show_only` |
 | `read_only_tables` | `[]` | | Igual que `read_only` |
+| `require_access_admin` | `true` | | Solo admin de tenant: un no superusuario necesita `auth.access_admin`, si no 403. `false` deja entrar a todo usuario activo, limitado a sus permisos de tabla |
 
 Una app multi-tenant (`Cli::tenancy()`) aplica también `title`, `subtitle`,
 `url_prefix`, `allowed_tables` y `read_only_tables` al admin de tenant.
@@ -573,6 +574,14 @@ Un `TenantAdminBuilder` montado a mano debe elegir su autenticación antes de
 cualquier visitante puede leer y modificar el inquilino. Sin ninguno de los dos,
 `build()` no compila; el motivo se registra al arrancar. `server::Builder` y
 `Cli` añaden la sesión por ti.
+
+Con sesión, un no superusuario entra solo con `auth.access_admin`
+(directamente o mediante un rol); sin él recibe un 403. Desactívalo con
+`.require_access_admin(false)` o `[admin] require_access_admin = false`.
+En las tablas de roles, permisos de rol, roles de usuario y permisos de
+usuario, un no superusuario concede o retira solo los codenames que tiene,
+asigna solo roles cuyos codenames tiene todos y nunca cambia sus propios roles
+o permisos. Cada cambio deja una fila de auditoría.
 
 El admin de inquilino toma su nombre de `brand_name` de la fila `Org`, o si no
 de `[admin] title`, o de `[brand] name`, o del nombre visible del tenant; la

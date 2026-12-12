@@ -1560,6 +1560,14 @@ impl InlinePlan {
         out
     }
 
+    /// Whether the plan writes any row of `table`.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn writes(&self, table: &str) -> bool {
+        self.targets.iter().any(|t| {
+            t.child.table == table && !(t.existing.is_empty() && t.inserts.is_empty())
+        })
+    }
+
     /// The rows this plan will write, for `admin_pre_*`; a new row's PK is
     /// empty unless the form typed it.
     pub(crate) fn planned_rows(&self) -> Vec<ChildSignal> {

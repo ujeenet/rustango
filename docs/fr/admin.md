@@ -571,6 +571,7 @@ read_only_tables = ["orders"]
 | `url_prefix` | `/__admin` | `[routes] admin_url` | Préfixe de chaque lien de l'admin. Montez le routeur au même chemin : `Builder::settings_prefix(&settings)` le renvoie, et le projet généré se replie sur `/admin` |
 | `allowed_tables` | `[]`, chaque modèle | | Comme `show_only` |
 | `read_only_tables` | `[]` | | Comme `read_only` |
+| `require_access_admin` | `true` | | Admin tenant seulement : un non-superutilisateur a besoin de `auth.access_admin`, sinon 403. `false` laisse entrer tout utilisateur actif, limité à ses permissions de table |
 
 Une app multi-tenant (`Cli::tenancy()`) applique aussi `title`, `subtitle`,
 `url_prefix`, `allowed_tables` et `read_only_tables` à l'admin de tenant.
@@ -606,6 +607,15 @@ avant `build()` : `.with_session(secret)` pour la connexion du tenant, ou
 visiteur peut lire et modifier le tenant. Sans l'un ou l'autre, `build()` ne
 compile pas ; la raison est journalisée au démarrage. `server::Builder` et `Cli`
 ajoutent la session pour vous.
+
+Avec une session, un non-superutilisateur n'entre qu'avec `auth.access_admin`
+(directement ou via un rôle) ; sinon il reçoit un 403. Désactivez avec
+`.require_access_admin(false)` ou `[admin] require_access_admin = false`.
+Dans les tables des rôles, permissions de rôle, rôles d'utilisateur et
+permissions d'utilisateur, un non-superutilisateur n'accorde ou ne retire que
+les codenames qu'il détient, n'attribue que des rôles dont il détient tous les
+codenames, et ne modifie jamais ses propres rôles ou permissions. Chaque
+modification laisse une ligne d'audit.
 
 L'admin du tenant prend son nom dans `brand_name` de la ligne `Org`, sinon
 `[admin] title`, sinon `[brand] name`, sinon le nom affiché du tenant ; la

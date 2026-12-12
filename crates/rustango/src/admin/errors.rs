@@ -51,6 +51,12 @@ pub enum AdminError {
         action: &'static str,
     },
     Form(FormError),
+    /// A role or grant change the anti-escalation rule refused, with why.
+    /// Renders as a 403.
+    GrantRefused {
+        table: String,
+        message: String,
+    },
     /// The request is malformed or names something the admin refuses,
     /// such as an action the model does not have. Renders as a 400.
     BadRequest(String),
@@ -244,6 +250,10 @@ applied yet for this tenant / database.</p>
                         .with_details(json!({ "table": table, "action": action })),
                 )
             }
+            Self::GrantRefused { table, message } => page_message(
+                &message,
+                ApiError::forbidden(message.clone()).with_details(json!({ "table": table })),
+            ),
             // Mostly an unparseable pk in the URL: a bad request.
             Self::Form(e) => {
                 let text = e.to_string();

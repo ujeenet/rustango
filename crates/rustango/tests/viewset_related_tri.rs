@@ -413,7 +413,7 @@ async fn the_serializer_renders_for_the_caller(pool: &Pool) {
     let (_, member) = get(as_user(), "/posts/1", None).await;
     assert_eq!(member["viewer"], uid, "{member}");
     assert!(member.get("audit_title").is_none(), "{member}");
-    set_user_perm(
+    set_user_perm(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(uid),
         "vrel_post.audit",
         true,
@@ -487,7 +487,7 @@ async fn signed_in(pool: &Pool, codename: Option<&str>) -> AuthenticatedUser {
     u.insert(pool).await.expect("user");
     let uid = *u.id.get().expect("pk");
     if let Some(codename) = codename {
-        rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, 
             rustango::auth::permissions::UserId::new(uid),
             codename,
             true,
@@ -694,7 +694,7 @@ async fn each_host_loads_its_own_relations<DB: rustango::tenancy::TenantDb>(
     for (o, t) in [(a, "a"), (b, "b")] {
         seed_tenant(&pools.scoped_pool(o).await.expect("tenant pool"), t).await;
     }
-    rustango::auth::permissions::set_user_perm(
+    rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(1),
         "vrel_post.audit",
         true,

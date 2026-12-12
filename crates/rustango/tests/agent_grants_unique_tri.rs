@@ -86,7 +86,7 @@ async fn skill_codenames_match_exactly(pool: &Pool) {
     u.username = format!("sk{n}");
     u.insert(pool).await.unwrap();
     let uid = u.user_id().unwrap();
-    set_user_perm(uid, "post.view", true, pool).await.unwrap();
+    set_user_perm(rustango::auth::permissions::Grantor::System, uid, "post.view", true, pool).await.unwrap();
     for (skill, perm) in [
         ("k_ok", "post.view"),
         ("k_upper", "POST.VIEW"),

@@ -1010,7 +1010,7 @@ async fn superusers_are_never_email_linked(pool: &Pool) {
     let t = tok();
     let editor = format!("Editor-{t}");
     let editor_id = role(pool, &editor).await;
-    rustango::auth::permissions::grant_role_perm(editor_id, "post.change", pool)
+    rustango::auth::permissions::grant_role_perm(rustango::auth::permissions::Grantor::System, editor_id, "post.change", pool)
         .await
         .unwrap();
     provider(pool, "staff", true).await;
@@ -1049,7 +1049,7 @@ async fn superusers_are_never_email_linked(pool: &Pool) {
 
     let ed_email = format!("ed-{t}@client.org");
     let ed = plain_user(pool, &format!("ed-{t}"), &ed_email, false).await;
-    rustango::auth::permissions::assign_role(
+    rustango::auth::permissions::assign_role(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(ed),
         editor_id,
         pool,
@@ -1126,12 +1126,12 @@ async fn a_relink_invite_links_its_user_once(pool: &Pool) {
 
     // A role holder needs the staff opt-in, as for an email link.
     let editor = role(pool, &format!("RE-{t}")).await;
-    rustango::auth::permissions::grant_role_perm(editor, "post.change", pool)
+    rustango::auth::permissions::grant_role_perm(rustango::auth::permissions::Grantor::System, editor, "post.change", pool)
         .await
         .unwrap();
     let staff_email = format!("st-{t}@client.org");
     let staff = plain_user(pool, &format!("st-{t}"), &staff_email, false).await;
-    rustango::auth::permissions::assign_role(
+    rustango::auth::permissions::assign_role(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(staff),
         editor,
         pool,
@@ -1191,7 +1191,7 @@ async fn the_relink_action_checks_every_link_first(pool: &Pool) {
     )
     .await;
     let editor = role(pool, &format!("RA-{t}")).await;
-    rustango::auth::permissions::assign_role(
+    rustango::auth::permissions::assign_role(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(bob),
         editor,
         pool,
@@ -1300,7 +1300,7 @@ async fn role_sync_touches_only_mapped_roles(pool: &Pool) {
     let mut want = vec![editor.clone(), viewer.clone()];
     want.sort();
     assert_eq!(roles_of(pool, uid).await, want);
-    rustango::auth::permissions::assign_role(
+    rustango::auth::permissions::assign_role(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(uid),
         hand_id,
         pool,
@@ -2051,7 +2051,7 @@ async fn a_role_without_permissions_is_privileged(pool: &Pool) {
     provider(pool, "rl", true).await;
     let email = format!("rho-{t}@client.org");
     let id = plain_user(pool, &format!("rho-{t}"), &email, false).await;
-    rustango::auth::permissions::assign_role(
+    rustango::auth::permissions::assign_role(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(id),
         empty,
         pool,

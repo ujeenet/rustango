@@ -240,11 +240,11 @@ otherwise any role the user holds that grants the codename passes. Grant with
 `ensure_tables`). They take a typed `UserId` / `RoleId`, not an `i64`:
 
 ```rust
-use rustango::auth::permissions::{assign_role, create_role, set_user_perm, RoleId, UserId};
+use rustango::auth::permissions::{assign_role, create_role, set_user_perm, Grantor, RoleId, UserId};
 
 let editor: RoleId = create_role("editor", "", &pool).await?;
-assign_role(user.user_id()?, editor, &pool).await?;
-set_user_perm(UserId::new(42), "post.add", true, &pool).await?;
+assign_role(Grantor::System, user.user_id()?, editor, &pool).await?;
+set_user_perm(Grantor::System, UserId::new(42), "post.add", true, &pool).await?;
 ```
 
 `ViewSet` and the template views read the same user for their codename gates,

@@ -62,7 +62,7 @@ fn ctx(pool: &Pool, agent: &McpAgent) -> McpContext {
 
 #[tokio::test]
 async fn initialize_handshake_over_http() {
-    let app = rustango::mcp::tenant_router();
+    let app = rustango::mcp::tenant_router().allow_unauthenticated("test");
     let req = Request::builder()
         .method("POST")
         .uri("/")

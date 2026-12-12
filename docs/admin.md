@@ -527,6 +527,7 @@ read_only_tables = ["orders"]
 | `url_prefix` | `/__admin` | `[routes] admin_url` | Prefix of every admin link. Nest the router at the same path: `Builder::settings_prefix(&settings)` returns it, and the scaffold falls back to `/admin` |
 | `allowed_tables` | `[]`, every model | | Same as `show_only` |
 | `read_only_tables` | `[]` | | Same as `read_only` |
+| `require_access_admin` | `true` | | Tenant admin only: a non-superuser needs `auth.access_admin` to enter, else a 403. `false` lets every active user in, limited to their table permissions |
 
 A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
 `allowed_tables` and `read_only_tables` to the tenant admin too.
@@ -560,6 +561,14 @@ A hand-built `TenantAdminBuilder` must choose its auth before `build()`:
 a demo or trusted intranet, where any visitor can read and write the tenant.
 Without either, `build()` does not compile; the reason is logged at boot.
 `server::Builder` and `Cli` add the session for you.
+
+With a session, a non-superuser enters only with `auth.access_admin`
+(directly or through a role); without it they get a 403. Opt out with
+`.require_access_admin(false)` or `[admin] require_access_admin = false`.
+In the roles, role permissions, user roles and user permissions tables a
+non-superuser grants or revokes only codenames they hold, assigns only roles
+whose codenames they all hold, and never changes their own roles or grants.
+Each such change leaves an audit row.
 
 The tenant admin takes its name from the tenant's `Org` row `brand_name`, else
 `[admin] title`, else `[brand] name`, else the tenant's display name; the

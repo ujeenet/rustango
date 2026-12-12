@@ -96,6 +96,8 @@ pub struct TenantAdminBuilder<DB: TenantDb, A = AuthUnset> {
     /// URL prefixes. Defaults to `RouteConfig::default()`.
     routes: Arc<super::routes::RouteConfig>,
     link_apex: super::server::LinkApex,
+    /// Non-superusers need `auth.access_admin` to enter.
+    require_access_admin: bool,
     _phantom: PhantomData<DB>,
 }
 
@@ -181,6 +183,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             brand_storage: None,
             routes: Arc::new(super::routes::RouteConfig::default()),
             link_apex: super::server::LinkApex::default(),
+            require_access_admin: true,
             _phantom: PhantomData,
         }
     }
@@ -192,6 +195,16 @@ impl<DB: TenantDb, A> TenantAdminBuilder<DB, A> {
     #[must_use]
     pub(crate) fn link_apex(mut self, apex: super::server::LinkApex) -> Self {
         self.link_apex = apex;
+        self
+    }
+
+    /// Whether a signed-in non-superuser needs
+    /// [`ACCESS_ADMIN_CODENAME`](crate::auth::permissions::ACCESS_ADMIN_CODENAME)
+    /// to enter; without it they get a 403. On by default; `false` lets any
+    /// active user in, limited to their table permissions.
+    #[must_use]
+    pub fn require_access_admin(mut self, required: bool) -> Self {
+        self.require_access_admin = required;
         self
     }
 
@@ -354,6 +367,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             brand_storage: self.brand_storage,
             routes: self.routes,
             link_apex: self.link_apex,
+            require_access_admin: self.require_access_admin,
             _phantom: PhantomData,
         }
     }
@@ -394,6 +408,13 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
             }
         };
         let link_apex = self.link_apex;
+        let require_access_admin = self.require_access_admin;
+        if !require_access_admin && session.is_some() {
+            warn!(
+                target: "rustango::tenancy::admin",
+                "require_access_admin is off: every active tenant user can enter the admin",
+            );
+        }
         if jti_store.as_ref().is_some_and(|s| s.is_process_local()) {
             warn!(
                 target: "rustango::tenancy::admin",
@@ -456,6 +477,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                     subtitle.as_deref().as_deref(),
                     &brand_storage,
                     &routes,
+                    require_access_admin,
                 )
                 .await
             }
@@ -468,6 +490,18 @@ impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
                 .layer(crate::forms::csrf::layer()),
         )
     }
+}
+
+/// The 403 for a signed-in user without `auth.access_admin`.
+fn access_admin_refusal() -> Response {
+    let msg = "You are signed in, but your account has no access to the admin. \
+               Ask an administrator for the `auth.access_admin` permission.";
+    (
+        StatusCode::FORBIDDEN,
+        crate::http::error_pages::Message::new(msg),
+        crate::http::api_errors::ApiError::forbidden(msg),
+    )
+        .into_response()
 }
 
 async fn handle_request<DB: TenantDb>(
@@ -484,6 +518,7 @@ async fn handle_request<DB: TenantDb>(
     subtitle: Option<&str>,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
+    require_access_admin: bool,
 ) -> Response {
     // v0.38 — `registry_url` is unused now that schema-mode pool
     // construction lives on `TenantPools<Postgres>::scoped_pool`.
@@ -854,6 +889,11 @@ async fn handle_request<DB: TenantDb>(
                 }
                 _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
             };
+        }
+        // A non-superuser enters only with `auth.access_admin`.
+        let codename = crate::auth::permissions::ACCESS_ADMIN_CODENAME;
+        if require_access_admin && user_perms.as_ref().is_some_and(|p| !p.contains(codename)) {
+            return access_admin_refusal();
         }
     }
 
@@ -2430,6 +2470,7 @@ mod resolver_error_tests {
             None,
             &storage,
             &super::super::routes::RouteConfig::default(),
+            true,
         )
         .await;
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);

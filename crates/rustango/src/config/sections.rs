@@ -389,6 +389,10 @@ pub struct AdminSettings {
     /// the default, so you can move the admin without changing the
     /// whole route preset.
     pub url_prefix: Option<String>,
+    /// Whether a non-superuser needs `auth.access_admin` to enter the
+    /// tenant admin. `None` means yes; set `false` to let every active
+    /// user in, limited to their table permissions.
+    pub require_access_admin: Option<bool>,
 }
 
 with_setters!(AdminSettings {
@@ -399,6 +403,7 @@ with_setters!(AdminSettings {
     with_logo_url => logo_url: Option<String>,
     with_theme_mode => theme_mode: Option<String>,
     with_url_prefix => url_prefix: Option<String>,
+    with_require_access_admin => require_access_admin: Option<bool>,
 });
 
 /// Host-wide tenancy settings. Per-tenant resolver config lives on

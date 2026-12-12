@@ -1,16 +1,16 @@
 //! The axum routers you can mount, and the state their handlers
 //! share.
 //!
-//! - [`router`] for one tenant: it holds the app's
-//!   [`crate::sql::Pool`].
-//! - [`tenant_router`] for many: it holds no pool, because the
-//!   [`crate::tenancy::extractors::Tenant`] extractor resolves one per
-//!   request.
 //! - [`secure_tenant_router`], and
 //!   `secure_tenant_router_from_settings` behind the `config`
-//!   feature, do the same but require an agent token.
+//!   feature: many tenants, every request needs an agent token.
+//! - [`router`] for one tenant and [`tenant_router`] for many check no
+//!   token. They return an [`UnauthedMcpRouter`], which is not a `Router`
+//!   until you put your own auth in front with
+//!   [`UnauthedMcpRouter::with_auth`] or say why none is needed with
+//!   [`UnauthedMcpRouter::allow_unauthenticated`].
 //!
-//! Each returns a `Router<()>` to `.merge(...)` into your API router
+//! Each ends in a `Router<()>` to `.merge(...)` into your API router
 //! and pass to `Cli::api(...)` or the tenancy `Builder::api(...)`.
 
 use std::sync::Arc;
@@ -93,22 +93,65 @@ fn routes(state: McpState) -> Router {
         .with_state(state)
 }
 
-/// The MCP router for a single-tenant app. Mount it under the prefix
-/// you want: `Router::new().nest("/mcp", rustango::mcp::router(pool))`.
-#[must_use]
-pub fn router(pool: crate::sql::Pool) -> Router {
-    routes(McpState::new(Some(pool)))
+/// An MCP router that checks no agent token. It is not a `Router` yet:
+/// choose [`Self::with_auth`] or [`Self::allow_unauthenticated`].
+///
+/// ```compile_fail
+/// let api = axum::Router::new().nest("/mcp", rustango::mcp::tenant_router());
+/// ```
+#[must_use = "mount it with `.with_auth(layer)` or `.allow_unauthenticated(reason)`"]
+pub struct UnauthedMcpRouter(Router);
+
+impl UnauthedMcpRouter {
+    /// The router behind your own auth `layer`, e.g. the tenancy
+    /// `login_required_or_401()`.
+    #[must_use]
+    pub fn with_auth<L>(self, layer: L) -> Router
+    where
+        L: tower::Layer<axum::routing::Route> + Clone + Send + Sync + 'static,
+        L::Service: tower::Service<axum::extract::Request, Error = std::convert::Infallible>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+        <L::Service as tower::Service<axum::extract::Request>>::Response:
+            axum::response::IntoResponse + 'static,
+        <L::Service as tower::Service<axum::extract::Request>>::Future: Send + 'static,
+    {
+        self.0.layer(layer)
+    }
+
+    /// The router with no auth: anyone can call `initialize` and `ping`;
+    /// every other method still needs an agent. `reason` is logged.
+    ///
+    /// # Panics
+    /// If `reason` is blank.
+    #[must_use]
+    pub fn allow_unauthenticated(self, reason: &'static str) -> Router {
+        assert!(
+            !reason.trim().is_empty(),
+            "UnauthedMcpRouter::allow_unauthenticated: say why the MCP router needs no auth"
+        );
+        tracing::warn!(
+            target: "rustango::mcp::router",
+            reason,
+            "an MCP router is mounted with no auth",
+        );
+        self.0
+    }
 }
 
-/// The MCP router for a multi-tenant app, mounted through the
-/// tenancy `Builder::api(...)`. Each request resolves its own pool
-/// with the `Tenant` extractor.
-///
-/// This one does **not** authenticate. Use [`secure_tenant_router`]
-/// or [`tenant_router_authed`] to require an agent token.
-#[must_use]
-pub fn tenant_router() -> Router {
-    routes(McpState::new(None))
+/// The MCP router for a single-tenant app, with no auth of its own:
+/// `Router::new().nest("/mcp", rustango::mcp::router(pool).with_auth(layer))`.
+pub fn router(pool: crate::sql::Pool) -> UnauthedMcpRouter {
+    UnauthedMcpRouter(routes(McpState::new(Some(pool))))
+}
+
+/// The MCP router for a multi-tenant app with no agent auth; each
+/// request resolves its pool with the `Tenant` extractor. Prefer
+/// [`secure_tenant_router`], which requires an agent token.
+pub fn tenant_router() -> UnauthedMcpRouter {
+    UnauthedMcpRouter(routes(McpState::new(None)))
 }
 
 /// [`tenant_router`] **plus agent auth.** It adds

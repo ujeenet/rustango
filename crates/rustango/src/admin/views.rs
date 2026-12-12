@@ -2302,6 +2302,22 @@ pub(crate) async fn create_submit(
             }
             return Ok(refused(claim_refusal(model, e)).await);
         }
+        // Roles and grants: only what the user holds, never their own.
+        #[cfg(feature = "tenancy")]
+        {
+            let pks = std::slice::from_ref(&pk);
+            let judged = match crate::auth::permissions::AdminGrantWrite::before(&mut tx, model, &[]).await {
+                Ok(w) => w.check(&mut tx, grantor(&state, &parts), pks).await,
+                Err(e) => Err(e.into()),
+            };
+            if let Err(e) = judged {
+                rollback_quietly(tx, model.table).await;
+                return match grant_refusal(model, e) {
+                    AdminError::GrantRefused { message, .. } => Ok(refused(message).await),
+                    e => Err(e),
+                };
+            }
+        }
         break (tx, pk, deferred);
     };
     match admits_written(
@@ -2795,6 +2811,16 @@ pub(crate) async fn update_submit(
             return Ok(refused(e.to_string()).await);
         }
     };
+    // Inline grant rows are not judged one by one: only a trusted grantor writes them.
+    #[cfg(feature = "tenancy")]
+    if grantor(&state, &parts) != Some(crate::auth::permissions::Grantor::System)
+        && crate::auth::permissions::GRANT_TABLES
+            .iter()
+            .any(|t| inline_plan.writes(t))
+    {
+        let why = crate::auth::permissions::GrantRefusal::Unidentified;
+        return Ok(refused(why.to_string()).await);
+    }
 
     // The diff's "before" is re-read under lock in the UPDATE's tx.
     let before_select = RowScope::of(model, &parts).by_pk(model, pk_field.column, pk_value.clone());
@@ -2865,6 +2891,20 @@ pub(crate) async fn update_submit(
             }
         }
         #[cfg(feature = "tenancy")]
+        let grants = match crate::auth::permissions::AdminGrantWrite::before(
+            &mut tx,
+            model,
+            std::slice::from_ref(&pk_value),
+        )
+        .await
+        {
+            Ok(w) => w,
+            Err(e) => {
+                rollback_quietly(tx, model.table).await;
+                return Err(e.into());
+            }
+        };
+        #[cfg(feature = "tenancy")]
         let operators = match crate::tenancy::operators::AdminOperatorWrite::lock(
             &mut tx,
             model.table,
@@ -2912,6 +2952,17 @@ pub(crate) async fn update_submit(
                 continue;
             }
             return Ok(refused(claim_refusal(model, e)).await);
+        }
+        #[cfg(feature = "tenancy")]
+        if let Err(e) = grants
+            .check(&mut tx, grantor(&state, &parts), std::slice::from_ref(&pk_value))
+            .await
+        {
+            rollback_quietly(tx, model.table).await;
+            return match grant_refusal(model, e) {
+                AdminError::GrantRefused { message, .. } => Ok(refused(message).await),
+                e => Err(e),
+            };
         }
         #[cfg(feature = "tenancy")]
         match operators.check(&mut tx).await {
@@ -3157,6 +3208,22 @@ pub(crate) async fn delete_submit(
     let entry =
         super::audit::admin_row_snapshot_entry(model, pk_text.clone(), audit_op, &before_row, None);
     #[cfg(feature = "tenancy")]
+    let grants = match crate::auth::permissions::AdminGrantWrite::before(
+        &mut tx,
+        model,
+        std::slice::from_ref(&pk_value),
+    )
+    .await
+    {
+        Ok(w) => w,
+        Err(e) => {
+            rollback_quietly(tx, model.table).await;
+            return Err(e.into());
+        }
+    };
+    #[cfg(feature = "tenancy")]
+    let grant_pk = pk_value.clone();
+    #[cfg(feature = "tenancy")]
     let operators = match crate::tenancy::operators::AdminOperatorWrite::lock(
         &mut tx,
         model.table,
@@ -3210,6 +3277,14 @@ pub(crate) async fn delete_submit(
     if let Err(e) = operators.check(&mut tx).await {
         rollback_quietly(tx, model.table).await;
         return Err(operator_refusal(e, pk_raw));
+    }
+    #[cfg(feature = "tenancy")]
+    if let Err(e) = grants
+        .check(&mut tx, grantor(&state, &parts), std::slice::from_ref(&grant_pk))
+        .await
+    {
+        rollback_quietly(tx, model.table).await;
+        return Err(grant_refusal(model, e));
     }
     if emit == crate::orm::audit::DiffEmit::InTx {
         if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, std::slice::from_ref(&entry)).await {
@@ -3559,6 +3634,15 @@ pub(crate) async fn action_submit(
         .map(|row| render::read_value_as_string_json(row, pk_field).unwrap_or_default())
         .collect();
     let entries = entries_for(&before_rows, &row_pks);
+    #[cfg(feature = "tenancy")]
+    let grants =
+        match crate::auth::permissions::AdminGrantWrite::before(&mut tx, model, &pk_values).await {
+            Ok(w) => w,
+            Err(e) => {
+                rollback_quietly(tx, model.table).await;
+                return Err(e.into());
+            }
+        };
     let Some(builtin) = builtin else {
         let BulkWrite::Custom(a) = &write else {
             unreachable!("only a custom action has no built-in write")
@@ -3576,6 +3660,14 @@ pub(crate) async fn action_submit(
         if let Err(e) = (a.handler)(ctx).await {
             rollback_quietly(tx, model.table).await;
             return Err(e);
+        }
+        #[cfg(feature = "tenancy")]
+        if let Err(e) = grants
+            .check(&mut tx, grantor(&state, &parts), &pk_values)
+            .await
+        {
+            rollback_quietly(tx, model.table).await;
+            return Err(grant_refusal(model, e));
         }
         if emit == crate::orm::audit::DiffEmit::InTx {
             if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
@@ -3634,6 +3726,14 @@ pub(crate) async fn action_submit(
         rollback_quietly(tx, model.table).await;
         return Err(operator_refusal(e, String::new()));
     }
+    #[cfg(feature = "tenancy")]
+    if let Err(e) = grants
+        .check(&mut tx, grantor(&state, &parts), &pk_values)
+        .await
+    {
+        rollback_quietly(tx, model.table).await;
+        return Err(grant_refusal(model, e));
+    }
     if emit == crate::orm::audit::DiffEmit::InTx {
         if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
             rollback_quietly(tx, model.table).await;
@@ -3685,6 +3785,38 @@ pub(super) fn admitted_rows(
             table: model.table.to_owned(),
             action: perm,
         })
+}
+
+/// Who this request writes roles and grants as: an acting superuser is
+/// trusted, a tenant user is held to the anti-escalation rule, anyone else
+/// (`None`) may not change them.
+#[cfg(feature = "tenancy")]
+fn grantor(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+) -> Option<crate::auth::permissions::Grantor> {
+    use crate::auth::permissions::{Grantor, UserId};
+    if super::session::acting_superuser(state.config.user_perms.is_some()) {
+        return Some(Grantor::System);
+    }
+    // A user id means `rustango_users` only on a tenant's admin.
+    crate::core::tenant::RequestTenant::get(&parts.extensions)
+        .and_then(crate::core::tenant::RequestTenant::tenant)?;
+    let id = super::session::from_extensions(&parts.extensions)?.user_id?;
+    Some(Grantor::User(UserId::new(id)))
+}
+
+/// The anti-escalation rule's refusal: a 403 saying why.
+#[cfg(feature = "tenancy")]
+fn grant_refusal(model: &crate::core::ModelSchema, e: crate::tenancy::TenancyError) -> AdminError {
+    match e {
+        crate::tenancy::TenancyError::GrantRefused(r) => AdminError::GrantRefused {
+            table: model.table.to_owned(),
+            message: r.to_string(),
+        },
+        crate::tenancy::TenancyError::Exec(e) => e.into(),
+        e => AdminError::Internal(e.to_string()),
+    }
 }
 
 /// A refused last-active-operator write: a 400; a driver error stays one.

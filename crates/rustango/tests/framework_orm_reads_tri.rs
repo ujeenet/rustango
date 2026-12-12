@@ -136,7 +136,7 @@ async fn user_with_roles(pool: &Pool, names: &[&str]) -> i64 {
     let uid = *u.id.get().expect("pk");
     for n in names {
         let role = create_role(&unique(n), "", pool).await.expect("role");
-        assign_role(rustango::auth::permissions::UserId::new(uid), role, pool)
+        assign_role(rustango::auth::permissions::Grantor::System, rustango::auth::permissions::UserId::new(uid), role, pool)
             .await
             .expect("assign");
     }

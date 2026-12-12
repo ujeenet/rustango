@@ -996,7 +996,7 @@ mod store {
         let found = roles_named_tx(tx, names).await?;
         let user = crate::auth::permissions::UserId::new(user_id);
         for r in &found {
-            crate::auth::permissions::assign_role_tx(tx, user, r.role_id()?).await?;
+            crate::auth::permissions::assign_role_tx(tx, crate::auth::permissions::Grantor::System, user, r.role_id()?).await?;
         }
         Ok(names
             .iter()
@@ -1052,13 +1052,13 @@ mod store {
             let id = r.role_id()?;
             match (wanted.contains(&r.name), held.contains(&id.get())) {
                 (true, false) => {
-                    crate::auth::permissions::assign_role_tx(&mut tx, user, id)
+                    crate::auth::permissions::assign_role_tx(&mut tx, crate::auth::permissions::Grantor::System, user, id)
                         .await
                         .map_err(storage)?;
                     out.added.push(r.name.clone());
                 }
                 (false, true) => {
-                    crate::auth::permissions::remove_role_tx(&mut tx, user, id)
+                    crate::auth::permissions::remove_role_tx(&mut tx, crate::auth::permissions::Grantor::System, user, id)
                         .await
                         .map_err(storage)?;
                     out.removed.push(r.name.clone());

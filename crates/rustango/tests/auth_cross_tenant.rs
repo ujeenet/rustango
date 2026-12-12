@@ -111,7 +111,7 @@ async fn tenants(ns: &str) -> (Arc<TenantContext<sqlx::Sqlite>>, Pool, Pool) {
 }
 
 async fn grant(pool: &Pool, uid: i64, codename: &str) {
-    rustango::auth::permissions::set_user_perm(UserId::new(uid), codename, true, pool)
+    rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, UserId::new(uid), codename, true, pool)
         .await
         .expect("grant");
 }

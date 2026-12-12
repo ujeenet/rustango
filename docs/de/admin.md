@@ -536,6 +536,7 @@ read_only_tables = ["orders"]
 | `url_prefix` | `/__admin` | `[routes] admin_url` | Präfix jedes Admin-Links. Hänge den Router unter demselben Pfad ein: `Builder::settings_prefix(&settings)` liefert ihn, und das Scaffold fällt auf `/admin` zurück |
 | `allowed_tables` | `[]`, jedes Modell | | Wie `show_only` |
 | `read_only_tables` | `[]` | | Wie `read_only` |
+| `require_access_admin` | `true` | | Nur Tenant-Admin: Ein Nicht-Superuser braucht `auth.access_admin`, sonst 403. `false` lässt jeden aktiven Benutzer hinein, begrenzt auf seine Tabellenrechte |
 
 Eine Tenancy-App (`Cli::tenancy()`) wendet `title`, `subtitle`, `url_prefix`,
 `allowed_tables` und `read_only_tables` auch auf den Tenant-Admin an.
@@ -569,6 +570,14 @@ wählen: `.with_session(secret)` für den Tenant-Login oder
 jeder Besucher den Tenant lesen und ändern kann. Ohne eins von beiden kompiliert
 `build()` nicht; der Grund wird beim Start geloggt. `server::Builder` und `Cli`
 fügen die Session selbst hinzu.
+
+Mit Session kommt ein Nicht-Superuser nur mit `auth.access_admin` hinein
+(direkt oder über eine Rolle); ohne bekommt er 403. Abschalten mit
+`.require_access_admin(false)` oder `[admin] require_access_admin = false`.
+In den Tabellen für Rollen, Rollenrechte, Benutzerrollen und Benutzerrechte
+vergibt oder entzieht ein Nicht-Superuser nur Codenamen, die er selbst hat,
+weist nur Rollen zu, deren Codenamen er alle hat, und ändert nie seine eigenen
+Rollen oder Rechte. Jede solche Änderung hinterlässt eine Audit-Zeile.
 
 Der Tenant-Admin nimmt seinen Namen aus `brand_name` der `Org`-Zeile, sonst
 `[admin] title`, sonst `[brand] name`, sonst dem Anzeigenamen des Tenants;
