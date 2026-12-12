@@ -1641,7 +1641,7 @@ accorde son schéma. Lancez-le une fois avant le trafic quand vous mettez à jou
 un registre depuis une version antérieure à 0.66.0 : sinon la première requête de
 chaque tenant configure son rôle. Il demande `CREATEROLE` sur le login du registre
 et `RUSTANGO_TENANT_ROLE_SECRET`. Voir
-[mode schéma](tenancy.md#schema-mode-postgres-only).
+[mode schéma](tenancy.md#mode-schéma-postgres-seulement).
 
 ```bash
 cargo run -- ensure-tenant-roles

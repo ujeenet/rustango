@@ -1588,7 +1588,7 @@ Crea o refresca el rol de login de cada tenant en modo esquema y le concede su
 esquema. Ejecútalo una vez antes del tráfico cuando actualices un registro desde una
 versión anterior a 0.66.0: si no, la primera petición de cada tenant configura su
 rol. Necesita `CREATEROLE` en el login del registro y `RUSTANGO_TENANT_ROLE_SECRET`.
-Consulta el [modo esquema](tenancy.md#schema-mode-postgres-only).
+Consulta el [modo esquema](tenancy.md#modo-schema-solo-postgres).
 
 ```bash
 cargo run -- ensure-tenant-roles

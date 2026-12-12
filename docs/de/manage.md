@@ -1605,7 +1605,7 @@ Schema. Führen Sie es einmal vor dem Traffic aus, wenn Sie eine Registry von ei
 Release vor 0.66.0 aktualisieren: sonst richtet die erste Anfrage jedes Tenants
 seine Rolle ein. Es braucht `CREATEROLE` für den Registry-Login und
 `RUSTANGO_TENANT_ROLE_SECRET`. Siehe
-[Schema-Modus](tenancy.md#schema-mode-postgres-only).
+[Schema-Modus](tenancy.md#schema-modus-nur-postgres).
 
 ```bash
 cargo run -- ensure-tenant-roles
