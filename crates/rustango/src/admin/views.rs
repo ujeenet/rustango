@@ -2313,7 +2313,7 @@ pub(crate) async fn create_submit(
             if let Err(e) = judged {
                 rollback_quietly(tx, model.table).await;
                 return match grant_refusal(model, e) {
-                    AdminError::GrantRefused { message, .. } => Ok(refused(message).await),
+                    AdminError::GrantRefused { refusal, .. } => Ok(refused(refusal.to_string()).await),
                     e => Err(e),
                 };
             }
@@ -2960,7 +2960,7 @@ pub(crate) async fn update_submit(
         {
             rollback_quietly(tx, model.table).await;
             return match grant_refusal(model, e) {
-                AdminError::GrantRefused { message, .. } => Ok(refused(message).await),
+                AdminError::GrantRefused { refusal, .. } => Ok(refused(refusal.to_string()).await),
                 e => Err(e),
             };
         }
@@ -3808,14 +3808,17 @@ fn grantor(
 
 /// The anti-escalation rule's refusal: a 403 saying why.
 #[cfg(feature = "tenancy")]
-fn grant_refusal(model: &crate::core::ModelSchema, e: crate::tenancy::TenancyError) -> AdminError {
+fn grant_refusal(
+    model: &crate::core::ModelSchema,
+    e: crate::auth::permissions::GrantCheckError,
+) -> AdminError {
+    use crate::auth::permissions::GrantCheckError;
     match e {
-        crate::tenancy::TenancyError::GrantRefused(r) => AdminError::GrantRefused {
+        GrantCheckError::Refused(refusal) => AdminError::GrantRefused {
             table: model.table.to_owned(),
-            message: r.to_string(),
+            refusal,
         },
-        crate::tenancy::TenancyError::Exec(e) => e.into(),
-        e => AdminError::Internal(e.to_string()),
+        GrantCheckError::Exec(e) => e.into(),
     }
 }
 

@@ -137,7 +137,7 @@ under a prefix (conventionally `/mcp`):
 | `mcp::router(pool)` | single-tenant | your auth layer, or none on purpose | transport only (`initialize`/`ping`) |
 | `mcp::tenant_router()` | multi-tenant | your auth layer, or none on purpose | transport only (per-request pool) |
 
-`mcp::router(pool)` and `mcp::tenant_router()` check no agent token, so they are not a `Router` yet: mount one with `.with_auth(layer)` (your own auth in front) or `.allow_unauthenticated("reason")`, which logs the reason. Either way only `initialize` and `ping` answer without an agent.
+`mcp::router(pool)` and `mcp::tenant_router()` check no agent token, so they are not a `Router` yet: mount one with `.with_auth(McpAuth::signed_in())` (or `McpAuth::superuser()`, `McpAuth::permission("codename")`), with `.with_custom_auth(layer, "what it checks")` for your own auth layer, or with `.allow_unauthenticated("reason")`. The last two log the reason. Either way only `initialize` and `ping` answer without an agent.
 
 Tools require the **authed** path (an agent context), so production servers use
 `secure_tenant_router*`:

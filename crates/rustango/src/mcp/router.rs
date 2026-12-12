@@ -6,9 +6,10 @@
 //!   feature: many tenants, every request needs an agent token.
 //! - [`router`] for one tenant and [`tenant_router`] for many check no
 //!   token. They return an [`UnauthedMcpRouter`], which is not a `Router`
-//!   until you put your own auth in front with
-//!   [`UnauthedMcpRouter::with_auth`] or say why none is needed with
-//!   [`UnauthedMcpRouter::allow_unauthenticated`].
+//!   until you put the framework's auth in front with
+//!   [`UnauthedMcpRouter::with_auth`], your own with
+//!   [`UnauthedMcpRouter::with_custom_auth`], or say why none is needed
+//!   with [`UnauthedMcpRouter::allow_unauthenticated`].
 //!
 //! Each ends in a `Router<()>` to `.merge(...)` into your API router
 //! and pass to `Cli::api(...)` or the tenancy `Builder::api(...)`.
@@ -94,19 +95,75 @@ fn routes(state: McpState) -> Router {
 }
 
 /// An MCP router that checks no agent token. It is not a `Router` yet:
-/// choose [`Self::with_auth`] or [`Self::allow_unauthenticated`].
+/// choose [`Self::with_auth`], [`Self::with_custom_auth`] or
+/// [`Self::allow_unauthenticated`].
 ///
 /// ```compile_fail
 /// let api = axum::Router::new().nest("/mcp", rustango::mcp::tenant_router());
 /// ```
-#[must_use = "mount it with `.with_auth(layer)` or `.allow_unauthenticated(reason)`"]
+///
+/// Any other layer is no auth, so `with_auth` refuses it:
+///
+/// ```compile_fail
+/// let api = rustango::mcp::tenant_router().with_auth(tower::layer::util::Identity::new());
+/// ```
+#[must_use = "mount it with `.with_auth(McpAuth::...)` or `.allow_unauthenticated(reason)`"]
 pub struct UnauthedMcpRouter(Router);
 
+/// The framework auth an [`UnauthedMcpRouter`] can sit behind. Each needs
+/// the tenancy auth middleware in front, which puts the user on the request.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct McpAuth(Gate);
+
+#[derive(Clone, Debug)]
+enum Gate {
+    SignedIn,
+    Superuser,
+    Permission(&'static str),
+}
+
+impl McpAuth {
+    /// Any signed-in user: `401` without one.
+    pub fn signed_in() -> Self {
+        Self(Gate::SignedIn)
+    }
+
+    /// An active superuser: `401` without a user, `403` for anyone else.
+    pub fn superuser() -> Self {
+        Self(Gate::Superuser)
+    }
+
+    /// A user holding `codename`; superusers pass. `401` without a user,
+    /// `403` without the codename.
+    pub fn permission(codename: &'static str) -> Self {
+        Self(Gate::Permission(codename))
+    }
+
+    fn guard(self, router: Router) -> Router {
+        use crate::auth::decorators as d;
+        match self.0 {
+            Gate::SignedIn => router.layer(d::login_required_or_401()),
+            Gate::Superuser => router.layer(d::superuser_required_or_403()),
+            Gate::Permission(codename) => router.layer(d::permission_required_or_403(codename)),
+        }
+    }
+}
+
 impl UnauthedMcpRouter {
-    /// The router behind your own auth `layer`, e.g. the tenancy
-    /// `login_required_or_401()`.
+    /// The router behind the framework's `auth`, e.g. [`McpAuth::signed_in`].
     #[must_use]
-    pub fn with_auth<L>(self, layer: L) -> Router
+    pub fn with_auth(self, auth: McpAuth) -> Router {
+        auth.guard(self.0)
+    }
+
+    /// The router behind your own auth `layer`. The type cannot tell an auth
+    /// layer from any other, so say what it checks; `reason` is logged.
+    ///
+    /// # Panics
+    /// If `reason` is blank.
+    #[must_use]
+    pub fn with_custom_auth<L>(self, layer: L, reason: &'static str) -> Router
     where
         L: tower::Layer<axum::routing::Route> + Clone + Send + Sync + 'static,
         L::Service: tower::Service<axum::extract::Request, Error = std::convert::Infallible>
@@ -118,6 +175,15 @@ impl UnauthedMcpRouter {
             axum::response::IntoResponse + 'static,
         <L::Service as tower::Service<axum::extract::Request>>::Future: Send + 'static,
     {
+        assert!(
+            !reason.trim().is_empty(),
+            "UnauthedMcpRouter::with_custom_auth: say what the layer checks"
+        );
+        tracing::info!(
+            target: "rustango::mcp::router",
+            reason,
+            "an MCP router is mounted behind a custom auth layer",
+        );
         self.0.layer(layer)
     }
 
@@ -142,7 +208,7 @@ impl UnauthedMcpRouter {
 }
 
 /// The MCP router for a single-tenant app, with no auth of its own:
-/// `Router::new().nest("/mcp", rustango::mcp::router(pool).with_auth(layer))`.
+/// `Router::new().nest("/mcp", rustango::mcp::router(pool).with_auth(McpAuth::signed_in()))`.
 pub fn router(pool: crate::sql::Pool) -> UnauthedMcpRouter {
     UnauthedMcpRouter(routes(McpState::new(Some(pool))))
 }

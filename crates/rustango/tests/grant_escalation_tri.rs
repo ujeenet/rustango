@@ -4,8 +4,8 @@
 #![cfg(feature = "tenancy")]
 
 use rustango::auth::permissions::{
-    assign_role, clear_user_perm, create_role, grant_role_perm, has_perm, remove_role,
-    revoke_role_perm, set_user_perm, GrantRefusal, Grantor, RoleId, UserId,
+    assign_role, clear_user_perm, create_role, get_or_create_role, grant_role_perm, has_perm,
+    remove_role, revoke_role_perm, set_user_perm, GrantRefusal, Grantor, RoleId, UserId,
 };
 use rustango::sql::Pool;
 use rustango::tenancy::TenancyError;
@@ -187,6 +187,56 @@ async fn each_grant_change_is_audited(pool: &Pool) {
     assert_eq!(before, after);
 }
 
+/// The `create` audit rows of one row.
+async fn creates(pool: &Pool, table: &str, pk: i64) -> usize {
+    rustango::orm::audit::fetch_for_entity(pool, table, &pk.to_string())
+        .await
+        .expect("audit")
+        .iter()
+        .filter(|e| e.operation == "create")
+        .count()
+}
+
+/// Two calls racing to make the same grant row leave one `create` row:
+/// only the call whose insert went in audits it.
+async fn racing_writes_audit_one_create(pool: &Pool) {
+    use rustango::auth::permissions::{RolePermission, UserPermission, UserRole};
+    use rustango::sql::FetcherPool as _;
+    // Two racers: three ON DUPLICATE KEY writers of one key can deadlock on MySQL.
+    const ROUNDS: usize = 8;
+    let g = Grantor::User(user(pool, true).await);
+    for _ in 0..ROUNDS {
+        let role = role_with(pool, &[]).await;
+        let other = user(pool, false).await;
+        let name = unique("ger_race");
+        let start = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let racer = || {
+            let (p, name, start) = (pool.clone(), name.clone(), start.clone());
+            tokio::spawn(async move {
+                start.wait().await;
+                grant_role_perm(g, role, "ge_race.go", &p).await.expect("grant");
+                assign_role(g, other, role, &p).await.expect("assign");
+                set_user_perm(g, other, "ge_race.go", true, &p).await.expect("set");
+                get_or_create_role(&name, "", &p).await.expect("role")
+            })
+        };
+        let (a, b) = (racer(), racer());
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        assert_eq!(a, b);
+        assert_eq!(creates(pool, "rustango_roles", a.get()).await, 1, "role");
+        let id = |r: &rustango::sql::Auto<i64>| *r.get().unwrap();
+        let perm = RolePermission::objects().filter("role_id", role.get()).fetch(pool);
+        let perm = id(&perm.await.unwrap()[0].id);
+        assert_eq!(creates(pool, "rustango_role_permissions", perm).await, 1, "role perm");
+        let member = UserRole::objects().filter("role_id", role.get()).fetch(pool);
+        let member = id(&member.await.unwrap()[0].id);
+        assert_eq!(creates(pool, "rustango_user_roles", member).await, 1, "membership");
+        let own = UserPermission::objects().filter("user_id", other.get()).fetch(pool);
+        let own = id(&own.await.unwrap()[0].id);
+        assert_eq!(creates(pool, "rustango_user_permissions", own).await, 1, "user perm");
+    }
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -194,6 +244,7 @@ tri_dialect_test!(
         a_role_needs_all_its_codenames,
         own_roles_and_grants_are_off_limits,
         each_grant_change_is_audited,
+        racing_writes_audit_one_create,
     ],
 );
 

@@ -614,8 +614,9 @@ Avec une session, un non-superutilisateur n'entre qu'avec `auth.access_admin`
 Dans les tables des rôles, permissions de rôle, rôles d'utilisateur et
 permissions d'utilisateur, un non-superutilisateur n'accorde ou ne retire que
 les codenames qu'il détient, n'attribue que des rôles dont il détient tous les
-codenames, et ne modifie jamais ses propres rôles ou permissions. Chaque
-modification laisse une ligne d'audit.
+codenames, et ne modifie jamais ses propres rôles ou permissions. Supprimer ou
+renommer un rôle compte comme retirer tous ses codenames. Chaque modification
+laisse une ligne d'audit.
 
 L'admin du tenant prend son nom dans `brand_name` de la ligne `Org`, sinon
 `[admin] title`, sinon `[brand] name`, sinon le nom affiché du tenant ; la

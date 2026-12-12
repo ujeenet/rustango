@@ -90,7 +90,13 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "mcp/router.rs",
         "UnauthedMcpRouter",
         "with_auth",
-        "puts the caller's auth layer in front",
+        "puts a framework auth gate (`McpAuth`) in front",
+    ),
+    (
+        "mcp/router.rs",
+        "UnauthedMcpRouter",
+        "with_custom_auth",
+        "puts the caller's auth layer in front; the caller said what it checks",
     ),
     (
         "mcp/router.rs",
