@@ -91,10 +91,12 @@ so a role or database default cannot kill a long DDL or index build. A data unit
 ### Boot modes
 
 `[migrate] boot = "migrate"` (the default) applies at boot; `"wait"` never migrates and keeps `/ready` at 503 until
-the database, and under tenancy the registry and every tenant, holds every migration of this binary (rows a newer
+the database, each configured database a `database` file targets, and under tenancy the registry and every tenant
+hold every migration of this binary (rows a newer
 release added do not hold it back); `"off"` does neither. With `"wait"`, run `manage dbmigrate apply` as a Job or
 initContainer. `[migrate] engine = "v2"` makes boot refuse a missing migrations dir or engine v1 files; without it,
-a missing dir still refuses when the database holds an engine v2 ledger. See [manage.md](manage.md#runserver--run-server).
+a missing dir still refuses when the database holds an engine v2 ledger. See [manage.md](manage.md#runserver--run-server),
+and [Deploying on Kubernetes](deploying-kubernetes.md) for Jobs, probes and exit codes in a cluster.
 
 ### Targeted apply
 

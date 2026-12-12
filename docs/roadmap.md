@@ -62,7 +62,7 @@ Status values:
 | Real time | WebSockets and SSE | done | See [WebSockets and SSE](websockets.md). |
 | AI agents | Built-in MCP server | done | Behind the `mcp` feature. See [MCP](mcp.md). |
 | Testing | Test client, factories, database helpers | done | Test client behind `admin` or `test-client`. See [testing](testing.md). |
-| Deployment | Kubernetes guidance | partial | Graceful shutdown, the `/ready` probe and a pre-deploy migrate step are in the [manage guide](manage.md). No ready-made manifests or chart. |
+| Deployment | Kubernetes guidance | done | [Deploying on Kubernetes](deploying-kubernetes.md): Job or boot migrate, probes, exit codes, PgBouncer and fleet rollouts, tested with real replicas on all three backends. No Helm chart. |
 | Databases | PostgreSQL | done | The default backend. |
 | Databases | MySQL 8 | done | Engine v2 needs 8.0.16 or later. |
 | Databases | SQLite | done | 3.35 or later, bundled. |

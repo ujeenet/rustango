@@ -1074,15 +1074,59 @@ y migración que un proceso detenido dejó en `running` más de una hora se marc
 como fallidas en el siguiente arranque, y un reintento del webhook con el mismo
 `event_id` se ejecuta de nuevo.
 
-Un `runserver` de una sola base aplica las migraciones pendientes antes de
-escuchar y dispara `pre_migrate` / `post_migrate` como `migrate`. Espera hasta
-`[server] migrate_lock_timeout_secs` (300 por defecto) el bloqueo de otra
-ejecución y luego termina. Desactívelo con `[server] migrate_on_boot = false`
-(`RUSTANGO__SERVER__MIGRATE_ON_BOOT=false`) o `Cli::migrate_on_boot(false)`.
-En un despliegue gradual con varias réplicas, desactívelo y ejecute `migrate` una
-vez como job previo al despliegue, para que ningún pod migre mientras los
-antiguos siguen sirviendo. El servidor tenancy nunca migra al arrancar; ejecute
-`migrate` usted mismo.
+`[migrate] boot` (`RUSTANGO__MIGRATE__BOOT`) o `Cli::migrate_on_boot(..)` dice qué
+hace `runserver` con las migraciones al arrancar:
+
+| Modo | Qué hace el arranque |
+|---|---|
+| `"migrate"` (por defecto) | Aplica las migraciones pendientes y luego sirve. |
+| `"wait"` | Solo motor v2. Nunca migra. Responde 200 en `/health` y 503 en `/ready` hasta que la base, cada base configurada a la que apunta un archivo `database` y, con tenancy, el registro y cada tenant tengan todas las migraciones de este binario; luego abre. |
+| `"off"` | Ni migra ni espera. |
+
+`[server] migrate_on_boot = false` sigue significando `"off"`; si las dos claves
+están puestas, el arranque se niega. Use `"wait"` cuando un Job de Kubernetes o un
+initContainer ejecuta `manage dbmigrate apply` y los pods de la app solo esperan.
+
+Un proyecto con motor v2 escucha primero: `/health` responde 200, y `/ready` y
+cualquier otra ruta 503 con `Retry-After`, hasta que el arranque haya migrado (en
+modo `wait`: hasta que otro proceso lo haya hecho). Una réplica que encuentra el
+bloqueo de migración en manos de otra ejecución espera mientras el heartbeat del
+dueño sea reciente, y termina solo cuando es más antiguo que
+`[migrate] boot_stale_after_secs` (120 s). El servidor tenancy ejecuta la flota al
+arrancar igual: el registro y luego cada tenant. El arranque se niega, y nunca
+vuelve al motor v1, cuando falta el directorio de migraciones mientras la base
+tiene un ledger del motor v2, otras carpetas de app tienen archivos v2, o
+`[migrate] engine = "v2"` lo dice. El arranque no crea ningún directorio, así que
+una imagen de solo lectura funciona.
+
+Un `runserver` del motor v1 de una sola base aplica las migraciones pendientes
+antes de escuchar y dispara `pre_migrate` / `post_migrate` como `migrate`. Espera
+hasta `[server] migrate_lock_timeout_secs` (300 por defecto) el bloqueo de otra
+ejecución y luego termina. Un servidor tenancy del motor v1 nunca migra al
+arrancar; ejecute `migrate` usted mismo.
+
+En un despliegue gradual con varias réplicas, ejecute `manage dbmigrate apply`
+(motor v1: `migrate`) una vez como job previo al despliegue y arranque los pods
+con `"wait"` (o `"off"`), para que ningún pod migre mientras los antiguos siguen
+sirviendo. [Desplegar en Kubernetes](deploying-kubernetes.md) describe el Job, las
+sondas y el orden del despliegue.
+
+#### Códigos de salida
+
+`manage dbmigrate apply`, `down` y la flota terminan con un código por resultado
+(`rustango::migrate::MigrateExit`). Un `main` generado devuelve
+`rustango::manage::exit_code(&*e)`; un `main` más antiguo que devuelve
+`ExitCode::FAILURE` termina con 1 ante cualquier error.
+
+| Código | Significado | Qué hacer |
+|---|---|---|
+| 0 | Todo aplicado. | Nada. |
+| 1 | Cualquier otro error. | Leer el log. |
+| 65 | Rechazado, o entrada no válida. | Corregir los archivos o las opciones; repetir no cambia nada. |
+| 69 | Se perdió el bloqueo de migración, la espera expiró, o su dueño está colgado. | Reintentar. |
+| 75 | Parado con trabajo pendiente: SIGTERM, `--max-duration`, `max_batches_per_run`. | Ejecutar de nuevo; reanuda. |
+
+Un Job los lee en su `podFailurePolicy`: vea [Desplegar en Kubernetes](deploying-kubernetes.md#códigos-de-salida).
 
 ### `create-tenant <slug> [options]`
 
@@ -1733,8 +1777,10 @@ ejecuta las comprobaciones una vez por segundo; `HealthRouter::ready_cache(d)` l
 cambia. El servidor mantiene como máximo `RUSTANGO_MAX_CONNECTIONS` (10 000)
 conexiones; la siguiente espera en la cola del kernel.
 
-En una app de una sola base, desactive `migrate_on_boot` y ejecute `migrate` una
-vez como job previo al despliegue (vea `runserver` más arriba).
+Ejecute `manage dbmigrate apply` una vez como Job previo al despliegue y arranque
+la app con `[migrate] boot = "wait"`: `/ready` sigue en 503 hasta que el Job haya
+aplicado todas las migraciones (vea `runserver` más arriba). Un Job que termina
+con 75 reanuda al repetirlo.
 
 ---
 

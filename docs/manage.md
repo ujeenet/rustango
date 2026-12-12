@@ -1072,7 +1072,7 @@ what `runserver` does with migrations at boot:
 | Mode | What boot does |
 |---|---|
 | `"migrate"` (default) | Applies pending migrations, then serves. |
-| `"wait"` | Engine v2 only. Never migrates. Serves `/health` 200 and `/ready` 503 until the database (under tenancy: the registry and every tenant) holds every migration of this binary, then opens. |
+| `"wait"` | Engine v2 only. Never migrates. Serves `/health` 200 and `/ready` 503 until the database, each configured database a `database` file targets, and under tenancy the registry and every tenant hold every migration of this binary, then opens. |
 | `"off"` | Neither migrates nor waits. |
 
 `[server] migrate_on_boot = false` still means `"off"`; setting both keys refuses
@@ -1097,7 +1097,8 @@ exits. An engine v1 tenancy server never migrates on boot; run `migrate` yoursel
 
 For a rolling deploy with several replicas, run `manage dbmigrate apply` (engine
 v1: `migrate`) once as a pre-deploy job and start the pods with `"wait"` (or
-`"off"`), so a pod never migrates while old pods still serve.
+`"off"`), so a pod never migrates while old pods still serve. [Deploying on
+Kubernetes](deploying-kubernetes.md) has the Job, the probes and the rollout order.
 
 #### Exit codes
 
@@ -1113,6 +1114,8 @@ v1: `migrate`) once as a pre-deploy job and start the pods with `"wait"` (or
 | 65 | Refused, or invalid input. | Fix the files or flags; a rerun changes nothing. |
 | 69 | The migrate lock was lost, a wait for it timed out, or its holder hung. | Retry. |
 | 75 | Stopped with work pending: SIGTERM, `--max-duration`, `max_batches_per_run`. | Run again; it resumes. |
+
+A Job reads them in its `podFailurePolicy`: see [Deploying on Kubernetes](deploying-kubernetes.md#exit-codes).
 
 ### `create-tenant <slug> [options]`
 

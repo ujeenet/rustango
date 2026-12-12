@@ -112,6 +112,7 @@ mod tests {
                 1,
             ),
             (MigrateError::Io(std::io::Error::other("x")), 1),
+            (MigrateError::DataStep("x".into()), 1),
         ];
         for (e, code) in cases {
             assert_eq!(MigrateExit::of(&e).code(), code, "{e}");

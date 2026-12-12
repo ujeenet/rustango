@@ -66,12 +66,31 @@ Eine `<id>` ist `<app>:<id>` (`orders:0002_fields`) oder eine bloße ID. Eine bl
 
 Ein Flag, das ein Verb nicht kennt, wird abgelehnt; es läuft nichts.
 
-SIGTERM oder Strg-C während `apply` (oder eines Engine-v2-Boots) beendet die laufende Einheit, vermerkt die Migration
-als `stopped` und beendet mit einem Wert ungleich null; der nächste Lauf setzt fort. Ein startendes Replikat wartet auf
+SIGTERM oder Strg-C während `apply` oder `down` (oder eines Engine-v2-Boots) beendet die laufende Einheit, vermerkt ein
+`stopped`-Ereignis und beendet mit 75; der nächste Lauf setzt fort (ein gestopptes `down` lässt seine Zeile auf
+`rolling_back`). `--max-duration` und `max_batches_per_run` stoppen genauso, ebenfalls mit 75, nie mit 0. Die Exit-Codes
+stehen in [manage.md](manage.md#exit-codes): 0 fertig, 65 verweigert, 69 Lock verloren oder Warten abgelaufen, 75
+fortsetzbar, 1 jeder andere Fehler. Ein Rollback erneuert seinen Heartbeat wie ein `apply`. Ein startendes Replikat wartet auf
 das Migrate-Lock, solange der Heartbeat des Halters frisch ist (alle 30 s erneuert), und beendet sich nur dann mit einem
 Wert ungleich null, wenn er älter ist als `[migrate] boot_stale_after_secs` (120 s); `[server] migrate_lock_timeout_secs`
 gilt nur für Engine v1. Unter SQLite hält eine lange Einheit das eine Schreib-Lock, daher schreibt der Halter seinen
 Heartbeat zusätzlich in eine Datei neben der Datenbank (`<db-Datei>-rgo-beat`, am Ende des Laufs gelöscht); der Wartende liest diese.
+
+### Statement-Timeouts
+
+Eine Schema-Einheit läuft ohne Statement-Timeout (PostgreSQL `statement_timeout = 0`, MySQL `max_execution_time = 0`),
+damit ein Standard der Rolle oder der Datenbank keine lange DDL oder keinen langen Indexaufbau abbricht. Das Statement
+einer Dateneinheit läuft höchstens 300 s.
+
+### Boot-Modi
+
+`[migrate] boot = "migrate"` (Standard) wendet beim Boot an; `"wait"` migriert nie und hält `/ready` auf 503, bis die
+Datenbank, jede konfigurierte Datenbank, auf die eine `database`-Datei zielt, und unter Tenancy die Registry und jeder
+Tenant jede Migration dieses Binarys haben (Zeilen eines neueren Releases halten ihn nicht auf); `"off"` tut keins von
+beiden. Mit `"wait"` läuft `manage dbmigrate apply` als Job oder initContainer. `[migrate] engine = "v2"` lässt den Boot
+ein fehlendes Migrationsverzeichnis oder Engine-v1-Dateien verweigern; ohne diese Einstellung verweigert ein fehlendes
+Verzeichnis trotzdem, wenn die Datenbank einen Engine-v2-Ledger hat. Siehe [manage.md](manage.md#runserver--run-server)
+und [Deployment auf Kubernetes](deploying-kubernetes.md) für Jobs, Probes und Exit-Codes im Cluster.
 
 ### Gezieltes Apply
 
@@ -139,8 +158,8 @@ pro Datenbank: erst die Registry, dann jeder Tenant (auch inaktive). Die Engine-
 - `status` und `check --drift` listen die Registry, dann jeden Tenant.
 - Ein fehlgeschlagener Tenant wird mit seinem Fehler aufgelistet. Jede Ablehnung (ein unfertiger Lauf eines anderen Plans, ein Blocker in
   irgendeinem Tenant, ein unbekanntes `--canary`) kommt vor jedem Schreiben; `[migrate] fleet_canaries` beim Boot warnt vor einem unbekannten Slug und überspringt ihn. Canaries laufen zuerst, in der angegebenen Reihenfolge.
-- SIGTERM oder Strg-C während `apply`: Jeder Tenant beendet seine laufende Einheit, kein weiterer Tenant startet, und der
-  Befehl beendet mit einem Wert ungleich null. Der nächste Lauf setzt fort.
+- SIGTERM oder Strg-C während `apply` oder `down`: Jeder Tenant beendet seine laufende Einheit, keine weitere Datenbank
+  startet, und der Befehl beendet mit 75. Der nächste Lauf setzt fort.
 - Tenants im Datenbankmodus werden über kurzlebige Verbindungen erreicht, nie über die Tenant-Pools der App: etwa drei
   pro Tenant gleichzeitig, die Spitze folgt also `--parallel`.
 
@@ -155,6 +174,11 @@ den Wert, damit ein langer Rollout in dein Deploy-Timeout passt). Ein anderes Re
 der Heartbeat des Laufs frisch ist (alle 30 s erneuert); es beendet sich nur dann mit einem Wert ungleich null, wenn der Heartbeat älter ist als
 `[migrate] boot_stale_after_secs` (120 s). `[server] migrate_lock_timeout_secs` gilt hier nicht. Ein SIGTERM
 während der Boot-Fleet stoppt sie wie oben, und der Server beendet sich, ohne `/ready` zu öffnen.
+
+Ein abgebrochener Fleet-Lauf (ein Job mit SIGKILL) lässt seinen Eintrag auf `running`. Der nächste Lauf mit demselben Plan
+setzt ihn fort. Einer mit einem anderen Plan übernimmt ihn und markiert ihn `taken_over`, sobald sein Heartbeat älter als
+`[migrate] boot_stale_after_secs` geblieben ist (120 s für die CLI); vorher verweigert er, da der Lauf noch leben kann.
+`--abandon-fleet-run` ersetzt ihn sofort.
 
 Ein Tenant, der beim Boot fehlgeschlagen ist, antwortet auf jede Anfrage, die seine Datenbank öffnet, mit 503 Wartung (ein Handler, der
 die Tenant-Datenbank nie berührt, antwortet weiterhin), bis ein Lauf ihn anwendet. Ein laufender Server liest die Registry

@@ -1441,7 +1441,7 @@ jobs:
       - run: |
           cargo nextest run --profile ci -p rustango \
             --no-default-features \
-            --features sqlite,batteries,tenancy,mcp,admin-sso,passkey,cache-redis,cache-page,email-smtp,http2,static-files,security-headers,test-client,testkit,test_utils,jwt-asym,jwt-jwks \
+            --features sqlite,batteries,tenancy,mcp,admin-sso,passkey,cache-redis,cache-page,email-smtp,http2,static-files,security-headers,test-client,testkit,test_utils,failpoints,jwt-asym,jwt-jwks \
             --test '*_sqlite_live' \
             --test '*_tri' \
             --test sqlite_pragmas_live \
@@ -1658,11 +1658,11 @@ jobs:
         # MariaDB speaks the same protocol, but not the same SQL.
         db: [mysql, mariadb]
         # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests
-        # are skipped, all but the one that checks it refuses the server and
-        # the engine v1 FK repair test that lives there.
+        # and the replica harness are skipped, all but the one that checks it
+        # refuses the server and the engine v1 FK repair test that lives there.
         include:
           - db: mariadb
-            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/))"
+            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
     services:
       mysql:
         # GHCR mirror, see `postgres_test`.
@@ -1726,6 +1726,7 @@ jobs:
           --partition count:${{ matrix.partition }}/3
           -E '(binary(=jobs_mysql_live) |
           binary(=jobs_worker_survives_tri) |
+          binary(=migrate_v2_k8s_tri) |
           binary(=mysql_live) |
           binary(=explain_pool_tri) |
           binary(=pool_acquire_ping_tri) |

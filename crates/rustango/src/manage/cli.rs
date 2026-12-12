@@ -81,8 +81,9 @@ async fn boot_migrate_v2(
     }
 }
 
-/// Boot wait mode: never migrate; return once `pool` reached the head of
-/// the project around `dir`, which another process applies (6.11).
+/// Boot wait mode: never migrate; return once `pool` and each configured
+/// database reached the head of the project around `dir`, which another
+/// process applies (6.11).
 async fn boot_wait_v2(
     pool: &crate::sql::Pool,
     dir: &std::path::Path,
@@ -91,13 +92,8 @@ async fn boot_wait_v2(
     use crate::migrate::v2::run;
     let project = crate::migrate::v2::load::load_project(dir)?;
     let opts = run::Options::default();
-    run::wait_for_head(stop, run::BOOT_WAIT_EVERY, || async {
-        let reached = run::reached_head(pool, &project, &opts).await?;
-        Ok::<_, run::RunError>(if reached {
-            Vec::new()
-        } else {
-            vec!["the database".to_owned()]
-        })
+    run::wait_for_head(stop, run::BOOT_WAIT_EVERY, || {
+        run::behind_head(pool, &project, &opts, "the database")
     })
     .await
 }

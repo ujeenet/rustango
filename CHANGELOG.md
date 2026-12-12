@@ -6,6 +6,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `docs/deploying-kubernetes.md` (also de, es, fr): Job, initContainer or boot migrate, probes, expand/contract order, exit codes for a Job's `podFailurePolicy`, PgBouncer, keepalive, fleet rollouts and read-only images.
+- `migrate_v2_k8s_tri`: real `runserver` and `dbmigrate` processes on PostgreSQL, MySQL and SQLite, killed or stopped mid-batch, in wait mode and over a 20-tenant fleet. The test-only `failpoints` feature adds its pause point.
 - `openapi_router` (`/openapi.json`, `/docs`, `/redoc`) now needs only the `openapi` feature, so hand-written routes get docs without `admin`.
 - `docs/roadmap.md` (also de, es, fr): the road to 1.0 and a done / partial / planned / not planned table for every feature area.
 - `docs/roadmap.md` (also de, es, fr): the road to 1.0 with target dates, a done / partial / planned / not planned table for every feature area, and parity tables against Django, Laravel and Cot.
@@ -120,6 +122,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- Boot `[migrate] boot = "wait"` also waits for each configured database a `database` file targets, so a pod no longer opens while an alias is behind.
+- A failed data step (its error, or a retryable one past its retries) exits 1 as `MigrateError::DataStep`, not 65: a Job may retry it. Its ledger error class is `step`.
+- The `migration_v2_lab` example reads `config/` and exits with the migrate exit codes.
 - Engine v1 no longer runs a partly applied `"atomic": false` migration again from its first operation, re-creates a dropped table or column empty on rollback without `--accept-data-loss`, or records a squash or fake-initial migration over tables whose columns differ from its snapshot.
 - Engine v2 boot no longer falls back to engine v1 when the migrations dir is missing on a v2 database; it refuses, and `Builder::migrate` creates no directory, so a read-only image boots.
 - A fleet run killed mid-way no longer blocks every later boot: a run of another plan takes over its record once its heartbeat stayed stale past `[migrate] boot_stale_after_secs`; a live one still refuses.

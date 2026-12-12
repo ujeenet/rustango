@@ -62,7 +62,7 @@ Valores de estado:
 | Tiempo real | WebSockets y SSE | done | Ver [WebSockets y SSE](websockets.md). |
 | Agentes de IA | Servidor MCP incluido | done | Tras la feature `mcp`. Ver [MCP](mcp.md). |
 | Testing | Cliente de pruebas, fábricas, ayudas de base de datos | done | Cliente de pruebas tras `admin` o `test-client`. Ver [testing](testing.md). |
-| Despliegue | Guía para Kubernetes | partial | El apagado ordenado, la sonda `/ready` y un paso de migración previo al despliegue están en la [guía de manage](manage.md). Sin manifiestos ni chart listos. |
+| Despliegue | Guía para Kubernetes | done | [Desplegar en Kubernetes](deploying-kubernetes.md): Job o migración al arrancar, sondas, códigos de salida, PgBouncer y despliegues en una flota de tenants, probado con réplicas reales en los tres backends. Sin chart de Helm. |
 | Bases de datos | PostgreSQL | done | El backend por defecto. |
 | Bases de datos | MySQL 8 | done | El motor v2 necesita 8.0.16 o posterior. |
 | Bases de datos | SQLite | done | 3.35 o posterior, incluido. |

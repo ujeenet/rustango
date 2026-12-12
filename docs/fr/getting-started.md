@@ -1389,6 +1389,12 @@ cargo build --release
 ./target/release/myblog
 ```
 
+`runserver` applique aussi les migrations en attente au démarrage : l'étape 2 sert à un serveur unique déployé à la
+main. Avec plusieurs répliques, ou sur Kubernetes, lancez `./myblog dbmigrate apply` depuis l'image construite dans un
+seul Job avant le déploiement et démarrez les pods de l'app avec `[migrate] boot = "wait"` : ils répondent 503 sur
+`/ready` jusqu'à la fin du Job. Un Job qui sort avec 65 demande une correction ; 69 et 75 réussissent à une nouvelle
+tentative. Voir [Déployer sur Kubernetes](deploying-kubernetes.md).
+
 Dans PowerShell :
 
 ```powershell

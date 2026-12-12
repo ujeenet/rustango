@@ -1385,6 +1385,12 @@ cargo build --release
 ./target/release/myblog
 ```
 
+`runserver` wendet ausstehende Migrationen auch beim Start an, Schritt 2 ist also für einen einzelnen Server, den du
+von Hand ausrollst. Mit mehreren Replikas oder auf Kubernetes führe `./myblog dbmigrate apply` aus dem gebauten Image als
+einen Job vor dem Deploy aus und starte die App-Pods mit `[migrate] boot = "wait"`: Sie antworten auf `/ready` mit 503,
+bis der Job fertig ist. Ein Job-Exit von 65 braucht eine Korrektur; 69 und 75 gelingen bei einem neuen Versuch. Siehe
+[Deployment auf Kubernetes](deploying-kubernetes.md).
+
 In PowerShell:
 
 ```powershell

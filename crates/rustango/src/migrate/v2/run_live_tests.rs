@@ -6250,6 +6250,8 @@ per_backend!(
     cli_exit_codes_tell_retry_from_fix,
     a_ddl_unit_outlives_the_database_statement_timeout,
     boot_wait_opens_once_another_pool_applies,
+    boot_wait_waits_for_each_configured_database,
+    a_failed_data_step_is_a_failure_not_a_refusal,
 );
 
 // ---- bug hunt round 2 (item 31) ----
@@ -9480,13 +9482,7 @@ async fn boot_wait_opens_once_another_pool_applies(b: B) {
     let waiter = Pool::connect(&db.url).await.unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let o = opts();
-    let behind = || async {
-        Ok::<_, RunError>(if reached_head(&waiter, &project, &o).await? {
-            Vec::new()
-        } else {
-            vec!["db".to_owned()]
-        })
-    };
+    let behind = || behind_head(&waiter, &project, &o, "db");
     let wait = wait_for_head(&stop, Duration::from_millis(50), behind);
     tokio::pin!(wait);
     assert!(
@@ -9511,4 +9507,78 @@ async fn boot_wait_opens_once_another_pool_applies(b: B) {
         .expect_err("a shutdown ends the wait");
     assert_eq!(crate::migrate::MigrateExit::of(&e).code(), 75);
     waiter.close().await;
+}
+
+/// Boot wait mode waits for each configured database too: a pod would
+/// otherwise serve while an alias is still behind its head.
+async fn boot_wait_waits_for_each_configured_database(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let other = fresh(b).await.unwrap();
+    let alias = format!("mv2_wait_{b:?}").to_lowercase();
+    crate::orm::databases::register(alias.clone(), other.pool.clone());
+    let (root, dir) = project();
+    migrate(&db.pool, &dir, &opts()).await.unwrap();
+    // The next release adds a file on the alias only.
+    let mut far = v2(
+        "0001_far",
+        &[],
+        json!([{"op": "create_table", "v": 1, "table": {"name": "wt_far", "scope": "database",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+    );
+    far["app"] = json!("reports");
+    far["target"] = json!("database");
+    far["database"] = json!(alias);
+    put(
+        &root.path().join("reports").join("migrations"),
+        "0001_far",
+        &far,
+    );
+    let project = super::super::load::load_project(&dir).unwrap();
+    assert_eq!(
+        behind_head(&db.pool, &project, &opts(), "db").await.unwrap(),
+        [format!("database `{alias}`")],
+        "{b:?}"
+    );
+    migrate(&db.pool, &dir, &opts()).await.unwrap();
+    assert!(
+        behind_head(&db.pool, &project, &opts(), "db")
+            .await
+            .unwrap()
+            .is_empty(),
+        "{b:?}"
+    );
+}
+
+/// A data step that fails is a failed run (exit 1), never a refusal (65):
+/// a Job may retry it.
+async fn a_failed_data_step_is_a_failure_not_a_refusal(b: B) {
+    use crate::migrate::MigrateExit;
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let (_root, dir) = author_only();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool(
+        "INSERT INTO rv_author (name) VALUES ('a'), ('b')",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    put(
+        &dir,
+        "0002_clash",
+        &v2(
+            "0002_clash",
+            &["0001_author"],
+            json!([{"op": "data_sql", "v": 1, "id": "clash_v1",
+                "tables": {"write": ["rv_author.id"]},
+                "up": {"any": "UPDATE {{t:rv_author}} SET {{c:id}} = 1"},
+                "down": {"noop": "test"}, "allow": [{"code": "MV2-E028", "reason": "test"}]}]),
+        ),
+    );
+    let e: MigrateError = migrate(pool, &dir, &opts())
+        .await
+        .expect_err("a duplicate key")
+        .into();
+    assert_eq!(MigrateExit::of(&e).code(), 1, "{b:?}: {e}");
 }
