@@ -92,8 +92,7 @@ that a check which cannot run must never report a pass.
 picks its dialect at run time from `DATABASE_URL`, so one image covers
 the matrix.
 
-`platform_commerce_saas` cannot. `DefaultTenantDb` resolves to
-`sqlx::Postgres` whenever the `postgres` feature is on
+`platform_commerce_saas` cannot. X`sqlx::Postgres` whenever the `postgres` feature is on
 (`tenancy/pools.rs`), so a tenancy build's *registry* dialect is fixed
 at compile time — hence one SaaS image per dialect, each built with
 exactly one backend feature. That is a real property of the framework,

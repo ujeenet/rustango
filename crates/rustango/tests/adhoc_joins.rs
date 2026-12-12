@@ -37,17 +37,15 @@ pub struct Comment {
 // Helper: the `INNER JOIN comment c ON c.post_id = post.id` join,
 // pre-built so each test composes from a known shape.
 fn inner_post_comment() -> Join {
-    Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    }
+    )
 }
 
 // ---------- Per-kind emission ----------
@@ -73,17 +71,16 @@ fn inner_join_emits_keyword_and_aliased_on_predicate() {
 #[test]
 fn left_join_default_kind_is_left() {
     // Bypass the helper to exercise the default — `JoinKind::default()`.
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::default(),
-        on: WhereExpr::ExprCompare {
+    let join = Join::new(
+        Comment::SCHEMA,
+        "c",
+        JoinKind::default(),
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    };
+    );
     let stmt = Postgres
         .compile_select(&Post::objects().join(join).compile().unwrap())
         .unwrap();
@@ -96,17 +93,16 @@ fn left_join_default_kind_is_left() {
 
 #[test]
 fn right_join_emits_right_keyword_on_pg_and_mysql() {
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Right,
-        on: WhereExpr::ExprCompare {
+    let join = Join::new(
+        Comment::SCHEMA,
+        "c",
+        JoinKind::Right,
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    };
+    );
     let qs = Post::objects().join(join).compile().unwrap();
     let pg = Postgres.compile_select(&qs).unwrap();
     assert!(pg.sql.contains("RIGHT JOIN"), "PG: {}", pg.sql);
@@ -116,17 +112,16 @@ fn right_join_emits_right_keyword_on_pg_and_mysql() {
 
 #[test]
 fn right_join_is_rejected_on_sqlite() {
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Right,
-        on: WhereExpr::ExprCompare {
+    let join = Join::new(
+        Comment::SCHEMA,
+        "c",
+        JoinKind::Right,
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    };
+    );
     let qs = Post::objects().join(join).compile().unwrap();
     let err = Sqlite.compile_select(&qs).unwrap_err();
     assert!(
@@ -134,7 +129,8 @@ fn right_join_is_rejected_on_sqlite() {
             err,
             SqlError::JoinKindNotSupported {
                 kind: "RIGHT",
-                dialect: "sqlite"
+                dialect: "sqlite",
+                ..
             }
         ),
         "expected JoinKindNotSupported, got {err:?}",
@@ -143,17 +139,16 @@ fn right_join_is_rejected_on_sqlite() {
 
 #[test]
 fn full_join_emits_full_outer_on_pg() {
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Full,
-        on: WhereExpr::ExprCompare {
+    let join = Join::new(
+        Comment::SCHEMA,
+        "c",
+        JoinKind::Full,
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    };
+    );
     let stmt = Postgres
         .compile_select(&Post::objects().join(join).compile().unwrap())
         .unwrap();
@@ -162,24 +157,24 @@ fn full_join_emits_full_outer_on_pg() {
 
 #[test]
 fn full_join_is_rejected_on_mysql_and_sqlite() {
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Full,
-        on: WhereExpr::ExprCompare {
+    let join = Join::new(
+        Comment::SCHEMA,
+        "c",
+        JoinKind::Full,
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    };
+    );
     let qs = Post::objects().join(join).compile().unwrap();
     let err_my = MySql.compile_select(&qs).unwrap_err();
     assert!(matches!(
         err_my,
         SqlError::JoinKindNotSupported {
             kind: "FULL",
-            dialect: "mysql"
+            dialect: "mysql",
+            ..
         }
     ));
     let err_sq = Sqlite.compile_select(&qs).unwrap_err();
@@ -187,7 +182,8 @@ fn full_join_is_rejected_on_mysql_and_sqlite() {
         err_sq,
         SqlError::JoinKindNotSupported {
             kind: "FULL",
-            dialect: "sqlite"
+            dialect: "sqlite",
+            ..
         }
     ));
 }
@@ -200,11 +196,10 @@ fn on_predicate_composes_column_equality_with_literal_filter() {
     // — the literal-side filter ("is_approved = true") uses a bare
     // Filter whose column qualifies to the joined alias `c` because
     // the writer passes `qualify_with: Some(join.alias)`.
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![
+    let join = Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::And(vec![
             WhereExpr::ExprCompare {
                 lhs: aliased("c", "post_id"),
                 op: Op::Eq,
@@ -212,8 +207,7 @@ fn on_predicate_composes_column_equality_with_literal_filter() {
             },
             WhereExpr::Predicate(Filter::new("is_approved", Op::Eq, SqlValue::Bool(true))),
         ]),
-        project: vec![],
-    };
+    );
     let stmt = Postgres
         .compile_select(&Post::objects().join(join).compile().unwrap())
         .unwrap();
@@ -252,28 +246,24 @@ fn ad_hoc_join_emits_after_fk_select_related() {
     // select_related is FK-only; this test uses two ad-hoc joins to
     // confirm ordering — the second JOIN appears AFTER the first in
     // emitted SQL.
-    let join_c = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    let join_c = Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    };
-    let join_c2 = Join {
-        target: Comment::SCHEMA,
-        alias: "c2",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    );
+    let join_c2 = Join::inner(
+        Comment::SCHEMA,
+        "c2",
+        WhereExpr::ExprCompare {
             lhs: aliased("c2", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    };
+    );
     let stmt = Postgres
         .compile_select(
             &Post::objects()
@@ -333,13 +323,7 @@ fn sqlite_uses_double_quotes_like_pg() {
 /// `EmptyCaseWhenCondition`; rejected at emit time now.
 #[test]
 fn empty_on_predicate_is_rejected_at_emit_time() {
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![]),
-        project: vec![],
-    };
+    let join = Join::inner(Comment::SCHEMA, "c", WhereExpr::And(vec![]));
     let err = Postgres
         .compile_select(&Post::objects().join(join).compile().unwrap())
         .unwrap_err();
@@ -356,17 +340,11 @@ fn empty_on_predicate_is_rejected_at_emit_time() {
 /// the joined alias.
 #[test]
 fn bare_f_column_inside_on_qualifies_to_joined_alias() {
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ColumnCompare(ColumnFilter {
-            column: "post_id",
-            op: Op::Eq,
-            rhs: F("id").into(),
-        }),
-        project: vec![],
-    };
+    let join = Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::ColumnCompare(ColumnFilter::new("post_id", Op::Eq, F("id"))),
+    );
     let stmt = Postgres
         .compile_select(&Post::objects().join(join).compile().unwrap())
         .unwrap();
@@ -388,11 +366,10 @@ fn bare_f_column_inside_on_qualifies_to_joined_alias() {
 /// joined-alias misrouting.
 #[test]
 fn col_filter_routes_predicate_to_explicit_alias() {
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![
+    let join = Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::And(vec![
             WhereExpr::ExprCompare {
                 lhs: aliased("c", "post_id"),
                 op: Op::Eq,
@@ -401,8 +378,7 @@ fn col_filter_routes_predicate_to_explicit_alias() {
             // SAFE outer-table filter inside the ON.
             col_filter("aj_post", "status", Op::Eq, "draft"),
         ]),
-        project: vec![],
-    };
+    );
     let stmt = Postgres
         .compile_select(&Post::objects().join(join).compile().unwrap())
         .unwrap();
@@ -426,11 +402,10 @@ fn col_filter_routes_predicate_to_explicit_alias() {
 /// directing users to `col_filter` instead.
 #[test]
 fn outer_typed_filter_inside_on_still_misqualifies_pinned() {
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![
+    let join = Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::And(vec![
             WhereExpr::ExprCompare {
                 lhs: aliased("c", "post_id"),
                 op: Op::Eq,
@@ -442,8 +417,7 @@ fn outer_typed_filter_inside_on_still_misqualifies_pinned() {
             // Users should reach for `col_filter` instead.
             Post::status.eq("draft").into(),
         ]),
-        project: vec![],
-    };
+    );
     let stmt = Postgres
         .compile_select(&Post::objects().join(join).compile().unwrap())
         .unwrap();
@@ -464,28 +438,24 @@ fn outer_typed_filter_inside_on_still_misqualifies_pinned() {
 /// aliases don't collide.
 #[test]
 fn self_join_emits_two_independent_clauses() {
-    let parent = Join {
-        target: Comment::SCHEMA,
-        alias: "c_parent",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    let parent = Join::inner(
+        Comment::SCHEMA,
+        "c_parent",
+        WhereExpr::ExprCompare {
             lhs: aliased("c_parent", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    };
-    let child = Join {
-        target: Comment::SCHEMA,
-        alias: "c_child",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    );
+    let child = Join::inner(
+        Comment::SCHEMA,
+        "c_child",
+        WhereExpr::ExprCompare {
             lhs: aliased("c_child", "post_id"),
             op: Op::Eq,
             rhs: aliased("c_parent", "id"),
         },
-        project: vec![],
-    };
+    );
     let stmt = Postgres
         .compile_select(&Post::objects().join(parent).join(child).compile().unwrap())
         .unwrap();
@@ -512,17 +482,15 @@ fn select_related_combined_with_ad_hoc_join() {
     // this test just confirms the IR refactor didn't break the
     // existing FK-LEFT-JOIN shape via lower_select_related (no FK
     // here, so just a smoke test on the new IR).
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Left,
-        on: WhereExpr::ExprCompare {
+    let join = Join::left(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec![],
-    };
+    );
     let stmt = Postgres
         .compile_select(&Post::objects().join(join).compile().unwrap())
         .unwrap();
@@ -538,17 +506,16 @@ fn select_related_combined_with_ad_hoc_join() {
 /// behavior so users aren't surprised.
 #[test]
 fn project_on_ad_hoc_join_appears_in_select_list_today() {
-    let join = Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    let join = Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::ExprCompare {
             lhs: aliased("c", "post_id"),
             op: Op::Eq,
             rhs: aliased("aj_post", "id"),
         },
-        project: vec!["is_approved"],
-    };
+    )
+    .with_project(vec!["is_approved"]);
     let stmt = Postgres
         .compile_select(&Post::objects().join(join).compile().unwrap())
         .unwrap();

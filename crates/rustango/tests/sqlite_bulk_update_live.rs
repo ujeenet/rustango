@@ -1,7 +1,7 @@
 //! Issue #560 — SQLite `bulk_update_pool` runtime failure. Previously
 //! `Sqlite::compile_bulk_update` returned
 //! `DialectQueryCompilationNotImplemented` so any call to the
-//! framework's `bulk_update_pool(&pool, &query)` against a SQLite
+//! framework's `bulk_update_pool(&query, &pool)` against a SQLite
 //! `Pool` errored at execution time. SQLite's UPDATE-FROM doesn't
 //! accept the column-list-alias on an inline `VALUES` the way
 //! Postgres does (`AS __data(pk, …)` → `near "(": syntax error`),
@@ -123,7 +123,7 @@ async fn bulk_update_round_trips_against_sqlite_live_pool() {
             ],
         ],
     );
-    let affected = bulk_update_pool(&pool, &q)
+    let affected = bulk_update_pool(&q, &pool)
         .await
         .expect("bulk_update_pool must succeed on sqlite post-#560");
     assert_eq!(affected, 2, "two rows in the VALUES set, two updates");

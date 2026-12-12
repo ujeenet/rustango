@@ -477,7 +477,7 @@ pub(crate) use store::*;
 #[cfg(feature = "tenancy")]
 mod store {
     use super::{EmailAddr, Identity, InviteTarget, RoleNames, SignupPolicy};
-    use crate::auth::permissions::{Role, UserRole};
+    use crate::auth::permissions::UserRole;
     use crate::auth::sso::link::{self, ProviderKey};
     use crate::auth::sso::policy::SsoInvite;
     use crate::auth::sso::policy::{Denied, Refusal, UsernameClash, UsernameFrom};
@@ -633,7 +633,7 @@ mod store {
             .set("used_by", user_id)
             .compile()
             .map_err(|e| e.to_string())?;
-        let n = crate::sql::update_tx(tx, &query)
+        let n = crate::sql::update_tx(&query, tx)
             .await
             .map_err(|e| format!("use invite: {e}"))?;
         Ok(n == 1)
@@ -645,7 +645,7 @@ mod store {
             .filter("id", invite.id)
             .compile_delete()
         {
-            Ok(q) => crate::sql::delete_pool(pool, &q)
+            Ok(q) => crate::sql::delete_pool(&q, pool)
                 .await
                 .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -755,7 +755,7 @@ mod store {
                 .set("password_hash", self.hash.clone())
                 .compile()
                 .map_err(bad)?;
-            crate::sql::update_tx(tx, &q).await.map_err(storage)?;
+            crate::sql::update_tx(&q, tx).await.map_err(storage)?;
             // Only ever later: a concurrent logout may have set a later cut-off.
             let now = chrono::Utc::now();
             for older in [
@@ -767,7 +767,7 @@ mod store {
                     .set("sessions_revoked_at", now)
                     .compile()
                     .map_err(bad)?;
-                crate::sql::update_tx(tx, &q).await.map_err(storage)?;
+                crate::sql::update_tx(&q, tx).await.map_err(storage)?;
             }
             let mut revoked = Revoked::default();
             if self.api_keys {
@@ -775,7 +775,7 @@ mod store {
                     .filter("user_id", user_id)
                     .compile_delete()
                     .map_err(bad)?;
-                revoked.api_keys = crate::sql::delete_tx(tx, &q).await.map_err(storage)?;
+                revoked.api_keys = crate::sql::delete_tx(&q, tx).await.map_err(storage)?;
             }
             #[cfg(feature = "passkey")]
             if self.passkeys {
@@ -783,7 +783,7 @@ mod store {
                     .filter("user_id", user_id)
                     .compile_delete()
                     .map_err(bad)?;
-                revoked.passkeys = crate::sql::delete_tx(tx, &q).await.map_err(storage)?;
+                revoked.passkeys = crate::sql::delete_tx(&q, tx).await.map_err(storage)?;
             }
             #[cfg(feature = "mcp")]
             if self.agents {
@@ -794,7 +794,7 @@ mod store {
                     .set("active", false)
                     .compile()
                     .map_err(bad)?;
-                revoked.agent_keys = crate::sql::update_tx(tx, &q).await.map_err(storage)?;
+                revoked.agent_keys = crate::sql::update_tx(&q, tx).await.map_err(storage)?;
             }
             Ok(revoked)
         }
@@ -971,32 +971,22 @@ mod store {
         Err(Denied::Storage("no free username".into()))
     }
 
-    /// The role rows named exactly `names` (the column may compare case-blind).
-    async fn roles_named_tx(tx: &mut PoolTx<'_>, names: &[String]) -> Result<Vec<Role>, ExecError> {
-        if names.is_empty() {
-            return Ok(Vec::new());
-        }
-        let list = SqlValue::List(names.iter().cloned().map(SqlValue::String).collect());
-        let rows = Role::objects()
-            .filter("name__in", list)
-            .fetch_tx(tx)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|r| names.contains(&r.name))
-            .collect())
-    }
-
     /// Give `user_id` the roles `names`; the names no role has are returned.
     async fn grant_roles_tx(
         tx: &mut PoolTx<'_>,
         user_id: i64,
         names: &[String],
-    ) -> Result<Vec<String>, ExecError> {
-        let found = roles_named_tx(tx, names).await?;
+    ) -> Result<Vec<String>, crate::tenancy::TenancyError> {
+        let found = crate::auth::permissions::managed_roles_named_tx(tx, names).await?;
         let user = crate::auth::permissions::UserId::new(user_id);
         for r in &found {
-            crate::auth::permissions::assign_role_tx(tx, user, r.role_id()?).await?;
+            crate::auth::permissions::assign_role_tx(
+                tx,
+                crate::auth::permissions::Grantor::System,
+                user,
+                r.role_id()?,
+            )
+            .await?;
         }
         Ok(names
             .iter()
@@ -1023,10 +1013,14 @@ mod store {
             return Ok(RoleSync::default());
         };
         let mut out = RoleSync::default();
-        let storage = |e: ExecError| Denied::Storage(format!("role sync: {e}"));
+        fn storage(e: impl std::fmt::Display) -> Denied {
+            Denied::Storage(format!("role sync: {e}"))
+        }
         // Reads first: on SQLite take the write lock up front.
         let mut tx = crate::sql::write_tx(pool).await.map_err(storage)?;
-        let roles = roles_named_tx(&mut tx, &managed).await.map_err(storage)?;
+        let roles = crate::auth::permissions::managed_roles_named_tx(&mut tx, &managed)
+            .await
+            .map_err(storage)?;
         let role_ids: Vec<SqlValue> = roles
             .iter()
             .filter_map(|r| r.id.get().copied())
@@ -1050,15 +1044,25 @@ mod store {
             let id = r.role_id()?;
             match (wanted.contains(&r.name), held.contains(&id.get())) {
                 (true, false) => {
-                    crate::auth::permissions::assign_role_tx(&mut tx, user, id)
-                        .await
-                        .map_err(storage)?;
+                    crate::auth::permissions::assign_role_tx(
+                        &mut tx,
+                        crate::auth::permissions::Grantor::System,
+                        user,
+                        id,
+                    )
+                    .await
+                    .map_err(storage)?;
                     out.added.push(r.name.clone());
                 }
                 (false, true) => {
-                    crate::auth::permissions::remove_role_tx(&mut tx, user, id)
-                        .await
-                        .map_err(storage)?;
+                    crate::auth::permissions::remove_role_tx(
+                        &mut tx,
+                        crate::auth::permissions::Grantor::System,
+                        user,
+                        id,
+                    )
+                    .await
+                    .map_err(storage)?;
                     out.removed.push(r.name.clone());
                 }
                 _ => {}
@@ -1133,7 +1137,7 @@ mod store {
             }
         }
         if changed {
-            update.execute_pool(pool).await.map_err(storage)?;
+            update.execute(pool).await.map_err(storage)?;
         }
         Ok(())
     }
@@ -1157,17 +1161,17 @@ mod store {
         {
             return;
         }
-        let entry = crate::orm::audit::PendingEntry {
-            entity_table: table,
-            entity_pk: pk,
-            operation: crate::orm::audit::AuditOp::Action,
-            source: crate::orm::audit::AuditSource::Custom("sso".into()),
-            changes: serde_json::json!({
+        let entry = crate::orm::audit::PendingEntry::new(
+            table,
+            pk,
+            crate::orm::audit::AuditOp::Action,
+            crate::orm::audit::AuditSource::Custom("sso".into()),
+            serde_json::json!({
                 "event": "sso_role_unknown",
                 "provider": provider,
                 "roles": names,
             }),
-        };
+        );
         if let Err(e) = crate::orm::audit::emit_security(pool, &entry).await {
             tracing::error!(target: "rustango::sso", error = %e, "an unknown SSO role was NOT written to the audit log");
         }

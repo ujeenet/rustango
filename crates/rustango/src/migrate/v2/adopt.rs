@@ -134,6 +134,9 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
         return Err(err(Code::Engine, &at, "no engine v1 migrations to adopt"));
     }
     link_checkpoints(&mut planned, &at)?;
+    for (path, _, body) in &mut planned {
+        super::format::stamp(body, &path.display().to_string())?;
+    }
     // Every checkpoint is written before any v1 file goes.
     for (path, _, body) in &planned {
         use std::io::Write as _;
@@ -233,7 +236,7 @@ fn checkpoint(
     let hash = State::from_doc(doc.clone()).hash(&mut HashMemo::default());
     let legacy = prior.last().map_or("", |m| m.name.as_str());
     Ok(json!({
-        "engine": 2, "format": super::format::FORMAT, "kind": "checkpoint", "id": id, "app": app,
+        "engine": 2, "kind": "checkpoint", "id": id, "app": app,
         "target": target, "parents": [],
         "base": {"legacy": legacy, "state_sha256": hash},
         "state": doc,
@@ -310,6 +313,7 @@ fn state_of(
             .entry(t.name.clone())
             .or_insert_with(|| super::state::ExternTable {
                 table: t.name.clone(),
+                schema: None,
                 columns: Vec::new(),
                 unique_sets: Vec::new(),
                 owner: super::state::ExternOwner::System,

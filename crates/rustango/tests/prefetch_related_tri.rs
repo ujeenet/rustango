@@ -5,8 +5,8 @@
 
 use rustango::core::{BulkInsertQuery, Model as _, SqlValue};
 use rustango::sql::{
-    bulk_insert_pool, fetch_with_prefetch_on, fetch_with_prefetch_pool,
-    fetch_with_prefetch_related, fetch_with_prefetch_related_filtered, transaction_pool, Auto,
+    bulk_insert_pool, fetch_with_prefetch, fetch_with_prefetch_on, fetch_with_prefetch_related,
+    fetch_with_prefetch_related_filtered, fetch_with_prefetch_related_on, transaction_pool, Auto,
     ExecError, FetcherPool as _, ForeignKey, Pool,
 };
 use rustango::testkit::assertions::QueryCounter;
@@ -136,8 +136,8 @@ pub struct Shop {
 pub struct Item {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(max_length = 16, on = "code")]
-    pub shop: ForeignKey<Shop, String>,
+    #[rustango(max_length = 16)]
+    pub shop: ForeignKey<Shop, String, rustango::col!(Shop::code)>,
 }
 
 /// A reverse relation over a plain integer column, not a `ForeignKey`.
@@ -206,7 +206,7 @@ async fn insert(
     cols: Vec<&'static str>,
     rows: Vec<Vec<SqlValue>>,
 ) {
-    bulk_insert_pool(pool, &BulkInsertQuery::new(schema, cols, rows))
+    bulk_insert_pool(&BulkInsertQuery::new(schema, cols, rows), pool)
         .await
         .unwrap_or_else(|e| panic!("seeding {}: {e}", schema.table));
 }
@@ -479,7 +479,7 @@ async fn reverse_fk_on_a_unique_column(pool: &Pool) {
     for (id, shop) in [(1_i64, "zz"), (2, "zz"), (3, "aa")] {
         Item {
             id,
-            shop: ForeignKey::unloaded(shop.to_owned()),
+            shop: ForeignKey::new(shop.to_owned()),
         }
         .insert(pool)
         .await
@@ -595,7 +595,7 @@ async fn prefetch_on_runs_on_the_transaction(pool: &Pool) {
     for (id, shop) in [(1_i64, "zz"), (2, "zz"), (3, "aa")] {
         Item {
             id,
-            shop: ForeignKey::unloaded(shop.to_owned()),
+            shop: ForeignKey::new(shop.to_owned()),
         }
         .insert_tx(&mut tx)
         .await
@@ -611,19 +611,37 @@ async fn prefetch_on_runs_on_the_transaction(pool: &Pool) {
     .unwrap();
     assert_eq!(shop_items(inside), vec![(1, vec![1, 2]), (2, vec![3])]);
     tx.rollback().await.unwrap();
-    let after = send(fetch_with_prefetch_pool::<Shop, Item>(
-        ordered(),
-        "shop",
-        pool,
-    ))
-    .await
-    .unwrap();
+    let after = send(fetch_with_prefetch::<Shop, Item>(ordered(), "shop", pool))
+        .await
+        .unwrap();
     assert!(after.is_empty(), "the rollback left {after:?}");
     let mut conn = pool.acquire().await.unwrap();
     let held = fetch_with_prefetch_on::<Shop, Item, _>(ordered(), "shop", &mut conn)
         .await
         .unwrap();
     assert!(held.is_empty(), "a held connection saw {held:?}");
+}
+
+/// The by-name prefetch has an executor variant: it reads the open
+/// transaction's uncommitted rows, and a held connection's committed ones.
+async fn related_prefetch_on_runs_on_the_executor(pool: &Pool) {
+    seed_posts(pool, 3).await;
+    let ordered = || Post::objects().order_by(&[("id", false)]);
+    let mut tx = transaction_pool(pool).await.unwrap();
+    Post { id: 100 }.insert_tx(&mut tx).await.unwrap();
+    let inside: Vec<(Post, Vec<Tag>)> =
+        send(fetch_with_prefetch_related_on(ordered(), "tags", &mut tx))
+            .await
+            .unwrap();
+    let ids: Vec<i64> = inside.iter().map(|(p, _)| p.id).collect();
+    assert_eq!(ids, vec![0, 1, 2, 100]);
+    assert_eq!(tag_ids(&inside[2].1), vec![1, 2]);
+    tx.rollback().await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let held: Vec<(Post, Vec<Tag>)> = fetch_with_prefetch_related_on(ordered(), "tags", &mut conn)
+        .await
+        .unwrap();
+    assert_eq!(held.len(), 3, "the rollback left {held:?}");
 }
 
 async fn unknown_or_mismatched_relation_is_an_error(pool: &Pool) {
@@ -655,5 +673,6 @@ tri_dialect_test! {
         reverse_split_keys_load_each_child_once,
         unknown_or_mismatched_relation_is_an_error,
         prefetch_on_runs_on_the_transaction,
+        related_prefetch_on_runs_on_the_executor,
     ],
 }

@@ -32,7 +32,7 @@
 //! - [`SearchVector`] — the tsvector side of the match.
 //! - [`SearchQuery`] — the tsquery side, one constructor per PG parser.
 //! - [`SearchVector::matches`] — builds a
-//!   [`WhereExpr`](crate::core::WhereExpr) for `.where_raw(...)`.
+//!   [`WhereExpr`] for `.where_raw(...)`.
 //! - [`SearchRank`] / [`SearchHeadline`] — ranking and snippets.
 
 use super::expr::{Expr, ScalarFn};

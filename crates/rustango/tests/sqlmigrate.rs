@@ -36,10 +36,7 @@ fn snapshot_with_post_table() -> SchemaSnapshot {
         ]
     }))
     .unwrap();
-    SchemaSnapshot {
-        tables: vec![table],
-        ..Default::default()
-    }
+    SchemaSnapshot::new(vec![table])
 }
 
 fn create_table_migration(name: &str) -> Migration {
@@ -132,10 +129,7 @@ fn preview_renders_for_the_target_dialect() {
             "name": "sqlmig_post", "model": "Post", "fields": fields
         }))
         .unwrap();
-        SchemaSnapshot {
-            tables: vec![table],
-            ..Default::default()
-        }
+        SchemaSnapshot::new(vec![table])
     };
     let mut first = create_table_migration("0001_init");
     first.snapshot = post(true);

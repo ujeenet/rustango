@@ -14,8 +14,8 @@ result.
 > see the [glossary](glossary.md).
 
 > **Source:** `rustango::tenancy::auth_backends` (`AuthBackend`, `ModelBackend`,
-> `ApiKeyBackend`, `JwtBackend`, `AuthUser`, `AuthError`) and
-> `rustango::tenancy::RouterAuthExt`, `rustango::auth::CurrentUser` — behind the `tenancy`
+> `ApiKeyBackend`, `JwtBackend`, `AuthError`) and
+> `rustango::tenancy::RouterAuthExt`, `rustango::auth::{AuthenticatedUser, CurrentUser}` — behind the `tenancy`
 > feature.
 >
 > **Runnable version:** every snippet is copied from
@@ -70,14 +70,15 @@ API key's first dot-segment is exactly 8 chars). A `Bearer` value that has the
 JWT shape but fails verification is a hard `401`, not a pass to the next
 backend. `ModelBackend` counts failed passwords per tenant, IP and username,
 so repeated guesses get `429`. Construct `JwtBackend` with a
-secret of **at least 32 bytes** (`JwtBackend::new(secret)` panics otherwise):
+secret of **at least 32 bytes** (it takes a `SessionSecret`; `SessionSecret::try_from(bytes)` refuses a shorter key):
 
 ```rust
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::auth_backends::JwtBackend;
 
 let backends: Vec<Arc<dyn AuthBackend>> = vec![
     Arc::new(ModelBackend),
-    Arc::new(JwtBackend::new(jwt_secret_at_least_32_bytes.to_vec())),
+    Arc::new(JwtBackend::new(SessionSecret::try_from(jwt_key_bytes)?)),
 ];
 ```
 
@@ -91,7 +92,10 @@ also ends them when the password hash changes. Right after a logout-all, mint wi
 `JwtBackend` accepts the access tokens `JwtLifecycle` issues, and refuses its
 refresh tokens — the two are wire-identical apart from `typ`, so a refresh
 token presented as a bearer would otherwise be an access credential with days
-of life instead of minutes.
+of life instead of minutes. Its tokens carry `iat`, so they end on logout-all and on a
+password change too; on a tenant route mint them with `issue_pair_for_tenant`. Right
+after a logout-all, mint with `issue_pair_for_user` / `issue_pair_for_tenant_user`. A token
+with no `iat` is refused.
 
 **Revocation is on by default.** Like a default `JwtLifecycle`, `JwtBackend` checks
 the registry of the request's tenant context (one indexed `EXISTS` per token with a
@@ -113,22 +117,23 @@ nothing: logout writes to one and verification reads the other. See
 [revocation and the JTI store](auth-jwt-api.md#revocation-and-the-jti-store).
 
 Write a custom backend by implementing the trait (one async method that inspects
-the request `Parts` and returns `Option<AuthUser>`):
+the request `Parts` and returns `Option<AuthenticatedUser>`):
 
 ```rust
 use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
 use axum::http::request::Parts;
 use rustango::sql::Pool;
-use rustango::tenancy::auth_backends::{AuthBackend, AuthError, AuthUser};
+use rustango::auth::AuthenticatedUser;
+use rustango::tenancy::auth_backends::{AuthBackend, AuthError};
 
 struct HeaderBackend;
 
 #[async_trait]
 impl AuthBackend for HeaderBackend {
     async fn authenticate(&self, parts: &Parts, _pool: &Pool)
-        -> Result<Option<AuthUser>, AuthError>
+        -> Result<Option<AuthenticatedUser>, AuthError>
     {
-        // ...inspect parts.headers, return Some(AuthUser{..}) or Ok(None)
+        // ...inspect parts.headers, return Some(AuthenticatedUser::new(id, username)) or Ok(None)
         Ok(None)
     }
 }
@@ -191,7 +196,7 @@ use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {
-        Some(u) => format!("hello {}", u.username).into_response(),
+        Some(u) => format!("hello {}", u.username()).into_response(),
         None    => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
@@ -230,17 +235,80 @@ let app = Router::new()
 Resolution: a **superuser** (active) passes everything; a **deactivated** user
 is denied even with grants; an explicit per-user override wins over role grants;
 otherwise any role the user holds that grants the codename passes. Grant with
-`set_user_perm_pool` / roles via `create_role_pool` + `assign_role_pool`, all in
+`set_user_perm` / roles via `create_role` + `assign_role`, all in
 `rustango::auth::permissions` (the permission tables are created by
-`ensure_tables_pool`). They take a typed `UserId` / `RoleId`, not an `i64`:
+`ensure_tables`). They take a typed `UserId` / `RoleId`, not an `i64`:
 
 ```rust
-use rustango::auth::permissions::{assign_role_pool, create_role_pool, set_user_perm_pool, RoleId, UserId};
+use rustango::auth::permissions::{assign_role, create_role, set_user_perm, Grantor, RoleId, UserId};
 
-let editor: RoleId = create_role_pool("editor", "", &pool).await?;
-assign_role_pool(user.user_id()?, editor, &pool).await?;
-set_user_perm_pool(UserId::new(42), "post.add", true, &pool).await?;
+let editor: RoleId = create_role("editor", "", &pool).await?;
+assign_role(Grantor::System, user.user_id()?, editor, &pool).await?;
+set_user_perm(Grantor::System, UserId::new(42), "post.add", true, &pool).await?;
 ```
+
+### Who is granting
+
+The first argument of every grant helper is a `Grantor`:
+`grant_role_perm`, `revoke_role_perm`, `assign_role`, `remove_role`,
+`set_user_perm`, `clear_user_perm`, their `_for_model` forms, and
+`assign_role_tx` / `remove_role_tx` (these two take the `tx` first, then the
+grantor).
+
+- `Grantor::System` is app code, a seed or a job. It is trusted and not checked.
+- `Grantor::User(id)` is a signed-in user acting through your code. A superuser
+  passes. Anyone else grants or revokes only codenames they hold, assigns only
+  roles whose codenames they all hold, and never changes their own roles or
+  grants.
+
+A refused change returns `TenancyError::GrantRefused(GrantRefusal)`. The
+`GrantRefusal` variants are `NotHeld { codename }`, `OwnGrants`,
+`Unidentified`, `Managed { name }` and `Unmanaged { name }`. The admin applies the
+same rule and answers 403 (`AdminError::GrantRefused`).
+
+```rust
+use rustango::auth::permissions::{assign_role, Grantor};
+use rustango::tenancy::TenancyError;
+
+match assign_role(Grantor::User(acting_user), target, role, &pool).await {
+    Err(TenancyError::GrantRefused(why)) => eprintln!("refused: {why}"),
+    other => other?,
+}
+```
+
+`assign_role_tx` and `remove_role_tx` return `TenancyError`, like the other
+permission functions. Use them to change a role inside your own transaction.
+
+Every role, role-permission, user-role and user-permission change writes an
+audit row in the same transaction. The row names the grantor.
+`ensure_tables` also creates the audit table.
+
+### Managed roles
+
+A role has a `managed` flag. `create_role`, `get_or_create_role` and the
+`create-role` verb make managed roles. `get_or_create_role` and SSO role maps use
+a role by name only when it is managed. An unmanaged role with that name is
+refused with `GrantRefusal::Unmanaged`, because any admin user may have made it.
+Only a superuser may create, rename, delete or change a managed role in the admin.
+
+Roles that exist from before 0.95.0 are not managed. Adopt each role your seeds
+or SSO maps name, once, after `migrate`:
+
+```rust
+use rustango::auth::permissions::adopt_role;
+
+let editor: RoleId = adopt_role("editor", &pool).await?;
+```
+
+`adopt_role` returns `TenancyError::Validation` when no role has that name. The
+CLI form is `manage adopt-role <tenant> <name>`; see [manage](manage.md).
+
+### Checking more than one codename
+
+`has_perm` checks one codename. `has_any_perm(uid, &["a", "b"], &pool)` and
+`has_all_perms(uid, &[..], &pool)` check several, and an empty list is `false`.
+All of them share one read of the user's codenames per request. Codenames
+compare exactly on every backend, MySQL included, so keep each in one spelling.
 
 `ViewSet` and the template views read the same user for their codename gates,
 but only on `tenant_router`. On a fixed-pool `.router(..)` they refuse a user

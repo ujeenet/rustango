@@ -83,6 +83,9 @@ pub(crate) fn ungated_flag_lock() -> &'static tokio::sync::Mutex<()> {
 ///
 /// Takes anything that converts into [`Pool`], so a `PgPool`,
 /// `MySqlPool` or `SqlitePool` all work.
+///
+/// # Panics
+/// As [`Builder::build`].
 pub fn router(pool: impl Into<Pool>) -> Router {
     Builder::new(pool).build()
 }
@@ -171,7 +174,7 @@ pub(crate) struct Config {
     /// buttons are hidden.
     pub(crate) read_only_tables: HashSet<String>,
     /// When true, **every** visible table is read-only, whatever
-    /// `read_only_tables` says. `rustango-tenancy` uses it to gate
+    /// `read_only_tables` says. the tenancy layer uses it to gate
     /// non-superuser tenant users without listing every table.
     pub(crate) read_only_all: bool,
     /// Registered bulk action handlers, keyed by table then action
@@ -514,7 +517,7 @@ impl Builder {
     /// Mark **every** table read-only. List and detail views still
     /// render, but every mutating route returns 403 and the write
     /// buttons are hidden. For callers that gate on a runtime flag,
-    /// such as `rustango-tenancy` for non-superuser tenant users,
+    /// such as the tenancy layer for non-superuser tenant users,
     /// and do not want to list every table per request.
     pub fn read_only_all(mut self) -> Self {
         self.config.read_only_all = true;
@@ -665,7 +668,7 @@ impl Builder {
 
     /// Restrict visible and writable tables to the authenticated user's
     /// effective permission set. Pass the codenames returned by
-    /// `rustango::auth::permissions::user_permissions_pool(uid, pool)`.
+    /// `rustango::auth::permissions::user_permissions(uid, pool)`.
     ///
     /// * Tables where the user lacks `{table}.view` are hidden from the
     ///   index and return 404 on direct hits.
@@ -724,6 +727,11 @@ impl Builder {
         self
     }
 
+    /// The admin router.
+    ///
+    /// # Panics
+    /// When a model it can add to has `fieldsets` that leave out a NOT NULL
+    /// column with no default: its create form could never save.
     pub fn build(mut self) -> Router {
         if self.config.session_secret.is_none() && !self.config.gated_upstream {
             UNGATED_ADMIN_BUILT.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -893,7 +901,14 @@ fn protected_routes(
     mount_view: &dyn Fn(&str) -> bool,
 ) -> Router {
     ROUTER_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    super::helpers::warn_omitted_required_columns();
+    super::helpers::refuse_omitted_required_columns(&|t| {
+        mount_view(t)
+            && match &source {
+                StateSource::Fixed(state) => state.can_add(t),
+                #[cfg(feature = "tenancy")]
+                StateSource::PerRequest => true,
+            }
+    });
     let audit_cleanup_path = format!("{audit_path}/cleanup");
     let routes = Router::new()
         .route("/", get(views::index))

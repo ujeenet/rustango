@@ -78,7 +78,7 @@ async fn explain_returns_plan_lines() {
 
     let plan = Demo::objects()
         .where_(Demo::label.eq("alpha"))
-        .explain_on(&pool, rustango::sql::ExplainOptions::default())
+        .explain_on(rustango::sql::ExplainOptions::default(), &pool)
         .await
         .unwrap();
 
@@ -109,12 +109,12 @@ async fn explain_with_analyze_reports_actual_timings() {
 
     let plan = Demo::objects()
         .explain_on(
-            &pool,
             ExplainOptions::default()
                 .with_analyze(true)
                 .with_buffers(true)
                 .with_verbose(false)
                 .with_format(ExplainFormat::Text),
+            &pool,
         )
         .await
         .unwrap();
@@ -146,8 +146,8 @@ async fn explain_with_format_json_returns_parseable_payload() {
 
     let plan = Demo::objects()
         .explain_on(
-            &pool,
             ExplainOptions::default().with_format(ExplainFormat::Json),
+            &pool,
         )
         .await
         .unwrap();

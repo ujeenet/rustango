@@ -27,9 +27,7 @@
 use std::collections::HashMap;
 
 use rustango::core::joins::aliased;
-use rustango::core::{
-    AggregateExpr, Column as _, Join, JoinKind, Model as _, Op, SqlValue, WhereExpr,
-};
+use rustango::core::{AggregateExpr, Column as _, Join, Model as _, Op, SqlValue, WhereExpr};
 use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 
@@ -96,17 +94,16 @@ async fn seeded(pool: &Pool) {
 
 /// `Post` joined to its same-id `Author` as `a`, projecting `project`.
 fn author_join(project: Vec<&'static str>) -> Join {
-    Join {
-        target: Author::SCHEMA,
-        alias: "a",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    Join::inner(
+        Author::SCHEMA,
+        "a",
+        WhereExpr::ExprCompare {
             lhs: aliased("a", "id"),
             op: Op::Eq,
             rhs: aliased("values_tri_post", "id"),
         },
-        project,
-    }
+    )
+    .with_project(project)
 }
 
 /// Sorted, so row order does not matter.
@@ -778,7 +775,7 @@ mod related {
         Writer {
             id: 1,
             name: "Ann".into(),
-            press: ForeignKey::unloaded(1),
+            press: ForeignKey::new(1),
         }
         .insert(pool)
         .await
@@ -788,7 +785,7 @@ mod related {
                 id,
                 title: title.into(),
                 body: "long text".into(),
-                writer: writer.map(ForeignKey::unloaded),
+                writer: writer.map(ForeignKey::new),
             }
             .insert(pool)
             .await

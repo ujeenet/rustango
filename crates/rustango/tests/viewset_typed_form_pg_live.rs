@@ -52,6 +52,7 @@ async fn app() -> Option<axum::Router> {
     Some(
         rustango::api::viewset::ViewSet::for_model(Post::SCHEMA, &["id", "tags", "attrs", "blob"])
             .allow_anonymous()
+            .accept_forms()
             .serializer::<PostSerializer>()
             .router("/posts", pool),
     )

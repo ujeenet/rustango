@@ -18,6 +18,7 @@
 // worker binary can reach the same job types and the same tenant
 // supervisor this binary uses. `urls`/`views` are server-only.
 use platform_commerce_saas::commerce;
+use platform_commerce_saas::Db;
 
 mod urls;
 mod views;
@@ -25,7 +26,7 @@ mod views;
 use std::sync::Arc;
 
 use rustango::sql::Pool;
-use rustango::tenancy::{DefaultTenantDb, RouteConfig, TenantPools};
+use rustango::tenancy::{RouteConfig, TenantPools};
 
 fn fail_ratio_pct() -> u8 {
     std::env::var("SOAK_FAIL_RATIO_PCT")
@@ -91,10 +92,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
 
     // Two handles on the same database, for two different jobs.
-    // `TenantPools` needs the *typed* pool — `DefaultTenantDb` resolves
+    // `TenantPools` needs the *typed* pool — `Db` resolves
     // to whichever backend this build selected. The erased `Pool` is
     // what the ORM takes.
-    let typed = rustango::sql::sqlx::Pool::<DefaultTenantDb>::connect(&url).await?;
+    let typed = rustango::sql::sqlx::Pool::<Db>::connect(&url).await?;
     let registry = Pool::from(typed.clone());
 
     // One queue per active tenant. A tenant provisioned after this
@@ -110,7 +111,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (below). Configuring only one leaves the other at 16 per tenant,
     // which is exactly the exhaustion this is meant to avoid.
     let pool_cfg = commerce::supervisor::pool_config_from_env();
-    let pools = Arc::new(TenantPools::<DefaultTenantDb>::new(typed).config(pool_cfg.clone()));
+    let pools = Arc::new(TenantPools::<Db>::new(typed).config(pool_cfg.clone()));
     let queues = commerce::supervisor::boot(&registry, &pools)
         .await
         .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;

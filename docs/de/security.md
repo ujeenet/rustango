@@ -28,6 +28,7 @@ Die Middleware-Layer, CSRF und Passwort-Hashing gehören zu den Standard-Feature
 - [Secrets aus deinen Logs heraushalten](#secrets-aus-deinen-logs-heraushalten)
 - [Anfragen über Services hinweg nachverfolgen](#anfragen-über-services-hinweg-nachverfolgen)
 - [Secrets verwalten](#secrets-verwalten)
+- [Sichere Standardwerte](#sichere-standardwerte)
 - [Vor dem Deploy auditieren](#vor-dem-deploy-auditieren)
 
 ---
@@ -197,11 +198,11 @@ Hinter einem Reverse Proxy mountest du `RealIpLayer` mit deinen Proxys wie oben 
 
 Passwort-Hashing führt höchstens einen Job pro CPU aus, geteilt von jedem Login; HTTP Basic, API-Keys und Agent-Secrets dürfen höchstens die Hälfte der Slots belegen. Ein Login, der länger als `hash_wait_ms` (5 s) auf einen Slot wartet, bekommt `503` mit `Retry-After`, für bekannte und unbekannte Benutzer gleichermaßen.
 
-Feinjustiert wird unter `[auth]`: `login_ip_limit`, `login_ip_window_secs`, `login_global_limit`, `login_global_window_secs`, `lockout_threshold`, `lockout_duration_secs`, `hash_wait_ms`. Ein im Code gesetzter Wert (`login_throttle::configure_shared`, `account_lockout::configure_shared`, `passwords::configure_hash_wait`) gewinnt über diese Schlüssel. Die IP- und globalen Buckets gelten pro Prozess, außer du installierst `login_throttle::configure_shared(LoginThrottle::with_cache(limits, cache))`, das sie in festen Fenstern in einem geteilten Cache zählt (bei einem Cache-Fehler fallen beide auf den Prozess zurück; ein Burst über eine Fenstergrenze kann das Doppelte eines Limits erreichen; Apps, die sich einen Cache teilen, teilen die Zähler, außer jede nutzt ihren eigenen `ScopedCache`); der erste Login loggt eine Warnung, solange sie pro Prozess gelten. Die Benutzernamen-Sperre nutzt `account_lockout::shared()`, das du über `account_lockout::configure_shared` mit einem geteilten Cache unterlegen kannst. Fehlversuche zählen in einem festen Fenster (standardmäßig 1 Stunde), das mit dem ersten Fehlversuch beginnt, ein Angreifer bekommt also `lockout_threshold - 1` Versuche pro Fenster ohne Sperre; die IP- und globalen Limits begrenzen den Rest. Die `[auth]`-Schlüssel wendet `manage::Cli` beim Laden der Einstellungen an; eine App, die `server::Builder` ohne ihn baut, ruft stattdessen die Funktionen auf.
+Feinjustiert wird unter `[auth]`: `login_ip_limit`, `login_ip_window_secs`, `login_global_limit`, `login_global_window_secs`, `lockout_threshold`, `lockout_duration_secs`, `hash_wait_ms`. Ein im Code gesetzter Wert (`login_throttle::configure_shared`, `account_lockout::configure_shared`, `passwords::configure_hash_wait`) gewinnt über diese Schlüssel. Die IP- und globalen Buckets und die Benutzernamen-Sperre zählen im geteilten Cache der App (`[cache] backend = "redis"` oder `cache::configure_shared`), sonst pro Prozess; `login_throttle::configure_shared(LoginThrottle::with_cache(limits, cache))` und `account_lockout::configure_shared` wählen einen anderen Cache. In einem Cache zählen die Buckets in festen Fenstern (bei einem Cache-Fehler fallen beide auf den Prozess zurück, außer mit `.on_store_error(OnStoreError::Deny)`, das mit `429` antwortet; ein Burst über eine Fenstergrenze kann das Doppelte eines Limits erreichen; Apps, die sich einen Cache teilen, teilen die Zähler, außer jede nutzt ihren eigenen `ScopedCache`). Der Start loggt eine Warnung für jeden Store, der pro Prozess zählt. Fehlversuche zählen in einem festen Fenster (standardmäßig 1 Stunde), das mit dem ersten Fehlversuch beginnt, ein Angreifer bekommt also `lockout_threshold - 1` Versuche pro Fenster ohne Sperre; die IP- und globalen Limits begrenzen den Rest. Die `[auth]`-Schlüssel wendet `manage::Cli` beim Laden der Einstellungen an; eine App, die `server::Builder` ohne ihn baut, ruft stattdessen die Funktionen auf.
 
-**Anmeldefeld.** Tenant-Benutzer melden sich mit ihrem Benutzernamen an, außer bei `[auth] login_field = "email"` (oder `Cli::login_field(LoginField::Email)` / `server::Builder::login_field`, die über den Schlüssel gewinnen). E-Mail braucht das Feature `sso`, das die Spalte `email` anlegt. Die E-Mail passt auf jedem Backend ohne Rücksicht auf Groß- und Kleinschreibung, im Tenant-Anmeldeformular (Beschriftung „Email“), bei HTTP Basic und `/auth/login` (`{"username": …}` oder `{"email": …}`), und die Login-Sperre oben folgt der gespeicherten E-Mail. Jeder Benutzer braucht eine eigene E-Mail: ein Benutzer ohne kann sich nicht anmelden, und eine E-Mail, die sich zwei Benutzer (ohne Groß-/Kleinschreibung) teilen, meldet keinen an. Der Server loggt beim Start jeden Tenant mit solchen Benutzern; er warnt, statt den Start zu verweigern, damit die Daten eines Tenants nicht alle Tenants lahmlegen. `create-user --email` setzt sie.
+**Anmeldefeld.** Tenant-Benutzer melden sich mit ihrem Benutzernamen an, außer bei `[auth] login_field = "email"` (oder `Cli::login_field(LoginField::Email)` / `server::Builder::login_field`, die über den Schlüssel gewinnen). E-Mail braucht das Feature `sso`. Die E-Mail passt auf jedem Backend ohne Rücksicht auf Groß- und Kleinschreibung, im Tenant-Anmeldeformular (Beschriftung „Email“), bei HTTP Basic und `/auth/login` (`{"username": …}` oder `{"email": …}`), und die Login-Sperre oben folgt der gespeicherten E-Mail. Jeder Benutzer braucht eine eigene E-Mail: ein Benutzer ohne kann sich nicht anmelden, und eine E-Mail, die sich zwei Benutzer (ohne Groß-/Kleinschreibung) teilen, meldet keinen an. Der Server loggt beim Start jeden Tenant mit solchen Benutzern; er warnt, statt den Start zu verweigern, damit die Daten eines Tenants nicht alle Tenants lahmlegen. `create-user --email` setzt sie.
 
-`RateLimitLayer` ist **prozesslokal** — es zählt Anfragen nur innerhalb einer laufenden Instanz, was in Ordnung ist, wenn du eine einzelne Instanz betreibst. Wenn du mehrere Instanzen (Replicas) hinter einem Load Balancer betreibst, würde jede ihre eigene Zählung führen, sodass sich das reale Limit vervielfacht. Um eine Zählung über alle Replicas hinweg zu teilen, nutze `rate_limit_cache::CacheRateLimitLayer`, das an eine beliebige `cache::Cache`-Implementierung delegiert (kombiniere es mit `cache::RedisCache` für einen gemeinsamen Zähler, der atomar per Redis `INCRBY` inkrementiert wird):
+`RateLimitLayer` zählt im geteilten Cache der App, wenn einer installiert ist (`[cache] backend = "redis"` oder `cache::configure_shared`), in festen Fenstern seiner Auffüllperiode; Limiter mit gleichem Schlüssel, gleicher Kapazität und Periode teilen dort einen Zähler. Ohne ihn ist es **prozesslokal** (und der Start warnt) — es zählt Anfragen nur innerhalb einer laufenden Instanz, was in Ordnung ist, wenn du eine einzelne Instanz betreibst. Wenn du mehrere Instanzen (Replicas) hinter einem Load Balancer betreibst, würde jede ihre eigene Zählung führen, sodass sich das reale Limit vervielfacht. Um eine Zählung über alle Replicas hinweg zu teilen, nutze `rate_limit_cache::CacheRateLimitLayer`, das an eine beliebige `cache::Cache`-Implementierung delegiert (kombiniere es mit `cache::RedisCache` für einen gemeinsamen Zähler, der atomar per Redis `INCRBY` inkrementiert wird):
 
 ```rust
 use rustango::cache::RedisCache;
@@ -220,7 +221,7 @@ let app = axum::Router::new()
     );
 ```
 
-Er zählt in festen Fenstern, also kann ein Burst über eine Fenstergrenze das Doppelte des Limits erreichen. Ein Cache-Fehler lässt die Anfrage durch (fail open) und loggt eine Warnung.
+Er zählt in festen Fenstern, also kann ein Burst über eine Fenstergrenze das Doppelte des Limits erreichen. Ein Cache-Fehler lässt die Anfrage durch (fail open) und loggt eine Warnung; `.on_store_error(OnStoreError::Deny)` antwortet stattdessen mit `429`.
 
 > **Nach einem geheimen Header zu keyen ist teilbar-sicher.** Bei `key_by(KeyBy::Header("authorization"))` oder `"x-api-key"` **hasht** der cache-gestützte Limiter den Header-Wert, bevor er ihn als Schlüssel verwendet — ein geteiltes Redis speichert also nie eine gültige Anmeldeinformation dort, wo jemand mit Schlüssel-Lesezugriff sie abgreifen könnte. `KeyBy::Ip` braucht `ConnectInfo` (oder ein vorgeschaltetes `RealIpLayer` mit `trust_proxies`); fehlt das, warnt der Limiter einmalig und fällt auf einen einzigen geteilten Bucket zurück.
 
@@ -405,7 +406,8 @@ Die Middleware probiert jedes Backend der Reihe nach. Das erste, das erfolgreich
 ### Ein eigenes Backend schreiben
 
 ```rust
-use rustango::tenancy::auth_backends::{AuthBackend, AuthUser, AuthError};
+use rustango::auth::AuthenticatedUser;
+use rustango::tenancy::auth_backends::{AuthBackend, AuthError};
 use async_trait::async_trait;
 
 pub struct OAuthBackend { /* ... */ }
@@ -413,7 +415,7 @@ pub struct OAuthBackend { /* ... */ }
 #[async_trait]
 impl AuthBackend for OAuthBackend {
     async fn authenticate(&self, parts: &Parts, pool: &rustango::sql::Pool)
-        -> Result<Option<AuthUser>, AuthError>
+        -> Result<Option<AuthenticatedUser>, AuthError>
     {
         // Read your custom header, validate, look up the user
         Ok(None)  // means: not my request, try next backend
@@ -469,20 +471,20 @@ let jwt = JwtLifecycle::new(secret)
     .with_jti_store(Arc::new(DbJtiStore::new(registry_pool)));
 ```
 
-Die beiden TTLs sind auch die Standardwerte. `JwtLifecycle::new` bricht mit einem Panic ab, wenn `secret` kürzer als 32 Bytes ist, denn mit einem kurzen Schlüssel kann jeder Tokens prägen. `issue_pair(user_id)` stellt ein Paar ohne eigene Claims aus, `issue_access_with` ein einzelnes Access-Token, und `verify_refresh` prüft ein Refresh-Token.
+Die beiden TTLs sind auch die Standardwerte. `JwtLifecycle::new` nimmt ein `SessionSecret`, das einen Schlüssel unter 32 Bytes ablehnt, denn mit einem kurzen Schlüssel kann jeder Tokens prägen. `issue_pair(user_id)` stellt ein Paar ohne eigene Claims aus, `issue_access_with` ein einzelnes Access-Token, und `verify_refresh` prüft ein Refresh-Token.
 
 ### Ein Token mit benutzerdefinierten Claims ausstellen (kein DB-Lookup beim Verify)
 
 ```rust
 let pair = jwt.issue_pair_with(user_id, json!({
     "roles":  ["admin", "editor"],
-    "tenant": "acme",
+    "plan":   "pro",
     "scope":  "read:posts write:posts",
     "email":  "alice@example.com",
 }).as_object().unwrap().clone())?;
 ```
 
-„Claims" sind die Schlüssel/Wert-Fakten, die du in das Token einbettest (Rollen, Tenant und so weiter); der Client sendet sie zurück und du liest sie, ohne die Datenbank anzusprechen. Reservierte Claim-Namen (`sub`, `exp`, `jti`, `typ`) werden vom Framework verwendet und dürfen nicht in deinen benutzerdefinierten Claims auftauchen — der Versuch gibt `JwtIssueError::ReservedClaim` zurück.
+„Claims" sind die Schlüssel/Wert-Fakten, die du in das Token einbettest (Rollen, Scope und so weiter); der Client sendet sie zurück und du liest sie, ohne die Datenbank anzusprechen. Reservierte Claim-Namen (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`) schreibt das Framework oder vertraut ihnen, darum dürfen sie nicht in deinen benutzerdefinierten Claims auftauchen — der Versuch gibt `JwtIssueError::ReservedClaim` zurück. An einen Tenant bindest du ein Token mit `issue_pair_for_tenant(user_id, &tenant, custom)`.
 
 ### Ein Token verifizieren
 
@@ -491,7 +493,7 @@ let claims = jwt.verify_access(&access_token).await
     .ok_or(StatusCode::UNAUTHORIZED)?;
 
 let roles: Vec<String> = claims.get_custom("roles").unwrap_or_default();
-let tenant: String = claims.get_custom("tenant").unwrap_or_default();
+let plan: String = claims.get_custom("plan").unwrap_or_default();
 ```
 
 ### Ein Token erneuern (behält deine benutzerdefinierten Claims)
@@ -499,7 +501,7 @@ let tenant: String = claims.get_custom("tenant").unwrap_or_default();
 ```rust
 let new_pair = jwt.refresh(&refresh_token).await
     .ok_or(StatusCode::UNAUTHORIZED)?;
-// new_pair has the same roles + scope + tenant
+// new_pair has the same roles + scope + plan
 ```
 
 Die JTI des alten Refresh-Tokens (seine eindeutige ID) wird zu einer Blacklist hinzugefügt, sodass es nicht wiederverwendet werden kann — das blockiert Replay-Angriffe, bei denen ein gestohlenes altes Token erneut gesendet wird. Ein Refresh-Token ist einmalig: von zwei Refreshes desselben Tokens, auch gleichzeitig, bekommt der zweite `None`.
@@ -511,7 +513,7 @@ Die JTI des alten Refresh-Tokens (seine eindeutige ID) wird zu einer Blacklist h
 // Err on a reserved-claim collision, Ok(None) on an invalid/expired refresh.
 let new_pair = jwt.refresh_with(&refresh_token, json!({
     "roles": ["viewer"],     // role was demoted since login
-    "tenant": "acme",
+    "plan": "pro",
 }).as_object().unwrap().clone()).await?
     .ok_or(StatusCode::UNAUTHORIZED)?;
 ```
@@ -534,10 +536,10 @@ Die standardmäßige In-Memory-Blacklist (`InMemoryJtiStore`) räumt abgelaufene
 API-Keys erlauben Skripten und Services die Authentifizierung ohne Benutzername, Passwort oder Session — praktisch für Machine-to-Machine-Zugriff. Du generierst einen Key, zeigst ihn dem Benutzer einmal und speicherst nur seinen Präfix und Hash.
 
 ```rust
-use rustango::auth::api_keys::{generate_key_async, verify_key_async, split_token};
+use rustango::auth::api_keys::{generate_key_async, split_token, verify_key_async, NewApiKey};
 
 // Issuance
-let (full_token, prefix, hash) = generate_key_async().await?;
+let NewApiKey { token: full_token, prefix, hash, .. } = generate_key_async().await?;
 // Format: {8-char hex prefix}.{32-char hex secret}
 // Show full_token to the user once. Store prefix + hash in your DB.
 
@@ -559,21 +561,23 @@ Diese Keys funktionieren direkt mit dem Multi-Tenancy-`ApiKeyBackend` — beide 
 TOTP ist der 6-stellige Code aus einer Authenticator-App — ein zweiter Faktor zusätzlich zum Passwort. Du generierst pro Benutzer ein Secret, zeigst es als QR-Code zum Einrichten an und verifizierst dann bei jedem Login den eingetippten Code. Es folgt dem RFC-6238-Standard.
 
 ```rust
-use rustango::auth::totp::{TotpSecret, otpauth_url, verify};
+use rustango::auth::totp::{TotpConfig, TotpSecret, otpauth_url, verify};
 
 // Enrollment
 let secret = TotpSecret::generate();                           // 20 random bytes
 user.totp_secret = secret.to_base32();                          // store in DB
-let qr_url = otpauth_url("MyApp", &user.email, &secret);        // encode as QR
+let qr_url = otpauth_url("MyApp", &user.email, &secret, TotpConfig::default()); // encode as QR
 
 // Verification on login
 let secret = TotpSecret::from_base32(&user.totp_secret).unwrap();
-if !verify(&secret, &user_supplied_code, 30, 6, 1) {            // 6 digits, ±30s drift
+if !verify(&secret, &user_supplied_code, TotpConfig::default()) { // 30 s steps, 6 digits, ±1 step
     return Err("bad TOTP code");
 }
 ```
 
 Funktioniert mit Google Authenticator, Authy, 1Password, Bitwarden und anderen Standard-Authenticator-Apps.
+
+Ein `TotpSecret` hält seine Bytes privat. Baue eines aus eigenen Bytes mit `TotpSecret::try_from(vec)`; das schlägt unter `MIN_SECRET_BYTES` (10) mit `SecretTooShort` fehl. Lies die Bytes mit `as_bytes()` zurück. `TotpConfig::default()` sind 30-s-Schritte, 6 Stellen, ein Fenster von 1. `otpauth_url` schreibt die Config in die URL, damit App und Server übereinstimmen.
 
 `verify` akzeptiert denselben Code erneut, bis er abläuft. Für Einmal-Codes rufen Sie stattdessen `matched_step` auf, speichern den zurückgegebenen Schritt und akzeptieren einen Code nur, wenn sein Schritt später ist als der gespeicherte. Der eingebaute Admin-Login macht das so.
 
@@ -743,6 +747,22 @@ zusätzlich die Hosts und CIDRs in `RUSTANGO_OUTBOUND_ALLOW` durch. Für einen
 rohen Socket löst `outbound::resolve_public(host, port)` einmal auf und gibt
 nur öffentliche Adressen zurück: Verbinde dich zu diesen, nie erneut zum Namen.
 
+`HttpClient` nimmt denselben Schutz und prüft dann jede URL, an die es sendet,
+Redirect-Ziele eingeschlossen:
+
+```rust
+use rustango::http::{http_client::HttpClient, outbound::Egress};
+
+let client = HttpClient::builder().egress(Egress::public()?).redirects(3).build()?;
+let resp = client.get(user_url.as_str()).send().await?; // HttpError::Target if private
+```
+
+`HttpClient` folgt keinen Redirects, solange du nicht `.redirects(n)` aufrufst. Sobald
+eine Kette zu einem anderen Schema, Host oder Port wechselt, trägt kein späterer Hop
+deine Header (`default_header` oder pro Anfrage), nur den User-Agent. Ein Hop von https
+auf http oder ein 307/308, der einen Body an einen anderen Origin erneut senden würde,
+wird nicht verfolgt: Das 3xx kommt an dich zurück.
+
 ---
 
 ## Secrets aus deinen Logs heraushalten
@@ -800,7 +820,10 @@ Um die ID auf jede Log-Zeile der Anfrage zu bringen, mounte auch `tracing_layer:
 In einem Zero-Trust-Setup, in dem du IDs, die von Upstream-Services gesendet werden, nicht vertraust, erstelle immer deine eigene:
 
 ```rust
-router.request_id(RequestIdLayer::always_generate());
+// Unter `Cli` (oder `server::Builder::request_id`), das den Layer mountet:
+let cli = Cli::new().request_id(RequestIdLayer::always_generate());
+// Ein einfacher `Router` mountet ihn selbst:
+let router = router.request_id(RequestIdLayer::always_generate());
 ```
 
 ---
@@ -825,6 +848,20 @@ let redis_url = secrets.get("REDIS_URL").await?;          // None when unset
 ```
 
 Um Secrets aus Vault, AWS Secrets Manager oder GCP Secret Manager zu ziehen, implementiere das Trait selbst — es ist nur eine async Methode, `get`. In Tests nutze `InMemorySecrets::new().with(&[("DB_PASSWORD", "x")])`.
+
+---
+
+## Sichere Standardwerte
+
+Diese lehnen die unsichere Wahl ab, solange du dich nicht bewusst dagegen entscheidest.
+
+- **`HeaderResolver` auf Prod.** Mit `RUSTANGO_ENV=prod` stoppt ein `HeaderResolver` ohne `.allow_only([..])` und ohne `.allow_any_tenant("Grund")` den Start (`TenancyError::OpenHeaderResolver`). `ChainResolver::push` und `TenantAdminBuilder::build` brechen dafür ebenfalls mit einem Panic ab. Ein Resolver, der einen anderen umschließt, sollte `OrgResolver::check_boot` weiterreichen.
+- **Tenant-Admin-Login.** `TenantAdminBuilder::build()` kompiliert erst nach `.with_session(secret)` oder `.without_auth("Grund")`; der Grund wird beim Start geloggt. Ein Nicht-Superuser kommt nur mit `auth.access_admin` hinein; abschalten mit `require_access_admin(false)`. Siehe [Admin](admin.md).
+- **ViewSet-Bodies.** Create und Update lesen nur `application/json`; alles andere ist ein 415. `accept_forms()` liest urlencoded wieder, und dann fügst du für Cookie- oder Basic-Auth einen CSRF-Layer hinzu. Siehe [ViewSets](viewsets.md).
+- **Grant-Tabellen.** `rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles` und `rustango_user_permissions` sowie die vier Agent-Skill-Tabellen sind nur für den Admin: Ein ViewSet oder eine Template-View bricht beim Mounten darauf mit einem Panic ab.
+- **Vergaben.** Ein Nicht-Superuser ändert nur Codenamen, die er hält, nie seine eigenen, und jede Änderung wird auditiert. Siehe [Auth-Backends](auth-backends.md#wer-vergibt).
+- **MCP.** `mcp::router` und `mcp::tenant_router` müssen in `McpAuth`, eine eigene Auth-Schicht oder `.allow_unauthenticated("Grund")` gepackt werden. Siehe [MCP](mcp.md).
+- **JWT.** Ein Schlüssel unter 32 Bytes ist `JwtError::WeakKey`. Ein Token ohne `iat` wird abgelehnt. `Jwks::decode` braucht eine `Validation` mit Audience (`JwtError::AudienceRequired`). Siehe [JWT](auth-jwt.md).
 
 ---
 
@@ -861,13 +898,13 @@ Für Prüfungen jenseits des Mitgelieferten registriere ein eigenes Verb mit `re
 
 Ein paar End-to-End-Flows müssen noch aus den untenstehenden Primitiven zusammengeklebt werden:
 
-- **Passwort-Reset + E-Mail-Verifizierung** — die Token-Issue-/Verify-Helper existieren (`rustango::auth::flows::confirm_password_reset_pool`, plus E-Mail-Verifizierungs-Round-Trips) und die E-Mail-Pipeline wird separat mitgeliefert, aber es gibt keinen einzelnen vorgefertigten View- + E-Mail- + Validate-Zyklus, der für dich verdrahtet ist.
+- **Passwort-Reset + E-Mail-Verifizierung** — die Token-Issue-/Verify-Helper existieren (`rustango::auth::flows::confirm_password_reset`, plus E-Mail-Verifizierungs-Round-Trips) und die E-Mail-Pipeline wird separat mitgeliefert, aber es gibt keinen einzelnen vorgefertigten View- + E-Mail- + Validate-Zyklus, der für dich verdrahtet ist.
 - **PII-Redaktion von Request-Body / Headern** in `access_log` — feldbasierte Log-Redaktion existiert (siehe [Secrets aus deinen Logs heraushalten](#secrets-aus-deinen-logs-heraushalten)), aber keine automatische Bereinigung des Request-Bodys oder der Header.
 
 Bereits mitgeliefert (greife nicht zu einem Workaround):
 
 - **OAuth2 / OIDC Social Login** — `oauth2::providers` bringt Google-, GitHub-, Microsoft-, GitLab- und Discord-Helper mit (plus `OAuth2Provider::from_discovery` für jeden OIDC-Provider), und `oauth2::router::oauth2_router` mountet die Login- + Callback-Routen; Ihr `OnAuthSuccess`-Hook findet den Benutzer über `AuthSuccess::identity_key()` und setzt das Session-Cookie.
-- **Sperre pro Account** — `rustango::auth::account_lockout::Lockout` (cache-gestützt; `is_locked` / `record_failure` / `clear`, konfigurierbare `max_attempts` + `lockout_duration`).
+- **Sperre pro Account** — `rustango::auth::account_lockout::Lockout` (cache-gestützt; `is_locked` / `record_failure` / `clear`, dazu `is_locked_for` / `record_failure_for` / `clear_for` für einen aufgelösten `UserAccount::Tenant(tenant, id)` oder `UserAccount::Global(id)`, konfigurierbare `max_attempts` + `lockout_duration`).
 - **CSP-Report-Endpunkt** — `security_headers::csp_report_router(path)` + `SecurityHeadersLayer::csp_report_uri(uri)`.
 - **Verteiltes Rate Limiting** — `rate_limit_cache::CacheRateLimitLayer` (siehe [Anfragen per Rate Limiting drosseln](#anfragen-per-rate-limiting-drosseln)).
 

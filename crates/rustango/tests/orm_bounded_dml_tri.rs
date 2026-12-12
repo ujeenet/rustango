@@ -95,7 +95,7 @@ async fn ids_tagged(pool: &Pool, tag: &str) -> Vec<i64> {
 
 async fn limit_delete_removes_one(pool: &Pool) {
     let q = Item::objects().limit(1).compile_delete().unwrap();
-    assert_eq!(delete_pool(pool, &q).await.expect("limited delete"), 1);
+    assert_eq!(delete_pool(&q, pool).await.expect("limited delete"), 1);
     assert_eq!(
         ids(pool).await,
         vec![2, 3, 4, 5],
@@ -110,7 +110,7 @@ async fn ordered_limited_delete(pool: &Pool) {
         .limit(2)
         .compile_delete()
         .unwrap();
-    assert_eq!(delete_pool(pool, &q).await.unwrap(), 2);
+    assert_eq!(delete_pool(&q, pool).await.unwrap(), 2);
     assert_eq!(ids(pool).await, vec![2, 4, 5]);
 }
 
@@ -123,7 +123,7 @@ async fn filtered_offset_delete(pool: &Pool) {
         .offset(2)
         .compile_delete()
         .unwrap();
-    assert_eq!(delete_pool(pool, &q).await.unwrap(), 1);
+    assert_eq!(delete_pool(&q, pool).await.unwrap(), 1);
     assert_eq!(ids(pool).await, vec![1, 2, 4, 5]);
 }
 
@@ -134,7 +134,7 @@ async fn offset_only_delete(pool: &Pool) {
         .offset(2)
         .compile_delete()
         .unwrap();
-    assert_eq!(delete_pool(pool, &q).await.unwrap(), 3);
+    assert_eq!(delete_pool(&q, pool).await.unwrap(), 3);
     assert_eq!(ids(pool).await, vec![2, 4]);
 }
 
@@ -145,7 +145,7 @@ async fn ordered_limited_update(pool: &Pool) {
         .limit(2)
         .update()
         .set("tag", "hit")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("limited update");
     assert_eq!(n, 2);
@@ -158,7 +158,7 @@ async fn offset_update(pool: &Pool) {
         .offset(3)
         .update()
         .set("tag", "tail")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     assert_eq!(n, 2);
@@ -173,7 +173,7 @@ async fn filtered_limited_update_binds(pool: &Pool) {
         .limit(1)
         .update()
         .set("tag", "top")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     assert_eq!(n, 1);
@@ -185,7 +185,7 @@ async fn ties_page_by_pk(pool: &Pool) {
     Item::objects()
         .update()
         .set("rank", 7_i64)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     for (page, tag) in [(0, "p0"), (2, "p1")] {
@@ -195,7 +195,7 @@ async fn ties_page_by_pk(pool: &Pool) {
             .offset(page)
             .update()
             .set("tag", tag)
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .unwrap();
     }
@@ -210,9 +210,9 @@ async fn unbounded_paths_unchanged(pool: &Pool) {
         .order_by(&[("rank", true)])
         .compile_delete()
         .unwrap();
-    assert_eq!(delete_pool(pool, &q).await.unwrap(), 2);
+    assert_eq!(delete_pool(&q, pool).await.unwrap(), 2);
     let q = Item::objects().none().limit(3).compile_delete().unwrap();
-    assert_eq!(delete_pool(pool, &q).await.unwrap(), 0);
+    assert_eq!(delete_pool(&q, pool).await.unwrap(), 0);
     assert_eq!(ids(pool).await, vec![1, 3, 5]);
 }
 
@@ -231,7 +231,7 @@ async fn anti_join_delete(pool: &Pool) {
         .where_not_exists(alive)
         .compile_delete()
         .unwrap();
-    assert_eq!(delete_pool(pool, &q).await.unwrap(), 2);
+    assert_eq!(delete_pool(&q, pool).await.unwrap(), 2);
     let left: Vec<Link> = Link::objects()
         .order_by(&[("id", false)])
         .fetch(pool)
@@ -253,7 +253,7 @@ async fn same_table_in_subquery_dml(pool: &Pool) {
         .where_in_subquery("id", high())
         .update()
         .set("tag", "hi")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update IN (same table)");
     assert_eq!(n, 2);
@@ -262,7 +262,7 @@ async fn same_table_in_subquery_dml(pool: &Pool) {
         .where_not_in_subquery("id", high())
         .compile_delete()
         .unwrap();
-    assert_eq!(delete_pool(pool, &q).await.expect("delete NOT IN"), 3);
+    assert_eq!(delete_pool(&q, pool).await.expect("delete NOT IN"), 3);
     assert_eq!(ids(pool).await, vec![1, 3]);
 }
 
@@ -279,7 +279,7 @@ async fn same_table_exists_dml(pool: &Pool) {
         .where_exists(higher())
         .update()
         .set("tag", "lo")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update EXISTS (same table)");
     assert_eq!(n, 4);
@@ -288,7 +288,7 @@ async fn same_table_exists_dml(pool: &Pool) {
         .where_not_exists(higher())
         .compile_delete()
         .unwrap();
-    assert_eq!(delete_pool(pool, &q).await.expect("delete NOT EXISTS"), 1);
+    assert_eq!(delete_pool(&q, pool).await.expect("delete NOT EXISTS"), 1);
     assert_eq!(ids(pool).await, vec![2, 3, 4, 5]);
 }
 
@@ -325,7 +325,7 @@ async fn nested_same_table_exists_dml(pool: &Pool) {
         .where_exists(two_higher())
         .update()
         .set("rank", 100_i64)
-        .execute_pool(pool)
+        .execute(pool)
         .await;
     if !refused(r, 3) {
         let rows: Vec<Item> = Item::objects()
@@ -341,7 +341,7 @@ async fn nested_same_table_exists_dml(pool: &Pool) {
         .where_not_exists(two_higher())
         .compile_delete()
         .unwrap();
-    if !refused(delete_pool(pool, &q).await, 2) {
+    if !refused(delete_pool(&q, pool).await, 2) {
         assert_eq!(ids(pool).await, vec![2, 4, 5]);
     }
 }
@@ -363,7 +363,7 @@ async fn correlated_same_table_in_dml(pool: &Pool) {
         .where_not_in_subquery("tag", higher)
         .update()
         .set("rank", 0_i64)
-        .execute_pool(pool)
+        .execute(pool)
         .await;
     let ranks = || async {
         let rows: Vec<Item> = Item::objects()
@@ -417,7 +417,7 @@ async fn self_relation_where_has_dml(pool: &Pool) {
         .where_raw(children(false))
         .update()
         .set("tag", "parent")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update where_has (same table)");
     assert_eq!(n, 2);
@@ -426,7 +426,7 @@ async fn self_relation_where_has_dml(pool: &Pool) {
         .compile_delete()
         .unwrap();
     assert_eq!(
-        delete_pool(pool, &q)
+        delete_pool(&q, pool)
             .await
             .expect("delete where_doesnt_have"),
         2
@@ -464,7 +464,7 @@ async fn nested_and_correlated_in_subquery_dml(pool: &Pool) {
         .where_in_subquery("id", linked_high)
         .update()
         .set("tag", "d2")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update IN (IN (same table))");
     assert_eq!(n, 2);
@@ -479,7 +479,7 @@ async fn nested_and_correlated_in_subquery_dml(pool: &Pool) {
         .where_in_subquery("id", correlated)
         .update()
         .set("tag", "lk")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update IN (correlated)");
     assert_eq!(n, 3);
@@ -500,7 +500,7 @@ async fn nested_and_correlated_in_subquery_dml(pool: &Pool) {
         .where_in_subquery("id", alive_high)
         .compile_delete()
         .unwrap();
-    assert_eq!(delete_pool(pool, &q).await.expect("delete IN (EXISTS)"), 2);
+    assert_eq!(delete_pool(&q, pool).await.expect("delete IN (EXISTS)"), 2);
     assert_eq!(ids(pool).await, vec![2, 4, 5]);
 }
 
@@ -517,7 +517,7 @@ async fn nested_in_wraps_once(pool: &Pool) {
     for id in [1, 2, 3] {
         Child {
             id,
-            item: ForeignKey::unloaded(id),
+            item: ForeignKey::new(id),
         }
         .insert(pool)
         .await
@@ -537,7 +537,7 @@ async fn nested_in_wraps_once(pool: &Pool) {
         assert_eq!(sql.matches("_rustango_in").count(), 1, "{sql}");
         b().update()
             .set("tag", tag)
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .unwrap_or_else(|e| panic!("{tag}: {e}"))
     };
@@ -593,7 +593,7 @@ async fn set_operation_dml_is_refused(pool: &Pool) {
         .intersection(pinned())
         .update()
         .set("tag", "x")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap_err();
     assert!(e.to_string().contains("set operation"), "{e}");
@@ -604,11 +604,11 @@ async fn set_operation_dml_is_refused(pool: &Pool) {
 /// A join used to be dropped, so the write reached every row.
 async fn join_dml_is_refused(pool: &Pool) {
     use rustango::core::joins::aliased;
-    use rustango::core::{Join, JoinKind, Model as _, Op, WhereExpr};
+    use rustango::core::{Join, Model as _, Op, WhereExpr};
     rustango::testkit::matrix::fresh_table::<Child>(pool).await;
     Child {
         id: 1,
-        item: ForeignKey::unloaded(1_i64),
+        item: ForeignKey::new(1_i64),
     }
     .insert(pool)
     .await
@@ -618,15 +618,7 @@ async fn join_dml_is_refused(pool: &Pool) {
         op: Op::Eq,
         rhs: aliased("bdml_item", "id"),
     };
-    let joined = || {
-        Item::objects().join(Join {
-            target: Child::SCHEMA,
-            alias: "c",
-            kind: JoinKind::Inner,
-            on: on(),
-            project: vec![],
-        })
-    };
+    let joined = || Item::objects().join(Join::inner(Child::SCHEMA, "c", on()));
     let e = joined().compile_delete().unwrap_err();
     assert!(matches!(e, QueryError::JoinDml { .. }), "{e:?}");
     let sub = Child::objects().compile().unwrap();
@@ -638,7 +630,7 @@ async fn join_dml_is_refused(pool: &Pool) {
     let e = joined()
         .update()
         .set("tag", "x")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap_err();
     assert!(e.to_string().contains("join"), "{e}");

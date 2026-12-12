@@ -1,15 +1,15 @@
 //! How to model a key made of several columns — an order line
 //! identified by `(order_id, line_no)`, say.
 //!
-//! The rustango ORM supports one `Auto<i64>` primary key per model, so
+//! A model has exactly one primary-key field (of any supported type), so
 //! a multi-column key is expressed as a surrogate key plus a uniqueness
 //! constraint. That covers the usual cases: invoice line numbers,
 //! tenant-scoped rows, through-tables.
 //!
 //! ## The pattern: a surrogate key plus `unique_together`
 //!
-//! 1. Keep an `Auto<i64>` primary key. `save()`, FK targets and admin
-//!    row links all need one.
+//! 1. Keep a single primary key, usually `Auto<i64>`. `save()`, FK
+//!    targets and admin row links all need one.
 //! 2. Declare the real uniqueness with
 //!    `#[rustango(unique_together = "a, b")]`.
 //! 3. Look rows up with `.where_(a.eq(..)).where_(b.eq(..))`. The

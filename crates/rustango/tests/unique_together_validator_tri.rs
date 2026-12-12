@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use rustango::api::serializer::check_unique_together_pool;
+use rustango::api::serializer::check_unique_together;
 use rustango::core::{Model as _, SqlValue};
 use rustango::forms::ModelFormFor;
 use rustango::sql::{Auto, Pool};
@@ -71,14 +71,14 @@ fn values(org_id: i64, user_id: i64) -> HashMap<&'static str, SqlValue> {
 
 async fn validator_returns_ok_when_no_collision(pool: &Pool) {
     seed(pool, 1, 2).await;
-    check_unique_together_pool(pool, UtvMembership::SCHEMA, &values(1, 99), None)
+    check_unique_together(UtvMembership::SCHEMA, &values(1, 99), None, pool)
         .await
         .expect("non-colliding pair should be accepted");
 }
 
 async fn validator_returns_err_on_collision(pool: &Pool) {
     seed(pool, 1, 2).await;
-    let err = check_unique_together_pool(pool, UtvMembership::SCHEMA, &values(1, 2), None)
+    let err = check_unique_together(UtvMembership::SCHEMA, &values(1, 2), None, pool)
         .await
         .unwrap_err();
     // #1872: on Postgres the probe failed to decode, so this said
@@ -92,11 +92,11 @@ async fn validator_returns_err_on_collision(pool: &Pool) {
 
 async fn exclude_pk_lets_a_row_re_save_its_own_values(pool: &Pool) {
     let pk = seed(pool, 1, 2).await;
-    check_unique_together_pool(
-        pool,
+    check_unique_together(
         UtvMembership::SCHEMA,
         &values(1, 2),
         Some(&SqlValue::I64(pk)),
+        pool,
     )
     .await
     .expect("self-update should not flag a collision");
@@ -105,11 +105,11 @@ async fn exclude_pk_lets_a_row_re_save_its_own_values(pool: &Pool) {
 async fn exclude_pk_still_catches_collisions_against_other_rows(pool: &Pool) {
     let pk = seed(pool, 1, 2).await;
     seed(pool, 2, 3).await;
-    let err = check_unique_together_pool(
-        pool,
+    let err = check_unique_together(
         UtvMembership::SCHEMA,
         &values(2, 3),
         Some(&SqlValue::I64(pk)),
+        pool,
     )
     .await
     .unwrap_err();
@@ -125,7 +125,7 @@ async fn partial_value_set_skips_the_check(pool: &Pool) {
     seed(pool, 1, 2).await;
     let mut partial = HashMap::new();
     partial.insert("org_id", SqlValue::I64(1));
-    check_unique_together_pool(pool, UtvMembership::SCHEMA, &partial, None)
+    check_unique_together(UtvMembership::SCHEMA, &partial, None, pool)
         .await
         .expect("partial bind should be a silent skip, not an error");
 }
@@ -192,7 +192,7 @@ async fn a_null_in_the_pair_never_collides(pool: &Pool) {
     let mut pair = HashMap::new();
     pair.insert("org_id", SqlValue::I64(1));
     pair.insert("user_id", SqlValue::Null);
-    check_unique_together_pool(pool, UtvNullable::SCHEMA, &pair, None)
+    check_unique_together(UtvNullable::SCHEMA, &pair, None, pool)
         .await
         .expect("serializer check: NULL is no collision");
     ModelFormFor::<UtvNullable>::from_json(&serde_json::json!({ "org_id": 1, "user_id": null }))

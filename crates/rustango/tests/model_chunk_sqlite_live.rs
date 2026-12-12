@@ -2,6 +2,7 @@
 //! Live SQLite test for Eloquent `Model::chunk($n, fn($chunk) { ... })`
 //! parity — the macro-emitted batch-iteration shortcut.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -146,9 +147,9 @@ async fn chunk_propagates_callback_error() {
     // propagates it.
     let result = Post::chunk(2, &pool, |_batch| async {
         let bogus = rustango::sql::raw_execute_pool(
-            &Pool::Sqlite(sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap()),
             "NOT A VALID SQL STATEMENT;",
             vec![],
+            &Pool::Sqlite(sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap()),
         )
         .await;
         bogus.map(|_| ())

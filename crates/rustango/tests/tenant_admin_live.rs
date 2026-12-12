@@ -11,10 +11,10 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use rustango::core::tenant::StorageMode;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, ChainResolver, HeaderResolver, StorageMode, SubdomainResolver,
-    TenantPools,
+    admin::TenantAdminBuilder, ChainResolver, HeaderResolver, SubdomainResolver, TenantPools,
 };
 use rustango::{migrate as rmig, Model};
 use tower::ServiceExt;
@@ -84,8 +84,8 @@ async fn database_mode_admin_serves_tenant_data() {
 
     // Apply registry schema (Org table + Widget table since we live
     // in the same DB).
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     // Seed an org and a widget.
     let org_slug = unique("acme");
@@ -110,6 +110,7 @@ async fn database_mode_admin_serves_tenant_data() {
     let resolver = HeaderResolver::default();
     let app = TenantAdminBuilder::new(pools, url.clone(), resolver)
         .show_only(["ten_admin_widget"])
+        .without_auth("test: the tenant admin without a login")
         .build();
 
     let req = Request::builder()
@@ -125,7 +126,7 @@ async fn database_mode_admin_serves_tenant_data() {
         "tenant data should render in admin: {body}"
     );
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -135,18 +136,20 @@ async fn no_tenant_match_returns_404() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
-    let app = TenantAdminBuilder::new(pools, url, HeaderResolver::default()).build();
+    let app = TenantAdminBuilder::new(pools, url, HeaderResolver::default())
+        .without_auth("test: the tenant admin without a login")
+        .build();
 
     // No X-Org header → resolver returns None → 404.
     let req = Request::builder().uri("/").body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -156,11 +159,13 @@ async fn unknown_slug_in_header_returns_404() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
-    let app = TenantAdminBuilder::new(pools, url, HeaderResolver::default()).build();
+    let app = TenantAdminBuilder::new(pools, url, HeaderResolver::default())
+        .without_auth("test: the tenant admin without a login")
+        .build();
 
     let req = Request::builder()
         .uri("/")
@@ -170,7 +175,7 @@ async fn unknown_slug_in_header_returns_404() {
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -185,8 +190,8 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
     };
     let url = std::env::var("DATABASE_URL").unwrap();
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     // A tenant table has no business in `public`, and would block the tenants' pools.
     sqlx::query("DROP TABLE IF EXISTS public.ten_admin_widget")
         .execute(&pool)
@@ -252,6 +257,7 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let app = TenantAdminBuilder::new(pools, url.clone(), HeaderResolver::default())
         .show_only(["ten_admin_widget"])
+        .without_auth("test: the tenant admin without a login")
         .build();
 
     // Acme view: must contain acme_only_widget, NOT globex_only_widget.
@@ -292,7 +298,7 @@ async fn schema_mode_admin_dispatches_with_search_path_set() {
 
     drop_schema(&pool, &acme_schema).await;
     drop_schema(&pool, &globex_schema).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -302,8 +308,8 @@ async fn subdomain_chain_resolves_via_host_header() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("subdomain_acme");
     let host = format!("{slug}.app.test");
@@ -322,6 +328,7 @@ async fn subdomain_chain_resolves_via_host_header() {
         .push(HeaderResolver::default());
     let app = TenantAdminBuilder::new(pools, url, resolver)
         .show_only(["rustango_orgs"])
+        .without_auth("test: the tenant admin without a login")
         .build();
 
     let req = Request::builder()
@@ -336,5 +343,130 @@ async fn subdomain_chain_resolves_via_host_header() {
         "subdomain resolver should land on the tenant"
     );
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+}
+
+/// The grant rule's reads run in a schema-mode tenant's own schema, inside
+/// the admin's write transaction: a held codename saves there, one not held
+/// is refused, and so is a managed role's delete.
+#[tokio::test]
+async fn schema_mode_admin_refuses_grant_escalation() {
+    use axum::http::header;
+    use rustango::auth::permissions::{set_user_perm, Grantor, UserPermission};
+    use rustango::sql::FetcherPool as _;
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let url = std::env::var("DATABASE_URL").unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
+    let schema = unique("admin_grants");
+    drop_schema(&pool, &schema).await;
+    let slug = unique("grants");
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.storage_mode = StorageMode::Schema;
+        o.schema_name = Some(schema.clone());
+    });
+    org.insert(&pool.clone().into()).await.unwrap();
+    rustango::testkit::migrate_schema_tenant(&TenantPools::new(pool.clone()), &org, &url)
+        .await
+        .expect("migrate tenant");
+    let pools = Arc::new(TenantPools::new(pool.clone()));
+    let tenant = pools.scoped_pool(&org).await.unwrap();
+
+    let seed = |name: &str| {
+        let mut u = rustango::testkit::user();
+        u.username = unique(name);
+        u.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+        u
+    };
+    let mut mgr = seed("mgr");
+    mgr.insert(&tenant).await.unwrap();
+    let mut other = seed("other");
+    other.insert(&tenant).await.unwrap();
+    for p in [
+        rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+        "rustango_user_permissions.view",
+        "rustango_user_permissions.add",
+        "rustango_roles.view",
+        "rustango_roles.delete",
+    ] {
+        set_user_perm(Grantor::System, mgr.user_id().unwrap(), p, true, &tenant)
+            .await
+            .unwrap();
+    }
+
+    let app = TenantAdminBuilder::new(pools.clone(), url.clone(), HeaderResolver::default())
+        .routes(rustango::tenancy::routes::RouteConfig::legacy())
+        .with_session(rustango::tenancy::session::SessionSecret::from_bytes(
+            b"tenant-admin-live-grants-secret!".to_vec(),
+        ))
+        .build();
+    let send = |uri: &str, body: String, cookie: &str| {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("x-org", &slug)
+            .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+            .header("x-csrf-token", "t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    let login = format!("username={}&password=pw-123456789&_csrf=t", mgr.username);
+    let res = send("/__login", login, "").await.unwrap();
+    let cookie = res
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| {
+            v.starts_with(&format!(
+                "{}=",
+                rustango::tenancy::tenant_console::COOKIE_NAME
+            ))
+        })
+        .map(|v| v.split(';').next().unwrap().to_owned())
+        .unwrap_or_else(|| panic!("no session: {}", res.status()));
+
+    let other_id = other.id.get().copied().unwrap();
+    let grant = |codename: &str| format!("user_id={other_id}&codename={codename}&granted=on");
+    let uri = "/__admin/rustango_user_permissions";
+    let res = send(uri, grant("tal_high.go"), &cookie).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_text(res).await;
+    assert!(body.contains("you do not hold"), "{body}");
+    let res = send(uri, grant("rustango_user_permissions.view"), &cookie)
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::SEE_OTHER,
+        "{}",
+        body_text(res).await
+    );
+    let held: Vec<String> = UserPermission::objects()
+        .filter("user_id", other_id)
+        .fetch(&tenant)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.codename)
+        .collect();
+    assert_eq!(held, ["rustango_user_permissions.view"]);
+    // A managed role, which seeds find by name, is a superuser's to delete.
+    let seeded = rustango::auth::permissions::create_role(&unique("seeded"), "", &tenant)
+        .await
+        .unwrap();
+    let uri = format!("/__admin/rustango_roles/{seeded}/delete");
+    let res = send(&uri, "_csrf=t".into(), &cookie).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let body = body_text(res).await;
+    assert!(body.contains("managed role"), "{body}");
+
+    drop_schema(&pool, &schema).await;
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }

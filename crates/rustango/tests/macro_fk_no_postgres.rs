@@ -53,11 +53,8 @@ async fn get_pool_resolves_under_sqlite_only() {
     let mut parent = Parent { id: Auto::Unset };
     parent.insert(&pool).await.expect("parent");
     let id = parent.id.get().copied().expect("id");
-    let mut fk: ForeignKey<Parent> = ForeignKey::unloaded(id);
-    assert_eq!(
-        fk.get_pool(&pool).await.expect("resolve").id.get(),
-        Some(&id)
-    );
+    let mut fk: ForeignKey<Parent> = ForeignKey::new(id);
+    assert_eq!(fk.get(&pool).await.expect("resolve").id.get(), Some(&id));
 }
 
 #[test]

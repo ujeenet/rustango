@@ -58,7 +58,6 @@ async fn pool() -> Pool {
 /// `is_published: bool` decodes either INTEGER or BOOL columns).
 async fn create_table(pool: &Pool) {
     rustango::sql::raw_execute_pool(
-        pool,
         r#"CREATE TABLE IF NOT EXISTS "admin_blog_post" (
             "id"            INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"         TEXT NOT NULL,
@@ -66,11 +65,12 @@ async fn create_table(pool: &Pool) {
             "is_published"  INTEGER NOT NULL
         )"#,
         Vec::new(),
+        pool,
     )
     .await
     .expect("create table");
     // Admin edits commit with their audit row (#2060).
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
 }

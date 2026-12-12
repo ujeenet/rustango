@@ -13,7 +13,9 @@ use rustango::migrate::{self, Migration, Operation, SchemaChange, SchemaSnapshot
 use rustango::sql::sqlx;
 use std::fs;
 
-fn url() -> Option<String> { std::env::var("DATABASE_URL").ok() }
+fn url() -> Option<String> {
+    std::env::var("DATABASE_URL").ok()
+}
 
 async fn pool() -> Option<sqlx::PgPool> {
     let url = url()?;
@@ -67,14 +69,22 @@ fn migration_serde_round_trips_schema_and_data_ops() {
     assert_eq!(back.name, "9999_demo");
     assert_eq!(back.forward.len(), 2);
     assert!(
-        matches!(back.forward[0], Operation::Schema(SchemaChange::CreateTable(_))),
+        matches!(
+            back.forward[0],
+            Operation::Schema(SchemaChange::CreateTable(_))
+        ),
         "{:?}",
         back.forward[0]
     );
     if let Operation::Data(d) = &back.forward[1] {
         assert!(d.reversible);
-        assert_eq!(d.reverse_sql.as_deref(), Some("DELETE FROM cookbook_demo WHERE id = 1"));
-    } else { panic!("second op should be Data"); }
+        assert_eq!(
+            d.reverse_sql.as_deref(),
+            Some("DELETE FROM cookbook_demo WHERE id = 1")
+        );
+    } else {
+        panic!("second op should be Data");
+    }
 }
 
 // §4.51 / §4.53 / §4.54 / §4.61 — apply / unapply lifecycle:
@@ -127,28 +137,40 @@ async fn apply_then_unapply_round_trip() {
     fs::write(&path, serde_json::to_string_pretty(&mig_json).unwrap()).unwrap();
 
     // Apply.
-    let applied = migrate::migrate_pool(&pool.clone().into(), &dir).await.expect("apply");
+    let applied = migrate::migrate(&pool.clone().into(), &dir)
+        .await
+        .expect("apply");
     assert_eq!(applied.len(), 1, "one migration applied");
     assert_eq!(applied[0].name, mig_name);
 
     // Verify table exists.
-    let table_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_tables WHERE tablename = $1"
-    ).bind(&table).fetch_one(&pool).await.unwrap();
+    let table_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pg_tables WHERE tablename = $1")
+            .bind(&table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(table_count, 1, "{table} should exist after apply");
 
     // Verify index exists.
     let idx_name = format!("{table}_label_idx");
-    let idx_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_indexes WHERE indexname = $1"
-    ).bind(&idx_name).fetch_one(&pool).await.unwrap();
+    let idx_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_indexes WHERE indexname = $1")
+        .bind(&idx_name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(idx_count, 1, "index {idx_name} should exist");
 
     // Unapply.
-    migrate::unapply_pool(&pool.clone().into(), &dir, &mig_name).await.expect("unapply");
-    let table_count_after: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_tables WHERE tablename = $1"
-    ).bind(&table).fetch_one(&pool).await.unwrap();
+    migrate::unapply(&pool.clone().into(), &dir, &mig_name)
+        .await
+        .expect("unapply");
+    let table_count_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pg_tables WHERE tablename = $1")
+            .bind(&table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(table_count_after, 0, "{table} should be gone after unapply");
 
     // Cleanup tempdir.
@@ -163,15 +185,21 @@ async fn apply_then_unapply_round_trip() {
 fn alter_column_ops_serialize_with_external_tag() {
     let ops = vec![
         SchemaChange::AlterColumnType {
-            table: "t".into(), column: "c".into(),
-            from: "i32".into(), to: "i64".into(),
+            table: "t".into(),
+            column: "c".into(),
+            from: "i32".into(),
+            to: "i64".into(),
         },
         SchemaChange::AlterColumnNullable {
-            table: "t".into(), column: "c".into(), nullable: true,
+            table: "t".into(),
+            column: "c".into(),
+            nullable: true,
         },
         SchemaChange::AlterColumnDefault {
-            table: "t".into(), column: "c".into(),
-            from: None, to: Some("'x'".into()),
+            table: "t".into(),
+            column: "c".into(),
+            from: None,
+            to: Some("'x'".into()),
         },
     ];
     let json = serde_json::to_value(&ops).unwrap();
@@ -193,10 +221,11 @@ fn composite_fk_ops_serialize_round_trip() {
             name: "t_pair_fk".into(),
             to: "u".into(),
             from: vec!["a".into(), "b".into()],
-            on:   vec!["x".into(), "y".into()],
+            on: vec!["x".into(), "y".into()],
         },
         SchemaChange::DropCompositeFk {
-            table: "t".into(), name: "t_pair_fk".into(),
+            table: "t".into(),
+            name: "t_pair_fk".into(),
         },
     ];
     let back: Vec<SchemaChange> =

@@ -1,11 +1,11 @@
 #![cfg(all(feature = "sqlite", feature = "postgres"))]
-//! Live regression for v0.35 slice 2 — `ForeignKey::get_pool`
+//! Live regression for v0.35 slice 2 — `ForeignKey::get`
 //! against SQLite. Proves FK lazy-load works on any backend without
 //! Postgres, mirroring the existing PG-typed `ForeignKey::get` test.
 //!
 //! Setup: two models (`Author`, `Post`) where `Post.author` is a
 //! `ForeignKey<Author>`. Insert one Author, then a Post with an
-//! `Unloaded` FK pointing at the Author's PK. Call `get_pool` and
+//! unloaded FK pointing at the Author's PK. Call `get` and
 //! assert the parent row is materialized + cached.
 
 #![cfg(feature = "sqlite")]
@@ -50,9 +50,9 @@ async fn sqlite_pool_with_schema() -> Pool {
     .await
     .expect("create author table");
     // No `REFERENCES` here — we want one test to insert an orphan
-    // row and prove `get_pool` raises `ForeignKeyTargetMissing` for
+    // row and prove `get` raises `ForeignKeyTargetMissing` for
     // the dangling parent (rather than letting sqlite's FK
-    // enforcement reject the INSERT before `get_pool` runs).
+    // enforcement reject the INSERT before `get` runs).
     sqlx::query(
         r#"CREATE TABLE fk_sqlite_post (
             id     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,20 +81,20 @@ async fn foreign_key_get_pool_resolves_parent_on_sqlite() {
     let mut post = Post {
         id: Auto::default(),
         title: "On the Analytical Engine".to_owned(),
-        author: ForeignKey::unloaded(author_id),
+        author: ForeignKey::new(author_id),
     };
     post.insert(&pool).await.expect("insert post");
 
-    // FK starts Unloaded.
+    // FK starts unloaded.
     assert!(!post.author.is_loaded());
 
     // get_pool resolves + caches.
-    let resolved = post.author.get_pool(&pool).await.expect("get_pool");
+    let resolved = post.author.get(&pool).await.expect("get_pool");
     assert_eq!(resolved.name, "Ada Lovelace");
     assert!(post.author.is_loaded());
 
     // Second call hits the cache (no DB round-trip).
-    let cached = post.author.get_pool(&pool).await.expect("get_pool cached");
+    let cached = post.author.get(&pool).await.expect("get_pool cached");
     assert_eq!(cached.name, "Ada Lovelace");
 }
 
@@ -103,16 +103,16 @@ async fn foreign_key_get_pool_errors_on_missing_target() {
     let pool = sqlite_pool_with_schema().await;
     // FK points at a non-existent author. Insert without enforcing FK
     // (sqlite needs `PRAGMA foreign_keys = ON` for that; we leave it
-    // off so the bad-FK row goes in and `get_pool` is the one that
+    // off so the bad-FK row goes in and `get` is the one that
     // surfaces the missing parent).
     let mut post = Post {
         id: Auto::default(),
         title: "Orphan".to_owned(),
-        author: ForeignKey::unloaded(9999),
+        author: ForeignKey::new(9999),
     };
     post.insert(&pool).await.expect("insert orphan post");
 
-    let err = post.author.get_pool(&pool).await;
+    let err = post.author.get(&pool).await;
     assert!(err.is_err(), "missing FK target should error");
     let msg = format!("{:?}", err.unwrap_err());
     assert!(

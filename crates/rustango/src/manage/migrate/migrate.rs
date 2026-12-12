@@ -10,17 +10,30 @@ pub(super) async fn migrate<W: Write>(
 ) -> Result<(), MigrateError> {
     let mut dry_run = false;
     let mut squash = false;
+    let mut accept_data_loss = false;
+    let mut fakes: Vec<String> = Vec::new();
+    let mut system = false;
     let mut positional: Option<&str> = None;
-    for arg in args {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--dry-run" => dry_run = true,
             "--squash" => squash = true,
+            "--accept-data-loss" => accept_data_loss = true,
+            "--system" => system = true,
+            "--fake" => fakes.push(iter.next().ok_or_else(|| missing_value("--fake"))?.clone()),
             "--help" | "-h" => {
                 writeln!(
                     w,
                     "migrate                    apply pending migrations\n\
                      migrate <target>           forward or back to <target> (`zero` wipes)\n\
+                     migrate <target> --accept-data-loss\n\
+                                                roll back over dropped tables/columns (re-created empty)\n\
                      migrate --dry-run          preview the SQL without writing\n\
+                     migrate --fake <name>      record <name> as applied WITHOUT running its SQL\n\
+                                                (after a partial apply, once the database matches it)\n\
+                     migrate --fake <name> --system\n\
+                                                record a migration of the framework's system chain\n\
                      migrate --squash           delete every pending (un-applied) migration JSON\n\
                                                 and regenerate a single fresh diff. Dev-iteration\n\
                                                 escape hatch — refuses to touch applied rows."
@@ -38,6 +51,29 @@ pub(super) async fn migrate<W: Write>(
             }
         }
     }
+
+    if !fakes.is_empty() {
+        if dry_run || squash || accept_data_loss || positional.is_some() {
+            return Err(MigrateError::Validation(
+                "`migrate --fake <name>` takes no other flag but `--system`".into(),
+            ));
+        }
+        let scope = if system {
+            runner::FakeScope::System
+        } else {
+            runner::FakeScope::Project
+        };
+        let (fake_dir, ledger) = scope.resolve(dir);
+        return runner::fake_cmd(pool, &fake_dir, ledger, &fakes, "database", w).await;
+    }
+    if system {
+        return Err(MigrateError::Validation(
+            "--system only applies to `--fake <name>`".into(),
+        ));
+    }
+    let allow = crate::migrate::invert::Allow {
+        data_loss: accept_data_loss,
+    };
 
     if squash {
         if dry_run || positional.is_some() {
@@ -77,6 +113,7 @@ pub(super) async fn migrate<W: Write>(
                 runner::Signals::Fire { tenant: None },
                 dir,
                 target,
+                allow,
             )
             .await?;
             // `None`: applied meanwhile, so the move is backward.
@@ -87,12 +124,15 @@ pub(super) async fn migrate<W: Write>(
                 return after_chains(pool, &applied, w).await;
             }
         }
-        let touched = runner::migrate_to_pool(pool, dir, target).await?;
+        let touched = runner::Builder::default()
+            .accept_data_loss(accept_data_loss)
+            .migrate_to(pool, dir, target)
+            .await?;
         if touched.is_empty() {
             writeln!(w, "already at {target}")?;
         } else {
             // One list holds both directions: the ledger says which each went.
-            let applied = runner::applied_set_pool(pool).await?;
+            let applied = runner::applied_set(pool).await?;
             for m in &touched {
                 let verb = if applied.contains(&m.name) {
                     "applied"
@@ -208,7 +248,7 @@ pub(crate) async fn migrate_dry_run_cmd<W: Write>(
     .await?;
     previews.extend(steps.into_iter().map(|p| (p, "system, ")));
     for dir in dirs {
-        let project = runner::migrate_dry_run_pool(pool, dir).await?;
+        let project = runner::migrate_dry_run(pool, dir).await?;
         previews.extend(project.into_iter().map(|p| (p, "")));
     }
     // What `migrate` runs after both chains.
@@ -378,9 +418,9 @@ pub(super) async fn migrate_squash<W: Write>(
     // The renames below bypass the loader, so the project is checked first.
     crate::migrate::require_v1_project(dir)?;
     SetAside::refuse_leftovers(dir)?;
-    runner::ensure_ledger_pool(pool).await?;
+    runner::ensure_ledger(pool).await?;
     let all = file::list_dir(dir)?;
-    let applied = runner::applied_set_pool(pool).await?;
+    let applied = runner::applied_set(pool).await?;
 
     let pending: Vec<&Migration> = all.iter().filter(|m| !applied.contains(&m.name)).collect();
     if pending.is_empty() {
@@ -754,7 +794,13 @@ pub(super) async fn downgrade<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
-    let steps: usize = if let Some(arg) = args.first() {
+    let plan_only = args.iter().any(|a| a == "--plan");
+    let runner =
+        runner::Builder::default().accept_data_loss(args.iter().any(|a| a == "--accept-data-loss"));
+    let steps: usize = if let Some(arg) = args
+        .iter()
+        .find(|a| *a != "--plan" && *a != "--accept-data-loss")
+    {
         arg.parse().map_err(|_| {
             MigrateError::Validation(format!(
                 "invalid step count: {arg} (expected a non-negative integer)"
@@ -763,7 +809,20 @@ pub(super) async fn downgrade<W: Write>(
     } else {
         1
     };
-    let touched = runner::downgrade_pool(pool, dir, steps).await?;
+    if plan_only {
+        let previews = runner.downgrade_plan(pool, dir, steps).await?;
+        if previews.is_empty() {
+            writeln!(w, "nothing to downgrade")?;
+        }
+        for p in &previews {
+            writeln!(w, "-- roll back {}", p.name)?;
+            for s in &p.statements {
+                writeln!(w, "{s};")?;
+            }
+        }
+        return Ok(());
+    }
+    let touched = runner.downgrade(pool, dir, steps).await?;
     if touched.is_empty() {
         writeln!(w, "nothing to downgrade")?;
     } else {

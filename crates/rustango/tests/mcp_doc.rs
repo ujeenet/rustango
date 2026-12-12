@@ -19,9 +19,7 @@ use rustango::mcp::{
 };
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
-use rustango::tenancy::{
-    create_agent_pool, create_skill_pool, grant_skill_pool, resolve_agent_grants_pool,
-};
+use rustango::tenancy::{create_agent, create_skill, grant_skill, resolve_agent_grants};
 use serde_json::{json, Value};
 use tower::ServiceExt; // oneshot
 
@@ -64,7 +62,7 @@ fn ctx(pool: &Pool, agent: &McpAgent) -> McpContext {
 
 #[tokio::test]
 async fn initialize_handshake_over_http() {
-    let app = rustango::mcp::tenant_router();
+    let app = rustango::mcp::tenant_router().allow_unauthenticated("test");
     let req = Request::builder()
         .method("POST")
         .uri("/")
@@ -105,9 +103,9 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
 
     // Provision an agent (returns a one-time credential), define a skill that
     // bundles the `add` tool, and grant it to the agent in tenant "acme".
-    let issued = create_agent_pool(&pool, "calc-bot").await.unwrap();
+    let issued = create_agent(&pool, "calc-bot").await.unwrap();
     assert!(!issued.token.is_empty(), "one-time agent credential");
-    create_skill_pool(
+    create_skill(
         &pool,
         "calculator",
         "Calculator",
@@ -117,7 +115,7 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
     )
     .await
     .unwrap();
-    grant_skill_pool(
+    grant_skill(
         &pool,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "calc-bot",
@@ -141,16 +139,18 @@ async fn agent_lists_and_calls_only_its_granted_tools() {
             .copied()
             .unwrap()
     };
-    let (skills, tools) = resolve_agent_grants_pool(&pool, agent_id).await.unwrap();
+    let (skills, tools) = resolve_agent_grants(&pool, agent_id).await.unwrap();
     assert_eq!(tools, vec!["add"]);
 
     let jwt = Arc::new(
-        JwtLifecycle::new(b"doc-secret-at-least-32-bytes-long!!".to_vec())
-            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+        JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"doc-secret-at-least-32-bytes-long!!".to_vec(),
+        ))
+        .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
     );
     let token = issue_agent_token(
         &jwt,
-        agent_id,
+        rustango::auth::AgentId::new(agent_id),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,
@@ -199,7 +199,7 @@ async fn ungranted_agent_sees_nothing_and_is_refused() {
     // An agent with NO grants — fail-closed: empty tool list, calls refused.
     let agent = McpAgent {
         org_id: 1,
-        agent_id: 1,
+        agent_id: rustango::auth::AgentId::new(1),
         tenant: "acme".into(),
         skills: vec![],
         tools: vec![],

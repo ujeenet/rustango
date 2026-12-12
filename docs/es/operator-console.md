@@ -38,33 +38,25 @@ enrutado está en [Multi-tenancy](tenancy.md).
 La consola es un router que montas; cuánto puede hacer depende de lo que le entregues.
 
 ```rust
-use rustango::tenancy::operator_console::{router, router_with_pools, router_with_provisioning, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
 
-// Aquí `pools` es un `Arc<TenantPools<_>>`.
+// `pools` aquí es un `Arc<TenantPools<_>>`; la consola lee el registro de él.
 
 // Solo lectura: recorrer tenants, operadores y el registro de auditoría.
-let app = router(registry.clone(), SessionSecret::from_env_or_random());
+let app = OperatorConsole::new(pools.clone(), secret.clone()).read_only().router();
 
 // …más editar tenants, gestionar operadores, vincular hosts, precalentar pools.
-let app = router_with_pools(registry.clone(), pools.clone().into_invalidator(), secret);
+let app = OperatorConsole::new(pools.clone(), secret.clone()).router();
 
 // …más aprovisionar tenants nuevos y ejecutar migraciones.
 let provisioner = Provisioner::new(pools.clone(), registry_url.clone(), "migrations").erased();
-let app = router_with_provisioning(
-    registry.clone(),
-    pools.clone().into_invalidator(),
-    provisioner,
-    secret,
-);
+let app = OperatorConsole::new(pools.clone(), secret).provisioner(provisioner).router();
 ```
 
-Ahí hay dos conversiones haciendo trabajo y ninguna es opcional.
-`pools` entra como `Arc<dyn TenantPoolInvalidator>`, así que necesita
-`.into_invalidator()` — la consola solo invalida pools, y tomar el trait
-estrecho es lo que le impide alcanzar el resto. `Provisioner::new` cierra
-sobre los pools, la URL del registro y el directorio de migraciones, y
-`.erased()` lo deja tras `Arc<dyn TenantProvisioner>`.
+`Provisioner::new` cierra sobre los pools, la URL del registro y el
+directorio de migraciones, y `.erased()` lo deja tras
+`Arc<dyn TenantProvisioner>`.
 
 En un proyecto `tenant` generado ya viene cableado — `Cli::new().tenancy().with_tenant_provisioning("migrations")` monta la versión completa. Véase [Andamiaje](scaffolding.md).
 
@@ -405,9 +397,9 @@ páginas de inicio de sesión y de cambio de contraseña del tenant. Ver
 
 ## Los tres niveles de capacidad
 
-Qué rutas existen depende del constructor que hayas montado:
+Qué rutas existen depende de cómo hayas construido la consola:
 
-| | `router` | `router_with_pools` | `router_with_provisioning` |
+| | `.read_only()` | por defecto | `.provisioner(p)` |
 |---|---|---|---|
 | Recorrer tenants, operadores, auditoría | ✓ | ✓ | ✓ |
 | Editar un tenant, gestionar hosts | | ✓ | ✓ |
@@ -420,22 +412,16 @@ Qué rutas existen depende del constructor que hayas montado:
 
 Las rutas no montadas devuelven 404 en lugar de 403 — una consola de solo lectura no anuncia lo que no puede hacer.
 
-### Tres constructores más, de cableado y no de capacidad
+### Cableado, no capacidad
 
-Los tres de arriba son los niveles de capacidad. Los demás toman esos
-mismos niveles y añaden cableado, así que no son un cuarto y un quinto
-peldaño:
+Otros dos métodos del builder añaden cableado en lugar de un nivel de capacidad:
 
-| Constructor | Nivel | Qué más recibe |
-|---|---|---|
-| `router_with_brand_storage` | solo lectura, o edición si pasas `Some(pools)` | un `BoxedStorage` para las subidas de marca, cuando el `LocalStorage` por defecto no es donde las quieres |
-| `router_with_impersonation` | edición | almacenamiento de marca, el secreto de sesión del tenant y una URL de traspaso, para que un operador pueda entrar en un tenant |
-| `router_full` | el que le pases | todo lo anterior como `Option` — `None` simplemente no monta esas rutas |
+| Método | Qué recibe |
+|---|---|
+| `.brand_storage(s)` | un `BoxedStorage` para las subidas de marca, cuando el `LocalStorage` por defecto no es donde las quieres |
+| `.impersonation(secret, url)` | el secreto de sesión del tenant y una URL de traspaso, para que un operador pueda entrar en un tenant |
 
 `rustango::server::Builder::serve` monta la suplantación por ti; un punto de
-montaje propio se acoge a ella usando `router_with_impersonation` en
-lugar de `router_with_pools`. Recurre a `router_full` cuando necesites
-una combinación que los atajos no nombran — existe para que un
-emparejamiento nuevo no requiera un constructor posicional nuevo.
+montaje propio la activa con `.impersonation(..)`.
 
 **Cada operador lo puede todo.** No hay controles de permisos por operador: un operador alcanza cada tenant y cada acción que la consola ofrece. La frontera de control de acceso es la propia lista de operadores — justo por eso una desactivación surte efecto en la siguiente petición.

@@ -20,9 +20,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rustango::core::tenant::StorageMode;
 use rustango::migrate as rmig;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::{migrate_registry, migrate_tenants, StorageMode, TenantPools};
+use rustango::tenancy::{migrate_registry, migrate_tenants_pg, TenantPools};
 
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
@@ -78,10 +79,7 @@ fn snapshot_with_table(table: &str) -> rmig::SchemaSnapshot {
         ]
     }))
     .unwrap();
-    rmig::SchemaSnapshot {
-        tables: vec![table],
-        ..Default::default()
-    }
+    rmig::SchemaSnapshot::new(vec![table])
 }
 
 async fn drop_schema(pool: &sqlx::PgPool, name: &str) {
@@ -149,7 +147,7 @@ async fn registry_migrate_applies_only_registry_scoped() {
     // an empty system ledger (as an `apply_all` would): the system
     // migration would then try to CREATE them again and collide. Tables
     // absent + ledger absent is the one consistent starting state.
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     for ledger in ["__rustango_migrations__", "__rustango_system_migrations__"] {
         rustango::testkit::sql::query(&format!(
             r#"DROP TABLE IF EXISTS public."{ledger}" CASCADE"#
@@ -231,7 +229,7 @@ async fn registry_migrate_applies_only_registry_scoped() {
     drop_table_in_public(&pool, &tenant_table).await;
     delete_ledger_entry_in_public(&pool, &reg_name).await;
     delete_ledger_entry_in_public(&pool, &tenant_name).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -247,8 +245,8 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     };
     let url = std::env::var("DATABASE_URL").unwrap();
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let acme_schema = unique("acme_sch");
     let globex_schema = unique("globex_sch");
@@ -322,7 +320,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
     };
 
     let pools = TenantPools::new(pool.clone());
-    let report = migrate_tenants(&pools, &dir, &url).await.unwrap();
+    let report = migrate_tenants_pg(&pools, &dir, &url).await.unwrap();
 
     #[cfg(feature = "signals")]
     {
@@ -390,7 +388,7 @@ async fn tenant_migrate_fans_out_per_active_org_with_per_schema_ledger() {
 
     drop_schema(&pool, &acme_schema).await;
     drop_schema(&pool, &globex_schema).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -402,8 +400,8 @@ async fn tenant_migrate_skips_inactive_orgs() {
     };
     let url = std::env::var("DATABASE_URL").unwrap();
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let active_schema = unique("active_sch");
     let inactive_schema = unique("inactive_sch");
@@ -459,7 +457,7 @@ async fn tenant_migrate_skips_inactive_orgs() {
     );
 
     let pools = TenantPools::new(pool.clone());
-    let report = migrate_tenants(&pools, &dir, &url).await.unwrap();
+    let report = migrate_tenants_pg(&pools, &dir, &url).await.unwrap();
 
     assert_eq!(
         report.tenants.len(),
@@ -471,7 +469,7 @@ async fn tenant_migrate_skips_inactive_orgs() {
     assert!(!table_exists_in_schema(&pool, &inactive_schema, "thing").await);
 
     drop_schema(&pool, &active_schema).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -509,7 +507,7 @@ async fn tenants_after_the_registry_restore_the_schema() {
         let dir = fresh_dir(label).join("migrations");
         std::fs::create_dir_all(&dir).unwrap();
         migrate_registry(&pools, &dir).await.unwrap();
-        let report = migrate_tenants(&pools, &dir, &url).await.unwrap();
+        let report = migrate_tenants_pg(&pools, &dir, &url).await.unwrap();
         assert!(report.all_ok(), "{report:?}");
         if label.ends_with('1') {
             sqlx::query("DROP TABLE sch_t2.rustango_user_permissions CASCADE")
@@ -552,7 +550,7 @@ async fn schema_mode_tenants_share_citext() {
         .unwrap();
     let fresh_url = format!("{}/{db}", url.rsplit_once('/').unwrap().0);
     let pool = sqlx::PgPool::connect(&fresh_url).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let schemas = [unique("ci_a"), unique("ci_b")];
     for schema in &schemas {
@@ -589,10 +587,7 @@ async fn schema_mode_tenants_share_citext() {
             scope: rmig::MigrationScope::Tenant,
             replaces: Vec::new(),
             merges: Vec::new(),
-            snapshot: rmig::SchemaSnapshot {
-                tables: vec![table],
-                ..Default::default()
-            },
+            snapshot: rmig::SchemaSnapshot::new(vec![table]),
             forward: vec![rmig::Operation::Schema(rmig::SchemaChange::CreateTable(
                 "ci_users".into(),
             ))],
@@ -600,7 +595,7 @@ async fn schema_mode_tenants_share_citext() {
     );
 
     let pools = TenantPools::new(pool.clone());
-    let report = migrate_tenants(&pools, &dir, &fresh_url).await.unwrap();
+    let report = migrate_tenants_pg(&pools, &dir, &fresh_url).await.unwrap();
     assert!(report.all_ok(), "both tenants migrate: {report:?}");
     drop_schema(&pool, &schemas[0]).await;
     let b = &schemas[1];

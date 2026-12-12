@@ -230,31 +230,85 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Shutdown {
     }
 }
 
-/// Bind `addr` and log where the server listens: every serve path binds
-/// here, so none starts silently. `apex` adds the operator console URL.
-///
-/// # Errors
-/// The bind failure.
-#[cfg_attr(not(any(feature = "manage", feature = "tenancy")), allow(dead_code))]
+/// Where the address being bound came from, so a failure names the knob
+/// that changes it.
+#[cfg_attr(
+    not(all(feature = "manage", any(feature = "runserver", feature = "tenancy"))),
+    allow(dead_code)
+)]
 #[cfg(feature = "_axum")]
-pub(crate) async fn bind_announced(
-    addr: &str,
-    apex: Option<&str>,
-) -> std::io::Result<tokio::net::TcpListener> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let bound = listener.local_addr()?;
-    match apex {
-        Some(apex) => tracing::info!(
-            target: "rustango::server",
-            addr = %bound,
-            "listening on http://{bound}; operator console at http://{apex}:{}/",
-            bound.port()
-        ),
-        None => {
-            tracing::info!(target: "rustango::server", addr = %bound, "listening on http://{bound}");
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AddrFrom {
+    /// `run-server`: the `--bind` flag, `RUSTANGO_BIND` or `[server] bind`.
+    RunServer,
+    /// The address passed to `serve(addr)` in code.
+    Code,
+}
+
+/// A failed bind, worded for the operator: which address, why, and how to
+/// pick another. `Debug` prints the same text so a `main` returning it
+/// shows no struct dump.
+#[cfg(feature = "_axum")]
+pub struct BindError {
+    pub(super) addr: String,
+    pub(super) from: AddrFrom,
+    pub(super) source: std::io::Error,
+}
+
+#[cfg(feature = "_axum")]
+impl BindError {
+    /// The underlying failure, e.g. `AddrInUse`.
+    #[must_use]
+    pub fn kind(&self) -> std::io::ErrorKind {
+        self.source.kind()
+    }
+}
+
+#[cfg(feature = "_axum")]
+impl std::fmt::Display for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let addr = &self.addr;
+        match self.source.kind() {
+            std::io::ErrorKind::AddrInUse => write!(
+                f,
+                "{addr} is already in use by another program.\n\
+                 Stop that program, or pick another address"
+            )?,
+            std::io::ErrorKind::PermissionDenied => write!(
+                f,
+                "not allowed to listen on {addr} (low ports need privileges).\n\
+                 Pick a port of 1024 or above"
+            )?,
+            _ => write!(
+                f,
+                "cannot listen on {addr}: {}.\nPick a valid host:port",
+                self.source
+            )?,
+        }
+        match self.from {
+            AddrFrom::RunServer => write!(
+                f,
+                ", e.g.:\n    run-server --bind 127.0.0.1:8081\n    \
+                 RUSTANGO_BIND=127.0.0.1:8081 (PowerShell: $env:RUSTANGO_BIND = \"127.0.0.1:8081\")\n    \
+                 or set [server] bind in config/<env>_settings.toml"
+            ),
+            AddrFrom::Code => write!(f, " for serve(), e.g. serve(\"127.0.0.1:8081\")"),
         }
     }
-    Ok(listener)
+}
+
+#[cfg(feature = "_axum")]
+impl std::fmt::Debug for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+#[cfg(feature = "_axum")]
+impl std::error::Error for BindError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
 }
 
 /// Serve `app` until [`shutdown_signal`], then give open connections
@@ -446,6 +500,8 @@ async fn serve_with(
 #[cfg(all(test, feature = "_axum"))]
 mod tests {
     use super::*;
+    #[cfg(feature = "runtime")]
+    use crate::server::bind_announced;
 
     /// A developer sees where the server listens, and the console URL with tenancy.
     #[cfg(feature = "runtime")]
@@ -458,7 +514,7 @@ mod tests {
                 .with_writer(out.clone())
                 .with_ansi(false)
                 .finish();
-            let listener = bind_announced("127.0.0.1:0", apex)
+            let listener = bind_announced("127.0.0.1:0", apex, AddrFrom::Code)
                 .with_subscriber(sub)
                 .await
                 .unwrap();
@@ -470,6 +526,58 @@ mod tests {
                 assert!(logs.contains(&format!("http://{apex}:{port}/")), "{logs}");
             }
         }
+    }
+
+    /// A taken port names the address and every way to change it.
+    #[cfg(feature = "runtime")]
+    #[tokio::test]
+    async fn bind_in_use_says_how_to_pick_another() {
+        let first = bind_announced("127.0.0.1:0", None, AddrFrom::Code)
+            .await
+            .unwrap();
+        let addr = first.local_addr().unwrap().to_string();
+        let err = bind_announced(&addr, None, AddrFrom::RunServer)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        let msg = err.to_string();
+        for want in [
+            format!("{addr} is already in use"),
+            "--bind".into(),
+            "RUSTANGO_BIND".into(),
+            "$env:RUSTANGO_BIND".into(),
+            "[server] bind".into(),
+        ] {
+            assert!(msg.contains(&want), "{want} missing: {msg}");
+        }
+        assert_eq!(format!("{err:?}"), msg);
+        let bad = bind_announced("not-an-address", None, AddrFrom::RunServer)
+            .await
+            .unwrap_err();
+        assert!(bad.to_string().contains("not-an-address"), "{bad}");
+        assert!(bad.to_string().contains("valid host:port, e.g.:"), "{bad}");
+
+        // An address from code: no CLI or config hints.
+        let code = bind_announced(&addr, None, AddrFrom::Code)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(code.contains("serve(\"127.0.0.1:8081\")"), "{code}");
+        for cli in ["--bind", "RUSTANGO_BIND", "[server] bind"] {
+            assert!(!code.contains(cli), "{cli} in: {code}");
+        }
+    }
+
+    /// A low port says which ports work.
+    #[test]
+    fn denied_port_names_1024_or_above() {
+        let err = BindError {
+            addr: "0.0.0.0:80".into(),
+            from: AddrFrom::Code,
+            source: std::io::ErrorKind::PermissionDenied.into(),
+        };
+        let msg = err.to_string();
+        assert!(msg.contains("port of 1024 or above for serve()"), "{msg}");
     }
 
     /// A request that never ends (long-poll, SSE) must not hold

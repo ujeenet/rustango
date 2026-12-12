@@ -13,112 +13,44 @@
 
 use rustango::sql::sqlx;
 use rustango::tenancy::TenantPools;
-use tokio::sync::Mutex;
 
-/// Suite-wide lock. Both tests in this file `DROP TABLE` the shared
-/// registry tables and then re-run `migrate-registry`; without
-/// serialization the parallel harness races and trips MySQL error 1050
-/// or partial-drop FK errors.
-fn live_lock() -> &'static Mutex<()> {
-    use std::sync::OnceLock;
-    static M: OnceLock<Mutex<()>> = OnceLock::new();
-    M.get_or_init(|| Mutex::new(()))
+#[path = "support/scratch_db.rs"]
+mod scratch_db;
+use scratch_db::ScratchDb;
+
+/// Each run owns its registry and tenant databases, so a parallel suite on
+/// the same server cannot drop the tables under it. The guards drop them.
+struct Dbs {
+    _registry: ScratchDb,
+    _tenant: ScratchDb,
+    tenant_url: String,
 }
 
-async fn pools_or_skip() -> Option<(TenantPools<sqlx::MySql>, String)> {
-    let url = std::env::var("MYSQL_TEST_URL").ok()?;
+async fn pools_or_skip() -> Option<(TenantPools<sqlx::MySql>, String, Dbs)> {
+    let admin_url = std::env::var("MYSQL_TEST_URL").ok()?;
+    let registry = ScratchDb::create(&admin_url, "rustango_tml_reg").await;
+    let tenant = ScratchDb::create(&admin_url, "rustango_tml_ten").await;
+    let url = registry.url().to_owned();
+    let dbs = Dbs {
+        tenant_url: tenant.url().to_owned(),
+        _registry: registry,
+        _tenant: tenant,
+    };
     let pool = sqlx::MySqlPool::connect(&url)
         .await
-        .expect("connect to MYSQL_TEST_URL");
-    // Reset the registry side of the schema between runs.
-    //
-    // FK checks are disabled around the drops so prior CI steps that
-    // left framework tables with FKs into ones we drop here (e.g.
-    // `rustango_users` referenced by audit / permission tables in some
-    // shape) don't make the drop fail silently. The per-table `let _ =`
-    // swallows missing-table errors by design (first run starts empty),
-    // so the SET statements must `expect` — otherwise the bypass
-    // silently no-ops and the failure surfaces only later as a 42S01.
-    //
-    // The system-migration ledger is `__rustango_system_migrations__`
-    // (the framework's own tables migrate under a dedicated ledger,
-    // separate from the user-app `__rustango_migrations__`); if a stale
-    // entry survives, `migrate-registry` thinks the system migrations are
-    // already applied and skips creating the tables we just dropped. Both
-    // ledgers are dropped below.
-    sqlx::query("SET FOREIGN_KEY_CHECKS = 0")
-        .execute(&pool)
-        .await
-        .expect("disable FK checks");
-    for tbl in [
-        "rustango_audit_log",
-        "rustango_role_permissions",
-        "rustango_user_permissions",
-        "rustango_user_roles",
-        "rustango_roles",
-        "rustango_permissions",
-        "rustango_content_types",
-        "rustango_users",
-        "rustango_admin_users",
-        "rustango_api_keys",
-        "rustango_sso_providers",
-        "rustango_sso_links",
-        "rustango_shared_sso_providers",
-        "rustango_operators",
-        "rustango_org_hosts",
-        "rustango_orgs",
-        "__rustango_migrations__",
-        "__rustango_system_migrations__",
-    ] {
-        let _ = rustango::testkit::sql::query(&format!("DROP TABLE IF EXISTS `{tbl}`"))
-            .execute(&pool)
-            .await;
-    }
-    sqlx::query("SET FOREIGN_KEY_CHECKS = 1")
-        .execute(&pool)
-        .await
-        .expect("re-enable FK checks");
-    Some((TenantPools::<sqlx::MySql>::new(pool), url))
-}
-
-/// The same server and credentials, a different database name.
-///
-/// Keeps userinfo, host and port; replaces only the path segment, so
-/// the tenant lands on the server the test already reached rather than
-/// one the environment has to describe twice.
-fn sibling_database_url(registry_url: &str, database: &str) -> String {
-    let (scheme, rest) = registry_url
-        .split_once("://")
-        .expect("MYSQL_TEST_URL should be a URL");
-    let (authority, _old_db) = rest
-        .rsplit_once('/')
-        .expect("MYSQL_TEST_URL should name a database");
-    format!("{scheme}://{authority}/{database}")
+        .expect("connect to the scratch registry");
+    Some((TenantPools::<sqlx::MySql>::new(pool), url, dbs))
 }
 
 #[tokio::test]
 async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
-    let _g = live_lock().lock().await;
-    let Some((pools, url)) = pools_or_skip().await else {
+    let Some((pools, url, dbs)) = pools_or_skip().await else {
         eprintln!("MYSQL_TEST_URL unset — skipping");
         return;
     };
     let migrations_dir = tempfile::tempdir().expect("migrations tempdir");
 
-    // A second database on the same server for the tenant to live in.
-    //
-    // Created here rather than assumed, so a local run against a root
-    // MySQL needs no setup. In CI the grant is scoped to the registry
-    // database and this `CREATE` is refused — which is why the failure
-    // is swallowed and the workflow creates the database itself. If it
-    // is missing either way, the run fails loudly at `create-tenant`'s
-    // connection check rather than silently skipping.
-    let tenant_url = sibling_database_url(&url, "rustango_tenant_test");
-    if let Ok(admin) = sqlx::MySqlPool::connect(&url).await {
-        let _ = sqlx::query("CREATE DATABASE IF NOT EXISTS `rustango_tenant_test`")
-            .execute(&admin)
-            .await;
-    }
+    let tenant_url = dbs.tenant_url.clone();
 
     // Step 1: migrate-registry generates the framework's registry-scope
     // `system/migrations/` on demand from the compiled models and applies
@@ -138,7 +70,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
 
     // Verify rustango_orgs exists. Pull its DDL via information_schema
     // and verify it carries MySQL-flavored types, not PG-only ones.
-    let inner = pools.registry_inner();
+    let inner = pools.registry().as_mysql().unwrap();
     // CAST to CHAR so sqlx decodes into String — `information_schema`'s
     // COLUMN_TYPE has a binary collation on MySQL 8, which sqlx surfaces
     // as `SQL type BLOB` and rejects against a Rust `String` target.
@@ -242,8 +174,7 @@ async fn tenancy_manage_run_dispatches_init_then_create_then_list_on_mysql() {
 
 #[tokio::test]
 async fn tenancy_manage_run_rejects_schema_mode_on_mysql_with_friendly_error() {
-    let _g = live_lock().lock().await;
-    let Some((pools, url)) = pools_or_skip().await else {
+    let Some((pools, url, _dbs)) = pools_or_skip().await else {
         eprintln!("MYSQL_TEST_URL unset — skipping");
         return;
     };

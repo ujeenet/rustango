@@ -21,8 +21,10 @@ use crate::sql::sqlx;
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::PgPool;
 
+use super::diff::At;
 use super::file::{self, Migration, Operation};
-use super::invert::invert_migration;
+use super::invert::{invert_migration, Allow};
+use super::places::{Place, Placed, Placement};
 use super::progress::{emit, MigrationEvent, MigrationObserver, Outcome};
 use super::snapshot::SchemaSnapshot;
 use super::{ddl, MigrateError};
@@ -51,8 +53,9 @@ pub(crate) struct LedgerTable {
     pub(crate) legacy_datetime: Option<&'static str>,
 }
 
-/// Every ledger table: v1's two and engine v2's four (derived from
-/// [`LEDGER_TABLE`] by [`v2_ledger`]). The one list every reader uses.
+/// Every ledger table: v1's two with their unfinished records, and engine
+/// v2's four (derived from [`LEDGER_TABLE`] by [`v2_ledger`]). The one list
+/// every reader uses.
 #[cfg_attr(
     not(any(feature = "sqlite", all(feature = "tenancy", feature = "postgres"))),
     allow(dead_code)
@@ -65,6 +68,15 @@ pub(crate) const LEDGER_TABLES: &[LedgerTable] = &[
     LedgerTable {
         name: SYSTEM_LEDGER_TABLE,
         legacy_datetime: Some("applied_at"),
+    },
+    // `Unfinished::table` of the two above.
+    LedgerTable {
+        name: "__rustango_migrations_unfinished",
+        legacy_datetime: None,
+    },
+    LedgerTable {
+        name: "__rustango_system_migrations_unfinished",
+        legacy_datetime: None,
     },
     LedgerTable {
         name: "__rustango_migrations_v2",
@@ -141,12 +153,16 @@ async fn refuse_switched_db(pool: &crate::sql::Pool, ledger: &str) -> Result<(),
 #[derive(Debug, Clone, Copy)]
 pub struct Builder {
     ledger: &'static str,
+    fake_initial: bool,
+    accept_data_loss: bool,
 }
 
 impl Default for Builder {
     fn default() -> Self {
         Self {
             ledger: LEDGER_TABLE,
+            fake_initial: false,
+            accept_data_loss: false,
         }
     }
 }
@@ -180,111 +196,180 @@ impl Builder {
         self.ledger
     }
 
-    /// As [`migrate_pool`], with this builder's ledger.
+    /// Record, without running it, a pending migration that only creates
+    /// tables when every one of them already exists. For a subsystem
+    /// whose tables an older release made outside migrations.
+    #[must_use]
+    pub fn fake_initial(mut self, on: bool) -> Self {
+        self.fake_initial = on;
+        self
+    }
+
+    /// Let rollbacks re-create dropped tables and columns empty. Off by
+    /// default: a rollback over a drop is refused with
+    /// [`MigrateError::DataLoss`].
+    #[must_use]
+    pub fn accept_data_loss(mut self, on: bool) -> Self {
+        self.accept_data_loss = on;
+        self
+    }
+
+    fn allow(&self) -> Allow {
+        Allow {
+            data_loss: self.accept_data_loss,
+        }
+    }
+
+    /// As [`migrate`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`migrate_pool`].
+    /// As [`migrate`].
     pub async fn migrate(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
     ) -> Result<Vec<Migration>, MigrateError> {
-        migrate_pool_with_ledger(pool, dir, self.ledger).await
+        self.run(pool, dir, None).await
     }
 
-    /// As [`migrate_to_pool`], with this builder's ledger.
+    /// [`Self::migrate`], reporting each migration to `observer` as it
+    /// starts and finishes. The observer runs under the migrate lock, so
+    /// it must not block.
     ///
     /// # Errors
-    /// As [`migrate_to_pool`].
+    /// As [`migrate`].
+    pub async fn migrate_with_progress(
+        &self,
+        pool: &crate::sql::Pool,
+        dir: &Path,
+        observer: &dyn MigrationObserver,
+    ) -> Result<Vec<Migration>, MigrateError> {
+        self.run(pool, dir, Some(observer)).await
+    }
+
+    async fn run(
+        &self,
+        pool: &crate::sql::Pool,
+        dir: &Path,
+        observer: Option<&dyn MigrationObserver>,
+    ) -> Result<Vec<Migration>, MigrateError> {
+        migrate_pool_with_ledger_opts(
+            pool,
+            dir,
+            self.ledger,
+            self.fake_initial,
+            ChainOrigin::OnDisk,
+            observer,
+        )
+        .await
+    }
+
+    /// As [`migrate_to`], with this builder's ledger.
+    ///
+    /// # Errors
+    /// As [`migrate_to`].
     pub async fn migrate_to(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
         target: &str,
     ) -> Result<Vec<Migration>, MigrateError> {
-        migrate_to_pool_with_ledger(pool, dir, target, self.ledger).await
+        migrate_to_opts(pool, dir, target, self.ledger, self.allow()).await
     }
 
-    /// As [`migrate_embedded_pool`], with this builder's ledger.
+    /// As [`migrate_embedded`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`migrate_embedded_pool`].
+    /// As [`migrate_embedded`].
     pub async fn migrate_embedded(
         &self,
         pool: &crate::sql::Pool,
         embedded: &[(&str, &str)],
     ) -> Result<Vec<Migration>, MigrateError> {
-        migrate_embedded_pool_with_ledger(pool, embedded, self.ledger).await
+        migrate_embedded_with_ledger(pool, embedded, self.ledger).await
     }
 
-    /// As [`migrate_dry_run_pool`], with this builder's ledger.
+    /// As [`migrate_dry_run`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`migrate_dry_run_pool`].
+    /// As [`migrate_dry_run`].
     pub async fn migrate_dry_run(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
     ) -> Result<Vec<MigrationPreview>, MigrateError> {
-        migrate_dry_run_pool_with_ledger(pool, dir, self.ledger).await
+        migrate_dry_run_with_ledger(pool, dir, self.ledger).await
     }
 
-    /// As [`downgrade_pool`], with this builder's ledger.
+    /// As [`downgrade`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`downgrade_pool`].
+    /// As [`downgrade`].
     pub async fn downgrade(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
         steps: usize,
     ) -> Result<Vec<Migration>, MigrateError> {
-        downgrade_pool_with_ledger(pool, dir, steps, self.ledger).await
+        downgrade_opts(pool, dir, steps, self.ledger, self.allow()).await
     }
 
-    /// As [`unapply_pool`], with this builder's ledger.
+    /// As [`downgrade_plan`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`unapply_pool`].
+    /// As [`downgrade_plan`].
+    pub async fn downgrade_plan(
+        &self,
+        pool: &crate::sql::Pool,
+        dir: &Path,
+        steps: usize,
+    ) -> Result<Vec<MigrationPreview>, MigrateError> {
+        downgrade_plan_opts(pool, dir, steps, self.ledger, self.allow()).await
+    }
+
+    /// As [`unapply`], with this builder's ledger.
+    ///
+    /// # Errors
+    /// As [`unapply`].
     pub async fn unapply(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
         name: &str,
     ) -> Result<Migration, MigrateError> {
-        unapply_pool_with_ledger(pool, dir, name, self.ledger).await
+        unapply_opts(pool, dir, name, self.ledger, self.allow()).await
     }
 
-    /// As [`unapply_force_pool`], with this builder's ledger.
+    /// As [`unapply_force`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`unapply_force_pool`].
+    /// As [`unapply_force`].
     pub async fn unapply_force(
         &self,
         pool: &crate::sql::Pool,
         dir: &Path,
         name: &str,
     ) -> Result<Migration, MigrateError> {
-        unapply_force_pool_with_ledger(pool, dir, name, self.ledger).await
+        unapply_force_with_ledger(pool, dir, name, self.ledger, self.allow()).await
     }
 
-    /// As [`applied_set_pool`], with this builder's ledger.
+    /// As [`applied_set`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`applied_set_pool`].
+    /// As [`applied_set`].
     pub async fn applied_set(
         &self,
         pool: &crate::sql::Pool,
     ) -> Result<HashSet<String>, MigrateError> {
-        applied_set_pool_with_ledger(pool, self.ledger).await
+        applied_set_with_ledger(pool, self.ledger).await
     }
 
-    /// As [`ensure_ledger_pool`], with this builder's ledger.
+    /// As [`ensure_ledger`], with this builder's ledger.
     ///
     /// # Errors
-    /// As [`ensure_ledger_pool`].
+    /// As [`ensure_ledger`].
     pub async fn ensure_ledger(&self, pool: &crate::sql::Pool) -> Result<(), MigrateError> {
-        ensure_ledger_pool_with_ledger(pool, self.ledger).await
+        ensure_ledger_with_ledger(pool, self.ledger).await
     }
 }
 
@@ -366,6 +451,23 @@ fn bootstrap_models() -> Vec<&'static ModelSchema> {
         .collect()
 }
 
+/// The bootstrap walk writes bare table names, so a managed model in
+/// another database (`schema = "…"`) goes through `migrate` instead.
+fn refuse_aliased_bootstrap(what: &str) -> Result<(), MigrateError> {
+    let aliased: Vec<&str> = bootstrap_models()
+        .into_iter()
+        .filter(|m| m.table_schema.is_some())
+        .map(|m| m.table)
+        .collect();
+    if aliased.is_empty() {
+        return Ok(());
+    }
+    Err(MigrateError::Validation(format!(
+        "{what} cannot manage tables in another database ({}); use `migrate`",
+        aliased.join(", ")
+    )))
+}
+
 /// `CREATE INDEX` for the declared indexes of `models`, `unique_together`
 /// included, as the migration writer renders them. One that cannot be built
 /// fails the run, as `migrate` does: a skipped unique index enforces nothing.
@@ -408,11 +510,12 @@ async fn create_bootstrap_indexes(
 ///
 /// Useful for dev bootstrap, ephemeral test databases, and one-shot
 /// CLI tools — for production schema evolution use the file-based
-/// [`migrate_pool`] runner.
+/// [`migrate`] runner.
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+pub async fn apply_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+    refuse_aliased_bootstrap("apply_all")?;
     for model in bootstrap_models() {
         ddl::check_on_delete(pool.dialect(), model).map_err(MigrateError::Validation)?;
     }
@@ -421,20 +524,20 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
         send_post_migrate, send_pre_migrate, PostMigrateContext, PreMigrateContext,
     };
     #[cfg(feature = "signals")]
-    send_pre_migrate(PreMigrateContext::new("apply_all_pool", pool.clone(), None)).await;
+    send_pre_migrate(PreMigrateContext::new("apply_all", pool.clone(), None)).await;
     let dialect = pool.dialect();
     let models = bootstrap_models();
     if let Some(sql) = ddl::ci_text_extension_sql(dialect, &models) {
-        crate::sql::raw_execute_pool(pool, sql, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(sql, ::std::vec::Vec::new(), pool).await?;
     }
     for model in &models {
         let sql = ddl::create_table_sql_with_dialect(dialect, model);
-        crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
     }
     create_bootstrap_indexes(pool, &models).await?;
     for model in &models {
         for sql in ddl::create_constraints_sql_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     // #450 — post-hoc `COMMENT ON COLUMN` for dialects that need it
@@ -442,7 +545,7 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
     // SQLite returns an empty vec (no native column comments).
     for model in &models {
         for sql in ddl::column_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     // `db_table_comment` — same shape as column-level:
@@ -450,15 +553,15 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
     // CREATE TABLE, SQLite emits nothing.
     for model in &models {
         for sql in ddl::table_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     // #411 — post_migrate fires once after the bootstrap walk
-    // completes. `applied` is empty because apply_all_pool doesn't
+    // completes. `applied` is empty because apply_all doesn't
     // carry per-migration names — it walks the model inventory.
     #[cfg(feature = "signals")]
     send_post_migrate(PostMigrateContext::new(
-        "apply_all_pool",
+        "apply_all",
         Vec::new(),
         pool.clone(),
         None,
@@ -477,7 +580,8 @@ pub async fn apply_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError>
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn drop_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+pub async fn drop_all(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+    refuse_aliased_bootstrap("drop_all")?;
     let dialect = pool.dialect();
     // Cascade only emitted for PG — MySQL parses it as syntax error.
     let cascade = dialect.kind() == crate::sql::DialectKind::Postgres;
@@ -489,7 +593,7 @@ pub async fn drop_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> 
     // may already be absent, and only PG can say `IF EXISTS` here.
     for model in &models {
         for sql in ddl::drop_constraints_sql_with_dialect(dialect, model) {
-            let drop = crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new());
+            let drop = crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool);
             let _ = crate::sql::caught(pool, drop).await;
         }
     }
@@ -497,7 +601,7 @@ pub async fn drop_all_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> 
     for model in &models {
         let sql =
             ddl::drop_table_sql_with_dialect(dialect, model, /* if_exists */ true, cascade);
-        crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+        crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
     }
     Ok(())
 }
@@ -614,7 +718,8 @@ pub fn sqlmigrate_one(
         MigrateError::Validation(format!("migration `{name}` not found in {}", dir.display()))
     })?;
     let before = prev_snapshot(&all, mig, dir)?;
-    preview_migration(mig, &before, dialect, LEDGER_TABLE)
+    let placed = Placed::new(Place::Logical, &[&before, &mig.snapshot], dialect)?;
+    preview_migration(mig, &before, dialect, LEDGER_TABLE, placed.as_ref())
 }
 
 /// The callbacks an op list names, looked up before its first op runs, so
@@ -704,11 +809,27 @@ fn snapshot_before(all: &[Migration], mig: &Migration) -> Result<SchemaSnapshot,
 /// Build a [`MigrationPreview`] for a single migration. Pure — no DB
 /// access. Renders as the `_pool` runners do for `dialect`; `before` is
 /// the schema `mig` starts from, for the FKs a MySQL column drop removes.
+/// Placed tables are named as `placed` says, under a `-- places:` line.
 fn preview_migration(
     mig: &Migration,
     before: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
     ledger: &str,
+    placed: Option<&Placed>,
+) -> Result<MigrationPreview, MigrateError> {
+    let mut p = preview_migration_at(mig, before, dialect, ledger, At::new(None, placed))?;
+    if let Some(placed) = placed {
+        p.statements.insert(0, placed.header().to_owned());
+    }
+    Ok(p)
+}
+
+fn preview_migration_at(
+    mig: &Migration,
+    before: &SchemaSnapshot,
+    dialect: &dyn crate::sql::Dialect,
+    ledger: &str,
+    at: At<'_>,
 ) -> Result<MigrationPreview, MigrateError> {
     let mut statements = Vec::new();
     let mut deferred_fks: Vec<String> = Vec::new();
@@ -725,6 +846,7 @@ fn preview_migration(
                     &mig.snapshot,
                     before,
                     dialect,
+                    at,
                     &mut live,
                     &mut statements,
                 )?;
@@ -763,12 +885,14 @@ fn preview_migration(
 /// Render `change`, one of `ops`, as a preview: push its statements to
 /// `statements` and return its deferred FKs. `before` is the schema `ops`
 /// start from, for the FKs a MySQL column drop removes.
+#[allow(clippy::too_many_arguments)]
 fn preview_schema_op(
     change: &super::SchemaChange,
     ops: &[Operation],
     after: &SchemaSnapshot,
     before: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
+    at: At<'_>,
     live: &mut LiveFks,
     statements: &mut Vec<String>,
 ) -> Result<Vec<String>, MigrateError> {
@@ -778,15 +902,13 @@ fn preview_schema_op(
         before,
         after,
         dialect,
-        None,
+        at,
         &EmptyTables::default(),
     )?;
     // The runner looks these names up live; this is the name it has then.
     if let (Some(fk), Some(_)) = (&step.drop_fks, dialect.foreign_key_names_sql()) {
         if let Some(name) = live.take(&fk.table, &fk.column) {
-            statements.extend(
-                dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&fk.table), &name),
-            );
+            statements.extend(dialect.drop_foreign_key_sql(at.table(&fk.table), &name));
         }
     }
     // A key change moves the FKs apply finds in the catalog; these are the
@@ -803,11 +925,10 @@ fn preview_schema_op(
                 continue;
             }
             if let Some(name) = live.take(&t, &c) {
-                statements
-                    .extend(dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&t), &name));
+                statements.extend(dialect.drop_foreign_key_sql(at.table(&t), &name));
                 if !mv.back.iter().any(|(col, _)| *col == ends) {
                     moved.extend(
-                        super::diff::column_fk_sql(after, &ends.0, &ends.1, dialect, None)
+                        super::diff::column_fk_sql(after, &ends.0, &ends.1, dialect, at)
                             .map_err(MigrateError::Validation)?,
                     );
                 }
@@ -820,8 +941,7 @@ fn preview_schema_op(
     // Apply drops the name it finds in the catalog; this is the usual one.
     if let (Some(u), Some(_)) = (&step.drop_unique, dialect.unique_index_names_sql()) {
         let name = ddl::unique_constraint_name(&u.table, &u.column);
-        statements
-            .extend(dialect.drop_unique_index_sql(crate::sql::TableTarget::bare(&u.table), &name));
+        statements.extend(dialect.drop_unique_index_sql(at.table(&u.table), &name));
     }
     // An index's FK, as apply finds it: by the index's first column, when no
     // other index (declared, UNIQUE or the PK) starts with it at this op.
@@ -850,7 +970,7 @@ fn preview_schema_op(
                 .filter(|_| !fk_deferred_earlier(&ix.table, column, earlier))
                 .into_iter()
                 .collect();
-            let (drops, readd) = ix.plan(column, &names, dialect);
+            let (drops, readd) = ix.plan(column, &names, dialect, at);
             if readd.is_some() {
                 live.added(&ix.table, column);
             } else if !drops.is_empty() {
@@ -877,15 +997,17 @@ fn preview_schema_op(
                 (ddl::fk_constraint_name(&ix.table, &cf.name), columns)
             })
             .collect();
-        let (d, r) = ix.plan_composites(&names, dialect);
+        let (d, r) = ix.plan_composites(&names, dialect, at);
         drops.extend(d);
         readd.extend(r);
     }
     statements.extend(drops);
     // Apply finds these by their columns; this is the usual name.
-    statements.extend(step.drop_composite_fks.iter().filter_map(|fk| {
-        dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&fk.table), &fk.usual_name())
-    }));
+    statements.extend(
+        step.drop_composite_fks
+            .iter()
+            .filter_map(|fk| dialect.drop_foreign_key_sql(at.table(&fk.table), &fk.usual_name())),
+    );
     statements.extend(step.batch.immediate);
     if let Some(retry) = &step.retry {
         statements.extend(retry.preview().map(|l| format!("-- {l}")));
@@ -1013,6 +1135,7 @@ pub fn render_changes_between(
                 after,
                 before,
                 dialect,
+                At::default(),
                 &mut live,
                 &mut statements,
             )?);
@@ -1033,9 +1156,9 @@ pub fn render_changes_between(
 //
 // - Advisory locks. PG and MySQL emit different lock-name shapes
 //   (i64 vs string) and the bind needs per-backend dispatch — that's
-//   batch 13. Until then, concurrent `migrate_pool` calls against the
+//   batch 13. Until then, concurrent `migrate` calls against the
 //   same DB can race; single-process bootstrap is safe.
-// - migrate_to_pool / unapply_pool / downgrade_pool / migrate_dry_run_pool —
+// - migrate_to / unapply / downgrade / migrate_dry_run —
 //   the harder direction-aware paths land in batch 13+ once the
 //   advisory lock dispatch is in place.
 // - Per-Builder customization on the `_pool` path. Default ledger
@@ -1051,14 +1174,14 @@ pub fn render_changes_between(
 ///
 /// # Errors
 /// Returns [`MigrateError::Exec`] for any executor / driver failure.
-pub async fn ensure_ledger_pool(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
-    ensure_ledger_pool_with_ledger(pool, LEDGER_TABLE).await
+pub async fn ensure_ledger(pool: &crate::sql::Pool) -> Result<(), MigrateError> {
+    ensure_ledger_with_ledger(pool, LEDGER_TABLE).await
 }
 
 /// Ensure a custom-named ledger table exists. Pair with the other
 /// `*_pool_with_ledger` entry points to operate against a non-default
-/// ledger. Issue #146 — operator-controlled ledger naming.
-pub async fn ensure_ledger_pool_with_ledger(
+/// ledger.
+pub async fn ensure_ledger_with_ledger(
     pool: &crate::sql::Pool,
     ledger: &str,
 ) -> Result<(), MigrateError> {
@@ -1082,7 +1205,7 @@ async fn create_ledger_locked(pool: &crate::sql::Pool, ledger: &str) -> Result<(
          name VARCHAR(255) PRIMARY KEY, \
          applied_at {timestamp_col})"
     );
-    crate::sql::raw_execute_pool(pool, &create_sql, ::std::vec::Vec::new()).await?;
+    crate::sql::raw_execute_pool(&create_sql, ::std::vec::Vec::new(), pool).await?;
     Ok(())
 }
 
@@ -1094,7 +1217,7 @@ pub(crate) async fn ledger_names(
     ledger: &str,
 ) -> Result<HashSet<String>, MigrateError> {
     create_ledger_locked(pool, ledger).await?;
-    applied_set_pool_with_ledger(pool, ledger).await
+    applied_set_with_ledger(pool, ledger).await
 }
 
 /// The statement that records a migration as applied — one column list
@@ -1114,15 +1237,15 @@ fn ledger_insert_sql(dialect: &dyn crate::sql::Dialect, ledger: &str) -> String 
 ///
 /// # Errors
 /// Returns [`MigrateError::Exec`] for any read failure (including a
-/// missing ledger table — call [`ensure_ledger_pool`] first).
-pub async fn applied_set_pool(pool: &crate::sql::Pool) -> Result<HashSet<String>, MigrateError> {
-    applied_set_pool_with_ledger(pool, LEDGER_TABLE).await
+/// missing ledger table — call [`ensure_ledger`] first).
+pub async fn applied_set(pool: &crate::sql::Pool) -> Result<HashSet<String>, MigrateError> {
+    applied_set_with_ledger(pool, LEDGER_TABLE).await
 }
 
 /// Read the applied-migration name set from a custom-named ledger
-/// table. Pairs with [`ensure_ledger_pool_with_ledger`] / the other
-/// `*_pool_with_ledger` entry points. Issue #146.
-pub async fn applied_set_pool_with_ledger(
+/// table. Pairs with [`ensure_ledger_with_ledger`] / the other
+/// `*_pool_with_ledger` entry points.
+pub async fn applied_set_with_ledger(
     pool: &crate::sql::Pool,
     ledger: &str,
 ) -> Result<HashSet<String>, MigrateError> {
@@ -1150,14 +1273,11 @@ pub async fn applied_set_pool_with_ledger(
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn migrate_pool(
-    pool: &crate::sql::Pool,
-    dir: &Path,
-) -> Result<Vec<Migration>, MigrateError> {
-    migrate_pool_with_ledger(pool, dir, LEDGER_TABLE).await
+pub async fn migrate(pool: &crate::sql::Pool, dir: &Path) -> Result<Vec<Migration>, MigrateError> {
+    migrate_with_ledger(pool, dir, LEDGER_TABLE).await
 }
 
-/// [`migrate_pool`], reporting each migration to `observer` as it starts
+/// [`migrate`], reporting each migration to `observer` as it starts
 /// and finishes.
 ///
 /// The observer sees the pending count up front, then a
@@ -1170,9 +1290,9 @@ pub async fn migrate_pool(
 /// block; see [the module docs](super::progress#observers-must-not-block).
 ///
 /// # Errors
-/// As [`migrate_pool`]. The observer never changes the outcome: a run
+/// As [`migrate`]. The observer never changes the outcome: a run
 /// with an observer applies exactly what the same run without one would.
-pub async fn migrate_pool_with_progress(
+pub async fn migrate_with_progress(
     pool: &crate::sql::Pool,
     dir: &Path,
     observer: &dyn MigrationObserver,
@@ -1188,13 +1308,13 @@ pub async fn migrate_pool_with_progress(
     .await
 }
 
-/// [`migrate_pool_with_ledger_fake_initial`] with progress reporting —
+/// [`migrate_with_ledger_fake_initial`] with progress reporting —
 /// the framework's own system-migration path, which is where
 /// [`Outcome::Faked`] actually shows up.
 ///
 /// # Errors
-/// As [`migrate_pool_with_ledger_fake_initial`].
-pub async fn migrate_pool_with_ledger_fake_initial_with_progress(
+/// As [`migrate_with_ledger_fake_initial`].
+pub async fn migrate_with_ledger_fake_initial_with_progress(
     pool: &crate::sql::Pool,
     dir: &Path,
     ledger: &str,
@@ -1205,15 +1325,15 @@ pub async fn migrate_pool_with_ledger_fake_initial_with_progress(
 }
 
 /// Apply every pending migration in `dir` against a custom-named
-/// ledger table. Sibling of [`migrate_pool`] with operator-supplied
-/// ledger name (issue #146). Use for multi-tenant / multi-app
+/// ledger table. Sibling of [`migrate`] with operator-supplied
+/// ledger name. Use for multi-tenant / multi-app
 /// deployments where two migration directories share a database and
 /// must not collide on the default `__rustango_migrations__`
 /// bookkeeping table.
 ///
 /// # Errors
-/// As [`migrate_pool`].
-pub async fn migrate_pool_with_ledger(
+/// As [`migrate`].
+pub async fn migrate_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     ledger: &str,
@@ -1221,7 +1341,7 @@ pub async fn migrate_pool_with_ledger(
     migrate_pool_with_ledger_opts(pool, dir, ledger, false, ChainOrigin::OnDisk, None).await
 }
 
-/// Like [`migrate_pool_with_ledger`], but with **guarded fake-initial**
+/// Like [`migrate_with_ledger`], but with **guarded fake-initial**
 /// reconciliation (#1167): before applying, any pending migration that
 /// is *purely* table-creation (`CreateTable` ops only) whose tables
 /// **all already exist** is recorded in the ledger *without running its
@@ -1234,7 +1354,7 @@ pub async fn migrate_pool_with_ledger(
 ///
 /// Scoped to the framework's own system-migration apply path (see
 /// [`crate::tenancy`] provisioning) — user migrations go through the
-/// plain [`migrate_pool_with_ledger`] and never auto-fake. The guard is
+/// plain [`migrate_with_ledger`] and never auto-fake. The guard is
 /// deliberately narrow: a migration with *any* non-`CreateTable`
 /// operation (a column add, a data backfill, a callback) is never
 /// faked, and a create-migration is faked only when **every** table it
@@ -1243,9 +1363,9 @@ pub async fn migrate_pool_with_ledger(
 /// over it).
 ///
 /// # Errors
-/// As [`migrate_pool_with_ledger`], plus a ledger-insert failure while
+/// As [`migrate_with_ledger`], plus a ledger-insert failure while
 /// recording a faked migration.
-pub async fn migrate_pool_with_ledger_fake_initial(
+pub async fn migrate_with_ledger_fake_initial(
     pool: &crate::sql::Pool,
     dir: &Path,
     ledger: &str,
@@ -1267,7 +1387,7 @@ pub(crate) enum ChainOrigin {
 /// under the system ledger.
 ///
 /// # Errors
-/// As [`migrate_pool_with_ledger_fake_initial`], plus catalog reads and
+/// As [`migrate_with_ledger_fake_initial`], plus catalog reads and
 /// what a [`ChainOrigin::Regenerated`] chain could not converge.
 pub(crate) async fn migrate_system_chain(
     _: LockHeld,
@@ -1281,7 +1401,7 @@ pub(crate) async fn migrate_system_chain(
     migrate_pool_body(pool, run_dir, SYSTEM_LEDGER_TABLE, true, origin, observer).await
 }
 
-/// [`migrate_pool_with_progress`] for a caller that holds the migrate lock.
+/// [`migrate_with_progress`] for a caller that holds the migrate lock.
 pub(crate) async fn migrate_pool_locked(
     _: LockHeld,
     pool: &crate::sql::Pool,
@@ -1340,7 +1460,7 @@ async fn apply_chain(
     origin: ChainOrigin,
     observer: Option<&dyn MigrationObserver>,
 ) -> Result<Vec<Migration>, MigrateError> {
-    let mut applied = applied_set_pool_with_ledger(pool, ledger).await?;
+    let mut applied = applied_set_with_ledger(pool, ledger).await?;
     if origin == ChainOrigin::Regenerated && !applied.is_empty() {
         // Match the live schema, not the names, then record the chain.
         let mut unfixed = Vec::new();
@@ -1369,6 +1489,7 @@ async fn apply_chain(
     emit(observer, || MigrationEvent::Planned { total });
 
     let mut newly = Vec::with_capacity(total);
+    let mut places = RunPlacement::default();
     for (i, mig) in pending.into_iter().enumerate() {
         let index = i + 1;
         emit(observer, || MigrationEvent::Started {
@@ -1382,8 +1503,17 @@ async fn apply_chain(
         // the observer before it propagates. `?` on its own would
         // leave a watcher looking at a migration stuck on "started"
         // forever, which is the state this exists to prevent.
-        let outcome =
-            reconcile_and_apply(pool, &all, &done, &mig, &applied, ledger, fake_initial).await;
+        let outcome = reconcile_and_apply(
+            pool,
+            &all,
+            &done,
+            &mig,
+            &applied,
+            ledger,
+            fake_initial,
+            &mut places,
+        )
+        .await;
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(e) => {
@@ -1416,6 +1546,7 @@ async fn apply_chain(
 /// Split out of the loop so the caller can time it and report a failure
 /// with the migration's name attached — the runner's `?` alone loses
 /// which file died.
+#[allow(clippy::too_many_arguments)]
 async fn reconcile_and_apply(
     pool: &crate::sql::Pool,
     all: &[Migration],
@@ -1424,8 +1555,13 @@ async fn reconcile_and_apply(
     applied: &HashSet<String>,
     ledger: &str,
     fake_initial: bool,
+    places: &mut RunPlacement,
 ) -> Result<Outcome, MigrateError> {
-    match reconcile(pool, mig, applied, fake_initial).await? {
+    Unfinished::refuse(pool, ledger, &mig.name).await?;
+    let before = snapshot_before(all, mig)?;
+    let placed = places.placed(pool, &[&before, &mig.snapshot]).await?;
+    let placed = placed.as_ref();
+    match reconcile(pool, mig, applied, fake_initial, placed).await? {
         ReconcileAction::Fake => {
             fake_apply_pool(pool, mig, ledger).await?;
             Ok(Outcome::Faked)
@@ -1445,16 +1581,39 @@ async fn reconcile_and_apply(
                 }
                 _ => (std::borrow::Cow::Borrowed(mig), Outcome::Ran),
             };
-            let before = snapshot_before(all, mig)?;
             apply_one_pool(
                 pool,
                 &on_live_branches(all, done, &effective),
                 &before,
                 ledger,
+                placed,
             )
             .await?;
             Ok(outcome)
         }
+    }
+}
+
+/// One run's [`Placement`], read on the first migration that places a table.
+#[derive(Default)]
+struct RunPlacement(Option<Placement>);
+
+impl RunPlacement {
+    /// `snaps`' placed tables for a run on `pool`; `None`, with no query,
+    /// when they place none.
+    async fn placed(
+        &mut self,
+        pool: &crate::sql::Pool,
+        snaps: &[&SchemaSnapshot],
+    ) -> Result<Option<Placed>, MigrateError> {
+        if !super::places::any_placed(snaps) {
+            return Ok(None);
+        }
+        let placement = match self.0.take() {
+            Some(p) => p,
+            None => Placement::for_run(pool).await?,
+        };
+        Placed::for_run(self.0.insert(placement), snaps, pool.dialect())
     }
 }
 
@@ -1566,6 +1725,7 @@ async fn reconcile(
     mig: &Migration,
     applied: &HashSet<String>,
     fake_initial: bool,
+    placed: Option<&Placed>,
 ) -> Result<ReconcileAction, MigrateError> {
     if !mig.replaces.is_empty() {
         let present = mig.replaces.iter().filter(|n| applied.contains(*n)).count();
@@ -1602,8 +1762,9 @@ async fn reconcile(
         if targets.is_empty() {
             return Ok(ReconcileAction::Run);
         }
-        let existing = count_existing_tables(pool, &targets).await?;
+        let existing = count_existing_tables(pool, &targets, placed).await?;
         if existing == targets.len() {
+            verify_tables(pool, mig, &targets, placed).await?;
             // Its changes to other tables: run them if none ran, fake if all did.
             let outside: Vec<&super::SchemaChange> = mig
                 .forward
@@ -1613,7 +1774,7 @@ async fn reconcile(
                     _ => None,
                 })
                 .collect();
-            let (present, absent) = applied_counts(pool, &outside).await?;
+            let (present, absent) = applied_counts(pool, &outside, placed).await?;
             if present > 0 && absent > 0 {
                 return Err(MigrateError::Validation(format!(
                     "cannot reconcile squash `{}`: its tables exist and {present} of its other \
@@ -1671,12 +1832,13 @@ async fn reconcile(
             let existing: Vec<String> = {
                 let mut present = Vec::new();
                 for t in &tables {
-                    if count_existing_tables(pool, std::slice::from_ref(t)).await? == 1 {
+                    if count_existing_tables(pool, std::slice::from_ref(t), placed).await? == 1 {
                         present.push(t.clone());
                     }
                 }
                 present
             };
+            verify_tables(pool, mig, &existing, placed).await?;
             if existing.len() == tables.len() {
                 tracing::warn!(
                     target: "rustango::migrate::runner", migration = %mig.name,
@@ -1708,8 +1870,8 @@ async fn reconcile(
         // has no `CREATE INDEX IF NOT EXISTS`, so skip it here instead. An
         // `ON DELETE` already in effect is skipped too: no DDL for a repair.
         let made = Made {
-            indexes: made_indexes(pool, mig).await?,
-            fk_actions: set_fk_actions(pool, mig).await?,
+            indexes: made_indexes(pool, mig, placed).await?,
+            fk_actions: set_fk_actions(pool, mig, placed).await?,
         };
         if !made.is_empty() {
             if made.without(mig).forward.is_empty() {
@@ -1719,6 +1881,67 @@ async fn reconcile(
         }
     }
     Ok(ReconcileAction::Run)
+}
+
+/// Refuse to record `mig` over its existing `tables` unless each column of
+/// its snapshot is there with the same type and nullability.
+async fn verify_tables(
+    pool: &crate::sql::Pool,
+    mig: &Migration,
+    tables: &[String],
+    placed: Option<&Placed>,
+) -> Result<(), MigrateError> {
+    use super::v2::norm::norm_type;
+    let kind = pool.dialect().kind();
+    let mut differences = Vec::new();
+    for t in tables {
+        // A junction table has no table snapshot: its columns are the FKs.
+        let Some(want) = mig.snapshot.table(t) else {
+            continue;
+        };
+        let at = super::v2::render::TableRef {
+            table: t.clone(),
+            schema: placed.and_then(|p| p.schema_of(t)).map(str::to_owned),
+        };
+        let live = super::v2::catalog::read_table(pool, at)
+            .await
+            .map_err(|e| MigrateError::Validation(format!("reading `{t}`: {}", e.0)))?;
+        let Some(live) = live else {
+            differences.push(format!("`{t}` is missing"));
+            continue;
+        };
+        for f in &want.fields {
+            let Some(got) = live.columns.iter().find(|c| c.name == f.column) else {
+                differences.push(format!("`{t}.{}` is missing", f.column));
+                continue;
+            };
+            let want_ty = super::diff::sql_type_with_dialect(f, pool.dialect());
+            let (want_ty, got_ty) = (norm_type(kind, &want_ty), norm_type(kind, &got.raw_type));
+            if want_ty != got_ty {
+                differences.push(format!(
+                    "`{t}.{}` is {got_ty}, the migration has {want_ty}",
+                    f.column
+                ));
+            }
+            let want_null = f.nullable && !f.primary_key;
+            if want_null != got.nullable {
+                let null = |n: bool| if n { "NULL" } else { "NOT NULL" };
+                differences.push(format!(
+                    "`{t}.{}` is {}, the migration has {}",
+                    f.column,
+                    null(got.nullable),
+                    null(want_null)
+                ));
+            }
+        }
+    }
+    if differences.is_empty() {
+        return Ok(());
+    }
+    Err(MigrateError::DefinitionMismatch {
+        migration: mig.name.clone(),
+        differences,
+    })
 }
 
 /// A copy of `mig` with every operation that targets an already-present
@@ -1753,37 +1976,45 @@ pub(crate) fn without_tables(mig: &Migration, existing: &[String]) -> Migration 
 async fn applied_counts(
     pool: &crate::sql::Pool,
     changes: &[&super::SchemaChange],
+    placed: Option<&Placed>,
 ) -> Result<(usize, usize), MigrateError> {
     use super::SchemaChange as SC;
-    let schema = super::ensure::creation_schema(pool)
+    let own = super::ensure::creation_schema(pool)
         .await?
         .unwrap_or_default();
+    // A placed table is read in its own schema (MySQL: database).
+    let schema = |t: &str| {
+        placed
+            .and_then(|p| p.schema_of(t))
+            .unwrap_or(&own)
+            .to_owned()
+    };
     let (mut present, mut absent) = (0, 0);
     for change in changes {
         let applied = match change {
             SC::CreateTable(t) | SC::CreateM2MTable { through: t, .. } => {
-                Some(try_table_exists_here(pool, t).await?)
+                Some(table_exists(pool, t, placed).await?)
             }
             SC::DropTable(t) | SC::DropM2MTable { through: t } => {
-                Some(!try_table_exists_here(pool, t).await?)
+                Some(!table_exists(pool, t, placed).await?)
             }
             SC::AddColumn { table, column } => Some(
-                super::ensure::live_columns(pool, table)
+                super::ensure::live_columns_in(pool, &schema(table), table)
                     .await?
                     .contains(column),
             ),
             SC::DropColumn { table, column } => Some(
-                !super::ensure::live_columns(pool, table)
+                !super::ensure::live_columns_in(pool, &schema(table), table)
                     .await?
                     .contains(column),
             ),
             SC::CreateIndex { name, table, .. } => Some(
-                !super::inspectdb::index_columns(pool, &schema, table, name)
+                !super::inspectdb::index_columns(pool, &schema(table), table, name)
                     .await?
                     .is_empty(),
             ),
             SC::DropIndex { name, table } => Some(
-                super::inspectdb::index_columns(pool, &schema, table, name)
+                super::inspectdb::index_columns(pool, &schema(table), table, name)
                     .await?
                     .is_empty(),
             ),
@@ -1883,7 +2114,7 @@ pub(crate) async fn applied_or_empty(
     ledger: &str,
 ) -> Result<HashSet<String>, MigrateError> {
     if try_table_exists_here(pool, ledger).await? {
-        applied_set_pool_with_ledger(pool, ledger).await
+        applied_set_with_ledger(pool, ledger).await
     } else {
         Ok(HashSet::new())
     }
@@ -1906,13 +2137,17 @@ pub(crate) async fn preview_pending(
 ) -> Result<Vec<MigrationPreview>, MigrateError> {
     let applied = applied_or_empty(pool, ledger).await?;
     let mut out = Vec::new();
+    let mut places = RunPlacement::default();
     for mig in pending_migrations(all, &applied) {
         if scope.is_some_and(|s| s != mig.scope) {
             continue;
         }
         let before = prev_snapshot(all, &mig, dir)?;
         let mig = without_tables(&mig, owned);
-        let effective = match reconcile(pool, &mig, &applied, fake_initial).await? {
+        // A preview for this database names its physical siblings.
+        let placed = places.placed(pool, &[&before, &mig.snapshot]).await?;
+        let effective = match reconcile(pool, &mig, &applied, fake_initial, placed.as_ref()).await?
+        {
             ReconcileAction::Fake => {
                 out.push(faked_preview(&mig, ledger, pool.dialect()));
                 continue;
@@ -1927,6 +2162,7 @@ pub(crate) async fn preview_pending(
             &before,
             pool.dialect(),
             ledger,
+            placed.as_ref(),
         )?);
     }
     Ok(out)
@@ -1997,6 +2233,7 @@ fn create_table_targets(mig: &Migration) -> Vec<String> {
 async fn made_indexes(
     pool: &crate::sql::Pool,
     mig: &Migration,
+    placed: Option<&Placed>,
 ) -> Result<Vec<String>, MigrateError> {
     use super::diff::SchemaChange as SC;
     let mut made = Vec::new();
@@ -2010,7 +2247,10 @@ async fn made_indexes(
                         .unwrap_or_default(),
                 );
             }
-            let s = schema.as_deref().unwrap_or_default();
+            let s = placed
+                .and_then(|p| p.schema_of(table))
+                .or(schema.as_deref())
+                .unwrap_or_default();
             if super::inspectdb::index_exists(pool, s, table, name).await? {
                 made.push(name.clone());
             }
@@ -2024,6 +2264,7 @@ async fn made_indexes(
 async fn set_fk_actions(
     pool: &crate::sql::Pool,
     mig: &Migration,
+    placed: Option<&Placed>,
 ) -> Result<Vec<(String, String)>, MigrateError> {
     use super::diff::SchemaChange as SC;
     let mut set = Vec::new();
@@ -2034,7 +2275,11 @@ async fn set_fk_actions(
         else {
             continue;
         };
-        let live = super::v2::catalog::read_table(pool, table)
+        let at = super::v2::render::TableRef {
+            table: table.clone(),
+            schema: placed.and_then(|p| p.schema_of(table)).map(str::to_owned),
+        };
+        let live = super::v2::catalog::read_table(pool, at)
             .await
             .map_err(|e| MigrateError::Validation(e.to_string()))?;
         let has = live.iter().flat_map(|t| &t.fks).any(|f| {
@@ -2168,19 +2413,33 @@ async fn warn_on_index_clash(pool: &crate::sql::Pool, mig: &Migration) -> Result
     Ok(())
 }
 
-/// How many of `tables` exist in the schema this connection writes to
-/// ([`try_table_exists_here`]); a failed probe is an error.
+/// How many of `tables` exist where this run puts them ([`table_exists`]);
+/// a failed probe is an error.
 async fn count_existing_tables(
     pool: &crate::sql::Pool,
     tables: &[String],
+    placed: Option<&Placed>,
 ) -> Result<usize, MigrateError> {
     let mut n = 0;
     for t in tables {
-        if try_table_exists_here(pool, t).await? {
+        if table_exists(pool, t, placed).await? {
             n += 1;
         }
     }
     Ok(n)
+}
+
+/// Whether `table` exists in its placed schema, else in the one this
+/// connection writes to.
+async fn table_exists(
+    pool: &crate::sql::Pool,
+    table: &str,
+    placed: Option<&Placed>,
+) -> Result<bool, sqlx::Error> {
+    match placed.and_then(|p| p.schema_of(table)) {
+        Some(schema) => try_table_exists_in(pool, schema, table).await,
+        None => try_table_exists_here(pool, table).await,
+    }
 }
 
 /// Does `table` exist **in the schema this connection writes to**?
@@ -2225,6 +2484,36 @@ pub(crate) async fn try_table_exists_here(
             .await?
                 > 0
         }
+    })
+}
+
+/// Whether `table` exists in the database (Postgres: schema) `schema`.
+#[cfg_attr(
+    not(any(feature = "mysql", feature = "postgres")),
+    allow(unused_variables, clippy::unused_async)
+)]
+pub(crate) async fn try_table_exists_in(
+    pool: &crate::sql::Pool,
+    schema: &str,
+    table: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(match pool {
+        #[cfg(feature = "postgres")]
+        crate::sql::Pool::Postgres(pg) => pg_table_exists(pg, Some(schema), table).await?,
+        #[cfg(feature = "mysql")]
+        crate::sql::Pool::Mysql(my) => {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM information_schema.tables \
+                 WHERE table_schema = ? AND table_name = ?",
+            )
+            .bind(schema)
+            .bind(table)
+            .fetch_one(my)
+            .await?
+                > 0
+        }
+        #[cfg(feature = "sqlite")]
+        crate::sql::Pool::Sqlite(_) => false,
     })
 }
 
@@ -2362,9 +2651,9 @@ async fn fake_apply_pool(
         fake_statements(dialect, ledger, &dialect.placeholder(1))
     };
     crate::sql::raw_execute_pool(
-        pool,
         &insert,
         vec![crate::core::SqlValue::String(mig.name.clone())],
+        pool,
     )
     .await
     .map_err(|e| {
@@ -2379,9 +2668,9 @@ async fn fake_apply_pool(
     }
     for replaced in &mig.replaces {
         crate::sql::raw_execute_pool(
-            pool,
             &delete,
             vec![crate::core::SqlValue::String(replaced.clone())],
+            pool,
         )
         .await
         .map_err(|e| {
@@ -2391,6 +2680,83 @@ async fn fake_apply_pool(
             ))
         })?;
     }
+    Ok(())
+}
+
+/// Which migration chain a `migrate --fake` records into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FakeScope {
+    /// The project's own migrations.
+    Project,
+    /// The framework's system chain (`system/migrations/`).
+    System,
+}
+
+impl FakeScope {
+    /// The `(directory, ledger)` this scope records into, from the
+    /// project's migrations dir.
+    pub(crate) fn resolve(self, dir: &Path) -> (std::path::PathBuf, &'static str) {
+        match self {
+            Self::Project => (dir.to_path_buf(), LEDGER_TABLE),
+            Self::System => (super::make::SystemChain::dir_for(dir), SYSTEM_LEDGER_TABLE),
+        }
+    }
+}
+
+/// `migrate --fake <name>…`: record each of `names`, a file in `dir`, as
+/// applied in `ledger` without running it, and clear its unfinished record.
+/// `label` names the database in the output.
+///
+/// # Errors
+/// A name not in `dir`, or a ledger write.
+pub(crate) async fn fake_cmd<W: std::io::Write>(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    ledger: &str,
+    names: &[String],
+    label: &str,
+    w: &mut W,
+) -> Result<(), MigrateError> {
+    file::v1_folder(dir)?;
+    let all = file::list_dir(dir)?;
+    let migs = names
+        .iter()
+        .map(|n| {
+            all.iter().find(|m| &m.name == n).ok_or_else(|| {
+                MigrateError::Validation(format!(
+                    "--fake: no migration named `{n}` in {} \
+                     (run `showmigrations` to list available names)",
+                    dir.display()
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let faked = with_migrate_lock_pool(pool, ledger, async {
+        let applied = applied_set_with_ledger(pool, ledger).await?;
+        let mut out = Vec::with_capacity(migs.len());
+        for mig in migs {
+            let new = !applied.contains(&mig.name);
+            if new {
+                fake_apply_pool(pool, mig, ledger).await?;
+            }
+            Unfinished::clear(pool, ledger, &mig.name).await?;
+            out.push((mig.name.as_str(), new));
+        }
+        Ok(out)
+    })
+    .await?;
+    for (name, new) in faked {
+        if new {
+            writeln!(w, "  + faked {name} (no SQL run; ledger row inserted)")?;
+        } else {
+            writeln!(w, "  · {name} already in ledger — left untouched")?;
+        }
+    }
+    writeln!(
+        w,
+        "{label}: {} fake row(s) processed. Run `migrate` to apply any actually-pending migrations.",
+        names.len()
+    )?;
     Ok(())
 }
 
@@ -2508,6 +2874,11 @@ pub async fn with_lock_timeout<F: std::future::Future>(
     LOCK_TIMEOUT.scope(timeout, fut).await
 }
 
+/// The [`with_lock_timeout`] this task runs under, if any.
+pub(crate) fn lock_timeout_in_scope() -> Option<std::time::Duration> {
+    LOCK_TIMEOUT.try_with(|d| *d).ok()
+}
+
 /// The database a MySQL lock is named for: the URL's, never the session's,
 /// so pools without one cannot all share a single lock.
 #[cfg(feature = "mysql")]
@@ -2564,36 +2935,89 @@ const LOCK_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 /// The refusal of a run whose lock went while it ran.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 fn lock_lost() -> MigrateError {
-    MigrateError::Validation(
-        "lock lost: the migrate lock's session ended mid-run, so another run may start; \
-         this run stopped"
+    MigrateError::LockLost(
+        "the migrate lock's session ended mid-run, so another run may start; this run stopped"
             .into(),
     )
 }
 
-/// `body`, stopped once `held` says `conn` no longer holds the lock.
+/// How long a lock check, the release or the close waits for its answer:
+/// a silent path (no reset) would otherwise hold the run for TCP's hours.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+const LOCK_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A run under a held lock: its result, and whether the lock's session
+/// still answered at the end (a silent one is dropped, not released).
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+struct HeldRun<R> {
+    result: Result<R, MigrateError>,
+    answers: bool,
+}
+
+/// `body`, stopped once `held` says `conn` no longer holds the lock, or
+/// gives no answer within `timeout`.
+///
+/// A check in flight when `body` ends runs to its reply: dropped mid-query,
+/// it left the session out of step and the release misread it as lost.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 async fn while_held<C, F, R>(
     conn: &mut C,
-    body: std::pin::Pin<Box<F>>,
+    mut body: std::pin::Pin<Box<F>>,
+    every: std::time::Duration,
+    timeout: std::time::Duration,
     held: impl for<'c> Fn(&'c mut C) -> TryLock<'c>,
-) -> Result<R, MigrateError>
+) -> HeldRun<R>
 where
     F: std::future::Future<Output = Result<R, MigrateError>>,
 {
-    let watch = async {
-        loop {
-            tokio::time::sleep(LOCK_CHECK_EVERY).await;
-            if !matches!(held(conn).await, Ok(true)) {
-                return;
+    loop {
+        tokio::select! {
+            biased;
+            r = &mut body => return HeldRun { result: r, answers: true },
+            () = tokio::time::sleep(every) => {}
+        }
+        let mut check = held(conn);
+        let deadline = tokio::time::Instant::now() + timeout;
+        let alive = tokio::select! {
+            biased;
+            r = &mut body => {
+                // The release after this confirms the lock.
+                let answers = tokio::time::timeout_at(deadline, check).await.is_ok();
+                return HeldRun { result: r, answers };
+            }
+            alive = tokio::time::timeout_at(deadline, &mut check) => alive,
+        };
+        match alive {
+            Ok(Ok(true)) => {}
+            Ok(_) => {
+                return HeldRun {
+                    result: Err(lock_lost()),
+                    answers: true,
+                }
+            }
+            Err(_) => {
+                return HeldRun {
+                    result: Err(lock_lost()),
+                    answers: false,
+                }
             }
         }
-    };
-    tokio::select! {
-        biased;
-        r = body => r,
-        () = watch => Err(lock_lost()),
     }
+}
+
+/// The release's answer, if the session still answers in time.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn bounded_release<T, E>(
+    answers: bool,
+    release: impl std::future::Future<Output = Result<T, E>>,
+) -> Option<T> {
+    if !answers {
+        return None;
+    }
+    tokio::time::timeout(LOCK_CHECK_TIMEOUT, release)
+        .await
+        .ok()?
+        .ok()
 }
 
 /// A run's result once its lock was released: a lock not held at the end
@@ -2631,35 +3055,49 @@ where
                 Some(key) => key,
                 None => pg_migrate_lock_key(pg).await?,
             };
-            let mut held =
-                LockSession::<sqlx::PgConnection>::wait(&opts, connect_timeout, |conn| {
-                    let sql = acquire.clone();
-                    Box::pin(async move {
-                        crate::sql::audited::query_scalar::<_, bool>(sql)
-                            .bind(key)
-                            .fetch_one(&mut *conn)
-                            .await
-                    })
-                })
-                .await?;
-            // Boxed, like `body`: these futures sit in every migrate's stack.
-            let result = Box::pin(while_held(held.conn(), body, |conn| {
+            let mut conn =
+                LockSession::<sqlx::PgConnection>::connect(&opts, connect_timeout).await?;
+            let pid = Box::pin(pg_lock_session(&mut conn, pg)).await?;
+            let mut held = LockSession::wait_on(conn, |conn| {
+                let sql = acquire.clone();
                 Box::pin(async move {
-                    sqlx::query_scalar::<_, bool>("SELECT TRUE")
+                    crate::sql::audited::query_scalar::<_, bool>(sql)
+                        .bind(key)
                         .fetch_one(&mut *conn)
                         .await
                 })
-            }))
+            })
+            .await?;
+            // A pooler the pid probe missed: the lock went to another backend.
+            let ours =
+                tokio::time::timeout(LOCK_CHECK_TIMEOUT, pg_lock_held(held.conn(), key, pid)).await;
+            if !matches!(ours, Ok(Ok(true))) {
+                let unlock = crate::sql::audited::query_scalar::<_, bool>(release.clone())
+                    .bind(key)
+                    .fetch_one(held.conn());
+                let _ = Box::pin(bounded_release(ours.is_ok(), unlock)).await;
+                held.close(ours.is_ok()).await;
+                return match ours {
+                    Ok(Err(e)) => Err(e.into()),
+                    _ => Err(MigrateError::TransactionPooler),
+                };
+            }
+            // Boxed, like `body`: these futures sit in every migrate's stack.
+            let run = Box::pin(while_held(
+                held.conn(),
+                body,
+                LOCK_CHECK_EVERY,
+                LOCK_CHECK_TIMEOUT,
+                |conn| pg_lock_held(conn, key, pid),
+            ))
             .await;
             // A failed release means the session, and so the lock, went mid-run.
-            let released = Box::pin(
-                crate::sql::audited::query_scalar::<_, bool>(release)
-                    .bind(key)
-                    .fetch_one(held.conn()),
-            )
-            .await;
-            held.close().await;
-            after_release(result, released.ok() == Some(true))
+            let unlock = crate::sql::audited::query_scalar::<_, bool>(release)
+                .bind(key)
+                .fetch_one(held.conn());
+            let released = Box::pin(bounded_release(run.answers, unlock)).await;
+            held.close(run.answers).await;
+            after_release(run.result, released == Some(true))
         }
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
@@ -2684,33 +3122,37 @@ where
                     })
                 })
                 .await?;
-            // A server `wait_timeout` would end the idle session and free the lock.
-            Box::pin(sqlx::query("SET SESSION wait_timeout = 31536000").execute(held.conn()))
+            // The 2 s check keeps the session busy; a silent client's ends in a minute.
+            Box::pin(sqlx::query(crate::sql::mysql::LOCK_SESSION_IDLE_SQL).execute(held.conn()))
                 .await?;
             let check = crate::sql::mysql::session_lock_held_sql();
             // Boxed, like `body`: these futures sit in every migrate's stack.
-            let result = Box::pin(while_held(held.conn(), body, |conn| {
-                let (sql, database) = (check.clone(), database.clone());
-                Box::pin(async move {
-                    let held: Option<i64> = crate::sql::audited::query_scalar(sql)
-                        .bind(name)
-                        .bind(database)
-                        .fetch_one(&mut *conn)
-                        .await?;
-                    Ok(held == Some(1))
-                })
-            }))
+            let run = Box::pin(while_held(
+                held.conn(),
+                body,
+                LOCK_CHECK_EVERY,
+                LOCK_CHECK_TIMEOUT,
+                |conn| {
+                    let (sql, database) = (check.clone(), database.clone());
+                    Box::pin(async move {
+                        let held: Option<i64> = crate::sql::audited::query_scalar(sql)
+                            .bind(name)
+                            .bind(database)
+                            .fetch_one(&mut *conn)
+                            .await?;
+                        Ok(held == Some(1))
+                    })
+                },
+            ))
             .await;
             // 1: released; 0 or NULL: another session had it, or nobody.
-            let released: Result<Option<i64>, _> = Box::pin(
-                crate::sql::audited::query_scalar(release)
-                    .bind(name)
-                    .bind(&database)
-                    .fetch_one(held.conn()),
-            )
-            .await;
-            held.close().await;
-            after_release(result, matches!(released, Ok(Some(1))))
+            let unlock = crate::sql::audited::query_scalar::<_, Option<i64>>(release)
+                .bind(name)
+                .bind(&database)
+                .fetch_one(held.conn());
+            let released = Box::pin(bounded_release(run.answers, unlock)).await;
+            held.close(run.answers).await;
+            after_release(run.result, released == Some(Some(1)))
         }
         #[cfg(feature = "sqlite")]
         crate::sql::Pool::Sqlite(sq) => {
@@ -2792,7 +3234,7 @@ impl SqliteLockGuard {
         let _ = crate::sql::audited::query(release.to_owned())
             .execute(held.conn())
             .await;
-        held.close().await;
+        held.close(true).await;
     }
 }
 
@@ -2921,6 +3363,7 @@ impl<C: sqlx::Connection> LockSession<C> {
     /// Poll `try_lock` until it takes the lock. A waiting run holds no pool
     /// connection, so the holder's body can borrow one.
     /// The connect gives up after the pool's own acquire timeout.
+    #[cfg_attr(not(any(feature = "mysql", feature = "sqlite")), allow(dead_code))]
     async fn wait<F>(
         opts: &C::Options,
         connect_timeout: std::time::Duration,
@@ -2929,16 +3372,31 @@ impl<C: sqlx::Connection> LockSession<C> {
     where
         F: for<'c> Fn(&'c mut C) -> TryLock<'c>,
     {
+        Self::wait_on(Self::connect(opts, connect_timeout).await?, try_lock).await
+    }
+
+    /// A connection of the lock's own, outside the pool.
+    async fn connect(
+        opts: &C::Options,
+        connect_timeout: std::time::Duration,
+    ) -> Result<C, MigrateError> {
         use sqlx::ConnectOptions as _;
+        Ok(tokio::time::timeout(connect_timeout, opts.connect())
+            .await
+            .map_err(|_| sqlx::Error::PoolTimedOut)??)
+    }
+
+    /// [`Self::wait`] on a connection already open.
+    async fn wait_on<F>(mut conn: C, try_lock: F) -> Result<Self, MigrateError>
+    where
+        F: for<'c> Fn(&'c mut C) -> TryLock<'c>,
+    {
         use std::hash::{BuildHasher as _, Hasher as _};
         use std::time::{Duration, Instant};
-        let limit = LOCK_TIMEOUT.try_with(|d| *d).ok();
+        let limit = lock_timeout_in_scope();
         let start = Instant::now();
         let mut pause = Duration::from_millis(10);
         let mut logged = false;
-        let mut conn = tokio::time::timeout(connect_timeout, opts.connect())
-            .await
-            .map_err(|_| sqlx::Error::PoolTimedOut)??;
         loop {
             if try_lock(&mut conn).await? {
                 return Ok(Self(conn));
@@ -2963,13 +3421,54 @@ impl<C: sqlx::Connection> LockSession<C> {
         &mut self.0
     }
 
-    async fn close(self) {
-        let _ = self.0.close().await;
+    /// Close it, bounded; a session that went silent is only dropped.
+    async fn close(self, answers: bool) {
+        if answers {
+            let _ = tokio::time::timeout(LOCK_CLOSE_TIMEOUT, self.0.close()).await;
+        }
     }
 }
 
+/// The lock as the server sees it: backend `pid`, this session's, holds `key`.
+#[cfg(feature = "postgres")]
+fn pg_lock_held(conn: &mut sqlx::PgConnection, key: i64, pid: i32) -> TryLock<'_> {
+    Box::pin(async move {
+        crate::sql::audited::query_scalar::<_, bool>(crate::sql::postgres::session_lock_held_sql())
+            .bind(key)
+            .bind(pid)
+            .fetch_one(&mut *conn)
+            .await
+    })
+}
+
+/// How long closing a lock's session may take: past it, it is dropped.
+const LOCK_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The lock session's backend pid, refused behind a transaction-mode pooler
+/// (PgBouncer): a pool connection asked while this one is idle gets the same
+/// backend there, never on a direct one. Then the server's TCP keepalive,
+/// so a client gone silent frees the lock in about a minute.
+#[cfg(feature = "postgres")]
+async fn pg_lock_session(
+    conn: &mut sqlx::PgConnection,
+    pool: &sqlx::PgPool,
+) -> Result<i32, MigrateError> {
+    const PID: &str = "SELECT pg_backend_pid()";
+    let pid: i32 = sqlx::query_scalar(PID).fetch_one(&mut *conn).await?;
+    // The run's own pool: no connection beyond those the run opens anyway.
+    let theirs: i32 = sqlx::query_scalar(PID).fetch_one(pool).await?;
+    if theirs == pid {
+        return Err(MigrateError::TransactionPooler);
+    }
+    // Best effort: a server without TCP keepalive support keeps its default.
+    let _ = sqlx::raw_sql(crate::sql::postgres::SESSION_KEEPALIVE_SQL)
+        .execute(&mut *conn)
+        .await;
+    Ok(pid)
+}
+
 /// One schema op rendered for the runner.
-struct Step {
+struct Step<'a> {
     batch: super::diff::RenderedBatch,
     /// SQLite's retry for an AddColumn on a table with rows (#2017).
     retry: Option<super::ensure::FilledTableRetry>,
@@ -2991,9 +3490,10 @@ struct Step {
     index_fks: Option<Box<IndexFks>>,
     /// The column whose FK the step adds back before the migration ends.
     readded_now: Option<(String, String)>,
-    /// The schema its catalog lookups and drops are in (PG), not `search_path`'s pick.
+    /// Where its catalog lookups and drops name a table: the run's schema
+    /// (PG), not `search_path`'s pick, and the migration's placed tables.
     #[cfg_attr(not(any(feature = "mysql", feature = "postgres")), allow(dead_code))]
-    schema: Option<String>,
+    at: At<'a>,
 }
 
 /// The FKs a MySQL index drop must take off first, found in the catalog:
@@ -3114,7 +3614,7 @@ impl IndexFks {
         at_op: Option<usize>,
         after: &SchemaSnapshot,
         dialect: &dyn crate::sql::Dialect,
-        schema: Option<&str>,
+        within: At<'_>,
     ) -> Result<Self, MigrateError> {
         let (earlier, later) = at_op.map_or((&[][..], &[][..]), |i| (&ops[..i], &ops[i + 1..]));
         // Only a later DropTable means the table goes; any other failure to
@@ -3126,14 +3626,14 @@ impl IndexFks {
                 .map_err(MigrateError::Validation)?;
             let at = at.table(table);
             let mut columns = at
-                .map(|t| super::diff::column_fks(t, dialect, schema))
+                .map(|t| super::diff::column_fks(t, dialect, within))
                 .transpose()
                 .map_err(MigrateError::Validation)?;
             if let Some(cs) = &mut columns {
                 cs.retain(|(c, fk)| fk.is_none() || !fk_deferred_earlier(table, c, earlier));
             }
             let composites = at.map(|t| {
-                super::diff::composite_fks(t, dialect, schema)
+                super::diff::composite_fks(t, dialect, within)
                     .into_iter()
                     .map(|(cf, sql)| (cf.name.clone(), cf.from.clone(), sql))
                     .collect()
@@ -3155,6 +3655,7 @@ impl IndexFks {
         &self,
         live: &[(String, Vec<String>)],
         dialect: &dyn crate::sql::Dialect,
+        at: At<'_>,
     ) -> (Vec<String>, Vec<String>) {
         let (mut drops, mut readds) = (Vec::new(), Vec::new());
         for (name, columns) in live {
@@ -3173,9 +3674,7 @@ impl IndexFks {
                     }
                 }
             };
-            drops.extend(
-                dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&self.table), name),
-            );
+            drops.extend(dialect.drop_foreign_key_sql(at.table(&self.table), name));
             readds.extend(readd);
         }
         (drops, readds)
@@ -3200,6 +3699,7 @@ impl IndexFks {
         column: &str,
         names: &[String],
         dialect: &dyn crate::sql::Dialect,
+        at: At<'_>,
     ) -> (Vec<String>, Option<String>) {
         let fate = self.fate(column);
         if matches!(fate, FkFate::Keep) {
@@ -3207,9 +3707,7 @@ impl IndexFks {
         }
         let drops = names
             .iter()
-            .filter_map(|n| {
-                dialect.drop_foreign_key_sql(crate::sql::TableTarget::bare(&self.table), n)
-            })
+            .filter_map(|n| dialect.drop_foreign_key_sql(at.table(&self.table), n))
             .collect();
         match fate {
             FkFate::Readd(sql) => (drops, Some(sql.to_owned())),
@@ -3440,15 +3938,15 @@ impl CompositeFkRef {
 
 /// Render `change`, one of `ops`, which together move the schema from
 /// `before` to `after`.
-fn render_step(
+fn render_step<'a>(
     change: &super::SchemaChange,
     ops: &[Operation],
     before: &SchemaSnapshot,
     after: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    within: At<'a>,
     empty: &EmptyTables,
-) -> Result<Step, MigrateError> {
+) -> Result<Step<'a>, MigrateError> {
     use super::SchemaChange as SC;
     // The ops after `change`, which is borrowed from `ops`.
     let at_op = ops
@@ -3516,7 +4014,7 @@ fn render_step(
             changes,
             end_snap.unwrap_or(snap),
             dialect,
-            schema,
+            within,
             empty.holds(change),
             run,
         )
@@ -3565,7 +4063,7 @@ fn render_step(
         }
         _ if dialect.alters_by_rebuild() => rebuilt,
         // A retype renders, and moves its FKs, by the names at this op.
-        SC::AlterColumnType { table, .. } if dialect.moved_foreign_keys_sql().is_some() => {
+        SC::AlterColumnType { table, .. } if dialect.moved_foreign_keys_sql(&[]).is_some() => {
             Some(table.as_str())
         }
         _ => modified.filter(|_| dialect.modifies_whole_column()),
@@ -3594,7 +4092,7 @@ fn render_step(
     // with the names at the end, once the column's last rename ran. Its other FKs move
     // with it, as the catalog has them.
     let renamed_fk = match renamed_fk_column(change, later, after, dialect) {
-        Some((end, column)) => super::diff::column_fk_sql(after, &end, &column, dialect, schema)
+        Some((end, column)) => super::diff::column_fk_sql(after, &end, &column, dialect, within)
             .map_err(MigrateError::Validation)?,
         None => None,
     };
@@ -3633,7 +4131,7 @@ fn render_step(
         }),
         SC::AlterColumnType { table, column, .. }
         | SC::AlterColumnMaxLength { table, column, .. } => singles
-            .filter(|_| dialect.moved_foreign_keys_sql().is_some())
+            .filter(|_| dialect.moved_foreign_keys_sql(&[]).is_some())
             .zip(at_op)
             .map(|(singles, at)| {
                 Box::new(MoveFks::new(
@@ -3653,7 +4151,7 @@ fn render_step(
     let index_fks = match change {
         SC::DropIndex { name, table } if dialect.sole_leading_column_sql().is_some() => {
             Some(Box::new(IndexFks::at(
-                table, name, ops, at_op, after, dialect, schema,
+                table, name, ops, at_op, after, dialect, within,
             )?))
         }
         _ => None,
@@ -3662,7 +4160,7 @@ fn render_step(
     if let Some(at) = at_op.filter(|_| dialect.check_blocks_column_rename()) {
         let hoisted = hoisted_check_drops(ops);
         if hoisted.iter().any(|(_, drop)| *drop == at) {
-            batch = super::diff::render_changes_split_in_schema(&[], snap, dialect, schema)
+            batch = super::diff::render_changes_split_in_schema(&[], snap, dialect, within)
                 .map_err(MigrateError::Validation)?;
         }
         if let SC::RenameColumn { table, .. } = change {
@@ -3680,7 +4178,7 @@ fn render_step(
                 })
                 .collect();
             let mut first =
-                super::diff::render_changes_split_in_schema(&drops, snap, dialect, schema)
+                super::diff::render_changes_split_in_schema(&drops, snap, dialect, within)
                     .map_err(MigrateError::Validation)?;
             first.immediate.append(&mut batch.immediate);
             batch.immediate = first.immediate;
@@ -3690,7 +4188,7 @@ fn render_step(
         let hoisted = hoisted_composite_drops(ops);
         // Its drop runs at the index drop instead.
         if hoisted.iter().any(|(_, drop)| *drop == at) {
-            batch = super::diff::render_changes_split_in_schema(&[], snap, dialect, schema)
+            batch = super::diff::render_changes_split_in_schema(&[], snap, dialect, within)
                 .map_err(MigrateError::Validation)?;
             drop_composite_fks.clear();
         }
@@ -3725,20 +4223,20 @@ fn render_step(
         .map(|(t, c)| (t.to_owned(), c.to_owned()));
     let mut end_fks = Vec::new();
     if let Some((table, column)) = at_end {
-        let own = super::diff::column_fk_sql(snap, table, column, dialect, schema)
+        let own = super::diff::column_fk_sql(snap, table, column, dialect, within)
             .map_err(MigrateError::Validation)?;
         batch.deferred_fks.retain(|sql| Some(sql) != own.as_ref());
         let end = super::rebuild::name_at_end(table, later);
         let end_column = super::rebuild::columns_at_end(table, &[column.to_owned()], later);
         end_fks.extend(
-            super::diff::column_fk_sql(after, &end, &end_column[0], dialect, schema)
+            super::diff::column_fk_sql(after, &end, &end_column[0], dialect, within)
                 .map_err(MigrateError::Validation)?,
         );
     }
     // The column's last rename adds it back at the end, under the end names;
     // a re-add here could precede a later retype of its key (MySQL error 3780).
     if let Some((table, column)) = readds_fk(change, dialect).filter(|_| column_renamed) {
-        let own = super::diff::column_fk_sql(snap, table, column, dialect, schema)
+        let own = super::diff::column_fk_sql(snap, table, column, dialect, within)
             .map_err(MigrateError::Validation)?;
         batch.deferred_fks.retain(|sql| Some(sql) != own.as_ref());
     }
@@ -3747,14 +4245,14 @@ fn render_step(
         .filter(|_| !renamed && !matches!(change, SC::AlterFkOnDelete { .. }))
         .filter(|(table, column)| fk_readded_later(table, column, later, dialect));
     if let Some((table, column)) = readded_by_later {
-        let own = super::diff::column_fk_sql(snap, table, column, dialect, schema)
+        let own = super::diff::column_fk_sql(snap, table, column, dialect, within)
             .map_err(MigrateError::Validation)?;
         batch.deferred_fks.retain(|sql| Some(sql) != own.as_ref());
     }
     // The step's catalog replay brings its own FK back, not the snapshot.
     if let Some(mv) = &move_fks {
         for s in std::iter::once(snap).chain(end_snap) {
-            let own = super::diff::column_fk_sql(s, &mv.table, &mv.column, dialect, schema)
+            let own = super::diff::column_fk_sql(s, &mv.table, &mv.column, dialect, within)
                 .map_err(MigrateError::Validation)?;
             batch.deferred_fks.retain(|sql| Some(sql) != own.as_ref());
         }
@@ -3802,7 +4300,7 @@ fn render_step(
         drop_composite_fks,
         index_fks,
         readded_now,
-        schema: schema.map(str::to_owned),
+        at: within,
     })
 }
 
@@ -3812,8 +4310,14 @@ fn render_step(
 struct EmptyTables(Vec<String>);
 
 impl EmptyTables {
-    /// Probe `pool` for the tables of `ops`, which move the schema to `after`.
-    async fn probe(pool: &crate::sql::Pool, ops: &[Operation], after: &SchemaSnapshot) -> Self {
+    /// Probe `pool` for the tables of `ops`, which move the schema to `after`;
+    /// a placed table where `at` puts it.
+    async fn probe(
+        pool: &crate::sql::Pool,
+        ops: &[Operation],
+        after: &SchemaSnapshot,
+        at: At<'_>,
+    ) -> Self {
         use super::SchemaChange as SC;
         let mut out: Vec<String> = Vec::new();
         for (i, op) in ops.iter().enumerate() {
@@ -3836,7 +4340,7 @@ impl EmptyTables {
                 continue;
             }
             // A failed probe counts as rows, so the render refuses as before.
-            if super::ensure::has_no_values(pool, table, None)
+            if super::ensure::has_no_values(pool, at.placed_only().table(table), None)
                 .await
                 .unwrap_or(false)
             {
@@ -3853,29 +4357,29 @@ impl EmptyTables {
 
 /// The steps of `ops`' schema ops, rendered before any runs: a refusal after
 /// MySQL or a non-atomic run committed the first ones left them applied.
-struct Rendered(std::vec::IntoIter<Step>);
+struct Rendered<'a>(std::vec::IntoIter<Step<'a>>);
 
-impl Rendered {
+impl<'a> Rendered<'a> {
     /// The next schema op's step.
-    fn next_step(&mut self) -> Step {
+    fn next_step(&mut self) -> Step<'a> {
         self.0.next().expect("one step per schema op")
     }
 }
 
-fn render_steps(
+fn render_steps<'a>(
     ops: &[Operation],
     before: &SchemaSnapshot,
     after: &SchemaSnapshot,
     dialect: &dyn crate::sql::Dialect,
-    schema: Option<&str>,
+    at: At<'a>,
     empty: &EmptyTables,
-) -> Result<Rendered, MigrateError> {
-    let steps: Result<Vec<Step>, MigrateError> = ops
+) -> Result<Rendered<'a>, MigrateError> {
+    let steps: Result<Vec<Step<'a>>, MigrateError> = ops
         .iter()
         .filter_map(|op| match op {
-            Operation::Schema(change) => Some(render_step(
-                change, ops, before, after, dialect, schema, empty,
-            )),
+            Operation::Schema(change) => {
+                Some(render_step(change, ops, before, after, dialect, at, empty))
+            }
             _ => None,
         })
         .collect();
@@ -4129,12 +4633,23 @@ impl MoveFks {
         &self,
         rows: Vec<LiveFkRow>,
         dialect: &dyn crate::sql::Dialect,
-        schema: Option<&str>,
+        within: At<'_>,
     ) -> (Vec<String>, Vec<String>) {
         use crate::sql::TableTarget;
         let (mut drops, mut readds) = (Vec::new(), Vec::new());
         let mut back = self.back.clone();
-        for fk in LiveFk::from_rows(rows) {
+        for mut fk in LiveFk::from_rows(rows) {
+            // A table the run places in a sibling is the run's own: it takes
+            // the migration's renames and drops, and `target` qualifies it.
+            let placed = |nsp: &mut Option<String>, table: &str| {
+                if nsp.is_some()
+                    && nsp.as_deref() == within.placed().and_then(|p| p.schema_of(table))
+                {
+                    *nsp = None;
+                }
+            };
+            placed(&mut fk.schema, &fk.table);
+            placed(&mut fk.to_schema, &fk.to);
             let single = fk.columns.len() == 1;
             let own = single
                 && fk.schema.is_none()
@@ -4146,11 +4661,11 @@ impl MoveFks {
             }
             let at = |nsp: &Option<String>, table: &str| match nsp {
                 Some(nsp) => TableTarget::in_schema(Some(nsp), table).quoted(dialect),
-                None => super::diff::target(schema, table).quoted(dialect),
+                None => within.table(table).quoted(dialect),
             };
             let drop_target = match &fk.schema {
                 Some(nsp) => TableTarget::in_schema(Some(nsp), &fk.table),
-                None => super::diff::target(schema, &fk.table),
+                None => within.table(&fk.table),
             };
             drops.extend(dialect.drop_foreign_key_sql(drop_target, &fk.name));
             // Only the migrating schema's tables take its renames and drops.
@@ -4204,7 +4719,10 @@ impl MoveFks {
                 at(&fk.schema, &table),
                 dialect.quote_ident(&fk.name),
                 cols(&columns),
-                at(&fk.to_schema, &to),
+                match &fk.to_schema {
+                    Some(_) => at(&fk.to_schema, &to),
+                    None => within.fk(dialect, &to),
+                },
                 cols(&to_columns),
                 fk.matching,
                 on_delete,
@@ -4491,7 +5009,7 @@ fn rename_moves_fks(
     let Operation::Schema(change) = &ops[at] else {
         return false;
     };
-    dialect.moved_foreign_keys_sql().is_some()
+    dialect.moved_foreign_keys_sql(&[]).is_some()
         && renamed_fk_column(change, &ops[at + 1..], after, dialect).is_some()
 }
 
@@ -4593,7 +5111,7 @@ fn rebuilds(
             &SchemaSnapshot::default(),
             after,
             &crate::sql::Sqlite,
-            None,
+            At::default(),
             empty,
         )?
         .batch
@@ -4607,7 +5125,7 @@ fn rebuilds(
 #[cfg(feature = "sqlite")]
 async fn run_step_sqlite(
     tx: &mut super::rebuild::RebuildTx<'_>,
-    step: Step,
+    step: Step<'_>,
 ) -> Result<Vec<String>, MigrateError> {
     let Step { batch, retry, .. } = step;
     for (i, stmt) in batch.immediate.iter().enumerate() {
@@ -4643,36 +5161,39 @@ async fn run_step_sqlite(
 macro_rules! step_statements {
     ($conn:expr, $step:expr, $dialect:expr, $moved:expr) => {{
         use crate::sql::Dialect as _;
-        let (step, dialect): (&Step, _) = ($step, $dialect);
-        // Looked up and dropped in the step's schema, not whatever `search_path` finds.
-        let schema = step.schema.as_deref();
+        let (step, dialect): (&Step<'_>, _) = ($step, $dialect);
+        // Looked up and dropped where the step's table is, not where `search_path` finds one.
+        let at = step.at;
+        let schema = at.schema();
         let mut out = Vec::new();
-        if let (Some(mv), Some(sql)) = (&step.move_fks, dialect.moved_foreign_keys_sql()) {
-            let rows: Vec<LiveFkRow> = sqlx::query_as(sql)
-                .bind(dialect.catalog_table(super::diff::target(schema, &mv.table)))
+        // The migration's sibling databases only: the whole server's catalog is slow.
+        let siblings = at.placed().map(super::places::Placed::siblings).unwrap_or_default();
+        if let (Some(mv), Some(sql)) = (&step.move_fks, dialect.moved_foreign_keys_sql(&siblings)) {
+            let rows: Vec<LiveFkRow> = crate::sql::audited::query_as(sql)
+                .bind(dialect.catalog_table(at.table(&mv.table)))
                 .bind(&mv.column)
                 .bind(schema)
                 .fetch_all(&mut *$conn)
                 .await?;
-            let (drops, readds) = mv.plan(rows, &dialect, schema);
+            let (drops, readds) = mv.plan(rows, &dialect, at);
             out.extend(drops);
             readds.into_iter().for_each(|sql| $moved.push(sql));
         }
         if let (Some(fk), Some(sql)) = (&step.drop_fks, dialect.foreign_key_names_sql()) {
             let names: Vec<String> = sqlx::query_scalar(sql)
-                .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
+                .bind(dialect.catalog_table(at.table(&fk.table)))
                 .bind(&fk.column)
                 .fetch_all(&mut *$conn)
                 .await?;
             out.extend(
                 names
                     .iter()
-                    .filter_map(|n| dialect.drop_foreign_key_sql(super::diff::target(schema, &fk.table), n)),
+                    .filter_map(|n| dialect.drop_foreign_key_sql(at.table(&fk.table), n)),
             );
         }
         if let (Some(u), Some(sql)) = (&step.drop_unique, dialect.unique_index_names_sql()) {
             let names: Vec<String> = sqlx::query_scalar(sql)
-                .bind(dialect.catalog_table(super::diff::target(schema, &u.table)))
+                .bind(dialect.catalog_table(at.table(&u.table)))
                 .bind(&u.column)
                 .fetch_all(&mut *$conn)
                 .await?;
@@ -4680,13 +5201,13 @@ macro_rules! step_statements {
                 names
                     .iter()
                     .filter(|n| !u.keep.contains(n))
-                    .filter_map(|n| dialect.drop_unique_index_sql(super::diff::target(schema, &u.table), n)),
+                    .filter_map(|n| dialect.drop_unique_index_sql(at.table(&u.table), n)),
             );
         }
         if let Some(sql) = dialect.foreign_key_columns_sql() {
             for fk in &step.drop_composite_fks {
                 let rows: Vec<(String, String, String)> = sqlx::query_as(sql)
-                    .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
+                    .bind(dialect.catalog_table(at.table(&fk.table)))
                     .fetch_all(&mut *$conn)
                     .await?;
                 let live = CatalogFk::from_rows(rows);
@@ -4705,13 +5226,13 @@ macro_rules! step_statements {
                 out.extend(
                     names
                         .iter()
-                        .filter_map(|n| dialect.drop_foreign_key_sql(super::diff::target(schema, &fk.table), n)),
+                        .filter_map(|n| dialect.drop_foreign_key_sql(at.table(&fk.table), n)),
                 );
                 // The index MySQL made for the FK outlives it; no snapshot has it.
                 if let Some(ix_sql) = dialect.foreign_key_index_sql() {
                     for n in &names {
                         let cols: Vec<String> = sqlx::query_scalar(ix_sql)
-                            .bind(dialect.catalog_table(super::diff::target(schema, &fk.table)))
+                            .bind(dialect.catalog_table(at.table(&fk.table)))
                             .bind(n)
                             .fetch_all(&mut *$conn)
                             .await?;
@@ -4719,7 +5240,7 @@ macro_rules! step_statements {
                         let own = live.iter().any(|f| f.name == *n && f.fk.columns == cols)
                             && !fk.declared_indexes.contains(n);
                         if own {
-                            out.extend(dialect.drop_unique_index_sql(super::diff::target(schema, &fk.table), n));
+                            out.extend(dialect.drop_unique_index_sql(at.table(&fk.table), n));
                         }
                     }
                 }
@@ -4735,11 +5256,11 @@ macro_rules! step_statements {
 #[cfg(feature = "mysql")]
 async fn mysql_statements(
     conn: &mut sqlx::MySqlConnection,
-    step: &Step,
+    step: &Step<'_>,
     dropped: &mut DroppedFks,
 ) -> Result<Vec<String>, MigrateError> {
     let (mut out, readd) = match &step.index_fks {
-        Some(ix) => Box::pin(mysql_index_fks(conn, ix)).await?,
+        Some(ix) => Box::pin(mysql_index_fks(conn, ix, step.at)).await?,
         None => (Vec::new(), Vec::new()),
     };
     let rest: Result<Vec<String>, MigrateError> =
@@ -4757,6 +5278,7 @@ async fn mysql_statements(
 async fn mysql_index_fks(
     conn: &mut sqlx::MySqlConnection,
     ix: &IndexFks,
+    at: At<'_>,
 ) -> Result<(Vec<String>, Vec<String>), sqlx::Error> {
     use crate::sql::Dialect as _;
     let dialect = crate::sql::MySql;
@@ -4768,24 +5290,26 @@ async fn mysql_index_fks(
     ) else {
         return Ok((Vec::new(), Vec::new()));
     };
+    // `db.table` for a table in a sibling database.
+    let table = dialect.catalog_table(at.table(&ix.table));
     let lead: Option<String> = sqlx::query_scalar(lead_sql)
-        .bind(&ix.table)
+        .bind(&table)
         .bind(&ix.index)
         .fetch_optional(&mut *conn)
         .await?;
     let (mut drops, mut readds) = (Vec::new(), Vec::new());
     if let Some(column) = lead {
         let names: Vec<String> = sqlx::query_scalar(names_sql)
-            .bind(&ix.table)
+            .bind(&table)
             .bind(&column)
             .fetch_all(&mut *conn)
             .await?;
-        let (d, r) = ix.plan(&column, &names, &dialect);
+        let (d, r) = ix.plan(&column, &names, &dialect, at);
         drops.extend(d);
         readds.extend(r);
     }
     let names: Vec<String> = sqlx::query_scalar(composite_sql)
-        .bind(&ix.table)
+        .bind(&table)
         .bind(&ix.index)
         .bind(&ix.index)
         .fetch_all(&mut *conn)
@@ -4794,7 +5318,7 @@ async fn mysql_index_fks(
         Vec::new()
     } else {
         let rows = sqlx::query_as(columns_sql)
-            .bind(&ix.table)
+            .bind(&table)
             .fetch_all(&mut *conn)
             .await?;
         CatalogFk::from_rows(rows)
@@ -4803,7 +5327,7 @@ async fn mysql_index_fks(
             .map(|f| (f.name, f.fk.columns))
             .collect()
     };
-    let (d, r) = ix.plan_composites(&live, &dialect);
+    let (d, r) = ix.plan_composites(&live, &dialect, at);
     drops.extend(d);
     readds.extend(r);
     Ok((drops, readds))
@@ -4812,7 +5336,7 @@ async fn mysql_index_fks(
 #[cfg(feature = "postgres")]
 async fn pg_statements(
     conn: &mut sqlx::PgConnection,
-    step: &Step,
+    step: &Step<'_>,
     readds: &mut Vec<String>,
 ) -> Result<Vec<String>, MigrateError> {
     step_statements!(conn, step, crate::sql::Postgres, readds)
@@ -4835,7 +5359,7 @@ async fn atomic_mysql(
     ops: &[Operation],
     before: &SchemaSnapshot,
     after: &SchemaSnapshot,
-    schema: Option<&str>,
+    at: At<'_>,
     ledger: LedgerWrite<'_>,
 ) -> Result<(), MigrateError> {
     // Refused before any DDL commits.
@@ -4843,9 +5367,18 @@ async fn atomic_mysql(
     {
         return Err(callback_in_atomic(name, c));
     }
-    let empty = EmptyTables::probe(&my.clone().into(), ops, after).await;
-    let mut steps = render_steps(ops, before, after, &crate::sql::MySql, schema, &empty)?;
-    let mut tx = my.begin().await?;
+    let empty = EmptyTables::probe(&my.clone().into(), ops, after, at).await;
+    let mut steps = render_steps(ops, before, after, &crate::sql::MySql, at, &empty)?;
+    // Every statement waits at most this long for a lock; the session's
+    // setting ends with this connection.
+    let lock_wait = super::TableLockTimeout::current();
+    let mut conn = my.acquire().await?;
+    lock_wait
+        .on_driver(crate::sql::DialectKind::Mysql, &mut conn)
+        .await?;
+    // The table of the op in flight, for a lock timeout's error.
+    let mut table: Option<&str>;
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut dropped = DroppedFks::default();
     // What has already committed when something fails.
@@ -4862,7 +5395,7 @@ async fn atomic_mysql(
         ($e:expr) => {{
             let e: sqlx::Error = $e;
             if !ddl_sent || (applied == 0 && ddl_applied == 0) {
-                MigrateError::Driver(e)
+                lock_wait.name(MigrateError::Driver(e), name, table)
             } else {
                 MigrateError::PartiallyApplied {
                     migration: name.to_owned(),
@@ -4877,6 +5410,7 @@ async fn atomic_mysql(
     for op in ops {
         match op {
             Operation::Schema(change) => {
+                table = Some(change.table());
                 let step = steps.next_step();
                 // A refusal after DDL committed still says what survived it.
                 let stmts = mysql_statements(&mut tx, &step, &mut dropped)
@@ -4889,12 +5423,14 @@ async fn atomic_mysql(
                         },
                     })?;
                 // An FK whose action changes over a live one: swapped under a lock.
-                let lock = replaced_fk_lock(change, &stmts, after, schema);
+                let lock = replaced_fk_lock(change, &stmts, after, at);
                 if let Some(lock) = lock {
                     if !ddl_sent {
                         tx.commit().await?;
                         ddl_sent = true;
-                        tx = my.begin().await.map_err(|e| stuck!(e))?;
+                        tx = sqlx::Connection::begin(&mut *conn)
+                            .await
+                            .map_err(|e| stuck!(e))?;
                     }
                     let adds = &step.batch.deferred_fks;
                     replace_fk_locked(&mut tx, &lock, &stmts, adds, std::future::ready(()))
@@ -4916,7 +5452,9 @@ async fn atomic_mysql(
                         tx.commit().await?;
                         // Committed now: a failed `begin` must say so.
                         ddl_sent = true;
-                        tx = my.begin().await.map_err(|e| stuck!(e))?;
+                        tx = sqlx::Connection::begin(&mut *conn)
+                            .await
+                            .map_err(|e| stuck!(e))?;
                     }
                     crate::sql::audited::query(stmt)
                         .execute(&mut *tx)
@@ -4927,6 +5465,7 @@ async fn atomic_mysql(
                 deferred_fks.extend(step.batch.deferred_fks);
             }
             Operation::Data(d) => {
+                table = None;
                 sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(d.sql.clone()))
                     .await
                     .map_err(|e| stuck!(e))?;
@@ -4935,6 +5474,8 @@ async fn atomic_mysql(
         }
         applied += 1;
     }
+    // Deferred FKs and restores name no one table.
+    table = None;
     for stmt in deferred_fks {
         crate::sql::audited::query(stmt)
             .execute(&mut *tx)
@@ -4976,7 +5517,7 @@ fn replaced_fk_lock(
     change: &super::diff::SchemaChange,
     drops: &[String],
     after: &SchemaSnapshot,
-    schema: Option<&str>,
+    at: At<'_>,
 ) -> Option<String> {
     let super::diff::SchemaChange::AlterFkOnDelete { table, column, .. } = change else {
         return None;
@@ -4985,7 +5526,7 @@ fn replaced_fk_lock(
     if drops.is_empty() {
         return None;
     }
-    let q = |t: &str| super::diff::target(schema, t).quoted(&crate::sql::MySql);
+    let q = |t: &str| at.table(t).quoted(&crate::sql::MySql);
     Some(if to == table {
         format!("LOCK TABLES {} WRITE", q(table))
     } else {
@@ -5051,7 +5592,7 @@ async fn atomic_sqlite(
     {
         return Err(callback_in_atomic(name, c));
     }
-    let empty = EmptyTables::probe(&sq.clone().into(), ops, after).await;
+    let empty = EmptyTables::probe(&sq.clone().into(), ops, after, At::default()).await;
     let segments = sqlite_segments(ops, after, &empty)?;
     let total = ops.len();
     let mut deferred_fks: Vec<String> = Vec::new();
@@ -5118,20 +5659,32 @@ impl SegmentFailed {
             );
             return Ok(());
         }
-        if applied == 0 {
-            return Err(error);
-        }
-        let source = match error {
-            MigrateError::Driver(d) => d,
-            other => sqlx::Error::Protocol(other.to_string()),
-        };
-        Err(MigrateError::PartiallyApplied {
-            migration: name.to_owned(),
-            applied,
-            total,
-            ddl_applied,
-            source: Box::new(source),
-        })
+        Err(partially_applied(name, applied, total, ddl_applied, error))
+    }
+}
+
+/// `error` as [`MigrateError::PartiallyApplied`] once `applied` operations
+/// committed; unchanged before that.
+fn partially_applied(
+    name: &str,
+    applied: usize,
+    total: usize,
+    ddl_applied: usize,
+    error: MigrateError,
+) -> MigrateError {
+    if applied == 0 {
+        return error;
+    }
+    let source = match error {
+        MigrateError::Driver(d) => d,
+        other => sqlx::Error::Protocol(other.to_string()),
+    };
+    MigrateError::PartiallyApplied {
+        migration: name.to_owned(),
+        applied,
+        total,
+        ddl_applied,
+        source: Box::new(source),
     }
 }
 
@@ -5192,7 +5745,7 @@ async fn atomic_sqlite_segment(
                         &before,
                         after,
                         &crate::sql::Sqlite,
-                        None,
+                        At::default(),
                         empty,
                     )?;
                     deferred_fks.extend(run_step_sqlite(&mut tx, step).await?);
@@ -5237,10 +5790,44 @@ async fn atomic_sqlite_segment(
     finished.map_err(|e| fail(true, e.into()))
 }
 
+/// A PG migration transaction whose lock waits end at `lock`.
+#[cfg(feature = "postgres")]
+async fn pg_lock_bounded_tx(
+    pg: &sqlx::PgPool,
+    lock: super::TableLockTimeout,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pg.begin().await?;
+    let sql = lock.pg(super::LockWaitScope::Tx);
+    sqlx::Executor::execute(&mut *tx, crate::sql::audited::raw_sql(sql)).await?;
+    Ok(tx)
+}
+
+/// One bind-free statement of a non-atomic migration, its lock wait bounded.
+async fn execute_bounded(pool: &crate::sql::Pool, sql: &str) -> Result<(), MigrateError> {
+    let mut conn = pool.acquire().await?;
+    super::TableLockTimeout::current()
+        .on_conn(&mut conn)
+        .await?;
+    conn.execute_unprepared(sql).await?;
+    Ok(())
+}
+
+/// A data op of a non-atomic migration. PG runs it with no lock timeout:
+/// such a file is for `CREATE INDEX CONCURRENTLY`, which a timeout leaves
+/// INVALID (an `IF NOT EXISTS` rerun keeps it); its wait blocks no writer.
+async fn execute_nonatomic_data(pool: &crate::sql::Pool, sql: &str) -> Result<(), MigrateError> {
+    if pool.dialect().kind() != crate::sql::DialectKind::Postgres {
+        return execute_bounded(pool, sql).await;
+    }
+    let mut conn = pool.acquire().await?;
+    conn.execute_unprepared(sql).await?;
+    Ok(())
+}
+
 /// Run `step` for the non-atomic runners, on any backend.
 async fn run_step_pool(
     pool: &crate::sql::Pool,
-    step: Step,
+    step: Step<'_>,
     dropped: &mut DroppedFks,
 ) -> Result<Vec<String>, MigrateError> {
     let _ = &dropped;
@@ -5265,6 +5852,9 @@ async fn run_step_pool(
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
             let mut conn = my.acquire().await?;
+            super::TableLockTimeout::current()
+                .on_driver(crate::sql::DialectKind::Mysql, &mut conn)
+                .await?;
             for stmt in mysql_statements(&mut conn, &step, dropped).await? {
                 crate::sql::audited::query(stmt).execute(&mut *conn).await?;
             }
@@ -5273,6 +5863,9 @@ async fn run_step_pool(
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => {
             let mut conn = pg.acquire().await?;
+            super::TableLockTimeout::current()
+                .on_driver(crate::sql::DialectKind::Postgres, &mut conn)
+                .await?;
             let mut readds = Vec::new();
             let stmts = pg_statements(&mut conn, &step, &mut readds).await?;
             readds.into_iter().for_each(|sql| dropped.push(sql));
@@ -5300,6 +5893,11 @@ async fn apply_atomic_pool(
     )]
     before: &SchemaSnapshot,
     ledger: &str,
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "mysql")),
+        allow(unused_variables)
+    )]
+    placed: Option<&Placed>,
 ) -> Result<(), MigrateError> {
     tracing::info!(target: "rustango::migrate::runner", migration = %mig.name, "applying (atomic)");
     #[cfg_attr(
@@ -5307,52 +5905,67 @@ async fn apply_atomic_pool(
         allow(unused_variables)
     )]
     let schema = super::ensure::creation_schema(pool).await?;
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "mysql")),
+        allow(unused_variables)
+    )]
+    let at = At::new(schema.as_deref(), placed);
     #[cfg_attr(not(feature = "postgres"), allow(unused_variables))]
     let dialect = pool.dialect();
     match pool {
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => {
-            let empty = EmptyTables::probe(pool, &mig.forward, &mig.snapshot).await;
-            let mut tx = pg.begin().await?;
-            let mut deferred_fks: Vec<String> = Vec::new();
-            // A rollback undoes the drops too, so these need no restore log.
-            let mut moved: Vec<String> = Vec::new();
-            for op in &mig.forward {
-                match op {
-                    Operation::Schema(change) => {
-                        let step = render_step(
-                            change,
-                            &mig.forward,
-                            before,
-                            &mig.snapshot,
-                            dialect,
-                            schema.as_deref(),
-                            &empty,
-                        )?;
-                        for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
-                            crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+            let empty = EmptyTables::probe(pool, &mig.forward, &mig.snapshot, at).await;
+            let lock = super::TableLockTimeout::current();
+            let mut table: Option<&str> = None;
+            let ran: Result<(), MigrateError> = async {
+                let mut tx = pg_lock_bounded_tx(pg, lock).await?;
+                let mut deferred_fks: Vec<String> = Vec::new();
+                // A rollback undoes the drops too, so these need no restore log.
+                let mut moved: Vec<String> = Vec::new();
+                for op in &mig.forward {
+                    match op {
+                        Operation::Schema(change) => {
+                            table = Some(change.table());
+                            let step = render_step(
+                                change,
+                                &mig.forward,
+                                before,
+                                &mig.snapshot,
+                                dialect,
+                                at,
+                                &empty,
+                            )?;
+                            for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
+                                crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                            }
+                            deferred_fks.extend(step.batch.deferred_fks);
                         }
-                        deferred_fks.extend(step.batch.deferred_fks);
+                        Operation::Data(d) => {
+                            table = None;
+                            sqlx::Executor::execute(
+                                &mut *tx,
+                                crate::sql::audited::raw_sql(d.sql.clone()),
+                            )
+                            .await?;
+                        }
+                        Operation::Callback(c) => return Err(callback_in_atomic(&mig.name, c)),
                     }
-                    Operation::Data(d) => {
-                        sqlx::Executor::execute(
-                            &mut *tx,
-                            crate::sql::audited::raw_sql(d.sql.clone()),
-                        )
-                        .await?;
-                    }
-                    Operation::Callback(c) => return Err(callback_in_atomic(&mig.name, c)),
                 }
+                table = None;
+                for stmt in deferred_fks.into_iter().chain(moved) {
+                    crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                }
+                crate::sql::audited::query(ledger_insert_sql(&crate::sql::Postgres, ledger))
+                    .bind(&mig.name)
+                    .bind(chrono::Utc::now())
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(())
             }
-            for stmt in deferred_fks.into_iter().chain(moved) {
-                crate::sql::audited::query(stmt).execute(&mut *tx).await?;
-            }
-            crate::sql::audited::query(ledger_insert_sql(&crate::sql::Postgres, ledger))
-                .bind(&mig.name)
-                .bind(chrono::Utc::now())
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
+            .await;
+            ran.map_err(|e| lock.name(e, &mig.name, table))?;
         }
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
@@ -5371,7 +5984,7 @@ async fn apply_atomic_pool(
                 &mig.forward,
                 before,
                 &mig.snapshot,
-                schema.as_deref(),
+                at,
                 LedgerWrite::Insert(ledger),
             )
             .await?;
@@ -5399,65 +6012,86 @@ async fn apply_nonatomic_pool(
     mig: &Migration,
     before: &SchemaSnapshot,
     ledger: &str,
+    placed: Option<&Placed>,
 ) -> Result<(), MigrateError> {
     crate::sql::refuse_ddl_in_block(pool, crate::sql::Ddl::NonTransactional)?;
     let callbacks = Callbacks::resolve(&mig.forward)?;
     tracing::info!(target: "rustango::migrate::runner", migration = %mig.name, "applying (non-atomic)");
     let schema = super::ensure::creation_schema(pool).await?;
-    let empty = EmptyTables::probe(pool, &mig.forward, &mig.snapshot).await;
+    let at = At::new(schema.as_deref(), placed);
+    let empty = EmptyTables::probe(pool, &mig.forward, &mig.snapshot, at).await;
     let mut steps = render_steps(
         &mig.forward,
         before,
         &mig.snapshot,
         pool.dialect(),
-        schema.as_deref(),
+        at,
         &empty,
     )?;
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut dropped = DroppedFks::default();
-    for op in &mig.forward {
-        match op {
-            Operation::Schema(_) => {
-                deferred_fks.extend(run_step_pool(pool, steps.next_step(), &mut dropped).await?);
+    let lock = super::TableLockTimeout::current();
+    // Each operation commits on its own: a failure after one is partial.
+    let (mut applied, mut ddl_applied) = (0usize, 0usize);
+    let ran: Result<(), MigrateError> = async {
+        for op in &mig.forward {
+            match op {
+                Operation::Schema(change) => {
+                    let step = run_step_pool(pool, steps.next_step(), &mut dropped)
+                        .await
+                        .map_err(|e| lock.name(e, &mig.name, Some(change.table())))?;
+                    deferred_fks.extend(step);
+                    ddl_applied += 1;
+                }
+                Operation::Data(d) => {
+                    execute_nonatomic_data(pool, &d.sql)
+                        .await
+                        .map_err(|e| lock.name(e, &mig.name, None))?;
+                }
+                Operation::Callback(c) => {
+                    callbacks.run(c, pool.clone()).await?;
+                }
             }
-            Operation::Data(d) => {
-                crate::sql::execute_unprepared_pool(pool, &d.sql).await?;
-            }
-            Operation::Callback(c) => {
-                callbacks.run(c, pool.clone()).await?;
-            }
+            applied += 1;
         }
+        for stmt in std::mem::take(&mut deferred_fks) {
+            execute_bounded(pool, &stmt)
+                .await
+                .map_err(|e| lock.name(e, &mig.name, None))?;
+        }
+        while let Some(stmt) = dropped.next() {
+            execute_bounded(pool, &stmt)
+                .await
+                .map_err(|e| lock.name(e, &mig.name, None))?;
+            dropped.restored();
+        }
+        let insert_sql = ledger_insert_sql(pool.dialect(), ledger);
+        crate::sql::raw_execute_pool(
+            &insert_sql,
+            ::std::vec![
+                crate::core::SqlValue::String(mig.name.clone()),
+                crate::core::SqlValue::DateTime(chrono::Utc::now()),
+            ],
+            pool,
+        )
+        .await?;
+        Ok(())
     }
-    for stmt in deferred_fks {
-        crate::sql::raw_execute_pool(pool, &stmt, ::std::vec::Vec::new()).await?;
-    }
-    while let Some(stmt) = dropped.next() {
-        crate::sql::raw_execute_pool(pool, &stmt, ::std::vec::Vec::new()).await?;
-        dropped.restored();
-    }
-    let insert_sql = ledger_insert_sql(pool.dialect(), ledger);
-    crate::sql::raw_execute_pool(
-        pool,
-        &insert_sql,
-        ::std::vec![
-            crate::core::SqlValue::String(mig.name.clone()),
-            crate::core::SqlValue::DateTime(chrono::Utc::now()),
-        ],
-    )
-    .await?;
-    Ok(())
+    .await;
+    let total = mig.forward.len();
+    ran.map_err(|e| partially_applied(&mig.name, applied, total, ddl_applied, e))
 }
 
 // ====================================================================
 // Direction-aware `_pool` runners — v0.23.0-batch14
 // ====================================================================
 //
-// `migrate_to_pool` / `unapply_pool` / `unapply_force_pool` /
-// `downgrade_pool` / `migrate_dry_run_pool` — bi-dialect counterparts
+// `migrate_to` / `unapply` / `unapply_force` /
+// `downgrade` / `migrate_dry_run` — bi-dialect counterparts
 // to the existing PgPool functions. Same semantics, advisory-locked
 // via `with_migrate_lock_pool` (batch 13).
 //
-// `migrate_embedded_pool` follows the same pattern but isn't yet
+// `migrate_embedded` follows the same pattern but isn't yet
 // emitted — the embed_migrations! macro and its callers are
 // PgPool-bound and migrating them is a separate concern.
 
@@ -5466,29 +6100,39 @@ async fn apply_nonatomic_pool(
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error. A target an
 /// applied squash replaces is refused.
-pub async fn migrate_to_pool(
+pub async fn migrate_to(
     pool: &crate::sql::Pool,
     dir: &Path,
     target: &str,
 ) -> Result<Vec<Migration>, MigrateError> {
-    migrate_to_pool_with_ledger(pool, dir, target, LEDGER_TABLE).await
+    migrate_to_with_ledger(pool, dir, target, LEDGER_TABLE).await
 }
 
 /// Migrate to a specific target against a custom-named ledger.
-/// Sibling of [`migrate_to_pool`] (issue #146).
+/// Sibling of [`migrate_to`] with a custom ledger.
 ///
 /// # Errors
-/// As [`migrate_to_pool`].
-pub async fn migrate_to_pool_with_ledger(
+/// As [`migrate_to`].
+pub async fn migrate_to_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     target: &str,
     ledger: &str,
 ) -> Result<Vec<Migration>, MigrateError> {
+    migrate_to_opts(pool, dir, target, ledger, Allow::default()).await
+}
+
+async fn migrate_to_opts(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    target: &str,
+    ledger: &str,
+    allow: Allow,
+) -> Result<Vec<Migration>, MigrateError> {
     // Before the lock: a refused folder must leave no ledger behind.
     file::v1_folder(dir)?;
     let moved = with_migrate_lock_held(pool, |held| {
-        migrate_to_locked(held, pool, dir, target, ledger)
+        migrate_to_locked(held, pool, dir, target, ledger, allow)
     })
     .await?;
     Ok(moved.unapplied.into_iter().chain(moved.applied).collect())
@@ -5515,19 +6159,20 @@ pub(crate) fn target_on_disk(
     )))
 }
 
-/// [`migrate_to_pool_with_ledger`] for a caller already holding the lock.
+/// [`migrate_to_with_ledger`] for a caller already holding the lock.
 pub(crate) async fn migrate_to_locked(
     held: LockHeld,
     pool: &crate::sql::Pool,
     dir: &Path,
     target: &str,
     ledger: &str,
+    allow: Allow,
 ) -> Result<Moved, MigrateError> {
     let all = file::list_dir(dir)?;
     let applied = ledger_names(held, pool, ledger).await?;
 
     if target == "zero" {
-        let unapplied = unapply_all_in_order_pool(pool, dir, &all, &applied, ledger).await?;
+        let unapplied = unapply_all_in_order_pool(pool, dir, &all, &applied, ledger, allow).await?;
         return Ok(Moved {
             unapplied,
             applied: Vec::new(),
@@ -5544,14 +6189,25 @@ pub(crate) async fn migrate_to_locked(
         unapplied: Vec::new(),
         applied: Vec::new(),
     };
+    let mut places = RunPlacement::default();
     for mig in backward_from(&all, &applied, target) {
-        unapply_locked_pool(pool, dir, &mig.name, ledger).await?;
+        unapply_locked_pool(pool, dir, &mig.name, ledger, allow, &mut places).await?;
         applied.remove(&mig.name);
         moved.unapplied.push(mig);
     }
     let mut done = applied.clone();
     for mig in forward_to(&all, &applied, target) {
-        reconcile_and_apply(pool, &all, &done, &mig, &applied, ledger, false).await?;
+        reconcile_and_apply(
+            pool,
+            &all,
+            &done,
+            &mig,
+            &applied,
+            ledger,
+            false,
+            &mut places,
+        )
+        .await?;
         done.insert(mig.name.clone());
         moved.applied.push(mig);
     }
@@ -5562,32 +6218,118 @@ pub(crate) async fn migrate_to_locked(
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn downgrade_pool(
+pub async fn downgrade(
     pool: &crate::sql::Pool,
     dir: &Path,
     steps: usize,
 ) -> Result<Vec<Migration>, MigrateError> {
-    downgrade_pool_with_ledger(pool, dir, steps, LEDGER_TABLE).await
+    downgrade_with_ledger(pool, dir, steps, LEDGER_TABLE).await
 }
 
 /// Roll back `steps` migrations against a custom-named ledger.
-/// Sibling of [`downgrade_pool`] (issue #146).
+/// Sibling of [`downgrade`] with a custom ledger.
 ///
 /// # Errors
-/// As [`downgrade_pool`].
-pub async fn downgrade_pool_with_ledger(
+/// As [`downgrade`].
+pub async fn downgrade_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     steps: usize,
     ledger: &str,
+) -> Result<Vec<Migration>, MigrateError> {
+    downgrade_opts(pool, dir, steps, ledger, Allow::default()).await
+}
+
+async fn downgrade_opts(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    steps: usize,
+    ledger: &str,
+    allow: Allow,
 ) -> Result<Vec<Migration>, MigrateError> {
     // Before the lock: a refused folder must leave no ledger behind.
     file::v1_folder(dir)?;
     if steps == 0 {
         return Ok(Vec::new());
     }
-    let plan = rollback_pool(pool, &[dir.to_path_buf()], Rollback::Steps(steps), ledger).await?;
+    let dirs = [dir.to_path_buf()];
+    let plan = rollback_pool(pool, &dirs, Rollback::Steps(steps), ledger, allow).await?;
     Ok(plan.unapply.into_iter().map(|(_, m)| m).collect())
+}
+
+/// The SQL [`downgrade`] would run, head first, without running it.
+/// Aliased tables show the physical names this database resolves; a
+/// rollback drops tables, never a sibling database.
+///
+/// # Errors
+/// As [`downgrade`], before anything is written.
+pub async fn downgrade_plan(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    steps: usize,
+) -> Result<Vec<MigrationPreview>, MigrateError> {
+    downgrade_plan_opts(pool, dir, steps, LEDGER_TABLE, Allow::default()).await
+}
+
+async fn downgrade_plan_opts(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    steps: usize,
+    ledger: &str,
+    allow: Allow,
+) -> Result<Vec<MigrationPreview>, MigrateError> {
+    file::v1_folder(dir)?;
+    if steps == 0 {
+        return Ok(Vec::new());
+    }
+    let dirs = [dir.to_path_buf()];
+    rollback_previews(pool, &dirs, Rollback::Steps(steps), ledger, allow).await
+}
+
+/// The SQL of `rollback` over `dirs` on `pool`, head first, unrun.
+pub(crate) async fn rollback_previews(
+    pool: &crate::sql::Pool,
+    dirs: &[std::path::PathBuf],
+    rollback: Rollback<'_>,
+    ledger: &str,
+    allow: Allow,
+) -> Result<Vec<MigrationPreview>, MigrateError> {
+    let order = ApplyOrder::read(pool, ledger).await?;
+    let plan = rollback.plan(dirs, &order)?;
+    let mut applied = applied_set_with_ledger(pool, ledger).await?;
+    let mut out = Vec::new();
+    let mut places = RunPlacement::default();
+    for (d, target) in &plan.unapply {
+        let all = file::list_dir(d)?;
+        let prev = prev_snapshot(&all, target, d)?;
+        let inverted = invert_migration(target, &prev, allow)?;
+        let placed = places.placed(pool, &[&prev, &target.snapshot]).await?;
+        let after = super::make::rollback_snapshot(&all, &applied, target, prev);
+        let down = Migration {
+            forward: inverted,
+            snapshot: after,
+            ..target.clone()
+        };
+        let mut p = preview_migration(
+            &down,
+            &target.snapshot,
+            pool.dialect(),
+            ledger,
+            placed.as_ref(),
+        )?;
+        let insert = format!("INSERT INTO {ledger} ");
+        for s in &mut p.statements {
+            if s.starts_with(&insert) {
+                *s = format!(
+                    "DELETE FROM {ledger} WHERE name = '{}'",
+                    target.name.replace('\'', "''")
+                );
+            }
+        }
+        applied.remove(&target.name);
+        out.push(p);
+    }
+    Ok(out)
 }
 
 /// What a rollback unapplies from a ledger.
@@ -5715,11 +6457,13 @@ pub(crate) async fn rollback_pool(
     dirs: &[std::path::PathBuf],
     rollback: Rollback<'_>,
     ledger: &str,
+    allow: Allow,
 ) -> Result<RollbackPlan, MigrateError> {
     with_migrate_lock_pool(pool, ledger, async {
         let plan = rollback.plan(dirs, &ApplyOrder::read(pool, ledger).await?)?;
+        let mut places = RunPlacement::default();
         for (dir, mig) in &plan.unapply {
-            unapply_locked_pool(pool, dir, &mig.name, ledger).await?;
+            unapply_locked_pool(pool, dir, &mig.name, ledger, allow, &mut places).await?;
         }
         Ok(plan)
     })
@@ -5727,37 +6471,48 @@ pub(crate) async fn rollback_pool(
 }
 
 /// Roll back a single applied migration against either backend.
-/// Refuses non-head targets (use [`downgrade_pool`] /
-/// [`migrate_to_pool`] for ordered rollback, or
-/// [`unapply_force_pool`] to bypass).
+/// Refuses non-head targets (use [`downgrade`] /
+/// [`migrate_to`] for ordered rollback, or
+/// [`unapply_force`] to bypass).
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error. A target that is
 /// not the head, or not applied, is refused.
-pub async fn unapply_pool(
+pub async fn unapply(
     pool: &crate::sql::Pool,
     dir: &Path,
     name: &str,
 ) -> Result<Migration, MigrateError> {
-    unapply_pool_with_ledger(pool, dir, name, LEDGER_TABLE).await
+    unapply_with_ledger(pool, dir, name, LEDGER_TABLE).await
 }
 
 /// Unapply a single named migration against a custom-named ledger.
-/// Sibling of [`unapply_pool`] (issue #146).
+/// Sibling of [`unapply`] with a custom ledger.
 ///
 /// # Errors
-/// As [`unapply_pool`].
-pub async fn unapply_pool_with_ledger(
+/// As [`unapply`].
+pub async fn unapply_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     name: &str,
     ledger: &str,
 ) -> Result<Migration, MigrateError> {
+    unapply_opts(pool, dir, name, ledger, Allow::default()).await
+}
+
+async fn unapply_opts(
+    pool: &crate::sql::Pool,
+    dir: &Path,
+    name: &str,
+    ledger: &str,
+    allow: Allow,
+) -> Result<Migration, MigrateError> {
     // Before the lock: a refused folder must leave no ledger behind.
     file::v1_folder(dir)?;
     with_migrate_lock_pool(pool, ledger, async {
         check_is_head_pool(pool, dir, name, ledger).await?;
-        unapply_locked_pool(pool, dir, name, ledger).await
+        let mut places = RunPlacement::default();
+        unapply_locked_pool(pool, dir, name, ledger, allow, &mut places).await
     })
     .await
 }
@@ -5768,43 +6523,46 @@ pub async fn unapply_pool_with_ledger(
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error. A target that
 /// is not applied is refused.
-pub async fn unapply_force_pool(
+pub async fn unapply_force(
     pool: &crate::sql::Pool,
     dir: &Path,
     name: &str,
 ) -> Result<Migration, MigrateError> {
-    unapply_force_pool_with_ledger(pool, dir, name, LEDGER_TABLE).await
+    unapply_force_with_ledger(pool, dir, name, LEDGER_TABLE, Allow::default()).await
 }
 
-async fn unapply_force_pool_with_ledger(
+async fn unapply_force_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     name: &str,
     ledger: &str,
+    allow: Allow,
 ) -> Result<Migration, MigrateError> {
     // Before the lock: a refused folder must leave no ledger behind.
     file::v1_folder(dir)?;
-    with_migrate_lock_pool(pool, ledger, unapply_locked_pool(pool, dir, name, ledger)).await
+    let mut places = RunPlacement::default();
+    let unapply = unapply_locked_pool(pool, dir, name, ledger, allow, &mut places);
+    with_migrate_lock_pool(pool, ledger, unapply).await
 }
 
-/// Compute the SQL `migrate_pool(pool, dir)` would execute, without
+/// Compute the SQL `migrate(pool, dir)` would execute, without
 /// running any of it.
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error.
-pub async fn migrate_dry_run_pool(
+pub async fn migrate_dry_run(
     pool: &crate::sql::Pool,
     dir: &Path,
 ) -> Result<Vec<MigrationPreview>, MigrateError> {
-    migrate_dry_run_pool_with_ledger(pool, dir, LEDGER_TABLE).await
+    migrate_dry_run_with_ledger(pool, dir, LEDGER_TABLE).await
 }
 
 /// Dry-run pending migrations against a custom-named ledger.
-/// Sibling of [`migrate_dry_run_pool`] (issue #146).
+/// Sibling of [`migrate_dry_run`] with a custom ledger.
 ///
 /// # Errors
-/// As [`migrate_dry_run_pool`].
-pub async fn migrate_dry_run_pool_with_ledger(
+/// As [`migrate_dry_run`].
+pub async fn migrate_dry_run_with_ledger(
     pool: &crate::sql::Pool,
     dir: &Path,
     ledger: &str,
@@ -5820,12 +6578,118 @@ async fn apply_one_pool(
     mig: &Migration,
     before: &SchemaSnapshot,
     ledger: &str,
+    placed: Option<&Placed>,
 ) -> Result<(), MigrateError> {
-    refuse_duplicate_keys(pool, mig).await?;
-    if mig.atomic {
-        apply_atomic_pool(pool, mig, before, ledger).await
+    refuse_duplicate_keys(pool, mig, At::new(None, placed)).await?;
+    let ran = if mig.atomic {
+        apply_atomic_pool(pool, mig, before, ledger, placed).await
     } else {
-        apply_nonatomic_pool(pool, mig, before, ledger).await
+        apply_nonatomic_pool(pool, mig, before, ledger, placed).await
+    };
+    if let Err(MigrateError::PartiallyApplied {
+        migration,
+        applied,
+        total,
+        ..
+    }) = &ran
+    {
+        if let Err(e) = Unfinished::record(pool, ledger, migration, *applied, *total).await {
+            tracing::error!(
+                target: "rustango::migrate::runner", migration = %migration,
+                "could not record the migration as unfinished: {e}"
+            );
+        }
+    }
+    ran
+}
+
+/// The record of migrations an earlier run left [`MigrateError::PartiallyApplied`],
+/// beside `ledger`, made on the first one. `migrate` refuses them until
+/// `migrate --fake` records them applied.
+struct Unfinished;
+
+impl Unfinished {
+    /// The marker table for `ledger`.
+    fn table(ledger: &str) -> String {
+        format!("{}_unfinished", ledger.trim_end_matches('_'))
+    }
+
+    async fn record(
+        pool: &crate::sql::Pool,
+        ledger: &str,
+        name: &str,
+        applied: usize,
+        total: usize,
+    ) -> Result<(), MigrateError> {
+        let table = Self::table(ledger);
+        let create = format!(
+            "CREATE TABLE IF NOT EXISTS {table} (name VARCHAR(255) PRIMARY KEY, \
+             applied BIGINT NOT NULL, total BIGINT NOT NULL)"
+        );
+        crate::sql::raw_execute_pool(&create, Vec::new(), pool).await?;
+        let insert = {
+            let d = pool.dialect();
+            format!(
+                "INSERT INTO {table} (name, applied, total) VALUES ({}, {}, {})",
+                d.placeholder(1),
+                d.placeholder(2),
+                d.placeholder(3),
+            )
+        };
+        let n = |v: usize| crate::core::SqlValue::I64(i64::try_from(v).unwrap_or(i64::MAX));
+        let values = vec![
+            crate::core::SqlValue::String(name.to_owned()),
+            n(applied),
+            n(total),
+        ];
+        crate::sql::raw_execute_pool(&insert, values, pool).await?;
+        Ok(())
+    }
+
+    /// `Err(Unfinished)` when an earlier run left `name` partially applied.
+    async fn refuse(pool: &crate::sql::Pool, ledger: &str, name: &str) -> Result<(), MigrateError> {
+        let table = Self::table(ledger);
+        if !try_table_exists_here(pool, &table).await? {
+            return Ok(());
+        }
+        let sql = format!(
+            "SELECT applied, total FROM {table} WHERE name = {}",
+            pool.dialect().placeholder(1)
+        );
+        let rows: Vec<(i64, i64)> = crate::sql::raw_query_pool(
+            &sql,
+            vec![crate::core::SqlValue::String(name.to_owned())],
+            pool,
+        )
+        .await?;
+        match rows.first() {
+            None => Ok(()),
+            Some(&(applied, total)) => Err(MigrateError::Unfinished {
+                migration: name.to_owned(),
+                applied: usize::try_from(applied).unwrap_or_default(),
+                total: usize::try_from(total).unwrap_or_default(),
+                marker: table,
+            }),
+        }
+    }
+
+    /// Drop `name`'s record: it is applied now.
+    async fn clear(pool: &crate::sql::Pool, ledger: &str, name: &str) -> Result<(), MigrateError> {
+        let table = Self::table(ledger);
+        if !try_table_exists_here(pool, &table).await? {
+            return Ok(());
+        }
+        let sql = format!(
+            "DELETE FROM {table} WHERE name = {}",
+            pool.dialect().placeholder(1)
+        );
+        crate::sql::raw_execute_pool(
+            &sql,
+            vec![crate::core::SqlValue::String(name.to_owned())],
+            pool,
+        )
+        .await?;
+        Ok(())
     }
 }
 
@@ -5836,6 +6700,7 @@ async fn apply_one_pool(
 async fn refuse_duplicate_keys(
     pool: &crate::sql::Pool,
     mig: &Migration,
+    at: At<'_>,
 ) -> Result<(), MigrateError> {
     use super::diff::SchemaChange as SC;
     let mut new_tables: Vec<&str> = Vec::new();
@@ -5879,7 +6744,8 @@ async fn refuse_duplicate_keys(
         {
             continue;
         }
-        match super::ensure::has_duplicate_keys(pool, table, &columns, None, None).await {
+        let target = at.placed_only().table(table);
+        match super::ensure::has_duplicate_keys_at(pool, target, &columns, None, None).await {
             Ok(false) => {}
             Ok(true) => {
                 let q = |n: &str| pool.dialect().quote_ident(n);
@@ -5911,6 +6777,7 @@ async fn unapply_all_in_order_pool(
     all: &[Migration],
     applied: &HashSet<String>,
     ledger: &str,
+    allow: Allow,
 ) -> Result<Vec<Migration>, MigrateError> {
     let mut to_unapply: Vec<Migration> = all
         .iter()
@@ -5919,20 +6786,23 @@ async fn unapply_all_in_order_pool(
         .collect();
     to_unapply.reverse();
     let mut touched = Vec::with_capacity(to_unapply.len());
+    let mut places = RunPlacement::default();
     for mig in to_unapply {
-        unapply_locked_pool(pool, dir, &mig.name, ledger).await?;
+        unapply_locked_pool(pool, dir, &mig.name, ledger, allow, &mut places).await?;
         touched.push(mig);
     }
     Ok(touched)
 }
 
-/// `unapply_pool`'s body without acquiring the migrate lock — used
-/// by `migrate_to_pool` and `downgrade_pool` which already hold it.
+/// `unapply`'s body without acquiring the migrate lock — used
+/// by `migrate_to` and `downgrade` which already hold it.
 async fn unapply_locked_pool(
     pool: &crate::sql::Pool,
     dir: &Path,
     name: &str,
     ledger: &str,
+    allow: Allow,
+    places: &mut RunPlacement,
 ) -> Result<Migration, MigrateError> {
     let all = file::list_dir(dir)?;
     let target = all
@@ -5944,7 +6814,7 @@ async fn unapply_locked_pool(
         })?;
 
     // Its inverse would undo what it never ran, or what a squash holds now.
-    let applied = applied_set_pool_with_ledger(pool, ledger).await?;
+    let applied = applied_set_with_ledger(pool, ledger).await?;
     if !applied.contains(name) {
         return Err(replaced_by(&all, &applied, name).map_or_else(
             || MigrateError::Validation(format!("migration `{name}` is not applied")),
@@ -5953,13 +6823,16 @@ async fn unapply_locked_pool(
     }
     let prev_snapshot = prev_snapshot(&all, &target, dir)?;
 
-    let inverted = invert_migration(&target, &prev_snapshot)?;
+    let inverted = invert_migration(&target, &prev_snapshot, allow)?;
+    let placed = places
+        .placed(pool, &[&prev_snapshot, &target.snapshot])
+        .await?;
     let after = super::make::rollback_snapshot(&all, &applied, &target, prev_snapshot);
-
+    let placed = placed.as_ref();
     if target.atomic {
-        unapply_atomic_pool(pool, &target, &inverted, &after, ledger).await?;
+        unapply_atomic_pool(pool, &target, &inverted, &after, ledger, placed).await?;
     } else {
-        unapply_nonatomic_pool(pool, &target, &inverted, &after, ledger).await?;
+        unapply_nonatomic_pool(pool, &target, &inverted, &after, ledger, placed).await?;
     }
 
     Ok(target)
@@ -5971,7 +6844,7 @@ async fn check_is_head_pool(
     name: &str,
     ledger: &str,
 ) -> Result<(), MigrateError> {
-    let applied = applied_set_pool_with_ledger(pool, ledger).await?;
+    let applied = applied_set_with_ledger(pool, ledger).await?;
     if !applied.contains(name) {
         return Ok(());
     }
@@ -5985,8 +6858,8 @@ async fn check_is_head_pool(
         Some(h) if h == name => Ok(()),
         Some(h) => Err(MigrateError::Validation(format!(
             "refusing to unapply `{name}` out of order: current head is `{h}`. \
-             Use `downgrade_pool(pool, dir, n)` / `migrate_to_pool(pool, dir, target)` for \
-             ordered rollback, or `unapply_force_pool` to bypass.",
+             Use `downgrade(pool, dir, n)` / `migrate_to(pool, dir, target)` for \
+             ordered rollback, or `unapply_force` to bypass.",
         ))),
         None => Ok(()),
     }
@@ -5998,6 +6871,11 @@ async fn unapply_atomic_pool(
     inverted: &[Operation],
     snapshot: &SchemaSnapshot,
     ledger: &str,
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "mysql")),
+        allow(unused_variables)
+    )]
+    placed: Option<&Placed>,
 ) -> Result<(), MigrateError> {
     tracing::info!(target: "rustango::migrate::runner", migration = %target.name, "unapplying (atomic)");
     #[cfg_attr(
@@ -6005,49 +6883,64 @@ async fn unapply_atomic_pool(
         allow(unused_variables)
     )]
     let schema = super::ensure::creation_schema(pool).await?;
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "mysql")),
+        allow(unused_variables)
+    )]
+    let at = At::new(schema.as_deref(), placed);
     match pool {
         #[cfg(feature = "postgres")]
         crate::sql::Pool::Postgres(pg) => {
-            let empty = EmptyTables::probe(pool, inverted, snapshot).await;
-            let mut tx = pg.begin().await?;
-            let mut deferred_fks: Vec<String> = Vec::new();
-            // A rollback undoes the drops too, so these need no restore log.
-            let mut moved: Vec<String> = Vec::new();
-            for op in inverted {
-                match op {
-                    Operation::Schema(change) => {
-                        let step = render_step(
-                            change,
-                            inverted,
-                            &target.snapshot,
-                            snapshot,
-                            pool.dialect(),
-                            schema.as_deref(),
-                            &empty,
-                        )?;
-                        for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
-                            crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+            let empty = EmptyTables::probe(pool, inverted, snapshot, at).await;
+            let lock = super::TableLockTimeout::current();
+            let mut table: Option<&str> = None;
+            let ran: Result<(), MigrateError> = async {
+                let mut tx = pg_lock_bounded_tx(pg, lock).await?;
+                let mut deferred_fks: Vec<String> = Vec::new();
+                // A rollback undoes the drops too, so these need no restore log.
+                let mut moved: Vec<String> = Vec::new();
+                for op in inverted {
+                    match op {
+                        Operation::Schema(change) => {
+                            table = Some(change.table());
+                            let step = render_step(
+                                change,
+                                inverted,
+                                &target.snapshot,
+                                snapshot,
+                                pool.dialect(),
+                                at,
+                                &empty,
+                            )?;
+                            for stmt in pg_statements(&mut tx, &step, &mut moved).await? {
+                                crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                            }
+                            deferred_fks.extend(step.batch.deferred_fks);
                         }
-                        deferred_fks.extend(step.batch.deferred_fks);
+                        Operation::Data(d) => {
+                            table = None;
+                            sqlx::Executor::execute(
+                                &mut *tx,
+                                crate::sql::audited::raw_sql(d.sql.clone()),
+                            )
+                            .await?;
+                        }
+                        Operation::Callback(c) => return Err(callback_in_atomic(&target.name, c)),
                     }
-                    Operation::Data(d) => {
-                        sqlx::Executor::execute(
-                            &mut *tx,
-                            crate::sql::audited::raw_sql(d.sql.clone()),
-                        )
-                        .await?;
-                    }
-                    Operation::Callback(c) => return Err(callback_in_atomic(&target.name, c)),
                 }
+                table = None;
+                for stmt in deferred_fks.into_iter().chain(moved) {
+                    crate::sql::audited::query(stmt).execute(&mut *tx).await?;
+                }
+                crate::sql::audited::query(format!("DELETE FROM {ledger} WHERE name = $1"))
+                    .bind(&target.name)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(())
             }
-            for stmt in deferred_fks.into_iter().chain(moved) {
-                crate::sql::audited::query(stmt).execute(&mut *tx).await?;
-            }
-            crate::sql::audited::query(format!("DELETE FROM {ledger} WHERE name = $1"))
-                .bind(&target.name)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
+            .await;
+            ran.map_err(|e| lock.name(e, &target.name, table))?;
         }
         #[cfg(feature = "mysql")]
         crate::sql::Pool::Mysql(my) => {
@@ -6064,7 +6957,7 @@ async fn unapply_atomic_pool(
                 inverted,
                 &target.snapshot,
                 snapshot,
-                schema.as_deref(),
+                at,
                 LedgerWrite::Delete(ledger),
             )
             .await?;
@@ -6096,20 +6989,20 @@ async fn unapply_atomic_pool(
 ///
 /// Each entry's first item must equal the migration's `name` field
 /// — a divergence would mean the slice was hand-built incorrectly.
-/// Squashes reconcile as in [`migrate_pool`].
+/// Squashes reconcile as in [`migrate`].
 ///
 /// # Errors
 /// [`MigrateError`]: a driver, ledger or validation error, and
 /// [`MigrateError::Validation`] when an
 /// entry key doesn't match the migration's own `name` field.
-pub async fn migrate_embedded_pool(
+pub async fn migrate_embedded(
     pool: &crate::sql::Pool,
     embedded: &[(&str, &str)],
 ) -> Result<Vec<Migration>, MigrateError> {
-    migrate_embedded_pool_with_ledger(pool, embedded, LEDGER_TABLE).await
+    migrate_embedded_with_ledger(pool, embedded, LEDGER_TABLE).await
 }
 
-async fn migrate_embedded_pool_with_ledger(
+async fn migrate_embedded_with_ledger(
     pool: &crate::sql::Pool,
     embedded: &[(&str, &str)],
     ledger: &str,
@@ -6140,29 +7033,37 @@ async fn unapply_nonatomic_pool(
     inverted: &[Operation],
     snapshot: &SchemaSnapshot,
     ledger: &str,
+    placed: Option<&Placed>,
 ) -> Result<(), MigrateError> {
     crate::sql::refuse_ddl_in_block(pool, crate::sql::Ddl::NonTransactional)?;
     let callbacks = Callbacks::resolve(inverted)?;
     tracing::info!(target: "rustango::migrate::runner", migration = %target.name, "unapplying (non-atomic)");
     let schema = super::ensure::creation_schema(pool).await?;
-    let empty = EmptyTables::probe(pool, inverted, snapshot).await;
+    let at = At::new(schema.as_deref(), placed);
+    let empty = EmptyTables::probe(pool, inverted, snapshot, at).await;
     let mut steps = render_steps(
         inverted,
         &target.snapshot,
         snapshot,
         pool.dialect(),
-        schema.as_deref(),
+        at,
         &empty,
     )?;
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut dropped = DroppedFks::default();
+    let lock = super::TableLockTimeout::current();
     for op in inverted {
         match op {
-            Operation::Schema(_) => {
-                deferred_fks.extend(run_step_pool(pool, steps.next_step(), &mut dropped).await?);
+            Operation::Schema(change) => {
+                let step = run_step_pool(pool, steps.next_step(), &mut dropped)
+                    .await
+                    .map_err(|e| lock.name(e, &target.name, Some(change.table())))?;
+                deferred_fks.extend(step);
             }
             Operation::Data(d) => {
-                crate::sql::execute_unprepared_pool(pool, &d.sql).await?;
+                execute_nonatomic_data(pool, &d.sql)
+                    .await
+                    .map_err(|e| lock.name(e, &target.name, None))?;
             }
             Operation::Callback(c) => {
                 callbacks.run(c, pool.clone()).await?;
@@ -6170,18 +7071,22 @@ async fn unapply_nonatomic_pool(
         }
     }
     for stmt in deferred_fks {
-        crate::sql::raw_execute_pool(pool, &stmt, ::std::vec::Vec::new()).await?;
+        execute_bounded(pool, &stmt)
+            .await
+            .map_err(|e| lock.name(e, &target.name, None))?;
     }
     while let Some(stmt) = dropped.next() {
-        crate::sql::raw_execute_pool(pool, &stmt, ::std::vec::Vec::new()).await?;
+        execute_bounded(pool, &stmt)
+            .await
+            .map_err(|e| lock.name(e, &target.name, None))?;
         dropped.restored();
     }
     let placeholder = pool.dialect().placeholder(1);
     let delete_sql = format!("DELETE FROM {ledger} WHERE name = {placeholder}");
     crate::sql::raw_execute_pool(
-        pool,
         &delete_sql,
         ::std::vec![crate::core::SqlValue::String(target.name.clone())],
+        pool,
     )
     .await?;
     Ok(())
@@ -6189,6 +7094,78 @@ async fn unapply_nonatomic_pool(
 
 #[cfg(test)]
 mod tests {
+    /// A lock check still waiting on a slow reply when the run ends gets
+    /// its reply, and a slow check during the run is no lost lock.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[tokio::test]
+    async fn a_slow_lock_check_is_never_cut_off() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        async fn run(body_ms: u64, replies: Arc<AtomicUsize>) -> Result<i32, super::MigrateError> {
+            let body = Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(body_ms)).await;
+                Ok(7)
+            });
+            let mut conn = ();
+            super::while_held(
+                &mut conn,
+                body,
+                Duration::from_millis(5),
+                Duration::from_secs(5),
+                move |_: &mut ()| {
+                    let replies = Arc::clone(&replies);
+                    Box::pin(async move {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        replies.fetch_add(1, Ordering::SeqCst);
+                        Ok(true)
+                    })
+                },
+            )
+            .await
+            .result
+        }
+        let replies = Arc::new(AtomicUsize::new(0));
+        let ended = run(30, Arc::clone(&replies)).await;
+        assert_eq!(ended.expect("run ends while a check waits"), 7);
+        assert_eq!(
+            replies.load(Ordering::SeqCst),
+            1,
+            "the check was dropped mid-reply"
+        );
+        let slow = run(400, Arc::clone(&replies)).await;
+        assert_eq!(slow.expect("slow checks mid-run"), 7);
+        assert!(replies.load(Ordering::SeqCst) >= 3);
+    }
+
+    /// A lock check that never answers is a lost lock once its timeout
+    /// passes, and the session is marked silent so nothing waits on it.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[tokio::test]
+    async fn a_silent_lock_check_is_a_lost_lock() {
+        use std::time::Duration;
+        let body = Box::pin(async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(())
+        });
+        let mut conn = ();
+        let run = tokio::time::timeout(
+            Duration::from_secs(5),
+            super::while_held(
+                &mut conn,
+                body,
+                Duration::from_millis(5),
+                Duration::from_millis(200),
+                |_: &mut ()| Box::pin(std::future::pending()),
+            ),
+        )
+        .await
+        .expect("a silent check must not hang the run");
+        assert!(!run.answers);
+        let e = run.result.expect_err("lost");
+        assert!(e.to_string().contains("lock lost"), "{e}");
+    }
+
     /// A schema scope takes the key v1 takes for that schema (6.6): v1 and
     /// v2 runs on one tenant exclude each other; two schemas never share one.
     #[cfg(feature = "postgres")]
@@ -6214,7 +7191,10 @@ mod tests {
         let names: Vec<&str> = super::LEDGER_TABLES.iter().map(|t| t.name).collect();
         let v2 = super::v2_ledger(super::LEDGER_TABLE);
         assert_eq!(v2, "__rustango_migrations_v2");
+        let unfinished =
+            [super::LEDGER_TABLE, super::SYSTEM_LEDGER_TABLE].map(super::Unfinished::table);
         let mut want = vec![super::LEDGER_TABLE, super::SYSTEM_LEDGER_TABLE];
+        want.extend(unfinished.iter().map(String::as_str));
         let system = crate::migrate::v2::ledger::SYSTEM_LEDGER;
         let derived: Vec<String> = [v2.as_str(), system]
             .iter()
@@ -6266,7 +7246,7 @@ mod tests {
                 continue;
             };
             pool.close().await;
-            let got = super::applied_counts(&pool, &[&drop]).await;
+            let got = super::applied_counts(&pool, &[&drop], None).await;
             assert!(got.is_err(), "{backend:?}: {got:?}");
         }
     }
@@ -6276,7 +7256,7 @@ mod tests {
     #[tokio::test]
     async fn sqlite_table_resolves_in_any_case() {
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
-        crate::sql::raw_execute_pool(&pool, "CREATE TABLE CaseT (id INTEGER)", Vec::new())
+        crate::sql::raw_execute_pool("CREATE TABLE CaseT (id INTEGER)", Vec::new(), &pool)
             .await
             .unwrap();
         assert!(super::try_table_resolves(&pool, "caset").await.unwrap());
@@ -6502,7 +7482,7 @@ mod tests {
                 &before,
                 &after,
                 dialect,
-                None,
+                super::At::default(),
                 &super::EmptyTables::default(),
             )
             .unwrap();
@@ -6939,7 +7919,7 @@ mod tests {
             row("raw", "raw_fk", "a", "p", "k"),
             row("raw", "raw_fk", "b", "p", "b"),
         ];
-        let (drops, readds) = mv.plan(rows, &crate::sql::MySql, None);
+        let (drops, readds) = mv.plan(rows, &crate::sql::MySql, super::At::default());
         let names = ["gone_fk", "own_fk", "twin_fk", "raw_fk"];
         assert_eq!(drops.len(), names.len(), "{drops:?}");
         assert!(
@@ -6995,7 +7975,7 @@ mod tests {
         let (_, readds) = mv.plan(
             vec![row("a", "k"), row("b", "b")],
             &crate::sql::Postgres,
-            None,
+            super::At::default(),
         );
         assert_eq!(
             readds,

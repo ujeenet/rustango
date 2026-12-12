@@ -86,7 +86,7 @@ async fn system_migrations_apply_cleanly_on_sqlite() {
     async fn apply_and_list(root: &std::path::Path, dir: &std::path::Path) -> (Pool, Vec<String>) {
         let url = format!("sqlite:{}?mode=rwc", root.join("db.sqlite").display());
         let pool = Pool::connect(&url).await.unwrap();
-        let applied = rustango::migrate::migrate_pool(&pool, dir).await.unwrap();
+        let applied = rustango::migrate::migrate(&pool, dir).await.unwrap();
         assert_eq!(applied.len(), 1, "one system migration applied for {dir:?}");
         let sq = pool.as_sqlite().expect("sqlite pool");
         let tables: Vec<String> = sqlx::query_scalar(
@@ -151,7 +151,7 @@ async fn system_migrations_apply_cleanly_on_sqlite() {
     assert_eq!(idx, 1, "composite unique index must exist");
 
     // Re-run is idempotent (ledger tracks applied).
-    assert!(rustango::migrate::migrate_pool(&ten_pool, &ten_dir)
+    assert!(rustango::migrate::migrate(&ten_pool, &ten_dir)
         .await
         .unwrap()
         .is_empty());
@@ -242,7 +242,7 @@ async fn single_db_migrate_from_a_dir_without_system_restores_the_schema() {
         .await
         .expect("first deploy");
     let table = "rustango_user_permissions";
-    rustango::sql::raw_execute_pool(&pool, &format!("DROP TABLE {table}"), Vec::new())
+    rustango::sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), &pool)
         .await
         .unwrap();
 
@@ -271,9 +271,9 @@ async fn registry_migrate_from_a_dir_without_system_restores_the_schema() {
         .expect("first deploy");
     let (table, column) = ("rustango_operators", "password_changed_at");
     rustango::sql::raw_execute_pool(
-        &pool,
         &format!("ALTER TABLE {table} DROP COLUMN {column}"),
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();
@@ -298,7 +298,7 @@ async fn manage_migrate(
 }
 
 async fn exec(pool: &rustango::sql::Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .unwrap();
 }
@@ -373,6 +373,46 @@ async fn tenants_after_the_registry_restore_the_schema() {
     assert!(
         has_column(&t2, "rustango_users", "password_changed_at").await,
         "the 2nd tenant's dropped column was skipped"
+    );
+}
+
+/// The users' `email` column is in every build: a tenant DB an older
+/// build without `sso` migrated gains it on the next migrate.
+#[tokio::test]
+async fn a_tenant_without_the_email_column_gains_it() {
+    use rustango::sql::Pool;
+    let tmp = tempfile::tempdir().unwrap();
+    let reg_url = format!("sqlite:{}?mode=rwc", tmp.path().join("reg.db").display());
+    let reg = rustango::sql::sqlx::SqlitePool::connect(&reg_url)
+        .await
+        .unwrap();
+    let pools = rustango::tenancy::TenantPools::new(reg.clone());
+    let registry = Pool::Sqlite(reg);
+    let boot = tmp.path().join("boot/migrations");
+    std::fs::create_dir_all(&boot).unwrap();
+    rustango::tenancy::migrate_registry_pool(&registry, &boot)
+        .await
+        .expect("registry tables");
+    let mut org = sqlite_org(tmp.path(), "t1");
+    org.insert(&registry).await.unwrap();
+    deploy(&registry, &pools, &tmp.path().join("deploy1/migrations")).await;
+    let t1 = Pool::connect(&sqlite_org(tmp.path(), "t1").database_url.unwrap())
+        .await
+        .unwrap();
+    // What an older build without `sso` left behind. SQLite cannot drop a
+    // column of this table, so it is renamed away.
+    if has_column(&t1, "rustango_users", "email").await {
+        exec(
+            &t1,
+            "ALTER TABLE rustango_users RENAME COLUMN email TO email_gone",
+        )
+        .await;
+    }
+
+    deploy(&registry, &pools, &tmp.path().join("deploy2/migrations")).await;
+    assert!(
+        has_column(&t1, "rustango_users", "email").await,
+        "the tenant never got the email column"
     );
 }
 
@@ -487,10 +527,7 @@ async fn mixed_scope_tenants_use_the_committed_system_chain() {
             forward: vec![Operation::Schema(SchemaChange::CreateTable(
                 table.name.clone(),
             ))],
-            snapshot: SchemaSnapshot {
-                tables: vec![table],
-                ..Default::default()
-            },
+            snapshot: SchemaSnapshot::new(vec![table]),
         };
         rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
     }
@@ -699,7 +736,7 @@ async fn migrate_gives_an_old_database_its_cascades() {
     }
     let url = format!("sqlite:{}?mode=rwc", tmp.path().join("db.sqlite").display());
     let pool = Pool::connect(&url).await.unwrap();
-    rustango::migrate::migrate_pool_with_ledger(&pool, &sys, "__rustango_system_migrations__")
+    rustango::migrate::migrate_with_ledger(&pool, &sys, "__rustango_system_migrations__")
         .await
         .expect("the old chain applies");
     let t = "rustango_role_permissions";

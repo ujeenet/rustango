@@ -148,7 +148,7 @@ where
             };
             *limit = Some(size);
             *offset = Some(self.offset);
-            select_rows_pool_with_related::<T>(pool, &q).await?
+            select_rows_pool_with_related::<T>(&q, pool).await?
         };
         let n = rows.len() as i64;
         if rows.is_empty() {

@@ -1,8 +1,8 @@
 //! The `Tenant<DB>` extractor: it finds the request's tenant and
 //! gives the handler a connection scoped to it.
 //!
-//! `DB` defaults to Postgres, so a plain `Tenant` means
-//! `Tenant<sqlx::Postgres>`.
+//! `DB` has no default: name the backend (`Tenant<sqlx::Postgres>`), or take
+//! `TenantScope`, which holds no connection and fits any backend.
 //!
 //! **Schema mode is Postgres-only**, because it relies on
 //! `SET search_path`. `Tenant<sqlx::Postgres>` handles both schema
@@ -16,17 +16,18 @@ use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
+use crate::core::tenant::Org;
 use crate::sql::sqlx;
 use crate::tenancy::TenantDb;
 use crate::tenancy::{
-    session::SessionSecret, ChainResolver, DefaultTenantDb, Org, TenancyError, TenantConn,
-    TenantPools,
+    session::SessionSecret, ChainResolver, TenancyError, TenantConn, TenantPools,
 };
 
 /// What the [`Tenant`] extractor reads from request extensions.
 /// [`crate::server::Builder`] builds it once and clones the `Arc`
 /// into every request.
-pub struct TenantContext<DB: TenantDb = DefaultTenantDb> {
+#[non_exhaustive]
+pub struct TenantContext<DB: TenantDb> {
     pub pools: Arc<TenantPools<DB>>,
     pub resolver: ChainResolver,
     /// Key that signs tenant session cookies. Set by
@@ -35,6 +36,24 @@ pub struct TenantContext<DB: TenantDb = DefaultTenantDb> {
     pub session_secret: SessionSecret,
     /// Key that signs operator session cookies.
     pub operator_secret: SessionSecret,
+}
+
+impl<DB: TenantDb> TenantContext<DB> {
+    /// The context `server::Builder` builds; for a hand-assembled stack.
+    #[must_use]
+    pub fn new(
+        pools: Arc<TenantPools<DB>>,
+        resolver: ChainResolver,
+        session_secret: SessionSecret,
+        operator_secret: SessionSecret,
+    ) -> Self {
+        Self {
+            pools,
+            resolver,
+            session_secret,
+            operator_secret,
+        }
+    }
 }
 
 /// Takes the tenant's connection when a handler first asks for one.
@@ -83,17 +102,17 @@ impl<DB: TenantDb> TenantConnCell<DB> {
 }
 
 /// Finds the request's tenant and gives the handler a connection
-/// scoped to it. `DB` defaults to Postgres, so `fn handler(t: Tenant)`
-/// means `Tenant<sqlx::Postgres>`. Borrow the connection with
-/// [`Tenant::conn`] for ORM calls.
+/// scoped to it. `DB` has no default: write `Tenant<sqlx::Postgres>` (or
+/// `Sqlite` / `MySql`), or take `TenantScope` to stay backend-free.
+/// Borrow the connection with [`Tenant::conn`] for ORM calls.
 ///
 /// ```ignore
-/// pub async fn my_handler(mut t: Tenant) -> Result<Json<Vec<Post>>, StatusCode> {
+/// pub async fn my_handler(mut t: Tenant<sqlx::Postgres>) -> Result<Json<Vec<Post>>, StatusCode> {
 ///     let posts = Post::objects().fetch_on(t.conn().await?).await?;
 ///     Ok(Json(posts))
 /// }
 /// ```
-pub struct Tenant<DB: TenantDb = DefaultTenantDb> {
+pub struct Tenant<DB: TenantDb> {
     pub org: Org,
     conn: TenantConnCell<DB>,
     /// The tenant's pool, with the backend type erased. It is always
@@ -210,9 +229,10 @@ impl<DB: TenantDb> Tenant<DB> {
     #[cfg(any(feature = "sqlite", feature = "mysql"))]
     fn deferred(org: Org, pool: sqlx::Pool<DB>, registry: crate::sql::Pool) -> Self {
         let erased = DB::into_pool(pool.clone());
+        let id = crate::sql::PoolId::of(&erased);
         let source: ConnSource<DB> = Arc::new(move || {
-            let pool = pool.clone();
-            Box::pin(async move { Ok(TenantConn::database(pool.acquire().await?)) })
+            let (pool, id) = (pool.clone(), id.clone());
+            Box::pin(async move { Ok(TenantConn::database(pool.acquire().await?, id)) })
         });
         Self {
             org,
@@ -273,7 +293,7 @@ impl Tenant<sqlx::Postgres> {
         org: Org,
         pools: &Arc<TenantPools<sqlx::Postgres>>,
     ) -> Result<Self, TenancyError> {
-        let pool = pools.scoped_pool_dyn(&org).await?;
+        let pool = pools.scoped_pool(&org).await?;
         Ok(Self::with_pool(org, pool, pools))
     }
 
@@ -371,6 +391,33 @@ impl<DB: TenantDb> From<Tenant<DB>> for TenantScope {
     }
 }
 
+// `tenant_schema("dw", &t)` for raw SQL in a handler.
+impl<DB: TenantDb> crate::sql::schema_alias::sealed::Sealed for Tenant<DB> {}
+impl<DB: TenantDb> crate::sql::SchemaSource for Tenant<DB> {
+    fn schema_names(&self) -> crate::sql::SchemaNames {
+        crate::sql::schema_alias::for_pool(&self.pool)
+    }
+    fn own_name(&self) -> Option<String> {
+        crate::sql::schema_alias::tagged_tenant(&self.pool)
+    }
+    fn dialect_kind(&self) -> Option<crate::sql::DialectKind> {
+        Some(self.pool.dialect().kind())
+    }
+}
+
+impl crate::sql::schema_alias::sealed::Sealed for TenantScope {}
+impl crate::sql::SchemaSource for TenantScope {
+    fn schema_names(&self) -> crate::sql::SchemaNames {
+        crate::sql::schema_alias::for_pool(&self.pool)
+    }
+    fn own_name(&self) -> Option<String> {
+        crate::sql::schema_alias::tagged_tenant(&self.pool)
+    }
+    fn dialect_kind(&self) -> Option<crate::sql::DialectKind> {
+        Some(self.pool.dialect().kind())
+    }
+}
+
 /// `Tenant::conn` for one backend.
 macro_rules! tenant_conn {
     ($feature:literal, $db:ty, $conn:ty, $variant:ident) => {
@@ -416,8 +463,7 @@ tenant_conn!("sqlite", sqlx::Sqlite, sqlx::SqliteConnection, Sqlite);
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TenantRejection {
-    /// No `TenantContext` extension (nor, on SQLite / MySQL, a
-    /// `DatabaseTenantContext`), so the server was not built with
+    /// No `TenantContext` extension, so the server was not built with
     /// `rustango::server::Builder`. Also when the context the request
     /// uses is another backend's (#1826).
     MissingContext,
@@ -449,7 +495,7 @@ impl IntoResponse for TenantRejection {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "extractors::tenant",
                 "rustango::server::Builder did not run — Tenant extractor cannot find \
-                 TenantContext or DatabaseTenantContext for its backend",
+                 TenantContext for its backend",
             ),
             Self::NotFound => ApiError::not_found("tenant not found"),
             Self::Internal(msg) => {
@@ -493,8 +539,7 @@ mod rejection_tests {
 #[cfg(all(test, feature = "sqlite"))]
 mod one_context_tests {
     use super::*;
-    use crate::tenancy::extractors::{DatabaseTenant, DatabaseTenantContext};
-    use crate::tenancy::{BackendKind, DatabasePools, OrgResolver};
+    use crate::tenancy::OrgResolver;
 
     struct Fixed(Org);
 
@@ -569,27 +614,29 @@ mod one_context_tests {
         assert_eq!(got.ok().as_deref(), Some("dispatched"));
     }
 
+    /// A second, non-default context (MySQL tenants beside SQLite ones)
+    /// never serves a request auth resolved through the first.
+    #[cfg(feature = "mysql")]
     #[tokio::test]
-    async fn database_tenant_serves_the_tenant_auth_resolved() {
+    async fn mysql_tenant_serves_the_tenant_auth_resolved() {
+        let reg = sqlx::mysql::MySqlPoolOptions::new()
+            .connect_lazy("mysql://nobody@127.0.0.1:1/none")
+            .unwrap();
         let mut p = parts();
         p.extensions.insert(sqlite_ctx("full").await);
         p.extensions
-            .insert(Arc::new(DatabaseTenantContext::<sqlx::Sqlite> {
-                pools: Arc::new(DatabasePools::new(BackendKind::Sqlite)),
-                resolver: ChainResolver::new().push(Fixed(org("other"))),
-                session_secret: secret(),
-                operator_secret: secret(),
-                registry: crate::sql::Pool::connect("sqlite::memory:").await.unwrap(),
-            }));
+            .insert(Arc::new(TenantContext::<sqlx::MySql>::new(
+                Arc::new(TenantPools::new(reg)),
+                ChainResolver::new().push(Fixed(org("other"))),
+                secret(),
+                secret(),
+            )));
         assert_eq!(auth_slug(&p).await, "full");
-        let got = DatabaseTenant::<sqlx::Sqlite>::from_request_parts(&mut p, &())
+        let got = Tenant::<sqlx::MySql>::from_request_parts(&mut p, &())
             .await
             .map(|t| t.org.slug);
         assert!(
-            matches!(
-                got,
-                Err(crate::tenancy::extractors::DatabaseTenantRejection::MissingContext)
-            ),
+            matches!(got, Err(TenantRejection::MissingContext)),
             "auth resolved `full`, the handler got {got:?}"
         );
     }
@@ -616,6 +663,29 @@ mod one_context_tests {
         assert!(
             matches!(got, Err(TenantRejection::MissingContext)),
             "auth resolved `pg`, the handler got {got:?}"
+        );
+    }
+
+    /// A mounted context's request reads as its tenant, never `Global`:
+    /// cache keys, limits and permission checks stay per tenant.
+    #[tokio::test]
+    async fn a_mounted_context_never_reads_as_global() {
+        use crate::core::tenant::{RequestTenant, TenantSlug};
+        let mut acme = org("acme");
+        acme.id = crate::sql::Auto::Set(7);
+        let full = sqlite_ctx("acme").await;
+        let full = Arc::new(TenantContext {
+            pools: full.pools.clone(),
+            resolver: ChainResolver::new().push(Fixed(acme)),
+            session_secret: secret(),
+            operator_secret: secret(),
+        });
+        let mut p = parts();
+        p.extensions.insert(full);
+        assert!(!RequestTenant::unmounted(&p.extensions));
+        assert_eq!(
+            RequestTenant::resolve(&mut p).await,
+            RequestTenant::Tenant(TenantSlug::new(7, "acme")),
         );
     }
 }
@@ -680,8 +750,7 @@ where
     }
 }
 
-/// The SQLite / MySQL extractor. It reads `TenantContext<DB>`, or the
-/// pure stack's `DatabaseTenantContext<DB>` (#1802). Database mode only.
+/// The SQLite / MySQL extractor. It reads `TenantContext<DB>`. Database mode only.
 ///
 /// It takes no connection yet. A handler that only uses `t.pool()` then
 /// holds none at all; `pool_conn()` and `into_conn()` take one when
@@ -695,7 +764,7 @@ where
     let internal = TenantRejection::from;
     let mounted = super::MountedTenantContext::of(&parts.extensions)
         .ok_or(TenantRejection::MissingContext)?;
-    if mounted.full::<DB>().is_none() && mounted.database::<DB>().is_none() {
+    if mounted.full::<DB>().is_none() {
         return Err(TenantRejection::MissingContext);
     }
     let org = resolved_org(mounted, parts).await?;
@@ -757,7 +826,7 @@ mod tests {
             .await
             .unwrap();
         let mut t = Tenant::for_test_sqlite(crate::testkit::org(), sq);
-        crate::sql::raw_execute_pool(t.pool(), "CREATE TABLE t (id INTEGER)", Vec::new())
+        crate::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", Vec::new(), t.pool())
             .await
             .unwrap();
         sqlx::query("INSERT INTO t VALUES (1)")

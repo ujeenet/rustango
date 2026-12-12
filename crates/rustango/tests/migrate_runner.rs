@@ -92,10 +92,7 @@ fn snapshot_with_table(table_name: &str) -> SchemaSnapshot {
         ]
     }))
     .unwrap();
-    SchemaSnapshot {
-        tables: vec![table],
-        ..Default::default()
-    }
+    SchemaSnapshot::new(vec![table])
 }
 
 fn write_migration(dir: &std::path::Path, mig: &Migration) {
@@ -810,10 +807,8 @@ async fn migration_with_two_create_tables_one_having_fk_to_other_applies() {
         ]
     }))
     .unwrap();
-    let snapshot = SchemaSnapshot {
-        tables: vec![child_t, parent_t], // child first → exposes the bug
-        ..Default::default()
-    };
+    // child first → exposes the bug
+    let snapshot = SchemaSnapshot::new(vec![child_t, parent_t]);
 
     let mig = Migration {
         name: mig_name.clone(),

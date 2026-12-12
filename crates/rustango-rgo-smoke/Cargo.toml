@@ -14,13 +14,12 @@ workspace = true
 name = "rustango_rgo_smoke"
 path = "src/lib.rs"
 
-# The derive gates its emissions on the consumer's features, so these
-# forward to `rgo/*` as in rustango-renamed-smoke.
+# No `postgres` feature here on purpose: the derive must build on
+# rustango's default backend without one.
 [features]
-default = ["postgres", "serializer"]
-postgres = ["rgo/postgres"]
+default = ["serializer"]
 serializer = ["rgo/serializer"]
 
 [dependencies]
 # `rgo` on crates.io is another crate, so the short name is a rename.
-rgo = { package = "rustango", path = "../rustango", version = "0.90.0" }
+rgo = { package = "rustango", path = "../rustango", version = "0.95.0" }

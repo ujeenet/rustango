@@ -11,13 +11,7 @@ use rustango::migrate::{
 // ---------------- helpers ----------------
 
 fn empty_snapshot() -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables: vec![],
-        m2m_tables: vec![],
-        indexes: vec![],
-        checks: vec![],
-        excludes: vec![],
-    }
+    SchemaSnapshot::new(vec![])
 }
 
 fn user_table() -> TableSnapshot {
@@ -101,10 +95,7 @@ fn schema_change_drop_column_round_trips() {
 
 #[test]
 fn detect_changes_identity_is_empty() {
-    let snap = SchemaSnapshot {
-        tables: vec![user_table(), post_table()],
-        ..Default::default()
-    };
+    let snap = SchemaSnapshot::new(vec![user_table(), post_table()]);
     let changes = detect_changes(&snap, &snap);
     assert!(
         changes.is_empty(),
@@ -123,10 +114,7 @@ fn detect_changes_new_column_on_new_table_is_just_create_table() {
     // `id` and `name`). The diff should NOT emit AddColumn for those —
     // they're implicit in the CreateTable.
     let prev = empty_snapshot();
-    let current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(vec![user_table()]);
     let changes = detect_changes(&prev, &current);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0], SchemaChange::CreateTable("diff_user".into()));
@@ -136,10 +124,7 @@ fn detect_changes_new_column_on_new_table_is_just_create_table() {
 fn detect_changes_dropped_column_on_dropped_table_is_just_drop_table() {
     // Going from `[diff_user]` → empty. Should NOT emit DropColumn for
     // `id` and `name` — `DROP TABLE ... CASCADE` handles them.
-    let prev = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table()]);
     let current = empty_snapshot();
     let changes = detect_changes(&prev, &current);
     assert_eq!(changes.len(), 1);
@@ -152,10 +137,7 @@ fn detect_changes_complex_multi_table_diff() {
     // - post is dropped
     // - comment is created
     // - user gains a `bio` column
-    let prev = SchemaSnapshot {
-        tables: vec![user_table(), post_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table(), post_table()]);
 
     let mut user_with_bio = user_table();
     user_with_bio.fields.push(
@@ -176,10 +158,7 @@ fn detect_changes_complex_multi_table_diff() {
     }))
     .unwrap();
 
-    let current = SchemaSnapshot {
-        tables: vec![user_with_bio, comment],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(vec![user_with_bio, comment]);
 
     let changes = detect_changes(&prev, &current);
     assert!(changes.contains(&SchemaChange::CreateTable("diff_comment".into())));
@@ -193,14 +172,8 @@ fn detect_changes_complex_multi_table_diff() {
 
 #[test]
 fn detect_changes_table_appears_in_both_with_no_field_changes_emits_nothing() {
-    let prev = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
-    let current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table()]);
+    let current = SchemaSnapshot::new(vec![user_table()]);
     assert!(detect_changes(&prev, &current).is_empty());
 }
 
@@ -218,10 +191,7 @@ fn detect_then_render_orders_create_before_add_before_drop_col_before_drop_table
     // The end-to-end contract users care about: detect_changes →
     // render_changes produces DDL in dependency-safe order
     // (CREATE → ADD → DROP COLUMN → DROP TABLE → new-table FK ALTERs).
-    let prev = SchemaSnapshot {
-        tables: vec![user_table(), post_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table(), post_table()]);
 
     // current: drop post, drop a column from user, add bio to user, create comment.
     let mut user = user_table();
@@ -241,10 +211,7 @@ fn detect_then_render_orders_create_before_add_before_drop_col_before_drop_table
         ]
     }))
     .unwrap();
-    let current = SchemaSnapshot {
-        tables: vec![comment, user],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(vec![comment, user]);
 
     let changes = detect_changes(&prev, &current);
     let ddl = render_changes(&changes, &current).unwrap();
@@ -265,10 +232,7 @@ fn render_changes_preserves_caller_order_except_for_new_table_fks() {
     // Contract: render_changes is order-preserving. The only thing
     // it relocates is the FK ALTERs for new tables — those always go
     // to the end so they're emitted after every CREATE TABLE has run.
-    let current = SchemaSnapshot {
-        tables: vec![user_table(), post_table()],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(vec![user_table(), post_table()]);
 
     // Intentionally awkward order — render emits as supplied.
     let ddl = render_changes(
@@ -303,10 +267,7 @@ fn render_changes_preserves_caller_order_except_for_new_table_fks() {
 
 #[test]
 fn render_changes_emits_fk_alters_at_the_end_of_create_tables() {
-    let current = SchemaSnapshot {
-        tables: vec![user_table(), post_table()],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(vec![user_table(), post_table()]);
     let ddl = render_changes(
         &[
             SchemaChange::CreateTable("diff_user".into()),
@@ -343,10 +304,7 @@ fn render_changes_create_table_missing_in_snapshot_is_an_error() {
 
 #[test]
 fn render_changes_add_column_missing_field_is_an_error() {
-    let current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(vec![user_table()]);
     let err = render_changes(
         &[SchemaChange::AddColumn {
             table: "diff_user".into(),
@@ -393,10 +351,7 @@ fn render_changes_drop_column_does_not_consult_snapshot() {
 
 #[test]
 fn schema_snapshot_table_lookup_by_name() {
-    let snap = SchemaSnapshot {
-        tables: vec![user_table(), post_table()],
-        ..Default::default()
-    };
+    let snap = SchemaSnapshot::new(vec![user_table(), post_table()]);
     assert!(snap.table("diff_user").is_some());
     assert!(snap.table("diff_post").is_some());
     assert!(snap.table("ghost").is_none());
@@ -413,13 +368,7 @@ fn table_snapshot_field_lookup_by_column() {
 // ---------------- AlterField + Rename DDL (v0.4 Slice 3) ----------------
 
 fn empty_snap() -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables: vec![],
-        m2m_tables: vec![],
-        indexes: vec![],
-        checks: vec![],
-        excludes: vec![],
-    }
+    SchemaSnapshot::new(vec![])
 }
 
 #[test]
@@ -549,28 +498,23 @@ fn render_rename_column_emits_rename_column() {
 
 #[test]
 fn detect_changes_emits_alter_column_type_for_metadata_diff() {
-    let prev = SchemaSnapshot {
-        tables: vec![serde_json::from_value(serde_json::json!({
-            "name": "u",
-            "model": "U",
-            "fields": [
-                {"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true},
-                {"name": "age", "column": "age", "ty": "i32", "nullable": false, "primary_key": false}
-            ]
-        })).unwrap()],
-                    ..Default::default()
-    };
-    let current = SchemaSnapshot {
-        tables: vec![serde_json::from_value(serde_json::json!({
+    let prev = SchemaSnapshot::new(vec![serde_json::from_value(serde_json::json!({
+        "name": "u",
+        "model": "U",
+        "fields": [
+            {"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true},
+            {"name": "age", "column": "age", "ty": "i32", "nullable": false, "primary_key": false}
+        ]
+    }))
+    .unwrap()]);
+    let current = SchemaSnapshot::new(vec![serde_json::from_value(serde_json::json!({
             "name": "u",
             "model": "U",
             "fields": [
                 {"name": "id", "column": "id", "ty": "i64", "nullable": false, "primary_key": true},
                 {"name": "age", "column": "age", "ty": "i64", "nullable": true, "primary_key": false, "default": "0"}
             ]
-        })).unwrap()],
-                    ..Default::default()
-    };
+        })).unwrap()]);
     let changes = detect_changes(&prev, &current);
     assert!(changes
         .iter()
@@ -620,14 +564,8 @@ fn pair_table_no_composite_fk(name: &str) -> TableSnapshot {
 
 #[test]
 fn detect_add_composite_fk_on_existing_table() {
-    let prev = SchemaSnapshot {
-        tables: vec![pair_table_no_composite_fk("diff_pair")],
-        ..Default::default()
-    };
-    let current = SchemaSnapshot {
-        tables: vec![pair_table_with_composite_fk("diff_pair")],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![pair_table_no_composite_fk("diff_pair")]);
+    let current = SchemaSnapshot::new(vec![pair_table_with_composite_fk("diff_pair")]);
     let changes = detect_changes(&prev, &current);
     assert!(
         changes
@@ -639,14 +577,8 @@ fn detect_add_composite_fk_on_existing_table() {
 
 #[test]
 fn detect_drop_composite_fk_on_existing_table() {
-    let prev = SchemaSnapshot {
-        tables: vec![pair_table_with_composite_fk("diff_pair")],
-        ..Default::default()
-    };
-    let current = SchemaSnapshot {
-        tables: vec![pair_table_no_composite_fk("diff_pair")],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![pair_table_with_composite_fk("diff_pair")]);
+    let current = SchemaSnapshot::new(vec![pair_table_no_composite_fk("diff_pair")]);
     let changes = detect_changes(&prev, &current);
     assert!(
         changes
@@ -658,10 +590,7 @@ fn detect_drop_composite_fk_on_existing_table() {
 
 #[test]
 fn render_add_composite_fk_emits_alter_table() {
-    let snap = SchemaSnapshot {
-        tables: vec![pair_table_with_composite_fk("diff_pair")],
-        ..Default::default()
-    };
+    let snap = SchemaSnapshot::new(vec![pair_table_with_composite_fk("diff_pair")]);
     let ddl = render_changes(
         &[SchemaChange::AddCompositeFk {
             table: "diff_pair".into(),
@@ -682,10 +611,7 @@ fn render_add_composite_fk_emits_alter_table() {
 
 #[test]
 fn render_drop_composite_fk_emits_alter_table_drop_constraint() {
-    let snap = SchemaSnapshot {
-        tables: vec![pair_table_no_composite_fk("diff_pair")],
-        ..Default::default()
-    };
+    let snap = SchemaSnapshot::new(vec![pair_table_no_composite_fk("diff_pair")]);
     let ddl = render_changes(
         &[SchemaChange::DropCompositeFk {
             table: "diff_pair".into(),
@@ -707,10 +633,7 @@ fn create_table_emits_composite_fks_in_deferred_bucket() {
     // CREATE TABLE for a model that owns a composite FK should emit
     // the table creation immediately and the ADD CONSTRAINT after
     // (so the referenced table exists by the time the FK runs).
-    let snap = SchemaSnapshot {
-        tables: vec![pair_table_with_composite_fk("diff_pair")],
-        ..Default::default()
-    };
+    let snap = SchemaSnapshot::new(vec![pair_table_with_composite_fk("diff_pair")]);
     let ddl = render_changes(&[SchemaChange::CreateTable("diff_pair".into())], &snap).unwrap();
     assert!(
         ddl[0].starts_with(r#"CREATE TABLE "diff_pair""#),
@@ -727,19 +650,15 @@ fn create_table_emits_composite_fks_in_deferred_bucket() {
 // ---------------- in-place index change (v0.19.2 regression) ------
 
 fn snap_with_index(name: &str, columns: &[&str], unique: bool) -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables: vec![user_table()],
-        indexes: vec![rustango::migrate::IndexSnapshot {
-            name: name.into(),
-            table: "diff_user".into(),
-            columns: columns.iter().map(|s| (*s).into()).collect(),
-            unique,
-            method: "btree".into(),
-            where_clause: None,
-            include: vec![],
-        }],
-        ..Default::default()
-    }
+    let mut index = rustango::migrate::IndexSnapshot::new(
+        name,
+        "diff_user",
+        columns.iter().map(|s| (*s).into()).collect(),
+    );
+    index.unique = unique;
+    let mut snap = SchemaSnapshot::new(vec![user_table()]);
+    snap.indexes = vec![index];
+    snap
 }
 
 #[test]
@@ -913,11 +832,7 @@ fn dropping_a_table_round_trips_through_invert_with_its_indexes() {
 #[test]
 fn dropping_only_the_index_still_emits_drop_index_with_its_table() {
     let prev = snap_with_index("uq", &["a", "b"], true);
-    let current = SchemaSnapshot {
-        tables: prev.tables.clone(),
-        indexes: vec![],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(prev.tables.clone());
 
     let changes = detect_changes(&prev, &current);
 
@@ -1174,10 +1089,7 @@ fn user_with(extra: serde_json::Value) -> SchemaSnapshot {
     for (k, v) in extra.as_object().unwrap() {
         name[k] = v.clone();
     }
-    SchemaSnapshot {
-        tables: vec![serde_json::from_value(t).unwrap()],
-        ..empty_snapshot()
-    }
+    SchemaSnapshot::new(vec![serde_json::from_value(t).unwrap()])
 }
 
 #[test]

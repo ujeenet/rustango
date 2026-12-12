@@ -1,5 +1,5 @@
 //! Argon2id password hashing — used by the registry-scoped
-//! [`super::Operator`] and the per-tenant [`super::User`] models.
+//! [`super::Operator`] and the per-tenant [`crate::auth::user::User`] models.
 //!
 //! Both identity domains share [`crate::auth::passwords`]: hashes are stored as
 //! the standard PHC string (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`)
@@ -13,8 +13,6 @@
 
 // This module owns the sync calls the lint bans elsewhere.
 #![allow(clippy::disallowed_methods)]
-
-use argon2::password_hash::rand_core::OsRng;
 
 use super::error::TenancyError;
 use crate::auth::passwords::PasswordError;
@@ -40,46 +38,7 @@ pub fn hash(plaintext: &str) -> Result<String, TenancyError> {
     })
 }
 
-/// Generate a random password of the requested length.
-///
-/// Uses an alphabet of 58 characters (a–z, A–Z, 2–9; ambiguous
-/// characters `0`, `O`, `1`, `l`, `I` are excluded so the password
-/// can be read aloud or transcribed without confusion). The generator
-/// is `OsRng`-backed; output is suitable for one-shot operator-driven
-/// resets and for first-boot bootstrap accounts.
-///
-/// Caller must surface the generated password to the operator —
-/// [`hash`] discards it on the way to the database, so a forgotten
-/// `--generate` output cannot be recovered.
-///
-/// # Panics
-/// If `length` is zero. Lengths under 12 are accepted but should be
-/// avoided for production use.
-#[must_use]
-pub fn generate(length: usize) -> String {
-    assert!(length > 0, "password length must be > 0");
-    use argon2::password_hash::rand_core::RngCore;
-    // 58 unambiguous chars (no 0/O, 1/l/I).
-    const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut rng = OsRng;
-    let mut out = String::with_capacity(length);
-    let mut buf = [0u8; 64];
-    let mut filled = 0;
-    while out.len() < length {
-        if filled == 0 {
-            rng.fill_bytes(&mut buf);
-            filled = buf.len();
-        }
-        let byte = buf[buf.len() - filled];
-        filled -= 1;
-        // Reject-and-retry to avoid modulo bias.
-        let max = u8::try_from(ALPHABET.len() - 1).expect("alphabet < 256 chars");
-        if byte <= max.saturating_mul(255 / max) {
-            out.push(ALPHABET[(byte as usize) % ALPHABET.len()] as char);
-        }
-    }
-    out
-}
+pub(crate) use crate::auth::passwords::generate;
 
 /// Verify a plaintext password against a PHC-format hash.
 ///
@@ -92,12 +51,29 @@ pub fn generate(length: usize) -> String {
 /// Returns [`TenancyError::Validation`] when `phc_hash` is malformed
 /// (not a valid PHC string).
 pub fn verify(plaintext: &str, phc_hash: &str) -> Result<bool, TenancyError> {
-    crate::auth::passwords::verify(plaintext, phc_hash).map_err(|e| match e {
+    crate::auth::passwords::verify(plaintext, phc_hash).map_err(verify_error)
+}
+
+fn verify_error(e: PasswordError) -> TenancyError {
+    match e {
         PasswordError::Verify(m) => {
             TenancyError::Validation(format!("malformed password hash: {m}"))
         }
+        PasswordError::Busy => TenancyError::Busy,
         other => TenancyError::Validation(other.to_string()),
-    })
+    }
+}
+
+/// [`crate::auth::passwords::verify_login`] in `lane`: the configured
+/// hasher chain, with the upgrade to store on a match.
+pub(crate) async fn verify_login_in(
+    lane: HashLane,
+    plaintext: &str,
+    stored: &str,
+) -> Result<crate::auth::password_hashers::VerifyOutcome, TenancyError> {
+    crate::auth::passwords::verify_login_in(lane, plaintext, stored)
+        .await
+        .map_err(verify_error)
 }
 
 /// Spend a verification's worth of work against a fixed dummy hash and
@@ -211,8 +187,8 @@ mod tests {
     /// A user row on a fresh SQLite pool, read once: the copy a password
     /// change holds while Argon2 runs.
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
-    async fn user_row() -> (crate::sql::Pool, super::super::User) {
-        use super::super::User;
+    async fn user_row() -> (crate::sql::Pool, crate::auth::user::User) {
+        use crate::auth::user::User;
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::create_tables_for::<User>(&pool)
             .await
@@ -227,8 +203,8 @@ mod tests {
     }
 
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
-    async fn reread(pool: &crate::sql::Pool, id: i64) -> super::super::User {
-        use super::super::User;
+    async fn reread(pool: &crate::sql::Pool, id: i64) -> crate::auth::user::User {
+        use crate::auth::user::User;
         User::objects()
             .where_(User::id.eq(id))
             .fetch(pool)
@@ -241,12 +217,12 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     async fn change(
         pool: &crate::sql::Pool,
-        row: &super::super::User,
+        row: &crate::auth::user::User,
     ) -> Result<bool, crate::sql::ExecError> {
         use crate::core::Model as _;
         crate::auth::passwords::store_password_change(
             pool,
-            super::super::User::SCHEMA,
+            crate::auth::user::User::SCHEMA,
             &row.id,
             &row.password_hash,
             "NEW",
@@ -259,7 +235,7 @@ mod tests {
     #[tokio::test]
     async fn a_password_change_on_an_unsaved_row_errors() {
         let (pool, _) = user_row().await;
-        let unsaved = super::super::User {
+        let unsaved = crate::auth::user::User {
             password_hash: "OLD".into(),
             ..crate::testkit::user()
         };
@@ -273,14 +249,14 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_password_write_keeps_a_concurrent_deactivate() {
-        use super::super::User;
+        use crate::auth::user::User;
         let (pool, stale) = user_row().await;
         let id = *stale.id.get().unwrap();
         User::objects()
             .where_(User::id.eq(id))
             .update()
             .set_typed(User::active.set(false))
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .unwrap();
         assert!(change(&pool, &stale).await.unwrap());
@@ -294,14 +270,14 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_password_write_loses_to_a_concurrent_change() {
-        use super::super::User;
+        use crate::auth::user::User;
         let (pool, stale) = user_row().await;
         let id = *stale.id.get().unwrap();
         User::objects()
             .where_(User::id.eq(id))
             .update()
             .set_typed(User::password_hash.set("OTHER".to_owned()))
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .unwrap();
         assert!(!change(&pool, &stale).await.unwrap());

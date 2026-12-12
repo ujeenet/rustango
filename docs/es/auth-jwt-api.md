@@ -11,7 +11,7 @@ duración, un token de *refresco* de larga duración, rotación en el refresco, 
 
 > **Fuente:** `rustango::tenancy::jwt_lifecycle` (`JwtLifecycle`, `JwtTokenPair`,
 > `JwtClaims`) y `rustango::tenancy::auth_routes` (`JwtAuth`, `Config`) +
-> `rustango::auth::jti_store` (`JtiStore`, `InMemoryJtiStore`) — tras `jwt` +
+> `rustango::auth::jti_store` (`JtiStore`, `CacheJtiStore`, `InMemoryJtiStore`) — tras `jwt` +
 > `tenancy`.
 >
 > **Versión ejecutable:** el motor de tokens está cubierto por el test
@@ -56,7 +56,8 @@ reciben el mismo `401 invalid credentials`, así el endpoint no revela cuentas.
 Los logins comparten los límites de tasa y el bloqueo de cuenta del login del
 admin del tenant: por encima del límite la respuesta es `429`, y `503` cuando
 el hash de contraseñas está saturado. `/me` responde `403` para una cuenta
-inactiva. Las rutas, los TTL y la clave de firma son configurables mediante
+inactiva. Un refresh o logout que el store JTI no pudo registrar responde `503`
+con `Retry-After`. Las rutas, los TTL y la clave de firma son configurables mediante
 `Config`.
 
 ## El cableado
@@ -113,8 +114,8 @@ ejemplo `Config::default().with_access_ttl_secs(600)`. Los campos de
 
 `extra_claims` recibe un `ClaimsContext` (`user_id`, `username`,
 `is_superuser`, `tenant_slug`). Devolver un nombre reservado (`sub`, `exp`,
-`jti`, `typ`, `kind`) hace fallar el login con `500`; `tenant`, `pwf`, `sat` y
-`fam` son del router. Con la característica `config`,
+`iat`, `jti`, `typ`, `kind`) hace fallar el login con `500`; `tenant`, `org_id`,
+`pwf`, `sat` y `fam` son del router. Con la característica `config`,
 `Config::with_jwt_settings(&settings.auth.jwt)` lee `access_ttl_secs` y
 `refresh_ttl_secs` de `[auth.jwt]`; las claves `issuer` y `audience` de ahí aún
 no tienen efecto.
@@ -145,12 +146,13 @@ el ciclo de vida sin la forma HTTP integrada:
 
 ```rust
 use rustango::auth::jti_store::InMemoryJtiStore;
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use std::sync::Arc;
 
 // Fuera de `JwtAuth` un lifecycle necesita un almacén, o rechaza todos los tokens.
 // InMemoryJtiStore sirve para un proceso; mira la sección del almacén JTI más abajo.
-let jwt = JwtLifecycle::new(secret_32_bytes)
+let jwt = JwtLifecycle::new(SessionSecret::try_from(key_bytes)?)
     .with_jti_store(Arc::new(InMemoryJtiStore::new()));
 
 // Login: emitir el par.
@@ -160,24 +162,34 @@ let pair = jwt.issue_pair(user_id);
 
 // Petición autenticada: verificar el token de acceso.
 match jwt.verify_access(&access).await {
-    Some(claims) => { /* claims.sub es el id de usuario */ }
+    Some(claims) => { /* claims.user_id_in(scope)? es el UserId */ }
     None => { /* 401: inválido, caducado, revocado, o tipo incorrecto */ }
 }
 ```
 
-`JwtLifecycle::new` recibe la clave como `Vec<u8>` y hace panic cuando tiene
-menos de 32 bytes. Los TTL son por defecto 15 min / 7 días; cámbialos con
+`JwtLifecycle::new` recibe un `SessionSecret`; `SessionSecret::try_from(bytes)` rechaza una clave de menos de 32 bytes antes de que llegue al ciclo de vida. Los TTL son por defecto 15 min / 7 días; cámbialos con
 `.with_access_ttl(secs)` y `.with_refresh_ttl(secs)`.
 `issue_access_with(user_id, custom)` emite un token de acceso suelto, sin mitad
 de refresco, y `blacklist_size()` informa aproximadamente cuántos JTI están
 revocados (`0` para un almacén que no sabe contar).
+
+Los claims llevan su clase en `typ`, un `TokenType` (`jwt_lifecycle::TokenType::Access`
+o `Refresh`), no una cadena: compara con esas variantes. `user_id_in(scope)`
+devuelve `Result<UserId, ClaimsError>`, y `agent_id_in(scope)` el `AgentId` de un
+token de agente. Un token sin `iat` se rechaza en todas partes. Un par de
+`refresh` conserva el `iat` del inicio de sesión, así que logout-all y un cambio
+de contraseña terminan también una cadena renovada. Los claims propios llamados
+`iat`, `tenant`, `org_id`, `kind`, `pwf`, `sat` o `fam` se rechazan; emite un token
+ligado a un tenant con `issue_pair_for_tenant` / `issue_access_for_tenant`. Para
+emitir un par justo después de un logout-all, usa `issue_pair_for_user` /
+`issue_pair_for_tenant_user`.
 
 Los tokens de acceso y de refresco **no son intercambiables** — `verify_access`
 rechaza un token de refresco y viceversa, de modo que un token de acceso de corta
 duración robado no puede usarse para acuñar nuevos:
 
 ```rust
-let pair = jwt.issue_pair(42);
+let pair = jwt.issue_pair(UserId::new(42));
 assert!(jwt.verify_refresh(&pair.access).await.is_none());
 assert!(jwt.verify_access(&pair.refresh).await.is_none());
 ```
@@ -191,7 +203,7 @@ lista negra el JTI del token de refresco antiguo — expiración deslizante con
 tokens de refresco de un solo uso (la reproducción del antiguo se rechaza):
 
 ```rust
-let pair = jwt.issue_pair(7);
+let pair = jwt.issue_pair(UserId::new(7));
 let rotated = jwt.refresh(&pair.refresh).await.expect("refresh ok");
 assert_ne!(pair.access, rotated.access);
 assert!(jwt.refresh(&pair.refresh).await.is_none());   // el refresh antiguo ya está muerto
@@ -200,7 +212,8 @@ assert!(jwt.refresh(&pair.refresh).await.is_none());   // el refresh antiguo ya 
 Por defecto, `refresh` **preserva** los claims personalizados del token. Si los
 permisos pueden haber cambiado (rol revocado, alcance degradado), usa
 `refresh_with(token, new_claims)` para sustituir un payload nuevo mientras se
-sigue poniendo en lista negra el JTI de refresco antiguo.
+sigue poniendo en lista negra el JTI de refresco antiguo. Los claims del
+framework (vínculo al tenant, sesión) se conservan.
 
 `POST /api/auth/refresh` añade tres comprobaciones: un cambio de contraseña desde el login
 termina la cadena, ninguna cadena dura más que `Config::refresh_absolute_ttl_secs` (30 días)
@@ -221,7 +234,7 @@ firma, así que también acepta un token caducado, y devuelve `false` para un
 token que no puede verificar:
 
 ```rust
-let pair = jwt.issue_pair(1);
+let pair = jwt.issue_pair(UserId::new(1));
 assert!(jwt.revoke(&pair.access).await);
 assert!(jwt.verify_access(&pair.access).await.is_none());
 ```
@@ -244,29 +257,56 @@ siguen funcionando sin cambios — simplemente revocan menos. Envíalo. Ambas
 mitades están fijadas al inquilino que llama, de modo que un subdominio no puede
 revocar el token de otro.
 
-La lista negra reside en un `JtiStore` intercambiable. El `InMemoryJtiStore` por
-defecto es **de un solo proceso y pierde las revocaciones al reiniciar** — bien
-para una sola instancia. Cualquier despliegue con múltiples réplicas DEBE
-instalar un almacén compartido y duradero (Redis / BD) para que un cierre de
-sesión en una réplica sea respetado por todas:
+La lista negra reside en un `JtiStore` intercambiable. El valor por defecto es un `DbJtiStore` (la tabla
+`rustango_used_jti` de la base de registry), de modo que un cierre de sesión en una réplica es respetado por todas y
+sobrevive a un reinicio. `JwtAuth` y el router MCP lo enlazan a la registry del contexto de tenant que sirven; hasta
+que una petición lo hace, el lifecycle rechaza todos los tokens. Un `JwtLifecycle` usado en otro lugar necesita su
+propio almacén:
 
 ```rust
-use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::JtiStore;
+use rustango::tenancy::DbJtiStore;
 use std::sync::Arc;
 
-let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // sustituir por Redis en prod
+let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));
 let a = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let b = JwtLifecycle::new(secret).with_jti_store(Arc::clone(&shared));
 
-let pair = a.issue_pair(5);
+let pair = a.issue_pair(UserId::new(5));
 a.revoke(&pair.access).await;
 assert!(b.verify_access(&pair.access).await.is_none());   // B ve la revocación de A
 ```
 
-> Sin un almacén compartido, `/logout` es, en el mejor de los casos, «best-effort»:
-> un token revocado puede seguir siendo aceptado en otra réplica hasta su
-> expiración natural. Este es el ajuste de producción más importante para la
-> autenticación JWT.
+> `InMemoryJtiStore` es la opción para un solo proceso: olvida las revocaciones al reiniciar, y un token revocado allí
+> sigue siendo aceptado en otra réplica.
+
+`DbJtiStore::new(pool).with_spent_cache(capacity)` guarda en memoria hasta `capacity` ids leídos como gastados, de modo
+que un token revocado que se presenta otra vez no cuesta ninguna consulta. Un id se mantiene solo mientras su fila
+pueda existir (su `exp` más 5 minutos), y una respuesta «no gastado» nunca se guarda en caché. La caché es por proceso.
+
+`CacheJtiStore` guarda los ids gastados en una caché que comparten todas las
+réplicas, como Redis: un `add` atómico por id, guardado hasta el `exp` del token
+(más 5 minutos por desfase de reloj). Úsalo cuando las réplicas comparten Redis
+y escribir en el registro en cada refresh es demasiado. Una caché puede perder
+claves (expulsión, reinicio sin persistencia), y un id perdido es un token
+revocado que vuelve a valer: quédate con `DbJtiStore` si eso no es aceptable.
+`CacheJtiStore::new(cache)` guarda los ids de forma global;
+`CacheJtiStore::in_scope(&CacheScope::for_tenant(cache, &tenant))` los guarda bajo el tenant,
+así su `purge()` los borra.
+
+`new` e `in_scope` devuelven `UnfitJtiCache` para una caché local al proceso:
+`InMemoryCache` expulsa entradas, y un id expulsado es un token que vuelve a
+valer. Configura Redis con `maxmemory-policy noeviction` (o una política
+`volatile-*` con espacio). Los ids globales se guardan como `~jti:<id>`, una
+clave que ninguna clave de la app puede formar.
+
+```rust
+use rustango::auth::jti_store::CacheJtiStore;
+
+// La caché instalada con `rustango::cache::configure_shared`; `None` sin ella.
+let store = CacheJtiStore::shared().expect("a shared cache");
+let jwt = JwtLifecycle::new(secret).with_jti_store(Arc::new(store));
+```
 
 ### Escribir un almacén duradero
 
@@ -278,15 +318,19 @@ devuelven `JtiFuture<'_, T>` (un future en caja — el trait se usa como
 objetos dyn):
 
 ```rust
-use rustango::auth::jti_store::{JtiFuture, JtiStore};
+use rustango::auth::jti_store::{JtiFuture, JtiStore, JtiStoreError};
 
 impl JtiStore for PgJtiStore {
-    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, bool> {
-        Box::pin(async move { self.lookup(jti).await })
+    fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+        Box::pin(async move { self.lookup(jti).await.map_err(JtiStoreError::new) })
     }
 
-    fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, bool> {
-        Box::pin(async move { self.insert_if_absent(jti, exp_unix).await })
+    fn mark_used<'a>(&'a self, jti: &'a str, exp_unix: i64) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+        Box::pin(async move {
+            // Una escritura condicional — atómica y visible de inmediato para cada réplica.
+            // `INSERT … ON CONFLICT DO NOTHING` (o Redis `SET NX`); nunca una lectura seguida de una escritura.
+            self.insert_if_absent(jti, exp_unix).await.map_err(JtiStoreError::new)
+        })
     }
 }
 ```
@@ -295,7 +339,8 @@ impl JtiStore for PgJtiStore {
 exactamente una debe obtener `true` — una única escritura condicional
 (`INSERT … ON CONFLICT DO NOTHING`, Redis `SET NX`), nunca una lectura seguida de
 una escritura. De lo contrario se pierde la garantía de un solo uso de los tokens
-de refresco. Otros tres métodos tienen valor por defecto: `any_used` (una llamada para varios
+de refresco. Devuelve `Err` cuando el backend falla: el framework rechaza entonces el token, así que una caída
+nunca se lee como «no revocado». Otros tres métodos tienen valor por defecto: `any_used` (una llamada para varios
 ids; el valor por defecto consulta `is_used` por cada uno, así que un almacén de
 base de datos debería sobrescribirlo con una sola consulta), `approx_size` (`None`,
 lo usa `blacklist_size`) y `is_process_local` (`false`; devuelve `true` solo en
@@ -312,12 +357,15 @@ token caducado no cuesta ningún viaje de ida y vuelta.
 
 ## Claims personalizados
 
-Incrusta `roles` / `tenant` / `scope` directamente en el token para que la
-verificación no necesite ninguna consulta a la BD. Los nombres reservados
-(`sub`, `exp`, `jti`, `typ`) se rechazan:
+Incrusta `roles` / `scope` directamente en el token para que la
+verificación no necesite ninguna consulta a la BD. Los nombres que el framework
+escribe y en los que confía (`sub`, `exp`, `iat`, `jti`, `typ`, `tenant`,
+`org_id`, `kind`, `pwf`, `sat`, `fam`) se rechazan con
+`JwtIssueError::ReservedClaim`. Para ligar un token a un tenant usa
+`issue_pair_for_tenant(user_id, &tenant, custom)` o `issue_access_for_tenant`:
 
 ```rust
-let custom = serde_json::json!({ "roles": ["admin"], "tenant": "acme" })
+let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
     .as_object().unwrap().clone();
 let pair = jwt.issue_pair_with(99, custom)?;
 

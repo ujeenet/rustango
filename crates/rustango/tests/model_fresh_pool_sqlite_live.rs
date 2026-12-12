@@ -3,6 +3,7 @@
 //! shortcut — Eloquent `Model::fresh()` parity. Non-mutating
 //! counterpart of `refresh_from_db_pool`.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

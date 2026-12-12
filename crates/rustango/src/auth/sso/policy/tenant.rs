@@ -175,7 +175,7 @@ impl SharedOverride {
                 .update()
                 .set("shared_provider_id", id)
                 .set("shared_issuer", key.issuer().to_owned())
-                .execute_pool(pool)
+                .execute(pool)
                 .await
                 .map_err(fail)?;
         }

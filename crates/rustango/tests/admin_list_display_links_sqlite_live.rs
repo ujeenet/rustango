@@ -40,7 +40,6 @@ fn build_app(pool: Pool) -> axum::Router {
 async fn pool_with_post() -> (Pool, String) {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "ldl_post" (
             "id"            INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"         TEXT NOT NULL,
@@ -48,6 +47,7 @@ async fn pool_with_post() -> (Pool, String) {
             "is_published"  INTEGER NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");

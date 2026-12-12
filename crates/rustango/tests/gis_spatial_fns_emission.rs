@@ -97,7 +97,7 @@ fn sqlite_rejects_st_distance() {
     let q = update_set(st_distance(F("location"), Point::new(1.0, 2.0)));
     let err = Sqlite.compile_update(&q).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert!(op.contains("ST_Distance"), "op label: {op}");
             assert_eq!(dialect, "sqlite");
         }

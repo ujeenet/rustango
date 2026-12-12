@@ -15,12 +15,14 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use rustango::auth::permissions::set_user_perm_pool;
+use rustango::auth::permissions::set_user_perm;
+use rustango::auth::principal::CurrentUser;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::auth_backends::{
-    create_api_key, ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, ModelBackend,
+    create_api_key, ensure_api_keys_table, ApiKeyBackend, AuthBackend, ModelBackend,
 };
-use rustango::tenancy::{CurrentUser, RouterAuthExt};
+use rustango::tenancy::extractors::TenantContext;
+use rustango::tenancy::{RouterAuthExt, TenantPools};
 use tower::ServiceExt;
 
 /// Minimal base64 (standard alphabet) so we can build a Basic-auth header
@@ -71,7 +73,7 @@ async fn setup() -> (Pool, i64) {
     // Each test re-seeds; drop what a previous one left behind.
     for t in ["rustango_users", "rustango_api_keys"] {
         let _ =
-            rustango::sql::raw_execute_pool(&pool, &format!("DROP TABLE IF EXISTS {t}"), vec![])
+            rustango::sql::raw_execute_pool(&format!("DROP TABLE IF EXISTS {t}"), vec![], &pool)
                 .await;
     }
     // rustango_users from `User::SCHEMA` (no hand-written DDL to drift).
@@ -81,14 +83,15 @@ async fn setup() -> (Pool, i64) {
     rustango::testkit::migrate_framework(&pool)
         .await
         .expect("ensure perm tables");
-    ensure_api_keys_table_pool(&pool)
+    ensure_api_keys_table(&pool)
         .await
         .expect("ensure api keys table");
 
     seed_user(&pool, "alice", "s3cret").await;
     seed_user(&pool, "bob", "bobpw").await;
     let alice_id = user_id(&pool, "alice").await;
-    set_user_perm_pool(
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(alice_id),
         "post.add",
         true,
@@ -100,7 +103,7 @@ async fn setup() -> (Pool, i64) {
 }
 
 async fn seed_user(pool: &Pool, username: &str, password: &str) {
-    let hash = rustango::tenancy::password::hash(password).expect("hash");
+    let hash = rustango::auth::passwords::hash(password).expect("hash");
     let Pool::Sqlite(sq) = pool else {
         unreachable!()
     };
@@ -132,7 +135,7 @@ async fn user_id(pool: &Pool, username: &str) -> i64 {
 async fn profile(CurrentUser(user): CurrentUser) -> axum::response::Response {
     use axum::response::IntoResponse;
     match user {
-        Some(u) => format!("hello {}", u.username).into_response(),
+        Some(u) => format!("hello {}", u.username()).into_response(),
         None => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
@@ -178,24 +181,21 @@ fn app() -> Router {
     // The chain: HTTP Basic (ModelBackend) first, then Bearer API key.
     let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend), Arc::new(ApiKeyBackend)];
 
-    let ctx = Arc::new(rustango::tenancy::extractors::DatabaseTenantContext {
-        pools: Arc::new(
-            rustango::tenancy::DatabasePools::<sqlx::Sqlite>::new(
-                rustango::core::tenant::BackendKind::Sqlite,
+    let ctx = Arc::new(TenantContext::new(
+        Arc::new(
+            TenantPools::new(
+                sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
             )
-            .with_url_template(SOLE_TENANT_URL),
+            .url_template(SOLE_TENANT_URL),
         ),
-        resolver: rustango::tenancy::ChainResolver::new().push(SoleTenant),
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::ChainResolver::new().push(SoleTenant),
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"auth_backends_doc_secret_32byte!".to_vec(),
         ),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"auth_backends_doc_operator_32by!".to_vec(),
         ),
-        registry: Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        ),
-    });
+    ));
 
     // `/admin` additionally needs the `post.add` permission. require_perm is
     // applied to the inner sub-router; require_auth wraps everything (outer),
@@ -253,9 +253,14 @@ async fn api_key_backend_authenticates_bearer() {
     let _g = lock().lock().await;
     let (pool, alice_id) = setup().await;
     // Issue a key for alice — the plaintext token is returned once.
-    let token = create_api_key(alice_id, "ci-key", None, &pool)
-        .await
-        .expect("create_api_key");
+    let token = create_api_key(
+        rustango::auth::permissions::UserId::new(alice_id),
+        "ci-key",
+        None,
+        &pool,
+    )
+    .await
+    .expect("create_api_key");
     let app = app();
     let _keep = pool;
 

@@ -98,7 +98,7 @@ struct MigrateStorageArgs {
 redacted_debug!(MigrateStorageArgs { slug, target, schema_name, allow_extensions, drain_secs, dry_run; database_url });
 
 pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     registry_url: &str,
     args: &[String],
     writer: &mut W,
@@ -211,7 +211,13 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         (Some(schema), _) => {
             let allowed = &parsed.allow_extensions;
             Restore::IntoSchema(
-                plan_into_schema(pools.registry(), &source_url, schema, allowed).await?,
+                plan_into_schema(
+                    pools.pg_registry(&parsed.slug)?,
+                    &source_url,
+                    schema,
+                    allowed,
+                )
+                .await?,
             )
         }
         // A database-mode tenant lives in `public` (#2189).
@@ -219,7 +225,8 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
             check_public_is_replaceable(&target_url).await?;
             // The dump names their objects where the registry has them; they
             // move with the tables into `public` (#2210).
-            let used = extensions_used_by(pools.registry(), schema.as_str()).await?;
+            let used =
+                extensions_used_by(pools.pg_registry(&parsed.slug)?, schema.as_str()).await?;
             refuse_fixed(used.iter().filter(|e| !e.relocatable))?;
             let pool = crate::sql::sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
@@ -431,7 +438,7 @@ impl Interrupt {
 
 /// The part of the move that runs while the tenant is offline.
 struct MoveCtx<'a> {
-    pools: &'a TenantPools,
+    pools: &'a TenantPools<crate::sql::sqlx::Postgres>,
     parsed: &'a MigrateStorageArgs,
     id: i64,
     /// The move deactivated the tenant, so it brings it back.
@@ -491,7 +498,7 @@ impl MoveCtx<'_> {
             .offline()
             .update()
             .set_typed(Org::active.set(true))
-            .execute_pool(&self.pools.registry_pool())
+            .execute(&self.pools.registry_pool())
             .await?;
         expect_one(n, &self.parsed.slug)
     }
@@ -559,7 +566,14 @@ impl MoveCtx<'_> {
         let (source, target) = (conn(self.source_url)?, conn(self.target_url)?);
         match restore {
             Restore::IntoSchema(plan) => {
-                run_into_schema(self.pools.registry(), &source, &target, plan, interrupt).await?;
+                run_into_schema(
+                    self.pools.pg_registry(&self.parsed.slug)?,
+                    &source,
+                    &target,
+                    plan,
+                    interrupt,
+                )
+                .await?;
             }
             Restore::Dump {
                 extensions,
@@ -587,7 +601,7 @@ impl MoveCtx<'_> {
             };
             let drop = s.drop_sql(crate::tenancy::SchemaDrop::IfExistsCascade);
             crate::sql::audited::query(drop)
-                .execute(self.pools.registry())
+                .execute(self.pools.pg_registry(&self.parsed.slug)?)
                 .await?;
             return Err(TenancyError::Validation(format!(
                 "smoke-check failed: {e}; the restored schema was dropped"
@@ -614,7 +628,7 @@ impl MoveCtx<'_> {
             update = update.set_typed(Org::active.set(true));
         }
         // The storage switch commits on its own registry transaction.
-        let mut tx = self.pools.registry().begin().await?;
+        let mut tx = self.pools.pg_registry(&self.parsed.slug)?.begin().await?;
         let n = update.execute_on(&mut *tx).await?;
         expect_one(n, &self.parsed.slug)?;
         if let Some(id) = self.made.and_then(|r| r.id.get().copied()) {
@@ -630,7 +644,7 @@ impl MoveCtx<'_> {
 
 /// Set the tenant's `active` column alone, and drop this process's caches.
 async fn set_active(
-    pools: &TenantPools,
+    pools: &TenantPools<crate::sql::sqlx::Postgres>,
     slug: &str,
     id: i64,
     active: bool,
@@ -639,7 +653,7 @@ async fn set_active(
         .where_(Org::id.eq(id))
         .update()
         .set_typed(Org::active.set(active))
-        .execute_pool(&pools.registry_pool())
+        .execute(&pools.registry_pool())
         .await?;
     crate::tenancy::invalidate_org_cache();
     pools.invalidate(slug).await;

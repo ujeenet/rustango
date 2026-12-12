@@ -344,9 +344,10 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn a_tenant_without_a_stored_pool_is_refused() {
+        use crate::core::tenant::Org;
         use crate::tenancy::extractors::TenantContext;
         use crate::tenancy::session::SessionSecret;
-        use crate::tenancy::{ChainResolver, Org, OrgResolver, TenancyError, TenantPools};
+        use crate::tenancy::{ChainResolver, OrgResolver, TenancyError, TenantPools};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
 

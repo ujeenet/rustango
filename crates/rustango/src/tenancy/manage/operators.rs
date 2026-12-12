@@ -143,14 +143,14 @@ pub(super) async fn reset_operator_totp<W: Write + Send, DB: TenantDb>(
         )?;
         return Ok(());
     }
-    crate::orm::audit::ensure_table_pool(&registry).await?;
-    let entry = PendingEntry {
-        entity_table: "rustango_operators",
-        entity_pk: id.to_string(),
-        operation: AuditOp::Action,
-        source: AuditSource::Custom("cli".into()),
-        changes: serde_json::json!({ "action": "totp_reset" }),
-    };
+    crate::orm::audit::ensure_table(&registry).await?;
+    let entry = PendingEntry::new(
+        "rustango_operators",
+        id.to_string(),
+        AuditOp::Action,
+        AuditSource::Custom("cli".into()),
+        serde_json::json!({ "action": "totp_reset" }),
+    );
     crate::orm::audit::emit_one(&registry, &entry).await?;
     writeln!(
         w,

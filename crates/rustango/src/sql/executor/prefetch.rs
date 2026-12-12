@@ -1,4 +1,4 @@
-//! Tri-dialect `prefetch_related` helpers — `fetch_with_prefetch_pool`
+//! Tri-dialect `prefetch_related` helpers — `fetch_with_prefetch`
 //! and `fetch_with_prefetch_filtered` (issue #298 / T2.1).
 //!
 //! Extracted from `executor/mod.rs` as part of #116 step 6. The PG-only
@@ -18,38 +18,34 @@ use crate::sql::Pool;
 // makes the caller's future not `Send` (a higher-ranked rustc limit).
 use futures_util::FutureExt as _;
 
-/// `fetch_with_prefetch` against either backend. Bi-dialect counterpart
-/// of `fetch_with_prefetch` — fetches parents + children in two
-/// round trips and stitches each child onto its parent via
-/// [`FkPkAccess`]. Every `#[derive(Model)]` type meets the
-/// [`DecodeModel`] bound automatically.
-///
-/// `FkPkAccess` doesn't need a MySQL counterpart — it reads i64
-/// values from struct fields after decoding, with no Row dependency,
-/// so the same trait works against either backend.
+/// Fetch parents and their children in two round trips, on any backend,
+/// and stitch each child onto its parent via [`FkPkAccess`]. Every
+/// `#[derive(Model)]` type meets the [`DecodeModel`] bound. `child_fk`
+/// is the child's typed FK column (`Post::author`, which must point at
+/// `P`) or its field name (`"author"`).
 ///
 /// # Errors
-/// As the PG `fetch_with_prefetch` family.
-pub async fn fetch_with_prefetch_pool<P, C>(
+/// [`ExecError`] for schema, SQL-writing, or driver failures.
+pub async fn fetch_with_prefetch<P, C>(
     parent_qs: crate::query::QuerySet<P>,
-    child_fk_column: &'static str,
+    child_fk: impl crate::core::ForeignKeyOf<C, P>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + FkPkAccess,
 {
-    fetch_with_prefetch_on(parent_qs, child_fk_column, pool).await
+    fetch_with_prefetch_on(parent_qs, child_fk, pool).await
 }
 
-/// [`fetch_with_prefetch_pool`] on a [`ReusableExecutor`]: an open
+/// [`fetch_with_prefetch`] on a [`ReusableExecutor`]: an open
 /// `&mut PoolTx` or a held `&mut PoolConn` runs every statement.
 ///
 /// # Errors
-/// As [`fetch_with_prefetch_pool`].
+/// As [`fetch_with_prefetch`].
 pub async fn fetch_with_prefetch_on<P, C, E>(
     parent_qs: crate::query::QuerySet<P>,
-    child_fk_column: &'static str,
+    child_fk: impl crate::core::ForeignKeyOf<C, P>,
     exec: E,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
 where
@@ -59,17 +55,17 @@ where
 {
     filtered_on(
         parent_qs,
-        child_fk_column,
+        child_fk.fk_field(),
         crate::query::QuerySet::<C>::new(),
         exec,
     )
     .await
 }
 
-/// `fetch_with_prefetch_pool` with a user-supplied **filtered** child
+/// `fetch_with_prefetch` with a user-supplied **filtered** child
 /// queryset. Issue #298 / T2.1.
 ///
-/// Drop-in replacement for [`fetch_with_prefetch_pool`] when the
+/// Drop-in replacement for [`fetch_with_prefetch`] when the
 /// caller wants to **filter / order / limit** the child fetch:
 ///
 /// ```ignore
@@ -97,11 +93,11 @@ where
 /// `ROW_NUMBER() OVER (PARTITION BY ...)` elsewhere) is a follow-up.
 ///
 /// # Errors
-/// As [`fetch_with_prefetch_pool`]; [`ExecError::InListUnsplittable`] when the
+/// As [`fetch_with_prefetch`]; [`ExecError::InListUnsplittable`] when the
 /// parents exceed one `IN` list and `child_qs` has a limit or offset.
 pub async fn fetch_with_prefetch_filtered<P, C>(
     parent_qs: crate::query::QuerySet<P>,
-    child_fk_column: &'static str,
+    child_fk: impl crate::core::ForeignKeyOf<C, P>,
     child_qs: crate::query::QuerySet<C>,
     pool: &Pool,
 ) -> Result<Vec<(P, Vec<C>)>, ExecError>
@@ -109,7 +105,7 @@ where
     P: Model + DecodeModel + HasPkValue,
     C: Model + DecodeModel + FkPkAccess,
 {
-    filtered_on(parent_qs, child_fk_column, child_qs, pool).await
+    filtered_on(parent_qs, child_fk.fk_field(), child_qs, pool).await
 }
 
 /// [`fetch_with_prefetch_filtered`] on any [`ReusableExecutor`].
@@ -128,7 +124,7 @@ where
     let on = target_column::<P, C>(child_fk_column);
     // The IN list AND-composes with the caller's filters, order and limit.
     // Over the bind cap the keys go in batches; a limit or offset then refuses.
-    let mut stitch = Stitch::new(parents, on)?;
+    let mut stitch = Stitch::new(&parents, on)?;
     while let Some(keys) = stitch.next_keys() {
         // Keys are an FK target's unique values: no two fold together.
         let children = reverse_children(&mut exec, &child_qs, child_fk_column, keys)
@@ -141,7 +137,7 @@ where
                 .collect(),
         );
     }
-    Ok(stitch.finish())
+    Ok(parents.into_iter().zip(stitch.finish()).collect())
 }
 
 /// `child_qs` narrowed to rows whose `child_fk_column` is one of `keys`.
@@ -200,6 +196,25 @@ where
     fetch_with_prefetch_related_filtered(parent_qs, relation, child_qs, pool).await
 }
 
+/// [`fetch_with_prefetch_related`] on a [`ReusableExecutor`]: an open
+/// `&mut PoolTx` or a held `&mut PoolConn` runs every statement.
+///
+/// # Errors
+/// As [`fetch_with_prefetch_related`].
+pub async fn fetch_with_prefetch_related_on<P, C, E>(
+    parent_qs: crate::query::QuerySet<P>,
+    relation: &str,
+    exec: E,
+) -> Result<Vec<(P, Vec<C>)>, ExecError>
+where
+    E: ReusableExecutor,
+    P: Model + DecodeModel + HasPkValue,
+    C: Model + DecodeModel + HasPkValue,
+{
+    let child_qs = crate::query::QuerySet::<C>::new();
+    related_filtered_on(parent_qs, relation, child_qs, exec).await
+}
+
 /// [`fetch_with_prefetch_related`] with a filtered, ordered child queryset.
 /// A limit on `child_qs` is global, not per parent.
 ///
@@ -233,30 +248,39 @@ where
     // Resolved first, so a bad name costs no query.
     let named = Named::resolve::<P, C>(relation)?;
     let parents: Vec<P> = parent_qs.fetch_on(exec.again()).boxed().await?;
-    match named {
-        Named::Reverse { field, column, on } => {
-            let mut stitch = Stitch::new(parents, on)?;
-            while let Some(keys) = stitch.next_keys() {
-                let children = reverse_children(&mut exec, &child_qs, field, keys)
-                    .await?
-                    .distinct();
-                stitch.push(
-                    children
-                        .into_iter()
-                        .map(|c| Ok((child_key(&c, column)?, c)))
-                        .collect::<Result<_, ExecError>>()?,
-                );
-            }
-            Ok(stitch.finish())
-        }
-        Named::M2m(rel) => {
-            let mut stitch = Stitch::new(parents, None)?;
-            while let Some(keys) = stitch.next_keys() {
-                stitch.push(m2m_children(&mut exec, rel, &child_qs, keys).await?);
-            }
-            Ok(stitch.finish())
-        }
-    }
+    let children = named.children_of(&parents, &child_qs, exec).await?;
+    Ok(parents.into_iter().zip(children).collect())
+}
+
+/// The `relation` children of rows already fetched, one list per parent in
+/// order: one query per bind-cap batch of keys, as `fetch_with_prefetch_related`.
+///
+/// # Errors
+/// As [`fetch_with_prefetch_related_filtered`].
+#[cfg(feature = "serializer")]
+pub(crate) async fn prefetch_related_of<P, C, E>(
+    parents: &[P],
+    relation: &str,
+    child_qs: &crate::query::QuerySet<C>,
+    exec: E,
+) -> Result<Vec<Vec<C>>, ExecError>
+where
+    E: ReusableExecutor,
+    P: Model + HasPkValue,
+    C: Model + DecodeModel + HasPkValue,
+{
+    Named::resolve::<P, C>(relation)?
+        .children_of(parents, child_qs, exec)
+        .await
+}
+
+/// Whether `relation` names a reverse FK or many-to-many of `P` over `C`.
+///
+/// # Errors
+/// As [`fetch_with_prefetch_related`], before any query.
+#[cfg(feature = "serializer")]
+pub(crate) fn check_prefetch_related<P: Model, C: Model>(relation: &str) -> Result<(), ExecError> {
+    Named::resolve::<P, C>(relation).map(|_| ())
 }
 
 /// A relation [`fetch_with_prefetch_related`] loads, resolved by name.
@@ -311,6 +335,46 @@ impl Named {
             model: P::SCHEMA.name,
             field: relation.to_owned(),
         }))
+    }
+}
+
+impl Named {
+    /// The children of each of `parents`, in order.
+    async fn children_of<P, C, E>(
+        self,
+        parents: &[P],
+        child_qs: &crate::query::QuerySet<C>,
+        mut exec: E,
+    ) -> Result<Vec<Vec<C>>, ExecError>
+    where
+        E: ReusableExecutor,
+        P: Model + HasPkValue,
+        C: Model + DecodeModel + HasPkValue,
+    {
+        match self {
+            Self::Reverse { field, column, on } => {
+                let mut stitch = Stitch::new(parents, on)?;
+                while let Some(keys) = stitch.next_keys() {
+                    let children = reverse_children(&mut exec, child_qs, field, keys)
+                        .await?
+                        .distinct();
+                    stitch.push(
+                        children
+                            .into_iter()
+                            .map(|c| Ok((child_key(&c, column)?, c)))
+                            .collect::<Result<_, ExecError>>()?,
+                    );
+                }
+                Ok(stitch.finish())
+            }
+            Self::M2m(rel) => {
+                let mut stitch = Stitch::new(parents, None)?;
+                while let Some(keys) = stitch.next_keys() {
+                    stitch.push(m2m_children(&mut exec, rel, child_qs, keys).await?);
+                }
+                Ok(stitch.finish())
+            }
+        }
     }
 }
 
@@ -375,8 +439,7 @@ where
 /// Pairs each parent with the children read for its `on` value (else its
 /// pk). A parent the query returned `n` times costs `n` child fetches: `C`
 /// is not `Clone`.
-struct Stitch<P, C> {
-    parents: Vec<P>,
+struct Stitch<C> {
     /// Each parent's index into `keys`; `None` for a NULL key.
     slots: Vec<Option<usize>>,
     /// Each distinct key in first-seen order, with how many parents carry it.
@@ -386,8 +449,11 @@ struct Stitch<P, C> {
     rounds: Vec<Vec<Vec<C>>>,
 }
 
-impl<P: Model + HasPkValue, C> Stitch<P, C> {
-    fn new(parents: Vec<P>, on: Option<&'static str>) -> Result<Self, ExecError> {
+impl<C> Stitch<C> {
+    fn new<P: Model + HasPkValue>(
+        parents: &[P],
+        on: Option<&'static str>,
+    ) -> Result<Self, ExecError> {
         let mut keys: Vec<(crate::core::SqlValue, usize)> = Vec::new();
         let mut at = std::collections::HashMap::new();
         let mut slots = Vec::with_capacity(parents.len());
@@ -398,7 +464,7 @@ impl<P: Model + HasPkValue, C> Stitch<P, C> {
                     table: P::SCHEMA.table,
                 })?;
         }
-        for parent in &parents {
+        for parent in parents {
             let pk = parent_key(parent, on)?;
             if matches!(pk, crate::core::SqlValue::Null) {
                 slots.push(None);
@@ -412,7 +478,6 @@ impl<P: Model + HasPkValue, C> Stitch<P, C> {
             slots.push(Some(i));
         }
         Ok(Self {
-            parents,
             slots,
             keys,
             at,
@@ -445,16 +510,16 @@ impl<P: Model + HasPkValue, C> Stitch<P, C> {
         self.rounds.push(grouped);
     }
 
-    fn finish(mut self) -> Vec<(P, Vec<C>)> {
+    /// Each parent's children, in parent order.
+    fn finish(mut self) -> Vec<Vec<C>> {
         let mut taken = vec![0_usize; self.keys.len()];
-        let mut out = Vec::with_capacity(self.parents.len());
-        for (parent, slot) in self.parents.into_iter().zip(self.slots) {
-            let kids = slot.map_or_else(Vec::new, |i| {
+        let mut out = Vec::with_capacity(self.slots.len());
+        for slot in self.slots {
+            out.push(slot.map_or_else(Vec::new, |i| {
                 let copy = taken[i];
                 taken[i] += 1;
                 std::mem::take(&mut self.rounds[copy][i])
-            });
-            out.push((parent, kids));
+            }));
         }
         out
     }
@@ -628,7 +693,8 @@ mod tests {
     fn stitch_keys_match_by_display_text() {
         use SqlValue::{Null, String as S, I16, I32, I64};
         let parents = [I32(1), I64(2), S("x".into()), I32(1), Null, S("3".into())];
-        let mut stitch = Stitch::new(parents.into_iter().map(Keyed).collect(), None).unwrap();
+        let parents: Vec<Keyed> = parents.into_iter().map(Keyed).collect();
+        let mut stitch = Stitch::new(&parents, None).unwrap();
         assert_eq!(
             stitch.next_keys().unwrap(),
             vec![I32(1), I64(2), S("x".into()), S("3".into())]
@@ -645,8 +711,11 @@ mod tests {
         assert_eq!(stitch.next_keys().unwrap(), vec![I32(1)]);
         stitch.push(vec![(I64(1), "f")]);
         assert_eq!(stitch.next_keys(), None);
-        let got: Vec<(SqlValue, Vec<&str>)> =
-            stitch.finish().into_iter().map(|(p, k)| (p.0, k)).collect();
+        let got: Vec<(SqlValue, Vec<&str>)> = parents
+            .into_iter()
+            .zip(stitch.finish())
+            .map(|(p, k)| (p.0, k))
+            .collect();
         assert_eq!(
             got,
             vec![

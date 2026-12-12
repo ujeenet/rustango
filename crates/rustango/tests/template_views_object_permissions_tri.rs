@@ -3,12 +3,13 @@
 
 #![cfg(all(feature = "template_views", feature = "admin"))]
 
+use rustango::prelude::*;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::core::{Filter, Model as _, Op, SqlValue};
-use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::core::{Filter, Op, SqlValue};
+use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::{tri_dialect_test, Model};
 use serde_json::Value;
@@ -169,7 +170,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Owned>(pool).await;
     rustango::testkit::matrix::fresh_table::<Tag>(pool).await;
     rustango::testkit::matrix::fresh_table::<Trash>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     rustango::orm::audit::AuditLog::delete_where("entity_table", "tvop_trash", pool)
@@ -354,7 +355,7 @@ fn touch_rows<'a>(
             vec![Assignment::new("title", SqlValue::from("touched"))],
             WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
         );
-        rustango::sql::update_pool(pool, &q)
+        rustango::sql::update_pool(&q, pool)
             .await
             .map(drop)
             .map_err(|e| e.to_string())
@@ -391,7 +392,7 @@ async fn retitle(
         vec![Assignment::new("title", SqlValue::from(title))],
         WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
     );
-    rustango::sql::update_tx(tx, &q)
+    rustango::sql::update_tx(&q, tx)
         .await
         .map(drop)
         .map_err(|e| e.to_string())
@@ -524,7 +525,7 @@ async fn lists_and_bulk_actions_skip_hidden_rows(pool: &Pool) {
     for id in [ids[0], ids[2]] {
         let mut p = Pin {
             id: Auto::default(),
-            note: ForeignKey::unloaded(id),
+            note: ForeignKey::new(id),
         };
         p.insert(pool).await.expect("seed pin");
     }
@@ -604,7 +605,7 @@ async fn a_form_fk_to_a_hidden_target_is_refused(pool: &Pool) {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let pins = Pin::objects().fetch(pool).await.expect("fetch");
     assert_eq!(pins.len(), 1);
-    assert_eq!(pins[0].note.pk(), ids[1], "a refused FK was written");
+    assert_eq!(*pins[0].note.key(), ids[1], "a refused FK was written");
 }
 
 /// A hooked bulk action matches a UUID key stored as other text.
@@ -613,7 +614,7 @@ async fn a_hooked_bulk_action_matches_uuid_keys(pool: &Pool) {
     const HIDDEN: &str = "7C9E6679-7425-40DE-944B-E07FC1F90AE7";
     for (id, title) in [(OPEN, "open-u"), (HIDDEN, "hidden-u")] {
         let sql = format!("INSERT INTO tvop_tag (id, title) VALUES ('{id}', '{title}')");
-        rustango::sql::raw_execute_pool(pool, &sql, Vec::new())
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
             .await
             .expect("seed tag");
     }
@@ -704,7 +705,7 @@ async fn a_concurrent_change_is_judged_after_it_lands(pool: &Pool) {
             vec![Assignment::new("title", SqlValue::from(title))],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
         );
-        rustango::sql::update_tx(&mut tx, &edit)
+        rustango::sql::update_tx(&edit, &mut tx)
             .await
             .expect("edit");
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
@@ -878,7 +879,7 @@ async fn a_tx_action_judges_rows_after_a_concurrent_change(pool: &Pool) {
         vec![Assignment::new("title", SqlValue::from("locked-1"))],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(ids[0]))),
     );
-    rustango::sql::update_tx(&mut tx, &edit)
+    rustango::sql::update_tx(&edit, &mut tx)
         .await
         .expect("edit");
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
@@ -906,7 +907,7 @@ async fn a_set_null_delete_runs_the_child_change_hook(pool: &Pool) {
         let id = post_with(pool, &[]).await;
         let mut m = Mark {
             id: Auto::default(),
-            post: Some(ForeignKey::unloaded(id)),
+            post: Some(ForeignKey::new(id)),
             title: title.to_owned(),
         };
         m.insert(pool).await.expect("seed mark");
@@ -925,7 +926,7 @@ async fn a_set_null_delete_runs_the_child_change_hook(pool: &Pool) {
         .await
         .expect("marks")
         .into_iter()
-        .map(|m| m.post.map(|p| p.pk()))
+        .map(|m| m.post.map(ForeignKey::into_key))
         .collect();
     posts.sort();
     assert_eq!(posts, [None, Some(ids[0])]);
@@ -941,7 +942,7 @@ async fn post_with(pool: &Pool, replies: &[&str]) -> i64 {
     for t in replies {
         let mut r = Reply {
             id: Auto::default(),
-            post: ForeignKey::unloaded(id),
+            post: ForeignKey::new(id),
             title: (*t).to_owned(),
         };
         r.insert(pool).await.expect("seed reply");

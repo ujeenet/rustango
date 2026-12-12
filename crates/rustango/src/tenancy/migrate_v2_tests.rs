@@ -54,7 +54,7 @@ impl Scratch {
         let name = format!("rv5_{tag}_{}_{n}", std::process::id());
         let a = Pool::connect(admin).await.unwrap();
         let sql = format!("CREATE DATABASE {}", a.dialect().quote_ident(&name));
-        raw_execute_pool(&a, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
         a.close().await;
         let (base, _) = admin.rsplit_once('/').unwrap();
         Self {
@@ -97,10 +97,10 @@ impl Drop for Scratch {
                     ""
                 };
                 let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(&name));
-                let _ = raw_execute_pool(&a, &sql, Vec::new()).await;
+                let _ = raw_execute_pool(&sql, Vec::new(), &a).await;
                 for r in roles {
                     let sql = format!("DROP ROLE IF EXISTS {}", d.quote_ident(&r));
-                    let _ = raw_execute_pool(&a, &sql, Vec::new()).await;
+                    let _ = raw_execute_pool(&sql, Vec::new(), &a).await;
                 }
                 a.close().await;
             });
@@ -222,9 +222,9 @@ async fn schema_tenants_stay_apart() {
     let reg = f.registry();
     for s in ["s_t1", "s_t2"] {
         raw_execute_pool(
-            &reg,
             &format!("INSERT INTO {s}.items (id, code) VALUES (1, 'a')"),
             Vec::new(),
+            &reg,
         )
         .await
         .unwrap();
@@ -234,6 +234,13 @@ async fn schema_tenants_stay_apart() {
     let t1 = target(&f.pools(), &f.org("t1").await, &f.db.url)
         .await
         .unwrap();
+    // The step pool is the tenant's, so its schema aliases name `s_t1`.
+    assert_eq!(
+        t1.pool().await.role(),
+        Some(crate::sql::PoolRole::Tenant(
+            crate::sql::TenantPlace::Schema("s_t1".into())
+        ))
+    );
     // The tenant's path is its schema alone: a registry table, named bare,
     // fails loudly instead of falling through to `public` (decision 1).
     let orgs = {
@@ -266,6 +273,47 @@ async fn schema_tenants_stay_apart() {
         count(&reg, "SELECT COUNT(*) FROM s_t2.items WHERE id = 1").await,
         1
     );
+}
+
+/// The app's registry goes through PgBouncer in transaction mode: the
+/// fleet is refused on it, and runs on the migrator's registry, which the
+/// schema tenants derive from (`[migrate] database_url`).
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_migrator_registry_runs_the_fleet_past_a_pooler() {
+    let _g = serial().lock().await;
+    let Some(pgb) = crate::testkit::matrix::live_url("PGBOUNCER_TEST_URL", "pgbouncer") else {
+        return;
+    };
+    let Some(f) = PgFleet::new("mupool").await else {
+        return;
+    };
+    f.with_orgs(&["t1"]).await;
+    put(
+        &f.dir(),
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    let pooled = format!("{}/{}", pgb.rsplit_once('/').unwrap().0, f.db.name);
+    let app = TenantPools::new(sqlx::PgPool::connect(&pooled).await.unwrap());
+    let fo = FleetOptions::default();
+    let e = run_fleet(&app, &f.dir(), &pooled, &fo)
+        .await
+        .expect_err("the pooler is refused");
+    assert!(
+        matches!(
+            e,
+            TenancyError::Migrate(crate::migrate::MigrateError::TransactionPooler)
+        ),
+        "{e}"
+    );
+    let migrator = app.on_registry(f.registry());
+    let rep = run_fleet(&migrator, &f.dir(), &f.db.url, &fo)
+        .await
+        .unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    assert!(exists_in(&f.registry(), "s_t1", "items").await);
+    app.registry_pool().close().await;
 }
 
 /// `requires: registry:<id>` refuses the tenant file, and so the fleet,
@@ -337,9 +385,9 @@ async fn a_failed_tenant_does_not_stop_the_fleet() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t2.items (id, code) VALUES (99, 'secret-xyz')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -409,9 +457,9 @@ async fn max_failures_zero_stops_at_the_first() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t1.items (id, code) VALUES (99, 'dup')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -455,12 +503,12 @@ async fn a_blocker_in_one_tenant_refuses_all() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         &format!(
             "UPDATE s_t3.{} SET checksum = 'edited'",
             Ledger::default_names().table
         ),
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -590,7 +638,7 @@ async fn a_separate_migrator_role_runs_the_fleet() {
         // As the owner, so tenant roles cannot create objects (the role check).
         format!("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC", f.db.name),
     ] {
-        raw_execute_pool(&reg, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &reg).await.unwrap();
     }
     let (scheme, rest) = f.db.url.split_once("://").unwrap();
     let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
@@ -677,9 +725,9 @@ async fn db_mode_tenants_stay_apart<DB: TenantDb>(
     };
     for c in &conns {
         raw_execute_pool(
-            c,
             "INSERT INTO items (id, code) VALUES (1, 'a')",
             Vec::new(),
+            c,
         )
         .await
         .unwrap();
@@ -693,6 +741,24 @@ async fn db_mode_tenants_stay_apart<DB: TenantDb>(
         .unwrap()
         .remove(0);
     let t0 = target(&pools, &d0, &registry_url).await.unwrap();
+    // Each step pool is the tenant's; SQLite has no schema aliases to name.
+    let step = t0.pool().await;
+    let want = (kind != crate::core::tenant::BackendKind::Sqlite).then(|| {
+        let db = tenants[0]
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .split('?')
+            .next()
+            .unwrap();
+        crate::sql::PoolRole::Tenant(crate::sql::TenantPlace::Database(db.to_owned()))
+    });
+    assert_eq!(step.role(), want);
+    step.close().await;
+    assert_eq!(
+        pools.registry_pool().role(),
+        Some(crate::sql::PoolRole::Registry)
+    );
     let back = super::tenant_opts(&t0);
     assert_eq!(
         run::downgrade(&t0.pool().await, &dir, 1, &back)
@@ -803,7 +869,7 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
     }
     // `bad` already holds a table named like the one the file creates.
     let bad = Pool::connect(&url("bad.db")).await.unwrap();
-    raw_execute_pool(&bad, "CREATE TABLE items (x INTEGER)", Vec::new())
+    raw_execute_pool("CREATE TABLE items (x INTEGER)", Vec::new(), &bad)
         .await
         .unwrap();
     bad.close().await;
@@ -853,7 +919,7 @@ async fn boot_runs_the_fleet_and_parks_a_failed_tenant() {
     assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
     // Fixed, and migrated by another process: it serves again, no restart.
     let bad = Pool::connect(&url("bad.db")).await.unwrap();
-    raw_execute_pool(&bad, "DROP TABLE items", Vec::new())
+    raw_execute_pool("DROP TABLE items", Vec::new(), &bad)
         .await
         .unwrap();
     bad.close().await;
@@ -933,6 +999,73 @@ async fn boot_logs_what_the_fleet_applied() {
     );
 }
 
+/// The public entry runs whichever engine the project uses: v1 on a project
+/// with no v2 file, the v2 fleet once one lands, with one report shape.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn migrate_tenants_runs_either_engine() {
+    use crate::tenancy::migrate::{migrate_tenants, MigrateOptions, TenantMigrationEvent};
+    let _g = serial().lock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite://{}?mode=rwc", tmp.path().join(n).display());
+    let registry_url = url("registry.db");
+    let registry = sqlx::SqlitePool::connect(&registry_url).await.unwrap();
+    let root = tmp.path().join("project");
+    let dir = root.join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let booted = crate::server::Builder::from_pool(registry.clone(), registry_url, "localhost")
+        .migrate(&root)
+        .await
+        .unwrap();
+    let mut o = Org::new("acme".to_owned());
+    o.storage_mode = StorageMode::Database;
+    o.backend_kind = crate::core::tenant::BackendKind::Sqlite;
+    o.database_url = Some(url("acme.db"));
+    o.insert(&booted.pools().registry_pool()).await.unwrap();
+    let pools = TenantPools::new(registry);
+
+    let v1 = migrate_tenants(&pools, &root, MigrateOptions::new())
+        .await
+        .unwrap();
+    assert!(v1.all_ok(), "{v1:?}");
+    assert_eq!(
+        v1.tenants
+            .iter()
+            .map(|t| t.slug.as_str())
+            .collect::<Vec<_>>(),
+        ["acme"]
+    );
+
+    put(
+        &dir,
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    let seen = std::sync::Mutex::new(Vec::new());
+    let observer = |e: TenantMigrationEvent| seen.lock().unwrap().push(e);
+    let v2 = migrate_tenants(&pools, &root, MigrateOptions::new().observer(&observer))
+        .await
+        .unwrap();
+    assert!(v2.all_ok(), "{v2:?}");
+    let applied: Vec<_> = v2.tenants[0]
+        .applied
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(
+        (v2.tenants[0].slug.as_str(), applied),
+        ("acme", vec!["0001_items"])
+    );
+    let seen = seen.into_inner().unwrap();
+    assert!(
+        seen.iter().any(|e| matches!(
+            e,
+            TenantMigrationEvent::TenantFinished { slug, applied: 1, error: None, .. } if slug == "acme"
+        )),
+        "{seen:?}"
+    );
+}
+
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn phased(id: &str, parents: &[&str], phase: &str, ops: Value) -> Value {
     let mut f = file(id, parents, "tenant", ops);
@@ -967,9 +1100,9 @@ async fn an_inactive_tenant_is_migrated() {
     f.with_orgs(&["t1", "t2"]).await;
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "UPDATE rustango_orgs SET active = FALSE WHERE slug = 't2'",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -1064,9 +1197,9 @@ async fn a_canary_failure_stops_the_fleet() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t3.items (id, code) VALUES (1, 'x')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -1139,9 +1272,9 @@ async fn contract_files_wait_for_every_expand_head() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t2.items (id, code) VALUES (1, 'x')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -1163,7 +1296,7 @@ async fn contract_files_wait_for_every_expand_head() {
     assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t1.items").await, 1);
     assert!(!exists_in(&reg, "s_t1", "gone").await, "contract ran early");
     // `--phase expand` with every tenant able: still no contract file.
-    raw_execute_pool(&reg, "DELETE FROM s_t2.items", Vec::new())
+    raw_execute_pool("DELETE FROM s_t2.items", Vec::new(), &reg)
         .await
         .unwrap();
     f.fleet(&FleetOptions {
@@ -1183,9 +1316,9 @@ async fn contract_files_wait_for_every_expand_head() {
     }
     // `--allow-mixed-heads`: t1 takes a contract file while t2 fails its expand.
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t2.items (id, code) VALUES (2, 'y')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -1237,7 +1370,7 @@ async fn an_unfinished_fleet_run_with_another_plan_refuses() {
              VALUES ('{id}', 'up', '{plan}', 'running', now())"
         )
     };
-    raw_execute_pool(&reg, &dead("dead1", "an-older-plan"), Vec::new())
+    raw_execute_pool(&dead("dead1", "an-older-plan"), Vec::new(), &reg)
         .await
         .unwrap();
     put(
@@ -1259,7 +1392,7 @@ async fn an_unfinished_fleet_run_with_another_plan_refuses() {
     .unwrap();
     assert!(exists_in(&reg, "s_t1", "items").await);
     let plan = run::plan_hash(&crate::migrate::v2::load::load_project(&f.dir()).unwrap());
-    raw_execute_pool(&reg, &dead("dead2", &plan), Vec::new())
+    raw_execute_pool(&dead("dead2", &plan), Vec::new(), &reg)
         .await
         .unwrap();
     f.fleet(&FleetOptions::default()).await.unwrap();
@@ -1333,7 +1466,9 @@ async fn boot_binds_before_the_fleet_runs() {
     let b = crate::server::Builder::from_pool(registry.clone(), registry_url, "localhost")
         .with_health();
     let addr = format!("127.0.0.1:{port}");
-    let server = b.serve_after_fleet(&addr, root, |_| async { Ok(()) });
+    let server = b.serve_after_fleet(&addr, root, crate::server::FleetBoot::Migrate, |_| async {
+        Ok(())
+    });
     let client = async {
         let mut health = None;
         for _ in 0..100 {
@@ -1516,7 +1651,7 @@ async fn a_tenancy_project_switches_and_behind_tenants_block() {
     for slug in ["t1", "t2", "t3"] {
         f.add_org(slug).await;
     }
-    crate::tenancy::migrate::migrate_tenants(&pools, &dir, &f.db.url)
+    crate::tenancy::migrate::migrate_tenants_pg(&pools, &dir, &f.db.url)
         .await
         .unwrap();
     let reg = f.registry();
@@ -1525,7 +1660,7 @@ async fn a_tenancy_project_switches_and_behind_tenants_block() {
         format!("UPDATE {s}.{v1} SET name = '{to}' WHERE name = '{from}'")
     };
     for s in ["s_t2", "s_t3"] {
-        raw_execute_pool(&reg, &behind(s, "0003_total", "0003_x"), Vec::new())
+        raw_execute_pool(&behind(s, "0003_total", "0003_x"), Vec::new(), &reg)
             .await
             .unwrap();
     }
@@ -1544,7 +1679,7 @@ async fn a_tenancy_project_switches_and_behind_tenants_block() {
         "{msg}"
     );
     for s in ["s_t2", "s_t3"] {
-        raw_execute_pool(&reg, &behind(s, "0003_x", "0003_total"), Vec::new())
+        raw_execute_pool(&behind(s, "0003_x", "0003_total"), Vec::new(), &reg)
             .await
             .unwrap();
     }
@@ -1891,7 +2026,7 @@ async fn registry_models_stay_in_the_registry_schema_mode() {
     for slug in ["t1", "t2"] {
         f.add_org(slug).await;
     }
-    crate::tenancy::migrate::migrate_tenants(&pools, &dir, &f.db.url)
+    crate::tenancy::migrate::migrate_tenants_pg(&pools, &dir, &f.db.url)
         .await
         .unwrap();
     let at = TenantsAt::Schemas(vec!["s_t1".into(), "s_t2".into()]);
@@ -2010,7 +2145,7 @@ async fn v2_tenant_runtime_path_leaves_public_out() {
     let rep = f.fleet(&FleetOptions::default()).await.unwrap();
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
     let reg = f.registry();
-    raw_execute_pool(&reg, "CREATE EXTENSION pg_trgm SCHEMA public", Vec::new())
+    raw_execute_pool("CREATE EXTENSION pg_trgm SCHEMA public", Vec::new(), &reg)
         .await
         .unwrap();
     let orgs = {
@@ -2022,7 +2157,7 @@ async fn v2_tenant_runtime_path_leaves_public_out() {
         schema_tenant_roles: false,
         ..crate::tenancy::TenantPoolsConfig::default()
     });
-    let scoped: Pool = pools.scoped_pool(&f.org("t1").await).await.unwrap().into();
+    let scoped: Pool = pools.scoped_pool(&f.org("t1").await).await.unwrap();
     let path: Vec<(String,)> =
         raw_query_pool("SELECT current_setting('search_path')", Vec::new(), &scoped)
             .await
@@ -2032,6 +2167,176 @@ async fn v2_tenant_runtime_path_leaves_public_out() {
         raw_query_pool(&format!("SELECT COUNT(*) FROM {orgs}"), Vec::new(), &scoped).await;
     assert!(stray.is_err(), "fell through to public: {stray:?}");
     assert_eq!(count(&scoped, "SELECT COUNT(*) FROM items").await, 0);
+}
+
+/// Squashed chains install fresh on a schema tenant: the `every_database`
+/// checkpoint creates its extension in `extensions` before the tenant's
+/// CITEXT table, and the tenant checkpoint runs its kept trigger SQL.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn squashed_chains_install_extensions_and_raw_sql_fresh() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("sqx").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    let dir = f.dir();
+    let pg = |sql: &str| json!({"postgres": sql, "mysql": null, "sqlite": null});
+    put(
+        &dir,
+        "0001_ext",
+        &file(
+            "0001_ext",
+            &[],
+            "every_database",
+            json!([
+        {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]}]),
+        ),
+    );
+    put(
+        &dir,
+        "0002_marks",
+        &file(
+            "0002_marks",
+            &["0001_ext"],
+            "every_database",
+            json!([
+        {"op": "create_table", "v": 1, "table": {"name": "sqx_marks", "scope": "every_database",
+            "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        ),
+    );
+    put(
+        &dir,
+        "0003_items",
+        &file(
+            "0003_items",
+            &[],
+            "tenant",
+            json!([
+        {"op": "create_table", "v": 1, "table": {"name": "sqx_items", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+            {"column": "name", "ty": "string", "nullable": true, "case_insensitive": true}]}},
+        {"op": "create_table", "v": 1, "table": {"name": "sqx_log", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false},
+            {"column": "name", "ty": "string", "nullable": true}]}}]),
+        ),
+    );
+    put(
+        &dir,
+        "0004_trg",
+        &file(
+            "0004_trg",
+            &["0003_items"],
+            "tenant",
+            json!([
+        {"op": "raw_sql", "v": 1, "id": "fn", "state": [],
+         "up": pg("CREATE FUNCTION sqx_log_fn() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$ \
+                   BEGIN INSERT INTO sqx_log (name) VALUES (NEW.name); RETURN NEW; END $$")},
+        {"op": "raw_sql", "v": 1, "id": "trg", "state": [],
+         "up": pg("CREATE TRIGGER sqx_t AFTER INSERT ON sqx_items FOR EACH ROW \
+                   EXECUTE FUNCTION sqx_log_fn()")}]),
+        ),
+    );
+    let sq = crate::migrate::v2::squash::squash;
+    sq(&dir, &dir, "project", "0001_ext", "0002_marks").unwrap();
+    sq(&dir, &dir, "project", "0003_items", "0004_trg").unwrap();
+    for id in ["0001_ext", "0002_marks", "0003_items", "0004_trg"] {
+        std::fs::remove_file(dir.join(format!("{id}.json"))).unwrap();
+    }
+    let rep = f.fleet(&FleetOptions::default()).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let reg = f.registry();
+    let home = "SELECT COUNT(*) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
+                WHERE e.extname = 'citext' AND n.nspname = 'extensions'";
+    assert_eq!(count(&reg, home).await, 1);
+    // Each tenant's function and trigger sit in its own schema, none in `public`.
+    let objects = |schema: &str| {
+        format!(
+            "SELECT (SELECT COUNT(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+               WHERE p.proname = 'sqx_log_fn' AND n.nspname = '{schema}') \
+             + (SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+               JOIN pg_namespace n ON n.oid = c.relnamespace \
+               WHERE t.tgname = 'sqx_t' AND n.nspname = '{schema}')"
+        )
+    };
+    assert_eq!(count(&reg, &objects("s_t1")).await, 2);
+    assert_eq!(count(&reg, &objects("s_t2")).await, 2);
+    assert_eq!(count(&reg, &objects("public")).await, 0);
+    raw_execute_pool(
+        "INSERT INTO s_t1.sqx_items (id, name) VALUES (1, 'Ab')",
+        Vec::new(),
+        &reg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t1.sqx_log").await, 1);
+    // A t2 row logs in t2 only.
+    raw_execute_pool(
+        "INSERT INTO s_t2.sqx_items (id, name) VALUES (1, 'Cd')",
+        Vec::new(),
+        &reg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t2.sqx_log").await, 1);
+    assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t1.sqx_log").await, 1);
+}
+
+/// A tenant file's `create_extension` under schema mode would install it in
+/// the first tenant's schema: the fleet and provisioning refuse it before
+/// any change, until it is installed in `extensions`; then both migrate.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_tenant_file_extension_is_refused_under_schema_mode() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("tenext").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    put(
+        &f.dir(),
+        "0001_ci",
+        &file(
+            "0001_ci",
+            &[],
+            "tenant",
+            json!([
+        {"op": "create_extension", "v": 1, "name": "citext", "skipped_on": ["mysql", "sqlite"]},
+        {"op": "create_table", "v": 1, "table": {"name": "ci_items", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+            {"column": "name", "ty": "string", "nullable": true, "case_insensitive": true}]}}]),
+        ),
+    );
+    let reg = f.registry();
+    let installed = "SELECT COUNT(*) FROM pg_extension WHERE extname = 'citext'";
+    let e = f
+        .fleet(&FleetOptions::default())
+        .await
+        .expect_err("a tenant file's extension");
+    assert!(e.to_string().contains("every_database"), "{e}");
+    let e = super::migrate_tenant(&f.pools(), &f.org("t1").await, &f.dir(), &f.db.url)
+        .await
+        .expect_err("provisioning");
+    assert!(e.to_string().contains("every_database"), "{e}");
+    assert_eq!(count(&reg, installed).await, 0);
+    for s in ["s_t1", "s_t2"] {
+        assert!(!exists_in(&reg, s, "ci_items").await, "{s}");
+    }
+    // Installed where tenant paths find it, the op is a no-op on each.
+    for sql in [
+        "CREATE SCHEMA IF NOT EXISTS extensions",
+        "CREATE EXTENSION citext SCHEMA extensions",
+    ] {
+        raw_execute_pool(sql, Vec::new(), &reg).await.unwrap();
+    }
+    let rep = f.fleet(&FleetOptions::default()).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    for s in ["s_t1", "s_t2"] {
+        assert!(exists_in(&reg, s, "ci_items").await, "{s}");
+    }
+    let home = "SELECT COUNT(*) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace \
+                WHERE e.extname = 'citext' AND n.nspname = 'extensions'";
+    assert_eq!(count(&reg, home).await, 1);
 }
 
 /// The extension move (8.2): citext installed in `public` moves to
@@ -2045,9 +2350,9 @@ async fn extensions_move_to_their_own_schema() {
     let Some(f) = PgFleet::new("ext").await else {
         return;
     };
-    f.with_orgs(&["t1"]).await;
+    f.with_orgs(&["t1", "t2"]).await;
     let reg = f.registry();
-    raw_execute_pool(&reg, "CREATE EXTENSION citext", Vec::new())
+    raw_execute_pool("CREATE EXTENSION citext", Vec::new(), &reg)
         .await
         .unwrap();
     let ext = |name: &str| json!([{"op": "create_extension", "v": 1, "name": name}]);
@@ -2082,7 +2387,7 @@ async fn extensions_move_to_their_own_schema() {
         "CREATE TABLE junk.t (id INTEGER)",
         "CREATE EXTENSION pg_trgm SCHEMA junk",
     ] {
-        raw_execute_pool(&reg, sql, Vec::new()).await.unwrap();
+        raw_execute_pool(sql, Vec::new(), &reg).await.unwrap();
     }
     put(
         &f.dir(),
@@ -2103,9 +2408,11 @@ async fn extensions_move_to_their_own_schema() {
             .contains("ALTER EXTENSION pg_trgm SET SCHEMA extensions"),
         "{e}"
     );
-    assert!(!exists_in(&reg, "s_t1", "other").await);
+    for s in ["s_t1", "s_t2"] {
+        assert!(!exists_in(&reg, s, "other").await, "{s}");
+    }
     // Missing.
-    raw_execute_pool(&reg, "DROP EXTENSION pg_trgm", Vec::new())
+    raw_execute_pool("DROP EXTENSION pg_trgm", Vec::new(), &reg)
         .await
         .unwrap();
     let e = f
@@ -2117,15 +2424,20 @@ async fn extensions_move_to_their_own_schema() {
             .contains("CREATE EXTENSION pg_trgm SCHEMA extensions"),
         "{e}"
     );
+    for s in ["s_t1", "s_t2"] {
+        assert!(!exists_in(&reg, s, "other").await, "{s}");
+    }
     raw_execute_pool(
-        &reg,
         "CREATE EXTENSION pg_trgm SCHEMA extensions",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
     f.fleet(&FleetOptions::default()).await.unwrap();
-    assert!(exists_in(&reg, "s_t1", "other").await);
+    for s in ["s_t1", "s_t2"] {
+        assert!(exists_in(&reg, s, "other").await, "{s}");
+    }
 }
 
 /// MySQL DB mode with a separate migrator login (design item 18): the
@@ -2228,7 +2540,7 @@ async fn mysql_revoke_case(wide_case: bool) {
         format!("CREATE USER '{wide}'@'%' IDENTIFIED BY 'pw'"),
         format!("GRANT ALL ON `{}`.* TO '{wide}'@'%'", b.name),
     ] {
-        raw_execute_pool(&root, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
     a.roles.push(narrow.clone());
     b.roles.push(wide.clone());
@@ -2307,7 +2619,7 @@ async fn mysql_revoke_case(wide_case: bool) {
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
     // A login with no grant of its own can use the tables the migrator made.
     let as_narrow = Pool::connect(&tenant_url(&narrow, &a.name)).await.unwrap();
-    raw_execute_pool(&as_narrow, "INSERT INTO items (id) VALUES (7)", Vec::new())
+    raw_execute_pool("INSERT INTO items (id) VALUES (7)", Vec::new(), &as_narrow)
         .await
         .expect("the tenant login writes its rows");
     as_narrow.close().await;
@@ -2317,7 +2629,7 @@ async fn mysql_revoke_case(wide_case: bool) {
             "GRANT SELECT, INSERT, UPDATE, DELETE ON `{}`.`{t}` TO '{narrow}'@'%'",
             a.name
         );
-        raw_execute_pool(&root, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
     put(
         &dir,
@@ -2343,14 +2655,14 @@ async fn mysql_revoke_case(wide_case: bool) {
     .unwrap();
     assert!(read[0].0 >= 2);
     // A table a later migration added too.
-    raw_execute_pool(&as_tenant, "INSERT INTO more (id) VALUES (1)", Vec::new())
+    raw_execute_pool("INSERT INTO more (id) VALUES (1)", Vec::new(), &as_tenant)
         .await
         .expect("rows in a later table");
     for sql in [
         format!("UPDATE {} SET pos = pos", ledger.table),
         format!("DELETE FROM {}", ledger.events),
     ] {
-        let e = raw_execute_pool(&as_tenant, &sql, Vec::new())
+        let e = raw_execute_pool(&sql, Vec::new(), &as_tenant)
             .await
             .expect_err("revoked");
         assert!(e.to_string().contains("denied"), "{sql}: {e}");
@@ -2451,7 +2763,7 @@ async fn prune_waits_for_tenants<DB: TenantDb>(
             slugs[1]
         )
     };
-    raw_execute_pool(&reg, &set("bogus"), Vec::new())
+    raw_execute_pool(&set("bogus"), Vec::new(), &reg)
         .await
         .unwrap();
     let gate = prune_gate(pools, dir, dir, registry_url, "0003_squash")
@@ -2464,7 +2776,7 @@ async fn prune_waits_for_tenants<DB: TenantDb>(
         behind.iter().any(|b| b.ends_with("(unreadable)")),
         "{gate:?}"
     );
-    raw_execute_pool(&reg, &set(&was[0].0), Vec::new())
+    raw_execute_pool(&set(&was[0].0), Vec::new(), &reg)
         .await
         .unwrap();
     let gate = prune_gate(pools, dir, dir, registry_url, "0003_squash")
@@ -2836,9 +3148,9 @@ async fn a_no_op_fleet_is_cheap_per_tenant() {
     let all = run(8).await;
     assert!(all > 0, "the counter saw no statement");
     raw_execute_pool(
-        &f.registry(),
         "UPDATE rustango_orgs SET active = FALSE WHERE slug <> 't0'",
         Vec::new(),
+        &f.registry(),
     )
     .await
     .unwrap();
@@ -2881,7 +3193,7 @@ async fn pg_database_tenant_under_a_migrator_keeps_rows_only() {
         format!("GRANT ALL PRIVILEGES ON DATABASE {} TO {login}", a.name),
         format!("GRANT ALL ON SCHEMA public TO {login}"),
     ] {
-        raw_execute_pool(&root, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
     let (scheme_user, rest) = admin.split_once('@').unwrap();
     let user = scheme_user
@@ -2957,7 +3269,7 @@ async fn pg_database_tenant_under_a_migrator_keeps_rows_only() {
         "INSERT INTO items (id, code) VALUES (1, 'a')",
         "INSERT INTO more (id) VALUES (1)",
     ] {
-        raw_execute_pool(&as_tenant, sql, Vec::new()).await.unwrap();
+        raw_execute_pool(sql, Vec::new(), &as_tenant).await.unwrap();
     }
     assert!(
         count(
@@ -2973,7 +3285,7 @@ async fn pg_database_tenant_under_a_migrator_keeps_rows_only() {
         "CREATE SCHEMA planted".to_owned(),
         "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1'".to_owned(),
     ] {
-        let e = raw_execute_pool(&as_tenant, &sql, Vec::new())
+        let e = raw_execute_pool(&sql, Vec::new(), &as_tenant)
             .await
             .expect_err("refused");
         assert!(e.to_string().contains("permission denied"), "{sql}: {e}");
@@ -3286,9 +3598,9 @@ async fn dbmigrate_routes_through_the_fleet<DB: TenantDb>(
     put(dir, "0003_drop_key", &contract);
     cli(&["dbmigrate", "apply"]).await.unwrap();
     raw_execute_pool(
-        &first.1,
         "INSERT INTO items (id, code) VALUES (1, 'dup'), (2, 'dup')",
         Vec::new(),
+        &first.1,
     )
     .await
     .unwrap();
@@ -3751,12 +4063,12 @@ async fn a_waiter_leaves_a_hung_fleet_holder<DB: TenantDb>(registry_url: String)
         .dialect()
         .quote_ident(crate::migrate::v2::ledger::FLEET_RUNS);
     raw_execute_pool(
-        &registry,
         &format!(
             "INSERT INTO {t} (run_id, direction, plan_hash, state, heartbeat_at, started_at) \
              VALUES ('hung', 'up', 'x', 'running', '2000-01-01 00:00:00', '2000-01-01 00:00:00')"
         ),
         Vec::new(),
+        &registry,
     )
     .await
     .unwrap();
@@ -3843,12 +4155,12 @@ async fn a_refused_fleet_run_writes_nothing() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         &format!(
             "INSERT INTO {FLEET_RUNS} (run_id, direction, plan_hash, state, started_at) \
              VALUES ('dead', 'up', 'another-plan', 'running', now())"
         ),
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -3880,20 +4192,20 @@ async fn a_refused_fleet_run_writes_nothing() {
     assert!(!has_table(&reg, "flags").await, "the registry chain ran");
     assert!(!schema_made("s_t2").await, "a tenant schema was made");
     raw_execute_pool(
-        &reg,
         &format!("DELETE FROM {FLEET_RUNS} WHERE run_id = 'dead'"),
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
     // A blocker in t1 (an edited applied file) refuses before the registry chain.
     raw_execute_pool(
-        &reg,
         &format!(
             "UPDATE s_t1.{} SET checksum = 'edited'",
             Ledger::default_names().table
         ),
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -4114,7 +4426,7 @@ async fn a_migrator_refuses_a_database_its_tenant_login_owns() {
         format!("ALTER DATABASE {} OWNER TO {login}", a.name),
         format!("GRANT {login} TO {mig}"),
     ] {
-        raw_execute_pool(&root, &sql, Vec::new()).await.unwrap();
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
     root.close().await;
     let host = admin.split_once('@').unwrap().1.split_once('/').unwrap().0;
@@ -4193,9 +4505,9 @@ async fn a_rerun_fleet_down_stops_at_the_same_targets() {
     f.fleet(&FleetOptions::default()).await.unwrap();
     let reg = f.registry();
     raw_execute_pool(
-        &reg,
         "INSERT INTO s_t2.items (id, code) VALUES (9, 'xx')",
         Vec::new(),
+        &reg,
     )
     .await
     .unwrap();
@@ -4210,7 +4522,7 @@ async fn a_rerun_fleet_down_stops_at_the_same_targets() {
     let fives = |s: &str| format!("SELECT COUNT(*) FROM {s}.items WHERE id = 5");
     assert_eq!(count(&reg, &fives("s_t1")).await, 0);
     assert_eq!(count(&reg, &fives("s_t3")).await, 1);
-    raw_execute_pool(&reg, "DELETE FROM s_t2.items WHERE id = 9", Vec::new())
+    raw_execute_pool("DELETE FROM s_t2.items WHERE id = 9", Vec::new(), &reg)
         .await
         .unwrap();
     let (r, out) = tenancy_cli_out(&pools, &f.db.url, &f.dir(), &down).await;
@@ -4841,7 +5153,7 @@ async fn an_operator_reaches_a_tenant_in_maintenance() {
         return;
     };
     f.with_orgs(&["t1"]).await;
-    raw_execute_pool(&f.registry(), "CREATE SCHEMA s_t1", Vec::new())
+    raw_execute_pool("CREATE SCHEMA s_t1", Vec::new(), &f.registry())
         .await
         .unwrap();
     let pools = f.pools().config(crate::tenancy::TenantPoolsConfig {
@@ -4850,7 +5162,7 @@ async fn an_operator_reaches_a_tenant_in_maintenance() {
     });
     let org = f.org("t1").await;
     pools.set_maintenance([("t1".to_owned(), None)]);
-    assert!(pools.scoped_pool_dyn(&org).await.is_err(), "request pool");
+    assert!(pools.scoped_pool(&org).await.is_err(), "request pool");
     assert!(pools.ddl_pool(&org).await.is_err(), "runtime DDL");
     let (pool, own) = pools
         .operator_pool_dyn(&org)
@@ -4961,9 +5273,9 @@ async fn a_tenant_purged_during_the_run_is_not_recreated() {
     f.with_orgs(&["t1"]).await;
     let org = f.org("t1").await;
     raw_execute_pool(
-        &f.registry(),
         &format!("DELETE FROM {} WHERE slug = 't1'", Org::SCHEMA.table),
         Vec::new(),
+        &f.registry(),
     )
     .await
     .unwrap();
@@ -5031,4 +5343,558 @@ async fn mariadb_is_refused_before_the_grant_check() {
         "{e}"
     );
     pool.close().await;
+}
+
+/// Whether database (Postgres: schema) `name` exists on `pool`'s server.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn sibling_exists(pool: &Pool, name: &str) -> bool {
+    let sib = crate::sql::server::SiblingName::new(name).unwrap();
+    let n: Vec<(i64,)> = crate::sql::raw_query_stmt(sib.exists_sql(pool.dialect()).unwrap(), pool)
+        .await
+        .unwrap();
+    n[0].0 > 0
+}
+
+/// A tenant the rule matches: its plan names the place, the fleet claims
+/// and makes its sibling and puts the placed table there. A changed rule
+/// then refuses the run before the new sibling exists.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn a_placed_table_goes_to_the_tenants_sibling<DB: TenantDb>(
+    admin: &str,
+    kind: crate::core::tenant::BackendKind,
+) {
+    use crate::sql::schema_alias::{test_rule, NoTenant, SchemaAliasRule};
+    let r = Scratch::create(admin, "alr").await;
+    let rule = test_rule::warehouse(NoTenant::Error).await;
+    let hex = format!("{:012x}", u64::from(std::process::id()) * 1000 + 700);
+    let (own, dw, wh) = (
+        format!("app_{hex}_web"),
+        format!("app_{hex}_dw"),
+        format!("app_{hex}_wh"),
+    );
+    let a = Pool::connect(admin).await.unwrap();
+    let d = a.dialect();
+    let force = if kind == crate::core::tenant::BackendKind::Postgres {
+        " WITH (FORCE)"
+    } else {
+        ""
+    };
+    let drop_all = || async {
+        for n in [&own, &dw, &wh] {
+            let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(n));
+            raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
+        }
+    };
+    drop_all().await;
+    let sql = format!("CREATE DATABASE {}", d.quote_ident(&own));
+    raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
+    let (base, _) = admin.rsplit_once('/').unwrap();
+    let tenant_url = format!("{base}/{own}");
+
+    let raw = sqlx::Pool::<DB>::connect(&r.url).await.unwrap();
+    let registry = DB::into_pool(raw.clone());
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap();
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = "al".into();
+        o.display_name = "al".into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = kind;
+        o.database_url = Some(tenant_url.clone());
+        o.schema_name = None;
+        o.host_pattern = None;
+        o.port = None;
+        o.path_prefix = None;
+    });
+    org.insert(&registry).await.unwrap();
+    put(
+        &dir,
+        "0001_far",
+        &file(
+            "0001_far",
+            &[],
+            "tenant",
+            json!([{"op": "create_table", "v": 2, "table": {"name": "al_far",
+                "scope": "tenant", "schema": "warehouse", "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        ),
+    );
+
+    let plan = plan_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap();
+    let (_, tenant_plan) = plan.iter().find(|(n, _)| n == "tenant al").unwrap();
+    let first = tenant_plan.as_ref().unwrap().first().cloned();
+    assert_eq!(first, Some(format!("-- places: warehouse = {dw}")));
+    let rep = run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let tenant = Pool::connect(&tenant_url).await.unwrap();
+    let at = |schema: Option<&str>| crate::migrate::v2::render::TableRef {
+        table: "al_far".into(),
+        schema: schema.map(str::to_owned),
+    };
+    use crate::migrate::v2::catalog::table_exists;
+    assert!(table_exists(&tenant, &at(Some(&dw))).await.unwrap());
+    assert!(!table_exists(&tenant, &at(None)).await.unwrap());
+    use crate::sql::FetcherPool as _;
+    let claimed: Vec<String> = super::super::siblings::TenantSibling::objects()
+        .fetch(&registry)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.org_slug == "al")
+        .map(|c| c.physical)
+        .collect();
+    assert!(claimed.contains(&dw), "{claimed:?}");
+
+    // The rule now names another sibling: refused, nothing made.
+    drop(rule);
+    let _rule = test_rule::install(
+        SchemaAliasRule::new(
+            r"^(?P<prefix>app_[0-9a-f]{12})_web$",
+            NoTenant::Error,
+            [("warehouse", "{prefix}_wh")],
+        )
+        .unwrap(),
+    )
+    .await;
+    put(
+        &dir,
+        "0002_m",
+        &file(
+            "0002_m",
+            &["0001_far"],
+            "tenant",
+            json!([{"op": "add_column", "v": 1, "table": "al_far",
+                    "column": {"column": "m", "ty": "i32", "nullable": true}}]),
+        ),
+    );
+    let e = run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            TenancyError::SchemaAlias(crate::sql::SchemaAliasError::RuleChanged { .. })
+        ),
+        "{e:?}"
+    );
+    assert!(!sibling_exists(&tenant, &wh).await, "no new sibling");
+    let live = crate::migrate::v2::catalog::read_table(&tenant, &at(Some(&dw)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!live.columns.iter().any(|c| c.name == "m"));
+    tenant.close().await;
+    registry.close().await;
+    drop_all().await;
+    a.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_placed_table_goes_to_the_tenants_sibling_postgres() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    a_placed_table_goes_to_the_tenants_sibling::<sqlx::Postgres>(
+        &admin,
+        crate::core::tenant::BackendKind::Postgres,
+    )
+    .await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_placed_table_goes_to_the_tenants_sibling_mysql() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    a_placed_table_goes_to_the_tenants_sibling::<sqlx::MySql>(
+        &admin,
+        crate::core::tenant::BackendKind::MySql,
+    )
+    .await;
+}
+
+/// Under a separate migrator, the tenant's own login gets rows in the
+/// sibling the run made, and nothing more; on Postgres it reads a shared
+/// schema that exists and writes nothing there.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+async fn a_tenant_login_gets_rows_in_its_sibling<DB: TenantDb>(
+    admin: &str,
+    kind: crate::core::tenant::BackendKind,
+) {
+    use crate::core::tenant::BackendKind;
+    use crate::sql::schema_alias::{test_rule, NoTenant, SchemaAliasRule};
+    let pg = kind == BackendKind::Postgres;
+    let mut r = Scratch::create(admin, "alg").await;
+    let hex = format!("{:012x}", u64::from(std::process::id()) * 1000 + 710);
+    let (own, dw, shared) = (
+        format!("app_{hex}_web"),
+        format!("app_{hex}_dw"),
+        format!("al_shared_{hex}"),
+    );
+    let _rule = test_rule::install(
+        SchemaAliasRule::new(
+            r"^(?P<prefix>app_[0-9a-f]{12})_web$",
+            NoTenant::Error,
+            [("warehouse", "{prefix}_dw"), ("lookup", shared.as_str())],
+        )
+        .unwrap(),
+    )
+    .await;
+    let login = format!("rv8t_{}", std::process::id());
+    r.roles.push(login.clone());
+    let a = Pool::connect(admin).await.unwrap();
+    let d = a.dialect();
+    let force = if pg { " WITH (FORCE)" } else { "" };
+    let drop_all = || async {
+        for n in [&own, &dw] {
+            let sql = format!("DROP DATABASE IF EXISTS {}{force}", d.quote_ident(n));
+            raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
+        }
+    };
+    drop_all().await;
+    let sql = format!("CREATE DATABASE {}", d.quote_ident(&own));
+    raw_execute_pool(&sql, Vec::new(), &a).await.unwrap();
+    let (scheme_user, rest) = admin.split_once("://").unwrap().1.split_once('@').unwrap();
+    let (mig_user, mig_pw) = scheme_user.split_once(':').unwrap();
+    let host = rest.split_once('/').unwrap().0;
+    let scheme = admin.split_once("://").unwrap().0;
+    let tenant_url = format!("{scheme}://{login}:pw@{host}/{own}");
+    let (base, _) = admin.rsplit_once('/').unwrap();
+    let as_admin = Pool::connect(&format!("{base}/{own}")).await.unwrap();
+    let setup: Vec<String> = if pg {
+        vec![
+            format!("CREATE ROLE {login} LOGIN PASSWORD 'pw'"),
+            format!("REVOKE ALL ON DATABASE {own} FROM PUBLIC"),
+            format!("GRANT CONNECT ON DATABASE {own} TO {login}"),
+            format!("CREATE SCHEMA {shared}"),
+            format!("CREATE TABLE {shared}.lk (id int)"),
+            format!("INSERT INTO {shared}.lk VALUES (1)"),
+        ]
+    } else {
+        vec![format!("CREATE USER '{login}'@'%' IDENTIFIED BY 'pw'")]
+    };
+    for sql in &setup {
+        raw_execute_pool(sql, Vec::new(), &as_admin).await.unwrap();
+    }
+
+    let raw = sqlx::Pool::<DB>::connect(&r.url).await.unwrap();
+    let registry = DB::into_pool(raw.clone());
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let fo = FleetOptions {
+        migrator: Some(MigratorLogin {
+            user: mig_user.to_owned(),
+            password: mig_pw.to_owned(),
+        }),
+        ..FleetOptions::default()
+    };
+    run_fleet(&pools, &dir, &r.url, &fo).await.unwrap();
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = "alg".into();
+        o.display_name = "alg".into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = kind;
+        o.database_url = Some(tenant_url.clone());
+        o.schema_name = None;
+        o.host_pattern = None;
+        o.port = None;
+        o.path_prefix = None;
+    });
+    org.insert(&registry).await.unwrap();
+    put(
+        &dir,
+        "0001_far",
+        &file(
+            "0001_far",
+            &[],
+            "tenant",
+            json!([{"op": "create_table", "v": 2, "table": {"name": "al_far",
+                "scope": "tenant", "schema": "warehouse", "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        ),
+    );
+    let rep = run_fleet(&pools, &dir, &r.url, &fo).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+
+    let tenant = Pool::connect(&tenant_url).await.unwrap();
+    let far = format!("{}.al_far", d.quote_ident(&dw));
+    raw_execute_pool(
+        &format!("INSERT INTO {far} (id) VALUES (1)"),
+        Vec::new(),
+        &tenant,
+    )
+    .await
+    .expect("the tenant login writes rows in its sibling");
+    assert_eq!(
+        count(&tenant, &format!("SELECT COUNT(*) FROM {far}")).await,
+        1
+    );
+    let planted = format!("CREATE TABLE {}.planted (id int)", d.quote_ident(&dw));
+    let e = raw_execute_pool(&planted, Vec::new(), &tenant)
+        .await
+        .expect_err("rows only");
+    assert!(e.to_string().contains("denied"), "{e}");
+    if pg {
+        assert_eq!(
+            count(&tenant, &format!("SELECT COUNT(*) FROM {shared}.lk")).await,
+            1
+        );
+        let e = raw_execute_pool(
+            &format!("INSERT INTO {shared}.lk VALUES (2)"),
+            Vec::new(),
+            &tenant,
+        )
+        .await
+        .expect_err("a shared schema is read-only");
+        assert!(e.to_string().contains("denied"), "{e}");
+    }
+    tenant.close().await;
+    as_admin.close().await;
+    registry.close().await;
+    drop_all().await;
+    a.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_tenant_login_gets_rows_in_its_sibling_postgres() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    a_tenant_login_gets_rows_in_its_sibling::<sqlx::Postgres>(
+        &admin,
+        crate::core::tenant::BackendKind::Postgres,
+    )
+    .await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_tenant_login_gets_rows_in_its_sibling_mysql() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    a_tenant_login_gets_rows_in_its_sibling::<sqlx::MySql>(
+        &admin,
+        crate::core::tenant::BackendKind::MySql,
+    )
+    .await;
+}
+
+/// Under tenancy with no rule a placed tenant table is refused: every
+/// tenant would share one literal schema, here one that exists.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_placed_table_without_a_rule_is_refused_postgres() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    let _norule = crate::sql::schema_alias::test_rule::LOCK.lock().await;
+    let (r, t) = (
+        Scratch::create(&admin, "anr").await,
+        Scratch::create(&admin, "ant").await,
+    );
+    let tenant = Pool::connect(&t.url).await.unwrap();
+    raw_execute_pool("CREATE SCHEMA warehouse", Vec::new(), &tenant)
+        .await
+        .unwrap();
+    let raw = sqlx::PgPool::connect(&r.url).await.unwrap();
+    let registry: Pool = raw.clone().into();
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+        .await
+        .unwrap();
+    let mut org = crate::testkit::org_with(|o| {
+        o.id = crate::sql::Auto::default();
+        o.slug = "anr".into();
+        o.display_name = "anr".into();
+        o.storage_mode = StorageMode::Database;
+        o.backend_kind = crate::core::tenant::BackendKind::Postgres;
+        o.database_url = Some(t.url.clone());
+        o.schema_name = None;
+        o.host_pattern = None;
+        o.port = None;
+        o.path_prefix = None;
+    });
+    org.insert(&registry).await.unwrap();
+    put(
+        &dir,
+        "0001_far",
+        &file(
+            "0001_far",
+            &[],
+            "tenant",
+            json!([{"op": "create_table", "v": 2, "table": {"name": "al_far",
+                "scope": "tenant", "schema": "warehouse", "fields": [
+                {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]),
+        ),
+    );
+    // Refused before the run, or as the tenant's failure.
+    let msg = match run_fleet(&pools, &dir, &r.url, &FleetOptions::default()).await {
+        Err(e) => e.to_string(),
+        Ok(rep) => format!(
+            "{:?}",
+            rep.failed()
+                .filter_map(|o| o.error.clone())
+                .collect::<Vec<_>>()
+        ),
+    };
+    assert!(msg.contains("[tenancy.schema_aliases]"), "{msg}");
+    assert_eq!(
+        count(
+            &tenant,
+            "SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'warehouse' AND tablename = 'al_far'"
+        )
+        .await,
+        0
+    );
+    tenant.close().await;
+    registry.close().await;
+}
+
+// ---- Kubernetes readiness ----
+
+/// The state of fleet record `run_id`.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn fleet_state(reg: &Pool, run_id: &str) -> String {
+    let sql = format!(
+        "SELECT state FROM {} WHERE run_id = '{run_id}'",
+        crate::migrate::v2::ledger::FLEET_RUNS
+    );
+    let r: Vec<(String,)> = raw_query_pool(&sql, Vec::new(), reg).await.unwrap();
+    r[0].0.clone()
+}
+
+/// A fleet record of another plan left `running` by a killed fleet Job:
+/// a fresh heartbeat (it may still run) refuses; once its heartbeat is
+/// older than `stale_after` the next fleet takes it over and runs.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn a_dead_fleet_record_is_taken_over<F, Fut>(reg: &Pool, fleet: F) -> bool
+where
+    F: Fn(FleetOptions) -> Fut,
+    Fut: std::future::Future<Output = Result<FleetReport, TenancyError>>,
+{
+    use crate::migrate::v2::ledger::FLEET_RUNS;
+    let ago = |secs: i64| match reg.dialect().kind() {
+        crate::sql::DialectKind::Postgres => format!("now() - interval '{secs} seconds'"),
+        crate::sql::DialectKind::Mysql => {
+            format!("UTC_TIMESTAMP(6) - INTERVAL {secs} SECOND")
+        }
+        _ => format!("datetime('now', '-{secs} seconds')"),
+    };
+    raw_execute_pool(
+        &format!(
+            "INSERT INTO {FLEET_RUNS} (run_id, direction, plan_hash, state, heartbeat_at, \
+             started_at) VALUES ('killed', 'up', 'an-older-plan', 'running', {}, {})",
+            ago(0),
+            ago(0)
+        ),
+        Vec::new(),
+        reg,
+    )
+    .await
+    .unwrap();
+    let fo = || FleetOptions {
+        stale_after: Some(std::time::Duration::from_secs(3)),
+        ..FleetOptions::default()
+    };
+    let e = fleet(fo()).await.expect_err("a live record blocks");
+    assert!(e.to_string().contains("may still run"), "{e}");
+    assert_eq!(fleet_state(reg, "killed").await, "running");
+    raw_execute_pool(
+        &format!(
+            "UPDATE {FLEET_RUNS} SET heartbeat_at = {} WHERE run_id = 'killed'",
+            ago(3600)
+        ),
+        Vec::new(),
+        reg,
+    )
+    .await
+    .unwrap();
+    fleet(fo()).await.unwrap();
+    assert_eq!(fleet_state(reg, "killed").await, "taken_over");
+    true
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_dead_fleet_record_is_taken_over_pg() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("takeover").await else {
+        return;
+    };
+    f.with_orgs(&["t1"]).await;
+    put(
+        &f.dir(),
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    let (reg, f) = (f.registry(), &f);
+    assert!(a_dead_fleet_record_is_taken_over(&reg, |fo| async move { f.fleet(&fo).await }).await);
+    assert!(exists_in(&reg, "s_t1", "items").await);
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_dead_fleet_record_is_taken_over_sqlite() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    put(
+        &f.dir(),
+        "0001_x",
+        &file("0001_x", &[], "tenant", lite_table("x1")),
+    );
+    let (reg, f) = (f.registry.clone(), &f);
+    assert!(a_dead_fleet_record_is_taken_over(&reg, |fo| async move { f.fleet(&fo).await }).await);
+    assert!(f.tenant_has("t1.db", "x1").await);
+}
+
+/// Boot wait mode under tenancy: a tenant behind this binary's head holds
+/// the gate; once another process ran the fleet, nothing is behind.
+#[cfg(all(feature = "sqlite", feature = "manage"))]
+#[tokio::test]
+async fn fleet_behind_names_each_tenant_until_the_fleet_ran() {
+    let _g = serial().lock().await;
+    let f = LiteFleet::new().await;
+    f.add("t1", &f.url("t1.db"), true).await;
+    put(
+        &f.dir(),
+        "0001_x",
+        &file("0001_x", &[], "tenant", lite_table("x1")),
+    );
+    let fo = FleetOptions::default();
+    let behind = fleet_behind(&f.pools, &f.dir(), &f.registry_url, &fo)
+        .await
+        .unwrap();
+    assert_eq!(behind, ["t1"]);
+    assert!(!f.tenant_has("t1.db", "x1").await, "the wait migrated");
+    f.fleet(&fo).await.unwrap();
+    let behind = fleet_behind(&f.pools, &f.dir(), &f.registry_url, &fo)
+        .await
+        .unwrap();
+    assert!(behind.is_empty(), "{behind:?}");
 }

@@ -108,7 +108,7 @@ controles:
         ordering           = "-published_at",
         list_per_page      = 10,
         date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, body, status | Publishing: author_id, published_at, view_count",
+        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
         actions            = "publish, archive",
     ),
     audit(track = "title, body, status"),
@@ -194,8 +194,8 @@ renderizan el formulario. `fieldsets` agrupa las entradas en secciones con títu
 él, todos los campos editables aparecen en un solo bloque.
 
 Un formulario de creación que omite una columna obligatoria (not null, sin valor por
-defecto) no puede guardar, salvo que un hook fije el valor. El admin registra un aviso
-al arrancar que nombra esas columnas; no se niega a arrancar.
+defecto) nunca podría guardar, así que la construcción del admin entra en pánico y nombra el
+modelo y la columna. Una tabla `read_only` está exenta.
 
 [![El formulario de cambio de Post agrupado en los conjuntos de campos Content y Publishing, cada campo con el widget de entrada adecuado para su tipo](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 
@@ -304,7 +304,7 @@ let admin_router = admin::Builder::new(pool)
                 .set("status", "published")
                 .compile()
                 .map_err(|e| AdminError::Internal(e.to_string()))?;
-            rustango::sql::update_tx(ctx.tx(), &query).await?;
+            rustango::sql::update_tx(&query, ctx.tx()).await?;
             Ok(())
         })
     })
@@ -538,6 +538,7 @@ read_only_tables = ["orders"]
 | `url_prefix` | `/__admin` | `[routes] admin_url` | Prefijo de cada enlace del admin. Anida el router en la misma ruta: `Builder::settings_prefix(&settings)` la devuelve, y el scaffold recurre a `/admin` |
 | `allowed_tables` | `[]`, todos los modelos | | Igual que `show_only` |
 | `read_only_tables` | `[]` | | Igual que `read_only` |
+| `require_access_admin` | `true` | | Solo admin de tenant: un no superusuario necesita `auth.access_admin`, si no 403. `false` deja entrar a todo usuario activo, limitado a sus permisos de tabla |
 
 Una app multi-tenant (`Cli::tenancy()`) aplica también `title`, `subtitle`,
 `url_prefix`, `allowed_tables` y `read_only_tables` al admin de tenant.
@@ -566,6 +567,31 @@ ese inquilino, en `/admin` (`RouteConfig::admin_url`; el valor por defecto
 `/__admin` del `Builder` solo no aplica). Los enlaces antiguos a `/__admin`
 siguen llegando a él, salvo que `RouteConfig::legacy()` haga de `/__admin` la
 ruta principal.
+
+Un `TenantAdminBuilder` montado a mano debe elegir su autenticación antes de
+`build()`: `.with_session(secret)` para el login del inquilino, o
+`.without_auth("motivo")` para una demo o una intranet de confianza, donde
+cualquier visitante puede leer y modificar el inquilino. Sin ninguno de los dos,
+`build()` no compila; el motivo se registra al arrancar. `server::Builder` y
+`Cli` añaden la sesión por ti.
+
+Con sesión, un no superusuario entra solo con `auth.access_admin`
+(directamente o mediante un rol); sin él recibe un 403. Desactívalo con
+`.require_access_admin(false)` o `[admin] require_access_admin = false`.
+En las tablas de roles, permisos de rol, roles de usuario y permisos de
+usuario, un no superusuario concede o retira solo los codenames que tiene,
+asigna solo roles cuyos codenames tiene todos y nunca cambia sus propios roles
+o permisos. Borrar o renombrar un rol cuenta como retirar todos sus codenames.
+Un rol marcado como gestionado (creado por `create_role`, `get_or_create_role` o
+`create-role`) es el que los seeds y los mapas de roles SSO encuentran por su
+nombre: solo un superusuario puede crear uno aquí, renombrarlo, borrarlo o
+cambiar `managed`.
+Cada cambio deja una fila de auditoría.
+
+Mientras un operador suplanta, no hay ninguna fila de usuario conectada:
+`AdminSession.user_id` es `None` (un `Option<i64>`), igual que
+`TenantSessionPayload::user_id()`. Las páginas de cambio de contraseña y de TOTP
+del admin rechazan a un operador que suplanta.
 
 El admin de inquilino toma su nombre de `brand_name` de la fila `Org`, o si no
 de `[admin] title`, o de `[brand] name`, o del nombre visible del tenant; la

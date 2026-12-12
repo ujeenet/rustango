@@ -10,10 +10,11 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use rustango::cache::{BoxedCache, CacheScope, InMemoryCache};
+use rustango::core::tenant::TenantSlug;
 use rustango::sql::Auto;
 use rustango::sql::CounterPool as _;
 use rustango::tenancy::extractors::TenantScope;
-use rustango::tenancy::{TenantDb, TenantPoolsConfig, TenantSlug};
+use rustango::tenancy::{TenantDb, TenantPoolsConfig};
 use rustango::Model;
 
 // --- "Registry and tenant" example.

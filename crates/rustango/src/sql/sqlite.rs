@@ -7,7 +7,7 @@
 //! `LOWER(col) LIKE LOWER(?)`, and `IS DISTINCT FROM` becomes `IS`.
 //! The JSONB containment operators do not, because SQLite's json1
 //! extension uses functions rather than operators, so a query using
-//! one gets [`SqlError::OperatorNotSupportedInDialect`].
+//! one gets [`SqlError::OpNotSupportedInDialect`].
 
 use std::borrow::Cow;
 
@@ -121,6 +121,10 @@ impl Dialect for Sqlite {
 
     fn kind(&self) -> DialectKind {
         DialectKind::Sqlite
+    }
+
+    fn column_types_sql(&self) -> &'static str {
+        "SELECT name, type FROM pragma_table_info(?)"
     }
 
     /// SQLite's grammar has no bare `OFFSET`; `LIMIT -1` means no limit.
@@ -876,6 +880,7 @@ mod tests {
     static MODEL: ModelSchema = ModelSchema {
         name: "demo",
         table: "demo",
+        table_schema: None,
         fields: FIELDS,
         display: None,
         app_label: None,

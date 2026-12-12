@@ -4,7 +4,7 @@
 //! When a subsystem that used to build its tables via lazy `ensure_table`
 //! DDL becomes managed by a system migration, the first `migrate` after the
 //! upgrade must NOT fail on the freshly-generated `CREATE TABLE` colliding
-//! with the already-present table. `migrate_pool_with_ledger_fake_initial`
+//! with the already-present table. `migrate_with_ledger_fake_initial`
 //! records such a pure-`CreateTable`-of-existing-tables migration as applied
 //! without running it, leaving existing data intact.
 //!
@@ -43,10 +43,7 @@ fn snapshot_with_table(table: &str) -> SchemaSnapshot {
         ]
     }))
     .unwrap();
-    SchemaSnapshot {
-        tables: vec![t],
-        ..Default::default()
-    }
+    SchemaSnapshot::new(vec![t])
 }
 
 fn snapshot_with_tables(tables: &[&str]) -> SchemaSnapshot {
@@ -63,10 +60,7 @@ fn snapshot_with_tables(tables: &[&str]) -> SchemaSnapshot {
             .unwrap()
         })
         .collect();
-    SchemaSnapshot {
-        tables: ts,
-        ..Default::default()
-    }
+    SchemaSnapshot::new(ts)
 }
 
 fn mig(name: &str, snapshot: SchemaSnapshot, forward: Vec<Operation>) -> Migration {
@@ -143,7 +137,7 @@ async fn fake_initial_records_without_running_when_table_exists() {
     .await
     .unwrap();
 
-    let applied = migrate::migrate_pool_with_ledger_fake_initial(&pool, &dir, LEDGER)
+    let applied = migrate::migrate_with_ledger_fake_initial(&pool, &dir, LEDGER)
         .await
         .expect("fake-initial should succeed, not collide");
     assert_eq!(applied.len(), 1, "migration should be resolved (faked)");
@@ -163,7 +157,7 @@ async fn fake_initial_records_without_running_when_table_exists() {
     assert_eq!(note, "pre-existing");
 
     // Idempotent: a second run is a no-op (already in ledger).
-    let again = migrate::migrate_pool_with_ledger_fake_initial(&pool, &dir, LEDGER)
+    let again = migrate::migrate_with_ledger_fake_initial(&pool, &dir, LEDGER)
         .await
         .unwrap();
     assert!(again.is_empty(), "second run has nothing pending");
@@ -185,7 +179,7 @@ async fn fake_initial_creates_normally_when_table_absent() {
     );
     let dir = write_dir(&m);
 
-    let applied = migrate::migrate_pool_with_ledger_fake_initial(&pool, &dir, LEDGER)
+    let applied = migrate::migrate_with_ledger_fake_initial(&pool, &dir, LEDGER)
         .await
         .unwrap();
     assert_eq!(applied.len(), 1);
@@ -236,7 +230,7 @@ async fn fake_initial_creates_only_missing_tables_on_partial_state() {
         .await
         .unwrap();
 
-    let applied = migrate::migrate_pool_with_ledger_fake_initial(&pool, &dir, LEDGER)
+    let applied = migrate::migrate_with_ledger_fake_initial(&pool, &dir, LEDGER)
         .await
         .expect("partial state must reconcile, not collide");
     assert_eq!(applied.len(), 1);
@@ -306,7 +300,7 @@ async fn fake_initial_handles_create_table_plus_indexes() {
     .await
     .unwrap();
 
-    let applied = migrate::migrate_pool_with_ledger_fake_initial(&pool, &dir, LEDGER)
+    let applied = migrate::migrate_with_ledger_fake_initial(&pool, &dir, LEDGER)
         .await
         .expect("CreateTable+CreateIndex must still reconcile, not collide");
     assert_eq!(applied.len(), 1);
@@ -359,7 +353,7 @@ async fn fake_initial_refuses_index_on_foreign_table() {
             .unwrap();
     }
 
-    let res = migrate::migrate_pool_with_ledger_fake_initial(&pool, &dir, LEDGER).await;
+    let res = migrate::migrate_with_ledger_fake_initial(&pool, &dir, LEDGER).await;
     assert!(
         res.is_err(),
         "an index on a pre-existing foreign table is real work — must not be faked"

@@ -45,13 +45,7 @@ fn snapshot_round_trips_through_json() {
 // ---------- diff ----------
 
 fn empty_snapshot() -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables: vec![],
-        m2m_tables: vec![],
-        indexes: vec![],
-        checks: vec![],
-        excludes: vec![],
-    }
+    SchemaSnapshot::new(vec![])
 }
 
 fn user_table() -> TableSnapshot {
@@ -68,20 +62,14 @@ fn user_table() -> TableSnapshot {
 #[test]
 fn diff_detects_added_table() {
     let prev = empty_snapshot();
-    let current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(vec![user_table()]);
     let changes = detect_changes(&prev, &current);
     assert_eq!(changes, vec![SchemaChange::CreateTable("snap_user".into())]);
 }
 
 #[test]
 fn diff_detects_dropped_table() {
-    let prev = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table()]);
     let current = empty_snapshot();
     let changes = detect_changes(&prev, &current);
     assert_eq!(changes, vec![SchemaChange::DropTable("snap_user".into())]);
@@ -89,10 +77,7 @@ fn diff_detects_dropped_table() {
 
 #[test]
 fn diff_detects_added_column() {
-    let prev = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let prev = SchemaSnapshot::new(vec![user_table()]);
     let mut current = prev.clone();
     current.tables[0].fields.push(serde_json::from_value(serde_json::json!({
         "name": "email", "column": "email", "ty": "string", "nullable": true, "primary_key": false, "max_length": 100
@@ -113,20 +98,14 @@ fn diff_detects_added_column() {
 
 #[test]
 fn diff_detects_dropped_column() {
-    let mut prev = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let mut prev = SchemaSnapshot::new(vec![user_table()]);
     prev.tables[0].fields.push(serde_json::from_value(serde_json::json!({
         "name": "email", "column": "email", "ty": "string", "nullable": true, "primary_key": false
     })).unwrap());
     prev.tables[0]
         .fields
         .sort_by(|a, b| a.column.cmp(&b.column));
-    let current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(vec![user_table()]);
 
     let changes = detect_changes(&prev, &current);
     assert_eq!(
@@ -140,10 +119,7 @@ fn diff_detects_dropped_column() {
 
 #[test]
 fn diff_no_changes_when_snapshots_equal() {
-    let snap = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let snap = SchemaSnapshot::new(vec![user_table()]);
     assert!(detect_changes(&snap, &snap).is_empty());
 }
 
@@ -151,10 +127,7 @@ fn diff_no_changes_when_snapshots_equal() {
 
 #[test]
 fn render_create_table_emits_full_ddl() {
-    let current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let current = SchemaSnapshot::new(vec![user_table()]);
     let ddl = render_changes(&[SchemaChange::CreateTable("snap_user".into())], &current).unwrap();
     assert_eq!(ddl.len(), 1);
     assert!(ddl[0].starts_with(r#"CREATE TABLE "snap_user" ("#));
@@ -174,10 +147,7 @@ fn render_drop_table_emits_cascade() {
 
 #[test]
 fn render_add_nullable_column() {
-    let mut current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let mut current = SchemaSnapshot::new(vec![user_table()]);
     current.tables[0].fields.push(
         serde_json::from_value(serde_json::json!({
             "name": "bio", "column": "bio", "ty": "string", "nullable": true, "primary_key": false
@@ -201,10 +171,7 @@ fn render_add_nullable_column() {
 
 #[test]
 fn render_add_not_null_column_is_rejected() {
-    let mut current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let mut current = SchemaSnapshot::new(vec![user_table()]);
     current.tables[0].fields.push(
         serde_json::from_value(serde_json::json!({
             "name": "score", "column": "score", "ty": "i32", "nullable": false, "primary_key": false
@@ -244,10 +211,7 @@ fn render_drop_column_emits_alter() {
 
 #[test]
 fn render_add_not_null_with_default_is_permitted() {
-    let mut current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let mut current = SchemaSnapshot::new(vec![user_table()]);
     current.tables[0].fields.push(
         serde_json::from_value(serde_json::json!({
             "name": "score", "column": "score", "ty": "i32",
@@ -273,10 +237,7 @@ fn render_add_not_null_with_default_is_permitted() {
 
 #[test]
 fn render_create_table_with_default_emits_default_clause() {
-    let mut current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let mut current = SchemaSnapshot::new(vec![user_table()]);
     // Simulate a fresh `snap_post` with `status` carrying a default.
     let post: TableSnapshot = serde_json::from_value(serde_json::json!({
         "name": "snap_post",
@@ -304,10 +265,7 @@ fn render_create_table_with_default_emits_default_clause() {
 #[test]
 fn render_add_not_null_without_default_still_rejected() {
     // Regression: only the *combination* of NOT NULL + no default is the error.
-    let mut current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let mut current = SchemaSnapshot::new(vec![user_table()]);
     current.tables[0].fields.push(
         serde_json::from_value(serde_json::json!({
             "name": "score", "column": "score", "ty": "i32",
@@ -333,10 +291,7 @@ fn render_add_not_null_without_default_still_rejected() {
 
 #[test]
 fn render_create_with_fk_emits_alter_after() {
-    let mut current = SchemaSnapshot {
-        tables: vec![user_table()],
-        ..Default::default()
-    };
+    let mut current = SchemaSnapshot::new(vec![user_table()]);
     let post: TableSnapshot = serde_json::from_value(serde_json::json!({
         "name": "snap_post",
         "model": "SnapPost",

@@ -5,7 +5,7 @@ use crate::sql::Pool;
 /// Create every managed framework table (`rustango_*`) for the pool's
 /// dialect, sourced from each model's `SCHEMA`.
 ///
-/// Mirrors [`crate::migrate::apply_all_pool`] (tables → FK constraints →
+/// Mirrors [`crate::migrate::apply_all`] (tables → FK constraints →
 /// column/table comments) but **filtered to framework-owned tables**, so
 /// user models registered in the test's inventory aren't created here.
 /// Tables use `CREATE TABLE IF NOT EXISTS`, so it's safe to call on a
@@ -136,7 +136,7 @@ async fn emit_indexes(
 }
 
 /// Shared create → constraints → comments walk, matching
-/// [`crate::migrate::apply_all_pool`] but with `IF NOT EXISTS` tables.
+/// [`crate::migrate::apply_all`] but with `IF NOT EXISTS` tables.
 async fn emit_tables(pool: &Pool, models: &[&'static ModelSchema]) -> Result<(), MigrateError> {
     let dialect = pool.dialect();
     for model in models {
@@ -158,12 +158,12 @@ async fn emit_tables(pool: &Pool, models: &[&'static ModelSchema]) -> Result<(),
     }
     for model in models {
         for sql in ddl::column_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     for model in models {
         for sql in ddl::table_comment_statements_with_dialect(dialect, model) {
-            crate::sql::raw_execute_pool(pool, &sql, ::std::vec::Vec::new()).await?;
+            crate::sql::raw_execute_pool(&sql, ::std::vec::Vec::new(), pool).await?;
         }
     }
     emit_indexes(pool, models, None).await
@@ -202,7 +202,7 @@ pub async fn migrate_framework(pool: &Pool) -> Result<(), MigrateError> {
 /// Anything [`crate::tenancy::migrate_one_tenant`] raises.
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub async fn migrate_schema_tenant(
-    pools: &crate::tenancy::TenantPools,
+    pools: &crate::tenancy::TenantPools<crate::sql::sqlx::Postgres>,
     org: &crate::core::tenant::Org,
     registry_url: &str,
 ) -> Result<(), crate::tenancy::TenancyError> {
@@ -219,7 +219,7 @@ pub async fn migrate_schema_tenant(
 /// As [`migrate_schema_tenant`].
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub async fn migrate_schema(
-    pools: &crate::tenancy::TenantPools,
+    pools: &crate::tenancy::TenantPools<crate::sql::sqlx::Postgres>,
     schema: &str,
     registry_url: &str,
 ) -> Result<(), crate::tenancy::TenancyError> {
@@ -335,46 +335,25 @@ pub fn org_with(f: impl FnOnce(&mut crate::core::tenant::Org)) -> crate::core::t
     org
 }
 
-/// A fully-populated tenant [`User`](crate::auth::User) with valid
-/// defaults, for struct-update construction. `password_hash` is empty —
-/// set it (or use [`crate::auth::User`]'s own helpers) when the test
-/// authenticates.
+/// A tenant [`User`](crate::auth::User) named `alice` with valid defaults;
+/// set the fields a test needs on it. `password_hash` is empty — set it
+/// when the test authenticates.
 #[cfg(feature = "tenancy")]
 #[must_use]
 pub fn user() -> crate::auth::User {
-    crate::auth::User {
-        id: crate::sql::Auto::Unset,
-        username: "alice".into(),
-        password_hash: String::new(),
-        #[cfg(feature = "sso")]
-        email: None,
-        is_superuser: false,
-        active: true,
-        created_at: chrono::Utc::now(),
-        data: serde_json::json!({}),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    }
+    crate::auth::User::new("alice", "")
 }
 
-/// A fully-populated [`AdminUser`](crate::admin::AdminUser) with valid
-/// defaults, for struct-update construction. `password_hash` is empty;
+/// A superuser [`AdminUser`](crate::admin::AdminUser) named `admin`; set
+/// the fields a test needs on it. `password_hash` is empty;
 /// use [`crate::admin::AdminUser::new_with_password`] when a real hash
 /// is needed.
 #[cfg(feature = "admin")]
 #[must_use]
 pub fn admin_user() -> crate::admin::AdminUser {
-    crate::admin::AdminUser {
-        id: crate::sql::Auto::Unset,
-        username: "admin".into(),
-        password_hash: String::new(),
-        #[cfg(feature = "admin-sso")]
-        email: None,
-        is_superuser: true,
-        active: true,
-        created_at: chrono::Utc::now(),
-        sessions_revoked_at: None,
-    }
+    let mut user = crate::admin::AdminUser::new("admin", "");
+    user.is_superuser = true;
+    user
 }
 
 /// `router` behind a CSP with no `'unsafe-inline'`: scripts and styles

@@ -40,6 +40,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What to check.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Preflight {
     pub timeout: Duration,
     /// Create and drop a table, proving this role can do what
@@ -119,7 +120,7 @@ async fn probe(pool: &Pool, url: &str, opts: &Preflight) -> Result<Reachable, Co
 
 /// One raw statement against whichever backend this is.
 async fn raw(pool: &Pool, sql: &str) -> Result<(), crate::sql::ExecError> {
-    crate::sql::raw_execute_pool(pool, sql, Vec::new()).await?;
+    crate::sql::raw_execute_pool(sql, Vec::new(), pool).await?;
     Ok(())
 }
 
@@ -165,4 +166,58 @@ async fn verify_writes(pool: &Pool, url: &str) -> Result<(), ConnectDiagnosis> {
     // pre-flight that actually passed.
     let _ = raw(pool, &format!("DROP TABLE {table}")).await;
     Ok(())
+}
+
+/// What the login at `url` may do in the siblings migrations would create
+/// for that tenant: a report with no checks when there is no rule, or no
+/// managed model has `schema = "…"`.
+///
+/// # Errors
+/// The connection, or a catalog read, fails; the rule refuses the
+/// database (no match under `no_tenant = "error"`).
+pub(crate) async fn sibling_rights(
+    url: &str,
+    timeout: Duration,
+) -> Result<crate::tenancy::rights::RightsReport, crate::tenancy::TenancyError> {
+    use crate::tenancy::TenancyError;
+    let pool = Pool::connect_diagnosed(url, timeout)
+        .await
+        .map_err(|d| TenancyError::Validation(d.summary()))?;
+    // The tenant's database: its names, as its own pools will have them.
+    crate::sql::tag_tenant_database(&pool);
+    let result = async {
+        let siblings = managed_siblings(&pool)?;
+        crate::tenancy::rights::RightsReport::for_siblings(
+            &pool,
+            &siblings,
+            crate::sql::server::SiblingRights::Migrate,
+        )
+        .await
+        .map_err(TenancyError::from)
+    }
+    .await;
+    pool.close().await;
+    result
+}
+
+/// The siblings `pool`'s tenant gets for the managed models' schemas.
+fn managed_siblings(
+    pool: &Pool,
+) -> Result<Vec<crate::sql::server::SiblingName>, crate::tenancy::TenancyError> {
+    if !crate::sql::schema_alias::schema_aliases_configured() {
+        return Ok(Vec::new());
+    }
+    let snapshot = crate::migrate::SchemaSnapshot::from_registry();
+    let names = crate::sql::schema_alias::for_pool(pool);
+    let own = crate::sql::schema_alias::pool_target_name(pool);
+    let mut out = Vec::new();
+    for l in snapshot.tables.iter().filter_map(|t| t.schema.as_deref()) {
+        let name = names.physical(l)?;
+        if own.as_deref() != Some(name) {
+            out.push(crate::sql::server::SiblingName::new(name)?);
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }

@@ -17,8 +17,9 @@
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 mod scenarios {
     use rustango::core::case::{case, value};
-    use rustango::core::{Column as _, F};
-    use rustango::sql::{raw_execute_pool, update_pool, Auto, FetcherPool as _, Pool};
+    use rustango::core::F;
+    use rustango::prelude::*;
+    use rustango::sql::{raw_execute_pool, update_pool, Auto, Pool};
     use rustango::Model;
 
     #[derive(Model, Debug, Clone)]
@@ -68,12 +69,12 @@ mod scenarios {
         rows.into_iter().next().unwrap()
     }
 
-    /// `bulk_upsert_pool` with conflict target `["code"]` and update
+    /// `bulk_upsert` with conflict target `["code"]` and update
     /// set `["qty"]` — an idempotent re-run updates only the listed
     /// columns.
     pub async fn check_bulk_upsert_idempotent(pool: &Pool) {
         let first = vec![sku("a", 10, 100), sku("b", 20, 200)];
-        Sku::bulk_upsert_pool(&first, &["code"], &["qty", "price"], pool)
+        Sku::bulk_upsert(&first, &["code"], &["qty", "price"], pool)
             .await
             .expect("first upsert");
         assert_eq!(Sku::count(pool).await.unwrap(), 2);
@@ -81,7 +82,7 @@ mod scenarios {
         // Re-run with conflicting codes: qty in the update set, price
         // NOT — price must keep its original value.
         let second = vec![sku("a", 11, 999), sku("c", 30, 300)];
-        Sku::bulk_upsert_pool(&second, &["code"], &["qty"], pool)
+        Sku::bulk_upsert(&second, &["code"], &["qty"], pool)
             .await
             .expect("second upsert");
         assert_eq!(Sku::count(pool).await.unwrap(), 3, "a updated, c inserted");
@@ -99,7 +100,7 @@ mod scenarios {
             sku: s.into(),
             qty,
         };
-        Stock::bulk_upsert_pool(
+        Stock::bulk_upsert(
             &[mk("east", "w-1", 5), mk("west", "w-1", 7)],
             &["warehouse", "sku"],
             &["qty"],
@@ -109,7 +110,7 @@ mod scenarios {
         .expect("first upsert");
         // Same (warehouse, sku) pair → update; same sku in a new
         // warehouse → insert.
-        Stock::bulk_upsert_pool(
+        Stock::bulk_upsert(
             &[mk("east", "w-1", 50), mk("north", "w-1", 9)],
             &["warehouse", "sku"],
             &["qty"],
@@ -128,7 +129,7 @@ mod scenarios {
 
     /// `update().set_expr("qty", F("qty") + 5)` — DB-side arithmetic.
     pub async fn check_f_expression_atomic_update(pool: &Pool) {
-        Sku::bulk_upsert_pool(&[sku("f-test", 10, 1)], &["code"], &["qty"], pool)
+        Sku::bulk_upsert(&[sku("f-test", 10, 1)], &["code"], &["qty"], pool)
             .await
             .expect("seed");
         let q = Sku::objects()
@@ -137,7 +138,7 @@ mod scenarios {
             .set_expr("qty", F("qty") + 5_i64)
             .compile()
             .expect("update compile");
-        let affected = update_pool(pool, &q).await.expect("update execute");
+        let affected = update_pool(&q, pool).await.expect("update execute");
         assert_eq!(affected, 1);
         assert_eq!(fetch_sku(pool, "f-test").await.qty, 15);
     }
@@ -145,7 +146,7 @@ mod scenarios {
     /// `Case`/`When` on the SET side — set `status` to "out" when qty
     /// is 0 and "in" otherwise, in one conditional bulk update.
     pub async fn check_case_when_in_update(pool: &Pool) {
-        Sku::bulk_upsert_pool(
+        Sku::bulk_upsert(
             &[sku("c-zero", 0, 1), sku("c-some", 4, 1)],
             &["code"],
             &["qty"],
@@ -163,7 +164,7 @@ mod scenarios {
             )
             .compile()
             .expect("update compile");
-        let affected = update_pool(pool, &q).await.expect("update execute");
+        let affected = update_pool(&q, pool).await.expect("update execute");
         assert!(affected >= 2);
         assert_eq!(fetch_sku(pool, "c-zero").await.status, "out");
         assert_eq!(fetch_sku(pool, "c-some").await.status, "in");
@@ -181,16 +182,16 @@ mod scenarios {
             .set("qty", 1_i64)
             .compile()
             .expect("update compile");
-        let affected = update_pool(pool, &q).await.expect("update execute");
+        let affected = update_pool(&q, pool).await.expect("update execute");
         assert_eq!(affected, 0);
 
         // Instance path: fetch a row, delete it out from under the
         // instance, then save — the UPDATE matches nothing.
-        Sku::bulk_upsert_pool(&[sku("stale", 1, 1)], &["code"], &["qty"], pool)
+        Sku::bulk_upsert(&[sku("stale", 1, 1)], &["code"], &["qty"], pool)
             .await
             .expect("seed");
         let mut stale = fetch_sku(pool, "stale").await;
-        raw_execute_pool(pool, "DELETE FROM d6wr_sku WHERE code = 'stale'", vec![])
+        raw_execute_pool("DELETE FROM d6wr_sku WHERE code = 'stale'", vec![], pool)
             .await
             .expect("delete behind the instance's back");
         stale.qty = 99;

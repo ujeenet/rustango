@@ -178,7 +178,7 @@ Das ergänzt den `cargo rustango ...`-Unterbefehl global. Bestätige, dass er vo
 cargo rustango --help
 ```
 
-Die Version des Scaffolders ist die, die dein Projekt pinnt — installierst du den neuesten, bekommst du das neueste rustango. Um ein Projekt auf einem älteren Release zu generieren, installiere stattdessen jenen Generator (`cargo install cargo-rustango --version 0.90.0`) — siehe [Scaffolding](scaffolding.md#die-version-des-generators-ist-die-die-dein-projekt-bekommt).
+Die Version des Scaffolders ist die, die dein Projekt pinnt — installierst du den neuesten, bekommst du das neueste rustango. Um ein Projekt auf einem älteren Release zu generieren, installiere stattdessen jenen Generator (`cargo install cargo-rustango --version 0.95.0`) — siehe [Scaffolding](scaffolding.md#die-version-des-generators-ist-die-die-dein-projekt-bekommt).
 
 ---
 
@@ -227,11 +227,7 @@ Die Module der App liegen im Library-Target (`src/lib.rs`), und `src/main.rs` er
 
 `Cargo.toml` ist das Abhängigkeits-Manifest (wie `composer.json` oder ein `Gemfile`). Öffne es und bestätige, dass `rustango` unter `[dependencies]` aufgeführt ist.
 
-> **Bestätige den `[features]`-Block — wähle ein Datenbank-Backend.** `#[derive(Model)]`
-> cfg-gated seine generierten `FromRow`- / `LoadRelated`-Impls anhand der Features
-> **deiner** Crate (ein `cfg` innerhalb eines Derive-Makros wird gegen die Ziel-Crate
-> aufgelöst, nicht gegen **Rustango**), also muss hier ein Backend-Feature aktiviert sein,
-> sonst kompiliert das erste Modell nicht. Ein aktuelles Gerüst enthält:
+> **Der `[features]`-Block wählt das Datenbank-Backend.** Ein aktuelles Gerüst enthält:
 >
 > ```toml
 > [features]
@@ -241,10 +237,9 @@ Die Module der App liegen im Library-Target (`src/lib.rs`), und `src/main.rs` er
 > mysql    = ["rustango/mysql"]
 > ```
 >
-> Wenn deine generierte `Cargo.toml` **keinen** `[features]`-Block hat (ein älteres
-> `cargo-rustango`), füge den obigen von Hand hinzu — das behebt es immer. Ohne ihn
-> schlägt der Build fehl mit *"the trait bound `…: MaybePgFromRow` is not satisfied"*
-> plus einem verräterischen `warning: unexpected cfg condition value: postgres`.
+> Er ist nur ein Schalter, etwa für `cargo run --no-default-features --features sqlite`.
+> Eine von Hand geschriebene `Cargo.toml` braucht ihn nicht: die Backend-Features der
+> `rustango`-Abhängigkeit genügen (Postgres ist standardmäßig an).
 
 ---
 
@@ -1228,18 +1223,16 @@ Zwei Dinge, die dir beim Ausprobieren auffallen können:
 
 ## Schritt 15: Security-Middleware hinzufügen
 
-Middleware umschließt jede Anfrage, um querschnittliches Verhalten zu ergänzen. Dieser Code gehört in `src/main.rs`: Er ersetzt die `/api`-`nest_with`-Zeile aus Schritt 14d, sodass die Schichten jede Route unter `/api` umschließen. Hier stapelst du Request-IDs, Access-Logging, Rate-Limiting, CORS und Security-Header in einer Kette. Jedes `.method(...)` fügt eine Schicht hinzu; die Reihenfolge der Aufrufe bestimmt die Reihenfolge im Stack. Siehe den [Middleware-Leitfaden](middleware.md) für den vollständigen Schichtenkatalog und die Reihenfolgeregeln.
+Middleware umschließt jede Anfrage, um querschnittliches Verhalten zu ergänzen. Dieser Code gehört in `src/main.rs`: Er ersetzt die `/api`-`nest_with`-Zeile aus Schritt 14d, sodass die Schichten jede Route unter `/api` umschließen. Hier stapelst du Access-Logging, Rate-Limiting, CORS und Security-Header in einer Kette. `Cli` mountet Request-IDs schon; setze sie mit `Cli::request_id(..)`. Jedes `.method(...)` fügt eine Schicht hinzu; die Reihenfolge der Aufrufe bestimmt die Reihenfolge im Stack. Siehe den [Middleware-Leitfaden](middleware.md) für den vollständigen Schichtenkatalog und die Reihenfolgeregeln.
 
 ```rust
 use rustango::middleware::security_headers::{SecurityHeadersLayer, SecurityHeadersRouterExt, CspBuilder};
 use rustango::middleware::cors::{CorsLayer, CorsRouterExt};
 use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt};
 use rustango::middleware::access_log::{AccessLogLayer, AccessLogRouterExt};
-use rustango::middleware::request_id::{RequestIdLayer, RequestIdRouterExt};
 use std::time::Duration;
 
 .nest_with("/api", |pool| urls::rest_api(pool)
-    .request_id(RequestIdLayer::default())
     .access_log(AccessLogLayer::default())                      // PII-redacted
     .rate_limit(RateLimitLayer::per_ip(60, Duration::from_secs(60)))
     .cors(CorsLayer::new()
@@ -1391,6 +1384,12 @@ cargo build --release
 # 5. Run with a process supervisor (systemd / docker / k8s)
 ./target/release/myblog
 ```
+
+`runserver` wendet ausstehende Migrationen auch beim Start an, Schritt 2 ist also für einen einzelnen Server, den du
+von Hand ausrollst. Mit mehreren Replikas oder auf Kubernetes führe `./myblog dbmigrate apply` aus dem gebauten Image als
+einen Job vor dem Deploy aus und starte die App-Pods mit `[migrate] boot = "wait"`: Sie antworten auf `/ready` mit 503,
+bis der Job fertig ist. Ein Job-Exit von 65 braucht eine Korrektur; 69 und 75 gelingen bei einem neuen Versuch. Siehe
+[Deployment auf Kubernetes](deploying-kubernetes.md).
 
 In PowerShell:
 

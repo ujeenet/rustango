@@ -36,8 +36,6 @@ mod compiled;
 /// Turning a driver's connect failure into something an operator can
 /// act on — which host, which cause, what to change.
 pub mod connect_diagnosis;
-#[cfg(feature = "tenancy")]
-pub(crate) mod database_conn;
 mod dialect;
 mod error;
 pub(crate) mod executor;
@@ -45,6 +43,8 @@ mod foreign_key;
 mod geometry;
 mod hstore;
 pub mod m2m;
+#[cfg(feature = "tenancy")]
+pub(crate) mod tenant_conn;
 // The hidden `__impl_*!` / `__text_column_impls!` macros the derives emit.
 mod macros;
 #[doc(hidden)]
@@ -60,11 +60,13 @@ mod pool;
 pub(crate) use pool::mysql_connect_options;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 pub(crate) use pool::pg_dial_host;
-mod postgres;
+pub(crate) mod postgres;
 /// Per-task query counts, also at the old path `testkit::assertions::query_counter`.
 pub mod query_counter;
 mod range;
 mod reserved;
+/// Per-tenant physical names for `#[rustango(schema = "…")]`.
+pub(crate) mod schema_alias;
 /// Validated names for tenant database and login DDL.
 pub mod server;
 mod sqlite;
@@ -77,12 +79,11 @@ pub(crate) use writers::{compile_date_buckets, compile_delete_plan, DateBucket};
 
 pub use array::Array;
 pub use auto::{Auto, UnsavedRow};
-// Bounds public fns, so it stays nameable; derive support, not public API.
+// Derive plumbing over raw driver rows; not public API.
 #[doc(hidden)]
-pub use backend::AssignAutoPkPool;
 pub use backend::{
     apply_auto_pk, returning_has_pg, returning_has_sqlite, try_get_returning, try_get_returning_my,
-    try_get_returning_sqlite, MyReturningRow, PgReturningRow, SqliteReturningRow,
+    try_get_returning_sqlite, AssignAutoPkPool, MyReturningRow, PgReturningRow, SqliteReturningRow,
 };
 pub use compiled::{BindParams, CompiledStatement};
 pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
@@ -91,7 +92,7 @@ pub(crate) use dialect::is_uuid_expr;
 pub(crate) use dialect::quote_qualified;
 // Its callers outside `sql` (media listing, inspectdb) are feature-gated.
 #[allow(unused_imports)]
-pub(crate) use mysql::ByServer;
+pub(crate) use mysql::{ByServer, DATA_TYPE as MYSQL_DATA_TYPE};
 // Its callers are feature-gated (PG schemas, SQLite inspectdb).
 #[allow(unused_imports)]
 pub(crate) use dialect::quote_with;
@@ -106,6 +107,11 @@ pub(crate) use error::{Refusal, STILL_REFERENCED};
 pub use geometry::{Point, SRID_WGS84};
 pub use hstore::HStore;
 pub use range::Range;
+pub use schema_alias::{
+    compile_with_names, tenant_databases, tenant_databases_on, tenant_schema, tenant_schema_on,
+    tenant_schema_strict, tenant_schema_strict_on, with_schema_names, CurrentTask,
+    SchemaAliasError, SchemaNames, SchemaSource,
+};
 pub use server::{
     AdminRight, Collation, DatabaseName, InvalidName, Login, LoginName, LoginPassword,
     ServerAccount,
@@ -117,6 +123,8 @@ pub use vector::Vector;
 pub(crate) use executor::atomic_request;
 #[cfg(any(feature = "jobs", all(feature = "admin", feature = "cache")))]
 pub(crate) use executor::in_any_block;
+#[cfg(feature = "tenancy")]
+pub(crate) use executor::insert_or_ignore_tx;
 #[cfg(feature = "tenancy")]
 pub(crate) use executor::lock_on;
 #[cfg(feature = "jobs-postgres")]
@@ -136,33 +144,42 @@ pub(crate) use executor::select_key_batches;
 pub(crate) use executor::select_stored_uuids;
 pub(crate) use executor::{
     bulk_insert_pks_tx, compile_bulk_update_batches, count_rows_on, count_stmt_on,
-    execute_batches_tx, execute_unprepared_pool, fetch_in_chunks, fetch_select_in_chunks,
-    fetch_values_list_on, inserted_pk, rows_per_batch, run_delete_statements_tx, truncate_refusal,
-    truncate_tx, write_tx,
+    execute_batches_tx, fetch_in_chunks, fetch_select_in_chunks, fetch_values_list_on, inserted_pk,
+    rows_per_batch, run_delete_statements_tx, truncate_refusal, truncate_tx, write_tx,
 };
 pub(crate) use executor::{caught, in_block, refuse_ddl_in_block, Ddl};
+#[cfg(feature = "serializer")]
+pub(crate) use executor::{check_prefetch_related, prefetch_related_of};
+// Only the ViewSet's serializer render path reads hidden parents as unloaded.
+#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+pub(crate) use executor::select_rows_scoped_related;
 pub(crate) use executor::{in_migration_step, migration_step};
 pub(crate) use executor::{raw_rows_as_json_strict_tx, select_rows_as_json_strict_tx};
-// Derive-implemented bounds of public fns: nameable for generic code, not
-// public API. Prefer `QuerySet<T>: FetcherPool<T>` as a bound.
+// The executor's entry points. `FetcherPool` & co are derive-implemented:
+// prefer `QuerySet<T>: FetcherPool<T>` as a bound.
 pub use executor::{
     AtomicOptions, AtomicTx, CounterPool, ExistsPool, ExplainFormat, ExplainOptions, FetcherPool,
-    FetcherTx, FlatScalar, InsertReturningPool, Isolation, Page, PoolConn, PoolTx, PooledConn,
-    ReusableExecutor, SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool, __reverse_fk_key,
+    FetcherTx, FlatScalar, Isolation, Page, PoolConn, PoolTx, PooledConn, ReusableExecutor,
+    SqlExecutor, TxConn, TxGuard, TxSetting, UpdaterPool, __reverse_fk_key,
     __rustango_dedupe_by_pk, __rustango_delete_all_or_none, __rustango_in_batches,
-    __rustango_one_in_list, __rustango_require_join, atomic, atomic_with, bulk_insert_pool,
-    bulk_insert_tx, bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx,
-    explain_pool, fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool,
-    fetch_datetimes_pool, fetch_paginated_pool, fetch_with_prefetch_filtered,
-    fetch_with_prefetch_pool, fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
-    get_or_create, get_or_create_tx, in_atomic, insert_or_ignore, insert_pool,
-    insert_returning_pool, insert_returning_tx, insert_tx, on_commit, on_commit_pending,
-    outside_atomic, own_transaction, raw_execute_pool, raw_execute_tx, raw_query_pool,
-    raw_query_tx, run_ddl_idempotent, select_one_row_as_json, select_one_row_pool,
-    select_rows_as_json, select_rows_pool, select_rows_pool_with_related,
-    select_rows_tx_with_related, transaction_pool, try_get_flat, try_get_flat_my,
-    try_get_flat_scaled, try_get_flat_sqlite, update_or_create, update_or_create_tx, update_pool,
-    update_tx, write_transaction,
+    __rustango_require_join, atomic, atomic_with, bulk_insert_pool, bulk_insert_tx,
+    bulk_update_pool, count_rows_pool, count_tx, delete_pool, delete_tx, explain_pool,
+    fetch_aggregate_dict, fetch_aggregate_pool, fetch_dates_pool, fetch_datetimes_pool,
+    fetch_paginated_pool, fetch_with_prefetch, fetch_with_prefetch_filtered, get_or_create,
+    get_or_create_as, get_or_create_tx, in_atomic, insert_or_ignore, insert_pool, insert_tx,
+    on_commit, on_commit_pending, outside_atomic, own_transaction, raw_execute_on,
+    raw_execute_pool, raw_execute_tx, raw_query_on, raw_query_pool, raw_query_tx,
+    run_ddl_idempotent, select_one_row_as_json, select_one_row_pool, select_rows_as_json,
+    select_rows_pool, transaction_pool, try_get_flat, try_get_flat_my, try_get_flat_scaled,
+    try_get_flat_sqlite, update_or_create, update_or_create_tx, update_pool, update_tx,
+    write_transaction,
+};
+// Derive plumbing: related-row reads and the per-backend RETURNING row.
+#[doc(hidden)]
+pub use executor::{
+    fetch_with_prefetch_related, fetch_with_prefetch_related_filtered, insert_returning_pool,
+    insert_returning_tx, select_rows_pool_with_related, select_rows_tx_with_related,
+    InsertReturningPool,
 };
 #[doc(hidden)]
 pub use executor::{
@@ -180,7 +197,7 @@ pub(crate) use executor::{select_one_row_as_json_tx, select_rows_as_json_tx};
 pub(crate) use executor::{select_rows_as_json_with, CellDecode, OnBadCell};
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) use executor::{stored_key, stored_keys};
-pub use executor::{truncate, truncate_cascade, TruncateMode};
+pub use executor::{truncate, truncate_cascade, SaveIf, TruncateMode};
 // PG-typed back-compat surface gone (issue #270 / T1.8 waves 1–4):
 // the entire family of `_on` functions + `&PgPool` wrappers + the
 // `Fetcher`/`Counter`/`Updater`/`Deleter` extension traits is deleted
@@ -196,7 +213,7 @@ pub use executor::row_to_json;
 /// connection you have already scoped (tenancy schema mode's `search_path`).
 pub use executor::{
     annotate_count_children_on, bulk_update_on, fetch_aggregate_on, fetch_dates_on,
-    fetch_datetimes_on, fetch_with_prefetch_on,
+    fetch_datetimes_on, fetch_with_prefetch_on, fetch_with_prefetch_related_on,
 };
 /// Writes on any [`SqlExecutor`].
 pub use executor::{bulk_insert_on, insert_on, update_on};
@@ -210,7 +227,7 @@ pub mod __macro_internals {
         insert_returning_on, update_on,
     };
     pub use super::executor::{refuse_unreadable_pk, returned_uuid};
-    pub use super::executor::{row_saved, write_tx, WriteTx};
+    pub use super::executor::{row_saved, save_if_outcome, write_tx, WriteTx};
 
     /// The clock for `auto_now*` and soft-delete stamps, cut to the
     /// microseconds every backend stores, so the copy kept on `self` equals the row.
@@ -230,12 +247,16 @@ pub(crate) use executor::bind_pg;
 pub(crate) use executor::bind_sqlite;
 /// Raw runners for a statement already checked when it was built.
 pub(crate) use executor::{raw_execute_stmt_tx, raw_query_stmt};
-pub use foreign_key::ForeignKey;
+pub use foreign_key::{ForeignKey, __FkField};
 pub use m2m::{GenericM2MManager, M2MManager};
 pub use mysql::MySql;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
-pub(crate) use pool::tag_schema_scope;
+pub(crate) use pool::tag_role;
+#[cfg(feature = "tenancy")]
+pub(crate) use pool::tag_tenant_database;
 pub(crate) use pool::PoolId;
+pub(crate) use pool::PoolRole;
+pub(crate) use pool::TenantPlace;
 #[cfg(feature = "tenancy")]
 pub(crate) use pool::{checkout_check, tuning as pool_tuning};
 pub use pool::{configure_pools, Pool, PoolError, PoolTuning};

@@ -1,0 +1,21 @@
+{
+  "engine": 2,
+  "format": 1,
+  "id": "0003_backfill",
+  "app": "project",
+  "target": "tenant",
+  "parents": ["0002_expand"],
+  "phase": "expand",
+  "operations": [
+    {
+      "op": "data_sql",
+      "v": 1,
+      "id": "score_v1",
+      "tables": {"read": ["qa_items"], "write": ["qa_items.score"]},
+      "up": {"any": "UPDATE {{t:qa_items}} SET {{c:score}} = COALESCE({{c:score}}, {{c:amount}}) + 10 WHERE {{batch_range}}"},
+      "down": {"any": "UPDATE {{t:qa_items}} SET {{c:score}} = NULL WHERE {{batch_range}}"},
+      "batch": {"table": "qa_items", "key": "id", "size": 1, "sleep_ms": 250},
+      "on_fresh": "skip"
+    }
+  ]
+}

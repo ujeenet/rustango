@@ -50,10 +50,10 @@ use std::sync::Arc;
 let store = SessionStore::new(Arc::new(RedisCache::new("redis://localhost/0").await?) as BoxedCache);
 
 // After the password check (see auth-passwords.md): stash who the user is,
-// save → an opaque id, and set that id as the cookie.
+// log in → an opaque id bound to the user; set it as the cookie.
 let mut session = Session::new();
 session.set("user_id", user.id);
-let sid = store.save(&session).await?;
+let sid = store.login(user.user_id()?, &session).await?;
 // Set-Cookie: rustango_session={sid}; HttpOnly; SameSite=Lax; Secure; Path=/
 
 // On later requests: read the id from the cookie, load the session back.
@@ -90,13 +90,13 @@ let app = Router::new()
 
 async fn login(session: CurrentSession /* , form … */) -> Result<&'static str, ApiError> {
     // After the password check: a new id, bound to the user.
-    session.login(&user.id.to_string()).await.map_err(ApiError::internal)?;
+    session.login(user.user_id()?).await.map_err(ApiError::internal)?;
     session.set("theme", "dark");
     Ok("ok")
 }
 
 async fn me(session: CurrentSession) -> String {
-    session.user().unwrap_or_default()
+    session.user().map(|o| o.to_string()).unwrap_or_default()
 }
 ```
 
@@ -123,12 +123,16 @@ logged in" and end them:
 
 ```rust
 let store = session.store(); // the request's store, scoped to its tenant
-for s in store.sessions_of(&user_id).await? {
+for s in store.sessions_of(user_id).await? {
     println!("{} since {}", s.key, s.created_at);
 }
-store.revoke(&user_id, &key).await?;                 // one device
-store.revoke_all(&user_id, session.id().as_deref()).await?; // all but this one
+store.revoke(user_id, &key).await?;                 // one device
+store.revoke_all(user_id, session.id().as_deref()).await?; // all but this one
 ```
+
+The owner is a `SessionOwner`: a `UserId` or any key your app picks, such as `"op:1"` for an
+operator (`SessionOwner::from("op:1")`). It is stored as text, so `UserId::new(1)` and `"op:1"` never share
+sessions; `session.user()?.user_id()` reads a user back.
 
 `key` names a session in listings; it is not the session id, so a listing never
 leaks a usable cookie. `revoke_all` also ends sessions the listing missed (two

@@ -11,7 +11,8 @@ or answered with 401/403 (API flow) — before they ever reach the handler.
 > `user_passes_test`, `superuser_required`, `active_required`,
 > `permission_required` + `_or_403` variants; `safe_next`, `extract_next`) —
 > the gates are behind the `tenancy` feature and work only under the tenancy
-> server (they read the `SessionUser` extractor). `safe_next`, `extract_next`,
+> server (they read the user `require_auth` proved, else the `SessionUser`
+> extractor). `safe_next`, `extract_next`,
 > `extract_next_named` and `redirect_to_login` need only axum.
 >
 > **Runnable version:** the gating behavior is covered by the tested
@@ -23,12 +24,14 @@ or answered with 401/403 (API flow) — before they ever reach the handler.
 
 > Deep dive companion to the [Security guide](security.md).
 
-> **Tenancy apps only.** The gates read one thing: the signed
-> `rustango_tenant_session` cookie, through the `SessionUser` extractor. The
-> tenancy server sets that cookie when a user signs in at the tenant login
-> (`/login` by default), through SSO, or when an operator impersonates a user.
-> The extractor also needs the tenant context that the tenancy server mounts.
-> The gates do **not** read [`SessionStore`](auth-sessions.md) sessions. In a
+> **Tenancy apps only.** The gates admit the user an auth layer proved
+> (`require_auth` with Basic, Bearer or your own [backend](auth-backends.md)),
+> else the user of the signed `rustango_tenant_session` cookie, read through the
+> `SessionUser` extractor. The tenancy server sets that cookie when a user signs
+> in at the tenant login (`/login` by default) or through SSO. A session user
+> reaches the handler as its `Principal`. Agent tokens, admin sessions and
+> impersonation cookies never pass. The gates need the tenant context that the
+> tenancy server mounts, and do **not** read [`SessionStore`](auth-sessions.md) sessions. In a
 > single-database app, or on a router without the tenancy server, every request
 > counts as anonymous: `login_required` redirects to the login page every time.
 > See [Single-database apps](#single-database-apps) for what to use there.
@@ -142,6 +145,34 @@ let admin = Router::new()
     .layer(permission_required("/login", ACCESS_ADMIN_CODENAME));
 ```
 
+Both gates also take a `PermRule` for several codenames: any of them, or all.
+An empty list admits nobody.
+
+```rust
+use rustango::auth::decorators::permission_required_or_403;
+use rustango::auth::permissions::PermRule;
+
+let reports = Router::new()
+    .route("/reports", get(reports))
+    .layer(permission_required_or_403(PermRule::any(&["report.view", "report.edit"])));
+```
+
+A request reads the caller's codenames once, whatever gates it passes. A
+handler reads the same set with the `CallerPerms` extractor
+(`has`, `has_any`, `has_all`). Outside a request, `has_any_perm(uid, &[..], &pool)`
+and `has_all_perms` in `auth::permissions` take a list and read the codenames
+once. An empty list is `false`.
+
+### `Principal`
+
+The extractor's `Principal` has private fields. Build one with
+`Principal::user(id).superuser(true).tenant(slug)` (`id` is a `UserId`, `slug` a
+`TenantSlug`) or `Principal::admin(id)`, and read it with `user_id()`,
+`is_superuser()`, `tenant_slug()`, `kind()` and `agent_id()`. `PrincipalKind::Agent`
+carries the `AgentId`. `principal.may_access(owner, superuser_sees_all)` says
+whether it may act on a row owned by `owner` (a `UserId`): the owner always may,
+a superuser only when you pass `true`.
+
 ---
 
 ## The `?next=` round-trip
@@ -162,6 +193,11 @@ async fn login_post(Query(q): Query<HashMap<String, String>>, /* … */) -> Resp
     Redirect::to(&dest).into_response()
 }
 ```
+
+A bare URL is a `LoginRequiredConfig` with the default `next` field. To name another query parameter, pass a config to
+`login_required`, `user_passes_test` or any other redirecting gate:
+`LoginRequiredConfig::default().with_login_url("/signin".to_owned()).with_redirect_field("return_to".to_owned())`.
+Read the value back with `extract_next_named(&query, "return_to")`.
 
 `safe_next` only accepts same-origin, root-relative paths — it rejects absolute
 URLs, scheme-relative `//host`, backslash variants, their percent-encoded
@@ -199,13 +235,12 @@ There is no ready-made gate for an app without tenancy today. Use one of these:
 
 ## Notes and limits
 
-- **"Logged in" means a tenant session.** The `SessionUser` extractor resolved
-  an active user from the `rustango_tenant_session` cookie for this tenant. A
-  cookie from another tenant, an expired one, or one minted before the user's
-  last password change or logout counts as anonymous. API token auth
-  ([JWT](auth-jwt-api.md), [API keys](auth-api-keys.md)) gates at the
-  [backend chain](auth-backends.md) layer instead, reading the `Authorization`
-  header.
+- **"Logged in" means a user of this tenant.** An auth layer
+  ([JWT](auth-jwt-api.md), [API keys](auth-api-keys.md), Basic) proved one for
+  this tenant, or the `SessionUser` extractor resolved an active user from the
+  `rustango_tenant_session` cookie. A credential bound to another tenant or to
+  none, and an agent token, get `403`, even beside a session cookie. A cookie from another tenant, an expired one, or one minted before the
+  user's last password change or logout counts as anonymous.
 - **Layer ordering matters.** `.layer(gate)` protects every route added to the
   router *before* it; routes added after are public. Scoping the gate to a
   dedicated sub-router (the quick-start shape) avoids that footgun.

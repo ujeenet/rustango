@@ -375,19 +375,19 @@ async fn deactivate(
     let pool = pool.clone();
     let step = async move {
         let n = deactivate
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .map_err(|e| format!("deactivate user {user_id}: {e}"))?;
         if n == 0 {
             return Ok::<_, String>(false);
         }
-        let entry = crate::orm::audit::PendingEntry {
-            entity_table: "rustango_users",
-            entity_pk: user_id.to_string(),
-            operation: crate::orm::audit::AuditOp::Action,
-            source: crate::orm::audit::AuditSource::Custom("sso".into()),
-            changes: serde_json::json!({"event": "sso_deactivated_idle", "active": false}),
-        };
+        let entry = crate::orm::audit::PendingEntry::new(
+            "rustango_users",
+            user_id.to_string(),
+            crate::orm::audit::AuditOp::Action,
+            crate::orm::audit::AuditSource::Custom("sso".into()),
+            serde_json::json!({"event": "sso_deactivated_idle", "active": false}),
+        );
         if let Err(e) = crate::orm::audit::emit_security(&pool, &entry).await {
             tracing::error!(target: "rustango::sso", user_id, error = %e, "an idle deactivation was NOT written to the audit log");
         }

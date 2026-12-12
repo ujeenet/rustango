@@ -3,9 +3,10 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{DeleteQuery, Filter, Model as _, ModelSchema, Op, WhereExpr};
+use rustango::core::{DeleteQuery, Filter, ModelSchema, Op, WhereExpr};
 use rustango::migrate::{detect_changes, render_changes_split_with_dialect, SchemaSnapshot};
-use rustango::sql::{CounterPool as _, ExecError, FetcherPool as _, Pool};
+use rustango::prelude::*;
+use rustango::sql::{ExecError, Pool};
 use rustango::testkit::matrix::drop_table;
 use rustango::{tri_dialect_test, Model};
 
@@ -94,7 +95,7 @@ async fn setup(pool: &Pool) {
         models.push(PostSetDefault::SCHEMA);
     }
     for stmt in render(pool, &models).expect("render") {
-        rustango::sql::raw_execute_pool(pool, &stmt, Vec::new())
+        rustango::sql::raw_execute_pool(&stmt, Vec::new(), pool)
             .await
             .unwrap_or_else(|e| panic!("apply `{stmt}`: {e}"));
     }
@@ -123,7 +124,7 @@ async fn parent_delete_runs_the_declared_action(pool: &Pool) {
     }
 
     let parent = WhereExpr::Predicate(Filter::new("id", Op::Eq, 1_i64));
-    rustango::sql::delete_pool(pool, &DeleteQuery::new(Author::SCHEMA, parent))
+    rustango::sql::delete_pool(&DeleteQuery::new(Author::SCHEMA, parent), pool)
         .await
         .expect("the parent delete is allowed");
 

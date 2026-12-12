@@ -85,7 +85,7 @@ Un projet issu de `cargo rustango new` tourne sur le [moteur v2](migrations-v2.m
 | Verbe | Ce qu'il fait |
 |---|---|
 | `dbmigrate make [name] [--app <app>]` | Écrit la migration suivante à partir des modèles |
-| `dbmigrate apply [<id>] [--plan]` | Applique les migrations en attente ; `--plan` les affiche sans rien exécuter |
+| `dbmigrate apply [<id>] [--plan]` | Applique les migrations en attente ; `--plan` les affiche sans rien exécuter. Avec `<app>:<id>`, seulement ce fichier et ses ancêtres : voir [Apply ciblé](migrations-v2.md#apply-ciblé) |
 | `dbmigrate down [<n> \| --to <id>] [--plan]` | Annule ; avec tenancy ajoutez `--registry`, `--tenant <slug>` ou `--all-tenants` |
 | `dbmigrate status` | Migrations appliquées et en attente |
 | `dbmigrate check [--offline \| --drift]` | Valide les fichiers ; `--drift` compare la base |
@@ -99,8 +99,8 @@ moteur v2 et indiquent le verbe `dbmigrate` à utiliser.
 | Verbe | Ce qu'il fait |
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Génère une migration à partir du diff des modèles |
-| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Applique les migrations en attente (`--squash` base unique seulement, `--fake` multi-tenant seulement) |
-| `downgrade [N \| <target>]` | Annule les N dernières migrations, ou celles après `<target>` (portée tenant) |
+| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Applique les migrations en attente (`--squash` base unique seulement, `--fake --all-tenants` multi-tenant seulement) |
+| `downgrade [N \| <target>] [--plan]` | Annule les N dernières migrations, ou celles après `<target>` (portée tenant) ; `--plan` affiche seulement le SQL |
 | `showmigrations` / `status` | Liste les migrations et leur état d'application |
 | `sqlmigrate <name>` | Affiche le SQL qu'une migration exécuterait, sans l'exécuter |
 | `forget-pending <name>` | Supprime un JSON de migration non appliquée dont aucune migration suivante ne dépend |
@@ -162,7 +162,7 @@ Les deux verbes de cache demandent la fonctionnalité `cache` ; sans elle, ils s
 | `reset-operator-password` / `change-operator-password` | Récupération du mot de passe d'un opérateur ; `change-operator-password` lit le mot de passe actuel comme `change-password` |
 | `set-operator-active` | Active ou désactive un opérateur |
 | `reset-operator-totp <username>` | Supprime l'appareil à deux facteurs d'un opérateur après la perte du téléphone. Audité dans le registry avec la source `cli` |
-| `create-role` / `assign-role` / `revoke-role` / `list-roles` | Rôles |
+| `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Rôles |
 | `grant-perm` / `revoke-perm` | Permissions par codename |
 | `seed-permissions [--slug <s>]` | Initialise les lignes de permission par défaut |
 | `create-api-key` | Émet une clé d'API |
@@ -358,6 +358,10 @@ désactiver ce comportement — nécessaire pour des instructions comme
 `CREATE INDEX CONCURRENTLY` qui ne peuvent pas s'exécuter dans une
 transaction.
 
+Une instruction attend au plus `[migrate] table_lock_timeout_secs` (5 s) un verrou tenu par une autre session ; la
+migration échoue ensuite avec `MigrateError::TableLocked`. `--table-lock-timeout <secs>` le remplace pour une exécution
+de tout verbe qui migre, `runserver` compris. Voir [Délai de verrou](migrations.md#délai-de-verrou).
+
 En **mode tenancy** (`Cli::tenancy()`), `migrate` connaît le scope : elle
 applique d'abord les migrations registry à la base de données registry
 partagée, puis applique les migrations tenant à travers chaque tenant
@@ -434,8 +438,8 @@ bruyamment, car il s'agit d'un vrai conflit et non d'un historique
 
 ### `migrate --fake <name>`
 
-Projets multi-tenant seulement (`Cli::tenancy()`) : le `migrate` à base unique
-refuse `--fake` comme flag inconnu.
+`--all-tenants` demande un projet multi-tenant (`Cli::tenancy()`) ; `--fake` et
+`--system` fonctionnent aussi sur une base unique.
 
 Marque une migration comme appliquée **sans exécuter son SQL** —
 l'échappatoire opérateur pour quand la base de données est déjà dans
@@ -492,6 +496,14 @@ ce qui a été appliqué après elle :
 ```bash
 cargo run -- downgrade 0001_initial --all-tenants        # le plan
 cargo run -- downgrade 0001_initial --all-tenants --yes  # l'exécuter
+```
+
+`--plan` affiche le SQL de l'annulation, avec le nom physique de chaque
+schéma logique, et n'exécute rien :
+
+```bash
+cargo run -- downgrade 2 --plan                 # base unique
+cargo run -- downgrade 2 --tenant acme --plan   # un tenant
 ```
 
 ### `showmigrations` / `status`
@@ -869,7 +881,7 @@ Affiche la version du framework **Rustango**.
 
 ```bash
 $ cargo run -- version
-rustango 0.90.0
+rustango 0.95.0
 ```
 
 ### `about`
@@ -882,7 +894,7 @@ support en cas de problème.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.90.0
+  version:        0.95.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1102,15 +1114,60 @@ de migration laissées en `running` plus d'une heure par un processus arrêté s
 marquées en échec au démarrage suivant, et une relance du webhook avec le même
 `event_id` s'exécute à nouveau.
 
-Un `runserver` à base unique applique les migrations en attente avant d'écouter et
-déclenche `pre_migrate` / `post_migrate` comme `migrate`. Il attend au plus
-`[server] migrate_lock_timeout_secs` (300 par défaut) le verrou d'une autre
-exécution, puis s'arrête. Désactivez-le avec `[server] migrate_on_boot = false`
-(`RUSTANGO__SERVER__MIGRATE_ON_BOOT=false`) ou `Cli::migrate_on_boot(false)`.
-Pour un déploiement progressif à plusieurs réplicas, désactivez-le et lancez
-`migrate` une fois dans un job avant le déploiement : aucun pod ne migre pendant
-que les anciens servent encore. Le serveur tenancy ne migre jamais au démarrage ;
-lancez `migrate` vous-même.
+`[migrate] boot` (`RUSTANGO__MIGRATE__BOOT`) ou `Cli::migrate_on_boot(..)` dit ce
+que `runserver` fait des migrations au démarrage :
+
+| Mode | Ce que fait le démarrage |
+|---|---|
+| `"migrate"` (par défaut) | Applique les migrations en attente, puis sert. |
+| `"wait"` | Moteur v2 seulement. Ne migre jamais. Répond 200 sur `/health` et 503 sur `/ready` jusqu'à ce que la base, chaque base configurée qu'un fichier `database` vise et, sous tenancy, le registre et chaque tenant aient toutes les migrations de ce binaire ; puis ouvre. |
+| `"off"` | Ne migre pas et n'attend pas. |
+
+`[server] migrate_on_boot = false` veut toujours dire `"off"` ; si les deux clés
+sont définies, le démarrage refuse. Utilisez `"wait"` quand un Job Kubernetes ou un
+initContainer lance `manage dbmigrate apply` et que les pods de l'app ne font
+qu'attendre.
+
+Un projet moteur v2 écoute d'abord : `/health` répond 200, `/ready` et toute autre
+route 503 avec `Retry-After`, jusqu'à ce que le démarrage ait migré (en mode
+`wait` : jusqu'à ce qu'un autre processus l'ait fait). Une réplique qui trouve le
+verrou de migration tenu par une autre exécution attend tant que le heartbeat du
+détenteur est récent, et ne s'arrête que s'il est plus vieux que
+`[migrate] boot_stale_after_secs` (120 s). Le serveur tenancy exécute la flotte au
+démarrage de la même façon : le registre, puis chaque tenant. Le démarrage refuse,
+sans jamais revenir au moteur v1, quand le dossier de migrations manque alors que
+la base a un ledger moteur v2, que d'autres dossiers d'app ont des fichiers v2, ou
+que `[migrate] engine = "v2"` le dit. Le démarrage ne crée aucun dossier : une
+image en lecture seule fonctionne.
+
+Un `runserver` moteur v1 à base unique applique les migrations en attente avant
+d'écouter et déclenche `pre_migrate` / `post_migrate` comme `migrate`. Il attend
+au plus `[server] migrate_lock_timeout_secs` (300 par défaut) le verrou d'une
+autre exécution, puis s'arrête. Un serveur tenancy moteur v1 ne migre jamais au
+démarrage ; lancez `migrate` vous-même.
+
+Pour un déploiement progressif à plusieurs réplicas, lancez `manage dbmigrate
+apply` (moteur v1 : `migrate`) une fois dans un job avant le déploiement et
+démarrez les pods avec `"wait"` (ou `"off"`) : aucun pod ne migre pendant que les
+anciens servent encore. [Déployer sur Kubernetes](deploying-kubernetes.md) décrit
+le Job, les sondes et l'ordre du déploiement.
+
+#### Codes de sortie
+
+`manage dbmigrate apply`, `down` et la flotte sortent avec un code par résultat
+(`rustango::migrate::MigrateExit`). Un `main` généré renvoie
+`rustango::manage::exit_code(&*e)` ; un `main` plus ancien qui renvoie
+`ExitCode::FAILURE` sort avec 1 pour toute erreur.
+
+| Code | Sens | Que faire |
+|---|---|---|
+| 0 | Tout est appliqué. | Rien. |
+| 1 | Toute autre erreur. | Lire le log. |
+| 65 | Refusé, ou entrée invalide. | Corriger les fichiers ou les options ; relancer ne change rien. |
+| 69 | Le verrou de migration a été perdu, l'attente a expiré, ou son détenteur est bloqué. | Réessayer. |
+| 75 | Arrêté avec du travail en attente : SIGTERM, `--max-duration`, `max_batches_per_run`. | Relancer ; il reprend. |
+
+Un Job les lit dans sa `podFailurePolicy` : voir [Déployer sur Kubernetes](deploying-kubernetes.md#codes-de-sortie).
 
 ### `create-tenant <slug> [options]`
 
@@ -1149,7 +1206,10 @@ Chaque mode vérifie ses droits avant de créer quoi que ce soit et, quand l'un
 manque, le nomme et affiche les instructions qui le corrigent : le mode schéma
 demande le `CREATE` du login du registre sur la base du registre, `--server`
 demande les droits d'administration ci-dessous, `--database-url` n'en demande
-aucun. Voir [Droits](tenant-databases.md#droits).
+aucun. Voir [Droits](tenant-databases.md#droits). Avec
+`[tenancy.schema_aliases]`, `--database-url` vérifie aussi que le login peut
+migrer chaque base sœur, et affiche le `GRANT` de chacune qu'il ne peut pas
+utiliser ; voir [Notes MySQL](tenant-databases.md#notes-mysql).
 
 Avec `--server`, les droits d'administration du serveur sont vérifiés d'abord,
 puis une base portant exactement le nom du slug est créée avec son propre login
@@ -1424,17 +1484,29 @@ du tenant. Cela en fait un administrateur du tenant (accès en écriture
 complet dans l'admin du tenant), mais cela ne lui donne jamais accès à
 la console opérateur inter-tenant.
 
-`--email <e>` enregistre l'e-mail de l'utilisateur (demande la feature `sso`).
+`--email <e>` enregistre l'e-mail de l'utilisateur.
 Avec `[auth] login_field = "email"`, les utilisateurs se connectent avec, donc
 donnez-en un à chacun ; la commande indique le champ de connexion de
 l'utilisateur.
 
 ### `create-role <tenant> <name>`
 
-Crée un rôle (un ensemble nommé de permissions) au sein d'un tenant.
+Crée un rôle (un ensemble nommé de permissions) au sein d'un tenant. Le rôle
+est géré : les seeds et les correspondances de rôles SSO peuvent l'utiliser par
+son nom.
 
 ```bash
 cargo run -- create-role acme editor
+```
+
+### `adopt-role <tenant> <name>`
+
+Marque un rôle existant comme géré, pour que les seeds et les correspondances
+de rôles SSO puissent l'utiliser par son nom. Après une mise à jour depuis une
+version sans `managed`, lancez-le une fois pour chaque rôle qu'ils nomment.
+
+```bash
+cargo run -- adopt-role acme editor
 ```
 
 ### `list-roles <tenant>`
@@ -1709,19 +1781,26 @@ deux réplicas ou plus, chaque pod garde sa propre copie :
 - **Cache.** Le défaut `[cache] backend = "memory"` est une map par processus.
   Utilisez Redis ou le cache en base ([cache](caching.md)) pour partager
   compteurs, verrous et marques à usage unique.
-- **Limites de débit.** `RateLimitLayer` compte par processus : la vraie limite
-  est la limite fois le nombre de réplicas. Utilisez `CacheRateLimitLayer` sur un
-  cache partagé.
-- **Freinage et verrouillage des connexions.** Les limites de connexion par IP
-  et globales et le verrou par nom d'utilisateur comptent par processus tant que
-  vous n'en installez pas de partagés avec `auth::login_throttle::configure_shared` et
-  `auth::account_lockout::configure_shared` ([sécurité](security.md)).
+- **Limites de débit, freinage des connexions, verrou, nonces HMAC.**
+  `RateLimitLayer`, les limites de connexion par IP et globales, le verrou par nom
+  d'utilisateur et le magasin de nonces HMAC comptent dans le cache partagé de
+  l'app : `[cache] backend = "redis"` (la `Cli` le connecte au `runserver`) ou
+  `cache::configure_shared(cache)` au démarrage. Sans lui ils comptent par
+  processus : la vraie limite est la limite fois le nombre de réplicas, et le
+  démarrage journalise un avertissement qui nomme chacun. Un magasin doté de son
+  propre cache le garde.
 - **Verrous.** Un `DistributedLock` sur le cache en mémoire ne verrouille qu'un
   processus.
+- **Pannes du cache.** Sur une erreur de cache, ces contrôles laissent passer la
+  requête et le journalisent. `.on_store_error(OnStoreError::Deny)` sur
+  `RateLimitLayer`, `CacheRateLimitLayer`, `LoginThrottle`, `HmacAuthLayer` ou
+  `IdempotencyLayer` refuse à la place : `429` pour un limiteur, `503` sinon. Deny
+  échange la disponibilité contre la protection : qui peut casser le cache bloque
+  alors ces requêtes.
 - **Révocation JWT.** Le `InMemoryJtiStore` par défaut ne signale pas un token
   révoqué aux autres réplicas. Installez un store partagé avec `with_jti_store`.
 - **Surcharges i18n.** Chaque processus a sa propre copie. Les autres réplicas
-  voient une modification après avoir appelé `refresh_overrides_pool`
+  voient une modification après avoir appelé `refresh_overrides`
   ([i18n](i18n.md)).
 - **MCP.** Le bus de notifications et le registre d'annulation vivent dans un
   seul processus. Une trame `list_changed` ou de progression n'atteint que les
@@ -1774,8 +1853,10 @@ vérifications une fois par seconde ; `HealthRouter::ready_cache(d)` le change. 
 serveur garde au plus `RUSTANGO_MAX_CONNECTIONS` (10 000) connexions ; la suivante
 attend dans la file d'attente du noyau.
 
-Pour une app à base unique, désactivez `migrate_on_boot` et lancez `migrate` une
-fois dans un job avant le déploiement (voir `runserver` plus haut).
+Lancez `manage dbmigrate apply` une fois dans un Job avant le déploiement et
+démarrez l'app avec `[migrate] boot = "wait"` : `/ready` reste à 503 jusqu'à ce
+que le Job ait appliqué toutes les migrations (voir `runserver` plus haut). Un Job
+qui sort avec 75 reprend à la relance.
 
 ---
 

@@ -24,12 +24,12 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
 use rustango::api::viewset::ViewSet;
+use rustango::core::tenant::StorageMode;
 use rustango::core::Model as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, HeaderResolver, StorageMode, TenantPools,
-    TenantPoolsConfig,
+    session::SessionSecret, ChainResolver, HeaderResolver, TenantPools, TenantPoolsConfig,
 };
 use rustango::{migrate as rmig, Model};
 use tower::ServiceExt;
@@ -117,8 +117,8 @@ async fn fixture(pool: sqlx::PgPool) -> (String, sqlx::PgPool, axum::Router) {
     let url = std::env::var("DATABASE_URL").unwrap();
 
     // Registry tables (rustango_orgs etc).
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     fresh_widget_table(&pool).await;
     rustango::testkit::matrix::fresh_table::<Code>(&rustango::sql::Pool::Postgres(pool.clone()))
         .await;
@@ -159,13 +159,13 @@ async fn fixture(pool: sqlx::PgPool) -> (String, sqlx::PgPool, axum::Router) {
 
 /// Header-based resolver so the test doesn't need DNS — same shape
 /// tenant_admin_live.rs uses.
-fn tenant_ctx(pool: &sqlx::PgPool) -> Arc<TenantContext> {
-    Arc::new(TenantContext {
-        pools: Arc::new(TenantPools::new(pool.clone())),
-        resolver: ChainResolver::new().push(HeaderResolver::default()),
-        session_secret: SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-y".to_vec()),
-    })
+fn tenant_ctx(pool: &sqlx::PgPool) -> Arc<TenantContext<rustango::sql::sqlx::Postgres>> {
+    Arc::new(TenantContext::new(
+        Arc::new(TenantPools::new(pool.clone())),
+        ChainResolver::new().push(HeaderResolver::default()),
+        SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec()),
+        SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-y".to_vec()),
+    ))
 }
 
 /// #2076 — one client's spent budget on one tenant leaves another's intact.

@@ -1,8 +1,0 @@
-# Old root module paths still written in docs, scaffolder templates,
-# examples, READMEs and macro docs, checked by module_moves. One line per
-# file: `path count`. The count may only go down.
-# Tracing targets keep the old module names, so the logging pages name them.
-docs/de/logging.md 29
-docs/es/logging.md 29
-docs/fr/logging.md 29
-docs/logging.md 29

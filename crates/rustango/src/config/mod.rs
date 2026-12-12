@@ -42,6 +42,8 @@ mod loader;
 pub(crate) mod registry;
 mod sections;
 
+/// `[tenancy.schema_aliases] no_tenant`, nameable without the `tenancy` feature.
+pub use crate::sql::schema_alias::NoTenant;
 #[cfg(test)]
 pub(crate) use loader::report_from;
 pub(crate) use loader::{report, Loaded};
@@ -49,8 +51,8 @@ pub use loader::{ConfigError, TomlSyntaxError};
 pub use sections::{
     AdminSettings, AuditSettings, AuthSettings, BrandSettings, CacheSettings, DatabaseSettings,
     DiskSettings, ErrorsSettings, I18nSettings, JobsSettings, JwtSettings, LoggingSettings,
-    MailSettings, McpSettings, MigrateSettings, RouteLimits, RoutesSettings, SecuritySettings,
-    ServerSettings, Settings, StorageSettings, TenancySettings,
+    MailSettings, McpSettings, MigrateSettings, RouteLimits, RoutesSettings, SchemaAliasSettings,
+    SecuritySettings, ServerSettings, Settings, StorageSettings, TenancySettings,
 };
 
 impl Settings {

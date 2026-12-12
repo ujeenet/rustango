@@ -2,6 +2,7 @@
 //! Live SQLite tests for `Model::find_or_pool` / `first_or_pool` /
 //! `sole_pool`. Eloquent `findOr` / `firstOr` / `sole` parity.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, ExecError, Pool};
 use rustango::Model;
 

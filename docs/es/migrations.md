@@ -3,6 +3,11 @@
 > **Motor v1.** Esta página trata el motor de migraciones v1, que usan los proyectos MariaDB y los que aún no
 > han cambiado. Un proyecto creado con `cargo rustango new` empieza en el [motor v2](migrations-v2.md) (`manage dbmigrate`).
 
+> **¿Pasar al motor v2?** Vea [Pasar del motor v1 al v2](migrations-v2-switch.md).
+
+> **Congelado para 1.x.** El motor v1 solo recibe correcciones de errores. Las funciones nuevas llegan al
+> [motor v2](migrations-v2.md). Los proyectos MariaDB siguen en el motor v1, porque el motor v2 no admite MariaDB.
+
 **Rustango** incluye un motor de migraciones dirigido por los modelos: editas tus
 modelos, ejecutas `makemigrations` para generar un archivo JSON versionado que
 describe el cambio de esquema, y `migrate` para aplicarlo. Desde la **0.48** el
@@ -157,10 +162,8 @@ faltan".
 
 ## Reparar drift a mano — `migrate --fake`
 
-> **Requiere la feature `tenancy`.** `--fake`, `--system` y `--all-tenants`
-> solo los interpreta el despachador de tenancy. En un build de un solo tenant,
-> el verbo `migrate` acepta un objetivo posicional, `--dry-run` y `--squash`, y
-> rechaza todo lo demás con `unknown flag`.
+> `--fake` y `--system` funcionan en cualquier build. `--all-tenants` requiere
+> la feature `tenancy`.
 
 Cuando la base de datos ya está en el estado objetivo pero el registro no lo
 sabe (una BD configurada fuera de banda, un registro eliminado, una migración
@@ -187,6 +190,28 @@ la opción puede repetirse para reparar una serie de filas en un solo comando.
 
 ---
 
+## Migraciones aplicadas a medias
+
+Una migración puede fallar después de confirmar una parte: un archivo
+`"atomic": false` confirma cada operación por separado en todos los backends, y
+MySQL confirma en cada sentencia DDL. El error es
+`MigrateError::PartiallyApplied`. El runner marca la migración como
+inacabada (tabla `__rustango_migrations_unfinished`), y el siguiente `migrate`
+la rechaza con `MigrateError::Unfinished` en lugar de repetir sus primeras
+operaciones. Para recuperarla, termina el resto a mano (`sqlmigrate <name>` lo
+muestra) y luego `migrate --fake <name>`, que la registra y borra la marca.
+Para ejecutarla desde el principio, deshaz lo que hizo y borra su fila de esa
+tabla.
+
+## Revertir un borrado
+
+`downgrade` y `migrate <target>` deshacen un `DropTable` o `DropColumn`
+creando de nuevo la tabla o la columna, **vacía**: sus datos se pierden. Por
+eso se niegan con `MigrateError::DataLoss`, nombrando cada tabla y columna, y no
+ejecutan nada. Pasa `--accept-data-loss` (`downgrade --accept-data-loss`,
+`migrate <target> --accept-data-loss`) o, en código,
+`Builder::new().accept_data_loss(true)` para revertir igualmente.
+
 ## Señales de migrate
 
 Los receptores `rustango::orm::signals::migrate::connect_pre_migrate` y
@@ -196,11 +221,92 @@ contexto lleva el `pool` de la ejecución y su slug `tenant`
 tenant envía la señal una vez por tenant con el pool de ese tenant, en todos los
 backends, así que un receptor `post_migrate` puede sembrar datos en cada tenant.
 
+## Ejecutar desde el código
+
+`migrate(&pool, dir)` aplica una carpeta desde el código. `rustango::migrate::Builder` ejecuta los mismos verbos con opciones.
+
+- `Builder::new().ledger("__myapp_migrations__")` guarda los nombres aplicados de una app en su propia tabla, para que
+  dos apps en una misma base no choquen.
+- `.fake_initial(true)` registra sin ejecutarla una migración pendiente que solo crea tablas cuando todas ya existen.
+  Es para un subsistema cuyas tablas creó una versión anterior fuera de las migraciones. Cualquier otra migración
+  pendiente se ejecuta como siempre.
+- `Builder::migrate_with_progress(&pool, dir, &observer)` llama al observador con un `MigrationEvent`: `Planned`, luego
+  `Started` y `Finished` por migración, o `Failed`. `Finished` lleva un `Outcome` (`Ran`, `RanPartial`, `Faked`) y el
+  tiempo que tardó. El observador es cualquier `Fn(MigrationEvent)` o un `MigrationObserver`. Se ejecuta mientras se
+  tiene el bloqueo de migración, así que no debe bloquear: envía a un canal acotado que descarte cuando se llene. Nunca
+  cambia lo que la ejecución aplica.
+
+Los errores del motor v2 están en [Errores en el código](migrations-v2.md#errores-en-el-código).
+
+## Tiempo de espera de bloqueo
+
+Cada sentencia de una migración espera como máximo `[migrate] table_lock_timeout_secs` (5 s) un bloqueo que tiene otra sesión, por ejemplo una transacción abierta que leyó la tabla. Después la migración falla con `MigrateError::TableLocked`, que nombra la tabla; una migración atómica se revierte. Repítela cuando esa sesión termine, o sube el límite: `manage migrate --table-lock-timeout 30`, o en código `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30)?, migrate(&pool, dir))`. PostgreSQL usa `lock_timeout`, MySQL `lock_wait_timeout` e `innodb_lock_wait_timeout`; SQLite espera el busy timeout de su pool. Una operación de datos de una migración `"atomic": false` se ejecuta sin tiempo de espera de bloqueo en PostgreSQL: ese archivo sirve para `CREATE INDEX CONCURRENTLY`, que un límite dejaría INVALID. El ajuste admite de 1 a 2147483 segundos.
+
+## Nombres de índices, CHECK y EXCLUDE
+
+Dos modelos no pueden declarar un mismo nombre de índice, CHECK o EXCLUDE con definiciones distintas: `makemigrations` y `check` lo rechazan con `MigrateError::NameClash`, nombrando ambos modelos. Da otro `name` a uno de ellos.
+
 ## Una clave única nueva sobre filas duplicadas
 
 Antes de que una migración añada un índice único o una columna única a una tabla existente, `migrate` comprueba que no haya dos filas que compartan la clave (las filas con un NULL en ella se ignoran). Si las hay, se detiene antes de cualquier DDL e imprime un `SELECT … GROUP BY … HAVING COUNT(*) > 1` que las lista. La comprobación recorre la tabla una vez por clave nueva, así que en una tabla grande cuesta un escaneo completo. Se omite tras un paso de datos en la misma migración, que puede ser el que elimina los duplicados, y para tablas o columnas que la propia migración crea o renombra.
 
 ---
+
+## Tablas en otra base de datos
+
+Un modelo gestionado con `#[rustango(schema = "data_warehouse")]` y una regla
+`[tenancy.schema_aliases]` (ver [Modelos](models.md#nombres-por-tenant-tenancyschema_aliases)) se migra como cualquier
+otro modelo. El archivo guarda el nombre **lógico**
+(`"schema": "data_warehouse"` en la tabla), así que un solo archivo sirve a
+cada tenant; el runner lo resuelve para la base de datos que migra.
+
+- **Las ejecuciones por tenant crean las bases hermanas.** Antes de la
+  ejecución de un tenant (`migrate`, `migrate-tenants`, `create-tenant`), el
+  runner reclama los nombres del tenant en el registry, crea sus hermanas con
+  `CREATE DATABASE IF NOT EXISTS` (Postgres: `CREATE SCHEMA IF NOT EXISTS`),
+  fuera de toda transacción, y concede los permisos (ver
+  [bases de tenant](tenant-databases.md#notas-sobre-mysql)). Una ejecución
+  fuera de tenancy no crea nada: crea la base tú mismo.
+- **El DDL se cualifica** con los nombres físicos: `CREATE TABLE`,
+  `ALTER`, índices, `DROP` y FK en ambos sentidos. En MySQL, una FK desde
+  una tabla hermana nombra su tabla padre en la base del tenant, porque
+  MySQL buscaría si no en la hermana. Las FK se añaden cuando ya existen
+  todas las tablas, como siempre.
+- **Una tabla no se mueve.** Cambiar `schema` en un modelo cuya tabla está en
+  una migración anterior lo rechaza `makemigrations` con
+  `MigrateError::MovedTable`, que nombra ambos lugares. El motor v1 nunca
+  mueve una tabla entre bases de datos. Conserva el `schema`, o pasa el
+  proyecto al [motor v2](migrations-v2.md) (`manage dbmigrate adopt`), cuya
+  operación `move_table` lo hace.
+- **La reversión** (`downgrade`, `migrate <target>`) cualifica su DDL
+  inverso con los mismos nombres. Borra tablas, nunca una base hermana:
+  una hermana vaciada se queda hasta que se purga el tenant.
+- **Los planes muestran ambos nombres.** `migrate --dry-run` y
+  `downgrade --plan` (también `downgrade --tenant <slug> --plan` bajo
+  tenancy) empiezan una migración con tablas ubicadas con
+  `-- places: data_warehouse = app_0123456789ab_dw`; `sqlmigrate`, que no
+  tiene base de datos, muestra `-- places: logical`.
+- **Las migraciones a medio ejecutar no se reanudan.** MySQL confirma cada
+  sentencia DDL por separado, así que una migración sobre dos bases puede
+  fallar a medias. Como toda migración del motor v1 en MySQL, el fallo es
+  `MigrateError::PartiallyApplied`: deja la base como la migración a mano y
+  luego `migrate --fake`. El motor v2 sí reanuda.
+- **Sin nombres por tenant, no hay ejecución.** Una ejecución de tenant sin
+  regla instalada, o bajo `no_tenant = "logical"`, se rechaza antes de
+  cualquier DDL: todos los tenants compartirían una base literal. Configura la
+  regla, o marca el modelo `managed = false`. Lo mismo vale para `apply_all`
+  (el arranque por recorrido de modelos), que rechaza en todo caso un modelo
+  gestionado con `schema`.
+- **Una regla cambiada se rechaza.** El registry guarda los nombres con los
+  que se migró cada tenant, y una ejecución cuyos nombres difieren se detiene
+  antes de crear nada. La regla no se cambia nunca una vez que existen tenants
+  (ver [bases de tenant](tenant-databases.md#cambiar-la-regla)).
+- **Idempotente**: `create-tenant --resume` y `migrate` sobre tenants
+  pueden volver a ejecutarse en cualquier momento. Un tenant que falla nunca
+  detiene a los demás; el informe nombra el tenant y sus bases:
+  `✗ acme [app_0123456789ab_web, app_0123456789ab_dw]: …`.
+- Las hermanas compartidas (una entrada del map sin captura) solo contienen
+  modelos no gestionados: ninguna migración las crea.
 
 ## Actualizar a la 0.51.2
 

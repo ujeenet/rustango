@@ -17,10 +17,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rustango = "0.90"                                        # Postgres (the default backend)
+//! rustango = "0.95"                                        # Postgres (the default backend)
 //! # or pick another backend — see [`sql`] for choosing one:
-//! rustango = { version = "0.90", default-features = false, features = ["sqlite", "batteries"] }
-//! rustango = { version = "0.90", default-features = false, features = ["mysql",  "batteries"] }
+//! rustango = { version = "0.95", default-features = false, features = ["sqlite", "batteries"] }
+//! rustango = { version = "0.95", default-features = false, features = ["mysql",  "batteries"] }
 //! ```
 //!
 //! The default features are Postgres plus `manage`, `admin`, `config`,
@@ -259,8 +259,6 @@ pub mod server;
 
 pub mod manage;
 
-include!("moved_modules.rs");
-
 /// Everything `rustango-macros` emits, reached as `::rustango::__rt::…`, so
 /// the public tree can move without touching derives. Not public API.
 #[doc(hidden)]
@@ -277,12 +275,13 @@ pub mod __rt {
     pub use crate::http::static_files;
     pub use crate::{
         __impl_my_aliased_row_decoder, __impl_my_from_row, __impl_my_load_related,
+        __impl_pg_aliased_row_decoder, __impl_pg_from_row, __impl_pg_load_related,
         __impl_sqlite_aliased_row_decoder, __impl_sqlite_from_row, __impl_sqlite_load_related,
         __text_column_impls,
     };
     pub use crate::{
-        core, logging, migrate, orm::audit, orm::contenttypes, orm::soft_delete, query,
-        query::list_params,
+        core, logging, migrate, orm::audit, orm::contenttypes, orm::shortcuts, orm::soft_delete,
+        query, query::list_params,
     };
     /// `crate::sql` plus the traits only derived code names:
     ///
@@ -358,6 +357,10 @@ pub use rustango_macros::main;
 /// More derive examples are on [`core::Model`].
 pub use rustango_macros::Model;
 
+/// `col!(Model::field)` — the target column of a `ForeignKey` that does
+/// not point at the primary key. See [`sql::ForeignKey`].
+pub use rustango_macros::col;
+
 /// `#[derive(TextEnum)]` — an enum field stored as text. See
 /// [`core::text_enum`]; the trait is [`core::TextEnum`].
 pub use rustango_macros::TextEnum;
@@ -398,6 +401,7 @@ pub use sql::Auto;
 /// ```
 pub mod prelude {
     pub use crate::core::{Column, Model, TextEnum};
+    pub use crate::orm::shortcuts::{ModelShortcuts, PkShortcuts, SoftDeleteShortcuts};
     pub use crate::sql::{Auto, CounterPool, ExistsPool, FetcherPool, FetcherTx, UpdaterPool};
     /// The derives, beside the traits of the same name.
     pub use rustango_macros::{Model, TextEnum};
@@ -405,7 +409,8 @@ pub mod prelude {
 
 /// Bake every migration file in a directory into the binary at
 /// compile time, for shipping a single-binary distribution. Pair
-/// with [`migrate::migrate_embedded_pool`].
+/// with [`migrate::migrate_embedded_v2`] (engine v2, one call per app
+/// folder) or [`migrate::migrate_embedded`] (engine v1).
 ///
 /// A directory that does not exist still builds, with a `deprecated`
 /// warning naming it:

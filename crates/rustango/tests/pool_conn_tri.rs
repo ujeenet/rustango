@@ -47,7 +47,7 @@ async fn seeded(pool: &Pool) {
         Book {
             id,
             title: format!("b{id}"),
-            author: ForeignKey::unloaded(author),
+            author: ForeignKey::new(author),
         }
         .insert(pool)
         .await
@@ -87,6 +87,95 @@ async fn held_conn_is_one_session(pool: &Pool) {
     let first = session_id(&mut a).await;
     assert_eq!(first, session_id(&mut a).await);
     assert_ne!(first, session_id(&mut b).await);
+}
+
+/// `raw_*_on` run bound statements on the held session: a temp table
+/// made by one is there for the next, and a MySQL lock spans DDL.
+async fn raw_on_shares_one_session(pool: &Pool) {
+    use rustango::sql::{raw_execute_on, raw_query_on};
+    let mut conn = pool.acquire().await.expect("acquire");
+    let ph = conn.dialect().placeholder(1);
+    raw_execute_on(
+        "CREATE TEMPORARY TABLE pc_tmp (id BIGINT)",
+        vec![],
+        &mut conn,
+    )
+    .await
+    .expect("create temp");
+    let n = raw_execute_on(
+        &format!("INSERT INTO pc_tmp (id) VALUES ({ph})"),
+        vec![SqlValue::I64(7)],
+        &mut conn,
+    )
+    .await
+    .expect("insert");
+    assert_eq!(n, 1);
+    let rows: Vec<(i64,)> = raw_query_on("SELECT id FROM pc_tmp", vec![], &mut conn)
+        .await
+        .expect("select");
+    assert_eq!(rows, vec![(7,)]);
+    // Another connection cannot see it.
+    let mut other = pool.acquire().await.expect("acquire other");
+    assert!(
+        raw_query_on::<(i64,)>("SELECT id FROM pc_tmp", vec![], &mut other)
+            .await
+            .is_err()
+    );
+    drop(other);
+    raw_execute_on("DROP TABLE pc_tmp", vec![], &mut conn)
+        .await
+        .expect("drop temp");
+
+    #[cfg(feature = "mysql")]
+    if matches!(conn.conn(), PooledConn::Mysql(_)) {
+        let got: Vec<(i64,)> = raw_query_on("SELECT GET_LOCK('pc_ddl_lock', 5)", vec![], &mut conn)
+            .await
+            .expect("get_lock");
+        assert_eq!(got, vec![(1,)]);
+        raw_execute_on(
+            "CREATE TABLE IF NOT EXISTS pc_locked (id BIGINT)",
+            vec![],
+            &mut conn,
+        )
+        .await
+        .expect("ddl");
+        let freed: Vec<(i64,)> =
+            raw_query_on("SELECT RELEASE_LOCK('pc_ddl_lock')", vec![], &mut conn)
+                .await
+                .expect("release_lock");
+        assert_eq!(freed, vec![(1,)]);
+        raw_execute_on("DROP TABLE pc_locked", vec![], &mut conn)
+            .await
+            .expect("drop");
+    }
+}
+
+/// `raw_*_on` take any executor: a tx sees its own write and rolls it
+/// back; a `&Pool` reads the committed rows.
+async fn raw_on_runs_on_a_tx_and_a_pool(pool: &Pool) {
+    use rustango::sql::{raw_execute_on, raw_query_on};
+    let ph = pool.dialect().placeholder(1);
+    let insert = format!("INSERT INTO pc_author (id, name) VALUES ({ph}, 'Cy')");
+    let count = "SELECT COUNT(*) FROM pc_author";
+    let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
+    let n = raw_execute_on(&insert, vec![SqlValue::I64(3)], &mut tx)
+        .await
+        .expect("insert in tx");
+    assert_eq!(n, 1);
+    let got: Vec<(i64,)> = raw_query_on(count, vec![], &mut tx)
+        .await
+        .expect("tx count");
+    assert_eq!(got, vec![(3,)]);
+    tx.rollback().await.expect("rollback");
+    let got = raw_query_on::<(i64,)>(count, vec![], pool)
+        .await
+        .expect("pool count");
+    assert_eq!(got, vec![(2,)]);
+    let n = raw_execute_on(&insert, vec![SqlValue::I64(3)], pool)
+        .await
+        .expect("insert on pool");
+    assert_eq!(n, 1);
+    assert_eq!(by_id().count(pool).await.unwrap(), 3);
 }
 
 fn by_id() -> QuerySet<Author> {
@@ -276,12 +365,12 @@ async fn former_pg_only_on_methods_run_on_a_held_conn(pool: &Pool) {
     let counts: Vec<(i64, i64)> = counts.into_iter().map(|(a, n)| (a.id, n)).collect();
     assert_eq!(counts, [(1, 2), (2, 1)]);
 
-    let plan = one(1, by_id().explain_on(&mut *c, ExplainOptions::default()))
+    let plan = one(1, by_id().explain_on(ExplainOptions::default(), &mut *c))
         .await
         .unwrap();
     assert!(!plan.is_empty());
     let q = by_id().compile().unwrap();
-    let plan = one(1, explain_pool(pool, &q, ExplainOptions::default()))
+    let plan = one(1, explain_pool(&q, ExplainOptions::default(), pool))
         .await
         .unwrap();
     assert!(!plan.is_empty());
@@ -350,7 +439,7 @@ async fn annotate_count_children_honours_where_and_child_pk(pool: &Pool) {
     for (review_no, author) in [(10, 2_i64), (11, 2), (12, 1)] {
         Review {
             review_no,
-            author: ForeignKey::unloaded(author),
+            author: ForeignKey::new(author),
         }
         .insert(pool)
         .await
@@ -397,7 +486,7 @@ async fn annotate_count_children_on_union_and_distinct_on(pool: &Pool) {
     Book {
         id: 4,
         title: "b4".into(),
-        author: ForeignKey::unloaded(3),
+        author: ForeignKey::new(3),
     }
     .insert(pool)
     .await
@@ -516,6 +605,8 @@ tri_dialect_test!(
     setup: seeded,
     scenarios: [
         held_conn_is_one_session,
+        raw_on_shares_one_session,
+        raw_on_runs_on_a_tx_and_a_pool,
         on_conn_matches_pool,
         queries_run_on_the_held_session,
         on_tx_sees_its_writes,

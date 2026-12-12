@@ -116,18 +116,13 @@ pub(crate) fn bulk_runs(cx: &ModelCtx) -> BulkRuns {
             )
         } else {
             (
-                quote!(#root::__rt::sql::delete_pool(pool, &_query).await),
-                quote!(#root::__rt::sql::__rustango_delete_all_or_none(pool, _queries).await),
-                quote!(#root::__rt::sql::update_pool(pool, &_query).await),
-                quote!(#root::__rt::sql::truncate(pool, <Self as #root::__rt::core::Model>::SCHEMA).await),
-                quote!(#root::__rt::sql::truncate_cascade(pool, <Self as #root::__rt::core::Model>::SCHEMA).await),
+                quote!(#root::__rt::sql::delete_pool(&_query, pool).await),
+                quote!(#root::__rt::sql::__rustango_delete_all_or_none(_queries, pool).await),
+                quote!(#root::__rt::sql::update_pool(&_query, pool).await),
+                quote!(#root::__rt::sql::truncate(<Self as #root::__rt::core::Model>::SCHEMA, pool).await),
+                quote!(#root::__rt::sql::truncate_cascade(<Self as #root::__rt::core::Model>::SCHEMA, pool).await),
             )
         };
-
-    // `refresh_from_db_pool(&mut self, pool)` — re-SELECT the row
-    // matching this instance's PK and overwrite the in-memory state
-    // with the freshly-fetched columns.
-    // Issue #825. Only emitted when the model declares a PK; non-PK
     BulkRuns {
         bulk_delete_run,
         destroy_run,
@@ -137,6 +132,7 @@ pub(crate) fn bulk_runs(cx: &ModelCtx) -> BulkRuns {
     }
 }
 
+/// `truncate`, `truncate_cascade`, `destroy` (`PkShortcuts`).
 pub(crate) fn emit_truncate_destroy(cx: &ModelCtx, runs: &BulkRuns) -> TokenStream2 {
     let root = &cx.root;
     let BulkRuns {
@@ -146,86 +142,54 @@ pub(crate) fn emit_truncate_destroy(cx: &ModelCtx, runs: &BulkRuns) -> TokenStre
         ..
     } = runs;
     quote! {
-        /// Delete every row of this model with one `DELETE FROM
-        /// <table>` on every backend; returns the rows deleted. Each
-        /// FK's `ON DELETE` applies, so a `RESTRICT` / `NO ACTION`
-        /// row still pointing here refuses it; see
-        /// [`truncate_cascade`](Self::truncate_cascade).
-        ///
-        /// **Use only in tests / fixture-reset flows.** No per-row
-        /// `pre_delete` / `post_delete` signals fire. An audited model
-        /// gets one bulk audit entry, not one per row. Global scopes
-        /// do not apply: every row goes, generic M2M links too.
-        ///
-        /// # Errors
-        /// As [`truncate`].
-        ///
-        /// [`truncate`]: rustango::sql::truncate
-        pub async fn truncate(
+        async fn truncate(
             pool: &#root::__rt::sql::Pool,
         ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
             #truncate_run
         }
 
-        /// [`truncate`](Self::truncate), also emptying every table
-        /// that references this one, transitively and whatever its
-        /// `ON DELETE`. The same on every backend.
-        ///
-        /// # Errors
-        /// As [`truncate_cascade`].
-        ///
-        /// [`truncate_cascade`]: rustango::sql::truncate_cascade
-        pub async fn truncate_cascade(
+        async fn truncate_cascade(
             pool: &#root::__rt::sql::Pool,
         ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
             #truncate_cascade_run
         }
 
-        /// Bulk-delete every row whose primary key is in
-        /// `pks` — `DELETE FROM <table> WHERE <pk> IN (...)`.
-        /// Returns the affected row count.
-        ///
-        /// Eloquent `Model::destroy([1, 2, 3])` parity.
-        /// Empty `pks` is a no-op (returns 0). All or none: past
-        /// the bind cap the batches share one transaction.
-        ///
-        /// Accepts any iterable whose elements are
-        /// `Into<SqlValue>` — `Vec<i64>`, `&[i64]`,
-        /// `[i64; N]`, etc.
-        ///
-        /// # Errors
-        /// As `delete_pool`.
-        pub async fn destroy<V>(
+        // The keys are read before the future, so it stays `Send`.
+        fn destroy<V>(
             pks: impl ::core::iter::IntoIterator<Item = V>,
             pool: &#root::__rt::sql::Pool,
-        ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError>
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<u64, #root::__rt::sql::ExecError>,
+        > + ::core::marker::Send
         where
             V: ::core::convert::Into<#root::__rt::core::SqlValue>,
         {
             let _values: ::std::vec::Vec<#root::__rt::core::SqlValue> =
                 pks.into_iter().map(::core::convert::Into::into).collect();
-            if _values.is_empty() {
-                return ::core::result::Result::Ok(0);
+            async move {
+                if _values.is_empty() {
+                    return ::core::result::Result::Ok(0);
+                }
+                let _pk = <Self as #root::__rt::core::Model>::SCHEMA
+                    .primary_key()
+                    .ok_or_else(|| {
+                        #root::__rt::sql::ExecError::Sql(#root::__rt::sql::SqlError::MissingPrimaryKey)
+                    })?;
+                // One statement per `IN` list the dialect can bind, all or none.
+                let mut _queries = ::std::vec::Vec::new();
+                for _keys in #root::__rt::sql::__rustango_in_batches::<Self>(_values, pool)? {
+                    _queries.push(
+                        #root::__rt::query::QuerySet::<Self>::default()
+                            .filter_op(
+                                _pk.name,
+                                #root::__rt::core::Op::In,
+                                #root::__rt::core::SqlValue::List(_keys),
+                            )
+                            .compile_delete()?,
+                    );
+                }
+                #destroy_run
             }
-            let _pk = <Self as #root::__rt::core::Model>::SCHEMA
-                .primary_key()
-                .ok_or_else(|| {
-                    #root::__rt::sql::ExecError::Sql(#root::__rt::sql::SqlError::MissingPrimaryKey)
-                })?;
-            // One statement per `IN` list the dialect can bind, all or none.
-            let mut _queries = ::std::vec::Vec::new();
-            for _keys in #root::__rt::sql::__rustango_in_batches::<Self>(pool, _values)? {
-                _queries.push(
-                    #root::__rt::query::QuerySet::<Self>::default()
-                        .filter_op(
-                            _pk.name,
-                            #root::__rt::core::Op::In,
-                            #root::__rt::core::SqlValue::List(_keys),
-                        )
-                        .compile_delete()?,
-                );
-            }
-            #destroy_run
         }
     }
 }

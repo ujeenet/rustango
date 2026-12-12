@@ -89,7 +89,7 @@ A project from `cargo rustango new` runs on [engine v2](migrations-v2.md): its m
 | Verb | What it does |
 |---|---|
 | `dbmigrate make [name] [--app <app>]` | Write the next migration from the models |
-| `dbmigrate apply [<id>] [--plan]` | Apply pending migrations; `--plan` prints them and runs nothing |
+| `dbmigrate apply [<id>] [--plan]` | Apply pending migrations; `--plan` prints them and runs nothing. With `<app>:<id>`, only that file and its ancestors: see [targeted apply](migrations-v2.md#targeted-apply) |
 | `dbmigrate down [<n> \| --to <id>] [--plan]` | Roll back; under tenancy add `--registry`, `--tenant <slug>` or `--all-tenants` |
 | `dbmigrate status` | Applied and pending migrations |
 | `dbmigrate check [--offline \| --drift]` | Validate the files; `--drift` compares the database |
@@ -103,8 +103,8 @@ project and name the `dbmigrate` verb to use.
 | Verb | What it does |
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Generate a migration from the model diff |
-| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Apply pending migrations (`--squash` single-database only, `--fake` tenancy only) |
-| `downgrade [N \| <target>]` | Roll back the last N applied migrations, or those of `<target>`'s folder applied after it (tenant scope) |
+| `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Apply pending migrations (`--squash` single-database only, `--fake --all-tenants` tenancy only) |
+| `downgrade [N \| <target>] [--plan] [--accept-data-loss]` | Roll back the last N applied migrations, or those of `<target>`'s folder applied after it (tenant scope); `--plan` prints the SQL only; a drop rolls back only with `--accept-data-loss` |
 | `showmigrations` / `status` | List migrations and their applied state |
 | `sqlmigrate <name>` | Print the SQL a migration would run, without running it |
 | `forget-pending <name>` | Delete an un-applied migration JSON no later file builds on |
@@ -166,7 +166,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `reset-operator-password` / `change-operator-password` | Operator password recovery; `change-operator-password` reads the current password like `change-password` |
 | `set-operator-active` | Enable or disable an operator |
 | `reset-operator-totp <username>` | Remove an operator's two-factor device after a lost phone. Audited on the registry with source `cli` |
-| `create-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
+| `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
 | `grant-perm` / `revoke-perm` | Permissions by codename |
 | `seed-permissions [--slug <s>]` | Seed the default permission rows |
 | `create-api-key` | Issue an API key |
@@ -351,6 +351,11 @@ whole file back. Set `"atomic": false` in the JSON to opt out — you need
 that for statements like `CREATE INDEX CONCURRENTLY` that can't run in a
 transaction.
 
+A statement waits at most `[migrate] table_lock_timeout_secs` (5 s) for a lock
+another session holds, then the migration fails with `MigrateError::TableLocked`.
+`--table-lock-timeout <secs>` overrides it for one run of any verb that migrates,
+`runserver` included. See [Lock timeout](migrations.md#lock-timeout).
+
 In **tenancy mode** (`Cli::tenancy()`), `migrate` is scope-aware: it
 first applies registry migrations to the shared registry database, then
 applies tenant migrations across every active tenant. For finer control,
@@ -421,8 +426,8 @@ rather than a known-equivalent history.
 
 ### `migrate --fake <name>`
 
-Tenancy projects only (`Cli::tenancy()`): the single-database `migrate`
-refuses `--fake` as an unknown flag.
+`--all-tenants` needs a tenancy project (`Cli::tenancy()`); `--fake` and
+`--system` work on a single database too.
 
 Stamps a migration as applied **without running its SQL** — the operator
 escape hatch when the database is already in the target state but the
@@ -475,6 +480,14 @@ migration instead of N to roll back everything applied after it:
 ```bash
 cargo run -- downgrade 0001_initial --all-tenants        # the plan
 cargo run -- downgrade 0001_initial --all-tenants --yes  # run it
+```
+
+`--plan` prints the rollback's SQL, with each logical schema's physical
+name, and runs nothing:
+
+```bash
+cargo run -- downgrade 2 --plan                 # single database
+cargo run -- downgrade 2 --tenant acme --plan   # one tenant
 ```
 
 ### `showmigrations` / `status`
@@ -837,7 +850,7 @@ Prints the **Rustango** framework version.
 
 ```bash
 $ cargo run -- version
-rustango 0.90.0
+rustango 0.95.0
 ```
 
 ### `about`
@@ -849,7 +862,7 @@ variables. Drop this into support tickets when something's wrong.
 ```bash
 $ cargo run -- about
 rustango
-  version:        0.90.0
+  version:        0.95.0
   models:         3 registered
   apps:           1 (blog)
   RUSTANGO_ENV:   local
@@ -1053,14 +1066,56 @@ ends; long-poll and other streams run to the deadline. Provisioning and migratio
 left `running` by a stopped process for over an hour are marked failed at the
 next boot, and a webhook retry with the same `event_id` runs again.
 
-A single-database `runserver` applies pending migrations before it binds, firing
-`pre_migrate` / `post_migrate` like `migrate`. It waits up to
+`[migrate] boot` (`RUSTANGO__MIGRATE__BOOT`) or `Cli::migrate_on_boot(..)` says
+what `runserver` does with migrations at boot:
+
+| Mode | What boot does |
+|---|---|
+| `"migrate"` (default) | Applies pending migrations, then serves. |
+| `"wait"` | Engine v2 only. Never migrates. Serves `/health` 200 and `/ready` 503 until the database, each configured database a `database` file targets, and under tenancy the registry and every tenant hold every migration of this binary, then opens. |
+| `"off"` | Neither migrates nor waits. |
+
+`[server] migrate_on_boot = false` still means `"off"`; setting both keys refuses
+boot. Use `"wait"` when a Kubernetes Job or initContainer runs
+`manage dbmigrate apply` and the app pods only wait for it.
+
+An engine v2 project binds first: `/health` answers 200 and `/ready` and every
+other route 503 with `Retry-After` until boot has migrated (or, in wait mode,
+until another process has). A replica that finds another run holding the
+migrate lock waits as long as the holder's heartbeat is fresh, and exits only
+when it is older than `[migrate] boot_stale_after_secs` (120 s). The tenancy
+server runs the fleet at boot the same way: the registry, then every tenant.
+Boot refuses, and never falls back to engine v1, when the migrations dir is
+missing while the database holds an engine v2 ledger, other app folders hold
+v2 files, or `[migrate] engine = "v2"` says so. Boot creates no directory, so a
+read-only image works.
+
+An engine v1 single-database `runserver` applies pending migrations before it
+binds, firing `pre_migrate` / `post_migrate` like `migrate`. It waits up to
 `[server] migrate_lock_timeout_secs` (default 300) for another run's lock, then
-exits. Turn it off with `[server] migrate_on_boot = false`
-(`RUSTANGO__SERVER__MIGRATE_ON_BOOT=false`) or `Cli::migrate_on_boot(false)`.
-For a rolling deploy with several replicas, turn it off and run `migrate` once as
-a pre-deploy job, so a pod never migrates while old pods still serve. The tenancy
-server never migrates on boot; run `migrate` yourself.
+exits. An engine v1 tenancy server never migrates on boot; run `migrate` yourself.
+
+For a rolling deploy with several replicas, run `manage dbmigrate apply` (engine
+v1: `migrate`) once as a pre-deploy job and start the pods with `"wait"` (or
+`"off"`), so a pod never migrates while old pods still serve. [Deploying on
+Kubernetes](deploying-kubernetes.md) has the Job, the probes and the rollout order.
+
+#### Exit codes
+
+`manage dbmigrate apply`, `down` and the fleet exit with one code per outcome
+(`rustango::migrate::MigrateExit`). A generated `main` returns
+`rustango::manage::exit_code(&*e)`; an older `main` that returns
+`ExitCode::FAILURE` exits 1 for every error.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | Everything applied. | Nothing. |
+| 1 | Any other error. | Read the log. |
+| 65 | Refused, or invalid input. | Fix the files or flags; a rerun changes nothing. |
+| 69 | The migrate lock was lost, a wait for it timed out, or its holder hung. | Retry. |
+| 75 | Stopped with work pending: SIGTERM, `--max-duration`, `max_batches_per_run`. | Run again; it resumes. |
+
+A Job reads them in its `podFailurePolicy`: see [Deploying on Kubernetes](deploying-kubernetes.md#exit-codes).
 
 ### `create-tenant <slug> [options]`
 
@@ -1098,7 +1153,10 @@ Each mode checks its rights before anything is made and, when one is
 missing, names it and prints the statements that fix it: schema mode needs
 the registry login's `CREATE` on the registry database, `--server` needs the
 admin rights below, `--database-url` needs none. See
-[Rights](tenant-databases.md#rights).
+[Rights](tenant-databases.md#rights). With `[tenancy.schema_aliases]`,
+`--database-url` also checks that the login can migrate each sibling, and
+prints the `GRANT` for each one it may not use; see
+[MySQL notes](tenant-databases.md#mysql-notes).
 
 With `--server`, the server's admin rights are checked first, then a
 database named exactly as the slug is created with its own login (random
@@ -1359,16 +1417,27 @@ tenant. That makes them an admin of the tenant (full write access in the
 tenant admin), but it never grants access to the cross-tenant operator
 console.
 
-`--email <e>` stores the user's email (needs the `sso` feature). With
+`--email <e>` stores the user's email. With
 `[auth] login_field = "email"` users sign in with it, so give every user
 one; the verb prints which field the user signs in with.
 
 ### `create-role <tenant> <name>`
 
-Creates a role (a named bundle of permissions) inside one tenant.
+Creates a role (a named bundle of permissions) inside one tenant. The role
+is managed: seeds and SSO role maps may use it by name.
 
 ```bash
 cargo run -- create-role acme editor
+```
+
+### `adopt-role <tenant> <name>`
+
+Marks an existing role managed, so seeds and SSO role maps may use it by
+name. Run it once for each role they name after upgrading from a version
+without `managed`.
+
+```bash
+cargo run -- adopt-role acme editor
 ```
 
 ### `list-roles <tenant>`
@@ -1639,18 +1708,23 @@ replicas, each pod keeps its own copy:
 - **Cache.** The default `[cache] backend = "memory"` is one map per process.
   Use Redis or the database cache ([caching](caching.md)), so counters, locks
   and single-use marks are shared.
-- **Rate limits.** `RateLimitLayer` counts per process, so the real limit is
-  the limit times the replica count. Use `CacheRateLimitLayer` on a shared cache.
-- **Login throttle and lockout.** The per-IP and global login limits and the
-  username lock count per process until you install shared ones with
-  `auth::login_throttle::configure_shared` and `auth::account_lockout::configure_shared`
-  ([security](security.md)).
+- **Rate limits, login throttle, lockout, HMAC nonces.** `RateLimitLayer`, the
+  per-IP and global login limits, the username lock and the HMAC nonce store
+  count in the app's shared cache: `[cache] backend = "redis"` (the `Cli` connects
+  it at `runserver`) or `cache::configure_shared(cache)` at boot. Without one they
+  count per process, so the real limit is the limit times the replica count, and
+  boot logs a warning naming each such store. A store given its own cache keeps it.
 - **Locks.** A `DistributedLock` on the in-memory cache locks one process only.
+- **Cache outages.** On a cache error these checks let the request through, logged.
+  `.on_store_error(OnStoreError::Deny)` on `RateLimitLayer`, `CacheRateLimitLayer`,
+  `LoginThrottle`, `HmacAuthLayer` or `IdempotencyLayer` refuses instead: `429`
+  from a limiter, `503` otherwise. Deny trades availability for protection: an
+  attacker who can break the cache then blocks those requests.
 - **JWT revocation.** Shared by default: `auth_routes` and the MCP router keep
   revoked tokens in the registry. An `InMemoryJtiStore` you install does not
   tell other replicas.
 - **i18n overrides.** Each process holds its own copy. Other replicas see an
-  edit after they call `refresh_overrides_pool` ([i18n](i18n.md)).
+  edit after they call `refresh_overrides` ([i18n](i18n.md)).
 - **MCP.** The notification bus and the cancel registry live in one process.
   A `list_changed` or progress frame reaches only SSE clients on the same pod,
   and a `notifications/cancelled` that lands on another pod is ignored
@@ -1701,8 +1775,9 @@ One `/ready` answer is reused for 1 second, so a probe flood runs the checks onc
 a second; `HealthRouter::ready_cache(d)` changes it. The server holds at most
 `RUSTANGO_MAX_CONNECTIONS` (10 000) connections; the next waits in the backlog.
 
-For a single-database app, turn off `migrate_on_boot` and run `migrate` once
-as a pre-deploy job (see `runserver` above).
+Run `manage dbmigrate apply` once as a pre-deploy Job and start the app with
+`[migrate] boot = "wait"`: `/ready` stays 503 until the Job has applied every
+migration (see `runserver` above). A Job exit of 75 resumes on a rerun.
 
 ---
 

@@ -602,7 +602,7 @@ async fn purge_pending_deletes_unconfirmed_objects() {
                 "uploaded_at",
                 chrono::Utc::now() - chrono::Duration::hours(2),
             )
-            .execute_pool(&Pool::Sqlite(sq))
+            .execute(&Pool::Sqlite(sq))
             .await
             .expect("age them");
     }

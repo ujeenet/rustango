@@ -1,5 +1,5 @@
-//! User-account verbs: `create-operator` (registry-side, slice 6) and
-//! `create-user` (per-tenant, slice 6).
+//! User-account verbs: `create-operator` (registry-side) and
+//! `create-user` (per-tenant).
 //!
 //! v0.38 — generic over the tenant backend via `TenantPools<DB>`.
 //! The per-tenant verbs (create-user / set-superuser / reset-password)
@@ -157,13 +157,6 @@ pub(super) async fn create_user_cmd<W: Write + Send, DB: TenantDb>(
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .map(str::to_owned);
-    // Without `sso` there is no email column to store it in.
-    #[cfg(not(feature = "sso"))]
-    if email.is_some() {
-        return Err(TenancyError::Validation(
-            "create-user: --email needs the `sso` feature".into(),
-        ));
-    }
     let mut is_superuser = parsed.has("--superuser");
     let slug = match slug_arg {
         Some(s) => s,
@@ -313,7 +306,7 @@ pub(super) async fn set_superuser_cmd<W: Write + Send, DB: TenantDb>(
         .where_(User::username.eq(username.clone()))
         .update()
         .set_typed(User::is_superuser.set(on))
-        .execute_pool(&pool)
+        .execute(&pool)
         .await
         .map_err(|e| TenancyError::Validation(format!("set-superuser: {e}")))?;
     if affected == 0 {
@@ -425,7 +418,7 @@ pub(super) async fn reset_password_cmd<W: Write + Send, DB: TenantDb>(
         .update()
         .set_typed(User::password_hash.set(hash))
         .set_typed(User::password_changed_at.set(Some(chrono::Utc::now())))
-        .execute_pool(&pool)
+        .execute(&pool)
         .await
         .map_err(|e| TenancyError::Validation(format!("reset-password: {e}")))?;
     if affected == 0 {
@@ -685,9 +678,9 @@ pub(super) async fn scoped_tenant<DB: TenantDb>(
             #[cfg(not(feature = "postgres"))]
             {
                 let _ = registry_url;
-                Err(TenancyError::Validation(format!(
-                    "tenant `{slug}` is schema-mode but `postgres` feature is off"
-                )))
+                Err(TenancyError::SchemaModeUnsupported {
+                    slug: slug.to_owned(),
+                })
             }
         }
         StorageMode::Database => {

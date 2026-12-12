@@ -44,7 +44,7 @@ fn usage(msg: impl std::fmt::Display) -> MigrateError {
 }
 
 fn load(e: LoadError) -> MigrateError {
-    MigrateError::Validation(e.to_string())
+    e.into()
 }
 
 fn run_err(e: super::run::RunError) -> MigrateError {
@@ -96,16 +96,18 @@ fn positional<'a>(args: &'a [String], with_value: &[&str]) -> Option<&'a str> {
 /// `--database <alias>`: that configured database, whose `database` chain
 /// the verb works on.
 fn database(args: &[String]) -> Result<Option<(String, Pool)>, MigrateError> {
-    let Some(db) = value(args, "--database")? else {
-        return Ok(None);
-    };
+    value(args, "--database")?.map(alias_pool).transpose()
+}
+
+/// Configured database `db` and its pool.
+fn alias_pool(db: &str) -> Result<(String, Pool), MigrateError> {
     let pool = crate::orm::databases::get(db).ok_or_else(|| {
         usage(format!(
             "database `{db}` is not configured: register it with \
              `rustango::orm::databases::register(\"{db}\", pool)`"
         ))
     })?;
-    Ok(Some((db.to_owned(), pool)))
+    Ok((db.to_owned(), pool))
 }
 
 fn backend_named(s: &str) -> Result<Backend, MigrateError> {
@@ -249,14 +251,19 @@ pub(crate) async fn run<W: Write + Send, F: Fleet>(
             let on_signal = crate::server::shutdown::StopOnSignal::listen();
             apply(pool, dir, rest, w, on_signal.flag()).await
         }
-        ("down", Route::Single(pool)) => down(pool, dir, rest, w).await,
+        ("down", Route::Single(pool)) => {
+            // As `apply`: the unit in flight finishes, the row records `stopped`.
+            let on_signal = crate::server::shutdown::StopOnSignal::listen();
+            down(pool, dir, rest, w, on_signal.flag()).await
+        }
         ("status", Route::Single(pool)) => status(pool, dir, rest, w).await,
         ("check", Route::Single(pool)) if rest.iter().any(|a| a == "--drift") => {
             drift(pool, dir, rest, w).await
         }
-        ("apply", Route::Fleet(f)) => f.apply(dir, rest, w).await,
-        ("down", Route::Fleet(f)) => f.down(dir, rest, w).await,
-        ("status", Route::Fleet(f)) => f.status(dir, rest, w).await,
+        // Boxed: the fleet futures are large in debug builds.
+        ("apply", Route::Fleet(f)) => Box::pin(f.apply(dir, rest, w)).await,
+        ("down", Route::Fleet(f)) => Box::pin(f.down(dir, rest, w)).await,
+        ("status", Route::Fleet(f)) => Box::pin(f.status(dir, rest, w)).await,
         ("check", Route::Fleet(f)) if rest.iter().any(|a| a == "--drift") => {
             f.drift(dir, rest, w).await
         }
@@ -349,6 +356,8 @@ fn make<W: Write>(
         tenancy: tenancy || args.iter().any(|a| a == "--tenancy"),
     };
     crate::migrate::make::check_models()?;
+    // Its snapshots hold every scope at once.
+    crate::migrate::snapshot::check_unscoped_object_names()?;
     let (folder, models): (PathBuf, _) = match value(args, "--app")? {
         Some(app) => (
             crate::migrate::file::project_root_of(dir)
@@ -393,13 +402,15 @@ async fn prune_gate<F: Fleet>(
     }
     let folder = app_folder(dir, args)?;
     let project = super::load::load_project(dir).map_err(load)?;
-    let app = super::squash::squash_checkpoint(&project, &folder, id)
+    let checkpoint = &super::squash::squash_checkpoint(&project, &folder, id)
         .map_err(load)?
-        .file
-        .app
-        .clone();
+        .file;
+    let app = checkpoint.app.clone();
     match route {
         Route::Single(pool) => {
+            // An alias app's checkpoint is recorded on its own database.
+            let db = checkpoint.database.as_deref().map(alias_pool).transpose()?;
+            let pool = db.as_ref().map_or(pool, |(_, p)| p);
             let rows = super::ledger::Ledger::default_names().rows(pool).await?;
             let state = rows
                 .iter()
@@ -623,7 +634,7 @@ pub(crate) fn write_back<W: Write + ?Sized>(
     for id in &report.rolled_back {
         writeln!(w, "{head}Rolled back {id}").map_err(io)?;
     }
-    if report.rolled_back.is_empty() {
+    if report.rolled_back.is_empty() && report.stopped.is_none() {
         writeln!(w, "{head}nothing to roll back").map_err(io)?;
     }
     Ok(())
@@ -684,6 +695,24 @@ pub(crate) async fn apply<W: Write>(
     };
     // An applied target with later rows means rolling back (decision 6).
     if let Some(t) = target {
+        // An alias file's ledger is on its own database, `--database` or not.
+        let alias = match &db {
+            Some(_) => None,
+            None => super::run::database_of(dir, t)
+                .map_err(run_err)?
+                .map(|d| alias_pool(&d))
+                .transpose()?,
+        };
+        let (pool, opts) = match &alias {
+            Some((d, p)) => (
+                p,
+                super::run::Options {
+                    database: Some(d.clone()),
+                    ..opts.clone()
+                },
+            ),
+            None => (pool, opts.clone()),
+        };
         let later = super::run::applied_after(pool, dir, &opts, t)
             .await
             .map_err(run_err)?;
@@ -701,9 +730,13 @@ pub(crate) async fn apply<W: Write>(
             let report = super::run::downgrade_to(pool, dir, t, &opts)
                 .await
                 .map_err(run_err)?;
-            return write_back(w, None, &report, opts.dry_run);
+            write_back(w, None, &report, opts.dry_run)?;
+            return stopped(w, report.stopped);
         }
     }
+    super::run::refuse_pending_alias_deps(pool, dir, &opts)
+        .await
+        .map_err(run_err)?;
     let report = super::run::migrate(pool, dir, &opts)
         .await
         .map_err(run_err)?;
@@ -717,25 +750,25 @@ pub(crate) async fn apply<W: Write>(
     for id in report.applied.iter().filter(|_| !opts.dry_run) {
         writeln!(w, "Applied {id}").map_err(io)?;
     }
-    if let Some(why) = &report.stopped {
+    if let Some(why) = report.stopped {
         writeln!(w, "{}: {why}", super::run::STOPPED).map_err(io)?;
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(MigrateError::Validation(format!(
-                "{}: a shutdown signal stopped the run",
-                super::run::STOPPED
-            )));
-        }
-    } else if !opts.dry_run && report.applied.is_empty() {
+        // Work is pending: the exit code says resumable, never success.
+        return Err(MigrateError::Stopped(why));
+    }
+    if !opts.dry_run && report.applied.is_empty() {
         writeln!(w, "Nothing to apply.").map_err(io)?;
     }
     Ok(())
 }
 
-async fn down<W: Write>(
+/// `down` on one database; `stop` set by a shutdown signal ends it after
+/// the unit in flight, with an error.
+pub(crate) async fn down<W: Write>(
     pool: &Pool,
     dir: &Path,
     args: &[String],
     w: &mut W,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), MigrateError> {
     let p = crate::cli_args::parse(args, &DOWN)?;
     let back = Back::of(&p)?;
@@ -743,10 +776,26 @@ async fn down<W: Write>(
     let pool = db.as_ref().map_or(pool, |(_, p)| p);
     let opts = super::run::Options {
         database: db.as_ref().map(|(d, _)| d.clone()),
+        stop: Some(stop),
         ..back.opts(super::run::Options::default())
     };
     let report = back.run(pool, dir, &opts).await?;
-    write_back(w, None, &report, back.dry_run())
+    write_back(w, None, &report, back.dry_run())?;
+    stopped(w, report.stopped)
+}
+
+/// A planned stop of a rollback: printed, and an error that says it resumes.
+pub(crate) fn stopped<W: Write + ?Sized>(
+    w: &mut W,
+    why: Option<String>,
+) -> Result<(), MigrateError> {
+    match why {
+        Some(why) => {
+            writeln!(w, "{}: {why}", super::run::STOPPED).map_err(io)?;
+            Err(MigrateError::Stopped(why))
+        }
+        None => Ok(()),
+    }
 }
 
 /// How far `down` goes and with which flags; the tenancy CLI parses its
@@ -881,7 +930,7 @@ pub(crate) async fn status_lines(
                         state: ReadState::Newer(raw),
                         ..
                     },
-                ) => format!(" (state `{raw}`, written by rustango {})", r.engine_version),
+                ) => format!(" (state `{raw}`, plan from rustango {})", r.engine_version),
                 _ => String::new(),
             };
             out.push(format!("[{mark}] {}:{}{note}", f.app, f.id));
@@ -901,6 +950,8 @@ async fn check<W: Write>(
         return drift(pool, dir, args, w).await;
     }
     crate::migrate::make::check_models()?;
+    // Its snapshots hold every scope at once.
+    crate::migrate::snapshot::check_unscoped_object_names()?;
     // The project app, then each app with files of its own.
     let project = super::load::load_project(dir).map_err(load)?;
     let root = crate::migrate::file::project_root_of(dir);
@@ -1014,9 +1065,18 @@ pub(crate) async fn drift_lines(
         registry: None,
     };
     let state = hist.state_before(hist.len(), &ctx).map_err(load)?;
-    let found = super::probe::drift(pool, &state)
+    let placement = crate::migrate::places::Placement::for_run(pool).await?;
+    let catalog = |e: super::catalog::CatalogError| MigrateError::Validation(e.to_string());
+    // The registry database keeps them where tenant paths find them (8.2).
+    let home = (target == Target::Registry).then_some(super::render::EXTENSIONS_SCHEMA);
+    let mut found = super::probe::missing_extensions(pool, &state.extensions, home)
         .await
-        .map_err(|e| MigrateError::Validation(e.to_string()))?;
+        .map_err(catalog)?;
+    found.extend(
+        super::probe::drift(pool, &state, super::render::Place::Run(&placement))
+            .await
+            .map_err(catalog)?,
+    );
     Ok(Some(found.iter().map(ToString::to_string).collect()))
 }
 
@@ -1036,22 +1096,30 @@ fn sql<W: Write>(
         None => defaults.to_vec(),
     };
     let project = super::load::load_project(dir).map_err(load)?;
-    let (app, id) = target
-        .split_once(':')
-        .map_or((None, target), |(a, i)| (Some(a), i));
-    let idx = project
-        .files
-        .iter()
-        .position(|f| f.file.id == id && app.is_none_or(|a| a == f.file.app))
+    let idx = super::run::named_in(&project, target)
+        .map_err(load)?
         .ok_or_else(|| usage(format!("no migration `{target}`")))?;
+    // Logical names: no connection says where each schema is.
+    let mut logical: Vec<String> = Vec::new();
+    super::load::replay_with(&project, |_, i, st| {
+        if i == idx {
+            logical = super::state::logical_schemas(st);
+        }
+    })
+    .map_err(load)?;
+    let places = super::render::Place::Logical.describe(logical.iter().map(String::as_str));
     for b in list {
-        let units = super::render::render_project(&project, b).map_err(load)?;
+        let units = super::render::render_project(&project, b, super::render::Place::Logical)
+            .map_err(load)?;
         let mine = units
             .into_iter()
             .find(|(i, _)| *i == idx)
             .map(|(_, u)| u)
             .unwrap_or_default();
         writeln!(w, "-- {} on {}", target, b.as_str()).map_err(io)?;
+        if let Some(p) = &places {
+            writeln!(w, "{p}").map_err(io)?;
+        }
         write!(w, "{}", super::render::golden(&mine)).map_err(io)?;
     }
     Ok(())

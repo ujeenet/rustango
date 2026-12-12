@@ -57,7 +57,9 @@ fn array_agg_rejected_on_mysql() {
     let q = aggregate_query(AggregateExpr::array_agg("tag"), "tags");
     let r = MySql.compile_aggregate(&q);
     match r {
-        Err(SqlError::AggregateNotSupportedInDialect { aggregate, dialect }) => {
+        Err(SqlError::AggregateNotSupportedInDialect {
+            aggregate, dialect, ..
+        }) => {
             assert_eq!(aggregate, "array_agg");
             assert_eq!(dialect, "mysql");
         }
@@ -73,7 +75,8 @@ fn array_agg_rejected_on_sqlite() {
         r,
         Err(SqlError::AggregateNotSupportedInDialect {
             aggregate: "array_agg",
-            dialect: "sqlite"
+            dialect: "sqlite",
+            ..
         })
     ));
 }

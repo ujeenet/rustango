@@ -48,13 +48,8 @@ default = ["postgres", "manage", "admin", "config", "serializer", "runserver", "
 # Every optional battery (the pre-0.90 `default` set) **except** the database
 # backend (#1211): 329 crates with `postgres`, against 275 for `default`.
 #
-# A downstream project cannot use `default` and still choose its backend:
-# `#[derive(Model)]` gates its `FromRow` / `LoadRelated` emissions on the
-# *consumer's* features (a cfg inside a derive resolves against the destination
-# crate), so if the dependency pins `rustango/postgres` while the project's own
-# `postgres` feature is off, rustango demands impls the derive never emitted.
-# Naming `batteries` instead lets the project forward the backend through its
-# own feature:
+# `default` pins Postgres on, so a project that switches its backend names
+# `batteries` instead and forwards the backend through its own feature:
 #
 #     rustango = { version = "…", default-features = false, features = ["batteries"] }
 #
@@ -92,6 +87,10 @@ test_utils = []
 # crates, so the module must be public API behind this feature; it
 # pulls in nothing and costs a normal build nothing.
 testkit = []
+
+# Test-only: engine v2 pause points read from `RUSTANGO_MV2_PAUSE`, which the
+# multi-process harness (`tests/migrate_v2_k8s_tri.rs`) drives. Never ship it.
+_failpoints = []
 
 # MySQL 8.0+ backend. Fully tri-dialect since v0.38: every framework
 # surface (ORM, migrations, admin, tenancy database-mode, jobs queue,
@@ -138,6 +137,8 @@ _reqwest      = ["dep:reqwest", "dep:rustls", "dep:webpki-root-certs"]
 _base64       = ["dep:base64"]
 # The three that always travel together for cookie/token signing.
 _signing      = ["_base64", "dep:hmac"]
+# The deps of `auth::jwks`, the RS256/ES256 keys and JWKS cache of `sso` and `jwt-asym`.
+_jwks         = ["_base64", "dep:ring"]
 # XChaCha20-Poly1305 under `RUSTANGO_SECRET_KEY` (`crate::aead`).
 _aead         = ["dep:chacha20poly1305", "_base64", "_rand"]
 # The request middleware (`cors`, `body_limit`, `security_headers`, …): `manage`
@@ -221,7 +222,7 @@ jobs = []
 # the pickup is implicitly mutually-exclusive). The feature name is
 # `jobs-postgres` for back-compat with v0.37 — the queue itself is
 # no longer PG-only. The struct is still `PgJobQueue` for the same
-# back-compat reason; new code can use `PgJobQueue::new_pool(pool)`.
+# back-compat reason.
 jobs-postgres = ["jobs"]
 
 # Pre-built auth flows (`rustango::auth::flows`) — password reset, email
@@ -246,7 +247,7 @@ websocket = ["_axum", "sse", "csrf", "axum/ws", "dep:tungstenite"]
 # Tenant-scoped agent identities + scoped-JWT auth (Slice 2+). `tenancy`
 # brings the agent/skill models + per-request pool; `sse` the server→client
 # notification bus; `serializer`/`openapi` the tool inputSchema; `jwt`
-# exposes `crate::signing` (agent-bound pagination cursors) and reflects that
+# exposes `crate::crypto::signing` (agent-bound pagination cursors) and reflects that
 # MCP agent tokens are JWTs. Epic #1013.
 mcp = ["tenancy", "sse", "serializer", "openapi", "jwt", "_axum", "dep:async-stream"]
 
@@ -294,6 +295,11 @@ hmac-auth = ["_signing", "_axum"]
 # for multi-instance deployments).
 jwt = ["_signing"]
 
+# RS256 / ES256 for `rustango::auth::jwt`: verify with a PEM public key, sign
+# with a PKCS#8 private key. `jwt-jwks` adds a cached JWKS URL verifier.
+jwt-asym = ["jwt", "_jwks"]
+jwt-jwks = ["jwt-asym", "http-client"]
+
 # Multipart file upload helper (`rustango::storage::uploads`) — wraps
 # axum's multipart extractor + the `storage::Storage` trait so file
 # uploads are a one-call API with size + extension guards. Pulls
@@ -328,7 +334,7 @@ storage-azure = ["storage", "_signing", "_reqwest", "dep:http-body"]
 # Optional axum mount at `/openapi.json` + `/docs` (Swagger UI from a
 # CDN). Forwards through to the proc-macro so `#[derive(Serializer)]`
 # also emits an `OpenApiSchema` impl.
-openapi = ["rustango-macros/openapi"]
+openapi = ["rustango-macros/openapi", "_axum"]
 
 # File storage backends (`rustango::storage`) — Storage trait + LocalStorage
 # (filesystem) + InMemoryStorage (tests). S3/GCS/Azure plug in via the trait.
@@ -411,7 +417,7 @@ template_views = ["forms", "csrf", "_axum", "_tera", "dep:serde_urlencoded"]
 admin = [
     "forms",
     "csrf",
-    # #253 — admin session auth uses argon2 via crate::passwords for
+    # #253 — admin session auth uses argon2 via crate::auth::passwords for
     # the AdminUser password hash. `passwords` was already a
     # transitive dep through forms/tenancy in practice; this makes
     # the relationship explicit so `--features sqlite,admin` builds
@@ -459,7 +465,7 @@ admin-sso = ["admin", "sso"]
 # SSO (`tenancy::member_auth`) can build without pulling in the auto-admin.
 # Composes the existing `oauth2` client with `casts` (encrypted-at-rest
 # client secret). `admin-sso` layers the admin login wiring on top.
-sso = ["oauth2", "casts", "dep:ring"]
+sso = ["oauth2", "casts", "_jwks"]
 
 # Multi-tenancy module (`rustango::tenancy`). Implies `admin` (the
 # tenant admin builder wraps `rustango::admin`). Pulls in Argon2 +
@@ -469,7 +475,7 @@ sso = ["oauth2", "casts", "dep:ring"]
 # disk and serve them via the tenancy router.
 tenancy = [
     # v0.38 — `tenancy` no longer implies `postgres`. Database-per-tenant
-    # mode (`DatabasePools<DB>`, since v0.33) works on Postgres, MySQL,
+    # mode (`TenantPools<DB>`) works on Postgres, MySQL,
     # and SQLite alike. Schema-mode tenancy is still Postgres-only by
     # language semantics (uses `SET search_path`); the framework's
     # tenancy/migrate + tenancy/pools code paths keep their
@@ -502,7 +508,7 @@ tenancy = [
     # The capability features exist to stop the feature table lying about what
     # it pulls in; widening one while introducing them would defeat that.
     "dep:hmac",
-    # Tenant access tokens go through the one HS256 codec in `crate::jwt`.
+    # Tenant access tokens go through the one HS256 codec in `crate::auth::jwt`.
     "jwt",
     "dep:password-hash",
     "_rand",
@@ -515,6 +521,8 @@ tenancy = [
     "_tower",
     # `migrate-tenant-storage` kills pg_dump when interrupted.
     "tokio/process",
+    # Per-tenant names for `schema = "…"`.
+    "dep:regex",
 ]
 
 # `#[rustango::main]` runserver shim (slice 9.0 / 0.8.2). Pulls in
@@ -541,7 +549,7 @@ runserver = ["_axum"]
 
 [dependencies]
 # Proc-macros — separate by Rust language requirement.
-rustango-macros = { version = "=0.90.0", path = "../rustango-macros" }
+rustango-macros = { version = "=0.95.0", path = "../rustango-macros" }
 
 # Always-on: core ORM + query layer + SQL writer + migration runner.
 chrono       = { workspace = true }
@@ -563,6 +571,8 @@ uuid         = { workspace = true }
 
 # `config` feature dep — optional.
 toml = { workspace = true, optional = true }
+# `[tenancy.schema_aliases] pattern`.
+regex = { version = "1.10", optional = true, default-features = false, features = ["std", "unicode-perl"] }
 serde_path_to_error = { workspace = true, optional = true }
 serde_ignored = { workspace = true, optional = true }
 
@@ -635,7 +645,7 @@ flate2 = { workspace = true, optional = true }
 # `email-smtp` feature dep — optional. rustls TLS only (no openssl).
 # `tokio1` enables the async transport; `builder` re-exports the
 # Message builder we use for MIME assembly.
-lettre = { version = "0.11", default-features = false, features = [
+lettre = { version = "0.11.26", default-features = false, features = [
     "tokio1-rustls-tls",
     "smtp-transport",
     "builder",
@@ -689,6 +699,8 @@ dotenvy        = { workspace = true }
 # Signs id_tokens for the fake IdP in the SSO tests.
 ring           = { workspace = true }
 tempfile       = "3"
+# A real `$2y$` legacy hash for the hasher-chain login tests.
+bcrypt         = "0.17"
 # Local TLS fake server for the reqwest tests; ring only, never aws-lc.
 tokio-rustls   = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # The row-copy bench (`benches/row_copies.rs`).
@@ -724,6 +736,12 @@ name              = "sqlite_app_demo"
 path              = "examples/sqlite_app_demo.rs"
 required-features = ["sqlite", "runserver"]
 
+# Disposable CLI and boot fixture for docs/migrations-v2-test-runbook.md.
+[[example]]
+name              = "migration_v2_lab"
+path              = "examples/migration_v2_lab.rs"
+required-features = ["manage", "config"]
+
 # Epic #246 demo — full GenericForeignKey surface: generic_fk
 # accessor/setter codegen, list-view target links, register_admin_inline_generic!
 # panels (read-only + editable), CT <select> picker. SQLite-backed,
@@ -734,15 +752,13 @@ name              = "gfk_demo"
 path              = "examples/gfk_demo/main.rs"
 required-features = ["sqlite", "admin", "runserver"]
 
-# Multi-tenant SQLite demo (v0.33) — wires the DatabaseTenant<Sqlite>
-# extractor for per-tenant-file SQLite databases. Pairs with the
-# `database_pools_sqlite_*_live.rs` tests; this is the manual-running
-# shape downstream apps consume until the Cli builder lands.
-# Also requires postgres for the operator_console types it imports.
+# Multi-tenant SQLite demo — wires `TenantContext<Sqlite>` with a URL
+# template for per-tenant SQLite databases. Pairs with the
+# `database_pools_sqlite_*_live.rs` tests.
 [[example]]
 name              = "sqlite_tenant_demo"
 path              = "examples/sqlite_tenant_demo.rs"
-required-features = ["sqlite", "tenancy", "runtime", "postgres"]
+required-features = ["sqlite", "tenancy", "runtime"]
 
 # Row copies on read paths; in-memory SQLite.
 [[bench]]
@@ -764,6 +780,12 @@ required-features = ["sqlite", "template_views"]
 name              = "row_copies"
 harness           = false
 required-features = ["sqlite", "admin", "template_views", "serializer"]
+
+# The spent-token check per bearer request; SQLite file, Postgres via BENCH_PG_URL.
+[[bench]]
+name              = "jti_store"
+harness           = false
+required-features = ["sqlite", "tenancy"]
 
 # SQL text handed to the driver per statement; in-memory SQLite.
 [[bench]]

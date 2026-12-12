@@ -521,17 +521,48 @@ impl std::fmt::Display for Hit {
     }
 }
 
-/// Run every probe; the hits, each with its finder query.
+/// Every table `needs` read, where this run has it: placed tables in
+/// their physical schema, as `state` holds them.
+///
+/// # Errors
+/// A name the rule refuses.
+pub(crate) fn places(
+    needs: &[Need],
+    place: super::render::Place<'_>,
+    state: &State,
+) -> Result<BTreeMap<String, super::render::TableRef>, crate::sql::SchemaAliasError> {
+    let mut out = BTreeMap::new();
+    for need in needs {
+        let mut tables = vec![need.table()];
+        match need {
+            Need::Parent { to, .. } => tables.push(to),
+            Need::Archived { archive, .. } => tables.push(archive),
+            _ => {}
+        }
+        for t in tables {
+            out.insert(t.to_owned(), place.of(state, t)?);
+        }
+    }
+    Ok(out)
+}
+
+/// Run every probe, each table where `at` has it; the hits, each with its
+/// finder query.
 ///
 /// # Errors
 /// Driver failures.
 #[allow(clippy::too_many_lines)]
-pub(crate) async fn probe(pool: &Pool, needs: &[Need]) -> Result<Vec<Hit>, crate::sql::ExecError> {
+pub(crate) async fn probe(
+    pool: &Pool,
+    needs: &[Need],
+    at: &BTreeMap<String, super::render::TableRef>,
+) -> Result<Vec<Hit>, crate::sql::ExecError> {
     let d = pool.dialect();
     let q = |n: &str| d.quote_ident(n);
+    let qt = |n: &str| at.get(n).map_or_else(|| q(n), |r| r.quoted(d));
     let mut hits = Vec::new();
     for need in needs {
-        let t = q(need.table());
+        let t = qt(need.table());
         let (filter, why) = match need {
             Need::NotNull { table, column } => (
                 format!("{} IS NULL", q(column)),
@@ -549,9 +580,13 @@ pub(crate) async fn probe(pool: &Pool, needs: &[Need]) -> Result<Vec<Hit>, crate
                     continue;
                 }
                 let cols: Vec<&str> = columns.iter().map(String::as_str).collect();
-                let dup = super::super::ensure::has_duplicate_keys(
+                let target = at.get(table.as_str()).map_or_else(
+                    || crate::sql::TableTarget::bare(table),
+                    super::render::TableRef::target,
+                );
+                let dup = super::super::ensure::has_duplicate_keys_at(
                     pool,
-                    table,
+                    target,
                     &cols,
                     predicate.as_deref(),
                     folded.as_deref(),
@@ -611,7 +646,7 @@ pub(crate) async fn probe(pool: &Pool, needs: &[Need]) -> Result<Vec<Hit>, crate
                     format!(
                         "{} AND NOT EXISTS (SELECT 1 FROM {} AS p WHERE {})",
                         set.join(" AND "),
-                        q(to),
+                        qt(to),
                         eq.join(" AND ")
                     ),
                     format!(
@@ -634,7 +669,7 @@ pub(crate) async fn probe(pool: &Pool, needs: &[Need]) -> Result<Vec<Hit>, crate
             } => (
                 format!(
                     "NOT EXISTS (SELECT 1 FROM {a} WHERE {a}.{k} = {t}.{key} AND {a}.{v} IS NOT NULL)",
-                    a = q(archive),
+                    a = qt(archive),
                     k = q("k"),
                     v = q("v"),
                     key = q(key)

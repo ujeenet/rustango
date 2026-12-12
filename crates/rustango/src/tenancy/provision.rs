@@ -224,8 +224,7 @@ impl ProvisionRequest {
     /// [`Self::backend`], or `registry`'s when unset.
     #[must_use]
     pub fn backend_on(&self, registry: &crate::sql::Pool) -> BackendKind {
-        self.backend
-            .unwrap_or_else(|| BackendKind::of_pool(registry))
+        self.backend.unwrap_or_else(|| BackendKind::of(registry))
     }
 }
 
@@ -991,6 +990,12 @@ async fn provision_on_server<DB: TenantDb>(
     db.attach(&registry, org_id).await;
     registered(org_id, rep).await;
 
+    if let Err(e) = db.prepare_siblings(&registry, &org).await {
+        let failed: Result<ProvisionOutcome, _> = rep.fail(ProvisionStep::Grant, e).await;
+        let undone = db.roll_back(pools, Some(&org), rep).await;
+        return failed.map_err(|e| with_undone(e, &undone));
+    }
+
     match migrate_and_activate(pools, registry_url, dir, request, &org, rep).await {
         Ok(outcome) if !matches!(outcome.migrations, MigrationsOutcome::Failed(_)) => {
             db.keep().await;
@@ -1580,6 +1585,34 @@ impl CheckedRequest {
         }
     }
 
+    /// Where the new tenant's own and sibling names go, for the collision
+    /// check; `None` on SQLite or for a URL naming no database.
+    fn names(&self, registry: &crate::sql::Pool) -> Option<super::siblings::NewTenant> {
+        use super::siblings::{NewTenant, ServerPlace};
+        let slug = self.request.slug.clone();
+        let mysql = self.backend == BackendKind::MySql;
+        let (place, own, schema_mode) = match &self.source {
+            CheckedSource::Schema => (
+                ServerPlace::of_pool(registry)?,
+                schema_name_for(&self.request)?,
+                true,
+            ),
+            CheckedSource::Url(u) => (
+                ServerPlace::of_url(&u.resolved)?,
+                super::db_identity::url_database(&u.resolved)?,
+                false,
+            ),
+            CheckedSource::Server(s) => (ServerPlace::of_server(s, &slug)?, slug.clone(), false),
+        };
+        Some(NewTenant {
+            slug,
+            place,
+            own,
+            claim_own: mysql || schema_mode,
+            schema_mode,
+        })
+    }
+
     /// Reach the tenant's own database before anything is written. `Ok`
     /// when there is none. Shared by every create path.
     pub(crate) async fn preflight(&self) -> Result<(), TenancyError> {
@@ -1599,7 +1632,13 @@ impl CheckedRequest {
                     "tenant connection check failed"
                 );
                 TenancyError::Validation(d.summary())
-            })
+            })?;
+        if !self.request.preflight.probe_writes {
+            return Ok(());
+        }
+        // Migrations create and migrate the sibling databases with this login.
+        let rights = preflight::sibling_rights(url, self.request.preflight.timeout).await?;
+        rights.require("the tenant's login cannot use its sibling databases")
     }
 }
 
@@ -1612,7 +1651,7 @@ pub(crate) async fn checked_request(
     request: &ProvisionRequest,
 ) -> Result<CheckedRequest, TenancyError> {
     let normalized = validate_fields(request).map_err(TenancyError::Validation)?;
-    let backend = BackendKind::of_pool(registry);
+    let backend = BackendKind::of(registry);
     if let Some(asked) = normalized.backend.filter(|b| *b != backend) {
         return Err(TenancyError::Validation(format!(
             "the registry runs on {backend}, so a {asked} tenant cannot be opened; a tenant uses \
@@ -1636,11 +1675,15 @@ pub(crate) async fn checked_request(
             "{clash} is already used by another tenant"
         )));
     }
-    Ok(CheckedRequest {
+    let checked = CheckedRequest {
         request: normalized,
         backend,
         source,
-    })
+    };
+    if let Some(new) = checked.names(registry) {
+        super::siblings::check_unique(registry, secrets, &new).await?;
+    }
+    Ok(checked)
 }
 
 /// The saved server `name`, refused unless it is active, on `backend`,
@@ -1736,7 +1779,7 @@ fn refuse_other_backend(
     reference: &str,
     registry: &crate::sql::Pool,
 ) -> Result<(), String> {
-    let want = BackendKind::of_pool(registry);
+    let want = BackendKind::of(registry);
     let shown = crate::sql::connect_diagnosis::redact(reference);
     match Endpoint::scheme_kind(url) {
         Some(got) if got == want => Ok(()),
@@ -2210,7 +2253,12 @@ pub(crate) async fn provision_schema<DB: TenantDb>(
             })?;
         // Name checks and the clash test live with the other schema checks.
         let timeout = pg_pools.pool_config().database_pool_acquire_timeout;
-        if crate::tenancy::pools::create_tenant_schema(pg_pools.registry(), schema, timeout).await?
+        if crate::tenancy::pools::create_tenant_schema(
+            pg_pools.pg_registry(schema.as_str())?,
+            schema,
+            timeout,
+        )
+        .await?
         {
             // Before migrate creates tables, so default privileges cover them.
             if let Err(e) = pg_pools.ensure_tenant_role(schema.as_str()).await {
@@ -2243,10 +2291,10 @@ pub(crate) async fn release_schema<DB: TenantDb>(pools: &TenantPools<DB>, schema
     {
         let sql = schema.drop_sql(super::SchemaDrop::Restrict);
         let schema = schema.as_str();
-        if let Err(e) = crate::sql::audited::query(sql)
-            .execute(pg_pools.registry())
-            .await
-        {
+        let Ok(registry) = pg_pools.pg_registry(schema) else {
+            return;
+        };
+        if let Err(e) = crate::sql::audited::query(sql).execute(registry).await {
             tracing::warn!(target: "rustango::tenancy::provision", schema, error = %e, "could not drop the new schema");
         } else if let Err(e) = pg_pools.drop_tenant_role(schema).await {
             tracing::warn!(target: "rustango::tenancy::provision", schema, error = %e, "could not drop the new schema's role");
@@ -2263,7 +2311,7 @@ pub(crate) async fn activate(registry: &crate::sql::Pool, org_id: i64) -> Result
         .where_(Org::id.eq(org_id))
         .update()
         .set("active", true)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     if updated == 0 {
         return Err(TenancyError::Validation(format!(
@@ -2286,6 +2334,8 @@ pub(super) struct ServerDatabase {
     admin: super::server_admin::ServerAdmin,
     created: super::server_admin::Created,
     record: super::TenantDatabase,
+    /// The sibling databases this run created, not ones already there.
+    siblings: super::siblings::Prepared,
 }
 
 /// Fail the named step on purpose, so tests reach rollback paths no live
@@ -2310,6 +2360,10 @@ fn injected_failure(_: ProvisionStep) -> Result<(), TenancyError> {
 pub(super) struct RolledBack {
     database: crate::sql::DatabaseName,
     login: Option<crate::sql::LoginName>,
+    /// The sibling databases the run created and dropped again.
+    siblings_dropped: Vec<String>,
+    /// The ones it created and could not drop.
+    siblings_left: Vec<String>,
     dropped: bool,
     row_removed: bool,
 }
@@ -2317,9 +2371,19 @@ pub(super) struct RolledBack {
 impl RolledBack {
     /// For an error message. Names only, never the URL.
     pub(super) fn describe(&self) -> String {
-        let what = match &self.login {
+        let mut what = match &self.login {
             Some(l) => format!("database `{}` and login `{l}`", self.database),
             None => format!("database `{}`", self.database),
+        };
+        if !self.siblings_dropped.is_empty() {
+            what.push_str(&format!(
+                " (with siblings `{}`)",
+                self.siblings_dropped.join("`, `")
+            ));
+        }
+        let what = match self.siblings_left.as_slice() {
+            [] => what,
+            left => format!("{what} (siblings `{}` remain)", left.join("`, `")),
         };
         match (self.dropped, self.row_removed) {
             (true, true) => format!("the new {what} were dropped and the tenant removed"),
@@ -2409,11 +2473,10 @@ async fn collation_for(
 /// `e`, with what the rollback did added. A cause that is not
 /// operator-facing is logged and replaced, so the leftovers always show.
 pub(super) fn with_undone(e: TenancyError, undone: &RolledBack) -> TenancyError {
-    match e {
-        TenancyError::Validation(m) => {
-            TenancyError::Validation(format!("{m} So {}.", undone.describe()))
-        }
-        other => {
+    match e.refusal() {
+        Some(m) => TenancyError::Validation(format!("{m} So {}.", undone.describe())),
+        None => {
+            let other = e;
             tracing::error!(target: "rustango::tenancy::provision", error = %other, "provisioning on a saved server failed");
             TenancyError::Validation(format!(
                 "provisioning failed (the cause is in the server log), so {}.",
@@ -2435,7 +2498,7 @@ async fn forget_database(
         .update()
         .set("database_url", None::<String>)
         .set("active", false)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(())
 }
@@ -2455,7 +2518,7 @@ async fn mark_created(record: &mut super::TenantDatabase, registry: &crate::sql:
         .where_(super::TenantDatabase::id.eq(id))
         .update()
         .set("created", true)
-        .execute_pool(registry)
+        .execute(registry)
         .await;
     match marked {
         Ok(_) => record.created = true,
@@ -2606,6 +2669,7 @@ impl ServerDatabase {
                 admin,
                 created,
                 record,
+                siblings: super::siblings::Prepared::default(),
             }),
             Err(e) => {
                 admin.close().await;
@@ -2648,7 +2712,7 @@ impl ServerDatabase {
             org_id: None,
             server_name: server.name.clone(),
             database_name: name.to_string(),
-            login_name: (BackendKind::of_pool(registry) != BackendKind::Sqlite)
+            login_name: (BackendKind::of(registry) != BackendKind::Sqlite)
                 .then(|| login.name().to_string()),
             created: false,
             created_at: Auto::default(),
@@ -2772,11 +2836,66 @@ impl ServerDatabase {
             .where_(super::TenantDatabase::id.eq(id))
             .update()
             .set("org_id", Some(org_id))
-            .execute_pool(registry)
+            .execute(registry)
             .await;
         if let Err(e) = res {
             tracing::warn!(target: "rustango::tenancy::provision", error = %e, "could not link the tenant database record");
         }
+    }
+
+    /// MySQL: the rule's siblings for the new database, claimed for `org`,
+    /// created with the admin login and granted to the tenant login, which
+    /// migrates them. The tenant login could not create them itself.
+    pub(super) async fn prepare_siblings(
+        &mut self,
+        registry: &crate::sql::Pool,
+        org: &Org,
+    ) -> Result<(), TenancyError> {
+        use super::siblings::{self, SiblingGrant};
+        let Some(login) = &self.created.login else {
+            return Ok(());
+        };
+        // Postgres: the tenant login creates its own schemas when it migrates.
+        let mysql = self
+            .admin
+            .server_pool()
+            .is_some_and(|p| p.dialect().kind() == crate::sql::DialectKind::Mysql);
+        if !mysql
+            || crate::sql::schema_alias::schema_alias_rule().is_none()
+            || !siblings::separate(org)
+        {
+            return Ok(());
+        }
+        let Some(pool) = self.admin.connect_to(&self.created.database).await? else {
+            return Ok(());
+        };
+        crate::sql::tag_tenant_database(&pool);
+        let grant = SiblingGrant {
+            to: login.account(),
+            rights: crate::sql::server::SiblingRights::Migrate,
+        };
+        let done = &mut self.siblings;
+        let r = async {
+            let placement = crate::migrate::places::Placement::for_run(&pool).await?;
+            let taken = siblings::Taken::build(registry).await?;
+            // A new tenant's sibling that exists is not its own.
+            let existing = siblings::Existing::Refuse;
+            siblings::prepare(
+                registry,
+                org,
+                &pool,
+                &placement,
+                &taken,
+                existing,
+                Some(grant),
+                done,
+            )
+            .await?;
+            injected_failure(ProvisionStep::Grant)
+        }
+        .await;
+        pool.close().await;
+        r
     }
 
     /// The run succeeded: keep everything.
@@ -2798,6 +2917,8 @@ impl ServerDatabase {
         let mut undone = RolledBack {
             database: self.created.database.clone(),
             login: self.created.login.as_ref().map(|l| l.name().clone()),
+            siblings_dropped: Vec::new(),
+            siblings_left: Vec::new(),
             dropped: false,
             row_removed: false,
         };
@@ -2805,7 +2926,23 @@ impl ServerDatabase {
             // Its pool holds sessions in the database about to go.
             pools.close_tenant(&org.slug).await;
         }
-        let dropped = self.admin.roll_back(self.created).await;
+        // Only what this run made: a sibling that was there stays.
+        let created = &self.siblings.created;
+        let siblings = match self.admin.server_pool() {
+            Some(pool) if !created.is_empty() => {
+                super::siblings::drop_all(pool, created, &mut undone.siblings_dropped).await
+            }
+            _ => Ok(()),
+        };
+        undone.siblings_left = created
+            .iter()
+            .map(ToString::to_string)
+            .filter(|s| !undone.siblings_dropped.contains(s))
+            .collect();
+        let dropped = match siblings {
+            Ok(()) => self.admin.roll_back(self.created).await.map_err(Into::into),
+            Err(e) => Err(e),
+        };
         self.admin.close().await;
         if let Err(e) = dropped {
             tracing::error!(
@@ -2914,7 +3051,9 @@ async fn migrate_new_tenant<DB: TenantDb>(
 /// reads it back from [`super::provision_store`] instead, which is what
 /// makes a console work when the pod serving the stream is not the pod
 /// doing the work.
-pub trait TenantProvisioner: Send + Sync {
+///
+/// Sealed: only `Provisioner` implements it, so it can grow without a break.
+pub trait TenantProvisioner: Send + Sync + super::__sealed::Sealed {
     /// Stand up a tenant, recording the run.
     fn provision<'a>(
         &'a self,
@@ -3077,6 +3216,8 @@ impl<DB: TenantDb> Provisioner<DB> {
         std::sync::Arc::new(self)
     }
 }
+
+impl<DB: TenantDb> super::__sealed::Sealed for Provisioner<DB> {}
 
 impl<DB: TenantDb> TenantProvisioner for Provisioner<DB> {
     fn provision<'a>(
@@ -4076,7 +4217,7 @@ mod apex_tests {
             p.provision(&req, None, None).await.unwrap();
         }
         env.remove("RUSTANGO_APEX_DOMAIN");
-        let hosts: Vec<Option<String>> = crate::query::QuerySet::<super::super::Org>::new()
+        let hosts: Vec<Option<String>> = crate::query::QuerySet::<crate::core::tenant::Org>::new()
             .order_by(&[("slug", false)])
             .values_list_flat("host_pattern")
             .fetch(&pools.registry_pool())

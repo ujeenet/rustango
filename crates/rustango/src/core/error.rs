@@ -7,14 +7,17 @@ use super::FieldType;
 #[non_exhaustive]
 pub enum QueryError {
     #[error("model `{model}` has no field `{field}`")]
+    #[non_exhaustive]
     UnknownField { model: &'static str, field: String },
 
     /// `bulk_update()` was asked to change the primary key. The key
     /// picks out each row in the `WHERE`/`CASE` join, so it cannot move.
     #[error("`bulk_update` cannot update the primary-key field `{model}.{field}`")]
+    #[non_exhaustive]
     BulkUpdatePrimaryKey { model: &'static str, field: String },
 
     #[error("field `{model}.{field}` is type {expected}, but the bound value is type {actual}")]
+    #[non_exhaustive]
     TypeMismatch {
         model: &'static str,
         field: String,
@@ -23,6 +26,7 @@ pub enum QueryError {
     },
 
     #[error("field `{model}.{field}` exceeds max_length {max} (got {actual})")]
+    #[non_exhaustive]
     MaxLengthExceeded {
         model: &'static str,
         field: String,
@@ -33,6 +37,7 @@ pub enum QueryError {
     #[error(
         "field `{model}.{field}` value {value} is out of range (min = {min:?}, max = {max:?})"
     )]
+    #[non_exhaustive]
     OutOfRange {
         model: &'static str,
         field: String,
@@ -45,6 +50,7 @@ pub enum QueryError {
     #[error(
         "field `{model}.{field}` value `{value}` is not one of the declared choices: {allowed:?}"
     )]
+    #[non_exhaustive]
     InvalidChoice {
         model: &'static str,
         field: String,
@@ -56,6 +62,7 @@ pub enum QueryError {
     /// does not exist. [`crate::core::FieldSchema::validators`] lists
     /// the valid names.
     #[error("field `{model}.{field}` references unknown validator `{validator}`")]
+    #[non_exhaustive]
     UnknownValidator {
         model: &'static str,
         field: String,
@@ -65,6 +72,7 @@ pub enum QueryError {
     /// One of the field's [`crate::core::FieldSchema::validators`]
     /// rejected the value.
     #[error("field `{model}.{field}` validator `{validator}` rejected value: {reason}")]
+    #[non_exhaustive]
     ValidatorFailed {
         model: &'static str,
         field: String,
@@ -76,6 +84,7 @@ pub enum QueryError {
     /// field, the field is not a `ForeignKey<T>`, the target table is
     /// not registered in `inventory`, or the target has no primary key.
     #[error("select_related(`{field}`) on model `{model}` is invalid: {reason}")]
+    #[non_exhaustive]
     SelectRelatedInvalid {
         model: &'static str,
         field: String,
@@ -96,6 +105,7 @@ pub enum QueryError {
          {op:?} (JSON-op family + null-safe equality). Build a `WhereExpr` \
          directly and pass it through `AggregateBuilder::having`."
     )]
+    #[non_exhaustive]
     HavingOpNotSupported { alias: String, op: super::Op },
 
     /// `.filter("field__lookup", value)` got a suffix the parser does
@@ -111,6 +121,7 @@ pub enum QueryError {
          range_contained_by, range_overlap, range_strictly_left, \
          range_strictly_right, range_adjacent"
     )]
+    #[non_exhaustive]
     UnknownLookup { field: String, suffix: String },
 
     /// A relation-spanning lookup (`author__name`) was used where the
@@ -123,11 +134,13 @@ pub enum QueryError {
          filter()/exclude()/order_by() on a SELECT; for an aggregate add \
          the join via `.join(...)`, for update/delete use `where_in_subquery`"
     )]
+    #[non_exhaustive]
     RelationSpanUnsupportedHere { key: String },
 
     /// `limit()`/`offset()` on `update()`/`delete()` could not be bounded
     /// by primary key, so the statement is refused rather than run unbounded.
     #[error("`{model}`: limit/offset on update()/delete() refused: {reason}")]
+    #[non_exhaustive]
     BoundedDmlUnsupported {
         model: &'static str,
         reason: BoundedDmlReason,
@@ -136,6 +149,7 @@ pub enum QueryError {
     /// `update()`/`delete()` on a `union`/`intersection`/`difference`:
     /// the statement cannot carry the set operation, so it is refused (#2452).
     #[error("`{model}`: update()/delete() refused: the queryset has a set operation")]
+    #[non_exhaustive]
     SetOperationDml { model: &'static str },
 
     /// `update()`/`delete()` after `join`/`join_sub`/`join_lateral`: the
@@ -144,6 +158,7 @@ pub enum QueryError {
         "`{model}`: update()/delete() refused: the queryset has a join; \
          narrow it with `where_in_subquery` instead"
     )]
+    #[non_exhaustive]
     JoinDml { model: &'static str },
 
     /// The value does not fit the lookup: `__in` without a list,
@@ -153,6 +168,7 @@ pub enum QueryError {
         "lookup `__{suffix}` on field `{field}` requires {expected}; \
          got a value of shape {actual}"
     )]
+    #[non_exhaustive]
     InvalidLookupValue {
         field: String,
         suffix: String,
@@ -171,6 +187,7 @@ pub enum QueryError {
          `QuerySet::values_dict` / `values_list` / `values_list_flat` \
          instead (issue #22)."
     )]
+    #[non_exhaustive]
     ValuesRequiresAggregate { cols: Vec<&'static str> },
 
     /// `.values_dict(&[])` / `.values_list(&[])` got an empty column
@@ -194,6 +211,7 @@ pub enum QueryError {
         "`.distinct_on({distinct_on:?})` requires those columns at the head of `.order_by(...)`; \
          got order_by={order_by:?}"
     )]
+    #[non_exhaustive]
     DistinctOnOrderByMismatch {
         distinct_on: Vec<String>,
         order_by: Vec<String>,
@@ -202,6 +220,7 @@ pub enum QueryError {
     /// A relation span or `select_related` path longer than `max` hops.
     /// Each distinct path's alias lives for the process, so depth is capped.
     #[error("relation path `{path}` is deeper than {max} hops")]
+    #[non_exhaustive]
     RelationPathTooDeep { path: String, max: usize },
 
     /// A grouped aggregate over a derived table (distinct, union, limit, ...)
@@ -209,12 +228,30 @@ pub enum QueryError {
     #[error(
         "`{model}`: cannot group by `{column}`: no such join, or the queryset has a set operation"
     )]
+    #[non_exhaustive]
     GroupByJoinUnreachable { model: &'static str, column: String },
 
     /// A `.join(...)` alias is already taken by another join, such as the
     /// one a relation lookup (`author__name`) or `select_related` adds.
     #[error("join alias `{alias}` is used twice in one queryset")]
+    #[non_exhaustive]
     DuplicateJoinAlias { alias: String },
+}
+
+impl QueryError {
+    /// For derive-generated code; not public API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __unknown_field(model: &'static str, field: String) -> Self {
+        Self::UnknownField { model, field }
+    }
+
+    /// For derive-generated code; not public API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __bulk_update_primary_key(model: &'static str, field: String) -> Self {
+        Self::BulkUpdatePrimaryKey { model, field }
+    }
 }
 
 impl QueryError {

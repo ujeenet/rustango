@@ -2,13 +2,14 @@
 
 #![cfg(all(feature = "tenancy", feature = "admin-sso", feature = "testkit"))]
 
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
-use rustango::tenancy::{Operator, TenantPoolInvalidator, TenantPools};
+use rustango::sql::{sqlx, FetcherPool as _, Pool};
+use rustango::tenancy::{Operator, TenantPools};
 use rustango::testkit::sso_check::SharedSsoProvider;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
@@ -24,9 +25,9 @@ async fn setup(pool: &Pool) {
     // The console lists every shared provider, and another suite's rows are
     // sealed with its own key, which this one cannot open.
     rustango::sql::raw_execute_pool(
-        pool,
         "DELETE FROM rustango_shared_sso_providers",
         Vec::new(),
+        pool,
     )
     .await
     .expect("clear shared providers");
@@ -47,34 +48,34 @@ struct Console {
     cookie: String,
 }
 
-fn invalidator(pool: &Pool) -> Arc<dyn TenantPoolInvalidator> {
+/// A console on `pool`'s backend.
+fn console_on(pool: &Pool, secret: SessionSecret) -> OperatorConsole {
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
+        Pool::Postgres(p) => OperatorConsole::new(
+            Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
+            secret,
+        ),
         #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())),
+        Pool::Mysql(p) => {
+            OperatorConsole::new(Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())), secret)
+        }
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
+        Pool::Sqlite(p) => OperatorConsole::new(
+            Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
+            secret,
+        ),
         #[allow(unreachable_patterns)]
         _ => unreachable!("unknown backend"),
     }
 }
 
 async fn console(pool: &Pool) -> Console {
-    let app = rustango::tenancy::operator_console::router_with_pools(
-        pool.clone(),
-        invalidator(pool),
-        rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![5u8; 32]),
+    let app = console_on(pool, SessionSecret::from_bytes(vec![5u8; 32])).router();
+    let mut op = Operator::new(
+        unique("op"),
+        rustango::auth::passwords::hash(PASSWORD).unwrap(),
     );
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("op"),
-        password_hash: rustango::tenancy::password::hash(PASSWORD).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
     op.insert(pool).await.expect("seed operator");
     // Operator ids restart when another suite recreates the operators table,
     // so a device left by the TOTP suite could claim this id; clear it.
@@ -203,7 +204,7 @@ async fn an_edit_keeps_the_id_and_a_blank_secret(pool: &Pool) {
     assert_eq!(row.id.get().copied(), Some(id));
     assert_eq!(row.client_secret.as_str(), "second-secret");
 
-    let audit = rustango::orm::audit::fetch_for_entity_pool(
+    let audit = rustango::orm::audit::fetch_for_entity(
         pool,
         "rustango_shared_sso_providers",
         &id.to_string(),
@@ -355,7 +356,7 @@ async fn an_unreadable_row_does_not_break_the_list(pool: &Pool) {
         .filter("id", bad_id)
         .update()
         .set("client_secret", "sealed-under-another-key")
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("break the secret");
     let (status, html) = c.html("GET", "/sso-shared", String::new()).await;

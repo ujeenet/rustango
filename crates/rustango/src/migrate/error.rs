@@ -21,46 +21,60 @@ pub enum MigrateError {
     /// migration file. The message names which, so it has no prefix.
     #[error("{0}")]
     Validation(String),
-    /// From the executor, for example when [`apply_all_pool`] or
-    /// [`drop_all_pool`] run SQL through `raw_execute_pool`.
+    /// From the executor, for example when [`apply_all`] or
+    /// [`drop_all`] run SQL through `raw_execute_pool`.
     ///
-    /// [`apply_all_pool`]: super::runner::apply_all_pool
-    /// [`drop_all_pool`]: super::runner::drop_all_pool
+    /// [`apply_all`]: super::runner::apply_all
+    /// [`drop_all`]: super::runner::drop_all
     #[error(transparent)]
     Exec(#[from] crate::sql::ExecError),
+    /// A `schema = "…"` name that cannot be given or a sibling that cannot
+    /// be made (`[tenancy.schema_aliases]`).
+    #[error(transparent)]
+    SchemaAlias(#[from] crate::sql::SchemaAliasError),
     /// Another run held the migrate lock longer than
     /// [`with_lock_timeout`](super::with_lock_timeout) allowed.
     #[error("another run held the migrate lock for over {0:?}; nothing was applied")]
     LockTimeout(std::time::Duration),
+    /// The migrate lock's connection goes through a transaction-mode pooler
+    /// (PgBouncer), where its session lock and settings do not hold.
+    #[error(
+        "the migrate lock's connection goes through a transaction-mode pooler (such as \
+         PgBouncer): its session lock would leak to other clients; nothing was applied. \
+         Set `[migrate] database_url` (or `RUSTANGO__MIGRATE__DATABASE_URL`) to the server \
+         itself or a session-mode pool; the app keeps its pooled URL"
+    )]
+    TransactionPooler,
 
-    /// A migration failed **after** MySQL committed part of it. The
-    /// database moved and the ledger did not.
+    /// A migration failed **after** part of it committed. The database
+    /// moved and the ledger did not.
     ///
     /// MySQL commits the open transaction at the first DDL statement,
     /// even one that fails, and runs later operations in autocommit. So
     /// the transaction around an `atomic: true` migration only protects
-    /// the data operations before the first DDL.
+    /// the data operations before the first DDL. An `atomic: false`
+    /// migration commits each operation on its own on every backend.
     ///
-    /// **Re-running does not fix this.** The migration replays from
-    /// the top and fails in a new way, because its earlier work is
-    /// still there. Recovery: compare the schema against the
-    /// migration, then run `manage migrate --fake <name>` once they
+    /// The runner records the migration as unfinished, so the next
+    /// `migrate` refuses it with [`Self::Unfinished`] instead of running
+    /// its first operations twice. Recovery: compare the schema against
+    /// the migration, then run `manage migrate --fake <name>` once they
     /// match.
     ///
     /// Raised **only** when something really committed. A failure
-    /// before the first DDL statement rolls back and returns the
-    /// driver error unchanged.
+    /// before that rolls back and returns the error unchanged.
     #[error(
         "migration `{migration}` failed after committing {applied} of {total} operations \
          and {ddl_applied} DDL statement(s).\n\
-         MySQL commits the open transaction at the first DDL statement, so that work is \
-         still applied and could not be undone. The ledger row was not written, so \
-         re-running replays from the top and will fail differently.\n\
+         That work is still applied and could not be undone (MySQL commits at every DDL \
+         statement; a non-atomic migration commits each operation). The ledger row was not \
+         written and `migrate` will refuse to run it again.\n\
          Recovery: inspect the database against this migration, then \
          `manage migrate --fake {migration}` once it matches (add `--all-tenants` under \
          tenancy).\n\
          Cause: {source}"
     )]
+    #[non_exhaustive]
     PartiallyApplied {
         /// The migration that moved the schema without recording it.
         migration: String,
@@ -76,6 +90,73 @@ pub enum MigrateError {
         ddl_applied: usize,
         /// The driver error that stopped it.
         source: Box<sqlx::Error>,
+    },
+
+    /// A pending migration an earlier run left [`Self::PartiallyApplied`]:
+    /// running it again would repeat the operations that committed.
+    #[error(
+        "migration `{migration}` stopped after {applied} of {total} operations on an earlier \
+         run, so `migrate` will not run it again (its first operations would run twice).\n\
+         Recovery: finish its remaining work by hand (`sqlmigrate {migration}` shows it), then \
+         `manage migrate --fake {migration}` (add `--all-tenants` under tenancy). To run it \
+         from the top instead, undo what it did and delete its row from `{marker}`."
+    )]
+    #[non_exhaustive]
+    Unfinished {
+        migration: String,
+        /// Operations that committed before it failed.
+        applied: usize,
+        /// Operations in the migration.
+        total: usize,
+        /// The table holding the unfinished record.
+        marker: String,
+    },
+
+    /// A rollback would re-create dropped tables or columns empty: the data
+    /// they held is gone. Pass `--accept-data-loss` (`Builder::accept_data_loss`).
+    #[error(
+        "rolling back `{migration}` re-creates {} empty: their data is gone. \
+         Pass `--accept-data-loss` to roll back anyway",
+        .lost.join(", ")
+    )]
+    #[non_exhaustive]
+    DataLoss {
+        migration: String,
+        /// The tables (`t`) and columns (`t.c`) it would re-create.
+        lost: Vec<String>,
+    },
+
+    /// A migration the runner would record without running (a squash over
+    /// existing tables, fake-initial) whose tables differ from its snapshot.
+    #[error(
+        "migration `{migration}`: its tables exist but differ from its snapshot, so it is not \
+         recorded as applied:\n  - {}\n\
+         Make the tables match, or `manage migrate --fake {migration}` to record it anyway",
+        .differences.join("\n  - ")
+    )]
+    #[non_exhaustive]
+    DefinitionMismatch {
+        migration: String,
+        /// One line per column that is missing or has another type or nullability.
+        differences: Vec<String>,
+    },
+
+    /// A model's `schema = "…"` changed on an existing table: engine v1
+    /// never moves a table between databases; engine v2 does (`move_table`).
+    #[error(
+        "`{table}` moves from {} to {}: engine v1 does not move a table between databases \
+         (Postgres: schemas). Keep its `schema`, or move the project to migrations engine v2 \
+         (`manage dbmigrate adopt`), which writes a `move_table`",
+        place(.from),
+        place(.to)
+    )]
+    #[non_exhaustive]
+    MovedTable {
+        table: String,
+        /// The logical schema it had; `None` is the connection's own.
+        from: Option<String>,
+        /// The logical schema it has now.
+        to: Option<String>,
     },
 
     /// Migration files written for engine v2, which the engine v1 verbs
@@ -141,8 +222,116 @@ pub enum MigrateError {
         /// What the server reports as its version.
         server: String,
     },
+
+    /// An engine v2 file or project refused, with its stable code.
+    #[error("{code}: {at}: {msg}")]
+    #[non_exhaustive]
+    V2 {
+        code: super::v2::Code,
+        /// The file and JSON pointer, or `project`.
+        at: String,
+        msg: String,
+    },
+
+    /// A planned stop (shutdown signal, `--max-duration`, a batch cap);
+    /// the next run resumes.
+    #[error("{}: {}", super::v2::run::STOPPED, .0)]
+    Stopped(String),
+
+    /// A data step failed: its code or statement errored, or a retryable
+    /// error outlived its retries. The run failed; it is not a refusal.
+    #[error("{0}")]
+    DataStep(String),
+
+    /// The run's migrate lock, or its fencing token, went while it ran.
+    #[error("lock lost: {0}")]
+    LockLost(String),
+
+    /// A waiter gave up on a lock holder whose heartbeat stopped.
+    #[error(
+        "the {lock} lock is held by {holder} whose heartbeat is {age_secs}s old: it looks \
+         hung; stopping instead of waiting on it"
+    )]
+    #[non_exhaustive]
+    HungLockHolder {
+        /// `migrate` or `fleet`.
+        lock: &'static str,
+        /// The run holding it, as the message names it.
+        holder: String,
+        /// Its heartbeat's age.
+        age_secs: i64,
+    },
+
+    /// The configured migrations dir is missing while the database, the
+    /// project or `[migrate] engine` says engine v2: boot never falls back to v1.
+    #[error(
+        "the migrations dir {} does not exist, but {why}: ship it with the binary or point \
+         the app at it; nothing was migrated",
+        .dir.display()
+    )]
+    #[non_exhaustive]
+    MigrationsDirMissing {
+        /// The configured dir.
+        dir: std::path::PathBuf,
+        /// What says engine v2.
+        why: String,
+    },
+
+    /// Tenants of a fleet run failed; each is in the report.
+    #[error("{failed} of {total} tenant(s) failed, {skipped} skipped; see the report above")]
+    #[non_exhaustive]
+    TenantsFailed {
+        failed: usize,
+        total: usize,
+        skipped: usize,
+    },
+
+    /// A migration statement waited longer than the
+    /// [`TableLockTimeout`](super::TableLockTimeout) for a lock another session holds.
+    #[error(
+        "migration `{migration}` waited over {}s for a lock on {} that another session \
+         holds; retry once it ends, or raise `[migrate] table_lock_timeout_secs` \
+         (`--table-lock-timeout <secs>`)",
+        .waited.as_secs(),
+        .table.as_deref().map_or_else(|| "a table".to_owned(), |t| format!("table `{t}`"))
+    )]
+    #[non_exhaustive]
+    TableLocked {
+        /// The migration whose statement gave up.
+        migration: String,
+        /// The table it waited for, when the run knows it.
+        table: Option<String>,
+        /// The timeout it ran with.
+        waited: std::time::Duration,
+    },
+
+    /// Two models declare an index, CHECK or EXCLUDE under one name with
+    /// different definitions; a snapshot can hold only one of them.
+    #[error(
+        "{kind} `{name}` is declared differently by models `{first}` and `{second}`; \
+         give one of them another name"
+    )]
+    #[non_exhaustive]
+    NameClash {
+        /// `index`, `CHECK` or `EXCLUDE`.
+        kind: &'static str,
+        /// The shared name.
+        name: String,
+        /// One model, as `Model (table)`.
+        first: String,
+        /// The other model.
+        second: String,
+    },
 }
 crate::sql::from_driver!(MigrateError, Driver);
+
+/// A logical schema as [`MigrateError::MovedTable`] prints it.
+fn place(schema: &Option<String>) -> String {
+    schema.as_deref().map_or_else(
+        || "the connection's own database".to_owned(),
+        |s| format!("`{s}`"),
+    )
+}
 
 impl From<crate::sql::UnsavedRow> for MigrateError {
     fn from(e: crate::sql::UnsavedRow) -> Self {

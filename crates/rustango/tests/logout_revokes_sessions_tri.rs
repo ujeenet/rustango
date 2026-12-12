@@ -2,6 +2,7 @@
 
 #![cfg(all(feature = "admin", feature = "tenancy", feature = "sso"))]
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -9,13 +10,23 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use base64::Engine as _;
 use rustango::admin::AdminUser;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
+use rustango::auth::user::User;
+use rustango::core::tenant::Org;
+use rustango::sql::{sqlx, FetcherPool as _, Pool};
+
+/// The console's pools type only needs some compiled backend; the registry pool picks the real one.
+#[cfg(feature = "postgres")]
+type AnyBackend = sqlx::Postgres;
+#[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
+type AnyBackend = sqlx::Sqlite;
+#[cfg(all(not(feature = "postgres"), not(feature = "sqlite")))]
+type AnyBackend = sqlx::MySql;
 use rustango::tenancy::member_auth::{decode, logout, mint_cookie};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::TenantDb;
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver, Operator, Org,
-    SubdomainResolver, TenantPoolInvalidator, TenantPools, User,
+    admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver, Operator,
+    SubdomainResolver, TenantPools,
 };
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
@@ -409,8 +420,8 @@ async fn wire<DB: TenantDb>(
     url: &str,
     org: &Org,
     secret: &SessionSecret,
-) -> (Router, Arc<dyn TenantPoolInvalidator>, Pool) {
-    let tenant_pool = pools.scoped_pool_dyn(org).await.expect("tenant pool");
+) -> (Router, Pool) {
+    let tenant_pool = pools.scoped_pool(org).await.expect("tenant pool");
     let admin = TenantAdminBuilder::new(
         pools.clone(),
         url,
@@ -419,7 +430,7 @@ async fn wire<DB: TenantDb>(
     .routes(RouteConfig::legacy())
     .with_session(secret.clone())
     .build();
-    (admin, pools, tenant_pool)
+    (admin, tenant_pool)
 }
 
 /// One database-mode tenant on `pool`'s backend, its admin and the console.
@@ -461,7 +472,7 @@ async fn tenancy(pool: &Pool) -> Tenancy {
 
     let secret = SessionSecret::from_bytes(b"tenant-admin-session-secret-32b!".to_vec());
     let op_secret = SessionSecret::from_bytes(b"operator-console-secret-32bytes!".to_vec());
-    let (admin, invalidator, tenant_pool) = match &db {
+    let (admin, tenant_pool) = match &db {
         #[cfg(feature = "postgres")]
         Pool::Postgres(p) => {
             wire(
@@ -495,17 +506,21 @@ async fn tenancy(pool: &Pool) -> Tenancy {
         #[allow(unreachable_patterns)]
         _ => unreachable!("unknown backend"),
     };
+    // The console's own registry pool, so a test can break it alone.
     let console_pool = Pool::connect(&url).await.unwrap();
-    let console = rustango::tenancy::operator_console::router_with_impersonation(
+    // Its own registry pool on any backend, as `with_registry` allows.
+    let console_pools = Arc::new(TenantPools::<AnyBackend>::with_registry(
         console_pool.clone(),
-        invalidator,
-        op_secret.clone(),
-        Arc::new(rustango::storage::LocalStorage::new(
+    ));
+    let console = OperatorConsole::new(console_pools, op_secret.clone())
+        .brand_storage(Arc::new(rustango::storage::LocalStorage::new(
             dir.path().join("brand"),
-        )),
-        secret.clone(),
-        RouteConfig::legacy().impersonation_handoff_url,
-    );
+        )))
+        .impersonation(
+            secret.clone(),
+            RouteConfig::legacy().impersonation_handoff_url,
+        )
+        .router();
     Tenancy {
         admin,
         console,
@@ -543,12 +558,10 @@ impl Tenancy {
     }
 
     async fn user(&self) -> User {
-        let mut user = User {
-            username: unique("u"),
-            is_superuser: true,
-            password_hash: rustango::tenancy::password::hash(TENANT_PASSWORD).unwrap(),
-            ..rustango::testkit::user()
-        };
+        let mut user = rustango::testkit::user();
+        user.username = unique("u");
+        user.is_superuser = true;
+        user.password_hash = rustango::auth::passwords::hash(TENANT_PASSWORD).unwrap();
         user.insert(&self.db).await.expect("seed user");
         user
     }
@@ -596,15 +609,10 @@ impl Tenancy {
     }
 
     async fn operator(&self) -> Operator {
-        let mut op = Operator {
-            id: Auto::default(),
-            username: unique("op"),
-            password_hash: rustango::tenancy::password::hash(OPERATOR_PASSWORD).unwrap(),
-            active: true,
-            created_at: chrono::Utc::now(),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        let mut op = Operator::new(
+            unique("op"),
+            rustango::auth::passwords::hash(OPERATOR_PASSWORD).unwrap(),
+        );
         op.insert(&self.db).await.expect("seed operator");
         op
     }
@@ -936,7 +944,7 @@ async fn a_tenant_password_change_refuses_a_weak_password(pool: &Pool) {
         .await;
     assert!(location(&res).contains("error="), "{}", location(&res));
     let row = env.user_row(&user).await;
-    assert!(rustango::tenancy::password::verify(TENANT_PASSWORD, &row.password_hash).unwrap());
+    assert!(rustango::auth::passwords::verify(TENANT_PASSWORD, &row.password_hash).unwrap());
 }
 
 /// The same on the operator console.
@@ -968,10 +976,8 @@ async fn a_console_password_change_ends_only_the_other_sessions(pool: &Pool) {
 /// always before the next login's `iat`.
 async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
     let secret = SessionSecret::from_bytes(vec![9u8; 32]);
-    let mut user = User {
-        username: unique("m"),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.username = unique("m");
     user.insert(pool).await.expect("seed user");
     let reload = || async {
         User::objects()
@@ -1004,7 +1010,8 @@ async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    ));
+    )
+    .unwrap());
     logout(pool, &user).await.expect("logout");
     let user = reload().await;
     let cut = user.sessions_revoked_at.expect("stamped").timestamp();
@@ -1015,7 +1022,8 @@ async fn a_member_logout_cutoff_round_trips(pool: &Pool) {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    ));
+    )
+    .unwrap());
     assert!(next > cut, "the next login lands after the cut-off");
 
     // A second logout in the same second still covers that login.

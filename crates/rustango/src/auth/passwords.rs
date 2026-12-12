@@ -2,7 +2,7 @@
 //!
 //! argon2id hashing plus a small strength heuristic, with no tenancy
 //! types involved. For the tenancy-integrated helpers see
-//! [`crate::tenancy::password`].
+//! `crate::tenancy::password`.
 //!
 //! ## Quick start
 //!
@@ -82,6 +82,45 @@ pub fn verify(password: &str, stored_hash: &str) -> Result<bool, PasswordError> 
     Ok(Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok())
+}
+
+/// Generate a random password of the requested length.
+///
+/// Uses an alphabet of 58 characters (a–z, A–Z, 2–9; ambiguous
+/// characters `0`, `O`, `1`, `l`, `I` are excluded so the password
+/// can be read aloud or transcribed without confusion). The generator
+/// is `OsRng`-backed; output is suitable for one-shot operator-driven
+/// resets and for first-boot bootstrap accounts.
+///
+/// Show the result to whoever needs it: [`hash`] keeps no copy.
+///
+/// # Panics
+/// If `length` is zero. Lengths under 12 are accepted but should be
+/// avoided for production use.
+#[must_use]
+pub fn generate(length: usize) -> String {
+    assert!(length > 0, "password length must be > 0");
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    // 58 unambiguous chars (no 0/O, 1/l/I).
+    const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = OsRng;
+    let mut out = String::with_capacity(length);
+    let mut buf = [0u8; 64];
+    let mut filled = 0;
+    while out.len() < length {
+        if filled == 0 {
+            rng.fill_bytes(&mut buf);
+            filled = buf.len();
+        }
+        let byte = buf[buf.len() - filled];
+        filled -= 1;
+        // Reject-and-retry to avoid modulo bias.
+        let max = u8::try_from(ALPHABET.len() - 1).expect("alphabet < 256 chars");
+        if byte <= max.saturating_mul(255 / max) {
+            out.push(ALPHABET[(byte as usize) % ALPHABET.len()] as char);
+        }
+    }
+    out
 }
 
 /// A valid argon2id hash of a fixed throwaway password at the current
@@ -243,6 +282,38 @@ pub async fn verify_dummy_async(password: &str) -> Result<(), PasswordError> {
     off_runtime(move || verify_dummy(&password)).await
 }
 
+/// Check a login password with the
+/// [`password_hashers`](crate::auth::password_hashers::password_hashers)
+/// chain, on the hash queue. A match carries an argon2id hash to store
+/// when `stored` is an older format or below today's cost.
+///
+/// # Errors
+/// [`PasswordError::Verify`] for a hash no hasher reads; [`PasswordError::Busy`].
+pub async fn verify_login(
+    password: &str,
+    stored: &str,
+) -> Result<crate::auth::password_hashers::VerifyOutcome, PasswordError> {
+    verify_login_in(HashLane::Login, password, stored).await
+}
+
+/// [`verify_login`] in `lane`.
+pub(crate) async fn verify_login_in(
+    lane: HashLane,
+    password: &str,
+    stored: &str,
+) -> Result<crate::auth::password_hashers::VerifyOutcome, PasswordError> {
+    use crate::auth::password_hashers::{password_hashers, HasherError};
+    let (password, stored) = (password.to_owned(), stored.to_owned());
+    let chain = password_hashers();
+    off_runtime_in(lane, move || chain.verify(&password, &stored))
+        .await?
+        .map_err(|e| match e {
+            HasherError::Hash(m) => PasswordError::Hash(m),
+            HasherError::Busy => PasswordError::Busy,
+            e => PasswordError::Verify(e.to_string()),
+        })
+}
+
 /// A fresh hash of `password` when `stored` is below today's cost. Call
 /// only after a successful verify; `None` when current or busy.
 pub async fn rehash_async(password: &str, stored: &str) -> Option<String> {
@@ -261,10 +332,23 @@ pub async fn upgrade_stored_hash(
     password: &str,
     stored: &str,
 ) -> String {
-    let Some(new) = rehash_async(password, stored).await else {
-        return stored.to_owned();
-    };
-    store_rehash(pool, model, id, stored, new).await
+    let upgrade = rehash_async(password, stored).await;
+    store_upgrade(pool, model, id, stored, upgrade).await
+}
+
+/// Store a login's `upgrade` (from [`verify_login`]) over `stored` on row
+/// `id`; the hash now in force.
+pub(crate) async fn store_upgrade(
+    pool: &crate::sql::Pool,
+    model: &'static crate::core::ModelSchema,
+    id: i64,
+    stored: &str,
+    upgrade: Option<String>,
+) -> String {
+    match upgrade {
+        Some(new) => store_rehash(pool, model, id, stored, new).await,
+        None => stored.to_owned(),
+    }
 }
 
 /// Store `new` over `stored` on row `id`; the hash now in force.
@@ -276,7 +360,7 @@ pub(crate) async fn store_rehash(
     new: String,
 ) -> String {
     let q = rehash_update(model, id, stored, &new, None);
-    let applied = crate::sql::update_pool(pool, &q).await;
+    let applied = crate::sql::update_pool(&q, pool).await;
     rehash_applied(applied, model, id, stored, new)
 }
 
@@ -294,12 +378,12 @@ pub(crate) async fn store_password_change(
     old: &str,
     new: &str,
 ) -> Result<bool, crate::sql::ExecError> {
-    let id = id
-        .get()
-        .copied()
-        .ok_or(crate::sql::ExecError::UnsavedRow { table: model.table })?;
+    let id = id.get().copied().ok_or(crate::sql::ExecError::UnsavedRow {
+        table: model.table,
+        column: "",
+    })?;
     let q = rehash_update(model, id, old, new, Some(chrono::Utc::now()));
-    Ok(crate::sql::update_pool(pool, &q).await? == 1)
+    Ok(crate::sql::update_pool(&q, pool).await? == 1)
 }
 
 /// `UPDATE model SET password_hash = new WHERE id = ? AND password_hash = old`,

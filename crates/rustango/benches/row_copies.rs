@@ -7,7 +7,7 @@
 use std::future::Future;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use rustango::sql::{fetch_with_prefetch_pool, fetch_with_prefetch_related};
+use rustango::sql::{fetch_with_prefetch, fetch_with_prefetch_related};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 
 #[path = "../tests/support/row_copies.rs"]
@@ -51,7 +51,7 @@ fn row_copies(c: &mut Criterion) {
 
     bench(c, &rt, "prefetch_fk_1k_x10", || async {
         let out: Vec<(RcParent, Vec<RcChild>)> =
-            fetch_with_prefetch_pool(RcParent::objects(), "parent", &pool)
+            fetch_with_prefetch(RcParent::objects(), "parent", &pool)
                 .await
                 .unwrap();
         assert_eq!(out.len(), 1_000);

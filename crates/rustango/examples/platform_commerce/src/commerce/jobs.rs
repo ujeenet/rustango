@@ -150,7 +150,7 @@ async fn record_event(
     // `Order::assigned_picker_id` is the one that mattered.
     let mut event = ShipmentEvent {
         id: Auto::Unset,
-        order_id: ForeignKey::unloaded(order_id),
+        order_id: ForeignKey::new(order_id),
         kind: kind.to_owned(),
         tenant_slug: slug.to_owned(),
         detail,
@@ -228,7 +228,7 @@ impl Job for InventoryReconciliation {
                 .where_(InventoryItem::on_hand.gt(0_i64))
                 .update()
                 .set_expr("on_hand", F("on_hand") - 1_i64)
-                .execute_pool(&pool)
+                .execute(&pool)
                 .await
                 // Retryable: a lock timeout or serialization failure is exactly
                 // what a backoff is for.
@@ -381,7 +381,7 @@ pub fn log_dead_letter(tenant: Option<&str>, dl: &rustango::jobs::JobDeadLetter)
 /// **All four, in every process that calls `start()`.** A database-queue
 /// worker that picks up a row whose `NAME` is not registered here logs
 /// and returns *without unlocking the row*. The row is then stranded
-/// until a `reclaim_stuck_jobs_pool` sweep frees it — whereupon it is
+/// until a `reclaim_stuck_jobs` sweep frees it — whereupon it is
 /// picked up and stranded again — and it never appears in
 /// `pending_count()`. A web tier that only dispatches and a worker tier
 /// that only registers some types produces a queue that looks empty and

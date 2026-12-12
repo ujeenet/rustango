@@ -6,7 +6,7 @@
 //! use either:
 //!
 //! * **`setup:`** — the suite builds its own tables. The job queue calls
-//!   `ensure_table_pool`; a migration suite runs migrations. There is no
+//!   `ensure_table`; a migration suite runs migrations. There is no
 //!   single model whose schema describes the state they need.
 //! * **`sqlite: file`** — for WAL journalling, file locking, or a second
 //!   *process*. **Not** for cross-connection visibility: that was the

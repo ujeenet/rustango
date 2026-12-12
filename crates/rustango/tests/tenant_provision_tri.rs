@@ -10,14 +10,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::sql::{DatabaseName, FetcherPool as _, Login, LoginPassword, Pool};
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
 use rustango::tenancy::provision::{self, ProvisionRequest};
 use rustango::tenancy::server_admin::{tenant_login_name, ServerAdmin};
 use rustango::tenancy::{
-    db_server, BackendKind, DbServerSpec, Org, StorageMode, TenancyError, TenantDatabase,
-    TenantPools, TlsMode,
+    db_server, DbServerSpec, TenancyError, TenantDatabase, TenantPools, TlsMode,
 };
 use rustango::tri_dialect_test;
 
@@ -150,7 +150,7 @@ impl Env {
     }
 
     fn backend(&self) -> BackendKind {
-        BackendKind::of_pool(&self.registry)
+        BackendKind::of(&self.registry)
     }
 
     fn server_backend(&self) -> bool {
@@ -452,14 +452,16 @@ fn write_seed_user(dir: &Path, username: &str) {
             }]
         }))
         .unwrap(),
-        forward: vec![rustango::migrate::Operation::Data(rustango::migrate::DataOp {
-            sql: format!(
-                "INSERT INTO rustango_users (username, password_hash, is_superuser, active, \
+        forward: vec![rustango::migrate::Operation::Data(
+            rustango::migrate::DataOp {
+                sql: format!(
+                    "INSERT INTO rustango_users (username, password_hash, is_superuser, active, \
                  created_at, data) VALUES ('{username}', 'x', false, true, CURRENT_TIMESTAMP, '{{}}')"
-            ),
-            reverse_sql: None,
-            reversible: false,
-        })],
+                ),
+                reverse_sql: None,
+                reversible: false,
+            },
+        )],
     };
     rustango::migrate::file::write(&dir.join("0002_seed_user.json"), &mig).unwrap();
 }
@@ -519,22 +521,17 @@ impl Console {
 
     /// A console on `registry`, reached as `url`.
     async fn boot_on(registry: &Pool, url: &str, migrations: &Path) -> Self {
-        use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
-        let mut op = rustango::tenancy::Operator {
-            id: rustango::sql::Auto::default(),
-            username: "op".into(),
-            password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-            active: true,
-            created_at: chrono::Utc::now(),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+        let mut op = rustango::tenancy::Operator::new(
+            "op",
+            rustango::auth::passwords::hash("letmein").unwrap(),
+        );
         op.insert(registry).await.expect("seed operator");
         let dir = migrations.to_owned();
         let app = typed!(registry, p => {
             let pools = std::sync::Arc::new(p);
             let provisioner = provision::Provisioner::new(pools.clone(), url.to_owned(), dir).erased();
-            router_with_provisioning(registry.clone(), pools, provisioner, SessionSecret::from_env_or_random())
+            OperatorConsole::new(pools, SessionSecret::from_env_or_random()).provisioner(provisioner).router()
         });
         let mut c = Self {
             app,
@@ -1047,7 +1044,9 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
             .await;
             (
                 vec![
-                    format!("The login `{weak}` cannot create databases (CREATEDB), create logins (CREATEROLE)"),
+                    format!(
+                        "The login `{weak}` cannot create databases (CREATEDB), create logins (CREATEROLE)"
+                    ),
                     format!("ALTER ROLE \"{weak}\" CREATEDB CREATEROLE;"),
                 ],
                 Some(format!("DROP ROLE \"{weak}\"")),
@@ -1067,7 +1066,9 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
             .await;
             (
                 vec![
-                    format!("The login `{weak}` cannot create databases (CREATE, DROP), create logins (CREATE USER) or grant rights (GRANT OPTION)."),
+                    format!(
+                        "The login `{weak}` cannot create databases (CREATE, DROP), create logins (CREATE USER) or grant rights (GRANT OPTION)."
+                    ),
                     format!("GRANT CREATE, DROP, CREATE USER ON *.* TO '{weak}'@'%';"),
                     format!("GRANT ALL PRIVILEGES ON *.* TO '{weak}'@'%' WITH GRANT OPTION;"),
                     "use `root` as the server's admin login".to_owned(),
@@ -1131,7 +1132,9 @@ async fn a_limited_admin_is_told_what_to_grant(pool: &Pool) {
         ),
         (
             "/orgs/test-connection".to_owned(),
-            format!("slug={a}&host_pattern={a}.localhost&storage_mode=database&database_source=server&server=main"),
+            format!(
+                "slug={a}&host_pattern={a}.localhost&storage_mode=database&database_source=server&server=main"
+            ),
         ),
     ] {
         let probe = body(c.post(&uri, &form).await).await;
@@ -1288,7 +1291,9 @@ async fn a_registry_login_without_create_is_refused_for_schemas(pool: &Pool) {
         .to_owned();
     let restricted = Pool::connect(&url).await.expect("restricted registry");
     let want = [
-        format!("The registry's login `{reg}` (DATABASE_URL) cannot create schemas in database `{db}` (CREATE)."),
+        format!(
+            "The registry's login `{reg}` (DATABASE_URL) cannot create schemas in database `{db}` (CREATE)."
+        ),
         format!("GRANT CREATE ON DATABASE \"{db}\" TO \"{reg}\";"),
     ];
     let has_all = |text: &str| {
@@ -1402,30 +1407,21 @@ async fn the_api_creates_on_a_saved_server(pool: &Pool) {
     env.clean(&[&a]).await;
 
     // A recorded database keeps its server in use, tenant row or not.
-    let mut ghost = TenantDatabase {
-        id: rustango::sql::Auto::default(),
-        org_slug: "ghost".into(),
-        org_id: None,
-        server_name: "main".into(),
-        database_name: "ghost".into(),
-        login_name: None,
-        created: false,
-        created_at: rustango::sql::Auto::default(),
-    };
+    let mut ghost = TenantDatabase::new("ghost", "main", "ghost");
     ghost.insert(&env.registry).await.unwrap();
     // Only the record is left to say so.
     let orgs = Org::objects()
         .where_(Org::slug.eq(a.clone()))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&env.registry, &orgs)
+    rustango::sql::delete_pool(&orgs, &env.registry)
         .await
         .unwrap();
     let records = TenantDatabase::objects()
         .where_(TenantDatabase::org_slug.eq(a.clone()))
         .compile_delete()
         .unwrap();
-    rustango::sql::delete_pool(&env.registry, &records)
+    rustango::sql::delete_pool(&records, &env.registry)
         .await
         .unwrap();
     let err = env
@@ -1588,16 +1584,8 @@ async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
         .await
         .expect("leftover");
     admin.close().await;
-    let mut record = TenantDatabase {
-        id: rustango::sql::Auto::default(),
-        org_slug: a.clone(),
-        org_id: None,
-        server_name: "main".into(),
-        database_name: a.clone(),
-        login_name: None,
-        created: true,
-        created_at: rustango::sql::Auto::default(),
-    };
+    let mut record = TenantDatabase::new(a.clone(), "main", a.clone());
+    record.created = true;
     record.insert(&env.registry).await.unwrap();
     let req = ProvisionRequest::on_server(&a, "main");
 
@@ -1618,7 +1606,7 @@ async fn an_interrupted_run_is_reclaimed(pool: &Pool) {
             "created_at",
             chrono::Utc::now() - chrono::Duration::hours(1),
         )
-        .execute_pool(&env.registry)
+        .execute(&env.registry)
         .await
         .unwrap();
     env.provision(&env.dir("good"), &req)

@@ -1,4 +1,4 @@
-//! `ensure_table_pool` must tolerate another process doing the same
+//! `ensure_table` must tolerate another process doing the same
 //! thing at the same moment (#1458).
 //!
 //! `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` are
@@ -7,7 +7,7 @@
 //! loser gets an error even though the object it asked for now exists.
 //!
 //! That is precisely what the documented web + worker topology does —
-//! both processes call `DatabaseJobQueue::ensure_table_pool` at boot.
+//! both processes call `DatabaseJobQueue::ensure_table` at boot.
 //! Before the fix the loser's error propagated and killed the process;
 //! under a container restart policy the only evidence was a restart
 //! count:
@@ -42,7 +42,7 @@ async fn pool_or_skip() -> Option<Pool> {
     }
 }
 
-/// Many tasks calling `ensure_table_pool` at once, against a database
+/// Many tasks calling `ensure_table` at once, against a database
 /// where the table does not yet exist. Every one must succeed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_ensure_table_all_succeed() {
@@ -54,14 +54,14 @@ async fn concurrent_ensure_table_all_succeed() {
     // Start from nothing, so every task races to create rather than
     // finding the object already there — which is the only window the
     // bug lives in.
-    rustango::sql::raw_execute_pool(&pool, "DROP TABLE IF EXISTS rustango_jobs", Vec::new())
+    rustango::sql::raw_execute_pool("DROP TABLE IF EXISTS rustango_jobs", Vec::new(), &pool)
         .await
         .expect("drop");
 
     let tasks: Vec<_> = (0..12)
         .map(|_| {
             let p = pool.clone();
-            tokio::spawn(async move { DatabaseJobQueue::ensure_table_pool(&p).await })
+            tokio::spawn(async move { DatabaseJobQueue::ensure_table(&p).await })
         })
         .collect();
 
@@ -75,7 +75,7 @@ async fn concurrent_ensure_table_all_succeed() {
 
     assert!(
         failures.is_empty(),
-        "ensure_table_pool must be safe to call from several processes at once — \
+        "ensure_table must be safe to call from several processes at once — \
          `CREATE INDEX IF NOT EXISTS` is not atomic on Postgres, so the loser of \
          the race errors even though the index now exists (#1458). Failures:\n  {}",
         failures.join("\n  ")
@@ -83,7 +83,7 @@ async fn concurrent_ensure_table_all_succeed() {
 
     // And it really did build the thing, rather than swallowing an
     // error that happened to mean something else. Without this the test
-    // would pass if `ensure_table_pool` silently did nothing.
+    // would pass if `ensure_table` silently did nothing.
     let rows: Vec<(i64,)> = rustango::sql::raw_query_pool(
         "SELECT COUNT(*)::bigint FROM pg_class WHERE relname = 'rustango_jobs_pickup_idx'",
         Vec::new(),
@@ -111,22 +111,22 @@ async fn an_ordinary_unique_violation_is_still_an_error() {
         return;
     };
 
-    rustango::sql::raw_execute_pool(&pool, "DROP TABLE IF EXISTS dup_probe_1458", Vec::new())
+    rustango::sql::raw_execute_pool("DROP TABLE IF EXISTS dup_probe_1458", Vec::new(), &pool)
         .await
         .expect("drop");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE dup_probe_1458 (k TEXT PRIMARY KEY)",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
 
     let insert = "INSERT INTO dup_probe_1458 (k) VALUES ('same')";
-    rustango::sql::raw_execute_pool(&pool, insert, Vec::new())
+    rustango::sql::raw_execute_pool(insert, Vec::new(), &pool)
         .await
         .expect("first insert");
-    let second = rustango::sql::raw_execute_pool(&pool, insert, Vec::new()).await;
+    let second = rustango::sql::raw_execute_pool(insert, Vec::new(), &pool).await;
 
     assert!(
         second.is_err(),
@@ -134,5 +134,5 @@ async fn an_ordinary_unique_violation_is_still_an_error() {
          23505 to `pg_class_relname_nsp_index` is what keeps that true"
     );
 
-    let _ = rustango::sql::raw_execute_pool(&pool, "DROP TABLE dup_probe_1458", Vec::new()).await;
+    let _ = rustango::sql::raw_execute_pool("DROP TABLE dup_probe_1458", Vec::new(), &pool).await;
 }

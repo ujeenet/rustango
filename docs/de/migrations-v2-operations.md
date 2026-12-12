@@ -14,7 +14,7 @@ jede Operation, die eine Datei enthalten kann, mit ihren Feldern und einem Beisp
 
 | Feld | Bedeutung |
 |---|---|
-| `engine`, `format` | `2` und `1`. Ein höheres `format` wird mit „upgrade rustango“ abgelehnt. |
+| `engine`, `format` | `2` und `1`; `format` ist `2` bei einer Datei mit `move_table` oder einem platzierten Checkpoint. Ein höheres `format` wird mit „upgrade rustango“ abgelehnt. |
 | `id` | `<NNNN>_<slug>`: vier oder mehr Ziffern, dann ein Slug in Kleinbuchstaben mit höchstens 50 Bytes. Sie muss dem Dateinamen ohne `.json` entsprechen. Der Slug ist nie `auto`. |
 | `app` | Das App-Label: eines pro Ordner, und jedes Label in einem Ordner. |
 | `target` | `tenant` (Standard), `registry`, `every_database` oder `database`. Siehe [Engine v2](migrations-v2.md). Eine `database`-Datei nennt zusätzlich `"database"`. |
@@ -29,7 +29,7 @@ jede Operation, die eine Datei enthalten kann, mit ihren Feldern und einem Beisp
 
 Zahlen in einer Datei sind ganze Zahlen. Schreibe eine Dezimalzahl als String.
 
-Jede Operation trägt `"op"` und `"v": 1` (ein höheres `v` wird mit „upgrade rustango“ abgelehnt). Zwei optionale Schlüssel passen an jede
+Jede Operation trägt `"op"` und `"v"`, 1, außer sie platziert eine Tabelle (`schema`, `move_table`): dann 2. Ein höheres `v` wird mit „upgrade rustango“ abgelehnt. Zwei optionale Schlüssel passen an jede
 Operation. `allow` ist `[{"code": "MV2-E028", "reason": "..."}]` und unterdrückt diese Prüfung für die Operation; auch `MV2-W010` (eine
 gebatchte Verschiebung läuft inline) nimmt es an. `tx`: `"autocommit"` (nur bei `raw_sql`) führt die Operation außerhalb einer Transaktion aus;
 `"own"` hält sie aus der Transaktion heraus, die sie mit ihren Nachbarn teilen würde. Datenoperationen laufen immer in einer
@@ -69,7 +69,7 @@ Tokens sind `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `string`, `datetime`, `da
  "checks": [{"name": "gift_card_balance_ok", "column": "balance_cents", "min": 0}]}
 ```
 
-`indexes` und `checks` haben dieselben Formen wie `add_index` und `add_check` weiter unten. Ein FK braucht einen Index, dessen
+`"schema": "data_warehouse"` neben `name` legt die Tabelle über ihren logischen Namen in eine andere Datenbank (Postgres: ein Schema); siehe [Tabellen in einer anderen Datenbank](migrations-v2.md#tabellen-in-einer-anderen-datenbank). `indexes` und `checks` haben dieselben Formen wie `add_index` und `add_check` weiter unten. Ein FK braucht einen Index, dessen
 erste Spalten die Spalten des FK sind (`MV2-E012`). Das Zurückrollen droppt die Tabelle samt Zeilen.
 
 ### drop_table
@@ -98,6 +98,14 @@ Geht eine Tabelle, während eine mit einer gemeinsamen Spalte kommt, lehnt `make
 `make --rename coupon:discount` schreibt diese Operation und behält die Zeilen, `--no-rename` schreibt `drop_table` und
 `create_table`. FKs, die auf die Tabelle zeigen, folgen ihr. Unter PostgreSQL wird die zugehörige Sequenz umbenannt;
 Primärschlüssel-, Unique-, Check- und FK-Constraints behalten ihre alten Namen, und `make` behält sie ebenfalls.
+
+### move_table
+
+```json
+{"op": "move_table", "v": 2, "table": "facts", "from": null, "to": "data_warehouse"}
+```
+
+Verschiebt eine Tabelle zwischen logischen Schemas; `null` ist die eigene Datenbank des Tenants. `from` muss der aktuelle Ort der Tabelle sein. Zeilen, Schlüssel, Indizes und FKs ziehen mit. MySQL führt `RENAME TABLE` aus (als eigene Einheit, sodass ein abgebrochener Lauf per Probe fortsetzt); Postgres führt `ALTER TABLE … SET SCHEMA` aus. SQLite lehnt sie ab (`MV2-E035`). Sie ist eine Contract-Operation wie eine Umbenennung, und der Rollback tauscht `from` und `to`. Davor wird das Zielschema auf Namen geprüft, die die Tabelle mitbringt (`MV2-E037`), und eine MySQL-Tabelle mit Triggern wird abgelehnt: Lösch sie, verschieb, leg sie neu an.
 
 ### alter_table_comment
 
@@ -365,7 +373,11 @@ darf keinen `fk` tragen; füge einen mit `add_fk` hinzu.
 
 Nur PostgreSQL: Auf einem anderen Backend braucht es `skipped_on`, sonst schlägt dieses Backend mit `MV2-E010` fehl. Es führt
 `CREATE EXTENSION IF NOT EXISTS` aus. Unter Tenancy liegt die Erweiterung im Schema `extensions`, schreibe also kein
-`schema`. Ein Rollback darüber hinaus wird blockiert.
+`schema`. Ein Rollback darüber hinaus wird blockiert. `make` schreibt eine für `citext` in eine `every_database`-Datei,
+sobald eine case-insensitive Spalte sie zuerst braucht. `check --drift` meldet eine Erweiterung aus dem Zustand, die
+PostgreSQL fehlt. Mit Tenants im Schema-Modus würde ein `create_extension` in einer `tenant`-Datei die Erweiterung im
+Schema des ersten Tenants anlegen: `migrate` und das Anlegen eines Tenants lehnen es ab, solange die Erweiterung nicht
+schon in `extensions` liegt. Deklariere sie in einer `every_database`-Datei.
 
 ### extern_table
 

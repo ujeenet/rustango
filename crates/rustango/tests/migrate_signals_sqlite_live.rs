@@ -1,5 +1,5 @@
 //! Issue #411 — `pre_migrate` / `post_migrate` signals fire
-//! around `apply_all_pool` on a live SQLite pool.
+//! around `apply_all` on a live SQLite pool.
 //!
 //! Verifies the integration end-to-end: a real bootstrap walk runs,
 //! connected receivers capture the contexts, ordering is pre → work →
@@ -83,17 +83,17 @@ async fn apply_all_pool_fires_pre_and_post_migrate() {
     assert_eq!(receiver_count(), 2);
 
     let pool = fresh_pool().await;
-    rustango::migrate::apply_all_pool(&pool)
+    rustango::migrate::apply_all(&pool)
         .await
-        .expect("apply_all_pool");
+        .expect("apply_all");
 
     let t = trace.lock().await.clone();
     assert_eq!(t, vec!["pre", "post"], "expected pre→post order, got {t:?}");
 
     let p = pre_ctx.lock().await.clone().expect("pre fired");
-    assert_eq!(p.source, "apply_all_pool");
+    assert_eq!(p.source, "apply_all");
     let q = post_ctx.lock().await.clone().expect("post fired");
-    assert_eq!(q.source, "apply_all_pool");
+    assert_eq!(q.source, "apply_all");
     // `applied` is empty for bootstrap (no per-migration names).
     assert!(q.applied.is_empty());
 }
@@ -114,7 +114,7 @@ async fn signals_run_in_registration_order_within_each_kind() {
         });
     }
     let pool = fresh_pool().await;
-    rustango::migrate::apply_all_pool(&pool).await.unwrap();
+    rustango::migrate::apply_all(&pool).await.unwrap();
     assert_eq!(*log.lock().await, vec![1, 2, 3]);
 }
 
@@ -124,14 +124,14 @@ async fn no_receivers_does_not_break_apply_all_pool() {
     clear_all();
     assert_eq!(receiver_count(), 0);
 
-    // Zero receivers: send_* is a no-op; apply_all_pool should
+    // Zero receivers: send_* is a no-op; apply_all should
     // succeed end-to-end on a fresh pool.
     let pool = fresh_pool().await;
-    rustango::migrate::apply_all_pool(&pool)
+    rustango::migrate::apply_all(&pool)
         .await
-        .expect("apply_all_pool with no receivers");
+        .expect("apply_all with no receivers");
 
-    // And running it twice in a row should still succeed (apply_all_pool
+    // And running it twice in a row should still succeed (apply_all
     // is idempotent — CREATE TABLE IF NOT EXISTS isn't but the bootstrap
     // walk only runs at startup; sqlite errors should be transparent
     // here since we use a fresh pool per test).
@@ -161,7 +161,7 @@ async fn disconnect_removes_only_named_receiver() {
     assert_eq!(receiver_count(), 2);
 
     let pool = fresh_pool().await;
-    rustango::migrate::apply_all_pool(&pool).await.unwrap();
+    rustango::migrate::apply_all(&pool).await.unwrap();
 
     assert_eq!(*counter.lock().await, 2);
 }
@@ -189,7 +189,7 @@ async fn target_receivers_get_the_migrated_pool() {
         }
     });
     let pool = fresh_pool().await;
-    rustango::migrate::apply_all_pool(&pool).await.unwrap();
+    rustango::migrate::apply_all(&pool).await.unwrap();
     assert_eq!(*seen.lock().await, vec![(true, None)]);
     assert!(rustango::orm::signals::migrate::disconnect_post_migrate(id));
     assert_eq!(receiver_count(), 0);

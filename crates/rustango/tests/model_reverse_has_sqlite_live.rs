@@ -23,7 +23,8 @@
 //! Tri-dialect: `EXISTS` is portable across PG / MySQL / SQLite —
 //! the IR + writer paths are shared.
 
-use rustango::sql::{sqlx, Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::prelude::*;
+use rustango::sql::{sqlx, Auto, ForeignKey, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -102,7 +103,7 @@ async fn seed(pool: &Pool) -> (i64, i64, i64) {
             let mut c = Comment {
                 id: Auto::default(),
                 body: format!("comment-{i}"),
-                post_id: ForeignKey::unloaded(post_id),
+                post_id: ForeignKey::new(post_id),
             };
             c.save(pool).await.unwrap();
         }
@@ -184,7 +185,7 @@ async fn comments_accessor_returns_chainable_queryset() {
     assert_eq!(all.len(), 3);
     for c in &all {
         // Every fetched comment's FK matches this post's id.
-        assert_eq!(c.post_id.pk(), p1_id);
+        assert_eq!(*c.post_id.key(), p1_id);
     }
 
     // Chain `.filter()` on top of the accessor.
@@ -237,7 +238,7 @@ async fn comments_fetch_bare_name_hot_path() {
     let rows = p1.comments_fetch(&pool).await.unwrap();
     assert_eq!(rows.len(), 3);
     for c in &rows {
-        assert_eq!(c.post_id.pk(), p1_id);
+        assert_eq!(*c.post_id.key(), p1_id);
     }
 }
 

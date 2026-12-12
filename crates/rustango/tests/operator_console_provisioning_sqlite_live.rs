@@ -12,10 +12,11 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::sql::{sqlx, Auto, FetcherPool as _};
-use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
+use rustango::core::tenant::Org;
+use rustango::sql::{sqlx, FetcherPool as _};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::{Provisioner, TenantProvisioner};
-use rustango::tenancy::{Org, TenantPools};
+use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -83,25 +84,17 @@ async fn boot_wrapped(provisioner_url: Option<&str>, wrap: Wrap) -> Booted {
     let registry = pools.registry_pool();
     let username = unique("op");
     let password = "letmein";
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::auth::passwords::hash(password).unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     let told = provisioner_url.map_or_else(|| url.clone(), ToOwned::to_owned);
     let provisioner = wrap(Provisioner::new(pools.clone(), told, migrations.path()).erased());
-    let app = router_with_provisioning(
-        registry.clone(),
-        pools.clone(),
-        provisioner,
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .router();
 
     let login = app
         .clone()
@@ -243,22 +236,13 @@ async fn the_org_list_hides_the_link_without_a_provisioner() {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::auth::passwords::hash("letmein").unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
-    let app = rustango::tenancy::operator_console::router_with_pools(
-        registry.clone(),
-        pools.clone(),
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random()).router();
     let login = app
         .clone()
         .oneshot(
@@ -821,7 +805,9 @@ async fn the_run_index_shows_why_a_run_failed() {
     let slug = unique("doomed");
     // Schema mode on SQLite is refused — a real failure, recorded as a
     // run, with a message worth surfacing.
-    let form = format!("slug={slug}&host_pattern={slug}.localhost&host_pattern={slug}.localhost&storage_mode=schema&backend_kind=sqlite");
+    let form = format!(
+        "slug={slug}&host_pattern={slug}.localhost&host_pattern={slug}.localhost&storage_mode=schema&backend_kind=sqlite"
+    );
     b.app
         .clone()
         .oneshot(
@@ -992,11 +978,7 @@ async fn the_routes_do_not_exist_without_a_provisioner() {
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("reg.db").display());
     let pool = sqlx::SqlitePool::connect(&url).await.expect("connect");
     let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(pool));
-    let app = rustango::tenancy::operator_console::router_with_pools(
-        pools.registry_pool(),
-        pools.clone(),
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random()).router();
 
     let resp = app
         .oneshot(
@@ -1019,7 +1001,7 @@ async fn the_routes_do_not_exist_without_a_provisioner() {
 /// Everything above drives a router the *test* constructs. That proves
 /// the handlers work and proves nothing about whether the framework
 /// ever builds one — which is exactly how this shipped with
-/// `router_with_provisioning` written, exported, documented, and
+/// the provisioning router written, exported, documented, and
 /// called by nobody.
 ///
 /// So: go through `server::Builder`, the thing `Cli::tenancy()`
@@ -1431,9 +1413,9 @@ async fn a_registry_blip_does_not_end_the_stream() {
     assert_eq!(resp.status(), StatusCode::OK);
     // Hide the operators table, so the per-poll session lookup errors.
     raw_execute_pool(
-        &registry,
         "ALTER TABLE rustango_operators RENAME TO blip_operators",
         vec![],
+        &registry,
     )
     .await
     .unwrap();
@@ -1443,9 +1425,9 @@ async fn a_registry_blip_does_not_end_the_stream() {
         .await
         .unwrap();
     raw_execute_pool(
-        &registry,
         "ALTER TABLE blip_operators RENAME TO rustango_operators",
         vec![],
+        &registry,
     )
     .await
     .unwrap();
@@ -1651,6 +1633,9 @@ struct SlowResume {
     gate: Arc<tokio::sync::Notify>,
     calls: AtomicU64,
 }
+
+// The trait is sealed; the hidden hook lets a test double through.
+impl rustango::tenancy::__sealed::Sealed for SlowResume {}
 
 impl TenantProvisioner for SlowResume {
     fn provision<'a>(

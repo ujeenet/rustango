@@ -5,7 +5,7 @@
 use rustango::mcp::utilities::{complete, set_log_level};
 use rustango::mcp::{McpAgent, McpContext};
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::{add_skill_resource_pool, create_skill_pool};
+use rustango::tenancy::{add_skill_resource, create_skill};
 use serde_json::json;
 
 async fn ctx(skills: &[&str]) -> McpContext {
@@ -22,7 +22,7 @@ async fn ctx(skills: &[&str]) -> McpContext {
         pool,
         agent: McpAgent {
             org_id: 1,
-            agent_id: 1,
+            agent_id: rustango::auth::AgentId::new(1),
             tenant: "acme".into(),
             skills: skills.iter().map(|s| s.to_string()).collect(),
             tools: vec![],
@@ -50,10 +50,10 @@ fn set_log_level_validates() {
 #[tokio::test]
 async fn completion_suggests_granted_prompts_and_resources_by_prefix() {
     let c = ctx(&["greeter"]).await;
-    create_skill_pool(&c.pool, "greeter", "G", "", "", &[])
+    create_skill(&c.pool, "greeter", "G", "", "", &[])
         .await
         .unwrap();
-    add_skill_resource_pool(&c.pool, "greeter", "greet://welcome", "text/plain", "hi")
+    add_skill_resource(&c.pool, "greeter", "greet://welcome", "text/plain", "hi")
         .await
         .unwrap();
 

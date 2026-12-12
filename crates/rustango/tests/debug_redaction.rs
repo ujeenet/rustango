@@ -27,17 +27,8 @@ fn an_encrypted_cast_hides_its_plaintext() {
 #[cfg(feature = "admin")]
 #[test]
 fn admin_user_hides_its_hash() {
-    let u = rustango::admin::AdminUser {
-        id: rustango::sql::Auto::Set(1),
-        username: "alice".into(),
-        password_hash: SECRET.into(),
-        #[cfg(feature = "admin-sso")]
-        email: None,
-        is_superuser: false,
-        active: true,
-        created_at: chrono::Utc::now(),
-        sessions_revoked_at: None,
-    };
+    let mut u = rustango::admin::AdminUser::new("alice", SECRET);
+    u.id = rustango::sql::Auto::Set(1);
     let debug = format!("{u:?}");
     assert_hidden("AdminUser", &debug);
     assert!(debug.contains("alice"), "{debug}");
@@ -46,14 +37,7 @@ fn admin_user_hides_its_hash() {
 #[cfg(feature = "tenancy")]
 #[test]
 fn operator_hides_its_hash() {
-    let op = rustango::tenancy::Operator {
-        id: rustango::sql::Auto::Set(1),
-        username: "root".into(),
-        password_hash: SECRET.into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new("root", SECRET);
+    op.id = rustango::sql::Auto::Set(1);
     assert_hidden("Operator", &format!("{op:?}"));
 }

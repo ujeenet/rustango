@@ -29,7 +29,7 @@ El nombre de un método te dice lo que hace. Una vez que aprendes estos sufijos,
 
 ### Funciones
 
-- **`fetch(&pool)`, `count(&pool)`, `first(&pool)`, `find(pk, &pool)`** — el nombre escueto recibe un `rustango::sql::Pool` y es el camino habitual. Funciona en Postgres, MySQL y SQLite, eligiendo el dialecto internamente. Es lo que quiere casi todo el código de aplicación. La regla cubre los métodos de `Model` y `QuerySet`. Las funciones libres de `tenancy`, `auth` y módulos similares (`has_perm_pool`, `authenticate_user_pool`) conservan el sufijo `_pool` hasta 1.0: es el nombre soportado, no un resto obsoleto.
+- **`fetch(&pool)`, `count(&pool)`, `first(&pool)`, `find(pk, &pool)`** — el nombre escueto recibe un `rustango::sql::Pool` y es el camino habitual. Funciona en Postgres, MySQL y SQLite, eligiendo el dialecto internamente. Es lo que quiere casi todo el código de aplicación. La regla cubre los métodos de `Model` y `QuerySet`. Las funciones libres de `tenancy`, `auth` y módulos similares (`has_perm`, `authenticate_user`) también usan el nombre escueto.
 - **`fetch_on(executor)`, `count_on(executor)`** — el sufijo `_on` significa «ejecuta esto contra el *executor* que te entrego» — una conexión o una transacción abierta en lugar del pool. Úsalo cuando necesites varias sentencias dentro de una misma transacción. `fetch_on` / `first_on` / `count_on` / `exists_on` y el `fetch_on` de `values` / `aggregate` aceptan cualquier `SqlExecutor` (`&mut PoolConn`, `&mut PoolTx`, `&Pool`) en los tres backends; también el resto de la familia `_on`.
 - **Las escrituras siguen la misma regla.** `save(&pool)`, `insert(&pool)`, `delete(&pool)`, `upsert(&pool)` y `bulk_insert(rows, &pool)` reciben un `rustango::sql::Pool` en todos los backends; sus formas `_on` reciben cualquier `SqlExecutor`. Un modelo auditado rechaza las formas `_on`, así que usa ahí las variantes `&pool`. Los antiguos nombres `_pool` de estos métodos (`save_pool`, `insert_pool`, `delete_pool`) se eliminaron en 0.80.0.
 - **`from_X(value)`** — convierte DESDE otro valor (p. ej. `from_model(post)`, `from_base32(s)`).
@@ -295,7 +295,7 @@ backend: `default-features = false, features = ["batteries", "sqlite"]`. La alte
 Para adelgazar un binario que no necesita todo, desactiva los valores por defecto y lista solo lo que uses:
 
 ```toml
-rustango = { version = "0.90", default-features = false, features = ["postgres", "admin"] }
+rustango = { version = "0.95", default-features = false, features = ["postgres", "admin"] }
 ```
 
 ---

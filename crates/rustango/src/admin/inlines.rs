@@ -685,7 +685,7 @@ fn stringify_pk(value: &serde_json::Value) -> String {
     }
 }
 
-// ============================================================ Editable rendering (slice 2)
+// ============================================================ Editable rendering
 
 /// One editable inline panel for the `form.html` template. Mirrors
 /// [`InlinePanel`] but each cell carries pre-rendered `<input>`
@@ -1120,7 +1120,7 @@ fn render_prefixed_input(
         .replacen(&target_id, &new_id, 1)
 }
 
-// ============================================================ POST processing (slice 2)
+// ============================================================ POST processing
 
 /// Child rows an inline may show: inside the queryset hooks and passing
 /// the child's `view` object-permission hook (#1717). `None` parts (the
@@ -1135,7 +1135,7 @@ async fn visible_child_rows(
     let child = query.model;
     let fields: Vec<&'static FieldSchema> = child.scalar_fields().collect();
     let Some(parts) = parts else {
-        let rows = select_rows_as_json(pool, &query, &fields).await?;
+        let rows = select_rows_as_json(&query, &fields, pool).await?;
         let fetched = rows.len();
         return Ok((rows, fetched));
     };
@@ -1143,7 +1143,7 @@ async fn visible_child_rows(
         where_clause: RowScope::of(child, parts).constrain(query.where_clause),
         ..query
     };
-    let mut rows = select_rows_as_json(pool, &query, &fields).await?;
+    let mut rows = select_rows_as_json(&query, &fields, pool).await?;
     let fetched = rows.len();
     rows.retain(|row| {
         crate::auth::object_permissions::is_allowed(child.table, "view", parts, Some(row))
@@ -1338,7 +1338,7 @@ impl InlineTarget {
             where_clause: self.rows.constrain(WhereExpr::and_predicates(filters)),
             ..SelectQuery::new(self.child)
         };
-        for row in select_rows_as_json(pool, &query, &fields).await? {
+        for row in select_rows_as_json(&query, &fields, pool).await? {
             let visible = crate::auth::object_permissions::is_allowed(
                 self.child.table,
                 "view",
@@ -1360,7 +1360,7 @@ impl InlineTarget {
             where_clause: WhereExpr::Predicate(in_pks(rest)),
             ..SelectQuery::new(self.child)
         };
-        for row in select_rows_as_json(pool, &any_parent, &[self.pk]).await? {
+        for row in select_rows_as_json(&any_parent, &[self.pk], pool).await? {
             out.0.insert(pk_key(&row, self.pk), Own::Foreign);
         }
         Ok(out)
@@ -1560,6 +1560,14 @@ impl InlinePlan {
         out
     }
 
+    /// Whether the plan writes any row of `table`.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn writes(&self, table: &str) -> bool {
+        self.targets
+            .iter()
+            .any(|t| t.child.table == table && !(t.existing.is_empty() && t.inserts.is_empty()))
+    }
+
     /// The rows this plan will write, for `admin_pre_*`; a new row's PK is
     /// empty unless the form typed it.
     pub(crate) fn planned_rows(&self) -> Vec<ChildSignal> {
@@ -1641,8 +1649,8 @@ impl InlineRemove {
 
     async fn run(&self, tx: &mut crate::sql::PoolTx<'_>) -> Result<u64, ExecError> {
         match self {
-            Self::Hard { query, .. } => crate::sql::delete_tx(tx, query).await,
-            Self::Soft(q) => crate::sql::update_tx(tx, q).await,
+            Self::Hard { query, .. } => crate::sql::delete_tx(query, tx).await,
+            Self::Soft(q) => crate::sql::update_tx(q, tx).await,
         }
     }
 }
@@ -2046,7 +2054,7 @@ async fn plan_target(
             search: None,
             source: None,
         };
-        let existing = usize::try_from(crate::sql::count_rows_pool(&state.pool, &count).await?)
+        let existing = usize::try_from(crate::sql::count_rows_pool(&count, &state.pool).await?)
             .unwrap_or(usize::MAX);
         let deletes = out
             .existing
@@ -2333,7 +2341,7 @@ async fn admit_written(
 // ============================================================ Editable generic rendering (issue #243)
 
 /// As [`render_form_for_parent`] but for generic inlines (#243).
-/// Mirrors slice 2's editable shape — hidden child PK + DELETE box
+/// Mirrors the editable inline shape — hidden child PK + DELETE box
 /// on existing rows, `extra` blank rows below — except the WHERE
 /// uses the parent's ContentType id + PK pair.
 ///

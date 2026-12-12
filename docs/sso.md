@@ -238,9 +238,9 @@ the auto-admin; the member login also needs `tenancy`, which does:
 ```toml
 [dependencies]
 # Admin login with SSO:
-rustango = { version = "0.90", features = ["admin-sso"] }
+rustango = { version = "0.95", features = ["admin-sso"] }
 # Member (end-user) SSO; `tenancy` itself pulls in `admin`:
-rustango = { version = "0.90", features = ["tenancy", "sso"] }
+rustango = { version = "0.95", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` and the historical `admin::sso::*` core paths are
@@ -251,11 +251,9 @@ unchanged. Since 0.58 `rustango_sso_providers` has an `allow_email_link`
 column and there is a `rustango_sso_links` table; `makemigrations`
 emits both.
 
-The email opt-in email linking matches is the `email` column. On the tenant
-`User` model it is gated on the **`sso`** feature (moved off `admin-sso`
-in 0.49, so member-SSO-only builds still get the column); the bare
-`AdminUser.email` remains behind `admin-sso`. Enabling or disabling the
-feature emits an `AddColumn` / `DropColumn` migration for that column.
+The email opt-in email linking matches is the `email` column of the tenant
+`User` and the bare `AdminUser`. Since 0.95 both have it in every build, so
+turning `sso` or `admin-sso` on or off never changes the schema.
 
 ## How it works
 
@@ -502,6 +500,17 @@ claims only from a verified id_token; a userinfo-only provider takes them
 from userinfo. `sync_roles_on_login` adds or removes only roles named in
 `role_map`; roles granted by hand stay, and a sign-in without any of the
 role claims changes nothing.
+
+A role named in `default_roles`, an invite or `role_map` must be **managed**. A
+role that exists but is not managed is refused (`GrantRefusal::Unmanaged`), and
+the sign-in is refused with it, because any admin user may have made that role.
+Roles made by `create-role`, `create_role` or `get_or_create_role` are managed.
+For a role that predates 0.95.0, run `manage adopt-role <tenant> <name>` once (or
+call `permissions::adopt_role(name, &pool)`); a superuser can also tick Managed in
+the admin.
+
+A user an SSO sign-in creates enters the tenant admin only if a mapped role holds
+`auth.access_admin`.
 
 A new user is never a superuser. Roles go through the permission engine
 (`UserRole`); a role name with no `Role` row is skipped and written to the

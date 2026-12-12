@@ -1,48 +1,46 @@
-//! `Point` — PostGIS `geometry(Point, SRID)` column wrapper (issue #443).
-//!
-//! Declare a `geometry(Point, …)` column on a model and round-trip it as
-//! a Rust `Point`:
-//!
-//! ```ignore
-//! #[derive(Model)]
-//! #[rustango(table = "place")]
-//! struct Place {
-//!     #[rustango(primary_key)]
-//!     id: Auto<i64>,
-//!     // → DDL `location geometry(Point, 4326)`; round-trips as a `Point`.
-//!     #[rustango(geometry(srid = 4326))]
-//!     location: Point,
-//! }
-//! ```
-//!
-//! ## PostgreSQL/PostGIS only, by language semantics
-//!
-//! `geometry` is a PostGIS extension type. Like `vector` / trigram /
-//! full-text / `Array<T>`, `Point` is **PG-only by language semantics**:
-//! the migration writer emits a degraded `TEXT` column on MySQL / SQLite,
-//! and the [`sqlx::Decode`] path raises a clear error on those backends
-//! rather than silently mis-storing. The type still *compiles* under
-//! every backend (the per-backend [`sqlx::Type`] / [`sqlx::Decode`] impls
-//! below are total), so the `sqlite,tenancy` litmus build keeps passing.
-//!
-//! Spatial *queries* (`ST_Distance` / `ST_DWithin` / `ST_Contains` …)
-//! are a separate spatial query layer (issue #58); this issue (#443)
-//! is the geometry *type* + storage + DDL.
-//!
-//! ## Why a newtype rather than a bare `(f64, f64)`
-//!
-//! Same rationale as [`crate::sql::Vector`]: `#[derive(Model)]` emits one
-//! shared `FromRow` body reused across the PG / MySQL / SQLite decoders,
-//! so the column type needs total `Decode` / `Type` impls for all three
-//! backends (a real PostGIS EWKB codec on PG, erroring stubs elsewhere).
+//! `Point`: PostGIS `geometry(Point, SRID)` column; see [`Point`](crate::sql::Point).
 
 /// The default spatial reference identifier — WGS 84 (GPS lat/long),
 /// PostGIS's most common SRID.
 pub const SRID_WGS84: u32 = 4326;
 
-/// A 2-D point in a PostGIS `geometry(Point, SRID)` column — see the
-/// [module docs](self). Carries its SRID so it round-trips losslessly
-/// through the EWKB wire format.
+/// A 2-D point in a PostGIS `geometry(Point, SRID)` column. Carries its
+/// SRID so it round-trips losslessly through the EWKB wire format.
+///
+/// Declare a `geometry(Point, …)` column on a model and round-trip it as
+/// a Rust `Point`:
+///
+/// ```ignore
+/// #[derive(Model)]
+/// #[rustango(table = "place")]
+/// struct Place {
+///     #[rustango(primary_key)]
+///     id: Auto<i64>,
+///     // → DDL `location geometry(Point, 4326)`; round-trips as a `Point`.
+///     #[rustango(geometry(srid = 4326))]
+///     location: Point,
+/// }
+/// ```
+///
+/// ## PostgreSQL/PostGIS only, by language semantics
+///
+/// `geometry` is a PostGIS extension type. Like `vector` / trigram /
+/// full-text / `Array<T>`, `Point` is **PG-only by language semantics**:
+/// the migration writer emits a degraded `TEXT` column on MySQL / SQLite,
+/// and the [`sqlx::Decode`] path raises a clear error on those backends
+/// rather than silently mis-storing. The type still *compiles* under
+/// every backend (the per-backend [`sqlx::Type`] / [`sqlx::Decode`] impls
+/// are total), so the `sqlite,tenancy` litmus build keeps passing.
+///
+/// This is the geometry *type*, storage and DDL; spatial *queries*
+/// (`ST_Distance` / `ST_DWithin` / `ST_Contains` …) are not covered here.
+///
+/// ## Why a newtype rather than a bare `(f64, f64)`
+///
+/// Same rationale as [`crate::sql::Vector`]: `#[derive(Model)]` emits one
+/// shared `FromRow` body reused across the PG / MySQL / SQLite decoders,
+/// so the column type needs total `Decode` / `Type` impls for all three
+/// backends (a real PostGIS EWKB codec on PG, erroring stubs elsewhere).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     /// X coordinate (longitude for SRID 4326).
@@ -103,6 +101,13 @@ impl From<Point> for crate::core::SqlValue {
 impl From<Point> for crate::core::Expr {
     fn from(p: Point) -> Self {
         crate::core::Expr::Literal(p.into())
+    }
+}
+
+impl crate::core::column::seal::ModelExpr for Point {}
+impl<M: crate::core::Model> crate::core::IntoModelExpr<M> for Point {
+    fn into_model_expr(self) -> crate::core::Expr {
+        self.into()
     }
 }
 

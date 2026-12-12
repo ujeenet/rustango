@@ -3,7 +3,7 @@
 //! admin as a non-superuser" loop that #61–#66 collectively broke.
 //!
 //! What this catches end-to-end:
-//!   - #61: `auto_create_permissions_pool` actually runs (we invoke it
+//!   - #61: `auto_create_permissions` actually runs (we invoke it
 //!     here and assert the seeded codenames exist in
 //!     `rustango_permissions`).
 //!   - #62: framework models with the default `permissions = true`
@@ -20,8 +20,7 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::auth::permissions::{
-    assign_role_pool, auto_create_permissions_pool, get_or_create_role_pool, grant_role_perm_pool,
-    user_permissions_pool,
+    assign_role, auto_create_permissions, get_or_create_role, grant_role_perm, user_permissions,
 };
 use rustango::auth::User;
 use rustango::sql::sqlx;
@@ -51,10 +50,10 @@ async fn pool() -> Option<sqlx::PgPool> {
 }
 
 async fn fresh(pool: &sqlx::PgPool) {
-    rustango::migrate::drop_all_pool(&pool.clone().into())
+    rustango::migrate::drop_all(&pool.clone().into())
         .await
         .unwrap();
-    rustango::migrate::apply_all_pool(&pool.clone().into())
+    rustango::migrate::apply_all(&pool.clone().into())
         .await
         .unwrap();
     for t in [
@@ -74,7 +73,7 @@ async fn fresh(pool: &sqlx::PgPool) {
         .unwrap();
 }
 
-/// `auto_create_permissions_pool` walks the inventory of registered models
+/// `auto_create_permissions` walks the inventory of registered models
 /// and seeds the four CRUD codenames (`{table}.add/change/delete/view`)
 /// for every model with the default `permissions = true`. After
 /// running it, a known-permissions-enabled framework model
@@ -89,9 +88,7 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
     };
     fresh(&pool).await;
 
-    auto_create_permissions_pool(&pool.clone().into())
-        .await
-        .unwrap();
+    auto_create_permissions(&pool.clone().into()).await.unwrap();
 
     let count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM rustango_permissions WHERE codename = $1")
@@ -101,7 +98,7 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
             .unwrap();
     assert_eq!(
         count, 1,
-        "expected `rustango_users.view` to exist after auto_create_permissions_pool"
+        "expected `rustango_users.view` to exist after auto_create_permissions"
     );
     // Sanity: all four CRUD verbs land for the same model.
     for action in ["add", "change", "delete", "view"] {
@@ -113,10 +110,10 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
                 .unwrap();
         assert_eq!(
             n, 1,
-            "expected `rustango_users.{action}` codename after auto_create_permissions_pool"
+            "expected `rustango_users.{action}` codename after auto_create_permissions"
         );
     }
-    // #2061: the reserved codenames too, as `auto_create_permissions_pool` seeds.
+    // #2061: the reserved codenames too, as `auto_create_permissions` seeds.
     for codename in [
         rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
         rustango::orm::audit::VIEW_CODENAME,
@@ -127,10 +124,7 @@ async fn auto_create_permissions_seeds_codenames_for_default_models() {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(
-            n, 1,
-            "expected `{codename}` after auto_create_permissions_pool"
-        );
+        assert_eq!(n, 1, "expected `{codename}` after auto_create_permissions");
     }
 }
 
@@ -153,33 +147,35 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
     };
     fresh(&pool).await;
 
-    auto_create_permissions_pool(&pool.clone().into())
-        .await
-        .unwrap();
+    auto_create_permissions(&pool.clone().into()).await.unwrap();
 
     // Provision a non-superuser.
-    let mut user = User {
-        username: format!(
+    let mut user = User::new(
+        format!(
             "vis_test_{}",
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ),
-        password_hash: "x".into(),
-        // The rest from testkit, so a feature-gated field cannot break the literal.
-        ..rustango::testkit::user()
-    };
+        "x",
+    );
     user.insert(&pool.clone().into()).await.unwrap();
     let user_id = *user.id.get().expect("PK assigned");
 
     // Role grants `rustango_users.view` only — explicitly NOT
     // `rustango_roles.view`, so we can assert the sidebar
     // filtering really does exclude unviewable models.
-    let role_id = get_or_create_role_pool("user_viewer", "Can read users", &pool.clone().into())
+    let role_id = get_or_create_role("user_viewer", "Can read users", &pool.clone().into())
         .await
         .unwrap();
-    grant_role_perm_pool(role_id, "rustango_users.view", &pool.clone().into())
-        .await
-        .unwrap();
-    assign_role_pool(
+    grant_role_perm(
+        rustango::auth::permissions::Grantor::System,
+        role_id,
+        "rustango_users.view",
+        &pool.clone().into(),
+    )
+    .await
+    .unwrap();
+    assign_role(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(user_id),
         role_id,
         &pool.clone().into(),
@@ -187,7 +183,7 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
     .await
     .unwrap();
 
-    let perms = user_permissions_pool(
+    let perms = user_permissions(
         rustango::auth::permissions::UserId::new(user_id),
         &pool.clone().into(),
     )

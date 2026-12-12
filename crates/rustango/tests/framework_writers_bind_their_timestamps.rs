@@ -10,7 +10,7 @@
 //! ## Why every fixture creates the table the *old* way
 //!
 //! The current DDL emits the canonical `strftime` default, so a table
-//! built by `ensure_table_pool` produces canonical rows whether or not
+//! built by `ensure_table` produces canonical rows whether or not
 //! the writer binds anything. A test on that table passes on broken
 //! code — which is the only thing worth guarding against here.
 //!
@@ -57,7 +57,7 @@ async fn column(pool: &Pool, sql: &str) -> Vec<String> {
 }
 
 async fn exec(pool: &Pool, sql: &str) {
-    rustango::sql::raw_execute_pool(pool, sql, Vec::new())
+    rustango::sql::raw_execute_pool(sql, Vec::new(), pool)
         .await
         .expect("fixture DDL");
 }
@@ -67,7 +67,7 @@ async fn exec(pool: &Pool, sql: &str) {
 // --------------------------------------------------------------------
 
 /// The pre-#1464 `rustango_audit_log`, as an upgraded database holds
-/// it. Only `occurred_at`'s default differs from what `ensure_table_pool`
+/// it. Only `occurred_at`'s default differs from what `ensure_table`
 /// writes today.
 async fn legacy_audit_table(pool: &Pool) {
     exec(
@@ -86,13 +86,13 @@ async fn legacy_audit_table(pool: &Pool) {
 }
 
 fn entry(pk: &str) -> rustango::orm::audit::PendingEntry {
-    rustango::orm::audit::PendingEntry {
-        entity_table: "post",
-        entity_pk: pk.to_owned(),
-        operation: rustango::orm::audit::AuditOp::Update,
-        source: rustango::orm::audit::AuditSource::Custom("guard".into()),
-        changes: serde_json::json!({"title": {"after": "x"}}),
-    }
+    rustango::orm::audit::PendingEntry::new(
+        "post",
+        pk.to_owned(),
+        rustango::orm::audit::AuditOp::Update,
+        rustango::orm::audit::AuditSource::Custom("guard".into()),
+        serde_json::json!({"title": {"after": "x"}}),
+    )
 }
 
 #[tokio::test]
@@ -158,11 +158,11 @@ async fn keeping_the_last_entry_keeps_the_newest_one() {
     // first in their own partition and nothing would be deleted.
     let old = chrono::Utc::now() - chrono::Duration::days(365);
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "rustango_audit_log"
               ("entity_table", "entity_pk", "operation", "source", "changes", "occurred_at")
            VALUES ('post', '1', 'update', 'swept', '{}', ?)"#,
         vec![SqlValue::DateTime(old)],
+        &pool,
     )
     .await
     .expect("seed the swept row");
@@ -171,7 +171,7 @@ async fn keeping_the_last_entry_keeps_the_newest_one() {
         .await
         .expect("emit");
 
-    rustango::orm::audit::cleanup_keep_last_n_pool(&pool, 1)
+    rustango::orm::audit::cleanup_keep_last_n(&pool, 1)
         .await
         .expect("retention");
 
@@ -230,8 +230,10 @@ mod jobs {
             )",
         )
         .await;
+        // Adds the dead-job table a queue needs; the legacy defaults stay.
+        PgJobQueue::ensure_table(&pool).await.expect("ensure_table");
 
-        let queue = PgJobQueue::with_workers_pool(pool.clone(), 0);
+        let queue = PgJobQueue::with_workers(pool.clone(), 0);
         queue.register::<Noop>().await;
         queue.dispatch(&Noop).await.expect("dispatch");
 
@@ -272,7 +274,7 @@ async fn translation_upsert_binds_both_timestamps() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     legacy_translations_table(&pool).await;
 
-    rustango::i18n::db::upsert_pool(&pool, "fr", "greeting", "Bonjour", "guard")
+    rustango::i18n::db::upsert(&pool, "fr", "greeting", "Bonjour", "guard")
         .await
         .expect("upsert");
 
@@ -291,12 +293,12 @@ async fn re_upserting_a_translation_advances_updated_at() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     legacy_translations_table(&pool).await;
 
-    rustango::i18n::db::upsert_pool(&pool, "fr", "greeting", "Bonjour", "guard")
+    rustango::i18n::db::upsert(&pool, "fr", "greeting", "Bonjour", "guard")
         .await
         .expect("insert branch");
     let first = column(&pool, r#"SELECT "updated_at" FROM "rustango_translations""#).await;
 
-    rustango::i18n::db::upsert_pool(&pool, "fr", "greeting", "Salut", "guard")
+    rustango::i18n::db::upsert(&pool, "fr", "greeting", "Salut", "guard")
         .await
         .expect("conflict branch");
     let second = column(&pool, r#"SELECT "updated_at" FROM "rustango_translations""#).await;
@@ -331,7 +333,7 @@ async fn recording_a_migration_binds_applied_at() {
     let url = format!("sqlite://{}?mode=rwc", tmp.path().display());
     let pool = Pool::connect(&url).await.expect("sqlite file pool");
 
-    // The pre-#1464 ledger. `ensure_ledger_pool` would build the
+    // The pre-#1464 ledger. `ensure_ledger` would build the
     // canonical one, which is why this does not call it.
     exec(
         &pool,
@@ -361,7 +363,7 @@ async fn recording_a_migration_binds_applied_at() {
     let dir = tempfile::tempdir().expect("tempdir");
     file::write(&dir.path().join("0001_guard.json"), &mig).expect("write migration");
 
-    migrate::migrate_pool_with_ledger(&pool, dir.path(), LEDGER)
+    migrate::migrate_with_ledger(&pool, dir.path(), LEDGER)
         .await
         .expect("migrate");
 

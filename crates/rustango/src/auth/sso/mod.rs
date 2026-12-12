@@ -2,7 +2,7 @@
 //! `sso` feature.
 //!
 //! This module is the **shared core** used by every SSO surface: the
-//! bare admin, the tenant admin console ([`crate::tenancy::sso`]), and
+//! bare admin, the tenant admin console (`crate::tenancy::sso`), and
 //! the member / end-user flow ([`crate::tenancy::member_auth`]). It has
 //! no dependency on the auto-admin, so member SSO can build without
 //! pulling in `crate::admin`. Providers are DB rows managed from the
@@ -36,6 +36,19 @@ pub mod policy;
 pub mod provider;
 pub use link::{LinkSource, ProviderKey, SsoLink, StaleLinks};
 pub use provider::{list_enabled, resolve_by_slug, ResolvedProvider, SsoProvider};
+
+/// New columns must not break callers: build the rows with `new`.
+///
+/// ```compile_fail
+/// use rustango::auth::sso::SsoProvider;
+/// let _ = SsoProvider { ..SsoProvider::new("corp", "oidc", "cid", "secret") };
+/// ```
+/// ```compile_fail
+/// use rustango::auth::sso::policy::SsoSharedOverride;
+/// let _ = SsoSharedOverride { ..SsoSharedOverride::new("corp") };
+/// ```
+#[cfg(doctest)]
+pub struct SsoRowsStayNonExhaustive;
 
 use crate::auth::oauth2::{providers, OAuth2Provider, OAuthError};
 use crate::http::outbound::TargetPolicy;
@@ -530,6 +543,7 @@ fn remember<K: std::hash::Hash + Eq + Clone>(
 
 /// One SSO button for a login page — the template loops over these.
 #[derive(Debug, Clone, serde::Serialize)]
+#[non_exhaustive]
 pub struct ProviderButton {
     /// Route key (`{login}/sso/{slug}`).
     pub slug: String,
@@ -537,6 +551,22 @@ pub struct ProviderButton {
     pub label: String,
     /// Absolute-or-relative href the button links to.
     pub login_url: String,
+}
+
+impl ProviderButton {
+    /// A button for `slug`, shown as `label`, linking to `login_url`.
+    #[must_use]
+    pub fn new(
+        slug: impl Into<String>,
+        label: impl Into<String>,
+        login_url: impl Into<String>,
+    ) -> Self {
+        Self {
+            slug: slug.into(),
+            label: label.into(),
+            login_url: login_url.into(),
+        }
+    }
 }
 
 /// Parse a stored space-separated scope string into the `ResolvedSso`

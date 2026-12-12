@@ -140,6 +140,7 @@ Una plantilla enciende un conjunto razonable; `--features` añade las opciones q
 | `csrf` | Middleware de protección CSRF para POST de formularios |
 | `sso` / `admin-sso` | Inicio de sesión único OIDC, para usuarios de la app / para el sitio de admin |
 | `passkey` | Autenticación WebAuthn / passkey |
+| `jwt-asym` / `jwt-jwks` | JWT RS256 / ES256 / verificación con una URL JWKS en caché |
 | `cache-redis` / `cache-page` | Backend de caché Redis / caché de páginas completas |
 | `jobs` / `jobs-postgres` | Cola de trabajos en segundo plano, en proceso / respaldada por la base de datos y por tanto resistente a reinicios |
 | `scheduler` | Tareas en segundo plano a intervalos fijos |
@@ -150,7 +151,7 @@ Una plantilla enciende un conjunto razonable; `--features` añade las opciones q
 | `test-client` | Cliente HTTP de pruebas en proceso, sin el admin |
 | `testkit` / `test_utils` | Constructores de esquema, factorías y constructores solo para tests |
 
-`--features tenancy` solo elige `--template tenant`; con otra plantilla se rechaza, porque solo el `main.rs` de la plantilla tenant sirve la multi-tenancy. `cargo rustango new --help` imprime esta lista. Los backends **no** son válidos aquí — usa `--backend`. Nombrar uno como funcionalidad se rechaza, porque fijaría el backend del framework mientras la funcionalidad propia del proyecto quedaría apagada, y `#[derive(Model)]` alinea lo que emite con las funcionalidades del proyecto.
+`--features tenancy` solo elige `--template tenant`; con otra plantilla se rechaza, porque solo el `main.rs` de la plantilla tenant sirve la multi-tenancy. `cargo rustango new --help` imprime esta lista. Los backends **no** son válidos aquí — usa `--backend`. Nombrar uno como funcionalidad se rechaza, porque fijaría ese backend para siempre, fuera del alcance del interruptor `[features]` del proyecto.
 
 ### Un nombre más corto: `rgo`
 
@@ -162,7 +163,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.90", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.95", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]

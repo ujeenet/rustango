@@ -20,7 +20,7 @@
 //!
 //! async fn profile(CurrentUser(user): CurrentUser) -> impl IntoResponse {
 //!     match user {
-//!         Some(u) => format!("hello {}", u.username).into_response(),
+//!         Some(u) => format!("hello {}", u.username()).into_response(),
 //!         None    => StatusCode::UNAUTHORIZED.into_response(),
 //!     }
 //! }
@@ -42,21 +42,10 @@ use crate::tenancy::extractors::MountedTenantContext;
 
 pub use crate::auth::principal::{AuthenticatedUser, CurrentUser};
 
-use super::auth_backends::{AuthError, AuthUser, BoxedBackend};
-use super::{Org, TenancyError};
+use super::auth_backends::{AuthError, BoxedBackend};
+use super::TenancyError;
 use crate::auth::permissions;
-
-// ------------------------------------------------------------------ AuthenticatedUser
-
-impl From<AuthUser> for AuthenticatedUser {
-    fn from(u: AuthUser) -> Self {
-        Self {
-            id: u.id,
-            username: u.username,
-            is_superuser: u.is_superuser,
-        }
-    }
-}
+use crate::core::tenant::Org;
 
 // ------------------------------------------------------------------ Tenant pool resolution
 
@@ -69,21 +58,19 @@ pub(crate) async fn request_org(
     Some(MountedTenantContext::of(ext)?.resolve(parts).await)
 }
 
-inventory::submit! {
-    crate::core::tenant::MountedResolver { resolve: resolve_mounted, mounted: is_mounted }
-}
-
 /// [`request_org`] for `core::tenant::RequestTenant`, which cannot name
 /// [`TenancyError`].
-fn resolve_mounted(parts: &Parts) -> Option<crate::core::tenant::Resolving<'_>> {
-    let ctx = MountedTenantContext::of(&parts.extensions)?;
-    Some(Box::pin(async move {
-        ctx.resolve(parts).await.map_err(|e| e.to_string())
-    }))
-}
+impl crate::core::tenant::MountedLookup for crate::core::tenant::Mounted {
+    fn resolve(parts: &Parts) -> Option<crate::core::tenant::Resolving<'_>> {
+        let ctx = MountedTenantContext::of(&parts.extensions)?;
+        Some(Box::pin(async move {
+            ctx.resolve(parts).await.map_err(|e| e.to_string())
+        }))
+    }
 
-fn is_mounted(ext: &axum::http::Extensions) -> bool {
-    MountedTenantContext::of(ext).is_some()
+    fn mounted(ext: &axum::http::Extensions) -> bool {
+        MountedTenantContext::of(ext).is_some()
+    }
 }
 
 /// Signing keys and registry pool of the mounted tenant context.
@@ -145,6 +132,29 @@ async fn tenant_pool(
     }
 }
 
+/// [`tenant_pool`] when a tenant context is mounted; `None` when none is,
+/// for a route whose pool was fixed at mount.
+#[cfg_attr(not(feature = "media"), allow(dead_code))]
+pub(crate) async fn mounted_tenant_pool(parts: &Parts) -> Option<Result<Pool, Response>> {
+    MountedTenantContext::of(&parts.extensions)?;
+    Some(tenant_pool(parts, &parts.extensions).await.map(|(_, p)| p))
+}
+
+/// `403` when an outer layer already bound another tenant than `tenant`:
+/// an auth layer never mixes the two.
+pub(crate) fn refuse_other_binding(
+    ext: &axum::http::Extensions,
+    tenant: &crate::core::tenant::TenantSlug,
+) -> Result<(), Response> {
+    if ext
+        .get::<crate::core::tenant::TenantSlug>()
+        .is_some_and(|t| t != tenant)
+    {
+        return Err(ApiError::forbidden("tenant mismatch").into_response());
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------ Internal states
 
 #[derive(Clone)]
@@ -155,7 +165,7 @@ struct AuthState {
 
 #[derive(Clone)]
 struct PermState {
-    codename: &'static str,
+    rule: Arc<permissions::PermRule>,
 }
 
 // ------------------------------------------------------------------ Middleware handlers
@@ -174,17 +184,12 @@ async fn auth_middleware(
         Err(resp) => return resp,
     };
     // Tokens bind to the org id, so an org without one cannot authenticate.
-    let Some(tenant) = super::TenantSlug::of(&org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) else {
         tracing::error!(target: "rustango::tenancy::middleware", slug = %org.slug, "require_auth: resolved org has no id");
         return ApiError::internal("tenant has no id").into_response();
     };
-    // An outer layer already bound another tenant: never mix the two.
-    if parts
-        .extensions
-        .get::<super::TenantSlug>()
-        .is_some_and(|t| *t != tenant)
-    {
-        return ApiError::forbidden("tenant mismatch").into_response();
+    if let Err(resp) = refuse_other_binding(&parts.extensions, &tenant) {
+        return resp;
     }
     // Scope the Basic and API-key limits to this tenant and client, for the
     // backends only: both are put back once they have run.
@@ -193,7 +198,7 @@ async fn auth_middleware(
     let outer_tenant = parts.extensions.insert(tenant.clone());
     let outer_ip = parts.extensions.insert(client_ip);
 
-    let mut authenticated: Option<AuthUser> = None;
+    let mut authenticated: Option<AuthenticatedUser> = None;
     let mut error_response: Option<Response> = None;
 
     for backend in state.backends.iter() {
@@ -235,15 +240,19 @@ async fn auth_middleware(
 
     match authenticated {
         Some(user) => {
-            req.extensions_mut().insert(AuthenticatedUser::from(user));
+            if let Some(key) = user.api_key_id() {
+                req.extensions_mut().insert(key.clone());
+            }
+            req.extensions_mut().insert(user);
             req.extensions_mut().insert(tenant);
-            next.run(req).await
+            // A bare connection in the handler names this tenant's schemas.
+            crate::sql::schema_alias::with_pool_schema_names(&pool, next.run(req)).await
         }
         None if state.required => crate::auth::bearer::challenge(
             ApiError::unauthorized("authentication required").into_response(),
             sent,
         ),
-        None => next.run(req).await,
+        None => crate::sql::schema_alias::with_pool_schema_names(&pool, next.run(req)).await,
     }
 }
 
@@ -260,36 +269,74 @@ async fn perm_middleware(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let user = req.extensions().get::<AuthenticatedUser>().cloned();
-    let Some(user) = user else {
-        return crate::auth::bearer::challenge(
-            ApiError::unauthorized("authentication required").into_response(),
-            crate::auth::bearer::Sent::of(req.headers()),
-        );
+    let (mut parts, body) = req.into_parts();
+    let perms = match caller_perms(&mut parts).await {
+        Ok(perms) => perms,
+        Err(resp) => return resp,
+    };
+    if !perms.satisfies(&state.rule) {
+        return ApiError::forbidden(format!("permission required: {}", state.rule)).into_response();
+    }
+    next.run(Request::from_parts(parts, body)).await
+}
+
+/// The auth layer's user's codenames on this request's tenant, read once per
+/// request: the next gate and the handler's [`permissions::CallerPerms`] reuse it.
+async fn caller_perms(parts: &mut Parts) -> Result<permissions::CallerPerms, Response> {
+    let Some(user) = parts.extensions.get::<AuthenticatedUser>().cloned() else {
+        return Err(unauthenticated(parts));
     };
     // Same tenant as the credential was checked against —
     // a permission read against the wrong database is how tenant A's
     // admin became tenant B's admin.
-    let (parts, body) = req.into_parts();
-    let pool = match tenant_pool(&parts, &parts.extensions).await {
-        Ok((_, p)) => p,
-        Err(resp) => return resp,
-    };
-    let req = Request::from_parts(parts, body);
-    // A failed read is an outage, not a missing permission.
-    let uid = permissions::UserId::new(user.id);
-    let ok = match permissions::has_perm_pool(uid, state.codename, &pool).await {
-        Ok(ok) => ok,
-        Err(e) => {
-            let status = StatusCode::SERVICE_UNAVAILABLE;
-            return ApiError::logged(status, "require_perm", e).into_response();
-        }
-    };
-    if !ok {
-        return ApiError::forbidden(format!("permission required: {}", state.codename))
-            .into_response();
+    let (org, pool) = tenant_pool(parts, &parts.extensions).await?;
+    if let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) {
+        refuse_other_binding(&parts.extensions, &tenant)?;
     }
-    next.run(req).await
+    read_perms(parts, user.id(), &pool).await
+}
+
+fn unauthenticated(parts: &Parts) -> Response {
+    crate::auth::bearer::challenge(
+        ApiError::unauthorized("authentication required").into_response(),
+        crate::auth::bearer::Sent::of(&parts.headers),
+    )
+}
+
+/// A failed read is an outage, not a missing permission.
+async fn read_perms(
+    parts: &mut Parts,
+    uid: crate::core::UserId,
+    pool: &Pool,
+) -> Result<permissions::CallerPerms, Response> {
+    permissions::CallerPerms::read(&mut parts.extensions, uid, pool)
+        .await
+        .map_err(|e| {
+            ApiError::logged(StatusCode::SERVICE_UNAVAILABLE, "require_perm", e).into_response()
+        })
+}
+
+/// The handler's caller is the auth layer's user, else the tenant session's,
+/// as the decorator gates see it; a credential of another tenant is refused.
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for permissions::CallerPerms {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
+        let (org, pool) = tenant_pool(parts, &parts.extensions).await?;
+        if let Some(tenant) = crate::core::tenant::TenantSlug::of(&org) {
+            refuse_other_binding(&parts.extensions, &tenant)?;
+        }
+        let uid = match crate::auth::access::Caller::signed_in(parts, &org).await {
+            Ok(Some(user)) => user.caller.id,
+            Ok(None) => return Err(unauthenticated(parts)),
+            Err(refused) => {
+                return Err(refused
+                    .refusal()
+                    .unwrap_or_else(|| ApiError::forbidden("permission denied").into_response()))
+            }
+        };
+        read_perms(parts, uid, &pool).await
+    }
 }
 
 // ------------------------------------------------------------------ RouterAuthExt
@@ -319,7 +366,7 @@ async fn perm_middleware(
 /// The tenancy layer must be mounted outside these — without a
 /// `TenantContext` in extensions they fail closed with a 500 rather
 /// than guess a database.
-pub trait RouterAuthExt<S> {
+pub trait RouterAuthExt<S>: sealed::Sealed {
     /// Require a valid identity for all routes in this router. Injects
     /// [`AuthenticatedUser`] into extensions on success; returns 401 on failure.
     fn require_auth(self, backends: Vec<BoxedBackend>) -> Self;
@@ -329,10 +376,32 @@ pub trait RouterAuthExt<S> {
     /// authenticated and anonymous users.
     fn optional_auth(self, backends: Vec<BoxedBackend>) -> Self;
 
-    /// Require `codename` permission on the already-resolved
+    /// Require `rule` (a codename, or a [`PermRule`](permissions::PermRule)
+    /// for any or all of several) of the already-resolved
     /// [`AuthenticatedUser`]. Must be placed inside (closer to handlers
     /// than) a `require_auth` layer.
-    fn require_perm(self, codename: &'static str) -> Self;
+    fn require_perm(self, rule: impl Into<permissions::PermRule>) -> Self;
+
+    /// `require_perm(PermRule::any(codenames))`. An empty list admits nobody.
+    fn require_any_perm(self, codenames: &[&str]) -> Self
+    where
+        Self: Sized,
+    {
+        self.require_perm(permissions::PermRule::any(codenames))
+    }
+
+    /// `require_perm(PermRule::all(codenames))`. An empty list admits nobody.
+    fn require_all_perm(self, codenames: &[&str]) -> Self
+    where
+        Self: Sized,
+    {
+        self.require_perm(permissions::PermRule::all(codenames))
+    }
+
+    /// Publish the [`ActingSubject`](crate::auth::ActingSubject) `resolver`
+    /// decides for each signed-in request. Must be placed inside (closer to
+    /// handlers than) the auth layer; outside it sees no principal and sets none.
+    fn resolve_subject<R: crate::auth::SubjectResolver>(self, resolver: R) -> Self;
 }
 
 impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
@@ -352,8 +421,33 @@ impl<S: Clone + Send + Sync + 'static> RouterAuthExt<S> for Router<S> {
         self.layer(axum::middleware::from_fn_with_state(state, auth_middleware))
     }
 
-    fn require_perm(self, codename: &'static str) -> Self {
-        let state = PermState { codename };
+    fn require_perm(self, rule: impl Into<permissions::PermRule>) -> Self {
+        let state = PermState {
+            rule: Arc::new(rule.into()),
+        };
         self.layer(axum::middleware::from_fn_with_state(state, perm_middleware))
     }
+
+    fn resolve_subject<R: crate::auth::SubjectResolver>(self, resolver: R) -> Self {
+        self.layer(axum::middleware::from_fn_with_state(
+            Arc::new(resolver),
+            subject_middleware::<R>,
+        ))
+    }
+}
+
+/// Only `Router` takes these layers: a new method is not a breaking change.
+mod sealed {
+    pub trait Sealed {}
+    impl<S> Sealed for axum::Router<S> {}
+}
+
+async fn subject_middleware<R: crate::auth::SubjectResolver>(
+    State(resolver): State<Arc<R>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    let (mut parts, body) = req.into_parts();
+    crate::auth::subject::publish(resolver.as_ref(), &mut parts).await;
+    next.run(Request::from_parts(parts, body)).await
 }

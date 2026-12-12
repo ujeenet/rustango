@@ -77,10 +77,7 @@ fn snapshot_with_table(table_name: &str) -> SchemaSnapshot {
         ]
     }))
     .unwrap();
-    SchemaSnapshot {
-        tables: vec![table],
-        ..Default::default()
-    }
+    SchemaSnapshot::new(vec![table])
 }
 
 fn write_migration(dir: &std::path::Path, mig: &Migration) {
@@ -128,16 +125,7 @@ fn make_empty_writes_scaffold_with_empty_forward() {
     assert_eq!(mig.name, "0001_backfill_slugs");
     assert!(mig.prev.is_none());
     assert!(mig.forward.is_empty());
-    assert_eq!(
-        mig.snapshot,
-        SchemaSnapshot {
-            tables: vec![],
-            m2m_tables: vec![],
-            indexes: vec![],
-            checks: vec![],
-            excludes: vec![],
-        }
-    );
+    assert_eq!(mig.snapshot, SchemaSnapshot::new(vec![]));
 
     // File exists and round-trips.
     let loaded = file::load(&dir.join("0001_backfill_slugs.json")).unwrap();
@@ -542,7 +530,7 @@ async fn migrate_to_target_subcommand_routes_correctly() {
         .await
         .unwrap();
 
-    let applied = migrate::applied_set_pool(&pool).await.unwrap();
+    let applied = migrate::applied_set(&pool).await.unwrap();
     assert!(applied.contains(&names[0]));
     assert!(!applied.contains(&names[1]), "0002 should NOT be applied");
 
@@ -609,7 +597,7 @@ async fn downgrade_subcommand_steps_back_one_by_default() {
         .await
         .unwrap();
 
-    let applied = migrate::applied_set_pool(&pool).await.unwrap();
+    let applied = migrate::applied_set(&pool).await.unwrap();
     assert!(applied.contains(&names[0]));
     assert!(!applied.contains(&names[1]), "head should be rolled back");
 
@@ -885,7 +873,7 @@ async fn migrate_from_a_dir_without_system_restores_the_schema() {
         .await
         .unwrap();
     // #2016 — an index of a table that is still there is restored too.
-    // Not audit's: its `ensure_table_pool` recreates its own indexes.
+    // Not audit's: its `ensure_table` recreates its own indexes.
     let index: String = {
         let sys = first.parent().unwrap().join("system/migrations");
         let migs = rustango::migrate::file::list_dir(&sys).unwrap();

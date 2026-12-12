@@ -205,25 +205,26 @@ impl rustango::tenancy::OrgResolver for OneTenant {
 
 /// The API under test on the database `url`, with the login route.
 async fn api_app(url: &str, backend: &str) -> axum::Router {
+    use rustango::core::tenant::Org;
     use rustango::tenancy::auth_routes::{Config, JwtAuth};
     use rustango::tenancy::extractors::TenantContext;
     use rustango::tenancy::session::SessionSecret;
-    use rustango::tenancy::{ChainResolver, DefaultTenantDb, Org, TenantPools};
+    use rustango::tenancy::{ChainResolver, TenantPools};
 
     let mut org = Org::new("acme");
     org.id = rustango::sql::Auto::Set(1);
     org.display_name = "Acme".into();
     org.backend_kind = backend.parse().expect("a backend kind");
     org.database_url = Some(url.to_owned());
-    let registry = rustango::sql::sqlx::Pool::<DefaultTenantDb>::connect(url)
+    let registry = rustango::sql::sqlx::Pool::<crate::Db>::connect(url)
         .await
         .expect("connect");
-    let ctx = std::sync::Arc::new(TenantContext {
-        pools: std::sync::Arc::new(TenantPools::new(registry.clone())),
-        resolver: ChainResolver::new().push(OneTenant(org)),
-        session_secret: SessionSecret::from_bytes(vec![1; 32]),
-        operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-    });
+    let ctx = std::sync::Arc::new(TenantContext::new(
+        std::sync::Arc::new(TenantPools::new(registry.clone())),
+        ChainResolver::new().push(OneTenant(org)),
+        SessionSecret::from_bytes(vec![1; 32]),
+        SessionSecret::from_bytes(vec![2; 32]),
+    ));
     let auth = JwtAuth::new(Config::default().with_session_secret(Some(vec![3; 32])));
     let state = super::urls::AppState {
         queues: std::sync::Arc::default(),
@@ -324,16 +325,15 @@ async fn order_writes_need_the_change_codename() {
         return;
     };
     let _cleanup = cleanup(&url);
-    let pool: rustango::sql::Pool =
-        rustango::sql::sqlx::Pool::<rustango::tenancy::DefaultTenantDb>::connect(&url)
-            .await
-            .expect("connect")
-            .into();
+    let pool: rustango::sql::Pool = rustango::sql::sqlx::Pool::<crate::Db>::connect(&url)
+        .await
+        .expect("connect")
+        .into();
     let users = rustango::migrate::ddl::create_table_if_not_exists_sql_with_dialect(
         pool.dialect(),
         rustango::auth::User::SCHEMA,
     );
-    rustango::sql::raw_execute_pool(&pool, &users, Vec::new())
+    rustango::sql::raw_execute_pool(&users, Vec::new(), &pool)
         .await
         .expect("users table");
     // Bearer checks read the spent-token table in the registry.
@@ -341,10 +341,10 @@ async fn order_writes_need_the_change_codename() {
         pool.dialect(),
         rustango::tenancy::used_jti::UsedJti::SCHEMA,
     );
-    rustango::sql::raw_execute_pool(&pool, &used_jti, Vec::new())
+    rustango::sql::raw_execute_pool(&used_jti, Vec::new(), &pool)
         .await
         .expect("spent-token table");
-    permissions::ensure_tables_pool(&pool)
+    permissions::ensure_tables(&pool)
         .await
         .expect("permission tables");
     // The database outlives the test on PG/MySQL: a fresh name per run.
@@ -352,18 +352,10 @@ async fn order_writes_need_the_change_codename() {
         "perm-{}",
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
-    let mut user = rustango::auth::User {
-        id: rustango::sql::Auto::Unset,
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash("pw-for-the-test").expect("hash"),
-        email: None,
-        is_superuser: false,
-        active: true,
-        created_at: chrono::Utc::now(),
-        data: serde_json::json!({}),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut user = rustango::auth::User::new(
+        username.clone(),
+        rustango::auth::passwords::hash("pw-for-the-test").expect("hash"),
+    );
     user.insert(&pool).await.expect("user");
     let uid = user.user_id().expect("user id");
 
@@ -420,7 +412,7 @@ async fn order_writes_need_the_change_codename() {
     }
 
     let codename = rustango::auth::permissions::codename_for::<super::models::Order>("change");
-    permissions::set_user_perm_pool(uid, &codename, true, &pool)
+    permissions::set_user_perm(rustango::auth::permissions::Grantor::System, uid, &codename, true, &pool)
         .await
         .expect("grant");
     for (method, path) in &writes {

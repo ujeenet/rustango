@@ -161,7 +161,7 @@ pub(super) async fn add_db_server<W: Write + Send, DB: TenantDb>(
     let registry = pools.registry_pool();
     let backend = match p.value("--backend")? {
         Some(b) => BackendKind::from_db(b).map_err(|e| flag_error("--backend", &e))?,
-        None => BackendKind::of_pool(&registry),
+        None => BackendKind::of(&registry),
     };
     let mut spec = DbServerSpec {
         name: name_arg(&p, ADD.usage)?,

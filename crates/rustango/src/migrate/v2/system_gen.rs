@@ -60,6 +60,10 @@ pub(super) const APP_IDS: &[(&str, &str)] = &[
         "rustango_tenant_databases",
         "rustango_tenancy_db_server_registry",
     ),
+    (
+        "rustango_tenant_siblings",
+        "rustango_tenancy_siblings_registry",
+    ),
     ("rustango_used_jti", "rustango_tenancy_used_jti_registry"),
     ("rustango_user_permissions", "rustango_tenancy_permissions"),
     ("rustango_user_roles", "rustango_tenancy_permissions"),
@@ -71,9 +75,12 @@ pub(super) fn app_id(table: &str) -> Option<&'static str> {
     APP_IDS.iter().find(|(t, _)| *t == table).map(|(_, a)| *a)
 }
 
-/// Columns a feature adds to a framework table: `(table, column, app)`.
+/// Columns shipped in an app of their own: `(table, column, app)`. Once
+/// feature-gated, or added after the table's app shipped its `0001`; the
+/// apps stay, as deployed ledgers hold their ids.
 const GATED_COLUMNS: &[(&str, &str, &str)] = &[
     ("rustango_admin_users", "email", "rustango_admin_sso"),
+    ("rustango_roles", "managed", "rustango_tenancy_role_managed"),
     ("rustango_users", "email", "rustango_sso"),
 ];
 
@@ -129,7 +136,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
                     .iter()
                     .filter(|i| i.columns == [c.column.clone()])
                     .collect();
-                let mut op = json!({"op": "adopt_column", "v": 1, "table": t.name,
+                let mut op = json!({"op": "adopt_column", "table": t.name,
                     "column": super::super::make::field_json(c, None)});
                 if !own.is_empty() {
                     op["indexes"] = serde_json::to_value(&own).expect("indexes");
@@ -153,7 +160,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
         if let Some(c) = &state.comment {
             table["comment"] = json!(c);
         }
-        let mut op = json!({"op": "adopt_table", "v": 1, "table": table});
+        let mut op = json!({"op": "adopt_table", "table": table});
         let gated_cols: Vec<&str> = gated.iter().map(|g| g.1).collect();
         let mut indexes: Vec<&super::super::state::IndexDef> = Vec::new();
         for i in &state.indexes {
@@ -173,9 +180,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
             let entry = ops
                 .entry((*side).to_owned())
                 .or_insert_with(|| (target, Vec::new(), BTreeSet::new()));
-            entry
-                .1
-                .push(json!({"op": "adopt_column", "v": 1, "table": t.name,
+            entry.1.push(json!({"op": "adopt_column", "table": t.name,
                 "column": super::super::make::field_json(c, None), "indexes": [i]}));
             entry.2.insert(format!("{app}:0001_initial"));
         }
@@ -191,19 +196,18 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
         entry.1.push(op);
         entry.2.extend(deps);
     }
-    Ok(ops
-        .into_iter()
+    ops.into_iter()
         .map(|(app, (target, mut list, deps))| {
             list = fk_order(list);
-            let mut body = json!({"engine": 2, "format": super::super::format::FORMAT, "id": "0001_initial", "app": app,
+            let mut body = json!({"engine": 2, "id": "0001_initial", "app": app,
                 "target": target.as_str(), "operations": list});
             if !deps.is_empty() {
                 body["depends_on"] = json!(deps);
             }
-            let text = format!("{}\n", serde_json::to_string_pretty(&body).expect("json"));
-            (app, "0001_initial".to_owned(), text)
+            let text = super::super::format::text(&mut body, &format!("system/{app}"))?;
+            Ok((app, "0001_initial".to_owned(), text))
         })
-        .collect())
+        .collect()
 }
 
 /// The ops by name, each after the tables its FKs point at in this app.

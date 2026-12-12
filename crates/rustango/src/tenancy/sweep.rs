@@ -1,7 +1,7 @@
 //! Per-tenant fan-out for background sweeps.
 //!
 //! The framework's cleanup helpers — [`crate::media::MediaManager::purge_orphans`],
-//! [`crate::orm::audit::cleanup_older_than_pool`], [`crate::orm::prunable::prune_all`]
+//! [`crate::orm::audit::cleanup_older_than`], [`crate::orm::prunable::prune_all`]
 //! — each take one pool. Under tenancy their tables are per-tenant, so
 //! running one against a single pool cleans one tenant and leaves the
 //! rest growing. [`crate::scheduler::Scheduler::every`] takes a closure
@@ -35,7 +35,7 @@
 //! - Runs one tenant at a time. Opening N tenant pools at once turns a
 //!   nightly prune into an incident. For concurrency, drive
 //!   [`active_tenants`] yourself.
-//! - Resolves each pool with [`TenantPools::scoped_pool_dyn`], so the
+//! - Resolves each pool with [`TenantPools::scoped_pool`], so the
 //!   closure never sees the registry pool.
 //!
 //! ## Watch the pool-cache cap
@@ -82,6 +82,7 @@ pub enum SweepError<E> {
 
 /// Per-tenant results of one sweep, in the order tenants were visited.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct TenantSweep<T, E> {
     /// One entry per active tenant.
     pub outcomes: Vec<TenantOutcome<T, E>>,
@@ -153,7 +154,7 @@ where
 /// `system`, and so does a write outside `with_tenant` (#2123).
 ///
 /// # Errors
-/// As [`TenantPools::scoped_pool_dyn`]; `f`'s own result is in the `Ok`.
+/// As [`TenantPools::scoped_pool`]; `f`'s own result is in the `Ok`.
 pub async fn with_tenant<DB, F, Fut, T>(
     pools: &TenantPools<DB>,
     org: &Org,
@@ -164,11 +165,12 @@ where
     F: FnOnce(crate::sql::Pool) -> Fut,
     Fut: std::future::Future<Output = T>,
 {
-    let pool = pools.scoped_pool_dyn(org).await?;
+    let pool = pools.scoped_pool(org).await?;
     // Bound to this pool: a write through any other pool records `system`.
     let scope =
         crate::orm::audit::writing_to_tenant(org.slug.clone(), Some(&pool), f(pool.clone()));
-    Ok(scope.await)
+    // A bare connection inside `f` names the tenant's aliased schemas.
+    Ok(crate::sql::schema_alias::with_pool_schema_names(&pool, scope).await)
 }
 
 /// Run `f` once per active tenant, against that tenant's own pool.

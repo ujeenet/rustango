@@ -157,6 +157,29 @@ This is the [ViewSets](viewsets.md) test from that guide — the same `TestClien
 
 ---
 
+### One scenario, three backends
+
+`tri_dialect_test!` fans a list of scenario functions out into one `#[tokio::test]` per backend. Each scenario is an
+`async fn(&Pool)`:
+
+```rust
+tri_dialect_test! {
+    model: Account,
+    scenarios: [credits_the_balance, refuses_a_negative_balance],
+}
+```
+
+This generates `tri_postgres::credits_the_balance`, `tri_mysql::credits_the_balance` and
+`tri_sqlite::credits_the_balance`, and so on. Each test takes a shared lock, opens its backend, creates the model's
+table from its schema, and calls the scenario. `setup: path` in place of `model:` runs your own `async fn(&Pool)`
+instead, and `sqlite: file` gives SQLite a file-backed database.
+
+The backends are gated on **rustango's** features, not your app's: a build of rustango without `mysql` has no MySQL
+tests at all, rather than tests that skip. A backend that is built but has no URL (`DATABASE_URL` for PostgreSQL,
+`MYSQL_TEST_URL` for MySQL) skips, and a URL that is set but unreachable fails the test. SQLite always runs, in
+memory. Use `by_dialect!` inside a scenario for an assertion that differs by backend; it will not compile with an arm
+missing. The macro needs the `testkit` feature.
+
 ## Database tests with rollback
 
 Tests that write to a database must not leak state into each other.
@@ -222,8 +245,8 @@ you read a green result as coverage.
 | Variable | Suites | What they need |
 |---|---:|---|
 | *(none)* | 236 | Nothing — an in-memory or temp-file SQLite. Always run. |
-| `DATABASE_URL` | 216 | A reachable PostgreSQL server. |
-| `MYSQL_TEST_URL` | 145 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
+| `DATABASE_URL` | 229 | A reachable PostgreSQL server. |
+| `MYSQL_TEST_URL` | 161 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | A reachable Redis. |
 
 A suite reading two variables is counted under both, so the column does not sum
@@ -293,6 +316,8 @@ assert_cookie_set(&res, "rustango_session", None);
 Also available: `assert_status` / `assert_status_in` / `assert_status_4xx` /
 `assert_status_5xx`, `assert_header`, `assert_content_type`,
 `assert_redirect_chain`, `assert_cookie_not_set`, and `assert_messages`.
+
+To count queries, use `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`): every query bumps it, so it lives in `sql`. `testkit::assertions::query_counter` re-exports it.
 
 ---
 

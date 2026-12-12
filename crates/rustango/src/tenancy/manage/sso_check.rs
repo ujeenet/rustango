@@ -120,14 +120,17 @@ async fn one_tenant<DB: TenantDb>(
     org: &Org,
     #[cfg_attr(not(feature = "admin-sso"), allow(unused_variables))] shared: &Shared,
 ) -> TenantFindings {
-    let tenant = match pools.scoped_pool_dyn(org).await {
+    let tenant = match pools.scoped_pool(org).await {
         Ok(p) => p,
-        // A schema check's refusal (a missing schema, say) names no secret.
-        Err(crate::tenancy::TenancyError::Validation(why)) => {
-            return TenantFindings::failed(&org.slug, why)
+        // A refusal (a missing schema, say) names no secret; not `{e}`: a
+        // secrets error can echo the database URL into CI logs.
+        Err(e) => {
+            let why = e.refusal();
+            return TenantFindings::failed(
+                &org.slug,
+                why.as_deref().unwrap_or("could not open the tenant pool"),
+            );
         }
-        // Not `{e}`: a secrets error can echo the database URL into CI logs.
-        Err(_) => return TenantFindings::failed(&org.slug, "could not open the tenant pool"),
     };
     let mut out = match check::tenant_providers(&tenant).await {
         Ok(found) => TenantFindings {

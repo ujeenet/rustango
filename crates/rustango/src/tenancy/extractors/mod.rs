@@ -30,7 +30,6 @@
 //! [`SessionUser`]: crate::tenancy::extractors::SessionUser
 //! [`SessionOperator`]: crate::tenancy::extractors::SessionOperator
 
-mod database_tenant;
 mod mounted;
 // `SessionUser` and `SessionOperator` work on every backend: they go
 // through `FetcherPool` against the `Pool` enum. Schema-mode tenancy
@@ -39,7 +38,6 @@ mod mounted;
 mod session_user;
 mod tenant;
 
-pub use database_tenant::{DatabaseTenant, DatabaseTenantContext, DatabaseTenantRejection};
 pub(crate) use mounted::MountedTenantContext;
 pub use session_user::{SessionOperator, SessionUser};
 #[cfg_attr(not(any(feature = "mcp", feature = "tenancy")), allow(unused_imports))]

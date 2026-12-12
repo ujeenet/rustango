@@ -60,6 +60,9 @@ pub enum ConnectFault {
     /// create tables, most importantly. The failure a naive `SELECT 1`
     /// check sails straight past and a migration then dies on.
     PermissionDenied,
+    /// A SQLite file did not open before the pool's acquire timeout: busy or
+    /// locked file, or a slow disk.
+    FileOpenTimedOut,
     /// Nothing above matched.
     Other,
 }
@@ -97,6 +100,11 @@ impl ConnectFault {
                 "connected, but this role cannot create tables — grant it schema-level CREATE, \
                  or migrations will fail partway through"
             }
+            Self::FileOpenTimedOut => {
+                "opening the SQLite file timed out — the file may be busy or locked by another \
+                 process, or the disk is slow; raise `database.pool_acquire_timeout_secs` \
+                 (`PoolOptions::acquire_timeout`) if that is expected"
+            }
             Self::Other => "the connection attempt failed",
         }
     }
@@ -119,7 +127,7 @@ impl ConnectDiagnosis {
     #[must_use]
     pub fn of(url: &str, err: &sqlx::Error) -> Self {
         Self {
-            fault: classify(err),
+            fault: classify(url, err),
             endpoint: redact(url),
             detail: err.to_string(),
         }
@@ -162,8 +170,10 @@ impl fmt::Display for ConnectDiagnosis {
 }
 
 /// Classify an `sqlx::Error` raised while connecting.
-fn classify(err: &sqlx::Error) -> ConnectFault {
+fn classify(url: &str, err: &sqlx::Error) -> ConnectFault {
     match err {
+        // A file has no host to be unreachable: the pool timed out opening it.
+        sqlx::Error::PoolTimedOut if is_sqlite_url(url) => ConnectFault::FileOpenTimedOut,
         // A protocol error *at connect time* means the bytes coming back
         // were not what this driver speaks. On a dev machine that is
         // nearly always another server on the port. (#1306's non-UTF-8
@@ -184,6 +194,11 @@ fn classify(err: &sqlx::Error) -> ConnectFault {
         sqlx::Error::Database(db) => classify_db(db.as_ref()),
         _ => ConnectFault::Other,
     }
+}
+
+fn is_sqlite_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("sqlite:"))
 }
 
 /// Map a backend's own error code.
@@ -343,9 +358,9 @@ mod tests {
              sqlx-mysql directly) or use TLS."
                 .into(),
         );
-        assert_eq!(classify(&e), ConnectFault::TlsRejected);
+        assert_eq!(classify("mysql://h/x", &e), ConnectFault::TlsRejected);
         let other = sqlx::Error::Configuration("bad port".into());
-        assert_eq!(classify(&other), ConnectFault::Other);
+        assert_eq!(classify("mysql://h/x", &other), ConnectFault::Other);
     }
 
     #[test]
@@ -474,6 +489,17 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_timeout_differs_for_a_file_and_a_server() {
+        let file = ConnectDiagnosis::of("sqlite:///tmp/x.db", &sqlx::Error::PoolTimedOut);
+        assert_eq!(file.fault, ConnectFault::FileOpenTimedOut);
+        let text = file.to_string();
+        assert!(text.contains("pool_acquire_timeout_secs"), "{text}");
+        assert!(!text.contains("listening"), "{text}");
+        let server = ConnectDiagnosis::of("postgres://h/x", &sqlx::Error::PoolTimedOut);
+        assert_eq!(server.fault, ConnectFault::Unreachable);
+    }
+
+    #[test]
     fn advice_is_distinct_for_every_fault() {
         let all = [
             ConnectFault::Unreachable,
@@ -482,6 +508,7 @@ mod tests {
             ConnectFault::AuthFailed,
             ConnectFault::NoSuchDatabase,
             ConnectFault::PermissionDenied,
+            ConnectFault::FileOpenTimedOut,
             ConnectFault::Other,
         ];
         let mut seen: Vec<&str> = all.iter().map(|f| f.advice()).collect();

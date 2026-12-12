@@ -6,11 +6,11 @@
 //!
 //! * The FK column DDL is emitted as `BIGINT` (same as the v0.1
 //!   `i64` + `#[rustango(fk = "…")]` form).
-//! * After fetching a `Book`, `book.author` is `ForeignKey::Unloaded(pk)`.
+//! * After fetching a `Book`, `book.author` holds only the key.
 //! * `book.author.get_on(&pool)` resolves the parent and caches it.
 //! * A second `.get()` is a no-op (no extra SQL needed; we just
 //!   confirm the value is the same reference).
-//! * `ForeignKey::loaded(pk, t)` constructs the `Loaded` state
+//! * `ForeignKey::from_parent(t)` constructs a loaded reference
 //!   directly — useful when the caller already has the parent in hand.
 //! * Missing FK target → `ExecError::ForeignKeyTargetMissing`.
 //!
@@ -106,11 +106,11 @@ async fn fetched_book_has_unloaded_fk_then_get_resolves_parent() {
     let mut book = Book {
         id: Auto::default(),
         title: "Aliceland".into(),
-        author: ForeignKey::unloaded(alice_pk),
+        author: ForeignKey::new(alice_pk),
     };
     book.insert(&pool.clone().into()).await.unwrap();
 
-    // Round-trip via fetch — confirms FromRow lands in Unloaded.
+    // Round-trip via fetch — confirms FromRow leaves it unloaded.
     let mut fetched: Vec<Book> = Book::objects()
         .filter_op("id", Op::Eq, book.id)
         .fetch_on(&pool)
@@ -119,7 +119,7 @@ async fn fetched_book_has_unloaded_fk_then_get_resolves_parent() {
     assert_eq!(fetched.len(), 1);
     let mut fetched_book = fetched.pop().unwrap();
     assert_eq!(fetched_book.title, "Aliceland");
-    assert_eq!(fetched_book.author.pk(), alice_pk);
+    assert_eq!(*fetched_book.author.key(), alice_pk);
     assert!(!fetched_book.author.is_loaded());
     assert!(fetched_book.author.value().is_none());
 
@@ -151,9 +151,9 @@ async fn loaded_constructor_skips_initial_select() {
     };
 
     // Construct ForeignKey directly from the in-hand parent — no SQL fired.
-    let mut fk = ForeignKey::loaded(bob_pk, bob.clone());
+    let mut fk: ForeignKey<Author> = ForeignKey::from_parent(bob.clone()).expect("saved parent");
     assert!(fk.is_loaded());
-    assert_eq!(fk.pk(), bob_pk);
+    assert_eq!(*fk.key(), bob_pk);
 
     // `.get()` returns the cached value without touching the DB.
     let same = fk.get_on(&pool).await.unwrap();
@@ -169,10 +169,10 @@ async fn missing_fk_target_returns_named_error() {
 
     // PK 9999 doesn't exist — and we built the FK by hand so it
     // bypasses the FK constraint check on insert.
-    let mut orphan: ForeignKey<Author> = ForeignKey::unloaded(9999);
+    let mut orphan: ForeignKey<Author> = ForeignKey::new(9999);
     let err = orphan.get_on(&pool).await.unwrap_err();
     match err {
-        ExecError::ForeignKeyTargetMissing { table, pk } => {
+        ExecError::ForeignKeyTargetMissing { table, pk, .. } => {
             assert_eq!(table, "rustango_fk_author");
             assert_eq!(pk, "9999");
         }
@@ -200,8 +200,8 @@ pub struct StrPost {
     #[rustango(max_length = 128)]
     pub title: String,
     /// FK column carries `StrUser::user_uuid` — a `String` PK.
-    #[rustango(max_length = 36, on = "user_uuid")]
-    pub author: rustango::sql::ForeignKey<StrUser, String>,
+    #[rustango(max_length = 36)]
+    pub author: rustango::sql::ForeignKey<StrUser, String, rustango::col!(StrUser::user_uuid)>,
 }
 
 async fn fresh_pool_str() -> Option<sqlx::PgPool> {
@@ -254,7 +254,7 @@ async fn string_pk_fk_round_trips_with_lazy_load() {
     let mut post = StrPost {
         id: Auto::default(),
         title: "hello string fk".into(),
-        author: ForeignKey::unloaded(alice_uuid.clone()),
+        author: ForeignKey::new(alice_uuid.clone()),
     };
     post.insert(&pool.clone().into()).await.unwrap();
 
@@ -265,7 +265,7 @@ async fn string_pk_fk_round_trips_with_lazy_load() {
         .await
         .unwrap();
     let mut fetched = rows.pop().expect("post round-trip");
-    assert_eq!(fetched.author.pk(), alice_uuid);
+    assert_eq!(fetched.author.key(), &alice_uuid);
     assert!(!fetched.author.is_loaded());
 
     // Lazy-load resolves the parent.
@@ -281,10 +281,10 @@ async fn string_pk_fk_missing_target_renders_pk_in_error() {
         return;
     };
 
-    let mut orphan: ForeignKey<StrUser, String> = ForeignKey::unloaded("does-not-exist".to_owned());
+    let mut orphan: ForeignKey<StrUser, String> = ForeignKey::new("does-not-exist".to_owned());
     let err = orphan.get_on(&pool).await.unwrap_err();
     match err {
-        ExecError::ForeignKeyTargetMissing { table, pk } => {
+        ExecError::ForeignKeyTargetMissing { table, pk, .. } => {
             assert_eq!(table, "rustango_fk_str_user");
             assert_eq!(pk, "does-not-exist");
         }
@@ -367,7 +367,7 @@ async fn nullable_fk_round_trip_with_some_and_none() {
     let mut with_author = NlBook {
         id: Auto::default(),
         title: "Authored".into(),
-        author: Some(ForeignKey::unloaded(alice_pk)),
+        author: Some(ForeignKey::new(alice_pk)),
     };
     with_author.insert(&pool.clone().into()).await.unwrap();
 
@@ -395,7 +395,7 @@ async fn nullable_fk_round_trip_with_some_and_none() {
         "Authored book should keep its FK"
     );
     assert_eq!(
-        authored.author.as_ref().unwrap().pk(),
+        *authored.author.as_ref().unwrap().key(),
         alice_pk,
         "FK PK round-trips through fetch"
     );

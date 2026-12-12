@@ -75,11 +75,7 @@ fn agg_per_author(expr: AggregateExpr, alias: &'static str) -> AggregateQuery {
         vec![(alias.into(), expr)],
     );
     q.group_by = vec!["author"];
-    q.order_by = vec![rustango::core::OrderClause {
-        column: "author",
-        desc: false,
-    }
-    .into()];
+    q.order_by = vec![rustango::core::OrderClause::new("author", false).into()];
     q
 }
 

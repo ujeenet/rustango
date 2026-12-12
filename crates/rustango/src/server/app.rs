@@ -97,7 +97,7 @@ impl AppBuilder {
     /// Run `CREATE TABLE IF NOT EXISTS` for each supplied model
     /// schema, using the dialect-aware DDL emitter. Idempotent.
     ///
-    /// **Why explicit and not `apply_all_pool`?** The latter walks
+    /// **Why explicit and not `apply_all`?** The latter walks
     /// every registered model in `inventory`, which on a default
     /// rustango build includes framework models (Org, Operator,
     /// Job, etc.) that emit Postgres-shape DDL. Passing the explicit
@@ -147,7 +147,7 @@ impl AppBuilder {
         for schema in schemas {
             for sql in ddl::create_constraints_sql_with_dialect(dialect, schema) {
                 // Best effort, so a failure must not abort a caller's PG block.
-                let _ = crate::sql::caught(&self.pool, raw_execute_pool(&self.pool, &sql, vec![]))
+                let _ = crate::sql::caught(&self.pool, raw_execute_pool(&sql, vec![], &self.pool))
                     .await;
             }
         }
@@ -202,7 +202,9 @@ impl AppBuilder {
     /// an error.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
         let app = self.into_app();
-        let listener = crate::server::shutdown::bind_announced(addr, None).await?;
+        let listener =
+            crate::server::bind_announced(addr, None, crate::server::shutdown::AddrFrom::Code)
+                .await?;
         crate::server::shutdown::serve_until_drained(
             listener,
             app,

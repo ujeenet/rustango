@@ -40,7 +40,7 @@ async fn ctx() -> McpContext {
         pool,
         agent: McpAgent {
             org_id: 1,
-            agent_id: 1,
+            agent_id: rustango::auth::AgentId::new(1),
             tenant: "acme".into(),
             skills: vec![],
             tools: vec!["work".into()],

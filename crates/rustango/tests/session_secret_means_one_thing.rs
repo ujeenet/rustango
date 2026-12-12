@@ -84,6 +84,6 @@ fn a_non_base64_value_is_refused_however_long() {
 }
 
 // `check --deploy` agreeing with the runtime is asserted in
-// `migrate::manage`'s unit tests, where `run_deploy_audit` is reachable —
+// `manage::migrate`'s unit tests, where `run_deploy_audit` is reachable —
 // it is `pub(crate)`. Asserting it here would only be able to call
 // `from_b64` twice and compare, which proves nothing about the audit.

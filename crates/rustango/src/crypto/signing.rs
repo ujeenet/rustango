@@ -25,7 +25,7 @@
 //! How it works:
 //!
 //! * Tags come from `salted_hmac(salt, value, secret)` in
-//!   [`crate::crypto::internal`]. A different `salt` gives a different key, so
+//!   `crate::crypto::internal`. A different `salt` gives a different key, so
 //!   one purpose cannot forge another's tokens.
 //! * The tag is URL-safe base64, no padding.
 //! * Format is `<value><sep><tag>`, or

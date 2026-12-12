@@ -22,7 +22,7 @@ Les versions récentes ont ajouté un lot de fonctionnalités qui ne sont pas en
 
 - **Macro `Q!` + builder d'exécution `query::Q`** — filtres sûrs à la compilation. `User::objects().where_(Q!(User.email__icontains = "alice"))` échoue à la compilation si un nom de champ comporte une faute de frappe. Variante composable à l'exécution pour les puces de filtre de l'admin : `let q = rustango::query::Q::eq("active", true) & rustango::query::Q::gt("age", 18i64);`.
 - **`.distinct_on(&["author"])`** — natif sur PG ; repli portable via fonction de fenêtrage sur MySQL / SQLite. Modèles « le plus récent par groupe ».
-- **`bulk_upsert_pool(rows, unique_fields, update_fields, &pool)`** — insère de nombreuses lignes en une instruction, ou les met à jour en cas de conflit. `ON CONFLICT` / `ON DUPLICATE KEY UPDATE` tri-dialecte. Si une clé se répète, la dernière ligne gagne.
+- **`bulk_upsert(rows, unique_fields, update_fields, &pool)`** — insère de nombreuses lignes en une instruction, ou les met à jour en cas de conflit. `ON CONFLICT` / `ON DUPLICATE KEY UPDATE` tri-dialecte. Si une clé se répète, la dernière ligne gagne.
 - **`explain_pool()`** — EXPLAIN tri-dialecte. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
 - **Bibliothèque de fonctions SQL** — `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`. Émission par dialecte avec des erreurs claires là où SQLite ne dispose pas de la fonction.
 - **Types de champ** — `rust_decimal::Decimal` (natif sur PG/MySQL, via un shim Decode sur SQLite), `chrono::NaiveTime`, `Vec<u8>` (`FieldType::Binary`) sont désormais acceptés par `#[derive(Model)]` (v0.42).
@@ -34,6 +34,7 @@ Le CHANGELOG contient l'index complet des tickets pour chaque version.
 
 ## Table des matières
 
+- [Variantes stricte et souple](#variantes-stricte-et-souple)
 - [Requêtes](#requêtes)
 - [Valeurs calculées et fonctions de base de données](#valeurs-calculées-et-fonctions-de-base-de-données)
 - [Agrégations](#agrégations)
@@ -54,9 +55,32 @@ Le CHANGELOG contient l'index complet des tickets pour chaque version.
 
 ---
 
+## Variantes stricte et souple
+
+L'ORM a deux variantes, et les deux restent prises en charge.
+
+- **Stricte** — des constantes de colonne typées comme `Post::status`. Le compilateur vérifie le champ, le type de la valeur et le modèle. Utilisez-la dans le code applicatif ; ce guide la montre en premier.
+- **Souple** — des noms de champ en chaînes comme `"status"`. Ils sont vérifiés quand le queryset compile (`.compile()` ou le premier fetch) et échouent avec `QueryError::UnknownField`. Utilisez-la quand le champ n'est connu qu'à l'exécution : admin, CRUD générique, filtres et tris venant d'une requête.
+
+| Tâche | Stricte (vérifiée au build) | Souple (vérifiée à `.compile()`) |
+|---|---|---|
+| Filtrer | `.where_(Post::status.eq("draft"))` | `.filter("status", "draft")` |
+| Mise à jour | `.set_typed(Post::status.set("archived"))` | `.set("status", "archived")` |
+| Mise à jour depuis des colonnes | `.set_typed(Post::views.set_expr(Post::views.f() + 1))` | `.set_expr("views", F("views") + 1)` |
+| Comparer des colonnes | `Post::views.gt_expr(Post::likes.f() * 2)` | `Post::views.gt_expr(F("likes") * 2)` |
+| Trier | `.order_by(Post::published_at.desc().nulls_last())` | `.order_by(&[("published_at", true)])` |
+| Trier par expression | `.order_by_expr(Post::a.f() + Post::b.f(), true)` | `.order_by_expr(F("a") + F("b"), true)` |
+| Relations | `.select_related(Post::author)`, `fetch_with_prefetch(qs, Post::author, &pool)` | `.select_related("author")`, `fetch_with_prefetch(qs, "author", &pool)` |
+| Agrégats | `sum(Post::views)`, `.group_by(Post::author)`, `.sum::<i64>(Post::views, &pool)` | `sum("views")`, `.group_by("author")`, `.sum::<i64>("views", &pool)` |
+| Fenêtres | `.partition_by(Post::author).order_by(Post::views.desc())` | `.partition_by("author").order_by(&[("views", true)])` |
+
+Un appel strict ne prend que les colonnes de son propre modèle : `Post::objects().order_by(Author::name.asc())` et `Post::views.set_expr(Author::id.f())` ne compilent pas, et `select_related` ne prend qu'une colonne `ForeignKey`. `F("col")` nomme la colonne SQL et se mélange à une expression stricte. La vérification du modèle s'arrête aux builders qui prennent un `Expr` simple (`funcs::lower`, `case()`) et aux builders d'agrégats et de fenêtres, qui vérifient la colonne mais pas le modèle.
+
+Souple seulement : `values(...)`, `values_dict` / `only` / `defer`, `distinct_on`, les lookups `"author__name"` à travers les relations, et le préchargement d'une relation many-to-many ou inverse par nom.
+
 ## Requêtes
 
-`use rustango::prelude::*;` importe d'un coup les traits d'extension de l'ORM (`FetcherPool`, `CounterPool`, `ExistsPool`, `UpdaterPool`, `FetcherTx`), `Column`, `Model` et `Auto`. Sans eux, `.count(&pool)` ou `.fetch(&pool)` échoue avec "QuerySet is not an iterator". Les exemples ci-dessous importent chaque trait par son nom.
+`use rustango::prelude::*;` importe d'un coup les traits d'extension de l'ORM (`FetcherPool`, `CounterPool`, `ExistsPool`, `UpdaterPool`, `FetcherTx`), les traits de raccourcis de modèle (`ModelShortcuts`, `PkShortcuts`, `SoftDeleteShortcuts` : `Post::find`, `Post::count`, `post.refresh_from_db` …), `Column`, `Model` et `Auto`. Sans eux, `.count(&pool)` ou `.fetch(&pool)` échoue avec "QuerySet is not an iterator", et `Post::find(..)` avec "no function or associated item named `find`". Les exemples ci-dessous importent chaque trait par son nom.
 
 Lit des lignes depuis la base de données. `Post::objects()` démarre une requête ; vous chaînez les filtres et le tri, puis appelez `.fetch(&pool).await?` pour l'exécuter et récupérer un `Vec<Post>`. `.where_(...)` ajoute une condition jointe par AND.
 
@@ -78,7 +102,7 @@ let recent_drafts = Post::objects()
     .where_(Post::status.eq("draft"))
     .where_(Post::author_id.eq(42))
     .where_(Post::deleted_at.is_null())
-    .order_by(&[("created_at", true)])        // true = DESC
+    .order_by(Post::created_at.desc())
     .limit(20)
     .fetch(&pool).await?;
 
@@ -129,14 +153,18 @@ un filtre prend l'enum, pas une chaîne : `Post::stage.eq(Stage::Live)`,
 
 ### Tri des résultats
 
-Trie les lignes selon une ou plusieurs colonnes, selon une expression, ou avec un contrôle explicite de l'emplacement des NULL. Au-delà du `.order_by(&[("col", desc)])` de base, vous disposez de trois dimensions supplémentaires :
+Trie les lignes selon une ou plusieurs colonnes, selon une expression, ou avec un contrôle explicite de l'emplacement des NULL. `Post::col.asc()` / `.desc()` donnent une clé typée ; `.order_by` en prend une, un tableau de clés ou la forme souple `&[("col", desc)]` :
 
 ```rust
 use rustango::core::funcs::lower;
 use rustango::core::{F, NullsOrder};
 
-// 1. Plain field + ASC/DESC (back-compat — implicit NULLS handling
-//    differs between dialects; see the dialect note below).
+// 1. Plain field + ASC/DESC — implicit NULLS handling differs between
+//    dialects; see the dialect note below.
+Post::objects()
+    .order_by([Post::published_at.desc(), Post::id.asc()])
+    .fetch(&pool).await?;
+// Relaxed: the same by name, checked at `.compile()`.
 Post::objects()
     .order_by(&[("published_at", true), ("id", false)])
     .fetch(&pool).await?;
@@ -146,15 +174,22 @@ Post::objects()
 //    emulates with an `<col> IS NULL` pre-sort term so the on-wire
 //    ordering matches PG/SQLite.
 Post::objects()
+    .order_by(Post::score.desc().nulls_last())
+    .fetch(&pool).await?;
+Post::objects()
     .order_by_with_nulls(&[("score", true, NullsOrder::Last)])
     .fetch(&pool).await?;
 
-// 3. Arbitrary Expr in the ORDER BY position — case-insensitive
+// 3. Any expression in the ORDER BY position — case-insensitive
 //    title sort via `LOWER(title)`, computed sort keys via
-//    `case() / when() / value()`, arithmetic via `F("a") + F("b")`.
+//    `case() / when() / value()`, arithmetic over columns.
+Post::objects()
+    .order_by_expr(lower(Post::title.f()), false)
+    .order_by_expr_with_nulls(Post::score.f() + 1_i64, true, NullsOrder::Last)
+    .fetch(&pool).await?;
+// Relaxed: `F("col")` names the column instead.
 Post::objects()
     .order_by_expr(lower(F("title")), false)
-    .order_by_expr_with_nulls(F("score") + 1_i64, true, NullsOrder::Last)
     .fetch(&pool).await?;
 ```
 
@@ -166,13 +201,13 @@ Post::objects()
 | SQLite | NULLS LAST | NULLS FIRST |
 | MySQL | NULL en premier (sémantique de plus petite valeur) | NULL en dernier |
 
-Utilisez `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)` pour fixer le placement ; sinon, le défaut natif de la base de données s'applique. Sur MySQL, le writer émet `<col> IS NULL <asc|desc>` avant le tri réel pour l'émuler ; le SQL émis comporte deux clauses ORDER BY par colonne fixée, mais la sémantique correspond à PG/SQLite.
+Utilisez `.nulls_first()` / `.nulls_last()` sur une clé typée, ou `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)`, pour fixer le placement ; sinon, le défaut natif de la base de données s'applique. Sur MySQL, le writer émet `<col> IS NULL <asc|desc>` avant le tri réel pour l'émuler ; le SQL émis comporte deux clauses ORDER BY par colonne fixée, mais la sémantique correspond à PG/SQLite.
 
-**Composition de la chaîne.** `.order_by(...)`, `.order_by_with_nulls(...)` et `.order_by_expr(...)` s'accumulent en une seule liste unifiée dans l'**ordre d'enregistrement**. `.replace_order_by(&[...])` efface tous les appels de tri précédents. `.flip_order_by()` inverse chaque direction ET échange `NullsOrder::First` ↔ `NullsOrder::Last` afin que la sémantique « NULL du même côté » survive à une inversion (pour les `First` / `Last` explicites ; le comportement par défaut du dialecte sous `Default` continue de suivre la direction).
+**Composition de la chaîne.** `.order_by(...)`, `.order_by_with_nulls(...)` et `.order_by_expr(...)` s'accumulent en une seule liste unifiée dans l'**ordre d'enregistrement**. `.reorder(...)` prend les mêmes clés et efface tous les appels de tri précédents. `.flip_order_by()` inverse chaque direction ET échange `NullsOrder::First` ↔ `NullsOrder::Last` afin que la sémantique « NULL du même côté » survive à une inversion (pour les `First` / `Last` explicites ; le comportement par défaut du dialecte sous `Default` continue de suivre la direction).
 
 ### Noms de champ et noms de colonne
 
-`filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` et le `partition_by` / `order_by` d'une fenêtre prennent le nom du champ Rust : `author` pour `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by` et les clés de fenêtre prennent aussi le nom de colonne, comme avant. Un nom inconnu donne `QueryError::UnknownField` au `compile()`. `aggregate().order_by` accepte aussi un alias d'annotation ou un `alias.col` joint.
+Une colonne typée (`Post::author`) n'a besoin d'aucun des deux noms. Dans la forme souple, `filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` et le `partition_by` / `order_by` d'une fenêtre prennent le nom du champ Rust : `author` pour `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by` et les clés de fenêtre prennent aussi le nom de colonne, comme avant. Un nom inconnu donne `QueryError::UnknownField` au `compile()`. `aggregate().order_by` accepte aussi un alias d'annotation ou un `alias.col` joint.
 
 ### Tri aléatoire
 
@@ -376,7 +411,7 @@ while let Some(post) = iter.next_row(&pool).await? {
 
 ```rust
 let mut tx = rustango::sql::transaction_pool(&pool).await?;
-rustango::sql::raw_execute_tx(&mut tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![])
+rustango::sql::raw_execute_tx("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![], &mut tx)
     .await?;
 
 // Hand-loop LIMIT/OFFSET chunks against the tx with `.fetch_on(&mut tx)`,
@@ -539,17 +574,26 @@ Laissez la base de données calculer des choses au lieu de charger les lignes da
 
 ### Incréments atomiques (sans course lecture-modification-écriture)
 
-Le bug classique du compteur — récupérer une ligne, incrémenter un champ, sauvegarder — perd des mises à jour quand deux requêtes s'exécutent en même temps. `F("col") + 1` réduit l'aller-retour en un seul `UPDATE`, de sorte que la base de données tient le verrou de ligne pour vous :
+Le bug classique du compteur — récupérer une ligne, incrémenter un champ, sauvegarder — perd des mises à jour quand deux requêtes s'exécutent en même temps. `Post::view_count.f() + 1` réduit l'aller-retour en un seul `UPDATE`, de sorte que la base de données tient le verrou de ligne pour vous. `Column::set_expr` construit l'affectation typée et `set_typed` l'ajoute ; `Column::set(value)` est la forme pour une valeur simple :
 
 ```rust
 use rustango::core::F;
 use rustango::sql::UpdaterPool as _;
 
+let post_id: i64 = 42;
+Post::objects()
+    .eq("id", post_id)
+    .update()
+    .set_typed(Post::view_count.set_expr(Post::view_count.f() + 1_i64))
+    .set_typed(Post::status.set("popular"))
+    .execute(&pool).await?;
+
+// Relaxed: the field by name and `F("col")`, checked at `.compile()`.
 Post::objects()
     .eq("id", post_id)
     .update()
     .set_expr("view_count", F("view_count") + 1_i64)
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 ```
 
 Tri-dialecte : émet `views = ("views" + $1)` sur PG, ``views = (`views` + ?)`` sur MySQL, identique sur SQLite. L'arithmétique est parenthésée afin que les opérations imbriquées restent non ambiguës : `F("a") + F("b") * 2`.
@@ -558,24 +602,25 @@ Opérateurs pris en charge : `+ - * / %` plus `& | ^ << >>` (au niveau bit ; le 
 
 ### Comparaison de deux colonnes dans un filtre
 
-Filtre une colonne par rapport à une autre, et non par rapport à une valeur littérale — p. ex. `Reservation start_date < end_date` pour valider une ligne, ou `Inventory available > reserved` pour trouver les lignes ayant de la capacité :
+Filtre une colonne par rapport à une autre, et non par rapport à une valeur littérale — p. ex. `Reservation start_date < end_date` pour valider une ligne, ou `Inventory available > reserved` pour trouver les lignes ayant de la capacité. Le côté droit peut être une colonne du même modèle, nue ou dans une expression arithmétique :
 
 ```rust
-use rustango::core::Column as _;
+use rustango::core::{Column as _, F};
 
-// `start_date < end_date` for every selected row.
-let valid = Reservation::objects()
-    .where_(Reservation::start_date.lt_expr(F("end_date")))
+// `views > view_count * 2`; a column of another model does not compile.
+let hot = Post::objects()
+    .where_(Post::views.gt_expr(Post::view_count.f() * 2_i64))
+    .where_(Post::view_count.lt_expr(Post::views))
     .fetch(&pool).await?;
 
-// Combine with literal predicates.
-let oversold = Inventory::objects()
-    .where_(Inventory::available.lt_expr(F("reserved")))
-    .where_(Inventory::active.eq(true))
+// Relaxed: `F("col")` names the right-hand column. Combine with literal predicates.
+let oversold = Post::objects()
+    .where_(Post::views.lt_expr(F("view_count")))
+    .where_(Post::is_active.eq(true))
     .fetch(&pool).await?;
 ```
 
-La famille `*_expr` — `eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gte_expr` — reflète les méthodes littérales `eq`, `ne`, … mais accepte tout `impl Into<Expr>` du côté droit : références de colonne nues (`F("col")`), arithmétique (`F("price") * 2`) ou résultats de fonction (section suivante).
+La famille `*_expr` — `eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gte_expr` — reflète les méthodes littérales `eq`, `ne`, … mais accepte une expression du côté droit : une colonne du même modèle (`Post::views`, `Post::views.f() * 2`), une référence de colonne par nom (`F("col")`, `F("price") * 2`) ou un résultat de fonction (section suivante).
 
 ### Fonctions scalaires — texte, maths, gestion des NULL
 
@@ -597,7 +642,7 @@ User::objects()
     .eq("id", id)
     .update()
     .set_expr("email", lower(trim(F("email"))))
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // Build a derived column from two FKs + a literal.
 User::objects()
@@ -606,7 +651,7 @@ User::objects()
         "display_name",
         concat([F("first").into(), " ".into(), F("last").into()]),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // First non-NULL fallback.
 User::objects()
@@ -615,7 +660,7 @@ User::objects()
         "label",
         coalesce([F("nickname").into(), F("username").into(), "anonymous".into()]),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // Function on the WHERE rhs.
 User::objects()
@@ -626,7 +671,7 @@ User::objects()
 Player::objects()
     .update()
     .set_expr("score_int", abs(round(F("score") * 100_f64)))
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 ```
 
 ### Comportement tri-dialecte
@@ -653,7 +698,7 @@ Ou construisez un `Vec<Expr>` et passez-le directement — même forme, même r�
 
 ### Mises en garde
 
-- **`length` octets contre caractères** : PG renvoie des caractères sur `TEXT`/`VARCHAR`, MySQL renvoie des **octets** (utilisez le futur builder `CharLength` du framework ou encapsulez manuellement dans `CHAR_LENGTH` si vous avez besoin d'un comptage de caractères multi-dialecte).
+- **`length` octets contre caractères** : PG renvoie des caractères sur `TEXT`/`VARCHAR`, MySQL renvoie des **octets** (encapsulez vous-même la colonne dans `CHAR_LENGTH` si vous voulez le même nombre de caractères sur chaque backend).
 - **`round(x, n)` sur PG** : la forme à 2 arguments de PG requiert un `numeric`, pas un `double`. Passez soit une colonne entière, soit castez d'abord le flottant ; MySQL et SQLite acceptent l'un ou l'autre type.
 - **`greatest([single_arg])` / `least([single_arg])` sur SQLite** : non pris en charge — le `MAX(x)` de SQLite avec un seul argument est la forme *agrégat*, pas la forme scalaire. Le writer renvoie `OpNotSupportedInDialect`. PG et MySQL acceptent la forme à argument unique comme une opération sans effet renvoyant `x`. Encapsulez avec au moins un littéral pour rester portable.
 - **`substr` avec un début négatif** : PG traite le négatif comme « commencer à la position N » (le ramène en pratique à 0) ; MySQL et SQLite traitent le négatif comme « compter depuis la fin ». Évitez les débuts négatifs dans du code portable.
@@ -674,7 +719,7 @@ Post::objects()
     .eq("id", id)
     .update()
     .set_expr("published_at", now())
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // 2. Extract year / month / weekday into denormalized indexable
 // columns so cohort + day-of-week queries are cheap.
@@ -683,7 +728,7 @@ Signup::objects()
     .set_expr("bucket_year", extract_year(F("created_at")))
     .set_expr("bucket_month", extract_month(F("created_at")))
     .set_expr("weekday", extract_weekday(F("created_at")))
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // 3. Filter on the stored bucket — typed integer comparison, uses
 // the index, portable across all three dialects.
@@ -715,7 +760,7 @@ Order::objects()
     .update()
     .set_expr("day_bucket", trunc_date(F("created_at")))     // DATE column on every backend
     .set_expr("month_bucket", trunc_month(F("created_at")))  // see caveat
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 // `month_bucket` should be `TIMESTAMPTZ` on PG and `VARCHAR(10)` /
 // `TEXT` on MySQL/SQLite — parse client-side when reading if you
 // need a typed `chrono::NaiveDate`.
@@ -764,7 +809,7 @@ Post::objects()
             .when(Post::status.eq("draft"), 2_i64)
             .default(99_i64),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 let ordered = Post::objects()
     .order_by(&[("priority", false), ("id", false)])
@@ -780,7 +825,7 @@ Post::objects()
             .when(Post::status.eq("draft"), lower(F("title")))
             .default(F("title")),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // AND / OR composition in the WHEN predicate.
 let viral = Post::status.eq("published").and(Post::views.gt(1_000_i64));
@@ -793,7 +838,7 @@ Post::objects()
             .when(Post::status.eq("published"), value("live"))
             .default(value("pending")),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 ```
 
 **Forme du builder :**
@@ -894,22 +939,30 @@ let n = Post::objects()
     .where_(Post::status.eq("published"))
     .count(&pool).await?;
 
-// SUM / AVG / MIN / MAX — string column name; each returns Option<U>
-// (None when the filtered result set is empty).
-let total_views = Post::objects().sum::<i64>("view_count", &pool).await?;
-let avg_views = Post::objects().avg::<f64>("view_count", &pool).await?;
+// SUM / AVG / MIN / MAX — a typed column or its field name; each
+// returns Option<U> (None when the filtered result set is empty).
+let total_views = Post::objects().sum::<i64>(Post::view_count, &pool).await?;
+let avg_views = Post::objects().avg::<f64>(Post::view_count, &pool).await?;
 let max_views = Post::objects().max::<i64>("view_count", &pool).await?;
 
-// Annotate + GROUP BY (auto-inferred grouping)
+// Annotate + GROUP BY
 use rustango::core::aggregates::{count_all, sum};
 
-// "Posts per author" — `.values()` lists the GROUP BY columns.
-let by_author = Sale::objects()
+// "Views per author" — typed group and aggregate columns.
+let by_author = Post::objects()
+    .aggregate()
+    .group_by(Post::author_id)
+    .annotate("views", sum(Post::view_count).into())
+    .order_by(Post::author_id.asc())
+    .compile()?;
+let rows = rustango::sql::fetch_aggregate_dict(&by_author, &pool).await?;
+// rows: Vec<HashMap<String, SqlValue>> — { author_id: 1, views: 30 }, …
+
+// Relaxed: "posts per author", `.values()` lists the GROUP BY columns.
+let per_author = Sale::objects()
     .values(&["author_id"])
     .annotate("n", count_all().into())
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&pool, &by_author).await?;
-// rows: Vec<HashMap<String, SqlValue>> — { author_id: 1, n: 3 }, …
 ```
 
 ### Comment le GROUP BY est inféré
@@ -978,7 +1031,7 @@ let rows = Post::objects()
     .annotate("avg_pages", avg("pages").into())
     .annotate("page_stddev", stddev("pages").into())
     .compile()?;
-let result = rustango::sql::fetch_aggregate_dict(&pool, &rows).await?;
+let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
 ```
 
 **Builders** dans `rustango::core::aggregates` :
@@ -992,7 +1045,7 @@ let result = rustango::sql::fetch_aggregate_dict(&pool, &rows).await?;
 | `stddev(col)` / `stddev_pop(col)` | `STDDEV_SAMP` / `STDDEV_POP` |
 | `variance(col)` / `variance_pop(col)` | `VAR_SAMP` / `VAR_POP` |
 
-Chacun renvoie un `AggregateBuilder` avec deux modificateurs chaînables :
+`col` est une colonne typée (`sum(Post::view_count)`) ou le nom de colonne SQL (`sum("view_count")`). Chacun renvoie un `AggregateBuilder` avec deux modificateurs chaînables :
 
 - `.filter(predicate)` — encapsule dans `FILTER (WHERE predicate)`. Le prédicat est n'importe quel `WhereExpr` (`.eq()` / `.and()` typé / `WhereExpr::Or(...)` brut), il se compose donc de la même manière qu'un WHERE normal.
 - `.default(value)` — encapsule dans `COALESCE(..., value)` afin qu'un queryset vide renvoie la valeur par défaut au lieu de `NULL`.
@@ -1004,14 +1057,14 @@ Appeler les deux chaînes comme `Coalesced` à l'extérieur de `Filtered` : `COA
 | Fonctionnalité | PG | MySQL | SQLite |
 |---|---|---|---|
 | `Count` / `Sum` / `Avg` / `Max` / `Min` / `CountDistinct` | ✓ | ✓ | ✓ |
-| `StdDev` / `StdDevPop` / `Variance` / `VariancePop` | ✓ | ✓ (8.0+) | ✗ `SqlError::AggregateNotSupported` |
+| `StdDev` / `StdDevPop` / `Variance` / `VariancePop` | ✓ | ✓ (8.0+) | ✗ `SqlError::AggregateNotSupportedInDialect` |
 | `.filter(...)` — `FILTER (WHERE …)` natif | ✓ | ✗ réécrit | ✓ (3.30+) |
 | `.filter(...)` — repli `CASE WHEN` | — | ✓ `<agg>(CASE WHEN … THEN <arg> END)` | — |
 | `.default(...)` — `COALESCE` | ✓ | ✓ | ✓ |
 
 Le writer applique le cast entier/flottant du dialecte (`::bigint`, `CAST(... AS SIGNED)`, etc.) autour de toute l'expression `FILTER` — `SUM(col)::bigint FILTER (...)` est une erreur d'analyse sur PG, donc la forme émise est `(SUM(col) FILTER (...))::bigint`. Même forme pour `STDDEV_SAMP` / `VAR_SAMP` (ils renvoient un NUMERIC sur PG pour une entrée bigint).
 
-**SQLite + StdDev/Variance :** SQLite n'a pas d'agrégats statistiques intégrés, donc le writer rejette avec `SqlError::AggregateNotSupported { aggregate, dialect: "sqlite" }`. Calculez la formule de variance dans le code applicatif si vous avez besoin de statistiques portables.
+**SQLite + StdDev/Variance :** SQLite n'a pas d'agrégats statistiques intégrés, donc le writer rejette avec `SqlError::AggregateNotSupportedInDialect { aggregate, dialect: "sqlite" }`. Calculez la formule de variance dans le code applicatif si vous avez besoin de statistiques portables.
 
 ### Fonctions de fenêtrage
 
@@ -1036,7 +1089,7 @@ let q = User::objects()
     )
     .order_by(&[("tenant_id", false), ("score", true)])
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&pool, &q).await?;
+let rows = rustango::sql::fetch_aggregate_dict(&q, &pool).await?;
 
 // Day-over-day delta via LAG with a default for the first row.
 let q = Event::objects()
@@ -1054,18 +1107,19 @@ let q = Event::objects()
     )
     .compile()?;
 
-// Stable row index per group for "show me row N" pagination.
+// Stable row index per group for "show me row N" pagination, with
+// typed columns throughout.
 let q = Post::objects()
     .aggregate()
-    .group_by("id")
-    .group_by("status")
-    .group_by("created_at")
-    .annotate("_a", max("id").into())
+    .group_by(Post::id)
+    .group_by(Post::status)
+    .group_by(Post::created_at)
+    .annotate("_a", max(Post::id).into())
     .annotate(
         "rn",
         row_number()
-            .partition_by("status")
-            .order_by(&[("created_at", true)])
+            .partition_by(Post::status)
+            .order_by(Post::created_at.desc())
             .into(),
     )
     .compile()?;
@@ -1092,9 +1146,9 @@ let q = Post::objects()
 
 Chacun renvoie un `WindowBuilder` avec trois modificateurs chaînables :
 
-- `.partition_by("col")` — ajoute une colonne `PARTITION BY`. Appelez plusieurs fois pour un partitionnement multi-colonnes.
-- `.order_by(&[("col", desc)])` — ajoute des colonnes `ORDER BY` (`desc = true` → DESC).
-- `.frame(WindowFrame { kind, start, end })` — définit la clause de frame `ROWS`/`RANGE` optionnelle. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
+- `.partition_by(Post::col)` ou `.partition_by("col")` — ajoute une colonne `PARTITION BY`. Appelez plusieurs fois pour un partitionnement multi-colonnes.
+- `.order_by(Post::col.desc())` ou `.order_by(&[("col", desc)])` — ajoute des colonnes `ORDER BY` (`desc = true` → DESC). Une fenêtre n'a pas de placement des NULL, donc les clés `.nulls_last()` sont refusées ici dès le build.
+- `.frame(WindowFrame::rows(start, end))` — définit la clause de frame `ROWS`/`RANGE` optionnelle. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
 
 Le builder s'abaisse via `Into<AggregateExpr>` afin que les fonctions de fenêtrage se composent avec `annotate()`. `Into<Expr>` est également implémenté (l'emplacement au niveau IR pour les expressions de fenêtrage), mais **chaque backend que **Rustango** prend en charge restreint les fonctions de fenêtrage à la liste `SELECT` et à la clause `ORDER BY` d'une requête** — elles ne peuvent pas apparaître dans `WHERE` / `HAVING` / `GROUP BY` / `UPDATE SET` / `JOIN ON` / `RETURNING`. Le writer ne conditionne pas l'émission sur ce point, donc `set_expr("col", row_number())` se compile en un SQL que la base de données rejette à l'exécution. Construisez les expressions de fenêtrage via `annotate()` ; passez à une sous-requête si vous devez alimenter un résultat de fenêtrage dans un filtre WHERE ou un UPDATE.
 
@@ -1103,16 +1157,13 @@ Le builder s'abaisse via `Into<AggregateExpr>` afin que les fonctions de fenêtr
 Un simple `last_value(col).order_by(&[("x", false)])` émet `LAST_VALUE("col") OVER (ORDER BY "x")` et semble devoir renvoyer le dernier `col` de la partition. Ce n'est pas le cas — la frame de fenêtrage *par défaut* de SQL est `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`, donc `LAST_VALUE` renvoie la valeur de la **ligne courante**, pas de la dernière ligne de la partition. Pour obtenir le comportement intuitif « dernière ligne de la partition », passez une frame illimitée explicite :
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::window::last_value;
+use rustango::core::{FrameBoundary, WindowFrame};
 
 last_value("score")
     .partition_by("tenant_id")
     .order_by(&[("created_at", true)])
-    .frame(WindowFrame {
-        kind: FrameKind::Rows,
-        start: FrameBoundary::UnboundedPreceding,
-        end: Some(FrameBoundary::UnboundedFollowing),
-    })
+    .frame(WindowFrame::rows(FrameBoundary::UnboundedPreceding, FrameBoundary::UnboundedFollowing))
 ```
 
 `first_value` n'a pas ce piège — le début de la frame par défaut coïncide avec le début de la partition, donc la réponse intuitive en découle.
@@ -1124,21 +1175,13 @@ Un `annotate()` **uniquement fenêtre** sur `.aggregate()` n'émet désormais au
 **Clauses de frame :**
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::{FrameBoundary, WindowFrame};
 
 // Running total over the last 7 rows:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(6),
-    end: Some(FrameBoundary::CurrentRow),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(6), FrameBoundary::CurrentRow);
 
 // Centered 11-row window:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(5),
-    end: Some(FrameBoundary::Following(5)),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Following(5));
 ```
 
 **Émission tri-dialecte :**
@@ -1148,7 +1191,7 @@ let frame = WindowFrame {
 **Mises en garde :**
 
 - **`FILTER` + `Window` pas encore pris en charge** : combiner `.filter(...)` avec une fonction de fenêtrage lève `SqlError::NestedAggregateWrapper { wrapper: "Filtered(Window)" }` — la syntaxe sous-jacente varie selon le type de fonction (PG autorise `agg_fn() FILTER (WHERE …) OVER (…)` pour les fonctions agrégat-fenêtre mais pas pour les fonctions de classement), et le writer n'a pas encore appris la répartition. Reporté à un suivi si la demande émerge.
-- **`PercentRank` / `CumeDist` / `NthValue`** ne sont pas dans la v1 — SQL définit davantage de fonctions de fenêtrage que celles couvertes ici. La v1 livre les quatorze ci-dessus ; les trois manquantes peuvent être ajoutées progressivement avec la même forme de builder.
+- **`PercentRank` / `CumeDist` / `NthValue`** ne sont pas intégrées — SQL définit davantage de fonctions de fenêtrage que celles couvertes ici. Les quatorze ci-dessus le sont ; les trois manquantes ne sont pas encore disponibles.
 
 ### Filtrage sur les agrégats (HAVING)
 
@@ -1168,7 +1211,7 @@ let q = Post::objects()
     .filter("status",     Op::Eq, "published")
     .filter("post_count", Op::Gt, 10_i64)
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&pool, &q).await?;
+let rows = rustango::sql::fetch_aggregate_dict(&q, &pool).await?;
 ```
 
 Émet, sur PG :
@@ -1226,20 +1269,25 @@ La sémantique SQL est inchangée (les mêmes comptages de lignes reviennent), m
 
 ## Jointures et préchargement des lignes liées
 
-Récupère la cible d'une clé étrangère en même temps que la ligne principale en une seule requête, afin de ne pas déclencher une requête supplémentaire par ligne (le problème N+1). `.select_related("author")` charge la relation d'avance (chargement anticipé). Un champ `ForeignKey<T>` arrive alors déjà rempli au lieu de nécessiter une recherche séparée.
+Récupère la cible d'une clé étrangère en même temps que la ligne principale en une seule requête, afin de ne pas déclencher une requête supplémentaire par ligne (le problème N+1). `.select_related(Comment::post)` charge la relation d'avance (chargement anticipé) ; seule une colonne `ForeignKey` compile à cet endroit. Un champ `ForeignKey<T>` arrive alors déjà rempli au lieu de nécessiter une recherche séparée.
 
 ```rust
-let posts = Post::objects()
-    .select_related("author")              // JOIN posts.author -> authors.id
+let comments = Comment::objects()
+    .select_related(Comment::post)         // JOIN comment.post -> post.id
     .fetch(&pool).await?;
-
-for post in &posts {
-    let author = post.author.value().unwrap();   // already loaded, no DB round-trip
-    println!("{} by {}", post.title, author.name);
+for comment in &comments {
+    let post = comment.post.value().unwrap();    // already loaded
+    println!("{}", post.title);
 }
+
+// Relaxed: the field path, checked at `.compile()`; it also follows
+// several hops (`"post__author"`).
+let comments = Comment::objects()
+    .select_related("post")
+    .fetch(&pool).await?;
 ```
 
-`select_related` résout les champs FK au moment de la compilation du queryset. Le champ `ForeignKey<T>` du parent passe de `Unloaded(pk)` à `Loaded { pk, value }`.
+`select_related` résout les champs FK au moment de la compilation du queryset. Le champ `ForeignKey<T>` de chaque ligne revient chargé : `value()` renvoie le parent.
 
 Pour les FK inverses (parent.children), utilisez la méthode `_set` générée par la macro :
 
@@ -1255,10 +1303,10 @@ Pour une liste de parents, `fetch_with_prefetch_related` charge par son nom une 
 
 - Les clés des parents vont dans une seule liste `IN`, liée comme une seule valeur : un tableau PostgreSQL, un tableau JSON sur MySQL et SQLite. Les clés qu'une telle liste ne contient pas (dates, décimaux, UUID sous SQLite) sont liées une par une et découpées en lots au-delà de la limite de binds (65 535 sur MySQL, 32 766 sur SQLite).
 - Un many-to-many joint sa table de liaison, donc un tag partagé par de nombreux posts revient une fois sous chaque post. Les clés entières, `String` et `Uuid` fonctionnent toutes.
-- Une FK inverse s'indexe sur le `self_pk_column` de la relation, donc des enfants pointant vers une colonne unique (`ForeignKey<Shop, String>` avec `on = "code"`) sont groupés correctement.
+- Une FK inverse s'indexe sur le `self_pk_column` de la relation, donc des enfants pointant vers une colonne unique (`ForeignKey<Shop, String, rustango::col!(Shop::code)>`) sont groupés correctement.
 - Un nom inconnu donne `QueryError::UnknownField` ; demander le mauvais modèle enfant donne `ExecError::PrefetchTargetMismatch`.
 
-Pour précharger par champ FK plutôt que par nom de relation, `fetch_with_prefetch_pool(Author::objects(), "author", &pool)` fonctionne toujours de la même façon.
+Pour précharger par champ FK plutôt que par nom de relation, passez la colonne FK typée de l'enfant, qui doit pointer vers le modèle parent : `fetch_with_prefetch(Author::objects(), Post::author, &pool)`, ou son nom, `"author"`.
 
 ### Filtrer et compter à travers les relations
 
@@ -1272,21 +1320,20 @@ Enregistrez chaque pool sous un nom une fois au démarrage : `rustango::orm::dat
 
 ### Jointures personnalisées
 
-Lorsque la jointure n'est pas pilotée par une clé étrangère — un prédicat personnalisé, une non-équi-jointure, INNER au lieu de LEFT, une auto-jointure, ou une jointure sur une colonne non-PK — utilisez `.join(Join { … })`. Son champ `on` prend n'importe quel `WhereExpr`, donc `and()` / `or()` / `Not` / appels de fonction / colonne-contre-colonne / filtres littéraux se composent tous librement.
+Lorsque la jointure n'est pas pilotée par une clé étrangère — un prédicat personnalisé, une non-équi-jointure, INNER au lieu de LEFT, une auto-jointure, ou une jointure sur une colonne non-PK — utilisez `.join(Join::inner(…))`. Son champ `on` prend n'importe quel `WhereExpr`, donc `and()` / `or()` / `Not` / appels de fonction / colonne-contre-colonne / filtres littéraux se composent tous librement.
 
 ```rust
 use rustango::core::joins::aliased;
-use rustango::core::{Join, JoinKind, Op, WhereExpr};
+use rustango::core::{Join, Op, WhereExpr};
 
 // "Posts that have at least one APPROVED comment" — INNER JOIN with
 // an extra predicate inside the ON. Posts with no approved comment
 // drop out; LEFT JOIN would keep them.
 Post::objects()
-    .join(Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![
+    .join(Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::And(vec![
             // Column-on-column condition — both sides aliased.
             WhereExpr::ExprCompare {
                 lhs: aliased("c", "post_id"),
@@ -1298,8 +1345,7 @@ Post::objects()
             // `"c"."is_approved" = $N`.
             Comment::is_approved.eq(true).into(),
         ]),
-        project: vec![],
-    })
+    ))
     .fetch(&pool).await?;
 ```
 
@@ -1410,9 +1456,9 @@ Se ramène en interne à `save_partial` — même restriction d'audit, même con
 
 ### N'enregistrer que si personne d'autre ne l'a fait
 
-`save_partial` préserve les champs d'un autre rédacteur, mais sur un champ que les deux ont modifié, le dernier l'emporte toujours. Quand une modification ne doit pas écraser une autre qu'elle n'a jamais vue, tenez une colonne de version — un `updated_at` que vous fixez à chaque écriture, ou un champ `auto_now` — et enregistrez avec `save_if(&pool, column, expected)`, où `column` est une colonne typée du modèle et `expected` une valeur de son type. Il n'écrit que tant que `column` vaut encore `expected`, dans le même `UPDATE` : de deux rédacteurs qui ont lu la même version, un seul passe : lisez `let read = post.updated_at;`, modifiez les champs et un nouvel `updated_at`, puis `post.save_if(&pool, Post::updated_at, read).await?`.
+`save_partial` préserve les champs d'un autre rédacteur, mais sur un champ que les deux ont modifié, le dernier l'emporte toujours. Quand une modification ne doit pas écraser une autre qu'elle n'a jamais vue, tenez une colonne de version — un `updated_at` que vous fixez à chaque écriture, ou un champ `auto_now` — et enregistrez avec `save_if(column, expected, &pool)`, où `column` est une colonne typée du modèle et `expected` une valeur de son type. Il n'écrit que tant que `column` vaut encore `expected`, dans le même `UPDATE` : de deux rédacteurs qui ont lu la même version, un seul passe : lisez `let read = post.updated_at;`, modifiez les champs et un nouvel `updated_at`, puis `post.save_if(Post::updated_at, read, &pool).await?`.
 
-Il renvoie le nombre de lignes écrites : `0` signifie que la ligne a changé (ou n'existe plus) et que rien n'a été écrit ; sur un modèle audité, rien n'est audité non plus. Un `expected` à `None` correspond à `IS NULL`. `save_if_on(executor, column, expected)` fait de même sur une connexion ou dans une transaction ; un modèle audité le refuse. Une PK `Auto::Unset` donne `RowNotFound` : il n'y a aucune ligne enregistrée à protéger.
+Il renvoie `SaveIf::Saved`, ou `SaveIf::Stale` quand la ligne a changé (ou n'existe plus) et que rien n'a été écrit ; sur un modèle audité, rien n'est audité non plus. Un `expected` à `None` correspond à `IS NULL`. `save_if_on(column, expected, executor)` fait de même sur une connexion ou dans une transaction ; un modèle audité le refuse. Une PK `Auto::Unset` donne `RowNotFound` : il n'y a aucune ligne enregistrée à protéger.
 
 ---
 
@@ -1427,7 +1473,7 @@ Il renvoie le nombre de lignes écrites : `0` signifie que la ligne a changé (o
 
 
 > **Piège — les opérations en masse sautent les hooks par ligne.** `bulk_insert`, `bulk_update`, le
-> `.update().execute_pool()` sur un queryset et les suppressions en masse (`delete_where`, `destroy`) s'exécutent comme du SQL basé sur des ensembles : ils ne
+> `.update().execute()` sur un queryset et les suppressions en masse (`delete_where`, `destroy`) s'exécutent comme du SQL basé sur des ensembles : ils ne
 > déclenchent **pas** de signaux et ne passent pas par la suppression logique. `bulk_insert` et
 > `bulk_update` vérifient quand même les `choices`, `max_length`, `min` / `max` et validateurs nommés
 > de chaque ligne, et n'écrivent rien si l'un échoue. Passez au `save()` / `delete()` par ligne quand vous avez besoin des signaux.
@@ -1438,26 +1484,36 @@ Il renvoie le nombre de lignes écrites : `0` signifie que la ligne a changé (o
 
 **Affectations qui lisent d'autres colonnes.** `.update().set_expr("x", F("y")).set_expr("y", F("x"))` lit les anciennes valeurs sur PostgreSQL et SQLite, donc échange. MySQL applique `SET` de gauche à droite : l'ORM y ordonne les affectations pour qu'elles lisent les anciennes valeurs, et refuse ce qu'il ne peut pas ordonner : deux expressions qui lisent chacune la colonne de l'autre, comme cet échange, échouent avec "UPDATE SET expressions that read each other's columns (a swap)" et n'écrivent rien.
 
-Insère, met à jour ou supprime de nombreuses lignes en une seule instruction au lieu d'en émettre une par ligne. L'import `as _` amène les méthodes d'un trait dans la portée sans nommer directement le trait.
+Insère, met à jour ou supprime de nombreuses lignes en une seule instruction au lieu d'en émettre une par ligne. L'import `as _` amène les méthodes d'un trait dans la portée sans nommer directement le trait. Une mise à jour en masse prend des affectations typées avec `set_typed` :
 
 ```rust
-// Bulk INSERT — rows FIRST (a `&mut [Self]`), executor/pool second.
-let mut rows = [p1, p2, p3];
-Post::bulk_insert_on(&mut rows, &pool).await?;
+use rustango::sql::UpdaterPool as _;
 
-// Bulk UPDATE — applies the same set to every matched row. `.set`
-// takes a string column name.
+// Bulk UPDATE — the same set for every matched row. `Post::status.set`
+// checks the field and the value type at build time.
+Post::objects()
+    .where_(Post::status.eq("draft"))
+    .update()
+    .set_typed(Post::status.set("archived"))
+    .set_typed(Post::view_count.set(0_i64))
+    .execute(&pool).await?;
+
+// Relaxed: `.set` takes the field name, checked at `.compile()`.
+let thirty_days_ago = chrono::Utc::now() - chrono::Duration::days(30);
 Post::objects()
     .where_(Post::status.eq("draft"))
     .where_(Post::created_at.lt(thirty_days_ago))
     .update()
     .set("status", "archived")
-    .execute_on(&pool).await?;
+    .execute(&pool).await?;
+
+// Bulk INSERT — rows first (a `&mut [Self]`), the pool second.
+let mut rows: Vec<Post> = Vec::new(); // the posts to write
+Post::bulk_insert(&mut rows, &pool).await?;
 
 // Bulk DELETE
-Post::objects()
-    .where_(Post::deleted_at.is_not_null())
-    .delete_on(&pool).await?;
+let stale = Post::objects().where_(Post::deleted_at.is_not_null()).compile_delete()?;
+rustango::sql::delete_pool(&stale, &pool).await?;
 ```
 
 ---
@@ -1482,7 +1538,7 @@ Pour faire un upsert sur une clé unique arbitraire, utilisez l'assistant en mas
 
 ```rust
 // ON CONFLICT (external_id) DO UPDATE SET title = EXCLUDED.title
-Post::bulk_upsert_pool(
+Post::bulk_upsert(
     &[post],
     &["external_id"],          // conflict target (unique key)
     &["title"],                // columns to overwrite on conflict
@@ -1522,7 +1578,7 @@ b.save_tx(&mut tx).await?;
 tx.commit().await?;
 ```
 
-Abandonnez le `tx` sans appeler `commit()` (p. ex. sur un retour anticipé via `?`) et la transaction est annulée. Dans un bloc `atomic` sur le même pool, `transaction_pool` renvoie `ExecError::InAtomic` : utilisez un `atomic` imbriqué pour rejoindre le bloc, ou `rustango::sql::own_transaction(&pool)` pour un travail qui doit être validé seul. Pour un hook après commit, la portée est `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, qui valide en cas de `Ok` et annule en cas de `Err` — et le hook lui-même est `rustango::sql::on_commit(|| { … })`, appelé **à l'intérieur** de cette closure. `atomic` vide la file une fois le commit passé ; appeler `on_commit` hors d'une portée `atomic` panique au lieu d'abandonner le callback. Dans la closure, `tx` est un `AtomicTx` : verrouillez-le à chaque instruction, `insert_tx(&mut *tx.lock().await?, &q)`. Un `atomic(&pool, …)` imbriqué sur le même pool s'exécute dans un savepoint sur la même connexion, et ses hooks attendent le commit le plus externe. ; garder un `TxGuard` pendant l'appel renvoie `ExecError::NestedAtomic`. L'imbrication se fait par objet pool : transmettez le pool de la requête plutôt que de le rechercher à nouveau. Deux blocs imbriqués en même temps (`join!`) renvoient `ExecError::NestedAtomic` ; un savepoint en échec annule toute la transaction avec `ExecError::AtomicAborted`. Une tâche lancée par `tokio::spawn` n'hérite pas du bloc, donc un `atomic` à cet endroit valide de son côté. PostgreSQL ralentit au-delà de 64 savepoints dans une transaction : évitez l'imbrication dans des boucles chaudes ; sur MySQL, un deadlock dans un bloc imbriqué annule toute la transaction, et les instructions ORM suivantes renvoient `ExecError::AtomicAborted`. Sur MySQL, le DDL / `TRUNCATE` / `LOCK TABLES` valident implicitement et `atomic` renvoie `ExecError::AtomicEndedEarly` avec des écritures déjà validées. MySQL et SQLite n'annulent que l'instruction en échec (clé dupliquée, `SQLITE_BUSY`) : une closure qui ignore l'erreur et renvoie `Ok` valide donc le reste ; sur PG, une lecture ou une instruction brute en échec abandonne toute la transaction, alors qu'une écriture de l'ORM en échec est annulée par son propre savepoint.
+Abandonnez le `tx` sans appeler `commit()` (p. ex. sur un retour anticipé via `?`) et la transaction est annulée. Dans un bloc `atomic` sur le même pool, `transaction_pool` renvoie `ExecError::InAtomic` : utilisez un `atomic` imbriqué pour rejoindre le bloc, ou `rustango::sql::own_transaction(&pool)` pour un travail qui doit être validé seul. Pour un hook après commit, la portée est `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, qui valide en cas de `Ok` et annule en cas de `Err` — et le hook lui-même est `rustango::sql::on_commit(|| { … })`, appelé **à l'intérieur** de cette closure. `atomic` vide la file une fois le commit passé ; appeler `on_commit` hors d'une portée `atomic` panique au lieu d'abandonner le callback. Dans la closure, `tx` est un `AtomicTx` : verrouillez-le à chaque instruction, `insert_tx(&q, &mut *tx.lock().await?)`. Un `atomic(&pool, …)` imbriqué sur le même pool s'exécute dans un savepoint sur la même connexion, et ses hooks attendent le commit le plus externe. ; garder un `TxGuard` pendant l'appel renvoie `ExecError::NestedAtomic`. L'imbrication se fait par objet pool : transmettez le pool de la requête plutôt que de le rechercher à nouveau. Deux blocs imbriqués en même temps (`join!`) renvoient `ExecError::NestedAtomic` ; un savepoint en échec annule toute la transaction avec `ExecError::AtomicAborted`. Une tâche lancée par `tokio::spawn` n'hérite pas du bloc, donc un `atomic` à cet endroit valide de son côté. PostgreSQL ralentit au-delà de 64 savepoints dans une transaction : évitez l'imbrication dans des boucles chaudes ; sur MySQL, un deadlock dans un bloc imbriqué annule toute la transaction, et les instructions ORM suivantes renvoient `ExecError::AtomicAborted`. Sur MySQL, le DDL / `TRUNCATE` / `LOCK TABLES` valident implicitement et `atomic` renvoie `ExecError::AtomicEndedEarly` avec des écritures déjà validées. MySQL et SQLite n'annulent que l'instruction en échec (clé dupliquée, `SQLITE_BUSY`) : une closure qui ignore l'erreur et renvoie `Ok` valide donc le reste ; sur PG, une lecture ou une instruction brute en échec abandonne toute la transaction, alors qu'une écriture de l'ORM en échec est annulée par son propre savepoint.
 
 Le guide [Transactions](transactions.md) couvre `atomic` en entier : ce qui rejoint un bloc, les échecs par backend, les niveaux d'isolation et paramètres (`atomic_with`), les courses de `get_or_create_tx`, les formes `_on`, le DDL et l'annulation.
 
@@ -1635,17 +1691,25 @@ pub struct Post {
 Utilisation :
 
 ```rust
+let mut post = Post::find_or_fail(1, &pool).await?;
 post.soft_delete(&pool).await?;        // sets deleted_at = NOW()
 post.restore(&pool).await?;            // sets deleted_at = NULL
 post.force_delete(&pool).await?;       // real DELETE
 
-// Default queries DO include soft-deleted rows. Filter explicitly:
-let live = Post::objects().where_(Post::deleted_at.is_null()).fetch(&pool).await?;
+let live = Post::objects().fetch(&pool).await?;                  // soft-deleted rows hidden
+let all = Post::objects().with_trashed().fetch(&pool).await?;    // every row
+let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted rows only
 ```
 
-Ces méthodes prennent le `&Pool` et tournent sur les trois backends ; `soft_delete_on` / `restore_on` sont les formes executor, sur tous les backends (pour passer une transaction). Le bouton « Delete » de l'admin supprime en douceur tout modèle qui possède la colonne. Les requêtes par défaut incluent toujours les lignes supprimées en douceur, mais vous n'avez plus à écrire le filtre à la main : `.active()` les exclut, `.only_trashed()` ne renvoie qu'elles et `.with_trashed()` est un marqueur qui exprime l'intention et ne change rien — il n'annule pas un `.active()` précédent. Pour les exclure par défaut, déclarez un global scope — `#[rustango(global_scope(name = "live", apply = live_only))]`, où `live_only()` renvoie le filtre `deleted_at IS NULL` — et désactivez-le par requête avec `.without_global_scope("live")`.
+Ces méthodes prennent le `&Pool` et tournent sur les trois backends ; `soft_delete_on` / `restore_on` sont les formes executor, sur tous les backends (pour passer une transaction). Le bouton « Delete » de l'admin supprime en douceur tout modèle qui possède la colonne.
 
-Les global scopes s'appliquent à chaque `QuerySet` et aux raccourcis de `Model` construits dessus (`count`, `sum`, `avg`, `min`, `max`, `destroy`, `delete_where`, …). Ils ne s'appliquent pas à `Model::truncate`, qui vide toute la table, ni aux méthodes d'instance indexées par la clé primaire (`save`, `save_partial`, `delete`, `soft_delete`, `restore`) : celles-ci agissent sur la ligne que vous tenez déjà.
+Un modèle à suppression logique masque par défaut ses lignes supprimées dans chaque requête. La colonne ajoute un global scope implicite nommé `"soft_delete"` (`GlobalScope::SOFT_DELETE`), donc la règle est celle des global scopes : elle s'applique à chaque `QuerySet` — fetch, `count`, `exists`, agrégats, `update` et `delete` en masse —, aux raccourcis de `Model` construits dessus (`all`, `find`, `count`, `destroy`, `delete_where`, …) et aux filtres et comptages de relation vers le modèle (`where_has`, `annotate_count`, un accesseur de relation inverse, les enfants préchargés). `.with_trashed()` le lève, `.only_trashed()` ne garde que les lignes supprimées, et `.active()` remet le filtre même après `.without_global_scopes()` ; le dernier des trois appels l'emporte. `.without_global_scope("soft_delete")` et `.without_global_scopes()` le lèvent aussi.
+
+Les lectures qui partent d'une ligne que vous tenez déjà voient toujours une ligne supprimée : les méthodes d'instance indexées par la clé primaire (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), le `get` d'une `ForeignKey` directe et `select_related`. L'admin, le `ViewSet` et les vues de template masquent les lignes supprimées de la même façon.
+
+Un find-or-create (`get_or_create`, `first_or_create`, `update_or_create`, leurs formes `_tx`, `find_or_insert`) qui ne trouve aucune ligne vivante mais une ligne supprimée renvoie `ExecError::SoftDeleted` et n'écrit rien : il ne duplique ni n'écrase jamais cette ligne. Restaurez-la, ou cherchez-la avec `.with_trashed()`.
+
+Les global scopes s'appliquent à chaque `QuerySet` et aux raccourcis de `Model` construits dessus (`count`, `exists`, `destroy`, `delete_where`, …). Ils ne s'appliquent pas à `Model::truncate`, qui vide toute la table, ni aux méthodes d'instance indexées par la clé primaire (`save`, `save_partial`, `delete`, `soft_delete`, `restore`) : celles-ci agissent sur la ligne que vous tenez déjà.
 
 ---
 
@@ -1679,8 +1743,8 @@ Les lignes auditées qu'une FK `on_delete = "cascade"` supprime reçoivent une e
 Nettoyage :
 
 ```rust
-rustango::orm::audit::cleanup_older_than_pool(&pool, 90).await?;  // delete > 90 days
-rustango::orm::audit::cleanup_keep_last_n_pool(&pool, 50).await?; // keep most recent 50/row
+rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
+rustango::orm::audit::cleanup_keep_last_n(&pool, 50).await?; // keep most recent 50/row
 
 // CLI
 manage audit-cleanup --days 90
@@ -1720,7 +1784,7 @@ sqlx::query("VACUUM").execute(db).await?;
 sqlx 0.9 accepte un littéral de chaîne tel quel. Le texte SQL construit à l'exécution doit être enveloppé :
 `sqlx::query(sqlx::AssertSqlSafe(sql))`. N'y construisez que des noms et gardez chaque valeur dans un bind.
 
-Pour du SQL brut programmatique au sein de la couche de requêtes **Rustango** (tri-dialecte ; prend le SQL, un `Vec<SqlValue>` de valeurs à lier, puis le pool en DERNIER, et renvoie `Vec<T>`). Son jumeau d'écriture prend le pool **en premier** : `raw_execute_pool(&pool, sql, binds)` renvoie le nombre de lignes touchées.
+Pour du SQL brut programmatique au sein de la couche de requêtes **Rustango** (tri-dialecte ; prend le SQL, un `Vec<SqlValue>` de valeurs à lier, puis le pool en DERNIER, et renvoie `Vec<T>`). Son jumeau d'écriture prend aussi le pool en dernier : `raw_execute_pool(sql, binds, &pool)` renvoie le nombre de lignes touchées.
 
 ```rust
 use rustango::sql::raw_query_pool;
@@ -1737,23 +1801,37 @@ let count = rows.first().map(|r| r.0).unwrap_or(0);
 
 ## Chargement paresseux des clés étrangères
 
-Une clé étrangère commence par ne détenir que l'id lié (`Unloaded`), et vous ne récupérez la ligne liée complète que lorsque vous la demandez (chargement paresseux). Faites un `match` sur la `ForeignKey` pour gérer les deux états, ou appelez `.get_pool(&pool)` pour la charger à la demande. Pour tout un lot, utilisez `select_related` (ci-dessus) afin de les précharger en une seule requête et de sauter la récupération par ligne.
+Une clé étrangère commence par ne détenir que la clé liée, et vous ne récupérez la ligne liée complète que lorsque vous la demandez (chargement paresseux). `key()` est toujours là ; `value()` vaut `Some` une fois la ligne chargée. Appelez `.get(&pool)` pour la charger à la demande. Pour tout un lot, utilisez `select_related` (ci-dessus) afin de les précharger en une seule requête et de sauter la récupération par ligne.
 
 ```rust
 let mut post = Post::objects().find_or_fail(1, &pool).await?;
 
-// FK starts Unloaded — just the PK. `Loaded` is a struct variant
-// `{ pk, value }`; `value` is a `Box<Author>`.
-match &post.author {
-    ForeignKey::Unloaded(pk) => println!("author id = {pk}"),
-    ForeignKey::Loaded { pk, value } => println!("author = {}", value.name),
+// A fetched FK holds just the key; `value()` is `Some` once loaded.
+match post.author.value() {
+    Some(author) => println!("author = {}", author.name),
+    None => println!("author id = {}", post.author.key()),
 }
 
 // Force-load
-let author = post.author.get_pool(&pool).await?;     // fetches if Unloaded
+let author = post.author.get(&pool).await?;     // fetches if not loaded yet
 ```
 
-`get_pool` prend le `&Pool` multi-backend, et `get_on(executor)` prend une connexion ou une transaction.
+`get` prend le `&Pool` multi-backend, et `get_on(executor)` prend une connexion ou une transaction.
+
+`ForeignKey<T, K, On>` est un struct à champs privés. Ses méthodes :
+
+| Méthode | Effet |
+|---|---|
+| `ForeignKey::new(key)` (ou `key.into()`) | une référence non chargée |
+| `ForeignKey::from_parent(row)` | une référence chargée, avec la clé de la ligne ; une ligne non enregistrée renvoie `UnsavedRow`, qui nomme la colonne manquante |
+| `key()` / `into_key()` | la clé, par référence / par valeur |
+| `is_loaded()` | si la ligne parente est détenue |
+| `value()` / `into_value()` | la ligne parente en `Option`, par référence / par valeur |
+| `get(&pool)` / `get_on(executor)` | charge le parent à la demande ; `get_on` prend une connexion ou une transaction |
+
+Deux clés étrangères sont égales quand leurs clés le sont, chargées ou non ; `Hash` n'utilise aussi que la clé.
+
+Une clé étrangère vers une colonne unique qui n'est pas la clé primaire nomme cette colonne dans son type. Utilisez le nom du champ Rust : `ForeignKey<Country, String, rustango::col!(Country::code)>`. Le type de clé doit être celui de la colonne (`i32` pour une clé `i32`) ; sinon c'est une erreur de compilation sur le modèle. `col!` ne nomme qu'un champ `primary_key` ou `unique` de la cible, et `on = "…"` sur un champ `ForeignKey` est une erreur de compilation : nommez plutôt la colonne dans le type. `get` et `get_on` chargent par la colonne que nomme le type de la clé, donc deux clés étrangères vers un modèle sur des colonnes différentes se chargent toutes deux.
 
 Utilisez `select_related("author")` sur le queryset pour précharger un lot.
 
@@ -1784,7 +1862,7 @@ Post::objects().filter_op("author_id", Op::Eq, SqlValue::I64(42));
 Post::objects().where_(Post::author_id.eq(42));
 ```
 
-**Convention :** typé dans le code applicatif, forme chaîne dans le code d'admin / CRUD générique, `filter_op` seulement lorsque vous avez déjà calculé un `Op` (p. ex. depuis un parseur de requête), requête HTTP pour la surface d'API publique.
+**Convention :** typé dans le code applicatif, forme chaîne dans le code d'admin / CRUD générique, `filter_op` seulement lorsque vous avez déjà calculé un `Op` (p. ex. depuis un parseur de requête), requête HTTP pour la surface d'API publique. Le tri, les mises à jour, les expressions, les relations et les agrégats suivent la même séparation ; [Variantes stricte et souple](#variantes-stricte-et-souple) donne le tableau.
 
 ### Suffixes de lookup pris en charge
 
@@ -1818,12 +1896,16 @@ Chaque appel de filtre se joint par AND à ceux qui le précèdent ; mélangez l
 Dans une application multi-tenant, exécute chaque requête contre la connexion du tenant courant plutôt que contre le pool partagé. Saisissez une connexion par requête et passez-la à `fetch_on` (qui accepte n'importe quel exécuteur de base de données) au lieu de `fetch` (qui utilise toujours `&pool`).
 
 ```rust
+use rustango::sql::sqlx::Sqlite;
 use rustango::tenancy::extractors::Tenant;
 
-async fn handler(mut t: Tenant) -> Result<...> {
-    let conn = t.conn().await?; // &mut PgConnection for this tenant
-    let posts = Post::objects().fetch_on(&mut *conn).await?;
-    Ok(...)
+async fn handler(t: Tenant<Sqlite>) -> Result<usize, Box<dyn std::error::Error>> {
+    // One connection from the tenant's own pool; it takes every `_on` call.
+    // It runs outside any `atomic` block on the pool (`atomic_requests`):
+    // to join the block, pass `t.pool()` itself, or on Postgres `t.conn()`.
+    let mut conn = t.pool().acquire().await?;
+    let posts = Post::objects().fetch_on(&mut conn).await?;
+    Ok(posts.len())
 }
 ```
 
@@ -1834,8 +1916,9 @@ Les tenants en mode schéma partagent la base du registre, donc passer le
 schéma du tenant en mode schéma, la base du tenant en mode base (SQLite, MySQL ou
 Postgres). Toutes les méthodes de pool marchent dessus, écritures comprises. Un
 handler qui n'utilise que le pool devrait prendre `TenantScope`, qui ne tient aucune
-connexion avant la première requête. Le `t.conn()` de l'extracteur `DatabaseTenant`
-tient une connexion et accepte toute méthode `_on`.
+connexion avant la première requête. Une connexion de `t.pool().acquire()`
+tient une connexion et accepte toute méthode `_on`, hors de tout bloc `atomic`
+sur le pool.
 
 Par exemple `post.insert(t.pool())` et `Post::objects().count(t.pool())` ;
 l'exemple `sqlite_tenant_demo` fait exactement cela.
@@ -1856,6 +1939,8 @@ Les méthodes `_on` sont `fetch_on`, `first_on`, `count_on`, `exists_on`,
 `&mut PoolConn`, `&mut PoolTx`, `&Pool`, ou sur Postgres n'importe quel exécuteur
 sqlx (`&PgPool`, `&mut PgConnection`, `t.conn()`).
 
+L'exécuteur est toujours le dernier argument : `qs.explain_on(options, &mut conn)`. `fetch_with_prefetch_related_on(qs, "tags", &mut conn)` est la forme à exécuteur de `fetch_with_prefetch_related`.
+
 Une connexion retourne au pool avec tout état de session que vous y avez défini
 (`SET …`, `@vars` MySQL, `PRAGMA` SQLite) ; l'emprunteur suivant en hérite, ce
 qui, sur un pool de registre, peut être la requête d'un autre tenant. Après un
@@ -1870,7 +1955,7 @@ code qui prend `&Pool`.
 
 ### Tables temporaires
 
-Un modèle marqué `#[rustango(temporary, table = "tmp_…")]` est une table qui vit sur une seule connexion. Chargez-y des clés ou un import et joignez-la aux vraies tables en SQL, au lieu d'envoyer une longue liste `IN`. Ouvrez une `TempConn` sur une connexion à vous (`let mut t = TempConn::open(pool.acquire().await?).await?;`), appelez `t.create::<ImportRow>().await?`, remplissez-la avec `ImportRow::bulk_insert_on(&rows, &mut t)` ou directement depuis une requête avec `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (un seul `INSERT … SELECT` ; `source` est un `values_list(...).compile()?` dans le même ordre, et `execute(&pool)` fait de même entre vraies tables) et interrogez-la avec n'importe quelle méthode `_on` sur `&mut t` : `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists` ou un `Join` sur `ImportRow::SCHEMA`. `t.finish().await?` supprime les tables et rend la connexion propre. La `DatabaseConn` d'un tenant en mode base de données fonctionne de la même façon.
+Un modèle marqué `#[rustango(temporary, table = "tmp_…")]` est une table qui vit sur une seule connexion. Chargez-y des clés ou un import et joignez-la aux vraies tables en SQL, au lieu d'envoyer une longue liste `IN`. Ouvrez une `TempConn` sur une connexion à vous (`let mut t = TempConn::open(pool.acquire().await?).await?;`), appelez `t.create::<ImportRow>().await?`, remplissez-la avec `ImportRow::bulk_insert_on(&rows, &mut t)` ou directement depuis une requête avec `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (un seul `INSERT … SELECT` ; `source` est un `values_list(...).compile()?` dans le même ordre, et `execute(&pool)` fait de même entre vraies tables) et interrogez-la avec n'importe quelle méthode `_on` sur `&mut t` : `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists` ou un `Join` sur `ImportRow::SCHEMA`. `t.finish().await?` supprime les tables et rend la connexion propre.
 
 La table n'existe que sur cette connexion. Une requête qui la nomme ailleurs (`&pool`, une autre connexion, une transaction) est refusée avant l'envoi, avec `ExecError::TempTable(TempTableError::OnWrongConnection)`. Sur PostgreSQL, une `TempConn` est une seule transaction et ses tables sont `ON COMMIT DROP`, donc sûres derrière PgBouncer en mode transaction ; les écritures sur de vraies tables faites dessus sont validées à `finish()`. MySQL et SQLite gardent les tables pour la connexion, et `finish()` les supprime. Abandonnée sans `finish()`, elle annule ou supprime ses tables dans une tâche de fond, et ferme la connexion si cela échoue.
 
@@ -1940,7 +2025,7 @@ Une liste de contrôle rapide pour garder les requêtes rapides à mesure que le
 - **`select_related` pour l'affichage des FK dans les listes** — élimine le N+1 dans les vues d'admin/liste.
 - **`.limit()` / `fetch_paginated_on` au lieu de tout charger** — ne chargez jamais des tables entières.
 - **Pagination par curseur pour les tables énormes** — évite le `COUNT(*)` par page.
-- **`bulk_insert_on` ou `bulk_upsert_pool` pour les lots** — un seul aller-retour au lieu de N.
+- **`bulk_insert_on` ou `bulk_upsert` pour les lots** — un seul aller-retour au lieu de N.
 - **`upsert_on` pour les imports idempotents** — `ON CONFLICT` est plus rapide que SELECT-puis-INSERT.
 - **`transaction_pool` / `atomic` pour les écritures liées** — réduit le surcoût de commit et maintient la cohérence.
 - **Mettez en cache les lectures chaudes** avec `cache::get_or_set` — invalidez sur le gestionnaire de signal `connect_post_save<T>(...)`.

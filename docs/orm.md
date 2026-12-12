@@ -22,7 +22,7 @@ Recent releases added a batch of features that aren't yet woven into every secti
 
 - **`Q!` macro + `query::Q` runtime builder** — compile-time-safe filters. `User::objects().where_(Q!(User.email__icontains = "alice"))` fails to build on a typo'd field name. Runtime-composable variant for admin filter chips: `let q = rustango::query::Q::eq("active", true) & rustango::query::Q::gt("age", 18i64);`.
 - **`.distinct_on(&["author"])`** — PG native; portable window-function fallback on MySQL / SQLite. "Latest per group" patterns.
-- **`bulk_upsert_pool(rows, unique_fields, update_fields, &pool)`** — insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
+- **`bulk_upsert(rows, unique_fields, update_fields, &pool)`** — insert many rows, updating the ones that already exist. Tri-dialect ON CONFLICT / ON DUPLICATE KEY UPDATE. Rows that repeat a key: the last one wins.
 - **`explain_pool()`** — tri-dialect EXPLAIN. PG `EXPLAIN (FORMAT JSON, ANALYZE, BUFFERS)` / MySQL `EXPLAIN ANALYZE` / SQLite `EXPLAIN QUERY PLAN`.
 - **DB function library** — `Cast`, `LPad`, `RPad`, `MD5`, `SHA1`, `SHA256`, `Position`, `Repeat`, `Reverse`, `Sign`, `Mod`, `Power`, `Sqrt`. Per-dialect emission with clear errors where SQLite lacks the function.
 - **Field types** — `rust_decimal::Decimal` (PG/MySQL native, SQLite via Decode shim), `chrono::NaiveTime`, `Vec<u8>` (`FieldType::Binary`) now accepted by `#[derive(Model)]` (v0.42).
@@ -34,6 +34,7 @@ The CHANGELOG carries the full ticket index for each release.
 
 ## Table of contents
 
+- [Strict and relaxed flavours](#strict-and-relaxed-flavours)
 - [Querying](#querying)
 - [Computed values & database functions](#computed-values--database-functions)
 - [Aggregations](#aggregations)
@@ -54,9 +55,32 @@ The CHANGELOG carries the full ticket index for each release.
 
 ---
 
+## Strict and relaxed flavours
+
+The ORM has two flavours, and both stay supported.
+
+- **Strict** — typed column constants such as `Post::status`. The compiler checks the field, the value type and the model. Use it in app code; this guide shows it first.
+- **Relaxed** — field names as strings such as `"status"`. They are checked when the queryset compiles (`.compile()` or the first fetch) and fail with `QueryError::UnknownField`. Use it where the field is only known at run time: admin, generic CRUD, filters and sorts from a request.
+
+| Task | Strict (checked at build time) | Relaxed (checked at `.compile()`) |
+|---|---|---|
+| Filter | `.where_(Post::status.eq("draft"))` | `.filter("status", "draft")` |
+| Update | `.set_typed(Post::status.set("archived"))` | `.set("status", "archived")` |
+| Update from columns | `.set_typed(Post::views.set_expr(Post::views.f() + 1))` | `.set_expr("views", F("views") + 1)` |
+| Compare columns | `Post::views.gt_expr(Post::likes.f() * 2)` | `Post::views.gt_expr(F("likes") * 2)` |
+| Order | `.order_by(Post::published_at.desc().nulls_last())` | `.order_by(&[("published_at", true)])` |
+| Order by expression | `.order_by_expr(Post::a.f() + Post::b.f(), true)` | `.order_by_expr(F("a") + F("b"), true)` |
+| Relations | `.select_related(Post::author)`, `fetch_with_prefetch(qs, Post::author, &pool)` | `.select_related("author")`, `fetch_with_prefetch(qs, "author", &pool)` |
+| Aggregates | `sum(Post::views)`, `.group_by(Post::author)`, `.sum::<i64>(Post::views, &pool)` | `sum("views")`, `.group_by("author")`, `.sum::<i64>("views", &pool)` |
+| Windows | `.partition_by(Post::author).order_by(Post::views.desc())` | `.partition_by("author").order_by(&[("views", true)])` |
+
+A strict call takes only its own model's columns: `Post::objects().order_by(Author::name.asc())` and `Post::views.set_expr(Author::id.f())` do not compile, and `select_related` takes only a `ForeignKey` column. `F("col")` names the SQL column and mixes into a strict expression. The model check stops at builders that take a plain `Expr` (`funcs::lower`, `case()`) and at the aggregate and window builders, which check the column but not the model.
+
+Relaxed only: `values(...)`, `values_dict` / `only` / `defer`, `distinct_on`, `"author__name"` lookups across relations, and prefetching a many-to-many or reverse relation by name.
+
 ## Querying
 
-`use rustango::prelude::*;` brings the ORM's extension traits (`FetcherPool`, `CounterPool`, `ExistsPool`, `UpdaterPool`, `FetcherTx`), `Column`, `Model` and `Auto` into scope at once. Without them `.count(&pool)` or `.fetch(&pool)` fails with "QuerySet is not an iterator". The examples below import each trait by name instead.
+`use rustango::prelude::*;` brings the ORM's extension traits (`FetcherPool`, `CounterPool`, `ExistsPool`, `UpdaterPool`, `FetcherTx`), the model shortcut traits (`ModelShortcuts`, `PkShortcuts`, `SoftDeleteShortcuts`: `Post::find`, `Post::count`, `post.refresh_from_db` …), `Column`, `Model` and `Auto` into scope at once. Without them `.count(&pool)` or `.fetch(&pool)` fails with "QuerySet is not an iterator", and `Post::find(..)` with "no function or associated item named `find`". The examples below import each trait by name instead.
 
 Read rows from the database. `Post::objects()` starts a query; you chain filters and ordering, then call `.fetch(&pool).await?` to run it and get back a `Vec<Post>`. `.where_(...)` adds an AND-joined condition.
 
@@ -78,7 +102,7 @@ let recent_drafts = Post::objects()
     .where_(Post::status.eq("draft"))
     .where_(Post::author_id.eq(42))
     .where_(Post::deleted_at.is_null())
-    .order_by(&[("created_at", true)])        // true = DESC
+    .order_by(Post::created_at.desc())
     .limit(20)
     .fetch(&pool).await?;
 
@@ -129,14 +153,18 @@ filter takes the enum, not a string: `Post::stage.eq(Stage::Live)`,
 
 ### Sorting results
 
-Sort rows by one or more columns, by an expression, or with explicit control over where NULLs land. Beyond the basic `.order_by(&[("col", desc)])`, you get three extra dimensions:
+Sort rows by one or more columns, by an expression, or with explicit control over where NULLs land. `Post::col.asc()` / `.desc()` give a typed key; `.order_by` takes one, an array of them, or the relaxed `&[("col", desc)]`:
 
 ```rust
 use rustango::core::funcs::lower;
 use rustango::core::{F, NullsOrder};
 
-// 1. Plain field + ASC/DESC (back-compat — implicit NULLS handling
-//    differs between dialects; see the dialect note below).
+// 1. Plain field + ASC/DESC — implicit NULLS handling differs between
+//    dialects; see the dialect note below.
+Post::objects()
+    .order_by([Post::published_at.desc(), Post::id.asc()])
+    .fetch(&pool).await?;
+// Relaxed: the same by name, checked at `.compile()`.
 Post::objects()
     .order_by(&[("published_at", true), ("id", false)])
     .fetch(&pool).await?;
@@ -146,15 +174,22 @@ Post::objects()
 //    emulates with an `<col> IS NULL` pre-sort term so the on-wire
 //    ordering matches PG/SQLite.
 Post::objects()
+    .order_by(Post::score.desc().nulls_last())
+    .fetch(&pool).await?;
+Post::objects()
     .order_by_with_nulls(&[("score", true, NullsOrder::Last)])
     .fetch(&pool).await?;
 
-// 3. Arbitrary Expr in the ORDER BY position — case-insensitive
+// 3. Any expression in the ORDER BY position — case-insensitive
 //    title sort via `LOWER(title)`, computed sort keys via
-//    `case() / when() / value()`, arithmetic via `F("a") + F("b")`.
+//    `case() / when() / value()`, arithmetic over columns.
+Post::objects()
+    .order_by_expr(lower(Post::title.f()), false)
+    .order_by_expr_with_nulls(Post::score.f() + 1_i64, true, NullsOrder::Last)
+    .fetch(&pool).await?;
+// Relaxed: `F("col")` names the column instead.
 Post::objects()
     .order_by_expr(lower(F("title")), false)
-    .order_by_expr_with_nulls(F("score") + 1_i64, true, NullsOrder::Last)
     .fetch(&pool).await?;
 ```
 
@@ -166,13 +201,13 @@ Post::objects()
 | SQLite | NULLS LAST | NULLS FIRST |
 | MySQL | NULLs first (smallest-value semantics) | NULLs last |
 
-Use `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)` to pin the placement; otherwise the database's native default applies. On MySQL the writer emits `<col> IS NULL <asc|desc>` ahead of the actual sort to emulate; the emitted SQL has two ORDER BY terms per pinned column but the semantic matches PG/SQLite.
+Use `.nulls_first()` / `.nulls_last()` on a typed key, or `.order_by_with_nulls(...)` / `.order_by_expr_with_nulls(...)`, to pin the placement; otherwise the database's native default applies. On MySQL the writer emits `<col> IS NULL <asc|desc>` ahead of the actual sort to emulate; the emitted SQL has two ORDER BY terms per pinned column but the semantic matches PG/SQLite.
 
-**Chain composition.** `.order_by(...)`, `.order_by_with_nulls(...)`, and `.order_by_expr(...)` accumulate into one unified list in **registration order**. `.replace_order_by(&[...])` clears every prior order-by call. `.flip_order_by()` inverts every direction AND swaps `NullsOrder::First` ↔ `NullsOrder::Last` so the "NULLs at the same end" semantic survives an inversion (for explicit `First` / `Last`; the dialect-default behavior under `Default` still tracks direction).
+**Chain composition.** `.order_by(...)`, `.order_by_with_nulls(...)`, and `.order_by_expr(...)` accumulate into one unified list in **registration order**. `.reorder(...)` takes the same keys and clears every prior order-by call. `.flip_order_by()` inverts every direction AND swaps `NullsOrder::First` ↔ `NullsOrder::Last` so the "NULLs at the same end" semantic survives an inversion (for explicit `First` / `Last`; the dialect-default behavior under `Default` still tracks direction).
 
 ### Field names and column names
 
-`filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` and a window's `partition_by` / `order_by` take the Rust field name: `author` for `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by` and the window keys also take the column name, as they did before. An unknown name is `QueryError::UnknownField` at `compile()`. `aggregate().order_by` also takes an annotation alias or a joined `alias.col`.
+A typed column (`Post::author`) needs neither name. In the relaxed form, `filter`, `exclude`, `order_by`, `distinct_on`, `aggregate().group_by`, `aggregate().order_by` and a window's `partition_by` / `order_by` take the Rust field name: `author` for `#[rustango(column = "author_id")] author: ForeignKey<Author>`. `distinct_on`, `group_by` and the window keys also take the column name, as they did before. An unknown name is `QueryError::UnknownField` at `compile()`. `aggregate().order_by` also takes an annotation alias or a joined `alias.col`.
 
 ### Random ordering
 
@@ -254,6 +289,8 @@ let by_isbn: HashMap<String, Book> = Book::objects()
 Composes with prior `.where_()` filters — the `IN`-list AND-joins with the existing WHERE. Empty `ids` short-circuits with an empty map (no SQL is issued). The closure handles `Auto<T>` / `ForeignKey<T, K>` unwrap explicitly, giving callers control over how the key materializes.
 
 Tenant-scoped sibling: `in_bulk_on(column, ids, extract, &executor)` takes any `SqlExecutor` — pair with `tenant.conn().await?` for schema-mode tenants.
+
+A statement holds at most 65535 binds (32766 on SQLite). `in_bulk`, `find_many`, `destroy` and prefetches given a pool split a long key list over several statements. Where a list cannot be split, the call returns `ExecError::InListUnsplittable { table, keys, max }`, with `max` the binds left. That happens for an `IN` list in a `QuerySet` filter that goes past the cap, for a prefetch or `in_bulk` whose limit or offset would apply per batch, and for `in_bulk_on` with more keys than one list holds, since one executor runs one statement. The statement is not sent. Run it on a pool, or send fewer keys.
 
 ### Locking rows for update
 
@@ -376,7 +413,7 @@ Both `.rows_seen()` (cumulative count) and `.is_exhausted()` (post-drain flag) a
 
 ```rust
 let mut tx = rustango::sql::transaction_pool(&pool).await?;
-rustango::sql::raw_execute_tx(&mut tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![])
+rustango::sql::raw_execute_tx("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", vec![], &mut tx)
     .await?;
 
 // Hand-loop LIMIT/OFFSET chunks against the tx with `.fetch_on(&mut tx)`,
@@ -539,17 +576,26 @@ Let the database compute things instead of pulling rows into the app, mutating t
 
 ### Atomic increments (no read-modify-write race)
 
-The classic counter bug — fetch a row, bump a field, save — loses updates when two requests run at once. `F("col") + 1` collapses the round-trip into a single `UPDATE`, so the database holds the row lock for you:
+The classic counter bug — fetch a row, bump a field, save — loses updates when two requests run at once. `Post::view_count.f() + 1` collapses the round-trip into a single `UPDATE`, so the database holds the row lock for you. `Column::set_expr` builds the typed assignment and `set_typed` adds it; `Column::set(value)` is the plain-value form:
 
 ```rust
 use rustango::core::F;
 use rustango::sql::UpdaterPool as _;
 
+let post_id: i64 = 42;
+Post::objects()
+    .eq("id", post_id)
+    .update()
+    .set_typed(Post::view_count.set_expr(Post::view_count.f() + 1_i64))
+    .set_typed(Post::status.set("popular"))
+    .execute(&pool).await?;
+
+// Relaxed: the field by name and `F("col")`, checked at `.compile()`.
 Post::objects()
     .eq("id", post_id)
     .update()
     .set_expr("view_count", F("view_count") + 1_i64)
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 ```
 
 Tri-dialect: emits `views = ("views" + $1)` on PG, ``views = (`views` + ?)`` on MySQL, identical on SQLite. The arithmetic is parenthesized so nested operations stay unambiguous: `F("a") + F("b") * 2`.
@@ -558,24 +604,25 @@ Supported operators: `+ - * / %` plus `& | ^ << >>` (bitwise; XOR on SQLite emit
 
 ### Comparing two columns in a filter
 
-Filter on one column against another, not against a literal — e.g. `Reservation start_date < end_date` to sanity-check a row, or `Inventory available > reserved` to find rows with capacity:
+Filter on one column against another, not against a literal — e.g. `Reservation start_date < end_date` to sanity-check a row, or `Inventory available > reserved` to find rows with capacity. The right side can be a column of the same model, bare or in arithmetic:
 
 ```rust
-use rustango::core::Column as _;
+use rustango::core::{Column as _, F};
 
-// `start_date < end_date` for every selected row.
-let valid = Reservation::objects()
-    .where_(Reservation::start_date.lt_expr(F("end_date")))
+// `views > view_count * 2`; a column of another model does not compile.
+let hot = Post::objects()
+    .where_(Post::views.gt_expr(Post::view_count.f() * 2_i64))
+    .where_(Post::view_count.lt_expr(Post::views))
     .fetch(&pool).await?;
 
-// Combine with literal predicates.
-let oversold = Inventory::objects()
-    .where_(Inventory::available.lt_expr(F("reserved")))
-    .where_(Inventory::active.eq(true))
+// Relaxed: `F("col")` names the right-hand column. Combine with literal predicates.
+let oversold = Post::objects()
+    .where_(Post::views.lt_expr(F("view_count")))
+    .where_(Post::is_active.eq(true))
     .fetch(&pool).await?;
 ```
 
-The `*_expr` family — `eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gte_expr` — mirrors the literal `eq`, `ne`, … methods but takes any `impl Into<Expr>` on the right side: bare column refs (`F("col")`), arithmetic (`F("price") * 2`), or function results (next section).
+The `*_expr` family — `eq_expr`, `ne_expr`, `lt_expr`, `lte_expr`, `gt_expr`, `gte_expr` — mirrors the literal `eq`, `ne`, … methods but takes an expression on the right side: a column of the same model (`Post::views`, `Post::views.f() * 2`), a column ref by name (`F("col")`, `F("price") * 2`), or a function result (next section).
 
 ### Scalar functions — text, math, NULL handling
 
@@ -592,12 +639,13 @@ use rustango::core::funcs::{lower, upper, concat, coalesce, trim, abs, round};
 use rustango::core::F;
 use rustango::sql::UpdaterPool as _;
 
+let id: i64 = 42;
 // Normalize on write.
 User::objects()
     .eq("id", id)
     .update()
     .set_expr("email", lower(trim(F("email"))))
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // Build a derived column from two FKs + a literal.
 User::objects()
@@ -606,7 +654,7 @@ User::objects()
         "display_name",
         concat([F("first").into(), " ".into(), F("last").into()]),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // First non-NULL fallback.
 User::objects()
@@ -615,7 +663,7 @@ User::objects()
         "label",
         coalesce([F("nickname").into(), F("username").into(), "anonymous".into()]),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // Function on the WHERE rhs.
 User::objects()
@@ -626,7 +674,7 @@ User::objects()
 Player::objects()
     .update()
     .set_expr("score_int", abs(round(F("score") * 100_f64)))
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 ```
 
 ### Tri-dialect behavior
@@ -653,7 +701,7 @@ Or build a `Vec<Expr>` and pass it directly — same shape, same result.
 
 ### Caveats
 
-- **`length` byte-vs-char**: PG returns chars on `TEXT`/`VARCHAR`, MySQL returns **bytes** (use the framework's future `CharLength` builder or wrap in `CHAR_LENGTH` manually if you need cross-dialect char counts).
+- **`length` byte-vs-char**: PG returns chars on `TEXT`/`VARCHAR`, MySQL returns **bytes** (wrap the column in `CHAR_LENGTH` yourself if you need the same char count on every backend).
 - **`round(x, n)` on PG**: PG's 2-arg form requires `numeric`, not `double`. Either pass an integer column or cast the float first; MySQL and SQLite accept either type.
 - **`greatest([single_arg])` / `least([single_arg])` on SQLite**: not supported — SQLite's `MAX(x)` with one arg is the *aggregate*, not the scalar, form. The writer returns `OpNotSupportedInDialect`. PG and MySQL accept the single-arg form as a no-op returning `x`. Wrap with at least one literal to stay portable.
 - **`substr` with negative start**: PG treats negative as "start from char position N" (effectively clamps to 0); MySQL and SQLite treat negative as "count from end". Avoid negative starts in portable code.
@@ -669,12 +717,13 @@ use rustango::core::funcs::{
 };
 use rustango::core::F;
 
+let id: i64 = 42;
 // 1. Stamp server-side current time on write.
 Post::objects()
     .eq("id", id)
     .update()
     .set_expr("published_at", now())
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // 2. Extract year / month / weekday into denormalized indexable
 // columns so cohort + day-of-week queries are cheap.
@@ -683,7 +732,7 @@ Signup::objects()
     .set_expr("bucket_year", extract_year(F("created_at")))
     .set_expr("bucket_month", extract_month(F("created_at")))
     .set_expr("weekday", extract_weekday(F("created_at")))
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // 3. Filter on the stored bucket — typed integer comparison, uses
 // the index, portable across all three dialects.
@@ -715,7 +764,7 @@ Order::objects()
     .update()
     .set_expr("day_bucket", trunc_date(F("created_at")))     // DATE column on every backend
     .set_expr("month_bucket", trunc_month(F("created_at")))  // see caveat
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 // `month_bucket` should be `TIMESTAMPTZ` on PG and `VARCHAR(10)` /
 // `TEXT` on MySQL/SQLite — parse client-side when reading if you
 // need a typed `chrono::NaiveDate`.
@@ -764,7 +813,7 @@ Post::objects()
             .when(Post::status.eq("draft"), 2_i64)
             .default(99_i64),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 let ordered = Post::objects()
     .order_by(&[("priority", false), ("id", false)])
@@ -780,7 +829,7 @@ Post::objects()
             .when(Post::status.eq("draft"), lower(F("title")))
             .default(F("title")),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 
 // AND / OR composition in the WHEN predicate.
 let viral = Post::status.eq("published").and(Post::views.gt(1_000_i64));
@@ -793,7 +842,7 @@ Post::objects()
             .when(Post::status.eq("published"), value("live"))
             .default(value("pending")),
     )
-    .execute_pool(&pool).await?;
+    .execute(&pool).await?;
 ```
 
 **Builder shape:**
@@ -894,22 +943,30 @@ let n = Post::objects()
     .where_(Post::status.eq("published"))
     .count(&pool).await?;
 
-// SUM / AVG / MIN / MAX — string column name; each returns Option<U>
-// (None when the filtered result set is empty).
-let total_views = Post::objects().sum::<i64>("view_count", &pool).await?;
-let avg_views = Post::objects().avg::<f64>("view_count", &pool).await?;
+// SUM / AVG / MIN / MAX — a typed column or its field name; each
+// returns Option<U> (None when the filtered result set is empty).
+let total_views = Post::objects().sum::<i64>(Post::view_count, &pool).await?;
+let avg_views = Post::objects().avg::<f64>(Post::view_count, &pool).await?;
 let max_views = Post::objects().max::<i64>("view_count", &pool).await?;
 
-// Annotate + GROUP BY (the GROUP BY is inferred)
+// Annotate + GROUP BY
 use rustango::core::aggregates::{count_all, sum};
 
-// "Posts per author" — `.values()` lists the GROUP BY columns.
-let by_author = Sale::objects()
+// "Views per author" — typed group and aggregate columns.
+let by_author = Post::objects()
+    .aggregate()
+    .group_by(Post::author_id)
+    .annotate("views", sum(Post::view_count).into())
+    .order_by(Post::author_id.asc())
+    .compile()?;
+let rows = rustango::sql::fetch_aggregate_dict(&by_author, &pool).await?;
+// rows: Vec<HashMap<String, SqlValue>> — { author_id: 1, views: 30 }, …
+
+// Relaxed: "posts per author", `.values()` lists the GROUP BY columns.
+let per_author = Sale::objects()
     .values(&["author_id"])
     .annotate("n", count_all().into())
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&pool, &by_author).await?;
-// rows: Vec<HashMap<String, SqlValue>> — { author_id: 1, n: 3 }, …
 ```
 
 ### How GROUP BY is inferred
@@ -980,7 +1037,7 @@ let rows = Post::objects()
     .annotate("avg_pages", avg("pages").into())
     .annotate("page_stddev", stddev("pages").into())
     .compile()?;
-let result = rustango::sql::fetch_aggregate_dict(&pool, &rows).await?;
+let result = rustango::sql::fetch_aggregate_dict(&rows, &pool).await?;
 ```
 
 **Builders** in `rustango::core::aggregates`:
@@ -994,7 +1051,7 @@ let result = rustango::sql::fetch_aggregate_dict(&pool, &rows).await?;
 | `stddev(col)` / `stddev_pop(col)` | `STDDEV_SAMP` / `STDDEV_POP` |
 | `variance(col)` / `variance_pop(col)` | `VAR_SAMP` / `VAR_POP` |
 
-Each returns an `AggregateBuilder` with two chainable modifiers:
+`col` is a typed column (`sum(Post::view_count)`) or the SQL column name (`sum("view_count")`). Each returns an `AggregateBuilder` with two chainable modifiers:
 
 - `.filter(predicate)` — wrap in `FILTER (WHERE predicate)`. The predicate is any `WhereExpr` (typed `.eq()` / `.and()` / raw `WhereExpr::Or(...)`), so it composes the same way as a normal WHERE.
 - `.default(value)` — wrap in `COALESCE(..., value)` so an empty queryset returns the default instead of `NULL`.
@@ -1006,14 +1063,14 @@ Calling both chains as `Coalesced` outside `Filtered`: `COALESCE(SUM(col) FILTER
 | Feature | PG | MySQL | SQLite |
 |---|---|---|---|
 | `Count` / `Sum` / `Avg` / `Max` / `Min` / `CountDistinct` | ✓ | ✓ | ✓ |
-| `StdDev` / `StdDevPop` / `Variance` / `VariancePop` | ✓ | ✓ (8.0+) | ✗ `SqlError::AggregateNotSupported` |
+| `StdDev` / `StdDevPop` / `Variance` / `VariancePop` | ✓ | ✓ (8.0+) | ✗ `SqlError::AggregateNotSupportedInDialect` |
 | `.filter(...)` — native `FILTER (WHERE …)` | ✓ | ✗ rewritten | ✓ (3.30+) |
 | `.filter(...)` — `CASE WHEN` fallback | — | ✓ `<agg>(CASE WHEN … THEN <arg> END)` | — |
 | `.default(...)` — `COALESCE` | ✓ | ✓ | ✓ |
 
 The writer applies the dialect's int/float cast (`::bigint`, `CAST(... AS SIGNED)`, etc.) around the whole `FILTER` expression — `SUM(col)::bigint FILTER (...)` is a PG parse error, so the emitted form is `(SUM(col) FILTER (...))::bigint`. Same shape for `STDDEV_SAMP` / `VAR_SAMP` (they return NUMERIC on PG for bigint input).
 
-**SQLite + StdDev/Variance:** SQLite has no built-in statistical aggregates, so the writer rejects with `SqlError::AggregateNotSupported { aggregate, dialect: "sqlite" }`. Compute the variance formula in app code if portable stats are needed.
+**SQLite + StdDev/Variance:** SQLite has no built-in statistical aggregates, so the writer rejects with `SqlError::AggregateNotSupportedInDialect { aggregate, dialect: "sqlite" }`. Compute the variance formula in app code if portable stats are needed.
 
 ### Window functions
 
@@ -1038,7 +1095,7 @@ let q = User::objects()
     )
     .order_by(&[("tenant_id", false), ("score", true)])
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&pool, &q).await?;
+let rows = rustango::sql::fetch_aggregate_dict(&q, &pool).await?;
 
 // Day-over-day delta via LAG with a default for the first row.
 let q = Event::objects()
@@ -1056,18 +1113,19 @@ let q = Event::objects()
     )
     .compile()?;
 
-// Stable row index per group for "show me row N" pagination.
+// Stable row index per group for "show me row N" pagination, with
+// typed columns throughout.
 let q = Post::objects()
     .aggregate()
-    .group_by("id")
-    .group_by("status")
-    .group_by("created_at")
-    .annotate("_a", max("id").into())
+    .group_by(Post::id)
+    .group_by(Post::status)
+    .group_by(Post::created_at)
+    .annotate("_a", max(Post::id).into())
     .annotate(
         "rn",
         row_number()
-            .partition_by("status")
-            .order_by(&[("created_at", true)])
+            .partition_by(Post::status)
+            .order_by(Post::created_at.desc())
             .into(),
     )
     .compile()?;
@@ -1094,9 +1152,9 @@ let q = Post::objects()
 
 Each returns a `WindowBuilder` with three chainable modifiers:
 
-- `.partition_by("col")` — append a `PARTITION BY` column. Call multiple times for multi-column partitioning.
-- `.order_by(&[("col", desc)])` — append `ORDER BY` columns (`desc = true` → DESC).
-- `.frame(WindowFrame { kind, start, end })` — set the optional `ROWS`/`RANGE` frame clause. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
+- `.partition_by(Post::col)` or `.partition_by("col")` — append a `PARTITION BY` column. Call multiple times for multi-column partitioning.
+- `.order_by(Post::col.desc())` or `.order_by(&[("col", desc)])` — append `ORDER BY` columns (`desc = true` → DESC). A window has no NULL placement, so `.nulls_last()` keys are refused here at build time.
+- `.frame(WindowFrame::rows(start, end))` — set the optional `ROWS`/`RANGE` frame clause. `FrameBoundary::UnboundedPreceding` / `Preceding(n)` / `CurrentRow` / `Following(n)` / `UnboundedFollowing`.
 
 The builder lowers via `Into<AggregateExpr>` so window functions compose with `annotate()`. `Into<Expr>` is also implemented (the IR-level slot for window expressions), but **every backend **Rustango** supports restricts window functions to the `SELECT` list and `ORDER BY` clause of a query** — they cannot appear in `WHERE` / `HAVING` / `GROUP BY` / `UPDATE SET` / `JOIN ON` / `RETURNING`. The writer doesn't gate emission on this, so `set_expr("col", row_number())` compiles to SQL the database rejects at execute. Build window expressions through `annotate()`; reach for a subquery if you need to feed a window result into a WHERE filter or an UPDATE.
 
@@ -1105,16 +1163,13 @@ The builder lowers via `Into<AggregateExpr>` so window functions compose with `a
 A bare `last_value(col).order_by(&[("x", false)])` emits `LAST_VALUE("col") OVER (ORDER BY "x")` and looks like it should return the partition's last `col`. It doesn't — SQL's *default* window frame is `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`, so `LAST_VALUE` returns the **current row's** value, not the partition's last row. To get the intuitive "last row of the partition" behavior, pass an explicit unbounded frame:
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::window::last_value;
+use rustango::core::{FrameBoundary, WindowFrame};
 
 last_value("score")
     .partition_by("tenant_id")
     .order_by(&[("created_at", true)])
-    .frame(WindowFrame {
-        kind: FrameKind::Rows,
-        start: FrameBoundary::UnboundedPreceding,
-        end: Some(FrameBoundary::UnboundedFollowing),
-    })
+    .frame(WindowFrame::rows(FrameBoundary::UnboundedPreceding, FrameBoundary::UnboundedFollowing))
 ```
 
 `first_value` doesn't have this trap — the default frame's start matches the partition start, so the intuitive answer falls out.
@@ -1126,21 +1181,13 @@ A **window-only** `annotate()` on `.aggregate()` now emits no `GROUP BY` at all 
 **Frame clauses:**
 
 ```rust
-use rustango::core::{FrameBoundary, FrameKind, WindowFrame};
+use rustango::core::{FrameBoundary, WindowFrame};
 
 // Running total over the last 7 rows:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(6),
-    end: Some(FrameBoundary::CurrentRow),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(6), FrameBoundary::CurrentRow);
 
 // Centered 11-row window:
-let frame = WindowFrame {
-    kind: FrameKind::Rows,
-    start: FrameBoundary::Preceding(5),
-    end: Some(FrameBoundary::Following(5)),
-};
+let frame = WindowFrame::rows(FrameBoundary::Preceding(5), FrameBoundary::Following(5));
 ```
 
 **Tri-dialect emission:**
@@ -1150,7 +1197,7 @@ let frame = WindowFrame {
 **Caveats:**
 
 - **`FILTER` + `Window` not yet supported**: combining `.filter(...)` with a window function raises `SqlError::NestedAggregateWrapper { wrapper: "Filtered(Window)" }` — the underlying syntax varies by function kind (PG allows `agg_fn() FILTER (WHERE …) OVER (…)` for aggregate-window funcs but not for ranking ones), and the writer hasn't been taught the dispatch. Filed for a follow-up if demand surfaces.
-- **`PercentRank` / `CumeDist` / `NthValue`** aren't in v1. It ships the fourteen above; the missing three can be added incrementally with the same builder shape.
+- **`PercentRank` / `CumeDist` / `NthValue`** aren't built in. The fourteen above are; the missing three are not available yet.
 
 ### Filtering on aggregates (HAVING)
 
@@ -1170,7 +1217,7 @@ let q = Post::objects()
     .filter("status",     Op::Eq, "published")
     .filter("post_count", Op::Gt, 10_i64)
     .compile()?;
-let rows = rustango::sql::fetch_aggregate_dict(&pool, &q).await?;
+let rows = rustango::sql::fetch_aggregate_dict(&q, &pool).await?;
 ```
 
 Emits, on PG:
@@ -1228,20 +1275,25 @@ SQL semantic is unchanged (the same row counts come back), but `stmt.params().le
 
 ## Joins & preloading related rows
 
-Pull a foreign-key target along with the main row in a single query, so you don't fire one extra query per row (the N+1 problem). `.select_related("author")` joins the related table and reads it in the same round trip. A `ForeignKey<T>` field then arrives already populated instead of needing a separate lookup.
+Pull a foreign-key target along with the main row in a single query, so you don't fire one extra query per row (the N+1 problem). `.select_related(Comment::post)` joins the related table and reads it in the same round trip; only a `ForeignKey` column compiles there. A `ForeignKey<T>` field then arrives already populated instead of needing a separate lookup.
 
 ```rust
-let posts = Post::objects()
-    .select_related("author")              // JOIN posts.author -> authors.id
+let comments = Comment::objects()
+    .select_related(Comment::post)         // JOIN comment.post -> post.id
     .fetch(&pool).await?;
-
-for post in &posts {
-    let author = post.author.value().unwrap();   // already loaded, no DB round-trip
-    println!("{} by {}", post.title, author.name);
+for comment in &comments {
+    let post = comment.post.value().unwrap();    // already loaded
+    println!("{}", post.title);
 }
+
+// Relaxed: the field path, checked at `.compile()`; it also follows
+// several hops (`"post__author"`).
+let comments = Comment::objects()
+    .select_related("post")
+    .fetch(&pool).await?;
 ```
 
-`select_related` resolves FK fields at compile-of-queryset time. The `ForeignKey<T>` field on the parent goes from `Unloaded(pk)` to `Loaded { pk, value }`.
+`select_related` resolves FK fields at compile-of-queryset time. The `ForeignKey<T>` field on each row comes back loaded: `value()` returns the parent.
 
 For reverse FKs (parent.children), use the macro-generated `_set` method:
 
@@ -1257,10 +1309,10 @@ For a list of parents, `fetch_with_prefetch_related` loads a many-to-many (`m2m(
 
 - The parent keys go in one `IN` list, bound as one value: a PostgreSQL array, a JSON array on MySQL and SQLite. Keys no such list holds (dates, decimals, SQLite UUIDs) bind one each and split into batches past the bind limit (65,535 on MySQL, 32,766 on SQLite).
 - A many-to-many joins its through table, so a tag shared by many posts comes back once under each post. Integer, `String` and `Uuid` keys all work.
-- A reverse FK keys on the relation's `self_pk_column`, so children pointing at a unique column (`ForeignKey<Shop, String>` with `on = "code"`) group correctly.
+- A reverse FK keys on the relation's `self_pk_column`, so children pointing at a unique column (`ForeignKey<Shop, String, rustango::col!(Shop::code)>`) group correctly.
 - An unknown name is `QueryError::UnknownField`; asking for the wrong child model is `ExecError::PrefetchTargetMismatch`.
 
-To prefetch by FK field instead of relation name, `fetch_with_prefetch_pool(Author::objects(), "author", &pool)` still works the same way.
+To prefetch by FK field instead of relation name, pass the child's typed FK column, which must point at the parent model: `fetch_with_prefetch(Author::objects(), Post::author, &pool)`, or its name, `"author"`.
 
 ### Filtering and counting through relations
 
@@ -1274,21 +1326,20 @@ Register each pool under a name once at startup: `rustango::orm::databases::regi
 
 ### Custom joins
 
-When the join isn't driven by a foreign key — a custom predicate, a non-equi join, INNER instead of LEFT, a self-join, or joining on a non-PK column — use `.join(Join { … })`. Its `on` field takes any `WhereExpr`, so `and()` / `or()` / `Not` / function calls / column-vs-column / literal filters all compose freely.
+When the join isn't driven by a foreign key — a custom predicate, a non-equi join, INNER instead of LEFT, a self-join, or joining on a non-PK column — use `.join(Join::inner(…))`. Its `on` field takes any `WhereExpr`, so `and()` / `or()` / `Not` / function calls / column-vs-column / literal filters all compose freely.
 
 ```rust
 use rustango::core::joins::aliased;
-use rustango::core::{Join, JoinKind, Op, WhereExpr};
+use rustango::core::{Join, Op, WhereExpr};
 
 // "Posts that have at least one APPROVED comment" — INNER JOIN with
 // an extra predicate inside the ON. Posts with no approved comment
 // drop out; LEFT JOIN would keep them.
 Post::objects()
-    .join(Join {
-        target: Comment::SCHEMA,
-        alias: "c",
-        kind: JoinKind::Inner,
-        on: WhereExpr::And(vec![
+    .join(Join::inner(
+        Comment::SCHEMA,
+        "c",
+        WhereExpr::And(vec![
             // Column-on-column condition — both sides aliased.
             WhereExpr::ExprCompare {
                 lhs: aliased("c", "post_id"),
@@ -1300,8 +1351,7 @@ Post::objects()
             // `"c"."is_approved" = $N`.
             Comment::is_approved.eq(true).into(),
         ]),
-        project: vec![],
-    })
+    ))
     .fetch(&pool).await?;
 ```
 
@@ -1412,9 +1462,9 @@ Internally lowers to `save_partial` — same audit narrowing, same `Auto::Unset`
 
 ### Saving only if nobody else did
 
-`save_partial` keeps another writer's fields, but the last writer still wins on a field both changed. When an edit must not land on top of one it never saw, keep a version column — an `updated_at` you set on every write, or an `auto_now` one — and save with `save_if(&pool, column, expected)`, where `column` is one of the model's typed columns and `expected` a value of its type. It writes only while `column` still holds `expected`, in the same `UPDATE`, so of two writers that read the same version exactly one gets through: read `let read = post.updated_at;`, change the fields and a new `updated_at`, then `post.save_if(&pool, Post::updated_at, read).await?`.
+`save_partial` keeps another writer's fields, but the last writer still wins on a field both changed. When an edit must not land on top of one it never saw, keep a version column — an `updated_at` you set on every write, or an `auto_now` one — and save with `save_if(column, expected, &pool)`, where `column` is one of the model's typed columns and `expected` a value of its type. It writes only while `column` still holds `expected`, in the same `UPDATE`, so of two writers that read the same version exactly one gets through: read `let read = post.updated_at;`, change the fields and a new `updated_at`, then `post.save_if(Post::updated_at, read, &pool).await?`.
 
-It returns the rows written: `0` means the row moved on (or is gone) and nothing was written — on an audited model, nothing is audited either. A `None` `expected` matches `IS NULL`. `save_if_on(executor, column, expected)` does the same on a connection or in a transaction; an audited model refuses it. An `Auto::Unset` PK is `RowNotFound`: there is no stored row to guard.
+It returns `SaveIf::Saved`, or `SaveIf::Stale` when the row moved on (or is gone) and nothing was written — on an audited model, nothing is audited either. A `None` `expected` matches `IS NULL`. `save_if_on(column, expected, executor)` does the same on a connection or in a transaction; an audited model refuses it. An `Auto::Unset` PK is `RowNotFound`: there is no stored row to guard.
 
 ---
 
@@ -1429,7 +1479,7 @@ It returns the rows written: `0` means the row moved on (or is gone) and nothing
 
 
 > **Pitfall — bulk ops skip per-row hooks.** `bulk_insert`, `bulk_update`, queryset
-> `.update().execute_pool()`, and set deletes (`delete_where`, `destroy`) run as
+> `.update().execute()`, and set deletes (`delete_where`, `destroy`) run as
 > set-based SQL: they do **not** fire signals or route through soft-delete.
 > `bulk_insert` and `bulk_update` still check each row's `choices`, `max_length`,
 > `min` / `max` and named validators, and write nothing when one fails. Drop to
@@ -1441,26 +1491,36 @@ It returns the rows written: `0` means the row moved on (or is gone) and nothing
 
 **Assignments that read other columns.** `.update().set_expr("x", F("y")).set_expr("y", F("x"))` reads the old values on PostgreSQL and SQLite, so it swaps. MySQL applies `SET` left to right, so the ORM orders the assignments to read old values there, and refuses one it cannot order: two expressions that read each other's columns, such as this swap, fail with "UPDATE SET expressions that read each other's columns (a swap)" and write nothing.
 
-Insert, update, or delete many rows in one statement instead of one per row. The `as _` import brings a trait's methods into scope without naming the trait directly.
+Insert, update, or delete many rows in one statement instead of one per row. The `as _` import brings a trait's methods into scope without naming the trait directly. A bulk update takes typed assignments with `set_typed`:
 
 ```rust
-// Bulk INSERT — rows FIRST (a `&mut [Self]`), executor/pool second.
-let mut rows = [p1, p2, p3];
-Post::bulk_insert_on(&mut rows, &pool).await?;
+use rustango::sql::UpdaterPool as _;
 
-// Bulk UPDATE — applies the same set to every matched row. `.set`
-// takes a string column name.
+// Bulk UPDATE — the same set for every matched row. `Post::status.set`
+// checks the field and the value type at build time.
+Post::objects()
+    .where_(Post::status.eq("draft"))
+    .update()
+    .set_typed(Post::status.set("archived"))
+    .set_typed(Post::view_count.set(0_i64))
+    .execute(&pool).await?;
+
+// Relaxed: `.set` takes the field name, checked at `.compile()`.
+let thirty_days_ago = chrono::Utc::now() - chrono::Duration::days(30);
 Post::objects()
     .where_(Post::status.eq("draft"))
     .where_(Post::created_at.lt(thirty_days_ago))
     .update()
     .set("status", "archived")
-    .execute_on(&pool).await?;
+    .execute(&pool).await?;
+
+// Bulk INSERT — rows first (a `&mut [Self]`), the pool second.
+let mut rows: Vec<Post> = Vec::new(); // the posts to write
+Post::bulk_insert(&mut rows, &pool).await?;
 
 // Bulk DELETE
-Post::objects()
-    .where_(Post::deleted_at.is_not_null())
-    .delete_on(&pool).await?;
+let stale = Post::objects().where_(Post::deleted_at.is_not_null()).compile_delete()?;
+rustango::sql::delete_pool(&stale, &pool).await?;
 ```
 
 ---
@@ -1484,8 +1544,9 @@ On MySQL, `upsert` on a model whose key Rust fills (`default_uuid_v7`) and which
 To upsert on an arbitrary unique key, use the bulk helper — it takes the rows, the conflict-target columns, the columns to update on conflict, and the pool LAST:
 
 ```rust
+let post = Post::objects().find_or_fail(1, &pool).await?;
 // ON CONFLICT (external_id) DO UPDATE SET title = EXCLUDED.title
-Post::bulk_upsert_pool(
+Post::bulk_upsert(
     &[post],
     &["external_id"],          // conflict target (unique key)
     &["title"],                // columns to overwrite on conflict
@@ -1525,7 +1586,7 @@ b.save_tx(&mut tx).await?;
 tx.commit().await?;
 ```
 
-Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. Inside an `atomic` block on the same pool, `transaction_pool` returns `ExecError::InAtomic`: use a nested `atomic` to join the block, or `rustango::sql::own_transaction(&pool)` for work that must commit on its own. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` — and the hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&mut *tx.lock().await?, &q)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
+Drop the `tx` without calling `commit()` (e.g. on an early `?` return) and the transaction rolls back. Inside an `atomic` block on the same pool, `transaction_pool` returns `ExecError::InAtomic`: use a nested `atomic` to join the block, or `rustango::sql::own_transaction(&pool)` for work that must commit on its own. For a hook that runs only after the commit lands, the scope is `rustango::sql::atomic(&pool, |tx| Box::pin(async move { … }))`, which auto-commits on `Ok` and auto-rolls-back on `Err` — and the hook itself is `rustango::sql::on_commit(|| { … })`, called **inside** that closure. `atomic` drains the queue after the commit lands; calling `on_commit` outside an `atomic` scope panics rather than dropping the callback. Inside the closure `tx` is an `AtomicTx`: lock it per statement, `insert_tx(&q, &mut *tx.lock().await?)`. A nested `atomic(&pool, …)` on the same pool runs in a savepoint on the same connection, and its hooks wait for the outermost commit; holding a `TxGuard` across it returns `ExecError::NestedAtomic`. Nesting is per pool object, so pass the request's pool down rather than looking it up again. Two nested blocks at once (`join!`) return `ExecError::NestedAtomic`; a failed savepoint rolls the whole transaction back with `ExecError::AtomicAborted`. A `tokio::spawn`ed task does not inherit the block, so an `atomic` there commits on its own. PostgreSQL slows down past 64 savepoints in one transaction, so avoid nesting in hot loops; on MySQL a deadlock inside a nested block rolls back the whole transaction, and later ORM statements return `ExecError::AtomicAborted`. On MySQL, DDL / `TRUNCATE` / `LOCK TABLES` commit implicitly and `atomic` returns `ExecError::AtomicEndedEarly` with writes already committed. MySQL and SQLite undo only a failed statement (duplicate key, `SQLITE_BUSY`), so a closure that ignores the error and returns `Ok` commits the rest; on PG a failed read or raw statement aborts the whole transaction, while a failed ORM write is undone by its own savepoint.
 
 The [Transactions](transactions.md) guide covers `atomic` in full: what joins a block, failures per backend, isolation levels and settings (`atomic_with`), `get_or_create_tx` races, the `_on` forms, DDL and cancellation.
 
@@ -1638,17 +1699,25 @@ pub struct Post {
 Use:
 
 ```rust
+let mut post = Post::find_or_fail(1, &pool).await?;
 post.soft_delete(&pool).await?;        // sets deleted_at = NOW()
 post.restore(&pool).await?;            // sets deleted_at = NULL
 post.force_delete(&pool).await?;       // real DELETE
 
-// Default queries DO include soft-deleted rows. Filter explicitly:
-let live = Post::objects().where_(Post::deleted_at.is_null()).fetch(&pool).await?;
+let live = Post::objects().fetch(&pool).await?;                  // soft-deleted rows hidden
+let all = Post::objects().with_trashed().fetch(&pool).await?;    // every row
+let trash = Post::objects().only_trashed().fetch(&pool).await?;  // soft-deleted rows only
 ```
 
-These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column. Default queries still include soft-deleted rows, but you no longer need to hand-roll the filter: `.active()` excludes them, `.only_trashed()` returns just them, and `.with_trashed()` is a marker that states intent and changes nothing — it does not undo an earlier `.active()`. To exclude them by default, declare a global scope — `#[rustango(global_scope(name = "live", apply = live_only))]`, where `live_only()` returns the `deleted_at IS NULL` filter — and opt out per query with `.without_global_scope("live")`.
+These take the `&Pool` and run on all three backends; `soft_delete_on` / `restore_on` are the executor forms, on every backend (pass a transaction). The admin's "Delete" button soft-deletes any model that has the column.
 
-Global scopes apply to every `QuerySet` and to the `Model` shortcuts built on one (`count`, `sum`, `avg`, `min`, `max`, `destroy`, `delete_where`, …). They do not apply to `Model::truncate`, which empties the whole table, or to the instance methods keyed by the primary key (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): those act on the row you already hold.
+A soft-delete model hides its soft-deleted rows from every query by default. The column adds an implicit global scope named `"soft_delete"` (`GlobalScope::SOFT_DELETE`), so the rule is the global-scope rule: it applies to every `QuerySet` — fetch, `count`, `exists`, aggregates, bulk `update` and `delete` — to the `Model` shortcuts built on one (`all`, `find`, `count`, `destroy`, `delete_where`, …), and to relation filters and counts into the model (`where_has`, `annotate_count`, a reverse-relation accessor, prefetched children). `.with_trashed()` lifts it, `.only_trashed()` keeps only soft-deleted rows, and `.active()` brings the filter back even after `.without_global_scopes()`; the last of the three wins. `.without_global_scope("soft_delete")` and `.without_global_scopes()` lift it too.
+
+Lookups that start from a row you already hold still see a soft-deleted row: the instance methods keyed by the primary key (`fresh`, `refresh_from_db`, `save`, `save_partial`, `delete`, `increment`, `soft_delete`, `restore`), a forward `ForeignKey`'s `get` and `select_related`. The admin, the `ViewSet` and the template views hide soft-deleted rows the same way.
+
+A find-or-create (`get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms, `find_or_insert`) that finds no live row but a soft-deleted one returns `ExecError::SoftDeleted` and writes nothing, so it never duplicates or overwrites that row. Restore it, or look it up with `.with_trashed()`.
+
+Global scopes apply to every `QuerySet` and to the `Model` shortcuts built on one (`count`, `exists`, `destroy`, `delete_where`, …). They do not apply to `Model::truncate`, which empties the whole table, or to the instance methods keyed by the primary key (`save`, `save_partial`, `delete`, `soft_delete`, `restore`): those act on the row you already hold.
 
 ---
 
@@ -1682,15 +1751,16 @@ Audited rows an FK `on_delete = "cascade"` removes get a `delete` entry, read be
 Cleanup:
 
 ```rust
-rustango::orm::audit::cleanup_older_than_pool(&pool, 90).await?;  // delete > 90 days
-rustango::orm::audit::cleanup_keep_last_n_pool(&pool, 50).await?; // keep most recent 50/row
+rustango::orm::audit::cleanup_older_than(&pool, 90).await?;  // delete > 90 days
+rustango::orm::audit::cleanup_keep_last_n(&pool, 50).await?; // keep most recent 50/row
+```
 
-// CLI
+```bash
 manage audit-cleanup --days 90
 manage audit-cleanup --keep-last 50 --tenant acme
 ```
 
-The `_pool` helpers take `&Pool` and run on all three backends. The `audit-cleanup` verb trims the app's audit log. Under tenancy it trims the registry's log and every active tenant's; `--tenant <slug>` or `--registry` (both need the `tenancy` feature) narrows it, and an `N` of 0 or less needs `--yes`.
+The helpers take `&Pool` and run on all three backends. The `audit-cleanup` verb trims the app's audit log. Under tenancy it trims the registry's log and every active tenant's; `--tenant <slug>` or `--registry` (both need the `tenancy` feature) narrows it, and an `N` of 0 or less needs `--yes`.
 
 ---
 
@@ -1723,7 +1793,7 @@ sqlx::query("VACUUM").execute(db).await?;
 sqlx 0.9 takes a string literal as is. SQL text built at run time must be wrapped:
 `sqlx::query(sqlx::AssertSqlSafe(sql))`. Build only names into such text, and keep every value in a bind.
 
-For programmatic raw SQL within the **Rustango** query layer (tri-dialect; takes the SQL, a `Vec<SqlValue>` of binds, then the pool LAST, and returns `Vec<T>`). Its write twin takes the pool **first**: `raw_execute_pool(&pool, sql, binds)` returns the rows affected.
+For programmatic raw SQL within the **Rustango** query layer (tri-dialect; takes the SQL, a `Vec<SqlValue>` of binds, then the pool LAST, and returns `Vec<T>`). Its write twin takes the pool last too: `raw_execute_pool(sql, binds, &pool)` returns the rows affected.
 
 ```rust
 use rustango::sql::raw_query_pool;
@@ -1736,27 +1806,41 @@ let rows = raw_query_pool::<(i64,)>(
 let count = rows.first().map(|r| r.0).unwrap_or(0);
 ```
 
+`raw_query_on` and `raw_execute_on` take the same arguments but run on whatever you pass last: a `&Pool`, a `&mut PoolTx`, or a `&mut PoolConn` you hold from `pool.acquire().await?`. Use a held connection when statements must share one session without a transaction: an advisory lock or MySQL `GET_LOCK` around DDL, `SET` variables, temp tables. The connection is yours to keep; nothing else runs on it between your calls.
+
 ---
 
 ## Lazy FK loading
 
-A foreign key starts out holding just the related id (`Unloaded`), and you fetch the full related row only when you ask for it. `match` on the `ForeignKey` to handle both states, or call `.get_pool(&pool)` to load it on demand. For a whole batch, use `select_related` (above) to preload them in one query and skip the per-row fetch.
+A foreign key starts out holding just the related key, and you fetch the full related row only when you ask for it. `key()` is always there; `value()` is `Some` once the row is loaded. Call `.get(&pool)` to load it on demand. For a whole batch, use `select_related` (above) to preload them in one query and skip the per-row fetch.
 
 ```rust
-let mut post = Post::objects().find_or_fail(1, &pool).await?;
+let mut comment = Comment::objects().find_or_fail(1, &pool).await?;
 
-// FK starts Unloaded — just the PK. `Loaded` is a struct variant
-// `{ pk, value }`; `value` is a `Box<Author>`.
-match &post.author {
-    ForeignKey::Unloaded(pk) => println!("author id = {pk}"),
-    ForeignKey::Loaded { pk, value } => println!("author = {}", value.name),
+// A fetched FK holds just the key; `value()` is `Some` once loaded.
+match comment.post.value() {
+    Some(post) => println!("post = {}", post.title),
+    None => println!("post id = {}", comment.post.key()),
 }
 
 // Force-load
-let author = post.author.get_pool(&pool).await?;     // fetches if Unloaded
+let post = comment.post.get(&pool).await?;     // fetches if not loaded yet
 ```
 
-`get_pool` takes the multi-backend `&Pool`, and `get_on(executor)` takes a connection or transaction.
+`ForeignKey<T, K, On>` is a struct with private fields. Its methods:
+
+| Method | What it does |
+|---|---|
+| `ForeignKey::new(key)` (or `key.into()`) | an unloaded reference |
+| `ForeignKey::from_parent(row)` | a loaded one, keyed by the row; an unsaved row returns `UnsavedRow`, which names the column it missed |
+| `key()` / `into_key()` | the key, by reference / by value |
+| `is_loaded()` | whether the parent row is held |
+| `value()` / `into_value()` | the parent row as an `Option`, by reference / by value |
+| `get(&pool)` / `get_on(executor)` | load the parent on demand; `get_on` takes a connection or transaction |
+
+Two foreign keys are equal when their keys are equal, loaded or not; `Hash` uses the key too.
+
+A foreign key to a unique column that is not the primary key names that column in its type. Use the Rust field name: `ForeignKey<Country, String, rustango::col!(Country::code)>`. The key type must be the column's type (`i32` for an `i32` key); anything else is a compile error at the model. `col!` names only a `primary_key` or `unique` field of the target, and `on = "…"` on a `ForeignKey` field is a compile error: name the column in the type instead. `get` and `get_on` load by the column the key's type names, so two foreign keys to one model on different columns both load.
 
 Use `select_related("author")` on the queryset to pre-load a batch.
 
@@ -1787,7 +1871,7 @@ Post::objects().filter_op("author_id", Op::Eq, SqlValue::I64(42));
 Post::objects().where_(Post::author_id.eq(42));
 ```
 
-**Convention:** typed in app code, `field__lookup` strings in admin / generic CRUD code, `filter_op` only when you've already computed an `Op` (e.g. from a request parser), HTTP query for the public API surface.
+**Convention:** typed in app code, `field__lookup` strings in admin / generic CRUD code, `filter_op` only when you've already computed an `Op` (e.g. from a request parser), HTTP query for the public API surface. Ordering, updates, expressions, relations and aggregates follow the same split; [Strict and relaxed flavours](#strict-and-relaxed-flavours) has the table.
 
 ### Supported lookup suffixes
 
@@ -1821,12 +1905,16 @@ Each filter call AND-joins to any preceding ones; mix string lookups, `filter_op
 In a multi-tenant app, run each query against the current tenant's connection rather than the shared pool. Grab a per-request connection and pass it to `fetch_on` (which accepts any database executor) instead of `fetch` (which always uses `&pool`).
 
 ```rust
+use rustango::sql::sqlx::Sqlite;
 use rustango::tenancy::extractors::Tenant;
 
-async fn handler(mut t: Tenant) -> Result<...> {
-    let conn = t.conn().await?; // &mut PgConnection, taken on first use
-    let posts = Post::objects().fetch_on(&mut *conn).await?;
-    Ok(...)
+async fn handler(t: Tenant<Sqlite>) -> Result<usize, Box<dyn std::error::Error>> {
+    // One connection from the tenant's own pool; it takes every `_on` call.
+    // It runs outside any `atomic` block on the pool (`atomic_requests`):
+    // to join the block, pass `t.pool()` itself, or on Postgres `t.conn()`.
+    let mut conn = t.pool().acquire().await?;
+    let posts = Post::objects().fetch_on(&mut conn).await?;
+    Ok(posts.len())
 }
 ```
 
@@ -1837,8 +1925,8 @@ Schema-mode tenants share the registry database, so passing the registry's
 tenant's schema in schema mode, the tenant's database in database mode
 (SQLite, MySQL or Postgres). Every pool method works on it, writes included.
 A handler that only uses the pool should take `TenantScope`, which holds no
-connection until a query runs. The `DatabaseTenant` extractor's `t.conn()`
-holds one connection and takes any `_on` method.
+connection until a query runs. A connection from `t.pool().acquire()` holds
+one connection and takes any `_on` method, outside any `atomic` block on the pool.
 
 For example `post.insert(t.pool())` and `Post::objects().count(t.pool())`;
 the `sqlite_tenant_demo` example does exactly this.
@@ -1859,6 +1947,8 @@ The `_on` methods are `fetch_on`, `first_on`, `count_on`, `exists_on`,
 `&mut PoolTx`, `&Pool`, or on Postgres any sqlx executor (`&PgPool`,
 `&mut PgConnection`, `t.conn().await?`).
 
+The executor is always the last argument: `qs.explain_on(options, &mut conn)`. `fetch_with_prefetch_related_on(qs, "tags", &mut conn)` is the executor form of `fetch_with_prefetch_related`.
+
 A connection goes back to the pool with any session state you set on it
 (`SET …`, MySQL `@vars`, SQLite `PRAGMA`); the next borrower inherits it, which
 on a registry pool can be another tenant's request. After such a change call
@@ -1871,7 +1961,7 @@ out. Drop the conn before calling code that takes `&Pool`.
 
 ### Temporary tables
 
-A model marked `#[rustango(temporary, table = "tmp_…")]` is a table that lives on one connection. Load keys or an import into it and join it with real tables in SQL, instead of sending a long `IN` list. Open a `TempConn` on a connection you own (`let mut t = TempConn::open(pool.acquire().await?).await?;`), call `t.create::<ImportRow>().await?`, fill it with `ImportRow::bulk_insert_on(&rows, &mut t)` or straight from a query with `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (one `INSERT … SELECT`; `source` is a `values_list(...).compile()?` in the same order, and `execute(&pool)` does the same between real tables), and query it with any `_on` method on `&mut t`: `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists`, or a `Join` on `ImportRow::SCHEMA`. `t.finish().await?` drops the tables and gives the connection back clean. A database-mode tenant's `DatabaseConn` works the same way.
+A model marked `#[rustango(temporary, table = "tmp_…")]` is a table that lives on one connection. Load keys or an import into it and join it with real tables in SQL, instead of sending a long `IN` list. Open a `TempConn` on a connection you own (`let mut t = TempConn::open(pool.acquire().await?).await?;`), call `t.create::<ImportRow>().await?`, fill it with `ImportRow::bulk_insert_on(&rows, &mut t)` or straight from a query with `QuerySet::<ImportRow>::insert_from(&["id", "sku"], source).execute_on(&mut t)` (one `INSERT … SELECT`; `source` is a `values_list(...).compile()?` in the same order, and `execute(&pool)` does the same between real tables), and query it with any `_on` method on `&mut t`: `where_in_subquery("sku", QuerySet::<ImportRow>::new().values_list_flat("sku").compile()?)`, `where_not_exists`, or a `Join` on `ImportRow::SCHEMA`. `t.finish().await?` drops the tables and gives the connection back clean.
 
 The table exists only on that connection. A query that names it anywhere else (`&pool`, another connection, a transaction) is refused before it is sent, with `ExecError::TempTable(TempTableError::OnWrongConnection)`. On PostgreSQL a `TempConn` is one transaction and its tables are `ON COMMIT DROP`, so it is safe behind PgBouncer in transaction mode; writes to real tables made on it commit at `finish()`. MySQL and SQLite keep the tables for the connection, and `finish()` drops them. Dropped without `finish()`, it rolls back or drops its tables on a background task, and closes the connection if that fails.
 
@@ -1941,7 +2031,7 @@ A quick checklist for keeping queries fast as the data grows:
 - **`select_related` for FK display in lists** — eliminates N+1 in admin/list views.
 - **`.limit()` / `fetch_paginated_on` instead of loading everything** — never load entire tables.
 - **Cursor pagination for huge tables** — skips `COUNT(*)` per page.
-- **`bulk_insert_on` or `bulk_upsert_pool` for batches** — single round trip vs N.
+- **`bulk_insert_on` or `bulk_upsert` for batches** — single round trip vs N.
 - **`upsert_on` for idempotent imports** — `ON CONFLICT` is faster than SELECT-then-INSERT.
 - **`transaction_pool` / `atomic` for related writes** — reduces commit overhead and keeps consistency.
 - **Cache hot reads** with `cache::get_or_set` — invalidate on `connect_post_save<T>(...)` signal handler.

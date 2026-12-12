@@ -11,8 +11,8 @@
 
 use rustango::cache::{Cache as _, DatabaseCache};
 use rustango::core::Column as _;
-use rustango::orm::fixtures::{load_all_pool, Fixture};
-use rustango::sql::{Auto, ExecError, FetcherPool as _, Pool, SqlError};
+use rustango::orm::fixtures::{load_all, Fixture};
+use rustango::sql::{ExecError, FetcherPool as _, Pool, SqlError};
 use rustango::tenancy::Operator;
 use rustango::{tri_dialect_test, Model};
 
@@ -53,7 +53,7 @@ fn one_writer(pool: &Pool) -> bool {
     pool.dialect().kind() == rustango::sql::DialectKind::Sqlite
 }
 
-/// `load_all_pool` joins the caller's block and rolls back with it.
+/// `load_all` joins the caller's block and rolls back with it.
 async fn fixtures_roll_back_with_the_callers_block(pool: &Pool) {
     let row = |id: i64| {
         serde_json::json!({ "id": id, "label": format!("f{id}") })
@@ -64,7 +64,7 @@ async fn fixtures_roll_back_with_the_callers_block(pool: &Pool) {
     let fixture = Fixture::new("items").with_row(row(1)).with_row(row(2));
     let q = pool.clone();
     let res: Result<(), ExecError> = rustango::atomic!(pool, |_tx| {
-        let n = load_all_pool(&[("asite_item", &fixture)], &q)
+        let n = load_all(&[("asite_item", &fixture)], &q)
             .await
             .expect("fixture");
         assert_eq!(n, 2);
@@ -80,15 +80,7 @@ async fn fixtures_roll_back_with_the_callers_block(pool: &Pool) {
 }
 
 async fn seed_operator(pool: &Pool, name: &str) -> Operator {
-    let mut op = Operator {
-        id: Auto::default(),
-        username: name.to_owned(),
-        password_hash: "x".into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(name.to_owned(), "x");
     op.insert(pool).await.expect("seed operator");
     op
 }
@@ -164,18 +156,21 @@ async fn cache_survives_the_callers_rollback(pool: &Pool) {
 /// Permission checks read through the block, so in-memory SQLite does not
 /// wait on the block's own lock.
 async fn permission_reads_join_the_block(pool: &Pool) {
-    use rustango::auth::permissions::{
-        create_role_pool, grant_role_perm_pool, has_perm_pool, user_roles_qs_pool,
-    };
+    use rustango::auth::permissions::{create_role, grant_role_perm, has_perm, user_roles_qs};
     let q = pool.clone();
     let block = rustango::atomic!(pool, |_tx| {
         // Writes into the tables the checks read: in-memory SQLite locks them.
-        let role = create_role_pool("asite-role", "", &q).await.expect("role");
-        grant_role_perm_pool(role, "asite.view", &q)
-            .await
-            .expect("grant");
+        let role = create_role("asite-role", "", &q).await.expect("role");
+        grant_role_perm(
+            rustango::auth::permissions::Grantor::System,
+            role,
+            "asite.view",
+            &q,
+        )
+        .await
+        .expect("grant");
         let uid = i64::MAX;
-        assert!(!has_perm_pool(
+        assert!(!has_perm(
             rustango::auth::permissions::UserId::new(uid),
             "asite.view",
             &q
@@ -183,7 +178,7 @@ async fn permission_reads_join_the_block(pool: &Pool) {
         .await
         .unwrap());
         assert!(
-            user_roles_qs_pool(rustango::auth::permissions::UserId::new(uid), &q)
+            user_roles_qs(rustango::auth::permissions::UserId::new(uid), &q)
                 .await
                 .unwrap()
                 .is_empty()
@@ -317,9 +312,9 @@ async fn own_transaction_commits_outside_the_block(pool: &Pool) {
         drop(q.acquire().await?);
         let mut tx = rustango::sql::own_transaction(&q).await?;
         rustango::sql::raw_execute_tx(
-            &mut tx,
             "INSERT INTO asite_item (id, label) VALUES (7, 'own')",
             vec![],
+            &mut tx,
         )
         .await?;
         tx.commit().await?;

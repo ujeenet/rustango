@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
-use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::operator_console::{router_full, SessionSecret};
+use rustango::core::tenant::Org;
+use rustango::sql::sqlx;
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
-use rustango::tenancy::{Org, TenantPools};
+use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
 
 const PREFIX: &str = "/ops";
@@ -52,15 +53,10 @@ async fn boot() -> Booted {
 
     let registry = pools.registry_pool();
     let username = unique("op");
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::auth::passwords::hash("letmein").unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     // A stored logo, so the edit page renders a `/__brand__/` preview.
@@ -77,15 +73,14 @@ async fn boot() -> Booted {
     let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
         tmp.path().join("brand"),
     ));
-    let console = router_full(
-        registry,
-        Some(pools.clone().into_invalidator()),
-        Some(provisioner),
-        SessionSecret::from_env_or_random(),
-        storage,
-        Some(SessionSecret::from_env_or_random()),
-        "/_impersonation_handoff".into(),
-    );
+    let console = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .brand_storage(storage)
+        .impersonation(
+            SessionSecret::from_env_or_random(),
+            "/_impersonation_handoff",
+        )
+        .router();
     Booted {
         app: axum::Router::new().nest(PREFIX, console),
         username,

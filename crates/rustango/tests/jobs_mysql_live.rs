@@ -1,4 +1,4 @@
-#![cfg(all(feature = "mysql", feature = "jobs-postgres"))]
+#![cfg(all(feature = "mysql", feature = "jobs-postgres", feature = "testkit"))]
 //! v0.41 — live MySQL parity for the tri-dialect job queue.
 //!
 //! Mirrors `jobs_sqlite_live.rs`. MySQL 8.0+ uses `FOR UPDATE SKIP
@@ -35,7 +35,8 @@ fn serial_lock() -> &'static tokio::sync::Mutex<()> {
 }
 
 async fn mysql_pool() -> Option<Pool> {
-    let url = std::env::var("MYSQL_TEST_URL").ok()?;
+    // Skips without a URL, unless the run requires mysql.
+    let url = rustango::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql")?;
     let mp = sqlx::mysql::MySqlPoolOptions::new()
         .max_connections(5)
         .connect(&url)
@@ -45,7 +46,7 @@ async fn mysql_pool() -> Option<Pool> {
         .execute(&mp)
         .await;
     let pool = Pool::Mysql(mp);
-    PgJobQueue::ensure_table_pool(&pool)
+    PgJobQueue::ensure_table(&pool)
         .await
         .expect("ensure rustango_jobs");
     Some(pool)
@@ -85,7 +86,7 @@ async fn dispatch_persists_and_runs_on_mysql() {
     RAN_DISPATCH.store(0, Ordering::SeqCst);
 
     let q = Arc::new(
-        PgJobQueue::with_workers_pool(pool.clone(), 1).poll_interval(Duration::from_millis(50)),
+        PgJobQueue::with_workers(pool.clone(), 1).poll_interval(Duration::from_millis(50)),
     );
     q.register::<MysqlDispatchInc>().await;
     q.start().await;
@@ -137,9 +138,9 @@ async fn reclaim_stuck_jobs_pool_resets_old_locks_on_mysql() {
     .await
     .expect("seed stuck row");
 
-    let reclaimed = PgJobQueue::reclaim_stuck_jobs_pool(&pool, Duration::from_secs(1))
+    let reclaimed = PgJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(1))
         .await
-        .expect("reclaim_stuck_jobs_pool");
+        .expect("reclaim_stuck_jobs");
     assert_eq!(reclaimed, 1, "should have reclaimed the one stuck row");
 
     let locked_at: Option<chrono::DateTime<chrono::Utc>> =
@@ -153,7 +154,7 @@ async fn reclaim_stuck_jobs_pool_resets_old_locks_on_mysql() {
         "locked_at should be NULL after reclaim"
     );
 
-    let again = PgJobQueue::reclaim_stuck_jobs_pool(&pool, Duration::from_secs(1))
+    let again = PgJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(1))
         .await
         .expect("second sweep");
     assert_eq!(again, 0, "no stuck rows on second sweep");
@@ -168,7 +169,7 @@ async fn pending_count_decreases_as_workers_run_on_mysql() {
     RAN_PENDING.store(0, Ordering::SeqCst);
 
     let q = Arc::new(
-        PgJobQueue::with_workers_pool(pool.clone(), 1).poll_interval(Duration::from_millis(50)),
+        PgJobQueue::with_workers(pool.clone(), 1).poll_interval(Duration::from_millis(50)),
     );
     q.register::<MysqlPendingInc>().await;
 

@@ -124,9 +124,9 @@ impl ExplainOptions {
 /// # Errors
 /// SQL-writing or driver failures from the EXPLAIN.
 pub async fn explain_pool(
-    pool: &Pool,
     query: &SelectQuery,
     options: ExplainOptions,
+    pool: &Pool,
 ) -> Result<String, ExecError> {
     Ok(explain_lines_on(pool, query, &options).await?.join("\n"))
 }
@@ -139,7 +139,7 @@ pub(super) async fn explain_lines_on<'c, E: SqlExecutor<'c>>(
     options: &ExplainOptions,
 ) -> Result<Vec<String>, ExecError> {
     let d = exec.dialect();
-    let stmt = d.compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     let json = options.format == ExplainFormat::Json;
     let by_server = |mysql, mariadb| {
         let mut sql = String::new();

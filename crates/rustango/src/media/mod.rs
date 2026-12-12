@@ -640,7 +640,7 @@ impl MediaManager {
             .where_(Media::deleted_at.is_null())
             .update()
             .set("status", new_status.as_str())
-            .execute_pool(&self.pool)
+            .execute(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
         if changed != 1 {
@@ -759,7 +759,7 @@ impl MediaManager {
             .where_(Media::id.eq(id))
             .update()
             .set("deleted_at", Utc::now())
-            .execute_pool(&self.pool)
+            .execute(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
         Ok(())
@@ -809,10 +809,10 @@ impl MediaManager {
         let mut tx = crate::sql::write_tx(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
-        crate::sql::delete_tx(&mut tx, &unlink)
+        crate::sql::delete_tx(&unlink, &mut tx)
             .await
             .map_err(media_err_from_exec)?;
-        crate::sql::delete_tx(&mut tx, &row)
+        crate::sql::delete_tx(&row, &mut tx)
             .await
             .map_err(media_err_from_exec)?;
         tx.commit().await.map_err(media_err_from_exec)?;
@@ -995,7 +995,7 @@ impl MediaManager {
             .where_not_exists(alive)
             .compile_delete()
             .map_err(media_err_from_query)?;
-        crate::sql::delete_pool(&self.pool, &orphans)
+        crate::sql::delete_pool(&orphans, &self.pool)
             .await
             .map_err(media_err_from_exec)?;
         first_err.map_or(Ok(purged), Err)
@@ -1018,7 +1018,7 @@ impl MediaManager {
             .where_(Media::status.eq(m.status.clone()))
             .update()
             .set("deleted_at", Utc::now())
-            .execute_pool(&self.pool)
+            .execute(&self.pool)
             .await
             .map_err(media_err_from_exec)?;
         if claimed != 1 {
@@ -1032,7 +1032,7 @@ impl MediaManager {
             .where_(Media::status.eq(m.status.clone()))
             .compile_delete()
             .map_err(media_err_from_query)?;
-        let deleted = crate::sql::delete_pool(&self.pool, &row)
+        let deleted = crate::sql::delete_pool(&row, &self.pool)
             .await
             .map_err(media_err_from_exec)?;
         Ok(deleted == 1)
@@ -1101,7 +1101,7 @@ impl MediaManager {
                 .where_(MediaCollection::deleted_at.is_not_null())
                 .compile_delete()
                 .map_err(|e| media_err_from_exec(e.into()))?;
-            crate::sql::delete_tx(&mut tx, &tombstone)
+            crate::sql::delete_tx(&tombstone, &mut tx)
                 .await
                 .map_err(media_err_from_exec)?;
         }
@@ -1234,10 +1234,10 @@ impl MediaManager {
                 .set("deleted_at", now)
                 .compile()
                 .map_err(media_err_from_query)?;
-            crate::sql::update_tx(&mut tx, &orphan)
+            crate::sql::update_tx(&orphan, &mut tx)
                 .await
                 .map_err(media_err_from_exec)?;
-            crate::sql::update_tx(&mut tx, &soft_delete)
+            crate::sql::update_tx(&soft_delete, &mut tx)
                 .await
                 .map_err(media_err_from_exec)?;
         }
@@ -1273,7 +1273,7 @@ impl MediaManager {
             .set("collection_id", target)
             .compile()
             .map_err(media_err_from_query)?;
-        crate::sql::update_tx(&mut tx, &update)
+        crate::sql::update_tx(&update, &mut tx)
             .await
             .map_err(media_err_from_exec)?;
         tx.commit().await.map_err(media_err_from_exec)?;
@@ -1283,7 +1283,7 @@ impl MediaManager {
     /// List media in `collection_id`. When `recursive`, descends into
     /// every nested collection.
     ///
-    /// **Returns at most [`DEFAULT_LIST_CAP`] rows** (100). Use
+    /// **Returns at most `DEFAULT_LIST_CAP` rows** (100). Use
     /// [`Self::list_in_collection_paged`] to choose the page.
     pub async fn list_in_collection(
         &self,
@@ -1434,7 +1434,7 @@ impl MediaManager {
             rows,
         )
         .on_conflict_do_nothing();
-        crate::sql::bulk_insert_pool(&self.pool, &insert).await
+        crate::sql::bulk_insert_pool(&insert, &self.pool).await
     }
 
     /// Look up a tag by slug.
@@ -1455,7 +1455,7 @@ impl MediaManager {
     /// `Other` for more than 1000 distinct slugs; `Db` otherwise.
     pub async fn tag(&self, media_id: i64, slugs: &[&str]) -> Result<(), MediaError> {
         let tag_ids = self.ensure_tag_ids(slugs).await?;
-        crate::sql::bulk_insert_pool(&self.pool, &tag_links(media_id, &tag_ids))
+        crate::sql::bulk_insert_pool(&tag_links(media_id, &tag_ids), &self.pool)
             .await
             .map_err(media_err_from_exec)
     }
@@ -1536,7 +1536,7 @@ impl MediaManager {
             .where_in_subquery("tag_id", tag_ids)
             .compile_delete()
             .map_err(media_err_from_query)?;
-        crate::sql::delete_pool(&self.pool, &delete)
+        crate::sql::delete_pool(&delete, &self.pool)
             .await
             .map_err(media_err_from_exec)?;
         Ok(())
@@ -1574,7 +1574,7 @@ impl MediaManager {
         use crate::core::{DeleteQuery, Filter, Model as _, Op, SqlValue, WhereExpr};
         // Without the media row lock two PG sets under READ COMMITTED keep both inserts.
         let lock = crate::sql::m2m::source_lock(Media::SCHEMA, &SqlValue::I64(media_id))
-            .map(|q| self.pool.dialect().compile_select(&q))
+            .map(|q| self.pool.render(|d| d.compile_select(&q)))
             .transpose()
             .map_err(|e| media_err_from_exec(e.into()))?;
         let delete = DeleteQuery::new(
@@ -1591,10 +1591,10 @@ impl MediaManager {
                 .await
                 .map_err(media_err_from_exec)?;
         }
-        crate::sql::delete_tx(&mut tx, &delete)
+        crate::sql::delete_tx(&delete, &mut tx)
             .await
             .map_err(media_err_from_exec)?;
-        crate::sql::bulk_insert_tx(&mut tx, &tag_links(media_id, tag_ids))
+        crate::sql::bulk_insert_tx(&tag_links(media_id, tag_ids), &mut tx)
             .await
             .map_err(media_err_from_exec)?;
         tx.commit().await.map_err(media_err_from_exec)?;
@@ -1700,7 +1700,7 @@ impl MediaManager {
     }
 
     /// Top tags by usage count, descending. Limit clamped to
-    /// `1..=`[`MAX_LIST_LIMIT`].
+    /// `1..=1000`.
     ///
     /// The count aggregates every link before the limit applies, so the
     /// cost grows with the link table, not the page.

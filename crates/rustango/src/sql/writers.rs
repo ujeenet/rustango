@@ -8,7 +8,7 @@
 //! Syntax with no portable form — `ILIKE`, `IS DISTINCT FROM`, the
 //! JSONB operators — is gated on [`Dialect::supports_op`]. A dialect
 //! that says `false` gets a clear
-//! [`SqlError::OperatorNotSupportedInDialect`] instead of wrong SQL.
+//! [`SqlError::OpNotSupportedInDialect`] instead of wrong SQL.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -20,6 +20,18 @@ use crate::core::{
 };
 
 use super::{CompiledStatement, Dialect, DialectKind, ListBind, SqlError};
+
+/// Where a FROM, JOIN or DML table name is qualified. A qualified table is
+/// still exposed under its bare name, so `<table>.<column>` stays as it is.
+#[derive(Clone, Copy)]
+enum TableSchema<'a> {
+    /// The connection's own: bare.
+    Own,
+    /// The dialect's temp-table schema, written as is.
+    Temp(&'a str),
+    /// A model's `schema = "…"`: a logical name the statement's names resolve.
+    Logical(&'a str),
+}
 
 /// The SQL buffer and bind list every writer appends to. It carries
 /// the [`Dialect`], so helpers can ask for the right quoting,
@@ -70,6 +82,13 @@ pub(super) struct Sql<'d> {
     temps: Vec<&'static str>,
     /// Reused for labels built from parts, so each skips an allocation.
     scratch: String,
+    /// Physical names for `schema = "…"`, read on the first one written.
+    names: Option<super::SchemaNames>,
+    /// The first schema name that had no physical name; `finish` fails on it.
+    alias_error: Option<super::SchemaAliasError>,
+    /// `(table, keys)` of the longest `IN` list bound one key per bind; past
+    /// the bind cap, `finish` refuses it rather than leave it to the driver.
+    in_list: Option<(&'static str, usize)>,
 }
 
 /// The FROM name of a correlated subquery over its enclosing query's
@@ -155,6 +174,9 @@ impl<'d> Sql<'d> {
             outer_reach: None,
             temps: Vec::new(),
             scratch: String::new(),
+            names: None,
+            alias_error: None,
+            in_list: None,
         }
     }
 
@@ -178,6 +200,9 @@ impl<'d> Sql<'d> {
             outer_reach: None,
             temps: Vec::new(),
             scratch: String::new(),
+            names: None,
+            alias_error: None,
+            in_list: None,
         }
     }
 
@@ -264,6 +289,24 @@ impl<'d> Sql<'d> {
         self.d.push_quoted_ident(&mut self.sql, name);
     }
 
+    /// The physical name of a model's logical `schema = "…"` under the
+    /// statement's schema names. A name that cannot be given fails the build.
+    fn write_physical_schema(&mut self, logical: &str) {
+        let names = self
+            .names
+            .get_or_insert_with(super::schema_alias::current_names);
+        match names.physical(logical) {
+            Ok(physical) => {
+                let physical = physical.to_owned();
+                self.write_ident(&physical);
+            }
+            Err(e) => {
+                self.alias_error.get_or_insert(e);
+                self.write_ident(logical);
+            }
+        }
+    }
+
     /// A column of the current scope, under its qualifier if one is set.
     fn write_scope_col(&mut self, col: &str) {
         let table = self.qualify_alias(col);
@@ -274,43 +317,61 @@ impl<'d> Sql<'d> {
     /// item goes through here, so MySQL knows which subqueries hit 1093.
     /// `alias` is written as ` AS <alias>`.
     fn write_table(&mut self, name: &str, alias: Option<&str>) {
-        self.write_table_in(None, name, alias);
+        self.write_table_in(TableSchema::Own, name, alias);
     }
 
-    /// [`Self::write_table`] for `model`'s table, temp tables included.
+    /// [`Self::write_table`] for `model`'s table, temp and aliased tables included.
     fn write_model_table(&mut self, model: &'static ModelSchema, alias: Option<&str>) {
-        let schema = self.temp_schema_of(model);
+        let schema = self.schema_of(model);
         self.write_table_in(schema, model.table, alias);
     }
 
-    /// `model`'s table as an INSERT, UPDATE or DELETE target.
+    /// `model`'s table as an INSERT, UPDATE or DELETE target: every write
+    /// goes through here, so a shared name's rows stay read-only.
     pub(super) fn write_model_target(&mut self, model: &'static ModelSchema) {
-        let schema = self.temp_schema_of(model);
+        let schema = self.schema_of(model);
+        if let TableSchema::Logical(logical) = schema {
+            if let Err(e) = super::schema_alias::refuse_shared_write(logical) {
+                self.alias_error.get_or_insert(e);
+            }
+        }
         self.write_in(schema, model.table);
     }
 
     /// The one place a model's table name is resolved: a temp table is
     /// recorded on the statement, for the binder's connection check, and
     /// qualified where the dialect can, so on any other connection it is
-    /// an error, never a real table of the same name.
-    fn temp_schema_of(&mut self, model: &'static ModelSchema) -> Option<&'static str> {
+    /// an error, never a real table of the same name. A `schema = "…"`
+    /// model is qualified with its physical schema.
+    fn schema_of(&mut self, model: &'static ModelSchema) -> TableSchema<'static> {
         if !model.temporary {
-            return None;
+            return model
+                .table_schema
+                .map_or(TableSchema::Own, TableSchema::Logical);
         }
         self.temps.push(model.table);
-        self.d.temp_schema()
+        self.d
+            .temp_schema()
+            .map_or(TableSchema::Own, TableSchema::Temp)
     }
 
-    /// `name`, under `schema` when given.
-    fn write_in(&mut self, schema: Option<&str>, name: &str) {
-        if let Some(schema) = schema {
-            self.write_ident(schema);
-            self.sql.push('.');
+    /// `name`, under `schema`.
+    fn write_in(&mut self, schema: TableSchema<'_>, name: &str) {
+        match schema {
+            TableSchema::Own => {}
+            TableSchema::Temp(schema) => {
+                self.write_ident(schema);
+                self.sql.push('.');
+            }
+            TableSchema::Logical(logical) => {
+                self.write_physical_schema(logical);
+                self.sql.push('.');
+            }
         }
         self.write_ident(name);
     }
 
-    fn write_table_in(&mut self, schema: Option<&str>, name: &str, alias: Option<&str>) {
+    fn write_table_in(&mut self, schema: TableSchema<'_>, name: &str, alias: Option<&str>) {
         let target = self.dml_target == Some(name);
         // A correlated derived table fails on MariaDB; a derived target does not.
         let derive = target && self.derive_dml_target == Some(self.scope_stack.len());
@@ -405,6 +466,10 @@ impl<'d> Sql<'d> {
     /// [`SqlError::ValueNotSupportedInDialect`] for a bind the dialect
     /// cannot take, as [`super::BindParams::check`] decides.
     pub(super) fn finish(mut self) -> Result<CompiledStatement, SqlError> {
+        if let Some(e) = self.alias_error.take() {
+            return Err(e.into());
+        }
+        self.check_in_list()?;
         let params = super::BindParams::check(self.d, std::mem::take(&mut self.params))?
             .naming(std::mem::take(&mut self.temps));
         if self.group_concat {
@@ -426,6 +491,26 @@ impl<'d> Sql<'d> {
             sql: self.sql,
             params,
         })
+    }
+}
+
+impl Sql<'_> {
+    /// An `IN` list cannot be split here: one that takes the statement past
+    /// the bind cap is refused, where the driver would only fail.
+    fn check_in_list(&self) -> Result<(), SqlError> {
+        let max = self.d.max_bind_params();
+        let Some((table, keys)) = self.in_list else {
+            return Ok(());
+        };
+        let others = self.params.len() - keys;
+        if self.params.len() > max && others < max {
+            return Err(SqlError::InListUnsplittable {
+                table,
+                keys,
+                max: max - others,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -618,14 +703,25 @@ fn write_in_list(
             b.d.write_in_json(&mut b.sql, &p, numeric, negated, lhs);
         }
         None => {
+            // One bind per key: exact duplicates would only spend binds.
+            let mut keys = 0;
             b.sql.push_str(if negated { " NOT IN (" } else { " IN (" });
-            for (i, elem) in elements.iter().enumerate() {
-                if i > 0 {
+            for (elem, first) in elements.iter().zip(firsts(elements)) {
+                if !first {
+                    continue;
+                }
+                if keys > 0 {
                     b.sql.push_str(", ");
                 }
                 b.push_param_typed(elem.clone(), cast);
+                keys += 1;
             }
             b.sql.push(')');
+            if b.in_list.is_none_or(|(_, k)| k < keys) {
+                // Every statement writer opens a scope; this names a list without one.
+                let table = b.scope_model().map_or("(no model)", |m| m.table);
+                b.in_list = Some((table, keys));
+            }
         }
     }
 }
@@ -641,6 +737,61 @@ fn list_bind(d: &dyn Dialect, elements: &[SqlValue]) -> Option<ListBind> {
         ListBind::Json if json_item(first).is_none() => None,
         bind => Some(bind),
     }
+}
+
+/// One key per distinct value: `I32(1)` and `I64(1)` name the same row.
+/// Common key types borrow; the rest fall back to their `Debug` text.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DedupeKey<'a> {
+    Int(i64),
+    Bool(bool),
+    Text(&'a str),
+    Uuid(uuid::Uuid),
+    DateTime(chrono::DateTime<chrono::Utc>),
+    Date(chrono::NaiveDate),
+    Time(chrono::NaiveTime),
+    Other(String),
+}
+
+pub(crate) fn dedupe_key(k: &SqlValue) -> DedupeKey<'_> {
+    match k {
+        SqlValue::I16(n) => DedupeKey::Int(i64::from(*n)),
+        SqlValue::I32(n) => DedupeKey::Int(i64::from(*n)),
+        SqlValue::I64(n) => DedupeKey::Int(*n),
+        SqlValue::Bool(v) => DedupeKey::Bool(*v),
+        SqlValue::String(s) => DedupeKey::Text(s),
+        SqlValue::Uuid(u) => DedupeKey::Uuid(*u),
+        SqlValue::DateTime(t) => DedupeKey::DateTime(*t),
+        SqlValue::Date(d) => DedupeKey::Date(*d),
+        SqlValue::Time(t) => DedupeKey::Time(*t),
+        other => DedupeKey::Other(format!("{other:?}")),
+    }
+}
+
+/// Whether each of `keys` is the first with its value.
+pub(crate) fn firsts(keys: &[SqlValue]) -> impl Iterator<Item = bool> + '_ {
+    let mut seen = std::collections::HashSet::with_capacity(keys.len());
+    keys.iter().map(move |k| seen.insert(dedupe_key(k)))
+}
+
+/// `items` without later repeats of their `keys`, by [`dedupe_key`].
+pub(crate) fn dedupe_by<T>(items: Vec<T>, keys: &[SqlValue]) -> Vec<T> {
+    let keep: Vec<bool> = firsts(keys).collect();
+    keep_where(items, keep)
+}
+
+/// `keys` without later repeats, by [`dedupe_key`].
+pub(crate) fn dedupe(keys: Vec<SqlValue>) -> Vec<SqlValue> {
+    let keep: Vec<bool> = firsts(&keys).collect();
+    keep_where(keys, keep)
+}
+
+fn keep_where<T>(items: Vec<T>, keep: Vec<bool>) -> Vec<T> {
+    items
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(item, keep)| keep.then_some(item))
+        .collect()
 }
 
 /// The binds an `IN` list over `elements` takes on `d`.
@@ -2029,7 +2180,7 @@ fn format_bare_aggregate(b: &Sql<'_>, expr: &AggregateExpr) -> Result<String, Sq
         | AggregateExpr::Variance(col)
         | AggregateExpr::VariancePop(col) => {
             if b.d.kind() == DialectKind::Sqlite {
-                return Err(SqlError::AggregateNotSupported {
+                return Err(SqlError::AggregateNotSupportedInDialect {
                     aggregate: stddev_variance_name(expr),
                     dialect: b.d.name(),
                 });
@@ -5226,7 +5377,7 @@ fn write_rel_correlation(
     b.read_outer(b.scope_stack.len());
     // A self relation must not hide the outer row.
     let alias = (table == outer_table).then_some(SELF_ALIAS);
-    b.write_table(table, alias);
+    b.write_table_in(schema_of_table(table), table, alias);
     let base_table = table;
     let table = alias.unwrap_or(table);
     b.sql.push_str(" WHERE ");
@@ -6025,7 +6176,7 @@ fn require_op(d: &dyn Dialect, op: Op) -> Result<(), SqlError> {
     if d.supports_op(op) {
         Ok(())
     } else {
-        Err(SqlError::OperatorNotSupportedInDialect {
+        Err(SqlError::OpNotSupportedInDialect {
             op: op_label(op),
             dialect: d.name(),
         })
@@ -6193,8 +6344,8 @@ fn write_returning(b: &mut Sql<'_>, returning: &[&'static str]) -> Result<(), Sq
         // Error rather than emit SQL the backend rejects. Only the
         // executor knows whether a `LAST_INSERT_ID()` fallback fits,
         // so it catches this and decides.
-        return Err(SqlError::OperatorNotSupportedInDialect {
-            op: "RETURNING",
+        return Err(SqlError::FeatureNotSupportedInDialect {
+            feature: "RETURNING",
             dialect: b.d.name(),
         });
     }
@@ -6250,6 +6401,13 @@ pub(crate) fn compile_select_with_child_count(
     b.finish()
 }
 
+/// Where a table known only by name lives: its model's `schema = "…"`, if any.
+fn schema_of_table(table: &str) -> TableSchema<'static> {
+    crate::core::ModelEntry::for_table(table)
+        .and_then(|e| e.schema.table_schema)
+        .map_or(TableSchema::Own, TableSchema::Logical)
+}
+
 /// The children a SELECT counts per row: `child_table.fk_column = parent.parent_pk`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChildCount {
@@ -6263,9 +6421,11 @@ pub(crate) struct ChildCount {
 fn write_child_count(b: &mut Sql<'_>, parent: &str, child: ChildCount) {
     const CHILD: &str = "__rustango_child";
     b.sql.push_str(", (SELECT COUNT(*) FROM ");
-    b.write_ident(child.child_table);
-    b.sql.push_str(" AS ");
-    b.write_ident(CHILD);
+    b.write_table_in(
+        schema_of_table(child.child_table),
+        child.child_table,
+        Some(CHILD),
+    );
     b.sql.push_str(" WHERE ");
     b.write_ident(CHILD);
     b.sql.push('.');

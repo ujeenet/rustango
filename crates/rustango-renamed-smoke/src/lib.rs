@@ -17,19 +17,9 @@
 //! The crate doesn't need to do anything at runtime — just compile.
 //! If it builds, the test passes.
 //!
-//! The body is gated on this crate's own `postgres` feature for
-//! two reasons:
-//!
-//! 1. The macro emits `#[cfg(feature = "postgres")] impl LoadRelated
-//!    for #StructName` etc. against the CONSUMER's feature flags.
-//!    Without the postgres feature on the consumer side, those impls
-//!    get silently dropped and the trait bounds elsewhere go
-//!    unsatisfied.
-//! 2. The litmus `cargo build --no-default-features --features
-//!    sqlite,tenancy` run from the workspace root must keep passing.
-//!    Under those flags this crate's `postgres` feature is OFF, so
-//!    the body compiles to nothing and the smoke crate is
-//!    effectively absent from the litmus build.
+//! The body is gated on this crate's own `postgres` feature, which the
+//! derive no longer needs: it shows an app that still declares one
+//! builds. `rustango-rgo-smoke` covers an app with none.
 
 #![allow(dead_code)]
 
@@ -144,7 +134,7 @@ mod gated {
         #[cfg(feature = "serializer")]
         #[test]
         fn serializer_resolves_through_renamed_dep() {
-            use orm::serializer::ModelSerializer;
+            use orm::api::serializer::ModelSerializer;
             let demo = RenamedDemo {
                 id: Auto::Set(7),
                 name: "ada".into(),

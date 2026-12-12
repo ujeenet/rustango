@@ -9,8 +9,7 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use rustango::migrate::{
-    make_migrations_from, migrate_pool_with_ledger, unapply_pool_with_ledger, Migration, Operation,
-    SchemaChange, SchemaSnapshot,
+    make_migrations_from, migrate_with_ledger, Migration, Operation, SchemaChange, SchemaSnapshot,
 };
 use rustango::sql::{raw_execute_pool, Pool};
 use rustango::testkit::matrix::drop_table;
@@ -137,15 +136,19 @@ impl Chain {
     }
 
     async fn migrate(&self, pool: &Pool) -> Result<(), String> {
-        migrate_pool_with_ledger(pool, self.dir.path(), &self.ledger)
+        migrate_with_ledger(pool, self.dir.path(), &self.ledger)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
 
-    /// `migrate` back past the head migration `name`.
+    /// `migrate` back past the head migration `name`; a drop comes back empty.
     async fn undo(&self, pool: &Pool, name: &str) -> Result<(), String> {
-        unapply_pool_with_ledger(pool, self.dir.path(), name, &self.ledger)
+        let ledger: &'static str = Box::leak(self.ledger.clone().into_boxed_str());
+        rustango::migrate::Builder::default()
+            .ledger(ledger)
+            .accept_data_loss(true)
+            .unapply(pool, self.dir.path(), name)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -162,7 +165,7 @@ fn q(pool: &Pool, sql: &str, names: &[&str]) -> String {
 }
 
 async fn exec(pool: &Pool, sql: &str, names: &[&str]) -> Result<(), String> {
-    raw_execute_pool(pool, &q(pool, sql, names), Vec::new())
+    raw_execute_pool(&q(pool, sql, names), Vec::new(), pool)
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -461,7 +464,7 @@ async fn long_named_fk_column_drops(pool: &Pool) {
                 "ALTER TABLE {b} ADD CONSTRAINT {full} FOREIGN KEY ({long}) REFERENCES {a} (id)"
             ),
         ] {
-            raw_execute_pool(pool, &sql, Vec::new()).await.unwrap();
+            raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
         }
     }
     chain
@@ -1255,7 +1258,7 @@ async fn on_delete_reaches(pool: &Pool, tag: &str, atomic: bool) {
         &[&trg, b],
     );
     if trigger.value {
-        raw_execute_pool(pool, &create_trigger, Vec::new())
+        raw_execute_pool(&create_trigger, Vec::new(), pool)
             .await
             .unwrap();
     }
@@ -1271,7 +1274,7 @@ async fn on_delete_reaches(pool: &Pool, tag: &str, atomic: bool) {
     );
     if trigger.value {
         assert!(
-            raw_execute_pool(pool, &create_trigger, Vec::new())
+            raw_execute_pool(&create_trigger, Vec::new(), pool)
                 .await
                 .is_err(),
             "{}",
@@ -1542,7 +1545,7 @@ async fn hand_named_and_composite_fks_survive(pool: &Pool) {
             _ => unreachable!("unhandled variant"),
         };
         for sql in rename {
-            raw_execute_pool(pool, &sql, Vec::new()).await.unwrap();
+            raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
         }
     }
     chain
@@ -2257,7 +2260,7 @@ async fn split_sqlite_migration_fails_partially(pool: &Pool) {
             data(q(pool, "SELECT * FROM {}", &["mad_pa_missing"])),
         ],
     );
-    let err = migrate_pool_with_ledger(pool, chain.dir.path(), &chain.ledger)
+    let err = migrate_with_ledger(pool, chain.dir.path(), &chain.ledger)
         .await
         .expect_err("the last RunSQL fails");
     let has_x = exec(pool, "SELECT {}.{} FROM {}", &[b, "x", b])
@@ -2364,7 +2367,7 @@ async fn legacy_pg_runner_body(pool: &Pool, pg: &rustango::sql::sqlx::PgPool, wh
 /// `--dry-run` previews what `migrate` does with a squash: recorded, not
 /// re-run, while its history is applied; and nothing for the file it replaced.
 async fn dry_run_follows_a_squash(pool: &Pool) {
-    use rustango::migrate::migrate_dry_run_pool_with_ledger as dry_run;
+    use rustango::migrate::migrate_dry_run_with_ledger as dry_run;
     let a = "mad_1311_a";
     let chain = Chain::new(pool, "1311", &[a]).await;
     let first = chain
@@ -2738,7 +2741,7 @@ async fn fresh_pg(pool: &Pool, tag: &str) -> Option<(Pool, String)> {
         .unwrap()
         .as_nanos();
     let db = format!("rustango_mad_{tag}_{}_{nanos}", std::process::id());
-    raw_execute_pool(pool, &format!("CREATE DATABASE {db}"), Vec::new())
+    raw_execute_pool(&format!("CREATE DATABASE {db}"), Vec::new(), pool)
         .await
         .expect("create database");
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
@@ -2752,7 +2755,7 @@ async fn fresh_pg(pool: &Pool, tag: &str) -> Option<(Pool, String)> {
 async fn drop_fresh_pg(pool: &Pool, fresh: Option<(Pool, String)>) {
     if let Some((fresh, db)) = fresh {
         fresh.close().await;
-        let _ = raw_execute_pool(pool, &format!("DROP DATABASE {db}"), Vec::new()).await;
+        let _ = raw_execute_pool(&format!("DROP DATABASE {db}"), Vec::new(), pool).await;
     }
 }
 
@@ -4033,7 +4036,7 @@ async fn renamed_table_in_a_tenant_schema() {
     };
     let ledger = "mad_rts_ledger";
     make(old).unwrap().expect("initial");
-    migrate_pool_with_ledger(&tenant, dir.path(), ledger)
+    migrate_with_ledger(&tenant, dir.path(), ledger)
         .await
         .unwrap();
     run(format!("INSERT INTO {schema}.{old} VALUES (1, 'tenant')")).await;
@@ -4054,7 +4057,7 @@ async fn renamed_table_in_a_tenant_schema() {
     })];
     rustango::migrate::file::write(&dir.path().join(format!("{}.json", mig.name)), &mig).unwrap();
     assert!(make(new).unwrap().is_none());
-    migrate_pool_with_ledger(&tenant, dir.path(), ledger)
+    migrate_with_ledger(&tenant, dir.path(), ledger)
         .await
         .unwrap();
 
@@ -4134,7 +4137,7 @@ async fn migrate_to_applies_an_earlier_pending_file(pool: &Pool) {
 
 /// `0002_b` applied, `0002_a` and `0003_merge` pending; then `migrate <target>`.
 async fn migrate_to_with_an_earlier_pending_file(pool: &Pool, tag: &str, target: &str) {
-    use rustango::migrate::{applied_set_pool_with_ledger, migrate_to_pool_with_ledger};
+    use rustango::migrate::{applied_set_with_ledger, migrate_to_with_ledger};
     let t = format!("mad_{tag}_post");
     let t = t.as_str();
     let chain = Chain::new(pool, tag, &[t]).await;
@@ -4171,10 +4174,10 @@ async fn migrate_to_with_an_earlier_pending_file(pool: &Pool, tag: &str, target:
         forward: Vec::new(),
         ..chain.head()
     });
-    migrate_to_pool_with_ledger(pool, chain.dir.path(), target, &chain.ledger)
+    migrate_to_with_ledger(pool, chain.dir.path(), target, &chain.ledger)
         .await
         .expect("migrate to the target");
-    let mut applied: Vec<String> = applied_set_pool_with_ledger(pool, &chain.ledger)
+    let mut applied: Vec<String> = applied_set_with_ledger(pool, &chain.ledger)
         .await
         .expect("ledger")
         .into_iter()
@@ -4196,7 +4199,7 @@ rustango::register_migration_callback!("mad_cb_noop", noop_callback);
 /// An unregistered callback fails a non-atomic run before its first op,
 /// both ways, so the schema and the ledger still agree.
 async fn missing_callback_fails_before_any_op(pool: &Pool) {
-    use rustango::migrate::{applied_set_pool_with_ledger, CallbackOp};
+    use rustango::migrate::{applied_set_with_ledger, CallbackOp};
     let t = "mad_cb_post";
     let chain = Chain::new(pool, "cb", &[t]).await;
     let with = |cols: &[&str]| {
@@ -4229,7 +4232,7 @@ async fn missing_callback_fails_before_any_op(pool: &Pool) {
             .is_ok()
     };
     let recorded = || async {
-        applied_set_pool_with_ledger(pool, &chain.ledger)
+        applied_set_with_ledger(pool, &chain.ledger)
             .await
             .expect("ledger")
             .contains("0002_cb")
@@ -4354,7 +4357,7 @@ async fn create_then_drop_in_one_file_is_refused(pool: &Pool) {
             "{tmp} left"
         );
         let head = chain.head().name;
-        let applied = rustango::migrate::applied_set_pool_with_ledger(pool, &chain.ledger)
+        let applied = rustango::migrate::applied_set_with_ledger(pool, &chain.ledger)
             .await
             .expect("ledger");
         assert!(!applied.contains(&head), "{head} recorded");

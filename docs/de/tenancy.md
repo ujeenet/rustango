@@ -89,7 +89,10 @@ Kette von Resolvern der Reihe nach, und der erste Treffer gewinnt:
    keinen Tenant.
 4. **Header (optional).** `Builder::header_resolver` fügt nach den anderen
    einen Header im Stil von `X-Org` hinzu. Kombiniere ihn mit
-   `HeaderResolver::allow_only`: der Client wählt den Header-Wert.
+   `HeaderResolver::allow_only`: der Client wählt den Header-Wert. Auf der
+   Prod-Stufe startet der Server ohne ihn nicht
+   (`TenancyError::OpenHeaderResolver`), und `ChainResolver::push` und `TenantAdminBuilder::build` lösen eine Panic aus, außer du rufst
+   `.allow_any_tenant("Grund")` auf, weil jede Anmeldung an einen Tenant gebunden ist.
 
 Nur **aktive** Tenants werden getroffen. Der Apex allein
 (`RUSTANGO_APEX_DOMAIN`) führt zu keinem Tenant: er zeigt die
@@ -108,10 +111,11 @@ Ein Tenant ohne Host, ohne Pfad-Präfix und ohne Port ist **nicht
 erreichbar** und wird abgelehnt: von `create-tenant`, von der Konsole und von
 einer Änderung am Routing.
 
-Ergebnisse werden 30 Sekunden gecacht. Ein anderer Server sieht eine
-Änderung an `rustango_orgs` innerhalb von zwei Fingerprint-Abfragen
-(`RUSTANGO_HOST_GEN_CHECK_SECS`, Standard 5 Sekunden), und nie später als
-der 30-Sekunden-Cache.
+Ergebnisse werden 30 Sekunden gecacht. Ein anderer Server sieht einen
+neuen, gelöschten, gesperrten oder reaktivierten Tenant innerhalb von zwei
+Fingerprint-Abfragen (`RUSTANGO_HOST_GEN_CHECK_SECS`, Standard 5 Sekunden).
+Eine Änderung an `host_pattern`, `database_url` oder `schema_name` bewegt
+den Fingerprint nicht; sie greift nach dem 30-Sekunden-Cache.
 
 Im Handler nimmst du `TenantScope` (hält keine Verbindung) oder `Tenant`
 (hält eine Verbindung für die Anfrage):
@@ -195,6 +199,28 @@ Ein Tenant-Pool **öffnet nicht**, wenn:
   lesen;
 - ein Schemaname im Pfad einen Tabulator oder Zeilenumbruch enthält. Benennen Sie
   das Schema um.
+
+**Jeder Schema-Tenant meldet sich mit seiner eigenen Rolle an.** Tenant-Pools verbinden sich als Rolle (`rgo_t_<hash>`), die das Schema des Tenants nutzen darf und, mit
+[`[tenancy.schema_aliases]`](schema-aliases.md#namen-pro-tenant-tenancyschema_aliases),
+seine eigenen Geschwister-Schemas (gemeinsame nur lesend), und sonst nichts. Tenant-SQL, das das Schema eines anderen Tenants oder eine Registry-Tabelle nennt, bekommt
+`permission denied`, auch nach einem `SET ROLE` oder `set_config('role', …)`.
+Migrationen, Provisionierung, Manage-Verben und die Operator-Konsole behalten den Registry-Login. Ein Tenant-Pool liest und schreibt Zeilen, legt aber nichts an: keine Tabelle, keinen Trigger, keine Funktion, kein temporäres Objekt. Für DDL zur Laufzeit, etwa eine Jobs-Tabelle, nutze `pools.ddl_pool(&org)`: den Registry-Login auf dem Schema des Tenants.
+
+- Der Registry-Login braucht `CREATEROLE`
+  (`ALTER ROLE <login> CREATEROLE`); CLI und Server starten nicht ohne es, sobald ein Schema-Tenant existiert.
+- Rollen-Passwörter sind ein HMAC unter `RUSTANGO_TENANT_ROLE_SECRET` (Base64,
+  32+ Bytes: `openssl rand -base64 32`). Setze es auf der Prod-Stufe, auf jedem Prozess gleich; Dev behält eines in `./var/.rustango_tenant_role.key`.
+  Der Server erhält nur einen SCRAM-Verifier, nie das Passwort.
+- Provisionierung legt die Rolle und ihre Rechte an, Migrationen frischen die Rechte auf. Ein Tenant von vor 0.66.0 bekommt seine Rolle beim ersten Login;
+  `cargo run -- ensure-tenant-roles` erledigt das für alle auf einmal.
+  Das Löschen eines Tenants löscht seine Rolle.
+- Der Registry-Login bekommt TEMP auf der Datenbank und CREATE auf jedem Schema von PUBLIC, wo er darf. Wo er nicht kann (auf Postgres 14 und älter gehört `public` dem Bootstrap-Superuser), verweigert der Start und nennt das `REVOKE`, das der Eigentümer ausführen muss. Andere Rollen, die temporäre Tabellen brauchen, brauchen ihr eigenes `GRANT TEMPORARY`.
+- Zum Rotieren des Secrets setze den neuen Wert in `RUSTANGO_TENANT_ROLE_SECRET`
+  und den alten in `RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS` auf jedem Prozess.
+  Pools melden sich mit dem an, den die Rolle hat. Dann führe `ensure-tenant-roles` aus und lösche danach den alten Wert. Ein Pool setzt nie selbst ein Passwort zurück, sodass zwei Prozesse mit verschiedenen Secrets einander nicht rückgängig machen.
+- `pg_hba.conf` muss diese Rollen wie den Registry-Login anmelden lassen. Hinter PgBouncer gib ihm eine `auth_query`, damit er sie authentifizieren kann. PgBouncer hält einen Server-Pool pro Benutzer, also bekommt jeder aktive Tenant seinen eigenen: plane `max_db_connections` (oder ein `pool_size` pro Benutzer), nicht `default_pool_size` mal die Tenant-Zahl.
+- `max_cached_scoped_pools = 0` wird beim Start abgelehnt: Jede Anfrage würde einen neuen Login öffnen.
+- `TenantPoolsConfig::default().with_schema_tenant_roles(false)` schaltet das ab und teilt den Registry-Login, wie vor 0.66.0.
 
 Eine Erweiterung im eigenen Schema des Tenants ist kein Problem: dieses
 Schema steht zuerst im Pfad. Eine Erweiterung im Schema eines anderen
@@ -284,10 +310,14 @@ darüber erhält eine Anfrage ein 503 mit `Retry-After`. `0` hebt eine Grenze au
 
 Generischer Tenancy-Code nimmt `DB: TenantDb`, ein versiegeltes Trait für Postgres,
 MySQL und SQLite (wie `sized` oben). `DB::into_pool(p)` macht aus einem `sqlx::Pool<DB>`
-ein `rustango::sql::Pool`. Für einen Tenant im Datenbank-Modus gibt
-`pools.database_pool_for_org(&org)` dessen Pool zurück (`Arc<sqlx::Pool<DB>>`).
-`TenantPool::Schema` gibt es auf jedem Backend, aber außerhalb von Postgres kann es
-keinen Wert halten (sein Registry-Typ ist das leere `NoSchemaPool`).
+ein `rustango::sql::Pool`. `pools.scoped_pool(&org)` gibt den Pool eines Tenants
+zurück, `pools.acquire(&org)` hält eine seiner Verbindungen und `pools.ddl_pool(&org)`
+darf seine Tabellen ändern; alle drei verweigern einen Tenant in Wartung. Ein
+Datenbank-Tenant ohne `database_url` öffnet die URL aus `TenantPools::url_template`,
+`{slug}` durch seinen Slug ersetzt. `TenantPools::<DB>::with_registry(pool)` nimmt eine
+Registry auf einem anderen Backend als die Tenants, etwa SQLite-Tenants in Postgres.
+
+Ein Datenbank-Tenant, dessen `backend_kind` nicht zum Backend der Pools passt, wird mit `TenancyError::BackendMismatch` abgelehnt; korrigiere die Zeile mit `repair-tenant --backend` oder leite den Tenant auf einen passenden Server. Ein Pool, der sich nicht verbinden kann, scheitert mit `PoolError::Connect`, das eine `ConnectDiagnosis` trägt: Sie nennt, was zu ändern ist, und zeigt nie das Passwort. Eine SQLite-Tenant-Datei, die über das Acquire-Timeout hinaus belegt oder gesperrt bleibt, bekommt diese Diagnose.
 
 ## Migrationen
 
@@ -318,12 +348,76 @@ Jeder Tenant hat sein eigenes Migrations-Ledger, in seinem Schema oder
 seiner Datenbank. Ein fehlschlagender Tenant hält die anderen nicht auf; der
 Befehl meldet am Ende jeden Tenant. Im Schema-Modus wird `public` während
 der Migration ans Ende des Pfads gesetzt, und die strengen Pfad-Prüfungen
-laufen danach.
+laufen danach. Mit `[tenancy.schema_aliases]` nennt jedes
+`TenantMigrationOutcome::databases`, was der Lauf dieses Tenants schreibt:
+seine eigene Datenbank (Schema), dann seine Geschwister pro Tenant; geteilte
+Geschwister sind nur lesbar und fehlen in der Liste.
 
 Ein Engine-v2-Tenancy-Server migriert beim Start die Registry und jeden
 Tenant (`[server] migrate_on_boot = false` schaltet das ab). Ein Engine-v1-Server
 migriert nie beim Start: Führe `migrate` als Deploy-Schritt aus. Die Konsole
 kann einen Tenant migrieren; `migrate-tenants` nimmt keinen Slug.
+
+### Die Flotte aus Code starten
+
+`rustango::tenancy::migrate_tenants(&pools, dir, MigrateOptions::new())` ist der eine Einstiegspunkt für die Flotte. Er migriert die Registry, dann jeden Tenant, mit der Engine, die das Projekt in `dir` nutzt (der Flottenlauf von Engine v2 oder die Registry- und Tenant-Durchläufe von Engine v1). Die `migrate_tenants_*`-Varianten sind versteckt; nutze diese.
+
+- Er gibt einen `TenantMigrationReport` zurück: `registry` listet die angewendeten Registry-Migrationen, und `tenants` enthält ein `TenantMigrationOutcome` pro Tenant (`slug`, `applied`, `error`, `databases`).
+- Ein Tenant, der scheitert, steht in `error` seines Outcomes und wird nicht zurückgegeben; die anderen laufen weiter.
+- Er gibt `Err` zurück für die Registry-Kette, für eine Ablehnung vor jedem Schreiben (Engine v2: ein Blocker oder ein anderer unfertiger Flottenplan), für eine Registry, deren Name das `[tenancy.schema_aliases]`-Muster trifft, und wenn die Orgs nicht lesbar sind.
+- `MigrateOptions::new().registry_url(url)` gibt die URL der Registry. Nur Schema-Modus-Tenants brauchen sie: Ihre Migrations-Pools melden sich als Registry an.
+- `MigrateOptions::new().observer(&obs)` nimmt eine `Fn(TenantMigrationEvent)` oder einen `TenantMigrationObserver`. Engine v1 streamt jedes Ereignis; Engine v2 meldet den Plan und das Ergebnis jedes Tenants, sobald der Flottenlauf endet. Der Observer darf nicht blockieren.
+
+### Geschwister-Datenbanken pro Tenant
+
+Ein Modell mit `#[rustango(schema = "data_warehouse")]` kann in einer Datenbank
+neben der eigenen jedes Tenants liegen, pro Tenant benannt durch
+`[tenancy.schema_aliases]`:
+
+```toml
+[tenancy.schema_aliases]
+pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
+no_tenant = "error"                       # oder "logical"
+[tenancy.schema_aliases.map]
+data_warehouse = "{prefix}_dw"           # pro Tenant: nutzt jede Capture
+reference = "shared_reference"           # geteilt: keine Capture
+```
+
+Die Tenant-Datenbank `app_0123456789ab_web` liest `app_0123456789ab_dw`. Die
+Schlüssel stehen in [Schema-Aliase](schema-aliases.md#namen-pro-tenant-tenancyschema_aliases).
+Jede Abfrage über einen Tenant-Pool, eine Transaktion oder Verbindung nutzt
+die Namen dieses Tenants; ebenso `with_tenant`, `for_each_tenant`, Jobs und
+der Scheduler sowie Handler, die der `Tenant`-Extractor mit einer blanken
+Verbindung versorgt (der Server öffnet dafür einen Slot pro Anfrage). Die
+Registry bekommt die `no_tenant`-Namen. MySQL nutzt Geschwister-Datenbanken,
+Postgres Schemas; SQLite wird nicht unterstützt.
+
+- **Geschwister pro Tenant** (ein Template mit Capture) enthalten verwaltete
+  oder nicht verwaltete Modelle. Migrationen legen sie und ihre Tabellen an
+  (siehe [Migrationen](migrations.md) und
+  [Engine v2](migrations-v2.md#tabellen-in-einer-anderen-datenbank)); ein
+  Löschen entfernt sie (siehe [Tenant-Datenbanken](tenant-databases.md)).
+- **Geteilte Geschwister** (ein Name ohne Capture) sind eine Datenbank für
+  alle Tenants, also sieht jeder Tenant dieselben Zeilen. Sie enthalten nur
+  nicht verwaltete Modelle (`managed = false`): nichts migriert, legt an oder
+  löscht sie, und Engine v2 lehnt einen FK darauf ab.
+- **Claims.** Die Registry-Tabelle `rustango_tenant_siblings` hält fest, welcher
+  Tenant welchen Namen (auch seine eigene Datenbank) auf welchem Server besitzt,
+  ein Besitzer pro Name per Unique-Index; auf MySQL ein Besitzer pro Name über jede Schreibweise des Servers (`localhost`, `127.0.0.1`). Löschen, Rechtevergabe und die
+  Regelprüfung richten sich nach diesen Claims, nie danach, was die Regel heute
+  ergibt. Ein neuer Tenant, dessen eigenen Namen die Regel eines anderen Tenants rendert, wird abgelehnt, auch bevor dieser ihn beansprucht hat. Die Claims eines Tenants entstehen mit seinem ersten Migrationslauf
+  oder mit dem ersten Flottenlauf für alle Tenants. Geschwister-Namen bestehen
+  aus Kleinbuchstaben, Ziffern und `_`.
+- **Rechte auf Postgres.** Die Rolle eines Tenants bekommt `USAGE` auf jedem
+  seiner Geschwister-Schemas, Zeilenrechte (`SELECT`, `INSERT`, `UPDATE`,
+  `DELETE`) auf deren Tabellen und die Sequenzen sowie Default Privileges für
+  später angelegte Tabellen. Ein geteiltes Schema bekommt nur `USAGE` und
+  `SELECT`. Migrationen frischen sie mit den übrigen Rechten der Rolle auf. Die
+  MySQL-Rechte stehen in [Tenant-Datenbanken](tenant-databases.md#hinweise-zu-mysql).
+- **Die Regel ändern** für bestehende Tenants wird nicht unterstützt: Der
+  Operator darf es nicht tun. Die Claims-Prüfung lehnt einen Lauf ab, dessen
+  Namen von den beanspruchten abweichen. Es gibt keinen Befehl, neue Namen zu
+  akzeptieren.
 
 ## Zugangsdaten und Caches hängen an der Org-ID
 

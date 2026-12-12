@@ -30,16 +30,18 @@
 //!
 //! Each template writes a self-contained Cargo project into `<cwd>/<name>/`:
 //!
-//!   <name>/
-//!     Cargo.toml
-//!     .env.example
-//!     docker-compose.yml
-//!     migrations/
-//!     src/
-//!       main.rs        ← Cli::new()[.tenancy()].api(...).run() — single binary
-//!       models.rs
-//!       views.rs
-//!       urls.rs
+//! ```text
+//! <name>/
+//!   Cargo.toml
+//!   .env.example
+//!   docker-compose.yml
+//!   migrations/
+//!   src/
+//!     main.rs        ← Cli::new()[.tenancy()].api(...).run() — single binary
+//!     models.rs
+//!     views.rs
+//!     urls.rs
+//! ```
 //!
 //! Once written, `new` prints `templates::next_steps`: cargo on the host,
 //! compose for the database only.
@@ -333,6 +335,8 @@ pub const OPTIONAL_FEATURES: &[(&str, &str)] = &[
     ("sso", "OIDC single sign-on for application users"),
     ("admin-sso", "OIDC single sign-on for the admin site"),
     ("passkey", "WebAuthn / passkey authentication"),
+    ("jwt-asym", "RS256 / ES256 signing and verifying for JWTs"),
+    ("jwt-jwks", "JWT verification against a cached JWKS URL"),
     ("cache-redis", "Redis cache backend"),
     ("cache-page", "whole-page response caching"),
     ("jobs", "background job queue (in-process worker pool)"),
@@ -434,11 +438,8 @@ impl Template {
     /// `tests/templates_name_real_features.rs` asserts every name here is
     /// defined in `crates/rustango/Cargo.toml`.
     ///
-    /// The backend is NOT named here (#1211). The generated `[features]` block
-    /// forwards it, because `#[derive(Model)]` gates its emissions on the
-    /// *project's* features — a cfg inside a derive resolves against the
-    /// destination crate. Pinning `rustango/postgres` while the project's own
-    /// `postgres` feature was off made the two disagree.
+    /// The backend is NOT named here: the generated `[features]` block forwards
+    /// it, so `--no-default-features --features sqlite` can switch it.
     fn rustango_dep(self, path: Option<&str>, extras: &[String], dep: DepName) -> String {
         let feats = feature_list(self.base_features(), extras);
         // A renamed dependency names the real package first.
@@ -489,8 +490,8 @@ fn validate_features(extras: &[String], template: Template) -> Result<(), String
         if ["postgres", "sqlite", "mysql"].contains(&f.as_str()) {
             return Err(format!(
                 "`{f}` is a database backend — pass `--backend {f}` instead. \
-                 The project forwards its backend through its own feature, so \
-                 naming it here would break `#[derive(Model)]` (#1211)."
+                 The project switches its backend through its own feature; \
+                 naming it here would pin it on for good."
             ));
         }
         if template.base_features().contains(&f.as_str()) {
@@ -1045,6 +1046,19 @@ fn write(root: &Path, rel: &str, body: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_star_note_names_both_repositories() {
+        let note = super::templates::STAR_NOTE;
+        assert!(
+            note.contains("https://github.com/ujeenet/rustango\n"),
+            "{note}"
+        );
+        assert!(
+            note.contains("https://github.com/ujeenet/rustango-cms"),
+            "{note}"
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -1751,8 +1765,8 @@ mod tests {
         parse(&["app", "-t", "tenant", "--features", "tenancy"]).expect("tenant has it");
     }
 
-    /// A backend named in `--features` would pin `rustango/<backend>` while
-    /// the project's own feature stayed off — exactly the mismatch #1211 fixed.
+    /// A backend named in `--features` would pin `rustango/<backend>` past
+    /// the project's own `[features]` switch.
     #[test]
     fn features_rejects_backends_and_points_at_the_flag() {
         for backend in ["postgres", "sqlite", "mysql"] {

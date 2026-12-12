@@ -18,6 +18,8 @@ pub(crate) struct ViewSetAttrs {
     page_size: Option<usize>,
     read_only: bool,
     allow_anonymous: bool,
+    /// `accept_forms`: also read urlencoded write bodies.
+    accept_forms: bool,
     perms: ViewSetPermsAttrs,
     /// `#[viewset(serializer = SomeSerializer)]` — render list /
     /// retrieve / create responses through this `#[derive(Serializer)]`
@@ -106,6 +108,11 @@ pub(crate) fn expand_viewset(input: &DeriveInput) -> syn::Result<TokenStream2> {
     } else {
         quote!()
     };
+    let accept_forms_call = if attrs.accept_forms {
+        quote!(.accept_forms())
+    } else {
+        quote!()
+    };
 
     // `.serializer::<S>()` — reshape responses through a derived
     // serializer. Requires the downstream crate to enable the
@@ -131,13 +138,15 @@ pub(crate) fn expand_viewset(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let update_lits = perms.update.iter().map(String::as_str);
         let destroy_lits = perms.destroy.iter().map(String::as_str);
         quote! {
-            .permissions(#root::__rt::viewset::ViewSetPerms {
-                list:     ::std::vec![ #(#list_lits.to_owned()),* ],
-                retrieve: ::std::vec![ #(#retrieve_lits.to_owned()),* ],
-                create:   ::std::vec![ #(#create_lits.to_owned()),* ],
-                update:   ::std::vec![ #(#update_lits.to_owned()),* ],
-                destroy:  ::std::vec![ #(#destroy_lits.to_owned()),* ],
-            })
+            // `ViewSetPerms` is non_exhaustive: a literal would not compile in the user's crate.
+            .permissions(
+                <#root::__rt::viewset::ViewSetPerms as ::core::default::Default>::default()
+                    .with_list(::std::vec![ #(#list_lits.to_owned()),* ])
+                    .with_retrieve(::std::vec![ #(#retrieve_lits.to_owned()),* ])
+                    .with_create(::std::vec![ #(#create_lits.to_owned()),* ])
+                    .with_update(::std::vec![ #(#update_lits.to_owned()),* ])
+                    .with_destroy(::std::vec![ #(#destroy_lits.to_owned()),* ])
+            )
         }
     };
 
@@ -167,6 +176,7 @@ pub(crate) fn expand_viewset(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     #perms_call
                     #read_only_call
                     #allow_anonymous_call
+                    #accept_forms_call
                     #serializer_call
                     .router(prefix, pool.into())
             }
@@ -183,6 +193,7 @@ pub(crate) fn parse_viewset_attrs(input: &DeriveInput) -> syn::Result<ViewSetAtt
     let mut page_size: Option<usize> = None;
     let mut read_only = false;
     let mut allow_anonymous = false;
+    let mut accept_forms = false;
     let mut perms = ViewSetPermsAttrs::default();
     let mut serializer: Option<syn::Path> = None;
     let mut filter_backends: Vec<syn::Expr> = Vec::new();
@@ -239,6 +250,10 @@ pub(crate) fn parse_viewset_attrs(input: &DeriveInput) -> syn::Result<ViewSetAtt
                 allow_anonymous = true;
                 return Ok(());
             }
+            if meta.path.is_ident("accept_forms") {
+                accept_forms = true;
+                return Ok(());
+            }
             if meta.path.is_ident("permissions") {
                 meta.parse_nested_meta(|inner| {
                     let parse_codenames = |inner: &syn::meta::ParseNestedMeta| -> syn::Result<Vec<String>> {
@@ -266,7 +281,8 @@ pub(crate) fn parse_viewset_attrs(input: &DeriveInput) -> syn::Result<ViewSetAtt
             }
             Err(meta.error(
                 "unknown viewset attribute (supported: model, fields, filter_fields, \
-                 filter_backend, search_fields, ordering, page_size, read_only, allow_anonymous, serializer, \
+                 filter_backend, search_fields, ordering, page_size, read_only, allow_anonymous, accept_forms, \
+                 serializer, \
                  permissions(...))",
             ))
         })?;
@@ -293,6 +309,7 @@ pub(crate) fn parse_viewset_attrs(input: &DeriveInput) -> syn::Result<ViewSetAtt
         page_size,
         read_only,
         allow_anonymous,
+        accept_forms,
         perms,
         serializer,
     })

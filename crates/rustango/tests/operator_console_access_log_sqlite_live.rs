@@ -6,7 +6,10 @@ use axum::body::Body;
 use axum::http::Request;
 use rustango::middleware::access_log::AccessLogLayer;
 use rustango::sql::sqlx;
+use rustango::tenancy::operator_console::OperatorConsole;
+use rustango::tenancy::TenantPools;
 use rustango::testkit::CaptureWriter;
+use std::sync::Arc;
 use tower::ServiceExt;
 
 type Builder = rustango::server::Builder<sqlx::Sqlite>;
@@ -77,6 +80,13 @@ async fn the_standalone_console_logs_once() {
         .await
         .expect("sqlite");
     let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]);
-    let app = rustango::tenancy::operator_console::router(pool, secret);
+    let app = OperatorConsole::new(
+        Arc::new(TenantPools::new(
+            pool.as_sqlite().expect("a SQLite registry").clone(),
+        )),
+        secret,
+    )
+    .read_only()
+    .router();
     assert_one_redacted(&access_lines(app).await);
 }

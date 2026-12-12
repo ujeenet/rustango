@@ -2,7 +2,8 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::sql::{Auto, FetcherPool as _, Pool};
+use rustango::prelude::*;
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use uuid::Uuid;
 
@@ -78,7 +79,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Stamp>(pool).await;
     rustango::testkit::matrix::fresh_table::<Item>(pool).await;
     rustango::testkit::matrix::fresh_table::<Note>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
 }
@@ -116,7 +117,7 @@ async fn audited_insert_fills_the_pk(pool: &Pool) {
         name: "b".into(),
     };
     m.save(pool).await.expect("audited save_pool");
-    let entries = rustango::orm::audit::fetch_for_entity_pool(pool, "v71934_note", &id.to_string())
+    let entries = rustango::orm::audit::fetch_for_entity(pool, "v71934_note", &id.to_string())
         .await
         .expect("audit rows");
     assert_eq!(entries.len(), 1, "one audit row for the insert");
@@ -174,12 +175,12 @@ async fn unsaved_insert_or_ignore_resets_rust_filled_fields(pool: &Pool) {
 }
 
 async fn bulk_writes_fill_the_pk(pool: &Pool) {
-    Item::bulk_insert_or_ignore_pool(&[item("a", 1), item("b", 2)], pool)
+    Item::bulk_insert_or_ignore(&[item("a", 1), item("b", 2)], pool)
         .await
-        .expect("bulk_insert_or_ignore_pool");
-    Item::bulk_upsert_pool(&[item("b", 3), item("c", 4)], &["name"], &["score"], pool)
+        .expect("bulk_insert_or_ignore");
+    Item::bulk_upsert(&[item("b", 3), item("c", 4)], &["name"], &["score"], pool)
         .await
-        .expect("bulk_upsert_pool");
+        .expect("bulk_upsert");
     assert_eq!(distinct_ids(pool).await, 3);
 }
 
@@ -192,7 +193,7 @@ async fn bulk_upsert_of_a_set_existing_id_updates_no_row(pool: &Pool) {
         name: "b".into(),
         score: 9,
     };
-    let res = Item::bulk_upsert_pool(&[clash], &["name"], &["score"], pool).await;
+    let res = Item::bulk_upsert(&[clash], &["name"], &["score"], pool).await;
     assert!(res.is_err(), "a PK clash must not be an update: {res:?}");
     let stored = Item::objects().fetch(pool).await.expect("fetch");
     assert_eq!(stored.len(), 1);

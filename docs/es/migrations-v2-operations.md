@@ -14,7 +14,7 @@ cada operación que puede contener un archivo, con sus campos y un ejemplo. Para
 
 | Campo | Significado |
 |---|---|
-| `engine`, `format` | `2` y `1`. Un `format` mayor se rechaza con "upgrade rustango". |
+| `engine`, `format` | `2` y `1`; `format` es `2` en un archivo con un `move_table` o un checkpoint ubicado. Un `format` mayor se rechaza con "upgrade rustango". |
 | `id` | `<NNNN>_<slug>`: cuatro o más dígitos y luego un slug en minúsculas de como máximo 50 bytes. Debe ser igual al nombre del archivo sin `.json`. El slug nunca es `auto`. |
 | `app` | La etiqueta de la app: una por carpeta, y cada etiqueta en una carpeta. |
 | `target` | `tenant` (por defecto), `registry`, `every_database` o `database`. Ver [el motor v2](migrations-v2.md). Un archivo `database` nombra además `"database"`. |
@@ -29,7 +29,7 @@ cada operación que puede contener un archivo, con sus campos y un ejemplo. Para
 
 Los números de un archivo son enteros. Escribe un decimal como cadena.
 
-Toda operación lleva `"op"` y `"v": 1` (un `v` mayor se rechaza con "upgrade rustango"). Dos claves opcionales sirven en cualquier
+Toda operación lleva `"op"` y `"v"`, 1 salvo que ubique una tabla (`schema`, `move_table`): entonces 2. Un `v` mayor se rechaza con "upgrade rustango". Dos claves opcionales sirven en cualquier
 operación. `allow` es `[{"code": "MV2-E028", "reason": "..."}]` y silencia esa comprobación para la operación; `MV2-W010` (un
 movimiento por lotes se ejecuta en línea) también lo admite. `tx`: `"autocommit"` (solo en `raw_sql`) ejecuta la operación fuera de una transacción;
 `"own"` la saca de la transacción que compartiría con sus vecinas. Las operaciones de datos siempre se ejecutan en una
@@ -69,7 +69,7 @@ de tipo son `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `string`, `datetime`, `da
  "checks": [{"name": "gift_card_balance_ok", "column": "balance_cents", "min": 0}]}
 ```
 
-`indexes` y `checks` usan las mismas formas que `add_index` y `add_check` más abajo. Una FK necesita un índice cuyas
+`"schema": "data_warehouse"` junto a `name` pone la tabla en otra base de datos (Postgres: un esquema) por su nombre lógico; ver [tablas en otra base de datos](migrations-v2.md#tablas-en-otra-base-de-datos). `indexes` y `checks` usan las mismas formas que `add_index` y `add_check` más abajo. Una FK necesita un índice cuyas
 primeras columnas sean las de la FK (`MV2-E012`). Revertir borra la tabla con sus filas.
 
 ### drop_table
@@ -98,6 +98,14 @@ Cuando una tabla se va y llega otra con una columna en común, `make` se niega h
 coupon:discount` escribe esta operación y conserva las filas, `--no-rename` escribe `drop_table` y `create_table`. Las FK
 que apuntan a la tabla la siguen. En PostgreSQL se renombra la secuencia propia; las restricciones de clave primaria,
 unique, check y FK conservan sus nombres antiguos, y `make` también los conserva.
+
+### move_table
+
+```json
+{"op": "move_table", "v": 2, "table": "facts", "from": null, "to": "data_warehouse"}
+```
+
+Mueve una tabla entre esquemas lógicos; `null` es la base propia del tenant. `from` debe ser donde está la tabla. Las filas, claves, índices y FK la acompañan. MySQL ejecuta `RENAME TABLE` (como unidad propia, así que una ejecución cortada se reanuda por sonda); Postgres ejecuta `ALTER TABLE … SET SCHEMA`. SQLite la rechaza (`MV2-E035`). Es una operación de contract, como un renombrado, y la reversión intercambia `from` y `to`. Antes de ejecutarla se revisa el esquema destino por nombres que la tabla trae (`MV2-E037`), y una tabla MySQL con triggers se rechaza: bórralos, muévela y créalos de nuevo.
 
 ### alter_table_comment
 
@@ -365,7 +373,11 @@ no puede llevar un `fk`; añade uno con `add_fk`.
 
 Solo PostgreSQL: en otro backend necesita `skipped_on`, o ese backend falla con `MV2-E010`. Ejecuta
 `CREATE EXTENSION IF NOT EXISTS`. Con tenancy la extensión vive en el esquema `extensions`, así que no escribas
-`schema`. Una reversión más allá de ella se bloquea.
+`schema`. Una reversión más allá de ella se bloquea. `make` escribe una para `citext` en un archivo `every_database`
+cuando una columna sin distinción de mayúsculas la necesita por primera vez. `check --drift` informa de una extensión
+del estado que falta en PostgreSQL. Con tenants en modo esquema, un `create_extension` en un archivo `tenant` la
+instalaría en el esquema del primer tenant: `migrate` y el alta de un tenant lo rechazan mientras la extensión no esté
+ya en `extensions`. Declárala en un archivo `every_database`.
 
 ### extern_table
 

@@ -40,6 +40,7 @@ pub(crate) fn in_system_chain(schema: &ModelSchema, scope: crate::core::ModelSco
 /// A snapshot of every registered model, ordered by table name.
 /// Stored format: frozen engine v1, with every `*Snapshot` type it holds.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SchemaSnapshot {
     pub tables: Vec<TableSnapshot>,
     /// Junction tables from `ModelSchema::m2m`, sorted by `through`.
@@ -64,6 +65,7 @@ pub struct SchemaSnapshot {
 
 /// Snapshot of one Postgres `EXCLUDE` constraint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub struct ExclusionSnapshot {
     pub name: String,
     pub table: String,
@@ -76,6 +78,7 @@ pub struct ExclusionSnapshot {
 
 /// Snapshot of one table-level CHECK constraint.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub struct CheckSnapshot {
     pub name: String,
     pub table: String,
@@ -84,6 +87,7 @@ pub struct CheckSnapshot {
 
 /// Snapshot of one `CREATE INDEX` declaration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, PartialOrd)]
+#[non_exhaustive]
 pub struct IndexSnapshot {
     pub name: String,
     pub table: String,
@@ -104,6 +108,22 @@ pub struct IndexSnapshot {
     pub include: Vec<String>,
 }
 
+impl IndexSnapshot {
+    /// A plain (non-unique, btree) index `name` on `table(columns)`.
+    #[must_use]
+    pub fn new(name: impl Into<String>, table: impl Into<String>, columns: Vec<String>) -> Self {
+        Self {
+            name: name.into(),
+            table: table.into(),
+            columns,
+            unique: false,
+            method: default_index_method(),
+            where_clause: None,
+            include: Vec::new(),
+        }
+    }
+}
+
 fn default_index_method() -> String {
     "btree".to_owned()
 }
@@ -113,6 +133,7 @@ fn default_index_method() -> String {
 /// Equality and order ignore which end is the source: a mirrored
 /// declaration is the same table, and a flip must not rebuild it (#2000).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct M2MTableSnapshot {
     /// Junction table name, such as `"post_tags"`.
     pub through: String,
@@ -173,11 +194,16 @@ pub struct TableSnapshot {
     /// Table comment from `db_table_comment = "..."`; absent in older snapshots.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub db_table_comment: Option<String>,
+    /// The logical `schema = "…"` of a table in another database. The
+    /// runner resolves it per tenant; absent for every other table.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub schema: Option<String>,
 }
 
 /// Serialized [`crate::core::CompositeFkRelation`], stored per table
 /// in [`TableSnapshot`] in declaration order.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct CompositeFkSnapshot {
     /// Relation name, a free-form Rust identifier.
     pub name: String,
@@ -190,6 +216,7 @@ pub struct CompositeFkSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct FieldSnapshot {
     pub name: String,
     pub column: String,
@@ -234,6 +261,7 @@ fn is_false(v: &bool) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
 pub struct RelationSnapshot {
     /// `"fk"` or `"o2o"`.
     pub kind: String,
@@ -306,6 +334,15 @@ pub(crate) fn one_owner_per_table<'a>(
 }
 
 impl SchemaSnapshot {
+    /// A snapshot of `tables` with no junction tables, indexes or constraints.
+    #[must_use]
+    pub fn new(tables: Vec<TableSnapshot>) -> Self {
+        Self {
+            tables,
+            ..Self::default()
+        }
+    }
+
     /// Capture every model registered in the binary's `inventory`.
     ///
     /// `#[rustango(view)]` models are left out. The operator owns
@@ -888,6 +925,7 @@ impl TableSnapshot {
             fields,
             composite_fks,
             db_table_comment: s.db_table_comment.map(str::to_owned),
+            schema: s.table_schema.map(str::to_owned),
         }
     }
 
@@ -1091,6 +1129,10 @@ fn dedup_by_name<T: PartialOrd + std::fmt::Debug>(
 
 /// Collect all CHECK constraint descriptors, deduplicating by name.
 fn collect_checks<'a>(schemas: impl Iterator<Item = &'a ModelSchema>) -> Vec<CheckSnapshot> {
+    dedup_by_name(gather_checks(schemas), "CHECK", |c| &c.name)
+}
+
+fn gather_checks<'a>(schemas: impl Iterator<Item = &'a ModelSchema>) -> Vec<CheckSnapshot> {
     let mut out: Vec<CheckSnapshot> = Vec::new();
     for schema in schemas {
         for c in schema.check_constraints {
@@ -1101,12 +1143,16 @@ fn collect_checks<'a>(schemas: impl Iterator<Item = &'a ModelSchema>) -> Vec<Che
             });
         }
     }
-    dedup_by_name(out, "CHECK", |c| &c.name)
+    out
 }
 
 /// Collect all PG `EXCLUDE` constraints, deduplicated by name.
 /// Mirrors [`collect_checks`].
 fn collect_excludes<'a>(schemas: impl Iterator<Item = &'a ModelSchema>) -> Vec<ExclusionSnapshot> {
+    dedup_by_name(gather_excludes(schemas), "EXCLUDE", |x| &x.name)
+}
+
+fn gather_excludes<'a>(schemas: impl Iterator<Item = &'a ModelSchema>) -> Vec<ExclusionSnapshot> {
     let mut out: Vec<ExclusionSnapshot> = Vec::new();
     for schema in schemas {
         for x in schema.exclusion_constraints {
@@ -1123,12 +1169,16 @@ fn collect_excludes<'a>(schemas: impl Iterator<Item = &'a ModelSchema>) -> Vec<E
             });
         }
     }
-    dedup_by_name(out, "EXCLUDE", |x| &x.name)
+    out
 }
 
 /// Collect all `CREATE INDEX` declarations, deduplicated by name and
 /// sorted so the output is stable.
 fn collect_indexes<'a>(schemas: impl Iterator<Item = &'a ModelSchema>) -> Vec<IndexSnapshot> {
+    dedup_by_name(gather_indexes(schemas), "index", |i| &i.name)
+}
+
+fn gather_indexes<'a>(schemas: impl Iterator<Item = &'a ModelSchema>) -> Vec<IndexSnapshot> {
     let mut out: Vec<IndexSnapshot> = Vec::new();
     for schema in schemas {
         for idx in schema.indexes {
@@ -1143,7 +1193,7 @@ fn collect_indexes<'a>(schemas: impl Iterator<Item = &'a ModelSchema>) -> Vec<In
             });
         }
     }
-    dedup_by_name(out, "index", |i| &i.name)
+    out
 }
 
 /// Collect all M2M junction tables, deduplicated by `through` name
@@ -1254,37 +1304,105 @@ pub(crate) fn relation_targets(all: &[&'static ModelSchema]) -> RelationTargets 
 }
 
 /// `makemigrations` refuses a conflicting junction as an error; the
-/// snapshot builders can only panic. A CHECK name on two tables only warns:
-/// the snapshot keeps one of them, and MySQL refuses the second.
+/// snapshot builders can only panic.
 pub(crate) fn check_registry_junctions() -> Result<(), super::MigrateError> {
-    let managed = || {
-        inventory::iter::<ModelEntry>
-            .into_iter()
-            .filter(|e| e.schema.owns_table())
-    };
-    let out: Vec<M2MTableSnapshot> = managed().flat_map(|e| m2m_snapshots(e.schema)).collect();
+    let out: Vec<M2MTableSnapshot> = inventory::iter::<ModelEntry>
+        .into_iter()
+        .filter(|e| e.schema.owns_table())
+        .flat_map(|e| m2m_snapshots(e.schema))
+        .collect();
     if let Some(e) = junction_conflict(&out) {
         return Err(super::MigrateError::Validation(e));
     }
-    let mut checks: Vec<(&str, &str)> = managed()
-        .flat_map(|e| {
-            e.schema
-                .check_constraints
-                .iter()
-                .map(|c| (c.name, e.schema.table))
-        })
-        .collect();
-    checks.sort_unstable();
-    checks.dedup();
-    for w in checks.windows(2).filter(|w| w[0].0 == w[1].0) {
-        tracing::warn!(
-            target: "rustango::migrate",
-            "CHECK `{}` is declared on both `{}` and `{}`: only one is migrated, and MySQL \
-             refuses the name twice; give each table its own CHECK name",
-            w[0].0,
-            w[0].1,
-            w[1].1
-        );
+    Ok(())
+}
+
+/// The models [`SchemaSnapshot::from_registry`] holds.
+fn registry_owners() -> Vec<&'static ModelSchema> {
+    one_owner_per_table(
+        inventory::iter::<ModelEntry>
+            .into_iter()
+            .filter(|e| e.schema.owns_table()),
+    )
+    .into_iter()
+    .map(|e| e.schema)
+    .collect()
+}
+
+/// [`check_object_names`] per scope, as [`SchemaSnapshot::from_registry_for_scope`]
+/// builds them: a registry and a tenant table never share that snapshot.
+pub(crate) fn check_registry_object_names() -> Result<(), super::MigrateError> {
+    let models = registry_owners();
+    let scopes: std::collections::HashSet<crate::core::ModelScope> =
+        models.iter().map(|m| m.scope).collect();
+    for scope in scopes {
+        let of: Vec<&ModelSchema> = models
+            .iter()
+            .copied()
+            .filter(|m| m.scope == scope)
+            .collect();
+        check_object_names(&of)?;
+    }
+    Ok(())
+}
+
+/// [`check_object_names`] over every scope at once, as
+/// [`SchemaSnapshot::from_registry`] and `from_registry_for_app` build them.
+pub(crate) fn check_unscoped_object_names() -> Result<(), super::MigrateError> {
+    check_object_names(&registry_owners())
+}
+
+/// Two models declaring one index, CHECK or EXCLUDE name with different
+/// definitions: a snapshot keeps one, so this refuses it. Identical copies collapse.
+pub(crate) fn check_object_names(models: &[&ModelSchema]) -> Result<(), super::MigrateError> {
+    let mut models = models.to_vec();
+    models.sort_by_key(|m| (m.table, m.name));
+    let exact = |n: &str| n.to_owned();
+    first_clash(
+        "index",
+        &models,
+        |m| gather_indexes(std::iter::once(m)),
+        |i| exact(&i.name),
+    )?;
+    // MySQL compares CHECK names without case, schema-wide.
+    first_clash(
+        "CHECK",
+        &models,
+        |m| gather_checks(std::iter::once(m)),
+        |c| c.name.to_lowercase(),
+    )?;
+    first_clash(
+        "EXCLUDE",
+        &models,
+        |m| gather_excludes(std::iter::once(m)),
+        |x| exact(&x.name),
+    )
+}
+
+/// `key` is the name as the database compares it.
+fn first_clash<T: PartialEq>(
+    kind: &'static str,
+    models: &[&ModelSchema],
+    gather: impl Fn(&ModelSchema) -> Vec<T>,
+    key: impl Fn(&T) -> String,
+) -> Result<(), super::MigrateError> {
+    let label = |m: &ModelSchema| format!("{} ({})", m.name, m.table);
+    let mut seen: Vec<(T, &ModelSchema)> = Vec::new();
+    for m in models {
+        for obj in gather(m) {
+            match seen.iter().find(|(o, _)| key(o) == key(&obj)) {
+                Some((o, _)) if *o == obj => {}
+                Some((_, first)) => {
+                    return Err(super::MigrateError::NameClash {
+                        kind,
+                        name: key(&obj),
+                        first: label(first),
+                        second: label(m),
+                    });
+                }
+                None => seen.push((obj, m)),
+            }
+        }
     }
     Ok(())
 }
@@ -1332,6 +1450,7 @@ mod composite_fk_snapshot_tests {
         static MS: ModelSchema = ModelSchema {
             name: "Demo",
             table: "demo",
+            table_schema: None,
             fields: &FIELDS,
             display: None,
             app_label: None,
@@ -1416,6 +1535,7 @@ mod composite_fk_snapshot_tests {
         static MANAGED: ModelSchema = ModelSchema {
             name: "Managed",
             table: "managed_table",
+            table_schema: None,
             fields: &FIELDS,
             display: None,
             app_label: None,
@@ -1452,6 +1572,7 @@ mod composite_fk_snapshot_tests {
         static UNMANAGED: ModelSchema = ModelSchema {
             name: "Unmanaged",
             table: "unmanaged_table",
+            table_schema: None,
             fields: &FIELDS,
             display: None,
             app_label: None,
@@ -1529,6 +1650,7 @@ mod composite_fk_snapshot_tests {
         static MS: ModelSchema = ModelSchema {
             name: "Plain",
             table: "plain",
+            table_schema: None,
             fields: &FIELDS,
             display: None,
             app_label: None,
@@ -1740,6 +1862,7 @@ mod generated_as_and_db_comment_capture {
         static MS: ModelSchema = ModelSchema {
             name: "Item",
             table: "items",
+            table_schema: None,
             fields: &FIELDS,
             display: None,
             app_label: None,

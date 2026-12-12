@@ -93,7 +93,24 @@ pub struct QuerySet<T: Model> {
     /// [`Self::disabled_global_scopes`] list is then unused, but stays
     /// intact so adding a name afterwards is not surprising.
     disable_all_global_scopes: bool,
+    /// Which rows of a soft-delete model this queryset reads.
+    trashed: Trashed,
     _model: PhantomData<fn() -> T>,
+}
+
+/// The rows of a `#[rustango(soft_delete)]` model a queryset reads; the
+/// last of `active` / `with_trashed` / `only_trashed` wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trashed {
+    /// Live rows, through the implicit [`crate::core::GlobalScope::SOFT_DELETE`]
+    /// scope, so the scope opt-outs lift it.
+    Scoped,
+    /// Live rows as a plain filter, whatever the opt-outs: `.active()`.
+    Hidden,
+    /// Every row: `.with_trashed()`.
+    Included,
+    /// Trashed rows only: `.only_trashed()`.
+    Only,
 }
 
 /// One entry in the QuerySet's pending `ORDER BY` list. `Field` holds a
@@ -115,6 +132,23 @@ enum PendingOrderItem {
     /// `ORDER BY RANDOM()` / `RAND()`. The writer picks the dialect
     /// token at emit time.
     Random,
+}
+
+impl From<crate::core::OrderKey<'_>> for PendingOrderItem {
+    fn from(key: crate::core::OrderKey<'_>) -> Self {
+        match key {
+            crate::core::OrderKey::Name { name, desc } => Self::Field {
+                name: name.to_owned(),
+                desc,
+                nulls: crate::core::NullsOrder::Default,
+            },
+            crate::core::OrderKey::Typed { field, desc, nulls } => Self::Field {
+                name: field.to_owned(),
+                desc,
+                nulls,
+            },
+        }
+    }
 }
 
 /// Filter accumulator entry. Keeps insertion order across string-keyed and
@@ -213,6 +247,7 @@ impl<T: Model> Clone for QuerySet<T> {
             is_none: self.is_none,
             disabled_global_scopes: self.disabled_global_scopes.clone(),
             disable_all_global_scopes: self.disable_all_global_scopes,
+            trashed: self.trashed,
             _model: std::marker::PhantomData,
         }
     }
@@ -239,6 +274,7 @@ impl<T: Model> QuerySet<T> {
             is_none: false,
             disabled_global_scopes: Vec::new(),
             disable_all_global_scopes: false,
+            trashed: Trashed::Scoped,
             _model: PhantomData,
         }
     }
@@ -279,14 +315,21 @@ impl<T: Model> QuerySet<T> {
     /// reads `scope_a AND scope_b AND <user filters>`. `AND` is
     /// commutative, so this only affects how an `EXPLAIN` trace reads.
     fn apply_global_scopes(&mut self) {
-        if self.disable_all_global_scopes {
-            return;
+        let mut prefixed: Vec<PendingFilter> = Vec::new();
+        if !self.disable_all_global_scopes {
+            let mut skip = self.disabled_global_scopes.clone();
+            if self.trashed != Trashed::Scoped {
+                skip.push(crate::core::GlobalScope::SOFT_DELETE);
+            }
+            let scopes = T::SCHEMA.global_scope_exprs(&skip);
+            prefixed.extend(scopes.into_iter().map(PendingFilter::Expr));
         }
-        let mut prefixed: Vec<PendingFilter> = T::SCHEMA
-            .global_scope_exprs(&self.disabled_global_scopes)
-            .into_iter()
-            .map(PendingFilter::Expr)
-            .collect();
+        let explicit = match self.trashed {
+            Trashed::Hidden => T::SCHEMA.liveness(false),
+            Trashed::Only => T::SCHEMA.liveness(true),
+            Trashed::Scoped | Trashed::Included => None,
+        };
+        prefixed.extend(explicit.map(PendingFilter::Resolved));
         if !prefixed.is_empty() {
             prefixed.append(&mut self.pending);
             self.pending = prefixed;
@@ -367,13 +410,6 @@ impl<T: Model> QuerySet<T> {
     /// Whether a row lock (`FOR UPDATE` / `FOR SHARE`) is set.
     pub(crate) fn is_locking(&self) -> bool {
         self.lock_mode.is_some()
-    }
-
-    /// Eloquent `Builder::lockForUpdate()`. Alias of
-    /// [`Self::select_for_update`], with the same rules.
-    #[must_use]
-    pub fn lock_for_update(self) -> Self {
-        self.select_for_update()
     }
 
     /// PG / MySQL 8+: add `SKIP LOCKED` — the "claim the next free row"
@@ -559,32 +595,34 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Append `ORDER BY` columns.
+    /// Append `ORDER BY` columns. Calls compose: later ones append
+    /// after earlier ones.
     ///
-    /// Each entry is a `(field_name, desc)` pair naming a Rust-side
-    /// field on the model. The schema check runs at `compile()` time.
-    /// Calls compose: later ones append after earlier ones.
+    /// Strict: typed keys, checked at build time, with optional NULL
+    /// placement. Relaxed: `(field_name, desc)` pairs, checked at
+    /// `compile()`. See [`IntoOrderBy`](crate::core::IntoOrderBy).
     ///
-    /// ```ignore
-    /// let posts = Post::objects()
-    ///     .order_by(&[("published_at", true)])  // newest first
-    ///     .fetch_on(conn).await?;
-    /// ```
-    ///
-    /// To sort by multiple columns:
-    ///
-    /// ```ignore
-    /// .order_by(&[("category", false), ("published_at", true)])
+    /// ```no_run
+    /// # #[derive(rustango::Model)]
+    /// # #[rustango(table = "doc_ob_post")]
+    /// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub category: i64,
+    /// #     pub published_at: Option<chrono::DateTime<chrono::Utc>> }
+    /// # fn demo() {
+    /// use rustango::core::Column as _;
+    /// let newest = Post::objects().order_by(Post::published_at.desc().nulls_last());
+    /// let two_keys = Post::objects().order_by([Post::category.asc(), Post::published_at.desc()]);
+    /// let relaxed = Post::objects().order_by(&[("category", false), ("published_at", true)]);
+    /// # }
+    /// # fn main() {}
     /// ```
     #[must_use]
-    pub fn order_by(mut self, items: &[(&str, bool)]) -> Self {
-        for (field, desc) in items {
-            self.order_by.push(PendingOrderItem::Field {
-                name: (*field).to_owned(),
-                desc: *desc,
-                nulls: crate::core::NullsOrder::Default,
-            });
-        }
+    pub fn order_by<'n>(mut self, items: impl crate::core::IntoOrderBy<'n, T>) -> Self {
+        self.order_by.extend(
+            items
+                .into_order_keys()
+                .into_iter()
+                .map(PendingOrderItem::from),
+        );
         self
     }
 
@@ -602,17 +640,10 @@ impl<T: Model> QuerySet<T> {
     /// Pass an empty slice, `.reorder(&[])`, to clear every sort key,
     /// like Eloquent's `reorder()` with no arguments.
     #[must_use]
-    pub fn reorder(mut self, items: &[(&str, bool)]) -> Self {
+    pub fn reorder<'n>(mut self, items: impl crate::core::IntoOrderBy<'n, T>) -> Self {
         self.order_by.clear();
         self.reversed = false;
-        for (field, desc) in items {
-            self.order_by.push(PendingOrderItem::Field {
-                name: (*field).to_owned(),
-                desc: *desc,
-                nulls: crate::core::NullsOrder::Default,
-            });
-        }
-        self
+        self.order_by(items)
     }
 
     /// Shortcut for `ORDER BY <col> DESC`. Appends to the existing
@@ -706,7 +737,7 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     pub(crate) fn ordered_or_by_pk(self) -> Self {
         match T::SCHEMA.primary_key() {
-            Some(pk) if self.order_by.is_empty() => self.replace_order_by(&[(pk.name, false)]),
+            Some(pk) if self.order_by.is_empty() => self.reorder(&[(pk.name, false)]),
             _ => self,
         }
     }
@@ -734,7 +765,8 @@ impl<T: Model> QuerySet<T> {
     /// ```
     ///
     /// Composes with `.order_by(...)`: entries from both methods appear
-    /// in the `ORDER BY` clause in **registration order**.
+    /// in the `ORDER BY` clause in **registration order**. The strict
+    /// form is `.order_by(Post::published_at.desc().nulls_last())`.
     #[must_use]
     pub fn order_by_with_nulls(
         mut self,
@@ -750,17 +782,17 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Append an `ORDER BY` item over any [`Expr`], such as
-    /// `lower(F("title"))`, `case(...)` or `F("a") + F("b")`.
+    /// Append an `ORDER BY` item over an expression: `Post::a.f() +
+    /// Post::b.f()`, `lower(F("title"))`, `case(...)`. A column of
+    /// another model does not compile; see
+    /// [`IntoModelExpr`](crate::core::IntoModelExpr).
     ///
     /// `desc = true` gives `DESC`. NULL placement follows the dialect
     /// default; use [`Self::order_by_expr_with_nulls`] to pin it.
-    ///
-    /// [`Expr`]: crate::core::Expr
     #[must_use]
-    pub fn order_by_expr(mut self, expr: impl Into<crate::core::Expr>, desc: bool) -> Self {
+    pub fn order_by_expr(mut self, expr: impl crate::core::IntoModelExpr<T>, desc: bool) -> Self {
         self.order_by.push(PendingOrderItem::Expr {
-            expr: expr.into(),
+            expr: expr.into_model_expr(),
             desc,
             nulls: crate::core::NullsOrder::Default,
         });
@@ -875,12 +907,12 @@ impl<T: Model> QuerySet<T> {
     #[must_use]
     pub fn order_by_expr_with_nulls(
         mut self,
-        expr: impl Into<crate::core::Expr>,
+        expr: impl crate::core::IntoModelExpr<T>,
         desc: bool,
         nulls: crate::core::NullsOrder,
     ) -> Self {
         self.order_by.push(PendingOrderItem::Expr {
-            expr: expr.into(),
+            expr: expr.into_model_expr(),
             desc,
             nulls,
         });
@@ -906,41 +938,17 @@ impl<T: Model> QuerySet<T> {
     /// next to each other by primary key.
     ///
     /// It composes with other `.order_by*` calls: the random key only
-    /// breaks ties. Most callers want [`Self::replace_order_by`] first.
+    /// breaks ties. Most callers want [`Self::reorder`] first.
     #[must_use]
     pub fn order_random(mut self) -> Self {
         self.order_by.push(PendingOrderItem::Random);
         self
     }
 
-    /// Eloquent `Builder::inRandomOrder()`. Alias of
-    /// [`Self::order_random`], with the same cost.
-    ///
-    /// ```ignore
-    /// // Eloquent: Post::query()->inRandomOrder()->take(5)->get();
-    /// let five = Post::objects()
-    ///     .in_random_order()
-    ///     .take(5)
-    ///     .fetch(&pool).await?;
-    /// ```
-    #[must_use]
-    pub fn in_random_order(self) -> Self {
-        self.order_random()
-    }
-
-    /// Drop every pending `ORDER BY` item and use `items` instead.
-    /// Used by `earliest` and `latest`, which set their own sort.
-    #[must_use]
-    pub fn replace_order_by(mut self, items: &[(&str, bool)]) -> Self {
-        self.order_by.clear();
-        self.reversed = false;
-        self.order_by(items)
-    }
-
     /// Flips the `ORDER BY` the queryset ends up with, as
     /// [`Self::flip_order_by`] (the flip `last` uses), at compile time: call
     /// order against `order_by` / `distinct_on` does not matter. Twice
-    /// cancels; `reorder`, `unordered` and `replace_order_by` reset it.
+    /// cancels; `reorder`, `unordered` and `reorder` reset it.
     /// No-op when nothing orders the rows.
     ///
     /// ```ignore
@@ -1025,24 +1033,25 @@ impl<T: Model> QuerySet<T> {
     }
 
     /// Load a `ForeignKey<Parent>` field with a `LEFT JOIN`, in the
-    /// same query. Pass the field name on `T`, not the
-    /// FK column or the parent table. `fetch_on` then returns rows
-    /// whose `ForeignKey<Parent>` is already `Loaded`, from a single
+    /// same query. Pass the typed column (`Post::author`; only a
+    /// `ForeignKey` column compiles) or the field path on `T`
+    /// (`"author"`, `"author__country"`). `fetch_on` then returns rows
+    /// whose `ForeignKey<Parent>` is already loaded, from a single
     /// query, with no N+1.
     ///
     /// ```ignore
     /// let posts: Vec<Post> = Post::objects()
-    ///     .select_related("author")
+    ///     .select_related(Post::author)
     ///     .fetch_on(conn).await?;
-    /// // post.author is ForeignKey::Loaded { pk, value }
+    /// // post.author.value() is Some(author)
     /// ```
     ///
     /// Calls compose: each adds another `LEFT JOIN` to the same SELECT.
-    /// The schema check — field exists, is an FK, target has a primary
-    /// key — runs at `compile()` time.
+    /// For a path, the schema check — field exists, is an FK, target has
+    /// a primary key — runs at `compile()` time.
     #[must_use]
-    pub fn select_related(mut self, field: impl Into<String>) -> Self {
-        self.select_related.push(field.into());
+    pub fn select_related(mut self, field: impl crate::core::RelatedField<T>) -> Self {
+        self.select_related.push(field.related_name());
         self
     }
 
@@ -1058,14 +1067,13 @@ impl<T: Model> QuerySet<T> {
     ///
     /// ```ignore
     /// use rustango::core::joins::aliased;
-    /// use rustango::core::{Join, JoinKind, Op, WhereExpr};
+    /// use rustango::core::{Join, Op, WhereExpr};
     ///
     /// Post::objects()
-    ///     .join(Join {
-    ///         target: Comment::SCHEMA,
-    ///         alias: "c",
-    ///         kind: JoinKind::Inner,
-    ///         on: WhereExpr::And(vec![
+    ///     .join(Join::inner(
+    ///         Comment::SCHEMA,
+    ///         "c",
+    ///         WhereExpr::And(vec![
     ///             WhereExpr::ExprCompare {
     ///                 lhs: aliased("c", "post_id"),
     ///                 op: Op::Eq,
@@ -1075,8 +1083,7 @@ impl<T: Model> QuerySet<T> {
     ///             // alias (`c`) by default — no need to `aliased()` here.
     ///             Comment::is_approved.eq(true).into(),
     ///         ]),
-    ///         project: vec![],
-    ///     })
+    ///     ))
     ///     .fetch(&pool).await?;
     /// ```
     ///
@@ -1226,19 +1233,6 @@ impl<T: Model> QuerySet<T> {
     pub fn offset(mut self, n: i64) -> Self {
         self.offset = Some(n);
         self
-    }
-
-    /// Eloquent `Builder::take($n)` — alias of [`Self::limit`].
-    /// Cap the result to at most `n` rows.
-    #[must_use]
-    pub fn take(self, n: i64) -> Self {
-        self.limit(n)
-    }
-
-    /// Eloquent `Builder::skip($n)` — alias of [`Self::offset`].
-    #[must_use]
-    pub fn skip(self, n: i64) -> Self {
-        self.offset(n)
     }
 
     /// Append a `WHERE field <op> value` predicate with an explicit
@@ -1822,7 +1816,7 @@ impl<T: Model> QuerySet<T> {
     ///
     /// Both column names are checked against the schema at
     /// `compile()` time, through
-    /// [`WhereExpr::ExprCompare`](crate::core::WhereExpr::ExprCompare).
+    /// [`WhereExpr::ExprCompare`].
     ///
     /// ```ignore
     /// // Eloquent: User::whereColumn('first_name', 'last_name');
@@ -1941,38 +1935,44 @@ impl<T: Model> QuerySet<T> {
         self
     }
 
-    /// Keep only rows that are NOT soft-deleted.
-    ///
-    /// When `T` has `#[rustango(soft_delete)]` on a nullable
-    /// `DateTime<Utc>` column, this ANDs `<col> IS NULL` into the WHERE
-    /// clause. Models without a soft-delete column get a no-op, so
-    /// generic code can call `.active()` on any model. See
-    /// [`crate::orm::soft_delete::active_filter`].
+    /// Keep only rows that are NOT soft-deleted, even after
+    /// [`Self::without_global_scopes`]. The default already hides them;
+    /// this undoes an earlier [`Self::with_trashed`] / [`Self::only_trashed`].
+    /// A no-op on a model without `#[rustango(soft_delete)]`.
     #[must_use]
-    pub fn active(self) -> Self {
-        match crate::orm::soft_delete::active_filter(T::SCHEMA) {
-            Some(expr) => self.where_raw(expr),
-            None => self,
-        }
+    pub fn active(mut self) -> Self {
+        self.trashed = Trashed::Hidden;
+        self
     }
 
-    /// Keep ONLY soft-deleted rows — the mirror of [`Self::active`],
-    /// for trash pages and restore flows. A no-op when the model has
-    /// no soft-delete column. Eloquent `onlyTrashed`.
+    /// Keep ONLY soft-deleted rows, for trash pages and restore flows.
+    /// A no-op on a model without `#[rustango(soft_delete)]`.
     #[must_use]
-    pub fn only_trashed(self) -> Self {
-        match crate::orm::soft_delete::trashed_filter(T::SCHEMA) {
-            Some(expr) => self.where_raw(expr),
-            None => self,
-        }
+    pub fn only_trashed(mut self) -> Self {
+        self.trashed = Trashed::Only;
+        self
     }
 
-    /// Eloquent `withTrashed`. A no-op marker that states intent: a
-    /// `QuerySet` already includes trashed rows unless you call
-    /// [`Self::active`] or the model declares a global scope that
-    /// filters them out.
+    /// `true` when this queryset skips the soft-deleted rows of its model.
+    pub(crate) fn hides_trashed(&self) -> bool {
+        T::SCHEMA.soft_delete_column.is_some()
+            && match self.trashed {
+                Trashed::Hidden => true,
+                Trashed::Scoped => {
+                    !self.disable_all_global_scopes
+                        && !self
+                            .disabled_global_scopes
+                            .contains(&crate::core::GlobalScope::SOFT_DELETE)
+                }
+                Trashed::Included | Trashed::Only => false,
+            }
+    }
+
+    /// Read soft-deleted rows too: lifts the implicit
+    /// [`crate::core::GlobalScope::SOFT_DELETE`] scope, and only that one.
     #[must_use]
-    pub fn with_trashed(self) -> Self {
+    pub fn with_trashed(mut self) -> Self {
+        self.trashed = Trashed::Included;
         self
     }
 
@@ -2486,7 +2486,10 @@ impl<T: Model> UpdateBuilder<T> {
         self
     }
 
-    /// Append a typed `SET column = value` from a [`Column`](crate::core::Column).
+    /// Append a typed `SET` from a [`Column`](crate::core::Column):
+    /// `Post::status.set("archived")` or
+    /// `Post::views.set_expr(Post::views.f() + 1)`. Another model's
+    /// assignment does not compile.
     #[must_use]
     pub fn set_typed(mut self, assignment: TypedAssignment<T>) -> Self {
         self.set
@@ -2494,8 +2497,9 @@ impl<T: Model> UpdateBuilder<T> {
         self
     }
 
-    /// Append a `SET field = <expression>` — the [`Expr`]-shaped form
-    /// that powers `F()` column references and arithmetic:
+    /// Append a `SET field = <expression>` — the relaxed form, with the
+    /// field named by string. The strict form is
+    /// `.set_typed(Post::views.set_expr(Post::views.f() + 1))`.
     ///
     /// ```ignore
     /// // Atomic counter increment, no read-modify-write race:
@@ -2503,20 +2507,20 @@ impl<T: Model> UpdateBuilder<T> {
     ///     .where_(Post::id.eq(7))
     ///     .update()
     ///     .set_expr("views", F("views") + 1)
-    ///     .execute_pool(&pool).await?;
+    ///     .execute(&pool).await?;
     /// ```
     ///
-    /// Accepts a bare [`F`](crate::core::F), a literal (anything that
-    /// `Into<SqlValue>`), or a full arithmetic tree.
+    /// Accepts an [`F`](crate::core::F), a literal, an arithmetic tree,
+    /// or a column of `T`; see [`IntoModelExpr`](crate::core::IntoModelExpr).
     #[must_use]
     pub fn set_expr(
         mut self,
         field: impl Into<String>,
-        expr: impl Into<crate::core::Expr>,
+        expr: impl crate::core::IntoModelExpr<T>,
     ) -> Self {
         self.set.push(PendingAssignment::RawExpr(RawExprAssignment {
             field: field.into(),
-            value: expr.into(),
+            value: expr.into_model_expr(),
         }));
         self
     }
@@ -2691,7 +2695,7 @@ fn temp_fk_target(to: &str) -> String {
     format!("`{to}` is a temporary table, which a lookup cannot follow; join it with `join(Join)`")
 }
 
-fn lower_select_related(
+pub(crate) fn lower_select_related(
     model: &'static ModelSchema,
     names: &[String],
 ) -> Result<Vec<crate::core::Join>, QueryError> {
@@ -3866,7 +3870,7 @@ pub struct AggregateBuilder<T: Model> {
     /// into the predicate or ORDER item.
     aliases: Vec<(std::borrow::Cow<'static, str>, AggregateExpr)>,
     having: Option<WhereExpr>,
-    order_by: Vec<(&'static str, bool)>,
+    order_by: Vec<crate::core::OrderKey<'static>>,
     limit: Option<i64>,
     offset: Option<i64>,
     /// First builder-time validation error, surfaced from `compile()`.
@@ -3891,14 +3895,15 @@ enum Grouping {
 }
 
 impl<T: Model> AggregateBuilder<T> {
-    /// Add a `GROUP BY` field (a column name works too). Call multiple times to group by more.
+    /// Add a `GROUP BY` field: a typed column of `T` (`Post::author`),
+    /// or a field or column name. Call multiple times to group by more.
     ///
     /// An explicit `.group_by(...)` always wins. Paired with
     /// [`Self::values`], the explicit list reaches the writer while
     /// the values list still drives the SELECT projection.
     #[must_use]
-    pub fn group_by(mut self, column: &'static str) -> Self {
-        self.group_by.push(column);
+    pub fn group_by(mut self, column: impl crate::core::ColumnOf<'static, T>) -> Self {
+        self.group_by.push(column.field_name());
         self
     }
 
@@ -4231,11 +4236,12 @@ impl<T: Model> AggregateBuilder<T> {
         self
     }
 
-    /// Add `ORDER BY` keys: an annotation alias, a field or column name, or a
-    /// joined `alias.col`. An unknown name fails `compile()`. `desc = true` → DESC.
+    /// Add `ORDER BY` keys: typed columns of `T` (`Post::views.desc()`),
+    /// or by name an annotation alias, a field or column, or a joined
+    /// `alias.col`. An unknown name fails `compile()`. `desc = true` → DESC.
     #[must_use]
-    pub fn order_by(mut self, items: &[(&'static str, bool)]) -> Self {
-        self.order_by.extend_from_slice(items);
+    pub fn order_by(mut self, items: impl crate::core::IntoOrderBy<'static, T>) -> Self {
+        self.order_by.extend(items.into_order_keys());
         self
     }
 
@@ -4322,13 +4328,26 @@ impl<T: Model> AggregateBuilder<T> {
         let order_join_cols: Vec<&'static str> = self
             .order_by
             .iter()
-            .map(|(c, _)| *c)
-            .filter(|c| c.contains('.'))
+            .filter_map(|k| match k {
+                crate::core::OrderKey::Name { name, .. } if name.contains('.') => Some(*name),
+                _ => None,
+            })
             .collect();
         let order_by = self
             .order_by
             .into_iter()
-            .map(|(col, desc)| {
+            .map(|key| {
+                let (col, desc) = match key {
+                    crate::core::OrderKey::Name { name, desc } => (name, desc),
+                    // A typed column is never an alias or a joined name.
+                    crate::core::OrderKey::Typed { field, desc, nulls } => {
+                        return Ok(crate::core::OrderItem::column_with_nulls(
+                            model.resolve_column(field)?,
+                            desc,
+                            nulls,
+                        ));
+                    }
+                };
                 Ok(match (alias_for(col), col.split_once('.')) {
                     (Some(agg), _) => crate::core::OrderItem::expr(
                         crate::core::Expr::Aggregate(Box::new(agg)),
@@ -4477,12 +4496,22 @@ fn resolve_aggregate_expr_columns(
         }
         AggregateExpr::Coalesced { inner, .. } => resolve_aggregate_expr_columns(model, inner),
         // Field names or columns, rewritten to the columns the writer emits.
+        // A typed key is a column already: only check it is this model's.
         AggregateExpr::Window(w) => {
-            for col in &mut w.partition_by {
-                *col = model.resolve_column(col)?;
+            let resolve = |col: &'static str, typed: bool| match typed {
+                true => model.field_by_column(col).map(|f| f.column).ok_or_else(|| {
+                    QueryError::UnknownField {
+                        model: model.name,
+                        field: col.to_owned(),
+                    }
+                }),
+                false => model.resolve_column(col),
+            };
+            for (i, col) in w.partition_by.iter_mut().enumerate() {
+                *col = resolve(col, w.typed.partition(i))?;
             }
-            for o in &mut w.order_by {
-                o.column = model.resolve_column(o.column)?;
+            for (i, o) in w.order_by.iter_mut().enumerate() {
+                o.column = resolve(o.column, w.typed.order(i))?;
             }
             for arg in &w.args {
                 validate_expr_columns_in_model(model, arg)?;

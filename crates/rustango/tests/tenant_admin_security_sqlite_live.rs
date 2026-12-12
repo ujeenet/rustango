@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::auth::permissions::{auto_create_permissions_pool, set_user_perm_pool, Permission};
+use rustango::auth::permissions::{auto_create_permissions, set_user_perm, Permission};
 use rustango::core::{Filter, Op, SqlValue};
 use rustango::orm::audit::{
     AuditLog, AuditOp, AuditSource, PendingEntry, DELETE_CODENAME as CLEAN, VIEW_CODENAME as VIEW,
@@ -18,7 +18,6 @@ use rustango::tenancy::tenant_console::{
 };
 use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, SubdomainResolver, TenantPools,
-    User,
 };
 use rustango::Model;
 use tower::ServiceExt;
@@ -59,7 +58,8 @@ fn own_rows(parts: &axum::http::request::Parts) -> Vec<Filter> {
     let uid = parts
         .extensions
         .get::<rustango::admin::AdminSession>()
-        .map_or(-1, |s| s.user_id);
+        .and_then(|s| s.user_id)
+        .unwrap_or(-1);
     vec![Filter::new("owner_id", Op::Eq, SqlValue::I64(uid))]
 }
 rustango::register_queryset_scope!("sec_owned", own_rows);
@@ -132,6 +132,8 @@ fn unique(prefix: &str) -> String {
 
 struct Env {
     admin: axum::Router,
+    /// The same admin with `require_access_admin(false)`.
+    admin_open: axum::Router,
     tenant: rustango::sql::Pool,
     secret: SessionSecret,
     slug: String,
@@ -198,21 +200,26 @@ async fn boot() -> Env {
     rustango::testkit::create_tables_for::<SecKid>(&tenant)
         .await
         .expect("sec_kid table");
-    rustango::i18n::db::ensure_table_pool(&tenant)
+    rustango::i18n::db::ensure_table(&tenant)
         .await
         .expect("translations table");
 
     let secret = SessionSecret::from_bytes(b"tenant-admin-security-secret-32b".to_vec());
-    let admin = TenantAdminBuilder::new(
-        pools.clone(),
-        reg_url,
-        ChainResolver::new().push(SubdomainResolver::new("app.test")),
-    )
-    .routes(RouteConfig::legacy())
-    .with_session(secret.clone())
-    .build();
+    let builder = |required: bool| {
+        TenantAdminBuilder::new(
+            pools.clone(),
+            reg_url.clone(),
+            ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        )
+        .routes(RouteConfig::legacy())
+        .require_access_admin(required)
+        .with_session(secret.clone())
+        .build()
+    };
+    let (admin, admin_open) = (builder(true), builder(false));
     Env {
         admin,
+        admin_open,
         tenant,
         secret,
         slug,
@@ -229,18 +236,25 @@ impl Env {
         self.login_as(is_superuser, perms).await.0
     }
 
-    /// As [`Self::login`], plus the user's id.
+    /// As [`Self::login`], plus the user's id. A non-superuser also gets
+    /// `auth.access_admin`, which the admin needs.
     async fn login_as(&self, is_superuser: bool, perms: &[&str]) -> (String, i64) {
-        let mut user = User {
-            username: unique("u"),
-            is_superuser,
-            password_hash: rustango::tenancy::password::hash("pw-123456789").unwrap(),
-            ..rustango::testkit::user()
-        };
+        let mut perms = perms.to_vec();
+        perms.push(rustango::auth::permissions::ACCESS_ADMIN_CODENAME);
+        self.login_exactly(is_superuser, &perms).await
+    }
+
+    /// A signed-in tenant user holding exactly `perms`, and its id.
+    async fn login_exactly(&self, is_superuser: bool, perms: &[&str]) -> (String, i64) {
+        let mut user = rustango::testkit::user();
+        user.username = unique("u");
+        user.is_superuser = is_superuser;
+        user.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
         user.insert(&self.tenant).await.expect("seed user");
         let uid = user.id.get().copied().unwrap();
         for p in perms {
-            set_user_perm_pool(
+            set_user_perm(
+                rustango::auth::permissions::Grantor::System,
                 rustango::auth::permissions::UserId::new(uid),
                 p,
                 true,
@@ -250,7 +264,7 @@ impl Env {
             .expect("grant");
         }
         let login = TenantSessionPayload::new(
-            uid,
+            rustango::auth::UserId::new(uid),
             &self.bound,
             3600,
             PasswordFingerprint::of(&self.secret, &user.password_hash),
@@ -285,7 +299,11 @@ impl Env {
     }
 
     async fn send(&self, req: Request<Body>) -> (StatusCode, String) {
-        let res = self.admin.clone().oneshot(req).await.unwrap();
+        Self::send_to(&self.admin, req).await
+    }
+
+    async fn send_to(admin: &axum::Router, req: Request<Body>) -> (StatusCode, String) {
+        let res = admin.clone().oneshot(req).await.unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         (status, String::from_utf8_lossy(&bytes).into_owned())
@@ -321,13 +339,13 @@ impl Env {
     async fn audit(&self, table: &'static str, pk: &str) {
         rustango::orm::audit::emit_one(
             &self.tenant,
-            &PendingEntry {
-                entity_table: table,
-                entity_pk: pk.to_owned(),
-                operation: AuditOp::Update,
-                source: AuditSource::System,
-                changes: serde_json::json!({ "marker": format!("{table}-{pk}") }),
-            },
+            &PendingEntry::new(
+                table,
+                pk.to_owned(),
+                AuditOp::Update,
+                AuditSource::System,
+                serde_json::json!({ "marker": format!("{table}-{pk}") }),
+            ),
         )
         .await
         .expect("emit audit");
@@ -374,6 +392,8 @@ async fn audit_cleanup_needs_audit_delete() {
     let env = boot().await;
     env.audit("sec_note", "1").await;
     let cookie = env.login(false, &[VIEW, "sec_note.view"]).await;
+    // The grants above are audited too.
+    let trail = env.audit_rows().await;
     let (status, _) = env
         .post(
             "/__admin/__audit/cleanup",
@@ -382,16 +402,14 @@ async fn audit_cleanup_needs_audit_delete() {
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(env.audit_rows().await, 1, "the trail must survive");
+    assert_eq!(env.audit_rows().await, trail, "the trail must survive");
 }
 
 /// #1979: the feed codenames are seeded under the audit table.
 #[tokio::test]
 async fn feed_codenames_are_seeded_under_the_audit_table() {
     let env = boot().await;
-    auto_create_permissions_pool(&env.tenant)
-        .await
-        .expect("seed");
+    auto_create_permissions(&env.tenant).await.expect("seed");
     for codename in [VIEW, CLEAN] {
         let rows: Vec<Permission> = Permission::objects()
             .filter("codename", codename)
@@ -409,6 +427,7 @@ async fn feed_codenames_do_not_open_the_audit_model() {
     let env = boot().await;
     env.audit("sec_note", "3").await;
     let cookie = env.login(false, &[VIEW, CLEAN, "sec_note.view"]).await;
+    let trail = env.audit_rows().await;
     let (status, body) = env.get("/__admin/__audit", &cookie).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = env.get("/__admin/rustango_audit_log", &cookie).await;
@@ -425,7 +444,7 @@ async fn feed_codenames_do_not_open_the_audit_model() {
     );
     let (status, _) = env.post(&uri, &cookie, "").await;
     assert!(status.is_client_error(), "{status}");
-    assert_eq!(env.audit_rows().await, 1, "the trail must survive");
+    assert_eq!(env.audit_rows().await, trail, "the trail must survive");
 }
 
 /// #1858: a string PK cannot break out of the feed's `href`.
@@ -452,7 +471,7 @@ async fn the_tenant_admin_serves_no_translations_editor() {
         let (status, _) = env.get(editor, &cookie).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{superuser}: GET");
     }
-    let rows = rustango::i18n::db::all_pool(&env.tenant).await.unwrap();
+    let rows = rustango::i18n::db::all(&env.tenant).await.unwrap();
     assert!(rows.is_empty(), "nothing written: {rows:?}");
 }
 
@@ -874,4 +893,193 @@ async fn the_password_page_shows_no_crafted_message() {
         )
         .await;
     assert!(page.contains("did not match"), "{page}");
+}
+
+/// A second org on the env's registry, with every framework table; its
+/// host and pool.
+async fn second_org(env: &Env) -> (String, rustango::sql::Pool) {
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        env._dir.path().join("t2.db").display()
+    );
+    let slug = unique("t");
+    let host = format!("{slug}.app.test");
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.storage_mode = rustango::core::tenant::StorageMode::Database;
+        o.backend_kind = rustango::core::tenant::BackendKind::Sqlite;
+        o.database_url = Some(url.clone());
+        o.host_pattern = Some(host.clone());
+    });
+    org.insert(&env._pools.registry_pool())
+        .await
+        .expect("seed org");
+    let pool = rustango::sql::Pool::connect(&url).await.expect("tenant");
+    rustango::testkit::migrate_framework(&pool)
+        .await
+        .expect("framework tables");
+    (host, pool)
+}
+
+/// A superuser `name` with password `pw-123456789`; its id.
+async fn seed_user(pool: &rustango::sql::Pool, name: &str) -> i64 {
+    let mut user = rustango::testkit::user();
+    user.username = name.to_owned();
+    user.is_superuser = true;
+    user.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+    user.insert(pool).await.expect("seed user");
+    user.id.get().copied().unwrap()
+}
+
+impl Env {
+    /// `POST /__login` on `host`; the status and whether a session was set.
+    async fn login_at(&self, host: &str, name: &str, pw: &str) -> (StatusCode, bool) {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/__login")
+            .header(header::HOST, host)
+            .header(header::COOKIE, "rustango_csrf=t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("_csrf=t&username={name}&password={pw}")))
+            .unwrap();
+        let res = self.admin.clone().oneshot(req).await.unwrap();
+        let session = res.headers().get_all(header::SET_COOKIE).iter().any(|c| {
+            c.to_str()
+                .unwrap_or("")
+                .starts_with(&format!("{COOKIE_NAME}="))
+        });
+        (res.status(), session)
+    }
+}
+
+/// The same username and user id in two orgs on one registry: a lockout
+/// in one leaves the other open.
+#[tokio::test]
+async fn a_lockout_in_one_org_leaves_the_other() {
+    let env = boot().await;
+    let (other, other_pool) = second_org(&env).await;
+    let name = unique("lk");
+    let id = seed_user(&env.tenant, &name).await;
+    assert_eq!(id, seed_user(&other_pool, &name).await, "same id in both");
+
+    for _ in 0..rustango::auth::account_lockout::DEFAULT_MAX_ATTEMPTS {
+        let (status, session) = env.login_at(&env.host, &name, "wrong").await;
+        assert_eq!((status, session), (StatusCode::SEE_OTHER, false));
+    }
+    let (status, _) = env.login_at(&env.host, &name, "pw-123456789").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "locked");
+    let (status, session) = env.login_at(&other, &name, "pw-123456789").await;
+    assert!(session, "the other org shares the lock: {status}");
+}
+
+fn get_req(env: &Env, uri: &str, cookie: &str) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .header(header::HOST, &env.host)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// A signed-in non-superuser without `auth.access_admin` gets a 403;
+/// with `require_access_admin(false)` they get in.
+#[tokio::test]
+async fn the_admin_needs_access_admin() {
+    let env = boot().await;
+    let (cookie, _) = env.login_exactly(false, &["sec_note.view"]).await;
+    let (status, body) = env.get("/__admin/", &cookie).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("auth.access_admin"), "{body}");
+    let (status, body) = Env::send_to(&env.admin_open, get_req(&env, "/__admin/", &cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // A superuser needs no grant.
+    let (root, _) = env.login_exactly(true, &[]).await;
+    assert_eq!(env.get("/__admin/", &root).await.0, StatusCode::OK);
+}
+
+/// Codenames in a user permission row, by user.
+async fn user_perm_rows(env: &Env, user: i64) -> Vec<String> {
+    use rustango::auth::permissions::UserPermission;
+    UserPermission::objects()
+        .filter("user_id", user)
+        .fetch(&env.tenant)
+        .await
+        .expect("user perms")
+        .into_iter()
+        .map(|p| p.codename)
+        .collect()
+}
+
+/// Through the admin, a non-superuser with change rights on the grant
+/// tables grants only codenames they hold, and never to themselves.
+#[tokio::test]
+async fn the_admin_refuses_grant_escalation() {
+    let env = boot().await;
+    let grant_tables = [
+        "rustango_user_permissions.add",
+        "rustango_user_permissions.change",
+        "rustango_user_permissions.delete",
+        "rustango_user_permissions.view",
+        "rustango_user_roles.add",
+        "rustango_user_roles.view",
+        "sec_note.view",
+    ];
+    let (cookie, me) = env.login_as(false, &grant_tables).await;
+    let (_, other) = env.login_as(false, &[]).await;
+    let post = |user: i64, codename: &str| format!("user_id={user}&codename={codename}&granted=on");
+    let (status, body) = env
+        .post(
+            "/__admin/rustango_user_permissions",
+            &cookie,
+            &post(other, "sec_note.delete"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "the form again: {body}");
+    assert!(body.contains("you do not hold"), "{body}");
+    assert!(!user_perm_rows(&env, other)
+        .await
+        .contains(&"sec_note.delete".to_owned()));
+    // Not to themselves either, held or not.
+    let (_, body) = env
+        .post(
+            "/__admin/rustango_user_permissions",
+            &cookie,
+            &post(me, "sec_note.delete"),
+        )
+        .await;
+    assert!(body.contains("your own"), "{body}");
+    assert!(!user_perm_rows(&env, me)
+        .await
+        .contains(&"sec_note.delete".to_owned()));
+    // Nor change their own roles.
+    let role = rustango::auth::permissions::create_role(&unique("r"), "", &env.tenant)
+        .await
+        .unwrap();
+    let (_, body) = env
+        .post(
+            "/__admin/rustango_user_roles",
+            &cookie,
+            &format!("user_id={me}&role_id={role}"),
+        )
+        .await;
+    assert!(body.contains("your own"), "{body}");
+    // A held codename goes through, and is audited.
+    let (status, body) = env
+        .post(
+            "/__admin/rustango_user_permissions",
+            &cookie,
+            &post(other, "sec_note.view"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    assert!(user_perm_rows(&env, other)
+        .await
+        .contains(&"sec_note.view".to_owned()));
+    let filter = rustango::orm::audit::AuditFilter::default()
+        .with_entity_table(Some("rustango_user_permissions".to_owned()))
+        .with_source(Some(format!("user:{me}")));
+    let n = rustango::orm::audit::count(&env.tenant, &filter)
+        .await
+        .unwrap();
+    assert_eq!(n, 1, "one audit row for the grant");
 }

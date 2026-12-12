@@ -98,7 +98,7 @@ pub(super) fn makemigrations<W: Write>(
         return Ok(());
     }
 
-    // Per-app makemigrations (slice 9.0g): filter inventory to models
+    // Per-app makemigrations: filter inventory to models
     // whose `resolved_app_label()` matches `<app>` and write the
     // result under `<project_root>/<app>/migrations/`. The `dir`
     // argument's parent is the project root so existing manage CLI

@@ -191,8 +191,7 @@ fn render_input_default(field: &FieldSchema, value: &str, pk_locked: bool) -> St
         " required"
     };
     // Caller passes `pk_locked=true` to mean "render this field as
-    // read-only" — used both for PKs on edit forms (slice 10.5
-    // pre-existing behavior) and for `readonly_fields` flagged via
+    // read-only" — used both for PKs on edit forms and for `readonly_fields` flagged via
     // `#[rustango(admin(...))]`.
     let readonly = if pk_locked { " readonly" } else { "" };
 
@@ -425,7 +424,7 @@ fn render_named_widget(
 // but takes a `&serde_json::Value` (the row object produced by
 // `crate::sql::row_to_json` / `row_to_json_my` / `row_to_json_sqlite`)
 // instead of a backend-specific `Row` type. The bundled admin's
-// fetch path (v0.36 slice 4) routes every row through
+// fetch path routes every row through
 // `select_rows_as_json` → these renderers, so the rendering
 // layer never sees a `PgRow` and works uniformly on PG / MySQL /
 // SQLite.

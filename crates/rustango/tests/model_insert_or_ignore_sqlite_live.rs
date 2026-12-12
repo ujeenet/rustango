@@ -2,6 +2,7 @@
 //! Live SQLite test for `Model::insert_or_ignore(&pool)` —
 //! Eloquent `Model::insertOrIgnore()` parity.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

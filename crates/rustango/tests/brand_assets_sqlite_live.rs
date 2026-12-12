@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
 use rustango::tenancy::admin::TenantAdminBuilder;
-use rustango::tenancy::operator_console::{router_full, SessionSecret};
-use rustango::tenancy::{branding, HeaderResolver, Org, TenantPools};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+use rustango::tenancy::{branding, HeaderResolver, TenantPools};
 use tower::ServiceExt as _;
 
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -223,6 +224,7 @@ async fn prefix_tenant_admin_serves_its_favicon() {
         t.url.clone(),
         rustango::tenancy::PathPrefixResolver,
     )
+    .without_auth("test: the tenant admin without a login")
     .build();
 
     let resp = send(&app, "localhost", &format!("/{}/admin", t.slug)).await;
@@ -272,8 +274,9 @@ async fn builder_brand_storage_serves_from_the_given_disk() {
 async fn tenant_admin_pages_use_the_tenant_favicon() {
     let _g = SUITE.lock().await;
     let t = tenant().await;
-    let app =
-        TenantAdminBuilder::new(t.pools.clone(), t.url.clone(), HeaderResolver::default()).build();
+    let app = TenantAdminBuilder::new(t.pools.clone(), t.url.clone(), HeaderResolver::default())
+        .without_auth("test: the tenant admin without a login")
+        .build();
     let host = format!("{}.localhost", t.slug);
 
     let resp = send(&app, &host, "/").await;
@@ -296,6 +299,7 @@ async fn brand_url_with_a_trailing_slash_still_serves() {
     let routes = rustango::tenancy::RouteConfig::default().with_brand_url("/_brand/".to_owned());
     let app = TenantAdminBuilder::new(t.pools.clone(), t.url.clone(), HeaderResolver::default())
         .routes(routes)
+        .without_auth("test: the tenant admin without a login")
         .build();
     let host = format!("{}.localhost", t.slug);
 
@@ -319,15 +323,13 @@ async fn console() -> (axum::Router, tempfile::TempDir) {
     let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
         tmp.path().join("brand"),
     ));
-    let console = router_full(
-        pool,
-        None,
-        None,
+    let console = OperatorConsole::new(
+        Arc::new(TenantPools::new(pool.clone())),
         SessionSecret::from_env_or_random(),
-        storage,
-        None,
-        "/_impersonation_handoff".into(),
-    );
+    )
+    .read_only()
+    .brand_storage(storage)
+    .router();
     (axum::Router::new().nest(PREFIX, console), tmp)
 }
 

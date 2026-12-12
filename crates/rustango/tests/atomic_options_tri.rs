@@ -144,7 +144,7 @@ async fn settings_are_transaction_local(pool: &Pool) {
             matches!(
                 res,
                 Err(ExecError::Sql(
-                    SqlError::OperatorNotSupportedInDialect { .. }
+                    SqlError::FeatureNotSupportedInDialect { .. }
                 ))
             ),
             "got {res:?}"
@@ -257,7 +257,7 @@ fn refused_by_dialect<T: std::fmt::Debug>(r: &Result<T, ExecError>) -> bool {
     matches!(
         r,
         Err(ExecError::Sql(
-            SqlError::OperatorNotSupportedInDialect { .. }
+            SqlError::FeatureNotSupportedInDialect { .. }
         ))
     )
 }

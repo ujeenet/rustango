@@ -88,15 +88,19 @@ const UNBACKED: &[(&str, usize)] = &[
     ("glossary.md", 0),
     ("migrations.md", 0),
     // Engine v2 guides. Prose, tables and JSON examples; the data-steps page holds four Rust examples.
-    ("migrations-v2.md", 0),
     ("migrations-v2-operations.md", 0),
     ("migrations-v2-data-steps.md", 4),
     ("migrations-v2-adopt.md", 0),
     ("migrations-v2-rollback.md", 0),
+    ("migrations-v2-switch.md", 0),
     // Added when #1391 published the page. Pure prose, links and a table —
     // a zero row rather than a carve-out for fence-less pages, so that a
     // Rust example added here later is still caught by the budget.
     ("release-notes.md", 0),
+    // A roadmap and a status table: prose and links, no Rust examples.
+    ("roadmap.md", 0),
+    // The schema-alias guide: one Rust model example, the rest is TOML, prose and links.
+    ("schema-aliases.md", 1),
 ];
 
 fn repo_root() -> PathBuf {
@@ -462,9 +466,10 @@ fn tenancy_and_auth_docs_match_the_code() {
             "with_schema_tenant_roles =>",
         ),
         (
-            "database_pool_for_org",
-            "-> Result<Arc<sqlx::Pool<DB>>, TenancyError>",
+            "all three refuse a tenant in maintenance",
+            "pub async fn ddl_pool(",
         ),
+        ("TenantPools::url_template", "pub fn url_template("),
         ("tab or line break", "holds a tab or line break"),
     ] {
         assert!(tenancy.contains(doc), "tenancy.md no longer says `{doc}`");

@@ -4,6 +4,7 @@
 //! shortcuts — Eloquent `Model::latest($field)->first()` /
 //! `oldest($field)->first()` parity.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

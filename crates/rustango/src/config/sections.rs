@@ -389,6 +389,10 @@ pub struct AdminSettings {
     /// the default, so you can move the admin without changing the
     /// whole route preset.
     pub url_prefix: Option<String>,
+    /// Whether a non-superuser needs `auth.access_admin` to enter the
+    /// tenant admin. `None` means yes; set `false` to let every active
+    /// user in, limited to their table permissions.
+    pub require_access_admin: Option<bool>,
 }
 
 with_setters!(AdminSettings {
@@ -399,6 +403,7 @@ with_setters!(AdminSettings {
     with_logo_url => logo_url: Option<String>,
     with_theme_mode => theme_mode: Option<String>,
     with_url_prefix => url_prefix: Option<String>,
+    with_require_access_admin => require_access_admin: Option<bool>,
 });
 
 /// Host-wide tenancy settings. Per-tenant resolver config lives on
@@ -411,10 +416,69 @@ pub struct TenancySettings {
     /// `Cli::with_settings`; the `RUSTANGO_APEX_DOMAIN` env var wins
     /// over it, as `RUSTANGO_BIND` does over `[server] bind`.
     pub apex_domain: Option<String>,
+    /// Per-tenant names for `#[rustango(schema = "…")]`. Applied by
+    /// `Cli::with_settings`; see [`SchemaAliasSettings`].
+    pub schema_aliases: Option<SchemaAliasSettings>,
 }
+
+/// `[tenancy.schema_aliases]`: each tenant's database (Postgres schema
+/// mode: schema) name is matched against `pattern`, and every logical
+/// `schema = "…"` name is rendered from `map` with its named captures.
+/// Installed once per process; do not change it after tenants exist.
+///
+/// ```toml
+/// [tenancy.schema_aliases]
+/// pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
+/// no_tenant = "error"
+/// [tenancy.schema_aliases.map]
+/// data_warehouse = "{prefix}_dw"
+/// ```
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SchemaAliasSettings {
+    /// A regex with named captures, matched against the whole name.
+    pub pattern: String,
+    /// What aliased queries get with no tenant: `"error"` (the default;
+    /// they fail) or `"logical"` (the logical names).
+    pub no_tenant: super::NoTenant,
+    /// Logical name to template; `{capture}` is replaced. A template with
+    /// captures uses every one; one with none is a name all tenants share.
+    pub map: std::collections::BTreeMap<String, String>,
+}
+
+impl SchemaAliasSettings {
+    /// Settings for `pattern`, with `no_tenant = "error"` and an empty map.
+    #[must_use]
+    pub fn new(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The checked rule.
+    #[cfg(all(feature = "tenancy", feature = "manage"))]
+    pub(crate) fn rule(
+        &self,
+    ) -> Result<crate::sql::schema_alias::SchemaAliasRule, crate::sql::SchemaAliasError> {
+        crate::sql::schema_alias::SchemaAliasRule::new(
+            &self.pattern,
+            self.no_tenant,
+            self.map.clone(),
+        )
+    }
+}
+
+with_setters!(SchemaAliasSettings {
+    with_pattern => pattern: String,
+    with_no_tenant => no_tenant: super::NoTenant,
+    with_map => map: std::collections::BTreeMap<String, String>,
+});
 
 with_setters!(TenancySettings {
     with_apex_domain => apex_domain: Option<String>,
+    with_schema_aliases => schema_aliases: Option<SchemaAliasSettings>,
 });
 
 /// Which cache backend to build. User-wired: the framework builds no
@@ -634,8 +698,8 @@ pub struct ServerSettings {
     /// are closed. `None` means 20. Keep it under the orchestrator's
     /// grace period (30 s on Kubernetes).
     pub shutdown_timeout_secs: Option<u64>,
-    /// Single-database `runserver` applies migrations before it binds.
-    /// `None` means on. Set `false` when a deploy step runs `migrate`.
+    /// `runserver` applies migrations at boot. `None` means on. Set
+    /// `false` when a deploy step runs them; `[migrate] boot` also has `"wait"`.
     pub migrate_on_boot: Option<bool>,
     /// Seconds a booting server waits for another run's migrate lock
     /// before it exits. `None` means 300.
@@ -1190,8 +1254,15 @@ mod tests {
         s.database.url = Some("postgres://app:DBSECRET@db/app?password=QSECRET".into());
         s.cache.redis_url = Some("redis://:REDISSECRET@cache:6379/0".into());
         s.mail.smtp_password = Some("SMTPSECRET".into());
+        s.migrate.database_url = Some("postgres://migrator:MIGSECRET@db/app".into());
         let dbg = format!("{s:?} {s:#?}");
-        for secret in ["DBSECRET", "QSECRET", "REDISSECRET", "SMTPSECRET"] {
+        for secret in [
+            "DBSECRET",
+            "QSECRET",
+            "REDISSECRET",
+            "SMTPSECRET",
+            "MIGSECRET",
+        ] {
             assert!(!dbg.contains(secret), "{secret} in {dbg}");
         }
         assert!(
@@ -1287,16 +1358,29 @@ read_only_tables = ["audit_log"]
 ///
 /// ```toml
 /// [migrate]
+/// engine = "v2"                 # boot refuses files or a missing dir that say otherwise
+/// boot = "migrate"              # "wait": a Job migrates, pods wait at /ready 503; "off"
 /// boot_stale_after_secs = 120   # a booting waiter gives up on a hung lock holder
 /// fleet_parallel = 4            # tenants migrated at once at boot
 /// fleet_canaries = ["acme"]     # migrated first; a failure stops the fleet
 /// fleet_max_failures = 10       # stop after more tenants failed
 /// fleet_active_only = false     # inactive tenants are migrated too by default
+/// table_lock_timeout_secs = 5   # a migration statement waits this long for a lock
+/// database_url = "postgres://migrator@db:5432/app"  # direct, past a transaction pooler
 /// ```
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct MigrateSettings {
+    /// `"v1"` or `"v2"`: the engine boot runs, whatever the files say. A
+    /// missing migrations dir or files of the other engine refuse boot.
+    /// `None` reads the engine from the files and the database.
+    pub engine: Option<String>,
+    /// What `runserver` does at boot: `"migrate"` (the default), `"wait"`
+    /// (serve `/ready` 503 until the database, and under tenancy every
+    /// tenant, reaches this binary's head; another process migrates) or
+    /// `"off"`. Set it or `[server] migrate_on_boot`, not both.
+    pub boot: Option<String>,
     /// A booting replica waiting for the migrate lock exits when the
     /// holder's heartbeat is older than this. `None` means 120.
     pub boot_stale_after_secs: Option<u64>,
@@ -1309,4 +1393,28 @@ pub struct MigrateSettings {
     pub fleet_max_failures: Option<usize>,
     /// The boot fleet leaves inactive tenants out.
     pub fleet_active_only: bool,
+    /// How long a migration statement waits for a table or row lock, both
+    /// engines; `--table-lock-timeout` beats it. `None` means 5.
+    pub table_lock_timeout_secs: Option<u64>,
+    /// The database migrations connect to, when the app's URL goes through
+    /// a transaction-mode pooler: boot migrate, wait mode, the migrate verbs
+    /// and, under tenancy, the registry and schema-mode tenants. `None`
+    /// uses the app's URL. Also `RUSTANGO__MIGRATE__DATABASE_URL`.
+    pub database_url: Option<String>,
+}
+
+impl std::fmt::Debug for MigrateSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MigrateSettings")
+            .field("engine", &self.engine)
+            .field("boot", &self.boot)
+            .field("boot_stale_after_secs", &self.boot_stale_after_secs)
+            .field("fleet_parallel", &self.fleet_parallel)
+            .field("fleet_canaries", &self.fleet_canaries)
+            .field("fleet_max_failures", &self.fleet_max_failures)
+            .field("fleet_active_only", &self.fleet_active_only)
+            .field("table_lock_timeout_secs", &self.table_lock_timeout_secs)
+            .field("database_url", &redacted_url(&self.database_url))
+            .finish()
+    }
 }

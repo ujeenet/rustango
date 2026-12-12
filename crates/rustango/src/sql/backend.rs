@@ -211,8 +211,8 @@ impl MysqlAutoIdSet for i64 {
 impl MysqlAutoIdSet for i32 {
     fn rustango_from_mysql_auto_id(id: i64) -> Result<Self, ExecError> {
         i32::try_from(id).map_err(|_| {
-            ExecError::Sql(super::SqlError::OperatorNotSupportedInDialect {
-                op: "i64 → i32 narrowing for AUTO_INCREMENT",
+            ExecError::Sql(super::SqlError::FeatureNotSupportedInDialect {
+                feature: "i64 → i32 narrowing for AUTO_INCREMENT",
                 dialect: "mysql",
             })
         })
@@ -226,8 +226,8 @@ impl MysqlAutoIdSet for i32 {
 impl MysqlAutoIdSet for uuid::Uuid {
     fn rustango_from_mysql_auto_id(_id: i64) -> Result<Self, ExecError> {
         Err(ExecError::Sql(
-            super::SqlError::OperatorNotSupportedInDialect {
-                op: "Auto<Uuid> assigned by AUTO_INCREMENT",
+            super::SqlError::FeatureNotSupportedInDialect {
+                feature: "Auto<Uuid> assigned by AUTO_INCREMENT",
                 dialect: "mysql",
             },
         ))
@@ -240,8 +240,8 @@ impl MysqlAutoIdSet for uuid::Uuid {
 impl MysqlAutoIdSet for String {
     fn rustango_from_mysql_auto_id(_id: i64) -> Result<Self, ExecError> {
         Err(ExecError::Sql(
-            super::SqlError::OperatorNotSupportedInDialect {
-                op: "Auto<String> assigned by AUTO_INCREMENT",
+            super::SqlError::FeatureNotSupportedInDialect {
+                feature: "Auto<String> assigned by AUTO_INCREMENT",
                 dialect: "mysql",
             },
         ))
@@ -256,8 +256,8 @@ impl MysqlAutoIdSet for String {
 impl MysqlAutoIdSet for chrono::DateTime<chrono::Utc> {
     fn rustango_from_mysql_auto_id(_id: i64) -> Result<Self, ExecError> {
         Err(ExecError::Sql(
-            super::SqlError::OperatorNotSupportedInDialect {
-                op: "Auto<DateTime> assigned by AUTO_INCREMENT",
+            super::SqlError::FeatureNotSupportedInDialect {
+                feature: "Auto<DateTime> assigned by AUTO_INCREMENT",
                 dialect: "mysql",
             },
         ))
@@ -286,7 +286,7 @@ pub trait AssignAutoPkPool {
 
     /// Assign the single `Auto<T>` PK from a MySQL `LAST_INSERT_ID()`.
     /// Models with multiple `Auto` columns surface
-    /// `OperatorNotSupportedInDialect` from this method.
+    /// `FeatureNotSupportedInDialect` from this method.
     ///
     /// # Errors
     /// [`ExecError::Sql`] when the model has more than one `Auto<T>`

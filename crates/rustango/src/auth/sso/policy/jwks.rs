@@ -1,32 +1,14 @@
 //! id_token verification: the signature against the issuer's JWKS (RS256 or
-//! ES256), then `aud`, `azp`, `exp`, `nbf` and `iss`.
-//!
-//! Key sets are cached per URL and egress policy for the response's
-//! `max-age` (clamped), and refetched early at most once a minute when a
-//! token names a key the set lacks (rotation).
+//! ES256), then `aud`, `azp`, `exp`, `nbf` and `iss`. Keys, parsing and the
+//! key set cache are the shared ones in `crate::auth::jwks`.
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{Duration, Instant};
-
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
 use serde_json::{Map, Value};
 
+use crate::auth::jwks::{self, JwsError, KeySet};
 use crate::auth::oauth2::{IssuerRule, OAuth2Provider};
-use crate::http::outbound::TargetPolicy;
 
 /// Clock skew allowed on `exp` and `nbf`.
 const LEEWAY_SECS: i64 = 60;
-const DEFAULT_TTL: Duration = Duration::from_secs(3600);
-const MIN_TTL: Duration = Duration::from_secs(300);
-const MAX_TTL: Duration = Duration::from_secs(86_400);
-/// How long a failed fetch is reused.
-const FAIL_TTL: Duration = Duration::from_secs(30);
-/// Least time between two fetches of one set for an unknown `kid`.
-const REFETCH_GAP: Duration = Duration::from_secs(60);
-/// Most key sets cached; past it, the oldest is dropped.
-const MAX_SETS: usize = 256;
 
 /// Why an id_token was not trusted. Its claims are then absent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,179 +52,16 @@ impl std::fmt::Display for IdTokenError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Alg {
-    Rs256,
-    Es256,
-}
-
-impl Alg {
-    fn parse(s: &str) -> Option<Self> {
-        match s {
-            "RS256" => Some(Self::Rs256),
-            "ES256" => Some(Self::Es256),
-            _ => None,
+impl From<JwsError> for IdTokenError {
+    fn from(e: JwsError) -> Self {
+        match e {
+            JwsError::Shape => Self::Malformed("not three parts"),
+            JwsError::Malformed(what) => Self::Malformed(what),
+            JwsError::Algorithm(a) => Self::Algorithm(a),
+            JwsError::UnknownKey => Self::UnknownKey,
+            JwsError::BadSignature => Self::BadSignature,
+            JwsError::Keys(e) => Self::Keys(e),
         }
-    }
-}
-
-#[derive(Debug)]
-enum Material {
-    /// Modulus and exponent, big-endian without leading zeros.
-    Rsa { n: Vec<u8>, e: Vec<u8> },
-    /// Uncompressed SEC1 point.
-    P256(Vec<u8>),
-}
-
-#[derive(Debug)]
-struct Key {
-    kid: Option<String>,
-    alg: Alg,
-    material: Material,
-}
-
-impl Key {
-    fn verifies(&self, input: &[u8], sig: &[u8]) -> bool {
-        use ring::signature as s;
-        match &self.material {
-            Material::Rsa { n, e } => s::RsaPublicKeyComponents { n, e }
-                .verify(&s::RSA_PKCS1_2048_8192_SHA256, input, sig)
-                .is_ok(),
-            Material::P256(point) => crate::crypto::internal::es256_verifies(
-                point,
-                input,
-                sig,
-                crate::crypto::internal::Es256Encoding::Fixed,
-            ),
-        }
-    }
-}
-
-/// One fetched key set.
-#[derive(Debug)]
-pub(crate) struct KeySet {
-    keys: Vec<Key>,
-    fetched: Instant,
-    ttl: Duration,
-}
-
-fn b64(s: &str) -> Option<Vec<u8>> {
-    URL_SAFE_NO_PAD.decode(s.trim_end_matches('=')).ok()
-}
-
-fn strip_zeros(mut v: Vec<u8>) -> Vec<u8> {
-    let lead = v.iter().take_while(|b| **b == 0).count();
-    v.drain(..lead);
-    v
-}
-
-impl KeySet {
-    /// The usable signing keys of a JWKS document; others are skipped.
-    fn parse(body: &[u8], ttl: Duration) -> Result<Self, IdTokenError> {
-        let doc: Value =
-            serde_json::from_slice(body).map_err(|e| IdTokenError::Keys(e.to_string()))?;
-        let list = doc
-            .get("keys")
-            .and_then(Value::as_array)
-            .ok_or_else(|| IdTokenError::Keys("no `keys` array".into()))?;
-        let text = |k: &Value, f: &str| k.get(f).and_then(Value::as_str).map(str::to_owned);
-        let keys = list
-            .iter()
-            .filter(|k| text(k, "use").is_none_or(|u| u == "sig"))
-            .filter_map(|k| {
-                let declared = text(k, "alg");
-                let (alg, material) = match (text(k, "kty")?.as_str(), text(k, "crv")) {
-                    ("RSA", _) => (
-                        Alg::Rs256,
-                        Material::Rsa {
-                            n: strip_zeros(b64(&text(k, "n")?)?),
-                            e: strip_zeros(b64(&text(k, "e")?)?),
-                        },
-                    ),
-                    ("EC", Some(c)) if c == "P-256" => {
-                        let (x, y) = (b64(&text(k, "x")?)?, b64(&text(k, "y")?)?);
-                        if x.len() != 32 || y.len() != 32 {
-                            return None;
-                        }
-                        let mut point = vec![4u8];
-                        point.extend(x);
-                        point.extend(y);
-                        (Alg::Es256, Material::P256(point))
-                    }
-                    _ => return None,
-                };
-                if declared.is_some_and(|d| Alg::parse(&d) != Some(alg)) {
-                    return None;
-                }
-                Some(Key {
-                    kid: text(k, "kid"),
-                    alg,
-                    material,
-                })
-            })
-            .collect();
-        Ok(Self {
-            keys,
-            fetched: Instant::now(),
-            ttl,
-        })
-    }
-
-    fn knows(&self, kid: Option<&str>) -> bool {
-        kid.is_none_or(|kid| self.keys.iter().any(|k| k.kid.as_deref() == Some(kid)))
-    }
-}
-
-/// A compact JWS split into its parts.
-struct Jws<'a> {
-    alg: Alg,
-    kid: Option<String>,
-    input: &'a [u8],
-    sig: Vec<u8>,
-    claims: Map<String, Value>,
-}
-
-fn split(token: &str) -> Result<Jws<'_>, IdTokenError> {
-    let mut parts = token.split('.');
-    let (Some(h), Some(p), Some(s), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(IdTokenError::Malformed("not three parts"));
-    };
-    let header: Map<String, Value> = b64(h)
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or(IdTokenError::Malformed("header"))?;
-    if header.contains_key("crit") {
-        return Err(IdTokenError::Malformed("crit header"));
-    }
-    let alg_name = header.get("alg").and_then(Value::as_str).unwrap_or("");
-    let alg = Alg::parse(alg_name).ok_or_else(|| IdTokenError::Algorithm(alg_name.to_owned()))?;
-    let claims: Map<String, Value> = b64(p)
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or(IdTokenError::Malformed("payload"))?;
-    Ok(Jws {
-        alg,
-        kid: header.get("kid").and_then(Value::as_str).map(str::to_owned),
-        input: token[..h.len() + 1 + p.len()].as_bytes(),
-        sig: b64(s).ok_or(IdTokenError::Malformed("signature"))?,
-        claims,
-    })
-}
-
-fn check_signature(set: &KeySet, jws: &Jws<'_>) -> Result<(), IdTokenError> {
-    let mut candidates = set
-        .keys
-        .iter()
-        .filter(|k| k.alg == jws.alg)
-        .filter(|k| jws.kid.is_none() || k.kid == jws.kid)
-        .peekable();
-    if candidates.peek().is_none() {
-        return Err(IdTokenError::UnknownKey);
-    }
-    if candidates.any(|k| k.verifies(jws.input, &jws.sig)) {
-        Ok(())
-    } else {
-        Err(IdTokenError::BadSignature)
     }
 }
 
@@ -294,70 +113,10 @@ fn verify_with(
     issuer: &IssuerRule,
     now: i64,
 ) -> Result<Map<String, Value>, IdTokenError> {
-    let jws = split(token)?;
-    check_signature(set, &jws)?;
+    let jws = jwks::split(token)?;
+    jwks::check_signature(set, &jws)?;
     check_claims(&jws.claims, client_id, issuer, now)?;
     Ok(jws.claims)
-}
-
-type CacheKey = (String, TargetPolicy);
-type Cached = (Instant, Result<Arc<KeySet>, String>);
-
-static SETS: LazyLock<Mutex<HashMap<CacheKey, Cached>>> = LazyLock::new(Mutex::default);
-
-/// When each set was last refetched for an unknown `kid`, success or not.
-static REFETCHED: LazyLock<Mutex<HashMap<CacheKey, Instant>>> = LazyLock::new(Mutex::default);
-
-/// Claim the one early refetch `key` may run now: none within
-/// [`REFETCH_GAP`] of the set's fetch or of the last attempt. Single-flight:
-/// concurrent callers see the claim and keep the cached set.
-fn claim_refetch(key: &CacheKey, set: &KeySet) -> bool {
-    if set.fetched.elapsed() < REFETCH_GAP {
-        return false;
-    }
-    let mut map = REFETCHED.lock().unwrap_or_else(PoisonError::into_inner);
-    if map.get(key).is_some_and(|at| at.elapsed() < REFETCH_GAP) {
-        return false;
-    }
-    if map.len() >= MAX_SETS {
-        map.retain(|_, at| at.elapsed() < REFETCH_GAP);
-    }
-    map.insert(key.clone(), Instant::now());
-    true
-}
-
-fn cached(key: &CacheKey) -> Option<Result<Arc<KeySet>, String>> {
-    let map = SETS.lock().unwrap_or_else(PoisonError::into_inner);
-    let (at, found) = map.get(key)?;
-    let ttl = found.as_ref().map_or(FAIL_TTL, |s| s.ttl);
-    (at.elapsed() < ttl).then(|| found.clone())
-}
-
-fn remember(key: CacheKey, found: Result<Arc<KeySet>, String>) {
-    let mut map = SETS.lock().unwrap_or_else(PoisonError::into_inner);
-    if map.len() >= MAX_SETS && !map.contains_key(&key) {
-        if let Some(oldest) = map
-            .iter()
-            .min_by_key(|(_, (at, _))| *at)
-            .map(|(k, _)| k.clone())
-        {
-            map.remove(&oldest);
-        }
-    }
-    map.insert(key, (Instant::now(), found));
-}
-
-async fn fetch(provider: &OAuth2Provider, url: &str) -> Result<Arc<KeySet>, String> {
-    let (body, max_age) = provider
-        .get_document(url)
-        .await
-        .map_err(|e| e.to_string())?;
-    let ttl = max_age.map_or(DEFAULT_TTL, |s| {
-        Duration::from_secs(s).clamp(MIN_TTL, MAX_TTL)
-    });
-    KeySet::parse(&body, ttl)
-        .map(Arc::new)
-        .map_err(|e| e.to_string())
 }
 
 /// Verify `token` for `provider`: its JWKS, `client_id` and issuer rule.
@@ -369,28 +128,15 @@ pub(crate) async fn verify(
     token: &str,
 ) -> Result<Map<String, Value>, IdTokenError> {
     let (url, issuer) = provider.id_token_keys().ok_or(IdTokenError::NoKeys)?;
-    let jws = split(token)?;
-    let key: CacheKey = (url.to_owned(), provider.egress_policy());
-    let mut set = match cached(&key) {
-        Some(found) => found,
-        None => {
-            let found = fetch(provider, url).await;
-            remember(key.clone(), found.clone());
-            found
-        }
-    }
-    .map_err(IdTokenError::Keys)?;
-    // A key the set lacks may be a fresh rotation: refetch, at most once a
-    // minute per set, failed attempts included; a failure keeps the old set.
-    if !set.knows(jws.kid.as_deref()) && claim_refetch(&key, &set) {
-        match fetch(provider, url).await {
-            Ok(fresh) => {
-                remember(key, Ok(Arc::clone(&fresh)));
-                set = fresh;
-            }
-            Err(e) => tracing::warn!(target: "rustango::sso", "JWKS refetch failed: {e}"),
-        }
-    }
+    let jws = jwks::split(token)?;
+    let set = jwks::key_set(
+        url,
+        provider.egress_policy(),
+        provider.has_client_hook(),
+        jws.kid.as_deref(),
+        || async { provider.get_document(url).await.map_err(|e| e.to_string()) },
+    )
+    .await?;
     let now = chrono::Utc::now().timestamp();
     verify_with(&set, token, &provider.client_id, issuer, now)
 }
@@ -400,6 +146,8 @@ pub(crate) mod testing {
     //! Signing helpers for tests: an ES256 key made per run, and a fixed RSA key.
 
     use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
     use ring::rand::SystemRandom;
     use ring::signature::{self as s, KeyPair as _};
 
@@ -504,8 +252,7 @@ mod tests {
     }
 
     fn set(keys: Vec<Value>) -> KeySet {
-        let doc = serde_json::json!({ "keys": keys });
-        KeySet::parse(doc.to_string().as_bytes(), DEFAULT_TTL).unwrap()
+        KeySet::from_doc(&serde_json::json!({ "keys": keys }))
     }
 
     fn now() -> i64 {
@@ -656,7 +403,7 @@ mod tests {
             serde_json::json!({"kty": "oct", "k": "AAAA"}),
             serde_json::json!({"kty": "EC", "crv": "P-384", "x": "AA", "y": "AA"}),
         ]);
-        assert!(s.keys.is_empty());
+        assert!(s.is_empty());
     }
 
     /// A key set server; `rotate` swaps in a second key.
@@ -664,9 +411,9 @@ mod tests {
     async fn server(
         first: Value,
         later: Option<Value>,
-    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let hits = Arc::new(AtomicUsize::new(0));
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
         let h = hits.clone();
         let app = axum::Router::new().route(
             "/jwks",
@@ -692,7 +439,7 @@ mod tests {
     fn provider(jwks: &str) -> OAuth2Provider {
         OAuth2Provider::new("oidc", CID, "s", "https://app/cb", "https://a", "https://t")
             .with_id_token_keys(jwks, issuer())
-            .with_egress(TargetPolicy::Public(
+            .with_egress(crate::http::outbound::TargetPolicy::Public(
                 crate::http::outbound::Allowlist::parse("127.0.0.1"),
             ))
     }
@@ -719,20 +466,11 @@ mod tests {
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         // Age the set past the gap: one refetch finds the new key.
-        let key = (url.clone(), p.egress_policy());
-        {
-            let mut map = SETS.lock().unwrap();
-            let entry = map.get_mut(&key).unwrap();
-            let mut aged = KeySet::parse(
-                serde_json::json!({"keys": [old.jwk()]})
-                    .to_string()
-                    .as_bytes(),
-                DEFAULT_TTL,
-            )
-            .unwrap();
-            aged.fetched = Instant::now().checked_sub(REFETCH_GAP).unwrap();
-            entry.1 = Ok(Arc::new(aged));
-        }
+        jwks::plant_aged(
+            &url,
+            p.egress_policy(),
+            &serde_json::json!({"keys": [old.jwk()]}),
+        );
         verify(&p, &new.sign(&claims(t))).await.unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
@@ -747,18 +485,11 @@ mod tests {
         let p = provider(&url);
         let t = now();
         verify(&p, &old.sign(&claims(t))).await.unwrap();
-        let key = (url.clone(), p.egress_policy());
-        {
-            let mut aged = KeySet::parse(
-                serde_json::json!({"keys": [old.jwk()]})
-                    .to_string()
-                    .as_bytes(),
-                DEFAULT_TTL,
-            )
-            .unwrap();
-            aged.fetched = Instant::now().checked_sub(REFETCH_GAP).unwrap();
-            SETS.lock().unwrap().get_mut(&key).unwrap().1 = Ok(Arc::new(aged));
-        }
+        jwks::plant_aged(
+            &url,
+            p.egress_policy(),
+            &serde_json::json!({"keys": [old.jwk()]}),
+        );
         let tok = stranger.sign(&claims(t));
         let runs = (0..5).map(|_| verify(&p, &tok));
         for r in futures_util::future::join_all(runs).await {

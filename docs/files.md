@@ -454,6 +454,16 @@ let cfg = AzureConfig::new("myaccount", key, "uploads");
 let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 ```
 
+With a managed identity, workload identity or client secret instead of the account key, calls use Entra ID bearer tokens and presigned URLs are user delegation SAS signed with a key from `Get User Delegation Key`. Works with shared-key access disabled. Tokens and keys are cached until shortly before they expire, and a 401 fetches a fresh token and retries once (not for a streamed body). The identity needs `Storage Blob Data Contributor` and `Storage Blob Delegator`. `AzureConfig::token_url` overrides the metadata or login URL.
+
+```rust
+use rustango::storage::azure::{AzureConfig, AzureIdentity};
+
+// No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
+// and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
+let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
+```
+
 Differences from S3 a direct upload has to respect:
 
 - The browser must send every header in `storage.presigned_put_headers(&put)`,
@@ -669,7 +679,9 @@ but **not** `allow_disks`, which binds them too: `is_superuser` elevates
 inside one tenant, and the object store is shared across all of them.
 Only a superuser may set another user's `uploaded_by_id`, and filing into a
 collection (upload, move or a nested collection) also needs
-`rustango_media_collections.view`.
+`rustango_media_collections.view`. Under a tenant context the grants come
+from the routed tenant's database, whatever pool `MediaPerms::new` got; that
+pool is read only when no tenant context is mounted.
 
 Three things it does not do:
 

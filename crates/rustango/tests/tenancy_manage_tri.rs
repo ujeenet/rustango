@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "postgres")]
 use std::time::Duration;
 
+use rustango::core::tenant::{BackendKind, Org, StorageMode};
 use rustango::core::{Column as _, TextEnum as _};
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::manage::api::{create_tenant, create_tenant_if_missing, CreateTenantOpts};
 use rustango::tenancy::provision::{provision_tenant, ProvisionOutcome, ProvisionRequest};
-use rustango::tenancy::{BackendKind, Org, StorageMode, TenancyError, TenantPools};
+use rustango::tenancy::{TenancyError, TenantPools};
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -184,10 +185,8 @@ impl Env {
 
     /// `org`'s applied project migrations.
     async fn applied(&self, org: &Org) -> std::collections::HashSet<String> {
-        let pool = typed!(self.registry, p => p.scoped_pool_dyn(org).await.expect("tenant pool"));
-        rustango::migrate::applied_set_pool(&pool)
-            .await
-            .expect("ledger")
+        let pool = typed!(self.registry, p => p.scoped_pool(org).await.expect("tenant pool"));
+        rustango::migrate::applied_set(&pool).await.expect("ledger")
     }
 
     /// A database-mode tenant URL on the registry's backend; PG and MySQL
@@ -631,7 +630,7 @@ async fn an_existing_schema_is_not_adopted(pool: &Pool) {
     #[cfg(feature = "postgres")]
     {
         for sql in ["CREATE SCHEMA app", "CREATE TABLE app.keep (id INT)"] {
-            rustango::sql::raw_execute_pool(&env.registry, sql, Vec::new())
+            rustango::sql::raw_execute_pool(sql, Vec::new(), &env.registry)
                 .await
                 .unwrap();
         }
@@ -751,13 +750,7 @@ where
     let mut tx = rustango::sql::transaction_pool(&env.registry)
         .await
         .expect("begin");
-    let mut row = rustango::tenancy::OrgHost {
-        id: rustango::sql::Auto::Unset,
-        org_id: *owner.id.get().unwrap(),
-        hostname: host.to_owned(),
-        enabled: true,
-        created_at: rustango::sql::Auto::Unset,
-    };
+    let mut row = rustango::tenancy::OrgHost::new(*owner.id.get().unwrap(), host.to_owned());
     row.insert_tx(&mut tx).await.expect("held host");
     let create = tokio::spawn(create);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -1001,9 +994,9 @@ async fn schema_mode_data_verbs_skip_public(pool: &Pool) {
     let fixture = env.tmp.path().join("bob.json");
     std::fs::write(&fixture, b.trim()).unwrap();
     rustango::sql::raw_execute_pool(
-        &env.registry,
         "DROP TABLE mt_a.rustango_users CASCADE",
         Vec::new(),
+        &env.registry,
     )
     .await
     .unwrap();
@@ -1343,7 +1336,7 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
     let opts = env.tenant_opts("cast").await;
     env.create(&dir, "mt-cast", opts).await.expect("tenant");
     let org = env.org("mt-cast").await.expect("org");
-    let tenant = typed!(env.registry, p => p.scoped_pool_dyn(&org).await.expect("tenant pool"));
+    let tenant = typed!(env.registry, p => p.scoped_pool(&org).await.expect("tenant pool"));
     let ddl = typed!(env.registry, p => p.ddl_pool(&org).await.expect("tenant DDL pool"));
     fresh_table::<Patient>(&ddl).await;
     fresh_table::<Vault>(&env.registry).await;
@@ -1369,7 +1362,7 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
         vec!["ssn"],
         rows,
     );
-    rustango::sql::bulk_insert_pool(&tenant, &bulk)
+    rustango::sql::bulk_insert_pool(&bulk, &tenant)
         .await
         .expect("bulk insert patients");
     let lost = rustango::core::BulkInsertQuery::new(
@@ -1377,7 +1370,7 @@ async fn reseal_covers_sealed_casts(pool: &Pool) {
         vec!["ssn"],
         vec![vec![sealed("a-key-nobody-has-0123456789abcdef", "lost")]],
     );
-    rustango::sql::bulk_insert_pool(&tenant, &lost)
+    rustango::sql::bulk_insert_pool(&lost, &tenant)
         .await
         .expect("insert a lost row");
     let vault = Vault {
@@ -1671,7 +1664,7 @@ async fn migrate_applies_app_folders(pool: &Pool) {
     let applied = env.applied(&org).await;
     assert!(applied.contains("0001_tenant"), "{out}");
     assert!(applied.contains("0002_blog"), "{out}");
-    let registry = rustango::migrate::applied_set_pool(&env.registry)
+    let registry = rustango::migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(registry.contains("0003_blog_registry"), "{out}");
@@ -1689,7 +1682,7 @@ async fn migrate_applies_app_folders(pool: &Pool) {
         .await
         .expect("migrate-tenants");
     assert!(env.applied(&org).await.contains("0004_blog"));
-    let registry = rustango::migrate::applied_set_pool(&env.registry)
+    let registry = rustango::migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(registry.contains("0005_blog_registry"));
@@ -1742,7 +1735,9 @@ async fn migrate_leaves_a_read_only_app_folder_alone(pool: &Pool) {
         for d in [&blog, &app] {
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        eprintln!("SKIPPED migrate_leaves_a_read_only_app_folder_alone: 0555 does not stop this user writing");
+        eprintln!(
+            "SKIPPED migrate_leaves_a_read_only_app_folder_alone: 0555 does not stop this user writing"
+        );
         return;
     }
     let res = env.run_out(&dir, &["migrate"]).await;
@@ -1776,7 +1771,7 @@ async fn dry_run_and_target_see_app_folders(pool: &Pool) {
         .run_out(&dir, &["migrate", "0002_blog_registry"])
         .await
         .expect("target");
-    let registry = rustango::migrate::applied_set_pool(&env.registry)
+    let registry = rustango::migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(registry.contains("0002_blog_registry"), "{out}");
@@ -1785,7 +1780,7 @@ async fn dry_run_and_target_see_app_folders(pool: &Pool) {
 
 /// The names `ledger` records on `pool`.
 async fn ledger(pool: &Pool, ledger: &str) -> std::collections::HashSet<String> {
-    rustango::migrate::applied_set_pool_with_ledger(pool, ledger)
+    rustango::migrate::applied_set_with_ledger(pool, ledger)
         .await
         .expect("ledger")
 }
@@ -1814,7 +1809,7 @@ async fn migrate_target_runs_the_projects_registry_chain(pool: &Pool) {
     migration(&dir, "0002_tenant", "SELECT 1");
     scoped_migration(&app, "0003_blog_registry", "SELECT 1", Registry);
     // No system ledger yet on a fresh registry.
-    let before = rustango::migrate::applied_set_pool_with_ledger(&env.registry, SYSTEM_LEDGER)
+    let before = rustango::migrate::applied_set_with_ledger(&env.registry, SYSTEM_LEDGER)
         .await
         .unwrap_or_default();
 
@@ -1823,7 +1818,7 @@ async fn migrate_target_runs_the_projects_registry_chain(pool: &Pool) {
             .run_out(&dir, &["migrate", target])
             .await
             .expect("target");
-        let applied = rustango::migrate::applied_set_pool(&env.registry)
+        let applied = rustango::migrate::applied_set(&env.registry)
             .await
             .expect("registry ledger");
         assert!(applied.contains(target), "{out}");
@@ -1874,7 +1869,7 @@ async fn migrate_target_before_a_legacy_framework_table(pool: &Pool) {
         .run_out(&dir, &["migrate", "0001_registry"])
         .await
         .expect("migrate to 0001");
-    let applied = rustango::migrate::applied_set_pool(&env.registry)
+    let applied = rustango::migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(applied.contains("0001_registry"), "{out}");
@@ -1904,7 +1899,7 @@ async fn a_target_in_two_folders_is_refused(pool: &Pool) {
         .await
         .expect_err("ambiguous target");
     assert!(err.to_string().contains("is in both"), "{err}");
-    let applied = rustango::migrate::applied_set_pool(&env.registry)
+    let applied = rustango::migrate::applied_set(&env.registry)
         .await
         .unwrap_or_default();
     assert!(!applied.contains("0001_dup"), "{applied:?}");
@@ -1931,7 +1926,7 @@ async fn downgrade_covers_app_folders(pool: &Pool) {
         out.contains("registry: rolled back 0002_blog_registry"),
         "{out}"
     );
-    let registry = rustango::migrate::applied_set_pool(&env.registry)
+    let registry = rustango::migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(!registry.contains("0002_blog_registry"), "{out}");
@@ -1976,7 +1971,7 @@ async fn downgrade_follows_apply_order(pool: &Pool) {
 
     let out = env.run_out(&dir, &["downgrade"]).await.expect("downgrade");
     assert!(out.contains("registry: rolled back 0005_registry"), "{out}");
-    let registry = rustango::migrate::applied_set_pool(&env.registry)
+    let registry = rustango::migrate::applied_set(&env.registry)
         .await
         .expect("registry ledger");
     assert!(registry.contains("0002_blog_registry"), "{out}");

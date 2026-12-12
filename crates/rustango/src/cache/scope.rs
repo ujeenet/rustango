@@ -97,6 +97,11 @@ impl CacheScope {
             .in_space(self.space.clone())
     }
 
+    /// The root cache and the key space, for a store built on this scope.
+    pub(crate) fn parts(&self) -> (BoxedCache, KeySpace) {
+        (self.root.clone(), self.space.clone())
+    }
+
     /// Delete every key of this tenant from the root, in every area.
     /// A global scope deletes nothing.
     ///

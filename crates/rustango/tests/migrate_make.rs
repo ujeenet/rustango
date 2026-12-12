@@ -46,10 +46,7 @@ fn post_table() -> TableSnapshot {
 }
 
 fn snapshot_with(tables: Vec<TableSnapshot>) -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables,
-        ..Default::default()
-    }
+    SchemaSnapshot::new(tables)
 }
 
 // ---------- empty dir → 0001_initial ----------
@@ -666,5 +663,31 @@ fn unchanged_table_comment_writes_nothing() {
     assert!(make_migrations_from(&dir, &current, None)
         .unwrap()
         .is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Engine v1 does not move a table between databases: a changed `schema`
+/// is a typed error that points at engine v2, and no file is written.
+#[test]
+fn a_moved_table_is_refused_with_a_typed_error() {
+    let dir = fresh_dir("moved_table");
+    make_migrations_from(&dir, &snapshot_with(vec![user_table()]), None)
+        .unwrap()
+        .unwrap();
+    let mut moved = user_table();
+    moved.schema = Some("warehouse".into());
+    let err = make_migrations_from(&dir, &snapshot_with(vec![moved]), None).unwrap_err();
+    match &err {
+        MigrateError::MovedTable {
+            table, from, to, ..
+        } => {
+            assert_eq!(table, "snap_user");
+            assert_eq!(from, &None);
+            assert_eq!(to.as_deref(), Some("warehouse"));
+        }
+        other => panic!("expected MovedTable, got {other:?}"),
+    }
+    assert!(err.to_string().contains("engine v2"), "{err}");
+    assert_eq!(file::list_dir(&dir).unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }

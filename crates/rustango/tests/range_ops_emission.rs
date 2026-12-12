@@ -131,7 +131,7 @@ fn mysql_rejects_range_op_with_clean_error() {
         .unwrap();
     let err = MySql.compile_select(&q).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert!(op.contains("range operators"), "op label: {op}");
             assert_eq!(dialect, "mysql");
         }

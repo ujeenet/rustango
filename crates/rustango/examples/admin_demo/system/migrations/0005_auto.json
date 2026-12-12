@@ -1,0 +1,271 @@
+{
+  "name": "0005_auto",
+  "created_at": "2026-12-09T04:00:04.029164+00:00",
+  "prev": "0004_auto",
+  "atomic": true,
+  "snapshot": {
+    "tables": [
+      {
+        "name": "rustango_admin_users",
+        "model": "AdminUser",
+        "fields": [
+          {
+            "name": "active",
+            "column": "active",
+            "ty": "bool",
+            "nullable": false,
+            "primary_key": false,
+            "default": "true"
+          },
+          {
+            "name": "created_at",
+            "column": "created_at",
+            "ty": "datetime",
+            "nullable": false,
+            "primary_key": false
+          },
+          {
+            "name": "id",
+            "column": "id",
+            "ty": "i64",
+            "nullable": false,
+            "primary_key": true,
+            "auto": true
+          },
+          {
+            "name": "is_superuser",
+            "column": "is_superuser",
+            "ty": "bool",
+            "nullable": false,
+            "primary_key": false,
+            "default": "false"
+          },
+          {
+            "name": "password_hash",
+            "column": "password_hash",
+            "ty": "string",
+            "nullable": false,
+            "primary_key": false,
+            "max_length": 200
+          },
+          {
+            "name": "sessions_revoked_at",
+            "column": "sessions_revoked_at",
+            "ty": "datetime",
+            "nullable": true,
+            "primary_key": false
+          },
+          {
+            "name": "username",
+            "column": "username",
+            "ty": "string",
+            "nullable": false,
+            "primary_key": false,
+            "max_length": 150,
+            "unique": true
+          }
+        ]
+      },
+      {
+        "name": "rustango_audit_log",
+        "model": "AuditLog",
+        "fields": [
+          {
+            "name": "changes",
+            "column": "changes",
+            "ty": "json",
+            "nullable": false,
+            "primary_key": false
+          },
+          {
+            "name": "entity_pk",
+            "column": "entity_pk",
+            "ty": "string",
+            "nullable": false,
+            "primary_key": false,
+            "max_length": 255
+          },
+          {
+            "name": "entity_table",
+            "column": "entity_table",
+            "ty": "string",
+            "nullable": false,
+            "primary_key": false,
+            "max_length": 255
+          },
+          {
+            "name": "id",
+            "column": "id",
+            "ty": "i64",
+            "nullable": false,
+            "primary_key": true,
+            "auto": true
+          },
+          {
+            "name": "occurred_at",
+            "column": "occurred_at",
+            "ty": "datetime",
+            "nullable": false,
+            "primary_key": false,
+            "default": "now()"
+          },
+          {
+            "name": "operation",
+            "column": "operation",
+            "ty": "string",
+            "nullable": false,
+            "primary_key": false,
+            "max_length": 32
+          },
+          {
+            "name": "source",
+            "column": "source",
+            "ty": "string",
+            "nullable": false,
+            "primary_key": false,
+            "max_length": 255
+          }
+        ]
+      },
+      {
+        "name": "rustango_content_types",
+        "model": "ContentType",
+        "fields": [
+          {
+            "name": "app_label",
+            "column": "app_label",
+            "ty": "string",
+            "nullable": false,
+            "primary_key": false,
+            "max_length": 100
+          },
+          {
+            "name": "id",
+            "column": "id",
+            "ty": "i64",
+            "nullable": false,
+            "primary_key": true,
+            "auto": true
+          },
+          {
+            "name": "model_name",
+            "column": "model_name",
+            "ty": "string",
+            "nullable": false,
+            "primary_key": false,
+            "max_length": 100
+          },
+          {
+            "name": "table",
+            "column": "table",
+            "ty": "string",
+            "nullable": false,
+            "primary_key": false,
+            "max_length": 100
+          }
+        ]
+      }
+    ],
+    "indexes": [
+      {
+        "name": "rustango_audit_log_entity_table_entity_pk_idx",
+        "table": "rustango_audit_log",
+        "columns": [
+          "entity_table",
+          "entity_pk"
+        ],
+        "unique": false,
+        "method": "btree"
+      },
+      {
+        "name": "rustango_audit_log_occurred_at_idx",
+        "table": "rustango_audit_log",
+        "columns": [
+          "occurred_at"
+        ],
+        "unique": false,
+        "method": "btree"
+      },
+      {
+        "name": "rustango_content_types_natural_key",
+        "table": "rustango_content_types",
+        "columns": [
+          "app_label",
+          "model_name"
+        ],
+        "unique": true,
+        "method": "btree"
+      }
+    ]
+  },
+  "forward": [
+    {
+      "schema": {
+        "DropIndex": {
+          "name": "rustango_media_collection_id_idx",
+          "table": "rustango_media"
+        }
+      }
+    },
+    {
+      "schema": {
+        "DropIndex": {
+          "name": "rustango_media_collections_parent_id_idx",
+          "table": "rustango_media_collections"
+        }
+      }
+    },
+    {
+      "schema": {
+        "DropIndex": {
+          "name": "rustango_media_disk_storage_key_idx",
+          "table": "rustango_media"
+        }
+      }
+    },
+    {
+      "schema": {
+        "DropIndex": {
+          "name": "rustango_media_status_idx",
+          "table": "rustango_media"
+        }
+      }
+    },
+    {
+      "schema": {
+        "DropIndex": {
+          "name": "rustango_media_tag_links_media_id_tag_id_idx",
+          "table": "rustango_media_tag_links"
+        }
+      }
+    },
+    {
+      "schema": {
+        "DropIndex": {
+          "name": "rustango_media_tag_links_tag_id_idx",
+          "table": "rustango_media_tag_links"
+        }
+      }
+    },
+    {
+      "schema": {
+        "DropTable": "rustango_media"
+      }
+    },
+    {
+      "schema": {
+        "DropTable": "rustango_media_collections"
+      }
+    },
+    {
+      "schema": {
+        "DropTable": "rustango_media_tag_links"
+      }
+    },
+    {
+      "schema": {
+        "DropTable": "rustango_media_tags"
+      }
+    }
+  ]
+}

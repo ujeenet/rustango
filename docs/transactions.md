@@ -276,7 +276,7 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   name given twice keeps the last value. The value is bound. The name must be dotted
   (`prefix.name`) with every part a plain identifier, so `search_path` or
   `role` return `ExecError::InvalidTxSetting`. On MySQL and SQLite, settings
-  return `ExecError::Sql(SqlError::OperatorNotSupportedInDialect)` before the
+  return `ExecError::Sql(SqlError::FeatureNotSupportedInDialect)` before the
   block begins.
 - **Nested blocks** cannot change these: `atomic_with` with options inside a
   block on the same pool returns `ExecError::InAtomic`.
@@ -388,6 +388,7 @@ what you pass.
 - `rustango::sql::fetch_with_prefetch_on`
 - `rustango::sql::model_shortcuts::increment_one_on`
 - queryset updates and deletes: `.update().execute_on(..)`, `.delete_on(..)`
+- raw SQL: `rustango::sql::raw_query_on` and `raw_execute_on`; with a held `PoolConn` the statements share one session without a transaction (advisory locks, `SET` variables, temp tables)
 
 ```rust
 use rustango::core::{BulkUpdateQuery, Model as _, SqlValue}; // `Model` brings `Account::SCHEMA` into scope
@@ -415,7 +416,7 @@ let set_100 = BulkUpdateQuery::new(
         .map(|id| vec![SqlValue::from(*id), SqlValue::from(100_i64)])
         .collect(),
 );
-bulk_update_on(&mut tx, &set_100).await?;
+bulk_update_on(&set_100, &mut tx).await?;
 increment_one_on::<Account, _>("id", SqlValue::from(ids[0]), "balance", 5, &mut tx).await?;
 tx.commit().await?; // or drop `tx` to roll it all back
 ```

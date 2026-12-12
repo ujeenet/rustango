@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::operator_console::{router, SessionSecret};
+use rustango::sql::sqlx;
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::{Operator, TenantPools};
 use tower::ServiceExt;
 
@@ -57,22 +57,28 @@ async fn boot() -> Booted {
     let registry = pools.registry_pool();
     let username = unique("op");
     let password = "letmein-please";
-    let mut op = Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        username.clone(),
+        rustango::auth::passwords::hash(password).unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     // `router()` deliberately — the audit page is read-only and must be
     // there even on a console that cannot change anything, which is
     // exactly the deployment where "what happened?" still needs
     // answering.
-    let app = router(registry.clone(), SessionSecret::from_env_or_random());
+    let app = OperatorConsole::new(
+        Arc::new(TenantPools::new(
+            registry
+                .clone()
+                .as_sqlite()
+                .expect("a SQLite registry")
+                .clone(),
+        )),
+        SessionSecret::from_env_or_random(),
+    )
+    .read_only()
+    .router();
 
     let login = app
         .clone()
@@ -138,13 +144,13 @@ impl Booted {
             extra.0.to_owned(),
             serde_json::Value::String(extra.1.to_owned()),
         );
-        let entry = rustango::orm::audit::PendingEntry {
-            entity_table: table,
-            entity_pk: pk.to_owned(),
-            operation: rustango::orm::audit::AuditOp::Action,
-            source: rustango::orm::audit::AuditSource::Custom(format!("operator:1:{verb}")),
-            changes: serde_json::Value::Object(changes),
-        };
+        let entry = rustango::orm::audit::PendingEntry::new(
+            table,
+            pk.to_owned(),
+            rustango::orm::audit::AuditOp::Action,
+            rustango::orm::audit::AuditSource::Custom(format!("operator:1:{verb}")),
+            serde_json::Value::Object(changes),
+        );
         rustango::orm::audit::emit_one(&self.registry, &entry)
             .await
             .expect("record an audit entry");

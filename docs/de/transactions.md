@@ -291,7 +291,7 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   Wert wird gebunden. Der Name muss Punkte enthalten (`prefix.name`) und jeder
   Teil ein schlichter Bezeichner sein, also liefern `search_path` oder `role`
   `ExecError::InvalidTxSetting`. Auf MySQL und SQLite liefern Einstellungen
-  `ExecError::Sql(SqlError::OperatorNotSupportedInDialect)`, bevor der Block
+  `ExecError::Sql(SqlError::FeatureNotSupportedInDialect)`, bevor der Block
   beginnt.
 - **Verschachtelte Blöcke** können das nicht ändern: `atomic_with` mit Optionen
   in einem Block auf demselben Pool liefert `ExecError::InAtomic`.
@@ -434,7 +434,7 @@ let set_100 = BulkUpdateQuery::new(
         .map(|id| vec![SqlValue::from(*id), SqlValue::from(100_i64)])
         .collect(),
 );
-bulk_update_on(&mut tx, &set_100).await?;
+bulk_update_on(&set_100, &mut tx).await?;
 increment_one_on::<Account, _>("id", SqlValue::from(ids[0]), "balance", 5, &mut tx).await?;
 tx.commit().await?; // or drop `tx` to roll it all back
 ```

@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
 use rustango::sql::sqlx;
-use rustango::tenancy::operator_console::{router_with_pools, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -66,7 +66,7 @@ async fn login_form_renders_default_brand_when_env_unset() {
     };
     let secret = SessionSecret::from_env_or_random();
     let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
-    let app = router_with_pools(pool, pools, secret);
+    let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
         .oneshot(
@@ -113,7 +113,7 @@ async fn login_form_picks_up_env_brand_name_and_tagline() {
     };
     let secret = SessionSecret::from_env_or_random();
     let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
-    let app = router_with_pools(pool, pools, secret);
+    let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
         .oneshot(
@@ -149,7 +149,7 @@ async fn login_form_picks_up_env_primary_color() {
     };
     let secret = SessionSecret::from_env_or_random();
     let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
-    let app = router_with_pools(pool, pools, secret);
+    let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
         .oneshot(
@@ -181,7 +181,7 @@ async fn login_form_picks_up_env_theme_mode_dark() {
     };
     let secret = SessionSecret::from_env_or_random();
     let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
-    let app = router_with_pools(pool, pools, secret);
+    let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
         .oneshot(
@@ -215,7 +215,7 @@ async fn login_form_rejects_invalid_env_primary_color() {
     };
     let secret = SessionSecret::from_env_or_random();
     let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
-    let app = router_with_pools(pool, pools, secret);
+    let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
         .oneshot(
@@ -247,7 +247,7 @@ async fn login_form_rejects_invalid_env_theme_mode() {
     };
     let secret = SessionSecret::from_env_or_random();
     let pools = Arc::new(rustango::tenancy::TenantPools::new(pool.clone()));
-    let app = router_with_pools(pool, pools, secret);
+    let app = OperatorConsole::new(pools, secret).router();
 
     let resp = app
         .oneshot(

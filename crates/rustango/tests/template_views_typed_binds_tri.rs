@@ -5,14 +5,12 @@
     feature = "template_views"
 ))]
 
+use rustango::prelude::*;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use rustango::core::Model as _;
-#[cfg(feature = "sqlite")]
-use rustango::sql::CounterPool as _;
-use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::sql::{Auto, ForeignKey, Pool};
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::{tri_dialect_test, Model};
 #[cfg(feature = "sqlite")]
@@ -50,8 +48,8 @@ pub struct Tag {
 pub struct Pin {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(max_length = 64, on = "code")]
-    pub tag: ForeignKey<Tag, String>,
+    #[rustango(max_length = 64)]
+    pub tag: ForeignKey<Tag, String, rustango::col!(Tag::code)>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -90,7 +88,7 @@ async fn slot_unique_index(pool: &Pool) {
     let sql = render_changes_split_with_dialect(&[change], &snap, pool.dialect())
         .expect("render the slot index");
     for stmt in sql.immediate {
-        rustango::sql::raw_execute_pool(pool, &stmt, Vec::new())
+        rustango::sql::raw_execute_pool(&stmt, Vec::new(), pool)
             .await
             .expect("create the slot index");
     }
@@ -513,7 +511,7 @@ async fn fk_display_binds_the_target_pk_type(pool: &Pool) {
     tag.insert(pool).await.expect("tag");
     let mut pin = Pin {
         id: Auto::Unset,
-        tag: ForeignKey::unloaded(UUID_A.to_owned()),
+        tag: ForeignKey::new(UUID_A.to_owned()),
     };
     pin.insert(pool).await.expect("pin");
     let (status, body) = send(pool, Method::GET, "/pins", "").await;
@@ -687,7 +685,7 @@ async fn update_view_restamps_auto_now(pool: &Pool) {
         ],
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
     );
-    rustango::sql::update_pool(pool, &age)
+    rustango::sql::update_pool(&age, pool)
         .await
         .expect("age the row");
 

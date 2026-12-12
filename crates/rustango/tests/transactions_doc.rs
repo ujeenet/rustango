@@ -9,15 +9,16 @@
 
 #![cfg(feature = "sqlite")]
 
+use rustango::prelude::*;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustango::core::{BulkUpdateQuery, Model as _, SqlValue};
+use rustango::core::{BulkUpdateQuery, SqlValue};
 use rustango::sql::model_shortcuts::increment_one_on;
 use rustango::sql::{
     atomic, atomic_with, bulk_update_on, get_or_create_tx, in_atomic, on_commit,
     run_ddl_idempotent, transaction_pool, update_or_create_tx, AtomicOptions, Auto, ExecError,
-    FetcherPool as _, Isolation, Pool, SqlError, TxSetting,
+    Isolation, Pool, SqlError, TxSetting,
 };
 use rustango::Model;
 
@@ -233,7 +234,7 @@ async fn atomic_with_on_sqlite() -> Result<(), BoxError> {
         .unwrap_err();
     assert!(matches!(
         err,
-        ExecError::Sql(SqlError::OperatorNotSupportedInDialect { .. })
+        ExecError::Sql(SqlError::FeatureNotSupportedInDialect { .. })
     ));
     assert!(err.to_string().contains("set_config"), "{err}");
 
@@ -375,7 +376,7 @@ async fn on_forms(tx: &mut rustango::sql::PoolTx<'_>) -> Result<(), BoxError> {
             .map(|id| vec![SqlValue::from(*id), SqlValue::from(100_i64)])
             .collect(),
     );
-    bulk_update_on(&mut *tx, &set_100).await?;
+    bulk_update_on(&set_100, &mut *tx).await?;
     increment_one_on::<Account, _>("id", SqlValue::from(ids[0]), "balance", 5, &mut *tx).await?;
     // Insert c@, skip a@ (already there).
     let more = [
@@ -423,7 +424,7 @@ async fn ddl_in_a_sqlite_block_rolls_back_with_it() {
     let p = pool.clone();
     let _ = atomic(&pool, move |_tx| {
         Box::pin(async move {
-            run_ddl_idempotent(&p, "CREATE TABLE notes (id INTEGER)").await?;
+            run_ddl_idempotent("CREATE TABLE notes (id INTEGER)", &p).await?;
             Err::<(), _>(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
         })
     })

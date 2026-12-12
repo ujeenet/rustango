@@ -297,7 +297,9 @@ en el campo si quieres el sufijo. Los querysets toman el nombre del campo: `filt
 `order_by`, `distinct_on` (ver [Nombres de campo y de columna](orm.md#nombres-de-campo-y-de-columna)).
 
 `ForeignKey<T>` toma por defecto `i64` como tipo de clave; si la PK del padre es de un
-tipo distinto, nómbralo: `ForeignKey<User, String>`. Un modelo puede apuntar a sí mismo:
+tipo distinto, nómbralo: `ForeignKey<User, String>`. Para apuntar a una columna
+única que no es la PK, nómbrala como tercer parámetro, con el nombre del campo Rust:
+`ForeignKey<Country, String, rustango::col!(Country::code)>`; `col!` solo nombra un campo `primary_key` o `unique`, y `on = "…"` en un campo `ForeignKey` es un error de compilación. Un modelo puede apuntar a sí mismo:
 `parent: Option<ForeignKey<Self>>` (o su propio nombre). Uno-a-uno usa `#[rustango(o2o = "parent_table")]`;
 muchos-a-muchos es una tabla separada — consulta
 [Recetario del ORM → Muchos-a-muchos](orm.md#muchos-a-muchos). Carga de forma anticipada las
@@ -434,17 +436,25 @@ Declarados sobre el **modelo**:
 
 `#[derive(Model)]` implementa el trait `Model` (`Post::SCHEMA`) y genera:
 
-- **`Post::objects()`** (alias `Post::query()`) → un `QuerySet<Post>` para filtrar,
+- **`Post::objects()`** → un `QuerySet<Post>` para filtrar,
   ordenar y obtener (el [recetario del ORM](orm.md) cubre la API de consultas).
 - **Constantes de campo tipadas** — `Post::title`, `Post::author_id` — usadas en
   `.where_(Post::author_id.eq(42))` para filtros verificados en compilación.
-- **Buscadores** — `find(pk, &pool)` → `Option<Self>`; `find_or_fail(pk, &pool)` →
-  `Self` (error si no existe); `find_many(pks, &pool)`; `find_or_insert(...)`.
-- **Escritores** — `save` (INSERT o UPDATE), `insert` (inserción
-  explícita), `delete` y `save_partial(&["title"], &pool)` (actualiza solo
-  algunas columnas), todos con `rustango::sql::Pool` en cada backend.
-- **Borrado lógico** (cuando está habilitado) — `soft_delete`, `restore`,
-  `force_delete`; `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+- **Escritores** — `save` (INSERT o UPDATE), `insert` (inserción explícita),
+  `save_if` y `delete`, con sus formas `_on` / `_tx`, todos con
+  `rustango::sql::Pool` en cada backend. Son métodos inherentes.
+- **Atajos**, en traits de `rustango::prelude` (`use rustango::prelude::*;`):
+  - `ModelShortcuts`, cada modelo: `all`, `count`, `exists`, `first`,
+    `paginate`, `bulk_insert`, `bulk_upsert` …
+  - `PkShortcuts`, modelos con clave primaria: `find(pk, &pool)` → `Option<Self>`;
+    `find_or_fail(pk, &pool)` → `Self` (error si no existe); `find_many(pks, &pool)`;
+    `find_or_insert(...)`; `refresh_from_db`; `save_partial(&["title"], &pool)`
+    (actualiza solo algunas columnas) …
+  - `SoftDeleteShortcuts`, con borrado lógico: `soft_delete`, `restore`,
+    `force_delete`; ver también `QuerySet::active()` / `with_trashed()` / `only_trashed()`.
+
+  Un campo o tu propio método con el mismo nombre gana: con un campo `count`,
+  `Post::count` es la columna y `<Post as ModelShortcuts>::count(&pool)` el atajo.
 
 ### save vs insert
 
@@ -502,10 +512,45 @@ la lista completa, incluyendo las avanzadas/específicas de PostgreSQL.
 | `fk_composite(...)` / `generic_fk(...)` | especificación | FK compuesta / FK genérica (content-type) |
 | `m2m(...)` / `generic_m2m(...)` | especificación | relación muchos-a-muchos / muchos-a-muchos genérica |
 | `managed` | `true` / `false` | `false` = la tabla es tuya; las migraciones la omiten |
+| `schema` | `"other_db"` | la tabla está en otra base de datos (MySQL) o en un esquema del mismo servidor; las consultas la nombran `other_db.table`. Con `[tenancy.schema_aliases]` es un nombre lógico que cada tenant resuelve; ver [Tablas en otra base de datos](#tablas-en-otra-base-de-datos) |
 | `view` | flag | el modelo lee una vista de la base de datos |
 | `permissions` | flag / `true` / `false` | activa (o desactiva) los permisos generados |
 | `extra_permissions` | `"codename:Label, …"` | codenames de permiso adicionales |
 | `verbose_name` / `verbose_name_plural` | `"Label"` | nombre legible del modelo en admin/formularios |
+
+### Tablas en otra base de datos
+
+La conexión de un tenant apunta a una base de datos. Cuando algunas de sus
+tablas viven en una base de datos hermana del mismo servidor MySQL, nómbrala
+con `schema`:
+
+```rust
+#[derive(Model)]
+#[rustango(table = "metadata_entity_types", schema = "entity_config", managed = false)]
+pub struct MetadataEntityType {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 255)]
+    pub name: String,
+}
+```
+
+Cada consulta nombra la tabla `` `entity_config`.`metadata_entity_types` ``
+allí donde es el destino del FROM, del JOIN o de la escritura, así que los
+querysets, las relaciones (`select_related`, las FK desde tus propias tablas),
+los ViewSets, el admin y los permisos funcionan sobre ella como sobre cualquier
+otro modelo. Las columnas mantienen la forma simple
+`metadata_entity_types.column`; una tabla calificada se sigue exponiendo con su
+propio nombre. Postgres lee `schema` como un esquema y SQLite como una base de
+datos adjunta, con el mismo SQL.
+
+Sin regla el nombre es fijo: cada tenant lee el mismo `entity_config`. Eso
+sirve para despliegues en los que el servidor de cada tenant tiene los mismos
+nombres de base de datos.
+
+#### Nombres por tenant: `[tenancy.schema_aliases]`
+
+El valor de `schema` puede ser un nombre lógico que cada tenant resuelve a su propia base. La regla, los nombres compartidos, las ayudas para SQL en bruto y los límites están en una sola página: [Alias de esquema](schema-aliases.md).
 
 ### A nivel de campo (sobre un campo)
 

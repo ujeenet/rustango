@@ -1,10 +1,10 @@
 #![cfg(feature = "sqlite")]
 //! Live SQLite test for the i18n DB-override layer — issue #532 Slice 1.
 //!
-//! Covers the full storage substrate: `ensure_table_pool` is idempotent,
-//! `upsert_pool` inserts then updates a `(locale, key)`, seeding from a
+//! Covers the full storage substrate: `ensure_table` is idempotent,
+//! `upsert` inserts then updates a `(locale, key)`, seeding from a
 //! `Translator`'s file catalogs is idempotent (`ON CONFLICT DO NOTHING`),
-//! and `refresh_overrides_pool` makes `Translator::translate` prefer the
+//! and `refresh_overrides` makes `Translator::translate` prefer the
 //! DB value over the file value while leaving non-overridden keys on the
 //! file catalog.
 //!
@@ -12,9 +12,7 @@
 
 use std::collections::HashMap;
 
-use rustango::i18n::db::{
-    all_pool, ensure_table_pool, refresh_overrides_pool, seed_from_translator_pool, upsert_pool,
-};
+use rustango::i18n::db::{all, ensure_table, refresh_overrides, seed_from_translator, upsert};
 use rustango::i18n::{Locale, Translator};
 use rustango::sql::{sqlx, Pool};
 
@@ -29,7 +27,7 @@ async fn empty_pool() -> Pool {
 
 async fn ready_pool() -> Pool {
     let pool = empty_pool().await;
-    ensure_table_pool(&pool).await.expect("ensure_table");
+    ensure_table(&pool).await.expect("ensure_table");
     pool
 }
 
@@ -43,31 +41,29 @@ fn catalog(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 #[tokio::test]
 async fn ensure_table_is_idempotent() {
     let pool = empty_pool().await;
-    ensure_table_pool(&pool).await.expect("first create");
-    ensure_table_pool(&pool)
-        .await
-        .expect("second create is a no-op");
+    ensure_table(&pool).await.expect("first create");
+    ensure_table(&pool).await.expect("second create is a no-op");
     // Table is usable.
-    assert_eq!(all_pool(&pool).await.unwrap().len(), 0);
+    assert_eq!(all(&pool).await.unwrap().len(), 0);
 }
 
 #[tokio::test]
 async fn upsert_inserts_then_updates_in_place() {
     let pool = ready_pool().await;
 
-    upsert_pool(&pool, "fr", "greeting", "Bonjour", "alice")
+    upsert(&pool, "fr", "greeting", "Bonjour", "alice")
         .await
         .unwrap();
-    upsert_pool(&pool, "es", "greeting", "Hola", "bob")
+    upsert(&pool, "es", "greeting", "Hola", "bob")
         .await
         .unwrap();
-    assert_eq!(all_pool(&pool).await.unwrap().len(), 2);
+    assert_eq!(all(&pool).await.unwrap().len(), 2);
 
     // Same (locale, key) again → UPDATE, not a duplicate row.
-    upsert_pool(&pool, "fr", "greeting", "Salut", "carol")
+    upsert(&pool, "fr", "greeting", "Salut", "carol")
         .await
         .unwrap();
-    let rows = all_pool(&pool).await.unwrap();
+    let rows = all(&pool).await.unwrap();
     assert_eq!(rows.len(), 2, "(locale, key) is unique — upsert updates");
     let fr = rows
         .iter()
@@ -90,10 +86,10 @@ async fn refresh_makes_translate_prefer_db_over_file() {
     assert_eq!(t.translate("fr", "greeting", &[]), "Bonjour (file)");
 
     // Operator edits `fr.greeting` in the DB, then we refresh the layer.
-    upsert_pool(&pool, "fr", "greeting", "Salut (db)", "op")
+    upsert(&pool, "fr", "greeting", "Salut (db)", "op")
         .await
         .unwrap();
-    let loaded = refresh_overrides_pool(&t, &pool).await.unwrap();
+    let loaded = refresh_overrides(&t, &pool).await.unwrap();
     assert_eq!(loaded, 1);
 
     // DB override wins for the edited key…
@@ -112,48 +108,48 @@ async fn seed_from_translator_is_idempotent() {
     t.insert_locale(Locale::new("en"), catalog(&[("a", "A"), ("b", "B")]));
     t.insert_locale(Locale::new("fr"), catalog(&[("a", "Ah")]));
 
-    let n1 = seed_from_translator_pool(&pool, &t).await.unwrap();
+    let n1 = seed_from_translator(&pool, &t).await.unwrap();
     assert_eq!(n1, 3, "2 en + 1 fr entries processed");
-    assert_eq!(all_pool(&pool).await.unwrap().len(), 3);
+    assert_eq!(all(&pool).await.unwrap().len(), 3);
 
     // Re-seed: every key already present → ON CONFLICT DO NOTHING.
-    let n2 = seed_from_translator_pool(&pool, &t).await.unwrap();
+    let n2 = seed_from_translator(&pool, &t).await.unwrap();
     assert_eq!(n2, 3, "still processes all entries");
     assert_eq!(
-        all_pool(&pool).await.unwrap().len(),
+        all(&pool).await.unwrap().len(),
         3,
         "no duplicate rows — files stay the read-only seed"
     );
 
     // A pre-existing DB edit is NOT clobbered by a re-seed.
-    upsert_pool(&pool, "fr", "a", "Salut-override", "op")
+    upsert(&pool, "fr", "a", "Salut-override", "op")
         .await
         .unwrap();
-    seed_from_translator_pool(&pool, &t).await.unwrap();
-    refresh_overrides_pool(&t, &pool).await.unwrap();
+    seed_from_translator(&pool, &t).await.unwrap();
+    refresh_overrides(&t, &pool).await.unwrap();
     assert_eq!(t.translate("fr", "a", &[]), "Salut-override");
 }
 
 #[tokio::test]
 async fn apply_all_does_not_bootstrap_the_managed_false_table() {
     // `Translation` is `managed = false`: its schema is owned by
-    // `ensure_table_pool` (UNIQUE(locale,key) + DB-defaulted timestamps),
+    // `ensure_table` (UNIQUE(locale,key) + DB-defaulted timestamps),
     // so the inventory-walk bootstrap must skip it. Otherwise it gets a
     // second, schema-mismatched CREATE TABLE from its field metadata —
     // the regression that broke `migrate_signals` / `mysql_live` when
     // this model first landed (apply_all walking every registered model,
     // not just the managed ones).
     let pool = empty_pool().await;
-    rustango::migrate::apply_all_pool(&pool)
+    rustango::migrate::apply_all(&pool)
         .await
-        .expect("apply_all_pool succeeds with a managed=false model in inventory");
+        .expect("apply_all succeeds with a managed=false model in inventory");
 
     // The bootstrap did NOT create rustango_translations…
     assert!(
-        all_pool(&pool).await.is_err(),
-        "managed=false table must be absent after apply_all_pool"
+        all(&pool).await.is_err(),
+        "managed=false table must be absent after apply_all"
     );
-    // …`ensure_table_pool` is its sole creator.
-    ensure_table_pool(&pool).await.unwrap();
-    assert_eq!(all_pool(&pool).await.unwrap().len(), 0);
+    // …`ensure_table` is its sole creator.
+    ensure_table(&pool).await.unwrap();
+    assert_eq!(all(&pool).await.unwrap().len(), 0);
 }

@@ -1,0 +1,79 @@
+{
+  "app": "rustango_tenancy_siblings_registry",
+  "engine": 2,
+  "format": 1,
+  "id": "0001_initial",
+  "operations": [
+    {
+      "indexes": [
+        {
+          "columns": [
+            "org_slug",
+            "logical"
+          ],
+          "name": "rustango_tenant_siblings_org_slug_logical_idx",
+          "unique": true
+        },
+        {
+          "columns": [
+            "place",
+            "physical"
+          ],
+          "name": "rustango_tenant_siblings_place_physical_idx",
+          "unique": true
+        }
+      ],
+      "op": "adopt_table",
+      "table": {
+        "fields": [
+          {
+            "column": "created_at",
+            "nullable": false,
+            "portable_default": "now",
+            "ty": "datetime"
+          },
+          {
+            "auto": true,
+            "column": "id",
+            "nullable": false,
+            "primary_key": true,
+            "ty": "i64"
+          },
+          {
+            "column": "logical",
+            "max_length": 63,
+            "nullable": true,
+            "ty": "string"
+          },
+          {
+            "column": "org_id",
+            "nullable": true,
+            "ty": "i64"
+          },
+          {
+            "column": "org_slug",
+            "max_length": 64,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "physical",
+            "max_length": 63,
+            "nullable": false,
+            "ty": "string"
+          },
+          {
+            "column": "place",
+            "max_length": 255,
+            "nullable": false,
+            "ty": "string"
+          }
+        ],
+        "name": "rustango_tenant_siblings",
+        "scope": "registry"
+      },
+      "v": 1
+    }
+  ],
+  "target": "registry"
+}

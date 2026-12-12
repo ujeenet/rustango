@@ -10,7 +10,7 @@
 //!     .where_(Post::id.eq(42))
 //!     .update()
 //!     .set("views", F("views") + 1)
-//!     .execute_pool(&pool).await?;
+//!     .execute(&pool).await?;
 //!
 //! // Column-vs-column filter.
 //! Reservation::objects()
@@ -33,6 +33,8 @@
 //! encode/decode paths all assume a real literal. A column reference
 //! has no `field_type()` until the schema resolves it, and it does not
 //! bind as a parameter. Two types keep both honest.
+
+#![deny(clippy::exhaustive_structs)]
 
 use std::ops;
 
@@ -260,9 +262,21 @@ pub enum JsonPathStep {
 /// `Column::eq()` / `.and()` / `.or()` builders used for `WHERE` work
 /// here too. `then` is any [`Expr`], including a nested `Case`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CaseBranch {
     pub condition: super::query::WhereExpr,
     pub then: Expr,
+}
+
+impl CaseBranch {
+    /// `WHEN condition THEN then`.
+    #[must_use]
+    pub fn new(condition: super::query::WhereExpr, then: impl Into<Expr>) -> Self {
+        Self {
+            condition,
+            then: then.into(),
+        }
+    }
 }
 
 /// Scalar database functions, built through [`crate::core::funcs`].
@@ -589,12 +603,17 @@ impl From<SqlValue> for Expr {
 /// Generate `From<$primitive> for Expr` for each primitive that
 /// already has `Into<SqlValue>`. A blanket
 /// `impl<T: Into<SqlValue>> From<T> for Expr` would clash with
-/// `From<SqlValue> for Expr`, so they are listed one by one.
+/// `From<SqlValue> for Expr`, so they are listed one by one. A literal
+/// fits the typed expression slots of every model too.
 macro_rules! expr_from_primitive {
     ($($t:ty),+ $(,)?) => {
         $(
             impl From<$t> for Expr {
                 fn from(v: $t) -> Self { Self::Literal(SqlValue::from(v)) }
+            }
+            impl super::column::seal::ModelExpr for $t {}
+            impl<M: super::Model> super::column::IntoModelExpr<M> for $t {
+                fn into_model_expr(self) -> Expr { self.into() }
             }
         )+
     };
@@ -613,7 +632,7 @@ expr_from_primitive! {
 /// glance that an argument is a column, not a string value:
 ///
 /// ```ignore
-/// .update().set("views", F("views") + 1).execute_pool(&pool).await?;
+/// .update().set("views", F("views") + 1).execute(&pool).await?;
 /// //              ^^^^^^^ column ref      ^^^ literal
 /// ```
 ///
@@ -621,6 +640,7 @@ expr_from_primitive! {
 /// [`Expr::BinOp`] with no `.into()` at the call site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(non_camel_case_types)] // A bare `F` reads as a call at the use site.
+#[allow(clippy::exhaustive_structs)] // `F("col")` is the API.
 pub struct F(pub &'static str);
 
 impl F {

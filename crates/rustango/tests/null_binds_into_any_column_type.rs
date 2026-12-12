@@ -44,12 +44,11 @@ const SQLITE_DDL: &str = r#"CREATE TABLE nulls_probe (
 #[tokio::test]
 async fn sqlite_accepts_a_null_in_a_bigint_column() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(&pool, SQLITE_DDL, Vec::new())
+    rustango::sql::raw_execute_pool(SQLITE_DDL, Vec::new(), &pool)
         .await
         .expect("create");
 
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO nulls_probe (who, when_, blob, note) VALUES (?, ?, ?, ?)",
         vec![
             SqlValue::Null,
@@ -57,6 +56,7 @@ async fn sqlite_accepts_a_null_in_a_bigint_column() {
             SqlValue::Null,
             SqlValue::Null,
         ],
+        &pool,
     )
     .await
     .expect("a NULL must be writable into every column type");
@@ -105,7 +105,6 @@ async fn postgres_accepts_a_null_in_a_bigint_column() {
 
     let pool = Pool::Postgres(pg.clone());
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO nulls_probe (who, when_, blob, note) VALUES ($1, $2, $3, $4)",
         vec![
             SqlValue::Null,
@@ -113,6 +112,7 @@ async fn postgres_accepts_a_null_in_a_bigint_column() {
             SqlValue::Null,
             SqlValue::Null,
         ],
+        &pool,
     )
     .await
     .expect(

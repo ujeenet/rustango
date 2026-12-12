@@ -4,6 +4,7 @@
 use std::io::Write;
 use std::path::Path;
 
+use crate::migrate::runner::FakeScope;
 use crate::tenancy::error::TenancyError;
 use crate::tenancy::migrate as tenant_migrate;
 use crate::tenancy::pools::TenantPools;
@@ -187,7 +188,11 @@ fn write_tenant_report<W: Write>(
     )?;
     for o in &report.tenants {
         if let Some(err) = &o.error {
-            writeln!(w, "  ✗ {}: {err}", o.slug)?;
+            if o.databases.is_empty() {
+                writeln!(w, "  ✗ {}: {err}", o.slug)?;
+            } else {
+                writeln!(w, "  ✗ {} [{}]: {err}", o.slug, o.databases.join(", "))?;
+            }
         } else if o.applied.is_empty() {
             writeln!(w, "  · {}: up to date", o.slug)?;
         } else {
@@ -401,6 +406,8 @@ pub(super) async fn migrate_all_cmd<W: Write + Send, DB: TenantDb>(
         match arg.as_str() {
             "--help" | "-h" => help = true,
             "--dry-run" => dry_run = true,
+            // Read by the registry-scoped run `args` go to.
+            "--accept-data-loss" => {}
             "--system" => fake_scope = FakeScope::System,
             "--all-tenants" => fake_all_tenants = true,
             "--fake" => {
@@ -436,6 +443,8 @@ pub(super) async fn migrate_all_cmd<W: Write + Send, DB: TenantDb>(
             "migrate                         apply registry-scoped + every tenant's pending migrations\n\
              migrate <target>                forward or back to <target> (registry-scoped only; tenants: migrate-tenants\n\
                                              forward, downgrade --tenant <slug> | --all-tenants back)\n\
+             migrate <target> --accept-data-loss\n\
+                                             roll back over dropped tables/columns (re-created empty)\n\
              migrate --dry-run               preview SQL for registry-scoped pending migrations\n\
              migrate --fake <name>           insert <name> into the registry ledger WITHOUT running its SQL\n\
                                              (recovery path when tables exist but the ledger row is missing — fixes\n\
@@ -460,19 +469,15 @@ pub(super) async fn migrate_all_cmd<W: Write + Send, DB: TenantDb>(
         let (fake_dir, ledger) = fake_scope.resolve(dir);
         check_fake_names(&fake_dir, &fakes, fake_all_tenants)?;
         if fake_all_tenants {
-            return fake_apply_across_tenants(pools, ledger, &fakes, w).await;
+            return fake_apply_across_tenants(pools, &fake_dir, ledger, &fakes, w).await;
         }
-        if fake_scope == FakeScope::System {
-            return fake_apply_to_pool(
-                &pools.registry_pool(),
-                ledger,
-                &fakes,
-                "registry (system chain)",
-                w,
-            )
-            .await;
-        }
-        return fake_apply_to_registry(pools, &fakes, w).await;
+        let label = if fake_scope == FakeScope::System {
+            "registry (system chain)"
+        } else {
+            "registry"
+        };
+        let registry = pools.registry_pool();
+        return fake_apply_to_pool(&registry, &fake_dir, ledger, &fakes, label, w).await;
     }
     if target.is_some() || dry_run {
         // Targeted / dry-run mode is registry-only — tenant-scoped
@@ -533,8 +538,12 @@ async fn run_registry_scoped<W: Write + Send, DB: TenantDb>(
             rustango::migrate::applied_or_empty(&registry, rustango::migrate::LEDGER_TABLE).await?;
         // `None` too when applied meanwhile: the move is then backward.
         if !applied.contains(target.as_str()) {
+            let allow = crate::migrate::invert::Allow {
+                data_loss: args.iter().any(|a| a == "--accept-data-loss"),
+            };
             let moved =
-                tenant_migrate::migrate_registry_to(&pools.registry_pool(), dir, target).await?;
+                tenant_migrate::migrate_registry_to(&pools.registry_pool(), dir, target, allow)
+                    .await?;
             if let Some(moved) = moved {
                 for m in &moved.unapplied {
                     writeln!(w, "  unapplied {}", m.name)?;
@@ -600,7 +609,8 @@ const DOWNGRADE_USAGE: &str =
     "downgrade [N | <target>] [--tenant <slug> | --all-tenants [--yes]]   roll back the last N \
      (default 1) applied migrations, or those of <target>'s folder applied after it: \
      registry-scoped, or tenant-scoped in one tenant / every active tenant. --all-tenants \
-     prints each tenant's plan; --yes runs it";
+     prints each tenant's plan; --yes runs it; --plan prints the SQL (physical names) \
+     and runs nothing; --accept-data-loss rolls back over dropped tables/columns";
 
 /// `downgrade [N]` on the registry ledger, or with `--tenant <slug>` /
 /// `--all-tenants` on the tenant ledgers, over that scope's files only.
@@ -623,11 +633,14 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
         &super::args::Spec {
             verb: "downgrade",
             usage: DOWNGRADE_USAGE,
-            switches: &["--all-tenants", "--yes"],
+            switches: &["--all-tenants", "--yes", "--plan", "--accept-data-loss"],
             valued: &["--tenant"],
             max_positionals: 1,
         },
     )?;
+    let allow = crate::migrate::invert::Allow {
+        data_loss: parsed.has("--accept-data-loss"),
+    };
     let rollback = match parsed.positional(0) {
         Some(n) if n.chars().all(|c| c.is_ascii_digit()) => Rollback::Steps(
             n.parse::<usize>()
@@ -664,6 +677,7 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
                 project.dirs(),
                 rollback,
                 ledger,
+                allow,
             )
             .await?;
             for (_, m) in &touched.unapply {
@@ -714,20 +728,37 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
         }
     }
     let project = tenant_migrate::ScopedProject::of(dir, MigrationScope::Tenant).await?;
-    let run = !all || parsed.has("--yes");
+    let plan_sql = parsed.has("--plan");
+    let run = !plan_sql && (!all || parsed.has("--yes"));
     let mut failed = 0;
     for org in &orgs {
+        let mut sql_lines: Vec<String> = Vec::new();
         let step = async {
             let (pool, own) = pools.operator_pool_dyn(org).await?;
             let result = async {
                 let ledger = rustango::migrate::LEDGER_TABLE;
                 let order = crate::migrate::ApplyOrder::read_or_empty(&pool, ledger).await?;
                 let plan = rollback.plan(project.dirs(), &order)?;
+                if plan_sql && !plan.unapply.is_empty() {
+                    let previews = crate::migrate::rollback_previews(
+                        &pool,
+                        project.dirs(),
+                        rollback,
+                        ledger,
+                        allow,
+                    )
+                    .await?;
+                    for p in &previews {
+                        sql_lines.push(format!("-- {}: roll back {}", org.slug, p.name));
+                        sql_lines.extend(p.statements.iter().map(|s| format!("{s};")));
+                    }
+                }
                 // Chosen again under the lock: a migrate in between moves the plan.
                 let done = if !run || plan.unapply.is_empty() {
                     plan
                 } else {
-                    crate::migrate::rollback_pool(&pool, project.dirs(), rollback, ledger).await?
+                    crate::migrate::rollback_pool(&pool, project.dirs(), rollback, ledger, allow)
+                        .await?
                 };
                 let names = done.unapply.into_iter().map(|(_, m)| m.name).collect();
                 Ok::<(Vec<String>, Vec<String>), rustango::migrate::MigrateError>((
@@ -741,6 +772,9 @@ pub(super) async fn downgrade_cmd<W: Write, DB: TenantDb>(
             result.map_err(TenancyError::Migrate)
         };
         let result = step.await;
+        for line in &sql_lines {
+            writeln!(w, "{line}")?;
+        }
         match &result {
             Ok((names, _)) if names.is_empty() => {
                 writeln!(w, "  · {}: nothing to downgrade", org.slug)?;
@@ -805,32 +839,6 @@ pub(super) fn init_tenancy_cmd_with<W: Write>(
 
 // ---------- migrate --fake ---------- (#64)
 
-/// Backfill the registry ledger with `names` without running any SQL.
-/// Recovery path for the "tables exist but the ledger row is missing"
-/// drift that surfaces as `relation "X" already exists` (Postgres
-/// 42P07) on the next `migrate` attempt — common when the registry
-/// DB was set up out-of-band, the ledger table was dropped, or a
-/// previous migration partially succeeded.
-///
-/// Each `name` is validated against the migration directory before
-/// the row lands so operators can't backfill a typo. The ledger
-/// schema is created if missing (same shape as `ensure_ledger`).
-async fn fake_apply_to_registry<W: Write, DB: TenantDb>(
-    pools: &TenantPools<DB>,
-    names: &[String],
-    w: &mut W,
-) -> Result<(), TenancyError> {
-    let registry = pools.registry_pool();
-    fake_apply_to_pool(
-        &registry,
-        rustango::migrate::LEDGER_TABLE,
-        names,
-        "registry",
-        w,
-    )
-    .await
-}
-
 /// Stamp `names` into `ledger` for **every active tenant**.
 ///
 /// The framework's own tables live per tenant, so repairing a drifted
@@ -841,6 +849,7 @@ async fn fake_apply_to_registry<W: Write, DB: TenantDb>(
 /// can't leave the others unrepaired.
 async fn fake_apply_across_tenants<W: Write, DB: TenantDb>(
     pools: &TenantPools<DB>,
+    dir: &Path,
     ledger: &str,
     names: &[String],
     w: &mut W,
@@ -872,7 +881,7 @@ async fn fake_apply_across_tenants<W: Write, DB: TenantDb>(
                 continue;
             }
         };
-        if let Err(e) = fake_apply_to_pool(&pool, ledger, names, &org.slug, w).await {
+        if let Err(e) = fake_apply_to_pool(&pool, dir, ledger, names, &org.slug, w).await {
             failures += 1;
             writeln!(w, "  ! {e}")?;
         }
@@ -883,43 +892,6 @@ async fn fake_apply_across_tenants<W: Write, DB: TenantDb>(
         orgs.len()
     )?;
     tenant_failures(failures, orgs.len())
-}
-
-/// Which migration chain a `--fake` targets.
-///
-/// The framework keeps its own tables in a **separate** chain (generated
-/// `system/migrations/`, recorded in `__rustango_system_migrations__`) from
-/// the project's (`migrations/`, `__rustango_migrations__`), so stamping a
-/// row needs to know which pair to use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FakeScope {
-    /// The project's own migrations.
-    Project,
-    /// The framework's system-app migrations.
-    System,
-}
-
-impl FakeScope {
-    /// The `(directory, ledger)` pair this scope stamps into, given the
-    /// project's migrations dir.
-    fn resolve(self, dir: &Path) -> (std::path::PathBuf, &'static str) {
-        match self {
-            Self::Project => (dir.to_path_buf(), rustango::migrate::LEDGER_TABLE),
-            Self::System => {
-                // `system/migrations/` sits beside the project's
-                // `migrations/` — mirror `SystemChain::for_migrations_dir`.
-                let root = if dir.file_name().and_then(|n| n.to_str()) == Some("migrations") {
-                    dir.parent().unwrap_or(dir)
-                } else {
-                    dir
-                };
-                (
-                    root.join("system").join("migrations"),
-                    rustango::migrate::SYSTEM_LEDGER_TABLE,
-                )
-            }
-        }
-    }
 }
 
 /// Each name must be a migration in `dir` of the scope being stamped:
@@ -962,61 +934,18 @@ fn check_fake_names(dir: &Path, names: &[String], all_tenants: bool) -> Result<(
     Ok(())
 }
 
-/// Backfill `ledger` in `pool` with `names` without running any SQL.
-///
-/// Recovery path for the "tables exist but the ledger row is missing" drift
-/// that surfaces as `relation "X" already exists` (Postgres 42P07) /
-/// `table already exists` (MySQL 1050) on the next `migrate` — a DB set up
-/// out-of-band, a dropped ledger, a partially-succeeded migration, or a
-/// subsystem whose tables predate its migration.
-///
-/// The caller checks each name with [`check_fake_names`] first. The
-/// ledger is created if missing. `label` names
-/// the target in the output (`registry`, a tenant slug, …).
+/// Backfill `ledger` in `pool` with `names` without running any SQL: the
+/// recovery path for a database ahead of its ledger. `label` names the
+/// target in the output (`registry`, a tenant slug, …).
 async fn fake_apply_to_pool<W: Write>(
     pool: &crate::sql::Pool,
+    dir: &Path,
     ledger: &str,
     names: &[String],
     label: &str,
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    // Ensure the ledger table exists, then INSERT each row idempotently.
-    // v0.38 — route through the tri-dialect `_pool` helpers + the
-    // dialect's `placeholder(n)` emitter so the same code works on
-    // PG (`$1`) and sqlite/mysql (`?`).
-    rustango::migrate::ensure_ledger_pool_with_ledger(pool, ledger)
+    crate::migrate::runner::fake_cmd(pool, dir, ledger, names, label, w)
         .await
-        .map_err(TenancyError::Migrate)?;
-    let sql = {
-        let dialect = pool.dialect();
-        let placeholder = dialect.placeholder(1);
-        let table = dialect.quote_ident(ledger);
-        let name_col = dialect.quote_ident("name");
-        let conflict_tail = dialect.insert_on_conflict_skip(&[&name_col]);
-        format!("INSERT INTO {table} ({name_col}) VALUES ({placeholder}) {conflict_tail}")
-    };
-    for name in names {
-        let affected = rustango::sql::raw_execute_pool(
-            pool,
-            &sql,
-            vec![rustango::core::SqlValue::String(name.clone())],
-        )
-        .await
-        .map_err(|e| {
-            TenancyError::Migrate(rustango::migrate::MigrateError::Validation(format!(
-                "--fake: insert into ledger failed for `{name}`: {e}"
-            )))
-        })?;
-        if affected == 0 {
-            writeln!(w, "  · {name} already in ledger — left untouched")?;
-        } else {
-            writeln!(w, "  + faked {name} (no SQL run; ledger row inserted)")?;
-        }
-    }
-    writeln!(
-        w,
-        "{label}: {} fake row(s) processed. Run `migrate` to apply any actually-pending migrations.",
-        names.len()
-    )?;
-    Ok(())
+        .map_err(TenancyError::Migrate)
 }

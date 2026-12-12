@@ -23,11 +23,15 @@ pub mod password_hashers;
 /// `CommonPasswordValidator`.
 pub mod password_validators;
 
-/// Standalone HS256 JWT — sign / verify / decode for magic links,
+/// Standalone JWT (HS256; RS256 / ES256 with `jwt-asym`) — sign / verify / decode for magic links,
 /// microservice tokens, third-party SSO. See [`jwt::encode`] +
 /// [`jwt::decode`].
 #[cfg(feature = "jwt")]
 pub mod jwt;
+
+/// RS256 / ES256 keys and the JWKS cache shared by SSO and `jwt`.
+#[cfg(any(feature = "sso", feature = "jwt-asym"))]
+pub(crate) mod jwks;
 
 /// Pluggable JTI revocation / single-use store. The JWT routers default
 /// to `tenancy::DbJtiStore`; implement [`jti_store::JtiStore`] for another.
@@ -55,6 +59,12 @@ pub mod hmac_auth;
 #[cfg(feature = "api_keys")]
 pub mod api_keys;
 
+/// The id of the API key a request proved: [`ApiKeyId`].
+#[cfg(any(feature = "tenancy", feature = "hmac-auth"))]
+mod api_key_id;
+#[cfg(any(feature = "tenancy", feature = "hmac-auth"))]
+pub use api_key_id::ApiKeyId;
+
 /// The `Authorization: Bearer` credential: [`bearer::token`] reads it the
 /// way every built-in token login does.
 #[cfg(feature = "_axum")]
@@ -77,14 +87,23 @@ pub mod permissions;
 #[cfg(feature = "tenancy")]
 pub mod principal;
 
+/// Who a request acts for: [`ActingSubject`], set by a [`SubjectResolver`].
+#[cfg(feature = "tenancy")]
+pub mod subject;
+
 /// The per-tenant [`User`] model.
 #[cfg(feature = "tenancy")]
 pub mod user;
+
+/// Typed user and agent ids; ungated, so `sessions` names a user without `tenancy`.
+pub use crate::core::{AgentId, UserId};
 
 #[cfg(feature = "tenancy")]
 pub use principal::{
     AuthenticatedUser, CurrentUser, OptionalPrincipal, Principal, PrincipalKind, Unauthenticated,
 };
+#[cfg(feature = "tenancy")]
+pub use subject::{ActingSubject, SubjectResolver};
 #[cfg(feature = "tenancy")]
 pub use user::User;
 

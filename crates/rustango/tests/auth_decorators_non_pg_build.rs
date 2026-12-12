@@ -47,6 +47,12 @@ fn user_passes_test_or_403_constructs_on_sqlite_only_build() {
 }
 
 #[test]
+fn login_required_takes_a_config() {
+    let _layer = login_required(LoginRequiredConfig::default().with_redirect_field("to".into()));
+    let _layer = permission_required(LoginRequiredConfig::default(), "auth.access_admin");
+}
+
+#[test]
 fn login_required_config_uses_default_redirect_field() {
     let cfg = LoginRequiredConfig::default();
     assert_eq!(cfg.login_url, "/login");

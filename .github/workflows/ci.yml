@@ -400,10 +400,11 @@ jobs:
             --test every_module_respects_layers \
             --test every_router_builder_declares_access \
             --test every_structural_guard_runs_in_ci \
+            --test exported_code_has_no_feature_cfg \
+            --test stability_promise \
             --test live_profile_stays_serial \
             --test live_suites_fail_loudly \
             --test macro_internals_stays_internal \
-            --test module_moves \
             --test macro_no_backend_cfg \
             --test no_aws_lc \
             --test no_orphaned_doc_comments \
@@ -457,6 +458,9 @@ jobs:
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features sqlite --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features postgres --lib
       - run: cargo nextest run --profile ci -p rustango --no-default-features --features mysql --lib
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # Ungated, and the reason is #1572: a test file that does not build was
   # merging green.
@@ -536,7 +540,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - name: Install lld
@@ -585,6 +589,8 @@ jobs:
       - run: cargo test -p rustango --no-default-features --features sqlite,tenancy,sso --tests --no-run
       # PG suites gated on `postgres` alone that import more (#1835).
       - run: cargo test -p rustango --no-default-features --features postgres,sqlite,tenancy --no-run
+      # Two backends at once: tenancy extractors name their backend (`tenant_two_backends_compile`).
+      - run: cargo check -p rustango --no-default-features --features postgres,sqlite,tenancy --tests --examples
       # `oauth2_router_standalone`, gated on `not(feature = "admin")`. The
       # only shape that compiles it, so it runs here too.
       #
@@ -646,10 +652,28 @@ jobs:
           --health-interval 2s
           --health-timeout 2s
           --health-retries 20
+      # PgBouncer in transaction mode in front of the same server: the
+      # migrate lock must refuse it.
+      pgbouncer:
+        image: ghcr.io/ujeenet/ci-pgbouncer:v1.26.1-p0
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          DB_HOST: postgres
+          DB_USER: rustango
+          DB_PASSWORD: rustango
+          POOL_MODE: transaction
+          AUTH_TYPE: scram-sha-256
+          MAX_PREPARED_STATEMENTS: "100"
+          LISTEN_PORT: "6432"
+        ports:
+          - 6432:6432
     env:
       DATABASE_URL: postgres://rustango:rustango@localhost:5432/rustango_test
+      PGBOUNCER_TEST_URL: postgres://rustango:rustango@localhost:6432/rustango_test
       # A live arm whose URL went missing panics instead of passing skipped.
-      RUSTANGO_REQUIRE_LIVE: postgres
+      RUSTANGO_REQUIRE_LIVE: postgres,pgbouncer
       # In CI a missing extension fails its suite; this image has no PostGIS,
       # whose suites run in `postgis_live`.
       RUSTANGO_TEST_MISSING_PG_EXTENSIONS: postgis
@@ -665,7 +689,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
@@ -683,6 +707,9 @@ jobs:
           --workspace-remap ${{ github.workspace }}
           --extract-to ${{ github.workspace }}
           --partition count:${{ matrix.partition }}/5
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # Doctests, which nextest cannot run, plus the two `Decimal` runs that
   # need a build without `sqlite`. Same database as `postgres_test`.
@@ -1100,6 +1127,8 @@ jobs:
           - sqlite,compression
           - sqlite,csp-nonce
           - sqlite,hmac-auth
+          - sqlite,jwt-asym
+          - sqlite,jwt-jwks
           - sqlite,uploads
           - sqlite,websocket
           - sqlite,totp
@@ -1149,6 +1178,9 @@ jobs:
       # Build `tests/**` on every row: a test gated on a feature the row lacks
       # leaves dead code or a wrong `#![cfg]` that no other job sees (#2328).
       - run: cargo test -p rustango --no-default-features --features ${{ matrix.features }} --tests --no-run
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # Zero warnings for every feature: each feature alone on each backend, then
   # the all-features and default sets with every target. Rows in
@@ -1392,7 +1424,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - name: Install lld
@@ -1409,7 +1441,7 @@ jobs:
       - run: |
           cargo nextest run --profile ci -p rustango \
             --no-default-features \
-            --features sqlite,batteries,tenancy,mcp,admin-sso,passkey,cache-redis,cache-page,email-smtp,http2,static-files,security-headers,test-client,testkit,test_utils \
+            --features sqlite,batteries,tenancy,mcp,admin-sso,passkey,cache-redis,cache-page,email-smtp,http2,static-files,security-headers,test-client,testkit,test_utils,_failpoints,jwt-asym,jwt-jwks \
             --test '*_sqlite_live' \
             --test '*_tri' \
             --test sqlite_pragmas_live \
@@ -1426,6 +1458,9 @@ jobs:
             --test orm_json_dates \
             --test orm_writes \
             --test orm_delta
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # Redis live suite. `cache-redis` is off by default, so until #1280
   # there was no Redis service here at all and nothing exercised
@@ -1623,11 +1658,11 @@ jobs:
         # MariaDB speaks the same protocol, but not the same SQL.
         db: [mysql, mariadb]
         # Migrations engine v2 supports MySQL 8 only: on MariaDB its lib tests
-        # are skipped, all but the one that checks it refuses the server and
-        # the engine v1 FK repair test that lives there.
+        # and the replica harness are skipped, all but the one that checks it
+        # refuses the server and the engine v1 FK repair test that lives there.
         include:
           - db: mariadb
-            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/))"
+            v2_skip: " - (binary(=rustango) & test(/^(migrate::v2|tenancy::migrate_v2)::/) & not test(/a_mariadb_server_is_refused|v1_repairs_old_framework_fks/)) - binary(=migrate_v2_k8s_tri)"
     services:
       mysql:
         # GHCR mirror, see `postgres_test`.
@@ -1661,7 +1696,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
@@ -1679,7 +1714,6 @@ jobs:
         run: |
           mysql -h 127.0.0.1 -P 3306 -uroot -prustango -e "
             GRANT ALL PRIVILEGES ON *.* TO 'rustango'@'%' WITH GRANT OPTION;
-            CREATE DATABASE IF NOT EXISTS rustango_tenant_test;
             FLUSH PRIVILEGES;"
       # Every suite with a MySQL arm, from the `--all-features` archive
       # `tests_compile` built; `every_live_suite_runs_in_ci` checks the list.
@@ -1692,6 +1726,7 @@ jobs:
           --partition count:${{ matrix.partition }}/3
           -E '(binary(=jobs_mysql_live) |
           binary(=jobs_worker_survives_tri) |
+          binary(=migrate_v2_k8s_tri) |
           binary(=mysql_live) |
           binary(=explain_pool_tri) |
           binary(=pool_acquire_ping_tri) |
@@ -1702,6 +1737,8 @@ jobs:
           binary(=values_tri) |
           binary(=decimal_places_tri) |
           binary(=model_shortcut_scopes_tri) |
+          binary(=model_shortcuts_tri) |
+          binary(=soft_delete_scope_tri) |
           binary(=audit_pool_writes_tri) |
           binary(=audit_bulk_writes_tri) |
           binary(=audit_view_writes_tri) |
@@ -1721,8 +1758,10 @@ jobs:
           binary(=orm_relations_tri) |
           binary(=prefetch_related_tri) |
           binary(=orm_relation_edges_tri) |
+          binary(=fk_target_column_tri) |
           binary(=orm_query_edges_tri) |
           binary(=orm_query_shapes_tri) |
+          binary(=orm_flavours_tri) |
           binary(=orm_claim_lock_tri) |
           binary(=orm_core_counts_tri) |
           binary(=pool_conn_tri) |
@@ -1743,6 +1782,7 @@ jobs:
           binary(=viewset_json_values_tri) |
           binary(=viewset_filters_tri) |
           binary(=viewset_serializer_patch_tri) |
+          binary(=viewset_acting_subject_tri) |
           binary(=unique_together_validator_tri) |
           binary(=inserted_pk_readback_tri) |
           binary(=sso_link_tri) |
@@ -1756,6 +1796,7 @@ jobs:
           binary(=manage_commands_tri) |
           binary(=db_servers_tri) |
           binary(=admin_create_users_tri) |
+          binary(=password_hasher_chain_tri) |
           binary(=logout_revokes_sessions_tri) |
           binary(=tenant_admin_state_tri) |
           binary(=operator_last_active_tri) |
@@ -1766,8 +1807,10 @@ jobs:
           binary(=migrate_engine_v2_refusal_tri) |
           binary(=migrate_v2_hist_tri) |
           (binary(=rustango) & test(/^migrate::v2::render_live_tests::/)) |
+          (binary(=rustango) & test(/^migrate::v2::alias_live_tests::/)) |
           (binary(=rustango) & test(/^migrate::v2::run::live_tests::/)) |
           (binary(=rustango) & test(/^tenancy::migrate_v2::tests::/)) |
+          (binary(=rustango) & test(/^tenancy::siblings::tests::/)) |
           (binary(=rustango) & test(/^migrate::chains::tests::regenerated_chain_refuses_column_drift$/)) |
           (binary(=rustango) & test(/^migrate::runner::tests::a_failed_table_probe_is_an_error$/)) |
           binary(=agent_grants_unique_tri) |
@@ -1781,8 +1824,11 @@ jobs:
           binary(=admin_self_deactivate_tri) |
           binary(=single_db_admin_tri) |
           binary(=permissions_inactive_tri) |
+          binary(=grant_escalation_tri) |
+          binary(=permissions_request_cache_tri) |
           binary(=viewset_superuser_fields_tri) |
           binary(=viewset_object_permissions_tri) |
+          binary(=viewset_related_tri) |
           binary(=login_throttle_mysql_live) |
           binary(=view_global_scopes_tri) |
           binary(=template_views_typed_binds_tri) |
@@ -1806,6 +1852,7 @@ jobs:
           binary(=migrate_autodetect_tri) |
           binary(=migrate_runner_tri) |
           binary(=media_tags_mysql_live) |
+          binary(=schema_qualified_mysql_live) |
           binary(=media_collection_race_tri) |
           binary(=media_purge_tri) |
           binary(=media_listing_bounds_tri) |
@@ -1824,6 +1871,7 @@ jobs:
           binary(=cache_db_incr_tri) |
           binary(=tenant_cache_keys_tri) |
           binary(=tenant_registry_cache_tri) |
+          binary(=tenant_mixed_registry_tri) |
           binary(=login_throttle_cache_tri) |
           binary(=tenant_request_scope_live) |
           binary(=like_escape_live) |
@@ -1859,6 +1907,10 @@ jobs:
           -E 'binary(=server_tenant_tri) |
           binary(=tenant_database_tri) |
           binary(=tenant_provision_tri) |
+          binary(=schema_alias_mysql_live) |
+          binary(=schema_alias_siblings_mysql_live) |
+          binary(=schema_alias_purge_tri) |
+          binary(=schema_alias_tri) |
           binary(=i18n_admin_editor_tri)'
       # Builds the archive cannot stand in for, once per run. `--features
       # mysql` alone is the common config (#1277 needs both it and
@@ -1879,6 +1931,9 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target-narrow
         run: cargo nextest run --profile live -p rustango --features mysql,testkit --test orm_core_counts_tri --test values_tri decimal
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # The other server jobs run one test at a time, so every test lands on
   # slot 0. This one runs suites on `Backend::pool` in parallel, so the
@@ -1939,7 +1994,7 @@ jobs:
           haskell: true
           large-packages: false
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
@@ -1965,6 +2020,9 @@ jobs:
           binary(=explain_pool_tri) |
           binary(=fixtures_mysql_live) |
           binary(=audit_mysql_live)'
+      - name: Failed tests as annotations
+        if: failure()
+        run: python3 .github/scripts/junit-annotate.py
 
   # PostGIS geometry live suite (#443). The regular `postgres_test` runs
   # against `pgvector/pgvector:pg16`, which has no PostGIS, so the
@@ -2082,6 +2140,8 @@ jobs:
       # a mutable ref here is the widest supply-chain surface in the
       # file. `ceedf095` is the v2.0.0 release; every other
       # third-party action is at least tag-pinned.
+      # `swap-storage` off: runners have no swap file, so the step frees
+      # nothing and its byte count goes negative ("unexpected argument '-8'").
       - name: Free disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
@@ -2091,7 +2151,7 @@ jobs:
           haskell: true
           large-packages: true
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -2110,6 +2170,16 @@ jobs:
       - name: Showcase unit tests
         working-directory: examples/showcase
         run: cargo test --locked --no-default-features --features ${{ matrix.backend }} --lib --bins
+      # A fresh-DB migrate must leave the committed chains as they are.
+      - name: System chain is committed
+        working-directory: examples/showcase
+        env:
+          DATABASE_URL: ${{ matrix.database_url }}
+        run: |
+          cargo run --locked --no-default-features --features ${{ matrix.backend }} --quiet -- migrate
+          cargo run --locked --no-default-features --features ${{ matrix.backend }} --quiet -- makemigrations
+          git status --porcelain -- system migrations
+          test -z "$(git status --porcelain -- system migrations)"
       - name: Install playwright + chromium
         working-directory: examples/showcase/e2e
         run: |
@@ -2202,7 +2272,7 @@ jobs:
           haskell: true
           large-packages: true
           docker-images: false
-          swap-storage: true
+          swap-storage: false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -2277,6 +2347,7 @@ jobs:
             test_args: "-- --test-threads=1"
           - example: admin_demo
             migrate: true
+            chain_check: true
           # Authentication deep-dive docs (docs/auth-*.md). Its committed
           # migrations create `auth_users`; migrate them so they stay valid.
           - example: auth_demo

@@ -8,6 +8,11 @@
 mod prelude {
     pub use chrono::{DateTime, Utc};
     pub use rustango::core::Column as _;
+    pub use rustango::core::Model as _;
+    pub use rustango::core::SqlValue;
+    pub use rustango::orm::shortcuts::{
+        ModelShortcuts as _, PkShortcuts as _, SoftDeleteShortcuts as _,
+    };
     pub use rustango::sql::{Auto, FetcherPool as _, Pool};
     pub use rustango::Model;
 
@@ -40,6 +45,7 @@ mod prelude {
         pub published: bool,
         pub is_active: bool,
         pub published_at: Option<DateTime<Utc>>,
+        #[rustango(soft_delete)]
         pub deleted_at: Option<DateTime<Utc>>,
         pub created_at: DateTime<Utc>,
     }
@@ -57,6 +63,62 @@ mod prelude {
         pub status: String,
         pub pages: i64,
         pub author_id: i64,
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dc_comment")]
+    pub struct Comment {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        pub post: rustango::sql::ForeignKey<Post>,
+        pub is_approved: bool,
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dc_player")]
+    pub struct Player {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        pub score: f64,
+        pub score_int: i64,
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dc_signup")]
+    pub struct Signup {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        pub created_at: DateTime<Utc>,
+        pub bucket_year: i64,
+        pub bucket_month: i64,
+        pub weekday: i64,
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dc_order")]
+    pub struct Order {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        pub created_at: DateTime<Utc>,
+        pub day_bucket: chrono::NaiveDate,
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dc_sale")]
+    pub struct Sale {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        pub author_id: i64,
+    }
+
+    #[derive(Model, Debug, Clone)]
+    #[rustango(table = "dc_event")]
+    pub struct Event {
+        #[rustango(primary_key)]
+        pub id: Auto<i64>,
+        pub user_id: i64,
+        pub day: chrono::NaiveDate,
+        pub count: i64,
     }
 
     #[derive(Model, Debug, Clone)]

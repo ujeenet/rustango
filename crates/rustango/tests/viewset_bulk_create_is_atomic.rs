@@ -66,10 +66,10 @@ const DDL_MYSQL: &str = r#"CREATE TABLE atomic_widget (
 )"#;
 
 async fn prepare(pool: &Pool, ddl: &str) {
-    rustango::sql::raw_execute_pool(pool, "DROP TABLE IF EXISTS atomic_widget", Vec::new())
+    rustango::sql::raw_execute_pool("DROP TABLE IF EXISTS atomic_widget", Vec::new(), pool)
         .await
         .expect("drop");
-    rustango::sql::raw_execute_pool(pool, ddl, Vec::new())
+    rustango::sql::raw_execute_pool(ddl, Vec::new(), pool)
         .await
         .expect("create");
 }
@@ -95,7 +95,7 @@ async fn row_count(pool: &Pool) -> i64 {
     // Empty `And` is vacuously true — no WHERE emitted.
     let q =
         rustango::core::CountQuery::new(Widget::SCHEMA, rustango::core::WhereExpr::And(Vec::new()));
-    rustango::sql::count_rows_pool(pool, &q)
+    rustango::sql::count_rows_pool(&q, pool)
         .await
         .expect("count")
 }

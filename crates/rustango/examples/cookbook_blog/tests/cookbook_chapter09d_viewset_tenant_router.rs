@@ -99,7 +99,7 @@ async fn fixture() -> Option<(String, sqlx::PgPool, axum::Router)> {
     // tables now migrate under a dedicated `__rustango_system_migrations__`
     // ledger (separate from the user-app `__rustango_migrations__`), so
     // both must be dropped.
-    let _ = rmig::drop_all_pool(&pool.clone().into()).await;
+    let _ = rmig::drop_all(&pool.clone().into()).await;
     for ledger in [rmig::LEDGER_TABLE, "__rustango_system_migrations__"] {
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#
@@ -123,7 +123,7 @@ async fn fixture() -> Option<(String, sqlx::PgPool, axum::Router)> {
     // database-mode tenant may not use the registry's own database (#2320).
     let opts = tenancy::manage::api::CreateTenantOpts::default()
         .with_host_pattern(Some(format!("{slug}.app.test")))
-        .with_mode(tenancy::StorageMode::Schema);
+        .with_mode(rustango::core::tenant::StorageMode::Schema);
     let org = tenancy::manage::api::create_tenant_if_missing(
         &pools_for_init,
         &registry_url,
@@ -141,17 +141,18 @@ async fn fixture() -> Option<(String, sqlx::PgPool, axum::Router)> {
         .expect("tenant DDL pool");
     fresh_author_table(ddl.as_postgres().expect("schema tenants are Postgres")).await;
     let tenant_pool = pools_for_init.scoped_pool(&org).await.expect("tenant pool");
+    let tenant_pool = tenant_pool.as_postgres().expect("schema tenants are Postgres").clone();
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let resolver = ChainResolver::new().push(HeaderResolver::default());
-    let ctx = Arc::new(TenantContext {
+    let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
-        session_secret: SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-y".to_vec()),
+        SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-x".to_vec()),
+        SessionSecret::from_bytes(b"a-test-secret-thirty-two-bytes-y".to_vec()),
         // v0.30 unification: the registry pool now lives inside `pools`
         // (TenantPools); TenantContext no longer has a `registry` field.
-    });
+    ));
 
     // §9.116 / §9.116b — same builder chain that works for the static
     // `router(prefix, pool)` path, minus the pool. v0.30 unification:

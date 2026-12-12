@@ -12,7 +12,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustango::orm::audit::{self, AuditLog, AuditOp, AuditSource, PendingEntry};
-use rustango::sql::{FetcherPool as _, Pool};
+use rustango::prelude::*;
+use rustango::sql::Pool;
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
@@ -47,20 +48,20 @@ rustango::register_object_permission!(VIEW_HOOKED, "view", deny_view);
 
 async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Audit>(pool).await;
-    audit::ensure_table_pool(pool).await.expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     for t in [SEEN, HIDDEN, QS_HOOKED, VIEW_HOOKED] {
         AuditLog::delete_where("entity_table", t, pool)
             .await
             .expect("clear audit rows");
         audit::emit_one(
             pool,
-            &PendingEntry {
-                entity_table: t,
-                entity_pk: "1".into(),
-                operation: AuditOp::Update,
-                source: AuditSource::System,
-                changes: serde_json::json!({ "marker": format!("mark-{t}") }),
-            },
+            &PendingEntry::new(
+                t,
+                "1".into(),
+                AuditOp::Update,
+                AuditSource::System,
+                serde_json::json!({ "marker": format!("mark-{t}") }),
+            ),
         )
         .await
         .expect("emit");
@@ -273,13 +274,13 @@ async fn seed_facet_tables(pool: &Pool, many: usize, hot: usize) {
     let mut push = |table: String, rows: usize| {
         let table: &'static str = Box::leak(table.into_boxed_str());
         for i in 0..rows {
-            entries.push(PendingEntry {
-                entity_table: table,
-                entity_pk: i.to_string(),
-                operation: AuditOp::Create,
-                source: AuditSource::System,
-                changes: serde_json::json!({}),
-            });
+            entries.push(PendingEntry::new(
+                table,
+                i.to_string(),
+                AuditOp::Create,
+                AuditSource::System,
+                serde_json::json!({}),
+            ));
         }
     };
     for i in 0..many {

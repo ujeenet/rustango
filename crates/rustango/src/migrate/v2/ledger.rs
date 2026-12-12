@@ -54,8 +54,8 @@ impl PartialEq<RowState> for ReadState {
     }
 }
 
-/// Stamped on every row write of a state or plan: an older release that
-/// cannot read the row names it.
+/// Stamped with each plan a row gets: the release that wrote the plan,
+/// which an older release that cannot read it names.
 const ENGINE: &str = env!("CARGO_PKG_VERSION");
 
 /// One ledger row, as the runner reads it.
@@ -76,8 +76,16 @@ pub(crate) struct Row {
     /// The DDL session of `started_unit`, reaped before its probe (6.5);
     /// undecoded like the plan ([`Row::ddl_session`]).
     pub(crate) session: Option<Stored>,
-    /// The release that last wrote the row's state or plan.
+    /// The release that wrote the row's plan; a takeover or state change
+    /// keeps it, so a plan is refused only by a release older than its writer.
     pub(crate) engine_version: String,
+}
+
+/// `(major, minor)` of a release version; `None` when it does not parse,
+/// which never counts as newer.
+fn minor_of(version: &str) -> Option<(u64, u64)> {
+    let mut parts = version.split('.').map(str::parse::<u64>);
+    Some((parts.next()?.ok()?, parts.next()?.ok()?))
 }
 
 /// A row's JSON column as stored: an older release reads past what a
@@ -97,8 +105,13 @@ impl Row {
     /// The frozen unit plan.
     ///
     /// # Errors
-    /// A plan a newer release wrote, naming that release.
+    /// A plan a newer release wrote, naming that release. A newer minor
+    /// release is refused even when the plan decodes: its additive fields
+    /// (a probe's schema) would be dropped silently.
     pub(crate) fn units(&self) -> Result<Vec<Unit>, MigrateError> {
+        if minor_of(&self.engine_version) > minor_of(ENGINE) {
+            return Err(self.newer("plan"));
+        }
         self.decode("plan", &self.unit_plan)
     }
 
@@ -134,16 +147,24 @@ impl Row {
 
     /// The refusal for a part of this row only a newer release reads.
     pub(crate) fn newer(&self, what: &str) -> MigrateError {
+        // `engine_version` names the plan's writer, not the state's.
+        let by = if what.starts_with("plan") {
+            format!("was written by rustango {}, which", self.engine_version)
+        } else {
+            format!(
+                "comes from a newer release (its plan was written by rustango {}), which",
+                self.engine_version
+            )
+        };
         MigrateError::Validation(format!(
-            "the ledger's {what} of `{}:{}` was written by rustango {}, which rustango {} cannot \
-             read; upgrade rustango to resume, roll back or prune over this migration",
-            self.app, self.id, self.engine_version, ENGINE,
+            "the ledger's {what} of `{}:{}` {by} rustango {ENGINE} cannot read; upgrade \
+             rustango to resume, roll back or prune over this migration",
+            self.app, self.id,
         ))
     }
 }
 
 /// A ledger row's key, checksum and state ([`Ledger::applied`]).
-#[cfg(feature = "tenancy")]
 #[derive(Debug, Clone)]
 pub(crate) struct Brief {
     pub(crate) app: String,
@@ -233,6 +254,7 @@ fn table(name: &str, columns: Vec<ColumnDef>) -> TableState {
     TableState {
         name: name.into(),
         scope: Target::Tenant,
+        schema: None,
         columns,
         indexes: Vec::new(),
         checks: Vec::new(),
@@ -369,9 +391,9 @@ pub(crate) type CachedTenant = (String, String, Option<String>, Option<String>);
 pub(crate) async fn cache_ensure(registry: &Pool) -> Result<(), MigrateError> {
     if !crate::migrate::try_table_exists_here(registry, TENANT_CACHE).await? {
         raw_execute_pool(
-            registry,
             &create_table_sql_for(registry.dialect(), &tenant_cache_table()),
             Vec::new(),
+            registry,
         )
         .await?;
     }
@@ -395,14 +417,13 @@ pub(crate) async fn cache_put(
     let d = registry.dialect();
     let t = d.quote_ident(TENANT_CACHE);
     raw_execute_pool(
-        registry,
         &format!("DELETE FROM {t} WHERE slug = {}", d.placeholder(1)),
         vec![s(slug)],
+        registry,
     )
     .await?;
     let opt = |v: Option<&str>| v.map_or(SqlValue::Null, s);
     raw_execute_pool(
-        registry,
         &format!(
             "INSERT INTO {t} (slug, state, head, error_class, run_id, updated_at) \
              VALUES ({}, {}, {}, {}, {}, {})",
@@ -414,6 +435,7 @@ pub(crate) async fn cache_put(
             d.utc_now_sql()
         ),
         vec![s(slug), s(state), opt(head), opt(error_class), s(run_id)],
+        registry,
     )
     .await?;
     Ok(())
@@ -494,7 +516,7 @@ fn fleet_runs_table() -> TableState {
             // up | down
             col("direction", "string", false, Some(8)),
             col("plan_hash", "string", false, Some(64)),
-            // running | succeeded | failed | stopped | abandoned | resumed
+            // running | succeeded | failed | stopped | abandoned | resumed | taken_over
             col("state", "string", false, Some(16)),
             col("heartbeat_at", "datetime", true, None),
             col("started_at", "datetime", true, None),
@@ -506,9 +528,10 @@ fn fleet_runs_table() -> TableState {
 }
 
 /// Open a fleet run record. Called under the fleet lock, so a `running`
-/// row is a run that died: the same plan and direction resumes it,
-/// another one refuses unless `abandon`. A `down` run that did not
-/// finish is abandoned: its targets no longer hold.
+/// row is a run that died: the same plan and direction resumes it.
+/// Another one is taken over (`taken_over`) once its heartbeat stayed
+/// older than `take_over` (6.11), and refuses before that unless `abandon`.
+/// A `down` run that did not finish is abandoned: its targets no longer hold.
 ///
 /// # Errors
 /// Another plan's unfinished run, or driver failures.
@@ -519,14 +542,15 @@ pub(crate) async fn fleet_open(
     direction: &str,
     plan_hash: &str,
     abandon: bool,
+    take_over: std::time::Duration,
     detail: Option<&str>,
 ) -> Result<(), MigrateError> {
     let d = registry.dialect();
     if !crate::migrate::try_table_exists_here(registry, FLEET_RUNS).await? {
         raw_execute_pool(
-            registry,
             &create_table_sql_for(d, &fleet_runs_table()),
             Vec::new(),
+            registry,
         )
         .await?;
     }
@@ -542,19 +566,29 @@ pub(crate) async fn fleet_open(
     .await?;
     for (id, dir, plan) in open {
         let same = dir == direction && plan == plan_hash;
-        if !same && !abandon {
-            return Err(MigrateError::Validation(format!(
-                "fleet run {id} ({dir}, plan {}) did not finish and this one has another plan: \
-                 finish it with the release that started it, or pass --abandon-fleet-run",
-                &plan[..plan.len().min(12)]
-            )));
-        }
-        let to = if same { "resumed" } else { "abandoned" };
-        tracing::warn!(target: "rustango::migrate", run = %id, "unfinished fleet run {to}");
+        let to = if same {
+            "resumed"
+        } else if abandon {
+            "abandoned"
+        } else {
+            match fleet_dead(registry, &id, take_over).await? {
+                Ok(()) => "taken_over",
+                Err(why) => {
+                    return Err(MigrateError::Validation(format!(
+                        "fleet run {id} ({dir}, plan {}) did not finish and this one has another \
+                         plan; {why}, so it may still run: it is taken over once its heartbeat \
+                         is {}s old, or finish it with the release that started it, or pass \
+                         --abandon-fleet-run",
+                        &plan[..plan.len().min(12)],
+                        take_over.as_secs()
+                    )))
+                }
+            }
+        };
+        tracing::warn!(target: "rustango::migrate", run = %id, by = %run_id, "unfinished fleet run {to}");
         fleet_set(registry, &id, to).await?;
     }
     raw_execute_pool(
-        registry,
         &format!(
             "UPDATE {t} SET state = {} WHERE direction = {} AND state IN ({}, {})",
             p(registry, 1),
@@ -563,11 +597,11 @@ pub(crate) async fn fleet_open(
             p(registry, 4),
         ),
         vec![s("abandoned"), s("down"), s("failed"), s("stopped")],
+        registry,
     )
     .await?;
     let opt = detail.map_or(SqlValue::Null, s);
     raw_execute_pool(
-        registry,
         &format!(
             "INSERT INTO {t} (run_id, direction, plan_hash, state, heartbeat_at, started_at, \
              detail) VALUES ({}, {}, {}, {}, {now}, {now}, {})",
@@ -579,6 +613,7 @@ pub(crate) async fn fleet_open(
             now = d.utc_now_sql()
         ),
         vec![s(run_id), s(direction), s(plan_hash), s("running"), opt],
+        registry,
     )
     .await?;
     Ok(())
@@ -621,7 +656,6 @@ pub(crate) async fn fleet_open_down(
 pub(crate) async fn fleet_reopen(registry: &Pool, run_id: &str) -> Result<(), MigrateError> {
     let d = registry.dialect();
     raw_execute_pool(
-        registry,
         &format!(
             "UPDATE {} SET state = {}, heartbeat_at = {}, finished_at = NULL WHERE run_id = {}",
             d.quote_ident(FLEET_RUNS),
@@ -630,6 +664,7 @@ pub(crate) async fn fleet_reopen(registry: &Pool, run_id: &str) -> Result<(), Mi
             p(registry, 2)
         ),
         vec![s("running"), s(run_id)],
+        registry,
     )
     .await?;
     Ok(())
@@ -672,14 +707,53 @@ pub(crate) async fn fleet_stale(
     Ok(rows.into_iter().find(|r| r.1 >= limit))
 }
 
-/// Seconds since `heartbeat_at`, by the database clock.
-fn heartbeat_age_sql(pool: &Pool) -> &'static str {
+/// Whether running fleet record `run_id` is dead: its heartbeat is at
+/// least `stale` old and still is one probe later, as a boot waiter
+/// confirms a hung holder. One probe, not the waiter's full window, so the
+/// takeover ends before a waiter could take the old record for this run's.
+/// `Err` says why it may still run; a record with no heartbeat is never dead.
+#[cfg(feature = "tenancy")]
+async fn fleet_dead(
+    registry: &Pool,
+    run_id: &str,
+    stale: std::time::Duration,
+) -> Result<Result<(), String>, MigrateError> {
+    let limit = i64::try_from(stale.as_secs()).unwrap_or(i64::MAX);
+    let age = || async {
+        let rows: Vec<(i64,)> = raw_query_pool(
+            &format!(
+                "SELECT {} FROM {} WHERE run_id = {} AND state = {} AND heartbeat_at IS NOT NULL",
+                heartbeat_age_sql(registry),
+                registry.dialect().quote_ident(FLEET_RUNS),
+                p(registry, 1),
+                p(registry, 2),
+            ),
+            vec![s(run_id), s("running")],
+            registry,
+        )
+        .await?;
+        Ok::<_, MigrateError>(match rows.first() {
+            Some(&(a,)) if a >= limit => Ok(()),
+            Some(&(a,)) => Err(format!("its heartbeat is {a}s old")),
+            None => Err("it has no heartbeat".to_owned()),
+        })
+    };
+    if let Err(why) = age().await? {
+        return Ok(Err(why));
+    }
+    tokio::time::sleep(super::run::stale_watch(stale).0).await;
+    age().await
+}
+
+/// Seconds since `heartbeat_at`, by the clock the stamps are written with.
+fn heartbeat_age_sql(pool: &Pool) -> String {
+    let now = pool.dialect().utc_now_sql();
     match pool.dialect().kind() {
         crate::sql::DialectKind::Postgres => {
-            "CAST(EXTRACT(EPOCH FROM (now() - heartbeat_at)) AS BIGINT)"
+            format!("CAST(EXTRACT(EPOCH FROM ({now} - heartbeat_at)) AS BIGINT)")
         }
-        crate::sql::DialectKind::Mysql => "TIMESTAMPDIFF(SECOND, heartbeat_at, UTC_TIMESTAMP(6))",
-        _ => "CAST((julianday('now') - julianday(heartbeat_at)) * 86400 AS INTEGER)",
+        crate::sql::DialectKind::Mysql => format!("TIMESTAMPDIFF(SECOND, heartbeat_at, {now})"),
+        _ => "CAST((julianday('now') - julianday(heartbeat_at)) * 86400 AS INTEGER)".to_owned(),
     }
 }
 
@@ -696,7 +770,6 @@ pub(crate) async fn fleet_beat(registry: &Pool) -> Result<(), MigrateError> {
     }
     let d = registry.dialect();
     raw_execute_pool(
-        registry,
         &format!(
             "UPDATE {} SET heartbeat_at = {} WHERE state = {}",
             d.quote_ident(FLEET_RUNS),
@@ -704,6 +777,7 @@ pub(crate) async fn fleet_beat(registry: &Pool) -> Result<(), MigrateError> {
             p(registry, 1)
         ),
         vec![s("running")],
+        registry,
     )
     .await?;
     Ok(())
@@ -726,7 +800,6 @@ pub(crate) async fn fleet_close(
 async fn fleet_set(registry: &Pool, run_id: &str, state: &str) -> Result<(), MigrateError> {
     let d = registry.dialect();
     raw_execute_pool(
-        registry,
         &format!(
             "UPDATE {} SET state = {}, finished_at = {} WHERE run_id = {}",
             d.quote_ident(FLEET_RUNS),
@@ -735,6 +808,7 @@ async fn fleet_set(registry: &Pool, run_id: &str, state: &str) -> Result<(), Mig
             p(registry, 2)
         ),
         vec![s(state), s(run_id)],
+        registry,
     )
     .await?;
     Ok(())
@@ -930,7 +1004,7 @@ impl Ledger {
             undo_table(&self.undo),
         ] {
             if !crate::migrate::try_table_exists_here(pool, &t.name).await? {
-                raw_execute_pool(pool, &create_table_sql_for(d, &t), Vec::new()).await?;
+                raw_execute_pool(&create_table_sql_for(d, &t), Vec::new(), pool).await?;
                 // The restore finds a key's captured changes by its hash (7.4).
                 if t.name == self.undo {
                     let ix = format!(
@@ -938,7 +1012,7 @@ impl Ledger {
                         d.quote_ident(&format!("{}_kh", self.undo)),
                         d.quote_ident(&self.undo)
                     );
-                    raw_execute_pool(pool, &ix, Vec::new()).await?;
+                    raw_execute_pool(&ix, Vec::new(), pool).await?;
                 }
             }
         }
@@ -1060,13 +1134,13 @@ impl Ledger {
             for (grantee, privs) in by_grantee {
                 // The grantee is the catalog's own quoted `'user'@'host'`.
                 raw_execute_pool(
-                    pool,
                     &format!(
                         "REVOKE {} ON {} FROM {grantee}",
                         privs.join(", "),
                         d.quote_ident(t)
                     ),
                     Vec::new(),
+                    pool,
                 )
                 .await?;
             }
@@ -1151,7 +1225,7 @@ impl Ledger {
                     missing.join(", "),
                     d.quote_ident(table)
                 );
-                raw_execute_pool(pool, &sql, Vec::new())
+                raw_execute_pool(&sql, Vec::new(), pool)
                     .await
                     .map_err(|e| {
                         MigrateError::Validation(format!(
@@ -1169,7 +1243,6 @@ impl Ledger {
     ///
     /// # Errors
     /// Driver failures, or a state that does not decode.
-    #[cfg(feature = "tenancy")]
     pub(crate) async fn applied(&self, pool: &Pool) -> Result<Vec<Brief>, MigrateError> {
         if !self.present(pool).await? {
             return Ok(Vec::new());
@@ -1307,7 +1380,6 @@ impl Ledger {
             p(pool, 14),
         );
         raw_execute_pool(
-            pool,
             &sql,
             vec![
                 s(key.0),
@@ -1325,6 +1397,7 @@ impl Ledger {
                 hashes.1.map_or(SqlValue::Null, s),
                 SqlValue::Bool(adopted),
             ],
+            pool,
         )
         .await?;
         Ok(())
@@ -1344,20 +1417,19 @@ impl Ledger {
         new: &str,
     ) -> Result<(), MigrateError> {
         let sql = format!(
-            "UPDATE {} SET run_id = {}, engine_version = {}, heartbeat_at = {}, \
-             error_class = NULL, \
+            "UPDATE {} SET run_id = {}, heartbeat_at = {}, error_class = NULL, \
              state = CASE WHEN state = 'rolling_back' THEN state ELSE 'running' END \
              WHERE app = {} AND id = {} AND run_id = {}",
             self.qt(pool),
             p(pool, 1),
-            p(pool, 2),
             pool.dialect().utc_now_sql(),
+            p(pool, 2),
             p(pool, 3),
             p(pool, 4),
-            p(pool, 5),
         );
-        let binds = vec![s(new), s(ENGINE), s(key.0), s(key.1), s(old)];
-        let n = raw_execute_pool(pool, &sql, binds).await?;
+        // `engine_version` names the plan's writer: a takeover keeps it.
+        let binds = vec![s(new), s(key.0), s(key.1), s(old)];
+        let n = raw_execute_pool(&sql, binds, pool).await?;
         fenced(n)
     }
 
@@ -1413,18 +1485,18 @@ impl Ledger {
             p(pool, 2),
         );
         raw_execute_pool(
-            pool,
             &sql,
             vec![
                 s(RowState::Running.as_str()),
                 s(RowState::RollingBack.as_str()),
             ],
+            pool,
         )
         .await?;
         Ok(())
     }
 
-    /// A `running` row whose heartbeat is older than `stale`, by the DB clock:
+    /// A `running` or `rolling_back` row whose heartbeat is older than `stale`, by the DB clock:
     /// `(app, id, age in seconds)`.
     ///
     /// # Errors
@@ -1435,13 +1507,22 @@ impl Ledger {
         stale: std::time::Duration,
     ) -> Result<Option<(String, String, i64)>, MigrateError> {
         let age = heartbeat_age_sql(pool);
+        // A rollback holds the lock too, and beats its rolling-back row.
         let sql = format!(
-            "SELECT app, id, {age} FROM {} WHERE state = {} AND heartbeat_at IS NOT NULL",
+            "SELECT app, id, {age} FROM {} WHERE state IN ({}, {}) AND heartbeat_at IS NOT NULL",
             self.qt(pool),
             p(pool, 1),
+            p(pool, 2),
         );
-        let rows: Vec<(String, String, i64)> =
-            raw_query_pool(&sql, vec![s(RowState::Running.as_str())], pool).await?;
+        let rows: Vec<(String, String, i64)> = raw_query_pool(
+            &sql,
+            vec![
+                s(RowState::Running.as_str()),
+                s(RowState::RollingBack.as_str()),
+            ],
+            pool,
+        )
+        .await?;
         let limit = i64::try_from(stale.as_secs()).unwrap_or(i64::MAX);
         Ok(rows.into_iter().find(|r| r.2 >= limit))
     }
@@ -1475,7 +1556,6 @@ impl Ledger {
             None => SqlValue::Null,
         };
         let n = raw_execute_pool(
-            pool,
             &sql,
             vec![
                 SqlValue::I64(unit),
@@ -1485,6 +1565,7 @@ impl Ledger {
                 s(run_id),
                 SqlValue::I64(unit - 1),
             ],
+            pool,
         )
         .await?;
         fenced(n)
@@ -1508,7 +1589,7 @@ impl Ledger {
             String::new()
         };
         let sql = format!(
-            "UPDATE {} SET state = {}, engine_version = {}, error_class = {}{finished} \
+            "UPDATE {} SET state = {}, error_class = {}{finished} \
              WHERE app = {} AND id = {} AND run_id = {}",
             self.qt(pool),
             p(pool, 1),
@@ -1516,19 +1597,17 @@ impl Ledger {
             p(pool, 3),
             p(pool, 4),
             p(pool, 5),
-            p(pool, 6),
         );
         let n = raw_execute_pool(
-            pool,
             &sql,
             vec![
                 s(state.as_str()),
-                s(ENGINE),
                 error_class.map_or(SqlValue::Null, s),
                 s(key.0),
                 s(key.1),
                 s(run_id),
             ],
+            pool,
         )
         .await?;
         fenced(n)
@@ -1586,7 +1665,6 @@ impl Ledger {
             p(pool, 8),
         );
         let n = raw_execute_pool(
-            pool,
             &sql,
             vec![
                 s(state.as_str()),
@@ -1598,6 +1676,7 @@ impl Ledger {
                 s(key.1),
                 s(runs.0),
             ],
+            pool,
         )
         .await?;
         fenced(n)
@@ -1703,7 +1782,7 @@ impl Ledger {
         );
         let op = i32::try_from(op).unwrap_or(i32::MAX);
         let rows: Vec<Raw> =
-            crate::sql::raw_query_tx(tx, &sql, vec![s(key.0), s(key.1), SqlValue::I32(op)]).await?;
+            crate::sql::raw_query_tx(&sql, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
         Ok(rows
             .into_iter()
             .map(
@@ -1741,7 +1820,7 @@ impl Ledger {
             d.quote_ident(&self.undo),
             marks.join(", ")
         );
-        crate::sql::raw_execute_tx(tx, &sql, ids.iter().map(|i| SqlValue::I64(*i)).collect())
+        crate::sql::raw_execute_tx(&sql, ids.iter().map(|i| SqlValue::I64(*i)).collect(), tx)
             .await?;
         Ok(())
     }
@@ -1770,7 +1849,7 @@ impl Ledger {
         );
         let op = i32::try_from(op).unwrap_or(i32::MAX);
         let rows: Vec<(Option<String>, i64, i64)> =
-            crate::sql::raw_query_tx(tx, &sql, vec![s(key.0), s(key.1), SqlValue::I32(op)]).await?;
+            crate::sql::raw_query_tx(&sql, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
         Ok(rows.into_iter().next())
     }
 
@@ -1806,7 +1885,6 @@ impl Ledger {
                 d.placeholder(7),
             );
             crate::sql::raw_execute_tx(
-                tx,
                 &up,
                 vec![
                     effect_hi.map_or(SqlValue::Null, s),
@@ -1817,6 +1895,7 @@ impl Ledger {
                     s(key.1),
                     SqlValue::I32(op),
                 ],
+                tx,
             )
             .await?;
             return Ok(());
@@ -1828,7 +1907,7 @@ impl Ledger {
             d.placeholder(2),
             d.placeholder(3),
         );
-        crate::sql::raw_execute_tx(tx, &del, vec![s(key.0), s(key.1), SqlValue::I32(op)]).await?;
+        crate::sql::raw_execute_tx(&del, vec![s(key.0), s(key.1), SqlValue::I32(op)], tx).await?;
         let ins = format!(
             "INSERT INTO {} (app, id, op_index, effect_hi, done_hi, rows_done, batches, direction, updated_at) \
              VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
@@ -1845,7 +1924,6 @@ impl Ledger {
         );
         let hi = effect_hi.map_or(SqlValue::Null, s);
         crate::sql::raw_execute_tx(
-            tx,
             &ins,
             vec![
                 s(key.0),
@@ -1857,6 +1935,7 @@ impl Ledger {
                 SqlValue::I64(batches),
                 s("up"),
             ],
+            tx,
         )
         .await?;
         Ok(())
@@ -1896,7 +1975,7 @@ impl Ledger {
         reason: Option<&str>,
     ) -> Result<(), MigrateError> {
         let (sql, binds) = self.event_stmt(pool.dialect(), kind, key, checksum, run_id, reason);
-        raw_execute_pool(pool, &sql, binds).await?;
+        raw_execute_pool(&sql, binds, pool).await?;
         Ok(())
     }
 
@@ -2052,8 +2131,8 @@ pub(crate) fn fenced(n: u64) -> Result<(), MigrateError> {
     if n == 1 {
         Ok(())
     } else {
-        Err(MigrateError::Validation(
-            "lock lost: another run owns this migration now; nothing more was written".into(),
+        Err(MigrateError::LockLost(
+            "another run owns this migration now; nothing more was written".into(),
         ))
     }
 }
@@ -2077,5 +2156,132 @@ mod tests {
             );
         }
         super::refuse_server("8.0.46").unwrap();
+    }
+
+    /// A plan from a newer minor release is refused even when it decodes;
+    /// this release's, a patch's and an unparsable version's are read.
+    #[test]
+    fn a_plan_from_a_newer_minor_release_is_refused() {
+        let row = |engine: &str| super::Row {
+            app: "project".into(),
+            id: "0001_a".into(),
+            checksum: String::new(),
+            applied_body: String::new(),
+            state: super::ReadState::Known(super::RowState::Running),
+            unit_plan: super::Stored::plan(&[]),
+            pos: 0,
+            started_unit: None,
+            run_id: String::new(),
+            error_class: None,
+            session: None,
+            engine_version: engine.into(),
+        };
+        let (major, minor) = super::minor_of(super::ENGINE).unwrap();
+        let next = format!("{major}.{}.0", minor + 1);
+        let e = row(&next).units().unwrap_err().to_string();
+        assert!(e.contains(&next) && e.contains("upgrade"), "{e}");
+        row(&format!("{major}.{minor}.99")).units().unwrap();
+        row(super::ENGINE).units().unwrap();
+        row("").units().unwrap();
+    }
+
+    /// Plans 0.90.0 froze in the ledger (a MySQL run: every probe kind and
+    /// a batch) still decode, and write back byte for byte.
+    #[test]
+    fn unit_plans_from_0_90_decode_and_round_trip() {
+        use super::super::render::{Expect, Unit};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/formats/v0.90.0/ledger");
+        let mut kinds = std::collections::BTreeSet::new();
+        let mut batched = false;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let units: Vec<Unit> =
+                serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(
+                serde_json::to_string(&units).unwrap(),
+                text,
+                "{}",
+                path.display()
+            );
+            batched |= units.iter().any(|u| u.batch.is_some());
+            for e in units.iter().flat_map(|u| u.probe.iter().flatten()) {
+                let v = serde_json::to_value(e).unwrap();
+                kinds.insert(v["expect"].as_str().unwrap().to_owned());
+                // An old probe names no schema: the own database.
+                assert!(v.get("schema").is_none(), "{v}");
+                let _: Expect = serde_json::from_value(v).unwrap();
+            }
+        }
+        assert!(batched, "no batched unit");
+        for k in [
+            "table",
+            "column",
+            "no_column",
+            "index",
+            "no_index",
+            "check",
+            "no_check",
+            "fk",
+            "no_fk",
+            "no_table",
+            "sql",
+            "idempotent",
+        ] {
+            assert!(kinds.contains(k), "no `{k}` probe in {kinds:?}");
+        }
+    }
+}
+
+/// A takeover or a state change keeps the plan writer's version, so a
+/// release that wrote a plan resumes it after a newer one touched the row.
+#[cfg(all(test, feature = "sqlite"))]
+mod plan_writer {
+    use super::{Ledger, RowState};
+    use crate::sql::Pool;
+
+    #[tokio::test]
+    async fn claim_and_state_keep_the_plan_writers_version() {
+        let pool: Pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap()
+            .into();
+        let ledger = Ledger::default_names();
+        ledger.ensure(&pool).await.unwrap();
+        let key = ("project", "0001_a");
+        ledger
+            .insert(
+                &pool,
+                key,
+                "c",
+                "{}",
+                RowState::Running,
+                &[],
+                "r1",
+                ("h", None),
+                false,
+            )
+            .await
+            .unwrap();
+        // The plan of an older release of this minor, as one that crashed left it.
+        let older = "0.0.1";
+        crate::sql::raw_execute_pool(
+            &format!("UPDATE {} SET engine_version = '{older}'", ledger.qt(&pool)),
+            Vec::new(),
+            &pool,
+        )
+        .await
+        .unwrap();
+        ledger.claim(&pool, key, "r1", "r2").await.unwrap();
+        ledger
+            .set_state(&pool, key, "r2", RowState::Failed, Some("x"))
+            .await
+            .unwrap();
+        let row = ledger.rows(&pool).await.unwrap().remove(0);
+        assert_eq!(row.engine_version, older);
+        row.units().unwrap();
     }
 }

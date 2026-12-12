@@ -10,12 +10,11 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{
-    BulkInsertQuery, FieldSchema, FieldType, Model as _, ModelSchema, Op, SqlValue,
-};
+use rustango::core::{BulkInsertQuery, FieldSchema, FieldType, ModelSchema, Op, SqlValue};
+use rustango::prelude::*;
 use rustango::sql::{
-    bulk_insert_pool, fetch_with_prefetch_filtered, fetch_with_prefetch_pool, Auto,
-    CounterPool as _, ExecError, FetcherPool as _, ForeignKey, Pool,
+    bulk_insert_pool, fetch_with_prefetch, fetch_with_prefetch_filtered, Auto, ExecError,
+    ForeignKey, Pool,
 };
 use rustango::{tri_dialect_test, Model};
 
@@ -101,8 +100,7 @@ pub struct Dated {
 pub struct DatedKid {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(on = "day")]
-    pub dated: ForeignKey<Dated, chrono::NaiveDate>,
+    pub dated: ForeignKey<Dated, chrono::NaiveDate, rustango::col!(Dated::day)>,
 }
 
 /// A parent whose children point at its unique `code`, not its pk.
@@ -126,8 +124,8 @@ pub struct Shop {
 pub struct Item {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(max_length = 16, on = "code")]
-    pub shop: ForeignKey<Shop, String>,
+    #[rustango(max_length = 16)]
+    pub shop: ForeignKey<Shop, String, rustango::col!(Shop::code)>,
 }
 
 /// Points at any model through a generic FK.
@@ -401,7 +399,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<VaultGem>(pool).await;
     fresh_table::<Dated>(pool).await;
     fresh_table::<DatedKid>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     rustango::testkit::create_tables(pool, &[TAGGABLES])
@@ -432,8 +430,8 @@ async fn seed_articles(pool: &Pool) {
     Profile {
         id: 1,
         bio: "bio".into(),
-        country: Some(ForeignKey::unloaded(1)),
-        agency: Some(ForeignKey::unloaded(2)),
+        country: Some(ForeignKey::new(1)),
+        agency: Some(ForeignKey::new(2)),
     }
     .insert(pool)
     .await
@@ -441,13 +439,13 @@ async fn seed_articles(pool: &Pool) {
     Editor {
         id: 1,
         name: "Ada".into(),
-        profile: ForeignKey::unloaded(1),
-        agency: Some(ForeignKey::unloaded(1)),
+        profile: ForeignKey::new(1),
+        agency: Some(ForeignKey::new(1)),
     }
     .insert(pool)
     .await
     .expect("editor");
-    for (id, editor) in [(1, None), (2, Some(ForeignKey::unloaded(1)))] {
+    for (id, editor) in [(1, None), (2, Some(ForeignKey::new(1)))] {
         Article {
             id,
             title: format!("a{id}"),
@@ -510,7 +508,7 @@ async fn dangling_fk_select_related_fails(pool: &Pool) {
         .expect("loose article");
     let row = vec![1_i64.into(), "a".into(), 99_i64.into()];
     let cols = vec!["id", "title", "editor"];
-    bulk_insert_pool(pool, &BulkInsertQuery::new(LOOSE_ARTICLE, cols, vec![row]))
+    bulk_insert_pool(&BulkInsertQuery::new(LOOSE_ARTICLE, cols, vec![row]), pool)
         .await
         .expect("dangling row");
     let err = Article::objects()
@@ -605,7 +603,7 @@ async fn null_fk_on_a_deeper_hop(pool: &Pool) {
     Editor {
         id: 2,
         name: "Bo".into(),
-        profile: ForeignKey::unloaded(2),
+        profile: ForeignKey::new(2),
         agency: None,
     }
     .insert(pool)
@@ -614,7 +612,7 @@ async fn null_fk_on_a_deeper_hop(pool: &Pool) {
     Article {
         id: 3,
         title: "a3".into(),
-        editor: Some(ForeignKey::unloaded(2)),
+        editor: Some(ForeignKey::new(2)),
     }
     .insert(pool)
     .await
@@ -673,7 +671,7 @@ async fn bare_columns_qualified_under_joins(pool: &Pool) {
         Shift {
             id,
             at: at(when),
-            crew: Some(ForeignKey::unloaded(1)),
+            crew: Some(ForeignKey::new(1)),
         }
         .insert(pool)
         .await
@@ -696,7 +694,7 @@ async fn filter_joins_project_nothing(pool: &Pool) {
     Editor {
         id: 2,
         name: "Ada".into(),
-        profile: ForeignKey::unloaded(1),
+        profile: ForeignKey::new(1),
         agency: None,
     }
     .insert(pool)
@@ -706,7 +704,7 @@ async fn filter_joins_project_nothing(pool: &Pool) {
         Article {
             id,
             title: "dup".into(),
-            editor: Some(ForeignKey::unloaded(id - 2)),
+            editor: Some(ForeignKey::new(id - 2)),
         }
         .insert(pool)
         .await
@@ -939,8 +937,8 @@ const ROWS: i64 = 33_000;
 async fn bulk_update_past_the_bind_cap(pool: &Pool) {
     let rows: Vec<Vec<SqlValue>> = (0..ROWS).map(|i| vec![i.into(), 0_i64.into()]).collect();
     bulk_insert_pool(
-        pool,
         &BulkInsertQuery::new(Row::SCHEMA, vec!["id", "n"], rows),
+        pool,
     )
     .await
     .expect("seed");
@@ -967,8 +965,8 @@ async fn in_bulk_past_the_bind_cap(pool: &Pool) {
 async fn seed_rows(pool: &Pool, ids: impl Iterator<Item = i64>) {
     let rows: Vec<Vec<SqlValue>> = ids.map(|i| vec![i.into(), i.into()]).collect();
     bulk_insert_pool(
-        pool,
         &BulkInsertQuery::new(Row::SCHEMA, vec!["id", "n"], rows),
+        pool,
     )
     .await
     .expect("seed rows");
@@ -1051,8 +1049,8 @@ fn days(ids: impl Iterator<Item = i64>) -> Vec<chrono::NaiveDate> {
 async fn seed_dated(pool: &Pool, ids: impl Iterator<Item = i64>) {
     let rows: Vec<Vec<SqlValue>> = ids.map(|i| vec![i.into(), day(i).into()]).collect();
     bulk_insert_pool(
-        pool,
         &BulkInsertQuery::new(Dated::SCHEMA, vec!["id", "day"], rows),
+        pool,
     )
     .await
     .expect("seed dated");
@@ -1122,8 +1120,8 @@ async fn expanded_sliced_in_bulk_is_refused(pool: &Pool) {
     }
 }
 
-/// `where_not_in` cannot split: past the cap it is refused, unless dropping
-/// duplicates makes it fit.
+/// A `NOT IN` cannot split: past the cap it is refused, unless dropping
+/// duplicates makes it fit. An `IN` list outside the split shortcuts too.
 async fn expanded_where_not_in_past_the_bind_cap(pool: &Pool) {
     seed_dated(pool, 1..=3).await;
     let ids = |rows: Vec<Dated>| {
@@ -1131,11 +1129,24 @@ async fn expanded_where_not_in_past_the_bind_cap(pool: &Pool) {
         v.sort_unstable();
         v
     };
-    let left = Dated::where_not_in("day", vec![day(2); KEYS as usize], pool)
+    let left = Dated::objects()
+        .where_(Dated::day.not_in(vec![day(2); KEYS as usize]))
+        .fetch(pool)
         .await
         .expect("duplicates fit");
     assert_eq!(ids(left), [1, 3]);
-    let err = Dated::where_not_in("day", days(3..KEYS + 3), pool)
+    let err = Dated::objects()
+        .where_(Dated::day.not_in(days(3..KEYS + 3)))
+        .fetch(pool)
+        .await
+        .expect_err("past the bind cap");
+    assert!(
+        matches!(err, ExecError::InListUnsplittable { .. }),
+        "{err:?}"
+    );
+    let err = Dated::objects()
+        .where_(Dated::day.is_in(days(3..KEYS + 3)))
+        .count(pool)
         .await
         .expect_err("past the bind cap");
     assert!(
@@ -1151,13 +1162,13 @@ async fn expanded_prefetch_past_the_bind_cap(pool: &Pool) {
     for (id, at) in [(1, 0), (2, KEYS - 1)] {
         DatedKid {
             id,
-            dated: ForeignKey::unloaded(day(at)),
+            dated: ForeignKey::new(day(at)),
         }
         .insert(pool)
         .await
         .expect("kid");
     }
-    let all = fetch_with_prefetch_pool::<Dated, DatedKid>(Dated::objects(), "dated", pool)
+    let all = fetch_with_prefetch::<Dated, DatedKid>(Dated::objects(), "dated", pool)
         .await
         .expect("prefetch batches its IN list");
     assert_eq!(all.len(), KEYS as usize);
@@ -1182,7 +1193,7 @@ async fn ordered_union_of_select_related(pool: &Pool) {
     for (id, row) in [(2, 1), (4, 2), (6, 1)] {
         Child {
             id,
-            row: ForeignKey::unloaded(row),
+            row: ForeignKey::new(row),
         }
         .insert(pool)
         .await
@@ -1208,7 +1219,7 @@ async fn prefetch_past_the_bind_cap(pool: &Pool) {
     for (id, row) in [(1, 0), (2, ROWS - 1)] {
         Child {
             id,
-            row: ForeignKey::unloaded(row),
+            row: ForeignKey::new(row),
         }
         .insert(pool)
         .await
@@ -1221,7 +1232,7 @@ async fn prefetch_past_the_bind_cap(pool: &Pool) {
             .find(|(p, _)| p.id == ROWS - 1)
             .map(|(_, kids)| kids.len())
     };
-    let all = fetch_with_prefetch_pool::<Row, Child>(Row::objects(), "row", pool)
+    let all = fetch_with_prefetch::<Row, Child>(Row::objects(), "row", pool)
         .await
         .expect("prefetch batches its IN list");
     assert_eq!(kids_of_last(all), Some(1));
@@ -1241,12 +1252,12 @@ async fn prefetch_past_the_bind_cap(pool: &Pool) {
 
 /// A parent the parent query returns twice gets its children on each copy.
 async fn prefetch_fills_every_copy_of_a_parent(pool: &Pool) {
-    use rustango::core::{joins::aliased, Join, JoinKind, WhereExpr};
+    use rustango::core::{joins::aliased, Join, WhereExpr};
     seed_rows(pool, 1..3).await;
     for id in [1, 2] {
         Child {
             id,
-            row: ForeignKey::unloaded(1),
+            row: ForeignKey::new(1),
         }
         .insert(pool)
         .await
@@ -1254,24 +1265,22 @@ async fn prefetch_fills_every_copy_of_a_parent(pool: &Pool) {
     }
     // One parent row per child.
     let parents = || {
-        Row::objects().join(Join {
-            target: Child::SCHEMA,
-            alias: "kid",
-            kind: JoinKind::Inner,
-            on: WhereExpr::ExprCompare {
+        Row::objects().join(Join::inner(
+            Child::SCHEMA,
+            "kid",
+            WhereExpr::ExprCompare {
                 lhs: aliased("kid", "row"),
                 op: Op::Eq,
                 rhs: aliased(Row::SCHEMA.table, "id"),
             },
-            project: vec![],
-        })
+        ))
     };
     let check = |groups: Vec<(Row, Vec<Child>)>| {
         let kids: Vec<(i64, usize)> = groups.iter().map(|(p, k)| (p.id, k.len())).collect();
         assert_eq!(kids, [(1, 2), (1, 2)], "on {}", pool.dialect().name());
     };
     check(
-        fetch_with_prefetch_pool::<Row, Child>(parents(), "row", pool)
+        fetch_with_prefetch::<Row, Child>(parents(), "row", pool)
             .await
             .expect("prefetch"),
     );
@@ -1298,7 +1307,7 @@ async fn reverse_has_helpers_follow_self_pk_column(pool: &Pool) {
     for (id, code) in [(10, "a"), (11, "a"), (12, "b")] {
         Item {
             id,
-            shop: ForeignKey::unloaded(code.to_owned()),
+            shop: ForeignKey::new(code.to_owned()),
         }
         .insert(pool)
         .await
@@ -1341,7 +1350,7 @@ async fn prefetch_matches_an_fk_on_a_unique_column(pool: &Pool) {
     for (id, code) in [(10, "a"), (11, "a"), (12, "b")] {
         Item {
             id,
-            shop: ForeignKey::unloaded(code.to_owned()),
+            shop: ForeignKey::new(code.to_owned()),
         }
         .insert(pool)
         .await
@@ -1360,7 +1369,7 @@ async fn prefetch_matches_an_fk_on_a_unique_column(pool: &Pool) {
         out
     };
     let want = vec![(1, vec![12]), (2, vec![10, 11])];
-    let all = fetch_with_prefetch_pool::<Shop, Item>(Shop::objects(), "shop", pool)
+    let all = fetch_with_prefetch::<Shop, Item>(Shop::objects(), "shop", pool)
         .await
         .expect("prefetch");
     assert_eq!(ids(all), want);
@@ -1378,17 +1387,18 @@ async fn prefetch_soft_past_the_bind_cap(pool: &Pool) {
     for (id, row) in [(1, 9), (2, 69_999)] {
         Child {
             id,
-            row: ForeignKey::unloaded(row),
+            row: ForeignKey::new(row),
         }
         .insert(pool)
         .await
         .expect("child");
     }
     let keys: Vec<i64> = (0..70_000).collect();
-    let grouped =
-        rustango::orm::contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| c.row.pk())
-            .await
-            .expect("prefetch_soft batches its IN list");
+    let grouped = rustango::orm::contenttypes::prefetch_soft::<Child, _>(pool, &keys, "row", |c| {
+        *c.row.key()
+    })
+    .await
+    .expect("prefetch_soft batches its IN list");
     assert_eq!(grouped.get(&9).map(Vec::len), Some(1));
     assert_eq!(grouped.get(&69_999).map(Vec::len), Some(1));
 }
@@ -1397,8 +1407,8 @@ async fn prefetch_soft_past_the_bind_cap(pool: &Pool) {
 async fn bulk_update_is_all_or_none(pool: &Pool) {
     let rows: Vec<Vec<SqlValue>> = (0..ROWS).map(|i| vec![i.into(), i.into()]).collect();
     bulk_insert_pool(
-        pool,
         &BulkInsertQuery::new(Uniq::SCHEMA, vec!["id", "n"], rows),
+        pool,
     )
     .await
     .expect("seed");
@@ -1668,7 +1678,7 @@ async fn generic_m2m_rows_go_with_their_owner(pool: &Pool) {
     }
     assert_eq!(video.tags_m2m().all::<i64>(pool).await.unwrap(), vec![1]);
     let rows =
-        rustango::sql::count_rows_pool(pool, &CountQuery::from_select(SelectQuery::new(TAGGABLES)))
+        rustango::sql::count_rows_pool(&CountQuery::from_select(SelectQuery::new(TAGGABLES)), pool)
             .await
             .unwrap();
     // Post 8's two, the video's, audited 3's, and post 7's two off Postgres.

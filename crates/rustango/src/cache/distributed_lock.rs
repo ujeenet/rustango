@@ -164,7 +164,9 @@ impl DistributedLock {
     /// While `body` runs it also holds the plain `name` lock (TTL one
     /// period), so a run that outlasts its window is not overlapped by the
     /// next one, provided `body` ends within a period. A run dropped
-    /// mid-way, such as an aborted task, frees both.
+    /// mid-way, such as an aborted task, frees both; the scheduler's
+    /// `Handle::shutdown` waits for that release. A hard kill (SIGKILL, OOM)
+    /// cannot run it, so the window key stays until its TTL (twice the period).
     pub async fn once_per_period<F, Fut, T, E>(
         &self,
         name: &str,
@@ -242,11 +244,55 @@ impl Drop for ReleaseOnDrop {
         if let (Some((window, running)), Ok(rt)) =
             (self.0.take(), tokio::runtime::Handle::try_current())
         {
-            rt.spawn(async move {
+            let _task = rt.spawn(async move {
                 running.release().await;
                 window.release().await;
             });
+            // Only a run the scheduler owns is tracked; anyone else's drop is best effort.
+            #[cfg(feature = "scheduler")]
+            let _ = RELEASES.try_with(|r| r.push(_task));
         }
+    }
+}
+
+#[cfg(feature = "scheduler")]
+tokio::task_local! {
+    /// The registry of the scheduler whose job is running, if any.
+    static RELEASES: ReleaseRegistry;
+}
+
+/// Join handles of the lock releases a scheduler's aborted jobs spawned.
+/// One per scheduler, so two schedulers never wait on each other's releases.
+#[cfg(feature = "scheduler")]
+#[derive(Clone, Default)]
+pub(crate) struct ReleaseRegistry(Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>);
+
+#[cfg(feature = "scheduler")]
+impl ReleaseRegistry {
+    fn push(&self, task: tokio::task::JoinHandle<()>) {
+        let mut tasks = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(task);
+    }
+
+    /// Run `fut` so a `once_per_period` run dropped inside it registers its release here.
+    /// The scope also covers the drop of `fut`, so an abort is seen too.
+    pub(crate) fn scope<F: std::future::Future>(
+        &self,
+        fut: F,
+    ) -> impl std::future::Future<Output = F::Output> {
+        RELEASES.scope(self.clone(), fut)
+    }
+
+    /// Wait, up to `timeout`, for the registered releases to finish.
+    pub(crate) async fn drain(&self, timeout: Duration) {
+        let tasks = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        let _ = tokio::time::timeout(timeout, async {
+            for t in tasks {
+                let _ = t.await;
+            }
+        })
+        .await;
     }
 }
 

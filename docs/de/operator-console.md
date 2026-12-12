@@ -38,33 +38,25 @@ Wie Registry, Tenants, Speichermodi und Routing zusammenpassen, steht unter
 Die Konsole ist ein Router, den du einhängst; wie viel sie kann, hängt davon ab, was du ihr gibst.
 
 ```rust
-use rustango::tenancy::operator_console::{router, router_with_pools, router_with_provisioning, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
 
-// `pools` ist hier ein `Arc<TenantPools<_>>`.
+// `pools` ist hier ein `Arc<TenantPools<_>>`; die Konsole liest die Registry daraus.
 
 // Nur lesend: Tenants, Operatoren und das Audit-Log durchsehen.
-let app = router(registry.clone(), SessionSecret::from_env_or_random());
+let app = OperatorConsole::new(pools.clone(), secret.clone()).read_only().router();
 
 // …plus Tenants bearbeiten, Operatoren verwalten, Hostnamen binden, Pools vorwärmen.
-let app = router_with_pools(registry.clone(), pools.clone().into_invalidator(), secret);
+let app = OperatorConsole::new(pools.clone(), secret.clone()).router();
 
 // …plus neue Tenants provisionieren und Migrationen ausführen.
 let provisioner = Provisioner::new(pools.clone(), registry_url.clone(), "migrations").erased();
-let app = router_with_provisioning(
-    registry.clone(),
-    pools.clone().into_invalidator(),
-    provisioner,
-    secret,
-);
+let app = OperatorConsole::new(pools.clone(), secret).provisioner(provisioner).router();
 ```
 
-Zwei Konvertierungen leisten dort Arbeit, und keine davon ist optional.
-`pools` geht als `Arc<dyn TenantPoolInvalidator>` hinein, braucht also
-`.into_invalidator()` — die Konsole invalidiert Pools nur, und der enge
-Trait ist es, was sie von allem anderen fernhält. `Provisioner::new`
-schließt über die Pools, die Registry-URL und das Migrationsverzeichnis,
-und `.erased()` steckt das Ganze hinter `Arc<dyn TenantProvisioner>`.
+`Provisioner::new` schließt über die Pools, die Registry-URL und das
+Migrationsverzeichnis, und `.erased()` steckt das Ganze hinter
+`Arc<dyn TenantProvisioner>`.
 
 In einem generierten `tenant`-Projekt ist das bereits verdrahtet — `Cli::new().tenancy().with_tenant_provisioning("migrations")` hängt die volle Variante ein. Siehe [Scaffolding](scaffolding.md).
 
@@ -402,9 +394,9 @@ und der Passwort-ändern-Seite des Tenants. Siehe
 
 ## Die drei Fähigkeitsstufen
 
-Welche Routen existieren, hängt davon ab, welchen Konstruktor du eingehängt hast:
+Welche Routen existieren, hängt davon ab, wie du die Konsole gebaut hast:
 
-| | `router` | `router_with_pools` | `router_with_provisioning` |
+| | `.read_only()` | Standard | `.provisioner(p)` |
 |---|---|---|---|
 | Tenants, Operatoren, Audit-Log durchsehen | ✓ | ✓ | ✓ |
 | Tenant bearbeiten, Hostnamen verwalten | | ✓ | ✓ |
@@ -417,22 +409,16 @@ Welche Routen existieren, hängt davon ab, welchen Konstruktor du eingehängt ha
 
 Nicht eingehängte Routen liefern 404 statt 403 — eine Nur-Lese-Konsole bewirbt nicht, was sie nicht kann.
 
-### Drei weitere Konstruktoren, für Verdrahtung statt für Fähigkeiten
+### Verdrahtung, keine Fähigkeit
 
-Die drei oben sind die Fähigkeitsstufen. Die übrigen nehmen dieselben
-Stufen und ergänzen Verdrahtung, sind also keine vierte und fünfte
-Sprosse:
+Zwei weitere Builder-Methoden ergänzen Verdrahtung statt einer Fähigkeitsstufe:
 
-| Konstruktor | Stufe | Was er zusätzlich nimmt |
-|---|---|---|
-| `router_with_brand_storage` | nur lesend, oder bearbeitend mit `Some(pools)` | ein `BoxedStorage` für Branding-Uploads, wenn das voreingestellte `LocalStorage` nicht der gewünschte Ort ist |
-| `router_with_impersonation` | bearbeitend | Brand-Storage, das Tenant-Session-Secret und eine Handoff-URL, damit ein Operator einen Tenant betreten kann |
-| `router_full` | was immer du übergibst | all das als `Option` — `None` hängt die jeweiligen Routen schlicht nicht ein |
+| Methode | Was sie nimmt |
+|---|---|
+| `.brand_storage(s)` | ein `BoxedStorage` für Branding-Uploads, wenn das voreingestellte `LocalStorage` nicht der gewünschte Ort ist |
+| `.impersonation(secret, url)` | das Tenant-Session-Secret und eine Handoff-URL, damit ein Operator einen Tenant betreten kann |
 
 `rustango::server::Builder::serve` hängt Impersonation für dich ein; ein eigener
-Mount-Punkt entscheidet sich dafür, indem er `router_with_impersonation`
-statt `router_with_pools` verwendet. Greif zu `router_full`, wenn du eine
-Kombination brauchst, die die Kurzformen nicht benennen — es existiert,
-damit eine neue Paarung keinen neuen positionalen Konstruktor braucht.
+Mount-Punkt aktiviert sie mit `.impersonation(..)`.
 
 **Jeder Operator kann alles.** Es gibt keine Rechte-Gates pro Operator: ein Operator erreicht jeden Tenant und jede Aktion, die die Konsole anbietet. Die Zugriffsgrenze ist die Operatorenliste selbst — genau deshalb greift eine Deaktivierung bei der nächsten Anfrage.

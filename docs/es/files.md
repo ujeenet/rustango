@@ -434,6 +434,16 @@ let cfg = AzureConfig::new("myaccount", key, "uploads");
 let storage: BoxedStorage = Arc::new(AzureBlobStorage::new(cfg)?);
 ```
 
+Con una identidad administrada, identidad de carga de trabajo o un secreto de cliente en lugar de la clave de la cuenta, las llamadas usan tokens Bearer de Entra ID y las URLs prefirmadas son SAS de delegación de usuario, firmadas con una clave de `Get User Delegation Key`. Funciona con el acceso por clave compartida desactivado. Tokens y claves se guardan en caché hasta poco antes de caducar; un 401 obtiene un token nuevo y reintenta una vez (no con un cuerpo en streaming). La identidad necesita `Storage Blob Data Contributor` y `Storage Blob Delegator`. `AzureConfig::token_url` sustituye la URL de metadatos o de inicio de sesión.
+
+```rust
+use rustango::storage::azure::{AzureConfig, AzureIdentity};
+
+// No account key: a managed identity. Also `AzureIdentity::workload_identity_from_env()?`
+// and `AzureIdentity::ClientSecret { tenant_id, client_id, client_secret }`.
+let cfg = AzureConfig::entra("myaccount", AzureIdentity::managed_identity(), "uploads");
+```
+
 Diferencias con S3 que una subida directa debe respetar:
 
 - El navegador debe enviar cada cabecera de `storage.presigned_put_headers(&put)`,

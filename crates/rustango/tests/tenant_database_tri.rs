@@ -98,10 +98,10 @@ async fn lifecycle(admin: &ServerAdmin, admin_url: Option<&str>) {
     let tenant = Pool::connect_diagnosed(ca.url(), T)
         .await
         .expect("tenant connects");
-    rustango::sql::raw_execute_pool(&tenant, "CREATE TABLE notes (id INTEGER)", vec![])
+    rustango::sql::raw_execute_pool("CREATE TABLE notes (id INTEGER)", vec![], &tenant)
         .await
         .expect("tenant creates a table");
-    rustango::sql::raw_execute_pool(&tenant, "INSERT INTO notes (id) VALUES (1)", vec![])
+    rustango::sql::raw_execute_pool("INSERT INTO notes (id) VALUES (1)", vec![], &tenant)
         .await
         .expect("tenant writes");
     if tenant.dialect().kind() == rustango::sql::DialectKind::Mysql {
@@ -300,12 +300,12 @@ async fn failed_grant_rolls_back(
         .dialect()
         .create_login_sql(&login_for(&lim), &pw)
         .expect("server backend");
-    rustango::sql::raw_execute_pool(&pool, &sql, vec![])
+    rustango::sql::raw_execute_pool(&sql, vec![], &pool)
         .await
         .expect("limited admin");
     for stmt in limit {
         let stmt = stmt.replace("{u}", lim.as_str());
-        rustango::sql::raw_execute_pool(&pool, &stmt, vec![])
+        rustango::sql::raw_execute_pool(&stmt, vec![], &pool)
             .await
             .expect("limit the admin");
     }
@@ -443,9 +443,9 @@ mod mysql {
                     .await
                     .expect("read sql_mode");
             rustango::sql::raw_execute_pool(
-                &pool,
                 "SET GLOBAL sql_mode = CONCAT(@@GLOBAL.sql_mode, ',NO_BACKSLASH_ESCAPES')",
                 vec![],
+                &pool,
             )
             .await
             .expect("set sql_mode");
@@ -469,9 +469,9 @@ mod mysql {
                 rt.block_on(async {
                     let pool = Pool::connect(&url).await.unwrap();
                     rustango::sql::raw_execute_pool(
-                        &pool,
                         "SET GLOBAL sql_mode = ?",
                         vec![saved.into()],
+                        &pool,
                     )
                     .await
                     .unwrap();
@@ -582,7 +582,7 @@ mod sqlite {
             .await
             .expect("create");
         let pool = Pool::connect(created.url()).await.expect("open");
-        rustango::sql::raw_execute_pool(&pool, "CREATE TABLE t (id INTEGER)", vec![])
+        rustango::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", vec![], &pool)
             .await
             .unwrap();
         pool.close().await;
@@ -615,7 +615,7 @@ mod sqlite {
             .expect("create");
         // Held open, so the `-wal` and `-shm` files exist at drop time.
         let pool = Pool::connect(created.url()).await.expect("open");
-        rustango::sql::raw_execute_pool(&pool, "CREATE TABLE t (id INTEGER)", vec![])
+        rustango::sql::raw_execute_pool("CREATE TABLE t (id INTEGER)", vec![], &pool)
             .await
             .unwrap();
         a.drop_tenant_database(&db, &login_for(&db))

@@ -106,7 +106,7 @@ every knob:
         ordering           = "-published_at",
         list_per_page      = 10,
         date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, body, status | Publishing: author_id, published_at, view_count",
+        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
         actions            = "publish, archive",
     ),
     audit(track = "title, body, status"),
@@ -189,9 +189,9 @@ using tri-dialect date extraction (PostgreSQL `EXTRACT`, MySQL, SQLite `strftime
 (edit) render the form. `fieldsets` groups the inputs into titled sections;
 without it, all editable fields appear in one block.
 
-A create form that leaves out a required column (not null, no default) cannot
-save unless a hook sets the value. The admin logs a warning at boot that names
-such columns; it does not refuse to start.
+A create form that leaves out a required column (not null, no default) could
+never save, so building the admin panics and names the model and column. A
+`read_only` table is exempt.
 
 [![The Post change form grouped into Content and Publishing fieldsets, each field with the right input widget for its type](img/admin-fieldsets.png)](img/admin-fieldsets.png)
 
@@ -297,7 +297,7 @@ let admin_router = admin::Builder::new(pool)
                 .set("status", "published")
                 .compile()
                 .map_err(|e| AdminError::Internal(e.to_string()))?;
-            rustango::sql::update_tx(ctx.tx(), &query).await?;
+            rustango::sql::update_tx(&query, ctx.tx()).await?;
             Ok(())
         })
     })
@@ -527,6 +527,7 @@ read_only_tables = ["orders"]
 | `url_prefix` | `/__admin` | `[routes] admin_url` | Prefix of every admin link. Nest the router at the same path: `Builder::settings_prefix(&settings)` returns it, and the scaffold falls back to `/admin` |
 | `allowed_tables` | `[]`, every model | | Same as `show_only` |
 | `read_only_tables` | `[]` | | Same as `read_only` |
+| `require_access_admin` | `true` | | Tenant admin only: a non-superuser needs `auth.access_admin` to enter, else a 403. `false` lets every active user in, limited to their table permissions |
 
 A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
 `allowed_tables` and `read_only_tables` to the tenant admin too.
@@ -554,6 +555,28 @@ In a tenancy project each tenant's admin is served on that tenant's host at
 `/admin` (`RouteConfig::admin_url`; the bare `Builder` default `/__admin` does
 not apply). Old `/__admin` links still reach it, unless
 `RouteConfig::legacy()` makes `/__admin` the main path.
+
+A hand-built `TenantAdminBuilder` must choose its auth before `build()`:
+`.with_session(secret)` for the tenant login, or `.without_auth("reason")` for
+a demo or trusted intranet, where any visitor can read and write the tenant.
+Without either, `build()` does not compile; the reason is logged at boot.
+`server::Builder` and `Cli` add the session for you.
+
+With a session, a non-superuser enters only with `auth.access_admin`
+(directly or through a role); without it they get a 403. Opt out with
+`.require_access_admin(false)` or `[admin] require_access_admin = false`.
+In the roles, role permissions, user roles and user permissions tables a
+non-superuser grants or revokes only codenames they hold, assigns only roles
+whose codenames they all hold, and never changes their own roles or grants.
+Deleting or renaming a role counts as revoking all its codenames. A role marked
+managed (made by `create_role`, `get_or_create_role` or `create-role`) is the one
+seeds and SSO role maps find by name, so only a superuser may create one here,
+rename or delete it, or change `managed`. Each such
+change leaves an audit row.
+
+While an operator impersonates, no user row is signed in: `AdminSession.user_id` is
+`None` (an `Option<i64>`), and `TenantSessionPayload::user_id()` is `None`. The
+admin's change-password and TOTP pages refuse an impersonating operator.
 
 The tenant admin takes its name from the tenant's `Org` row `brand_name`, else
 `[admin] title`, else `[brand] name`, else the tenant's display name; the

@@ -83,7 +83,7 @@ async fn seed_collections(pool: &Pool, prefix: &str, n: usize, parent: Option<i6
         vec!["name", "slug", "parent_id", "description"],
         rows,
     );
-    bulk_insert_pool(pool, &q).await.expect("seed collections");
+    bulk_insert_pool(&q, pool).await.expect("seed collections");
 }
 
 async fn seed_media(mgr: &MediaManager, collection_id: Option<i64>) -> i64 {
@@ -143,7 +143,7 @@ async fn tags_are_paged(pool: &Pool) {
         })
         .collect();
     let q = BulkInsertQuery::new(MediaTag::SCHEMA, vec!["name", "slug"], rows);
-    bulk_insert_pool(pool, &q).await.expect("seed tags");
+    bulk_insert_pool(&q, pool).await.expect("seed tags");
 
     let (rows, queries) = get_rows(&mgr, "/tags").await;
     assert_eq!((rows.len(), queries), (1000, 1), "default page, queries");
@@ -322,7 +322,7 @@ async fn recursive_listing_spans_bind_cap(pool: &Pool) {
     seed_collections(pool, "w", n, Some(root)).await;
     if pool.dialect().kind() == rustango::sql::DialectKind::Postgres {
         // Unanalyzed, PG walks the tree with a nested loop: ~40s, not ~40ms.
-        raw_execute_pool(pool, "ANALYZE rustango_media_collections", vec![])
+        raw_execute_pool("ANALYZE rustango_media_collections", vec![], pool)
             .await
             .expect("analyze");
     }
@@ -424,7 +424,7 @@ async fn recursive_listing_without_the_parent_index(pool: &Pool) {
             d.quote_ident(MediaCollection::SCHEMA.table)
         ));
     }
-    raw_execute_pool(pool, &drop, vec![])
+    raw_execute_pool(&drop, vec![], pool)
         .await
         .expect("drop index");
     let media = seed_media(&mgr, Some(child)).await;

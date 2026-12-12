@@ -9,8 +9,8 @@ use tower::ServiceExt as _;
 
 use crate::tenancy::extractors::TenantContext;
 use crate::tenancy::{
-    admin::TenantAdminBuilder, operator_console, ChainResolver, DefaultTenantDb, HeaderResolver,
-    ListenerPort, TenantDb, TenantPools,
+    admin::TenantAdminBuilder, operator_console, ChainResolver, HeaderResolver, ListenerPort,
+    TenantDb, TenantPools,
 };
 
 /// Stateless API router that the user supplies. The Builder injects
@@ -20,20 +20,23 @@ pub type ApiRouter = Router<()>;
 
 /// What every tenancy app's `main` builds before serving.
 ///
-/// Generic over the backend (`DB = DefaultTenantDb` so existing PG
-/// `Builder::from_env()` callers compile without a turbofish).
+/// Generic over the backend; `Builder::from_env()` infers it from the URL's pool.
 /// v0.38 — every internal handle (`registry`, `pools`) is per-backend;
 /// sqlite + mysql tenancy apps get the same bundled operator-console +
 /// tenant-admin shape by constructing via [`Builder::from_pool`].
-pub struct Builder<DB: TenantDb = DefaultTenantDb> {
+pub struct Builder<DB: TenantDb> {
     apex: String,
     /// The apex `run-server --apex` gave; console-created tenants default under it.
     apex_flag: Option<String>,
     registry_url: String,
     pools: Arc<TenantPools<DB>>,
     registry: sqlx::Pool<DB>,
+    /// `[migrate] database_url`'s registry and URL: the boot fleet migrates
+    /// and waits through it; the app keeps `registry`.
+    migrator: Option<(sqlx::Pool<DB>, String)>,
     pub(crate) show_only: Vec<String>,
     pub(crate) read_only: Vec<String>,
+    admin_require_access_admin: bool,
     admin_title: Option<String>,
     pub(crate) admin_subtitle: Option<String>,
     api: Option<ApiRouter>,
@@ -89,6 +92,8 @@ pub struct Builder<DB: TenantDb = DefaultTenantDb> {
     /// The access-log layer, when request logging is on. `None` with
     /// `observability == true` means "span and request id, no log line".
     access_log: Option<crate::middleware::access_log::AccessLogLayer>,
+    /// The request-id layer `observability` mounts; `None` = the default.
+    request_id: Option<crate::middleware::request_id::RequestIdLayer>,
     /// Query params the span redacts, when the caller has named them.
     ///
     /// `None` means **derive from `access_log`**, which is what the
@@ -183,8 +188,10 @@ impl<DB: TenantDb> Builder<DB> {
             registry_url: registry_url.into(),
             pools,
             registry,
+            migrator: None,
             show_only: Vec::new(),
             read_only: Vec::new(),
+            admin_require_access_admin: true,
             admin_title: None,
             admin_subtitle: None,
             api: None,
@@ -202,6 +209,7 @@ impl<DB: TenantDb> Builder<DB> {
             observability: false,
             access_log: None,
             span_redact: None,
+            request_id: None,
             #[cfg(feature = "admin")]
             security_headers: None,
             #[cfg(feature = "admin")]
@@ -325,8 +333,9 @@ impl<DB: TenantDb> Builder<DB> {
 
     /// Resolve the tenant from a request header when no host matched.
     ///
-    /// Off by default, since the client picks the value (#1856). Pair
-    /// it with [`HeaderResolver::allow_only`] or tenant-scoped credentials.
+    /// Off by default, since the client picks the value. On the
+    /// prod tier [`Self::into_router`] refuses it without
+    /// [`HeaderResolver::allow_only`] or [`HeaderResolver::allow_any_tenant`].
     #[must_use]
     pub fn header_resolver(mut self, resolver: HeaderResolver) -> Self {
         self.header_resolver = Some(resolver);
@@ -396,6 +405,15 @@ impl<DB: TenantDb> Builder<DB> {
     ) -> Self {
         self.observability = true;
         self.access_log = access_log;
+        self
+    }
+
+    /// Settings for the request-id layer `observability` mounts, e.g.
+    /// `RequestIdLayer::always_generate()` to ignore ids from upstream.
+    /// Don't also add the layer on a router: the outer one wins.
+    #[must_use]
+    pub fn request_id(mut self, layer: crate::middleware::request_id::RequestIdLayer) -> Self {
+        self.request_id = Some(layer);
         self
     }
 
@@ -604,6 +622,27 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// Migrate the registry and schema-mode tenants at boot through
+    /// `registry`, on `url`, not the app's pool (`[migrate] database_url`).
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn migrate_through(mut self, registry: sqlx::Pool<DB>, url: String) -> Self {
+        self.migrator = Some((registry, url));
+        self
+    }
+
+    /// The pools and registry URL the boot fleet migrates through: the
+    /// migrator's, configured as the app's, or the app's own.
+    fn migrator_pools(&self) -> (Arc<TenantPools<DB>>, String) {
+        match &self.migrator {
+            Some((registry, url)) => (
+                Arc::new(self.pools.on_registry(DB::into_pool(registry.clone()))),
+                url.clone(),
+            ),
+            None => (self.pools.clone(), self.registry_url.clone()),
+        }
+    }
+
     /// Check a custom tenant user model at startup. Same as
     /// [`crate::manage::Cli::user_model`].
     #[must_use]
@@ -639,6 +678,14 @@ impl<DB: TenantDb> Builder<DB> {
         S: Into<String>,
     {
         self.show_only = models.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Whether a non-superuser needs `auth.access_admin` to enter the tenant
+    /// admin. Same as [`TenantAdminBuilder::require_access_admin`]; on by default.
+    #[must_use]
+    pub fn admin_require_access_admin(mut self, required: bool) -> Self {
+        self.admin_require_access_admin = required;
         self
     }
 
@@ -723,7 +770,6 @@ impl<DB: TenantDb> Builder<DB> {
         F: FnOnce(Arc<TenantPools<DB>>, sqlx::Pool<DB>, String) -> Fut,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>>,
     {
-        #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
         hook(
             self.pools.clone(),
@@ -768,12 +814,13 @@ impl<DB: TenantDb> Builder<DB> {
         self,
         project_root: P,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
         let root = project_root.as_ref();
-        std::fs::create_dir_all(root)?;
+        // Nothing is created before the engine is known: a read-only image
+        // boots, and a missing dir on a v2 registry refuses instead of v1.
         if matches!(
-            crate::migrate::ProjectEngine::of_project(root)?,
+            crate::migrate::ProjectEngine::for_boot(&self.pools.registry_pool(), root, None)
+                .await?,
             crate::migrate::ProjectEngine::V2 { .. }
         ) {
             self.migrate_fleet_v2(root).await?;
@@ -811,13 +858,10 @@ impl<DB: TenantDb> Builder<DB> {
         &self,
         root: &std::path::Path,
     ) -> Result<(), crate::tenancy::TenancyError> {
-        let report = crate::tenancy::migrate_v2::run_fleet(
-            self.pools.as_ref(),
-            root,
-            &self.registry_url,
-            &self.fleet,
-        )
-        .await?;
+        let (pools, url) = self.migrator_pools();
+        let report =
+            crate::tenancy::migrate_v2::run_fleet(pools.as_ref(), root, &url, &self.fleet).await?;
+        drop(pools);
         {
             use crate::migrate::v2::run::{log_applied, AppliedOn};
             log_applied(AppliedOn::Registry, &report.registry);
@@ -902,13 +946,17 @@ impl<DB: TenantDb> Builder<DB> {
     /// Pre-warm and bootstrap failures surfaced during assembly.
     pub async fn into_router(mut self) -> Result<Router, Box<dyn std::error::Error>> {
         self.routes = self.routes.with_env_overrides()?;
+        // Before `resolver()`, whose push would panic instead.
+        if let Some(h) = &self.header_resolver {
+            crate::tenancy::OrgResolver::check_boot(h, &crate::env::tier_from_env())?;
+        }
         // A sealed field's first write would panic instead.
         #[cfg(feature = "casts")]
         if let Some(problem) = crate::orm::casts::sealed_key_problem() {
             return Err(problem.into());
         }
-        #[cfg(feature = "postgres")]
         crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+        crate::sql::schema_alias::check_table_schemas()?;
         if self.atomic_requests.is_some() {
             check_atomic_requests(self.pools.pool_config(), schema_tenants::<DB>())?;
         }
@@ -965,7 +1013,8 @@ impl<DB: TenantDb> Builder<DB> {
             resolver_for_admin,
         )
         .routes(self.routes.clone())
-        .link_apex(link_apex.clone());
+        .link_apex(link_apex.clone())
+        .require_access_admin(self.admin_require_access_admin);
         let brand_storage = self
             .brand_storage
             .unwrap_or_else(crate::tenancy::branding::default_brand_storage);
@@ -1065,6 +1114,7 @@ impl<DB: TenantDb> Builder<DB> {
             Some(router) => router.layer(Extension(ctx.clone())).merge(admin_routes),
             None => admin_routes,
         };
+        let tenant_app = seeded(tenant_app);
         // A path-prefix tenant lives at `<apex>/<prefix>`: its admin paths
         // under the prefix, the rest to the same tenant app.
         let prefixed = build_admin_routes(&tenant_admin, &self.routes.under_prefix("/{prefix}"));
@@ -1074,15 +1124,7 @@ impl<DB: TenantDb> Builder<DB> {
             self.body_limit.clone(),
             self.request_timeout.clone(),
         );
-        // The app's own routes see the tenant-relative path (`/about`, not
-        // `/acme/about`); `OriginalUri` and `TenantPathPrefix` keep the prefix.
-        let prefix_app = prefixed.fallback_service(tower::service_fn({
-            let tenant_app = tenant_app.clone();
-            move |req: axum::http::Request<axum::body::Body>| {
-                let mut app = tenant_app.clone();
-                async move { app.as_service().oneshot(strip_tenant_prefix(req)).await }
-            }
-        }));
+        let prefix_app = prefix_app(prefixed, &tenant_app);
         let registry_pool = DB::into_pool(self.registry.clone());
         // Health too: a load balancer probes by IP, which resolves no tenant.
         let unresolved = self.unresolved.map(|r| {
@@ -1099,8 +1141,7 @@ impl<DB: TenantDb> Builder<DB> {
             r
         });
 
-        // `router_with_pools` (rather than `router`) so the operator
-        // console exposes /orgs/{slug}/edit. The pool handle is needed
+        // An editable console, so it exposes /orgs/{slug}/edit. The pool handle is needed
         // because rotating `database_url` must evict the cached
         // `TenantPool` for that org so the next request rebuilds with
         // new credentials — without eviction the operator could
@@ -1157,24 +1198,20 @@ impl<DB: TenantDb> Builder<DB> {
             .with_default_apex(self.apex_flag.clone())
             .erased()
         });
-        let operator_admin = operator_console::router_full_unlogged(
-            DB::into_pool(self.registry),
-            Some(self.pools.clone().into_invalidator()),
-            provisioner,
-            operator_secret,
-            brand_storage,
-            Some(session_secret_for_tenant.clone()),
-            // Handoff URL on the tenant admin where the token
-            // gets redeemed (#88). RouteConfig holds the canonical
-            // value; default `/_impersonation_handoff`. After
-            // redemption the tenant admin reads its own
-            // `routes.admin_url` to build the final redirect
-            // target — no need to thread it from the operator
-            // console.
-            self.routes.impersonation_handoff_url.clone(),
-            self.routes.login_url.clone(),
-            self.routes.operator_session_ttl,
-        );
+        // Handoff URL on the tenant admin where the token gets redeemed (#88);
+        // the tenant admin then reads its own `routes.admin_url` to redirect.
+        let console = operator_console::OperatorConsole::new(self.pools.clone(), operator_secret)
+            .brand_storage(brand_storage)
+            .impersonation(
+                session_secret_for_tenant.clone(),
+                self.routes.impersonation_handoff_url.clone(),
+            )
+            .routes(&self.routes);
+        let console = match provisioner {
+            Some(p) => console.provisioner(p),
+            None => console,
+        };
+        let operator_admin = console.router_unlogged();
         let operator_admin = match health {
             Some(health) => operator_admin.merge(health),
             None => operator_admin,
@@ -1340,7 +1377,12 @@ impl<DB: TenantDb> Builder<DB> {
             // One definition, shared with `Cli::mount_observability` —
             // see `access_log::mount_observability` for the ordering
             // rules and why they live in one place.
-            crate::middleware::access_log::mount_observability(app, access_log, redact)
+            crate::middleware::access_log::mount_observability(
+                app,
+                access_log,
+                redact,
+                self.request_id.clone(),
+            )
         } else {
             app
         };
@@ -1404,6 +1446,7 @@ impl<DB: TenantDb> Builder<DB> {
         mut self,
         addr: &str,
         dir: std::path::PathBuf,
+        mode: FleetBoot,
         after: H,
     ) -> Result<(), Box<dyn std::error::Error>>
     where
@@ -1412,7 +1455,13 @@ impl<DB: TenantDb> Builder<DB> {
     {
         let drain = self.drain_timeout;
         let gate = crate::manage::boot_gate::BootGate::default();
-        let listener = crate::server::shutdown::bind_announced(addr, Some(&self.apex)).await?;
+        // Only `run-server` serves after a boot fleet.
+        let listener = crate::server::bind_announced(
+            addr,
+            Some(&self.apex),
+            crate::server::shutdown::AddrFrom::RunServer,
+        )
+        .await?;
         let port = listener.local_addr()?.port();
         let serving = tokio::spawn(crate::server::shutdown::serve_until_drained(
             listener,
@@ -1422,7 +1471,36 @@ impl<DB: TenantDb> Builder<DB> {
         let on_signal = crate::server::shutdown::StopOnSignal::listen();
         self.fleet.stop = Some(on_signal.flag());
         let booted = async {
-            let b = self.migrate(dir).await?;
+            crate::tenancy::boot_checks(self.pools.as_ref()).await?;
+            // The caller decided the engine: v2.
+            match mode {
+                FleetBoot::Migrate => self.migrate_fleet_v2(&dir).await?,
+                FleetBoot::Wait => {
+                    let stop = on_signal.flag();
+                    let (pools, url) = self.migrator_pools();
+                    crate::migrate::v2::run::wait_for_head(
+                        &stop,
+                        crate::migrate::v2::run::BOOT_WAIT_EVERY,
+                        || {
+                            crate::tenancy::migrate_v2::fleet_behind(
+                                pools.as_ref(),
+                                &dir,
+                                &url,
+                                &self.fleet,
+                            )
+                        },
+                    )
+                    .await
+                    .map_err(crate::tenancy::TenancyError::Migrate)?;
+                    // A tenant a later CLI run leaves behind is parked.
+                    self.pools.watch_maintenance();
+                }
+            }
+            let mut b = self;
+            // The migrator's pool is for boot only.
+            if let Some((registry, _)) = b.migrator.take() {
+                registry.close().await;
+            }
             // Boot hooks see the migrated registry, before `/ready` opens.
             after(b.registry.clone())
                 .await
@@ -1458,15 +1536,36 @@ impl<DB: TenantDb> Builder<DB> {
     /// # Errors
     /// As [`Self::into_router`], plus a bind failure on `addr`.
     pub async fn serve(self, addr: &str) -> Result<(), Box<dyn std::error::Error>> {
+        self.serve_from(addr, crate::server::shutdown::AddrFrom::Code)
+            .await
+    }
+
+    /// [`Self::serve`], a bind failure worded for where `addr` came from.
+    pub(crate) async fn serve_from(
+        self,
+        addr: &str,
+        from: crate::server::shutdown::AddrFrom,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let drain = self.drain_timeout;
         let apex = self.apex.clone();
         self.warn_email_gaps();
         let app = self.into_router().await?;
-        let listener = crate::server::shutdown::bind_announced(addr, Some(&apex)).await?;
+        let listener = crate::server::bind_announced(addr, Some(&apex), from).await?;
         let app = tag_listener_port(app, &listener)?;
         crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
         Ok(())
     }
+}
+
+/// What a v2 tenancy server does with the fleet at boot.
+#[cfg(feature = "manage")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FleetBoot {
+    /// Migrate the registry and every tenant behind the boot gate.
+    Migrate,
+    /// Never migrate: hold the gate until the registry and every tenant
+    /// reach this binary's head (another process migrates them).
+    Wait,
 }
 
 /// The standard chain plus path-prefix tenants on the apex; `run-server` uses it too.
@@ -1613,6 +1712,45 @@ pub(crate) async fn resolve(
     // Layers further in read this answer instead of resolving again.
     crate::core::tenant::store_dispatched(&mut parts.extensions, found, prefix.as_deref());
     (axum::http::Request::from_parts(parts, body), resolution)
+}
+
+/// The request's schema-alias seed: the dispatched tenant. A schema-mode
+/// tenant is named by its schema; a database-mode one by the pool its
+/// extractors look up, so a handler that takes none is refused.
+fn schema_seed(ext: &axum::http::Extensions) -> crate::sql::schema_alias::Seed {
+    use crate::core::tenant::{DispatchedOrg, RequestPool};
+    if !crate::sql::schema_alias::schema_aliases_configured() {
+        return crate::sql::schema_alias::Seed::NoTenant;
+    }
+    match ext.get::<DispatchedOrg>().and_then(|d| d.0.own_schema()) {
+        Some(schema) => crate::sql::schema_alias::Seed::Schema(schema.to_owned()),
+        None => RequestPool::schema_seed(ext),
+    }
+}
+
+/// A path-prefix tenant's app: its admin under the prefix, scoped like the
+/// tenant app, else the tenant app. The app's own routes see the
+/// tenant-relative path (`/about`, not `/acme/about`); `OriginalUri` and
+/// `TenantPathPrefix` keep the prefix.
+fn prefix_app(prefixed: Router, tenant_app: &Router) -> Router {
+    seeded(prefixed).fallback_service(tower::service_fn({
+        let tenant_app = tenant_app.clone();
+        move |req: axum::http::Request<axum::body::Body>| {
+            let mut app = tenant_app.clone();
+            async move { app.as_service().oneshot(strip_tenant_prefix(req)).await }
+        }
+    }))
+}
+
+/// `router` with each request scoped to its dispatched tenant, so bare
+/// connections in it name that tenant's schemas.
+fn seeded(router: Router) -> Router {
+    router.layer(axum::middleware::from_fn(
+        |req: axum::http::Request<axum::body::Body>, next: axum::middleware::Next| {
+            let seed = schema_seed(req.extensions());
+            crate::sql::schema_alias::request_scope(seed, next.run(req))
+        },
+    ))
 }
 
 /// `req` with its [`crate::core::tenant::TenantPathPrefix`] cut from the path:
@@ -1825,7 +1963,8 @@ fn resolve_span_redact(
 #[cfg(all(test, feature = "sqlite"))]
 pub(crate) mod resolver_tests {
     use super::*;
-    use crate::tenancy::{Org, OrgResolver as _};
+    use crate::core::tenant::Org;
+    use crate::tenancy::OrgResolver as _;
 
     /// A SQLite registry holding org `acme`, and its URL.
     pub(crate) async fn registry() -> (tempfile::TempDir, sqlx::SqlitePool, String) {
@@ -2136,6 +2275,28 @@ pub(crate) mod resolver_tests {
         assert_eq!(x_org_pick(&opted, &sq).await.as_deref(), Some("acme"));
     }
 
+    /// On the prod tier a header resolver with no allow list does not boot.
+    #[tokio::test]
+    async fn an_open_header_resolver_does_not_boot_on_prod() {
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_ENV", "prod");
+        let _iso = crate::tenancy::isolated_resolver().await;
+        let (_tmp, sq, url) = registry().await;
+        let err = Builder::<sqlx::Sqlite>::from_pool(sq, url, "localhost")
+            .header_resolver(HeaderResolver::default())
+            .into_router()
+            .await
+            .err()
+            .expect("an open header resolver must not boot on prod");
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::tenancy::TenancyError>(),
+                Some(crate::tenancy::TenancyError::OpenHeaderResolver { .. })
+            ),
+            "{err}"
+        );
+    }
+
     /// One request through a Builder router; status and body.
     #[cfg(feature = "template_views")]
     async fn send(app: &Router, req: axum::http::Request<axum::body::Body>) -> (u16, String) {
@@ -2335,6 +2496,51 @@ mod strip_prefix_tests {
         assert_eq!(stripped("/acme", Some("/acme/")), "/");
         assert_eq!(stripped("/acme/", Some("/acme")), "/");
         assert_eq!(stripped("/acme/about", None), "/acme/about");
+    }
+}
+
+/// A path-prefix tenant's admin and app both run in its request scope; a
+/// schema tenant is named by its schema, with no pool looked up.
+#[cfg(test)]
+mod seed_tests {
+    use super::{prefix_app, seeded};
+    use crate::sql::schema_alias::{test_rule::warehouse, NoTenant};
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn a_prefix_tenants_admin_names_its_schema() {
+        let _r = warehouse(NoTenant::Error).await;
+        let names = || async {
+            crate::sql::tenant_schema("warehouse", &crate::sql::CurrentTask)
+                .unwrap_or_else(|e| e.to_string())
+        };
+        let admin = axum::Router::new().route("/{prefix}/admin", axum::routing::get(names));
+        let app = seeded(axum::Router::new().route("/about", axum::routing::get(names)));
+        let routed = prefix_app(admin, &app);
+        for path in ["/acme/admin", "/acme/about"] {
+            let mut req = Request::builder().uri(path).body(Body::empty()).unwrap();
+            let org = crate::testkit::org_with(|o| {
+                o.slug = "acme".into();
+                o.storage_mode = crate::core::tenant::StorageMode::Schema;
+                o.schema_name = Some("app_aaaaaaaaaaaa_web".into());
+            });
+            crate::core::tenant::store_dispatched::<()>(
+                req.extensions_mut(),
+                Ok(Some(std::sync::Arc::new(org))),
+                Some("/acme"),
+            );
+            let res = routed.clone().oneshot(req).await.unwrap();
+            let body = axum::body::to_bytes(res.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&body),
+                "app_aaaaaaaaaaaa_dw",
+                "{path} did not name the dispatched schema tenant"
+            );
+        }
     }
 }
 

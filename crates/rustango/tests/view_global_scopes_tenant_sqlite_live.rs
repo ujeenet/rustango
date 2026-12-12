@@ -10,6 +10,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
+use rustango::core::tenant::Org;
 use rustango::core::{Filter, Model as _, Op, SqlValue, WhereExpr};
 use rustango::orm::audit::AuditLog;
 use rustango::sql::{sqlx, Auto, CounterPool as _, FetcherPool as _, Pool, UpdaterPool as _};
@@ -18,7 +19,7 @@ use rustango::templates::views::{
 };
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
+    session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
 use rustango::Model;
 use tera::Tera;
@@ -93,7 +94,7 @@ fn retag_action() -> TenantBulkActionPoolFn {
                 .filter("id__in", SqlValue::List(pks.to_vec()))
                 .update()
                 .set("tag", "m")
-                .execute_pool(pool)
+                .execute(pool)
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string())
@@ -110,7 +111,7 @@ fn retag_tx_action() -> rustango::templates::views::BulkActionTxFn {
                 vec![rustango::core::Assignment::new("tag", SqlValue::from("t"))],
                 WhereExpr::Predicate(Filter::new("id", Op::In, SqlValue::List(pks.to_vec()))),
             );
-            rustango::sql::update_tx(tx, &q)
+            rustango::sql::update_tx(&q, tx)
                 .await
                 .map(drop)
                 .map_err(|e| e.to_string())
@@ -128,7 +129,7 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
     rustango::testkit::create_tables_for::<Memo>(&pool)
         .await
         .expect("memos table");
-    rustango::orm::audit::ensure_table_pool(&pool)
+    rustango::orm::audit::ensure_table(&pool)
         .await
         .expect("audit table");
     let (mut shown, mut hidden) = (Vec::new(), Vec::new());
@@ -156,12 +157,12 @@ async fn app(name: &str) -> (Router, Pool, Vec<i64>, Vec<i64>) {
     let registry = sqlx::SqlitePool::connect("sqlite::memory:")
         .await
         .expect("registry");
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: Arc::new(TenantPools::new(registry)),
-        resolver: ChainResolver::new().push(FixedResolver(org)),
-        session_secret: SessionSecret::from_bytes(SECRET.to_vec()),
-        operator_secret: SessionSecret::from_bytes(SECRET.to_vec()),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        Arc::new(TenantPools::new(registry)),
+        ChainResolver::new().push(FixedResolver(org)),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+    ));
 
     let mut t = Tera::default();
     t.add_raw_templates(vec![

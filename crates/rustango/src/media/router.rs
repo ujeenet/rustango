@@ -79,8 +79,6 @@
 //!
 //! // Tables come from the framework's system migrations.
 //!
-//! // `new_pool` works on all three backends; `MediaManager::new` is
-//! // Postgres-only and takes a `PgPool`.
 //! let manager = MediaManager::new(pool.clone(), registry);
 //! let app = axum::Router::new()
 //!     .nest("/media", media_router_with(manager, MyAuthorizer));
@@ -521,10 +519,17 @@ pub fn required_codenames(action: &MediaAction) -> Option<&'static [&'static str
 /// use the `seed-permissions` manage command; it is a no-op on an
 /// already-populated catalog.
 ///
+/// # Which pool
+///
+/// Grants are read from the request's tenant pool when a tenant context
+/// is mounted, so a user is checked against their own tenant's grants
+/// whatever pool was given at mount. With no tenant context, the pool
+/// given to [`Self::new`].
+///
 /// # Cost
 ///
-/// One indexed permission lookup per required codename, per request,
-/// on the pool given to [`Self::new`]. A superuser pays none.
+/// One indexed permission lookup per required codename, per request.
+/// A superuser pays none.
 #[cfg(feature = "tenancy")]
 pub struct MediaPerms {
     pool: crate::sql::Pool,
@@ -533,11 +538,9 @@ pub struct MediaPerms {
 
 #[cfg(feature = "tenancy")]
 impl MediaPerms {
-    /// Check permissions against `pool`.
-    ///
-    /// Under tenancy pass the tenant's pool, not the registry's. It is
-    /// where `rustango_user_permissions` and `rustango_user_roles` are
-    /// read, so the wrong pool reads the wrong tenant's grants.
+    /// Check permissions against `pool` when no tenant context is
+    /// mounted. Under a tenant context each request reads its own
+    /// tenant's `rustango_user_permissions` and `rustango_user_roles`.
     ///
     /// Until you call [`Self::allow_disks`], anyone holding
     /// `rustango_media.add` can write to every disk in the
@@ -550,8 +553,8 @@ impl MediaPerms {
         }
     }
 
-    /// Check permissions on the pool `manager` reads rows from, so the
-    /// grants and the rows always come from the same tenant (#1573).
+    /// [`Self::new`] with the pool `manager` reads rows from, so without a
+    /// tenant context the grants and the rows come from one database (#1573).
     #[must_use]
     pub fn from_manager(manager: &MediaManager) -> Self {
         Self::new(manager.pool().clone())
@@ -625,14 +628,14 @@ impl MediaAuthorizer for MediaPerms {
                 tracing::debug!(
                     target: "rustango::media::auth",
                     disk = %disk,
-                    user_id = auth.id,
-                    superuser = auth.is_superuser,
+                    user_id = auth.id().get(),
+                    superuser = auth.is_superuser(),
                     "MediaPerms: upload ticket refused — disk not in the allow-list"
                 );
                 return MediaDecision::Forbidden;
             }
         }
-        if auth.is_superuser {
+        if auth.is_superuser() {
             return MediaDecision::Allow;
         }
         // Only a superuser may attribute an upload to someone else (#2343).
@@ -641,7 +644,7 @@ impl MediaAuthorizer for MediaPerms {
             ..
         }) = &action
         {
-            if *by != auth.id {
+            if *by != auth.id().get() {
                 return MediaDecision::Forbidden;
             }
         }
@@ -666,14 +669,16 @@ impl MediaAuthorizer for MediaPerms {
             );
             return MediaDecision::Forbidden;
         }
+        // The routed tenant's grants: the user id is that tenant's, not the
+        // mount pool's. The mount pool only without a tenant context.
+        let pool = match crate::tenancy::middleware::mounted_tenant_pool(parts).await {
+            Some(Ok(pool)) => pool,
+            Some(Err(_)) => return MediaDecision::Forbidden,
+            None => self.pool.clone(),
+        };
+        let perms = crate::auth::permissions::RequestPerms::of(&parts.extensions);
         for cn in codenames {
-            match crate::auth::permissions::has_perm_pool(
-                crate::auth::permissions::UserId::new(auth.id),
-                cn,
-                &self.pool,
-            )
-            .await
-            {
+            match perms.get(auth.id(), &pool).await.map(|held| held.has(cn)) {
                 Ok(true) => {}
                 Ok(false) => return MediaDecision::Forbidden,
                 Err(e) => {
@@ -681,7 +686,7 @@ impl MediaAuthorizer for MediaPerms {
                     tracing::warn!(
                         target: "rustango::media::auth",
                         codename = %cn,
-                        user_id = auth.id,
+                        user_id = auth.id().get(),
                         error = %e,
                         "permission lookup failed — refusing"
                     );
@@ -1319,18 +1324,18 @@ impl IntoResponse for MediaError {
 // =====================================================================
 
 /// The upload's owner: as requested, or the signed-in caller when none is
-/// named. Only a superuser may leave an upload ownerless.
-fn upload_owner(requested: Option<i64>, extensions: &axum::http::Extensions) -> Option<i64> {
+/// named. Only a superuser of the routed tenant may leave an upload ownerless.
+fn upload_owner(requested: Option<i64>, parts: &axum::http::request::Parts) -> Option<i64> {
     #[cfg(feature = "tenancy")]
     if requested.is_none() {
-        if let Some(auth) = extensions.get::<crate::auth::AuthenticatedUser>() {
-            if !auth.is_superuser {
-                return Some(auth.id);
+        if let Some(auth) = parts.extensions.get::<crate::auth::AuthenticatedUser>() {
+            if !crate::auth::object_permissions::is_superuser(parts) {
+                return Some(auth.id().get());
             }
         }
     }
     #[cfg(not(feature = "tenancy"))]
-    let _ = extensions;
+    let _ = parts;
     requested
 }
 
@@ -1339,7 +1344,7 @@ async fn begin_upload_handler(
     parts: axum::http::request::Parts,
     crate::forms::NulFreeJson(body): crate::forms::NulFreeJson<BeginUploadBody>,
 ) -> Result<Json<UploadTicketBody>, MediaError> {
-    let uploaded_by_id = upload_owner(body.uploaded_by_id, &parts.extensions);
+    let uploaded_by_id = upload_owner(body.uploaded_by_id, &parts);
     let ticket = manager
         .begin_upload(UploadIntent {
             disk: body.disk,
@@ -1570,3 +1575,36 @@ async fn media_with_tag_handler(
 // Keeps the `MediaStatus` import used even if no handler names it.
 #[allow(dead_code)]
 fn _media_status_marker(_: MediaStatus) {}
+
+#[cfg(all(test, feature = "tenancy"))]
+mod tests {
+    use super::upload_owner;
+    use crate::auth::{AuthenticatedUser, UserId};
+    use crate::core::tenant::{RequestTenant, TenantSlug};
+
+    fn parts(superuser: bool, bound: bool, routed: bool) -> axum::http::request::Parts {
+        let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+        let acme = TenantSlug::new(1, "acme");
+        parts
+            .extensions
+            .insert(AuthenticatedUser::new(UserId::new(7), "u").superuser(superuser));
+        if bound {
+            parts.extensions.insert(acme.clone());
+        }
+        if routed {
+            parts.extensions.insert(RequestTenant::Tenant(acme));
+        }
+        parts
+    }
+
+    /// Only a superuser of the routed tenant leaves an upload ownerless; one
+    /// bound to a tenant the request was not routed to is stamped as itself.
+    #[test]
+    fn only_a_superuser_of_the_routed_tenant_uploads_ownerless() {
+        assert_eq!(upload_owner(None, &parts(false, false, false)), Some(7));
+        assert_eq!(upload_owner(None, &parts(true, false, false)), None);
+        assert_eq!(upload_owner(None, &parts(true, true, true)), None);
+        assert_eq!(upload_owner(None, &parts(true, true, false)), Some(7));
+        assert_eq!(upload_owner(Some(3), &parts(false, false, false)), Some(3));
+    }
+}

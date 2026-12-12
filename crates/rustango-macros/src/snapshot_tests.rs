@@ -260,6 +260,17 @@ fn fixtures() -> Vec<Fixture> {
             },
         ),
         f(
+            "model_schema",
+            Model,
+            quote! {
+                #[rustango(table = "snap_far", schema = "warehouse", managed = false)]
+                pub struct Far {
+                    #[rustango(primary_key)]
+                    pub id: i64,
+                }
+            },
+        ),
+        f(
             "model_order_with_respect_to",
             Model,
             quote! {
@@ -859,4 +870,16 @@ fn fixtures_cover_every_model_attribute_key() {
         .filter(|k| !all.contains(*k))
         .collect();
     assert!(missing.is_empty(), "no fixture uses {missing:?}");
+}
+
+/// A `cfg(feature = ..)` in derived code is checked against the app's
+/// features, not rustango's; backend gates live in rustango's `macro_rules`.
+#[test]
+fn expansions_carry_no_feature_cfg() {
+    let offenders: Vec<&str> = fixtures()
+        .iter()
+        .filter(|fx| expand_fixture(fx).contains("feature = \""))
+        .map(|fx| fx.name)
+        .collect();
+    assert!(offenders.is_empty(), "feature cfg emitted by {offenders:?}");
 }

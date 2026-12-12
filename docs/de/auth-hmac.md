@@ -192,12 +192,15 @@ let layer = HmacAuthLayer::new(resolver)
     .nonce_store(Arc::new(InMemoryCache::new()));  // Replays ablehnen
 ```
 
-Verwenden Sie in der Produktion einen **gemeinsamen** Store (Redis), damit der
-Schutz über Replicas hinweg hält — ein In-Process-Cache schützt nur eine
-Instanz. Ein `NullCache` speichert nichts, daher loggt der Layer eine Warnung,
-dass der Replay-Schutz aus ist. Die Replay-Prüfung schlägt bei einem
-Cache-Fehler „fail open“ fehl (Verfügbarkeit vor dem engen In-Fenster-Risiko)
-und loggt für diese Anfrage eine Warnung.
+Ohne `.nonce_store` nutzt der Layer den geteilten Cache der App
+(`cache::configure_shared` oder `[cache] backend = "redis"` mit der `Cli`), wenn
+es einen gibt. Verwenden Sie in der Produktion einen **gemeinsamen** Store
+(Redis), damit der Schutz über Replicas hinweg hält — ein In-Process-Cache
+schützt nur eine Instanz, und der Start warnt davor. Ein `NullCache` speichert
+nichts, daher warnt der Start, dass er nie zählt. Die Replay-Prüfung schlägt bei
+einem Cache-Fehler „fail open“ fehl (Verfügbarkeit vor dem engen
+In-Fenster-Risiko) und loggt für diese Anfrage eine Warnung;
+`.on_store_error(OnStoreError::Deny)` antwortet stattdessen mit `503`.
 
 ---
 

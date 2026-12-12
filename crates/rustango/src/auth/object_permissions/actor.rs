@@ -119,16 +119,17 @@ impl Actor {
                 Self::OpenAdmin
             };
         };
-        match s.impersonated_by {
-            Some(id) => Self::Operator {
+        match (s.impersonated_by, s.user_id) {
+            (Some(id), _) => Self::Operator {
                 id,
                 impersonating: routed.filter(|_| !perms_scoped).map(str::to_owned),
             },
-            None => Self::TenantUser {
-                id: s.user_id,
+            (None, Some(id)) => Self::TenantUser {
+                id,
                 is_superuser: s.is_superuser && !perms_scoped,
                 tenant: routed.map(str::to_owned),
             },
+            (None, None) => Self::Anonymous,
         }
     }
 
@@ -136,16 +137,17 @@ impl Actor {
     fn api(parts: &Parts) -> Self {
         #[cfg(feature = "tenancy")]
         if let Some(p) = crate::auth::Principal::from_parts(parts) {
-            return match (p.kind, p.agent_id) {
-                (crate::auth::PrincipalKind::Agent, Some(agent_id)) => Self::Agent {
-                    owner: Some(p.user_id),
-                    agent_id,
-                    tenant: p.tenant.unwrap_or_default(),
+            let tenant = p.tenant_slug().map(|t| t.slug.clone());
+            return match p.agent_id() {
+                Some(agent_id) => Self::Agent {
+                    owner: Some(p.user_id().get()),
+                    agent_id: agent_id.get(),
+                    tenant: tenant.unwrap_or_default(),
                 },
-                _ => Self::TenantUser {
-                    id: p.user_id,
-                    is_superuser: p.is_superuser,
-                    tenant: p.tenant,
+                None => Self::TenantUser {
+                    id: p.user_id().get(),
+                    is_superuser: p.is_superuser(),
+                    tenant,
                 },
             };
         }
@@ -153,8 +155,8 @@ impl Actor {
         #[cfg(feature = "mcp")]
         if let Some(a) = parts.extensions.get::<crate::mcp::auth::McpAgent>() {
             return Self::Agent {
-                owner: a.user_id,
-                agent_id: a.agent_id,
+                owner: a.user_id.map(crate::core::UserId::get),
+                agent_id: a.agent_id.get(),
                 tenant: a.tenant.clone(),
             };
         }
@@ -163,10 +165,13 @@ impl Actor {
             .get::<crate::admin::session::AdminSession>()
         {
             // Impersonation lives only inside the tenant admin.
-            Some(s) if s.impersonated_by.is_none() => Self::TenantUser {
-                id: s.user_id,
-                is_superuser: s.is_superuser,
-                tenant: None,
+            Some(s) if s.impersonated_by.is_none() => match s.user_id {
+                Some(id) => Self::TenantUser {
+                    id,
+                    is_superuser: s.is_superuser,
+                    tenant: None,
+                },
+                None => Self::Anonymous,
             },
             _ => Self::Anonymous,
         }
@@ -304,11 +309,9 @@ mod tests {
         use crate::{auth::AuthenticatedUser, core::tenant::TenantSlug};
         let user = |slug: &str, routed: &str| {
             with(|e| {
-                e.insert(AuthenticatedUser {
-                    id: 7,
-                    username: "ada".into(),
-                    is_superuser: true,
-                });
+                e.insert(
+                    AuthenticatedUser::new(crate::core::UserId::new(7), "ada").superuser(true),
+                );
                 e.insert(TenantSlug::new(1, slug));
                 e.insert(routed_to(routed));
             })
@@ -326,11 +329,7 @@ mod tests {
         assert!(!is_superuser(&user("acme", "beta")));
         // Nor on the route of the tenant that reused its slug (org 2).
         let heir = with(|e| {
-            e.insert(AuthenticatedUser {
-                id: 7,
-                username: "ada".into(),
-                is_superuser: true,
-            });
+            e.insert(AuthenticatedUser::new(crate::core::UserId::new(7), "ada").superuser(true));
             e.insert(TenantSlug::new(1, "acme"));
             e.insert(crate::core::tenant::RequestTenant::Tenant(TenantSlug::new(
                 2, "acme",
@@ -345,11 +344,7 @@ mod tests {
     fn a_tenant_credential_off_a_tenant_route_is_anonymous() {
         use crate::{auth::AuthenticatedUser, core::tenant::TenantSlug};
         let p = with(|e| {
-            e.insert(AuthenticatedUser {
-                id: 7,
-                username: "ada".into(),
-                is_superuser: true,
-            });
+            e.insert(AuthenticatedUser::new(crate::core::UserId::new(7), "ada").superuser(true));
             e.insert(TenantSlug::new(1, "acme"));
         });
         assert_eq!(Actor::of(&p), Actor::Anonymous);
@@ -359,15 +354,15 @@ mod tests {
     #[cfg(feature = "mcp")]
     #[test]
     fn an_agent_is_never_superuser() {
-        let agent = |owner| {
+        let agent = |owner: Option<i64>| {
             with(|e| {
                 e.insert(crate::mcp::auth::McpAgent {
                     org_id: 1,
-                    agent_id: 5,
+                    agent_id: crate::core::AgentId::new(5),
                     tenant: "acme".into(),
                     skills: vec![],
                     tools: vec![],
-                    user_id: owner,
+                    user_id: owner.map(crate::core::UserId::new),
                     jti: "j".into(),
                     secret_prefix: "p".into(),
                 });

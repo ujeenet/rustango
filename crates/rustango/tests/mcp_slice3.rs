@@ -88,9 +88,7 @@ async fn aborted_call_is_still_audited() {
             .await
             .expect("sqlite"),
     );
-    rustango::orm::audit::ensure_table_pool(&pool)
-        .await
-        .unwrap();
+    rustango::orm::audit::ensure_table(&pool).await.unwrap();
     let mut ctx = ctx_with_tools(&["hang"]).await;
     ctx.pool = pool.clone();
     let call = call_tool(
@@ -116,7 +114,7 @@ async fn ctx_with_tools(tools: &[&str]) -> McpContext {
         pool,
         agent: McpAgent {
             org_id: 1,
-            agent_id: 1,
+            agent_id: rustango::auth::AgentId::new(1),
             tenant: "acme".into(),
             skills: vec![],
             tools: tools.iter().map(|s| s.to_string()).collect(),

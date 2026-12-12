@@ -22,6 +22,23 @@ use super::writers::{
 };
 use super::{CompiledStatement, Dialect, DialectKind, SqlError, TableTarget};
 
+/// Whether this backend (`$2`, its pid) holds the session advisory lock on
+/// key `$1` (a bigint key: `classid` the high half, `objid` the low half).
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+pub(crate) fn session_lock_held_sql() -> &'static str {
+    "SELECT pg_backend_pid() = $2::int4 AND EXISTS (SELECT 1 FROM pg_locks \
+     WHERE locktype = 'advisory' AND granted AND pid = $2::int4 AND objsubid = 1 \
+     AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+     AND classid::bigint = (($1::bigint >> 32) & 4294967295) \
+     AND objid::bigint = ($1::bigint & 4294967295))"
+}
+
+/// Server-side TCP keepalive for one session: a silent client is dropped,
+/// and its session locks freed, after about a minute.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+pub(crate) const SESSION_KEEPALIVE_SQL: &str = "SET tcp_keepalives_idle = 30; \
+     SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 3";
+
 /// A string literal whose meaning does not depend on
 /// `standard_conforming_strings`: `E'…'` once a `\` is present.
 fn escape_string_literal(text: &str) -> String {
@@ -60,8 +77,33 @@ impl Dialect for Postgres {
     }
 
     /// A `TIMESTAMPTZ` instant: the session time zone does not move it.
+    /// The statement's start, as MySQL's: `NOW()` is the transaction's, so a
+    /// stamp at the end of a long transaction would lie about its age.
     fn utc_now_sql(&self) -> String {
-        "NOW()".to_owned()
+        "statement_timestamp()".to_owned()
+    }
+
+    /// The first path schema that exists; never NULL.
+    fn own_schema_sql(&self) -> Option<&'static str> {
+        Some("SELECT current_schema()::text")
+    }
+
+    fn column_types_sql(&self) -> &'static str {
+        // The table DML finds (`to_regclass`), and only in the connection's
+        // own schema: a schema tenant must not fall through to `public`'s.
+        "SELECT a.attname::text, t.typname::text FROM pg_attribute a \
+         JOIN pg_type t ON t.oid = a.atttypid \
+         JOIN pg_class c ON c.oid = a.attrelid \
+         WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped \
+         AND c.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())"
+    }
+
+    fn default_schemas_sql(&self) -> Option<&'static str> {
+        Some(
+            "SELECT unnest(current_schemas(false))::text UNION \
+             SELECT n.nspname::text FROM pg_catalog.pg_extension e \
+             JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace",
+        )
     }
 
     // PostgreSQL drops any constraint — CHECK, FOREIGN KEY, UNIQUE —
@@ -327,15 +369,15 @@ impl Dialect for Postgres {
         out
     }
 
-    fn clear_tables_sql(&self, tables: &[&str]) -> Vec<String> {
-        let quoted: Vec<String> = tables.iter().map(|t| self.quote_ident(t)).collect();
+    fn clear_tables_sql(&self, tables: &[TableTarget<'_>]) -> Vec<String> {
+        let quoted: Vec<String> = tables.iter().map(|t| t.quoted(self)).collect();
         vec![format!(
             "TRUNCATE TABLE {} RESTART IDENTITY CASCADE",
             quoted.join(", ")
         )]
     }
 
-    fn referencing_tables_sql(&self) -> Option<&'static str> {
+    fn referencing_tables_sql(&self, _siblings: &[&str]) -> Option<Cow<'static, str>> {
         None
     }
 
@@ -345,7 +387,7 @@ impl Dialect for Postgres {
         &self,
         table: &str,
         mode: crate::sql::TruncateMode,
-        _referencing: &[String],
+        _referencing: &[TableTarget<'_>],
     ) -> Vec<String> {
         let quoted = self.quote_ident(table);
         match mode {
@@ -375,8 +417,8 @@ impl Dialect for Postgres {
     /// Binds [`Dialect::catalog_table`], the column and the migrating schema.
     /// `confdelsetcols` (15+) and `conenforced` (18+) are read through
     /// `to_jsonb(c)`, so an older server without them answers NULL.
-    fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
-        Some(
+    fn moved_foreign_keys_sql(&self, _siblings: &[&str]) -> Option<Cow<'static, str>> {
+        Some(Cow::Borrowed(
             "SELECT NULLIF(n.nspname::text, COALESCE($3, current_schema()::text)), r.relname::text, \
              c.conname::text, a.attname::text, \
              NULLIF(fn.nspname::text, COALESCE($3, current_schema()::text)), fr.relname::text, \
@@ -406,7 +448,7 @@ impl Dialect for Postgres {
              OR (c.confrelid = to_regclass($1) AND EXISTS (SELECT 1 FROM pg_attribute x \
              WHERE x.attrelid = c.confrelid AND x.attnum = ANY (c.confkey) AND x.attname = $2))) \
              ORDER BY n.nspname, r.relname, c.conname, k.ord",
-        )
+        ))
     }
 
     fn foreign_key_columns_sql(&self) -> Option<&'static str> {
@@ -507,7 +549,16 @@ impl Dialect for Postgres {
     }
 
     fn ci_text_extension_sql(&self) -> Option<&'static str> {
-        Some("CREATE EXTENSION IF NOT EXISTS citext SCHEMA public;")
+        static SQL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        SQL.get_or_init(|| {
+            self.ci_text_extension()
+                .map(|e| format!("CREATE EXTENSION IF NOT EXISTS {e} SCHEMA public;"))
+        })
+        .as_deref()
+    }
+
+    fn ci_text_extension(&self) -> Option<&'static str> {
+        Some("citext")
     }
 
     fn ci_text_bind_cast(&self) -> Option<&'static str> {

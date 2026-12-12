@@ -20,6 +20,7 @@ use super::Dialect;
 use super::ExecError;
 #[cfg(feature = "postgres")]
 use super::Postgres;
+use super::TableTarget;
 
 /// Reads the PK stored in a model's `ForeignKey` fields by name, so
 /// prefetch can group children under the right parent. The `Model`
@@ -202,70 +203,48 @@ fn in_batches(
     keys: Vec<SqlValue>,
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
     let room = bind_room(dialect, base)?;
-    // One `= ANY($n)` bind holds the whole list where arrays bind.
-    if room > 0 && crate::sql::writers::in_list_binds(dialect, &keys) <= room {
-        return Ok(vec![keys]);
-    }
-    let mut seen = std::collections::HashSet::new();
-    let keys: Vec<SqlValue> = keys
-        .into_iter()
-        .filter(|k| seen.insert(dedupe_key(k)))
-        .collect();
-    if room > 0 && crate::sql::writers::in_list_binds(dialect, &keys) <= room {
-        return Ok(vec![keys]);
-    }
+    let keys = match one_in_list(dialect, room, keys) {
+        Ok(keys) => return Ok(vec![keys]),
+        Err(keys) => keys,
+    };
     let size = in_chunk_size(base.model.table, keys.len(), room, sliced)?;
     Ok(keys.chunks(size).map(<[SqlValue]>::to_vec).collect())
 }
 
-/// One key per distinct value: `I32(1)` and `I64(1)` name the same row.
-fn dedupe_key(k: &SqlValue) -> String {
-    match k {
-        SqlValue::I16(n) => format!("{:?}", SqlValue::I64(i64::from(*n))),
-        SqlValue::I32(n) => format!("{:?}", SqlValue::I64(i64::from(*n))),
-        other => format!("{other:?}"),
+/// `keys` as one `IN` list in `room` binds, deduped by the writer's key when
+/// they do not fit as given. `Err` with the deduped keys past `room`.
+fn one_in_list(
+    dialect: &dyn Dialect,
+    room: usize,
+    keys: Vec<SqlValue>,
+) -> Result<Vec<SqlValue>, Vec<SqlValue>> {
+    // One `= ANY($n)` bind holds the whole list where arrays bind.
+    let fits = |k: &[SqlValue]| room > 0 && crate::sql::writers::in_list_binds(dialect, k) <= room;
+    if fits(&keys) {
+        return Ok(keys);
+    }
+    let keys = dedupe(keys);
+    if fits(&keys) {
+        Ok(keys)
+    } else {
+        Err(keys)
     }
 }
 
+use crate::sql::writers::{dedupe, dedupe_by};
+
 /// `keys` as the `IN` lists one statement over `T` can bind, for the
-/// generated `find_many` / `where_in` / `destroy` shortcuts.
+/// `find_many` / `destroy` shortcuts.
 ///
 /// # Errors
 /// [`ExecError::InListUnsplittable`] when `T`'s scopes fill the bind cap.
 #[doc(hidden)]
 pub fn __rustango_in_batches<T: Model>(
-    pool: &Pool,
     keys: Vec<SqlValue>,
+    pool: &Pool,
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
     let base = QuerySet::<T>::default().compile()?;
     in_batches(pool.dialect(), &base, false, keys)
-}
-
-/// `keys` as the one `NOT IN` list a statement over `T` can bind: exact
-/// duplicates dropped. A `NOT IN` cannot be split across statements.
-///
-/// # Errors
-/// [`ExecError::InListUnsplittable`] when the keys still pass the bind cap.
-#[doc(hidden)]
-pub fn __rustango_one_in_list<T: Model>(
-    pool: &Pool,
-    keys: Vec<SqlValue>,
-) -> Result<Vec<SqlValue>, ExecError> {
-    let dialect = pool.dialect();
-    let room = bind_room(dialect, &QuerySet::<T>::default().compile()?)?;
-    let mut seen = std::collections::HashSet::new();
-    let keys: Vec<SqlValue> = keys
-        .into_iter()
-        .filter(|k| seen.insert(dedupe_key(k)))
-        .collect();
-    if crate::sql::writers::in_list_binds(dialect, &keys) > room {
-        return Err(ExecError::InListUnsplittable {
-            table: T::SCHEMA.table,
-            keys: keys.len(),
-            max: room,
-        });
-    }
-    Ok(keys)
 }
 
 /// `rows` fetched over split `IN` lists, one per primary key: a collation
@@ -273,15 +252,25 @@ pub fn __rustango_one_in_list<T: Model>(
 #[doc(hidden)]
 #[must_use]
 pub fn __rustango_dedupe_by_pk<T: HasPkValue>(rows: Vec<T>) -> Vec<T> {
-    let mut seen = std::collections::HashSet::new();
-    rows.into_iter()
-        .filter(|r| seen.insert(dedupe_key(&r.__rustango_pk_value_impl())))
-        .collect()
+    let pks: Vec<SqlValue> = rows
+        .iter()
+        .map(HasPkValue::__rustango_pk_value_impl)
+        .collect();
+    dedupe_by(rows, &pks)
 }
 
 /// Binds left for an `IN` list beside the ones `base` already carries.
 fn bind_room(dialect: &dyn Dialect, base: &SelectQuery) -> Result<usize, ExecError> {
-    let carried = dialect.compile_select(base)?.params().len();
+    // Only the bind count matters: names cannot change it.
+    let compiled = crate::sql::compile_with_names(crate::sql::SchemaNames::logical(), || {
+        dialect.compile_select(base)
+    });
+    let carried = match compiled {
+        Ok(stmt) => stmt.params().len(),
+        // The base's own IN list already passes the cap: no room is left.
+        Err(crate::sql::SqlError::InListUnsplittable { .. }) => return Ok(0),
+        Err(e) => return Err(e.into()),
+    };
     Ok(dialect.max_bind_params().saturating_sub(carried))
 }
 
@@ -391,8 +380,8 @@ where
         exec: E,
     ) -> Result<Page<T>, ExecError> {
         let select = self.compile()?;
-        let stmt = paginated_statement(exec.dialect(), &select)?;
-        let count = total_statement(exec.dialect(), &select)?;
+        let stmt = exec.render(|d| paginated_statement(d, &select))?;
+        let count = exec.render(|d| total_statement(d, &select))?;
         let (rows, total) = exec
             .fetch_rows_or_count(stmt, count, |row| match row {
                 #[cfg(feature = "postgres")]
@@ -433,13 +422,13 @@ where
             return Ok(std::collections::HashMap::new());
         }
         let room = bind_room(executor.dialect(), &self.clone().compile()?)?;
-        if crate::sql::writers::in_list_binds(executor.dialect(), &id_values) > room {
-            return Err(ExecError::InListUnsplittable {
+        let id_values = one_in_list(executor.dialect(), room, id_values).map_err(|keys| {
+            ExecError::InListUnsplittable {
                 table: T::SCHEMA.table,
-                keys: id_values.len(),
+                keys: keys.len(),
                 max: room,
-            });
-        }
+            }
+        })?;
         let rows = self
             .filter_op(
                 C::NAME,
@@ -502,8 +491,8 @@ where
     P: Model + MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
     E: SqlExecutor<'c>,
 {
-    let stmt =
-        annotate_count_statement(executor.dialect(), parent_qs, child_table, child_fk_column)?;
+    let stmt = executor
+        .render(|d| annotate_count_statement(d, parent_qs, child_table, child_fk_column))?;
     run_on(executor, &stmt.sql, stmt.params, |row| match row {
         #[cfg(feature = "postgres")]
         RowRef::Postgres(r) => counted::<P, _>(r),
@@ -583,8 +572,8 @@ impl<T: Model + Send> QuerySet<T> {
     /// SQL-writing or driver failures from the EXPLAIN.
     pub async fn explain_on<'c, E: SqlExecutor<'c>>(
         self,
-        executor: E,
         options: ExplainOptions,
+        executor: E,
     ) -> Result<Vec<String>, ExecError> {
         explain::explain_lines_on(executor, &self.compile()?, &options).await
     }
@@ -602,7 +591,7 @@ impl<T: Model + Send> QuerySet<T> {
     /// Returns [`ExecError`] for schema, SQL-writing, or driver failures.
     pub async fn delete_on<'c, E: SqlExecutor<'c>>(self, executor: E) -> Result<u64, ExecError> {
         refuse_audited::<T>("`delete_on` cannot audit; use `Model::delete_where`")?;
-        delete_on(executor, &self.compile_delete()?).await
+        delete_on(&self.compile_delete()?, executor).await
     }
 }
 
@@ -613,10 +602,10 @@ impl<T: Model + Send> UpdateBuilder<T> {
     /// # Errors
     /// Returns [`ExecError`] for schema, SQL-writing, or driver failures.
     pub async fn execute_on<'c, E: SqlExecutor<'c>>(self, executor: E) -> Result<u64, ExecError> {
-        refuse_audited::<T>("`execute_on` cannot audit; use `execute_pool`")?;
+        refuse_audited::<T>("`execute_on` cannot audit; use `execute`")?;
         let query = self.compile()?;
         query.validate()?;
-        let stmt = executor.dialect().compile_update(&query)?;
+        let stmt = executor.render(|d| d.compile_update(&query))?;
         write_on(executor, &stmt.sql, stmt.params).await
     }
 }
@@ -631,7 +620,7 @@ impl<T: Model + Send> crate::query::InsertFrom<T> {
     pub async fn execute_on<'c, E: SqlExecutor<'c>>(self, executor: E) -> Result<u64, ExecError> {
         refuse_audited::<T>("`insert_from` writes rows it never reads, so it cannot audit them")?;
         let query = self.compile()?;
-        let stmt = executor.dialect().compile_insert_select(&query)?;
+        let stmt = executor.render(|d| d.compile_insert_select(&query))?;
         write_on(executor, &stmt.sql, stmt.params).await
     }
 
@@ -644,7 +633,7 @@ impl<T: Model + Send> crate::query::InsertFrom<T> {
     }
 }
 
-/// Gives `UpdateBuilder` an `execute_pool(&Pool)` method that runs on
+/// Gives `UpdateBuilder` an `execute(&Pool)` method that runs on
 /// any backend, via [`update_pool`].
 ///
 /// Import with `use rustango::sql::UpdaterPool;`.
@@ -654,20 +643,20 @@ pub trait UpdaterPool<T: Model + Send> {
     ///
     /// # Errors
     /// [`ExecError`] for schema, SQL-writing, or driver failures.
-    fn execute_pool(
+    fn execute(
         self,
         pool: &Pool,
     ) -> impl std::future::Future<Output = Result<u64, ExecError>> + Send;
 }
 
 impl<T: Model + Send> UpdaterPool<T> for UpdateBuilder<T> {
-    async fn execute_pool(self, pool: &Pool) -> Result<u64, ExecError> {
+    async fn execute(self, pool: &Pool) -> Result<u64, ExecError> {
         let query = self.compile()?;
         // Audited models audit each updated row (#1747).
         if let Some(run) = T::__rustango_audited_update() {
             return run(pool, &query, crate::orm::audit::AuditOp::Update).await;
         }
-        update_pool(pool, &query).await
+        update_pool(&query, pool).await
     }
 }
 
@@ -744,9 +733,9 @@ use super::{BindParams, CompiledStatement, Pool};
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn insert_pool(pool: &Pool, query: &InsertQuery) -> Result<(), ExecError> {
+pub async fn insert_pool(query: &InsertQuery, pool: &Pool) -> Result<(), ExecError> {
     query.validate()?;
-    let stmt = pool.dialect().compile_insert(query)?;
+    let stmt = pool.render(|d| d.compile_insert(query))?;
     write_on(pool, &stmt.sql, stmt.params).await?;
     Ok(())
 }
@@ -757,7 +746,7 @@ pub async fn insert_pool(pool: &Pool, query: &InsertQuery) -> Result<(), ExecErr
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn insert_or_ignore(pool: &Pool, query: &InsertQuery) -> Result<bool, ExecError> {
+pub async fn insert_or_ignore(query: &InsertQuery, pool: &Pool) -> Result<bool, ExecError> {
     let query = InsertQuery {
         on_conflict: Some(crate::core::ConflictClause::DoNothing),
         ..query.clone()
@@ -773,7 +762,7 @@ pub async fn insert_or_ignore(pool: &Pool, query: &InsertQuery) -> Result<bool, 
 /// [`insert_or_ignore`] outside an `atomic` block.
 async fn insert_or_ignore_alone(pool: &Pool, query: &InsertQuery) -> Result<bool, ExecError> {
     query.validate()?;
-    let stmt = pool.dialect().compile_insert(query)?;
+    let stmt = pool.render(|d| d.compile_insert(query))?;
     match pool {
         // A skip reports one affected row here too (CLIENT_FOUND_ROWS),
         // so read the insert id the conflict clause sets instead.
@@ -805,7 +794,7 @@ pub(crate) async fn insert_or_ignore_tx(
         ..query.clone()
     };
     query.validate()?;
-    let stmt = tx.dialect().compile_insert(&query)?;
+    let stmt = tx.render(|d| d.compile_insert(&query))?;
     #[cfg(feature = "mysql")]
     #[allow(irrefutable_let_patterns)]
     {
@@ -925,12 +914,12 @@ async fn raw_insert_id_tx(
 ///
 /// # Errors
 /// - [`ExecError::EmptyReturning`] when `query.returning` is empty.
-/// - [`SqlError::OperatorNotSupportedInDialect`](crate::sql::SqlError::OperatorNotSupportedInDialect)
+/// - [`SqlError::FeatureNotSupportedInDialect`](crate::sql::SqlError::FeatureNotSupportedInDialect)
 ///   when MySQL is asked for a multi-column RETURNING.
 /// - Validation, SQL-writing, or driver failures otherwise.
 pub async fn insert_returning_pool(
-    pool: &Pool,
     query: &InsertQuery,
+    pool: &Pool,
 ) -> Result<InsertReturningPool, ExecError> {
     insert_returning_cow(pool, Cow::Borrowed(query)).await
 }
@@ -960,20 +949,23 @@ async fn insert_returning_alone(
     match pool {
         #[cfg(feature = "postgres")]
         Pool::Postgres(pg) => {
-            let row = pg_insert_returning(pg, &crate::sql::temp::NO_TEMPS, query).await?;
+            let names = crate::sql::schema_alias::for_pool(pool);
+            let row =
+                pg_insert_returning(pg, &crate::sql::temp::NO_TEMPS, query, Some(names)).await?;
             Ok(InsertReturningPool::PgRow(row))
         }
         #[cfg(feature = "mysql")]
         Pool::Mysql(my) => {
+            let names = crate::sql::schema_alias::for_pool(pool);
             // One connection: the upsert read-back must see its own write.
             let mut conn = my.acquire().await?;
-            insert_mysql_auto_id(&mut conn, &crate::sql::temp::NO_TEMPS, query).await
+            insert_mysql_auto_id(&mut conn, &crate::sql::temp::NO_TEMPS, query, Some(names)).await
         }
         #[cfg(feature = "sqlite")]
         Pool::Sqlite(sq) => {
             // SQLite 3.35+ has `INSERT … RETURNING`, so this mirrors
             // the Postgres path.
-            let stmt = pool.dialect().compile_insert_cow(query)?;
+            let stmt = pool.render(|d| d.compile_insert_cow(query))?;
             let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> =
                 crate::sql::audited::query(stmt.sql);
             let q = bind_sqlite(q, stmt.params, &crate::sql::temp::NO_TEMPS)?;
@@ -1026,6 +1018,7 @@ async fn insert_mysql_auto_id(
     conn: &mut sqlx::MySqlConnection,
     held: &crate::sql::temp::Held,
     query: Cow<'_, InsertQuery>,
+    names: Option<crate::sql::SchemaNames>,
 ) -> Result<InsertReturningPool, ExecError> {
     // The OK packet only carries an AUTO_INCREMENT id: refuse before the
     // write, or the row lands and its PK is lost (#1978, #1986). Only the
@@ -1058,7 +1051,9 @@ async fn insert_mysql_auto_id(
         let i = query.columns.iter().position(|c| *c == pk.column)?;
         Some(query.values[i].clone())
     });
-    let stmt = super::mysql::DIALECT.compile_insert_auto_id(query)?;
+    let stmt = crate::sql::schema_alias::render_in(names.clone(), || {
+        super::mysql::DIALECT.compile_insert_auto_id(query)
+    })?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
         crate::sql::audited::query(stmt.sql);
     let q = bind_my(q, stmt.params, held)?;
@@ -1080,7 +1075,10 @@ async fn insert_mysql_auto_id(
         )),
     );
     select.projection = Some(extra);
-    let stmt = super::mysql::DIALECT.compile_select(&select)?;
+    // The read-back names the row the INSERT wrote, in the same database.
+    let stmt = crate::sql::schema_alias::render_in(names, || {
+        super::mysql::DIALECT.compile_select(&select)
+    })?;
     let q: sqlx::query::Query<'_, sqlx::MySql, sqlx::mysql::MySqlArguments> =
         crate::sql::audited::query(stmt.sql);
     let q = bind_my(q, stmt.params, held)?;
@@ -1163,8 +1161,8 @@ fn generated_pk(
 /// stored PK back, or the struct would keep a key no row has.
 #[doc(hidden)]
 pub fn refuse_unreadable_pk<'c, E: SqlExecutor<'c>>(
-    executor: &E,
     model: &'static crate::core::ModelSchema,
+    executor: &E,
 ) -> Result<(), ExecError> {
     if executor.dialect().supports_returning() {
         return Ok(());
@@ -1229,7 +1227,7 @@ async fn sqlite_stored_column(
     field: &'static crate::core::FieldSchema,
 ) -> Result<Vec<SqlValue>, ExecError> {
     let query = query.clone().projection(vec![field.column]);
-    let stmt = pool.dialect().compile_select(&query)?;
+    let stmt = pool.render(|d| d.compile_select(&query))?;
     run_on(pool, &stmt.sql, stmt.params, |row| match row {
         RowRef::Sqlite(r) => sqlite_uuid_key(r, field.column),
         #[allow(unreachable_patterns)]
@@ -1327,9 +1325,9 @@ pub(crate) async fn stored_keys(
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn update_pool(pool: &Pool, query: &UpdateQuery) -> Result<u64, ExecError> {
+pub async fn update_pool(query: &UpdateQuery, pool: &Pool) -> Result<u64, ExecError> {
     query.validate()?;
-    let stmt = pool.dialect().compile_update(query)?;
+    let stmt = pool.render(|d| d.compile_update(query))?;
     write_on(pool, &stmt.sql, stmt.params).await
 }
 
@@ -1337,8 +1335,8 @@ pub async fn update_pool(pool: &Pool, query: &UpdateQuery) -> Result<u64, ExecEr
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn delete_pool(pool: &Pool, query: &DeleteQuery) -> Result<u64, ExecError> {
-    let plan = crate::sql::compile_delete_plan(pool.dialect(), query)?;
+pub async fn delete_pool(query: &DeleteQuery, pool: &Pool) -> Result<u64, ExecError> {
+    let plan = pool.render(|d| crate::sql::compile_delete_plan(d, query))?;
     delete_plan_pool(pool, plan).await
 }
 
@@ -1349,15 +1347,15 @@ pub async fn delete_pool(pool: &Pool, query: &DeleteQuery) -> Result<u64, ExecEr
 /// As [`delete_pool`].
 #[doc(hidden)]
 pub async fn __rustango_delete_all_or_none(
-    pool: &Pool,
     queries: Vec<DeleteQuery>,
+    pool: &Pool,
 ) -> Result<u64, ExecError> {
     if let [query] = queries.as_slice() {
-        return delete_pool(pool, query).await;
+        return delete_pool(query, pool).await;
     }
     let plans = queries
         .iter()
-        .map(|q| crate::sql::compile_delete_plan(pool.dialect(), q))
+        .map(|q| pool.render(|d| crate::sql::compile_delete_plan(d, q)))
         .collect::<Result<Vec<_>, _>>()?;
     atomic(pool, move |tx| {
         Box::pin(async move {
@@ -1417,7 +1415,7 @@ pub(crate) async fn run_delete_statements_tx(
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn count_rows_pool(pool: &Pool, query: &CountQuery) -> Result<i64, ExecError> {
+pub async fn count_rows_pool(query: &CountQuery, pool: &Pool) -> Result<i64, ExecError> {
     count_rows_on(pool, query).await
 }
 
@@ -1432,14 +1430,14 @@ pub async fn count_rows_pool(pool: &Pool, query: &CountQuery) -> Result<i64, Exe
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn bulk_insert_pool(pool: &Pool, query: &BulkInsertQuery) -> Result<(), ExecError> {
+pub async fn bulk_insert_pool(query: &BulkInsertQuery, pool: &Pool) -> Result<(), ExecError> {
     if query.rows.is_empty() {
         return Ok(());
     }
     // Keep every `pool.dialect()` a temporary: it yields `&dyn Dialect`,
     // which is not `Sync`, so holding one across an `.await` would make
     // this future non-Send.
-    let stmts = compile_bulk_insert_batches(pool.dialect(), Cow::Borrowed(query))?;
+    let stmts = pool.render(|d| compile_bulk_insert_batches(d, Cow::Borrowed(query)))?;
     execute_all_or_none(pool, stmts).await.map(drop)
 }
 
@@ -1541,8 +1539,8 @@ fn row_chunks(
 ///
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
-pub async fn bulk_update_pool(pool: &Pool, query: &BulkUpdateQuery) -> Result<u64, ExecError> {
-    bulk_update_on(pool, query).await
+pub async fn bulk_update_pool(query: &BulkUpdateQuery, pool: &Pool) -> Result<u64, ExecError> {
+    bulk_update_on(query, pool).await
 }
 
 /// [`bulk_update_pool`] on any [`SqlExecutor`]: its batches in one
@@ -1551,13 +1549,14 @@ pub async fn bulk_update_pool(pool: &Pool, query: &BulkUpdateQuery) -> Result<u6
 /// # Errors
 /// As [`bulk_update_pool`].
 pub async fn bulk_update_on<'c, E: SqlExecutor<'c>>(
-    exec: E,
     query: &BulkUpdateQuery,
+    exec: E,
 ) -> Result<u64, ExecError> {
     if query.rows.is_empty() {
         return Ok(0);
     }
-    let stmts = compile_bulk_update_batches(exec.dialect(), Cow::Borrowed(query), usize::MAX)?;
+    let stmts =
+        exec.render(|d| compile_bulk_update_batches(d, Cow::Borrowed(query), usize::MAX))?;
     exec.run_batches(stmts).await
 }
 
@@ -1599,9 +1598,9 @@ pub(crate) fn compile_bulk_update_batches(
 /// # Errors
 /// Driver / SQL failures.
 pub async fn raw_execute_pool(
-    pool: &Pool,
     sql: &str,
     binds: Vec<SqlValue>,
+    pool: &Pool,
 ) -> Result<u64, ExecError> {
     pool_exec(
         pool,
@@ -1618,11 +1617,35 @@ pub async fn raw_execute_pool(
 /// # Errors
 /// Driver / SQL failures.
 pub async fn raw_execute_tx(
-    tx: &mut tx::PoolTx<'_>,
     sql: &str,
     binds: Vec<SqlValue>,
+    tx: &mut tx::PoolTx<'_>,
 ) -> Result<u64, ExecError> {
     execute_tx(tx, sql, BindParams::check(tx.dialect(), binds)?).await
+}
+
+/// [`raw_execute_pool`] on any [`SqlExecutor`]: a held [`PoolConn`] for
+/// statements that must share one session without a transaction (MySQL
+/// `GET_LOCK` around DDL, `SET` variables, temp tables), a [`PoolTx`], or
+/// a [`Pool`].
+///
+/// ```no_run
+/// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// use rustango::sql::raw_execute_on;
+/// let mut conn = pool.acquire().await?;
+/// raw_execute_on("SET @job = 1", vec![], &mut conn).await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+/// Driver / SQL failures.
+pub async fn raw_execute_on<'c, E: SqlExecutor<'c>>(
+    sql: &str,
+    binds: Vec<SqlValue>,
+    executor: E,
+) -> Result<u64, ExecError> {
+    let params = BindParams::check(executor.dialect(), binds)?;
+    write_on(executor, sql, params).await
 }
 
 /// [`raw_execute_tx`] for an already-checked statement.
@@ -1645,7 +1668,7 @@ pub(crate) async fn raw_execute_stmt_tx(
 /// The driver error, except for the already-exists cases. Inside an
 /// [`atomic`] block on a MySQL pool, the [`ExecError::InAtomic`] refusal:
 /// MySQL would commit the block on DDL.
-pub async fn run_ddl_idempotent(pool: &Pool, ddl: &str) -> Result<(), ExecError> {
+pub async fn run_ddl_idempotent(ddl: &str, pool: &Pool) -> Result<(), ExecError> {
     refuse_ddl_in_block(pool, Ddl::Transactional)?;
     for stmt in ddl.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         // A caught "already exists" must not abort the block on PG.
@@ -1672,38 +1695,6 @@ pub async fn run_ddl_idempotent(pool: &Pool, ddl: &str) -> Result<(), ExecError>
         }
     }
     Ok(())
-}
-
-/// Run bind-free SQL unprepared, so a script of several statements runs on
-/// every backend (PG and MySQL refuse that as one prepared statement).
-///
-/// # Errors
-/// The driver's [`sqlx::Error`].
-pub(crate) async fn execute_unprepared_pool(pool: &Pool, sql: &str) -> Result<(), ExecError> {
-    use sqlx::Executor as _;
-    crate::sql::query_counter::bump();
-    on_pool!(
-        pool,
-        atomic::Stmt::Plain,
-        |tx| Ok(tx.execute_unprepared(sql).await?),
-        Ok(match pool {
-            #[cfg(feature = "postgres")]
-            Pool::Postgres(p) => p
-                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
-                .await
-                .map(drop),
-            #[cfg(feature = "mysql")]
-            Pool::Mysql(p) => p
-                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
-                .await
-                .map(drop),
-            #[cfg(feature = "sqlite")]
-            Pool::Sqlite(p) => p
-                .execute(crate::sql::audited::raw_sql(sql.to_owned()))
-                .await
-                .map(drop),
-        }?)
-    )
 }
 
 /// Which DDL [`refuse_ddl_in_block`] is asked about.
@@ -1745,6 +1736,37 @@ pub fn row_saved(n: u64) -> Result<u64, ExecError> {
         return Err(sqlx::Error::RowNotFound.into());
     }
     Ok(n)
+}
+
+/// What a `save_if` did. `Stale` covers a gone row too: telling the two
+/// apart would cost a second read on every lost race.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[must_use]
+pub enum SaveIf {
+    /// The column still held the expected value: the row was written.
+    Saved,
+    /// Another write changed the column first, or the row is gone:
+    /// nothing was written or audited. Reload and retry.
+    Stale,
+}
+
+impl SaveIf {
+    /// `true` for [`SaveIf::Saved`].
+    #[must_use]
+    pub fn is_saved(self) -> bool {
+        matches!(self, Self::Saved)
+    }
+}
+
+/// `save_if`'s guarded UPDATE count as its outcome.
+#[doc(hidden)]
+pub fn save_if_outcome(n: u64) -> SaveIf {
+    if n == 0 {
+        SaveIf::Stale
+    } else {
+        SaveIf::Saved
+    }
 }
 
 /// Run a parameterized statement that returns no rows. Shared by the
@@ -1822,9 +1844,9 @@ async fn execute_tx(tx: &mut PoolTx<'_>, sql: &str, binds: BindParams) -> Result
 ///
 /// # Errors
 /// As [`insert_pool`].
-pub async fn insert_tx(tx: &mut PoolTx<'_>, query: &InsertQuery) -> Result<(), ExecError> {
+pub async fn insert_tx(query: &InsertQuery, tx: &mut PoolTx<'_>) -> Result<(), ExecError> {
     query.validate()?;
-    let stmt = tx.dialect().compile_insert(query)?;
+    let stmt = tx.render(|d| d.compile_insert(query))?;
     execute_tx(tx, &stmt.sql, stmt.params).await?;
     Ok(())
 }
@@ -1834,8 +1856,8 @@ pub async fn insert_tx(tx: &mut PoolTx<'_>, query: &InsertQuery) -> Result<(), E
 /// # Errors
 /// As [`insert_returning_pool`].
 pub async fn insert_returning_tx(
-    tx: &mut PoolTx<'_>,
     query: &InsertQuery,
+    tx: &mut PoolTx<'_>,
 ) -> Result<InsertReturningPool, ExecError> {
     insert_returning_cow_tx(tx, Cow::Borrowed(query)).await
 }
@@ -1853,17 +1875,20 @@ pub(crate) async fn insert_returning_cow_tx(
             if query.returning.is_empty() {
                 return Err(ExecError::EmptyReturning);
             }
+            let names = Some(PoolTx::schema_names(tx));
             match &mut tx.conn {
                 #[cfg(feature = "postgres")]
                 TxConn::Postgres(t) => {
-                    let row = pg_insert_returning(&mut **t, &tx.temps, query).await?;
+                    let row = pg_insert_returning(&mut **t, &tx.temps, query, names).await?;
                     Ok(InsertReturningPool::PgRow(row))
                 }
                 #[cfg(feature = "mysql")]
-                TxConn::Mysql(t) => insert_mysql_auto_id(&mut **t, &tx.temps, query).await,
+                TxConn::Mysql(t) => insert_mysql_auto_id(&mut **t, &tx.temps, query, names).await,
                 #[cfg(feature = "sqlite")]
                 TxConn::Sqlite(t) => {
-                    let stmt = super::sqlite::DIALECT.compile_insert_cow(query)?;
+                    let stmt = crate::sql::schema_alias::render_in(names, || {
+                        super::sqlite::DIALECT.compile_insert_cow(query)
+                    })?;
                     let q: sqlx::query::Query<'_, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> =
                         crate::sql::audited::query(stmt.sql);
                     let q = bind_sqlite(q, stmt.params, &tx.temps)?;
@@ -1915,7 +1940,7 @@ pub(crate) async fn bulk_insert_rows_tx(
     query: Cow<'_, BulkInsertQuery>,
 ) -> Result<Vec<InsertReturningPool>, ExecError> {
     if query.returning.is_empty() {
-        let stmts = compile_bulk_insert_batches(tx.dialect(), query)?;
+        let stmts = tx.render(|d| compile_bulk_insert_batches(d, query))?;
         execute_batches_tx(tx, stmts).await?;
         return Ok(Vec::new());
     }
@@ -1928,7 +1953,7 @@ pub(crate) async fn bulk_insert_rows_tx(
         });
     }
     let mut out = Vec::with_capacity(query.rows.len());
-    let stmts = compile_bulk_insert_batches(tx.dialect(), query)?;
+    let stmts = tx.render(|d| compile_bulk_insert_batches(d, query))?;
     for stmt in stmts {
         // Gated like `execute_tx`: after a rollback this would commit in autocommit.
         let gate = atomic::gate(tx)?;
@@ -1971,9 +1996,9 @@ pub(crate) async fn bulk_insert_rows_tx(
 ///
 /// # Errors
 /// As [`update_pool`].
-pub async fn update_tx(tx: &mut PoolTx<'_>, query: &UpdateQuery) -> Result<u64, ExecError> {
+pub async fn update_tx(query: &UpdateQuery, tx: &mut PoolTx<'_>) -> Result<u64, ExecError> {
     query.validate()?;
-    let stmt = tx.dialect().compile_update(query)?;
+    let stmt = tx.render(|d| d.compile_update(query))?;
     execute_tx(tx, &stmt.sql, stmt.params).await
 }
 
@@ -1981,8 +2006,8 @@ pub async fn update_tx(tx: &mut PoolTx<'_>, query: &UpdateQuery) -> Result<u64, 
 ///
 /// # Errors
 /// As [`delete_pool`].
-pub async fn delete_tx(tx: &mut PoolTx<'_>, query: &DeleteQuery) -> Result<u64, ExecError> {
-    let plan = crate::sql::compile_delete_plan(tx.dialect(), query)?;
+pub async fn delete_tx(query: &DeleteQuery, tx: &mut PoolTx<'_>) -> Result<u64, ExecError> {
+    let plan = tx.render(|d| crate::sql::compile_delete_plan(d, query))?;
     run_delete_plan_tx(tx, plan).await
 }
 
@@ -1998,17 +2023,35 @@ pub enum TruncateMode {
     Cascade,
 }
 
-/// The tables with an FK to `table`, transitively, from the catalog.
-async fn referencing_tables(tx: &mut PoolTx<'_>, table: &str) -> Result<Vec<String>, ExecError> {
-    let Some(sql) = tx.dialect().referencing_tables_sql() else {
+/// The tables with an FK to `table`, transitively, from the catalog, as
+/// `(schema, table)`: a schema for one in another database (MySQL).
+async fn referencing_tables(
+    tx: &mut PoolTx<'_>,
+    table: &str,
+) -> Result<Vec<(Option<String>, String)>, ExecError> {
+    // The tenant's sibling databases only: the whole server's catalog is slow.
+    #[cfg(feature = "tenancy")]
+    let names = tx::PoolTx::schema_names(tx);
+    #[cfg(feature = "tenancy")]
+    let siblings = names.siblings();
+    #[cfg(not(feature = "tenancy"))]
+    let siblings: Vec<&str> = Vec::new();
+    let Some(sql) = tx.dialect().referencing_tables_sql(&siblings) else {
         return Ok(Vec::new());
     };
-    let mut seen = vec![table.to_owned()];
-    let mut frontier = vec![table.to_owned()];
-    while let Some(parent) = frontier.pop() {
-        let rows: Vec<(String,)> = raw_query_tx(tx, sql, vec![SqlValue::String(parent)]).await?;
-        for (child,) in rows {
-            if !seen.iter().any(|t| t.eq_ignore_ascii_case(&child)) {
+    let same = |a: &(Option<String>, String), b: &(Option<String>, String)| {
+        a.0 == b.0 && a.1.eq_ignore_ascii_case(&b.1)
+    };
+    let mut seen = vec![(None, table.to_owned())];
+    let mut frontier = seen.clone();
+    while let Some((schema, parent)) = frontier.pop() {
+        let at = tx
+            .dialect()
+            .catalog_table(TableTarget::in_schema(schema.as_deref(), &parent));
+        let rows: Vec<(Option<String>, String)> =
+            raw_query_tx(&sql, vec![SqlValue::String(at)], tx).await?;
+        for child in rows {
+            if !seen.iter().any(|t| same(t, &child)) {
                 seen.push(child.clone());
                 frontier.push(child);
             }
@@ -2048,7 +2091,7 @@ pub(crate) async fn truncate_tx(
     mode: TruncateMode,
 ) -> Result<u64, ExecError> {
     for link in crate::sql::m2m::generic_m2m_truncate_links(table) {
-        let stmt = tx.dialect().compile_delete(&link)?;
+        let stmt = tx.render(|d| d.compile_delete(&link))?;
         execute_tx(tx, &stmt.sql, stmt.params).await?;
     }
     let referencing = match mode {
@@ -2056,6 +2099,10 @@ pub(crate) async fn truncate_tx(
         TruncateMode::Cascade => referencing_tables(tx, table).await?,
     };
     let before = crate::orm::audit::cascade::truncate_counts(tx, table, mode).await?;
+    let referencing: Vec<TableTarget<'_>> = referencing
+        .iter()
+        .map(|(s, t)| TableTarget::in_schema(s.as_deref(), t))
+        .collect();
     let mut affected = 0;
     for sql in tx.dialect().truncate_sql(table, mode, &referencing) {
         affected = execute_tx(tx, &sql, BindParams::default())
@@ -2080,10 +2127,11 @@ pub(crate) async fn truncate_tx(
 /// # Errors
 /// [`ExecError::TruncateReferenced`] while such a row exists; driver errors.
 pub async fn truncate(
-    pool: &Pool,
     model: &'static crate::core::ModelSchema,
+    pool: &Pool,
 ) -> Result<u64, ExecError> {
     refuse_temp(model)?;
+    refuse_qualified(model, "truncate")?;
     run_truncate(pool, model.table, TruncateMode::Plain).await
 }
 
@@ -2103,13 +2151,31 @@ fn refuse_temp(model: &'static crate::core::ModelSchema) -> Result<(), ExecError
 /// # Errors
 /// Driver errors; nothing is emptied then.
 pub async fn truncate_cascade(
-    pool: &Pool,
     model: &'static crate::core::ModelSchema,
+    pool: &Pool,
 ) -> Result<(), ExecError> {
     refuse_temp(model)?;
+    refuse_qualified(model, "truncate_cascade")?;
     run_truncate(pool, model.table, TruncateMode::Cascade)
         .await
         .map(drop)
+}
+
+/// Truncate names the table bare and looks referencing tables up in the
+/// connection's own catalog, so on a model in another database it would
+/// empty a same-named table here. Refused until it can name the right one.
+fn refuse_qualified(
+    model: &'static crate::core::ModelSchema,
+    operation: &'static str,
+) -> Result<(), ExecError> {
+    match model.table_schema {
+        Some(schema) => Err(ExecError::qualified_table_unsupported(
+            operation,
+            schema,
+            model.table,
+        )),
+        None => Ok(()),
+    }
 }
 
 async fn run_truncate(
@@ -2130,8 +2196,8 @@ async fn run_truncate(
 ///
 /// # Errors
 /// As [`bulk_insert_pool`].
-pub async fn bulk_insert_tx(tx: &mut PoolTx<'_>, query: &BulkInsertQuery) -> Result<(), ExecError> {
-    let stmts = compile_bulk_insert_batches(tx.dialect(), Cow::Borrowed(query))?;
+pub async fn bulk_insert_tx(query: &BulkInsertQuery, tx: &mut PoolTx<'_>) -> Result<(), ExecError> {
+    let stmts = tx.render(|d| compile_bulk_insert_batches(d, Cow::Borrowed(query)))?;
     execute_batches_tx(tx, stmts).await.map(drop)
 }
 
@@ -2142,8 +2208,8 @@ pub async fn bulk_insert_tx(tx: &mut PoolTx<'_>, query: &BulkInsertQuery) -> Res
 /// # Errors
 /// As [`select_rows_pool_with_related`].
 pub async fn select_rows_tx_with_related<T>(
-    tx: &mut PoolTx<'_>,
     query: &SelectQuery,
+    tx: &mut PoolTx<'_>,
 ) -> Result<Vec<T>, ExecError>
 where
     T: DecodeModel,
@@ -2155,7 +2221,7 @@ where
 ///
 /// # Errors
 /// As [`count_rows_pool`].
-pub async fn count_tx(tx: &mut PoolTx<'_>, query: &CountQuery) -> Result<i64, ExecError> {
+pub async fn count_tx(query: &CountQuery, tx: &mut PoolTx<'_>) -> Result<i64, ExecError> {
     count_rows_on(tx, query).await
 }
 
@@ -2164,7 +2230,7 @@ pub(crate) async fn count_rows_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &CountQuery,
 ) -> Result<i64, ExecError> {
-    let stmt = exec.dialect().compile_count(query)?;
+    let stmt = exec.render(|d| d.compile_count(query))?;
     count_stmt_on(exec, stmt).await
 }
 
@@ -2192,6 +2258,36 @@ pub(crate) async fn count_stmt_on<'c, E: SqlExecutor<'c>>(
     .await?;
     Ok(counts.first().copied().ok_or(sqlx::Error::RowNotFound)?)
 }
+
+/// Up to the first three columns of `row` as optional strings; missing ones are `None`.
+pub(crate) fn opt_strings(row: RowRef<'_>) -> Result<OptStrings, sqlx::Error> {
+    fn cells<R>(row: &R) -> Result<OptStrings, sqlx::Error>
+    where
+        R: sqlx::Row,
+        usize: sqlx::ColumnIndex<R>,
+        Option<String>: for<'r> sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    {
+        let at = |i: usize| -> Result<Option<String>, sqlx::Error> {
+            if i < row.len() {
+                row.try_get(i)
+            } else {
+                Ok(None)
+            }
+        };
+        Ok([at(0)?, at(1)?, at(2)?, at(3)?])
+    }
+    match row {
+        #[cfg(feature = "postgres")]
+        RowRef::Postgres(r) => cells(r),
+        #[cfg(feature = "mysql")]
+        RowRef::Mysql(r) => cells(r),
+        #[cfg(feature = "sqlite")]
+        RowRef::Sqlite(r) => cells(r),
+    }
+}
+
+/// What [`opt_strings`] reads: up to four text cells, `None` past the row.
+pub(crate) type OptStrings = [Option<String>; 4];
 
 /// Run one statement on `exec`, decoding row by row, refused on an
 /// `atomic` transaction the server already ended. Counted here, so every
@@ -2240,11 +2336,11 @@ pub use traits::{
 /// # Errors
 /// [`ExecError`] if the query is invalid, the driver rejects it, or a
 /// column does not decode into `T`.
-pub async fn select_rows_pool<T>(pool: &Pool, query: &SelectQuery) -> Result<Vec<T>, ExecError>
+pub async fn select_rows_pool<T>(query: &SelectQuery, pool: &Pool) -> Result<Vec<T>, ExecError>
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    let stmt = pool.dialect().compile_select(query)?;
+    let stmt = pool.render(|d| d.compile_select(query))?;
     run_on(pool, &stmt.sql, stmt.params, from_row::<T>).await
 }
 
@@ -2270,8 +2366,8 @@ where
 /// [`ExecError`] if the query is invalid, the driver rejects it, or a
 /// column does not decode into `T`.
 pub async fn select_one_row_pool<T>(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Option<T>, ExecError>
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
@@ -2279,7 +2375,7 @@ where
     // Capped at one row: the database sends no rows the caller drops.
     let mut one = query.clone();
     one.cap_one_row();
-    Ok(select_rows_pool(pool, &one).await?.into_iter().next())
+    Ok(select_rows_pool(&one, pool).await?.into_iter().next())
 }
 
 /// Aggregates on any backend: runs an `AggregateQuery`
@@ -2290,13 +2386,13 @@ where
 /// [`ExecError`] if the query is invalid, the driver rejects it, or a
 /// column does not decode into `T`.
 pub async fn fetch_aggregate_pool<T>(
-    pool: &Pool,
     query: &AggregateQuery,
+    pool: &Pool,
 ) -> Result<Vec<T>, ExecError>
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
-    let stmt = pool.dialect().compile_aggregate(query)?;
+    let stmt = pool.render(|d| d.compile_aggregate(query))?;
     run_on(pool, &stmt.sql, stmt.params, from_row::<T>).await
 }
 
@@ -2359,14 +2455,40 @@ where
 /// # Errors
 /// Driver / SQL failures.
 pub async fn raw_query_tx<T>(
-    tx: &mut tx::PoolTx<'_>,
     sql: &str,
     binds: Vec<SqlValue>,
+    tx: &mut tx::PoolTx<'_>,
 ) -> Result<Vec<T>, ExecError>
 where
     T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
 {
     query_tx_checked(tx, sql, BindParams::check(tx.dialect(), binds)?).await
+}
+
+/// [`raw_query_pool`] on any [`SqlExecutor`]; see [`raw_execute_on`].
+///
+/// ```no_run
+/// # async fn demo(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// use rustango::sql::raw_query_on;
+/// let mut conn = pool.acquire().await?;
+/// let got: Vec<(i64,)> = raw_query_on("SELECT 1", vec![], &mut conn).await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+/// [`ExecError`] if the driver rejects the SQL, or a column does not
+/// decode into `T`.
+// `impl` keeps the `raw_query_on::<T>(…)` turbofish working.
+pub async fn raw_query_on<'c, T>(
+    sql: &str,
+    binds: Vec<SqlValue>,
+    executor: impl SqlExecutor<'c>,
+) -> Result<Vec<T>, ExecError>
+where
+    T: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send + Unpin,
+{
+    let params = BindParams::check(executor.dialect(), binds)?;
+    run_on(executor, sql, params, from_row::<T>).await
 }
 
 async fn query_tx_checked<T>(
@@ -2424,10 +2546,10 @@ where
 /// - Driver / SQL errors on decode (e.g. NULL date columns surface as
 ///   sqlx decode errors when the column type isn't `Option<NaiveDate>`).
 pub async fn fetch_dates_pool<T: crate::core::Model + Send>(
-    pool: &Pool,
     qs: crate::query::DatesQuerySet<T>,
+    pool: &Pool,
 ) -> Result<Vec<chrono::NaiveDate>, ExecError> {
-    fetch_dates_on(pool, qs).await
+    fetch_dates_on(qs, pool).await
 }
 
 /// [`fetch_dates_pool`] on any [`SqlExecutor`].
@@ -2435,8 +2557,8 @@ pub async fn fetch_dates_pool<T: crate::core::Model + Send>(
 /// # Errors
 /// As [`fetch_dates_pool`].
 pub async fn fetch_dates_on<'c, T: crate::core::Model + Send, E: SqlExecutor<'c>>(
-    exec: E,
     qs: crate::query::DatesQuerySet<T>,
+    exec: E,
 ) -> Result<Vec<chrono::NaiveDate>, ExecError> {
     let column = qs.resolve_column()?;
     let bucket = crate::sql::DateBucket::Date(qs.kind);
@@ -2452,10 +2574,10 @@ pub async fn fetch_dates_on<'c, T: crate::core::Model + Send, E: SqlExecutor<'c>
 /// # Errors
 /// Same shape as [`fetch_dates_pool`].
 pub async fn fetch_datetimes_pool<T: crate::core::Model + Send>(
-    pool: &Pool,
     qs: crate::query::DateTimesQuerySet<T>,
+    pool: &Pool,
 ) -> Result<Vec<chrono::DateTime<chrono::Utc>>, ExecError> {
-    fetch_datetimes_on(pool, qs).await
+    fetch_datetimes_on(qs, pool).await
 }
 
 /// [`fetch_datetimes_pool`] on any [`SqlExecutor`].
@@ -2463,8 +2585,8 @@ pub async fn fetch_datetimes_pool<T: crate::core::Model + Send>(
 /// # Errors
 /// As [`fetch_datetimes_pool`].
 pub async fn fetch_datetimes_on<'c, T: crate::core::Model + Send, E: SqlExecutor<'c>>(
-    exec: E,
     qs: crate::query::DateTimesQuerySet<T>,
+    exec: E,
 ) -> Result<Vec<chrono::DateTime<chrono::Utc>>, ExecError> {
     let column = qs.resolve_column()?;
     let bucket = crate::sql::DateBucket::DateTime(qs.kind);
@@ -2485,7 +2607,8 @@ where
     R: MaybePgFromRow + MaybeMyFromRow + MaybeSqliteFromRow + Send,
 {
     // The inner SELECT keeps WHERE / JOINs / LIMIT; the outer orders by bucket.
-    let stmt = crate::sql::compile_date_buckets(exec.dialect(), inner, column, bucket, descending)?;
+    let stmt =
+        exec.render(|d| crate::sql::compile_date_buckets(d, inner, column, bucket, descending))?;
     run_on(exec, &stmt.sql, stmt.params, from_row).await
 }
 
@@ -2506,7 +2629,7 @@ impl<T: Model + Send> CounterPool<T> for QuerySet<T> {
         let Some(select) = self.compile_unless_none()? else {
             return Ok(0);
         };
-        count_rows_pool(pool, &CountQuery::from_select(select)).await
+        count_rows_pool(&CountQuery::from_select(select), pool).await
     }
 }
 
@@ -2566,7 +2689,7 @@ impl<T: Model + Send> ExistsPool<T> for QuerySet<T> {
         let Some(select) = self.compile_unless_none()? else {
             return Ok(false);
         };
-        Ok(count_rows_pool(pool, &CountQuery::exists(select)).await? > 0)
+        Ok(count_rows_pool(&CountQuery::exists(select), pool).await? > 0)
     }
 
     async fn is_empty(self, pool: &Pool) -> Result<bool, ExecError> {
@@ -2615,9 +2738,12 @@ where
 
 mod prefetch;
 pub use prefetch::{
-    __reverse_fk_key, fetch_with_prefetch_filtered, fetch_with_prefetch_on,
-    fetch_with_prefetch_pool, fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
+    __reverse_fk_key, fetch_with_prefetch, fetch_with_prefetch_filtered, fetch_with_prefetch_on,
+    fetch_with_prefetch_related, fetch_with_prefetch_related_filtered,
+    fetch_with_prefetch_related_on,
 };
+#[cfg(feature = "serializer")]
+pub(crate) use prefetch::{check_prefetch_related, prefetch_related_of};
 
 /// [`select_rows_pool`] that also decodes `select_related` joins.
 /// With no joins it takes the same fast path. With joins it fetches
@@ -2629,8 +2755,8 @@ pub use prefetch::{
 /// # Errors
 /// As [`select_rows_pool`].
 pub async fn select_rows_pool_with_related<T>(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<T>, ExecError>
 where
     T: DecodeModel,
@@ -2647,7 +2773,61 @@ where
     E: SqlExecutor<'c>,
     T: DecodeModel,
 {
-    select_rows_mapped_on(exec, query, None, |_, t| t).await
+    select_rows_mapped_on(exec, query, None, Missing::Error, |_, t| t).await
+}
+
+/// [`select_rows_pool_with_related`] for joins whose `ON` also scopes the
+/// target: a parent the scope hides reads as not loaded, not as an error.
+#[cfg(all(feature = "serializer", any(feature = "admin", feature = "tenancy")))]
+pub(crate) async fn select_rows_scoped_related<T: DecodeModel>(
+    query: &SelectQuery,
+    pool: &Pool,
+) -> Result<Vec<T>, ExecError> {
+    select_rows_mapped_on(pool, query, None, Missing::Unloaded, |_, t| t).await
+}
+
+/// What a `select_related` join that matched no row means.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    /// The key names no row: an error.
+    Error,
+    /// The join's scope hid the row: the chain loads up to the hop before it.
+    #[cfg_attr(
+        not(all(feature = "serializer", any(feature = "admin", feature = "tenancy"))),
+        allow(dead_code)
+    )]
+    Unloaded,
+}
+
+/// The longest prefix of the chain `leaf` whose every hop joined a row.
+fn joined_prefix<R>(
+    row: &R,
+    query: &SelectQuery,
+    leaf: &'static str,
+) -> Result<Option<&'static str>, sqlx::Error>
+where
+    R: sqlx::Row,
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+{
+    let mut reached = None;
+    // Hops are lowered in chain order, so each prefix precedes its extensions.
+    for join in &query.joins {
+        let a = join.alias;
+        let on_chain =
+            leaf == a || (leaf.starts_with(a) && leaf.as_bytes()[a.len()..].starts_with(b"__"));
+        if !on_chain || !query.select_related.contains(&a) {
+            continue;
+        }
+        let Some(pk) = join.target.primary_key() else {
+            break;
+        };
+        let label = crate::core::joins::joined_label(a, pk.column);
+        if sqlx::ValueRef::is_null(&row.try_get_raw(label.as_str())?) {
+            break;
+        }
+        reached = Some(a);
+    }
+    Ok(reached)
 }
 
 /// [`select_rows_with_related_on`], each row paired with its `key` result
@@ -2661,7 +2841,7 @@ where
     E: SqlExecutor<'c>,
     T: DecodeModel,
 {
-    select_rows_mapped_on(exec, query, Some(key), |k, t| (k, t)).await
+    select_rows_mapped_on(exec, query, Some(key), Missing::Error, |k, t| (k, t)).await
 }
 
 /// Decode each row and its `key` cell (`Null` without one) through `out`.
@@ -2669,6 +2849,7 @@ async fn select_rows_mapped_on<'c, T, E, U>(
     exec: E,
     query: &SelectQuery,
     key: Option<(&str, Option<crate::core::FieldType>)>,
+    missing: Missing,
     out: fn(SqlValue, T) -> U,
 ) -> Result<Vec<U>, ExecError>
 where
@@ -2676,7 +2857,7 @@ where
     U: Send,
     T: DecodeModel,
 {
-    let stmt = exec.dialect().compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     // Each JOIN target is stitched from the same row, once per FK chain
     // (from its leaf alias). No joins: plain decode.
     let leaves = select_related_leaves(&query.select_related);
@@ -2685,29 +2866,53 @@ where
         #[cfg(feature = "postgres")]
         RowRef::Postgres(row) => {
             let mut t = <T as sqlx::FromRow<PgRow>>::from_row(row)?;
-            for &(alias, first_hop) in leaves {
-                let _ = t.__rustango_load_related(row, alias, first_hop)?;
+            for &(leaf, first_hop) in leaves {
+                if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
+                    let _ = t.__rustango_load_related(row, alias, first_hop)?;
+                }
             }
             Ok(out(key_cell(row, key)?, t))
         }
         #[cfg(feature = "mysql")]
         RowRef::Mysql(row) => {
             let mut t = <T as sqlx::FromRow<sqlx::mysql::MySqlRow>>::from_row(row)?;
-            for &(alias, first_hop) in leaves {
-                let _ = t.__rustango_load_related_my(row, alias, first_hop)?;
+            for &(leaf, first_hop) in leaves {
+                if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
+                    let _ = t.__rustango_load_related_my(row, alias, first_hop)?;
+                }
             }
             Ok(out(key_cell(row, key)?, t))
         }
         #[cfg(feature = "sqlite")]
         RowRef::Sqlite(row) => {
             let mut t = <T as sqlx::FromRow<sqlx::sqlite::SqliteRow>>::from_row(row)?;
-            for &(alias, first_hop) in leaves {
-                let _ = t.__rustango_load_related_sqlite(row, alias, first_hop)?;
+            for &(leaf, first_hop) in leaves {
+                if let Some(alias) = chain_to_load(row, query, leaf, missing)? {
+                    let _ = t.__rustango_load_related_sqlite(row, alias, first_hop)?;
+                }
             }
             Ok(out(key_cell(row, key)?, t))
         }
     })
     .await
+}
+
+/// The alias to decode the chain `leaf` from: all of it, or under
+/// [`Missing::Unloaded`] its joined prefix (`None`: not even the first hop).
+fn chain_to_load<R>(
+    row: &R,
+    query: &SelectQuery,
+    leaf: &'static str,
+    missing: Missing,
+) -> Result<Option<&'static str>, sqlx::Error>
+where
+    R: sqlx::Row,
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+{
+    match missing {
+        Missing::Error => Ok(Some(leaf)),
+        Missing::Unloaded => joined_prefix(row, query, leaf),
+    }
 }
 
 /// The `key` column of `row`; `Null` when there is none.
@@ -2745,7 +2950,7 @@ where
 {
     async fn fetch(self, pool: &Pool) -> Result<Vec<T>, ExecError> {
         let select = self.compile()?;
-        select_rows_pool_with_related(pool, &select).await
+        select_rows_pool_with_related(&select, pool).await
     }
 }
 
@@ -2868,7 +3073,7 @@ where
     async fn end_by(self, field: &str, desc: bool, pool: &Pool) -> Result<Option<T>, ExecError> {
         let rows = self
             .filter(&format!("{field}__isnull"), false)
-            .replace_order_by(&[(field, desc)])
+            .reorder(&[(field, desc)])
             .limit(1)
             .fetch(pool)
             .await?;
@@ -3155,7 +3360,9 @@ where
 }
 
 mod get_or_create;
-pub use get_or_create::{get_or_create, get_or_create_tx, update_or_create, update_or_create_tx};
+pub use get_or_create::{
+    get_or_create, get_or_create_as, get_or_create_tx, update_or_create, update_or_create_tx,
+};
 
 /// Give the queryset a deterministic order before taking one row.
 /// An existing `order_by` is kept, or flipped when `reverse`;
@@ -3167,7 +3374,7 @@ fn ensure_pk_ordering<T: Model>(
     if !qs.has_order_by() {
         let pk = T::SCHEMA.primary_key().map(|f| f.name);
         if let Some(pk_name) = pk {
-            return qs.replace_order_by(&[(pk_name, reverse)]);
+            return qs.reorder(&[(pk_name, reverse)]);
         }
         // No PK: leave the order empty and take whatever row the
         // dialect returns first.
@@ -3202,7 +3409,7 @@ where
 {
     async fn fetch_tx(self, tx: &mut PoolTx<'_>) -> Result<Vec<T>, ExecError> {
         let select = self.compile()?;
-        select_rows_tx_with_related(tx, &select).await
+        select_rows_tx_with_related(&select, tx).await
     }
 }
 
@@ -3239,9 +3446,14 @@ mod in_chunk_tests {
 
     #[test]
     fn integer_widths_dedupe_as_one_key() {
+        use crate::sql::writers::dedupe_key;
         assert_eq!(dedupe_key(&SqlValue::I32(1)), dedupe_key(&SqlValue::I64(1)));
         assert_eq!(dedupe_key(&SqlValue::I16(1)), dedupe_key(&SqlValue::I64(1)));
         assert_ne!(dedupe_key(&SqlValue::I64(1)), dedupe_key(&SqlValue::I64(2)));
+        assert_ne!(
+            dedupe_key(&SqlValue::String("1".into())),
+            dedupe_key(&SqlValue::I64(1))
+        );
     }
 
     #[test]

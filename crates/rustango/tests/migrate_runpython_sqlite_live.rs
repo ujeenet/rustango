@@ -91,7 +91,7 @@ async fn migrate_fires_registered_callback() {
     let before = FIRED.load(Ordering::SeqCst);
 
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    rustango::migrate::migrate_pool(&pool, &dir)
+    rustango::migrate::migrate(&pool, &dir)
         .await
         .expect("migrate");
 
@@ -110,9 +110,7 @@ async fn migrate_with_unknown_callback_surfaces_validation_error() {
     file::write(&dir.join("0001_unknown_cb.json"), &mig).unwrap();
 
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
-    let err = rustango::migrate::migrate_pool(&pool, &dir)
-        .await
-        .unwrap_err();
+    let err = rustango::migrate::migrate(&pool, &dir).await.unwrap_err();
     let msg = format!("{err}");
     assert!(
         matches!(err, MigrateError::Validation(_)),

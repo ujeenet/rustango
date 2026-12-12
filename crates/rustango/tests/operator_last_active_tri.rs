@@ -5,21 +5,13 @@
 use std::sync::Arc;
 
 use rustango::core::Column as _;
-use rustango::sql::{Auto, CounterPool as _, Pool};
+use rustango::sql::{CounterPool as _, Pool};
 use rustango::tenancy::operators::{set_active, OperatorError, Outcome};
 use rustango::tenancy::Operator;
 use rustango::tri_dialect_test;
 
 async fn operator(pool: &Pool, username: String) -> Operator {
-    let mut op = Operator {
-        id: Auto::default(),
-        username,
-        password_hash: "x".into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(username, "x");
     op.insert(pool).await.expect("insert operator");
     op
 }
@@ -31,7 +23,7 @@ async fn mutual_deactivation_keeps_one_active(pool: &Pool) {
             .where_(Operator::id.gt(0))
             .compile_delete()
             .expect("delete all");
-        rustango::sql::delete_pool(pool, &objs)
+        rustango::sql::delete_pool(&objs, pool)
             .await
             .expect("clear");
         let a = operator(pool, format!("a{round}")).await;
@@ -73,7 +65,7 @@ async fn a_stale_target_reports_already_so(pool: &Pool) {
         .where_(Operator::id.gt(0))
         .compile_delete()
         .expect("delete all");
-    rustango::sql::delete_pool(pool, &objs)
+    rustango::sql::delete_pool(&objs, pool)
         .await
         .expect("clear");
     let _keeper = operator(pool, "keeper".into()).await;

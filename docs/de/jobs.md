@@ -41,6 +41,7 @@ vollständig in Rust.
 - [Die persistente Queue (Produktion)](#die-persistente-queue-produktion)
 - [Jobs unter Multi-Tenancy](#jobs-unter-multi-tenancy)
 - [Geplante Sweeps unter Multi-Tenancy](#geplante-sweeps-unter-multi-tenancy)
+- [Scheduler-Shutdown](#scheduler-shutdown)
 - [Referenz](#referenz)
 - [Siehe auch](#siehe-auch)
 
@@ -100,6 +101,8 @@ Mailer, registriere ihn mit `queue.register_with(move |job: WelcomeEmail| async 
 Diese Closure läuft anstelle von `Job::run` und kann Werte halten, die du in sie
 verschiebst. Beide eingebauten Queues können das. Schritt 4 zeigt ein
 vollständiges Beispiel.
+
+`Job` und `JobQueue` nutzen natives `async fn`: Schreibe `async fn run(&self)` wie oben, ohne `#[async_trait]` und ohne `async-trait`-Abhängigkeit. Nur ein Trait, den du als `dyn` nutzt, etwa ein Auth-Backend, braucht weiter `#[async_trait]`.
 
 ---
 
@@ -202,7 +205,7 @@ let id = queued.id();   // the new job, or the one already queued
   Er ist wieder frei, sobald sein Job fertig ist, im Dead-Letter landet oder
   abgebrochen wird.
 - Auf der Datenbank-Queue braucht ein Key die Spalte `unique_key`, die
-  `ensure_table_pool` hinzufügt; bis dahin wird ein eindeutiger Dispatch
+  `ensure_table` hinzufügt; bis dahin wird ein eindeutiger Dispatch
   abgelehnt.
 - In einem `atomic`-Block halten beide Queues den Key ab dem `enqueue`: Ein
   zweiter im Block gibt `Duplicate` zurück, und ein Rollback gibt ihn frei.
@@ -432,9 +435,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = rustango::config::Settings::load_from_env()?;
     let mailer = rustango::email::from_settings(&settings.mail)?;
     let pool = Pool::connect_from_env().await?; // DATABASE_URL
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    DatabaseJobQueue::ensure_table(&pool).await?;
 
-    let queue = Arc::new(DatabaseJobQueue::with_workers_pool(pool.clone(), 8));
+    let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 8));
     // Register the SAME job types the web process dispatches.
     queue
         .register_with(move |job: WelcomeEmail| {
@@ -468,9 +471,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Deploye es als eigenen Container/Service und skaliere auf **N Replicas** — sie
 ziehen alle sicher aus der geteilten Tabelle. Der Web-Prozess muss dann nur noch
-`dispatch`, muss aber jeden Job-Typ, den er sendet, `register`n (ohne `start()`), oder seine Queue mit `.allow_unregistered_dispatch()` bauen; ein nicht registrierter Dispatch wird abgelehnt. Kopple den Worker mit einem
-periodischen [`reclaim_stuck_jobs_pool`](#die-persistente-queue-produktion)-Sweep,
-um Jobs eines abgestürzten Workers zurückzuholen.
+`dispatch`, muss aber jeden Job-Typ, den er sendet, `register`n (ohne `start()`), oder seine Queue mit `.allow_unregistered_dispatch()` bauen; ein nicht registrierter Dispatch wird abgelehnt. Eine gestartete Queue gibt die Zeilen eines abgestürzten Workers selbst frei (siehe
+[Abgestürzte Worker wiederherstellen](#die-persistente-queue-produktion)).
 
 Zwei verschiedene Queues auf einer Tabelle (etwa ein Mailer und ein Report-Runner
 mit eigenen Handlern) greifen sich gegenseitig die Jobs. Gib jeder mit
@@ -589,6 +591,39 @@ async fn run(&self) -> Result<(), JobError> {
 Der Test bestätigt, dass der Callback für einen `Fatal`-Job genau einmal
 feuert, mit intaktem `name` und `error` des Jobs.
 
+Auf der Datenbank-Queue wandert ein toter Job zuerst nach `rustango_jobs_failed`
+(Name, Payload, Versuche, Fehler, Kontext, Queue-Name und Unique-Key), danach läuft
+der Callback. Ein paniker oder fehlender Callback verliert nichts. Der Callback läuft
+höchstens einmal: Ein Absturz zwischen dem Verschieben und dem Callback überspringt
+ihn, behandle also die Tabelle, nicht den Callback, als Protokoll. Lösche alte Zeilen
+nach Plan:
+
+```rust
+DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
+```
+
+`ensure_table` legt die Tabelle an. Eine Queue weigert sich, Jobs zu dispatchen oder
+auszuführen (`JobError::TableMissing`), bis beide Tabellen existieren, daher braucht
+auch eine handgeschriebene Migration sie (Postgres-Typen; MySQL nutzt `JSON` /
+`DATETIME(6)` / `VARCHAR(255)`, SQLite `TEXT`):
+
+```sql
+CREATE TABLE rustango_jobs_failed (
+    id         BIGSERIAL   PRIMARY KEY,
+    job_id     BIGINT      NOT NULL,
+    name       TEXT        NOT NULL,
+    payload    JSONB       NOT NULL,
+    attempts   INTEGER     NOT NULL,
+    error      TEXT        NOT NULL,
+    context    JSONB,
+    queue_name TEXT,
+    unique_key TEXT,
+    created_at TIMESTAMPTZ,
+    failed_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at);
+```
+
 ---
 
 ## Die persistente Queue (Produktion)
@@ -609,11 +644,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 // 1. Create the jobs table once at boot (idempotent, tri-dialect).
-DatabaseJobQueue::ensure_table_pool(&pool).await?;
+DatabaseJobQueue::ensure_table(&pool).await?;
 
 // 2. Build the queue over your pool + N workers, and start it.
 let queue = Arc::new(
-    DatabaseJobQueue::with_workers_pool(pool.clone(), 4)
+    DatabaseJobQueue::with_workers(pool.clone(), 4)
         .poll_interval(Duration::from_millis(50)),
 );
 queue.register::<WelcomeEmail>().await;
@@ -623,29 +658,42 @@ queue.start().await;
 queue.dispatch(&WelcomeEmail { to: "ada@example.com".into() }).await?;
 ```
 
+**Payloads werden als Klartext gespeichert.** `rustango_jobs` und
+`rustango_jobs_failed` halten das Payload so, wie du es übergeben hast, und eine
+eingereihte E-Mail trägt ihren Text, auch Links zum Zurücksetzen von Passwörtern.
+Halte Geheimnisse aus Payloads heraus (übergib eine ID und lade das Geheimnis in
+`run`) und begrenze, wer diese Tabellen lesen darf.
+
 **Dispatch innerhalb einer Transaktion.** Innerhalb eines `atomic`-Blocks auf dem
 eigenen Pool der Queue tritt `dispatch` dem Block bei: Der Job wird mit ihm
 zurückgerollt, und kein Worker wacht vor dem Commit auf. Halte den `TxGuard` des
 Blocks nicht über den Aufruf hinweg.
 
 **Abgestürzte Worker wiederherstellen.** Stirbt ein Worker mitten im Job, bleibt
-die Zeile gesperrt. Führe einen periodischen Sweep aus, um Sperren älter als eine
-Schwelle freizugeben, damit ein anderer Worker den Job wieder aufnimmt:
+die Zeile gesperrt, bis ein Sweep sie freigibt. Eine gestartete Queue fegt ihren
+eigenen Pool beim `start` und danach alle `min(Schwelle, 60s)` und entsperrt Zeilen,
+die länger als 5 Minuten gesperrt sind; die Schwelle wird auf mindestens drei
+Heartbeats angehoben. Ändere sie mit
+`.reclaim_stuck_after(Duration::from_secs(600))`, oder schalte den Sweep mit
+`.no_reclaim()` ab und fege selbst:
 
 ```rust
 // e.g. from a scheduled task every few minutes:
-let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs_pool(&pool, Duration::from_secs(300)).await?;
+let reclaimed = DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(300)).await?;
 ```
 
-Oder die Queue erledigt es: `.reclaim_stuck_after(Duration::from_secs(300))` am
-Builder fegt den eigenen Pool der Queue beim `start` und danach alle
-`min(Schwelle, 60s)`. Standardmäßig aus; die Schwelle wird auf mindestens drei
-Heartbeats angehoben.
+Jobs laufen mindestens einmal: Ein freigegebener Job läuft erneut, also schlüssle die
+eigenen Schreibzugriffe des Jobs auf `(ctx.id(), ctx.attempt())`. Eine Queue fegt nur
+ihre eigenen Zeilen (ihren `queue_name`, oder die unbenannten Zeilen bei einer
+unbenannten Queue); verschieden benannte Queues auf einer Tabelle geben also die Jobs
+der anderen nicht frei. Unbenannte Queues teilen sich die unbenannten Zeilen, daher
+brauchen unbenannte Queues in mehreren Prozessen dasselbe `heartbeat_interval`.
+`reclaim_stuck_jobs` fegt die Zeilen aller Queues.
 
 Ein laufender Job erneuert seine Sperre alle `heartbeat_interval` (Standard 10 s),
 halte die Schwelle also deutlich darüber. Sperrzeiten kommen von der Uhr der
 Datenbank, daher stimmen Hosts mit abweichenden Uhren überein.
-`reclaim_stuck_jobs_pool` kennt den Heartbeat nicht und hebt seine Schwelle
+`reclaim_stuck_jobs` kennt den Heartbeat nicht und hebt seine Schwelle
 daher nicht an; `Duration::ZERO` gibt jede Sperre frei.
 
 **Ein freigegebener, noch laufender Job kann auf zwei Workern gleichzeitig
@@ -659,7 +707,7 @@ ein Job, der seinen Worker abstürzen lässt, landet also im Dead-Letter, sobald
 `MAX_ATTEMPTS` Läufe verbraucht sind. Ein Job, der paniert, ist ein
 `Retryable`-Fehlschlag; der Worker läuft weiter.
 
-Sowohl der Dispatch-and-Run-Fluss als auch `reclaim_stuck_jobs_pool` werden per
+Sowohl der Dispatch-and-Run-Fluss als auch `reclaim_stuck_jobs` werden per
 Dogfooding gegen SQLite in `jobs_sqlite_live.rs` erprobt.
 
 ---
@@ -680,7 +728,7 @@ Diese eine Entscheidung ist es, die jeden Modus sicher macht:
 | Modus | Wo `rustango_jobs` liegt | Warum ein Worker gescoped bleibt |
 |---|---|---|
 | `database` | in der eigenen Datenbank / SQLite-Datei des Tenants | die Zeilen eines anderen Tenants stehen nicht in der Tabelle, die der Worker abfragt — Cross-Tenant-Lesezugriffe sind nicht ausdrückbar |
-| `schema` (PG) | im Schema des Tenants | `scoped_pool_dyn` liefert einen Pool, in dessen **Connect-Options** `search_path` eingebacken ist, statt eines `SET` pro Request — jeder Checkout ist also für die gesamte Lebensdauer des Pools gescoped, auch bei einem Worker, der tagelang läuft |
+| `schema` (PG) | im Schema des Tenants | `scoped_pool` liefert einen Pool, in dessen **Connect-Options** `search_path` eingebacken ist, statt eines `SET` pro Request — jeder Checkout ist also für die gesamte Lebensdauer des Pools gescoped, auch bei einem Worker, der tagelang läuft |
 
 Baue die Queues beim Boot, eine pro aktivem Tenant:
 
@@ -705,11 +753,11 @@ let orgs: Vec<Org> = Org::objects()
 
 let mut queues = Vec::new();
 for org in orgs {
-    let pool = pools.scoped_pool_dyn(&org).await?;   // scoped for its lifetime
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    let pool = pools.scoped_pool(&org).await?;   // scoped for its lifetime
+    DatabaseJobQueue::ensure_table(&pool).await?;
 
     let queue = Arc::new(
-        DatabaseJobQueue::with_workers_pool(pool, 2)
+        DatabaseJobQueue::with_workers(pool, 2)
             .poll_interval(Duration::from_secs(1)),
     );
     queue.register::<WelcomeEmail>().await;
@@ -731,16 +779,16 @@ betrieblichen Gründen eine gemeinsame Queue brauchst, löse den Tenant-Pool als
 
 **Bekannte Grenzen.** Das Framework übernimmt den Fan-out nicht für dich: es
 gibt keinen Worker-Supervisor pro Tenant, kein `Job::run(&ctx)` mit
-angehängtem Tenant und keinen Tenant-bewussten `reclaim_stuck_jobs_pool`-Sweep
-— du iterierst selbst über die Tenants, wie oben (`.reclaim_stuck_after(..)` an
-der Queue jedes Tenants fegt den Pool dieses Tenants). Tenants, die nach dem Boot
+angehängtem Tenant und keinen Tenant-bewussten `reclaim_stuck_jobs`-Sweep
+— du iterierst selbst über die Tenants, wie oben (jede gestartete Tenant-Queue
+fegt ihren eigenen Pool, standardmäßig alle 5 Minuten). Tenants, die nach dem Boot
 provisioniert werden, bekommen bis zum Prozess-Neustart keine Worker.
 Das ist eine bekannte Lücke.
 
 **Ambienter Kontext: nur Audit-Quelle und Zeitzone.** `InMemoryJobQueue`
 erfasst sie bei `dispatch`, der Scheduler bei `every()`, und beide setzen sie
 um den Lauf wieder ein. `PgJobQueue` speichert sie in `rustango_jobs.context`;
-`ensure_table_pool` fügt die Spalte einer älteren Tabelle hinzu. Ohne die Spalte
+`ensure_table` fügt die Spalte einer älteren Tabelle hinzu. Ohne die Spalte
 laufen Jobs als `AuditSource::System`. Keine Queue trägt eine Session oder einen
 Tenant.
 
@@ -762,7 +810,7 @@ rustango::tenancy::with_tenant(&pools, &org, |pool| async move {
 
 Dasselbe „ein Worker ist kein Request"-Problem trifft auch *zeitbasierte*
 Arbeit, und die Sweep-Helfer des Frameworks sind die Stelle, an der es beißt:
-`MediaManager::purge_orphans`, `orm::audit::cleanup_older_than_pool` und
+`MediaManager::purge_orphans`, `orm::audit::cleanup_older_than` und
 `orm::prunable::prune_all` nehmen jeweils **einen Pool**, und jede Tabelle, die sie
 anfassen, ist pro Tenant. Ein Pool heißt ein Tenant — und ein Registry-Pool im
 Schema-Modus heißt nur `public`, während die Zeilen jedes Tenants anwachsen und
@@ -810,6 +858,23 @@ erste Tenant gewinnt, die übrigen werden für die gesamte TTL übersprungen —
 zwar still, denn ein abgelehntes Acquire ist das erwartete Ergebnis, es wird
 nichts geloggt. Das ist eine bekannte Lücke.
 
+## Scheduler-Shutdown
+
+`Handle::shutdown().await` stoppt die Task-Schleifen und wartet auf laufende Jobs, bis
+zu `Scheduler::shutdown_grace` (Standard 10 s). Jobs, die danach noch laufen, werden
+abgebrochen. Es gibt außerdem ihre `once_per_period`-Sperren frei, also awaite es,
+bevor `main` zurückkehrt. Ein harter Kill (SIGKILL, OOM) gibt nichts frei: Das Fenster
+bleibt, bis seine TTL abläuft.
+
+```rust
+let handle = Scheduler::new()
+    .shutdown_grace(Duration::from_secs(30))
+    // .every(..) tasks
+    .start();
+// Auf SIGTERM:
+handle.shutdown().await;
+```
+
 ---
 
 ## Referenz
@@ -828,14 +893,16 @@ nichts geloggt. Das ist eine bekannte Lücke.
 | `Retryable(String)` | erneut in die Queue mit exponentiellem Backoff, bis zu `MAX_ATTEMPTS` |
 | `Fatal(String)` | Retries überspringen → sofort Dead-Letter |
 | `Queue(String)` | interner Queue-Fehler (Serialisierung/Registrierung) |
+| `TableMissing { table }` | eine Job-Tabelle fehlt; führe `ensure_table` aus |
+| `Store(ExecError)` | das eigene Lesen oder Schreiben der Queue ist fehlgeschlagen |
 
 **`JobQueue`-Methoden:** `register::<T>()` · `dispatch(&payload)` · `start()` ·
 `register_with::<T, _, _>(handler)` · `shutdown()` · `pending_count()` (Jobs, die
 auf Aufnahme warten). `Job::run_with` bekommt einen `JobCtx` (`id`, `attempt`,
 `stopping`). Beide Queues haben `on_dead_letter` und `shutdown_grace`.
-`DatabaseJobQueue` ergänzt `ensure_table_pool`, `with_workers_pool`, `new_pool`,
-`poll_interval`, `heartbeat_interval`, `queue_name`, `reclaim_stuck_after` und
-`reclaim_stuck_jobs_pool`. `jobs::inmemory_from_settings(&settings.jobs)` baut eine
+`DatabaseJobQueue` ergänzt `ensure_table`, `with_workers`, `new`,
+`poll_interval`, `heartbeat_interval`, `queue_name`, `reclaim_stuck_after`, `no_reclaim`,
+`reclaim_stuck_jobs` und `purge_failed_jobs`. `jobs::inmemory_from_settings(&settings.jobs)` baut eine
 `InMemoryJobQueue` mit `[jobs] concurrency` Workern (Standard 4).
 
 ---

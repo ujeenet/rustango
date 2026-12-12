@@ -10,11 +10,12 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::header;
 use axum::http::Request;
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::admin::TenantAdminBuilder;
-use rustango::tenancy::operator_console::{router_with_pools, SessionSecret};
-use rustango::tenancy::{branding, HeaderResolver, Org, StorageMode, TenantPools};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+use rustango::tenancy::{branding, HeaderResolver, TenantPools};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
@@ -92,16 +93,9 @@ async fn seed_and_login(pool: &sqlx::PgPool) -> (axum::Router, String, String, S
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
     );
     let password = "letmein".to_owned();
-    let hash = rustango::tenancy::password::hash(&password).unwrap();
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: hash,
-        active: true,
-        created_at: now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let hash = rustango::auth::passwords::hash(&password).unwrap();
+    let mut op = rustango::tenancy::Operator::new(username.clone(), hash);
+    op.created_at = now();
     op.insert(&pool.clone().into()).await.unwrap();
 
     let slug = format!(
@@ -124,7 +118,7 @@ async fn seed_and_login(pool: &sqlx::PgPool) -> (axum::Router, String, String, S
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let secret = SessionSecret::from_env_or_random();
-    let app = router_with_pools(pool.clone(), pools.clone(), secret);
+    let app = OperatorConsole::new(pools.clone(), secret).router();
 
     // POST /login → cookie. Required to authenticate the upload.
     let login_form = format!(
@@ -216,10 +210,10 @@ async fn failed_branding_upload_keeps_the_served_logo() {
     };
     let tmp = tempfile::tempdir().expect("tempdir");
     std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
-    rustango::migrate::drop_all_pool(&pool.clone().into())
+    rustango::migrate::drop_all(&pool.clone().into())
         .await
         .unwrap();
-    rustango::migrate::apply_all_pool(&pool.clone().into())
+    rustango::migrate::apply_all(&pool.clone().into())
         .await
         .unwrap();
     let (app, cookie, slug, _) = seed_and_login(&pool).await;
@@ -272,10 +266,10 @@ async fn upload_then_serve_round_trip() {
     // via `tempfile::TempDir`).
     let tmp = tempfile::tempdir().expect("tempdir");
     std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
-    rustango::migrate::drop_all_pool(&pool.clone().into())
+    rustango::migrate::drop_all(&pool.clone().into())
         .await
         .unwrap();
-    rustango::migrate::apply_all_pool(&pool.clone().into())
+    rustango::migrate::apply_all(&pool.clone().into())
         .await
         .unwrap();
 
@@ -379,10 +373,10 @@ async fn tenant_admin_renders_brand_overrides() {
     let tmp = tempfile::tempdir().expect("tempdir");
     std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
 
-    rustango::migrate::drop_all_pool(&pool.clone().into())
+    rustango::migrate::drop_all(&pool.clone().into())
         .await
         .unwrap();
-    rustango::migrate::apply_all_pool(&pool.clone().into())
+    rustango::migrate::apply_all(&pool.clone().into())
         .await
         .unwrap();
 
@@ -407,7 +401,9 @@ async fn tenant_admin_renders_brand_overrides() {
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let resolver = HeaderResolver::default();
-    let app = TenantAdminBuilder::new(pools, url.clone(), resolver).build();
+    let app = TenantAdminBuilder::new(pools, url.clone(), resolver)
+        .without_auth("test: the tenant admin without a login")
+        .build();
 
     let req = Request::builder()
         .uri("/")

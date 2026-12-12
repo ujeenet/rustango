@@ -68,8 +68,8 @@ fn maybe_my_from_row_resolves_for_derived_model() {
     // it under the mysql feature config.
     // The bound itself is derive support; check it through a public fn.
     fn _probe(pool: &rustango::sql::Pool, q: &rustango::core::SelectQuery) {
-        let _fut = rustango::sql::select_rows_pool::<User>(pool, q);
-        let _fut = rustango::sql::select_rows_pool::<Post>(pool, q);
+        let _fut = rustango::sql::select_rows_pool::<User>(q, pool);
+        let _fut = rustango::sql::select_rows_pool::<Post>(q, pool);
     }
 }
 
@@ -104,8 +104,8 @@ fn maybe_my_load_related_resolves_for_derived_model() {
     // because the proc macro emits an empty-arms LoadRelatedMy impl
     // (mirroring how PG's LoadRelated is universally implemented).
     fn _probe(pool: &rustango::sql::Pool, q: &rustango::core::SelectQuery) {
-        let _fut = rustango::sql::select_rows_pool_with_related::<User>(pool, q);
-        let _fut = rustango::sql::select_rows_pool_with_related::<Post>(pool, q);
+        let _fut = rustango::sql::select_rows_pool_with_related::<User>(q, pool);
+        let _fut = rustango::sql::select_rows_pool_with_related::<Post>(q, pool);
     }
 }
 
@@ -162,27 +162,27 @@ fn ddl_create_table_pg_unchanged() {
 
 #[test]
 fn apply_all_pool_and_drop_all_pool_are_callable() {
-    // batch 11 — apply_all_pool / drop_all_pool take &Pool and
+    // batch 11 — apply_all / drop_all take &Pool and
     // dispatch through Dialect for both DDL emission and execution.
     // Compile-time probe — the functions are async and would dial
     // the connect_lazy URL only on first execute, so we don't
     // actually run them.
     fn _probe(pool: &rustango::sql::Pool) {
-        let _fut = rustango::migrate::apply_all_pool(pool);
-        let _fut = rustango::migrate::drop_all_pool(pool);
+        let _fut = rustango::migrate::apply_all(pool);
+        let _fut = rustango::migrate::drop_all(pool);
     }
 }
 
 #[test]
 fn ledger_pool_runner_surface_is_callable() {
-    // batch 12 — ensure_ledger_pool / applied_set_pool / migrate_pool
+    // batch 12 — ensure_ledger / applied_set / migrate
     // make the file-based ledger runner work against either backend.
     // Compile-time probe; live exec needs a database.
     use std::path::Path;
     fn _probe(pool: &rustango::sql::Pool, dir: &Path) {
-        let _fut = rustango::migrate::ensure_ledger_pool(pool);
-        let _fut = rustango::migrate::applied_set_pool(pool);
-        let _fut = rustango::migrate::migrate_pool(pool, dir);
+        let _fut = rustango::migrate::ensure_ledger(pool);
+        let _fut = rustango::migrate::applied_set(pool);
+        let _fut = rustango::migrate::migrate(pool, dir);
     }
 }
 
@@ -192,11 +192,11 @@ fn direction_aware_pool_runners_are_callable() {
     // migrate_dry_run all have _pool variants now.
     use std::path::Path;
     fn _probe(pool: &rustango::sql::Pool, dir: &Path) {
-        let _fut = rustango::migrate::migrate_to_pool(pool, dir, "0001_init");
-        let _fut = rustango::migrate::unapply_pool(pool, dir, "0001_init");
-        let _fut = rustango::migrate::unapply_force_pool(pool, dir, "0001_init");
-        let _fut = rustango::migrate::downgrade_pool(pool, dir, 1);
-        let _fut = rustango::migrate::migrate_dry_run_pool(pool, dir);
+        let _fut = rustango::migrate::migrate_to(pool, dir, "0001_init");
+        let _fut = rustango::migrate::unapply(pool, dir, "0001_init");
+        let _fut = rustango::migrate::unapply_force(pool, dir, "0001_init");
+        let _fut = rustango::migrate::downgrade(pool, dir, 1);
+        let _fut = rustango::migrate::migrate_dry_run(pool, dir);
     }
 }
 
@@ -220,7 +220,7 @@ fn select_rows_pool_with_related_is_callable() {
     use rustango::core::SelectQuery;
     fn _probe(pool: &rustango::sql::Pool) {
         let q = SelectQuery::new(<User as Model>::SCHEMA);
-        let _fut: _ = rustango::sql::select_rows_pool_with_related::<User>(pool, &q);
+        let _fut: _ = rustango::sql::select_rows_pool_with_related::<User>(&q, pool);
     }
 }
 
@@ -229,14 +229,14 @@ fn audit_ensure_table_pool_and_emit_one_pool_are_callable() {
     // batch 16 — bi-dialect audit primitives. Compile-time probe;
     // execution would dial the pool and write to rustango_audit_log.
     fn _probe(pool: &rustango::sql::Pool) {
-        let entry = rustango::orm::audit::PendingEntry {
-            entity_table: "users",
-            entity_pk: "1".into(),
-            operation: rustango::orm::audit::AuditOp::Update,
-            source: rustango::orm::audit::AuditSource::System,
-            changes: serde_json::json!({}),
-        };
-        let _fut = rustango::orm::audit::ensure_table_pool(pool);
+        let entry = rustango::orm::audit::PendingEntry::new(
+            "users",
+            "1".into(),
+            rustango::orm::audit::AuditOp::Update,
+            rustango::orm::audit::AuditSource::System,
+            serde_json::json!({}),
+        );
+        let _fut = rustango::orm::audit::ensure_table(pool);
         let _fut = rustango::orm::audit::emit_one(pool, &entry);
     }
 }
@@ -306,7 +306,7 @@ fn fetch_aggregate_pool_is_callable() {
     use rustango::core::{AggregateQuery, Model};
     fn _probe(pool: &rustango::sql::Pool) {
         let q = AggregateQuery::new(<User as Model>::SCHEMA, vec![]);
-        let _fut: _ = rustango::sql::fetch_aggregate_pool::<(i64,)>(pool, &q);
+        let _fut: _ = rustango::sql::fetch_aggregate_pool::<(i64,)>(&q, pool);
     }
 }
 
@@ -381,13 +381,13 @@ fn audit_save_one_with_audit_pool_is_callable() {
             )],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(1))),
         );
-        let entry = rustango::orm::audit::PendingEntry {
-            entity_table: "mysql_from_row_audited",
-            entity_pk: "1".into(),
-            operation: rustango::orm::audit::AuditOp::Update,
-            source: rustango::orm::audit::AuditSource::System,
-            changes: serde_json::json!({}),
-        };
+        let entry = rustango::orm::audit::PendingEntry::new(
+            "mysql_from_row_audited",
+            "1".into(),
+            rustango::orm::audit::AuditOp::Update,
+            rustango::orm::audit::AuditSource::System,
+            serde_json::json!({}),
+        );
         let _fut = rustango::orm::audit::save_one_with_audit(pool, &q, &entry);
     }
 }
@@ -400,13 +400,13 @@ fn audit_delete_one_with_audit_pool_is_callable() {
             <AuditedRecord as Model>::SCHEMA,
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(1))),
         );
-        let entry = rustango::orm::audit::PendingEntry {
-            entity_table: "mysql_from_row_audited",
-            entity_pk: "1".into(),
-            operation: rustango::orm::audit::AuditOp::Delete,
-            source: rustango::orm::audit::AuditSource::System,
-            changes: serde_json::json!({}),
-        };
+        let entry = rustango::orm::audit::PendingEntry::new(
+            "mysql_from_row_audited",
+            "1".into(),
+            rustango::orm::audit::AuditOp::Delete,
+            rustango::orm::audit::AuditSource::System,
+            serde_json::json!({}),
+        );
         let _fut = rustango::orm::audit::delete_one_with_audit(pool, &q, &entry);
     }
 }
@@ -430,8 +430,7 @@ fn fetch_with_prefetch_pool_is_callable() {
     // but the bound resolution + signature is what we're checking).
     fn _probe(pool: &rustango::sql::Pool) {
         let parent_qs = User::objects();
-        let _fut: _ =
-            rustango::sql::fetch_with_prefetch_pool::<User, Post>(parent_qs, "user_id", pool);
+        let _fut: _ = rustango::sql::fetch_with_prefetch::<User, Post>(parent_qs, "user_id", pool);
     }
 }
 
@@ -440,7 +439,7 @@ fn migrate_embedded_pool_is_callable() {
     // batch 17 — single-binary distribution path on either backend.
     fn _probe(pool: &rustango::sql::Pool) {
         let entries: &[(&str, &str)] = &[];
-        let _fut = rustango::migrate::migrate_embedded_pool(pool, entries);
+        let _fut = rustango::migrate::migrate_embedded(pool, entries);
     }
 }
 

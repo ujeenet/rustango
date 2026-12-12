@@ -78,6 +78,15 @@ pub enum JobError {
     /// Internal error in the queue itself (serialization, registration, etc.).
     #[error("queue error: {0}")]
     Queue(String),
+    /// A table the database queue needs is missing.
+    #[error("job table `{table}` does not exist; call PgJobQueue::ensure_table")]
+    TableMissing {
+        /// `rustango_jobs` or `rustango_jobs_failed`.
+        table: &'static str,
+    },
+    /// The database queue's own read or write failed.
+    #[error("job store: {0}")]
+    Store(#[source] crate::sql::ExecError),
 }
 
 // ------------------------------------------------------------------ Job trait
@@ -124,7 +133,7 @@ pub trait Job: Send + Sync + Sized + Serialize + DeserializeOwned + 'static {
     ///
     /// Both queues carry the enqueuer's audit source and active
     /// timezone. `PgJobQueue` keeps them in `rustango_jobs.context`,
-    /// which `PgJobQueue::ensure_table_pool` adds; without that column
+    /// which `PgJobQueue::ensure_table` adds; without that column
     /// its jobs run as `System` in the default timezone.
     ///
     /// A source set by the tenant admin is recorded only on writes to

@@ -9,7 +9,7 @@
 
 use std::marker::PhantomData;
 
-use super::{Assignment, Filter, Model, Op, SqlValue, WhereExpr};
+use super::{Assignment, Expr, Filter, Model, NullsOrder, Op, OrderClause, SqlValue, WhereExpr};
 
 /// A typed reference to a single scalar column on `Self::Model`.
 ///
@@ -446,55 +446,71 @@ pub trait Column: Copy + 'static {
         }
     }
 
-    /// `SET column = <expression>` for an UPDATE. Takes the full
-    /// [`Expr`](crate::core::Expr) form, for `F()` column references
-    /// and arithmetic. Use [`Column::set`] for a plain value.
-    fn set_expr(self, expr: impl Into<crate::core::Expr>) -> TypedAssignment<Self::Model> {
+    /// `SET column = <expression>` for an UPDATE: a column of the same
+    /// model (`Post::views.f() + 1`), an `F()` reference or any `Expr`.
+    /// Use [`Column::set`] for a plain value.
+    fn set_expr(self, expr: impl IntoModelExpr<Self::Model>) -> TypedAssignment<Self::Model> {
         TypedAssignment {
             inner: Assignment {
                 column: Self::COLUMN,
-                value: expr.into(),
+                value: expr.into_model_expr(),
             },
             _model: PhantomData,
         }
+    }
+
+    /// This column in an expression: `Post::views.f() + 1`. Another
+    /// model's column does not compile where a `Post` expression goes.
+    fn f(self) -> ModelExpr<Self::Model> {
+        ModelExpr::new(Expr::Column(Self::COLUMN))
+    }
+
+    /// `ORDER BY column ASC`, for [`QuerySet::order_by`](crate::query::QuerySet::order_by).
+    fn asc(self) -> TypedOrder<Self::Model> {
+        TypedOrder::new(Self::NAME, Self::COLUMN, false)
+    }
+
+    /// `ORDER BY column DESC`.
+    fn desc(self) -> TypedOrder<Self::Model> {
+        TypedOrder::new(Self::NAME, Self::COLUMN, true)
     }
 
     // ----- Column-vs-expression predicates -----
 
     /// `column = <expr>` — compare a column against another column
     /// or expression, not a bound value.
-    /// Takes a bare [`F`](crate::core::F), a full
-    /// [`Expr`](crate::core::Expr) such as `F("a") + 1`, or anything
-    /// with `Into<Expr>`. Returns a [`TypedExpr`], so `.and()` and
+    /// Takes a column of the same model (`Post::b` or `Post::b.f() + 1`),
+    /// an [`F`](crate::core::F) or any [`Expr`](crate::core::Expr); see
+    /// [`IntoModelExpr`]. Returns a [`TypedExpr`], so `.and()` and
     /// `.or()` chain as usual.
-    fn eq_expr(self, rhs: impl Into<crate::core::Expr>) -> TypedExpr<Self::Model> {
-        TypedExpr::column_cmp(Self::COLUMN, Op::Eq, rhs.into())
+    fn eq_expr(self, rhs: impl IntoModelExpr<Self::Model>) -> TypedExpr<Self::Model> {
+        TypedExpr::column_cmp(Self::COLUMN, Op::Eq, rhs.into_model_expr())
     }
 
     /// `column <> <expr>`.
-    fn ne_expr(self, rhs: impl Into<crate::core::Expr>) -> TypedExpr<Self::Model> {
-        TypedExpr::column_cmp(Self::COLUMN, Op::Ne, rhs.into())
+    fn ne_expr(self, rhs: impl IntoModelExpr<Self::Model>) -> TypedExpr<Self::Model> {
+        TypedExpr::column_cmp(Self::COLUMN, Op::Ne, rhs.into_model_expr())
     }
 
     /// `column < <expr>` — the usual column-vs-column compare, e.g.
-    /// `start_date.lt_expr(F("end_date"))`.
-    fn lt_expr(self, rhs: impl Into<crate::core::Expr>) -> TypedExpr<Self::Model> {
-        TypedExpr::column_cmp(Self::COLUMN, Op::Lt, rhs.into())
+    /// `Booking::start_date.lt_expr(Booking::end_date)`.
+    fn lt_expr(self, rhs: impl IntoModelExpr<Self::Model>) -> TypedExpr<Self::Model> {
+        TypedExpr::column_cmp(Self::COLUMN, Op::Lt, rhs.into_model_expr())
     }
 
     /// `column <= <expr>`.
-    fn lte_expr(self, rhs: impl Into<crate::core::Expr>) -> TypedExpr<Self::Model> {
-        TypedExpr::column_cmp(Self::COLUMN, Op::Lte, rhs.into())
+    fn lte_expr(self, rhs: impl IntoModelExpr<Self::Model>) -> TypedExpr<Self::Model> {
+        TypedExpr::column_cmp(Self::COLUMN, Op::Lte, rhs.into_model_expr())
     }
 
     /// `column > <expr>`.
-    fn gt_expr(self, rhs: impl Into<crate::core::Expr>) -> TypedExpr<Self::Model> {
-        TypedExpr::column_cmp(Self::COLUMN, Op::Gt, rhs.into())
+    fn gt_expr(self, rhs: impl IntoModelExpr<Self::Model>) -> TypedExpr<Self::Model> {
+        TypedExpr::column_cmp(Self::COLUMN, Op::Gt, rhs.into_model_expr())
     }
 
     /// `column >= <expr>`.
-    fn gte_expr(self, rhs: impl Into<crate::core::Expr>) -> TypedExpr<Self::Model> {
-        TypedExpr::column_cmp(Self::COLUMN, Op::Gte, rhs.into())
+    fn gte_expr(self, rhs: impl IntoModelExpr<Self::Model>) -> TypedExpr<Self::Model> {
+        TypedExpr::column_cmp(Self::COLUMN, Op::Gte, rhs.into_model_expr())
     }
 }
 
@@ -800,3 +816,745 @@ impl_typed_field_list_tuple!(
     (A, B, C, D, E, F, G, H, I, J, K),
     (A, B, C, D, E, F, G, H, I, J, K, L),
 );
+
+// ------------------------------------------------------------------
+// Strict ordering, expressions, relations and aggregate inputs. Each
+// trait below also takes the relaxed (string) form, so one method name
+// serves both flavours.
+
+/// Seals for the traits below: only rustango implements them.
+pub(crate) mod seal {
+    pub trait Order {}
+    pub trait ModelExpr {}
+    pub trait WindowOrder {}
+    pub trait ColumnRef {}
+    pub trait ColumnOf {}
+    pub trait Related {}
+    pub trait ForeignKey {}
+    pub trait ForeignKeyOf {}
+}
+
+/// One typed `ORDER BY` key on a column of `M`, from
+/// [`Column::asc`] / [`Column::desc`]. [`QuerySet::order_by`] takes it,
+/// or an array of them, and refuses another model's column at build time.
+///
+/// ```no_run
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_ord_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub views: i64 }
+/// # fn demo() {
+/// use rustango::core::Column as _;
+/// let qs = Post::objects().order_by([Post::views.desc(), Post::id.asc()]);
+/// # }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail,E0277
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_ord_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub views: i64 }
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_ord_author")]
+/// # pub struct Author { #[rustango(primary_key)] pub id: i64, pub views: i64 }
+/// # fn demo() {
+/// use rustango::core::Column as _;
+/// let qs = Post::objects().order_by(Author::id.asc());
+/// # }
+/// # fn main() {}
+/// ```
+///
+/// [`QuerySet::order_by`]: crate::query::QuerySet::order_by
+#[must_use]
+pub struct TypedOrder<M: Model> {
+    field: &'static str,
+    column: &'static str,
+    desc: bool,
+    _model: PhantomData<fn() -> M>,
+}
+
+impl<M: Model> Clone for TypedOrder<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<M: Model> Copy for TypedOrder<M> {}
+
+impl<M: Model> TypedOrder<M> {
+    const fn new(field: &'static str, column: &'static str, desc: bool) -> Self {
+        Self {
+            field,
+            column,
+            desc,
+            _model: PhantomData,
+        }
+    }
+
+    /// NULLs before every value, on every backend.
+    pub fn nulls_first(self) -> TypedNullsOrder<M> {
+        TypedNullsOrder {
+            order: self,
+            nulls: NullsOrder::First,
+        }
+    }
+
+    /// NULLs after every value, on every backend.
+    pub fn nulls_last(self) -> TypedNullsOrder<M> {
+        TypedNullsOrder {
+            order: self,
+            nulls: NullsOrder::Last,
+        }
+    }
+
+    fn key(self, nulls: NullsOrder) -> OrderKey<'static> {
+        OrderKey::Typed {
+            field: self.field,
+            desc: self.desc,
+            nulls,
+        }
+    }
+}
+
+/// A [`TypedOrder`] with its NULL placement pinned, from
+/// [`TypedOrder::nulls_first`] / [`TypedOrder::nulls_last`]. Window
+/// `ORDER BY` has no NULL placement, so only querysets and aggregates take it.
+#[must_use]
+pub struct TypedNullsOrder<M: Model> {
+    order: TypedOrder<M>,
+    nulls: NullsOrder,
+}
+
+impl<M: Model> Clone for TypedNullsOrder<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<M: Model> Copy for TypedNullsOrder<M> {}
+
+/// One `ORDER BY` key as the builders store it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum OrderKey<'n> {
+    /// A field name (or alias), checked at `compile()`.
+    Name { name: &'n str, desc: bool },
+    /// A typed column; `field` is its Rust name.
+    Typed {
+        field: &'static str,
+        desc: bool,
+        nulls: NullsOrder,
+    },
+}
+
+/// What `order_by` takes on a queryset or aggregate of `M`: the relaxed
+/// `&[("field", desc)]` (checked at `compile()`), or a strict
+/// [`TypedOrder`] / [`TypedNullsOrder`], alone, in an array or a `Vec`.
+pub trait IntoOrderBy<'n, M: Model>: seal::Order {
+    #[doc(hidden)]
+    fn into_order_keys(self) -> Vec<OrderKey<'n>>;
+}
+
+impl<'n> seal::Order for &[(&'n str, bool)] {}
+impl<'n, M: Model> IntoOrderBy<'n, M> for &[(&'n str, bool)] {
+    fn into_order_keys(self) -> Vec<OrderKey<'n>> {
+        self.iter()
+            .map(|&(name, desc)| OrderKey::Name { name, desc })
+            .collect()
+    }
+}
+impl<'n, const N: usize> seal::Order for &[(&'n str, bool); N] {}
+impl<'n, M: Model, const N: usize> IntoOrderBy<'n, M> for &[(&'n str, bool); N] {
+    fn into_order_keys(self) -> Vec<OrderKey<'n>> {
+        IntoOrderBy::<M>::into_order_keys(self.as_slice())
+    }
+}
+/// The borrowed forms `&[(&str, bool)]` took by deref.
+macro_rules! order_by_deref {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl<'n> seal::Order for &$ty {}
+        impl<'n, M: Model> IntoOrderBy<'n, M> for &$ty {
+            fn into_order_keys(self) -> Vec<OrderKey<'n>> {
+                IntoOrderBy::<M>::into_order_keys(&**self)
+            }
+        }
+    )+};
+}
+
+order_by_deref!(
+    Vec<(&'n str, bool)>,
+    &[(&'n str, bool)],
+    Box<[(&'n str, bool)]>,
+    std::borrow::Cow<'_, [(&'n str, bool)]>,
+);
+
+/// `IntoOrderBy` for a typed key alone, in an array and in a `Vec`.
+macro_rules! typed_order_by {
+    ($($ty:ident => |$o:ident| $key:expr),+ $(,)?) => {$(
+        impl<M: Model> seal::Order for $ty<M> {}
+        impl<'n, M: Model> IntoOrderBy<'n, M> for $ty<M> {
+            fn into_order_keys(self) -> Vec<OrderKey<'n>> {
+                let $o = self;
+                vec![$key]
+            }
+        }
+        impl<M: Model, const N: usize> seal::Order for [$ty<M>; N] {}
+        impl<'n, M: Model, const N: usize> IntoOrderBy<'n, M> for [$ty<M>; N] {
+            fn into_order_keys(self) -> Vec<OrderKey<'n>> {
+                self.into_iter().map(|$o| $key).collect()
+            }
+        }
+        impl<M: Model> seal::Order for Vec<$ty<M>> {}
+        impl<'n, M: Model> IntoOrderBy<'n, M> for Vec<$ty<M>> {
+            fn into_order_keys(self) -> Vec<OrderKey<'n>> {
+                self.into_iter().map(|$o| $key).collect()
+            }
+        }
+    )+};
+}
+
+typed_order_by! {
+    TypedOrder => |o| o.key(NullsOrder::Default),
+    TypedNullsOrder => |o| o.order.key(o.nulls),
+}
+
+/// What a window's `order_by` takes: `&[("field", desc)]` or a
+/// [`TypedOrder`] of any model, alone or in an array. `OVER (…)` has no
+/// NULL placement, so a [`TypedNullsOrder`] does not compile:
+///
+/// ```no_run
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_wo_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub score: Option<i64> }
+/// # fn demo() {
+/// use rustango::core::{window::row_number, Column as _};
+/// let rn = row_number().order_by(Post::score.desc());
+/// # }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail,E0277
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_wo_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub score: Option<i64> }
+/// # fn demo() {
+/// use rustango::core::{window::row_number, Column as _};
+/// let rn = row_number().order_by(Post::score.desc().nulls_last());
+/// # }
+/// # fn main() {}
+/// ```
+pub trait IntoWindowOrder: seal::WindowOrder {
+    /// The keys are SQL columns already: `compile()` must not read them
+    /// as field names again.
+    #[doc(hidden)]
+    const TYPED: bool = false;
+    #[doc(hidden)]
+    fn into_window_order(self) -> Vec<OrderClause>;
+}
+
+impl seal::WindowOrder for &[(&'static str, bool)] {}
+impl IntoWindowOrder for &[(&'static str, bool)] {
+    fn into_window_order(self) -> Vec<OrderClause> {
+        self.iter()
+            .map(|&(column, desc)| OrderClause::new(column, desc))
+            .collect()
+    }
+}
+impl<const N: usize> seal::WindowOrder for &[(&'static str, bool); N] {}
+impl<const N: usize> IntoWindowOrder for &[(&'static str, bool); N] {
+    fn into_window_order(self) -> Vec<OrderClause> {
+        self.as_slice().into_window_order()
+    }
+}
+impl seal::WindowOrder for &Vec<(&'static str, bool)> {}
+impl IntoWindowOrder for &Vec<(&'static str, bool)> {
+    fn into_window_order(self) -> Vec<OrderClause> {
+        self.as_slice().into_window_order()
+    }
+}
+impl<M: Model> seal::WindowOrder for TypedOrder<M> {}
+impl<M: Model> IntoWindowOrder for TypedOrder<M> {
+    const TYPED: bool = true;
+    fn into_window_order(self) -> Vec<OrderClause> {
+        vec![OrderClause::new(self.column, self.desc)]
+    }
+}
+impl<M: Model, const N: usize> seal::WindowOrder for [TypedOrder<M>; N] {}
+impl<M: Model, const N: usize> IntoWindowOrder for [TypedOrder<M>; N] {
+    const TYPED: bool = true;
+    fn into_window_order(self) -> Vec<OrderClause> {
+        self.into_iter()
+            .map(|o| OrderClause::new(o.column, o.desc))
+            .collect()
+    }
+}
+
+/// An [`Expr`] over the columns of `M`, from [`Column::f`]. Arithmetic
+/// with a column of another model does not compile:
+///
+/// ```no_run
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_mx_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub views: i64, pub likes: i64 }
+/// # fn demo() {
+/// use rustango::core::Column as _;
+/// let bumped = Post::views.set_expr(Post::views.f() + Post::likes.f() * 2_i64);
+/// # }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail,E0277
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_mx_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub views: i64, pub likes: i64 }
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_mx_author")]
+/// # pub struct Author { #[rustango(primary_key)] pub id: i64, pub likes: i64 }
+/// # fn demo() {
+/// use rustango::core::Column as _;
+/// let bumped = Post::views.set_expr(Post::views.f() + Author::likes.f() * 2_i64);
+/// # }
+/// # fn main() {}
+/// ```
+///
+/// It converts into a plain `Expr` (`.into()`), for the builders in
+/// [`funcs`](crate::core::funcs) and [`case`](mod@crate::core::case); the
+/// model check stops there.
+#[must_use]
+pub struct ModelExpr<M: Model> {
+    inner: Expr,
+    _model: PhantomData<fn() -> M>,
+}
+
+impl<M: Model> ModelExpr<M> {
+    fn new(inner: Expr) -> Self {
+        Self {
+            inner,
+            _model: PhantomData,
+        }
+    }
+
+    /// The untyped expression.
+    pub fn into_expr(self) -> Expr {
+        self.inner
+    }
+}
+
+impl<M: Model> Clone for ModelExpr<M> {
+    fn clone(&self) -> Self {
+        Self::new(self.inner.clone())
+    }
+}
+
+impl<M: Model> std::fmt::Debug for ModelExpr<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.inner.fmt(f)
+    }
+}
+
+impl<M: Model> From<ModelExpr<M>> for Expr {
+    fn from(e: ModelExpr<M>) -> Self {
+        e.inner
+    }
+}
+
+/// A right-hand side for the expression slots of a queryset or column of
+/// `M` (`eq_expr`, `set_expr`, `order_by_expr`): a column of `M` or a
+/// [`ModelExpr<M>`], or a model-free value: an `Expr`, an
+/// [`F`](crate::core::F), a literal, a `case()` or window builder.
+///
+/// ```no_run
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_ime_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub views: i64, pub likes: i64 }
+/// # fn demo() {
+/// use rustango::core::Column as _;
+/// let qs = Post::objects().where_(Post::views.gt_expr(Post::likes));
+/// # }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail,E0277
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_ime_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub views: i64, pub likes: i64 }
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_ime_author")]
+/// # pub struct Author { #[rustango(primary_key)] pub id: i64, pub likes: i64 }
+/// # fn demo() {
+/// use rustango::core::Column as _;
+/// let qs = Post::objects().where_(Post::views.gt_expr(Author::likes));
+/// # }
+/// # fn main() {}
+/// ```
+pub trait IntoModelExpr<M: Model>: seal::ModelExpr {
+    /// Lower to the untyped expression.
+    fn into_model_expr(self) -> Expr;
+}
+
+impl<M: Model> seal::ModelExpr for ModelExpr<M> {}
+impl<M: Model> IntoModelExpr<M> for ModelExpr<M> {
+    fn into_model_expr(self) -> Expr {
+        self.inner
+    }
+}
+
+impl<C: Column> seal::ModelExpr for C {}
+impl<C: Column> IntoModelExpr<C::Model> for C {
+    fn into_model_expr(self) -> Expr {
+        Expr::Column(C::COLUMN)
+    }
+}
+
+/// The model-free expression sources: every `From<_> for Expr` that is
+/// not a typed column. The primitives get theirs in `expr.rs`, `Point`
+/// in `sql/geometry.rs`.
+macro_rules! model_free_expr {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl seal::ModelExpr for $ty {}
+        impl<M: Model> IntoModelExpr<M> for $ty {
+            fn into_model_expr(self) -> Expr {
+                self.into()
+            }
+        }
+    )+};
+}
+
+model_free_expr! {
+    Expr,
+    super::F,
+    SqlValue,
+    super::CaseBuilder,
+    super::window::WindowBuilder,
+}
+
+/// `ModelExpr<M> <op> rhs`, where `rhs` is any [`IntoModelExpr<M>`].
+macro_rules! model_expr_binop {
+    ($($Trait:ident :: $method:ident => $op:ident),+ $(,)?) => {$(
+        impl<M: Model, R: IntoModelExpr<M>> std::ops::$Trait<R> for ModelExpr<M> {
+            type Output = ModelExpr<M>;
+            fn $method(self, rhs: R) -> ModelExpr<M> {
+                ModelExpr::new(self.inner.binop(super::BinOp::$op, rhs.into_model_expr()))
+            }
+        }
+    )+};
+}
+
+model_expr_binop! {
+    Add::add => Add,
+    Sub::sub => Sub,
+    Mul::mul => Mul,
+    Div::div => Div,
+    Rem::rem => Mod,
+    BitAnd::bitand => BitAnd,
+    BitOr::bitor => BitOr,
+    BitXor::bitxor => BitXor,
+    Shl::shl => BitShl,
+    Shr::shr => BitShr,
+}
+
+/// A column for the untyped aggregate and window builders (`sum`,
+/// `lag`, `partition_by`, …): a SQL column name, or a typed column of
+/// any model, which gives its SQL column.
+pub trait ColumnRef: seal::ColumnRef {
+    /// A typed column: a window must not read it as a field name again.
+    #[doc(hidden)]
+    const TYPED: bool = false;
+    #[doc(hidden)]
+    fn column_ref(self) -> &'static str;
+}
+
+impl seal::ColumnRef for &'static str {}
+impl ColumnRef for &'static str {
+    fn column_ref(self) -> &'static str {
+        self
+    }
+}
+impl<C: Column> seal::ColumnRef for C {}
+impl<C: Column> ColumnRef for C {
+    const TYPED: bool = true;
+    fn column_ref(self) -> &'static str {
+        C::COLUMN
+    }
+}
+
+/// A field of `M`, for builders that know their model (`group_by`, the
+/// queryset `sum` / `avg` / `min` / `max`): a name checked at
+/// `compile()`, or a typed column of `M`.
+pub trait ColumnOf<'a, M: Model>: seal::ColumnOf {
+    #[doc(hidden)]
+    fn field_name(self) -> &'a str;
+}
+
+/// The names `&str` took by deref.
+macro_rules! column_of_name {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl seal::ColumnOf for &$ty {}
+        impl<'a, M: Model> ColumnOf<'a, M> for &'a $ty {
+            fn field_name(self) -> &'a str {
+                self
+            }
+        }
+    )+};
+}
+
+column_of_name!(str, String, Box<str>, std::borrow::Cow<'_, str>);
+impl<C: Column> seal::ColumnOf for C {}
+impl<C: Column> ColumnOf<'_, C::Model> for C {
+    fn field_name(self) -> &'static str {
+        C::NAME
+    }
+}
+
+/// A column value that points at another model: `ForeignKey<T, K, On>` or
+/// `Option<ForeignKey<T, K, On>>`, with `T` as the target.
+pub trait ForeignKeyValue: seal::ForeignKey {
+    /// The model the key points at.
+    type Target: Model;
+}
+
+impl<T: Model, K, On> seal::ForeignKey for crate::sql::ForeignKey<T, K, On> {}
+impl<T: Model, K, On> ForeignKeyValue for crate::sql::ForeignKey<T, K, On> {
+    type Target = T;
+}
+impl<V: ForeignKeyValue> seal::ForeignKey for Option<V> {}
+impl<V: ForeignKeyValue> ForeignKeyValue for Option<V> {
+    type Target = V::Target;
+}
+
+/// What [`QuerySet::select_related`] takes: a field path checked at
+/// `compile()` (`"author"`, `"author__country"`), or a typed
+/// `ForeignKey` column of `M`. Any other column does not compile:
+///
+/// ```no_run
+/// # #[derive(rustango::Model, Clone)]
+/// # #[rustango(table = "doc_sr_author")]
+/// # pub struct Author { #[rustango(primary_key)] pub id: i64 }
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_sr_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub author: rustango::sql::ForeignKey<Author>, pub views: i64 }
+/// # fn demo() {
+/// let qs = Post::objects().select_related(Post::author);
+/// # }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail,E0277
+/// # #[derive(rustango::Model, Clone)]
+/// # #[rustango(table = "doc_sr_author")]
+/// # pub struct Author { #[rustango(primary_key)] pub id: i64 }
+/// # #[derive(rustango::Model)]
+/// # #[rustango(table = "doc_sr_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64, pub author: rustango::sql::ForeignKey<Author>, pub views: i64 }
+/// # fn demo() {
+/// let qs = Post::objects().select_related(Post::views);
+/// # }
+/// # fn main() {}
+/// ```
+///
+/// [`QuerySet::select_related`]: crate::query::QuerySet::select_related
+pub trait RelatedField<M: Model>: seal::Related {
+    #[doc(hidden)]
+    fn related_name(self) -> String;
+}
+
+/// The string forms `select_related` took as `impl Into<String>`.
+macro_rules! related_by_name {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl seal::Related for $ty {}
+        impl<M: Model> RelatedField<M> for $ty {
+            fn related_name(self) -> String {
+                self.into()
+            }
+        }
+    )+};
+}
+
+related_by_name!(&str, String, &String, Box<str>, std::borrow::Cow<'_, str>);
+
+impl<C: Column> seal::Related for C where C::Value: ForeignKeyValue {}
+impl<C: Column> RelatedField<C::Model> for C
+where
+    C::Value: ForeignKeyValue,
+{
+    fn related_name(self) -> String {
+        C::NAME.to_owned()
+    }
+}
+
+/// The child's FK for [`fetch_with_prefetch`](crate::sql::fetch_with_prefetch):
+/// its field name, or a typed `ForeignKey` column of `C` pointing at `P`.
+/// An FK to another parent does not compile:
+///
+/// ```no_run
+/// # #[derive(rustango::Model, Clone)]
+/// # #[rustango(table = "doc_fko_author")]
+/// # pub struct Author { #[rustango(primary_key)] pub id: i64 }
+/// # #[derive(rustango::Model, Clone)]
+/// # #[rustango(table = "doc_fko_blog")]
+/// # pub struct Blog { #[rustango(primary_key)] pub id: i64 }
+/// # #[derive(rustango::Model, Clone)]
+/// # #[rustango(table = "doc_fko_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64,
+/// #     pub author: rustango::sql::ForeignKey<Author>, pub blog: rustango::sql::ForeignKey<Blog> }
+/// # async fn run(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// let rows = rustango::sql::fetch_with_prefetch(Author::objects(), Post::author, pool).await?;
+/// # Ok(()) }
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail,E0277
+/// # #[derive(rustango::Model, Clone)]
+/// # #[rustango(table = "doc_fko_author")]
+/// # pub struct Author { #[rustango(primary_key)] pub id: i64 }
+/// # #[derive(rustango::Model, Clone)]
+/// # #[rustango(table = "doc_fko_blog")]
+/// # pub struct Blog { #[rustango(primary_key)] pub id: i64 }
+/// # #[derive(rustango::Model, Clone)]
+/// # #[rustango(table = "doc_fko_post")]
+/// # pub struct Post { #[rustango(primary_key)] pub id: i64,
+/// #     pub author: rustango::sql::ForeignKey<Author>, pub blog: rustango::sql::ForeignKey<Blog> }
+/// # async fn run(pool: &rustango::sql::Pool) -> Result<(), rustango::sql::ExecError> {
+/// let rows = rustango::sql::fetch_with_prefetch(Author::objects(), Post::blog, pool).await?;
+/// # Ok(()) }
+/// # fn main() {}
+/// ```
+pub trait ForeignKeyOf<C: Model, P: Model>: seal::ForeignKeyOf {
+    #[doc(hidden)]
+    fn fk_field(self) -> &'static str;
+}
+
+impl seal::ForeignKeyOf for &'static str {}
+impl<C: Model, P: Model> ForeignKeyOf<C, P> for &'static str {
+    fn fk_field(self) -> &'static str {
+        self
+    }
+}
+impl<K: Column> seal::ForeignKeyOf for K where K::Value: ForeignKeyValue {}
+impl<K: Column> ForeignKeyOf<K::Model, <K::Value as ForeignKeyValue>::Target> for K
+where
+    K::Value: ForeignKeyValue,
+{
+    fn fk_field(self) -> &'static str {
+        K::NAME
+    }
+}
+
+// ============================================================ FK targets
+
+/// The column a `ForeignKey<T, K, On>` points at, chosen by its `On` type:
+/// [`Pk`] (the default) or a column type from `rustango::col!(T::field)`.
+///
+/// `#[derive(Model)]` writes every impl this needs; a key type `K` other
+/// than the target column's is a compile error at the model (MySQL refuses
+/// a FK between integer widths). Sealed: `get` and the joins must agree on
+/// the column.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a column of `{T}` that a `{K}` key can point at",
+    note = "the key type must be the target column's type, e.g. `i32` for an `Auto<i32>` key"
+)]
+pub trait FkTarget<T, K>: fk_sealed::Sealed + 'static {
+    /// Rust field name of the target column.
+    const FIELD: &'static str;
+    /// SQL name of the target column.
+    const COLUMN: &'static str;
+    /// The key `value` holds in the target column; `None` while unsaved or NULL.
+    #[doc(hidden)]
+    fn key_of(value: &T) -> Option<K>;
+}
+
+mod fk_sealed {
+    pub trait Sealed {}
+    impl Sealed for super::Pk {}
+    impl<C: super::__ColumnGet> Sealed for C {}
+}
+
+/// `On` for a foreign key to its target's primary key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(clippy::exhaustive_enums)] // Uninhabited type-level marker: no value to match.
+pub enum Pk {}
+
+impl<T: __PkKey, K> FkTarget<T, K> for Pk
+where
+    T::Col: FkTarget<T, K>,
+{
+    const FIELD: &'static str = <T::Col as FkTarget<T, K>>::FIELD;
+    const COLUMN: &'static str = <T::Col as FkTarget<T, K>>::COLUMN;
+    fn key_of(value: &T) -> Option<K> {
+        <T::Col as FkTarget<T, K>>::key_of(value)
+    }
+}
+
+impl<C: __ColumnGet> FkTarget<C::Model, <C::Value as __FieldKey>::Key> for C
+where
+    C::Value: __FieldKey,
+{
+    const FIELD: &'static str = C::NAME;
+    const COLUMN: &'static str = C::COLUMN;
+    fn key_of(value: &C::Model) -> Option<<C::Value as __FieldKey>::Key> {
+        __FieldKey::__key(C::__get(value))
+    }
+}
+
+/// The model's primary-key column. Written by `#[derive(Model)]`.
+#[doc(hidden)]
+pub trait __PkKey: Model {
+    type Col: __ColumnGet<Model = Self>;
+}
+
+/// Reads a column's field off its model. Written by `#[derive(Model)]`.
+#[doc(hidden)]
+pub trait __ColumnGet: Column {
+    fn __get(model: &Self::Model) -> &Self::Value;
+}
+
+/// `<Model as __FieldCol<{hash of field name}>>::Col` is that field's column
+/// type; `rustango::col!` expands to it. Written by `#[derive(Model)]` for
+/// key and `unique` fields only.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no unique or primary-key field with that name",
+    note = "`col!(Model::field)` names a Rust field marked `primary_key` or `unique`"
+)]
+pub trait __FieldCol<const H: u64> {
+    type Col;
+}
+
+/// The key a field value holds, for the field types a FK can point at.
+#[doc(hidden)]
+pub trait __FieldKey {
+    type Key;
+    fn __key(&self) -> Option<Self::Key>;
+}
+
+macro_rules! field_key_scalar {
+    ($($t:ty),* $(,)?) => {$(
+        impl __FieldKey for $t {
+            type Key = $t;
+            fn __key(&self) -> Option<$t> {
+                Some(self.clone())
+            }
+        }
+    )*};
+}
+field_key_scalar!(
+    i16,
+    i32,
+    i64,
+    bool,
+    f32,
+    f64,
+    String,
+    uuid::Uuid,
+    chrono::NaiveDate,
+    chrono::NaiveTime,
+    chrono::NaiveDateTime,
+    chrono::DateTime<chrono::Utc>,
+    rust_decimal::Decimal,
+    Vec<u8>,
+);
+
+impl<V: __FieldKey> __FieldKey for Option<V> {
+    type Key = V::Key;
+    fn __key(&self) -> Option<V::Key> {
+        self.as_ref().and_then(V::__key)
+    }
+}

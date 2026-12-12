@@ -7,10 +7,10 @@
 //! `typ` for access and refresh. These are plain functions, testable
 //! without HTTP.
 //!
-//! **HTTP handlers.** [`agent_token`] trades a `{name, secret}` pair
-//! for a scoped JWT, and [`post_authed`] is the JSON-RPC endpoint
+//! **HTTP handlers.** `agent_token` trades a `{name, secret}` pair
+//! for a scoped JWT, and `post_authed` is the JSON-RPC endpoint
 //! behind such a token. Both resolve the tenant with the
-//! [`TenantScope`](crate::tenancy::extractors::TenantScope) extractor (any mounted
+//! [`TenantScope`] extractor (any mounted
 //! backend) and work on that tenant's pool, so a token minted for
 //! one tenant is refused on another.
 
@@ -25,9 +25,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth::login_throttle::{ClientIp, LoginRefused, LoginScope};
+use crate::core::tenant::TenantSlug;
 use crate::tenancy::extractors::TenantScope;
-use crate::tenancy::jwt_lifecycle::{JwtIssueError, JwtLifecycle};
-use crate::tenancy::{AgentError, TenancyError, TenantSlug};
+use crate::tenancy::jwt_lifecycle::{CustomClaims, JwtIssueError, JwtLifecycle};
+use crate::tenancy::{AgentError, TenancyError};
 
 use super::router::AuthedMcpState;
 use super::transport::handle_message;
@@ -35,7 +36,7 @@ use super::transport::handle_message;
 /// Claim naming what kind of principal this is; see [`KIND_AGENT`].
 pub const CLAIM_KIND: &str = crate::tenancy::jwt_lifecycle::CLAIM_KIND;
 /// The [`CLAIM_KIND`] value an agent token carries.
-pub const KIND_AGENT: &str = "agent";
+pub const KIND_AGENT: &str = crate::tenancy::jwt_lifecycle::KIND_AGENT;
 /// Claim pinning the token to one tenant slug.
 pub const CLAIM_TENANT: &str = crate::tenancy::jwt_lifecycle::CLAIM_TENANT;
 /// Claim pinning the token to that tenant's org id.
@@ -53,7 +54,7 @@ pub const CLAIM_KEY_PREFIX: &str = "key_prefix";
 #[derive(Debug, Clone)]
 pub struct McpAgent {
     /// The agent row's id, which is the token's `sub`.
-    pub agent_id: i64,
+    pub agent_id: crate::core::AgentId,
     /// The tenant slug this token is pinned to.
     pub tenant: String,
     /// That tenant's org id: a later tenant reusing the slug has another.
@@ -64,7 +65,7 @@ pub struct McpAgent {
     pub tools: Vec<String>,
     /// The user who owns the key, or `None` for a machine agent. A
     /// tool handler scopes its work to this user.
-    pub user_id: Option<i64>,
+    pub user_id: Option<crate::core::UserId>,
     /// The token id, which is what revocation acts on.
     pub jti: String,
     /// The public prefix of the credential this agent signed in with.
@@ -83,15 +84,14 @@ impl McpAgent {
 /// `tenant` and carrying its grants.
 ///
 /// # Errors
-/// [`JwtIssueError`] if a custom claim collides with a reserved
-/// name, which none of these do.
+/// Never: every claim here is the framework's own.
 pub fn issue_agent_token(
     jwt: &JwtLifecycle,
-    agent_id: i64,
+    agent_id: crate::core::AgentId,
     tenant: &TenantSlug,
     skills: &[String],
     tools: &[String],
-    user_id: Option<i64>,
+    user_id: Option<crate::core::UserId>,
     secret_prefix: &str,
 ) -> Result<String, JwtIssueError> {
     let mut custom = serde_json::Map::new();
@@ -101,9 +101,9 @@ pub fn issue_agent_token(
     custom.insert(CLAIM_SKILLS.into(), json!(skills));
     custom.insert(CLAIM_TOOLS.into(), json!(tools));
     if let Some(uid) = user_id {
-        custom.insert(CLAIM_UID.into(), json!(uid));
+        custom.insert(CLAIM_UID.into(), json!(uid.get()));
     }
-    jwt.issue_access_with(agent_id, custom)
+    Ok(jwt.issue_access_claims(agent_id.get(), &CustomClaims::trusted(custom)))
 }
 
 /// Verify an agent token against `expected_tenant` and return the
@@ -115,7 +115,7 @@ pub fn issue_agent_token(
 /// [`crate::auth::jti_store::JtiStore`].
 ///
 /// Skills and tools are as at mint time, and the secret is not checked for
-/// rotation; the live path re-checks both via [`crate::tenancy::agent_token_still_valid_pool`].
+/// rotation; the live path re-checks both via [`crate::tenancy::agent_token_still_valid`].
 #[must_use]
 pub async fn verify_agent_token(
     jwt: &JwtLifecycle,
@@ -134,15 +134,12 @@ async fn verify_agent_claims(
     expected_tenant: &TenantSlug,
 ) -> Option<(McpAgent, i64)> {
     let claims = jwt.verify_access(token).await?;
-    if claims.get_custom::<String>(CLAIM_KIND).as_deref() != Some(KIND_AGENT) {
-        return None;
-    }
-    crate::tenancy::jwt_lifecycle::check_tenant_claims(&claims.custom, expected_tenant).ok()?;
+    let agent_id = claims.agent_id_in(expected_tenant).ok()?;
     let tenant = expected_tenant.slug.clone();
     // A token from before the claim existed cannot be checked for rotation.
     let secret_prefix = claims.get_custom::<String>(CLAIM_KEY_PREFIX)?;
     let agent = McpAgent {
-        agent_id: claims.sub,
+        agent_id,
         tenant,
         org_id: expected_tenant.org_id,
         skills: claims
@@ -151,7 +148,9 @@ async fn verify_agent_claims(
         tools: claims
             .get_custom::<Vec<String>>(CLAIM_TOOLS)
             .unwrap_or_default(),
-        user_id: claims.get_custom::<i64>(CLAIM_UID),
+        user_id: claims
+            .get_custom::<i64>(CLAIM_UID)
+            .map(crate::core::UserId::new),
         jti: claims.jti,
         secret_prefix,
     };
@@ -224,7 +223,7 @@ pub(crate) async fn mint_agent_jwt(
     secret: &str,
     ip: &ClientIp,
 ) -> Result<MintedToken, MintError> {
-    let check = crate::tenancy::authenticate_agent_pool(pool, name, secret);
+    let check = crate::tenancy::authenticate_agent(pool, name, secret);
     let agent = match gated(tenant, ip, check).await.map_err(MintError::Refused)? {
         Ok(Some(a)) => a,
         Ok(None) => return Err(MintError::Unauthorized),
@@ -243,8 +242,8 @@ pub(crate) async fn mint_agent_jwt(
     // A user-owned key takes its capabilities from the owner's
     // permissions. A machine agent has only its own grants.
     let grants = match agent.user_id {
-        Some(uid) => crate::tenancy::resolve_user_agent_grants_pool(pool, agent_id, uid).await,
-        None => crate::tenancy::resolve_agent_grants_pool(pool, agent_id).await,
+        Some(uid) => crate::tenancy::resolve_user_agent_grants(pool, agent_id, uid).await,
+        None => crate::tenancy::resolve_agent_grants(pool, agent_id).await,
     };
     let (skills, tools) = grants.map_err(|e| {
         tracing::warn!(target: "rustango::mcp::auth", error = %e, "mcp grant resolution failed");
@@ -252,11 +251,11 @@ pub(crate) async fn mint_agent_jwt(
     })?;
     let token = issue_agent_token(
         jwt,
-        agent_id,
+        crate::core::AgentId::new(agent_id),
         tenant,
         &skills,
         &tools,
-        agent.user_id,
+        agent.user_id.map(crate::core::UserId::new),
         &agent.secret_prefix,
     )
     .map_err(|e| {
@@ -412,9 +411,11 @@ pub(crate) async fn authenticate_bearer_until(
             // active, and that its secret was not rotated. A revoked
             // key is then refused at once instead of working until it
             // expires.
-            let live = match crate::tenancy::agents::LiveAgent::load(pool, agent.agent_id).await {
+            let live = match crate::tenancy::agents::LiveAgent::load(pool, agent.agent_id.get())
+                .await
+            {
                 Ok(Some(live))
-                    if live.agent.user_id == agent.user_id
+                    if live.agent.user_id == agent.user_id.map(crate::core::UserId::get)
                         && live.agent.secret_prefix == agent.secret_prefix =>
                 {
                     live
@@ -435,7 +436,7 @@ pub(crate) async fn authenticate_bearer_until(
             };
             // Only a cache miss runs this, so only Argon2 checks count.
             let hash_check = async {
-                let check = crate::tenancy::authenticate_agent_by_prefix_pool(pool, prefix, secret);
+                let check = crate::tenancy::authenticate_agent_by_prefix(pool, prefix, secret);
                 match gated(tenant, ip, check).await {
                     Ok(checked) => checked.map_err(BearerRejection::from),
                     Err(refused) => Err(BearerRejection::Refused(refused)),
@@ -509,13 +510,13 @@ async fn post_authed_in(
 /// immediate. That is fresher than the snapshot a JWT carries.
 ///
 /// The Argon2 check is the expensive part, so a successful one is
-/// remembered for [`RAW_KEY_CACHE_TTL`] in a small bounded cache,
+/// remembered for `RAW_KEY_CACHE_TTL` in a small bounded cache,
 /// keyed by tenant and token hash. Only the hash check is skipped on
 /// a hit; liveness and grants are never cached.
 ///
 /// A junk token never reaches Argon2: it must split into
 /// `prefix.secret` first. And
-/// [`crate::tenancy::authenticate_agent_by_prefix_pool`] runs a
+/// [`crate::tenancy::authenticate_agent_by_prefix`] runs a
 /// dummy verification for an unknown prefix, so the timing gives
 /// nothing away.
 ///
@@ -532,7 +533,7 @@ pub async fn verify_raw_agent_credential(
     let Some((prefix, secret)) = split_raw_credential(token) else {
         return Ok(None);
     };
-    let hash_check = crate::tenancy::authenticate_agent_by_prefix_pool(pool, prefix, secret);
+    let hash_check = crate::tenancy::authenticate_agent_by_prefix(pool, prefix, secret);
     verify_raw_with(pool, tenant, token, prefix, hash_check).await
 }
 
@@ -604,12 +605,12 @@ async fn verify_raw_with<E: From<AgentError> + From<crate::sql::UnsavedRow>>(
     // Grants resolve on every request, and are never cached.
     let (skills, tools) = live.grants(pool).await?;
     Ok(Some(McpAgent {
-        agent_id,
+        agent_id: crate::core::AgentId::new(agent_id),
         tenant: tenant.slug.clone(),
         org_id: tenant.org_id,
         skills,
         tools,
-        user_id: live.agent.user_id,
+        user_id: live.agent.user_id.map(crate::core::UserId::new),
         jti: format!("raw:{agent_id}"),
         secret_prefix: live.agent.secret_prefix,
     }))
@@ -916,16 +917,15 @@ mod tests {
     #[tokio::test]
     async fn a_jwt_ends_at_rotation_and_reads_live_grants() {
         use crate::tenancy::{
-            create_agent_pool, create_skill_pool, grant_skill_pool, revoke_skill_pool,
-            rotate_agent_secret_pool,
+            create_agent, create_skill, grant_skill, revoke_skill, rotate_agent_secret,
         };
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
-        create_skill_pool(&pool, "editor", "Editor", "", "", &["edit".into()])
+        create_skill(&pool, "editor", "Editor", "", "", &["edit".into()])
             .await
             .unwrap();
-        let bot = create_agent_pool(&pool, "bot").await.unwrap();
-        grant_skill_pool(
+        let bot = create_agent(&pool, "bot").await.unwrap();
+        grant_skill(
             &pool,
             &crate::core::tenant::TenantSlug::new(1, "acme"),
             "bot",
@@ -959,7 +959,7 @@ mod tests {
             .map(|a| a.tools)
         };
         assert_eq!(tools().await, Some(vec!["edit".to_owned()]));
-        revoke_skill_pool(
+        revoke_skill(
             &pool,
             &crate::core::tenant::TenantSlug::new(1, "acme"),
             "bot",
@@ -968,7 +968,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(tools().await, Some(vec![]), "a revoked skill ends at once");
-        rotate_agent_secret_pool(&pool, "bot").await.unwrap();
+        rotate_agent_secret(&pool, "bot").await.unwrap();
         assert_eq!(tools().await, None, "a rotation ends the JWT");
     }
 
@@ -976,36 +976,34 @@ mod tests {
     #[cfg(all(feature = "sqlite", feature = "testkit"))]
     #[tokio::test]
     async fn a_user_key_jwt_reads_each_row_once() {
-        use crate::tenancy::{
-            create_skill_pool, create_user_key_pool, map_skill_to_permission_pool,
-        };
+        use crate::tenancy::{create_skill, create_user_key, map_skill_to_permission};
         // A file, not `:memory:`: every pooled connection must see one database.
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("t.db").display());
         let pool = crate::sql::Pool::connect(&url).await.unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
-        crate::sql::raw_execute_pool(
-            &pool,
-            "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
-             VALUES ('carol', '', 0, 1, datetime('now'))",
-            Vec::new(),
-        )
+        crate::sql::raw_execute_pool("INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
+             VALUES ('carol', '', 0, 1, datetime('now'))", Vec::new(), &pool)
         .await
         .unwrap();
         let uid = 1;
         let user = crate::auth::permissions::UserId::new(uid);
-        crate::auth::permissions::set_user_perm_pool(user, "app.edit", true, &pool)
+        crate::auth::permissions::set_user_perm(
+            crate::auth::permissions::Grantor::System,
+            user,
+            "app.edit",
+            true,
+            &pool,
+        )
+        .await
+        .unwrap();
+        create_skill(&pool, "editor", "Editor", "", "", &["edit".into()])
             .await
             .unwrap();
-        create_skill_pool(&pool, "editor", "Editor", "", "", &["edit".into()])
+        map_skill_to_permission(&pool, "editor", "app.edit")
             .await
             .unwrap();
-        map_skill_to_permission_pool(&pool, "editor", "app.edit")
-            .await
-            .unwrap();
-        let key = create_user_key_pool(&pool, uid, "laptop", &[])
-            .await
-            .unwrap();
+        let key = create_user_key(&pool, uid, "laptop", &[]).await.unwrap();
         let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
         let ip = ClientIp::default();
         let minted = match mint_agent_jwt(
@@ -1097,9 +1095,7 @@ mod tests {
         with_test_gate(LoginThrottle::new(limits), async {
             let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
             crate::testkit::migrate_framework(&pool).await.unwrap();
-            let bot = crate::tenancy::create_agent_pool(&pool, "bot")
-                .await
-                .unwrap();
+            let bot = crate::tenancy::create_agent(&pool, "bot").await.unwrap();
             let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
             let mint_busy = |r: &Result<MintedToken, MintError>| {
                 matches!(r, Err(MintError::Refused(LoginRefused::Busy)))
@@ -1170,11 +1166,11 @@ mod tests {
         // A user-owned key carries `uid`.
         let token = issue_agent_token(
             &jwt,
-            5,
+            crate::core::AgentId::new(5),
             &crate::core::tenant::TenantSlug::new(1, "acme"),
             &["coach".into()],
             &["log".into()],
-            Some(99),
+            Some(crate::core::UserId::new(99)),
             "abcd1234",
         )
         .expect("issue");
@@ -1185,14 +1181,14 @@ mod tests {
         )
         .await
         .expect("verify");
-        assert_eq!(agent.agent_id, 5);
-        assert_eq!(agent.user_id, Some(99));
+        assert_eq!(agent.agent_id, crate::core::AgentId::new(5));
+        assert_eq!(agent.user_id, Some(crate::core::UserId::new(99)));
         assert_eq!(agent.tools, vec!["log"]);
 
         // A machine agent has no `uid`.
         let token = issue_agent_token(
             &jwt,
-            5,
+            crate::core::AgentId::new(5),
             &crate::core::tenant::TenantSlug::new(1, "acme"),
             &[],
             &[],
@@ -1220,7 +1216,16 @@ mod tests {
         use crate::tenancy::jwt_lifecycle::JwtLifecycle;
         let jwt = JwtLifecycle::for_test(b"unit-secret-at-least-32-bytes-long!!".to_vec());
         let (old, heir) = (TenantSlug::new(1, "acme"), TenantSlug::new(2, "acme"));
-        let token = issue_agent_token(&jwt, 5, &old, &[], &[], None, "abcd1234").unwrap();
+        let token = issue_agent_token(
+            &jwt,
+            crate::core::AgentId::new(5),
+            &old,
+            &[],
+            &[],
+            None,
+            "abcd1234",
+        )
+        .unwrap();
         assert!(verify_agent_token(&jwt, &token, &old).await.is_some());
         assert!(verify_agent_token(&jwt, &token, &heir).await.is_none());
 
@@ -1228,7 +1233,7 @@ mod tests {
         custom.insert(CLAIM_KIND.into(), json!(KIND_AGENT));
         custom.insert(CLAIM_KEY_PREFIX.into(), json!("abcd1234"));
         custom.insert(CLAIM_TENANT.into(), json!("acme"));
-        let unbound = jwt.issue_access_with(5, custom).unwrap();
+        let unbound = jwt.issue_access_claims(5, &CustomClaims::trusted(custom));
         assert!(verify_agent_token(&jwt, &unbound, &old).await.is_none());
     }
 

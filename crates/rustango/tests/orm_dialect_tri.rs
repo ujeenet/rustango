@@ -5,12 +5,11 @@
 
 use rustango::core::joins::aliased;
 use rustango::core::{
-    AggregateExpr, BulkInsertQuery, ConflictClause, Filter, InsertQuery, Model as _, Op,
-    SearchClause, SqlValue, WhereExpr,
+    AggregateExpr, BulkInsertQuery, ConflictClause, Filter, InsertQuery, Op, SearchClause,
+    SqlValue, WhereExpr,
 };
-use rustango::sql::{
-    Auto, CounterPool as _, FetcherPool as _, InsertReturningPool, Pool, UpdaterPool as _,
-};
+use rustango::prelude::*;
+use rustango::sql::{Auto, InsertReturningPool, Pool};
 use rustango::testkit::matrix::fresh_table;
 use rustango::{tri_dialect_test, Model};
 
@@ -129,7 +128,7 @@ async fn seed_meas(pool: &Pool, n: i64, at: &str) {
     m.insert(pool).await.expect("seed meas");
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::unloaded(m.id.get().copied().expect("id")),
+        meas: rustango::sql::ForeignKey::new(m.id.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -217,8 +216,7 @@ pub struct Acct {
 pub struct Entry {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
-    #[rustango(on = "acct_no")]
-    pub acct: rustango::sql::ForeignKey<Acct>,
+    pub acct: rustango::sql::ForeignKey<Acct, i64, rustango::col!(Acct::number)>,
 }
 
 /// A UUID PK whose DB default SQLite stores as TEXT.
@@ -287,7 +285,7 @@ async fn pk_lookups_on_a_renamed_pk_column(pool: &Pool) {
     assert_eq!(pks.len(), 2);
     let mut e = Entry {
         id: Auto::default(),
-        acct: rustango::sql::ForeignKey::unloaded(2),
+        acct: rustango::sql::ForeignKey::new(2),
     };
     e.insert(pool).await.expect("seed entry");
     assert_eq!(
@@ -295,7 +293,7 @@ async fn pk_lookups_on_a_renamed_pk_column(pool: &Pool) {
         "b"
     );
     #[cfg(feature = "postgres")]
-    assert_eq!(e.acct.get_pool(pool).await.expect("fk get").name, "b");
+    assert_eq!(e.acct.get(pool).await.expect("fk get").name, "b");
 }
 
 /// An empty `HAVING` predicate keeps every group.
@@ -500,7 +498,7 @@ async fn pg_bulk_insert_chunks_past_the_bind_cap() {
         .unwrap();
     assert_eq!(stored.len(), 10_000);
     assert_eq!(stored.last().map(|r| r.a), Some(9_999));
-    let fixed: Vec<WideFixed> = (0..10_000_i64)
+    let mut fixed: Vec<WideFixed> = (0..10_000_i64)
         .map(|n| WideFixed {
             id: n,
             a: n,
@@ -511,7 +509,7 @@ async fn pg_bulk_insert_chunks_past_the_bind_cap() {
             f: n,
         })
         .collect();
-    WideFixed::bulk_insert(&fixed, &pg.clone().into())
+    WideFixed::bulk_insert(&mut fixed, &pg.clone().into())
         .await
         .expect("chunked bulk");
     assert_eq!(WideFixed::objects().count(&pool).await.unwrap(), 10_000);
@@ -566,7 +564,7 @@ async fn pg_bulk_insert_on_chunks_and_stays_atomic() {
         })
         .collect();
     fixed.last_mut().unwrap().id = 0;
-    WideFixed::bulk_insert_on(&fixed, &pool)
+    WideFixed::bulk_insert_on(&mut fixed, &pool)
         .await
         .expect_err("duplicate key in the last chunk");
     assert_eq!(
@@ -646,7 +644,7 @@ async fn distinct_on_keeps_join_columns_and_order(pool: &Pool) {
         .id;
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::unloaded(first.get().copied().expect("id")),
+        meas: rustango::sql::ForeignKey::new(first.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -719,12 +717,12 @@ fn reported_id(r: InsertReturningPool) -> i64 {
 
 /// #1887: MySQL wrote `id = id`, so a model without an `id` column failed.
 async fn insert_or_ignore_on_a_natural_pk(pool: &Pool) {
-    let first = Code {
+    let mut first = Code {
         code: "a".into(),
         n: 1,
     };
     assert!(first.insert_or_ignore(pool).await.expect("first insert"));
-    let dup = Code {
+    let mut dup = Code {
         code: "a".into(),
         n: 2,
     };
@@ -757,7 +755,7 @@ async fn insert_or_ignore_reports_a_skip_on_an_auto_pk(pool: &Pool) {
     )
     .returning(vec!["id"])
     .on_conflict(ConflictClause::DoNothing);
-    let got = rustango::sql::insert_returning_pool(pool, &q).await;
+    let got = rustango::sql::insert_returning_pool(&q, pool).await;
     assert!(is_row_not_found(&got), "{got:?}");
 }
 
@@ -788,9 +786,9 @@ async fn skip_in_a_tx_leaves_no_stale_id(pool: &Pool) {
     )
     .returning(vec!["id"]);
     let mut tx = rustango::sql::transaction_pool(pool).await.expect("begin");
-    let got = rustango::sql::insert_returning_tx(&mut tx, &skip).await;
+    let got = rustango::sql::insert_returning_tx(&skip, &mut tx).await;
     assert!(is_row_not_found(&got), "{got:?}");
-    let r = rustango::sql::insert_returning_tx(&mut tx, &explicit)
+    let r = rustango::sql::insert_returning_tx(&explicit, &mut tx)
         .await
         .expect("explicit pk");
     assert_eq!(reported_id(r), 50, "the explicit PK, not a stale id");
@@ -809,11 +807,8 @@ async fn upsert_reports_the_updated_row(pool: &Pool) {
         vec![SqlValue::from("a"), SqlValue::from("A2")],
     )
     .returning(vec!["id"])
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["slug"],
-        update_columns: vec!["title"],
-    });
-    let r = rustango::sql::insert_returning_pool(pool, &q)
+    .on_conflict(ConflictClause::do_update(vec!["slug"], vec!["title"]));
+    let r = rustango::sql::insert_returning_pool(&q, pool)
         .await
         .expect("upsert");
     assert_eq!(reported_id(r), a_id, "the id must name the updated row");
@@ -833,7 +828,7 @@ async fn batch_conflicts_inside_one_insert(pool: &Pool) {
     let mysql = pool.dialect().kind() == rustango::sql::DialectKind::Mysql;
     // Exact duplicates: the first row wins on every backend.
     let q = post_rows(&[("x", "1"), ("x", "2"), ("y", "3")]).on_conflict_do_nothing();
-    rustango::sql::bulk_insert_pool(pool, &q)
+    rustango::sql::bulk_insert_pool(&q, pool)
         .await
         .expect("do nothing, exact duplicates");
     let got: Vec<(String, String)> = posts(pool)
@@ -845,17 +840,17 @@ async fn batch_conflicts_inside_one_insert(pool: &Pool) {
 
     // Case variants collide only under MySQL's ci collation.
     let q = post_rows(&[("c", "1"), ("C", "2")]).on_conflict_do_nothing();
-    rustango::sql::bulk_insert_pool(pool, &q)
+    rustango::sql::bulk_insert_pool(&q, pool)
         .await
         .expect("do nothing, case variants");
     let q = post_rows(&[("d", "1"), ("D", "2")]).on_conflict_do_update(&["slug"], &["title"]);
-    rustango::sql::bulk_insert_pool(pool, &q)
+    rustango::sql::bulk_insert_pool(&q, pool)
         .await
         .expect("do update, case variants");
     // The PK's insert id rides in the `slug` assignment; it must still get the new value.
     let q = post_rows(&[("e", "1"), ("E", "2"), ("x", "9")])
         .on_conflict_do_update(&["slug"], &["slug", "title"]);
-    rustango::sql::bulk_insert_pool(pool, &q)
+    rustango::sql::bulk_insert_pool(&q, pool)
         .await
         .expect("do update of the conflict column");
     let got: Vec<(String, String)> = posts(pool)
@@ -1041,11 +1036,8 @@ async fn distinct_on_keeps_search_and_derived_joins(pool: &Pool) {
     };
 
     let mut q = by_title().compile().expect("compile");
-    q.search = Some(SearchClause {
-        columns: vec!["title"],
-        query: "ban".into(),
-    });
-    let rows: Vec<Post> = rustango::sql::select_rows_pool(pool, &q)
+    q.search = Some(SearchClause::new(vec!["title"], "ban"));
+    let rows: Vec<Post> = rustango::sql::select_rows_pool(&q, pool)
         .await
         .expect("search");
     assert_eq!(slugs(&rows), ["c"]);
@@ -1066,7 +1058,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
     let first = Meas::objects().fetch(pool).await.expect("meas")[0].id;
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::unloaded(first.get().copied().expect("id")),
+        meas: rustango::sql::ForeignKey::new(first.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -1098,7 +1090,7 @@ async fn paginated_distinct_counts_distinct_rows(pool: &Pool) {
         .id;
     Reading {
         id: Auto::default(),
-        meas: rustango::sql::ForeignKey::unloaded(second.get().copied().expect("id")),
+        meas: rustango::sql::ForeignKey::new(second.get().copied().expect("id")),
     }
     .insert(pool)
     .await
@@ -1208,18 +1200,15 @@ async fn ilike_on_int_and_uuid_columns(pool: &Pool) {
         ("token", "2A4E-9B7D".to_owned(), ids[0]),
     ] {
         let mut q = Blob::objects().compile().expect("compile");
-        q.search = Some(SearchClause {
-            columns: vec![col],
-            query: query.clone(),
-        });
-        let rows = rustango::sql::select_rows_pool(pool, &q).await;
+        q.search = Some(SearchClause::new(vec![col], query.clone()));
+        let rows = rustango::sql::select_rows_pool(&q, pool).await;
         assert_eq!(got(rows.expect("search")), [want], "search {col}");
 
         // The lookup builder rejects a string on these fields; the IR does not.
         let mut q = Blob::objects().compile().expect("compile");
         q.where_clause =
             WhereExpr::Predicate(Filter::new(col, Op::ILikeEscaped, format!("%{query}%")));
-        let rows = rustango::sql::select_rows_pool(pool, &q).await;
+        let rows = rustango::sql::select_rows_pool(&q, pool).await;
         assert_eq!(got(rows.expect("ilike")), [want], "ilike {col}");
     }
 }
@@ -1248,7 +1237,7 @@ async fn like_on_int_and_uuid_columns(pool: &Pool) {
     b.insert(pool).await.expect("seed");
     let mut q = Blob::objects().compile().expect("compile");
     q.where_clause = WhereExpr::Predicate(Filter::new("token", Op::Like, "%2a4e-9b7d%"));
-    let rows: Result<Vec<Blob>, _> = rustango::sql::select_rows_pool(pool, &q).await;
+    let rows: Result<Vec<Blob>, _> = rustango::sql::select_rows_pool(&q, pool).await;
     assert_eq!(rows.expect("like uuid").len(), 1);
 }
 
@@ -1323,7 +1312,7 @@ async fn integer_division_truncates(pool: &Pool) {
     Meas::objects()
         .update()
         .set_expr("n", half)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update");
     let rows: Vec<Meas> = Meas::objects().fetch(pool).await.expect("fetch");
@@ -1378,11 +1367,8 @@ async fn upsert_never_updates_a_row_of_another_unique_key(pool: &Pool) {
             SqlValue::from("changed"),
         ],
     )
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["email"],
-        update_columns: vec!["note"],
-    });
-    let r = rustango::sql::insert_pool(pool, &q).await;
+    .on_conflict(ConflictClause::do_update(vec!["email"], vec!["note"]));
+    let r = rustango::sql::insert_pool(&q, pool).await;
     assert!(r.is_err(), "a username clash is not an email conflict");
     let bob: Vec<Account> = Account::objects()
         .filter("username", "bob")
@@ -1477,7 +1463,7 @@ async fn now_and_casts_keep_fractional_seconds(pool: &Pool) {
         Meas::objects()
             .update()
             .set_expr("at", now())
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .expect("set now()");
         let rows: Vec<Meas> = Meas::objects().fetch(pool).await.expect("fetch");
@@ -1504,7 +1490,7 @@ async fn now_is_utc_in_a_non_utc_session(pool: &Pool) {
     };
     let mut tx = rustango::sql::write_transaction(pool).await.expect("begin");
     if let Some((set, _)) = zone {
-        raw_execute_tx(&mut tx, set, Vec::new())
+        raw_execute_tx(set, Vec::new(), &mut tx)
             .await
             .expect("set zone");
     }
@@ -1515,7 +1501,7 @@ async fn now_is_utc_in_a_non_utc_session(pool: &Pool) {
     };
     let n = Meas::objects().where_raw(past).count_on(&mut tx).await;
     if let Some((_, Some(reset))) = zone {
-        raw_execute_tx(&mut tx, reset, Vec::new())
+        raw_execute_tx(reset, Vec::new(), &mut tx)
             .await
             .expect("reset zone");
     }
@@ -1535,14 +1521,14 @@ async fn now_default_is_utc_in_a_non_utc_session(pool: &Pool) {
     let before = chrono::Utc::now();
     let mut tx = rustango::sql::write_transaction(pool).await.expect("begin");
     if let Some((set, _)) = zone {
-        raw_execute_tx(&mut tx, set, Vec::new())
+        raw_execute_tx(set, Vec::new(), &mut tx)
             .await
             .expect("set zone");
     }
     let q = InsertQuery::new(Stamp::SCHEMA, vec!["n"], vec![SqlValue::I64(1)]);
-    rustango::sql::insert_tx(&mut tx, &q).await.expect("insert");
+    rustango::sql::insert_tx(&q, &mut tx).await.expect("insert");
     if let Some((_, Some(reset))) = zone {
-        raw_execute_tx(&mut tx, reset, Vec::new())
+        raw_execute_tx(reset, Vec::new(), &mut tx)
             .await
             .expect("reset zone");
     }

@@ -88,9 +88,21 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "mcp/router.rs",
-        "",
-        "router",
-        "without an agent token only `initialize` and `ping` answer; every other method fails closed",
+        "UnauthedMcpRouter",
+        "with_auth",
+        "puts a framework auth gate (`McpAuth`) in front",
+    ),
+    (
+        "mcp/router.rs",
+        "UnauthedMcpRouter",
+        "with_custom_auth",
+        "puts the caller's auth layer in front; the caller said what it checks",
+    ),
+    (
+        "mcp/router.rs",
+        "UnauthedMcpRouter",
+        "allow_unauthenticated",
+        "the caller said why no auth; without an agent only `initialize` and `ping` answer",
     ),
     (
         "mcp/router.rs",
@@ -115,12 +127,6 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
         "",
         "secure_tenant_router_from_settings_for",
         "checks an agent token on every request",
-    ),
-    (
-        "mcp/router.rs",
-        "",
-        "tenant_router",
-        "without an agent token only `initialize` and `ping` answer; every other method fails closed",
     ),
     (
         "mcp/router.rs",
@@ -226,38 +232,8 @@ const EXEMPT: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "tenancy/operator_console/mod.rs",
-        "",
+        "OperatorConsole",
         "router",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_full",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_with_brand_storage",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_with_impersonation",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_with_pools",
-        "the operator console signs operators in on every route",
-    ),
-    (
-        "tenancy/operator_console/mod.rs",
-        "",
-        "router_with_provisioning",
         "the operator console signs operators in on every route",
     ),
     (

@@ -17,10 +17,7 @@ const CLOSED: &[(&str, &str)] = &[
         "src/sql/auto.rs:Auto",
         "two-state value wrapper users and the derive match on",
     ),
-    (
-        "src/sql/foreign_key.rs:ForeignKey",
-        "value wrapper the derive and users match on",
-    ),
+    ("src/core/column.rs:Pk", "uninhabited marker type"),
     (
         "src/orm/casts/encrypted.rs:EncryptedString",
         "uninhabited marker type",
@@ -36,10 +33,6 @@ const CLOSED: &[(&str, &str)] = &[
     (
         "src/sql/backend.rs:SqliteReturningRow",
         "uninhabited marker type",
-    ),
-    (
-        "src/tenancy/pools.rs:NoSchemaPool",
-        "uninhabited: an empty match proves a MySQL or SQLite pool is never schema-mode",
     ),
     (
         "src/migrate/v2/norm.rs:Tok",
@@ -67,10 +60,6 @@ const CLOSED: &[(&str, &str)] = &[
         "closed by the sitemap spec",
     ),
     ("src/core/fts.rs:Weight", "A to D, closed by Postgres"),
-    (
-        "src/api/openapi/mod.rs:ParameterIn",
-        "closed by the OpenAPI spec",
-    ),
     (
         "src/core/query.rs:NullsOrder",
         "first or last, closed by SQL",
@@ -185,32 +174,8 @@ const OPEN_STRUCTS: &[(&str, &str)] = &[
         "static registry entry built by admin macros in user crates",
     ),
     (
-        "src/api/openapi/mod.rs:OAuth2Flow",
-        "OpenAPI spec data users build and match on",
-    ),
-    (
-        "src/api/openapi/mod.rs:OpenApiSpec",
-        "OpenAPI spec data users build and match on",
-    ),
-    (
         "src/auth/sso/policy/models.rs:SsoTenantPolicy",
         "model row built by the derive",
-    ),
-    (
-        "src/auth/sso/provider.rs:SsoProvider",
-        "model row built by the derive",
-    ),
-    (
-        "src/tenancy/sso.rs:SharedSsoProvider",
-        "model row built by the derive",
-    ),
-    (
-        "src/core/query.rs:ColumnFilter",
-        "query IR the derive and users build field by field",
-    ),
-    (
-        "src/core/query.rs:CtFilter",
-        "query IR the derive and users build field by field",
     ),
     (
         "src/mcp/types.rs:JsonRpcRequest",
@@ -219,10 +184,6 @@ const OPEN_STRUCTS: &[(&str, &str)] = &[
     (
         "src/templates/extensions.rs:TemplateFilter",
         "registry entry built by `register_template_filter!`",
-    ),
-    (
-        "src/tenancy/provision_webhook.rs:ProvisionPayload",
-        "webhook body the framework builds and receivers deserialize",
     ),
 ];
 

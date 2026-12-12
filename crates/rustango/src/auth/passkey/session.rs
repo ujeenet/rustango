@@ -20,8 +20,10 @@
 //!
 //! // /passkey/register/finish
 //! let (challenge, ctx) = passkey::open_challenge(&cookie, Registration, secret, &*cache).await?; // ctx = user id bytes
-//! let outcome = passkey::verify_registration(&challenge, rp_id, &origins, &client_data, &att_obj)?
-//!     .require(UserVerification::Required)?; // the policy the options sent
+//! // The policy the options sent; `Required` refuses a touch-only key.
+//! let outcome = passkey::verify_registration(
+//!     &challenge, rp_id, &origins, &client_data, &att_obj, UserVerification::Required,
+//! )?;
 //! passkey::register(pool, user_id, &outcome.credential_id, outcome.cose_public_key, outcome.sign_count, "").await?;
 //! ```
 

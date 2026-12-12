@@ -15,7 +15,7 @@ por agente y OAuth 2.1 integrados.
 
 > **Fuente:** `rustango::mcp` (`router`, `tenant_router`, `secure_tenant_router`,
 > `secure_tenant_router_from_settings`, `register_mcp_tool!`,
-> `register_mcp_resource!`, `McpContext`, `issue_agent_token`) y los helpers de
+> `register_mcp_resource!`, `McpContext`, `McpAgent`, `McpAuth`, `UnauthedMcpRouter`, `issue_agent_token`) y los helpers de
 > agente/skill de `rustango::tenancy` — detrás del **feature `mcp`** (DESACTIVADO
 > por defecto; arrastra `tenancy, sse, serializer, openapi, jwt`).
 >
@@ -65,7 +65,7 @@ MCP es el feature opcional `mcp` (desactivado por defecto). Actívalo:
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.90", features = ["mcp"] }
+rustango = { version = "0.95", features = ["mcp"] }
 ```
 
 Arrastra `tenancy` (agentes/skills), `sse` (el flujo de notificaciones),
@@ -136,10 +136,12 @@ anidas bajo un prefijo (por convención `/mcp`):
 
 | Montaje | Tenancy | Auth | Usar para |
 |---|---|---|---|
-| `mcp::router(pool)` | single-tenant | ninguna | solo transporte (`initialize`/`ping`) |
-| `mcp::tenant_router()` | multi-tenant | ninguna | solo transporte (pool por petición) |
 | `mcp::secure_tenant_router()` | multi-tenant | **JWT de agente** | lo de verdad |
 | `mcp::secure_tenant_router_from_settings(&s)` | multi-tenant | JWT de agente | producción (CORS, rate-limit, SSE, tope de cuerpo desde `[mcp]`) |
+| `mcp::router(pool)` | single-tenant | tu capa de auth, o ninguna a propósito | solo transporte (`initialize`/`ping`) |
+| `mcp::tenant_router()` | multi-tenant | tu capa de auth, o ninguna a propósito | solo transporte (pool por petición) |
+
+`mcp::router(pool)` y `mcp::tenant_router()` no comprueban ningún token de agente, así que devuelven un `UnauthedMcpRouter`, no un `Router`. `.with_auth(..)`, `.with_custom_auth(..)` y `.allow_unauthenticated(..)` lo convierten cada uno en el `Router`; nada más lo monta. Para montar uno: `.with_auth(McpAuth::signed_in())` (o `McpAuth::superuser()`, `McpAuth::permission("codename")`), con `.with_custom_auth(layer, "lo que comprueba")` para tu propia capa de autenticación, o con `.allow_unauthenticated("motivo")`. Los dos últimos registran el motivo. En ambos casos, sin agente solo responden `initialize` y `ping`.
 
 Las tools requieren la ruta **autenticada** (un contexto de agente), así que los
 servidores de producción usan `secure_tenant_router*`:
@@ -185,7 +187,7 @@ sin token recibe `401`.
 // ← 200
 { "jsonrpc": "2.0", "id": 1, "result": {
     "protocolVersion": "2025-06-18",
-    "serverInfo": { "name": "rustango", "version": "0.90.0" },
+    "serverInfo": { "name": "rustango", "version": "0.95.0" },
     "capabilities": { "tools": { "listChanged": true }, "prompts": { "listChanged": true },
                       "resources": { "listChanged": true, "subscribe": false },
                       "logging": {}, "completions": {} } } }
@@ -206,17 +208,17 @@ La autorización es **basada en skills y fail-closed**. Aprovisionas un **agente
 resources/un prompt), y luego **concedes** el skill al agente en un tenant:
 
 ```rust
-use rustango::tenancy::{create_agent_pool, create_skill_pool, grant_skill_pool};
+use rustango::tenancy::{create_agent, create_skill, grant_skill};
 
 // 1. Provision an agent — returns a one-time `name`.`secret` credential.
-let issued = create_agent_pool(&pool, "calc-bot").await?;
+let issued = create_agent(&pool, "calc-bot").await?;
 
 // 2. A skill bundles tools (here, the `add` tool) + a prompt body.
-create_skill_pool(&pool, "calculator", "Calculator", "does arithmetic",
+create_skill(&pool, "calculator", "Calculator", "does arithmetic",
                   "You are a precise calculator.", &["add".into()]).await?;
 
 // 3. Grant it to the agent in tenant "acme".
-grant_skill_pool(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
+grant_skill(&pool, &rustango::core::tenant::TenantSlug::new(1, "acme"), "calc-bot", "calculator").await?;
 ```
 
 El cliente intercambia su credencial por un **JWT fijado al tenant y con alcance
@@ -261,6 +263,23 @@ cualquier otro tenant (replay entre tenants → 401). Rotar el secreto o desacti
 el agente hace rechazar sus tokens en la siguiente petición; un JTI revocado con
 el `JwtLifecycle` también.
 
+### Lo que ve el handler
+
+Un handler de herramienta recibe al agente verificado como `ctx.agent`, un
+`McpAgent`: `agent_id` (un `AgentId`), `tenant`, `org_id`, `skills`, `tools`,
+`jti` y `user_id`, un `Option<UserId>`: `Some` para una clave propiedad de un
+usuario, `None` para un agente máquina. Limita las consultas de un handler a
+`user_id`, para que una clave personal nunca lea las filas de otro miembro.
+`.get()` en cualquiera de los dos ids da el `i64` crudo.
+`mcp::auth::issue_agent_token` recibe los mismos ids tipados.
+
+Las tablas de skills (`rustango_agent_skills`, `rustango_agent_skill_tools`,
+`rustango_agent_skill_permissions`, `rustango_agent_skill_resources`) son solo
+del admin: `ViewSet::for_model` y las vistas de plantilla hacen panic al montar
+sobre ellas. El admin sigue sirviéndolas. Los codenames de skills y de permisos
+se comparan exactamente en cada backend, así que `POST.VIEW` no concede lo que
+concede `post.view`.
+
 ### Claves propiedad del usuario (capacidades dirigidas por permisos)
 
 Los agentes anteriores son identidades de máquina independientes. Un miembro puede
@@ -271,26 +290,26 @@ del tenant en lugar de una lista fijada en la clave.
 Dos piezas lo cablean:
 
 ```rust
-use rustango::tenancy::{create_user_key_pool, create_skill_pool, map_skill_to_permission_pool};
+use rustango::tenancy::{create_user_key, create_skill, map_skill_to_permission};
 
 // 1. Map a skill to a permission codename. Any user-owned key whose owner
 //    holds `mcp.coach` is then granted this skill's tools + prompt + resources.
-create_skill_pool(&pool, "coach", "Coach", "logs workouts",
+create_skill(&pool, "coach", "Coach", "logs workouts",
                   "You are the member's coach.", &["log_set".into()]).await?;
-map_skill_to_permission_pool(&pool, "coach", "mcp.coach").await?;
+map_skill_to_permission(&pool, "coach", "mcp.coach").await?;
 
 // 2. The member generates a key — a one-time `name`.`secret`, shown once.
 //    `&[]` = a FULL key: everything the owner is entitled to. Pass skill
 //    codenames to SCOPE the key to a single skill or a skillset instead —
 //    always bounded by the owner's entitlement (you can't exceed your perms):
-let issued = create_user_key_pool(&pool, user_id, "Alice's phone", &[]).await?;
-// scoped: create_user_key_pool(&pool, user_id, "coach bot", &["coach".into()]).await?;
+let issued = create_user_key(&pool, user_id, "Alice's phone", &[]).await?;
+// scoped: create_user_key(&pool, user_id, "coach bot", &["coach".into()]).await?;
 println!("copy once: {}", issued.token);
 ```
 
 En la emisión del token, el servidor llama a
-[`resolve_user_agent_grants_pool`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/agents.rs) —
-los permisos efectivos del propietario (`user_permissions_pool`, es decir, roles +
+[`resolve_user_agent_grants`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/agents.rs) —
+los permisos efectivos del propietario (`user_permissions`, es decir, roles +
 concesiones directas − denegaciones) seleccionan los skills mapeados, cuyos
 tools/prompts/resources se aplanan en los claims `skills`/`tools` del JWT. Así
 `tools/list`, `tools/call`, `prompts/get` y `resources/read` están **todos**
@@ -299,8 +318,8 @@ viaja en el claim `uid` del token; un handler de tool lo lee como
 `ctx.agent.user_id` para acotar el trabajo a ese miembro. Revoca capacidades
 recién otorgadas cambiando los permisos del usuario (se re-resuelven en la
 siguiente petición); revoca la clave misma con
-`revoke_user_key_pool(&pool, user_id, agent_id)`. Lista las claves de un miembro
-con `list_user_keys_pool(&pool, user_id)`.
+`revoke_user_key(&pool, user_id, agent_id)`. Lista las claves de un miembro
+con `list_user_keys(&pool, user_id)`.
 
 **Alcance por clave vs. derechos por usuario.** Los skills alcanzan una clave por
 dos ejes: los **derechos** del propietario (superusuario → todos los skills; de lo
@@ -315,7 +334,7 @@ rechaza en la creación.
 
 Los agentes independientes no se ven afectados — un agente de máquina
 (`user_id = None`) sigue usando solo sus concesiones explícitas
-`grant_skill_pool`.
+`grant_skill`.
 
 ### Desde la CLI (verbos `manage`)
 

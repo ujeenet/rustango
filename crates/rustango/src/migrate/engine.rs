@@ -96,7 +96,7 @@ pub enum ProjectEngine {
 
 impl ProjectEngine {
     /// Classify the files in `folders`: the project's app folders. The
-    /// `system` folder does not decide the engine (see [`Self::of_project`]).
+    /// `system` folder does not decide the engine (see `Self::of_project`).
     ///
     /// # Errors
     /// [`MigrateError::Io`] when a folder or file cannot be read.
@@ -158,6 +158,103 @@ impl ProjectEngine {
                 instead: format!("`{DBMIGRATE}`"),
             }),
             Self::Mixed { v1, v2 } => Err(MigrateError::MixedEngine { v1, v2 }),
+        }
+    }
+}
+
+/// `[migrate] engine`: the engine a project says it runs, beside its files.
+// Read only by `manage` with `config`.
+#[cfg_attr(not(all(feature = "manage", feature = "config")), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclaredEngine {
+    V1,
+    V2,
+}
+
+impl DeclaredEngine {
+    /// `"v1"` or `"v2"`.
+    ///
+    /// # Errors
+    /// Any other value.
+    #[cfg_attr(not(all(feature = "manage", feature = "config")), allow(dead_code))]
+    pub(crate) fn parse(s: &str) -> Result<Self, MigrateError> {
+        match s {
+            "v1" => Ok(Self::V1),
+            "v2" => Ok(Self::V2),
+            other => Err(MigrateError::Validation(format!(
+                "`[migrate] engine = {other:?}`: give \"v1\" or \"v2\""
+            ))),
+        }
+    }
+}
+
+impl ProjectEngine {
+    /// The engine boot runs for the migrations dir `dir` on `pool`. A
+    /// missing `dir` never boots engine v1 when the database holds a v2
+    /// ledger, other app folders hold v2 files, or `declared` says v2; a
+    /// `declared` engine the files contradict is refused.
+    ///
+    /// # Errors
+    /// [`MigrateError::MigrationsDirMissing`], an engine refusal, or a driver error.
+    #[cfg_attr(not(feature = "manage"), allow(dead_code))]
+    pub(crate) async fn for_boot(
+        pool: &crate::sql::Pool,
+        dir: &Path,
+        declared: Option<DeclaredEngine>,
+    ) -> Result<Self, MigrateError> {
+        let project = Self::of_project(dir)?;
+        let missing = |why: String| MigrateError::MigrationsDirMissing {
+            dir: dir.to_path_buf(),
+            why,
+        };
+        if !dir.exists() {
+            if declared == Some(DeclaredEngine::V2) {
+                return Err(missing("`[migrate] engine` says v2".into()));
+            }
+            if let Self::V2 { files } = &project {
+                return Err(missing(format!(
+                    "the project has engine v2 files ({})",
+                    path_list(files)
+                )));
+            }
+            for table in [
+                super::runner::v2_ledger(super::runner::LEDGER_TABLE),
+                super::v2::ledger::SYSTEM_LEDGER.to_owned(),
+            ] {
+                if super::try_table_exists_here(pool, &table).await? {
+                    return Err(missing(format!(
+                        "the database is on engine v2 (table `{table}` exists)"
+                    )));
+                }
+            }
+        }
+        match (declared, project) {
+            (Some(DeclaredEngine::V2), Self::V1) => {
+                let v1: Vec<PathBuf> = super::file::project_migration_dirs(dir)
+                    .iter()
+                    .map(|d| read_folder(d))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .flatten()
+                    .filter(|f| f.engine == FileEngine::V1)
+                    .map(|f| f.path)
+                    .collect();
+                if v1.is_empty() {
+                    // A fresh v2 project before its first `make`.
+                    Ok(Self::V2 { files: Vec::new() })
+                } else {
+                    Err(MigrateError::Validation(format!(
+                        "`[migrate] engine` says v2, but these files are engine v1: {}; run \
+                         `{DBMIGRATE} adopt`, or set the engine to v1",
+                        path_list(&v1)
+                    )))
+                }
+            }
+            (Some(DeclaredEngine::V1), Self::V2 { files }) => Err(MigrateError::EngineV2 {
+                origin: folders_of(&files),
+                instead: format!("`{DBMIGRATE}`, and set `[migrate] engine = \"v2\"`"),
+            }),
+            (_, p) => Ok(p),
         }
     }
 }

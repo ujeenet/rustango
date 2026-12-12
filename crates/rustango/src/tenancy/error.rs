@@ -1,8 +1,4 @@
 //! Tenancy errors.
-//!
-//! Slice 1 ships a small surface — `Resolution`, `Validation`,
-//! `Driver`. Later slices will grow the variants (e.g. `SecretsResolve`,
-//! `PoolExhausted`, `MissingApex`).
 
 use crate::sql::sqlx;
 
@@ -42,6 +38,20 @@ pub enum TenancyError {
     #[error(transparent)]
     Exec(#[from] rustango::sql::ExecError),
 
+    /// A `schema = "…"` name that cannot be given, or a sibling database
+    /// (Postgres: schema) another owner has (`[tenancy.schema_aliases]`).
+    #[error(transparent)]
+    SchemaAlias(#[from] rustango::sql::SchemaAliasError),
+
+    /// A login lacks rights on the sibling databases (Postgres: schemas)
+    /// of `[tenancy.schema_aliases]`; the report names them and the grants.
+    #[error("tenancy validation: {}", .report.refusal(.subject))]
+    #[non_exhaustive]
+    SiblingRights {
+        subject: &'static str,
+        report: Box<super::rights::RightsReport>,
+    },
+
     /// SQL or pool-management failure (raw sqlx error).
     #[error("{}", crate::sql::driver_message(.0))]
     Driver(sqlx::Error),
@@ -73,6 +83,54 @@ pub enum TenancyError {
     /// applies them (8.3). Answer 503.
     #[error("tenant `{slug}` is in maintenance: its migrations must be run")]
     Maintenance { slug: String },
+
+    /// A schema-mode tenant where only database mode works: a non-Postgres
+    /// backend, or a database-mode-only path.
+    #[error(
+        "tenancy validation: org `{slug}` is schema-mode, which this path does not serve \
+         (schema mode needs Postgres and the scoped pool); use `storage_mode = 'database'` \
+         with its own `database_url`"
+    )]
+    #[non_exhaustive]
+    SchemaModeUnsupported { slug: String },
+
+    /// A tenant whose pool needs a `database_url` and has none.
+    #[error(
+        "tenancy validation: org `{slug}` has no `database_url`; a database-mode tenant needs \
+         one (or `TenantPools::url_template`)"
+    )]
+    #[non_exhaustive]
+    MissingDatabaseUrl { slug: String },
+
+    /// The tenant's `backend_kind` is not the backend this process serves.
+    #[error(
+        "tenancy validation: org `{slug}` is configured for backend `{org}` but this process \
+         serves `{serving}`; fix it with `repair-tenant --backend` or route it to the matching server"
+    )]
+    #[non_exhaustive]
+    BackendMismatch {
+        slug: String,
+        org: crate::core::tenant::BackendKind,
+        serving: crate::core::tenant::BackendKind,
+    },
+
+    /// A registry row whose stored storage mode or backend no variant reads.
+    #[error("tenancy validation: {0}")]
+    BadOrgRow(crate::core::tenant::BadOrgRow),
+
+    /// A [`super::HeaderResolver`] with no allow list on the prod tier: any
+    /// client could pick any tenant.
+    #[error(
+        "tenancy validation: the `{header}` header resolver lets any client pick any tenant; \
+         set `HeaderResolver::allow_only([..])`, or `allow_any_tenant(\"reason\")` when every \
+         credential is tenant-scoped"
+    )]
+    #[non_exhaustive]
+    OpenHeaderResolver { header: String },
+
+    /// A role or grant change the anti-escalation rule refused.
+    #[error(transparent)]
+    GrantRefused(#[from] crate::auth::permissions::GrantRefusal),
 }
 crate::sql::from_driver!(TenancyError, Driver);
 
@@ -117,9 +175,30 @@ impl TenancyError {
     /// The text of an error the operator can act on; `None` for a cause to withhold (#2171).
     pub(crate) fn user_facing(&self) -> Option<String> {
         match self {
-            // The variant's prefix is for logs, not for the operator.
-            Self::Validation(m) => Some(m.clone()),
             Self::Busy | Self::PoolBusy => Some(self.to_string()),
+            _ => self.refusal(),
+        }
+    }
+
+    /// A refused request's text without the variant's log prefix: `Validation`
+    /// and the typed conditions, which name no secret.
+    pub(crate) fn refusal(&self) -> Option<String> {
+        match self {
+            Self::Validation(m) => Some(m.clone()),
+            Self::SchemaModeUnsupported { .. }
+            | Self::MissingDatabaseUrl { .. }
+            | Self::BackendMismatch { .. }
+            | Self::BadOrgRow(_)
+            | Self::OpenHeaderResolver { .. }
+            | Self::SchemaAlias(_)
+            | Self::SiblingRights { .. } => {
+                let text = self.to_string();
+                Some(
+                    text.strip_prefix("tenancy validation: ")
+                        .unwrap_or(&text)
+                        .to_owned(),
+                )
+            }
             _ => None,
         }
     }
@@ -127,7 +206,7 @@ impl TenancyError {
 
 impl From<crate::core::tenant::BadOrgRow> for TenancyError {
     fn from(row: crate::core::tenant::BadOrgRow) -> Self {
-        Self::Validation(row.to_string())
+        Self::BadOrgRow(row)
     }
 }
 

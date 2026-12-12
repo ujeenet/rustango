@@ -1398,7 +1398,7 @@ fn viewset_template_tenant_threads_renamed_crate_root() {
         "rustango_orm",
     );
     assert!(body.contains("use rustango_orm::core::Model as _;"));
-    assert!(body.contains("use rustango_orm::viewset::ViewSet;"));
+    assert!(body.contains("use rustango_orm::api::viewset::ViewSet;"));
     assert!(!body.contains("use rustango::"));
 }
 
@@ -1487,7 +1487,7 @@ version = "0.1.0"
 
 [dependencies]
 name = "not-this-one"
-rustango = { version = "0.90", features = ["batteries"] }
+rustango = { version = "0.95", features = ["batteries"] }
 "#;
     assert_eq!(
         package_name_from_cargo_toml(manifest).as_deref(),
@@ -1900,9 +1900,9 @@ async fn previews_cover_the_system_chain() {
         .find(|m| m.scope == crate::migrate::MigrationScope::Tenant)
         .expect("a system step");
     crate::sql::raw_execute_pool(
-        &pool,
         "DELETE FROM __rustango_system_migrations__ WHERE name = ?",
         vec![crate::core::SqlValue::String(step.name.clone())],
+        &pool,
     )
     .await
     .unwrap();
@@ -2042,9 +2042,7 @@ async fn dry_run_shows_the_converge_of_project_owned_tables() {
     .unwrap();
 
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
-    runner::migrate_pool(&pool, &dir)
-        .await
-        .expect("project chain");
+    runner::migrate(&pool, &dir).await.expect("project chain");
     let out = manage_out(&pool, &dir, &["migrate", "--dry-run"])
         .await
         .unwrap();
@@ -2134,7 +2132,7 @@ async fn m2m_links_reads_only_the_page() {
         "CREATE TABLE dl1399_post_tags (post_id BIGINT NOT NULL, tag_id BIGINT NOT NULL)",
         "INSERT INTO dl1399_post_tags VALUES (1, 10), (2, 20)",
     ] {
-        crate::sql::raw_execute_pool(&pool, sql, Vec::new())
+        crate::sql::raw_execute_pool(sql, Vec::new(), &pool)
             .await
             .unwrap();
     }
@@ -2237,6 +2235,14 @@ fn ci_and_bin_collations_warn() {
     assert!(collation_warning("utf8mb4_general_ci").is_some());
     assert!(collation_warning("utf8mb4_0900_as_cs").is_none());
     assert!(collation_warning("utf8mb4_bin").is_some());
+}
+
+/// The advice must say why it differs from the pool's `utf8mb4_unicode_ci`.
+#[test]
+fn collation_advice_names_the_connection_collation() {
+    let w = collation_warning("utf8mb4_0900_ai_ci").unwrap();
+    assert!(w.contains("connection collation"), "{w}");
+    assert!(w.contains("utf8mb4_0900_as_cs"), "{w}");
 }
 
 /// SQLite compares byte-wise, so there is nothing to read or warn about.
@@ -2747,7 +2753,7 @@ fn missing_config() -> crate::config::ConfigError {
     }
 }
 
-// -------- settings_audit_check (#87 slice 4) --------
+// -------- settings_audit_check --------
 
 #[cfg(feature = "config")]
 fn settings_run(env_tier: &str, s: &crate::config::Settings) -> DeployAuditFindings {
@@ -2988,7 +2994,7 @@ fn settings_audit_empty_trusted_origins_does_not_claim_check_disabled() {
     assert!(line.contains("own Host"), "{line}");
 }
 
-// -------- v0.36 slice 7+10 — [admin] section audit --------
+// -------- [admin] section audit --------
 
 /// Bogus theme_mode trips the allowlist.
 #[cfg(feature = "config")]
@@ -3039,7 +3045,7 @@ fn settings_audit_admin_empty_url_prefix_is_quiet() {
     );
 }
 
-/// v0.36 slice 9 — pairing `tenancy` feature with a non-PG backend
+/// Pairing `tenancy` feature with a non-PG backend
 /// is a misconfiguration: schema-mode tenancy needs Postgres.
 /// This test only runs when the test profile has tenancy on AND
 /// postgres is the active backend — every other feature combo

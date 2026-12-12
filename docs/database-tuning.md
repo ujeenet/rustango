@@ -166,9 +166,10 @@ from a secrets manager with a short TTL.
 **SQLite is not a server**, and pool sizing does not mean the same thing.
 SQLite serialises writers globally — one writer at a time, whatever the
 pool size — so raising `pool_max_size` adds read concurrency but never
-write concurrency. With an in-memory database, additional connections are
-worse than useless: each one is a *separate empty database* unless the
-URL sets `cache=shared`.
+write concurrency. An in-memory database is one database shared by every
+connection of the pool: `sqlite::memory:` and `?mode=memory` both turn on
+the shared cache. Only `cache=private` gives each connection its own
+empty database.
 
 **PostgreSQL and MySQL** both enforce a server-side connection limit.
 Size your pools against that budget across all replicas, and remember

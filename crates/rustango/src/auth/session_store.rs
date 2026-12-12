@@ -31,11 +31,12 @@
 //!
 //! let store = SessionStore::new(redis_cache);
 //!
-//! // After successful login:
+//! // After successful login: bind the session to the user, so
+//! // `revoke_all` and `sessions_of` see it. `save` is for anonymous sessions.
 //! let mut session = Session::new();
 //! session.set("user_id", 42);
 //! session.set("csrf_at", chrono::Utc::now().to_rfc3339());
-//! let id = store.save(&session).await?;
+//! let id = store.login(user.user_id()?, &session).await?;
 //! // Set a cookie: format!("rustango_session={id}; HttpOnly; SameSite=Lax")
 //!
 //! // On subsequent requests:
@@ -43,7 +44,7 @@
 //! let user_id: Option<i64> = session.get("user_id");
 //!
 //! // Logout — drops the cache entry, cookie is now meaningless.
-//! store.destroy(&id).await;
+//! store.destroy(&id).await?;
 //! ```
 
 use std::collections::HashMap;
@@ -54,6 +55,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cache::{BoxedCache, CacheError};
+use crate::core::UserId;
 
 mod layer;
 pub use layer::{CurrentSession, SessionLayer};
@@ -96,6 +98,58 @@ impl Generation {
     /// `true` when session `id`, carrying `mark`, is still live.
     fn admits(&self, id: &str, mark: &AuthMark) -> bool {
         mark.gen == self.gen || self.keep.as_deref() == Some(id)
+    }
+}
+
+/// Who a session belongs to: a [`UserId`] or any other key an app names,
+/// such as `"op:1"` for an operator. Stored as the plain string, so a
+/// `UserId(1)` owner is `"1"` and never the same owner as `"op:1"`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SessionOwner(String);
+
+impl SessionOwner {
+    /// The stored key.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The user, when this owner is one: a positive id in the decimal form
+    /// `From<UserId>` writes.
+    #[must_use]
+    pub fn user_id(&self) -> Option<UserId> {
+        let id: i64 = self.0.parse().ok()?;
+        (id > 0 && id.to_string() == self.0).then_some(UserId::new(id))
+    }
+}
+
+impl From<UserId> for SessionOwner {
+    fn from(id: UserId) -> Self {
+        Self(id.to_string())
+    }
+}
+
+impl From<&str> for SessionOwner {
+    fn from(key: &str) -> Self {
+        Self(key.to_owned())
+    }
+}
+
+impl From<String> for SessionOwner {
+    fn from(key: String) -> Self {
+        Self(key)
+    }
+}
+
+impl From<&SessionOwner> for SessionOwner {
+    fn from(owner: &SessionOwner) -> Self {
+        owner.clone()
+    }
+}
+
+impl std::fmt::Display for SessionOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -185,10 +239,10 @@ impl Session {
         self.data.keys()
     }
 
-    /// The user [`SessionStore::login`] bound this session to.
+    /// The owner [`SessionStore::login`] bound this session to.
     #[must_use]
-    pub fn user(&self) -> Option<String> {
-        self.get::<AuthMark>(AUTH_KEY).map(|m| m.user)
+    pub fn user(&self) -> Option<SessionOwner> {
+        self.get::<AuthMark>(AUTH_KEY).map(|m| SessionOwner(m.user))
     }
 }
 
@@ -308,20 +362,25 @@ impl SessionStore {
     ///
     /// # Errors
     /// A cache or serialization error.
-    pub async fn login(&self, user: &str, session: &Session) -> Result<String, SessionError> {
-        Ok(self.login_session(user, session).await?.0)
+    pub async fn login(
+        &self,
+        user: impl Into<SessionOwner>,
+        session: &Session,
+    ) -> Result<String, SessionError> {
+        Ok(self.login_session(&user.into(), session).await?.0)
     }
 
     /// [`Self::login`], plus the session as stored (clean, with its mark).
     pub(crate) async fn login_session(
         &self,
-        user: &str,
+        owner: &SessionOwner,
         session: &Session,
     ) -> Result<(String, Session), SessionError> {
+        let user = owner.as_str();
         let at = chrono::Utc::now();
         // A session bound to someone else carries nothing over to `user`.
         let mut session = match session.user() {
-            Some(prev) if prev != user => Session::default(),
+            Some(prev) if prev != *owner => Session::default(),
             _ => session.clone(),
         };
         let gen = self.generation(user).await?.gen;
@@ -397,10 +456,10 @@ impl SessionStore {
         }
         self.destroy(old).await?;
         if let Some(user) = session.user() {
-            let mut index = self.read_index(&user).await?;
+            let mut index = self.read_index(user.as_str()).await?;
             if let Some(e) = index.iter_mut().find(|e| e.id == old) {
                 e.id.clone_from(&id);
-                self.write_index(&user, &index).await?;
+                self.write_index(user.as_str(), &index).await?;
             }
         }
         Ok(Some(id))
@@ -415,7 +474,12 @@ impl SessionStore {
     ///
     /// # Errors
     /// A cache error.
-    pub async fn sessions_of(&self, user: &str) -> Result<Vec<SessionInfo>, SessionError> {
+    pub async fn sessions_of(
+        &self,
+        user: impl Into<SessionOwner>,
+    ) -> Result<Vec<SessionInfo>, SessionError> {
+        let owner = user.into();
+        let user = owner.as_str();
         let index = self.live_index(user).await?;
         self.write_index(user, &index).await?;
         Ok(index
@@ -432,7 +496,13 @@ impl SessionStore {
     ///
     /// # Errors
     /// A cache error.
-    pub async fn revoke(&self, user: &str, key: &str) -> Result<bool, SessionError> {
+    pub async fn revoke(
+        &self,
+        user: impl Into<SessionOwner>,
+        key: &str,
+    ) -> Result<bool, SessionError> {
+        let owner = user.into();
+        let user = owner.as_str();
         let mut index = self.live_index(user).await?;
         let Some(at) = index.iter().position(|e| public_key(&e.id) == key) else {
             return Ok(false);
@@ -450,7 +520,13 @@ impl SessionStore {
     ///
     /// # Errors
     /// A cache or serialization error.
-    pub async fn revoke_all(&self, user: &str, keep: Option<&str>) -> Result<(), SessionError> {
+    pub async fn revoke_all(
+        &self,
+        user: impl Into<SessionOwner>,
+        keep: Option<&str>,
+    ) -> Result<(), SessionError> {
+        let owner = user.into();
+        let user = owner.as_str();
         let kept = match keep {
             Some(id) => self
                 .load(id)
@@ -858,9 +934,41 @@ mod tests {
         assert!(store.load(&other).await.unwrap().is_some());
         assert_eq!(store.sessions_of("u1").await.unwrap().len(), 1);
         assert_eq!(
-            store.load(&b).await.unwrap().unwrap().user().as_deref(),
-            Some("u1")
+            store.load(&b).await.unwrap().unwrap().user(),
+            Some(SessionOwner::from("u1"))
         );
+    }
+
+    /// A user id and an app key that reads like one are different owners.
+    #[tokio::test]
+    async fn an_app_key_and_a_user_id_are_separate_owners() {
+        let store = store();
+        let user = UserId::new(1);
+        let op = store.login("op:1", &Session::new()).await.unwrap();
+        let mine = store.login(user, &Session::new()).await.unwrap();
+        assert_eq!(store.sessions_of(user).await.unwrap().len(), 1);
+        assert_eq!(store.sessions_of("op:1").await.unwrap().len(), 1);
+        store.revoke_all(user, None).await.unwrap();
+        assert!(store.load(&mine).await.unwrap().is_none());
+        assert!(
+            store.load(&op).await.unwrap().is_some(),
+            "op:1 ended with user 1"
+        );
+        let owner = store.load(&op).await.unwrap().unwrap().user().unwrap();
+        assert_eq!(owner.user_id(), None, "op:1 read as a user");
+        assert_eq!(SessionOwner::from(user).user_id(), Some(user));
+        assert_eq!(
+            SessionOwner::from("01").user_id(),
+            None,
+            "not the form From<UserId> writes"
+        );
+        for key in ["0", "-1"] {
+            assert_eq!(
+                SessionOwner::from(key).user_id(),
+                None,
+                "{key} read as a user"
+            );
+        }
     }
 
     /// `revoke_all` ends a session the index lost, and keeps the named one.

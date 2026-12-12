@@ -7,6 +7,7 @@ use std::path::Path;
 use super::error::TenancyError;
 use super::pools::TenantPools;
 use crate::core::tenant::{Org, StorageMode};
+use crate::migrate::places::Placement;
 use crate::migrate::v2::run::{self, Options, RunAs};
 use crate::migrate::LockScope;
 use crate::tenancy::TenantDb;
@@ -15,6 +16,8 @@ use crate::tenancy::TenantDb;
 /// connection is held: each step opens one and closes it after (8.3).
 pub(crate) struct Target {
     pub(crate) slug: String,
+    /// The tenant, whose sibling names its run claims.
+    org: Org,
     pub(crate) scope: LockScope,
     /// The tenant's own login, which gets no write access to the ledger.
     pub(crate) role: Option<String>,
@@ -77,6 +80,21 @@ impl Target {
     /// Whether the fleet logs in as the migrator, not the tenant.
     fn as_migrator(&self) -> bool {
         matches!(self.conn, Conn::Migrator { .. })
+    }
+
+    /// Rows in the tenant's siblings for its own login, when another login
+    /// migrates: the Postgres role, or on MySQL the `user@'%'` account a
+    /// server create makes (an account of another host is never granted).
+    fn sibling_grant(&self) -> Option<super::siblings::SiblingGrant> {
+        self.role
+            .as_ref()
+            .map(|role| super::siblings::SiblingGrant {
+                to: crate::sql::ServerAccount {
+                    user: role.clone(),
+                    host: None,
+                },
+                rights: crate::sql::server::SiblingRights::Rows,
+            })
     }
 }
 
@@ -171,11 +189,8 @@ async fn target_with<DB: TenantDb>(
         {
             let pg = (pools as &dyn std::any::Any)
                 .downcast_ref::<TenantPools<sqlx::Postgres>>()
-                .ok_or_else(|| {
-                    TenancyError::Validation(format!(
-                        "org `{}` is schema-mode but the registry is not Postgres",
-                        org.slug
-                    ))
+                .ok_or_else(|| TenancyError::SchemaModeUnsupported {
+                    slug: org.slug.clone(),
                 })?;
             let schema = org.effective_schema().to_owned();
             refuse_engine_schema(&org.slug, &schema)?;
@@ -202,6 +217,7 @@ async fn target_with<DB: TenantDb>(
             let role = pg.tenant_role(&schema).await?.map(|r| r.name);
             return Ok(Some(Target {
                 slug: org.slug.clone(),
+                org: org.clone(),
                 scope: LockScope::Schema(schema),
                 role,
                 conn: Conn::Schema {
@@ -212,10 +228,9 @@ async fn target_with<DB: TenantDb>(
             }));
         }
         #[cfg(not(feature = "postgres"))]
-        return Err(TenancyError::Validation(format!(
-            "org `{}` is schema-mode, which needs Postgres",
-            org.slug
-        )));
+        return Err(TenancyError::SchemaModeUnsupported {
+            slug: org.slug.clone(),
+        });
     }
     let _ = (registry_url, setup);
     if let Some(m) = migrator {
@@ -223,6 +238,7 @@ async fn target_with<DB: TenantDb>(
         if let Some(tenant_login) = other_login(&url, m)? {
             return Ok(Some(Target {
                 slug: org.slug.clone(),
+                org: org.clone(),
                 scope: LockScope::Session,
                 role: Some(tenant_login),
                 conn: Conn::Migrator {
@@ -234,6 +250,7 @@ async fn target_with<DB: TenantDb>(
     }
     Ok(Some(Target {
         slug: org.slug.clone(),
+        org: org.clone(),
         scope: LockScope::Session,
         role: None,
         conn: Conn::Direct {
@@ -246,15 +263,15 @@ async fn target_with<DB: TenantDb>(
 /// The tenant's own login at `url` when `m` is another one; `None` when
 /// they are the same login (the documented gap) or the backend has no logins.
 fn other_login(url: &str, m: &MigratorLogin) -> Result<Option<String>, TenancyError> {
-    let tenant: Option<String> = match super::BackendKind::of_url(url) {
+    let tenant: Option<String> = match crate::core::tenant::BackendKind::of_url(url) {
         #[cfg(feature = "mysql")]
-        Some(super::BackendKind::MySql) => Some(
+        Some(crate::core::tenant::BackendKind::MySql) => Some(
             url.parse::<sqlx::mysql::MySqlConnectOptions>()?
                 .get_username()
                 .to_owned(),
         ),
         #[cfg(feature = "postgres")]
-        Some(super::BackendKind::Postgres) => Some(
+        Some(crate::core::tenant::BackendKind::Postgres) => Some(
             url.parse::<sqlx::postgres::PgConnectOptions>()?
                 .get_username()
                 .to_owned(),
@@ -265,18 +282,28 @@ fn other_login(url: &str, m: &MigratorLogin) -> Result<Option<String>, TenancyEr
 }
 
 /// A pool of two on the tenant database at `url` for one step, as `login`
-/// when given. A migrator's path on PG is pinned, so names never resolve
-/// through a schema the tenant login can create.
-#[allow(clippy::unused_async)]
+/// when given, tagged as the tenant's. A migrator's path on PG is pinned, so
+/// names never resolve through a schema the tenant login can create.
 async fn connect_step(
     url: &str,
     login: Option<&MigratorLogin>,
     timeout: Option<std::time::Duration>,
 ) -> Result<crate::sql::Pool, TenancyError> {
+    let pool = open_step(url, login, timeout).await?;
+    crate::sql::tag_tenant_database(&pool);
+    Ok(pool)
+}
+
+#[allow(clippy::unused_async)]
+async fn open_step(
+    url: &str,
+    login: Option<&MigratorLogin>,
+    timeout: Option<std::time::Duration>,
+) -> Result<crate::sql::Pool, TenancyError> {
     let _ = (login, timeout);
-    match super::BackendKind::of_url(url) {
+    match crate::core::tenant::BackendKind::of_url(url) {
         #[cfg(feature = "mysql")]
-        Some(super::BackendKind::MySql) => {
+        Some(crate::core::tenant::BackendKind::MySql) => {
             let mut opts = crate::sql::mysql_connect_options(url)?;
             if let Some(m) = login {
                 opts = opts.username(&m.user).password(&m.password);
@@ -289,7 +316,7 @@ async fn connect_step(
             Ok(po.connect_with(opts).await?.into())
         }
         #[cfg(feature = "postgres")]
-        Some(super::BackendKind::Postgres) => {
+        Some(crate::core::tenant::BackendKind::Postgres) => {
             let mut opts: sqlx::postgres::PgConnectOptions = url.parse()?;
             let mut po = sqlx::postgres::PgPoolOptions::new().max_connections(2);
             if let Some(m) = login {
@@ -308,7 +335,7 @@ async fn connect_step(
             Ok(po.connect_with(opts).await?.into())
         }
         #[cfg(feature = "sqlite")]
-        Some(super::BackendKind::Sqlite) if login.is_none() => {
+        Some(crate::core::tenant::BackendKind::Sqlite) if login.is_none() => {
             let url = super::pools::ensure_sqlite_creates(url);
             let mut po = sqlx::sqlite::SqlitePoolOptions::new().max_connections(2);
             if let Some(t) = timeout {
@@ -358,25 +385,19 @@ async fn schema_only_pool(
     path: &super::pools::TenantSearchPath,
     timeout: std::time::Duration,
 ) -> Result<sqlx::PgPool, TenancyError> {
-    let path = path.set_sql();
-    Ok(sqlx::postgres::PgPoolOptions::new()
+    let options = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
-        .acquire_timeout(timeout)
-        .after_connect(move |conn, _| {
-            let path = path.clone();
-            Box::pin(async move {
-                use sqlx::Executor as _;
-                conn.execute(crate::sql::audited::raw_sql(path))
-                    .await
-                    .map(drop)
-            })
-        })
-        .connect(registry_url)
-        .await?)
+        .acquire_timeout(timeout);
+    path.connect(
+        registry_url.parse()?,
+        options,
+        None,
+        super::pools::Apply::OnConnect,
+    )
+    .await
 }
 
-/// Schemas the engine owns in the registry database, which no tenant may use.
-pub(crate) const ENGINE_SCHEMAS: &[&str] = &[crate::migrate::v2::render::EXTENSIONS_SCHEMA];
+pub(crate) use crate::migrate::v2::render::ENGINE_SCHEMAS;
 
 /// A stored tenant schema named as one the engine owns is refused (8.2);
 /// provisioning refuses the name up front.
@@ -484,9 +505,8 @@ impl FleetReport {
     /// A shutdown stopped the run: the process exits non-zero (6.11).
     pub(crate) fn stop_error(&self) -> Option<TenancyError> {
         self.shutdown.then(|| {
-            TenancyError::Validation(format!(
-                "{}: a shutdown signal stopped the fleet run",
-                run::STOPPED
+            TenancyError::Migrate(crate::migrate::MigrateError::Stopped(
+                "a shutdown signal stopped the fleet run".to_owned(),
             ))
         })
     }
@@ -532,16 +552,17 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
 ) -> Result<FleetReport, TenancyError> {
     let registry = pools.registry_pool();
     let lock = run::LockWait::new(fo.stop.as_deref());
-    let stopped =
-        || TenancyError::Validation(format!("{}: {}", run::STOPPED, run::STOPPED_WAITING));
+    let stopped = || {
+        TenancyError::Migrate(crate::migrate::MigrateError::Stopped(
+            run::STOPPED_WAITING.to_owned(),
+        ))
+    };
     let locked = run::fleet_locked(&registry, || async {
         if lock.took_lock() {
             return Ok(Err(stopped()));
         }
-        // Fresh heartbeats from the lock on, a dead run's record's too.
         // Boxed: the fleet future is large in debug builds.
-        let body = Box::pin(fleet_body(pools, &registry, dir, registry_url, fo));
-        Ok(beating(&registry, fo.heartbeat_every, body).await)
+        Ok(Box::pin(fleet_body(pools, &registry, dir, registry_url, fo)).await)
     });
     let wait = async {
         match fo.stale_after {
@@ -555,10 +576,73 @@ pub(crate) async fn run_fleet<DB: TenantDb>(
             },
         }
     };
-    match lock.unless_stopped(wait).await {
+    match lock.unless_stopped(Box::pin(wait)).await {
         Some(r) => r?,
         None => Err(stopped()),
     }
+}
+
+/// Boot wait mode (6.11): the registry, then each tenant the boot fleet
+/// would migrate, that has not reached this binary's head; empty once all
+/// have. Reads only: a schema not made yet or an unreachable tenant is behind.
+///
+/// # Errors
+/// Loading the project, or reading the registry.
+#[cfg(feature = "manage")]
+pub(crate) async fn fleet_behind<DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    dir: &Path,
+    registry_url: &str,
+    fo: &FleetOptions,
+) -> Result<Vec<String>, TenancyError> {
+    use futures_util::StreamExt as _;
+    let registry = pools.registry_pool();
+    let project = crate::migrate::v2::load::load_project(dir)
+        .map_err(|e| migrate_err(run::RunError::Load(e)))?;
+    let reg = Options {
+        run_as: RunAs::Registry,
+        ..Options::default()
+    };
+    let behind = run::behind_head(&registry, &project, &reg, "the registry")
+        .await
+        .map_err(migrate_err)?;
+    if !behind.is_empty() {
+        return Ok(behind);
+    }
+    let (orgs, _) = fleet_orgs(&registry, fo).await?;
+    let project = &project;
+    let one = |org: Org| async move {
+        let target = match target_with(
+            pools,
+            &org,
+            registry_url,
+            fo.migrator.as_ref(),
+            Setup::ReadOnly,
+        )
+        .await
+        {
+            Ok(Some(t)) => t,
+            Ok(None) => return Some(org.slug),
+            Err(e) => return Some(format!("{} ({e})", org.slug)),
+        };
+        let open = match target.open().await {
+            Ok(o) => o,
+            Err(e) => return Some(format!("{} ({e})", org.slug)),
+        };
+        let behind = run::behind_head(&open.pool, project, &tenant_opts(&target), "").await;
+        open.close().await;
+        match behind {
+            Ok(b) if b.is_empty() => None,
+            Ok(_) => Some(org.slug),
+            Err(e) => Some(format!("{} ({e})", org.slug)),
+        }
+    };
+    Ok(futures_util::stream::iter(orgs)
+        .map(one)
+        .buffered(fo.parallel.max(1))
+        .filter_map(std::future::ready)
+        .collect()
+        .await)
 }
 
 /// Resolves with an error once the fleet lock's holder has a fleet record
@@ -577,10 +661,11 @@ async fn stale_fleet_holder(
             .flatten()
     };
     let (run, age) = run::stale_lock_holder(stale, got_lock, probe).await;
-    TenancyError::Validation(format!(
-        "the fleet lock is held by fleet run {run} whose heartbeat is {age}s old: it looks hung; \
-         stopping instead of waiting on it"
-    ))
+    TenancyError::Migrate(crate::migrate::MigrateError::HungLockHolder {
+        lock: "fleet",
+        holder: format!("fleet run {run}"),
+        age_secs: age,
+    })
 }
 
 /// `fut` under the fleet lock while the running fleet records' heartbeat
@@ -704,6 +789,7 @@ async fn fleet_body<DB: TenantDb>(
         "up",
         &run::plan_hash(&project),
         fo.abandon,
+        fo.stale_after.unwrap_or(run::STALE_AFTER),
         None,
     )
     .await?;
@@ -719,7 +805,9 @@ async fn fleet_body<DB: TenantDb>(
         unknown,
         &mut report,
     ));
-    let result = work.await;
+    // Beats start once the record is open: before, a dead run's record keeps
+    // its last beat, which its takeover reads.
+    let result = beating(registry, fo.heartbeat_every, work).await;
     let state = if report.shutdown {
         "stopped"
     } else if result.is_err() || report.failed().next().is_some() || report.stopped {
@@ -790,8 +878,11 @@ async fn fleet_work<DB: TenantDb>(
     let expected = run::registry_after(registry, project, &reg)
         .await
         .map_err(migrate_err)?;
+    // Planning claims nothing: the taken set is read after the registry chain.
+    let none = super::siblings::Taken::default();
     let planning = Fleet {
         registry,
+        taken: &none,
         project,
         registry_applied: &expected,
         run_id: &report.run_id,
@@ -805,7 +896,8 @@ async fn fleet_work<DB: TenantDb>(
     if registry.dialect().kind() == crate::sql::DialectKind::Postgres {
         extensions_home(registry).await?;
     }
-    let ran = run::migrate_loaded(registry, project, &reg)
+    let placement = Placement::for_run(registry).await?;
+    let ran = run::migrate_loaded(registry, &placement, project, &reg)
         .await
         .map_err(migrate_err)?;
     report.registry = ran.applied;
@@ -813,6 +905,10 @@ async fn fleet_work<DB: TenantDb>(
         report.shutdown = true;
         return Ok(());
     }
+    // Every tenant's names claimed before any tenant runs (the claims
+    // table is the registry chain's, as are the schemas the taken set reads).
+    let taken = super::siblings::Taken::build(registry).await?;
+    Box::pin(super::siblings::backfill(pools, &taken)).await?;
     let registry_applied = run::applied_ids(registry, &reg)
         .await
         .map_err(migrate_err)?;
@@ -820,12 +916,13 @@ async fn fleet_work<DB: TenantDb>(
     if registry.dialect().kind() == crate::sql::DialectKind::Postgres
         && orgs.iter().any(|o| o.storage_mode == StorageMode::Schema)
     {
-        refuse_missing_extensions(registry, &run::registry_extensions(project)).await?;
+        refuse_misplaced_extensions(registry, project).await?;
     }
     crate::migrate::v2::ledger::cache_ensure(registry).await?;
     let run_id = report.run_id.clone();
     let fleet = Fleet {
         registry,
+        taken: &taken,
         project,
         registry_applied: &registry_applied,
         run_id: &run_id,
@@ -1092,7 +1189,7 @@ async fn extensions_home(registry: &crate::sql::Pool) -> Result<(), TenancyError
         ));
     }
     for sql in &stmts {
-        if let Err(e) = crate::sql::raw_execute_pool(registry, sql, Vec::new()).await {
+        if let Err(e) = crate::sql::raw_execute_pool(sql, Vec::new(), registry).await {
             return Err(TenancyError::Validation(format!(
                 "the extension move needs the extension owner or a superuser: run `{sql}` as \
                  one, then migrate again ({e})"
@@ -1103,47 +1200,61 @@ async fn extensions_home(registry: &crate::sql::Pool) -> Result<(), TenancyError
     Ok(())
 }
 
-/// `open` before the first tenant statement (8.2): every extension the
-/// registry chain declares is installed and on the tenant path.
+/// `open` before the first schema-mode tenant statement (8.2): every
+/// extension the migrations declare is installed in `extensions`. A tenant
+/// file's would install it in the first tenant's schema, so one missing
+/// there is refused, as is one it names another schema for.
 ///
 /// # Errors
 /// A missing extension, or one in a schema that stays off tenant paths.
 #[cfg(feature = "postgres")]
-async fn refuse_missing_extensions(
+async fn refuse_misplaced_extensions(
     registry: &crate::sql::Pool,
-    needed: &std::collections::BTreeSet<String>,
+    project: &crate::migrate::v2::load::Project,
 ) -> Result<(), TenancyError> {
-    if needed.is_empty() {
+    use crate::migrate::v2::probe::{missing_extensions, EXTENSION_SCHEMA};
+    use crate::migrate::v2::state::Target as T;
+    let shared = run::declared_extensions(project, &[T::Registry, T::EveryDatabase]);
+    let tenant = run::declared_extensions(project, &[T::Tenant]);
+    let mut wrong: Vec<String> = tenant
+        .iter()
+        .filter_map(|(name, schema)| {
+            let s = schema.as_deref().filter(|s| *s != EXTENSIONS)?;
+            Some(format!(
+                "a tenant migration puts `{name}` in schema `{s}`: declare it in an \
+                 `every_database` file, without `schema`"
+            ))
+        })
+        .collect();
+    let needed: Vec<&String> = shared.keys().chain(tenant.keys()).collect();
+    if needed.is_empty() && wrong.is_empty() {
         return Ok(());
     }
-    let installed: Vec<(String, String)> = crate::sql::raw_query_pool(
-        "SELECT e.extname::text, n.nspname::text FROM pg_catalog.pg_extension e \
-         JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace",
-        Vec::new(),
-        registry,
-    )
-    .await
-    .map_err(crate::migrate::MigrateError::from)?;
-    let mut wrong = Vec::new();
-    for name in needed {
-        match installed.iter().find(|(e, _)| e == name) {
-            None => wrong.push(format!(
-                "`{name}` is not installed: run `CREATE EXTENSION {name} SCHEMA {EXTENSIONS}`"
-            )),
-            Some((_, schema)) if schema != EXTENSIONS && schema != "pg_catalog" => {
-                wrong.push(format!(
-                    "`{name}` is in schema `{schema}`, which tenant paths leave out: run \
-                     `ALTER EXTENSION {name} SET SCHEMA {EXTENSIONS}`"
-                ));
-            }
-            Some(_) => {}
+    let found = missing_extensions(registry, needed, Some(EXTENSIONS))
+        .await
+        .map_err(|e| crate::migrate::MigrateError::Validation(e.to_string()))?;
+    wrong.extend(found.iter().map(|m| {
+        let name = &m.object;
+        if m.what == EXTENSION_SCHEMA {
+            format!(
+                "`{name}` is in schema `{}`, which tenant paths leave out: run \
+                 `ALTER EXTENSION {name} SET SCHEMA {EXTENSIONS}`",
+                m.got
+            )
+        } else if !shared.contains_key(name) {
+            format!(
+                "`{name}` is not installed and only a tenant migration creates it, which would \
+                 put it in one tenant's schema: declare it in an `every_database` file"
+            )
+        } else {
+            format!("`{name}` is not installed: run `CREATE EXTENSION {name} SCHEMA {EXTENSIONS}`")
         }
-    }
+    }));
     if wrong.is_empty() {
         return Ok(());
     }
     Err(TenancyError::Validation(format!(
-        "no tenant was changed; extensions the registry chain declares: {}",
+        "no tenant was changed; extensions the migrations declare: {}",
         wrong.join("; ")
     )))
 }
@@ -1431,6 +1542,8 @@ fn head_of(ids: &std::collections::BTreeSet<String>) -> Option<String> {
 /// What every tenant run of one fleet run shares.
 struct Fleet<'a> {
     registry: &'a crate::sql::Pool,
+    /// Names no tenant's sibling may take.
+    taken: &'a super::siblings::Taken,
     project: &'a crate::migrate::v2::load::Project,
     registry_applied: &'a std::collections::BTreeSet<String>,
     run_id: &'a str,
@@ -1564,7 +1677,9 @@ impl Fleet<'_> {
                 return Ok(Some(wide));
             }
         }
-        match run::migrate_loaded(pool, self.project, &self.opts(t, true, false)).await {
+        let placement = Placement::for_run(pool).await?;
+        let opts = self.opts(t, true, false);
+        match run::migrate_loaded(pool, &placement, self.project, &opts).await {
             Err(e) if e.code().is_some() => Ok(Some(e.to_string())),
             _ => Ok(None),
         }
@@ -1627,6 +1742,23 @@ impl Fleet<'_> {
         })
     }
 
+    /// `t`'s placement on its open pool, its siblings made (outside any
+    /// transaction, before its run).
+    async fn prepared(
+        &self,
+        t: &Target,
+        pool: &crate::sql::Pool,
+    ) -> Result<Placement, (&'static str, String)> {
+        super::siblings::prepare_run(self.registry, &t.org, pool, self.taken, t.sibling_grant())
+            .await
+            .map_err(|e| match e {
+                TenancyError::SchemaAlias(_) => {
+                    (crate::migrate::v2::Code::AliasRule.as_str(), e.to_string())
+                }
+                e => ("driver", e.to_string()),
+            })
+    }
+
     /// `t`'s run on its open pool: what it applied (a stop is a failure of
     /// class `stopped`), and its head after either way.
     async fn run_open(
@@ -1635,13 +1767,18 @@ impl Fleet<'_> {
         pool: &crate::sql::Pool,
         expand: bool,
     ) -> (Result<Vec<String>, (&'static str, String)>, Option<String>) {
-        let ran = match run::migrate_loaded(pool, self.project, &self.opts(t, false, expand)).await
-        {
-            Ok(rep) => match rep.stopped {
-                Some(why) => Err(("stopped", format!("{}: {why}", run::STOPPED))),
-                None => Ok(rep.applied),
-            },
-            Err(e) => Err((run::error_class(&e), e.to_string())),
+        let ran = match self.prepared(t, pool).await {
+            Err(e) => Err(e),
+            Ok(placement) => {
+                let opts = self.opts(t, false, expand);
+                match run::migrate_loaded(pool, &placement, self.project, &opts).await {
+                    Ok(rep) => match rep.stopped {
+                        Some(why) => Err(("stopped", format!("{}: {why}", run::STOPPED))),
+                        None => Ok(rep.applied),
+                    },
+                    Err(e) => Err((run::error_class(&e), e.to_string())),
+                }
+            }
         };
         let head = run::applied_ids(pool, &tenant_opts(t))
             .await
@@ -1708,9 +1845,9 @@ pub(crate) async fn backends(
     let mut out = vec![run::backend_of(registry)];
     for org in fleet_orgs(registry, &FleetOptions::default()).await?.0 {
         let b = match org.backend_kind {
-            super::BackendKind::Postgres => Backend::Postgres,
-            super::BackendKind::MySql => Backend::Mysql,
-            super::BackendKind::Sqlite => Backend::Sqlite,
+            crate::core::tenant::BackendKind::Postgres => Backend::Postgres,
+            crate::core::tenant::BackendKind::MySql => Backend::Mysql,
+            crate::core::tenant::BackendKind::Sqlite => Backend::Sqlite,
         };
         if !out.contains(&b) {
             out.push(b);
@@ -1769,9 +1906,10 @@ pub(crate) async fn plan_fleet<DB: TenantDb>(
         dry_run: true,
         ..Options::default()
     };
+    let placement = Placement::for_run(&registry).await?;
     let mut out = vec![(
         "registry".to_owned(),
-        Ok(run::migrate_loaded(&registry, &project, &reg)
+        Ok(run::migrate_loaded(&registry, &placement, &project, &reg)
             .await
             .map_err(migrate_err)?
             .planned),
@@ -1800,7 +1938,10 @@ pub(crate) async fn plan_fleet<DB: TenantDb>(
                         stop_before_contract: fo.expand_only,
                         ..tenant_opts(&t)
                     };
-                    let r = run::migrate_loaded(&open.pool, &project, &opts).await;
+                    let r = match Placement::for_run(&open.pool).await {
+                        Ok(p) => run::migrate_loaded(&open.pool, &p, &project, &opts).await,
+                        Err(e) => Err(run::RunError::Db(e)),
+                    };
                     open.close().await;
                     r.map(|r| r.planned).map_err(|e| e.to_string())
                 }
@@ -1840,8 +1981,10 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
     crate::migrate::v2::ledger::cache_ensure(&registry).await?;
     let run_id = run::new_run_id();
     let fo = FleetOptions::default();
+    let taken = super::siblings::Taken::build(&registry).await?;
     let fleet = Fleet {
         registry: &registry,
+        taken: &taken,
         project: &project,
         registry_applied: &registry_applied,
         run_id: &run_id,
@@ -1849,6 +1992,13 @@ pub(crate) async fn migrate_tenant<DB: TenantDb>(
         parallel: 1,
         fo: &fo,
     };
+    // Provisioning is a fresh install: the fleet's extension rule holds.
+    #[cfg(feature = "postgres")]
+    if registry.dialect().kind() == crate::sql::DialectKind::Postgres
+        && org.storage_mode == StorageMode::Schema
+    {
+        refuse_misplaced_extensions(&registry, &project).await?;
+    }
     let migrator = MigratorLogin::from_env();
     let target = target_as(pools, org, registry_url, migrator.as_ref()).await?;
     prepare(pools, &target).await?;

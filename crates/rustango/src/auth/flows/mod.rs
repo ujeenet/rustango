@@ -68,7 +68,7 @@ pub enum AuthFlowError {
     Expired,
     #[error("token is for the wrong purpose ({0})")]
     WrongPurpose(String),
-    /// `confirm_password_reset_pool` rejected the new password — too
+    /// `confirm_password_reset` rejected the new password — too
     /// short, too common, or otherwise out-of-spec. Message is the
     /// validator's complaint, suitable for surfacing to the user.
     /// Issue #391.
@@ -425,7 +425,7 @@ impl PasswordReset {
 /// - [`AuthFlowError::WeakPassword`] when the password fails the policy.
 /// - [`AuthFlowError::Database`] for SQL / driver failures.
 #[cfg(feature = "passwords")]
-pub async fn confirm_password_reset_pool(
+pub async fn confirm_password_reset(
     target: impl Into<LinkTarget<'_>>,
     url: &str,
     new_password: &str,
@@ -453,7 +453,7 @@ pub async fn confirm_password_reset_pool(
     .await
 }
 
-/// As [`confirm_password_reset_pool`] but writes the new hash into a
+/// As [`confirm_password_reset`] but writes the new hash into a
 /// caller-named table / columns. Use when the user model lives in a
 /// custom table (e.g. tenant `app_users`) rather than the framework's
 /// default `rustango_users`. Issue #391.
@@ -466,10 +466,10 @@ pub async fn confirm_password_reset_pool(
 /// the tenant or bare-admin user table; any other table is not checked.
 ///
 /// # Errors
-/// Same shape as [`confirm_password_reset_pool`].
+/// Same shape as [`confirm_password_reset`].
 #[cfg(feature = "passwords")]
 #[allow(clippy::too_many_arguments)]
-pub async fn confirm_password_reset_pool_into(
+pub async fn confirm_password_reset_into(
     target: impl Into<LinkTarget<'_>>,
     url: &str,
     new_password: &str,
@@ -498,7 +498,7 @@ pub async fn confirm_password_reset_pool_into(
     .await
 }
 
-/// As [`confirm_password_reset_pool`] but the link is **single-use**: the
+/// As [`confirm_password_reset`] but the link is **single-use**: the
 /// token is recorded in `cache` and a replay returns
 /// [`AuthFlowError::AlreadyUsed`] (#1399).
 ///
@@ -511,7 +511,7 @@ pub async fn confirm_password_reset_pool_into(
 /// rejected password does not burn the user's link.
 ///
 /// # Errors
-/// As [`confirm_password_reset_pool`], plus [`AuthFlowError::AlreadyUsed`].
+/// As [`confirm_password_reset`], plus [`AuthFlowError::AlreadyUsed`].
 #[cfg(all(feature = "passwords", feature = "cache"))]
 pub async fn confirm_password_reset_single_use(
     target: impl Into<LinkTarget<'_>>,
@@ -545,7 +545,7 @@ pub async fn confirm_password_reset_single_use(
 
 /// As [`confirm_password_reset_single_use`] but writes into a
 /// caller-named table / columns. SSO rules apply as in
-/// [`confirm_password_reset_pool_into`].
+/// [`confirm_password_reset_into`].
 ///
 /// # Errors
 /// Same shape as [`confirm_password_reset_single_use`].
@@ -718,7 +718,7 @@ async fn write_password_hash(
         crate::core::SqlValue::String(hash),
         crate::core::SqlValue::I64(user_id),
     ];
-    crate::sql::raw_execute_pool(pool, &sql, args)
+    crate::sql::raw_execute_pool(&sql, args, pool)
         .await
         .map_err(|e| AuthFlowError::Database(e.to_string()))?;
     Ok(user_id)
@@ -769,7 +769,7 @@ async fn rotate_user_password(
             & (Q::is_null(Rotation::COLUMN) | Q::lt(Rotation::COLUMN, since)))
         .into(),
     };
-    crate::sql::update_pool(pool, &query)
+    crate::sql::update_pool(&query, pool)
         .await
         .map_err(|e| AuthFlowError::Database(e.to_string()))
 }
@@ -1185,12 +1185,12 @@ mod tests {
             SECRET,
             ttl,
         );
-        let r = confirm_password_reset_pool(&tenant, &foreign, strong, SECRET).await;
+        let r = confirm_password_reset(&tenant, &foreign, strong, SECRET).await;
         assert_eq!(r, Err(AuthFlowError::WrongScope));
 
         let own = PasswordReset::issue(&LinkScope::from(&tenant), "https://b/r", id, SECRET, ttl);
         assert_eq!(
-            confirm_password_reset_pool(&tenant, &own, strong, SECRET).await,
+            confirm_password_reset(&tenant, &own, strong, SECRET).await,
             Ok(id)
         );
     }
@@ -1219,12 +1219,12 @@ mod tests {
 
         let audience =
             PasswordReset::issue(&LinkScope::unbound("app"), "https://b/r", id, SECRET, ttl);
-        let r = confirm_password_reset_pool(&scope, &audience, strong, SECRET).await;
+        let r = confirm_password_reset(&scope, &audience, strong, SECRET).await;
         assert_eq!(r, Err(AuthFlowError::WrongScope));
 
         let own = PasswordReset::issue(&LinkScope::from(&scope), "https://b/r", id, SECRET, ttl);
         assert_eq!(
-            confirm_password_reset_pool(&scope, &own, strong, SECRET).await,
+            confirm_password_reset(&scope, &own, strong, SECRET).await,
             Ok(id)
         );
     }

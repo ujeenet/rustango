@@ -93,7 +93,12 @@ impl TableRebuild {
     pub(crate) fn statements(&self, dialect: &dyn Dialect) -> Vec<String> {
         let old = &self.target.name;
         let new = format!("_rustango_rebuild_{old}");
-        let mut create = super::diff::create_table_sql_as(&self.target, &new, dialect);
+        let mut create = super::diff::create_table_sql_as(
+            &self.target,
+            &new,
+            dialect,
+            super::diff::At::default(),
+        );
         if !self.checks.is_empty() {
             create.pop();
             for c in &self.checks {
@@ -843,7 +848,7 @@ mod tests {
             &all,
             json!({ "CreateTable": "widgets" }),
         );
-        crate::migrate::migrate_pool(&pool, &dir).await.unwrap();
+        crate::migrate::migrate(&pool, &dir).await.unwrap();
         for sql in [
             "INSERT INTO widgets (code, name) VALUES ('a', 'first')",
             "CREATE VIEW wv AS SELECT id, name FROM widgets",
@@ -864,7 +869,7 @@ mod tests {
             &defaulted,
             alter,
         );
-        crate::migrate::migrate_pool(&pool, &dir)
+        crate::migrate::migrate(&pool, &dir)
             .await
             .expect("a view and a trigger naming the table do not block the rebuild");
         let names: Vec<String> = sqlx::query_scalar("SELECT name FROM wv")
@@ -880,7 +885,7 @@ mod tests {
 
         let drop = json!({ "DropColumn": { "table": "widgets", "column": "name" } });
         step(&dir, "0003_drop", Some("0002_default"), &[id, code], drop);
-        let err = crate::migrate::migrate_pool(&pool, &dir)
+        let err = crate::migrate::migrate(&pool, &dir)
             .await
             .expect_err("dropping the view's column breaks it");
         assert!(err.to_string().contains("breaks the view `wv`"), "{err}");

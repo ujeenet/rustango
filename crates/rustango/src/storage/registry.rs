@@ -265,10 +265,12 @@ fn build_disk(
         #[cfg(feature = "storage-azure")]
         "azure" => Ok(Arc::new(super::azure::AzureBlobStorage::new(
             super::azure::AzureConfig {
-                account: need(&disk.account, "account")?,
-                account_key: need(&disk.account_key, "account_key")?,
-                container: need(&disk.container, "container")?,
                 endpoint: endpoint.map(str::to_owned),
+                ..super::azure::AzureConfig::new(
+                    need(&disk.account, "account")?,
+                    need(&disk.account_key, "account_key")?,
+                    need(&disk.container, "container")?,
+                )
             },
         )?)),
         #[cfg(not(feature = "storage-azure"))]

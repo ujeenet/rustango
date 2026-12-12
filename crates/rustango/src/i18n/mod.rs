@@ -384,7 +384,7 @@ pub struct Translator {
     /// locale of the lookup order, so operator edits persisted to
     /// `rustango_translations` win over the file-loaded defaults. Empty unless [`Self::load_overrides`] /
     /// [`Self::set_override`] is called (e.g. by
-    /// [`crate::i18n::db::refresh_overrides_pool`]). Refreshing from the
+    /// [`crate::i18n::db::refresh_overrides`]). Refreshing from the
     /// DB keeps `translate` synchronous — no per-render query.
     overrides: RwLock<HashMap<Locale, HashMap<String, String>>>,
     /// Plural catalogs (#1102): `locale → key → (CLDR category → template)`.
@@ -637,7 +637,7 @@ impl Translator {
     /// (`(locale, key, value)` triples — typically every
     /// `rustango_translations` row). Locale strings are normalized the
     /// same way as catalog locales. See
-    /// [`crate::i18n::db::refresh_overrides_pool`].
+    /// [`crate::i18n::db::refresh_overrides`].
     pub fn load_overrides(&self, rows: impl IntoIterator<Item = (String, String, String)>) {
         let mut map: HashMap<Locale, HashMap<String, String>> = HashMap::new();
         for (locale, key, value) in rows {

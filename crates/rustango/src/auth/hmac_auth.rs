@@ -117,9 +117,14 @@ struct HmacAuthConfig {
     /// Optional replay defence. When set, each valid signature is
     /// stored for twice the tolerance and a repeat is rejected. The
     /// `X-Date` window alone only limits how long a replay works;
-    /// this stops it. Opt-in, because it needs a shared cache.
+    /// this stops it. Without one, the app's shared cache, if installed.
     #[cfg(feature = "cache")]
     nonce_store: Option<Arc<dyn crate::cache::Cache>>,
+    /// The app's shared cache, picked at the first request.
+    #[cfg(feature = "cache")]
+    shared_nonce: std::sync::OnceLock<Option<crate::cache::BoxedCache>>,
+    #[cfg(feature = "cache")]
+    on_store_error: crate::cache::OnStoreError,
 }
 
 impl HmacAuthLayer {
@@ -137,6 +142,10 @@ impl HmacAuthLayer {
                 tenant_of: None,
                 #[cfg(feature = "cache")]
                 nonce_store: None,
+                #[cfg(feature = "cache")]
+                shared_nonce: std::sync::OnceLock::new(),
+                #[cfg(feature = "cache")]
+                on_store_error: crate::cache::OnStoreError::Allow,
             }),
         }
     }
@@ -152,22 +161,31 @@ impl HmacAuthLayer {
     /// A verified signature is stored for `2 × tolerance_secs`, and the
     /// same signature again in that window gets a 401.
     ///
+    /// Without this call the app's shared cache
+    /// ([`crate::cache::configure_shared`]) is used when one is installed.
     /// **Use a shared backend such as Redis.** An in-process cache
     /// only protects one replica, so a replay sent to another replica
-    /// still works. Without this, a captured request can be replayed
+    /// still works. Without any, a captured request can be replayed
     /// until the `X-Date` window closes. A `NullCache` keeps nothing,
-    /// so it is accepted with a warning.
+    /// so it turns replay protection off; boot warns about it.
     #[cfg(feature = "cache")]
     #[must_use]
     pub fn nonce_store(mut self, store: Arc<dyn crate::cache::Cache>) -> Self {
-        if store.stores_nothing() {
-            tracing::warn!(
-                target: "rustango::hmac_auth",
-                "HMAC nonce store keeps nothing (`NullCache`), so replay protection is off; \
-                 use a Redis or database cache"
-            );
-        }
+        crate::cache::note_cache(crate::cache::SecurityStore::HmacNonce, store.as_ref());
         Arc::make_mut(&mut self.inner).nonce_store = Some(store);
+        self
+    }
+
+    /// What a nonce store error does: [`OnStoreError::Allow`] (the default)
+    /// skips the replay check, logged, as `X-Date` still bounds a replay;
+    /// [`OnStoreError::Deny`] answers `503`.
+    ///
+    /// [`OnStoreError::Allow`]: crate::cache::OnStoreError::Allow
+    /// [`OnStoreError::Deny`]: crate::cache::OnStoreError::Deny
+    #[cfg(feature = "cache")]
+    #[must_use]
+    pub fn on_store_error(mut self, policy: crate::cache::OnStoreError) -> Self {
+        Arc::make_mut(&mut self.inner).on_store_error = policy;
         self
     }
 
@@ -336,7 +354,7 @@ async fn verify_request(
     let path = signed.path().to_owned();
     let query = signed.query().unwrap_or("").to_owned();
 
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
     let bytes = match to_bytes(body, cfg.body_limit).await {
         Ok(b) => b,
         Err(_) => return Err(too_large()),
@@ -368,7 +386,13 @@ async fn verify_request(
     // carries the same one. `add` claims it in one step, so of two
     // simultaneous copies only one wins.
     #[cfg(feature = "cache")]
-    if let Some(store) = &cfg.nonce_store {
+    let store = cfg.nonce_store.as_ref().or_else(|| {
+        cfg.shared_nonce
+            .get_or_init(crate::cache::shared_store)
+            .as_ref()
+    });
+    #[cfg(feature = "cache")]
+    if let Some(store) = store {
         let nonce_key = format!(
             "hmac_nonce:{}",
             base64::engine::general_purpose::STANDARD.encode(&parsed.signature)
@@ -379,6 +403,14 @@ async fn verify_request(
         match store.add(&nonce_key, "1", Some(ttl)).await {
             Ok(true) => {}
             Ok(false) => return Err(deny("replayed request")),
+            Err(e) if cfg.on_store_error == crate::cache::OnStoreError::Deny => {
+                tracing::error!(
+                    target: "rustango::hmac_auth",
+                    error = %e,
+                    "HMAC nonce store failed; refusing the request"
+                );
+                return Err(ApiError::store_unavailable_response());
+            }
             // Auth must not depend on the cache, and X-Date still
             // bounds a replay, so pass, but say so.
             Err(e) => tracing::warn!(
@@ -389,6 +421,9 @@ async fn verify_request(
         }
     }
 
+    parts
+        .extensions
+        .insert(crate::auth::ApiKeyId::signed(&parsed.key_id));
     Ok(Request::from_parts(parts, Body::from(bytes)))
 }
 
@@ -1031,18 +1066,15 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn a_bound_key_only_acts_on_its_resolved_tenant() {
-        use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
-        let ctx = Arc::new(DatabaseTenantContext {
-            pools: Arc::new(DatabasePools::<crate::sql::sqlx::Sqlite>::new(
-                BackendKind::Sqlite,
+        use crate::tenancy::extractors::TenantContext;
+        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
+        let ctx = Arc::new(TenantContext {
+            pools: Arc::new(TenantPools::new(
+                crate::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
             )),
             resolver: ChainResolver::new().push(FirstLabel),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-            registry: crate::sql::Pool::Sqlite(
-                crate::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-            ),
         });
         let keys: KeyResolver = Arc::new(|k| matches!(k, "k1" | "k2").then(|| b"secret".to_vec()));
         let tenant_of: KeyTenantResolver =
@@ -1269,6 +1301,50 @@ mod tests {
         }
     }
 
+    /// `Deny`: a nonce store outage refuses with 503.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn a_failing_nonce_store_refuses_under_deny() {
+        let send = |policy| async move {
+            let layer = HmacAuthLayer::new(resolver_for("k1", b"secret"))
+                .nonce_store(Arc::new(Down))
+                .on_store_error(policy);
+            let svc = layer.layer(app().into_service::<Body>());
+            let req = build_signed("POST", "/r", b"x", "k1", b"secret");
+            svc.oneshot(req).await.unwrap()
+        };
+        assert_eq!(send(crate::cache::OnStoreError::Allow).await.status(), 200);
+        let denied = send(crate::cache::OnStoreError::Deny).await;
+        assert_eq!(denied.status(), 503);
+        assert_eq!(denied.headers()["retry-after"], "1");
+    }
+
+    /// With no nonce store set, the app's shared cache stops a replay.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn the_shared_cache_is_the_default_nonce_store() {
+        let shared: Arc<dyn crate::cache::Cache> =
+            Arc::new(crate::cache::testing::SharedMemory::default());
+        crate::cache::with_test_shared(Some(shared), async {
+            let layer = HmacAuthLayer::new(resolver_for("k1", b"secret"));
+            let (date, auth) = sign_now("k1", b"secret", "POST", HOST, "/r", "", b"hi");
+            let mk = || {
+                Request::builder()
+                    .method("POST")
+                    .uri("/r")
+                    .header("host", HOST)
+                    .header(HEADER_DATE, date.clone())
+                    .header(HEADER_AUTH, auth.clone())
+                    .body(Body::from("hi"))
+                    .unwrap()
+            };
+            let svc = layer.layer(app().into_service::<Body>());
+            assert_eq!(svc.clone().oneshot(mk()).await.unwrap().status(), 200);
+            assert_eq!(svc.oneshot(mk()).await.unwrap().status(), 401);
+        })
+        .await;
+    }
+
     /// A nonce store outage lets the request through, but not silently.
     #[cfg(all(feature = "cache", feature = "runtime"))]
     #[test]
@@ -1307,12 +1383,13 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             let _ = HmacAuthLayer::new(resolver_for("k1", b"secret"))
                 .nonce_store(Arc::new(crate::cache::NullCache));
-            let _ = HmacAuthLayer::new(resolver_for("k1", b"secret"))
-                .nonce_store(Arc::new(crate::cache::InMemoryCache::new()));
+            crate::cache::warn_weak_stores();
+            crate::cache::warn_weak_stores();
         });
         let out = buf.contents();
-        assert_eq!(out.matches("replay protection is off").count(), 1, "{out}");
-        assert!(out.contains("rustango::hmac_auth"), "{out}");
+        let line = "HMAC nonce store uses a cache that stores nothing";
+        assert_eq!(out.matches(line).count(), 1, "{out}");
+        assert!(out.contains("rustango::security_stores"), "{out}");
     }
 
     #[tokio::test]

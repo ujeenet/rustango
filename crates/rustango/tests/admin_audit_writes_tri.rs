@@ -10,9 +10,9 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::core::Model as _;
 use rustango::orm::audit::AuditLog;
-use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
+use rustango::prelude::*;
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
@@ -169,7 +169,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Note>(pool).await;
     fresh_table::<Memo>(pool).await;
     fresh_table::<Card>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     for t in [
@@ -358,7 +358,7 @@ async fn inline_writes_of_an_unaudited_child_are_logged(pool: &Pool) {
          &aaw_item-0-id={i1}&aaw_item-0-qty=9"
     );
     let (status, body) = post(pool, &format!("/aaw_order/{o}"), &form).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     assert!(status.is_redirection(), "{status}: {body}");
@@ -424,7 +424,7 @@ async fn inline_delete_and_update_audit_failure_save_nothing(pool: &Pool) {
     for i in 0..2 {
         let values = vec![key(i).into(), o.into(), "n".into()];
         let q = InsertQuery::new(Tag::SCHEMA, vec!["code", "order_id", "note"], values);
-        rustango::sql::insert_pool(pool, &q)
+        rustango::sql::insert_pool(&q, pool)
             .await
             .expect("seed tag");
     }
@@ -484,7 +484,7 @@ async fn seed_note_and_memo(pool: &Pool, code: &str) {
             vec!["code", "body"],
             vec![code.into(), table.into()],
         );
-        rustango::sql::insert_pool(pool, &q).await.expect("seed");
+        rustango::sql::insert_pool(&q, pool).await.expect("seed");
     }
 }
 
@@ -493,7 +493,11 @@ async fn note_count(pool: &Pool) -> i64 {
 }
 
 async fn memo_stamped(pool: &Pool, code: &str) -> bool {
-    let memos = Memo::objects().filter("code", code).fetch(pool).await;
+    let memos = Memo::objects()
+        .with_trashed()
+        .filter("code", code)
+        .fetch(pool)
+        .await;
     memos.expect("fetch memos")[0].deleted_at.is_some()
 }
 
@@ -601,7 +605,7 @@ async fn delete_audit_failure_keeps_the_row(pool: &Pool) {
         )],
         WhereExpr::Predicate(Filter::new("code", Op::Eq, SqlValue::String(key(4)))),
     );
-    rustango::sql::update_pool(pool, &stamp)
+    rustango::sql::update_pool(&stamp, pool)
         .await
         .expect("trash");
 
@@ -646,7 +650,7 @@ fn stamping_admin(pool: &Pool) -> axum::Router {
                         vec![Assignment::new("body", SqlValue::String("stamped".into()))],
                         WhereExpr::Predicate(Filter::new("code", Op::In, SqlValue::List(pks))),
                     );
-                    rustango::sql::update_tx(ctx.tx(), &q)
+                    rustango::sql::update_tx(&q, ctx.tx())
                         .await
                         .map_err(|e| rustango::admin::AdminError::Internal(e.to_string()))?;
                     Ok(())
@@ -672,7 +676,7 @@ async fn tx_action_audits_in_its_transaction(pool: &Pool) {
             vec!["code", "body"],
             vec![code.into(), "card".into()],
         );
-        rustango::sql::insert_pool(pool, &q).await.expect("seed");
+        rustango::sql::insert_pool(&q, pool).await.expect("seed");
     }
     let (status, body) = post_to(
         stamping_admin(pool),
@@ -719,7 +723,8 @@ async fn inline_delete_stamps_a_soft_delete_child(pool: &Pool) {
     );
     let (status, body) = post(pool, &format!("/aaw_order/{o}"), &form).await;
     assert!(status.is_redirection(), "{status}: {body}");
-    let steps = Step::objects().fetch(pool).await.expect("fetch steps");
+    let steps = Step::objects().with_trashed().fetch(pool).await;
+    let steps = steps.expect("fetch steps");
     assert_eq!(steps.len(), 1, "the child was hard-deleted");
     assert!(steps[0].deleted_at.is_some(), "the child was not stamped");
     let ops: Vec<String> = audit_rows(pool, "aaw_step")

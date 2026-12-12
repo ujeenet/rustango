@@ -3,14 +3,13 @@
 //! registry, build per-tenant SQLite pools, and acquire connections —
 //! all without any Postgres dependency at the type level.
 //!
-//! Companion to `pure_sqlite_stack_live.rs` (which tests the
-//! `DatabasePools<DB>` path) — this file covers the unified
-//! `TenantPools<DB>` post-slice-3.
+//! Companion to `pure_sqlite_stack_live.rs` (the full SQLite stack).
 
 #![cfg(all(feature = "sqlite", feature = "tenancy"))]
 
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::{Org, TenantPools};
+use rustango::tenancy::TenantPools;
 
 fn fake_db_org(slug: &str, url: &str) -> Org {
     rustango::testkit::org_with(|o| {
@@ -40,9 +39,9 @@ async fn tenant_pools_sqlite_constructs_and_acquires() {
         "sqlite:file:tenant_pools_test_acme?mode=memory&cache=shared",
     );
 
-    // database_acquire yields a database-mode conn that
+    // acquire yields a database-mode conn that
     // can run a real query.
-    let mut conn = pools.database_acquire(&org).await.expect("acquire");
+    let mut conn = pools.acquire(&org).await.expect("acquire");
     let row: (i64,) = sqlx::query_as("SELECT 42")
         .fetch_one(&mut **conn)
         .await
@@ -61,12 +60,16 @@ async fn tenant_pools_sqlite_rejects_schema_mode() {
     org.storage_mode = rustango::core::tenant::StorageMode::Schema;
     org.schema_name = Some("schemy".into());
 
-    let err = pools.database_pool_for_org(&org).await;
+    let err = pools.scoped_pool(&org).await;
     assert!(err.is_err(), "schema-mode on sqlite must be rejected");
-    let msg = format!("{:?}", err.unwrap_err());
+    let err = err.unwrap_err();
+    assert!(err.to_string().contains("schema-mode"), "{err}");
     assert!(
-        msg.contains("schema-mode") || msg.contains("schema"),
-        "error message should explain schema-mode is PG-only, got: {msg}",
+        matches!(
+            err,
+            rustango::tenancy::TenancyError::SchemaModeUnsupported { .. }
+        ),
+        "{err:?}"
     );
 }
 
@@ -85,7 +88,7 @@ async fn tenant_pools_sqlite_cache_persists() {
     // First acquire creates the cached pool.
     assert_eq!(pools.cached_database_pool_count().await, 0);
     {
-        let mut conn = pools.database_acquire(&org).await.expect("acquire 1");
+        let mut conn = pools.acquire(&org).await.expect("acquire 1");
         sqlx::query("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)")
             .execute(&mut **conn)
             .await
@@ -98,7 +101,7 @@ async fn tenant_pools_sqlite_cache_persists() {
     assert_eq!(pools.cached_database_pool_count().await, 1);
 
     // Second acquire reuses the cached pool — sees the prior row.
-    let mut conn = pools.database_acquire(&org).await.expect("acquire 2");
+    let mut conn = pools.acquire(&org).await.expect("acquire 2");
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM t")
         .fetch_one(&mut **conn)
         .await
@@ -130,17 +133,17 @@ async fn database_cache_evicts_the_idle_tenant_instead_of_refusing() {
 
     // Fill to the cap, then touch tenant 0 so tenant 1 is the idle one.
     for n in 0..2 {
-        pools.database_pool_for_org(&org(n)).await.expect("fill");
+        pools.scoped_pool(&org(n)).await.expect("fill");
     }
     assert_eq!(pools.cached_database_pool_count().await, 2);
     pools
-        .database_pool_for_org(&org(0))
+        .scoped_pool(&org(0))
         .await
         .expect("touch 0 so it is not the eviction victim");
 
     // The over-cap tenant must get a usable pool, not an error.
     let mut conn = pools
-        .database_acquire(&org(2))
+        .acquire(&org(2))
         .await
         .expect("tenant past the cap must still be served");
     sqlx::query("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)")
@@ -160,7 +163,7 @@ async fn database_cache_evicts_the_idle_tenant_instead_of_refusing() {
     // not enough.
     for _ in 0..3 {
         pools
-            .database_pool_for_org(&org(2))
+            .scoped_pool(&org(2))
             .await
             .expect("over-cap tenant stays served on later requests");
     }
@@ -168,7 +171,7 @@ async fn database_cache_evicts_the_idle_tenant_instead_of_refusing() {
 }
 
 async fn marker(pools: &TenantPools<sqlx::Sqlite>, org: &Org) -> String {
-    let mut conn = pools.database_acquire(org).await.expect("acquire");
+    let mut conn = pools.acquire(org).await.expect("acquire");
     sqlx::query_scalar("SELECT name FROM marker")
         .fetch_one(&mut **conn)
         .await

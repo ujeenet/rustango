@@ -37,31 +37,22 @@ How the registry, tenants, storage modes and routing fit together is on
 The console is a router you mount; how much it can do depends on what you hand it.
 
 ```rust
-use rustango::tenancy::operator_console::{router, router_with_pools, router_with_provisioning, SessionSecret};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
 
-// `pools` here is an `Arc<TenantPools<_>>`.
+// `pools` here is an `Arc<TenantPools<_>>`; the console reads the registry from it.
 
 // Read-only: browse tenants, operators and the audit log.
-let app = router(registry.clone(), SessionSecret::from_env_or_random());
+let app = OperatorConsole::new(pools.clone(), secret.clone()).read_only().router();
 
 // …plus editing tenants, managing operators, binding hostnames, pre-warming pools.
-let app = router_with_pools(registry.clone(), pools.clone().into_invalidator(), secret);
+let app = OperatorConsole::new(pools.clone(), secret.clone()).router();
 
 // …plus provisioning new tenants and running migrations.
 let provisioner = Provisioner::new(pools.clone(), registry_url.clone(), "migrations").erased();
-let app = router_with_provisioning(
-    registry.clone(),
-    pools.clone().into_invalidator(),
-    provisioner,
-    secret,
-);
+let app = OperatorConsole::new(pools.clone(), secret).provisioner(provisioner).router();
 ```
 
-Two conversions are doing work there and neither is optional. `pools`
-goes in as `Arc<dyn TenantPoolInvalidator>`, so it needs
-`.into_invalidator()` — the console only ever invalidates pools, and
-taking the narrow trait is what stops it reaching the rest of them.
 `Provisioner::new` closes over the pools, the registry URL and the
 migrations directory, and `.erased()` puts it behind
 `Arc<dyn TenantProvisioner>`.
@@ -389,9 +380,9 @@ change-password pages. See [the admin's branding section](admin.md#the-tenant-ad
 
 ## The three capability levels
 
-Which routes exist depends on which constructor you mounted:
+Which routes exist depends on how you built the console:
 
-| | `router` | `router_with_pools` | `router_with_provisioning` |
+| | `.read_only()` | default | `.provisioner(p)` |
 |---|---|---|---|
 | Browse tenants, operators, audit log | ✓ | ✓ | ✓ |
 | Edit a tenant, manage hostnames | | ✓ | ✓ |
@@ -404,21 +395,16 @@ Which routes exist depends on which constructor you mounted:
 
 Routes that are not mounted return 404 rather than 403 — a read-only console does not advertise what it cannot do.
 
-### Three more constructors, for wiring rather than capability
+### Wiring, not capability
 
-The three above are the capability levels. The rest take the same
-levels and add wiring, so they are not a fourth and fifth rung:
+Two more builder methods add wiring rather than a capability level:
 
-| Constructor | Level | What else it takes |
-|---|---|---|
-| `router_with_brand_storage` | read-only, or edit if you pass `Some(pools)` | a `BoxedStorage` for branding uploads, when the default `LocalStorage` is not where you want them |
-| `router_with_impersonation` | edit | brand storage, the tenant session secret and a handoff URL, so an operator can enter a tenant |
-| `router_full` | whatever you pass | all of the above as `Option`s — `None` simply does not mount those routes |
+| Method | What it takes |
+|---|---|
+| `.brand_storage(s)` | a `BoxedStorage` for branding uploads, when the default `LocalStorage` is not where you want them |
+| `.impersonation(secret, url)` | the tenant session secret and a handoff URL, so an operator can enter a tenant |
 
 `rustango::server::Builder::serve` mounts impersonation for you; a custom mount
-point opts in by using `router_with_impersonation` in place of
-`router_with_pools`. Reach for `router_full` when you need a
-combination the shorthands do not name — it exists so that a new
-pairing does not need a new positional constructor.
+point opts in with `.impersonation(..)`.
 
 **Every operator is fully capable.** There are no per-operator permission gates: an operator can reach every tenant and every action the console offers. The access-control boundary is the operator list itself, which is why deactivating one takes effect on their next request.

@@ -39,27 +39,16 @@ pub struct RegistrationOutcome {
     pub user_verified: bool,
 }
 
-impl RegistrationOutcome {
-    /// Refuse the registration when `policy` is [`UserVerification::Required`]
-    /// and the authenticator did not verify the user.
-    ///
-    /// # Errors
-    /// [`PasskeyError::UserNotVerified`].
-    pub fn require(self, policy: UserVerification) -> Result<Self, PasskeyError> {
-        policy.check(self.user_verified).map(|()| self)
-    }
-}
-
 /// Whether the authenticator must verify the user (PIN or biometric).
-/// Send it in the options, then check it on the outcome with `require`:
-/// the browser's answer is not proof.
+/// Send it in the options and pass the same one to `verify_*`: the
+/// browser's answer is not proof. The default is `Required`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UserVerification {
     /// Fail unless the user is verified. Needed to trust PRF output.
+    #[default]
     Required,
     /// Verify when the authenticator can.
-    #[default]
     Preferred,
     /// Skip verification when possible.
     Discouraged,
@@ -83,9 +72,8 @@ impl UserVerification {
 }
 
 /// Verify a registration response (WebAuthn §7.1, `none`/self attestation).
-/// It checks presence, not user verification: when the options asked for
-/// [`UserVerification::Required`], call `.require(UserVerification::Required)`
-/// on the outcome, or a touch-only key is accepted.
+/// Under [`UserVerification::Required`] a touch-only key is refused; pass
+/// the policy the options sent.
 ///
 /// `challenge` is the value handed to [`registration_options_json`];
 /// `client_data_json` + `attestation_object` are the decoded
@@ -100,6 +88,7 @@ pub fn verify_registration(
     allowed_origins: &[String],
     client_data_json: &[u8],
     attestation_object: &[u8],
+    policy: UserVerification,
 ) -> Result<RegistrationOutcome, PasskeyError> {
     // 1. clientDataJSON: type / challenge / origin.
     verify::parse_and_verify_client_data(
@@ -121,6 +110,7 @@ pub fn verify_registration(
         return Err(PasskeyError::UserNotPresent);
     }
     let user_verified = ad.user_verified();
+    policy.check(user_verified)?;
     let attested = ad.attested.ok_or_else(|| {
         PasskeyError::AuthData("registration authData has no attested credential data".into())
     })?;
@@ -139,7 +129,7 @@ pub fn verify_registration(
 
 /// Verify an authentication (assertion) response (WebAuthn §7.2).
 /// Returns the new signature counter and the UV flag. As with
-/// [`verify_registration`], enforce a `Required` policy with `.require(..)`.
+/// [`verify_registration`], `policy` is the one the options sent.
 ///
 /// # Errors
 /// The matching [`PasskeyError`] for whichever check fails (including
@@ -154,6 +144,7 @@ pub fn verify_authentication(
     client_data_json: &[u8],
     authenticator_data: &[u8],
     signature_der: &[u8],
+    policy: UserVerification,
 ) -> Result<AuthenticationOutcome, PasskeyError> {
     verify::parse_and_verify_client_data(
         client_data_json,
@@ -166,6 +157,7 @@ pub fn verify_authentication(
     if !ad.user_present() {
         return Err(PasskeyError::UserNotPresent);
     }
+    policy.check(ad.user_verified())?;
     verify::verify_es256_assertion(
         stored_cose_public_key,
         authenticator_data,
@@ -191,19 +183,7 @@ pub struct AuthenticationOutcome {
     /// New signature counter; persist via [`super::update_sign_count`].
     pub sign_count: i64,
     /// The UV flag: the user passed a PIN or biometric, not just a touch.
-    /// Refuse when your policy needs user verification.
     pub user_verified: bool,
-}
-
-impl AuthenticationOutcome {
-    /// Refuse the sign-in when `policy` is [`UserVerification::Required`]
-    /// and the authenticator did not verify the user.
-    ///
-    /// # Errors
-    /// [`PasskeyError::UserNotVerified`].
-    pub fn require(self, policy: UserVerification) -> Result<Self, PasskeyError> {
-        policy.check(self.user_verified).map(|()| self)
-    }
 }
 
 /// `PublicKeyCredentialCreationOptions` JSON for
@@ -292,7 +272,7 @@ impl<'a> RegistrationOptions<'a> {
         self
     }
 
-    /// Ask for user verification; check it with [`RegistrationOutcome::require`].
+    /// Ask for user verification; pass the same policy to [`verify_registration`].
     pub fn user_verification(mut self, policy: UserVerification) -> Self {
         self.user_verification = policy;
         self
@@ -380,7 +360,7 @@ impl<'a> AuthenticationOptions<'a> {
         self
     }
 
-    /// Ask for user verification; check it with [`AuthenticationOutcome::require`].
+    /// Ask for user verification; pass the same policy to [`verify_authentication`].
     pub fn user_verification(mut self, policy: UserVerification) -> Self {
         self.user_verification = policy;
         self
@@ -531,10 +511,10 @@ mod tests {
             &origins,
             &client,
             &attestation_object(&ad),
+            UserVerification::default(),
         )
         .unwrap();
         assert!(outcome.user_verified);
-        assert!(outcome.require(UserVerification::Required).is_ok());
     }
 
     #[test]
@@ -551,16 +531,30 @@ mod tests {
         let att_obj = attestation_object(&reg_ad);
         let reg_client = client_data("webauthn.create", &reg_challenge, "https://example.com");
 
-        let outcome =
-            verify_registration(&reg_challenge, rp_id, &origins, &reg_client, &att_obj).unwrap();
-        assert_eq!(outcome.credential_id, verify::b64url_encode(cred_id));
-        assert_eq!(outcome.sign_count, 1);
-        // A touch-only registration fails a `Required` policy.
-        assert!(!outcome.user_verified);
+        // A touch-only registration fails the default `Required` policy.
         assert!(matches!(
-            outcome.clone().require(UserVerification::Required),
+            verify_registration(
+                &reg_challenge,
+                rp_id,
+                &origins,
+                &reg_client,
+                &att_obj,
+                UserVerification::default(),
+            ),
             Err(PasskeyError::UserNotVerified)
         ));
+        let outcome = verify_registration(
+            &reg_challenge,
+            rp_id,
+            &origins,
+            &reg_client,
+            &att_obj,
+            UserVerification::Preferred,
+        )
+        .unwrap();
+        assert_eq!(outcome.credential_id, verify::b64url_encode(cred_id));
+        assert_eq!(outcome.sign_count, 1);
+        assert!(!outcome.user_verified);
         // The stored key must verify a signature from `sk`.
         verify::cose_es256_key(&outcome.cose_public_key).unwrap();
 
@@ -589,6 +583,7 @@ mod tests {
             &auth_client,
             &auth_ad,
             &sig,
+            UserVerification::Preferred,
         )
         .unwrap();
         assert_eq!(new_count.sign_count, 2);
@@ -600,6 +595,7 @@ mod tests {
         flags: u8,
         count: u32,
         stored: i64,
+        policy: UserVerification,
     ) -> Result<AuthenticationOutcome, PasskeyError> {
         let rp_id = "example.com";
         let origins = vec!["https://example.com".to_owned()];
@@ -619,29 +615,42 @@ mod tests {
         let sig = sk.sign(&signed);
 
         verify_authentication(
-            &challenge, rp_id, &origins, &cose, stored, &client, &ad, &sig,
+            &challenge, rp_id, &origins, &cose, stored, &client, &ad, &sig, policy,
         )
     }
 
     #[test]
     fn counter_regression_is_rejected() {
         // Stored count 5 > presented 3 → regression rejected.
-        let r = assert_with(0b0000_0001, 3, 5);
+        let r = assert_with(0b0000_0001, 3, 5, UserVerification::Preferred);
         assert!(matches!(r, Err(PasskeyError::CounterRegression)));
     }
 
     #[test]
     fn clone_resetting_counter_to_zero_is_rejected() {
-        let r = assert_with(0b0000_0001, 0, 5);
+        let r = assert_with(0b0000_0001, 0, 5, UserVerification::Preferred);
         assert!(matches!(r, Err(PasskeyError::CounterRegression)));
         // An authenticator with no counter (0 → 0) still works.
-        assert_eq!(assert_with(0b0000_0001, 0, 0).unwrap().sign_count, 0);
+        assert_eq!(
+            assert_with(0b0000_0001, 0, 0, UserVerification::Preferred)
+                .unwrap()
+                .sign_count,
+            0
+        );
     }
 
     #[test]
     fn user_verified_flag_is_returned() {
-        assert!(assert_with(0b0000_0101, 1, 0).unwrap().user_verified);
-        assert!(!assert_with(0b0000_0001, 1, 0).unwrap().user_verified);
+        assert!(
+            assert_with(0b0000_0101, 1, 0, UserVerification::Preferred)
+                .unwrap()
+                .user_verified
+        );
+        assert!(
+            !assert_with(0b0000_0001, 1, 0, UserVerification::Preferred)
+                .unwrap()
+                .user_verified
+        );
     }
 
     #[test]
@@ -653,12 +662,12 @@ mod tests {
         let auth = authentication_options_json("example.com", b"chal", &["abc".to_owned()]);
         assert_eq!(auth["rpId"], "example.com");
         assert_eq!(auth["allowCredentials"][0]["id"], "abc");
-        // The plain helpers keep `preferred` and send no extensions.
+        // The plain helpers ask for the default `required` and send no extensions.
         assert_eq!(
             reg["authenticatorSelection"]["userVerification"],
-            "preferred"
+            "required"
         );
-        assert_eq!(auth["userVerification"], "preferred");
+        assert_eq!(auth["userVerification"], "required");
         assert!(reg.get("extensions").is_none() && auth.get("extensions").is_none());
     }
 
@@ -690,16 +699,15 @@ mod tests {
         );
     }
 
-    /// `Required` refuses an assertion without the UV flag.
+    /// The default `Required` refuses an assertion without the UV flag.
     #[test]
     fn required_user_verification_refuses_a_touch_only_assertion() {
-        let touch = assert_with(0b0000_0001, 1, 0).unwrap();
+        assert_eq!(UserVerification::default(), UserVerification::Required);
         assert!(matches!(
-            touch.require(UserVerification::Required),
+            assert_with(0b0000_0001, 1, 0, UserVerification::default()),
             Err(PasskeyError::UserNotVerified)
         ));
-        assert!(touch.require(UserVerification::Preferred).is_ok());
-        let verified = assert_with(0b0000_0101, 1, 0).unwrap();
-        assert!(verified.require(UserVerification::Required).is_ok());
+        assert!(assert_with(0b0000_0001, 1, 0, UserVerification::Preferred).is_ok());
+        assert!(assert_with(0b0000_0101, 1, 0, UserVerification::default()).is_ok());
     }
 }

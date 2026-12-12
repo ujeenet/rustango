@@ -210,7 +210,7 @@ async fn read_all(
 ) -> Result<Vec<Value>, ExecError> {
     match tx {
         Some(tx) => crate::sql::select_rows_as_json_tx(tx, q, fields).await,
-        None => crate::sql::select_rows_as_json(pool, q, fields).await,
+        None => crate::sql::select_rows_as_json(q, fields, pool).await,
     }
 }
 
@@ -222,6 +222,6 @@ async fn read_one(
 ) -> Result<Option<Value>, ExecError> {
     match tx {
         Some(tx) => crate::sql::select_one_row_as_json_tx(tx, q, fields).await,
-        None => crate::sql::select_one_row_as_json(pool, q, fields).await,
+        None => crate::sql::select_one_row_as_json(q, fields, pool).await,
     }
 }

@@ -103,7 +103,7 @@ mod tests {
 
     fn agent(id: i64, org_id: i64) -> super::super::McpAgent {
         super::super::McpAgent {
-            agent_id: id,
+            agent_id: crate::core::AgentId::new(id),
             tenant: "acme".into(),
             org_id,
             skills: vec![],

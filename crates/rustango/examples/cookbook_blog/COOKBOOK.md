@@ -1175,13 +1175,13 @@ pub post_id: i64,    // delete the parent post → comment goes too
 ```
 
 #### 2.25.6 `#[rustango(extra_permissions = "code:Label, ...")]`
-**What**: Extra permission codenames, each with a human label, seeded alongside the auto-generated `add` / `change` / `delete` / `view`. `auto_create_permissions_pool` writes one row per pair under `<table>.<codename>`.
+**What**: Extra permission codenames, each with a human label, seeded alongside the auto-generated `add` / `change` / `delete` / `view`. `auto_create_permissions` writes one row per pair under `<table>.<codename>`.
 
 ```rust
 #[rustango(table = "post", permissions, extra_permissions = "approve:Can approve posts, archive:Can archive posts")]
 ```
 
-Granted via the usual `set_user_perm_pool` / role machinery.
+Granted via the usual `set_user_perm` / role machinery.
 
 #### 2.25.7 `#[rustango(default_permissions = "view,change")]`
 **What**: Opt out of the full CRUD permission set. Empty (the default) seeds all four; `"view,change"` seeds only view + change. Useful for read-mostly reference tables where `add` / `delete` are operator-only.
@@ -1368,7 +1368,7 @@ test result: ok. 17 passed; 0 failed; 0 ignored
   `Vec<HashMap<String, SqlValue>>` → `aggregate_count_and_sum`.
   Note the order: `fetch_aggregate_on` is **query-first** and takes any
   `SqlExecutor` (a `&Pool`, a held `PoolConn`, a `PoolTx`). The pool
-  form `rustango::sql::fetch_aggregate_dict(&pool, &q)` is
+  form `rustango::sql::fetch_aggregate_dict(&q, &pool)` is
   **pool-first**; that is what [`docs/orm.md`](../../../../docs/orm.md)
   uses. Reach for `_on` only when you need the aggregate on a specific
   connection or open transaction.
@@ -1434,7 +1434,8 @@ let sql = Post::objects().filter("published", true).to_sql(&pool)?;
 ```rust
 // Find-or-default in one call. Returns (row, exists: bool) so
 // edit-or-create form handlers know which path was taken.
-let (post, exists) = Post::find_or_new(form.id, &pool, || Post {
+let form = submitted_form(); // the edit form: { id, title }
+let (mut post, exists) = Post::find_or_new(form.id, &pool, || Post {
     id: Auto::default(),
     title: form.title.clone(),
 }).await?;
@@ -1454,10 +1455,10 @@ let total: Option<i64> = Post::objects()
     .sum::<i64>("views", &pool).await?;
 let avg: Option<f64>  = Post::objects().avg::<f64>("views", &pool).await?;
 
-// Row locking — Eloquent muscle-memory alias:
+// Row locking:
 let row = Post::objects()
     .filter("id", 42)
-    .lock_for_update()                 // == select_for_update()
+    .select_for_update()
     .first(&pool).await?;
 ```
 
@@ -1567,7 +1568,7 @@ pointers on those sections.
 * §5.71 schema-per-tenant — `create_tenant_if_missing(...)` creates a
   PG schema named after the slug + INSERTs the `Org` row + applies
   tenant-scoped migrations.
-* §5.73 `TenantPools::pool_for_org(&org)` — returns a tenant-scoped
+* §5.73 `TenantPools::scoped_pool(&org)` — returns a tenant-scoped
   pool whose `search_path` lands on the tenant's schema.
 * §5.74 `tenancy::migrate_registry / migrate_tenants` — registry-
   scoped vs tenant-scoped migration passes.
@@ -1683,7 +1684,7 @@ Also exposes session TTLs (`tenant_session_ttl`, `operator_session_ttl` (at most
 
 **When**: Customer support — operator needs to reproduce a tenant-side bug; admin maintenance — fix a malformed model row in a tenant DB; onboarding — sanity-check a freshly-provisioned tenant before handing it over.
 
-**API**: [`tenancy::tenant_console::TenantSessionPayload::impersonation`](../../src/tenancy/tenant_console.rs); [`operator_console::router_with_impersonation`](../../src/tenancy/operator_console/mod.rs); [`admin::Builder::impersonated_by`](../../src/admin/urls.rs).
+**API**: [`tenancy::tenant_console::TenantSessionPayload::impersonation`](../../src/tenancy/tenant_console.rs); [`operator_console::OperatorConsole::impersonation`](../../src/tenancy/operator_console/mod.rs); [`admin::Builder::impersonated_by`](../../src/admin/urls.rs).
 
 **Recipe**: enabled automatically by `server::Builder` when both an operator session secret and a tenant session secret are configured. The operator-side form posts to `/orgs/{slug}/impersonate`; the response sets a slug-pinned tenant cookie with TTL `RouteConfig::impersonation_ttl` (default 1h), which `RUSTANGO_OPERATOR_IMPERSONATION_TTL_SECS` overrides; a value that is not a whole number of seconds of at least 1 stops the server at boot. The cookie payload carries an `imp` field (operator user id) — distinguishable from native tenant sessions and audit-logged into `rustango_audit_log` on issue. Clicking "End impersonation" in the banner clears the cookie.
 
@@ -1759,7 +1760,7 @@ cargo run -- create-user acme alice --password Hunter2-alice-pw
 **API**:
 - [`tenancy::routes::RouteConfig::change_password_url`](../../src/tenancy/routes.rs) (default `/change-password`; `legacy()` → `/__change-password`).
 - [`admin::Builder::change_password_url`](../../src/admin/urls.rs) — surfaces the link in the standalone admin sidebar; tenant admin Builder threads it through automatically.
-- [`tenancy::password::generate(length)`](../../src/tenancy/password.rs) — `OsRng`-backed generator over a 58-character unambiguous alphabet (no `0/O`, `1/l/I`).
+- [`auth::passwords::generate(length)`](../../src/auth/passwords.rs) — `OsRng`-backed generator over a 58-character unambiguous alphabet (no `0/O`, `1/l/I`).
 
 **Recipe** (tenant admin):
 
@@ -1808,7 +1809,7 @@ test result: ok. 7 passed; 0 failed; 0 ignored
   `passwords::verify` round-trip + `strength_score` issue list.
   → `passwords_hash_and_verify_round_trip`,
   `passwords_strength_score_flags_weak`
-* §6.84 `api_keys::generate_key()` → `(token, prefix, hash)`.
+* §6.84 `api_keys::generate_key()` → `NewApiKey { token, prefix, hash }`.
   `split_token(token)` → `(prefix, secret)`. `verify_key(secret, hash)`.
   → `api_keys_issue_then_verify`
 * §6.85 `jwt::Claims::new(sub).issuer(...).audience(...).ttl(...)` →
@@ -2304,7 +2305,7 @@ let publish: BulkActionFn = Arc::new(|pool, pks| {
             .filter("id__in", SqlValue::List(pks))
             .update()
             .set("status", "published")
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .map(drop)
             .map_err(|e| e.to_string())
@@ -2427,7 +2428,7 @@ under `form.errors.__all__` for top-of-form rendering.
 For multi-tenant projects (subdomain / schema / per-tenant database)
 every CBV ships a `tenant_router(prefix, tera)` variant that drops
 the `pool` argument — each request resolves its own connection via
-the [`crate::extractors::Tenant`] extractor instead of capturing a
+the [`crate::tenancy::extractors::Tenant`] extractor instead of capturing a
 single pool at mount time. Mirrors `viewset::ViewSet::tenant_router`.
 
 ```rust
@@ -2788,14 +2789,14 @@ Every `_pool` executor function has a SQLite arm now. The
 | `SELECT COUNT(*)`             | `QuerySet::count` (`CounterPool`)            |
 | `WHERE col <op> v`            | `QuerySet::filter` (Eq/Gt/In/Like/ILike/Between) |
 | `ORDER BY` / `LIMIT`/ `OFFSET`| `QuerySet::order_by/limit/offset`            |
-| `INSERT …, …, …` batch        | `bulk_insert_pool(&pool, &BulkInsertQuery)`  |
+| `INSERT …, …, …` batch        | `bulk_insert_pool(&BulkInsertQuery, &pool)`  |
 | FK join (`select_related`)    | `QuerySet::select_related` (`LoadRelatedSqlite`) |
-| Parents + children prefetch   | `fetch_with_prefetch_pool`                   |
+| Parents + children prefetch   | `fetch_with_prefetch`                   |
 | Filtered/ordered prefetch     | `fetch_with_prefetch_filtered` (prefetch a narrowed child set) |
 | `BEGIN` / `COMMIT`            | `transaction_pool` → `TxConn::Sqlite(tx)`    |
 | `GROUP BY` + `MIN/MAX/AVG/SUM/COUNT` | `QuerySet::aggregate().compile()` + `fetch_aggregate_pool` |
 | Raw SQL (typed)               | `raw_query_pool::<T>(sql, binds, &pool)`     |
-| Raw SQL (rows affected)       | `raw_execute_pool(&pool, sql, binds)`        |
+| Raw SQL (rows affected)       | `raw_execute_pool(sql, binds, &pool)`        |
 
 > **Tip**: for a table-wide *scalar* aggregate — one row, `MIN(age)` over
 > the whole table — call `.values(&[])` before `.annotate(...)`.
@@ -2859,7 +2860,7 @@ async fn fresh_pool() -> Pool {
     let pool: Pool = sqlite.into();
     let dialect = pool.dialect();
     let sql = ddl::create_table_sql_with_dialect(dialect, MyModel::SCHEMA);
-    raw_execute_pool(&pool, &sql, vec![]).await.unwrap();
+    raw_execute_pool(&sql, vec![], &pool).await.unwrap();
     pool
 }
 ```
@@ -2947,9 +2948,9 @@ combine with the existing dialect features:
 
 ```toml
 [dependencies]
-rustango = { version = "0.90", features = ["sqlite"] }
+rustango = { version = "0.95", features = ["sqlite"] }
 # or both at once:
-rustango = { version = "0.90", features = ["postgres", "sqlite"] }
+rustango = { version = "0.95", features = ["postgres", "sqlite"] }
 ```
 
 The macro emits per-backend trait impls only when the feature is
@@ -3377,9 +3378,9 @@ exclusive).
 
 ```rust,ignore
 let pool = rustango::sql::Pool::connect("sqlite:./var/jobs.db?mode=rwc").await?;
-rustango::jobs::pg::PgJobQueue::ensure_table_pool(&pool).await?;
+rustango::jobs::pg::PgJobQueue::ensure_table(&pool).await?;
 let queue = std::sync::Arc::new(
-    rustango::jobs::pg::PgJobQueue::with_workers_pool(pool, 1)
+    rustango::jobs::pg::PgJobQueue::with_workers(pool, 1)
 );
 queue.register::<SendWelcomeEmail>().await;
 queue.start().await;
@@ -3416,7 +3417,7 @@ UPDATE`, `INSERT … RETURNING`) translated to portable equivalents.
 
 ```toml
 # Tri-dialect media
-rustango = { version = "0.90", default-features = false, features = ["sqlite", "media", "storage"] }
+rustango = { version = "0.95", default-features = false, features = ["sqlite", "media", "storage"] }
 ```
 
 ```rust,ignore
@@ -3430,8 +3431,8 @@ let m = manager.get(m.id.get().copied().unwrap()).await?.unwrap();
 ### 16.225 — Permissions facade, fixtures, auth
 
 The top-level `rustango::auth::permissions::*_for_model_pool<T>` typed
-helpers, `tenancy::auth::authenticate_user_pool`, and `fixtures::
-load_all_pool` / `Fixture::load_into_pool` all run on any backend.
+helpers, `tenancy::auth::authenticate_user`, and `fixtures::
+load_all` / `Fixture::load_into` all run on any backend.
 
 ### Tests covering this chapter
 
@@ -3460,7 +3461,7 @@ their absence is worth stating.
   `CREATE TABLE`. The earlier workaround skipped FKs on SQLite
   entirely, which silently dropped referential integrity rather than
   merely failing.
-- **SQLite — `apply_all_pool` and framework models.** Fixed.
+- **SQLite — `apply_all` and framework models.** Fixed.
   It walks `bootstrap_models()` and the DDL is emitted per dialect, so
   the framework's own tables create cleanly on SQLite. Verified by
   running it against `sqlite::memory:` with tenancy and batteries on —
@@ -3478,7 +3479,7 @@ your framework-exposed **tools** over JSON-RPC 2.0 / Streamable HTTP.
 
 ```toml
 # Cargo.toml
-rustango = { version = "0.90", features = ["mcp"] }
+rustango = { version = "0.95", features = ["mcp"] }
 # mcp pulls tenancy + sse + serializer + openapi automatically.
 ```
 

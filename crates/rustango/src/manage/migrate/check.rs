@@ -44,8 +44,11 @@ pub(super) fn time_zone_warning(converted: Option<&str>) -> Option<String> {
 }
 
 pub(super) fn collation_warning(collation: &str) -> Option<String> {
+    // The pool's connection collation (`utf8mb4_unicode_ci`) only types literals; a column's
+    // own collation, inherited from the database, decides `=` and `unique`.
     const FIX: &str = "create the database with `COLLATE utf8mb4_0900_as_cs` \
-                       (see the MySQL section of docs/getting-started.md)";
+                       (columns inherit it; the pool's connection collation does not change \
+                       that; see the MySQL section of docs/getting-started.md)";
     if collation.ends_with("_ci") {
         Some(format!(
             "database default collation `{collation}` ignores case: `=` and `unique` on \
@@ -374,7 +377,7 @@ where
     }
 
     // DB connectivity — tri-dialect via raw_execute_pool.
-    if crate::sql::raw_execute_pool(pool, "SELECT 1", Vec::new())
+    if crate::sql::raw_execute_pool("SELECT 1", Vec::new(), pool)
         .await
         .is_err()
     {
@@ -432,7 +435,7 @@ where
     if deploy {
         let mut audit = DeployAuditFindings::default();
         run_deploy_audit(&deploy_audit_env(deploy_findings.is_some()), &mut audit);
-        // Settings audit (#87 slice 4) — flags dev-defaults left in
+        // Settings audit — flags dev-defaults left in
         // prod (e.g. `headers_preset = "dev"` in `prod_settings.toml`).
         // Gated by the `config` feature; no-op without it.
         #[cfg(feature = "config")]

@@ -530,7 +530,7 @@ pub(super) fn viewset_template_tenant(
         r#"//! Auto-scaffolded by `manage make:viewset {name} --tenant`.
 //!
 //! Tenant-aware viewset: each request resolves the connection via
-//! `{crate_root}::extractors::Tenant`, so the same `router()` serves
+//! `{crate_root}::tenancy::extractors::Tenant`, so the same `router()` serves
 //! every tenant under their own subdomain / schema / database.
 //!
 //! Since v0.30 (#80), `tenant_router` carries the full static-router
@@ -542,7 +542,7 @@ use std::sync::Arc;
 use axum::Router;
 use {crate_root}::core::Model as _;
 use {crate_root}::tenancy::{{ModelBackend, RouterAuthExt as _}};
-use {crate_root}::viewset::ViewSet;
+use {crate_root}::api::viewset::ViewSet;
 
 use {model_path};
 
@@ -1140,11 +1140,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
 
     // The queue is tri-dialect despite the `Database` name — the table
     // DDL and the row-pickup strategy are chosen from the pool's dialect.
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    DatabaseJobQueue::ensure_table(&pool).await?;
     // A worker killed mid-job (OOM, SIGKILL) never reaches its shutdown,
     // so its rows stay locked. This unlocks them at start and every minute.
     let queue = Arc::new(
-        DatabaseJobQueue::with_workers_pool(pool.clone(), 4)
+        DatabaseJobQueue::with_workers(pool.clone(), 4)
             .reclaim_stuck_after(Duration::from_secs(300)),
     );
 
@@ -1165,7 +1165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
 
     // SIGINT *and* SIGTERM. `tokio::signal::ctrl_c()` alone is
     // SIGINT-only, so under `docker stop` the drain below never runs.
-    {crate_root}::shutdown::shutdown_signal().await;
+    {crate_root}::server::shutdown::shutdown_signal().await;
 
     tracing::info!("{snake}: signal received, draining in-flight jobs");
     queue.shutdown().await;

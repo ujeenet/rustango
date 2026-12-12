@@ -4,6 +4,7 @@
 //!
 //! Hand-written per backend, as the ledger: these are server catalog calls.
 
+use crate::migrate::LockWaitScope as Scope;
 use crate::migrate::MigrateError;
 use crate::sql::Pool;
 use crate::sql::{PoolConn, PooledConn};
@@ -14,8 +15,15 @@ use crate::sql::{PoolConn, PooledConn};
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "backend", rename_all = "snake_case")]
 pub(crate) enum Session {
-    /// `pid` and `backend_start` together: a pid alone is reused.
-    Postgres { pid: i64, backend_start: String },
+    /// `pid` and `backend_start` together: a pid alone is reused. The
+    /// unit's statements: a pooler's server connection serves other clients
+    /// too, so the backend must run one of them (none recorded: not checked).
+    Postgres {
+        pid: i64,
+        backend_start: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        statements: Vec<String>,
+    },
     /// `CONNECTION_ID()`, with what proves a live thread is still this one:
     /// the server (`@@server_uuid`, start time from `Uptime`), the user and
     /// the unit's statement, which names its table.
@@ -45,54 +53,43 @@ pub(crate) struct DdlConn {
 }
 
 impl DdlConn {
-    /// `statement` is what the unit runs on it (MySQL proves a thread by it).
+    /// `statements` are what the unit runs on it: they prove the session
+    /// is still the unit's (MySQL by its single statement).
     ///
     /// # Errors
     /// Driver failures.
     pub(crate) async fn open(
         pool: &Pool,
-        statement: &str,
-        lock: std::time::Duration,
+        statements: &[String],
+        lock: crate::migrate::TableLockTimeout,
     ) -> Result<Self, MigrateError> {
-        // SQLite has no DDL session: neither is read there.
-        let _ = (statement, lock);
+        // SQLite has no DDL session: it is not read there.
+        let _ = statements;
         let mut conn = pool.acquire().await?;
         conn.close_on_drop();
+        // The DDL lock timeout (6.6); session-wide, the connection closes after.
+        lock.on_conn(&mut conn).await?;
+        if let Some(sql) = no_statement_timeout(conn.dialect().kind(), Scope::Session) {
+            execute(&mut conn, sql).await?;
+        }
         let session = match conn.conn() {
             #[cfg(feature = "postgres")]
             PooledConn::Postgres(c) => {
                 use sqlx::Executor as _;
-                // The DDL lock timeout (6.6); session-wide, the connection closes after.
-                (&mut **c)
-                    .execute(crate::sql::audited::raw_sql(format!(
-                        "SET lock_timeout = {}",
-                        lock.as_millis()
-                    )))
-                    .await?;
                 // PG 14+; older servers lack the setting and keep the default.
                 let _ = (&mut **c)
                     .execute(sqlx::raw_sql("SET client_connection_check_interval = 1000"))
                     .await;
-                let (pid, backend_start): (i32, String) = sqlx::query_as(
-                    "SELECT pid, backend_start::text FROM pg_stat_activity \
-                     WHERE pid = pg_backend_pid()",
-                )
-                .fetch_one(&mut **c)
-                .await?;
+                let (pid, backend_start): (i32, String) =
+                    sqlx::query_as(PG_SESSION_SQL).fetch_one(&mut **c).await?;
                 Some(Session::Postgres {
                     pid: i64::from(pid),
                     backend_start,
+                    statements: statements.to_vec(),
                 })
             }
             #[cfg(feature = "mysql")]
             PooledConn::Mysql(c) => {
-                use sqlx::Executor as _;
-                (&mut **c)
-                    .execute(crate::sql::audited::raw_sql(format!(
-                        "SET SESSION lock_wait_timeout = {}",
-                        lock.as_secs().max(1)
-                    )))
-                    .await?;
                 let (id, user): (u64, String) = sqlx::query_as(
                     "SELECT CONNECTION_ID(), SUBSTRING_INDEX(CURRENT_USER(), '@', 1)",
                 )
@@ -104,7 +101,7 @@ impl DdlConn {
                     server_uuid,
                     server_started,
                     user,
-                    statement: statement.to_owned(),
+                    statement: statements.first().cloned().unwrap_or_default(),
                 })
             }
             #[cfg(feature = "sqlite")]
@@ -122,6 +119,22 @@ impl DdlConn {
     }
 }
 
+/// What lifts the statement timeout for a schema unit: a role or database
+/// default (`statement_timeout`, `max_execution_time`) must not kill a long
+/// DDL or index build. Data units set their own. SQLite has none.
+pub(crate) fn no_statement_timeout(
+    kind: crate::sql::DialectKind,
+    scope: Scope,
+) -> Option<&'static str> {
+    match (kind, scope) {
+        (crate::sql::DialectKind::Postgres, Scope::Tx) => Some("SET LOCAL statement_timeout = 0"),
+        (crate::sql::DialectKind::Postgres, Scope::Session) => Some("SET statement_timeout = 0"),
+        // Always the session's: its connection closes after the unit.
+        (crate::sql::DialectKind::Mysql, _) => Some("SET SESSION max_execution_time = 0"),
+        _ => None,
+    }
+}
+
 /// MySQL server identity: `@@server_uuid` and its start time (now - Uptime).
 #[cfg(feature = "mysql")]
 async fn mysql_server(c: &mut sqlx::MySqlConnection) -> Result<(String, i64), sqlx::Error> {
@@ -131,6 +144,17 @@ async fn mysql_server(c: &mut sqlx::MySqlConnection) -> Result<(String, i64), sq
     )
     .fetch_one(c)
     .await
+}
+
+/// The DDL session's last statement before the unit's own.
+const PG_SESSION_SQL: &str =
+    "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()";
+
+/// Whether a backend's `pg_stat_activity.query` is the unit's: one of its
+/// statements (the view cuts long text), or the session read before them.
+fn pg_runs_unit(query: &str, statements: &[String]) -> bool {
+    let q = query.trim();
+    q == PG_SESSION_SQL || (!q.is_empty() && statements.iter().any(|s| s.trim().starts_with(q)))
 }
 
 /// Start times read twice can differ by the second that ticked between.
@@ -197,7 +221,11 @@ pub(crate) async fn reap(
     accept_failover: bool,
 ) -> Result<Reaped, ReapError> {
     match s {
-        Session::Postgres { pid, backend_start } => {
+        Session::Postgres {
+            pid,
+            backend_start,
+            statements,
+        } => {
             let binds = || {
                 vec![
                     crate::core::SqlValue::I64(*pid),
@@ -207,8 +235,8 @@ pub(crate) async fn reap(
             const PG_GRANT: &str = "GRANT pg_signal_backend, pg_read_all_stats TO the migrate role";
             // Another role's session shows its pid but hides its start: it
             // cannot be told from a reused pid, so it is never taken as gone.
-            let seen: Vec<(Option<String>,)> = crate::sql::raw_query_pool(
-                "SELECT backend_start::text FROM pg_stat_activity WHERE pid = $1",
+            let seen: Vec<(Option<String>, Option<String>)> = crate::sql::raw_query_pool(
+                "SELECT backend_start::text, query FROM pg_stat_activity WHERE pid = $1",
                 vec![crate::core::SqlValue::I64(*pid)],
                 pool,
             )
@@ -216,8 +244,17 @@ pub(crate) async fn reap(
             .map_err(MigrateError::from)?;
             match seen.first() {
                 None => return Ok(Reaped::Gone),
-                Some((None,)) => return Err(ReapError::NoRights(s.clone(), PG_GRANT)),
-                Some((Some(start),)) if start != backend_start => return Ok(Reaped::Gone),
+                Some((None, _)) => return Err(ReapError::NoRights(s.clone(), PG_GRANT)),
+                Some((Some(start), _)) if start != backend_start => return Ok(Reaped::Gone),
+                Some((_, query)) if !statements.is_empty() => {
+                    let query = query.as_deref().unwrap_or("");
+                    if !pg_runs_unit(query, statements) {
+                        return Err(ReapError::Mismatch(
+                            s.clone(),
+                            format!("pid {pid} now runs `{query}`, not the unit's statement"),
+                        ));
+                    }
+                }
                 Some(_) => {}
             }
             // Only when pid and start still match: a pid alone may be reused.

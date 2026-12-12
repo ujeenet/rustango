@@ -133,6 +133,17 @@ impl PoolConn {
         }
     }
 
+    /// The physical names for `schema = "…"` on this connection: its
+    /// pool's.
+    pub(crate) fn schema_names(&self) -> crate::sql::SchemaNames {
+        crate::sql::schema_alias::for_pool(self.pool.pool())
+    }
+
+    /// The tenant's own database or schema: its pool's tag.
+    pub(crate) fn own_name(&self) -> Option<String> {
+        crate::sql::schema_alias::tagged_tenant(self.pool.pool())
+    }
+
     /// Close the connection on drop instead of returning it to the pool, so
     /// session state set on it cannot reach the next borrower. sqlx never
     /// resets it, and a reset would also undo an `after_connect` setup.
@@ -148,7 +159,7 @@ impl PoolConn {
     }
 
     /// `conn`, checked out of the pool `pool` names.
-    #[cfg(feature = "tenancy")]
+    #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "sqlite")))]
     pub(crate) fn from_parts(conn: PooledConn, pool: crate::sql::PoolId) -> Self {
         Self {
             conn,
@@ -158,7 +169,7 @@ impl PoolConn {
     }
 
     /// The driver connection and its pool.
-    #[cfg(feature = "tenancy")]
+    #[cfg(all(feature = "tenancy", any(feature = "mysql", feature = "sqlite")))]
     pub(crate) fn into_parts(self) -> (PooledConn, crate::sql::PoolId) {
         (self.conn, self.pool)
     }
@@ -302,6 +313,29 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
     #[doc(hidden)]
     fn dialect(&self) -> &'static dyn Dialect;
 
+    /// The physical names for `schema = "…"`, when this executor knows
+    /// its database; `None` takes the task's.
+    #[doc(hidden)]
+    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        None
+    }
+
+    /// The tenant's own database or schema, when this executor knows it.
+    #[doc(hidden)]
+    fn own_name(&self) -> Option<String> {
+        None
+    }
+
+    /// Compile with this executor's schema names.
+    #[doc(hidden)]
+    fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
+        let d = self.dialect();
+        if !crate::sql::schema_alias::schema_aliases_configured() {
+            return f(d);
+        }
+        crate::sql::schema_alias::render_in(self.schema_names(), || f(d))
+    }
+
     #[doc(hidden)]
     fn guard(&self) -> Result<Guard, ExecError> {
         Ok(Guard(Gate::OPEN))
@@ -375,8 +409,8 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
                     super::write_on(self, &stmt.sql, stmt.params).await
                 }
                 _ => Err(ExecError::Sql(
-                    crate::sql::SqlError::OperatorNotSupportedInDialect {
-                        op: "a multi-statement write on a raw sqlx executor",
+                    crate::sql::SqlError::FeatureNotSupportedInDialect {
+                        feature: "a multi-statement write on a raw sqlx executor",
                         dialect,
                     },
                 )),
@@ -421,8 +455,8 @@ pub trait SqlExecutor<'c>: sealed::Sealed<'c> + Send + Sized {
         let dialect = self.dialect().name();
         Box::pin(async move {
             Err(ExecError::Sql(
-                crate::sql::SqlError::OperatorNotSupportedInDialect {
-                    op: "multi-statement DELETE",
+                crate::sql::SqlError::FeatureNotSupportedInDialect {
+                    feature: "multi-statement DELETE",
                     dialect,
                 },
             ))
@@ -703,6 +737,14 @@ impl<'c> SqlExecutor<'c> for &'c Pool {
         Pool::dialect(self)
     }
 
+    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        Some(crate::sql::schema_alias::for_pool(self))
+    }
+
+    fn own_name(&self) -> Option<String> {
+        crate::sql::schema_alias::tagged_tenant(self)
+    }
+
     fetch_rows_or_count!(me => me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -869,6 +911,14 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolConn {
         PoolConn::dialect(self)
     }
 
+    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        Some(PoolConn::schema_names(self))
+    }
+
+    fn own_name(&self) -> Option<String> {
+        PoolConn::own_name(self)
+    }
+
     fetch_rows_or_count!(me => &mut *me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -987,6 +1037,14 @@ impl<'c> SqlExecutor<'c> for &'c mut PoolTx<'_> {
         PoolTx::dialect(self)
     }
 
+    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        Some(PoolTx::schema_names(self))
+    }
+
+    fn own_name(&self) -> Option<String> {
+        PoolTx::own_name(self)
+    }
+
     fetch_rows_or_count!(me => &mut *me);
 
     fn guard(&self) -> Result<Guard, ExecError> {
@@ -1103,6 +1161,14 @@ impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempCo
         crate::sql::TempConn::<C>::dialect(self)
     }
 
+    fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+        Some(self.conn_ref().schema_names())
+    }
+
+    fn own_name(&self) -> Option<String> {
+        self.conn_ref().own_name()
+    }
+
     fetch_rows_or_count!(me => &mut *me);
 
     fn fetch_rows<'e, 'q: 'e, U, F>(
@@ -1175,116 +1241,174 @@ impl<'c, C: crate::sql::TempHost> SqlExecutor<'c> for &'c mut crate::sql::TempCo
     }
 }
 
-// Any Postgres sqlx executor, so `fetch_on(t.conn().await?)` keeps compiling.
-#[cfg(feature = "postgres")]
-impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> sealed::Sealed<'c> for E {}
-#[cfg(feature = "postgres")]
-impl<'c, E: sqlx::Executor<'c, Database = sqlx::Postgres>> SqlExecutor<'c> for E {
-    fn dialect(&self) -> &'static dyn Dialect {
-        crate::sql::postgres::DIALECT
-    }
-
-    fn fetch_rows<'e, 'q: 'e, U, F>(
-        self,
-        sql: &'q str,
-        params: crate::sql::BindParams,
-        decode: F,
-    ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
-    where
-        'c: 'e,
-        U: Send + 'e,
-        F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
-    {
-        pg_rows(self, &NO_TEMPS, sql, params, decode)
-    }
-
-    fn execute_rows<'e, 'q: 'e>(
-        self,
-        sql: &'q str,
-        params: crate::sql::BindParams,
-    ) -> BoxFuture<'e, Result<u64, ExecError>>
-    where
-        'c: 'e,
-    {
-        pg_exec(self, &NO_TEMPS, sql, params)
-    }
-
-    fn insert_returning<'e>(
-        self,
-        query: InsertQuery,
-    ) -> BoxFuture<'e, Result<InsertReturningPool, ExecError>>
-    where
-        'c: 'e,
-        Self: 'e,
-    {
-        Box::pin(async move {
-            let row =
-                super::pg_insert_returning(self, &NO_TEMPS, std::borrow::Cow::Owned(query)).await?;
-            Ok(InsertReturningPool::PgRow(row))
-        })
-    }
-
-    fn bulk_insert<'e>(
-        self,
-        query: BulkInsertQuery,
-    ) -> BoxFuture<'e, Result<Vec<InsertReturningPool>, ExecError>>
-    where
-        'c: 'e,
-        Self: 'e,
-    {
-        Box::pin(async move {
-            // One executor, one statement: no transaction to span chunks.
-            let returns = !query.returning.is_empty();
-            let mut stmts = super::compile_bulk_insert_batches(
-                crate::sql::postgres::DIALECT,
-                std::borrow::Cow::Owned(query),
-            )?;
-            if stmts.len() != 1 {
-                return Err(ExecError::Sql(
-                    crate::sql::SqlError::OperatorNotSupportedInDialect {
-                        op: "a multi-statement bulk INSERT on a raw sqlx executor",
-                        dialect: "postgres",
-                    },
-                ));
+// Every Postgres sqlx executor, so `fetch_on(t.conn().await?)` keeps
+// compiling. One impl each, not a blanket one: a `&PgPool` names its
+// tenant through its tag, a bare connection names nothing.
+macro_rules! pg_executor {
+    ($ty:ty, |$me:ident| $names:expr, $own:expr) => {
+        #[cfg(feature = "postgres")]
+        impl<'c> sealed::Sealed<'c> for $ty {}
+        #[cfg(feature = "postgres")]
+        impl<'c> SqlExecutor<'c> for $ty {
+            fn dialect(&self) -> &'static dyn Dialect {
+                crate::sql::postgres::DIALECT
             }
-            let stmt = stmts.remove(0);
-            crate::sql::query_counter::bump();
-            let q = super::bind_pg(crate::sql::audited::query(stmt.sql), stmt.params, &NO_TEMPS)?;
-            if !returns {
-                q.execute(self).await?;
-                return Ok(Vec::new());
+
+            fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+                let $me = self;
+                $names
             }
-            Ok(q.fetch_all(self)
-                .await?
-                .into_iter()
-                .map(InsertReturningPool::PgRow)
-                .collect())
-        })
-    }
+
+            fn own_name(&self) -> Option<String> {
+                #[allow(unused_variables)]
+                let $me = self;
+                $own
+            }
+
+            fn fetch_rows<'e, 'q: 'e, U, F>(
+                self,
+                sql: &'q str,
+                params: crate::sql::BindParams,
+                decode: F,
+            ) -> BoxFuture<'e, Result<Vec<U>, ExecError>>
+            where
+                'c: 'e,
+                U: Send + 'e,
+                F: FnMut(RowRef<'_>) -> Result<U, sqlx::Error> + Send + 'e,
+            {
+                pg_rows(self, &NO_TEMPS, sql, params, decode)
+            }
+
+            fn execute_rows<'e, 'q: 'e>(
+                self,
+                sql: &'q str,
+                params: crate::sql::BindParams,
+            ) -> BoxFuture<'e, Result<u64, ExecError>>
+            where
+                'c: 'e,
+            {
+                pg_exec(self, &NO_TEMPS, sql, params)
+            }
+
+            fn insert_returning<'e>(
+                self,
+                query: InsertQuery,
+            ) -> BoxFuture<'e, Result<InsertReturningPool, ExecError>>
+            where
+                'c: 'e,
+                Self: 'e,
+            {
+                Box::pin(async move {
+                    let row = super::pg_insert_returning(
+                        self,
+                        &NO_TEMPS,
+                        std::borrow::Cow::Owned(query),
+                        None,
+                    )
+                    .await?;
+                    Ok(InsertReturningPool::PgRow(row))
+                })
+            }
+
+            fn bulk_insert<'e>(
+                self,
+                query: BulkInsertQuery,
+            ) -> BoxFuture<'e, Result<Vec<InsertReturningPool>, ExecError>>
+            where
+                'c: 'e,
+                Self: 'e,
+            {
+                Box::pin(async move {
+                    // One executor, one statement: no transaction to span chunks.
+                    let returns = !query.returning.is_empty();
+                    let mut stmts = super::compile_bulk_insert_batches(
+                        crate::sql::postgres::DIALECT,
+                        std::borrow::Cow::Owned(query),
+                    )?;
+                    if stmts.len() != 1 {
+                        return Err(ExecError::Sql(
+                            crate::sql::SqlError::FeatureNotSupportedInDialect {
+                                feature: "a multi-statement bulk INSERT on a raw sqlx executor",
+                                dialect: "postgres",
+                            },
+                        ));
+                    }
+                    let stmt = stmts.remove(0);
+                    crate::sql::query_counter::bump();
+                    let q = super::bind_pg(
+                        crate::sql::audited::query(stmt.sql),
+                        stmt.params,
+                        &NO_TEMPS,
+                    )?;
+                    if !returns {
+                        q.execute(self).await?;
+                        return Ok(Vec::new());
+                    }
+                    Ok(q.fetch_all(self)
+                        .await?
+                        .into_iter()
+                        .map(InsertReturningPool::PgRow)
+                        .collect())
+                })
+            }
+        }
+    };
 }
 
-// A `DatabaseTenant` connection, so `fetch_on(t.conn())` works on every backend.
-macro_rules! database_conn_executor {
+pg_executor!(
+    &'c sqlx::PgPool,
+    |me| Some(crate::sql::schema_alias::for_pool(&Pool::Postgres(
+        (*me).clone()
+    ))),
+    crate::sql::schema_alias::tagged_tenant(&Pool::Postgres((*me).clone()))
+);
+pg_executor!(
+    &'c mut sqlx::PgConnection,
+    |me| {
+        let _ = me;
+        None
+    },
+    None
+);
+pg_executor!(
+    &'c mut sqlx::postgres::PgListener,
+    |me| {
+        let _ = me;
+        None
+    },
+    None
+);
+
+// A held tenant connection, so `fetch_on(&mut conn)` works on every backend.
+macro_rules! tenant_conn_executor {
     ($feature:literal, $db:ty, $rows:ident, $exec:ident, $variant:ident, $dialect:path) => {
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl sealed::Reusable for &mut crate::sql::database_conn::DatabaseConn<$db> {}
+        impl sealed::Reusable for &mut crate::sql::tenant_conn::TenantConn<$db> {}
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl ReusableExecutor for &mut crate::sql::database_conn::DatabaseConn<$db> {
+        impl ReusableExecutor for &mut crate::sql::tenant_conn::TenantConn<$db> {
             type Exec<'a>
-                = &'a mut crate::sql::database_conn::DatabaseConn<$db>
+                = &'a mut crate::sql::tenant_conn::TenantConn<$db>
             where
                 Self: 'a;
 
-            fn again(&mut self) -> &mut crate::sql::database_conn::DatabaseConn<$db> {
+            fn again(&mut self) -> &mut crate::sql::tenant_conn::TenantConn<$db> {
                 self
             }
         }
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl<'c> sealed::Sealed<'c> for &'c mut crate::sql::database_conn::DatabaseConn<$db> {}
+        impl<'c> sealed::Sealed<'c> for &'c mut crate::sql::tenant_conn::TenantConn<$db> {}
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl<'c> SqlExecutor<'c> for &'c mut crate::sql::database_conn::DatabaseConn<$db> {
+        impl<'c> SqlExecutor<'c> for &'c mut crate::sql::tenant_conn::TenantConn<$db> {
             fn dialect(&self) -> &'static dyn Dialect {
                 $dialect
+            }
+
+            fn schema_names(&self) -> Option<crate::sql::SchemaNames> {
+                Some(crate::sql::tenant_conn::TenantConn::schema_names(self))
+            }
+
+            fn own_name(&self) -> Option<String> {
+                crate::sql::tenant_conn::TenantConn::own_name(self)
             }
 
             fetch_rows_or_count!(me => &mut *me);
@@ -1324,7 +1448,8 @@ macro_rules! database_conn_executor {
             {
                 Box::pin(async move {
                     let pool = self.pool_id().clone();
-                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?;
+                    let names = crate::sql::tenant_conn::TenantConn::schema_names(self);
+                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?.named(names);
                     let n = super::run_delete_plan_tx(&mut tx, plan).await?;
                     tx.commit().await?;
                     Ok(n)
@@ -1344,7 +1469,8 @@ macro_rules! database_conn_executor {
                         return super::write_on(self, &stmt.sql, stmt.params.clone()).await;
                     }
                     let pool = self.pool_id().clone();
-                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?;
+                    let names = crate::sql::tenant_conn::TenantConn::schema_names(self);
+                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?.named(names);
                     let n = super::execute_batches_tx(&mut tx, stmts).await?;
                     tx.commit().await?;
                     Ok(n)
@@ -1361,7 +1487,8 @@ macro_rules! database_conn_executor {
             {
                 Box::pin(async move {
                     let pool = self.pool_id().clone();
-                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?;
+                    let names = crate::sql::tenant_conn::TenantConn::schema_names(self);
+                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?.named(names);
                     let row = super::insert_returning_cow_tx(&mut tx, std::borrow::Cow::Owned(query)).await?;
                     tx.commit().await?;
                     Ok(row)
@@ -1378,7 +1505,8 @@ macro_rules! database_conn_executor {
             {
                 Box::pin(async move {
                     let pool = self.pool_id().clone();
-                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?;
+                    let names = crate::sql::tenant_conn::TenantConn::schema_names(self);
+                    let mut tx = PoolTx::begin_on(&mut ***self, &pool).await?.named(names);
                     let rows = super::bulk_insert_rows_tx(&mut tx, std::borrow::Cow::Owned(query)).await?;
                     tx.commit().await?;
                     Ok(rows)
@@ -1388,7 +1516,15 @@ macro_rules! database_conn_executor {
     };
 }
 
-database_conn_executor!(
+tenant_conn_executor!(
+    "postgres",
+    sqlx::Postgres,
+    pg_rows,
+    pg_exec,
+    Postgres,
+    crate::sql::postgres::DIALECT
+);
+tenant_conn_executor!(
     "mysql",
     sqlx::MySql,
     my_rows,
@@ -1396,7 +1532,7 @@ database_conn_executor!(
     Mysql,
     crate::sql::mysql::DIALECT
 );
-database_conn_executor!(
+tenant_conn_executor!(
     "sqlite",
     sqlx::Sqlite,
     sq_rows,

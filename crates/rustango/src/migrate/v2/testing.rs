@@ -48,7 +48,7 @@ impl Drop for Scratch {
             };
             rt.block_on(async {
                 if let Ok(admin) = Pool::connect(&admin_url).await {
-                    let _ = crate::sql::raw_execute_pool(&admin, &sql, Vec::new()).await;
+                    let _ = crate::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                     admin.close().await;
                 }
             });
@@ -93,7 +93,7 @@ pub async fn at_url(url: &str, dir: &Path, app: &str, step_id: &str) -> Result<S
             .force_drop_database_sql(&name)
             .or_else(|| d.drop_database_sql(&name))
             .ok_or("this backend has no databases")?;
-        crate::sql::raw_execute_pool(&admin, &create, Vec::new())
+        crate::sql::raw_execute_pool(&create, Vec::new(), &admin)
             .await
             .map_err(|e| format!("{create}: {e}"))?;
         admin.close().await;
@@ -170,11 +170,17 @@ pub async fn at(pool: &Pool, dir: &Path, app: &str, step_id: &str) -> Result<Ste
     let mut externs = State::default();
     externs.externs.clone_from(&state.externs);
     let tables = super::run::fk_order(&state, &externs, "testing").map_err(|e| e.to_string())?;
-    for u in
-        super::render::render_install(&externs, &tables, "testing", b).map_err(|e| e.to_string())?
+    for u in super::render::render_install(
+        &externs,
+        &tables,
+        "testing",
+        b,
+        super::render::Place::Logical,
+    )
+    .map_err(|e| e.to_string())?
     {
         for s in &u.sql {
-            crate::sql::raw_execute_pool(pool, s, Vec::new())
+            crate::sql::raw_execute_pool(s, Vec::new(), pool)
                 .await
                 .map_err(|e| format!("{s}: {e}"))?;
         }

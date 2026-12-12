@@ -173,10 +173,10 @@ credenciales de un gestor de secretos con una vigencia corta.
 **SQLite no es un servidor**, y dimensionar el pool no significa lo
 mismo. SQLite serializa los escritores de forma global —un escritor cada
 vez, sea cual sea el tamaño del pool—, así que subir `pool_max_size` añade
-concurrencia de lectura pero nunca de escritura. Con una base de datos en
-memoria, las conexiones adicionales son peor que inútiles: cada una es
-una *base de datos vacía distinta* salvo que la URL indique
-`cache=shared`.
+concurrencia de lectura pero nunca de escritura. Una base de datos en
+memoria es una sola base compartida por todas las conexiones del pool:
+`sqlite::memory:` y `?mode=memory` activan ambos la caché compartida.
+Solo `cache=private` da a cada conexión su propia base vacía.
 
 **PostgreSQL y MySQL** imponen un límite de conexiones del lado del
 servidor. Dimensiona tus pools contra ese presupuesto sumando todas las

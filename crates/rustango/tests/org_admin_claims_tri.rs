@@ -5,10 +5,11 @@
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{CounterPool as _, FetcherPool as _, Pool};
 use rustango::tenancy::org_edit::{apply, OrgPatch};
-use rustango::tenancy::{Org, OrgHost, OrgResolver as _, RegisteredHostResolver, TenancyError};
+use rustango::tenancy::{OrgHost, OrgResolver as _, RegisteredHostResolver, TenancyError};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -366,13 +367,7 @@ async fn admin_inline_host_sees_a_racing_base_claim(pool: &Pool) {
     let host = format!("{slug}.race.test");
     // The rival's claim as `claim_routing` writes it, left uncommitted.
     let mut tx = rustango::sql::write_transaction(pool).await.unwrap();
-    let mut lock = OrgHost {
-        id: rustango::sql::Auto::Unset,
-        org_id: rival_id,
-        hostname: host.clone(),
-        enabled: true,
-        created_at: rustango::sql::Auto::Unset,
-    };
+    let mut lock = OrgHost::new(rival_id, host.clone());
     lock.insert_tx(&mut tx).await.unwrap();
     let mut row = org_named(pool, &rival).await.unwrap();
     row.host_pattern = Some(host.clone());
@@ -439,13 +434,7 @@ async fn admin_writes_clear_the_org_cache(pool: &Pool) {
     let slug = name(pool, "cache2");
     let id = org(pool, &slug).await;
     let host = format!("{slug}.cache.test");
-    let mut row = OrgHost {
-        id: rustango::sql::Auto::Unset,
-        org_id: id,
-        hostname: host.clone(),
-        enabled: true,
-        created_at: rustango::sql::Auto::Unset,
-    };
+    let mut row = OrgHost::new(id, host.clone());
     row.save(pool).await.unwrap();
     assert_eq!(resolve(pool, &host).await.as_deref(), Some(slug.as_str()));
     let hid = row.id.get().unwrap();
@@ -464,13 +453,7 @@ async fn viewset_writes_clear_the_host_cache(pool: &Pool) {
     let slug = name(pool, "vs");
     let id = org(pool, &slug).await;
     let host = format!("{slug}.cache.test");
-    let mut row = OrgHost {
-        id: rustango::sql::Auto::Unset,
-        org_id: id,
-        hostname: host.clone(),
-        enabled: true,
-        created_at: rustango::sql::Auto::Unset,
-    };
+    let mut row = OrgHost::new(id, host.clone());
     row.save(pool).await.unwrap();
     assert_eq!(resolve(pool, &host).await.as_deref(), Some(slug.as_str()));
     use rustango::core::Model as _;

@@ -7,7 +7,7 @@
 
 use cookbook_blog::apps::blog::models::*;
 use rustango::core::Op;
-use rustango::sql::{sqlx, Auto, };
+use rustango::sql::{sqlx, Auto};
 
 fn url() -> Option<String> {
     std::env::var("DATABASE_URL").ok()
@@ -33,7 +33,10 @@ async fn fresh_blog(pool: &sqlx::PgPool) -> i64 {
             bio VARCHAR(500) NULL,
             joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )"#,
-    ).execute(pool).await.unwrap();
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query(
         r#"CREATE TABLE cookbook_post (
             id BIGSERIAL PRIMARY KEY,
@@ -46,24 +49,35 @@ async fn fresh_blog(pool: &sqlx::PgPool) -> i64 {
             metadata JSONB NOT NULL,
             published_at TIMESTAMPTZ NULL
         )"#,
-    ).execute(pool).await.unwrap();
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 
     let mut a = Author {
         id: Auto::Unset,
-        name: "ada".into(), email: "ada@example.com".into(),
-        bio: None, joined_at: Auto::Unset,
+        name: "ada".into(),
+        email: "ada@example.com".into(),
+        bio: None,
+        joined_at: Auto::Unset,
     };
     a.save(&pool.clone().into()).await.unwrap();
-    let author_id = match a.id { Auto::Set(v) => v, _ => unreachable!() };
+    let author_id = match a.id {
+        Auto::Set(v) => v,
+        _ => unreachable!(),
+    };
 
     // 5 posts: 3 published, 2 draft. Mix of view counts for filtering tests.
     for (i, (slug, title, published, views)) in [
         ("rust-orm", "Rust ORM", true, 100),
         ("typed-queries", "Typed queries", true, 250),
-        ("draft-1",     "Draft one",    false, 0),
-        ("axum-101",    "Axum 101",     true, 80),
-        ("draft-2",     "Draft two",    false, 0),
-    ].iter().enumerate() {
+        ("draft-1", "Draft one", false, 0),
+        ("axum-101", "Axum 101", true, 80),
+        ("draft-2", "Draft two", false, 0),
+    ]
+    .iter()
+    .enumerate()
+    {
         let mut p = Post {
             id: Auto::Unset,
             title: (*title).into(),
@@ -86,9 +100,14 @@ async fn filter_eq_fetch_returns_matching_rows() {
     let Some(pool) = pool().await else { return };
     let _ = fresh_blog(&pool).await;
     let published: Vec<Post> = Post::objects()
-        .filter_op("published", Op::Eq, true).fetch_on(&pool).await.unwrap();
+        .filter_op("published", Op::Eq, true)
+        .fetch_on(&pool)
+        .await
+        .unwrap();
     assert_eq!(published.len(), 3, "3 of 5 posts are published");
-    for p in &published { assert!(p.published, "filter must keep only published"); }
+    for p in &published {
+        assert!(p.published, "filter must keep only published");
+    }
 }
 
 // §3.34 — Op::Gt / Op::Lt on i64 column.
@@ -99,8 +118,15 @@ async fn filter_with_gt_lt_op() {
     let popular: Vec<Post> = Post::objects()
         // Bind as i64 — the column is BIGINT, and `90` would otherwise
         // infer as i32 and trip rustango's TypeMismatch guard.
-        .filter_op("view_count", Op::Gt, 90i64).fetch_on(&pool).await.unwrap();
-    assert_eq!(popular.len(), 2, "view_count>90: rust-orm(100) + typed-queries(250)");
+        .filter_op("view_count", Op::Gt, 90i64)
+        .fetch_on(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        popular.len(),
+        2,
+        "view_count>90: rust-orm(100) + typed-queries(250)"
+    );
     let titles: Vec<&str> = popular.iter().map(|p| p.title.as_str()).collect();
     assert!(titles.contains(&"Rust ORM"));
     assert!(titles.contains(&"Typed queries"));
@@ -112,7 +138,10 @@ async fn filter_with_ilike_case_insensitive() {
     let Some(pool) = pool().await else { return };
     let _ = fresh_blog(&pool).await;
     let drafts: Vec<Post> = Post::objects()
-        .filter_op("title", Op::ILike, "%draft%").fetch_on(&pool).await.unwrap();
+        .filter_op("title", Op::ILike, "%draft%")
+        .fetch_on(&pool)
+        .await
+        .unwrap();
     assert_eq!(drafts.len(), 2);
 }
 
@@ -123,10 +152,17 @@ async fn filter_with_in_list() {
     let Some(pool) = pool().await else { return };
     let _ = fresh_blog(&pool).await;
     let picks: Vec<Post> = Post::objects()
-        .filter_op("slug", Op::In, SqlValue::List(vec![
-            SqlValue::String("rust-orm".into()),
-            SqlValue::String("axum-101".into()),
-        ])).fetch_on(&pool).await.unwrap();
+        .filter_op(
+            "slug",
+            Op::In,
+            SqlValue::List(vec![
+                SqlValue::String("rust-orm".into()),
+                SqlValue::String("axum-101".into()),
+            ]),
+        )
+        .fetch_on(&pool)
+        .await
+        .unwrap();
     assert_eq!(picks.len(), 2);
 }
 
@@ -137,10 +173,19 @@ async fn filter_with_between_range() {
     let Some(pool) = pool().await else { return };
     let _ = fresh_blog(&pool).await;
     let mid: Vec<Post> = Post::objects()
-        .filter_op("view_count", Op::Between, SqlValue::List(vec![
-            SqlValue::I64(50), SqlValue::I64(150),
-        ])).fetch_on(&pool).await.unwrap();
-    assert_eq!(mid.len(), 2, "axum-101(80) + rust-orm(100) within [50, 150]");
+        .filter_op(
+            "view_count",
+            Op::Between,
+            SqlValue::List(vec![SqlValue::I64(50), SqlValue::I64(150)]),
+        )
+        .fetch_on(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        mid.len(),
+        2,
+        "axum-101(80) + rust-orm(100) within [50, 150]"
+    );
 }
 
 // §3.34 — Op::IsNull for NOT NULL filtering.
@@ -150,7 +195,10 @@ async fn filter_with_is_null_unpublished() {
     let Some(pool) = pool().await else { return };
     let _ = fresh_blog(&pool).await;
     let drafts: Vec<Post> = Post::objects()
-        .filter_op("published_at", Op::IsNull, SqlValue::Bool(true)).fetch_on(&pool).await.unwrap();
+        .filter_op("published_at", Op::IsNull, SqlValue::Bool(true))
+        .fetch_on(&pool)
+        .await
+        .unwrap();
     assert_eq!(drafts.len(), 2, "draft-1 + draft-2 have NULL published_at");
 }
 
@@ -162,7 +210,10 @@ async fn order_by_view_count_desc() {
     let by_views: Vec<Post> = Post::objects()
         .filter_op("published", Op::Eq, true)
         // QuerySet::order_by uses (column, desc): true = DESC, false = ASC.
-        .order_by(&[("view_count", true)]).fetch_on(&pool).await.unwrap();
+        .order_by(&[("view_count", true)])
+        .fetch_on(&pool)
+        .await
+        .unwrap();
     assert_eq!(by_views[0].slug, "typed-queries", "250 views first");
     assert_eq!(by_views[1].slug, "rust-orm", "100 views second");
     assert_eq!(by_views[2].slug, "axum-101", "80 views third");
@@ -177,7 +228,10 @@ async fn limit_offset_paginates() {
         // ASC by id, skip 2, take 2 → posts 3 and 4 (draft-1, axum-101).
         .order_by(&[("id", false)])
         .limit(2)
-        .offset(2).fetch_on(&pool).await.unwrap();
+        .offset(2)
+        .fetch_on(&pool)
+        .await
+        .unwrap();
     assert_eq!(page2.len(), 2);
     assert_eq!(page2[0].slug, "draft-1");
     assert_eq!(page2[1].slug, "axum-101");
@@ -223,21 +277,30 @@ async fn save_inserts_then_updates_in_place() {
 
     let mut p = Post {
         id: Auto::Unset,
-        title: "save-flow".into(), slug: "save-flow".into(),
-        body: "v1".into(), author_id,
-        published: false, view_count: 0,
+        title: "save-flow".into(),
+        slug: "save-flow".into(),
+        body: "v1".into(),
+        author_id,
+        published: false,
+        view_count: 0,
         metadata: serde_json::json!({}),
         published_at: None,
     };
     p.save(&pool.clone().into()).await.unwrap();
-    let id = match p.id { Auto::Set(v) => v, _ => unreachable!() };
+    let id = match p.id {
+        Auto::Set(v) => v,
+        _ => unreachable!(),
+    };
 
     p.body = "v2".into();
     p.published = true;
     p.save(&pool.clone().into()).await.unwrap();
 
     let back: Vec<Post> = Post::objects()
-        .filter_op("id", Op::Eq, id).fetch_on(&pool).await.unwrap();
+        .filter_op("id", Op::Eq, id)
+        .fetch_on(&pool)
+        .await
+        .unwrap();
     assert_eq!(back[0].body, "v2");
     assert!(back[0].published);
 }
@@ -248,9 +311,11 @@ async fn raw_sql_escape_via_sqlx() {
     let Some(pool) = pool().await else { return };
     let _ = fresh_blog(&pool).await;
 
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM cookbook_post WHERE view_count > $1"
-    ).bind(100i64).fetch_one(&pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cookbook_post WHERE view_count > $1")
+        .bind(100i64)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(count, 1, "only typed-queries has view_count > 100");
 }
 
@@ -261,7 +326,9 @@ async fn manual_transaction_rolls_back_on_error() {
     let author_id = fresh_blog(&pool).await;
 
     let count_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cookbook_post")
-        .fetch_one(&pool).await.unwrap();
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
     // Open a tx, insert one row, then deliberately violate UNIQUE on slug.
     let mut tx = pool.begin().await.unwrap();
@@ -271,12 +338,20 @@ async fn manual_transaction_rolls_back_on_error() {
     let dup = sqlx::query("INSERT INTO cookbook_post (title, slug, body, author_id, published, view_count, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7)")
         .bind("dup").bind("rust-orm").bind("b").bind(author_id).bind(false).bind(0i64).bind(serde_json::json!({}))
         .execute(&mut *tx).await;
-    assert!(dup.is_err(), "duplicate slug must violate UNIQUE inside the tx");
+    assert!(
+        dup.is_err(),
+        "duplicate slug must violate UNIQUE inside the tx"
+    );
     tx.rollback().await.unwrap();
 
     let count_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cookbook_post")
-        .fetch_one(&pool).await.unwrap();
-    assert_eq!(count_after, count_before, "rollback must undo the in-tx insert");
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count_after, count_before,
+        "rollback must undo the in-tx insert"
+    );
 }
 
 // §3.33 — OR-nested predicates via where_raw(WhereExpr).
@@ -296,10 +371,19 @@ async fn or_nested_predicates_via_where_raw() {
         WhereExpr::Predicate(Filter::new("view_count", Op::Gt, SqlValue::I64(200))),
     ]);
     let hits: Vec<Post> = Post::objects()
-        .where_raw(predicate).fetch_on(&pool).await.unwrap();
+        .where_raw(predicate)
+        .fetch_on(&pool)
+        .await
+        .unwrap();
     let slugs: Vec<&str> = hits.iter().map(|p| p.slug.as_str()).collect();
-    assert!(slugs.contains(&"rust-orm"), "OR-arm-1 (slug match) missing: {slugs:?}");
-    assert!(slugs.contains(&"typed-queries"), "OR-arm-2 (>200 views) missing: {slugs:?}");
+    assert!(
+        slugs.contains(&"rust-orm"),
+        "OR-arm-1 (slug match) missing: {slugs:?}"
+    );
+    assert!(
+        slugs.contains(&"typed-queries"),
+        "OR-arm-2 (>200 views) missing: {slugs:?}"
+    );
     assert_eq!(hits.len(), 2, "exactly 2 posts match: {slugs:?}");
 }
 
@@ -311,47 +395,65 @@ async fn where_expr_not_negates_predicate() {
     let _ = fresh_blog(&pool).await;
 
     // NOT (published = true) → drafts only.
-    let predicate = WhereExpr::Not(Box::new(
-        WhereExpr::Predicate(Filter::new("published", Op::Eq, SqlValue::Bool(true))),
-    ));
+    let predicate = WhereExpr::Not(Box::new(WhereExpr::Predicate(Filter::new(
+        "published",
+        Op::Eq,
+        SqlValue::Bool(true),
+    ))));
     let drafts: Vec<Post> = Post::objects()
-        .where_raw(predicate).fetch_on(&pool).await.unwrap();
+        .where_raw(predicate)
+        .fetch_on(&pool)
+        .await
+        .unwrap();
     assert_eq!(drafts.len(), 2, "2 unpublished posts");
-    for p in &drafts { assert!(!p.published); }
+    for p in &drafts {
+        assert!(!p.published);
+    }
 }
 
 // §3.43 — bulk_insert_on in one round-trip via BulkInsertQuery.
 #[tokio::test]
 async fn bulk_insert_writes_many_rows_in_one_round_trip() {
+    use rustango::core::Model as _;
     use rustango::core::{BulkInsertQuery, SqlValue};
     use rustango::sql::bulk_insert_on;
-    use rustango::core::Model as _;
 
     let Some(pool) = pool().await else { return };
     let author_id = fresh_blog(&pool).await;
 
     // Build 4 new post rows. Skip Auto<i64> id (DB assigns).
     let columns = vec![
-        "title", "slug", "body", "author_id",
-        "published", "view_count", "metadata",
+        "title",
+        "slug",
+        "body",
+        "author_id",
+        "published",
+        "view_count",
+        "metadata",
     ];
-    let rows = (0..4).map(|i| vec![
-        SqlValue::String(format!("bulk-{i}")),
-        SqlValue::String(format!("bulk-{i}")),
-        SqlValue::String(format!("bulk body {i}")),
-        SqlValue::I64(author_id),
-        SqlValue::Bool(true),
-        SqlValue::I64(10 + i),
-        SqlValue::Json(serde_json::json!({"bulk": i})),
-    ]).collect();
+    let rows = (0..4)
+        .map(|i| {
+            vec![
+                SqlValue::String(format!("bulk-{i}")),
+                SqlValue::String(format!("bulk-{i}")),
+                SqlValue::String(format!("bulk body {i}")),
+                SqlValue::I64(author_id),
+                SqlValue::Bool(true),
+                SqlValue::I64(10 + i),
+                SqlValue::Json(serde_json::json!({"bulk": i})),
+            ]
+        })
+        .collect();
 
     let q = BulkInsertQuery::new(Post::SCHEMA, columns, rows).returning(vec!["id"]);
-    let returned = bulk_insert_on(&pool, &q).await.expect("bulk insert");
+    let returned = bulk_insert_on(&q, &pool).await.expect("bulk insert");
     assert_eq!(returned.len(), 4, "4 RETURNING rows");
 
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM cookbook_post WHERE slug LIKE 'bulk-%'"
-    ).fetch_one(&pool).await.unwrap();
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM cookbook_post WHERE slug LIKE 'bulk-%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(count, 4);
 }
 
@@ -368,7 +470,9 @@ async fn select_related_smoke_compiles_and_runs() {
     // shape. (Lazy-load typed wrapper requires ForeignKey<T> field;
     // covered by tests/foreign_key_live.rs in rustango itself.)
     let posts: Vec<Post> = Post::objects()
-        .select_related("author_id").fetch_on(&pool).await
+        .select_related("author_id")
+        .fetch_on(&pool)
+        .await
         // Loose smoke: as long as no SQL error fires, the API accepts
         // the field. A typed FK schema (ForeignKey<Author>) is what
         // turns this into an actual JOIN — see chapter 3b plans.
@@ -376,7 +480,9 @@ async fn select_related_smoke_compiles_and_runs() {
             // Some shapes refuse plain-FK select_related; tolerate.
             if format!("{e:?}").to_lowercase().contains("select_related") {
                 Ok(Vec::new())
-            } else { Err(e) }
+            } else {
+                Err(e)
+            }
         })
         .expect("smoke");
     let _ = posts.len(); // we don't care about cardinality, just no panic
@@ -389,8 +495,10 @@ async fn json_operator_on_jsonb_column() {
     let _ = fresh_blog(&pool).await;
 
     // metadata = {"i": <index>}; index 1 == typed-queries.
-    let row: (String,) = sqlx::query_as(
-        "SELECT slug FROM cookbook_post WHERE metadata @> '{\"i\": 1}'::jsonb"
-    ).fetch_one(&pool).await.unwrap();
+    let row: (String,) =
+        sqlx::query_as("SELECT slug FROM cookbook_post WHERE metadata @> '{\"i\": 1}'::jsonb")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(row.0, "typed-queries");
 }

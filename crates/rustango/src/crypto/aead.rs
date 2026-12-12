@@ -182,9 +182,15 @@ impl<'a> AeadKey<'a> {
 
     fn cipher(self) -> XChaCha20Poly1305 {
         // SHA-256 of the secret, so any length works.
-        let digest = Sha256::digest(self.0.as_bytes());
-        XChaCha20Poly1305::new(Key::from_slice(&digest))
+        cipher_for(&Sha256::digest(self.0.as_bytes()))
     }
+}
+
+/// The cipher under a 32-byte key. Array conversions, not generic-array's
+/// deprecated `from_slice`.
+fn cipher_for(key: &[u8]) -> XChaCha20Poly1305 {
+    let key: [u8; 32] = key.try_into().expect("a SHA-256 digest is 32 bytes");
+    XChaCha20Poly1305::new(&Key::from(key))
 }
 
 /// Encrypt `plaintext`, binding `aad` (empty for the cast).
@@ -246,7 +252,7 @@ pub(crate) fn encrypt_with(
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
     let ciphertext = cipher
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: plaintext,
                 aad,
@@ -276,9 +282,10 @@ fn open(key: AeadKey<'_>, stored: &str, aad: &[u8]) -> Result<Vec<u8>, AeadError
         return Err(AeadError::Short);
     }
     let (nonce, ciphertext) = framed.split_at(NONCE_LEN);
+    let nonce: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| AeadError::Short)?;
     key.cipher()
         .decrypt(
-            XNonce::from_slice(nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: ciphertext,
                 aad,
@@ -372,10 +379,10 @@ mod tests {
     #[test]
     fn empty_aad_matches_the_plain_slice_api() {
         let digest = Sha256::digest(KEY.unwrap().as_bytes());
-        let cipher = XChaCha20Poly1305::new(Key::from_slice(&digest));
+        let cipher = cipher_for(&digest);
         let nonce = [7u8; NONCE_LEN];
         let ct = cipher
-            .encrypt(XNonce::from_slice(&nonce), b"legacy".as_slice())
+            .encrypt(&XNonce::from(nonce), b"legacy".as_slice())
             .unwrap();
         let framed = [nonce.as_slice(), &ct].concat();
         let stored = base64::engine::general_purpose::STANDARD.encode(framed);
@@ -411,8 +418,8 @@ mod tests {
         }
         let digest = Sha256::digest(b"");
         let nonce = [1u8; NONCE_LEN];
-        let ct = XChaCha20Poly1305::new(Key::from_slice(&digest))
-            .encrypt(XNonce::from_slice(&nonce), b"old".as_slice())
+        let ct = cipher_for(&digest)
+            .encrypt(&XNonce::from(nonce), b"old".as_slice())
             .unwrap();
         let stored =
             base64::engine::general_purpose::STANDARD.encode([nonce.as_slice(), &ct].concat());

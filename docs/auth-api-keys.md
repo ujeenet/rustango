@@ -16,7 +16,7 @@ backend that stores keys and authenticates `Authorization: Bearer` requests.
 > `split_token`, `ApiKeyError`) — the standalone helper, behind the `api_keys`
 > feature (in `batteries`, not in the default set). The stored backend is
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
-> `ensure_api_keys_table_pool`, `set_api_key_secret`) — behind the `tenancy`
+> `ensure_api_keys_table`, `set_api_key_secret`) — behind the `tenancy`
 > feature.
 >
 > **Runnable version:** the helper snippets are copied from
@@ -62,14 +62,14 @@ it when you want to store keys in your own schema.
 ```rust
 use rustango::auth::api_keys::{generate_key, split_token, verify_key};
 
-// At creation: returns (full_token, prefix, hash).
-let (token, prefix, hash) = generate_key()?;
-// → token  = "a1b2c3d4.<secret>"   show to the user ONCE
-// → prefix = "a1b2c3d4"            store as the lookup key
-// → hash   = "$argon2id$v=19$..."  store instead of the secret
+// At creation: a `NewApiKey { token, prefix, hash }`.
+let key = generate_key()?;
+// → key.token  = "a1b2c3d4.<secret>"   show to the user ONCE
+// → key.prefix = "a1b2c3d4"            store as the lookup key
+// → key.hash   = "$argon2id$v=19$..."  store instead of the secret
 
 // On an incoming request: pull the token, find the row by prefix, verify.
-let (prefix, secret) = split_token(&token).expect("well-formed token");
+let (prefix, secret) = split_token(&key.token).expect("well-formed token");
 let stored_hash = lookup_hash_by_prefix(prefix);     // your query
 if verify_key(secret, &stored_hash)? {
     // authenticated
@@ -107,9 +107,9 @@ If you're already on the `tenancy` layer, you don't need your own table.
 Bootstrap the table once (tri-dialect, idempotent):
 
 ```rust
-use rustango::tenancy::auth_backends::ensure_api_keys_table_pool;
+use rustango::tenancy::auth_backends::ensure_api_keys_table;
 
-ensure_api_keys_table_pool(&pool).await?;   // CREATE TABLE IF NOT EXISTS
+ensure_api_keys_table(&pool).await?;   // CREATE TABLE IF NOT EXISTS
 ```
 
 The `ApiKey` row stores `user_id` (FK to `rustango_users`), the 8-char
@@ -134,15 +134,16 @@ returns the **plaintext token once**. On the prod tier it fails when
 `RUSTANGO_SESSION_SECRET` is unset:
 
 ```rust
+use rustango::auth::permissions::UserId;
 use rustango::tenancy::auth_backends::create_api_key;
 
 // Issue a non-expiring key for user 42, labelled "ci-key".
-let token = create_api_key(42, "ci-key", None, &pool).await?;
+let token = create_api_key(UserId::new(42), "ci-key", None, &pool).await?;
 println!("Store this — it won't be shown again: {token}");
 
 // Or with an expiry:
 use chrono::{Duration, Utc};
-let token = create_api_key(42, "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
+let token = create_api_key(UserId::new(42), "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
 ```
 
 From the command line, the `manage` CLI wraps the same call. It creates the
@@ -196,6 +197,12 @@ injects it for your handlers to read via [`CurrentUser`](auth-backends.md).
   limit the answer is `429`.
 
 The key lives in one tenant's database, so it only works on that tenant.
+
+When a stored key proved the request, `require_auth` leaves its `auth::ApiKeyId` in the request extensions, and
+`HmacAuthLayer` does the same for the signed `keyId`. Read it for audit lines or a per-key limit
+(`KeyBy::ApiKey`): `ApiKeyId::as_str()` is a stable text that differs per kind of key (`row:<id>` for a stored key,
+`hmac:<keyId>` for a signed one), never the secret. A stored key's id repeats across tenants, so pair it with the
+tenant. Only those layers insert it, so a handler can trust it.
 
 ---
 

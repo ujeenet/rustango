@@ -4,12 +4,13 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use rustango::core::{Filter, Model as _, Op, QueryError, SqlValue, WhereExpr, F};
+use rustango::core::{Filter, Op, QueryError, SqlValue, WhereExpr, F};
 use rustango::orm::databases::{self, DatabaseRouter};
-use rustango::sql::{Auto, DialectKind, ExecError, FetcherPool as _, ForeignKey, Pool};
+use rustango::sql::{Auto, DialectKind, ExecError, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 use uuid::Uuid;
 
@@ -218,7 +219,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Rec>(pool).await;
     fresh_table::<Cat>(pool).await;
     fresh_table::<Entry>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
 }
@@ -238,7 +239,7 @@ fn author(id: i64, name: &str, role: &str) -> Author {
 fn book(id: i64, author: i64, title: &str, gone: bool) -> Book {
     Book {
         id,
-        author: ForeignKey::unloaded(author),
+        author: ForeignKey::new(author),
         title: title.into(),
         deleted_at: gone.then(Utc::now),
     }
@@ -792,8 +793,8 @@ async fn entries(pool: &Pool) {
     ] {
         Entry {
             id,
-            author: ForeignKey::unloaded(a),
-            cat: cat.map(ForeignKey::unloaded),
+            author: ForeignKey::new(a),
+            cat: cat.map(ForeignKey::new),
             views,
             amount: dec(amount),
         }
@@ -849,7 +850,7 @@ async fn builders_take_field_names(pool: &Pool) {
             .order_by(&[(key, false)])
             .compile()
             .unwrap_or_else(|e| panic!("group_by({key}): {e}"));
-        let rows = rustango::sql::fetch_aggregate_dict(pool, &q).await.unwrap();
+        let rows = rustango::sql::fetch_aggregate_dict(&q, pool).await.unwrap();
         let n: Vec<_> = rows.iter().map(|r| r["n"].clone()).collect();
         assert_eq!(n, [SqlValue::I64(2), SqlValue::I64(1)], "group_by({key})");
     }
@@ -866,7 +867,7 @@ async fn builders_take_field_names(pool: &Pool) {
             .order_by(&[("author", false), ("views", true)])
             .compile()
             .unwrap_or_else(|e| panic!("partition_by({key}): {e}"));
-        let rows = rustango::sql::fetch_aggregate_dict(pool, &q).await.unwrap();
+        let rows = rustango::sql::fetch_aggregate_dict(&q, pool).await.unwrap();
         let rn: Vec<_> = rows.iter().map(|r| r["rn"].clone()).collect();
         assert_eq!(
             rn,
@@ -896,7 +897,7 @@ async fn aggregate_order_by_is_checked(pool: &Pool) {
     );
     entries(pool).await;
     let q = base().order_by(&[("n", true)]).compile().unwrap();
-    let rows = rustango::sql::fetch_aggregate_dict(pool, &q).await.unwrap();
+    let rows = rustango::sql::fetch_aggregate_dict(&q, pool).await.unwrap();
     assert_eq!(rows[0]["n"], SqlValue::I64(2));
 }
 
@@ -928,7 +929,7 @@ async fn decimals_read_back_alike(pool: &Pool) {
         .annotate("s", sum("amount").into())
         .compile()
         .unwrap();
-    let rows = rustango::sql::fetch_aggregate_dict(pool, &q).await.unwrap();
+    let rows = rustango::sql::fetch_aggregate_dict(&q, pool).await.unwrap();
     match &rows[0]["s"] {
         SqlValue::Decimal(d) => assert!(*d == dec("112.75") && d.scale() <= 2, "{d}"),
         other => panic!("SUM over a Decimal is not a Decimal: {other:?}"),

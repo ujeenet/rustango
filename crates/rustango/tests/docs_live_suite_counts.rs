@@ -121,12 +121,19 @@ fn measured(root: &Path) -> BTreeMap<String, usize> {
             }
             // The testkit lookups read the same variables.
             let via_backend = match *var {
-                "DATABASE_URL" => text.contains("Backend::Postgres.pool()"),
-                "MYSQL_TEST_URL" => text.contains("Backend::MySql.pool()"),
+                "DATABASE_URL" => {
+                    text.contains("Backend::Postgres.pool()")
+                        || text.contains("Backend::Postgres.admin_url(")
+                }
+                "MYSQL_TEST_URL" => {
+                    text.contains("Backend::MySql.pool()")
+                        || text.contains("Backend::MySql.admin_url(")
+                }
                 _ => false,
             };
             if text.contains(&format!("env::var(\"{var}\")"))
                 || text.contains(&format!("required_env(\"{var}\")"))
+                || text.contains(&format!("live_url(\"{var}\""))
                 || via_backend
             {
                 gated = true;

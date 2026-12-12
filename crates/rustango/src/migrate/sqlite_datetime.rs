@@ -20,7 +20,7 @@
 //!
 //! - other dialects return at once;
 //! - it rewrites a value only when `strftime` can parse it *and* it
-//!   does not already match [`crate::sql::SQLITE_CANONICAL_GLOB`], so a
+//!   does not already match `crate::sql::SQLITE_CANONICAL_GLOB`, so a
 //!   second run changes nothing;
 //! - it visits only datetime columns the model registry declares.
 //!
@@ -50,6 +50,8 @@ const FRAMEWORK_COLUMNS: &[(&str, &str)] = &[
     ("rustango_jobs", "run_at"),
     ("rustango_jobs", "locked_at"),
     ("rustango_jobs", "created_at"),
+    ("rustango_jobs_failed", "created_at"),
+    ("rustango_jobs_failed", "failed_at"),
 ];
 
 /// Outcome of one sweep, so the caller can report what happened.
@@ -75,7 +77,7 @@ impl Normalised {
 }
 
 /// Rewrite every legacy-format `SQLite` datetime value onto
-/// [`SQLITE_DATETIME_FORMAT`].
+/// `SQLITE_DATETIME_FORMAT`.
 ///
 /// Does nothing on Postgres and `MySQL`, which have real datetime
 /// types.
@@ -138,7 +140,7 @@ pub(crate) async fn normalise_sqlite_datetimes_in(
             SqlValue::String(SQLITE_DATETIME_FORMAT.to_owned()),
             SqlValue::String(SQLITE_CANONICAL_GLOB.to_owned()),
         ];
-        match crate::sql::raw_execute_pool(pool, &sql, binds).await {
+        match crate::sql::raw_execute_pool(&sql, binds, pool).await {
             Ok(n) if n > 0 => {
                 out.rows += n;
                 out.columns.push(format!("{table}.{column}"));
@@ -174,7 +176,7 @@ fn targets() -> Vec<(String, String)> {
 
     // The migration ledgers, from the one list that owns their names.
     //
-    // `ensure_ledger_pool_with_ledger` lets an operator rename a
+    // `ensure_ledger_with_ledger` lets an operator rename a
     // ledger, so only the defaults are covered. A renamed ledger is
     // the operator's to normalise: its `applied_at` is display-only.
     for t in super::runner::LEDGER_TABLES {

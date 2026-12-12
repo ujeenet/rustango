@@ -370,11 +370,11 @@ pub(crate) async fn audit_cleanup_submit(
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(50)
                 .max(0);
-            let removed = crate::orm::audit::cleanup_keep_last_n_pool(&state.pool, keep)
+            let removed = crate::orm::audit::cleanup_keep_last_n(&state.pool, keep)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(target: "rustango::admin::audit",
-                        error = %e, "cleanup_keep_last_n_pool failed");
+                        error = %e, "cleanup_keep_last_n failed");
                     0
                 });
             (
@@ -393,11 +393,11 @@ pub(crate) async fn audit_cleanup_submit(
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(90)
                 .max(0);
-            let removed = crate::orm::audit::cleanup_older_than_pool(&state.pool, days)
+            let removed = crate::orm::audit::cleanup_older_than(&state.pool, days)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(target: "rustango::admin::audit",
-                        error = %e, "cleanup_older_than_pool failed");
+                        error = %e, "cleanup_older_than failed");
                     0
                 });
             (
@@ -411,13 +411,13 @@ pub(crate) async fn audit_cleanup_submit(
             )
         }
     };
-    let entry = crate::orm::audit::PendingEntry {
-        entity_table: "rustango_audit_log",
-        entity_pk: "*".into(),
-        operation: crate::orm::audit::AuditOp::Delete,
-        source: crate::orm::audit::current_source(),
+    let entry = crate::orm::audit::PendingEntry::new(
+        "rustango_audit_log",
+        "*".into(),
+        crate::orm::audit::AuditOp::Delete,
+        crate::orm::audit::current_source(),
         changes,
-    };
+    );
     if let Err(e) = crate::orm::audit::emit_security(&state.pool, &entry).await {
         tracing::warn!(target: "rustango::admin::audit",
             error = %e, "audit_cleanup self-audit emit failed");
@@ -594,13 +594,13 @@ pub(crate) fn admin_audit_entry(
                 .map(|v| (f.name, render::coerce_form_to_json(f, v)))
         })
         .collect();
-    crate::orm::audit::PendingEntry {
-        entity_table: model.table,
-        entity_pk: pk_str.to_owned(),
-        operation: op,
-        source: crate::orm::audit::current_source(),
-        changes: crate::orm::audit::snapshot_changes(&pairs),
-    }
+    crate::orm::audit::PendingEntry::new(
+        model.table,
+        pk_str.to_owned(),
+        op,
+        crate::orm::audit::current_source(),
+        crate::orm::audit::snapshot_changes(&pairs),
+    )
 }
 
 /// Snapshot of a whole stored row, secrets masked, as a delete or a bulk
@@ -621,13 +621,13 @@ pub(crate) fn admin_row_snapshot_entry(
     if let Some(name) = action {
         pairs.push(("__action", Value::String(name.to_owned())));
     }
-    crate::orm::audit::PendingEntry {
-        entity_table: model.table,
-        entity_pk: pk_str,
-        operation: op,
-        source: crate::orm::audit::current_source(),
-        changes: crate::orm::audit::snapshot_changes(&pairs),
-    }
+    crate::orm::audit::PendingEntry::new(
+        model.table,
+        pk_str,
+        op,
+        crate::orm::audit::current_source(),
+        crate::orm::audit::snapshot_changes(&pairs),
+    )
 }
 
 /// Split the `__action` marker out of a `changes` object. Returns

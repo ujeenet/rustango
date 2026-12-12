@@ -13,7 +13,7 @@ dieselben Typen jede beliebige Spec von Hand bauen.
 > **Quelle:** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) und
 > `ViewSet::openapi_paths` — hinter dem `openapi`-Feature (in `batteries`, nicht im Standardsatz;
-> der Viewer-Router benötigt zusätzlich `admin`).
+> es bringt axum mit, der Viewer-Router braucht kein `admin`).
 >
 > **Lauffähige Version:** jedes Snippet unten ist aus dem getesteten
 > [`getting_started_blog`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/getting_started_blog/tests/openapi.rs)-Beispiel
@@ -148,9 +148,10 @@ PATCH, DELETE), und es bleibt mit der Konfiguration des ViewSet synchron:
   weggelassen.
 - **Auswahlwerte** → ein `choices`- oder `text_enum`-Feld trägt ein `enum` seiner
   gespeicherten Namen (die Aliase eines Enums stehen nicht darin).
-- **Bodies und Fehler** → Create, PUT und PATCH nehmen JSON- oder
-  urlencoded-Bodies an und dokumentieren `422 validation_failed`, `400` für einen
-  fehlerhaften Body und `413` für einen zu großen. Die Create-Operation
+- **Bodies und Fehler** → Create, PUT und PATCH nehmen JSON-Bodies an (mit
+  `accept_forms()` auch urlencoded) und dokumentieren `422 validation_failed`,
+  `400` für einen fehlerhaften Body, `413` für einen zu großen und `415` für einen
+  anderen Typ. Die Create-Operation
   beschreibt die Bulk-Array-Form in ihrem Text (die Schemas bleiben eine Zeile).
   List dokumentiert ein `400`, wenn seine Filter einen Wert ablehnen können;
   Retrieve und DELETE dokumentieren `400` für einen fehlerhaften pk.
@@ -299,9 +300,9 @@ Typkonstruktoren: `string` · `integer` / `int32` · `number` · `boolean` ·
 
   Die Route wird in jedem Fall bedient; das Flag entscheidet nur, ob das
   Dokument sie erwähnt und welche Version es deshalb angeben muss.
-- **Der Viewer-Router benötigt das `admin`-Feature** (für axum); `openapi`
-  allein reicht, um eine Spec zu *bauen* und zu serialisieren
-  (`spec.to_json()`).
+- **Der Viewer-Router braucht nur `openapi`** (bringt axum mit), nicht `admin`:
+  `axum::Router::new().merge(openapi_router(spec))` liefert `/openapi.json`,
+  `/docs` und `/redoc` für handgeschriebene Routen.
 - **Viewer laden von einem CDN** — in Ordnung für interne/Dev-Docs; hoste die
   Assets selbst für Offline- oder CSP-gesperrte Deployments.
 - **`openapi_paths` deckt die Standard-CRUD-Form ab.** Benutzerdefinierte

@@ -2,6 +2,7 @@
 //! Live SQLite tests for the macro-emitted `Model::all(pool)`
 //! shortcut — Eloquent `Model::all()` parity.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

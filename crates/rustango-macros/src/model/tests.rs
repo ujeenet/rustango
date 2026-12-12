@@ -128,6 +128,23 @@ mod field_attr_tests {
         assert!(err.to_string().contains("#2132"), "{err}");
     }
 
+    /// A temp table lives on its connection: no other database or schema.
+    #[test]
+    fn temporary_refuses_a_schema() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[rustango(temporary, table = "tmp_row", schema = "warehouse")]
+            struct Row {
+                #[rustango(primary_key)]
+                id: i64,
+            }
+        };
+        let err = expand(&input).err().expect("refused").to_string();
+        assert!(
+            err.contains("`temporary` cannot be combined with `schema`"),
+            "{err}"
+        );
+    }
+
     /// `set_null` on a NOT NULL `ForeignKey<T>` would fail every parent delete.
     #[test]
     fn set_null_needs_an_optional_foreign_key() {
@@ -148,6 +165,68 @@ mod field_attr_tests {
             }
         };
         assert!(expand(&input).is_ok());
+    }
+
+    /// `on` on a `ForeignKey` field is refused, naming the type to write.
+    #[test]
+    fn on_on_a_foreign_key_field_shows_the_col_type() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[rustango(table = "c")]
+            struct Child {
+                #[rustango(primary_key)] id: i64,
+                #[rustango(max_length = 8, on = "code")] shop: Option<ForeignKey<Shop, String>>,
+            }
+        };
+        let err = expand(&input).expect_err("refused").to_string();
+        assert!(
+            err.contains("`ForeignKey<Shop, String, rustango::col!(Shop::code)>`"),
+            "{err}"
+        );
+    }
+
+    /// `col!` and the derive hash a field name the same way, `r#` or not.
+    #[test]
+    fn col_macro_and_derive_agree_on_the_field_hash() {
+        use crate::util::parse::field_col_hash;
+        let col = crate::col::expand_col(quote::quote!(Item::r#type)).to_string();
+        let hash = field_col_hash("type");
+        assert!(col.contains(&format!("{hash}u64")), "{col}");
+        let derived = expand(&syn::parse_quote! {
+            #[rustango(table = "i")]
+            struct Item { #[rustango(primary_key)] id: i64, #[rustango(unique, max_length = 8)] r#type: String }
+        })
+        .unwrap()
+        .to_string();
+        assert!(
+            derived.contains(&format!("__FieldCol < {hash}u64 > for Item")),
+            "{derived}"
+        );
+    }
+
+    /// Only key and `unique` fields are FK targets, so only they can be read
+    /// through `FkTarget` (a plain `secret` field stays private).
+    #[test]
+    fn only_key_and_unique_fields_are_fk_targets() {
+        use crate::util::parse::field_col_hash;
+        let derived = expand(&syn::parse_quote! {
+            #[rustango(table = "i")]
+            struct Item {
+                #[rustango(primary_key)] id: i64,
+                #[rustango(unique, max_length = 8)] code: String,
+                secret: String,
+            }
+        })
+        .unwrap()
+        .to_string();
+        for (field, emitted) in [("id", true), ("code", true), ("secret", false)] {
+            let hash = field_col_hash(field);
+            assert_eq!(
+                derived.contains(&format!("__FieldCol < {hash}u64 > for Item")),
+                emitted,
+                "{field}"
+            );
+        }
+        assert_eq!(derived.matches("__ColumnGet for").count(), 2, "{derived}");
     }
 
     /// The same for `fk = "…"` / `o2o = "…"` on a plain column.
@@ -217,6 +296,36 @@ mod field_attr_tests {
             }
         };
         expand(&input).expect("compiles");
+    }
+
+    /// A field may not take a frozen inherent method's name; the shortcut
+    /// names (`count`, `exists`, `find` …) are free.
+    #[test]
+    fn frozen_method_names_are_refused_as_fields() {
+        for name in ["save", "delete_on", "objects", "__rustango_pk"] {
+            let field = syn::Ident::new(name, proc_macro2::Span::call_site());
+            let input: DeriveInput = syn::parse_quote! {
+                #[rustango(table = "m")]
+                struct M {
+                    #[rustango(primary_key)] id: i64,
+                    #field: i64,
+                }
+            };
+            let err = expand(&input).expect_err(name).to_string();
+            assert!(err.contains(&format!("field `{name}`")), "{err}");
+            assert!(err.contains("rustango::orm::signals"), "{err}");
+        }
+        let input: DeriveInput = syn::parse_quote! {
+            #[rustango(table = "m")]
+            struct M {
+                #[rustango(primary_key)] id: i64,
+                count: i64,
+                exists: bool,
+                find: i64,
+                query: i64,
+            }
+        };
+        expand(&input).expect("shortcut names are free");
     }
 
     /// Two FKs to one parent would emit the same reverse accessor twice.

@@ -286,7 +286,7 @@ fn has_delete_history(version: &str) -> bool {
 }
 
 /// `user@host` (MySQL: the host follows the last `@`), or a bare user.
-fn split_account(account: &str, has_host: bool) -> crate::sql::ServerAccount {
+pub(crate) fn split_account(account: &str, has_host: bool) -> crate::sql::ServerAccount {
     match account.rsplit_once('@').filter(|_| has_host) {
         Some((user, host)) => crate::sql::ServerAccount {
             user: user.to_owned(),
@@ -309,16 +309,29 @@ fn mysql_can_grant(rows: &[(String, bool)], mariadb: bool) -> bool {
         .all(|p| grantable(p))
 }
 
-/// The global privileges in `SHOW GRANTS` lines, as (privilege,
-/// grantable). Only `ON *.*` lines count; `ALL` expands to every right
-/// probed. The lines can hold a password hash, so they are never shown.
-fn mysql_global_privileges(lines: &[String]) -> Vec<(String, bool)> {
+/// What one `SHOW GRANTS` line grants on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GrantScope {
+    /// `ON *.*`.
+    Global,
+    /// `ON <pattern>.*`: the pattern unquoted, its `\_` / `\%` kept.
+    Database(String),
+}
+
+/// `(scope, privilege, grantable)` for each privilege of the server-wide
+/// and database-wide lines of `SHOW GRANTS`. Table, routine and role lines
+/// are skipped; `ALL` expands to every right probed. The lines can hold a
+/// password hash, so they are never shown.
+fn mysql_grants(lines: &[String]) -> Vec<(GrantScope, String, bool)> {
     let mut out = Vec::new();
     for line in lines {
-        let Some(rest) = line.strip_prefix("GRANT ") else {
+        let Some((privs, rest)) = line
+            .strip_prefix("GRANT ")
+            .and_then(|r| r.split_once(" ON "))
+        else {
             continue;
         };
-        let Some((privs, to)) = rest.split_once(" ON *.* TO ") else {
+        let Some((scope, to)) = grant_scope(rest) else {
             continue;
         };
         let grantable = to.contains(" WITH GRANT OPTION");
@@ -328,13 +341,76 @@ fn mysql_global_privileges(lines: &[String]) -> Vec<(String, bool)> {
                     .iter()
                     .chain(MARIADB_DB_PRIVILEGES)
                     .chain(&["CREATE USER"]);
-                out.extend(all.map(|a| ((*a).to_owned(), grantable)));
+                out.extend(all.map(|a| (scope.clone(), (*a).to_owned(), grantable)));
             } else {
-                out.push((p.to_owned(), grantable));
+                out.push((scope.clone(), p.to_owned(), grantable));
             }
         }
     }
     out
+}
+
+/// The scope a line's `ON …` names, and the rest from ` TO `.
+fn grant_scope(on: &str) -> Option<(GrantScope, &str)> {
+    if let Some(to) = on.strip_prefix("*.* TO ") {
+        return Some((GrantScope::Global, to));
+    }
+    // A backtick-quoted name, `` doubling a backtick inside it.
+    let body = on.strip_prefix('`')?;
+    let mut name = String::new();
+    let mut chars = body.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c != '`' {
+            name.push(c);
+            continue;
+        }
+        if body[i + 1..].starts_with('`') {
+            name.push('`');
+            chars.next();
+            continue;
+        }
+        let to = body[i + 1..].strip_prefix(".* TO ")?;
+        return Some((GrantScope::Database(name), to));
+    }
+    None
+}
+
+/// Whether a database grant's `pattern` covers database `name`: `_` and
+/// `%` are wildcards, `\` makes the next character literal.
+fn grant_pattern_covers(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some((b'\\', rest)) => match rest.split_first() {
+            Some((c, r)) => name.first() == Some(c) && grant_pattern_covers(r, &name[1..]),
+            None => false,
+        },
+        Some((b'_', rest)) => !name.is_empty() && grant_pattern_covers(rest, &name[1..]),
+        Some((b'%', rest)) => (0..=name.len()).any(|i| grant_pattern_covers(rest, &name[i..])),
+        Some((c, rest)) => name.first() == Some(c) && grant_pattern_covers(rest, &name[1..]),
+    }
+}
+
+/// The global privileges in `SHOW GRANTS` lines, as (privilege,
+/// grantable).
+fn mysql_global_privileges(lines: &[String]) -> Vec<(String, bool)> {
+    mysql_grants(lines)
+        .into_iter()
+        .filter(|(scope, ..)| *scope == GrantScope::Global)
+        .map(|(_, p, g)| (p, g))
+        .collect()
+}
+
+/// The privileges `SHOW GRANTS` lines give on database `name`: the global
+/// ones and those of each database grant whose pattern covers it.
+pub(crate) fn mysql_privileges_on(lines: &[String], name: &str) -> Vec<String> {
+    mysql_grants(lines)
+        .into_iter()
+        .filter(|(scope, ..)| match scope {
+            GrantScope::Global => true,
+            GrantScope::Database(p) => grant_pattern_covers(p.as_bytes(), name.as_bytes()),
+        })
+        .map(|(_, p, _)| p)
+        .collect()
 }
 
 /// `8.0.36-log` against `(8, 0, 14)`; an unreadable version is too old.
@@ -669,9 +745,7 @@ impl ServerAdmin {
             }
             let inside = d.grant_in_database_sql(login);
             if !inside.is_empty() {
-                let db = Pool::connect_admin(url, Some(name.as_str()), timeout)
-                    .await
-                    .map_err(TenantDbError::Connect)?;
+                let db = connect_to(url, name, timeout).await?;
                 let mut res = Ok(());
                 for sql in &inside {
                     res = step(&db, sql, "grant a login its database").await;
@@ -800,7 +874,7 @@ impl ServerAdmin {
             .alter_login_password_sql(login, password, retain_current)
             .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
         const WHAT: &str = "change a login's password";
-        match crate::sql::raw_execute_pool(pool, &sql, Vec::new()).await {
+        match crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await {
             Ok(_) => Ok(()),
             // Driver text can quote the statement, password included.
             Err(e) if fault(&e) == Fault::Denied => Err(TenantDbError::Denied {
@@ -934,8 +1008,22 @@ impl ServerAdmin {
         }
     }
 
+    /// An admin pool inside database `name`, for the caller to close;
+    /// `None` for a SQLite directory.
+    ///
+    /// # Errors
+    /// [`TenantDbError::Connect`].
+    pub(crate) async fn connect_to(
+        &self,
+        name: &DatabaseName,
+    ) -> Result<Option<Pool>, TenantDbError> {
+        match &self.target {
+            Target::Server { url, timeout, .. } => connect_to(url, name, *timeout).await.map(Some),
+            Target::Sqlite { .. } => Ok(None),
+        }
+    }
+
     /// The admin pool; `None` for a SQLite directory.
-    #[cfg(feature = "mysql")]
     pub(crate) fn server_pool(&self) -> Option<&Pool> {
         match &self.target {
             Target::Server { pool, .. } => Some(pool),
@@ -949,6 +1037,17 @@ impl ServerAdmin {
             pool.close().await;
         }
     }
+}
+
+/// The admin at `url`, inside database `name`.
+async fn connect_to(
+    url: &str,
+    name: &DatabaseName,
+    timeout: Duration,
+) -> Result<Pool, TenantDbError> {
+    Pool::connect_admin(url, Some(name.as_str()), timeout)
+        .await
+        .map_err(TenantDbError::Connect)
 }
 
 /// Undo a failed create. `force` ends sessions inside the new database
@@ -1074,7 +1173,7 @@ fn exists_as(e: TenantDbError, typed: impl FnOnce() -> TenantDbError) -> TenantD
 
 /// Run one DDL statement; a missing right becomes [`TenantDbError::Denied`].
 async fn step(pool: &Pool, sql: &str, what: &'static str) -> Result<(), TenantDbError> {
-    match crate::sql::raw_execute_pool(pool, sql, Vec::new()).await {
+    match crate::sql::raw_execute_pool(sql, Vec::new(), pool).await {
         Ok(_) => Ok(()),
         Err(e) => Err(denied_or_exec(e, what)),
     }
@@ -1369,6 +1468,38 @@ mod tests {
         assert_eq!(rights(&no_opt, false), (true, true, false));
     }
 
+    /// A database grant covers a sibling as MySQL matches it: an escaped
+    /// `\_` only itself, a bare `_` or `%` as a wildcard.
+    #[test]
+    fn show_grants_lines_give_rights_on_one_database() {
+        let lines: Vec<String> = [
+            "GRANT USAGE ON *.* TO `t`@`%`",
+            "GRANT SELECT, INSERT ON `acme\\_dw`.* TO `t`@`%`",
+            "GRANT ALL PRIVILEGES ON `beta_dw`.* TO `t`@`%`",
+            "GRANT DROP ON `gam%`.* TO `t`@`%`",
+            "GRANT ALTER ON `odd``name`.* TO `t`@`%`",
+            "GRANT DELETE ON `acme_dw`.`facts` TO `t`@`%`",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let on = |db: &str| {
+            let mut p = mysql_privileges_on(&lines, db);
+            p.sort();
+            p.dedup();
+            p
+        };
+        assert_eq!(on("acme_dw"), ["INSERT", "SELECT", "USAGE"]);
+        assert_eq!(on("acmexdw"), ["USAGE"], "an escaped `_` is literal");
+        assert!(
+            on("betaxdw").contains(&"ALTER".to_owned()),
+            "a bare `_` is a wildcard"
+        );
+        assert!(on("gamma_dw").contains(&"DROP".to_owned()));
+        assert_eq!(on("odd`name"), ["ALTER", "USAGE"]);
+        assert_eq!(on("other"), ["USAGE"]);
+    }
+
     #[test]
     fn postgres_before_15_cannot_provision() {
         let mut r = PrivilegeReport {
@@ -1412,7 +1543,7 @@ mod tests {
             .await
             .unwrap();
         let session = Pool::connect(created.url()).await.unwrap();
-        crate::sql::raw_execute_pool(&session, "SELECT 1", Vec::new())
+        crate::sql::raw_execute_pool("SELECT 1", Vec::new(), &session)
             .await
             .unwrap();
         undo_create(pool, &name, Some(&login))

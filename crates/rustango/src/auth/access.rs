@@ -21,24 +21,44 @@ pub(crate) enum Gate {
         allow(dead_code)
     )]
     SignedIn,
-    /// A signed-in user holding every codename; superusers pass.
+    /// A signed-in user holding every `all` codename and, when `any` is
+    /// not empty, one of `any`; superusers pass.
     #[cfg_attr(not(feature = "admin"), allow(dead_code))]
-    Codenames(Vec<String>),
+    Codenames { all: Vec<String>, any: Vec<String> },
     /// A signed-in superuser.
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     Superuser,
 }
 
 impl Gate {
-    /// The check for one request. `caller` is the signed-in user, if any;
-    /// codenames are read from `pool`.
+    /// Every one of `all` required.
     #[cfg_attr(
         not(all(feature = "tenancy", feature = "template_views")),
         allow(dead_code)
     )]
-    pub(crate) async fn check(&self, caller: Option<&Caller>, pool: &Pool) -> Outcome {
+    pub(crate) fn codenames(all: Vec<String>) -> Self {
+        Self::Codenames {
+            all,
+            any: Vec::new(),
+        }
+    }
+
+    /// The check for one request. `caller` is the signed-in user, if any;
+    /// codenames are read from `pool` once per request through `perms`.
+    #[cfg_attr(
+        not(all(feature = "tenancy", feature = "template_views")),
+        allow(dead_code)
+    )]
+    pub(crate) async fn check(
+        &self,
+        caller: Option<&Caller>,
+        pool: &Pool,
+        perms: &RequestPerms,
+    ) -> Outcome {
         match self {
-            Self::Codenames(codenames) => check_codenames(codenames, caller, pool).await,
+            Self::Codenames { all, any } => {
+                check_codenames(Need { all, any }, caller, pool, perms).await
+            }
             other => other.check_caller(caller),
         }
     }
@@ -47,7 +67,7 @@ impl Gate {
     fn check_caller(&self, caller: Option<&Caller>) -> Outcome {
         match (self, caller) {
             (Self::Anonymous, _) => Outcome::Allow,
-            (Self::SignedIn | Self::Superuser | Self::Codenames(_), None) => {
+            (Self::SignedIn | Self::Superuser | Self::Codenames { .. }, None) => {
                 Outcome::Unauthenticated
             }
             (Self::SignedIn, Some(_)) => Outcome::Allow,
@@ -115,7 +135,7 @@ async fn check_route(
 /// The signed-in user a check runs for.
 pub(crate) struct Caller {
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) id: i64,
+    pub(crate) id: crate::core::UserId,
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) is_superuser: bool,
 }
@@ -126,8 +146,8 @@ impl Caller {
         #[cfg(feature = "tenancy")]
         if let Some(u) = parts.extensions.get::<crate::auth::AuthenticatedUser>() {
             return Some(Self {
-                id: u.id,
-                is_superuser: u.is_superuser,
+                id: u.id(),
+                is_superuser: u.is_superuser(),
             });
         }
         let _ = parts;
@@ -147,7 +167,9 @@ impl Caller {
         #[cfg(feature = "tenancy")]
         {
             let principal = crate::auth::Principal::from_parts(parts);
-            let tenant_bound = principal.as_ref().is_some_and(|p| p.tenant.is_some())
+            let tenant_bound = principal
+                .as_ref()
+                .is_some_and(|p| p.tenant_slug().is_some())
                 || crate::auth::object_permissions::credential_tenant(parts).is_some()
                 || routed_to_tenant(&parts.extensions);
             if (caller.is_some() || principal.is_some()) && tenant_bound {
@@ -171,6 +193,57 @@ impl Caller {
             Binding::Foreign | Binding::Untenanted => Err(Outcome::Forbidden),
             Binding::Fits => Ok(Self::authenticated(parts)),
         }
+    }
+}
+
+/// A tenant route's signed-in user, with the row when the session cookie read it.
+#[cfg(feature = "tenancy")]
+pub(crate) struct SignedIn {
+    pub(crate) caller: Caller,
+    pub(crate) row: Option<crate::auth::User>,
+}
+
+#[cfg(feature = "tenancy")]
+impl Caller {
+    /// The caller on a route serving `org`: an auth layer's user, else the
+    /// session cookie's. The session user is handed on as an
+    /// `AuthenticatedUser`, so the handler's `Principal` is that user.
+    ///
+    /// # Errors
+    /// As [`Self::on_tenant`]; `Forbidden` for an agent or a custom
+    /// `Principal`, which a cookie must not stand in for; `Unavailable` when
+    /// the session read failed.
+    pub(crate) async fn signed_in(
+        parts: &mut Parts,
+        org: &crate::core::tenant::Org,
+    ) -> Result<Option<SignedIn>, Outcome> {
+        if let Some(caller) = Self::on_tenant(parts, org)? {
+            return Ok(Some(SignedIn { caller, row: None }));
+        }
+        if crate::auth::principal::non_user_credential(parts) {
+            return Err(Outcome::Forbidden);
+        }
+        let row = crate::tenancy::extractors::SessionUser::read_for(parts, org)
+            .await
+            .map_err(Outcome::Unavailable)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let Ok(authed) = crate::auth::AuthenticatedUser::of(&row) else {
+            return Ok(None);
+        };
+        let caller = Self {
+            id: authed.id(),
+            is_superuser: authed.is_superuser(),
+        };
+        if let Some(tenant) = crate::core::tenant::TenantSlug::of(org) {
+            parts.extensions.insert(tenant);
+            parts.extensions.insert(authed);
+        }
+        Ok(Some(SignedIn {
+            caller,
+            row: Some(row),
+        }))
     }
 }
 
@@ -220,14 +293,59 @@ impl Outcome {
     }
 }
 
-/// Every codename is required; superusers pass. Without `tenancy` there is
-/// no engine, so deny: mount refuses codenames there anyway. 403, not 401:
-/// signing in cannot satisfy it, and 401 would send a token client into a
-/// refresh loop.
+/// The codenames one check requires: every one of `all`, and one of `any`
+/// when `any` is not empty.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Need<'a> {
+    pub(crate) all: &'a [String],
+    pub(crate) any: &'a [String],
+}
+
+impl Need<'_> {
+    /// Nothing required: the route is not gated on codenames.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.all.is_empty() && self.any.is_empty()
+    }
+
+    /// Whether a user holding what `held` says passes.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    fn met_by(&self, held: impl Fn(&str) -> bool) -> bool {
+        // A second `all` codename narrows; a second `any` one widens only `any`.
+        self.all.iter().all(|c| held(c))
+            && (self.any.is_empty() || self.any.iter().any(|c| held(c)))
+    }
+}
+
+/// The request's permission cache; a unit without `tenancy`, where no
+/// codename is ever read.
+#[cfg(feature = "tenancy")]
+pub(crate) use crate::auth::permissions::RequestPerms;
+#[cfg(not(feature = "tenancy"))]
+#[derive(Clone, Default)]
+pub(crate) struct RequestPerms;
+#[cfg(not(feature = "tenancy"))]
+impl RequestPerms {
+    #[allow(dead_code)]
+    pub(crate) fn install(_: &mut axum::http::Extensions) -> Self {
+        Self
+    }
+    // Read by the ViewSet, which needs `admin` without `tenancy`.
+    #[cfg(feature = "admin")]
+    pub(crate) fn of(_: &axum::http::Extensions) -> Self {
+        Self
+    }
+}
+
+/// `need` against the caller's codenames, read once per request through
+/// `perms`; superusers pass. Without `tenancy` there is no engine, so deny:
+/// mount refuses codenames there anyway. 403, not 401: signing in cannot
+/// satisfy it, and 401 would send a token client into a refresh loop.
 pub(crate) async fn check_codenames(
-    codenames: &[String],
+    need: Need<'_>,
     caller: Option<&Caller>,
     pool: &Pool,
+    perms: &RequestPerms,
 ) -> Outcome {
     #[cfg(feature = "tenancy")]
     {
@@ -237,26 +355,16 @@ pub(crate) async fn check_codenames(
         if caller.is_superuser {
             return Outcome::Allow;
         }
-        // All of them: a second codename narrows, never widens.
-        for cn in codenames {
-            match crate::auth::permissions::has_perm_pool(
-                crate::auth::permissions::UserId::new(caller.id),
-                cn,
-                pool,
-            )
-            .await
-            {
-                Ok(true) => {}
-                Ok(false) => return Outcome::Forbidden,
-                // A failed read is an outage, not a missing permission.
-                Err(e) => return Outcome::Unavailable(e.to_string()),
-            }
+        match perms.get(caller.id, pool).await {
+            Ok(held) if need.met_by(|c| held.has(c)) => Outcome::Allow,
+            Ok(_) => Outcome::Forbidden,
+            // A failed read is an outage, not a missing permission.
+            Err(e) => Outcome::Unavailable(e.to_string()),
         }
-        Outcome::Allow
     }
     #[cfg(not(feature = "tenancy"))]
     {
-        let _ = (codenames, caller, pool);
+        let _ = (need, caller, pool, perms);
         Outcome::Forbidden
     }
 }
@@ -268,6 +376,7 @@ pub(crate) async fn lacking_cascade_perms(
     model: &crate::core::ModelSchema,
     caller: Option<&Caller>,
     pool: &Pool,
+    perms: &RequestPerms,
 ) -> Result<
     Vec<(
         &'static str,
@@ -277,7 +386,12 @@ pub(crate) async fn lacking_cascade_perms(
 > {
     let mut lacking = Vec::new();
     for (table, how) in crate::auth::object_permissions::cascade::cascade_tables(model) {
-        match check_codenames(&[format!("{table}.{}", how.perm())], caller, pool).await {
+        let all = [format!("{table}.{}", how.perm())];
+        let need = Need {
+            all: &all,
+            any: &[],
+        };
+        match check_codenames(need, caller, pool, perms).await {
             Outcome::Allow => {}
             Outcome::Unavailable(e) => return Err(Outcome::Unavailable(e)),
             _ => lacking.push((table, how)),
@@ -304,15 +418,15 @@ pub(crate) fn require_decided(surface: &str, table: &str, routes: &[(&str, &Gate
          intended; {fix}"
     );
     assert!(
-        !routes
-            .iter()
-            .any(|(_, g)| matches!(g, Gate::Codenames(c) if c.is_empty())),
+        !routes.iter().any(
+            |(_, g)| matches!(g, Gate::Codenames { all, any } if all.is_empty() && any.is_empty())
+        ),
         "{surface} `{table}`: an empty codename list would let any signed-in user in; \
          name the codenames, or call `.login_required()` if that is intended"
     );
     let needs_users = routes
         .iter()
-        .any(|(_, g)| matches!(g, Gate::SignedIn | Gate::Codenames(_)));
+        .any(|(_, g)| matches!(g, Gate::SignedIn | Gate::Codenames { .. }));
     assert!(
         cfg!(feature = "tenancy") || !needs_users,
         "{surface} `{table}`: permission codenames need the `tenancy` feature; on a \
@@ -336,12 +450,17 @@ pub(crate) enum Binding {
 impl Binding {
     #[must_use]
     pub(crate) fn of(parts: &Parts, org: &crate::core::tenant::Org) -> Self {
-        let routed = crate::core::tenant::TenantSlug::of(org);
+        Self::to(parts, crate::core::tenant::TenantSlug::of(org).as_ref())
+    }
+
+    /// [`Self::of`] for the routed tenant's slug.
+    #[must_use]
+    pub(crate) fn to(parts: &Parts, routed: Option<&crate::core::tenant::TenantSlug>) -> Self {
         // The org id too: a credential of a purged tenant is not the heir's.
         let other_org = crate::auth::object_permissions::credential_tenant(parts)
-            .is_some_and(|c| Some(c) != routed);
-        match crate::auth::Principal::from_parts(parts).map(|p| p.tenant) {
-            Some(Some(t)) if t != org.slug || other_org => Self::Foreign,
+            .is_some_and(|c| Some(&c) != routed);
+        match crate::auth::Principal::from_parts(parts).map(|p| p.tenant_slug().cloned()) {
+            Some(Some(t)) if Some(&t) != routed || other_org => Self::Foreign,
             Some(None) => Self::Untenanted,
             _ => Self::Fits,
         }
@@ -374,7 +493,7 @@ mod tests {
         require_decided(
             "ListView",
             "post",
-            &[("GET", &Gate::Codenames(Vec::new()))],
+            &[("GET", &Gate::codenames(Vec::new()))],
             "x",
         );
     }
@@ -386,7 +505,7 @@ mod tests {
         require_decided(
             "ViewSet",
             "post",
-            &[("list", &Gate::Codenames(vec!["post.view".into()]))],
+            &[("list", &Gate::codenames(vec!["post.view".into()]))],
             "x",
         );
     }

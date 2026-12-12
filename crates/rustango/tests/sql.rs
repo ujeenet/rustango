@@ -2,8 +2,7 @@
 
 use rustango::core::{
     Assignment, BulkInsertQuery, ConflictClause, CountQuery, DeleteQuery, Expr, Filter,
-    InsertQuery, Join, JoinKind, Model as _, Op, SearchClause, SelectQuery, SqlValue, UpdateQuery,
-    WhereExpr,
+    InsertQuery, Join, Model as _, Op, SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
 use rustango::sql::{Dialect, Postgres, SqlError};
 use rustango::Model;
@@ -22,11 +21,10 @@ fn fk_left_join(
     alias: &'static str,
     project: Vec<&'static str>,
 ) -> Join {
-    Join {
+    Join::left(
         target,
         alias,
-        kind: JoinKind::Left,
-        on: WhereExpr::ExprCompare {
+        WhereExpr::ExprCompare {
             lhs: Expr::AliasedColumn {
                 alias: main_table,
                 column: on_local,
@@ -37,8 +35,8 @@ fn fk_left_join(
                 column: on_remote,
             },
         },
-        project,
-    }
+    )
+    .with_project(project)
 }
 
 #[derive(Model)]
@@ -327,10 +325,10 @@ fn insert_on_conflict_do_update() {
             SqlValue::Bool(true),
         ],
     )
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["id"],
-        update_columns: vec!["name", "is_active"],
-    });
+    .on_conflict(ConflictClause::do_update(
+        vec!["id"],
+        vec!["name", "is_active"],
+    ));
     let stmt = pg().compile_insert(&query).unwrap();
     assert!(
         stmt.sql.contains(r#"ON CONFLICT ("id") DO UPDATE SET "name" = EXCLUDED."name", "is_active" = EXCLUDED."is_active""#),
@@ -358,7 +356,8 @@ fn insert_with_mismatched_lengths_is_rejected() {
         err,
         SqlError::InsertShapeMismatch {
             columns: 1,
-            values: 2
+            values: 2,
+            ..
         }
     ));
 }
@@ -685,10 +684,7 @@ fn count_propagates_filter_errors() {
 #[test]
 fn search_alone_emits_or_chain_with_one_param_per_column() {
     let mut q = empty_select();
-    q.search = Some(SearchClause {
-        columns: vec!["name", "is_active"],
-        query: "ali".into(),
-    });
+    q.search = Some(SearchClause::new(vec!["name", "is_active"], "ali"));
     let stmt = pg().compile_select(&q).unwrap();
     // #438 — one param + placeholder per column instead of one shared
     // `$1` repeated. Lets MySQL/SQLite (positional `?`) round-trip
@@ -714,10 +710,7 @@ fn search_combined_with_filter_uses_and() {
         Op::Eq,
         SqlValue::Bool(true),
     )));
-    q.search = Some(SearchClause {
-        columns: vec!["name"],
-        query: "ali".into(),
-    });
+    q.search = Some(SearchClause::new(vec!["name"], "ali"));
     let stmt = pg().compile_select(&q).unwrap();
     assert_eq!(
         stmt.sql,
@@ -735,10 +728,7 @@ fn search_after_a_top_level_or_keeps_it_parenthesized() {
         WhereExpr::Predicate(Filter::new("is_active", Op::Eq, SqlValue::Bool(true))),
         WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(1))),
     ]));
-    q.search = Some(SearchClause {
-        columns: vec!["name"],
-        query: "ali".into(),
-    });
+    q.search = Some(SearchClause::new(vec!["name"], "ali"));
     let stmt = pg().compile_select(&q).unwrap();
     assert_eq!(
         stmt.sql,
@@ -749,10 +739,7 @@ fn search_after_a_top_level_or_keeps_it_parenthesized() {
 #[test]
 fn empty_search_query_emits_no_clause() {
     let mut q = empty_select();
-    q.search = Some(SearchClause {
-        columns: vec!["name"],
-        query: String::new(),
-    });
+    q.search = Some(SearchClause::new(vec!["name"], String::new()));
     let stmt = pg().compile_select(&q).unwrap();
     assert_eq!(stmt.sql, r#"SELECT "id", "name", "is_active" FROM "user""#);
     assert!(stmt.params().is_empty());
@@ -762,10 +749,7 @@ fn empty_search_query_emits_no_clause() {
 #[test]
 fn empty_search_columns_match_nothing() {
     let mut q = empty_select();
-    q.search = Some(SearchClause {
-        columns: vec![],
-        query: "anything".into(),
-    });
+    q.search = Some(SearchClause::new(vec![], "anything"));
     let stmt = pg().compile_select(&q).unwrap();
     assert_eq!(
         stmt.sql,
@@ -777,10 +761,7 @@ fn empty_search_columns_match_nothing() {
 #[test]
 fn search_with_limit_offset_orders_clauses_correctly() {
     let mut q = empty_select();
-    q.search = Some(SearchClause {
-        columns: vec!["name"],
-        query: "x".into(),
-    });
+    q.search = Some(SearchClause::new(vec!["name"], "x"));
     q.limit = Some(10);
     q.offset = Some(20);
     let stmt = pg().compile_select(&q).unwrap();
@@ -842,10 +823,7 @@ fn join_with_filter_qualifies_filter_column() {
 #[test]
 fn join_with_search_qualifies_search_columns() {
     let mut q = empty_post_select();
-    q.search = Some(SearchClause {
-        columns: vec!["title"],
-        query: "hi".into(),
-    });
+    q.search = Some(SearchClause::new(vec!["title"], "hi"));
     q.joins = vec![fk_left_join(
         User::SCHEMA,
         "post",

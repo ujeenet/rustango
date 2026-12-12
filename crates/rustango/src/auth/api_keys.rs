@@ -18,8 +18,8 @@
 //! use rustango::auth::api_keys::{generate_key, verify_key, hash_secret};
 //!
 //! // Issuing a new key:
-//! let (full_token, prefix, hash) = generate_key()?;
-//! // Send `full_token` to the user once. Store `prefix` + `hash` in your DB.
+//! let key = generate_key()?;
+//! // Send `key.token` to the user once. Store `key.prefix` + `key.hash` in your DB.
 //!
 //! // Verifying an inbound key:
 //! let inbound = "abc12345.f9a7d2..."; // from request header
@@ -59,28 +59,60 @@ impl From<PasswordError> for ApiKeyError {
     }
 }
 
-/// Make a new API key. Returns `(full_token, prefix, hash)`.
+/// A freshly made API key. Give `token` to the user once; store only
+/// `prefix` (indexed, for the lookup) and `hash`.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct NewApiKey {
+    /// `{prefix}.{secret}`: the bearer credential. Never store it.
+    pub token: String,
+    /// The public lookup half.
+    pub prefix: String,
+    /// The argon2id PHC hash of the secret half.
+    pub hash: String,
+}
+
+/// Redacted: `token` is a live credential.
+impl std::fmt::Debug for NewApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewApiKey")
+            .field("token", &"<redacted>")
+            .field("prefix", &self.prefix)
+            .field("hash", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Make a new API key.
 ///
-/// Give `full_token` to the user. Store only `prefix` and `hash`;
-/// storing the token would let anyone who reads your database use
-/// the key. From async code use [`generate_key_async`].
+/// Give `token` to the user. Store only `prefix` and `hash`; storing
+/// the token would let anyone who reads your database use the key.
+/// From async code use [`generate_key_async`].
 ///
 /// # Errors
 /// [`ApiKeyError::Hash`] if argon2 fails, which is very rare.
-pub fn generate_key() -> Result<(String, String, String), ApiKeyError> {
+pub fn generate_key() -> Result<NewApiKey, ApiKeyError> {
     let (prefix, secret) = new_token();
     let hash = hash_secret(&secret)?;
-    Ok((format!("{prefix}.{secret}"), prefix, hash))
+    Ok(NewApiKey {
+        token: format!("{prefix}.{secret}"),
+        prefix,
+        hash,
+    })
 }
 
 /// [`generate_key`] with the hash on the blocking pool.
 ///
 /// # Errors
 /// As [`generate_key`], or [`ApiKeyError::Busy`].
-pub async fn generate_key_async() -> Result<(String, String, String), ApiKeyError> {
+pub async fn generate_key_async() -> Result<NewApiKey, ApiKeyError> {
     let (prefix, secret) = new_token();
     let hash = hash_secret_async(&secret).await?;
-    Ok((format!("{prefix}.{secret}"), prefix, hash))
+    Ok(NewApiKey {
+        token: format!("{prefix}.{secret}"),
+        prefix,
+        hash,
+    })
 }
 
 /// A fresh `(prefix, secret)` pair from `OsRng`: the secret is a
@@ -149,7 +181,12 @@ mod tests {
 
     #[test]
     fn generate_returns_well_formed_token() {
-        let (token, prefix, hash) = generate_key().unwrap();
+        let NewApiKey {
+            token,
+            prefix,
+            hash,
+            ..
+        } = generate_key().unwrap();
         assert_eq!(prefix.len(), 8);
         assert!(token.starts_with(&prefix));
         assert!(token.contains('.'));
@@ -158,28 +195,36 @@ mod tests {
 
     #[test]
     fn each_generation_is_unique() {
-        let (t1, p1, _) = generate_key().unwrap();
-        let (t2, p2, _) = generate_key().unwrap();
+        let NewApiKey {
+            token: t1,
+            prefix: p1,
+            ..
+        } = generate_key().unwrap();
+        let NewApiKey {
+            token: t2,
+            prefix: p2,
+            ..
+        } = generate_key().unwrap();
         assert_ne!(t1, t2);
         assert_ne!(p1, p2);
     }
 
     #[test]
     fn verify_key_succeeds_for_correct_secret() {
-        let (token, _, hash) = generate_key().unwrap();
+        let NewApiKey { token, hash, .. } = generate_key().unwrap();
         let (_, secret) = split_token(&token).unwrap();
         assert!(verify_key(secret, &hash).unwrap());
     }
 
     #[test]
     fn verify_key_fails_for_wrong_secret() {
-        let (_, _, hash) = generate_key().unwrap();
+        let NewApiKey { hash, .. } = generate_key().unwrap();
         assert!(!verify_key("wrong-secret", &hash).unwrap());
     }
 
     #[tokio::test]
     async fn async_variants_match_the_sync_ones() {
-        let (token, _, hash) = generate_key_async().await.unwrap();
+        let NewApiKey { token, hash, .. } = generate_key_async().await.unwrap();
         let (_, secret) = split_token(&token).unwrap();
         assert!(verify_key_async(secret, &hash).await.unwrap());
         assert!(verify_key(secret, &hash_secret_async(secret).await.unwrap()).unwrap());
@@ -212,5 +257,13 @@ mod tests {
     #[test]
     fn split_token_empty_secret() {
         assert_eq!(split_token("abcd1234."), None);
+    }
+
+    #[test]
+    fn debug_redacts_the_token_and_hash() {
+        let key = generate_key().unwrap();
+        let shown = format!("{key:?}");
+        assert!(shown.contains(&key.prefix));
+        assert!(!shown.contains(&key.token) && !shown.contains(&key.hash));
     }
 }

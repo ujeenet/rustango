@@ -7,7 +7,7 @@
 //! **Filling them in is not optional.** A database-queue worker that
 //! picks up a row whose `NAME` is not registered *in this process* logs
 //! and returns without unlocking the row. The row is then stranded
-//! until a `reclaim_stuck_jobs_pool` sweep frees it — whereupon it is
+//! until a `reclaim_stuck_jobs` sweep frees it — whereupon it is
 //! picked up and stranded again — and it never appears in
 //! `pending_count()`. The queue looks empty and drains nothing.
 //!
@@ -39,10 +39,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Tri-dialect despite the `Database` name: the table DDL and the
     // row-claim strategy are both chosen from the pool's dialect.
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    DatabaseJobQueue::ensure_table(&pool).await?;
     let queue = Arc::new(
-        DatabaseJobQueue::with_workers_pool(pool.clone(), 4)
-            .poll_interval(Duration::from_millis(250)),
+        DatabaseJobQueue::with_workers(pool.clone(), 4).poll_interval(Duration::from_millis(250)),
     );
 
     // All four types the server can dispatch. See the module doc.
@@ -54,7 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Rows whose worker died mid-job stay locked. Sweeping at boot
     // recovers anything a previous SIGKILL abandoned — the soak kills a
     // worker on purpose to check this path actually runs.
-    match DatabaseJobQueue::reclaim_stuck_jobs_pool(&pool, Duration::from_secs(300)).await {
+    match DatabaseJobQueue::reclaim_stuck_jobs(&pool, Duration::from_secs(300)).await {
         Ok(n) if n > 0 => tracing::warn!(reclaimed = n, "recovered stuck jobs at boot"),
         Ok(_) => {}
         Err(e) => tracing::error!(error = %e, "reclaim sweep failed"),
