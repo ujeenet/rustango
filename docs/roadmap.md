@@ -86,6 +86,7 @@ Status values for the comparison:
 
 | Feature | Django has | Rustango status | Note |
 |---|---|---|---|
+| Performance (same blog benchmark) | Django on gunicorn: 697 req/s uncached index, 11 012 cached; 224 MiB under load | done | Ahead: Rustango served 6 341 / 200 167 req/s at about 7 MiB in the same run (0.60.6), and 17 401 req/s uncached after the round 2 fixes. One laptop, read-heavy pages; see [benchmarks](benchmarks.md). |
 | Model relations | ForeignKey, OneToOne, ManyToMany, generic relations | done | The same four, plus polymorphic many-to-many. See [models](models.md). |
 | Composite primary keys | `CompositePrimaryKey` | planned after 1.0 | Today: a surrogate key plus `unique_together`. |
 | Queries and expressions | Q, F, Case, subqueries, union | done | Typed filters; in the strict flavour a wrong column does not compile. See the [ORM guide](orm.md). |
@@ -125,6 +126,7 @@ Status values for the comparison:
 
 | Feature | Laravel has | Rustango status | Note |
 |---|---|---|---|
+| Performance (same blog benchmark) | Octane: 1 098 req/s uncached index, 5 884 cached, 241 MiB; php-fpm: 518 / 3 326, 89 MiB | done | Ahead: Rustango served 6 341 / 200 167 req/s at about 7 MiB in the same run (0.60.6), and 17 401 req/s uncached after the round 2 fixes. See [benchmarks](benchmarks.md). |
 | Model relations | Eloquent: one-to-one, one-to-many, many-to-many, polymorphic | done | Foreign keys, one-to-one, many-to-many, polymorphic many-to-many and generic relations. |
 | Query builder | Fluent builder, subqueries, unions, raw expressions | done | Typed and checked at compile time in the strict flavour. |
 | Window functions | Raw expressions only | done | Ahead: a typed API on all three backends. |
@@ -164,6 +166,7 @@ Cot is the closest Rust framework in shape: also batteries included, with an ORM
 
 | Feature | Cot has | Rustango status | Note |
 |---|---|---|---|
+| Performance (same blog benchmark) | 2 018 req/s uncached index, 9 282 detail, 190 245 cached; 22.6 MiB | done | Ahead: Rustango (actix) served 17 401 / 27 292 / 231 975 req/s at 6.3 MiB in the same round. Cot ran more queries per page and a 10-connection pool (no setting for it). See [benchmarks](benchmarks.md). |
 | Databases | SQLite, PostgreSQL, MySQL | done | The same three. MariaDB runs on the older migrations engine only. |
 | Model relations | `ForeignKey` with `on_delete` and `on_update` | done | Foreign keys, one-to-one, many-to-many and generic relations. |
 | Queries | Filters, ordering, pattern matching, expressions | done | Also aggregates, window functions, subqueries, CASE and unions. |

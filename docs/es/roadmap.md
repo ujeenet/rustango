@@ -86,6 +86,7 @@ Valores de estado para la comparación:
 
 | Función | Django tiene | Estado | Nota |
 |---|---|---|---|
+| Rendimiento (mismo benchmark de blog) | Django con gunicorn: 697 req/s índice sin caché, 11 012 con caché; 224 MiB bajo carga | done | Por delante: Rustango sirvió 6 341 / 200 167 req/s con unos 7 MiB en la misma ronda (0.60.6), y 17 401 req/s sin caché tras las correcciones de la ronda 2. Un portátil, páginas de lectura; ver [benchmarks](benchmarks.md). |
 | Model relations | ForeignKey, OneToOne, ManyToMany, relaciones genéricas | done | Las mismas cuatro, más many-to-many polimórfico. Ver [modelos](models.md). |
 | Composite primary keys | `CompositePrimaryKey` | planned after 1.0 | Hoy: una clave sustituta más `unique_together`. |
 | Queries and expressions | Q, F, Case, subconsultas, union | done | Filtros tipados; en la variante estricta una columna equivocada no compila. Ver la [guía del ORM](orm.md). |
@@ -125,6 +126,7 @@ Valores de estado para la comparación:
 
 | Función | Laravel tiene | Estado | Nota |
 |---|---|---|---|
+| Rendimiento (mismo benchmark de blog) | Octane: 1 098 req/s índice sin caché, 5 884 con caché, 241 MiB; php-fpm: 518 / 3 326, 89 MiB | done | Por delante: Rustango sirvió 6 341 / 200 167 req/s con unos 7 MiB en la misma ronda (0.60.6), y 17 401 req/s sin caché tras la ronda 2. Ver [benchmarks](benchmarks.md). |
 | Model relations | Eloquent: one-to-one, one-to-many, many-to-many, polimórficas | done | Claves foráneas, one-to-one, many-to-many, many-to-many polimórfico y relaciones genéricas. |
 | Query builder | Builder fluido, subconsultas, uniones, expresiones crudas | done | Tipado y comprobado en compilación en la variante estricta. |
 | Window functions | Solo expresiones crudas | done | Por delante: una API tipada en los tres backends. |
@@ -164,6 +166,7 @@ Cot es el framework de Rust con la forma más parecida: también con todo inclui
 
 | Función | Cot tiene | Estado | Nota |
 |---|---|---|---|
+| Rendimiento (mismo benchmark de blog) | 2 018 req/s índice sin caché, 9 282 detalle, 190 245 con caché; 22,6 MiB | done | Por delante: Rustango (actix) sirvió 17 401 / 27 292 / 231 975 req/s con 6,3 MiB en la misma ronda. Cot hizo más consultas por página con un pool de 10 conexiones (no configurable). Ver [benchmarks](benchmarks.md). |
 | Databases | SQLite, PostgreSQL, MySQL | done | Las mismas tres. MariaDB funciona solo con el motor de migraciones antiguo. |
 | Model relations | `ForeignKey` con `on_delete` y `on_update` | done | Claves foráneas, one-to-one, many-to-many y relaciones genéricas. |
 | Queries | Filtros, orden, búsqueda por patrón, expresiones | done | También agregados, funciones de ventana, subconsultas, CASE y uniones. |
