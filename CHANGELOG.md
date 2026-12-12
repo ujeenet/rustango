@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `openapi_router` (`/openapi.json`, `/docs`, `/redoc`) now needs only the `openapi` feature, so hand-written routes get docs without `admin`.
 - `Cli::request_id` / `server::Builder::request_id` set the framework-mounted `RequestIdLayer` (e.g. `always_generate()`). An inner `always_generate` layer also replaces an id taken from a trusted proxy's header.
 - `[migrate] table_lock_timeout_secs` and the `--table-lock-timeout <secs>` flag (5 s by default): how long a migration statement waits for a table or row lock, in both engines. `with_table_lock_timeout` sets it for an embedded run and `TableLockTimeout::install` for the process; running out is a typed `MigrateError::TableLocked` naming the table.
 - `OwnedBy::subject(kind, column)` scopes ViewSet rows to the request's `ActingSubject` (a customer, a person) instead of the user, on every action and with the create pin. Only an app `SubjectResolver` mounted with `RouterAuthExt::resolve_subject` sets it; no subject fails closed.
@@ -122,6 +123,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A fleet run killed mid-way no longer blocks every later boot: a run of another plan takes over its record once its heartbeat stayed stale past `[migrate] boot_stale_after_secs`; a live one still refuses.
 - `dbmigrate down` stops on SIGTERM after the unit in flight and records `stopped`, and a rollback refreshes its heartbeat. `apply --max-duration` with work left exits 75, not 0.
 - Engine v2 schema units set no statement timeout (PG `statement_timeout`, MySQL `max_execution_time`), so a role or database default cannot kill a long DDL or index build.
+- `Egress::check` bounds its own DNS lookup, so OAuth2, SSO, webhook and S3 callers no longer wait on a stuck resolver; expiry is `TargetError::Dns("lookup timed out")`.
 - Schema-mode tenancy refuses a `tenant` migration's `create_extension` (in `migrate` and tenant provisioning) unless the extension is already in `extensions`, instead of installing it in the first tenant's schema where the other tenants cannot see it.
 - A second `RequestIdLayer` (the framework mounts one) no longer overwrites the response `X-Request-Id` with a different id: one id per request, the same in the handler, the log span and the header.
 - `scheduler::Handle::shutdown` now waits for aborted jobs (up to `Scheduler::shutdown_grace`, 10s by default) and the release of their `once_per_period` locks. Before, a process exiting right after shutdown left the window held for twice the period, so a rolling deploy skipped a run on every pod. A hard kill still keeps the window until its TTL ends.

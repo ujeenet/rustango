@@ -32,7 +32,6 @@
 //!                 .json_content(Schema::array_of(Schema::ref_("Post"))))));
 //!
 //! // Mount /openapi.json and /docs, with Swagger UI from a CDN:
-//! # #[cfg(feature = "admin")]
 //! let app = axum::Router::new().merge(rustango::api::openapi::router::openapi_router(spec));
 //! ```
 //!
@@ -40,7 +39,6 @@
 //! [`PathItem::query`]: crate::api::openapi::PathItem::query
 //! [`Schema::for_serializer`]: crate::api::openapi::Schema::for_serializer
 
-#[cfg(feature = "admin")]
 pub mod router;
 
 mod schema_for;

@@ -13,7 +13,7 @@ dieselben Typen jede beliebige Spec von Hand bauen.
 > **Quelle:** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) und
 > `ViewSet::openapi_paths` — hinter dem `openapi`-Feature (in `batteries`, nicht im Standardsatz;
-> der Viewer-Router benötigt zusätzlich `admin`).
+> es bringt axum mit, der Viewer-Router braucht kein `admin`).
 >
 > **Lauffähige Version:** jedes Snippet unten ist aus dem getesteten
 > [`getting_started_blog`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/getting_started_blog/tests/openapi.rs)-Beispiel
@@ -300,9 +300,9 @@ Typkonstruktoren: `string` · `integer` / `int32` · `number` · `boolean` ·
 
   Die Route wird in jedem Fall bedient; das Flag entscheidet nur, ob das
   Dokument sie erwähnt und welche Version es deshalb angeben muss.
-- **Der Viewer-Router benötigt das `admin`-Feature** (für axum); `openapi`
-  allein reicht, um eine Spec zu *bauen* und zu serialisieren
-  (`spec.to_json()`).
+- **Der Viewer-Router braucht nur `openapi`** (bringt axum mit), nicht `admin`:
+  `axum::Router::new().merge(openapi_router(spec))` liefert `/openapi.json`,
+  `/docs` und `/redoc` für handgeschriebene Routen.
 - **Viewer laden von einem CDN** — in Ordnung für interne/Dev-Docs; hoste die
   Assets selbst für Offline- oder CSP-gesperrte Deployments.
 - **`openapi_paths` deckt die Standard-CRUD-Form ab.** Benutzerdefinierte

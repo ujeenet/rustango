@@ -218,6 +218,7 @@ impl EgressCache {
             policy: key.0,
             proxy: key.1,
             client,
+            lookup: DEFAULT_LOOKUP,
         })
     }
 }
@@ -283,7 +284,12 @@ pub struct Egress {
     policy: TargetPolicy,
     client: reqwest::Client,
     proxy: Option<String>,
+    /// Bounds the DNS lookup in [`Self::check`].
+    lookup: std::time::Duration,
 }
+
+/// Lookup bound for the shared clients (the default connect timeout).
+const DEFAULT_LOOKUP: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Egress {
     /// The shared client for public addresses only.
@@ -325,15 +331,21 @@ impl Egress {
         shared(TargetPolicy::tenant_from_env())
     }
 
-    /// The same policy and proxy on a client from `builder` (own timeouts, UA).
+    /// The same policy and proxy on a client from `builder` (own timeouts, UA);
+    /// `lookup` bounds the check's DNS lookup.
     #[cfg(feature = "http-client")]
-    pub(crate) fn rebuild(&self, builder: reqwest::ClientBuilder) -> Result<Self, TargetError> {
+    pub(crate) fn rebuild(
+        &self,
+        builder: reqwest::ClientBuilder,
+        lookup: std::time::Duration,
+    ) -> Result<Self, TargetError> {
         let client = build_client(&self.policy, self.proxy.as_deref(), builder)
             .map_err(|e| TargetError::Client(crate::http::reqwest::chain(&e)))?;
         Ok(Self {
             policy: self.policy.clone(),
             proxy: self.proxy.clone(),
             client,
+            lookup,
         })
     }
 
@@ -341,9 +353,12 @@ impl Egress {
     /// the proxy resolves the name itself.
     ///
     /// # Errors
-    /// [`TargetError`] when the URL is bad, private, or does not resolve.
+    /// [`TargetError`] when the URL is bad, private, or does not resolve in time.
     pub async fn check(&self, url: &str) -> Result<CheckedTarget, TargetError> {
-        let url = check_url(url, &self.policy).await.map_err(|e| match e {
+        let checked = tokio::time::timeout(self.lookup, check_url(url, &self.policy))
+            .await
+            .unwrap_or_else(|_| Err(TargetError::Dns("lookup timed out".into())));
+        let url = checked.map_err(|e| match e {
             // Fail closed: without local DNS nothing checks the target.
             TargetError::Dns(m) if self.proxy.is_some() => TargetError::Dns(format!(
                 "{m} (the target check needs local DNS even with {PROXY_ENV} set)"
@@ -621,6 +636,14 @@ fn is_blocked_v4(ip: Ipv4Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn check_bounds_the_dns_lookup() {
+        let mut egress = Egress::public().unwrap();
+        egress.lookup = std::time::Duration::ZERO;
+        let err = egress.check("http://slow-resolver.invalid/").await;
+        assert!(matches!(err, Err(TargetError::Dns(m)) if m == "lookup timed out"));
+    }
 
     #[test]
     fn blocked_ip_ranges() {

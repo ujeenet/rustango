@@ -11,8 +11,8 @@ control, the same types let you hand-build any spec.
 
 > **Source:** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) and
-> `ViewSet::openapi_paths` — behind the `openapi` feature (in `batteries`, not in the default set; the
-> viewer router also needs `admin`).
+> `ViewSet::openapi_paths` — behind the `openapi` feature (in `batteries`, not in the default set; it brings axum, so
+> the viewer router works without `admin`).
 >
 > **Runnable version:** every snippet below is copied from the tested
 > [`getting_started_blog`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/getting_started_blog/tests/openapi.rs)
@@ -294,8 +294,9 @@ Type constructors: `string` · `integer` / `int32` · `number` · `boolean` ·
 
   The route is served either way; the flag only decides whether the document
   mentions it, and therefore which version the document has to declare.
-- **The viewer router needs the `admin` feature** (for axum); `openapi` alone is
-  enough to *build* and serialize a spec (`spec.to_json()`).
+- **The viewer router needs only `openapi`** (it brings axum), not `admin`:
+  `axum::Router::new().merge(openapi_router(spec))` serves `/openapi.json`,
+  `/docs` and `/redoc` for hand-written routes.
 - **Viewers load from a CDN** — fine for internal/dev docs; self-host the assets
   for offline or CSP-locked deployments.
 - **`openapi_paths` covers the standard CRUD shape.** Custom actions, or
