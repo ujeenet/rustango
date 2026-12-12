@@ -153,6 +153,15 @@ untouched.
 
 ---
 
+## Unreleased
+
+- **A model on an m2m `through` table must be named in it.** `dbmigrate make` and `check` refuse `m2m(through = "post_tag")` (auto-created) when a model owns `post_tag`, and a `through` naming a model (`through = "PostTag"`). Write `through = PostTag`; the derive then checks the model at compile time (cascading FKs to both keys, `unique_together` over the link, defaults on extra columns, no soft delete).
+- **Switching a junction to a through model is refused on both engines** until the primary key is moved by hand; models.md has the per-database recipe. A project whose engine v2 `make` already wrote the bare junction for a modelled table hits the same refusal.
+- **M2M `set` keeps unchanged rows.** It no longer deletes and re-inserts every link, so kept rows keep their `id` (no renumbering) and extra columns.
+- `Model` has a new hidden associated const, `TABLE`, defaulted to `SCHEMA.table`; a hand-written impl must not override it with another value.
+
+---
+
 ## 0.95.0
 
 - **Grant helpers name the grantor.** `grant_role_perm`, `revoke_role_perm`, `assign_role`, `remove_role`, `set_user_perm`, `clear_user_perm`, their `_for_model` forms and `assign_role_tx` / `remove_role_tx` take a `Grantor` first (after `tx`). Pass `Grantor::System` from app code, seeds and jobs; pass `Grantor::User(id)` when acting for a signed-in user, who then grants only codenames they hold and never to themselves.

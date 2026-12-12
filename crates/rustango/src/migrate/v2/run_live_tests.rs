@@ -6161,18 +6161,12 @@ pub struct MtTag {
     pub name: String,
 }
 
-/// `tags` routes through `mt_post_tag`, which [`MtPostTag`] models.
+/// `tags` routes through [`MtPostTag`], which owns `mt_post_tag`.
 #[allow(dead_code)]
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(
     table = "mt_post",
-    m2m(
-        name = "tags",
-        to = "mt_tag",
-        through = "mt_post_tag",
-        src = "post_id",
-        dst = "tag_id"
-    )
+    m2m(name = "tags", to = "mt_tag", through = MtPostTag, src = "post_id", dst = "tag_id")
 )]
 pub struct MtPost {
     #[rustango(primary_key)]
@@ -6181,23 +6175,27 @@ pub struct MtPost {
     pub title: String,
 }
 
-/// A model on the junction: its own `id`, a unique pair, a defaulted extra column.
+/// A through model: a unique pair, a defaulted extra column, and an `id`
+/// and `created_at` the manager stamps (no database default fills a v7 id).
 #[allow(dead_code)]
 #[derive(crate::Model, Debug, Clone)]
 #[rustango(table = "mt_post_tag", unique_together = "post_id, tag_id")]
 pub struct MtPostTag {
-    #[rustango(primary_key)]
-    pub id: crate::Auto<i64>,
-    #[rustango(fk = "mt_post", on = "id")]
+    #[rustango(primary_key, default_uuid_v7)]
+    pub id: crate::Auto<uuid::Uuid>,
+    #[rustango(fk = "mt_post", on = "id", on_delete = "cascade")]
     pub post_id: i64,
-    #[rustango(fk = "mt_tag", on = "id")]
+    #[rustango(fk = "mt_tag", on = "id", on_delete = "cascade")]
     pub tag_id: i64,
     #[rustango(max_length = 20, default = "'member'")]
     pub role: String,
+    #[rustango(auto_now_add)]
+    pub created_at: crate::Auto<chrono::DateTime<chrono::Utc>>,
 }
 
-/// A model declared on an m2m `through` table owns it: `make` writes the
-/// model's table, and both the model and the `<name>_m2m()` manager write it.
+/// A model named in `through = Model` owns the table: `make` writes the
+/// model's table, the model and the `<name>_m2m()` manager both write it,
+/// and `set` leaves kept links' rows alone.
 async fn a_model_on_the_through_table_owns_it(b: B) {
     use crate::core::Model as _;
     use crate::migrate::v2::make::{make, MakeOptions};
@@ -6217,44 +6215,69 @@ async fn a_model_on_the_through_table_owns_it(b: B) {
     };
     make(&dir, &dir, &models, &o).unwrap().unwrap();
     migrate(pool, &dir, &opts()).await.unwrap();
+    let mut cols = columns(pool, "mt_post_tag").await;
+    cols.sort();
+    assert_eq!(
+        cols,
+        ["created_at", "id", "post_id", "role", "tag_id"],
+        "{b:?}"
+    );
     let mut post = MtPost {
         id: crate::Auto::default(),
         title: "p".into(),
     };
     post.insert(pool).await.unwrap();
-    let mut tag = MtTag {
-        id: crate::Auto::default(),
-        name: "t".into(),
-    };
-    tag.insert(pool).await.unwrap();
-    let mut other = MtTag {
-        id: crate::Auto::default(),
-        name: "u".into(),
-    };
-    other.insert(pool).await.unwrap();
+    let mut tags = Vec::new();
+    for name in ["t", "u", "v"] {
+        let mut tag = MtTag {
+            id: crate::Auto::default(),
+            name: name.into(),
+        };
+        tag.insert(pool).await.unwrap();
+        tags.push(*tag.id.get().unwrap());
+    }
+    let pid = *post.id.get().unwrap();
     let mut link = MtPostTag {
         id: crate::Auto::default(),
-        post_id: post.id.get().copied().unwrap(),
-        tag_id: tag.id.get().copied().unwrap(),
+        post_id: pid,
+        tag_id: tags[0],
         role: "owner".into(),
+        created_at: crate::Auto::default(),
     };
     link.insert(pool).await.expect("insert through the model");
-    assert_eq!(
-        columns(pool, "mt_post_tag").await,
-        ["id", "post_id", "tag_id", "role"],
-        "{b:?}"
+    let kept = *link.id.get().unwrap();
+    post.tags_m2m().add(tags[1], pool).await.unwrap();
+    post.tags_m2m().add(tags[1], pool).await.unwrap();
+    async fn rows(pool: &Pool) -> Vec<MtPostTag> {
+        use crate::sql::FetcherPool as _;
+        let mut r: Vec<MtPostTag> = MtPostTag::objects().fetch(pool).await.unwrap();
+        r.sort_by_key(|l| l.tag_id);
+        r
+    }
+    let got = rows(pool).await;
+    assert_eq!(got.len(), 2, "{b:?}: a second add stores nothing");
+    assert_eq!(got[1].role, "member", "{b:?}: the SQL default fills `role`");
+    assert!(
+        got[1].created_at.get().is_some(),
+        "{b:?}: `add` stamps created_at"
     );
+    assert!(got[1].id.get().is_some(), "{b:?}: `add` stamps the v7 id");
     post.tags_m2m()
-        .add(other.id.get().copied().unwrap(), pool)
+        .set(&[tags[0], tags[2]], pool)
         .await
         .unwrap();
-    post.tags_m2m()
-        .add(other.id.get().copied().unwrap(), pool)
-        .await
-        .unwrap();
-    let mut ids: Vec<i64> = post.tags_m2m().all(pool).await.unwrap();
-    ids.sort_unstable();
-    assert_eq!(ids.len(), 2, "{b:?}");
+    let got = rows(pool).await;
+    let ids: Vec<i64> = got.iter().map(|l| l.tag_id).collect();
+    assert_eq!(ids, [tags[0], tags[2]], "{b:?}");
+    assert_eq!(
+        *got[0].id.get().unwrap(),
+        kept,
+        "{b:?}: a kept link keeps its row"
+    );
+    assert_eq!(
+        got[0].role, "owner",
+        "{b:?}: a kept link keeps its extra columns"
+    );
 }
 
 per_backend!(

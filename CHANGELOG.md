@@ -4,6 +4,19 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- `m2m(..., through = PostTag)` names a through model instead of a table: the model owns the table (an `id`, extra columns, its own queries), and the derive checks at compile time that its two ends cascade to both models' keys, a unique key covers the link, and `add` can fill every other column.
+
+### Changed
+
+- M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
+
+### Fixed
+
+- A model on an auto-created m2m junction's table: engine v2 `make` wrote the bare junction in its place (inserts then failed on the missing columns) and engine v1 created the table twice. Both refuse it now and name the fix.
+- Engine v1 no longer drops a junction with its rows when it becomes a model's table (or back); it refuses the change.
+
 ## [0.95.0] — 2026-12-12
 
 The last release that breaks the API before 1.0.0; see UPGRADING.md. Thanks to [Aleksandr Pastukhanov](https://github.com/apastukhanov), who led migrations engine v2. **Upgrade step:** roles now have a `managed` flag, false on existing rows. Seeds and SSO role maps refuse an unmanaged role, so after `migrate` adopt each role they name with `manage adopt-role <tenant> <name>` (or tick Managed as a superuser).

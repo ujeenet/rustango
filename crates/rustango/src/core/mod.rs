@@ -59,7 +59,9 @@ pub use schema::{
     ReverseRelation, TableAccess, WriteKind,
 };
 #[doc(hidden)]
-pub use schema::{AdminConfigParts, FieldSchemaParts, GenericM2MEntry, ModelSchemaParts};
+pub use schema::{
+    m2m_through, str_eq, AdminConfigParts, FieldSchemaParts, GenericM2MEntry, ModelSchemaParts,
+};
 pub use text_enum::{TextEnum, UnknownVariant};
 #[doc(hidden)]
 pub use validate::names as __validator_names;

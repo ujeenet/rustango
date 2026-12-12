@@ -1303,18 +1303,81 @@ pub(crate) fn relation_targets(all: &[&'static ModelSchema]) -> RelationTargets 
     out
 }
 
-/// `makemigrations` refuses a conflicting junction as an error; the
+/// `makemigrations` refuses a table with two owners as an error; the
 /// snapshot builders can only panic.
-pub(crate) fn check_registry_junctions() -> Result<(), super::MigrateError> {
-    let out: Vec<M2MTableSnapshot> = inventory::iter::<ModelEntry>
+pub(crate) fn check_table_owners() -> Result<(), super::MigrateError> {
+    let all: Vec<&'static ModelSchema> = inventory::iter::<ModelEntry>
         .into_iter()
-        .filter(|e| e.schema.owns_table())
-        .flat_map(|e| m2m_snapshots(e.schema))
+        .map(|e| e.schema)
         .collect();
-    if let Some(e) = junction_conflict(&out) {
-        return Err(super::MigrateError::Validation(e));
+    let errors = table_owners(&all);
+    if errors.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    Err(super::MigrateError::Validation(format!(
+        "tables with two owners:\n  - {}",
+        errors.join("\n  - ")
+    )))
+}
+
+/// Why a table in `all` has more than one owner: two shapes of one
+/// auto-created junction, a junction on a table a model owns, a `through`
+/// naming a model instead of its table, or a through model whose scope or
+/// keys do not fit its relation. Empty when each table has one owner.
+pub(crate) fn table_owners(all: &[&'static ModelSchema]) -> Vec<String> {
+    let owners: Vec<&ModelSchema> = all.iter().copied().filter(|m| m.owns_table()).collect();
+    let junctions: Vec<M2MTableSnapshot> = owners.iter().flat_map(|m| m2m_snapshots(m)).collect();
+    let mut out: Vec<String> = junction_conflict(&junctions).into_iter().collect();
+    for source in &owners {
+        for rel in source.m2m {
+            let at = format!("`{}.{}`", source.name, rel.name);
+            let Some(through) = owners.iter().find(|m| m.table == rel.through) else {
+                // Table names are lower case; a capital means a model name.
+                let named = rel.through.bytes().any(|b| b.is_ascii_uppercase());
+                let model = all.iter().find(|m| named && m.name == rel.through);
+                if let Some(m) = model {
+                    out.push(format!(
+                        "{at}: `through = \"{}\"` names a model; write `through = {}`",
+                        rel.through, m.name
+                    ));
+                }
+                continue;
+            };
+            if rel.auto_create {
+                out.push(format!(
+                    "`{}` is the table of `{}` and the auto-created junction of {at}; \
+                     write `through = {}`",
+                    rel.through, through.name, through.name
+                ));
+                continue;
+            }
+            if through.scope != source.scope {
+                out.push(format!(
+                    "{at}: through model `{}` is {:?}-scoped but `{}` is {:?}-scoped",
+                    through.name, through.scope, source.name, source.scope
+                ));
+            }
+            let target_pk = all
+                .iter()
+                .find(|m| m.table == rel.to)
+                .and_then(|m| m.pk_column());
+            let dst_on = through
+                .field_by_column(rel.dst_col)
+                .and_then(|f| match f.relation {
+                    Some(Relation::Fk { to, on }) if to == rel.to => Some(on),
+                    _ => None,
+                });
+            if let (Some(pk), Some(on)) = (target_pk, dst_on) {
+                if on != pk {
+                    out.push(format!(
+                        "{at}: `{}.{}` must reference `{}.{pk}`, the key the manager stores",
+                        through.name, rel.dst_col, rel.to
+                    ));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The models [`SchemaSnapshot::from_registry`] holds.
@@ -2032,5 +2095,89 @@ mod relation_target_tests {
             .collect();
         let t = relation_targets(&all);
         assert_eq!((t.errors, t.unregistered), (Vec::new(), Vec::new()));
+    }
+}
+
+#[cfg(test)]
+mod table_owner_tests {
+    use super::*;
+    use crate::core::{FieldSchema, FieldType, M2MRelation};
+
+    const fn id() -> FieldSchema {
+        let mut f = FieldSchema::new("id", "id", FieldType::I64);
+        f.primary_key = true;
+        f
+    }
+
+    const IDS: &[FieldSchema] = &[id()];
+
+    const TAG: &ModelSchema = &{
+        let mut s = ModelSchema::new("OwTag", "ow_tag");
+        s.fields = IDS;
+        s
+    };
+
+    /// `OwPost.tags` through `through`; `auto` as `auto_create`.
+    fn post(through: &'static str, auto: bool) -> &'static ModelSchema {
+        let mut rel = M2MRelation::new("tags", "ow_tag", through, "post_id", "tag_id");
+        rel.auto_create = auto;
+        let mut s = ModelSchema::new("OwPost", "ow_post");
+        s.fields = IDS;
+        s.m2m = Box::leak(Box::new([rel]));
+        Box::leak(Box::new(s))
+    }
+
+    /// A model on `ow_post_tag`; `edit` changes it.
+    fn link(edit: impl FnOnce(&mut ModelSchema)) -> &'static ModelSchema {
+        let mut s = ModelSchema::new("OwPostTag", "ow_post_tag");
+        s.fields = IDS;
+        edit(&mut s);
+        Box::leak(Box::new(s))
+    }
+
+    /// The F3 state: an auto junction on a table a model owns.
+    #[test]
+    fn a_junction_on_a_model_table_is_refused() {
+        let e = table_owners(&[TAG, post("ow_post_tag", true), link(|_| {})]);
+        assert!(
+            e.iter()
+                .any(|e| e.contains("`ow_post_tag` is the table of `OwPostTag`")
+                    && e.contains("write `through = OwPostTag`")),
+            "{e:?}"
+        );
+        // A model that does not own the table only reads it.
+        let reader = link(|s| s.managed = false);
+        assert!(table_owners(&[TAG, post("ow_post_tag", true), reader]).is_empty());
+        // The model owning it is the documented form.
+        assert!(table_owners(&[TAG, post("ow_post_tag", false), link(|_| {})]).is_empty());
+    }
+
+    /// `through = "OwPostTag"` names the model, not its table.
+    #[test]
+    fn a_through_naming_a_model_is_refused() {
+        let e = table_owners(&[TAG, post("OwPostTag", true), link(|_| {})]);
+        assert!(
+            e.iter()
+                .any(|e| e.contains("names a model; write `through = OwPostTag`")),
+            "{e:?}"
+        );
+    }
+
+    /// A through model lives where its source does, and stores the target's pk.
+    #[test]
+    fn a_through_model_must_fit_its_relation() {
+        let registry = link(|s| s.scope = crate::core::ModelScope::Registry);
+        let e = table_owners(&[TAG, post("ow_post_tag", false), registry]);
+        assert!(e.iter().any(|e| e.contains("Registry-scoped")), "{e:?}");
+        let by_name = link(|s| {
+            let mut f = FieldSchema::new("tag_id", "tag_id", FieldType::I64);
+            f.relation = Some(Relation::fk("ow_tag", "name"));
+            s.fields = Box::leak(Box::new([id(), f]));
+        });
+        let e = table_owners(&[TAG, post("ow_post_tag", false), by_name]);
+        assert!(
+            e.iter().any(|e| e.contains("must reference `ow_tag.id`")),
+            "{e:?}"
+        );
     }
 }

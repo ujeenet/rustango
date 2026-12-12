@@ -4,7 +4,7 @@
 // constructor, so it can grow without a breaking release (#1661).
 #![deny(clippy::exhaustive_structs)]
 
-use super::FieldType;
+use super::{FieldType, SqlValue};
 
 /// Static description of a single column on a model.
 ///
@@ -512,21 +512,33 @@ impl FieldSchema {
     /// `auto_uuid`, `default_uuid_v7`, `auto_now_add` or `auto_now`,
     /// and only the last two may be `DateTime`.
     #[must_use]
-    pub fn is_auto_timestamp(&self) -> bool {
+    pub const fn is_auto_timestamp(&self) -> bool {
         self.auto && !self.primary_key && matches!(self.ty, FieldType::DateTime)
     }
 
     /// An integer `Auto<T>`: a sequence / AUTO_INCREMENT column, the only
     /// PK MySQL's `LAST_INSERT_ID()` can report.
     #[must_use]
-    pub fn is_serial(&self) -> bool {
+    pub const fn is_serial(&self) -> bool {
         self.auto && matches!(self.ty, FieldType::I16 | FieldType::I32 | FieldType::I64)
+    }
+
+    /// The value a schema-driven INSERT supplies for a server-assigned
+    /// column: the clock for `auto_now*`, a fresh v7 for `default_uuid_v7`.
+    pub(crate) fn insert_stamp(&self, now: chrono::DateTime<chrono::Utc>) -> Option<SqlValue> {
+        if self.is_auto_timestamp() {
+            Some(SqlValue::DateTime(now))
+        } else if self.is_rust_side_uuid() {
+            Some(SqlValue::Uuid(uuid::Uuid::now_v7()))
+        } else {
+            None
+        }
     }
 
     /// An `Auto<Uuid>` the writer must fill Rust-side (`default_uuid_v7`).
     /// Inferred: `auto_uuid` always carries a `gen_random_uuid()` default.
     #[must_use]
-    pub fn is_rust_side_uuid(&self) -> bool {
+    pub const fn is_rust_side_uuid(&self) -> bool {
         self.auto && matches!(self.ty, FieldType::Uuid) && self.default.is_none()
     }
 
@@ -869,6 +881,280 @@ impl M2MRelation {
         ModelEntry::for_table(self.to)
             .and_then(|e| e.schema.pk_column())
             .unwrap_or("id")
+    }
+}
+
+/// Byte equality in a const context.
+#[doc(hidden)]
+#[must_use]
+pub const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn str_in(s: &str, list: &[&str]) -> bool {
+    let mut i = 0;
+    while i < list.len() {
+        if str_eq(s, list[i]) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether a column of type `col` can hold keys of type `pk` as the m2m
+/// manager binds them (integers widen, see `sql::m2m::junction_column_type`).
+const fn same_key_kind(col: FieldType, pk: FieldType) -> bool {
+    use FieldType::{String as Str, Uuid, I16, I32, I64};
+    matches!(
+        (col, pk),
+        (I16 | I32 | I64, I16 | I32 | I64) | (Str, Str) | (Uuid, Uuid)
+    )
+}
+
+/// `through = Model` checks, run by the derive at compile time. Each is the
+/// rule the m2m manager relies on at run time. The valid form (the FKs point
+/// back at `Post`, which names `PostTag`: no const cycle):
+///
+/// ```
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// No cascade on an end:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// No unique key over the link:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", display = "role")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// A required extra column `add` cannot fill:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20)]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// Soft delete on the through model:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+///     #[rustango(soft_delete)]
+///     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+/// }
+/// fn main() {}
+/// ```
+///
+/// `auto_create` next to a model:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id", auto_create = false))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+#[doc(hidden)]
+pub mod m2m_through {
+    use super::{same_key_kind, str_eq, FieldType, ModelSchema, OnDeleteAction, Relation};
+
+    /// `column` is a cascading `ForeignKey` to `table` and, when `end` is
+    /// known, to its primary key with a matching key type.
+    #[must_use]
+    pub const fn end(
+        through: &ModelSchema,
+        column: &str,
+        table: &str,
+        end: Option<&ModelSchema>,
+    ) -> bool {
+        let Some(f) = through.field_by_column(column) else {
+            return false;
+        };
+        let Some(Relation::Fk { to, on }) = f.relation else {
+            return false;
+        };
+        if !str_eq(to, table) || !matches!(f.fk_on_delete, Some(OnDeleteAction::Cascade)) {
+            return false;
+        }
+        match end {
+            None => true,
+            Some(end) => match end.primary_key() {
+                Some(pk) => str_eq(on, pk.column) && same_key_kind(f.ty, pk.ty),
+                None => false,
+            },
+        }
+    }
+
+    /// Every column but the two ends is one `add` can leave out or fill:
+    /// serial, SQL default, nullable, generated, or stamped by the manager.
+    #[must_use]
+    pub const fn writable(through: &ModelSchema, src: &str, dst: &str) -> bool {
+        let fields = through.fields;
+        let mut i = 0;
+        while i < fields.len() {
+            let f = &fields[i];
+            let end = str_eq(f.column, src) || str_eq(f.column, dst);
+            let fillable = f.is_serial()
+                || f.default.is_some()
+                || f.nullable
+                || f.generated_as.is_some()
+                || f.is_auto_timestamp()
+                || f.is_rust_side_uuid();
+            if !end && !fillable {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// The manager's queries apply no soft delete and no global scope.
+    #[must_use]
+    pub const fn visible(through: &ModelSchema) -> bool {
+        through.soft_delete_column.is_none() && through.global_scopes.is_empty()
+    }
+
+    /// `set` reads the old keys back to diff them: integers, strings, UUIDs.
+    #[must_use]
+    pub const fn decodable(through: &ModelSchema, dst: &str) -> bool {
+        match through.field_by_column(dst) {
+            Some(f) => matches!(
+                f.ty,
+                FieldType::I16
+                    | FieldType::I32
+                    | FieldType::I64
+                    | FieldType::String
+                    | FieldType::Uuid
+            ),
+            None => false,
+        }
     }
 }
 
@@ -1789,8 +2075,16 @@ impl ModelSchema {
 
     /// Look up a field by its SQL column name.
     #[must_use]
-    pub fn field_by_column(&self, column: &str) -> Option<&'static FieldSchema> {
-        self.fields.iter().find(|f| f.column == column)
+    pub const fn field_by_column(&self, column: &str) -> Option<&'static FieldSchema> {
+        let fields: &'static [FieldSchema] = self.fields;
+        let mut i = 0;
+        while i < fields.len() {
+            if str_eq(fields[i].column, column) {
+                return Some(&fields[i]);
+            }
+            i += 1;
+        }
+        None
     }
 
     /// Look up a field by its Rust name, else by its SQL column: the one
@@ -1815,8 +2109,49 @@ impl ModelSchema {
 
     /// The primary-key field, if any. Returns the first `primary_key = true` field.
     #[must_use]
-    pub fn primary_key(&self) -> Option<&'static FieldSchema> {
-        self.fields.iter().find(|f| f.primary_key)
+    pub const fn primary_key(&self) -> Option<&'static FieldSchema> {
+        let fields: &'static [FieldSchema] = self.fields;
+        let mut i = 0;
+        while i < fields.len() {
+            if fields[i].primary_key {
+                return Some(&fields[i]);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Whether a unique key covers a subset of `ends`, the columns naming one
+    /// m2m link: a pk or unique column, or a unique index without `WHERE`.
+    #[must_use]
+    pub const fn has_link_key(&self, ends: &[&str]) -> bool {
+        let fields: &'static [FieldSchema] = self.fields;
+        let mut i = 0;
+        while i < fields.len() {
+            let f = &fields[i];
+            if (f.primary_key || f.unique) && str_in(f.column, ends) {
+                return true;
+            }
+            i += 1;
+        }
+        let indexes: &'static [IndexSchema] = self.indexes;
+        let mut i = 0;
+        while i < indexes.len() {
+            let ix = &indexes[i];
+            if ix.unique && ix.where_clause.is_none() {
+                let mut all = true;
+                let mut c = 0;
+                while c < ix.columns.len() {
+                    all = all && str_in(ix.columns[c], ends);
+                    c += 1;
+                }
+                if all {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
     }
 
     /// The primary key's column, in a const context: what a `ForeignKey<T>` references.
@@ -2009,6 +2344,11 @@ impl ModelSchema {
 /// ```
 pub trait Model: Sized + Send + Sync + 'static {
     const SCHEMA: &'static ModelSchema;
+
+    /// `SCHEMA.table` without evaluating `SCHEMA`, so one model's schema can
+    /// name another's table when the other points back. Must equal it.
+    #[doc(hidden)]
+    const TABLE: &'static str = Self::SCHEMA.table;
 
     /// Reverse-FK existence relations from
     /// `#[rustango(reverse_has(name, child, child_fk_column))]`. The

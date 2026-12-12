@@ -946,10 +946,10 @@ async fn check<W: Write>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), MigrateError> {
+    crate::migrate::make::check_models()?;
     if args.iter().any(|a| a == "--drift") {
         return drift(pool, dir, args, w).await;
     }
-    crate::migrate::make::check_models()?;
     // Its snapshots hold every scope at once.
     crate::migrate::snapshot::check_unscoped_object_names()?;
     // The project app, then each app with files of its own.

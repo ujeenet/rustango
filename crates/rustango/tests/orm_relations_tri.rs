@@ -1562,6 +1562,35 @@ async fn generic_m2m_set_ignores_repeated_ids(pool: &Pool) {
     assert_eq!(tags, vec![3, 4]);
 }
 
+/// `set` writes only what changed: one link fewer is one statement more than
+/// an unchanged set, and the other owner type's links on the pivot stay.
+async fn generic_m2m_set_writes_only_the_diff(pool: &Pool) {
+    use rustango::sql::query_counter::QueryCounter;
+    rustango::orm::contenttypes::ensure_seeded(pool)
+        .await
+        .expect("seed content types");
+    rustango::orm::contenttypes::clear_cache();
+    let (post, video) = (Gpost { id: 1 }, Gvideo { id: 1 });
+    video.tags_m2m().set(&[1_i64, 2], pool).await.unwrap();
+    post.tags_m2m().set(&[1_i64, 2, 3], pool).await.unwrap();
+    let counted = |ids: &'static [i64]| {
+        let post = post.clone();
+        QueryCounter::scope(async move {
+            post.tags_m2m().set(ids, pool).await.unwrap();
+            QueryCounter::current()
+        })
+    };
+    let same = counted(&[1, 2, 3]).await;
+    let fewer = counted(&[1, 2]).await;
+    assert_eq!(fewer, same + 1, "only the removal is written");
+    let mut tags = post.tags_m2m().all::<i64>(pool).await.unwrap();
+    tags.sort_unstable();
+    assert_eq!(tags, vec![1, 2]);
+    let mut tags = video.tags_m2m().all::<i64>(pool).await.unwrap();
+    tags.sort_unstable();
+    assert_eq!(tags, vec![1, 2], "the other content type keeps its links");
+}
+
 /// The pivot has no unique key, so `add` itself keeps a link from being stored twice.
 async fn generic_m2m_add_twice_is_one_link(pool: &Pool) {
     rustango::orm::contenttypes::ensure_seeded(pool)
@@ -1880,6 +1909,7 @@ tri_dialect_test! {
         self_relation_correlates_to_the_outer_row,
         generic_m2m_add_twice_is_one_link,
         generic_m2m_set_ignores_repeated_ids,
+        generic_m2m_set_writes_only_the_diff,
         generic_m2m_rows_go_with_their_owner,
         generic_m2m_rows_go_with_truncate,
         prefetch_generic_keeps_i32_pks,
