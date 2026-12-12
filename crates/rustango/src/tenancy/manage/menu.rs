@@ -341,6 +341,11 @@ const GROUPS: &[Group] = &[
                 asks: &[],
             },
             Action {
+                verb: "adopt-role",
+                about: "let seeds and SSO use a role by name",
+                asks: &[],
+            },
+            Action {
                 verb: "assign-role",
                 about: "give a user a role",
                 asks: &[],

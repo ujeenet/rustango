@@ -226,10 +226,18 @@ impl Tenant {
         u
     }
 
-    /// A role holding `codenames`, with `members`.
+    /// An unmanaged role holding `codenames`, with `members`.
     async fn role(&self, codenames: &[&str], members: &[&User]) -> i64 {
-        use rustango::auth::permissions::{assign_role, create_role, grant_role_perm, Grantor};
-        let role = create_role(&unique("r"), "", &self.db).await.unwrap();
+        use rustango::auth::permissions::{assign_role, grant_role_perm, Grantor, Role};
+        let mut row = Role {
+            id: rustango::sql::Auto::default(),
+            name: unique("r"),
+            description: String::new(),
+            data: serde_json::json!({}),
+            managed: false,
+        };
+        row.insert(&self.db).await.unwrap();
+        let role = row.role_id().unwrap();
         for c in codenames {
             grant_role_perm(Grantor::System, role, c, &self.db).await.unwrap();
         }
@@ -404,6 +412,54 @@ async fn a_cascade_audits_its_grant_rows(pool: &Pool) {
     }
 }
 
+/// Only a superuser renames, deletes or flips `managed` on a managed role,
+/// or makes a role managed: seeds and SSO role maps find those by name.
+async fn managed_roles_are_superuser_only(pool: &Pool) {
+    let _guard = BUILDS.lock().await;
+    let env = tenant(pool, true).await;
+    let mut rights = ROLE_RIGHTS.to_vec();
+    rights.push("rustango_roles.add");
+    let mgr = env.holding(&rights).await;
+    let boss = env.user(true).await;
+    let seeded = rustango::auth::permissions::create_role(&unique("m"), "", &env.db)
+        .await
+        .unwrap()
+        .get();
+    let plain = env.role(&[], &[]).await;
+    let cookie = env.login(&mgr).await;
+    let edit = |id: i64, name: &str, managed: bool| {
+        let flag = if managed { "&managed=on" } else { "" };
+        (format!("/__admin/rustango_roles/{id}"), format!("{}{flag}", role_form(name)))
+    };
+    let was = env.role_name(seeded).await.unwrap();
+    for (uri, form) in [
+        edit(seeded, &unique("x"), true),
+        edit(seeded, &was, false),
+        edit(plain, &env.role_name(plain).await.unwrap(), true),
+    ] {
+        let (status, body, _) = env.send("POST", &uri, form, &cookie).await;
+        assert_eq!(status, StatusCode::OK, "the form again: {body}");
+        assert!(body.contains("managed role"), "{body}");
+    }
+    let uri = format!("/__admin/rustango_roles/{seeded}/delete");
+    let (status, body, _) = env.send("POST", &uri, "_csrf=t".into(), &cookie).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("managed role"), "{body}");
+    let create = format!("{}&managed=on", role_form(&unique("n")));
+    let (_, body, _) = env.send("POST", "/__admin/rustango_roles", create, &cookie).await;
+    assert!(body.contains("managed role"), "{body}");
+    assert_eq!(env.role_name(seeded).await.unwrap(), was);
+    // An unmanaged role of their own making is theirs to change.
+    let made = role_form(&unique("n"));
+    let (status, body, _) = env.send("POST", "/__admin/rustango_roles", made, &cookie).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    // A superuser may.
+    let root = env.login(&boss).await;
+    let (uri, form) = edit(seeded, &unique("x"), true);
+    let (status, body, _) = env.send("POST", &uri, form, &root).await;
+    assert!(status.is_redirection(), "{status}: {body}");
+}
+
 /// Requests reuse the routes `build` made; none builds its own.
 async fn requests_do_not_rebuild_the_router(pool: &Pool) {
     let _guard = BUILDS.lock().await;
@@ -490,5 +546,6 @@ tri_dialect_test! {
         role_delete_is_judged_before_the_cascade,
         role_rename_is_judged,
         a_cascade_audits_its_grant_rows,
+        managed_roles_are_superuser_only,
     ],
 }

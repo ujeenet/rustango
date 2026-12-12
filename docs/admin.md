@@ -568,7 +568,10 @@ With a session, a non-superuser enters only with `auth.access_admin`
 In the roles, role permissions, user roles and user permissions tables a
 non-superuser grants or revokes only codenames they hold, assigns only roles
 whose codenames they all hold, and never changes their own roles or grants.
-Deleting or renaming a role counts as revoking all its codenames. Each such
+Deleting or renaming a role counts as revoking all its codenames. A role marked
+managed (made by `create_role`, `get_or_create_role` or `create-role`) is the one
+seeds and SSO role maps find by name, so only a superuser may create one here,
+rename or delete it, or change `managed`. Each such
 change leaves an audit row.
 
 The tenant admin takes its name from the tenant's `Org` row `brand_name`, else

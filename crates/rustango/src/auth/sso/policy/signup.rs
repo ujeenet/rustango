@@ -477,7 +477,7 @@ pub(crate) use store::*;
 #[cfg(feature = "tenancy")]
 mod store {
     use super::{EmailAddr, Identity, InviteTarget, RoleNames, SignupPolicy};
-    use crate::auth::permissions::{Role, UserRole};
+    use crate::auth::permissions::UserRole;
     use crate::auth::sso::link::{self, ProviderKey};
     use crate::auth::sso::policy::SsoInvite;
     use crate::auth::sso::policy::{Denied, Refusal, UsernameClash, UsernameFrom};
@@ -971,29 +971,13 @@ mod store {
         Err(Denied::Storage("no free username".into()))
     }
 
-    /// The role rows named exactly `names` (the column may compare case-blind).
-    async fn roles_named_tx(tx: &mut PoolTx<'_>, names: &[String]) -> Result<Vec<Role>, ExecError> {
-        if names.is_empty() {
-            return Ok(Vec::new());
-        }
-        let list = SqlValue::List(names.iter().cloned().map(SqlValue::String).collect());
-        let rows = Role::objects()
-            .filter("name__in", list)
-            .fetch_tx(tx)
-            .await?;
-        Ok(rows
-            .into_iter()
-            .filter(|r| names.contains(&r.name))
-            .collect())
-    }
-
     /// Give `user_id` the roles `names`; the names no role has are returned.
     async fn grant_roles_tx(
         tx: &mut PoolTx<'_>,
         user_id: i64,
         names: &[String],
     ) -> Result<Vec<String>, crate::tenancy::TenancyError> {
-        let found = roles_named_tx(tx, names).await?;
+        let found = crate::auth::permissions::managed_roles_named_tx(tx, names).await?;
         let user = crate::auth::permissions::UserId::new(user_id);
         for r in &found {
             crate::auth::permissions::assign_role_tx(
@@ -1034,7 +1018,9 @@ mod store {
         }
         // Reads first: on SQLite take the write lock up front.
         let mut tx = crate::sql::write_tx(pool).await.map_err(storage)?;
-        let roles = roles_named_tx(&mut tx, &managed).await.map_err(storage)?;
+        let roles = crate::auth::permissions::managed_roles_named_tx(&mut tx, &managed)
+            .await
+            .map_err(storage)?;
         let role_ids: Vec<SqlValue> = roles
             .iter()
             .filter_map(|r| r.id.get().copied())

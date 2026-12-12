@@ -578,7 +578,10 @@ In den Tabellen für Rollen, Rollenrechte, Benutzerrollen und Benutzerrechte
 vergibt oder entzieht ein Nicht-Superuser nur Codenamen, die er selbst hat,
 weist nur Rollen zu, deren Codenamen er alle hat, und ändert nie seine eigenen
 Rollen oder Rechte. Eine Rolle löschen oder umbenennen zählt wie das Entziehen
-all ihrer Codenamen. Jede solche Änderung hinterlässt eine Audit-Zeile.
+all ihrer Codenamen. Eine als verwaltet markierte Rolle (angelegt von
+`create_role`, `get_or_create_role` oder `create-role`) finden Seeds und
+SSO-Rollenzuordnungen über ihren Namen; nur ein Superuser darf hier eine
+anlegen, sie umbenennen oder löschen oder `managed` ändern. Jede solche Änderung hinterlässt eine Audit-Zeile.
 
 Der Tenant-Admin nimmt seinen Namen aus `brand_name` der `Org`-Zeile, sonst
 `[admin] title`, sonst `[brand] name`, sonst dem Anzeigenamen des Tenants;

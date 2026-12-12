@@ -1,4 +1,4 @@
-//! `create-role`, `assign-role`, `revoke-role`, `list-roles`,
+//! `create-role`, `adopt-role`, `assign-role`, `revoke-role`, `list-roles`,
 //! `grant-perm`, `revoke-perm`, `create-api-key` manage verbs.
 //!
 //! v0.38 — fully tri-dialect via `TenantPools<DB>` generics +
@@ -45,6 +45,32 @@ pub(super) async fn create_role_cmd<W: Write + Send, DB: TenantDb>(
     let pool = tenant_pool_for_slug(pools, &slug).await?;
     let id = permissions::create_role(&name, &description, &pool).await?;
     writeln!(w, "created role `{name}` (id={id}) on tenant `{slug}`")?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------ adopt-role
+
+pub(super) async fn adopt_role_cmd<W: Write + Send, DB: TenantDb>(
+    pools: &TenantPools<DB>,
+    args: &[String],
+    w: &mut W,
+) -> Result<(), TenancyError> {
+    const USAGE: &str = "adopt-role <slug> <name>";
+    let parsed = parse(
+        args,
+        &Spec {
+            verb: "adopt-role",
+            usage: USAGE,
+            switches: &[],
+            valued: &[],
+            max_positionals: 2,
+        },
+    )?;
+    let slug = parsed.required(0, USAGE)?;
+    let name = parsed.required(1, USAGE)?;
+    let pool = tenant_pool_for_slug(pools, &slug).await?;
+    let id = permissions::adopt_role(&name, &pool).await?;
+    writeln!(w, "role `{name}` (id={id}) on tenant `{slug}` is managed")?;
     Ok(())
 }
 

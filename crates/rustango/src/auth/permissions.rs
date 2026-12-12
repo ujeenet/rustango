@@ -234,9 +234,9 @@ pub struct Permission {
     app = "tenancy",
     access = "admin_only",
     display = "name",
-    audit(track = "name, description"),
+    audit(track = "name, description, managed"),
     admin(
-        list_display = "name, description",
+        list_display = "name, description, managed",
         search_fields = "name, description",
         ordering = "name",
     )
@@ -261,6 +261,14 @@ pub struct Role {
     )]
     #[rustango(verbose_name = "Data")]
     pub data: serde_json::Value,
+    /// Made or adopted by the framework: seeds and SSO role maps find a role
+    /// by name only when this is set, and only a superuser may change it.
+    #[rustango(default = "false")]
+    #[rustango(
+        help_text = "On: seeds and SSO role maps may use this role by name. Only a superuser can rename, delete or change it."
+    )]
+    #[rustango(verbose_name = "Managed")]
+    pub managed: bool,
 }
 
 /// One codename granted to a role. Composite key (role_id, codename)
@@ -426,7 +434,8 @@ pub async fn has_perm(
 
 // ------------------------------------------------------------------ Role management (ORM-backed)
 
-/// Create a role and return its id, on every backend.
+/// Create a managed role and return its id, on every backend. For app code,
+/// seeds and the CLI: the role is the one [`get_or_create_role`] finds.
 ///
 /// # Errors
 /// A database error.
@@ -440,6 +449,7 @@ pub async fn create_role(
         name: name.to_owned(),
         description: description.to_owned(),
         data: serde_json::Value::Object(serde_json::Map::new()),
+        managed: true,
     };
     role.save(pool).await?;
     Ok(role.role_id()?)
@@ -461,7 +471,7 @@ pub async fn get_or_create_role(
     description: &str,
     pool: &crate::sql::Pool,
 ) -> Result<RoleId, TenancyError> {
-    if let Some(id) = role_id_by_name(name, pool).await? {
+    if let Some(id) = managed_role_by_name(name, pool).await? {
         return Ok(id);
     }
     let (name_s, description) = (name.to_owned(), description.to_owned());
@@ -469,11 +479,12 @@ pub async fn get_or_create_role(
         Box::pin(async move {
             let query = InsertQuery {
                 model: Role::SCHEMA,
-                columns: vec!["name", "description", "data"],
+                columns: vec!["name", "description", "data", "managed"],
                 values: vec![
                     SqlValue::from(name_s.clone()),
                     SqlValue::from(description.clone()),
                     SqlValue::Json(serde_json::json!({})),
+                    SqlValue::from(true),
                 ],
                 returning: vec![],
                 on_conflict: None,
@@ -484,18 +495,13 @@ pub async fn get_or_create_role(
                 return Ok(());
             }
             // The audited create, as `Role::save` writes it.
-            let rows = Role::objects()
-                .filter("name", name_s.clone())
-                .fetch_on(&mut *tx)
-                .await?;
+            let rows = roles_named(&[name_s.clone()]).fetch_on(&mut *tx).await?;
             let entries = rows
                 .iter()
+                .filter(|r| r.name == name_s)
                 .map(|r| {
-                    let changes = crate::orm::audit::snapshot_changes(&[
-                        ("name", serde_json::json!(r.name)),
-                        ("description", serde_json::json!(r.description)),
-                    ]);
                     let op = crate::orm::audit::AuditOp::Create;
+                    let changes = crate::orm::audit::snapshot_changes(&role_fields(r));
                     grant_entry(Role::SCHEMA.table, &r.id, op, Grantor::System, changes)
                 })
                 .collect();
@@ -504,26 +510,103 @@ pub async fn get_or_create_role(
     })
     .await?;
     // A new statement, so a fresh snapshot sees a racing winner's row.
-    role_id_by_name(name, pool).await?.ok_or_else(|| {
+    managed_role_by_name(name, pool).await?.ok_or_else(|| {
         TenancyError::Validation(format!("role `{name}` was not created and is not there"))
     })
 }
 
-async fn role_id_by_name(
+/// Mark the role named `name` managed, so [`get_or_create_role`] and SSO role
+/// maps may use it. An operator's step, e.g. after upgrading: a seed that
+/// calls it on a name users can create gives up what `managed` protects.
+///
+/// # Errors
+/// [`TenancyError::Validation`] when no role has the name, or a database error.
+pub async fn adopt_role(name: &str, pool: &crate::sql::Pool) -> Result<RoleId, TenancyError> {
+    let name_s = name.to_owned();
+    in_write_tx(pool, move |tx| {
+        Box::pin(async move {
+            let rows = roles_named(&[name_s.clone()]).fetch_on(&mut *tx).await?;
+            let Some(role) = rows.into_iter().find(|r| r.name == name_s) else {
+                return Err(TenancyError::Validation(format!("no role is named `{name_s}`")));
+            };
+            let Some(id) = role.id.get().copied().filter(|_| !role.managed) else {
+                return Ok(());
+            };
+            let adopt = UpdateQuery {
+                model: Role::SCHEMA,
+                set: vec![Assignment::new("managed", SqlValue::from(true))],
+                where_clause: WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
+            };
+            crate::sql::update_tx(&adopt, tx).await?;
+            let now = Role { managed: true, ..role.clone() };
+            let diff = crate::orm::audit::diff_changes(&role_fields(&role), &role_fields(&now));
+            let op = crate::orm::audit::AuditOp::Update;
+            emit_grants(tx, vec![grant_entry(Role::SCHEMA.table, &role.id, op, Grantor::System, diff)])
+                .await
+        })
+    })
+    .await?;
+    managed_role_by_name(name, pool).await?.ok_or_else(|| {
+        TenancyError::Validation(format!("role `{name}` was not adopted"))
+    })
+}
+
+fn role_fields(r: &Role) -> [(&'static str, serde_json::Value); 3] {
+    [
+        ("name", serde_json::json!(r.name)),
+        ("description", serde_json::json!(r.description)),
+        ("managed", serde_json::json!(r.managed)),
+    ]
+}
+
+/// The roles named `names`; the column may compare case-blind, so callers
+/// keep only exact names.
+fn roles_named(names: &[String]) -> crate::query::QuerySet<Role> {
+    let list = SqlValue::List(names.iter().cloned().map(SqlValue::String).collect());
+    Role::objects().filter("name__in", list)
+}
+
+/// Of `rows`, the roles named exactly `names`; refused when one is not managed,
+/// so a role a user made never stands in for one the framework looks up.
+fn only_managed(rows: Vec<Role>, names: &[String]) -> Result<Vec<Role>, GrantRefusal> {
+    let named: Vec<Role> = rows.into_iter().filter(|r| names.contains(&r.name)).collect();
+    match named.iter().find(|r| !r.managed) {
+        Some(r) => Err(GrantRefusal::Unmanaged {
+            name: r.name.clone(),
+        }),
+        None => Ok(named),
+    }
+}
+
+/// The managed roles named exactly `names`, in `tx`: the lookup seeds and
+/// SSO role maps use.
+///
+/// # Errors
+/// [`GrantRefusal::Unmanaged`] when a role with one of the names is not
+/// managed, or a database error.
+#[cfg(feature = "sso")]
+pub(crate) async fn managed_roles_named_tx(
+    tx: &mut crate::sql::PoolTx<'_>,
+    names: &[String],
+) -> Result<Vec<Role>, TenancyError> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = roles_named(names).fetch_on(&mut *tx).await?;
+    Ok(only_managed(rows, names)?)
+}
+
+async fn managed_role_by_name(
     name: &str,
     pool: &crate::sql::Pool,
 ) -> Result<Option<RoleId>, TenancyError> {
-    use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let existing: Vec<Role> = Role::objects()
-        .where_(Role::name.eq(name.to_owned()))
-        .limit(1)
-        .fetch(pool)
-        .await?;
-    Ok(existing
-        .into_iter()
-        .next()
-        .and_then(|r| r.id.get().copied().map(RoleId)))
+    let names = [name.to_owned()];
+    let rows = roles_named(&names).fetch(pool).await?;
+    match only_managed(rows, &names)?.first() {
+        Some(r) => Ok(Some(r.role_id()?)),
+        None => Ok(None),
+    }
 }
 
 /// Whether `uid` holds any of `codenames`, on every backend, in one
@@ -609,6 +692,21 @@ pub enum GrantRefusal {
     /// No user stands behind the change, so the rule cannot judge it.
     #[error("only a superuser can change roles or permissions here")]
     Unidentified,
+    /// The change renames, deletes, or sets or clears `managed` on a managed role.
+    #[error("only a superuser can rename, delete or change the managed role `{name}`")]
+    Managed {
+        /// The role's name.
+        name: String,
+    },
+    /// A seed or SSO role map looked up a role by name, and the role with
+    /// that name is not managed: it is not used in the framework's stead.
+    #[error(
+        "the role `{name}` is not managed, so it is not used by name; a superuser can mark it managed"
+    )]
+    Unmanaged {
+        /// The role's name.
+        name: String,
+    },
 }
 
 /// One change to who holds what, as the rule judges it.
@@ -626,6 +724,8 @@ pub(crate) enum GrantChange {
         codenames: Vec<String>,
         members: Vec<UserId>,
     },
+    /// A managed role renamed or deleted, or `managed` set or cleared.
+    ManagedRole { name: String },
 }
 
 /// A grant check that did not pass: refused, or its reads failed.
@@ -668,6 +768,9 @@ pub(crate) async fn check_grants(
     }
     for change in changes {
         let (own, needed) = match change {
+            GrantChange::ManagedRole { name } => {
+                return Err(GrantRefusal::Managed { name: name.clone() }.into());
+            }
             GrantChange::RolePerm { role, codename } => {
                 (is_member(tx, uid, *role).await?, vec![codename.clone()])
             }
@@ -1259,13 +1362,22 @@ impl AdminGrantWrite {
         // A deleted role revokes its codenames from its members; a renamed
         // one hands them to whoever looks the role up by its new name.
         let id_of = |row: &serde_json::Value| row.get("id").and_then(serde_json::Value::as_i64);
+        let name_of = |row: &serde_json::Value| {
+            let name = row.get("name").and_then(serde_json::Value::as_str);
+            name.unwrap_or_default().to_owned()
+        };
         let mut changes = Vec::new();
         for row in &self.before {
             let Some(id) = id_of(row) else {
                 continue;
             };
             let kept = after.iter().find(|a| id_of(a) == Some(id));
-            if kept.is_none_or(|a| a.get("name") != row.get("name")) {
+            let renamed = kept.is_none_or(|a| a.get("name") != row.get("name"));
+            // Seeds and SSO role maps find a managed role by its name.
+            if managed(row) && (renamed || kept.is_some_and(|a| !managed(a))) {
+                changes.push(GrantChange::ManagedRole { name: name_of(row) });
+            }
+            if renamed {
                 changes.push(GrantChange::WholeRole {
                     codenames: (self.role_perms.iter())
                         .filter(|r| r.role_id == id)
@@ -1278,7 +1390,22 @@ impl AdminGrantWrite {
                 });
             }
         }
+        for row in after.iter().filter(|a| managed(a)) {
+            let was = self.before.iter().find(|b| id_of(b) == id_of(row));
+            if !was.is_some_and(managed) {
+                changes.push(GrantChange::ManagedRole { name: name_of(row) });
+            }
+        }
         changes
+    }
+}
+
+/// A role row's `managed`, as a JSON bool or a 0/1 integer.
+fn managed(row: &serde_json::Value) -> bool {
+    match row.get("managed") {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(v) => v.as_i64().is_some_and(|n| n != 0),
+        None => false,
     }
 }
 
@@ -1896,6 +2023,7 @@ mod typed_id_tests {
             name: "r".into(),
             description: String::new(),
             data: serde_json::json!({}),
+            managed: false,
         };
         assert!(role.role_id().is_err());
         role.id = Auto::Set(7);

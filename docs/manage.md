@@ -166,7 +166,7 @@ The two cache verbs need the `cache` feature; without it they are left out of `-
 | `reset-operator-password` / `change-operator-password` | Operator password recovery; `change-operator-password` reads the current password like `change-password` |
 | `set-operator-active` | Enable or disable an operator |
 | `reset-operator-totp <username>` | Remove an operator's two-factor device after a lost phone. Audited on the registry with source `cli` |
-| `create-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
+| `create-role` / `adopt-role` / `assign-role` / `revoke-role` / `list-roles` | Roles |
 | `grant-perm` / `revoke-perm` | Permissions by codename |
 | `seed-permissions [--slug <s>]` | Seed the default permission rows |
 | `create-api-key` | Issue an API key |
@@ -1423,10 +1423,21 @@ one; the verb prints which field the user signs in with.
 
 ### `create-role <tenant> <name>`
 
-Creates a role (a named bundle of permissions) inside one tenant.
+Creates a role (a named bundle of permissions) inside one tenant. The role
+is managed: seeds and SSO role maps may use it by name.
 
 ```bash
 cargo run -- create-role acme editor
+```
+
+### `adopt-role <tenant> <name>`
+
+Marks an existing role managed, so seeds and SSO role maps may use it by
+name. Run it once for each role they name after upgrading from a version
+without `managed`.
+
+```bash
+cargo run -- adopt-role acme editor
 ```
 
 ### `list-roles <tenant>`

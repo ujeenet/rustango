@@ -257,6 +257,44 @@ async fn racing_writes_audit_one_create(pool: &Pool) {
     }
 }
 
+/// An unmanaged role, as a user would make it in the admin.
+async fn unmanaged_role(pool: &Pool, name: &str) -> i64 {
+    let mut r = rustango::auth::permissions::Role {
+        id: rustango::sql::Auto::default(),
+        name: name.to_owned(),
+        description: String::new(),
+        data: serde_json::json!({}),
+        managed: false,
+    };
+    r.insert(pool).await.expect("unmanaged role");
+    *r.id.get().unwrap()
+}
+
+/// Seeds find only managed roles by name: an unmanaged one with the name is
+/// refused, never adopted, until an operator adopts it.
+async fn seeds_find_only_managed_roles(pool: &Pool) {
+    let seeded = unique("ges");
+    let made = create_role(&seeded, "", pool).await.unwrap();
+    assert_eq!(get_or_create_role(&seeded, "", pool).await.unwrap(), made);
+
+    let squat = unique("gesq");
+    let id = unmanaged_role(pool, &squat).await;
+    match get_or_create_role(&squat, "", pool).await {
+        Err(TenancyError::GrantRefused(GrantRefusal::Unmanaged { name })) => assert_eq!(name, squat),
+        other => panic!("expected an unmanaged refusal, got {other:?}"),
+    }
+    let adopted = rustango::auth::permissions::adopt_role(&squat, pool).await.unwrap();
+    assert_eq!(adopted.get(), id);
+    assert_eq!(get_or_create_role(&squat, "", pool).await.unwrap().get(), id);
+    let ops: Vec<String> = rustango::orm::audit::fetch_for_entity(pool, "rustango_roles", &id.to_string())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.operation)
+        .collect();
+    assert!(ops.contains(&"update".to_owned()), "{ops:?}");
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
@@ -265,6 +303,7 @@ tri_dialect_test!(
         own_roles_and_grants_are_off_limits,
         each_grant_change_is_audited,
         racing_writes_audit_one_create,
+        seeds_find_only_managed_roles,
     ],
 );
 
