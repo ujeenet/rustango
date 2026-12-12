@@ -155,10 +155,10 @@ untouched.
 
 ## Unreleased
 
-- **A model on an m2m `through` table must be named in it.** `dbmigrate make` and `check` refuse `m2m(through = "post_tag")` (auto-created) when a model owns `post_tag`, and a `through` naming a model (`through = "PostTag"`). Write `through = PostTag`; the derive then checks the model at compile time (cascading FKs to both keys, `unique_together` over the link, defaults on extra columns, no soft delete).
+- **A model on an m2m `through` table must be named in it.** `dbmigrate make` and `check` refuse `m2m(through = "post_tag")` (auto-created) when a model owns `post_tag`, and a `through` naming a model (`through = "PostTag"`). Write `through = PostTag`; the derive then checks the model at compile time (cascading FKs to this model's key and to the `to` table, `unique_together` over the link, defaults on extra columns, no soft delete or global scopes), and `make` / `check` check that `dst` references the target's primary key.
 - **Switching a junction to a through model is refused on both engines** until the primary key is moved by hand; models.md has the per-database recipe. A project whose engine v2 `make` already wrote the bare junction for a modelled table hits the same refusal.
 - **M2M `set` keeps unchanged rows.** It no longer deletes and re-inserts every link, so kept rows keep their `id` (no renumbering) and extra columns.
-- `Model` has a new hidden associated const, `TABLE`, defaulted to `SCHEMA.table`; a hand-written impl must not override it with another value.
+- `Model` has a new hidden associated const, `TABLE`, defaulted to `SCHEMA.table`; a hand-written impl must not override it with another value (naming such a model in `through` is a compile error).
 
 ---
 

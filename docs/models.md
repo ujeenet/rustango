@@ -329,14 +329,19 @@ pub struct BookTag {
 
 The derive checks the through model at compile time:
 
-- `src` and `dst` are `ForeignKey`s to the two models' primary keys with
-  `on_delete = "cascade"`, so deleting a book or a tag removes its links;
+- `src` is a `ForeignKey` to this model's primary key, of a type that holds
+  every key (an integer column at least as wide), and `dst` a `ForeignKey`
+  to the `to` table, both with `on_delete = "cascade"`, so deleting a book
+  or a tag removes its links;
 - a unique key covers the link (`unique_together`), so `add` stores it once;
 - every other column has a default, is `Option<..>`, `Auto<..>` or
   `auto_now(_add)`, so `add` can write a row (the manager stamps
   `auto_now*` and `default_uuid_v7`);
 - no `soft_delete` and no global scopes, which the manager does not apply;
 - `dst` is an integer, `String` or `Uuid` key.
+
+`to` is a table name, so `dbmigrate make` and `check` add the last check:
+`dst` references the target model's primary key.
 
 `book.tags_m2m()` works as for a plain junction. `set` deletes only the links
 that go and inserts only new ones, so a kept link keeps its `id` and extra

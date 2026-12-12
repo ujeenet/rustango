@@ -327,12 +327,14 @@ pub struct BookTag {
 }
 ```
 
-La dérive vérifie le modèle à la compilation : `src` et `dst` sont des
-`ForeignKey` vers les clés primaires des deux modèles avec
+La dérive vérifie le modèle à la compilation : `src` est une `ForeignKey`
+vers la clé primaire de ce modèle (une colonne entière au moins aussi
+large), `dst` une `ForeignKey` vers la table `to`, toutes deux avec
 `on_delete = "cascade"` ; une clé unique couvre la liaison
 (`unique_together`) ; toute autre colonne a une valeur par défaut, est
 `Option<..>`, `Auto<..>` ou `auto_now(_add)` ; pas de `soft_delete` ni de
-portées globales ; `dst` est une clé entière, `String` ou `Uuid`.
+portées globales ; `dst` est une clé entière, `String` ou `Uuid`. Que `dst` référence la clé
+primaire du modèle cible, `dbmigrate make` et `check` le vérifient.
 
 `book.tags_m2m()` fonctionne comme pour une jonction simple. `set` ne supprime
 que les liaisons qui partent et n'insère que les nouvelles ; une liaison

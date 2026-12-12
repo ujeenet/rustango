@@ -333,12 +333,14 @@ pub struct BookTag {
 }
 ```
 
-El derive comprueba el modelo al compilar: `src` y `dst` son `ForeignKey` a
-las claves primarias de ambos modelos con `on_delete = "cascade"`; una clave
+El derive comprueba el modelo al compilar: `src` es una `ForeignKey` a la
+clave primaria de este modelo (una columna entera al menos igual de ancha),
+`dst` una `ForeignKey` a la tabla `to`, ambas con `on_delete = "cascade"`; una clave
 única cubre el enlace (`unique_together`); toda otra columna tiene un valor
 por defecto, es `Option<..>`, `Auto<..>` o `auto_now(_add)`; sin
 `soft_delete` ni ámbitos globales; `dst` es una clave entera, `String` o
-`Uuid`.
+`Uuid`. Que `dst` apunte a la clave primaria del modelo destino lo comprueban
+`dbmigrate make` y `check`.
 
 `book.tags_m2m()` funciona como con una tabla intermedia simple. `set` solo
 borra los enlaces que se van e inserta los nuevos; un enlace que se queda

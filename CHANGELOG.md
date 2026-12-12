@@ -6,7 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
-- `m2m(..., through = PostTag)` names a through model instead of a table: the model owns the table (an `id`, extra columns, its own queries), and the derive checks at compile time that its two ends cascade to both models' keys, a unique key covers the link, and `add` can fill every other column.
+- `m2m(..., through = PostTag)` names a through model instead of a table: the model owns the table (an `id`, extra columns, its own queries), and the derive checks at compile time that its two ends cascade (to this model's key and to the `to` table), a unique key covers the link, and `add` can fill every other column; `make` / `check` check that the far end references the target's key.
 
 ### Changed
 

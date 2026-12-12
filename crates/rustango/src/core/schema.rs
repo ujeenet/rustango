@@ -913,13 +913,24 @@ const fn str_in(s: &str, list: &[&str]) -> bool {
     false
 }
 
-/// Whether a column of type `col` can hold keys of type `pk` as the m2m
-/// manager binds them (integers widen, see `sql::m2m::junction_column_type`).
+/// Whether a column of type `col` holds every key of type `pk`: an integer
+/// column at least as wide, else the same type.
 const fn same_key_kind(col: FieldType, pk: FieldType) -> bool {
-    use FieldType::{String as Str, Uuid, I16, I32, I64};
+    const fn int_width(t: FieldType) -> u8 {
+        match t {
+            FieldType::I16 => 2,
+            FieldType::I32 => 4,
+            FieldType::I64 => 8,
+            _ => 0,
+        }
+    }
+    let (c, p) = (int_width(col), int_width(pk));
+    if c > 0 && p > 0 {
+        return c >= p;
+    }
     matches!(
         (col, pk),
-        (I16 | I32 | I64, I16 | I32 | I64) | (Str, Str) | (Uuid, Uuid)
+        (FieldType::String, FieldType::String) | (FieldType::Uuid, FieldType::Uuid)
     )
 }
 
@@ -1078,6 +1089,193 @@ const fn same_key_kind(col: FieldType, pk: FieldType) -> bool {
 ///     pub tag_id: ForeignKey<Tag, i64>,
 ///     #[rustango(max_length = 20, default = "'member'")]
 ///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// A `src` column narrower than the key it stores:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(fk = "dt_post", on = "id", on_delete = "cascade")]
+///     pub post_id: i32,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// A `src` FK to a column other than the primary key:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(fk = "dt_post", on = "code", on_delete = "cascade")]
+///     pub post_id: i64,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// No cascade on the `dst` end:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// A `dst` FK to another table than `to`:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(fk = "dt_post", on = "id", on_delete = "cascade")]
+///     pub tag_id: i64,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// A `dst` key `set` cannot read back:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(fk = "dt_tag", on = "id", on_delete = "cascade")]
+///     pub tag_id: bool,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn main() {}
+/// ```
+///
+/// A global scope on the through model:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id", global_scope(name = "x", apply = all_rows))]
+/// pub struct PostTag {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+///     #[rustango(max_length = 20, default = "'member'")]
+///     pub role: String,
+/// }
+/// fn all_rows() -> rustango::core::WhereExpr {
+///     rustango::core::WhereExpr::and_predicates(Vec::new())
+/// }
+/// fn main() {}
+/// ```
+///
+/// A hand impl whose `TABLE` is not its `SCHEMA.table`:
+///
+/// ```compile_fail
+/// use rustango::{sql::ForeignKey, Auto, Model};
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_tag")]
+/// pub struct Tag { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post", m2m(name = "tags", to = "dt_tag", through = PostTag,
+///     src = "post_id", dst = "tag_id"))]
+/// pub struct Post { #[rustango(primary_key)] pub id: Auto<i64> }
+/// #[derive(Model, Clone)]
+/// #[rustango(table = "dt_post_tag", unique_together = "post_id, tag_id")]
+/// pub struct Link {
+///     #[rustango(primary_key)]
+///     pub id: Auto<i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub post_id: ForeignKey<Post, i64>,
+///     #[rustango(on_delete = "cascade")]
+///     pub tag_id: ForeignKey<Tag, i64>,
+/// }
+/// pub struct PostTag;
+/// impl rustango::core::Model for PostTag {
+///     const TABLE: &'static str = "dt_elsewhere";
+///     const SCHEMA: &'static rustango::core::ModelSchema = <Link as rustango::core::Model>::SCHEMA;
 /// }
 /// fn main() {}
 /// ```

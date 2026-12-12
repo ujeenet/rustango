@@ -332,12 +332,14 @@ pub struct BookTag {
 }
 ```
 
-Das Derive prüft das Through-Model beim Kompilieren: `src` und `dst` sind
-`ForeignKey`s auf die Primärschlüssel beider Models mit
+Das Derive prüft das Through-Model beim Kompilieren: `src` ist ein
+`ForeignKey` auf den Primärschlüssel dieses Models (eine Ganzzahlspalte
+mindestens so breit), `dst` ein `ForeignKey` auf die `to`-Tabelle, beide mit
 `on_delete = "cascade"`; ein eindeutiger Schlüssel deckt die Verknüpfung ab
 (`unique_together`); jede weitere Spalte hat einen Default, ist `Option<..>`,
 `Auto<..>` oder `auto_now(_add)`; kein `soft_delete` und keine globalen
-Scopes; `dst` ist ein Ganzzahl-, `String`- oder `Uuid`-Schlüssel.
+Scopes; `dst` ist ein Ganzzahl-, `String`- oder `Uuid`-Schlüssel. Dass `dst` auf den
+Primärschlüssel des Ziel-Models zeigt, prüfen `dbmigrate make` und `check`.
 
 `book.tags_m2m()` funktioniert wie bei einer einfachen Zwischentabelle. `set`
 löscht nur wegfallende Verknüpfungen und fügt nur neue ein; eine bleibende

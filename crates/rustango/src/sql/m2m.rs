@@ -560,16 +560,17 @@ async fn replace(
         r.extend(stamps.iter().filter_map(|f| f.insert_stamp(now)));
         r
     };
-    let insert = |keys: &[SqlValue]| {
+    let insert = |keys: &[SqlValue], skip: bool| {
         let mut q = BulkInsertQuery::new(junction, columns.clone(), keys.iter().map(row).collect());
         // A link a concurrent `add` committed after the read is skipped, not an error.
-        if let LinkKey::Unique = key {
+        if skip {
             q.on_conflict = Some(ConflictClause::DoNothing);
         }
         q
     };
+    let skip = matches!(key, LinkKey::Unique);
     // A bad key fails before anything is written.
-    insert(dsts).validate()?;
+    insert(dsts, false).validate()?;
     // SQLite has no row lock: take its write lock at BEGIN instead.
     let mut tx = crate::sql::write_tx(pool).await?;
     for lock in locks {
@@ -596,7 +597,7 @@ async fn replace(
         let del = DeleteQuery::new(junction, WhereExpr::and_predicates(owner.clone()));
         let deleted = super::executor::delete_tx(&del, &mut tx).await?;
         if !dsts.is_empty() {
-            super::executor::bulk_insert_tx(&insert(dsts), &mut tx).await?;
+            super::executor::bulk_insert_tx(&insert(dsts, skip), &mut tx).await?;
         }
         tx.commit().await?;
         let changed = !dsts.is_empty() || deleted > 0;
@@ -633,7 +634,38 @@ async fn replace(
         }
     }
     if !diff.added.is_empty() {
-        super::executor::bulk_insert_tx(&insert(&diff.added), &mut tx).await?;
+        super::executor::bulk_insert_tx(&insert(&diff.added, skip), &mut tx).await?;
+        // The skip also fires on a through model's other unique keys: insert
+        // what did not land again, without it, so that refusal is the error.
+        if skip && crate::core::ModelEntry::for_table(junction.table).is_some() {
+            let ty = dst_column_type(junction.table, dst_col);
+            let mut landed = std::collections::HashSet::new();
+            let batches =
+                super::executor::select_key_batches(pool, &base, false, diff.added.clone())?;
+            for batch in batches {
+                let mut these = owner.clone();
+                these.push(Filter {
+                    column: dst_col,
+                    op: Op::In,
+                    value: SqlValue::List(batch),
+                });
+                let mut q =
+                    SelectQuery::new(junction).where_clause(WhereExpr::and_predicates(these));
+                q.projection = Some(vec![dst_col]);
+                if let Some(keys) = keys_on(&mut tx, &q, ty).await? {
+                    landed.extend(keys.iter().map(key_of));
+                }
+            }
+            let missing: Vec<SqlValue> = diff
+                .added
+                .iter()
+                .filter(|d| !landed.contains(&key_of(d)))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                super::executor::bulk_insert_tx(&insert(&missing, false), &mut tx).await?;
+            }
+        }
     }
     tx.commit().await?;
     Ok((!diff.added.is_empty() || !diff.removed.is_empty()).then_some(diff))

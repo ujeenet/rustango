@@ -1756,6 +1756,7 @@ jobs:
           binary(=admin_audit_writes_tri) |
           binary(=orm_bounded_dml_tri) |
           binary(=orm_relations_tri) |
+          binary(=m2m_through_tri) |
           binary(=prefetch_related_tri) |
           binary(=orm_relation_edges_tri) |
           binary(=fk_target_column_tri) |

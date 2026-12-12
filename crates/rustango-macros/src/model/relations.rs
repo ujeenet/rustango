@@ -508,10 +508,12 @@ fn through_checks(struct_name: &syn::Ident, rel: &M2MAttr, path: &syn::Path) -> 
          would not apply them"
     );
     let dec_msg = format!("{rel_at}: `{dst}` must be an integer, String or Uuid key");
+    let table_msg = format!("{rel_at}: `{shown}::TABLE` must equal its `SCHEMA.table`");
     quote_spanned! {span=>
         const _: () = {
             let through = <#path as #model>::SCHEMA;
             let source = <#struct_name as #model>::SCHEMA;
+            ::core::assert!(#root::__rt::core::str_eq(<#path as #model>::TABLE, through.table), #table_msg);
             ::core::assert!(#check::end(through, #src, source.table, ::core::option::Option::Some(source)), #src_msg);
             ::core::assert!(#check::end(through, #dst, #to, ::core::option::Option::None), #dst_msg);
             ::core::assert!(through.has_link_key(&[#src, #dst]), #key_msg);
