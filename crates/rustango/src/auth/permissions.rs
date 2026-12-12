@@ -74,7 +74,9 @@
 //! ```
 
 use crate::core::Model as _;
-use crate::core::{ConflictClause, DeleteQuery, Filter, InsertQuery, Op, SqlValue, WhereExpr};
+use crate::core::{
+    Assignment, DeleteQuery, Filter, InsertQuery, Op, SqlValue, UpdateQuery, WhereExpr,
+};
 use crate::sql::sqlx;
 use crate::sql::Auto;
 use crate::Model;
@@ -447,7 +449,8 @@ pub async fn create_role(
 ///
 /// Safe under concurrent callers: insert-or-ignore on the unique `name`,
 /// then a separate read, so the loser sees the winner's committed row.
-/// The insert skips `Role` save hooks; a created role leaves an audit row.
+/// The insert skips `Role` save hooks; only the call that created the
+/// role leaves an audit row.
 ///
 /// # Errors
 /// * [`TenancyError::Exec`] on a failed read or insert.
@@ -473,14 +476,13 @@ pub async fn get_or_create_role(
                     SqlValue::Json(serde_json::json!({})),
                 ],
                 returning: vec![],
-                on_conflict: Some(ConflictClause::DoNothing),
+                on_conflict: None,
                 generated: vec![],
             };
-            let named = || Role::objects().filter("name", name_s.clone());
-            if named().exists_on(&mut *tx).await? {
+            // Audited only when this call made the row, not a racing one.
+            if !crate::sql::insert_or_ignore_tx(tx, &query).await? {
                 return Ok(());
             }
-            crate::sql::insert_tx(&query, tx).await?;
             // The audited create, as `Role::save` writes it.
             let rows = Role::objects()
                 .filter("name", name_s.clone())
@@ -618,20 +620,42 @@ pub(crate) enum GrantChange {
     Membership { user: UserId, role: RoleId },
     /// A user's own grant or denial of a codename.
     UserPerm { user: UserId, codename: String },
-    /// A role deleted, which revokes its codenames from its members.
-    DropRole { role: RoleId },
+    /// A role deleted or renamed, as it stood before the write: either
+    /// moves its codenames off its members or onto whoever its name means.
+    WholeRole {
+        codenames: Vec<String>,
+        members: Vec<UserId>,
+    },
+}
+
+/// A grant check that did not pass: refused, or its reads failed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum GrantCheckError {
+    #[error(transparent)]
+    Refused(#[from] GrantRefusal),
+    #[error(transparent)]
+    Exec(#[from] crate::sql::ExecError),
+}
+
+impl From<GrantCheckError> for TenancyError {
+    fn from(e: GrantCheckError) -> Self {
+        match e {
+            GrantCheckError::Refused(r) => r.into(),
+            GrantCheckError::Exec(e) => e.into(),
+        }
+    }
 }
 
 /// The anti-escalation rule, the one check every grant write goes through:
 /// the helpers here and the admin. Reads in `tx`, so it sees the write's state.
 ///
 /// # Errors
-/// [`TenancyError::GrantRefused`], or a driver error.
+/// [`GrantCheckError::Refused`], or a driver error.
 pub(crate) async fn check_grants(
     tx: &mut crate::sql::PoolTx<'_>,
     by: Grantor,
     changes: &[GrantChange],
-) -> Result<(), TenancyError> {
+) -> Result<(), GrantCheckError> {
     let Grantor::User(uid) = by else {
         return Ok(());
     };
@@ -651,10 +675,9 @@ pub(crate) async fn check_grants(
                 (*user == uid, role_codenames(tx, *role).await?)
             }
             GrantChange::UserPerm { user, codename } => (*user == uid, vec![codename.clone()]),
-            GrantChange::DropRole { role } => (
-                is_member(tx, uid, *role).await?,
-                role_codenames(tx, *role).await?,
-            ),
+            GrantChange::WholeRole { codenames, members } => {
+                (members.contains(&uid), codenames.clone())
+            }
         };
         if own {
             return Err(GrantRefusal::OwnGrants.into());
@@ -814,9 +837,6 @@ pub async fn grant_role_perm(
                 codename: codename.clone(),
             };
             check_grants(tx, by, &[change]).await?;
-            if !role_perm_rows(tx, role_id, &codename).await?.is_empty() {
-                return Ok(());
-            }
             let query = InsertQuery {
                 model: RolePermission::SCHEMA,
                 columns: vec!["role_id", "codename"],
@@ -825,10 +845,13 @@ pub async fn grant_role_perm(
                     SqlValue::from(codename.clone()),
                 ],
                 returning: vec![],
-                on_conflict: Some(ConflictClause::DoNothing),
+                on_conflict: None,
                 generated: vec![],
             };
-            crate::sql::insert_tx(&query, tx).await?;
+            // A racing call that made the row audits it, not this one.
+            if !crate::sql::insert_or_ignore_tx(tx, &query).await? {
+                return Ok(());
+            }
             let created = role_perm_rows(tx, role_id, &codename).await?;
             let entries = created
                 .iter()
@@ -936,18 +959,18 @@ pub async fn assign_role_tx(
         role: role_id,
     };
     check_grants(tx, by, &[change]).await?;
-    if !user_role_rows(tx, user_id, role_id).await?.is_empty() {
-        return Ok(());
-    }
     let query = InsertQuery {
         model: UserRole::SCHEMA,
         columns: vec!["user_id", "role_id"],
         values: vec![SqlValue::from(user_id.get()), SqlValue::from(role_id.get())],
         returning: vec![],
-        on_conflict: Some(ConflictClause::DoNothing),
+        on_conflict: None,
         generated: vec![],
     };
-    crate::sql::insert_tx(&query, tx).await?;
+    // A racing call that made the row audits it, not this one.
+    if !crate::sql::insert_or_ignore_tx(tx, &query).await? {
+        return Ok(());
+    }
     let created = user_role_rows(tx, user_id, role_id).await?;
     let entries = created
         .iter()
@@ -1038,7 +1061,6 @@ pub async fn set_user_perm(
                 codename: codename.clone(),
             };
             check_grants(tx, by, &[change]).await?;
-            let before = user_perm_rows(tx, user_id, &codename).await?;
             let query = InsertQuery {
                 model: UserPermission::SCHEMA,
                 columns: vec!["user_id", "codename", "granted", "data"],
@@ -1049,38 +1071,47 @@ pub async fn set_user_perm(
                     SqlValue::Json(serde_json::json!({})),
                 ],
                 returning: vec![],
-                on_conflict: Some(ConflictClause::DoUpdate {
-                    target: vec!["user_id", "codename"],
-                    update_columns: vec!["granted"],
-                }),
+                on_conflict: None,
                 generated: vec![],
             };
-            crate::sql::insert_tx(&query, tx).await?;
-            let after = user_perm_rows(tx, user_id, &codename).await?;
             let table = UserPermission::SCHEMA.table;
-            let entries = after
-                .iter()
-                .filter_map(|r| {
-                    let now = user_perm_fields(r);
-                    match before.iter().find(|b| b.id.get() == r.id.get()) {
-                        None => Some(grant_entry(
-                            table,
-                            &r.id,
-                            crate::orm::audit::AuditOp::Create,
-                            by,
-                            crate::orm::audit::snapshot_changes(&now),
-                        )),
-                        Some(b) if b.granted != r.granted => Some(grant_entry(
-                            table,
-                            &r.id,
-                            crate::orm::audit::AuditOp::Update,
-                            by,
-                            crate::orm::audit::diff_changes(&user_perm_fields(b), &now),
-                        )),
-                        Some(_) => None,
-                    }
-                })
-                .collect();
+            // Only the call that made the row audits its create; any
+            // other call updates the row it then reads.
+            if crate::sql::insert_or_ignore_tx(tx, &query).await? {
+                let entries = user_perm_rows(tx, user_id, &codename)
+                    .await?
+                    .iter()
+                    .map(|r| {
+                        let now = crate::orm::audit::snapshot_changes(&user_perm_fields(r));
+                        grant_entry(table, &r.id, crate::orm::audit::AuditOp::Create, by, now)
+                    })
+                    .collect();
+                return emit_grants(tx, entries).await;
+            }
+            let mut entries = Vec::new();
+            for row in user_perm_rows(tx, user_id, &codename).await? {
+                if row.granted == granted {
+                    continue;
+                }
+                let Some(id) = row.id.get().copied() else {
+                    continue;
+                };
+                let flip = UpdateQuery {
+                    model: UserPermission::SCHEMA,
+                    set: vec![Assignment::new("granted", SqlValue::from(granted))],
+                    where_clause: WhereExpr::Predicate(Filter::new(
+                        "id",
+                        Op::Eq,
+                        SqlValue::I64(id),
+                    )),
+                };
+                crate::sql::update_tx(&flip, tx).await?;
+                let was = user_perm_fields(&row);
+                let now = UserPermission { granted, ..row };
+                let diff = crate::orm::audit::diff_changes(&was, &user_perm_fields(&now));
+                let op = crate::orm::audit::AuditOp::Update;
+                entries.push(grant_entry(table, &now.id, op, by, diff));
+            }
             emit_grants(tx, entries).await
         })
     })
@@ -1148,10 +1179,15 @@ pub(crate) struct AdminGrantWrite {
     /// `None` when the table holds no grants.
     model: Option<&'static crate::core::ModelSchema>,
     before: Vec<serde_json::Value>,
+    /// Of the roles written: their codenames and members, read before an FK
+    /// cascade can take them.
+    role_perms: Vec<RolePermission>,
+    user_roles: Vec<UserRole>,
 }
 
 impl AdminGrantWrite {
-    /// The rows `pks` of `model` before the write; nothing off the grant tables.
+    /// The rows `pks` of `model` before the write, and a role's codenames
+    /// and members; nothing off the grant tables.
     ///
     /// # Errors
     /// Driver errors.
@@ -1160,55 +1196,89 @@ impl AdminGrantWrite {
         model: &'static crate::core::ModelSchema,
         pks: &[SqlValue],
     ) -> Result<Self, crate::sql::ExecError> {
+        let mut write = Self {
+            model: None,
+            before: Vec::new(),
+            role_perms: Vec::new(),
+            user_roles: Vec::new(),
+        };
         if !is_grant_table(model.table) {
-            return Ok(Self {
-                model: None,
-                before: Vec::new(),
-            });
+            return Ok(write);
         }
-        Ok(Self {
-            model: Some(model),
-            before: grant_rows(tx, model, pks).await?,
-        })
+        write.model = Some(model);
+        write.before = grant_rows(tx, model, pks).await?;
+        if model.table == Role::SCHEMA.table && !pks.is_empty() {
+            let ids = SqlValue::List(pks.to_vec());
+            write.role_perms = RolePermission::objects()
+                .filter_op("role_id", Op::In, ids.clone())
+                .fetch_on(&mut *tx)
+                .await?;
+            write.user_roles = UserRole::objects()
+                .filter_op("role_id", Op::In, ids)
+                .fetch_on(&mut *tx)
+                .await?;
+        }
+        Ok(write)
     }
 
     /// Judge the write: the rows it removed or changed, and `after_pks` as
     /// written. `by` is `None` when no user stands behind the request.
     ///
     /// # Errors
-    /// [`TenancyError::GrantRefused`], or a driver error.
+    /// [`GrantCheckError::Refused`], or a driver error.
     pub(crate) async fn check(
         self,
         tx: &mut crate::sql::PoolTx<'_>,
         by: Option<Grantor>,
         after_pks: &[SqlValue],
-    ) -> Result<(), TenancyError> {
+    ) -> Result<(), GrantCheckError> {
         let Some(model) = self.model else {
             return Ok(());
         };
         let after = grant_rows(tx, model, after_pks).await?;
-        let id_of = |row: &serde_json::Value| row.get("id").and_then(serde_json::Value::as_i64);
-        let mut changes: Vec<GrantChange> = Vec::new();
-        for row in &self.before {
-            if model.table == Role::SCHEMA.table {
-                // Only a deleted role revokes anything.
-                if let Some(id) =
-                    id_of(row).filter(|id| !after.iter().any(|a| id_of(a) == Some(*id)))
-                {
-                    changes.push(GrantChange::DropRole { role: RoleId(id) });
-                }
-            } else {
-                changes.extend(row_change(model.table, row));
-            }
-        }
-        for row in &after {
-            changes.extend(row_change(model.table, row));
-        }
+        let changes = self.changes(model, &after);
         match by {
             Some(by) => check_grants(tx, by, &changes).await,
             None if changes.is_empty() => Ok(()),
             None => Err(GrantRefusal::Unidentified.into()),
         }
+    }
+
+    /// What the write changes, as the rule judges it.
+    fn changes(
+        &self,
+        model: &crate::core::ModelSchema,
+        after: &[serde_json::Value],
+    ) -> Vec<GrantChange> {
+        if model.table != Role::SCHEMA.table {
+            let rows = self.before.iter().chain(after);
+            return rows
+                .filter_map(|row| row_change(model.table, row))
+                .collect();
+        }
+        // A deleted role revokes its codenames from its members; a renamed
+        // one hands them to whoever looks the role up by its new name.
+        let id_of = |row: &serde_json::Value| row.get("id").and_then(serde_json::Value::as_i64);
+        let mut changes = Vec::new();
+        for row in &self.before {
+            let Some(id) = id_of(row) else {
+                continue;
+            };
+            let kept = after.iter().find(|a| id_of(a) == Some(id));
+            if kept.is_none_or(|a| a.get("name") != row.get("name")) {
+                changes.push(GrantChange::WholeRole {
+                    codenames: (self.role_perms.iter())
+                        .filter(|r| r.role_id == id)
+                        .map(|r| r.codename.clone())
+                        .collect(),
+                    members: (self.user_roles.iter())
+                        .filter(|r| r.role_id == id)
+                        .map(|r| UserId::new(r.user_id))
+                        .collect(),
+                });
+            }
+        }
+        changes
     }
 }
 
@@ -1224,18 +1294,18 @@ fn is_grant_table(table: &str) -> bool {
     GRANT_TABLES.contains(&table)
 }
 
+/// The rows `pks` of `model`, in one read.
 async fn grant_rows(
     tx: &mut crate::sql::PoolTx<'_>,
     model: &'static crate::core::ModelSchema,
     pks: &[SqlValue],
 ) -> Result<Vec<serde_json::Value>, crate::sql::ExecError> {
-    let fields: Vec<_> = model.scalar_fields().collect();
-    let mut rows = Vec::with_capacity(pks.len());
-    for pk in pks {
-        let q = crate::core::SelectQuery::by_pk(model, "id", pk.clone());
-        rows.extend(crate::sql::select_one_row_as_json_tx(tx, &q, &fields).await?);
+    if pks.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(rows)
+    let fields: Vec<_> = model.scalar_fields().collect();
+    let q = crate::core::SelectQuery::by_pk_in(model, "id", pks.to_vec());
+    crate::sql::select_rows_as_json_tx(tx, &q, &fields).await
 }
 
 /// The change one stored or written grant row stands for.
@@ -1311,14 +1381,14 @@ impl Effective {
     /// One statement: the active user's row, its role grants and its
     /// per-user rows. No user row means inactive or gone, so nothing held.
     pub(crate) async fn read(uid: UserId, pool: &crate::sql::Pool) -> Result<Self, TenancyError> {
-        Self::read_on(uid, pool).await
+        Ok(Self::read_on(uid, pool).await?)
     }
 
     /// [`Self::read`] on any executor, a write transaction included.
     pub(crate) async fn read_on<'c, E: crate::sql::SqlExecutor<'c>>(
         uid: UserId,
         exec: E,
-    ) -> Result<Self, TenancyError> {
+    ) -> Result<Self, crate::sql::ExecError> {
         use crate::core::SqlValue;
         // Raw SQL because the ORM's `union_all` combines one model, and this reads three tables in one round trip.
         let dialect = exec.dialect();

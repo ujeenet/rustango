@@ -581,7 +581,8 @@ Con sesión, un no superusuario entra solo con `auth.access_admin`
 En las tablas de roles, permisos de rol, roles de usuario y permisos de
 usuario, un no superusuario concede o retira solo los codenames que tiene,
 asigna solo roles cuyos codenames tiene todos y nunca cambia sus propios roles
-o permisos. Cada cambio deja una fila de auditoría.
+o permisos. Borrar o renombrar un rol cuenta como retirar todos sus codenames.
+Cada cambio deja una fila de auditoría.
 
 El admin de inquilino toma su nombre de `brand_name` de la fila `Org`, o si no
 de `[admin] title`, o de `[brand] name`, o del nombre visible del tenant; la

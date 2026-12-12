@@ -345,3 +345,105 @@ async fn subdomain_chain_resolves_via_host_header() {
 
     rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
+
+/// The grant rule's reads run in a schema-mode tenant's own schema, inside
+/// the admin's write transaction: a held codename saves there, one not held
+/// is refused.
+#[tokio::test]
+async fn schema_mode_admin_refuses_grant_escalation() {
+    use axum::http::header;
+    use rustango::auth::permissions::{set_user_perm, Grantor, UserPermission};
+    use rustango::sql::FetcherPool as _;
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    let url = std::env::var("DATABASE_URL").unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
+    let schema = unique("admin_grants");
+    drop_schema(&pool, &schema).await;
+    let slug = unique("grants");
+    let mut org = rustango::testkit::org_with(|o| {
+        o.slug = slug.clone();
+        o.storage_mode = StorageMode::Schema;
+        o.schema_name = Some(schema.clone());
+    });
+    org.insert(&pool.clone().into()).await.unwrap();
+    rustango::testkit::migrate_schema_tenant(&TenantPools::new(pool.clone()), &org, &url)
+        .await
+        .expect("migrate tenant");
+    let pools = Arc::new(TenantPools::new(pool.clone()));
+    let tenant = pools.scoped_pool(&org).await.unwrap();
+
+    let seed = |name: &str| {
+        let mut u = rustango::testkit::user();
+        u.username = unique(name);
+        u.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+        u
+    };
+    let mut mgr = seed("mgr");
+    mgr.insert(&tenant).await.unwrap();
+    let mut other = seed("other");
+    other.insert(&tenant).await.unwrap();
+    for p in [
+        rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+        "rustango_user_permissions.view",
+        "rustango_user_permissions.add",
+    ] {
+        set_user_perm(Grantor::System, mgr.user_id().unwrap(), p, true, &tenant)
+            .await
+            .unwrap();
+    }
+
+    let app = TenantAdminBuilder::new(pools.clone(), url.clone(), HeaderResolver::default())
+        .routes(rustango::tenancy::routes::RouteConfig::legacy())
+        .with_session(rustango::tenancy::session::SessionSecret::from_bytes(
+            b"tenant-admin-live-grants-secret!".to_vec(),
+        ))
+        .build();
+    let send = |uri: &str, body: String, cookie: &str| {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("x-org", &slug)
+            .header(header::COOKIE, format!("rustango_csrf=t; {cookie}"))
+            .header("x-csrf-token", "t")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    let login = format!("username={}&password=pw-123456789&_csrf=t", mgr.username);
+    let res = send("/__login", login, "").await.unwrap();
+    let cookie = res
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with(&format!("{}=", rustango::tenancy::tenant_console::COOKIE_NAME)))
+        .map(|v| v.split(';').next().unwrap().to_owned())
+        .unwrap_or_else(|| panic!("no session: {}", res.status()));
+
+    let other_id = other.id.get().copied().unwrap();
+    let grant = |codename: &str| format!("user_id={other_id}&codename={codename}&granted=on");
+    let uri = "/__admin/rustango_user_permissions";
+    let res = send(uri, grant("tal_high.go"), &cookie).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_text(res).await;
+    assert!(body.contains("you do not hold"), "{body}");
+    let res = send(uri, grant("rustango_user_permissions.view"), &cookie).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER, "{}", body_text(res).await);
+    let held: Vec<String> = UserPermission::objects()
+        .filter("user_id", other_id)
+        .fetch(&tenant)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.codename)
+        .collect();
+    assert_eq!(held, ["rustango_user_permissions.view"]);
+
+    drop_schema(&pool, &schema).await;
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+}

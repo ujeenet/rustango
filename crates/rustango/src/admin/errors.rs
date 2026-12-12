@@ -53,9 +53,10 @@ pub enum AdminError {
     Form(FormError),
     /// A role or grant change the anti-escalation rule refused, with why.
     /// Renders as a 403.
+    #[cfg(feature = "tenancy")]
     GrantRefused {
         table: String,
-        message: String,
+        refusal: crate::auth::permissions::GrantRefusal,
     },
     /// The request is malformed or names something the admin refuses,
     /// such as an action the model does not have. Renders as a 400.
@@ -250,10 +251,14 @@ applied yet for this tenant / database.</p>
                         .with_details(json!({ "table": table, "action": action })),
                 )
             }
-            Self::GrantRefused { table, message } => page_message(
-                &message,
-                ApiError::forbidden(message.clone()).with_details(json!({ "table": table })),
-            ),
+            #[cfg(feature = "tenancy")]
+            Self::GrantRefused { table, refusal } => {
+                let msg = refusal.to_string();
+                page_message(
+                    &msg,
+                    ApiError::forbidden(msg.clone()).with_details(json!({ "table": table })),
+                )
+            }
             // Mostly an unparseable pk in the URL: a bad request.
             Self::Form(e) => {
                 let text = e.to_string();

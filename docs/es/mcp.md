@@ -141,7 +141,7 @@ anidas bajo un prefijo (por convención `/mcp`):
 | `mcp::router(pool)` | single-tenant | tu capa de auth, o ninguna a propósito | solo transporte (`initialize`/`ping`) |
 | `mcp::tenant_router()` | multi-tenant | tu capa de auth, o ninguna a propósito | solo transporte (pool por petición) |
 
-`mcp::router(pool)` y `mcp::tenant_router()` no comprueban ningún token de agente, así que aún no son un `Router`: móntalos con `.with_auth(layer)` (tu propia autenticación delante) o con `.allow_unauthenticated("motivo")`, que registra el motivo. En ambos casos, sin agente solo responden `initialize` y `ping`.
+`mcp::router(pool)` y `mcp::tenant_router()` no comprueban ningún token de agente, así que aún no son un `Router`: móntalos con `.with_auth(McpAuth::signed_in())` (o `McpAuth::superuser()`, `McpAuth::permission("codename")`), con `.with_custom_auth(layer, "lo que comprueba")` para tu propia capa de autenticación, o con `.allow_unauthenticated("motivo")`. Los dos últimos registran el motivo. En ambos casos, sin agente solo responden `initialize` y `ping`.
 
 Las tools requieren la ruta **autenticada** (un contexto de agente), así que los
 servidores de producción usan `secure_tenant_router*`:
