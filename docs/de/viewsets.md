@@ -837,6 +837,23 @@ der Benutzer braucht dann zusätzlich einen dieser Codenamen, etwa `posts.view` 
 `posts.change`. Eine Anfrage liest die Codenamen des Benutzers einmal, egal wie viele
 Prüfungen sie ausführt.
 
+Dieselben Regeln schützen eine normale Route: `.require_perm("posts.view")`,
+`.require_any_perm(&["posts.view", "posts.change"])` oder
+`.require_all_perm(&[…])`, innerhalb von `require_auth`. Ein Handler oder eine
+eigene Aktion liest die Codenamen des Aufrufers mit dem Extraktor `CallerPerms`,
+der den Lesevorgang der Anfrage wiederverwendet:
+
+```rust
+use rustango::auth::permissions::CallerPerms;
+
+async fn export(perms: CallerPerms) -> StatusCode {
+    if !perms.has_any(&["posts.view", "posts.export"]) {
+        return StatusCode::FORBIDDEN;
+    }
+    StatusCode::OK
+}
+```
+
 An `tenant_router` muss der Benutzer zum gerouteten Tenant gehören. An einem
 `.router(prefix, pool)` mit festem Pool zählt nur ein Benutzer aus deiner eigenen
 Single-Database-Auth-Schicht; der Benutzer eines Tenants (`require_auth`, eine

@@ -13,15 +13,18 @@
 //!
 //! - `tenancy::DbJtiStore` — a registry table, the default for the
 //!   JWT routers and the impersonation handoff.
+//! - [`CacheJtiStore`] — the shared cache (Redis), for replicas that
+//!   share a cache but should not write the registry database on each
+//!   refresh. Entries live until the token's `exp`, so an evicting or
+//!   restarted cache forgets them: use Redis with persistence and no
+//!   eviction of these keys, else `DbJtiStore`.
 //! - [`InMemoryJtiStore`] — process-local map, an explicit opt-in.
 //!   Good for one instance, dev and tests.
 //!   `mark_used` pops expired entries off an expiry heap, so memory
 //!   stays bounded with no sweeper and no full-map scan.
-//! - Anything else — implement [`JtiStore`] over Redis, a database
-//!   table, or another shared store.
-//!   [`RedisCache`](crate::cache::redis_backend::RedisCache) is the
-//!   smallest bridge.
+//! - Anything else — implement [`JtiStore`] over another shared store.
 //!
+//! [`CacheJtiStore`]: crate::auth::jti_store::CacheJtiStore
 //! [`InMemoryJtiStore`]: crate::auth::jti_store::InMemoryJtiStore
 //! [`JtiStore`]: crate::auth::jti_store::JtiStore
 
@@ -165,6 +168,11 @@ pub struct InMemoryJtiStore {
     capacity: usize,
 }
 
+/// How long a spent id outlives its `exp`, so a replica whose clock runs
+/// behind still sees it.
+#[cfg(any(feature = "cache", feature = "tenancy"))]
+pub(crate) const SKEW_MARGIN_SECS: i64 = 300;
+
 /// Default [`InMemoryJtiStore::with_capacity`]: about 100 MB of entries.
 pub const JTI_STORE_CAPACITY: usize = 1_000_000;
 
@@ -278,6 +286,111 @@ impl JtiStore for InMemoryJtiStore {
     }
 }
 
+#[cfg(feature = "cache")]
+pub use cache_store::CacheJtiStore;
+
+#[cfg(feature = "cache")]
+mod cache_store {
+    use super::{JtiFuture, JtiStore, JtiStoreError, SKEW_MARGIN_SECS};
+    use crate::cache::keyspace::{Area, KeySpace};
+    use crate::cache::BoxedCache;
+
+    /// [`JtiStore`] on a cache every replica shares, such as Redis: one
+    /// atomic `add` per spent id, kept until the token's `exp`.
+    ///
+    /// [`Self::new`] keys ids globally; `Self::in_scope` keys them under a
+    /// tenant, so the tenant's purge drops them too.
+    #[derive(Clone)]
+    pub struct CacheJtiStore {
+        cache: BoxedCache,
+        space: KeySpace,
+    }
+
+    impl CacheJtiStore {
+        /// A store on `cache`, keyed `jti:<id>`.
+        #[must_use]
+        pub fn new(cache: BoxedCache) -> Self {
+            Self {
+                cache,
+                space: KeySpace::Global,
+            }
+        }
+
+        /// A store on the cache installed with `cache::configure_shared`;
+        /// `None` without one, or when it is process-local or stores nothing.
+        #[must_use]
+        pub fn shared() -> Option<Self> {
+            crate::cache::shared_store().map(Self::new)
+        }
+
+        /// A store on `scope`'s cache, keyed under its tenant so the
+        /// tenant's `purge()` drops the ids; global for a global scope.
+        #[cfg(feature = "tenancy")]
+        #[must_use]
+        pub fn in_scope(scope: &crate::cache::CacheScope) -> Self {
+            let (cache, space) = scope.parts();
+            Self { cache, space }
+        }
+
+        fn key(&self, jti: &str) -> String {
+            self.space.key(Area::Jti, jti)
+        }
+    }
+
+    impl JtiStore for CacheJtiStore {
+        fn is_used<'a>(&'a self, jti: &'a str) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+            Box::pin(async move {
+                let found = self.cache.get(&self.key(jti)).await;
+                Ok(found.map_err(JtiStoreError::new)?.is_some())
+            })
+        }
+
+        // One `MGET` on Redis for a token id and its family.
+        fn any_used<'a>(
+            &'a self,
+            jtis: &'a [&'a str],
+        ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+            Box::pin(async move {
+                if jtis.is_empty() {
+                    return Ok(false);
+                }
+                let keys: Vec<String> = jtis.iter().map(|j| self.key(j)).collect();
+                let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+                let found = self.cache.get_many(&refs).await;
+                Ok(!found.map_err(JtiStoreError::new)?.is_empty())
+            })
+        }
+
+        fn mark_used<'a>(
+            &'a self,
+            jti: &'a str,
+            exp_unix: i64,
+        ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
+            Box::pin(async move {
+                // A cache that keeps nothing would let every replay through.
+                if self.cache.stores_nothing() {
+                    return Err(JtiStoreError::new("the JTI cache stores nothing"));
+                }
+                let now = crate::core::clock::unix_now_i64().map_err(JtiStoreError::new)?;
+                let left = exp_unix.saturating_sub(now).max(0);
+                let ttl = u64::try_from(left.saturating_add(SKEW_MARGIN_SECS)).unwrap_or(u64::MAX);
+                self.cache
+                    .add(
+                        &self.key(jti),
+                        &exp_unix.to_string(),
+                        Some(std::time::Duration::from_secs(ttl)),
+                    )
+                    .await
+                    .map_err(JtiStoreError::new)
+            })
+        }
+
+        fn is_process_local(&self) -> bool {
+            self.cache.is_process_local()
+        }
+    }
+}
+
 /// Once per process: a full store refuses every new entry until some expire.
 fn warn_full(capacity: usize) {
     static WARNED: std::sync::Once = std::sync::Once::new();
@@ -314,6 +427,58 @@ mod tests {
             store.mark_used("third", now + 3600).await.unwrap(),
             "room after expiry"
         );
+    }
+
+    /// Two stores on one cache are one store: an id is spent once across
+    /// them, concurrently too, and each tenant has its own ids.
+    #[cfg(feature = "tenancy")]
+    #[tokio::test]
+    async fn the_cache_store_is_single_use_and_per_tenant() {
+        use crate::cache::{BoxedCache, CacheScope, InMemoryCache};
+        use crate::core::tenant::TenantSlug;
+        let root: BoxedCache = Arc::new(InMemoryCache::new());
+        let exp = chrono::Utc::now().timestamp() + 60;
+        let (a, b) = (CacheJtiStore::new(root.clone()), CacheJtiStore::new(root.clone()));
+        assert!(!a.is_used("t1").await.unwrap());
+        assert!(a.mark_used("t1", exp).await.unwrap());
+        assert!(!b.mark_used("t1", exp).await.unwrap(), "a replay on the other");
+        assert!(b.is_used("t1").await.unwrap());
+        assert!(b.any_used(&["x", "t1"]).await.unwrap());
+        assert!(!b.any_used(&["x", "y"]).await.unwrap());
+        let (x, y) = tokio::join!(a.mark_used("race", exp), b.mark_used("race", exp));
+        assert!(x.unwrap() ^ y.unwrap(), "exactly one wins");
+
+        let acme = CacheScope::for_tenant(root.clone(), &TenantSlug::new(1, "acme"));
+        let globex = CacheScope::for_tenant(root.clone(), &TenantSlug::new(2, "globex"));
+        assert!(!CacheJtiStore::in_scope(&acme).is_used("t1").await.unwrap(), "not the global id");
+        assert!(CacheJtiStore::in_scope(&acme).mark_used("t2", exp).await.unwrap());
+        assert!(!CacheJtiStore::in_scope(&acme).mark_used("t2", exp).await.unwrap());
+        assert!(!CacheJtiStore::in_scope(&globex).is_used("t2").await.unwrap());
+        assert!(CacheJtiStore::in_scope(&globex).mark_used("t2", exp).await.unwrap());
+        assert!(root.exists("tenant:#org:1:acme:jti:t2").await.unwrap());
+        // A tenant's purge drops its ids only.
+        acme.purge().await.unwrap();
+        assert!(!CacheJtiStore::in_scope(&acme).is_used("t2").await.unwrap());
+        assert!(CacheJtiStore::in_scope(&globex).is_used("t2").await.unwrap());
+        assert!(a.is_used("t1").await.unwrap());
+    }
+
+    /// The entry lives until `exp` plus the skew margin; a cache that keeps
+    /// nothing refuses to record, so a replay is never let through.
+    #[cfg(feature = "cache")]
+    #[tokio::test]
+    async fn the_cache_store_keeps_ids_until_exp_and_refuses_a_null_cache() {
+        use crate::cache::{BoxedCache, InMemoryCache, NullCache};
+        let root: BoxedCache = Arc::new(InMemoryCache::new());
+        let store = CacheJtiStore::new(root.clone());
+        let now = chrono::Utc::now().timestamp();
+        // Expired long ago: kept for the margin only.
+        assert!(store.mark_used("old", now - 10_000).await.unwrap());
+        assert!(store.is_used("old").await.unwrap());
+        assert!(store.is_process_local());
+        let null = CacheJtiStore::new(Arc::new(NullCache) as BoxedCache);
+        assert!(null.mark_used("n", now + 60).await.is_err());
+        assert!(!root.exists("n").await.unwrap());
     }
 
     #[tokio::test]

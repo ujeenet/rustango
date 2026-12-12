@@ -11,7 +11,7 @@ Refresh und **Widerruf** für das Abmelden. **Rustango** liefert das als
 
 > **Quelle:** `rustango::tenancy::jwt_lifecycle` (`JwtLifecycle`, `JwtTokenPair`,
 > `JwtClaims`) und `rustango::tenancy::auth_routes` (`JwtAuth`, `Config`) +
-> `rustango::auth::jti_store` (`JtiStore`, `InMemoryJtiStore`) — hinter `jwt` +
+> `rustango::auth::jti_store` (`JtiStore`, `CacheJtiStore`, `InMemoryJtiStore`) — hinter `jwt` +
 > `tenancy`.
 >
 > **Lauffähige Version:** Die Token-Engine wird durch den getesteten
@@ -278,6 +278,24 @@ assert!(b.verify_access(&pair.access).await.is_none());   // B sieht As Widerruf
 sodass ein widerrufener Token, der erneut vorgelegt wird, keine Abfrage kostet. Eine ID bleibt nur so lange im Cache,
 wie ihre Zeile noch existieren kann (`exp` plus 5 Minuten), und eine Antwort „nicht verbraucht“ wird nie
 zwischengespeichert. Der Cache gilt pro Prozess.
+
+`CacheJtiStore` hält verbrauchte IDs in einem Cache, den alle Repliken teilen,
+etwa Redis: ein atomares `add` pro ID, gehalten bis zum `exp` des Tokens (plus
+5 Minuten für Uhrabweichung). Nimm ihn, wenn die Repliken Redis teilen und ein
+Schreibzugriff auf die Registry bei jedem Refresh zu viel ist. Ein Cache kann
+Schlüssel verlieren (Verdrängung, Neustart ohne Persistenz), und eine verlorene
+ID ist ein widerrufenes Token, das wieder gilt: bleib bei `DbJtiStore`, wenn das
+nicht hinnehmbar ist. `CacheJtiStore::new(cache)` speichert IDs global;
+`CacheJtiStore::in_scope(&CacheScope::for_tenant(cache, &tenant))` unter dem Mandanten, sodass
+dessen `purge()` sie löscht.
+
+```rust
+use rustango::auth::jti_store::CacheJtiStore;
+
+// Der mit `rustango::cache::configure_shared` installierte Cache; `None` ohne ihn.
+let store = CacheJtiStore::shared().expect("a shared cache");
+let jwt = JwtLifecycle::new(secret).with_jti_store(Arc::new(store));
+```
 
 ### Einen dauerhaften Speicher schreiben
 

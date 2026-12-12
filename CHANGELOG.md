@@ -6,6 +6,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `require_any_perm(&[..])` and `require_all_perm(&[..])` route layers, and `PermRule::any` / `PermRule::all` for `permission_required` and `permission_required_or_403`.
+- `CallerPerms`: a handler extractor for the caller's codenames, read once per request and shared with the permission gates.
+- EdDSA (Ed25519) keys in `jwt-asym` and `OKP` keys in `Jwks`; the key still picks the algorithm.
+- `CacheJtiStore`: spent JWT ids in a shared cache such as Redis, one atomic `add` each, global or per tenant through `CacheJtiStore::in_scope`.
 - `docs/deploying-kubernetes.md` (also de, es, fr): Job, initContainer or boot migrate, probes, expand/contract order, exit codes for a Job's `podFailurePolicy`, PgBouncer, keepalive, fleet rollouts and read-only images.
 - `migrate_v2_k8s_tri`: real `runserver` and `dbmigrate` processes on PostgreSQL, MySQL and SQLite, killed or stopped mid-batch, in wait mode and over a 20-tenant fleet. The test-only `_failpoints` feature adds its pause point.
 - `openapi_router` (`/openapi.json`, `/docs`, `/redoc`) now needs only the `openapi` feature, so hand-written routes get docs without `admin`.

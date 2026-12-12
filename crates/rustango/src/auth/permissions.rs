@@ -1443,16 +1443,6 @@ impl RequestPerms {
         Ok(held)
     }
 
-    /// [`has_perm`] through the cache.
-    pub(crate) async fn has(
-        &self,
-        uid: UserId,
-        codename: &str,
-        pool: &crate::sql::Pool,
-    ) -> Result<bool, TenancyError> {
-        Ok(self.get(uid, pool).await?.has(codename))
-    }
-
     fn cached(&self, uid: UserId, pool: &crate::sql::Pool) -> Option<std::sync::Arc<Effective>> {
         self.lock()
             .iter()
@@ -1467,6 +1457,109 @@ impl RequestPerms {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The caller's codenames, read at most once per request and shared with
+/// the request's permission gates. As an extractor it reads the
+/// `require_auth` user on the request's tenant: `401` without one.
+///
+/// ```no_run
+/// use rustango::auth::permissions::CallerPerms;
+///
+/// // A handler takes `perms: CallerPerms` as an argument.
+/// fn may_report(perms: &CallerPerms) -> bool {
+///     perms.has_any(&["report.view", "report.edit"])
+/// }
+/// ```
+#[derive(Clone, Debug)]
+pub struct CallerPerms(std::sync::Arc<Effective>);
+
+impl CallerPerms {
+    /// `uid`'s codenames on `pool`, through the request's cache in `ext`:
+    /// for a route whose pool is not the tenant context's.
+    ///
+    /// # Errors
+    /// Driver / SQL failures.
+    pub async fn read(
+        ext: &mut axum::http::Extensions,
+        uid: UserId,
+        pool: &crate::sql::Pool,
+    ) -> Result<Self, TenancyError> {
+        Ok(Self(RequestPerms::install(ext).get(uid, pool).await?))
+    }
+
+    /// Whether `codename` is held; a superuser holds every one.
+    #[must_use]
+    pub fn has(&self, codename: &str) -> bool {
+        self.0.has(codename)
+    }
+
+    /// Whether one of `codenames` is held; `false` for an empty list.
+    #[must_use]
+    pub fn has_any(&self, codenames: &[&str]) -> bool {
+        codenames.iter().any(|c| self.0.has(c))
+    }
+
+    /// Whether every one of `codenames` is held; `false` for an empty list.
+    #[must_use]
+    pub fn has_all(&self, codenames: &[&str]) -> bool {
+        !codenames.is_empty() && codenames.iter().all(|c| self.0.has(c))
+    }
+
+    /// Whether the caller is an active superuser.
+    #[must_use]
+    pub fn is_superuser(&self) -> bool {
+        self.0.superuser
+    }
+
+    /// Whether `rule` passes.
+    #[must_use]
+    pub fn satisfies(&self, rule: &PermRule) -> bool {
+        match &rule.0 {
+            Need::All(c) => !c.is_empty() && c.iter().all(|c| self.0.has(c)),
+            Need::Any(c) => c.iter().any(|c| self.0.has(c)),
+        }
+    }
+}
+
+/// The codenames a permission gate requires: one, all of a list, or any
+/// of a list. An empty list admits nobody. A `&str` is one codename.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermRule(Need);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Need {
+    All(Box<[String]>),
+    Any(Box<[String]>),
+}
+
+impl PermRule {
+    /// Every one of `codenames`.
+    #[must_use]
+    pub fn all(codenames: &[&str]) -> Self {
+        Self(Need::All(codenames.iter().map(|&c| c.to_owned()).collect()))
+    }
+
+    /// At least one of `codenames`.
+    #[must_use]
+    pub fn any(codenames: &[&str]) -> Self {
+        Self(Need::Any(codenames.iter().map(|&c| c.to_owned()).collect()))
+    }
+}
+
+impl From<&str> for PermRule {
+    fn from(codename: &str) -> Self {
+        Self::all(&[codename])
+    }
+}
+
+impl std::fmt::Display for PermRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Need::All(c) => f.write_str(&c.join(", ")),
+            Need::Any(c) => write!(f, "one of {}", c.join(", ")),
+        }
     }
 }
 

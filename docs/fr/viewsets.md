@@ -856,6 +856,23 @@ l'utilisateur doit alors détenir en plus l'un de ces codenames, par exemple `po
 ou `posts.change`. Une requête lit les codenames de l'utilisateur une seule fois, quel
 que soit le nombre de vérifications.
 
+Les mêmes règles protègent une route simple : `.require_perm("posts.view")`,
+`.require_any_perm(&["posts.view", "posts.change"])` ou
+`.require_all_perm(&[…])`, à l'intérieur de `require_auth`. Un handler ou une
+action personnalisée lit les codenames de l'appelant avec l'extracteur
+`CallerPerms`, qui réutilise la lecture de la requête :
+
+```rust
+use rustango::auth::permissions::CallerPerms;
+
+async fn export(perms: CallerPerms) -> StatusCode {
+    if !perms.has_any(&["posts.view", "posts.export"]) {
+        return StatusCode::FORBIDDEN;
+    }
+    StatusCode::OK
+}
+```
+
 Sur `tenant_router`, l'utilisateur doit appartenir au tenant routé. Sur un
 `.router(prefix, pool)` à pool fixe, seul compte un utilisateur posé par votre
 propre couche d'auth mono-base ; l'utilisateur d'un tenant (`require_auth`, une

@@ -1,4 +1,4 @@
-//! RS256 / ES256 keys, JWS parsing and the one JWKS cache, shared by SSO
+//! RS256 / ES256 / EdDSA keys, JWS parsing and the one JWKS cache, shared by SSO
 //! id_tokens and `auth::jwt`.
 //!
 //! Key sets are cached per URL, egress policy and client hook for the response's
@@ -18,6 +18,8 @@ pub enum Algorithm {
     Rs256,
     /// ECDSA on P-256 with SHA-256.
     Es256,
+    /// Ed25519 (an `OKP` key with `crv: Ed25519`).
+    EdDsa,
 }
 
 impl Algorithm {
@@ -28,6 +30,7 @@ impl Algorithm {
         match self {
             Self::Rs256 => "RS256",
             Self::Es256 => "ES256",
+            Self::EdDsa => "EdDSA",
         }
     }
 
@@ -35,6 +38,7 @@ impl Algorithm {
         match s {
             "RS256" => Some(Self::Rs256),
             "ES256" => Some(Self::Es256),
+            "EdDSA" => Some(Self::EdDsa),
             _ => None,
         }
     }
@@ -47,7 +51,7 @@ pub(crate) enum JwsError {
     Shape,
     /// A part does not decode.
     Malformed(&'static str),
-    /// An algorithm other than RS256 / ES256.
+    /// An algorithm other than RS256 / ES256 / EdDSA.
     Algorithm(String),
     /// No key has this `kid` (or fits the algorithm).
     #[cfg_attr(not(any(feature = "sso", feature = "jwt-jwks")), allow(dead_code))]
@@ -65,6 +69,8 @@ enum Material {
     Rsa { n: Vec<u8>, e: Vec<u8> },
     /// Uncompressed SEC1 point.
     P256(Vec<u8>),
+    /// The 32-byte Ed25519 public key.
+    Ed25519(Vec<u8>),
 }
 
 /// One verifying key: its algorithm is fixed by its type, never by a token.
@@ -98,6 +104,15 @@ impl Key {
         })
     }
 
+    /// An Ed25519 key from its 32 bytes.
+    fn ed25519(key: &[u8]) -> Option<Self> {
+        (key.len() == 32).then(|| Self {
+            kid: None,
+            alg: Algorithm::EdDsa,
+            material: Material::Ed25519(key.to_vec()),
+        })
+    }
+
     #[cfg(feature = "jwt-asym")]
     pub(crate) fn alg(&self) -> Algorithm {
         self.alg
@@ -111,7 +126,7 @@ impl Key {
                 n.first()
                     .map_or(0, |b| n.len() * 8 - b.leading_zeros() as usize),
             ),
-            Material::P256(_) => None,
+            Material::P256(_) | Material::Ed25519(_) => None,
         }
     }
 
@@ -127,6 +142,9 @@ impl Key {
                 sig,
                 crate::crypto::internal::Es256Encoding::Fixed,
             ),
+            Material::Ed25519(key) => s::UnparsedPublicKey::new(&s::ED25519, key)
+                .verify(input, sig)
+                .is_ok(),
         }
     }
 }
@@ -151,7 +169,7 @@ pub(crate) struct Jws<'a> {
     pub(crate) claims: Map<String, Value>,
 }
 
-/// Split `token`. Only RS256 and ES256 headers parse, so `none` and every
+/// Split `token`. Only RS256, ES256 and EdDSA headers parse, so `none` and every
 /// HMAC algorithm are refused before any key is looked at.
 pub(crate) fn split(token: &str) -> Result<Jws<'_>, JwsError> {
     let mut parts = token.split('.');
@@ -235,13 +253,14 @@ fn rsa_public_key(d: &[u8]) -> Option<Key> {
     Some(Key::rsa(n, e))
 }
 
-/// A verifying key from PEM: SPKI (`PUBLIC KEY`, RSA or P-256) or PKCS#1
+/// A verifying key from PEM: SPKI (`PUBLIC KEY`, RSA, P-256 or Ed25519) or PKCS#1
 /// (`RSA PUBLIC KEY`).
 #[cfg(feature = "jwt-asym")]
 pub(crate) fn public_key_from_pem(pem: &str) -> Option<Key> {
     const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
     const EC: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
     const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    const ED25519: &[u8] = &[0x2b, 0x65, 0x70];
     let (label, body) = pem_decode(pem)?;
     match label.as_str() {
         "RSA PUBLIC KEY" => rsa_public_key(&body),
@@ -267,6 +286,7 @@ pub(crate) fn public_key_from_pem(pem: &str) -> Option<Key> {
                     (0x06, P256, []) => Key::p256(key),
                     _ => None,
                 },
+                ED25519 if params.is_empty() => Key::ed25519(key),
                 _ => None,
             }
         }
@@ -280,7 +300,13 @@ pub(crate) fn p256_key(point: &[u8]) -> Option<Key> {
     Key::p256(point)
 }
 
-#[cfg(feature = "sso")]
+/// An Ed25519 key from its 32 bytes, as a signer reports it.
+#[cfg(feature = "jwt-asym")]
+pub(crate) fn ed25519_key(key: &[u8]) -> Option<Key> {
+    Key::ed25519(key)
+}
+
+#[cfg(any(feature = "sso", all(test, feature = "jwt-jwks")))]
 pub(crate) use set::KeySet;
 #[cfg(any(feature = "sso", feature = "jwt-jwks"))]
 pub(crate) use set::{check_signature, key_set};
@@ -328,6 +354,7 @@ mod set {
                             }
                             Key::p256(&[&[4u8][..], &x, &y].concat())?
                         }
+                        ("OKP", Some(c)) if c == "Ed25519" => Key::ed25519(&b64(&text(k, "x")?)?)?,
                         _ => return None,
                     };
                     if text(k, "alg").is_some_and(|d| Algorithm::parse(&d) != Some(key.alg)) {
