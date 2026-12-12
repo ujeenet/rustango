@@ -669,6 +669,7 @@ feature list.
 
 If rustango helps you, please give it a star on GitHub:
 <https://github.com/ujeenet/rustango>. It helps others find the project.
+[Rustango CMS](https://github.com/ujeenet/rustango-cms) is a CMS built on it.
 "#
     )
 }
@@ -757,9 +758,12 @@ pub const FIRST_MIGRATION_PATH: &str = "migrations/0001_initial.json";
 /// of [`models_rs`]; the generated-project test checks they agree.
 pub const FIRST_MIGRATION: &str = include_str!("first_migration.json");
 
-/// The closing line `cargo rustango new` prints after the next steps.
-pub const STAR_NOTE: &str =
-    "If rustango helps you, please star it on GitHub: https://github.com/ujeenet/rustango";
+/// The closing note `cargo rustango new` prints after the next steps.
+pub const STAR_NOTE: &str = "\
+Rustango and Rustango CMS (a CMS built on it):
+  https://github.com/ujeenet/rustango
+  https://github.com/ujeenet/rustango-cms
+If they help you, please star both repositories on GitHub.";
 
 /// What `cargo rustango new` prints after writing the project.
 pub fn next_steps(name: &str, template: Template, backend: Backend) -> String {
