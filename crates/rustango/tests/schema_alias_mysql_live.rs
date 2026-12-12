@@ -198,6 +198,14 @@ impl Env {
             .await
             .unwrap();
     }
+
+    /// Drop `name`'s unfinished record in `db`, so it runs from the top.
+    async fn clear_unfinished(&self, db: &str, name: &str) {
+        self.root_exec(&format!(
+            "DELETE FROM `{db}`.__rustango_migrations_unfinished WHERE name = '{name}'"
+        ))
+        .await;
+    }
 }
 
 async fn reset(env: &Env) {
@@ -448,9 +456,11 @@ async fn flow() {
         .columns(T2, "sal_notes")
         .await
         .contains(&"late".to_owned()));
-    // Repair: undo the committed column and add the gate, then resume.
+    // Repair: undo the committed column, clear the unfinished record and
+    // add the gate, then resume from the top.
     env.root_exec(&format!("ALTER TABLE `{D2}`.sal_facts DROP COLUMN late"))
         .await;
+    env.clear_unfinished(T2, "0003_gated").await;
     rustango::testkit::sql::query(format!("CREATE TABLE `{T2}`.sal_gate (n INT)"))
         .execute(&admin)
         .await
@@ -717,9 +727,11 @@ async fn flow() {
             .contains(&"late".to_owned()),
         "t1 re-applied 0002, 0003"
     );
-    // Repair t1 by hand: undo its committed column, add the gate, rerun.
+    // Repair t1 by hand: undo its committed column, clear the unfinished
+    // record, add the gate, rerun.
     env.root_exec(&format!("ALTER TABLE `{D1}`.sal_facts DROP COLUMN later"))
         .await;
+    env.clear_unfinished(T1, "0004_gated_again").await;
     rustango::testkit::sql::query(format!("CREATE TABLE `{T1}`.sal_gate2 (n INT)"))
         .execute(&admin)
         .await

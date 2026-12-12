@@ -163,6 +163,8 @@ impl ProjectEngine {
 }
 
 /// `[migrate] engine`: the engine a project says it runs, beside its files.
+// Read only by `manage` with `config`.
+#[cfg_attr(not(all(feature = "manage", feature = "config")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeclaredEngine {
     V1,
@@ -174,7 +176,7 @@ impl DeclaredEngine {
     ///
     /// # Errors
     /// Any other value.
-    #[cfg_attr(not(feature = "config"), allow(dead_code))]
+    #[cfg_attr(not(all(feature = "manage", feature = "config")), allow(dead_code))]
     pub(crate) fn parse(s: &str) -> Result<Self, MigrateError> {
         match s {
             "v1" => Ok(Self::V1),
