@@ -194,7 +194,7 @@ Supported: every field type (ints, floats, `String`, `bool`, `DateTime`/`Date`, 
 
 ## Migrations
 
-New projects run on migrations engine v2: `dbmigrate make` diffs your models against the files and writes JSON operations, `dbmigrate apply` applies pending ones, and `dbmigrate down` rolls back with a planned, probed rollback ([engine v2 guide](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2.md)). MariaDB projects stay on engine v1: `makemigrations`, `migrate`, `downgrade`. Schema changes (create/alter/drop tables, columns, indexes, constraints, composite FKs) are auto-detected; data steps are hand-written (`data_sql`, `data_rust`). `embed_migrations!("migrations")` bakes them into the binary.
+New projects run on migrations engine v2: `dbmigrate make` diffs your models against the files and writes JSON operations, `dbmigrate apply` applies pending ones, and `dbmigrate down` rolls back with a planned, probed rollback ([engine v2 guide](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2.md)). MariaDB projects stay on engine v1: `makemigrations`, `migrate`, `downgrade`. Schema changes (create/alter/drop tables, columns, indexes, constraints, composite FKs) are auto-detected; data steps are hand-written (`data_sql`, `data_rust`). `embed_migrations!("migrations")` bakes them into the binary. Engine v2 was led by [Aleksandr Pastukhanov](https://github.com/apastukhanov).
 
 ```bash
 cargo run -- dbmigrate make
@@ -429,6 +429,10 @@ list as the scaffolder sees it.
 ## Contributing
 
 Git hooks (fmt + secret/debris scan on pre-commit; `cargo check --all-features` + clippy + lib tests on pre-push) install with `bin/install-hooks.sh` (sets `git config core.hooksPath .githooks`). Please run `cargo fmt` and `cargo clippy --all-targets` before opening a PR.
+
+## Credits
+
+[Aleksandr Pastukhanov](https://github.com/apastukhanov) led the creation of migrations engine v2: resumable runs, expand/contract phases, data steps, planned rollbacks and drift checks on PostgreSQL, MySQL and SQLite. Thank you, Aleksandr.
 
 ## License
 

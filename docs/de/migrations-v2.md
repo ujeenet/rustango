@@ -8,6 +8,8 @@ Engine v2 läuft auf PostgreSQL, SQLite und MySQL 8.0.16+. MariaDB wird nicht un
 `adopt`, lehnt einen MariaDB-Server ab, bevor es etwas schreibt. Ein MariaDB-Projekt bleibt bei Engine v1
 (`manage migrate`, `makemigrations`).
 
+Engine v2 entstand unter der Leitung von [Aleksandr Pastukhanov](https://github.com/apastukhanov). Danke, Aleksandr.
+
 Weitere Seiten zu Engine v2:
 
 - [Alle Operationen](migrations-v2-operations.md): jede Operation, die eine Datei enthalten kann, mit Feldern und einem Beispiel.

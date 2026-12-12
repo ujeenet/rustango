@@ -8,6 +8,8 @@ El motor v2 funciona con PostgreSQL, SQLite y MySQL 8.0.16+. No admite MariaDB: 
 incluido, rechazan un servidor MariaDB antes de escribir nada. Un proyecto MariaDB se queda en el motor v1
 (`manage migrate`, `makemigrations`).
 
+El motor v2 se creó bajo la dirección de [Aleksandr Pastukhanov](https://github.com/apastukhanov). Gracias, Aleksandr.
+
 Más páginas sobre el motor v2:
 
 - [Todas las operaciones](migrations-v2-operations.md): cada operación que puede contener un archivo, con sus campos y un ejemplo.

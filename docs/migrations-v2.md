@@ -8,6 +8,8 @@ Engine v2 runs on PostgreSQL, SQLite and MySQL 8.0.16+. It does not support Mari
 included, refuses a MariaDB server before it writes anything. A MariaDB project stays on engine v1
 (`manage migrate`, `makemigrations`).
 
+Engine v2 was led by [Aleksandr Pastukhanov](https://github.com/apastukhanov). Thank you, Aleksandr.
+
 More pages on engine v2:
 
 - [Every operation](migrations-v2-operations.md): each op a file can hold, with its fields and an example.
