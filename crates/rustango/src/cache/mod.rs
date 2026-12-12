@@ -273,8 +273,7 @@ pub trait Cache: Send + Sync + 'static {
     /// Fetch many keys at once. Missing and expired keys are left out
     /// of the map. The order is not defined.
     ///
-    /// The default runs one `get` per key. No shipped backend overrides
-    /// it yet, so it is one round trip per key everywhere.
+    /// The default runs one `get` per key; Redis overrides it with one `MGET`.
     async fn get_many(&self, keys: &[&str]) -> Result<HashMap<String, String>, CacheError> {
         let mut out = HashMap::with_capacity(keys.len());
         for k in keys {

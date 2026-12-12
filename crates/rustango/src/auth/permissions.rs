@@ -1461,8 +1461,9 @@ impl RequestPerms {
 }
 
 /// The caller's codenames, read at most once per request and shared with
-/// the request's permission gates. As an extractor it reads the
-/// `require_auth` user on the request's tenant: `401` without one.
+/// the request's permission gates. As an extractor it reads the auth
+/// layer's user, else the tenant session's, on the request's tenant:
+/// `401` without one, `403` for a credential of another tenant.
 ///
 /// ```no_run
 /// use rustango::auth::permissions::CallerPerms;
@@ -1524,7 +1525,8 @@ impl CallerPerms {
 }
 
 /// The codenames a permission gate requires: one, all of a list, or any
-/// of a list. An empty list admits nobody. A `&str` is one codename.
+/// of a list. An empty list admits nobody. A `&str` or `String` is one
+/// codename; an array is all of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PermRule(Need);
 
@@ -1551,6 +1553,19 @@ impl PermRule {
 impl From<&str> for PermRule {
     fn from(codename: &str) -> Self {
         Self::all(&[codename])
+    }
+}
+
+impl From<String> for PermRule {
+    fn from(codename: String) -> Self {
+        Self(Need::All(Box::new([codename])))
+    }
+}
+
+/// Every one of the codenames.
+impl<const N: usize> From<[&str; N]> for PermRule {
+    fn from(codenames: [&str; N]) -> Self {
+        Self::all(&codenames)
     }
 }
 

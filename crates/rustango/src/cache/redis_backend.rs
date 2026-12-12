@@ -231,6 +231,27 @@ impl Cache for RedisCache {
             .map_err(|e| CacheError::Connection(e.to_string()))
     }
 
+    // One `MGET`, not a `GET` per key.
+    async fn get_many(
+        &self,
+        keys: &[&str],
+    ) -> Result<std::collections::HashMap<String, String>, CacheError> {
+        if keys.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let mut conn = self.conn.clone();
+        let values: Vec<Option<String>> = redis::cmd("MGET")
+            .arg(keys)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| CacheError::Connection(e.to_string()))?;
+        Ok(keys
+            .iter()
+            .zip(values)
+            .filter_map(|(k, v)| Some(((*k).to_owned(), v?)))
+            .collect())
+    }
+
     async fn get_bytes(&self, key: &str) -> Result<Option<bytes::Bytes>, CacheError> {
         let mut conn = self.conn.clone();
         conn.get::<_, Option<Vec<u8>>>(key)
@@ -506,19 +527,40 @@ mod tests {
                             buf.truncate(len);
                             cmd.push(String::from_utf8(buf).unwrap());
                         }
-                        // A finished, empty `SCAN`; `+OK` for the rest.
-                        let reply: &[u8] = if cmd[0].eq_ignore_ascii_case("SCAN") {
-                            b"*2\r\n$1\r\n0\r\n*0\r\n"
+                        // A finished, empty `SCAN`; all-nil `MGET`; `+OK` for the rest.
+                        let reply: Vec<u8> = if cmd[0].eq_ignore_ascii_case("SCAN") {
+                            b"*2\r\n$1\r\n0\r\n*0\r\n".to_vec()
+                        } else if cmd[0].eq_ignore_ascii_case("MGET") {
+                            let mut r = format!("*{}\r\n", cmd.len() - 1).into_bytes();
+                            r.extend(b"$-1\r\n".repeat(cmd.len() - 1));
+                            r
                         } else {
-                            b"+OK\r\n"
+                            b"+OK\r\n".to_vec()
                         };
                         log.lock().unwrap().push(cmd);
-                        w.write_all(reply).await.unwrap();
+                        w.write_all(&reply).await.unwrap();
                     }
                 });
             }
         });
         (url, seen)
+    }
+
+    /// `get_many` is one `MGET`, not a `GET` per key.
+    #[tokio::test]
+    async fn get_many_is_one_mget() {
+        let (url, seen) = ok_server().await;
+        let cache = RedisCache::new(&url).await.expect("connect");
+        let got = cache.get_many(&["a", "b", "c"]).await.expect("get_many");
+        assert!(got.is_empty());
+        let seen = seen.lock().unwrap();
+        assert!(!seen.iter().any(|c| c[0].eq_ignore_ascii_case("GET")));
+        let mget: Vec<&Vec<String>> = seen
+            .iter()
+            .filter(|c| c[0].eq_ignore_ascii_case("MGET"))
+            .collect();
+        assert_eq!(mget.len(), 1);
+        assert_eq!(&mget[0][1..], ["a", "b", "c"]);
     }
 
     /// `clear` must not wait on a large flush: the command timeout would fail it.

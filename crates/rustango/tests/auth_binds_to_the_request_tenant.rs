@@ -917,3 +917,60 @@ async fn decorator_gates_take_any_and_all_rules() {
     assert_eq!(call(&any, "beta.localhost", "ann:s3cret").await, StatusCode::FORBIDDEN);
     assert_eq!(call(&all, "alpha.localhost", "ann:s3cret").await, StatusCode::FORBIDDEN);
 }
+
+/// A tenant session user reaches `CallerPerms` behind a decorator gate and
+/// on an ungated route; a session of beta's tenant reads nothing on alpha.
+#[tokio::test]
+async fn caller_perms_reads_the_session_user() {
+    use rustango::auth::decorators::permission_required_or_403;
+    use rustango::auth::permissions::{set_user_perm, Grantor, PermRule};
+    let template = "sqlite:file:xtenant_permsession_{slug}?mode=memory&cache=shared".to_owned();
+    let alpha = perm_tenant_db(&template, "alpha").await;
+    set_user_perm(Grantor::System, ann(), "doc.view", true, &alpha)
+        .await
+        .unwrap();
+    let ann_row = ann_id(&alpha).await;
+    let ctx = context(&template);
+    let gated = Router::new()
+        .route("/whoami", get(perms_of))
+        .layer(permission_required_or_403(PermRule::from(["doc.view"])))
+        .layer(axum::Extension(ctx.clone()));
+    let open = Router::new()
+        .route("/whoami", get(perms_of))
+        .layer(axum::Extension(ctx));
+    for app in [&gated, &open] {
+        let req = get_alpha("/whoami")
+            .header(header::COOKIE, session_cookie(&ann_row))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            send(app, req).await,
+            (StatusCode::OK, "true,false,true,false".to_owned())
+        );
+        let anonymous = get_alpha("/whoami").body(Body::empty()).unwrap();
+        assert_ne!(send(app, anonymous).await.0, StatusCode::OK);
+    }
+    // A credential bound to another tenant is refused, not read on alpha.
+    let foreign = open.layer(axum::Extension(rustango::core::tenant::TenantSlug::new(2, "beta")));
+    let req = get_alpha("/whoami")
+        .header(header::COOKIE, session_cookie(&ann_row))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&foreign, req).await.0, StatusCode::FORBIDDEN);
+}
+
+/// `require_perm` takes a codename, a `String`, an array or a `PermRule`.
+#[tokio::test]
+async fn require_perm_takes_every_rule_form() {
+    use rustango::auth::permissions::{set_user_perm, Grantor, PermRule};
+    let (array, template) = gated_app("forms", |r| r.require_perm(["doc.view", "doc.edit"]));
+    let (owned, _) = gated_app("forms", |r| r.require_perm(String::from("doc.view")));
+    let (any, _) = gated_app("forms", |r| r.require_perm(PermRule::any(&["doc.x", "doc.view"])));
+    let alpha = perm_tenant_db(&template, "alpha").await;
+    set_user_perm(Grantor::System, ann(), "doc.view", true, &alpha)
+        .await
+        .unwrap();
+    assert_eq!(call(&array, "alpha.localhost", "ann:s3cret").await, StatusCode::FORBIDDEN);
+    assert_eq!(call(&owned, "alpha.localhost", "ann:s3cret").await, StatusCode::OK);
+    assert_eq!(call(&any, "alpha.localhost", "ann:s3cret").await, StatusCode::OK);
+}

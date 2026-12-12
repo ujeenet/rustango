@@ -284,6 +284,12 @@ revocado que vuelve a valer: quédate con `DbJtiStore` si eso no es aceptable.
 `CacheJtiStore::in_scope(&CacheScope::for_tenant(cache, &tenant))` los guarda bajo el tenant,
 así su `purge()` los borra.
 
+`new` e `in_scope` devuelven `UnfitJtiCache` para una caché local al proceso:
+`InMemoryCache` expulsa entradas, y un id expulsado es un token que vuelve a
+valer. Configura Redis con `maxmemory-policy noeviction` (o una política
+`volatile-*` con espacio). Los ids globales se guardan como `~jti:<id>`, una
+clave que ninguna clave de la app puede formar.
+
 ```rust
 use rustango::auth::jti_store::CacheJtiStore;
 

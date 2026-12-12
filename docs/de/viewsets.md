@@ -854,6 +854,11 @@ async fn export(perms: CallerPerms) -> StatusCode {
 }
 ```
 
+`require_perm` nimmt dieselben Regeln wie die Decorators: einen Codenamen,
+einen `String`, ein Array (alle davon) oder eine `PermRule`. `CallerPerms` liest
+den Benutzer der Auth-Schicht, sonst den der Mandanten-Session, und funktioniert
+daher auch hinter den Decorator-Gates.
+
 An `tenant_router` muss der Benutzer zum gerouteten Tenant gehören. An einem
 `.router(prefix, pool)` mit festem Pool zählt nur ein Benutzer aus deiner eigenen
 Single-Database-Auth-Schicht; der Benutzer eines Tenants (`require_auth`, eine

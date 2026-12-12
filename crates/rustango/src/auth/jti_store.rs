@@ -287,7 +287,7 @@ impl JtiStore for InMemoryJtiStore {
 }
 
 #[cfg(feature = "cache")]
-pub use cache_store::CacheJtiStore;
+pub use cache_store::{CacheJtiStore, UnfitJtiCache};
 
 #[cfg(feature = "cache")]
 mod cache_store {
@@ -299,7 +299,23 @@ mod cache_store {
     /// atomic `add` per spent id, kept until the token's `exp`.
     ///
     /// [`Self::new`] keys ids globally; `Self::in_scope` keys them under a
-    /// tenant, so the tenant's purge drops them too.
+    /// tenant, so the tenant's purge drops them too. A process-local cache
+    /// is refused: it evicts, and an evicted id is a token that redeems again.
+    /// Redis must not evict these keys either (`maxmemory-policy noeviction`
+    /// or `volatile-*` with room).
+    /// Why [`CacheJtiStore`] refused a cache.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+    #[non_exhaustive]
+    pub enum UnfitJtiCache {
+        /// In this process only: other replicas miss a spent id, and an
+        /// evicted one redeems again.
+        #[error("the cache is process-local; spent token ids need one every replica shares")]
+        ProcessLocal,
+        /// It keeps nothing, so every replay would pass.
+        #[error("the cache stores nothing")]
+        StoresNothing,
+    }
+
     #[derive(Clone)]
     pub struct CacheJtiStore {
         cache: BoxedCache,
@@ -307,28 +323,43 @@ mod cache_store {
     }
 
     impl CacheJtiStore {
-        /// A store on `cache`, keyed `jti:<id>`.
-        #[must_use]
-        pub fn new(cache: BoxedCache) -> Self {
-            Self {
-                cache,
-                space: KeySpace::Global,
-            }
+        /// A store on `cache`, keyed `~jti:<id>`, out of reach of app keys.
+        ///
+        /// # Errors
+        /// [`UnfitJtiCache`] for a process-local cache or one that stores nothing.
+        pub fn new(cache: BoxedCache) -> Result<Self, UnfitJtiCache> {
+            Self::checked(cache, KeySpace::Global)
         }
 
         /// A store on the cache installed with `cache::configure_shared`;
         /// `None` without one, or when it is process-local or stores nothing.
         #[must_use]
         pub fn shared() -> Option<Self> {
-            crate::cache::shared_store().map(Self::new)
+            Self::new(crate::cache::shared_store()?).ok()
         }
 
         /// A store on `scope`'s cache, keyed under its tenant so the
         /// tenant's `purge()` drops the ids; global for a global scope.
+        ///
+        /// # Errors
+        /// As [`Self::new`].
         #[cfg(feature = "tenancy")]
-        #[must_use]
-        pub fn in_scope(scope: &crate::cache::CacheScope) -> Self {
+        pub fn in_scope(scope: &crate::cache::CacheScope) -> Result<Self, UnfitJtiCache> {
             let (cache, space) = scope.parts();
+            Self::checked(cache, space)
+        }
+
+        fn checked(cache: BoxedCache, space: KeySpace) -> Result<Self, UnfitJtiCache> {
+            match crate::cache::Weakness::of(cache.as_ref()) {
+                None => Ok(Self { cache, space }),
+                Some(crate::cache::Weakness::ProcessLocal) => Err(UnfitJtiCache::ProcessLocal),
+                Some(crate::cache::Weakness::StoresNothing) => Err(UnfitJtiCache::StoresNothing),
+            }
+        }
+
+        /// A store on any cache, for unit tests on `InMemoryCache`.
+        #[cfg(test)]
+        pub(crate) fn unchecked(cache: BoxedCache, space: KeySpace) -> Self {
             Self { cache, space }
         }
 
@@ -367,10 +398,6 @@ mod cache_store {
             exp_unix: i64,
         ) -> JtiFuture<'a, Result<bool, JtiStoreError>> {
             Box::pin(async move {
-                // A cache that keeps nothing would let every replay through.
-                if self.cache.stores_nothing() {
-                    return Err(JtiStoreError::new("the JTI cache stores nothing"));
-                }
                 let now = crate::core::clock::unix_now_i64().map_err(JtiStoreError::new)?;
                 let left = exp_unix.saturating_sub(now).max(0);
                 let ttl = u64::try_from(left.saturating_add(SKEW_MARGIN_SECS)).unwrap_or(u64::MAX);
@@ -434,11 +461,13 @@ mod tests {
     #[cfg(feature = "tenancy")]
     #[tokio::test]
     async fn the_cache_store_is_single_use_and_per_tenant() {
+        use crate::cache::keyspace::KeySpace;
         use crate::cache::{BoxedCache, CacheScope, InMemoryCache};
         use crate::core::tenant::TenantSlug;
         let root: BoxedCache = Arc::new(InMemoryCache::new());
         let exp = chrono::Utc::now().timestamp() + 60;
-        let (a, b) = (CacheJtiStore::new(root.clone()), CacheJtiStore::new(root.clone()));
+        let global = || CacheJtiStore::unchecked(root.clone(), KeySpace::Global);
+        let (a, b) = (global(), global());
         assert!(!a.is_used("t1").await.unwrap());
         assert!(a.mark_used("t1", exp).await.unwrap());
         assert!(!b.mark_used("t1", exp).await.unwrap(), "a replay on the other");
@@ -447,38 +476,55 @@ mod tests {
         assert!(!b.any_used(&["x", "y"]).await.unwrap());
         let (x, y) = tokio::join!(a.mark_used("race", exp), b.mark_used("race", exp));
         assert!(x.unwrap() ^ y.unwrap(), "exactly one wins");
+        // App keys never reach a spent id.
+        assert!(root.exists("~jti:t1").await.unwrap());
+        root.delete("jti:t1").await.unwrap();
+        assert!(a.is_used("t1").await.unwrap());
 
+        let scoped = |s: &CacheScope| {
+            let (cache, space) = s.parts();
+            CacheJtiStore::unchecked(cache, space)
+        };
         let acme = CacheScope::for_tenant(root.clone(), &TenantSlug::new(1, "acme"));
         let globex = CacheScope::for_tenant(root.clone(), &TenantSlug::new(2, "globex"));
-        assert!(!CacheJtiStore::in_scope(&acme).is_used("t1").await.unwrap(), "not the global id");
-        assert!(CacheJtiStore::in_scope(&acme).mark_used("t2", exp).await.unwrap());
-        assert!(!CacheJtiStore::in_scope(&acme).mark_used("t2", exp).await.unwrap());
-        assert!(!CacheJtiStore::in_scope(&globex).is_used("t2").await.unwrap());
-        assert!(CacheJtiStore::in_scope(&globex).mark_used("t2", exp).await.unwrap());
+        assert!(!scoped(&acme).is_used("t1").await.unwrap(), "not the global id");
+        assert!(scoped(&acme).mark_used("t2", exp).await.unwrap());
+        assert!(!scoped(&acme).mark_used("t2", exp).await.unwrap());
+        assert!(!scoped(&globex).is_used("t2").await.unwrap());
+        assert!(scoped(&globex).mark_used("t2", exp).await.unwrap());
         assert!(root.exists("tenant:#org:1:acme:jti:t2").await.unwrap());
         // A tenant's purge drops its ids only.
         acme.purge().await.unwrap();
-        assert!(!CacheJtiStore::in_scope(&acme).is_used("t2").await.unwrap());
-        assert!(CacheJtiStore::in_scope(&globex).is_used("t2").await.unwrap());
+        assert!(!scoped(&acme).is_used("t2").await.unwrap());
+        assert!(scoped(&globex).is_used("t2").await.unwrap());
         assert!(a.is_used("t1").await.unwrap());
+        // A process-local scope is refused, as is a bare in-process cache.
+        assert_eq!(
+            CacheJtiStore::in_scope(&acme).err(),
+            Some(UnfitJtiCache::ProcessLocal)
+        );
     }
 
-    /// The entry lives until `exp` plus the skew margin; a cache that keeps
-    /// nothing refuses to record, so a replay is never let through.
+    /// An evicting in-process cache or one that keeps nothing is refused up
+    /// front; an expired token's id is still kept for the skew margin.
     #[cfg(feature = "cache")]
     #[tokio::test]
-    async fn the_cache_store_keeps_ids_until_exp_and_refuses_a_null_cache() {
+    async fn the_cache_store_refuses_unfit_caches_and_keeps_expired_ids() {
+        use crate::cache::keyspace::KeySpace;
         use crate::cache::{BoxedCache, InMemoryCache, NullCache};
         let root: BoxedCache = Arc::new(InMemoryCache::new());
-        let store = CacheJtiStore::new(root.clone());
+        assert_eq!(
+            CacheJtiStore::new(root.clone()).err(),
+            Some(UnfitJtiCache::ProcessLocal)
+        );
+        assert_eq!(
+            CacheJtiStore::new(Arc::new(NullCache) as BoxedCache).err(),
+            Some(UnfitJtiCache::StoresNothing)
+        );
+        let store = CacheJtiStore::unchecked(root, KeySpace::Global);
         let now = chrono::Utc::now().timestamp();
-        // Expired long ago: kept for the margin only.
         assert!(store.mark_used("old", now - 10_000).await.unwrap());
         assert!(store.is_used("old").await.unwrap());
-        assert!(store.is_process_local());
-        let null = CacheJtiStore::new(Arc::new(NullCache) as BoxedCache);
-        assert!(null.mark_used("n", now + 60).await.is_err());
-        assert!(!root.exists("n").await.unwrap());
     }
 
     #[tokio::test]

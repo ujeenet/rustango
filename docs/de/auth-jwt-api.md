@@ -289,6 +289,12 @@ nicht hinnehmbar ist. `CacheJtiStore::new(cache)` speichert IDs global;
 `CacheJtiStore::in_scope(&CacheScope::for_tenant(cache, &tenant))` unter dem Mandanten, sodass
 dessen `purge()` sie löscht.
 
+`new` und `in_scope` geben `UnfitJtiCache` für einen prozesslokalen Cache
+zurück: `InMemoryCache` verdrängt Einträge, und eine verdrängte ID ist ein
+Token, das wieder gilt. Gib Redis `maxmemory-policy noeviction` (oder eine
+`volatile-*`-Policy mit Platz). Globale IDs liegen unter `~jti:<id>`, einem
+Schlüssel, den kein App-Schlüssel bilden kann.
+
 ```rust
 use rustango::auth::jti_store::CacheJtiStore;
 

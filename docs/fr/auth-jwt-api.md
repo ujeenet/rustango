@@ -290,6 +290,12 @@ persistance), et un id perdu est un token révoqué qui redevient valide : garde
 ids globalement ; `CacheJtiStore::in_scope(&CacheScope::for_tenant(cache, &tenant))` les range
 sous le tenant, et son `purge()` les supprime.
 
+`new` et `in_scope` renvoient `UnfitJtiCache` pour un cache local au
+processus : `InMemoryCache` évince des entrées, et un id évincé est un token qui
+redevient valide. Configurez Redis avec `maxmemory-policy noeviction` (ou une
+politique `volatile-*` avec de la place). Les ids globaux sont rangés sous
+`~jti:<id>`, une clé qu'aucune clé de l'application ne peut former.
+
 ```rust
 use rustango::auth::jti_store::CacheJtiStore;
 
