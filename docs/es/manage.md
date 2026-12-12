@@ -42,6 +42,13 @@ y desbloquea los comandos multi-tenant.
 > incluyen `src/bin/manage.rs`. Estos usan
 > `cargo run --bin manage -- <verb>`. Ambas formas aceptan los mismos verbos.
 
+Dos hooks corren solo con `runserver`, después de las migraciones y antes de
+enlazar el puerto; un error detiene el arranque. `.seed(|pool| ..)` inserta filas
+de demo (corre en cada arranque, así que hazlo idempotente), y
+`.before_serve(|pool| ..)` comprueba que la app puede servir, por ejemplo «la clave
+maestra abre la clave de cada tenant». Ambos reciben el pool del registro bajo
+`.tenancy()`, si no el de la app; `seed` corre primero.
+
 Cada comando imprime en stdout y termina con un código distinto de cero ante
 errores de validación o de E/S. Ejecuta `cargo run -- --help` (o
 `<verb> --help`) para obtener la ayuda de uso en línea.
@@ -98,11 +105,11 @@ motor v2 e indican el verbo `dbmigrate` que toca.
 |---|---|
 | `makemigrations [name]` / `--empty <name>` | Genera una migración a partir del diff de modelos |
 | `migrate [target]` / `--dry-run` / `--squash` / `--fake` | Aplica las migraciones pendientes (`--squash` solo base única, `--fake --all-tenants` solo multi-tenant) |
-| `downgrade [N \| <target>] [--plan]` | Revierte las últimas N migraciones, o las posteriores a `<target>` (ámbito tenant); `--plan` solo imprime el SQL |
+| `downgrade [N \| <target>] [--plan] [--accept-data-loss]` | Revierte las últimas N migraciones, o las posteriores a `<target>` (ámbito tenant); `--plan` solo imprime el SQL; un drop solo se revierte con `--accept-data-loss` |
 | `showmigrations` / `status` | Lista las migraciones y su estado de aplicación |
 | `sqlmigrate <name>` | Imprime el SQL que ejecutaría una migración, sin ejecutarlo |
 | `forget-pending <name>` | Borra un JSON de migración no aplicada del que no depende ninguna posterior |
-| `add-data-op --sql <SQL> [--reverse-sql <SQL>]` | Añade una operación de datos escrita a mano |
+| `add-data-op --sql <SQL> [--reverse-sql <SQL>] [--scope <s>]` | Añade una operación de datos escrita a mano |
 | `inspectdb [--schema <s>] [--table <t>]` | Lee un esquema existente y emite código `#[derive(Model)]` |
 
 ### Datos
@@ -113,7 +120,7 @@ motor v2 e indican el verbo `dbmigrate` que toca.
 | `loaddata <fixture.json> [--fail-fast]` | Vuelve a cargar fixtures JSON. Una carga fallida o parcial no se revierte |
 | `flush [--yes] [--app <label>] [--model <name>]` | Vacía todas las tablas de modelos; las banderas limitan el conjunto. Se omiten los modelos no gestionados y las vistas. Postgres usa `TRUNCATE … RESTART IDENTITY` y falla si una tabla fuera del filtro referencia un objetivo (un enlace `ON DELETE CASCADE` desde ella la vacía igualmente en MySQL / SQLite); MySQL / SQLite borran las filas en una transacción, hijos primero, y conservan los contadores de id. Un proyecto con tenancy necesita `--tenant <slug>` y solo vacía ese tenant |
 | `prune [--model <name>] [--except <name>] [--pretend]` | Borrado masivo en streaming; `--pretend` informa sin borrar |
-| `db:dump` / `db:restore` / `db:info` | Dump / restauración / inspección nativos |
+| `db:dump` / `db:restore` / `db:info` | Dump de PostgreSQL (`pg_dump`) / restauración (`psql`) / muestra la base configurada |
 | `dbshell` | Ejecuta el cliente nativo (`psql` / `mysql` / `sqlite3`). Solo necesita `DATABASE_URL`, no un pool funcional — se gestiona antes de construir el pool, así que funciona cuando sqlx no puede conectar |
 
 ### Scaffolders y generadores
@@ -171,6 +178,7 @@ Los dos verbos de caché necesitan la característica `cache`; sin ella no apare
 | Verbo | Qué hace |
 |---|---|
 | `create-tenant` / `edit-tenant` / `list-tenants` | Aprovisionar, editar, listar |
+| `check-tenants` / `repair-tenant <slug> [--storage-mode <m>] [--backend <b>]` | Listar las filas del registro cuyo modo de almacenamiento o backend no se puede leer / reescribir uno de esos valores (no mueve datos) |
 | `drop-tenant` / `purge-tenant` | Desactivar (reversible) / destruir (no) |
 | `rotate-tenant-password <slug>` | Contraseña nueva para un login que rustango creó en un servidor guardado |
 | `migrate-tenants` / `migrate-registry` | Motor v1: aplica migraciones a todos los tenants, o al registro. En el motor v2, `dbmigrate apply` hace ambas cosas |
@@ -180,6 +188,7 @@ Los dos verbos de caché necesitan la característica `cache`; sin ella no apare
 | `test-tenant-connection` | Verifica que la base de un tenant es alcanzable |
 | `reseal-tenant-secrets [--apply]` | Vuelve a sellar las URL de tenant, las contraseñas de servidor y los secretos TOTP de operador y SSO y las columnas `Cast<EncryptedString>` guardados con la `RUSTANGO_SECRET_KEY` actual; sin `--apply` es una prueba en seco |
 | `prewarm-pools` | Abre los pools de tenants antes de la primera petición |
+| `ensure-tenant-roles` | Crea o refresca el rol de login de cada tenant en modo esquema, con sus permisos |
 | `run-server` / `runserver` | Ejecuta el servidor multi-tenant |
 | `init` / `init-tenancy` / `wizard` / `menu` / `actions` | Puntos de entrada de configuración e interactivos |
 
@@ -244,7 +253,9 @@ cargo run -- makemigrations rename_status_to_state   # custom suffix
 - `CreateM2MTable` / `DropM2MTable`
 
 **NO detectados automáticamente** (renombrar vs. eliminar+añadir es ambiguo):
-- `RenameTable`, `RenameColumn` — usa `--empty` y edita el JSON.
+- `RenameTable`, `RenameColumn` — usa `--empty` y edita el JSON. Una
+  excepción: un `src_col` / `dst_col` M2M cambiado con el mismo `through` se escribe
+  como `RenameColumn`, para que la tabla intermedia conserve sus filas.
 
 Una columna eliminada junto a una columna nueva del mismo tipo en una tabla
 parece un campo renombrado, y eliminar+añadir borraría sus datos.
@@ -512,6 +523,9 @@ Una fila reemplazada por un squash aplicado muestra `[X] <name> (replaced by a s
 ---
 
 ## Migraciones de datos
+
+> **Motor v1.** `add-data-op` escribe archivos del motor v1. En el motor v2, un cambio de datos es una op `data_sql` o un
+> [paso de datos en Rust](migrations-v2-data-steps.md).
 
 ### `add-data-op`
 
@@ -810,7 +824,7 @@ cargo run -- db:info
 
 ### `db:dump [--out <path>] [--data-only|--schema-only] [--no-owner]`
 
-Respalda tu base de datos ejecutando `pg_dump` contra `DATABASE_URL`.
+Respalda una base de datos **PostgreSQL** ejecutando `pg_dump` contra `DATABASE_URL`; no hay forma para MySQL ni SQLite, usa la herramienta de dump de esa base.
 Por defecto el SQL va a stdout (para que puedas
 canalizarlo); pasa `--out <path>` (`-o`) para escribir un archivo en su lugar.
 `--data-only` y `--schema-only` se corresponden directamente con los flags de
@@ -828,7 +842,7 @@ la enviaban a stdout, lo que la dejaba en la primera línea del archivo `.sql`.
 
 ### `db:restore <path> [--clean --yes]`
 
-Carga un archivo de dump de vuelta en tu base de datos — la contraparte de
+Carga un archivo de dump de vuelta en tu base de datos PostgreSQL — la contraparte de
 `db:dump`. Pasa el archivo por `psql` contra `DATABASE_URL` con
 `ON_ERROR_STOP=1` en una sola transacción, de modo que se detiene ante el primer
 error y no carga nada. Añade `--clean --yes` para borrar primero el esquema
@@ -1008,11 +1022,10 @@ cargo run -- wizard
 
 **No-op — conservado por compatibilidad.** El framework ya no incluye
 migraciones de bootstrap construidas a mano. Sus propias tablas
-(`rustango_orgs`, `rustango_operators`, `rustango_users`, roles/permisos, …) se
-generan en `system/migrations/` a partir de los modelos compilados — el flujo
-normal (modelos → `makemigrations` → `migrate`) — y las aplica
-[`migrate`](#migrate) / [`migrate-registry`](#migrate-registry), que las generan
-bajo demanda si los archivos faltan.
+(`rustango_orgs`, `rustango_operators`, `rustango_users`, roles/permisos, …) vienen
+dentro del binario en el motor v2, y `dbmigrate apply` las ejecuta primero. En el
+motor v1 se generan en `system/migrations/` a partir de los modelos compilados y
+las aplican [`migrate`](#migrate) / [`migrate-registry`](#migrate-registry).
 
 ```bash
 cargo run -- init-tenancy   # does nothing now; kept so old scripts don't break
@@ -1020,7 +1033,7 @@ cargo run -- init-tenancy   # does nothing now; kept so old scripts don't break
 
 Las versiones más antiguas escribían aquí `0001_rustango_*_initial.json`; ese
 flujo codificado a mano ya no existe. **Para aprovisionar, simplemente ejecuta
-`cargo run -- migrate`.** Un modelo de usuario personalizado
+`cargo run -- dbmigrate apply`** (motor v1: `migrate`). Un modelo de usuario personalizado
 (declarado sobre `rustango_users`) fluye por las mismas `system/migrations/` generadas
 — consulta [Modelo de usuario personalizado](#modelo-de-usuario-personalizado-columnas-extra-en-rustango_users).
 
@@ -1569,6 +1582,18 @@ y cada paso registrado, que es lo que te dice *dónde* ocurrió un fallo.
 Los tenants creados desde la CLI también quedan registrados, marcados con
 `requested_by = cli`, así que el historial cubre ambas superficies.
 
+### `ensure-tenant-roles`
+
+Crea o refresca el rol de login de cada tenant en modo esquema y le concede su
+esquema. Ejecútalo una vez antes del tráfico cuando actualices un registro desde una
+versión anterior a 0.66.0: si no, la primera petición de cada tenant configura su
+rol. Necesita `CREATEROLE` en el login del registro y `RUSTANGO_TENANT_ROLE_SECRET`.
+Consulta el [modo esquema](tenancy.md#schema-mode-postgres-only).
+
+```bash
+cargo run -- ensure-tenant-roles
+```
+
 ### `prewarm-pools`
 
 Abre por adelantado una conexión para cada tenant activo en modo `database`.
@@ -1589,10 +1614,10 @@ tenants.
 ## Modelo de usuario personalizado (columnas extra en `rustango_users`)
 
 Así añades tus propios campos a la tabla de usuarios. El `User` de tenant integrado
-tiene nueve columnas fijas: `id`, `username`, `password_hash`, `is_superuser`,
+tiene diez columnas fijas: `id`, `username`, `password_hash`, un `email` único y anulable, `is_superuser`,
 `active`, `created_at`, `password_changed_at`, `sessions_revoked_at`, más una
 columna `data` JSONB (un blob JSON flexible) para cualquier metadato extra por
-usuario. Con la característica `sso` también tiene un `email` único. **Para la mayoría de las apps esa columna
+usuario. **Para la mayoría de las apps esa columna
 JSONB es todo lo que necesitas** — sin migración, sin override, sin sorpresas.
 
 Cuando quieras columnas **tipadas e indexables** en `rustango_users` en su lugar,
@@ -1701,7 +1726,7 @@ cargo run -- migrate              # creates rustango_users with your extras
   del framework y tu `AppUser`, hace que `makemigrations` sea ambiguo — registra
   `AppUser` solo. Esta es la razón principal por la que la Opción 2 es solo para
   proyectos nuevos; en un proyecto existente, la Opción 1 evita el problema.
-- El código de auth y admin del framework lee las nueve columnas núcleo por
+- El código de auth y admin del framework lee las diez columnas núcleo por
   nombre; tus columnas extra solo son accesibles a través de
   `AppUser::objects().fetch(...)`.
 
@@ -1992,10 +2017,10 @@ cargo run -- purge-tenant acme           # hard (drops schema/db)
 
 ---
 
-## Ajuste fino del pool de tenants (v0.27.7+)
+## Ajuste fino del pool de tenants
 
-Los tenants en modo database obtienen su propio pool de conexiones (un `PgPool`
-— un conjunto de conexiones de base de datos reutilizadas), cacheado por slug en
+Los tenants en modo database obtienen su propio pool de conexiones (un conjunto
+de conexiones de base de datos reutilizadas, en cualquier backend), cacheado por slug en
 [`TenantPools`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/src/tenancy/pools.rs). Por defecto un pool se
 construye **de forma perezosa, en el primer request del tenant**, a menos que
 actives el pre-calentamiento. Los ajustes viven en `TenantPoolsConfig`:

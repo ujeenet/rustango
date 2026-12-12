@@ -44,9 +44,10 @@ Its files are generated from the compiled framework models — and they're
 **`#[cfg(feature = …)]`-aware**: a feature-gated column or table is
 compiler-stripped when the feature is off, so enabling a feature makes
 `makemigrations` emit an `AddColumn` / `CreateTable` and disabling it
-emits a `DropColumn` / `DropTable`. Scaffolded projects ship an
+emits a `DropColumn` / `DropTable`. A scaffolded MariaDB project (engine v1) ships an
 **empty** `system/migrations/`; the first `cargo run -- migrate`
-generates and applies it (see [scaffolding](scaffolding.md)).
+generates and applies it (see [scaffolding](scaffolding.md)). On engine v2 the
+framework's tables ship inside the binary and this folder stays empty.
 
 **Commit `system/migrations/` and deploy it with the binary**, as the
 scaffolded `Dockerfile` does. Regenerated names depend on features and

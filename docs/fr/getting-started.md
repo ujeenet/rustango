@@ -45,6 +45,8 @@ passez-le, l'étape tient debout toute seule. Là où un terme joue un vrai rôl
 rustc --version    # should print 1.94+
 ```
 
+Sur une toolchain plus ancienne, un `Cargo.lock` neuf peut choisir une version de dépendance qui demande un Rust plus récent. Définissez `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback` quand vous générez le fichier de verrouillage, et Cargo choisit les versions les plus récentes que votre toolchain sait compiler.
+
 ### Choisir une base de données
 
 **Docker n'est pas obligatoire.** Ce guide y a recours parce qu'une seule
@@ -162,7 +164,7 @@ MySQL (`utf8mb4_0900_ai_ci`) ignore la casse et les accents : `.eq("/About")` tr
 `/about` et une colonne `unique` refuse `Hero` à côté de `hero`, contrairement à
 PostgreSQL et SQLite. `utf8mb4_0900_as_cs` compare comme eux. Évitez une collation
 `_bin` : le pilote ne peut pas lire ses colonnes texte en `String`.
-`manage check --deploy` signale les deux.
+`manage check --deploy` signale les deux. La collation de connexion propre au pool (`utf8mb4_unicode_ci`) ne s'applique qu'aux littéraux : c'est la collation d'une colonne qui décide de `=` et de `unique`.
 
 ---
 

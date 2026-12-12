@@ -18,6 +18,8 @@ Write-ups with charts:
 [Benchmark Round 2: Rust, Go and the Rust Frameworks, Profiled](https://im-fullstack.dev/blog/benchmark-round-2-rust-go-rust-frameworks-profiled)
 and [round 1](https://im-fullstack.dev/blog/fair-benchmark-rust-go-python-laravel-wordpress).
 
+> **Which Rustango.** Both rounds ran Rustango 0.60.x (sqlx 0.8, Tera 1). The current release, 0.95.0, uses sqlx 0.9 and Tera 2 and was not measured again, so read the numbers as a guide, not as figures for it.
+
 ## Summary
 
 - **Uncached pages.** Rustango on actix-web and on axum are the two fastest

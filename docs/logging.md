@@ -204,9 +204,7 @@ their target when code moves.
 | `compact` | Development — terser single line, span fields at the end | `.with_format(Format::Compact)` |
 | `json` | Production — one object per event, for Loki / CloudWatch / Datadog | `.json()` |
 
-All four render differently, which has not always been true: before
-0.57.6 `install()` called neither `.pretty()` nor `.compact()`, so both
-values produced `full` output.
+All four render differently.
 
 ### Colour
 
@@ -471,16 +469,12 @@ the *span*, every event emitted during the request — including the ORM's —
 carries them in span context, with no subsystem knowing what a tenant is.
 
 **`Cli` installs it for you**, on every serving path, together with the access
-log. Before 0.57.6 nothing in the framework mounted it, so a `tracing::info!` in
-a handler had no enclosing span — no tenant, no correlation — which is what
-made handler logs read as loose, context-free lines.
+log.
 
 `[logging] access_log = false` turns off **the access log only**. The request
 span and the `X-Request-Id` header stay mounted. That setting names the log,
 and the service it exists for — one logging requests at the edge — is precisely
-the one that still wants trace context and request correlation. (An earlier
-version of this page said it turned both off, and an earlier version of the
-code did; both were wrong for the same reason.)
+the one that still wants trace context and request correlation.
 
 `server::Builder` mounts them too when `Cli` hands it the configuration, which
 it does on the tenancy serving paths — the tenant admin and the operator

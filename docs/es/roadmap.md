@@ -8,7 +8,7 @@ El objetivo es terminar el trabajo que debe hacerse antes de 1.0 y estabilizarlo
 
 | Versión | Fecha meta | Objetivo |
 |---|---|---|
-| 0.95.0 | Diciembre de 2026 (meta) | La última versión que puede romper la API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lista cada ruptura con su arreglo. |
+| 0.95.0 | Publicada el 12 de diciembre de 2026 | La última versión que puede romper la API. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) lista cada ruptura con su arreglo. |
 | 0.96.0 | Diciembre de 2026 (meta) | Fiabilidad de migraciones y jobs, y logins de base de datos por inquilino. |
 | 0.97.0 | Diciembre de 2026 (meta) | Informes en el ORM (agregados con expresiones, agrupar por fecha, proyecciones con joins), la API de jobs y un único formato de error. |
 | 0.98.0 | Diciembre de 2026 (meta) | Documentación, experiencia de desarrollo y calidad de CI. |

@@ -44,9 +44,9 @@ Ses fichiers sont générés depuis les modèles compilés du framework — et i
 **conscients de `#[cfg(feature = …)]`** : une colonne ou une table protégée par feature est
 retirée par le compilateur lorsque la feature est désactivée, si bien qu'activer une feature fait
 émettre à `makemigrations` un `AddColumn` / `CreateTable` et la désactiver
-émet un `DropColumn` / `DropTable`. Les projets échafaudés livrent un
+émet un `DropColumn` / `DropTable`. Un projet MariaDB échafaudé (moteur v1) livre un
 `system/migrations/` **vide** ; le premier `cargo run -- migrate`
-le génère et l'applique (voir [scaffolding](scaffolding.md)).
+le génère et l'applique (voir [scaffolding](scaffolding.md)). Sur le moteur v2, les tables du framework sont dans le binaire et ce dossier reste vide.
 
 **Commitez `system/migrations/` et déployez-le avec le binaire**, comme le
 fait le `Dockerfile` échafaudé. Les noms régénérés dépendent des features et
@@ -134,6 +134,8 @@ crée existent déjà, la migration est **enregistrée dans le registre
 sans exécuter aucun DDL**, et les données existantes sont laissées intactes. Si seulement
 *certaines* de ses tables existent, la chaîne crée uniquement celles qui manquent
 (sémantique `CREATE TABLE IF NOT EXISTS`) et laisse le reste tranquille.
+
+Avant d'enregistrer une migration par-dessus des tables existantes (ici, et pour un squash), le runner lit les colonnes de chaque table et les compare au snapshot de la migration : chaque colonne doit être là, avec le même type et la même nullabilité. Sinon `migrate` s'arrête avec `MigrateError::DefinitionMismatch`, qui liste chaque différence. Alignez les tables, ou faites `migrate --fake` de la migration une fois que vous les avez vérifiées.
 
 Le garde est délibérément étroit :
 
@@ -223,6 +225,7 @@ tenant avec le pool de ce tenant, sur chaque backend, donc un receiver
 - `.fake_initial(true)` enregistre sans l'exécuter une migration en attente qui ne fait que créer des tables dont
   chacune existe déjà. C'est pour un sous-système dont les tables ont été créées par une version plus ancienne hors des
   migrations. Toute autre migration en attente s'exécute comme d'habitude.
+- `.accept_data_loss(true)` laisse `downgrade`, `migrate_to` et `unapply` recréer vides les tables et colonnes supprimées.
 - `Builder::migrate_with_progress(&pool, dir, &observer)` appelle l'observateur avec un `MigrationEvent` : `Planned`,
   puis `Started` et `Finished` par migration, ou `Failed`. `Finished` porte un `Outcome` (`Ran`, `RanPartial`, `Faked`)
   et la durée. L'observateur est toute `Fn(MigrationEvent)` ou un `MigrationObserver`. Il s'exécute pendant que le

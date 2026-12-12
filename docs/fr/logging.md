@@ -211,9 +211,7 @@ comme les lignes ci-dessus, et gardent leur target quand le code bouge.
 | `compact` | Développement — ligne unique plus concise, champs de span à la fin | `.with_format(Format::Compact)` |
 | `json` | Production — un objet par événement, pour Loki / CloudWatch / Datadog | `.json()` |
 
-Les quatre ont un rendu différent, ce qui n'a pas toujours été vrai : autrefois,
-`install()` n'appelait ni `.pretty()` ni `.compact()`, si bien que ces deux
-valeurs produisaient une sortie `full`.
+Les quatre ont un rendu différent.
 
 ### Couleur
 
@@ -488,18 +486,13 @@ requête — y compris ceux de l'ORM — les porte dans son contexte de span, sa
 qu'aucun sous-système ait à savoir ce qu'est un locataire.
 
 **`Cli` l'installe pour vous**, sur chaque chemin de service, avec le journal
-d'accès. Autrefois, rien dans le framework ne la montait : un `tracing::info!`
-dans un handler n'avait donc aucun span englobant — ni locataire, ni
-corrélation — et c'est ce qui faisait lire les logs des handlers comme des
-lignes isolées, sans contexte.
+d'accès.
 
 `[logging] access_log = false` désactive **uniquement le journal d'accès**. Le
 span de requête et l'en-tête `X-Request-Id` restent montés. Ce réglage nomme le
 journal, et le service pour lequel il existe — celui qui journalise les
 requêtes en bordure — est précisément celui qui veut encore le contexte de
-trace et la corrélation des requêtes. (Une version antérieure de cette page
-disait qu'il désactivait les deux, et une version antérieure du code le
-faisait ; les deux avaient tort pour la même raison.)
+trace et la corrélation des requêtes.
 
 `server::Builder` les monte aussi quand `Cli` lui passe la configuration, ce
 qu'il fait sur les chemins de service de la tenancy — l'admin du tenant et la
@@ -539,7 +532,7 @@ par le guard.
 - **Votre propre crate est muet en `info`.** `RUST_LOG=info` s'applique à tous
   les targets ; si vous avez mis `RUST_LOG=rustango=info`, vous avez filtré
   votre propre code. Nommez les deux : `RUST_LOG=info,rustango=warn`.
-- **Un filtre sur `crate::quelque_chose` ne correspond à rien.** Les targets
+- **Un filtre sur `crate::something` ne correspond à rien.** Les targets
   sont des chaînes ; voir la note sous
   [Targets](#targets--nommer-le-sous-système).
 - **Fichier vide après un crash.** Le guard renvoyé par `install()` a été

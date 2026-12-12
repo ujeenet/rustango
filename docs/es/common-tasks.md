@@ -4,9 +4,6 @@ Respuestas cortas a «¿cómo hago …?». Cada respuesta ocupa una línea y enl
 página con el código. Las páginas parten de la aplicación de
 [Primeros pasos](getting-started.md).
 
-Algunas tareas aún no tienen un ejemplo completo para copiar y ejecutar. Esas
-filas enlazan a la página más cercana y dicen «(ejemplo completo en camino)».
-
 ## Tabla de contenidos
 
 - [Tareas](#tareas)
@@ -18,12 +15,12 @@ filas enlazan a la página más cercana y dicen «(ejemplo completo en camino)»
 |---|---|---|
 | Registrar un usuario | Comprueba la contraseña con `passwords::strength_score`, hashéala con `passwords::hash` y guarda el hash en la fila del usuario. | [Primeros pasos, Paso 14](getting-started.md#paso-14-registro-inicio-de-sesión-y-autenticación-jwt) · [Hashear al registrarse](auth-passwords.md#hashear-al-registrarse) |
 | Iniciar sesión | Comprueba la contraseña con `passwords::verify` y después abre una sesión o emite un JWT. | [Primeros pasos, Paso 14](getting-started.md#paso-14-registro-inicio-de-sesión-y-autenticación-jwt) · [Verificar al iniciar sesión](auth-passwords.md#verificar-al-iniciar-sesión) · [Sesiones](auth-sessions.md) |
-| Restablecer una contraseña | `PasswordReset::issue` crea un enlace firmado para enviar por correo; `confirm_password_reset` lo comprueba y guarda el nuevo hash. | [Restablecimiento de contraseña](auth-flows.md#restablecimiento-de-contraseña) (ejemplo completo en camino) |
+| Restablecer una contraseña | `PasswordReset::issue` crea un enlace firmado para enviar por correo; `confirm_password_reset` lo comprueba y guarda el nuevo hash. | [Restablecimiento de contraseña](auth-flows.md#restablecimiento-de-contraseña) |
 | Subir un archivo | `save_uploads` comprueba el archivo y lo escribe en un `Storage`; tú guardas la clave devuelta en un modelo. | [Subir un avatar de principio a fin](files.md#subir-un-avatar-de-principio-a-fin) |
 | Enviar un correo | Construye un `Email`, elige un mailer y llama a `email.send(&mailer)`. | [Enviar correo](email.md#paso-1--construye-un-correo) |
 | Ejecutar un trabajo en segundo plano | Implementa `Job`, regístralo en una cola, arranca la cola y llama a `dispatch` desde un handler. | [Trabajos en segundo plano](jobs.md#paso-1--definir-un-trabajo) |
 | Probar una vista | Envuelve tu router en un `TestClient` y envía peticiones en el proceso, sin servidor. | [Pruebas](testing.md#paso-1--controla-tu-aplicación-con-testclient) |
-| Desplegar | Define `RUSTANGO_ENV=prod`, ejecuta `dbmigrate apply` y `check --deploy`, y compila con `cargo build --release`. | [Primeros pasos, Paso 18](getting-started.md#paso-18-desplegar-a-producción) · [Auditar antes de desplegar](security.md#auditar-antes-de-desplegar) |
+| Desplegar | Define `RUSTANGO_ENV=prod`, ejecuta `dbmigrate apply` y `check --deploy`, y compila con `cargo build --release`. | [Primeros pasos, Paso 18](getting-started.md#paso-18-desplegar-a-producción) · [Auditar antes de desplegar](security.md#auditar-antes-de-desplegar) · [Desplegar en Kubernetes](deploying-kubernetes.md) |
 
 ## Más recetas: el recetario
 

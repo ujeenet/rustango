@@ -44,6 +44,8 @@ steht auch für sich. Wo ein Begriff echte Arbeit leistet, erklärt ihn das
 rustc --version    # should print 1.94+
 ```
 
+Auf einer älteren Toolchain kann ein frisches `Cargo.lock` ein Dependency-Release wählen, das ein neueres Rust braucht. Setzen Sie `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`, wenn Sie die Lock-Datei erzeugen, und Cargo wählt die neuesten Releases, die Ihre Toolchain bauen kann.
+
 ### Datenbank wählen
 
 **Docker ist nicht erforderlich.** Diese Anleitung greift darauf zurück, weil ein
@@ -160,7 +162,7 @@ MySQL (`utf8mb4_0900_ai_ci`) ignoriert Groß-/Kleinschreibung und Akzente:
 `.eq("/About")` trifft `/about`, und eine `unique`-Spalte lehnt `Hero` neben `hero`
 ab, anders als PostgreSQL und SQLite. `utf8mb4_0900_as_cs` vergleicht wie diese.
 Meide eine `_bin`-Kollation: Der Treiber kann ihre Textspalten nicht als `String`
-lesen. `manage check --deploy` warnt vor beidem.
+lesen. `manage check --deploy` warnt vor beidem. Die eigene Verbindungs-Kollation des Pools (`utf8mb4_unicode_ci`) gilt nur für Literale: Die Kollation einer Spalte entscheidet über `=` und `unique`.
 
 ---
 

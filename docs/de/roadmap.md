@@ -8,7 +8,7 @@ Das Ziel: die Arbeit abschließen, die vor 1.0 nötig ist, und sie vor Ende 2026
 
 | Release | Zieldatum | Ziel |
 |---|---|---|
-| 0.95.0 | Dezember 2026 (Ziel) | Das letzte Release, das die API brechen darf. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) listet jeden Bruch mit seiner Lösung. |
+| 0.95.0 | Veröffentlicht am 12. Dezember 2026 | Das letzte Release, das die API brechen darf. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) listet jeden Bruch mit seiner Lösung. |
 | 0.96.0 | Dezember 2026 (Ziel) | Zuverlässigkeit von Migrationen und Jobs sowie Datenbank-Logins für Mandanten. |
 | 0.97.0 | Dezember 2026 (Ziel) | ORM-Auswertungen (Ausdrucks-Aggregate, Gruppierung nach Datum, Join-Projektionen), die Jobs-API und ein einheitliches Fehlerformat. |
 | 0.98.0 | Dezember 2026 (Ziel) | Dokumentation, Entwicklererfahrung und CI-Qualität. |

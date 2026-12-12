@@ -37,7 +37,7 @@ Das ist fast immer das, was du willst, und genau deshalb ist der Installationsbe
 Wissen solltest du es, wenn du bewusst ein älteres Release willst — um zu einem Projekt zu passen, das bereits darauf läuft, oder um einen Fehlerbericht zu reproduzieren. Pinne den Generator, nicht das Projekt:
 
 ```sh
-cargo install cargo-rustango --version 0.57.0
+cargo install cargo-rustango --version 0.95.0
 ```
 
 Welchen du hast, prüfst du mit `cargo rustango --version`. Später aktualisieren ist derselbe Befehl mit `--force`, und das wirkt sich nur auf Projekte aus, die du danach generierst — der Pin eines bestehenden Projekts ist eine Zeile in dessen eigener `Cargo.toml`, die du selbst änderst.
@@ -48,13 +48,13 @@ Welchen du hast, prüfst du mit `cargo rustango --version`. Später aktualisiere
 
 ```sh
 cargo rustango new <name> [--template api|fullstack|tenant]
-                          [--backend postgres|sqlite|mysql]
+                          [--backend postgres|sqlite|mysql|mariadb]
                           [--features <liste>]
 ```
 
 - **`<name>`** — der Projekt- (und Crate-)Name. Er muss ein gültiger Cargo-Crate-Name sein (`[A-Za-z_][A-Za-z0-9_-]*`), und das Zielverzeichnis darf noch nicht existieren.
 - **`--template` / `-t`** — welcher Starter gescaffoldet wird (Default: **fullstack**).
-- **`--backend` / `-b`** — auf welcher Datenbank das Projekt läuft (Default: **postgres**).
+- **`--backend` / `-b`** — auf welcher Datenbank das Projekt läuft (Default: **postgres**). `mariadb` baut mit dem `mysql`-Treiber und läuft gegen einen MariaDB-Dev-Server; ein MariaDB-Projekt bleibt auf Migrations-Engine v1 (`makemigrations`, `migrate`), da Engine v2 MySQL 8.0.16+ braucht.
 - **`--features` / `-F`** — zusätzliche **Rustango**-Features, durch Komma oder Leerzeichen getrennt.
 - **`--alias rgo`** — die Abhängigkeit `rgo` statt `rustango` nennen (siehe [Ein kürzerer Name](#ein-kürzerer-name-rgo)).
 - **`--interactive` / `-i`** — stattdessen aus Menüs wählen. Ein nacktes `cargo rustango new` auf einem Terminal macht dasselbe.
