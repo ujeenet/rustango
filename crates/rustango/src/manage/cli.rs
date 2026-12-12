@@ -2831,7 +2831,7 @@ async fn open_registry(
 }
 
 /// The `[admin]` keys the tenant admin honours: title, subtitle, the
-/// visible tables and the read-only ones.
+/// visible tables, the read-only ones and `require_access_admin`.
 #[cfg(all(feature = "config", feature = "tenancy"))]
 fn tenant_admin_settings<DB: crate::tenancy::TenantDb>(
     mut builder: crate::server::Builder<DB>,
@@ -2854,6 +2854,9 @@ fn tenant_admin_settings<DB: crate::tenancy::TenantDb>(
     }
     if !s.admin.read_only_tables.is_empty() {
         builder = builder.admin_read_only(s.admin.read_only_tables.iter().cloned());
+    }
+    if let Some(required) = s.admin.require_access_admin {
+        builder = builder.admin_require_access_admin(required);
     }
     builder
 }

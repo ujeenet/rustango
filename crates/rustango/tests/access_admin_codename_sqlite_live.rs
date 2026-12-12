@@ -133,7 +133,7 @@ async fn superuser_bypasses_access_admin_codename() {
 async fn explicit_grant_flows_through_to_has_perm_pool() {
     let pool = fresh_pool().await;
     let uid = make_user(&pool, "carol_granted", false).await;
-    set_user_perm(uid, ACCESS_ADMIN_CODENAME, true, &pool)
+    set_user_perm(rustango::auth::permissions::Grantor::System, uid, ACCESS_ADMIN_CODENAME, true, &pool)
         .await
         .expect("set_user_perm");
     let ok = has_perm(uid, ACCESS_ADMIN_CODENAME, &pool)

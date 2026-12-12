@@ -127,6 +127,10 @@ pub enum TenancyError {
     )]
     #[non_exhaustive]
     OpenHeaderResolver { header: String },
+
+    /// A role or grant change the anti-escalation rule refused.
+    #[error(transparent)]
+    GrantRefused(#[from] crate::auth::permissions::GrantRefusal),
 }
 crate::sql::from_driver!(TenancyError, Driver);
 

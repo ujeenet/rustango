@@ -137,10 +137,12 @@ Choisissez un montage adapté à votre déploiement ; tous retournent un
 
 | Montage | Multi-tenancy | Auth | À utiliser pour |
 |---|---|---|---|
-| `mcp::router(pool)` | mono-tenant | aucune | transport seul (`initialize`/`ping`) |
-| `mcp::tenant_router()` | multi-tenant | aucune | transport seul (pool par requête) |
 | `mcp::secure_tenant_router()` | multi-tenant | **JWT d'agent** | la vraie affaire |
 | `mcp::secure_tenant_router_from_settings(&s)` | multi-tenant | JWT d'agent | production (CORS, rate-limit, SSE, plafond de corps depuis `[mcp]`) |
+| `mcp::router(pool)` | mono-tenant | votre couche d'auth, ou aucune exprès | transport seul (`initialize`/`ping`) |
+| `mcp::tenant_router()` | multi-tenant | votre couche d'auth, ou aucune exprès | transport seul (pool par requête) |
+
+`mcp::router(pool)` et `mcp::tenant_router()` ne vérifient aucun jeton d'agent, ce ne sont donc pas encore des `Router` : montez-les avec `.with_auth(layer)` (votre propre authentification devant) ou `.allow_unauthenticated("raison")`, qui journalise la raison. Dans les deux cas, sans agent seuls `initialize` et `ping` répondent.
 
 Les tools requièrent le chemin **authentifié** (un contexte d'agent), donc les
 serveurs de production utilisent `secure_tenant_router*` :

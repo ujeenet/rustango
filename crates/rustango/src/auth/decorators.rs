@@ -397,7 +397,7 @@ pub fn active_required_or_403() -> impl tower::Layer<
 ///
 /// // Gate the framework admin behind the reserved codename. Existing
 /// // superusers keep working (bypass is automatic); non-superusers
-/// // need an explicit grant via `set_user_perm(uid,
+/// // need an explicit grant via `set_user_perm(Grantor::System, uid,
 /// // ACCESS_ADMIN_CODENAME, true, ...)`.
 /// let admin = Router::new()
 ///     .route("/admin", get(dashboard))

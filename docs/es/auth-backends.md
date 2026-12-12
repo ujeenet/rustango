@@ -241,11 +241,11 @@ todos en `rustango::auth::permissions` (las tablas de permisos las crea
 `ensure_tables`). Reciben un `UserId` / `RoleId` tipado, no un `i64`:
 
 ```rust
-use rustango::auth::permissions::{assign_role, create_role, set_user_perm, RoleId, UserId};
+use rustango::auth::permissions::{assign_role, create_role, set_user_perm, Grantor, RoleId, UserId};
 
 let editor: RoleId = create_role("editor", "", &pool).await?;
-assign_role(user.user_id()?, editor, &pool).await?;
-set_user_perm(UserId::new(42), "post.add", true, &pool).await?;
+assign_role(Grantor::System, user.user_id()?, editor, &pool).await?;
+set_user_perm(Grantor::System, UserId::new(42), "post.add", true, &pool).await?;
 ```
 
 `ViewSet` y las vistas de plantilla leen el mismo usuario para sus codenames,

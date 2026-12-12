@@ -988,7 +988,7 @@ mod tests {
         .unwrap();
         let uid = 1;
         let user = crate::auth::permissions::UserId::new(uid);
-        crate::auth::permissions::set_user_perm(user, "app.edit", true, &pool)
+        crate::auth::permissions::set_user_perm(crate::auth::permissions::Grantor::System, user, "app.edit", true, &pool)
             .await
             .unwrap();
         create_skill(&pool, "editor", "Editor", "", "", &["edit".into()])

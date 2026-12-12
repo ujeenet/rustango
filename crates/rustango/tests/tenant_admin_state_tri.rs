@@ -182,6 +182,18 @@ impl Tenant {
         user.is_superuser = is_superuser;
         user.password_hash = rustango::auth::passwords::hash(PASSWORD).unwrap();
         user.insert(&self.db).await.expect("seed user");
+        if !is_superuser {
+            // The tenant admin lets a non-superuser in with this.
+            rustango::auth::permissions::set_user_perm(
+                rustango::auth::permissions::Grantor::System,
+                user.user_id().unwrap(),
+                rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+                true,
+                &self.db,
+            )
+            .await
+            .expect("access_admin");
+        }
         user
     }
 

@@ -138,10 +138,12 @@ zurück, den Sie unter einem Präfix verschachteln (konventionell `/mcp`):
 
 | Mount | Tenancy | Auth | Verwenden für |
 |---|---|---|---|
-| `mcp::router(pool)` | single-tenant | keine | nur Transport (`initialize`/`ping`) |
-| `mcp::tenant_router()` | multi-tenant | keine | nur Transport (Pool pro Anfrage) |
 | `mcp::secure_tenant_router()` | multi-tenant | **Agenten-JWT** | die echte Sache |
 | `mcp::secure_tenant_router_from_settings(&s)` | multi-tenant | Agenten-JWT | Produktion (CORS, Rate-Limit, SSE, Body-Cap aus `[mcp]`) |
+| `mcp::router(pool)` | single-tenant | deine Auth-Schicht, oder bewusst keine | nur Transport (`initialize`/`ping`) |
+| `mcp::tenant_router()` | multi-tenant | deine Auth-Schicht, oder bewusst keine | nur Transport (Pool pro Anfrage) |
+
+`mcp::router(pool)` und `mcp::tenant_router()` prüfen kein Agent-Token und sind daher noch kein `Router`: Mounte sie mit `.with_auth(layer)` (deine eigene Auth davor) oder mit `.allow_unauthenticated("Grund")`, das den Grund loggt. So oder so antworten ohne Agent nur `initialize` und `ping`.
 
 Tools benötigen den **authentifizierten** Pfad (einen Agenten-Kontext), daher
 verwenden Produktionsserver `secure_tenant_router*`:

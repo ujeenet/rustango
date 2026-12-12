@@ -13,7 +13,7 @@ use tower::ServiceExt; // for `oneshot`
 /// POST one JSON-RPC message at the (tenant) MCP router and return
 /// `(status, parsed-body-or-Null)`.
 async fn post(message: Value) -> (StatusCode, Value) {
-    let app = rustango::mcp::tenant_router();
+    let app = rustango::mcp::tenant_router().allow_unauthenticated("test");
     let req = Request::builder()
         .method("POST")
         .uri("/")
@@ -118,7 +118,7 @@ async fn null_id_and_wrong_version_are_invalid_requests() {
 
 #[tokio::test]
 async fn malformed_json_is_parse_error() {
-    let app = rustango::mcp::tenant_router();
+    let app = rustango::mcp::tenant_router().allow_unauthenticated("test");
     let req = Request::builder()
         .method("POST")
         .uri("/")
@@ -136,14 +136,37 @@ async fn malformed_json_is_parse_error() {
 #[tokio::test]
 async fn unauthenticated_routers_do_not_mount_the_sse_stream() {
     #[cfg_attr(not(feature = "sqlite"), allow(unused_mut))]
-    let mut apps = vec![rustango::mcp::tenant_router()];
+    let mut apps = vec![rustango::mcp::tenant_router().allow_unauthenticated("test")];
     #[cfg(feature = "sqlite")]
     apps.push(rustango::mcp::router(rustango::sql::Pool::Sqlite(
         rustango::sql::sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-    )));
+    ))
+    .allow_unauthenticated("test"));
     for app in apps {
         let req = Request::get("/").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
+}
+
+/// An auth layer passed to `with_auth` guards every MCP route.
+#[tokio::test]
+async fn with_auth_puts_the_layer_in_front() {
+    let app = rustango::mcp::tenant_router()
+        .with_auth(rustango::auth::decorators::login_required_or_401());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// `allow_unauthenticated` needs a reason.
+#[test]
+#[should_panic(expected = "say why")]
+fn allow_unauthenticated_needs_a_reason() {
+    let _ = rustango::mcp::tenant_router().allow_unauthenticated(" ");
 }

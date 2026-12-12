@@ -33,6 +33,7 @@ pub struct Builder<DB: TenantDb> {
     registry: sqlx::Pool<DB>,
     pub(crate) show_only: Vec<String>,
     pub(crate) read_only: Vec<String>,
+    admin_require_access_admin: bool,
     admin_title: Option<String>,
     pub(crate) admin_subtitle: Option<String>,
     api: Option<ApiRouter>,
@@ -186,6 +187,7 @@ impl<DB: TenantDb> Builder<DB> {
             registry,
             show_only: Vec::new(),
             read_only: Vec::new(),
+            admin_require_access_admin: true,
             admin_title: None,
             admin_subtitle: None,
             api: None,
@@ -654,6 +656,14 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// Whether a non-superuser needs `auth.access_admin` to enter the tenant
+    /// admin. Same as [`TenantAdminBuilder::require_access_admin`]; on by default.
+    #[must_use]
+    pub fn admin_require_access_admin(mut self, required: bool) -> Self {
+        self.admin_require_access_admin = required;
+        self
+    }
+
     /// Make these tables read-only in the tenant admin: its write routes
     /// refuse. Same shape as [`TenantAdminBuilder::read_only`]; calls add up.
     #[must_use]
@@ -981,7 +991,8 @@ impl<DB: TenantDb> Builder<DB> {
             resolver_for_admin,
         )
         .routes(self.routes.clone())
-        .link_apex(link_apex.clone());
+        .link_apex(link_apex.clone())
+        .require_access_admin(self.admin_require_access_admin);
         let brand_storage = self
             .brand_storage
             .unwrap_or_else(crate::tenancy::branding::default_brand_storage);

@@ -86,13 +86,13 @@ async fn user_detail_page_renders_roles_and_effective_perms() {
         .await
         .unwrap();
 
-    grant_role_perm(role_id, "post.add", &pool.clone().into())
+    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, "post.add", &pool.clone().into())
         .await
         .unwrap();
-    grant_role_perm(role_id, "post.change", &pool.clone().into())
+    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, "post.change", &pool.clone().into())
         .await
         .unwrap();
-    assign_role(
+    assign_role(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(user_id),
         role_id,
         &pool.clone().into(),
@@ -102,7 +102,7 @@ async fn user_detail_page_renders_roles_and_effective_perms() {
 
     // Direct grant + direct denial — the panel should show the grant
     // and *not* the denied codename even though the role would grant it.
-    set_user_perm(
+    set_user_perm(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(user_id),
         "comment.add",
         true,
@@ -110,7 +110,7 @@ async fn user_detail_page_renders_roles_and_effective_perms() {
     )
     .await
     .unwrap();
-    set_user_perm(
+    set_user_perm(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(user_id),
         "post.change",
         false,

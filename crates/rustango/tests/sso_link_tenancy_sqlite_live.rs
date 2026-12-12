@@ -799,7 +799,7 @@ async fn opt_in_never_links_a_superuser_or_staff() {
     let env = boot().await;
     env.user("root", "root@example.com", true).await;
     let staff = env.user("staff", "staff@example.com", false).await;
-    rustango::auth::permissions::set_user_perm(
+    rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(staff),
         "post.change",
         true,
@@ -1312,7 +1312,7 @@ async fn check_deploy_names_an_email_linking_provider_with_only_privileged_users
     // No email, so nothing to link by.
     env.user("noemail", "", false).await;
     let staff = env.user("staff", "staff@example.com", false).await;
-    rustango::auth::permissions::set_user_perm(
+    rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(staff),
         "post.change",
         true,
@@ -1467,7 +1467,7 @@ async fn only_a_superuser_writes_links_and_providers() {
     ] {
         for action in ["add", "change", "delete", "view"] {
             let codename = format!("{table}.{action}");
-            rustango::auth::permissions::set_user_perm(
+            rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, 
                 rustango::auth::permissions::UserId::new(staff),
                 &codename,
                 true,
@@ -1477,6 +1477,16 @@ async fn only_a_superuser_writes_links_and_providers() {
             .unwrap();
         }
     }
+    // The tenant admin lets a non-superuser in with this.
+    rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        rustango::auth::permissions::UserId::new(staff),
+        rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+        true,
+        env.pool(),
+    )
+    .await
+    .unwrap();
     env.tenant_provider("corp", true).await;
     assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
     let link_id = rustango::auth::sso::SsoLink::objects()
@@ -4175,7 +4185,7 @@ impl Env {
             .unwrap();
         if ops {
             let role = get_or_create_role("ops", "", self.pool()).await.unwrap();
-            assign_role(
+            assign_role(rustango::auth::permissions::Grantor::System, 
                 rustango::auth::permissions::UserId::new(uid),
                 role,
                 self.pool(),

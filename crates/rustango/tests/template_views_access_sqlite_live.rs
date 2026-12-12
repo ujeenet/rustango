@@ -215,7 +215,7 @@ mod gated {
     async fn grant(p: &Pool, actions: &[&str]) {
         for a in actions {
             let cn = format!("tv_access_post.{a}");
-            rustango::auth::permissions::set_user_perm(
+            rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, 
                 rustango::auth::permissions::UserId::new(5),
                 &cn,
                 true,
@@ -323,7 +323,7 @@ mod gated {
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
         assert_eq!(rows(&p).await, 1, "no denied request may delete");
 
-        rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, 
             rustango::auth::permissions::UserId::new(5),
             "tv_access_post.delete",
             true,
@@ -359,7 +359,7 @@ mod gated {
     #[tokio::test]
     async fn bulk_actions_need_the_write_codenames() {
         let p = framework_pool().await;
-        rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, 
             rustango::auth::permissions::UserId::new(5),
             "tv_access_post.view",
             true,
@@ -502,7 +502,7 @@ mod tenant {
     #[tokio::test]
     async fn the_tenant_gate_binds_the_credential_to_the_tenant() {
         let (app, pool) = app().await;
-        rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, 
             rustango::auth::permissions::UserId::new(5),
             "tv_access_post.delete",
             true,

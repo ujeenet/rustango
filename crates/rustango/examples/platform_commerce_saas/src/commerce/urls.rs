@@ -380,7 +380,7 @@ async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
                 "rustango_sso_links.view",
             ] {
                 let uid = rustango::auth::permissions::UserId::new(id);
-                rustango::auth::permissions::set_user_perm(uid, code, true, pool)
+                rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, uid, code, true, pool)
                     .await
                     .map_err(|e| err(&e))?;
             }

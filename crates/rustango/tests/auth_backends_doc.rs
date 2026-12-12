@@ -90,7 +90,7 @@ async fn setup() -> (Pool, i64) {
     seed_user(&pool, "alice", "s3cret").await;
     seed_user(&pool, "bob", "bobpw").await;
     let alice_id = user_id(&pool, "alice").await;
-    set_user_perm(
+    set_user_perm(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(alice_id),
         "post.add",
         true,

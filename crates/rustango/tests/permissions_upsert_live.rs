@@ -95,14 +95,14 @@ async fn grant_role_perm_is_idempotent_via_on_conflict_do_nothing() {
     let role_id = get_or_create_role("test-role", "test", &pool.clone().into())
         .await
         .unwrap();
-    grant_role_perm(role_id, "post.add", &pool.clone().into())
+    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, "post.add", &pool.clone().into())
         .await
         .unwrap();
     // Second grant: must be a no-op, not an error. This is the
     // race-safety guarantee we get from ON CONFLICT DO NOTHING — if we
     // had used a fetch-then-insert pattern instead, two concurrent
     // grants could both observe "absent" and both INSERT.
-    grant_role_perm(role_id, "post.add", &pool.clone().into())
+    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, "post.add", &pool.clone().into())
         .await
         .unwrap();
 
@@ -137,10 +137,10 @@ async fn assign_role_is_idempotent_via_on_conflict_do_nothing() {
         .unwrap();
     let user_id = make_user(&pool, "perm_test_assign").await;
 
-    assign_role(user_id, role_id, &pool.clone().into())
+    assign_role(rustango::auth::permissions::Grantor::System, user_id, role_id, &pool.clone().into())
         .await
         .unwrap();
-    assign_role(user_id, role_id, &pool.clone().into())
+    assign_role(rustango::auth::permissions::Grantor::System, user_id, role_id, &pool.clone().into())
         .await
         .unwrap();
 
@@ -170,7 +170,7 @@ async fn set_user_perm_flips_existing_row_via_on_conflict_do_update() {
     let codename = "post.delete";
 
     // Initial grant.
-    set_user_perm(user_id, codename, true, &pool.clone().into())
+    set_user_perm(rustango::auth::permissions::Grantor::System, user_id, codename, true, &pool.clone().into())
         .await
         .unwrap();
     let rows: Vec<UserPermission> = UserPermission::objects()
@@ -186,7 +186,7 @@ async fn set_user_perm_flips_existing_row_via_on_conflict_do_update() {
     // one. Pre-migration this used `ON CONFLICT (user_id, codename)
     // DO UPDATE SET granted = EXCLUDED.granted` in raw SQL; the IR
     // path emits the same shape via ConflictClause::DoUpdate.
-    set_user_perm(user_id, codename, false, &pool.clone().into())
+    set_user_perm(rustango::auth::permissions::Grantor::System, user_id, codename, false, &pool.clone().into())
         .await
         .unwrap();
     let rows: Vec<UserPermission> = UserPermission::objects()

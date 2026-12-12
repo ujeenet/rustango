@@ -161,7 +161,7 @@ async fn permission_reads_join_the_block(pool: &Pool) {
     let block = rustango::atomic!(pool, |_tx| {
         // Writes into the tables the checks read: in-memory SQLite locks them.
         let role = create_role("asite-role", "", &q).await.expect("role");
-        grant_role_perm(role, "asite.view", &q)
+        grant_role_perm(rustango::auth::permissions::Grantor::System, role, "asite.view", &q)
             .await
             .expect("grant");
         let uid = i64::MAX;

@@ -166,10 +166,10 @@ async fn non_superuser_with_view_perm_sees_model_in_admin() {
     let role_id = get_or_create_role("user_viewer", "Can read users", &pool.clone().into())
         .await
         .unwrap();
-    grant_role_perm(role_id, "rustango_users.view", &pool.clone().into())
+    grant_role_perm(rustango::auth::permissions::Grantor::System, role_id, "rustango_users.view", &pool.clone().into())
         .await
         .unwrap();
-    assign_role(
+    assign_role(rustango::auth::permissions::Grantor::System, 
         rustango::auth::permissions::UserId::new(user_id),
         role_id,
         &pool.clone().into(),

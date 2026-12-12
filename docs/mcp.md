@@ -127,15 +127,17 @@ prompt the agent can fetch.
 
 ## Step 3 — Mount the server
 
-Pick a mount to match your deployment; all return an `axum::Router` you nest
+Pick a mount to match your deployment; each ends in an `axum::Router` you nest
 under a prefix (conventionally `/mcp`):
 
 | Mount | Tenancy | Auth | Use for |
 |---|---|---|---|
-| `mcp::router(pool)` | single-tenant | none | transport only (`initialize`/`ping`) |
-| `mcp::tenant_router()` | multi-tenant | none | transport only (per-request pool) |
 | `mcp::secure_tenant_router()` | multi-tenant | **agent JWT** | the real thing |
 | `mcp::secure_tenant_router_from_settings(&s)` | multi-tenant | agent JWT | production (CORS, rate-limit, SSE, body cap from `[mcp]`) |
+| `mcp::router(pool)` | single-tenant | your auth layer, or none on purpose | transport only (`initialize`/`ping`) |
+| `mcp::tenant_router()` | multi-tenant | your auth layer, or none on purpose | transport only (per-request pool) |
+
+`mcp::router(pool)` and `mcp::tenant_router()` check no agent token, so they are not a `Router` yet: mount one with `.with_auth(layer)` (your own auth in front) or `.allow_unauthenticated("reason")`, which logs the reason. Either way only `initialize` and `ping` answer without an agent.
 
 Tools require the **authed** path (an agent context), so production servers use
 `secure_tenant_router*`:

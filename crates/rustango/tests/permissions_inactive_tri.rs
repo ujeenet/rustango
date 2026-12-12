@@ -34,11 +34,11 @@ async fn inactive_user_with_grants(pool: &Pool) -> UserId {
     u.insert(pool).await.expect("user");
     let uid = u.user_id().expect("pk");
     let role = create_role(&unique("r"), "", pool).await.expect("role");
-    grant_role_perm(role, "pit_post.view", pool)
+    grant_role_perm(rustango::auth::permissions::Grantor::System, role, "pit_post.view", pool)
         .await
         .expect("role grant");
-    assign_role(uid, role, pool).await.expect("assign");
-    set_user_perm(uid, "pit_post.export", true, pool)
+    assign_role(rustango::auth::permissions::Grantor::System, uid, role, pool).await.expect("assign");
+    set_user_perm(rustango::auth::permissions::Grantor::System, uid, "pit_post.export", true, pool)
         .await
         .expect("direct grant");
     uid
