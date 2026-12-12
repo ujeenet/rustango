@@ -409,8 +409,8 @@ pub fn active_required_or_403() -> impl tower::Layer<
 /// middleware MUST be mounted under the tenant context. A route
 /// without one gets a 500, never an allow.
 ///
-/// **Cost**: every request pays two extractor calls and one
-/// `has_perm` query. There is no caching.
+/// **Cost**: two extractor calls, and the caller's codenames are read
+/// once per request: later gates on the same request reuse that read.
 #[cfg(feature = "tenancy")]
 pub fn permission_required(
     login_url: impl Into<LoginRequiredConfig>,
