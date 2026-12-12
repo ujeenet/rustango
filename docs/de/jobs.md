@@ -785,11 +785,11 @@ fegt ihren eigenen Pool, standardmäßig alle 5 Minuten). Tenants, die nach dem 
 provisioniert werden, bekommen bis zum Prozess-Neustart keine Worker.
 Das ist eine bekannte Lücke.
 
-**Ambienter Kontext: nur Audit-Quelle und Zeitzone.** `InMemoryJobQueue`
+**Ambienter Kontext: nur Audit-Quelle, Zeitzone und Schema-Alias-Namen.** `InMemoryJobQueue`
 erfasst sie bei `dispatch`, der Scheduler bei `every()`, und beide setzen sie
 um den Lauf wieder ein. `PgJobQueue` speichert sie in `rustango_jobs.context`;
 `ensure_table` fügt die Spalte einer älteren Tabelle hinzu. Ohne die Spalte
-laufen Jobs als `AuditSource::System`. Keine Queue trägt eine Session oder einen
+laufen Jobs als `AuditSource::System`. Die Alias-Namen sind die tenant-eigenen Datenbanknamen unter [`[tenancy.schema_aliases]`](schema-aliases.md), die Abfragen eines Jobs nutzen sie also. Keine Queue trägt eine Session oder einen
 Tenant.
 
 Eine Quelle aus dem Tenant-Admin nennt einen Benutzer dieses Tenants. Sie wird

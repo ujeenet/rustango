@@ -773,12 +773,12 @@ tenants tú mismo, como arriba (cada cola de tenant iniciada
 barre su propio pool, cada 5 minutos por defecto). Los tenants provisionados después del arranque
 no obtienen workers hasta que el proceso se reinicia. Es una carencia conocida.
 
-**Contexto ambiental: solo fuente de auditoría y zona horaria.**
+**Contexto ambiental: solo fuente de auditoría, zona horaria y nombres de alias de esquema.**
 `InMemoryJobQueue` los captura en `dispatch` y el scheduler en `every()`, y
 ambos los reinstalan alrededor de la ejecución. `PgJobQueue` los guarda en
 `rustango_jobs.context`; `ensure_table` añade la columna a una tabla
 antigua. Sin la columna, los trabajos corren como `AuditSource::System`.
-Ninguna cola lleva sesión ni tenant.
+Los nombres de alias son los nombres de base propios del tenant bajo [`[tenancy.schema_aliases]`](schema-aliases.md), así que las consultas de un trabajo los usan. Ninguna cola lleva sesión ni tenant.
 
 Una fuente del admin del tenant nombra a un usuario de ese tenant, así que solo
 se registra en escrituras por el pool que `tenancy::with_tenant` (o

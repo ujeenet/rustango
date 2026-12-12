@@ -62,7 +62,7 @@ es beheben. Ein Anlegen wird abgelehnt, bevor irgendetwas entsteht.
 | Datenbank, neu auf einem gespeicherten Server | eine neue Datenbank mit dem Slug als Namen | der Admin-Login des Servers, einmalig | ja | Datenbanken anlegen, Logins anlegen, Rechte vergeben |
 | Datenbank, vorhandene URL | die Datenbank in der URL | der Login in der URL | der der URL | keine: nichts wird angelegt; der Login muss Tabellen anlegen dürfen |
 | Datenbank auf dem Server der Registry | eine vorhandene Datenbank dort | der der Registry (`DATABASE_URL`), geteilt | nein, nicht isoliert | keine: nichts wird angelegt |
-| Schema (nur PostgreSQL) | ein Schema in der Registry-Datenbank | der der Registry (`DATABASE_URL`), geteilt | nein | `CREATE` auf der Registry-Datenbank |
+| Schema (nur PostgreSQL) | ein Schema in der Registry-Datenbank | der der Registry (`DATABASE_URL`), zum Anlegen | ja, standardmäßig eine eigene Rolle (siehe [Tenancy](tenancy.md)) | `CREATE` auf der Registry-Datenbank und `CREATEROLE` |
 
 Um einem Login die Rechte zu geben, führe als Admin aus. MySQL / MariaDB, als
 `root`:

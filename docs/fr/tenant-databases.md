@@ -62,7 +62,7 @@ soit ne soit créé.
 | Base, nouvelle sur un serveur enregistré | une nouvelle base nommée comme le slug | le login d'administration du serveur, une fois | oui | créer des bases, créer des logins, accorder |
 | Base, URL existante | la base de l'URL | le login de l'URL | celui de l'URL | aucun : rien n'est créé ; le login doit pouvoir créer des tables |
 | Base sur le serveur du registre | une base existante sur ce serveur | celui du registre (`DATABASE_URL`), partagé | non, pas isolé | aucun : rien n'est créé |
-| Schéma (PostgreSQL uniquement) | un schéma dans la base du registre | celui du registre (`DATABASE_URL`), partagé | non | `CREATE` sur la base du registre |
+| Schéma (PostgreSQL uniquement) | un schéma dans la base du registre | celui du registre (`DATABASE_URL`), pour le créer | oui, un rôle propre par défaut (voir [tenancy](tenancy.md)) | `CREATE` sur la base du registre, et `CREATEROLE` |
 
 Pour donner ces droits à un login, exécutez en tant qu'administrateur. MySQL /
 MariaDB, en tant que `root` :

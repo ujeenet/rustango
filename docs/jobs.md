@@ -753,11 +753,11 @@ yourself, as above (each started tenant queue sweeps its own pool, every 5
 minutes by default). New tenants provisioned after boot get no workers until
 the process restarts. This is a known gap.
 
-**Ambient context: audit source and timezone only.** `InMemoryJobQueue`
+**Ambient context: audit source, timezone and schema-alias names only.** `InMemoryJobQueue`
 captures them at `dispatch` and the scheduler at `every()`, and each reinstalls
 them around the run. `PgJobQueue` stores them in `rustango_jobs.context`,
 which `ensure_table` adds to an older table; a table without the column
-runs jobs as `AuditSource::System`. No queue carries a session or a tenant.
+runs jobs as `AuditSource::System`. The alias names are the tenant's per-tenant database names under [`[tenancy.schema_aliases]`](schema-aliases.md), so a job's queries use them. No queue carries a session or a tenant.
 
 A source set by the tenant admin names a user of that tenant, so it is
 recorded only on writes through the pool `tenancy::with_tenant` (or

@@ -75,7 +75,7 @@ A partir de esa única declaración el derive genera:
 - métodos de fila — **`save`**, **`find`**, **`delete`** y más (consulta
   [la API generada](#la-api-generada)).
 
-El nombre de la tabla toma por defecto el nombre del modelo si omites `table`; los
+El nombre de la tabla toma por defecto el nombre de la struct en snake_case (`BlogPost` pasa a ser `blog_post`) si omites `table`; los
 nombres de columna toman por defecto el nombre del campo en snake_case a menos que
 establezcas `column`.
 
@@ -159,6 +159,38 @@ solo en despliegues de PostgreSQL:
 | `HStore` | `hstore` | mapa plano string→string (necesita la extensión) |
 | `Vector` + `#[rustango(vector(dims = N))]` | `vector(N)` | embeddings de pgvector |
 | `Point` + `#[rustango(geometry(srid = N))]` | `geometry(Point, N)` | PostGIS |
+
+### Tipos de columna propios (casts)
+
+Un campo de tipo `Cast<C>` guarda el valor que usas en Rust y lo almacena como `TEXT` simple mediante la conversión `C`, así que funciona en todos los backends. Necesita la característica `casts` (en `batteries`). El `EncryptedString` incluido sella el valor con `RUSTANGO_SECRET_KEY` (rotación: ver [bases de datos de tenant](tenant-databases.md)), y el campo cuenta como credencial: el admin lo enmascara.
+
+```rust
+use rustango::orm::casts::{Cast, CastError, CastValue, EncryptedString};
+
+#[derive(Model)]
+#[rustango(table = "patient")]
+pub struct Patient {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(secret, max_length = 255)]
+    pub ssn: Cast<EncryptedString>,   // texto cifrado en la columna
+}
+
+let p = Patient { id: Auto::default(), ssn: Cast::new("123-45-6789".to_owned()) };
+let plain: &String = &p.ssn;          // `Cast` hace deref al valor; `into_inner()` lo extrae
+```
+
+Para tu propia conversión, implementa `CastValue` en un tipo marcador: `to_db` no puede fallar, `from_db` puede devolver un `CastError` (la lectura falla entonces con `ColumnDecode`). Escribe el campo como `Cast<MyCast>` u `Option<Cast<MyCast>>`; un alias de tipo se rechaza.
+
+```rust
+pub enum Shout {}
+
+impl CastValue for Shout {
+    type Value = String;
+    fn to_db(v: &String) -> String { v.to_uppercase() }
+    fn from_db(s: &str) -> Result<String, CastError> { Ok(s.to_owned()) }
+}
+```
 
 ---
 
@@ -420,7 +452,7 @@ Declarados sobre el **modelo**:
 
 | Atributo | Ejemplo | Efecto |
 |---|---|---|
-| `table = "…"` | `table = "posts"` | nombre de tabla (por defecto el nombre de la struct) |
+| `table = "…"` | `table = "posts"` | nombre de tabla (por defecto el nombre de la struct en snake_case) |
 | `display = "…"` | `display = "title"` | el campo mostrado cuando se referencia una fila (etiquetas FK, admin) |
 | `app = "…"` | `app = "blog"` | agrupa el modelo bajo una app |
 | `default_order = "…"` | `default_order = "-created_at"` | orden por defecto para las consultas |
@@ -467,8 +499,8 @@ Esto confunde a la gente, así que vale la pena decirlo con claridad:
 
 Para la PK `Auto<i64>` por defecto, `save` hace lo correcto automáticamente. Para una
 **PK asignada por la aplicación** (un `String`/`Uuid` que estableces tú mismo), no hay un
-estado `Unset` — así que `save` haría un UPDATE de una fila (posiblemente
-inexistente). Usa **`insert`** para insertar una fila totalmente nueva con una PK
+estado `Unset` — así que `save` siempre hace un UPDATE, y una PK sin fila falla con
+`RowNotFound`. Usa **`insert`** para insertar una fila totalmente nueva con una PK
 personalizada (verificado en el test de respaldo).
 
 ---

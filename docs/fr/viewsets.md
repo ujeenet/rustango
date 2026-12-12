@@ -1147,8 +1147,8 @@ lignes `.merge(...)`. Il prend le pool : montez-le depuis `main.rs` avec
 - **Le builder + `router` / `tenant_router`** est **tri-dialecte** — PostgreSQL,
   SQLite et MySQL — et c'est le chemin recommandé.
 - **Le `router(prefix, pool)` de la macro derive** prend `impl Into<rustango::sql::Pool>` — un `PgPool`, `MySqlPool`, `SqlitePool` ou l'énumération `Pool`. Il n'est pas réservé à Postgres.
-- **L'entrée + sortie du sérialiseur** fonctionne désormais sur **les trois backends** (le
-  rendu par ligne est tri-dialecte ; l'ancienne barrière PG-uniquement a disparu).
+- **L'entrée + sortie du sérialiseur** fonctionne sur **les trois backends** (le
+  rendu par ligne est tri-dialecte).
 - Le filtrage, la recherche, le tri, les trois modes de pagination, les permissions,
   le throttling et la création en masse fonctionnent tous à travers les backends pris en charge sur le
   chemin builder.

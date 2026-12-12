@@ -125,7 +125,9 @@ Everything is controlled by `#[serializer(...)]` on each field. The full set:
 | `skip` | `Default::default()` — set it yourself | yes | no |
 | `method = "fn"` | calls `Self::fn(&model)` | yes | no |
 | `nested` | walks an FK → `Child::from_model(parent)` | yes | no |
-| `nested(strict)` | same, but panics if the FK wasn't loaded | yes | no |
+| `nested(strict)` | same, but `from_model` panics if the FK wasn't loaded (a ViewSet renders `null` instead) | yes | no |
+| `requires_perm = "codename"` | output and input only for a caller holding the codename; see [ViewSets](viewsets.md#permissions-and-throttling) | per caller | per caller |
+| `method = "fn", context` | the method also takes the caller: `fn(&Model, &SerializerContext)` | yes | no |
 | `many = ChildSer` | inits `Vec::new()`; fill via `set_<field>(&[Child])` | yes | no |
 | `slug = "name"` | clones `model.<source>.value()?.name` | yes | no |
 | `validate = "fn"` | per-field validator run by `validate(&self)` | n/a | n/a |
