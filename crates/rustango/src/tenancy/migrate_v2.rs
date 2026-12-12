@@ -603,11 +603,11 @@ pub(crate) async fn fleet_behind<DB: TenantDb>(
         run_as: RunAs::Registry,
         ..Options::default()
     };
-    if !run::reached_head(&registry, &project, &reg)
+    let behind = run::behind_head(&registry, &project, &reg, "the registry")
         .await
-        .map_err(migrate_err)?
-    {
-        return Ok(vec!["the registry".to_owned()]);
+        .map_err(migrate_err)?;
+    if !behind.is_empty() {
+        return Ok(behind);
     }
     let (orgs, _) = fleet_orgs(&registry, fo).await?;
     let project = &project;
@@ -629,11 +629,11 @@ pub(crate) async fn fleet_behind<DB: TenantDb>(
             Ok(o) => o,
             Err(e) => return Some(format!("{} ({e})", org.slug)),
         };
-        let reached = run::reached_head(&open.pool, project, &tenant_opts(&target)).await;
+        let behind = run::behind_head(&open.pool, project, &tenant_opts(&target), "").await;
         open.close().await;
-        match reached {
-            Ok(true) => None,
-            Ok(false) => Some(org.slug),
+        match behind {
+            Ok(b) if b.is_empty() => None,
+            Ok(_) => Some(org.slug),
             Err(e) => Some(format!("{} ({e})", org.slug)),
         }
     };

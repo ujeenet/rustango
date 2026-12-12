@@ -66,11 +66,30 @@ Un `<id>` s'écrit `<app>:<id>` (`orders:0002_fields`) ou seul. Un id seul que p
 
 Une option qu'un verbe ne connaît pas est refusée ; rien ne s'exécute.
 
-SIGTERM ou Ctrl-C pendant `apply` (ou un démarrage avec le moteur v2) termine l'unité en cours, enregistre la migration comme
-`stopped` et sort avec un code non nul ; la prochaine exécution reprend. Une réplique qui démarre attend le verrou de migration tant que
+SIGTERM ou Ctrl-C pendant `apply` ou `down` (ou un démarrage avec le moteur v2) termine l'unité en cours, enregistre un
+événement `stopped` et sort avec 75 ; la prochaine exécution reprend (un `down` arrêté laisse sa ligne en `rolling_back`).
+`--max-duration` et `max_batches_per_run` s'arrêtent de la même façon, aussi avec 75, jamais 0. Les codes de sortie sont
+dans [manage.md](manage.md#codes-de-sortie) : 0 terminé, 65 refusé, 69 verrou perdu ou attente expirée, 75 reprenable,
+1 toute autre erreur. Un rollback renouvelle son battement de cœur comme un `apply`. Une réplique qui démarre attend le verrou de migration tant que
 le battement de cœur du détenteur est récent (renouvelé toutes les 30 s) et ne sort avec un code non nul que s'il est plus ancien que
 `[migrate] boot_stale_after_secs` (120 s) ; `[server] migrate_lock_timeout_secs` ne s'applique qu'au moteur v1. Sous SQLite une unité longue tient l'unique verrou d'écriture, donc le détenteur bat
 aussi dans un fichier à côté de la base (`<fichier de la base>-rgo-beat`, supprimé à la fin de l'exécution) ; l'attente lit celui-là.
+
+### Timeouts des requêtes
+
+Une unité de schéma tourne sans timeout de requête (PostgreSQL `statement_timeout = 0`, MySQL `max_execution_time = 0`),
+pour qu'une valeur par défaut du rôle ou de la base ne tue pas une longue DDL ou la construction d'un index. La requête
+d'une unité de données tourne au plus 300 s.
+
+### Modes de démarrage
+
+`[migrate] boot = "migrate"` (par défaut) applique au démarrage ; `"wait"` ne migre jamais et garde `/ready` à 503
+jusqu'à ce que la base, chaque base configurée qu'un fichier `database` vise et, sous tenancy, le registre et chaque
+tenant aient toutes les migrations de ce binaire (les lignes d'une version plus récente ne le retiennent pas) ; `"off"`
+ne fait ni l'un ni l'autre. Avec `"wait"`, lancez `manage dbmigrate apply` dans un Job ou un initContainer.
+`[migrate] engine = "v2"` fait refuser au démarrage un dossier de migrations manquant ou des fichiers du moteur v1 ; sans
+lui, un dossier manquant refuse quand même si la base a un ledger moteur v2. Voir [manage.md](manage.md#runserver--run-server)
+et [Déployer sur Kubernetes](deploying-kubernetes.md) pour les Jobs, les sondes et les codes de sortie dans un cluster.
 
 ### Apply ciblé
 
@@ -137,8 +156,8 @@ travaillent base par base : d'abord le registre, puis chaque tenant (les inactif
 - `status` et `check --drift` listent le registre, puis chaque tenant.
 - Un tenant en échec est listé avec son erreur. Tout refus (l'exécution inachevée d'un autre plan, un bloquant dans un tenant,
   un `--canary` inconnu) arrive avant toute écriture ; `[migrate] fleet_canaries` au démarrage avertit d'un slug inconnu et l'ignore. Les canaries passent en premier, dans l'ordre donné.
-- SIGTERM ou Ctrl-C pendant `apply` : chaque tenant termine son unité en cours, aucun autre tenant ne démarre, et la
-  commande sort avec un code non nul. La prochaine exécution reprend.
+- SIGTERM ou Ctrl-C pendant `apply` ou `down` : chaque tenant termine son unité en cours, aucune autre base ne démarre,
+  et la commande sort avec 75. La prochaine exécution reprend.
 - Les tenants en mode base sont atteints par des connexions de courte durée, jamais par les pools de tenant de l'app : environ trois
   par tenant en même temps, donc le pic suit `--parallel`.
 
@@ -153,6 +172,11 @@ pour qu'un long déploiement tienne dans le timeout de votre deploy). Une autre 
 le battement de cœur de l'exécution est récent (renouvelé toutes les 30 s) ; elle ne sort avec un code non nul que si le battement est plus ancien que
 `[migrate] boot_stale_after_secs` (120 s). `[server] migrate_lock_timeout_secs` ne s'applique pas ici. Un SIGTERM
 pendant la flotte de démarrage l'arrête comme ci-dessus, et le serveur sort sans ouvrir `/ready`.
+
+Une exécution de flotte tuée (un Job tué par SIGKILL) laisse son enregistrement en `running`. La prochaine exécution du
+même plan la reprend. Une exécution d'un autre plan la reprend à son compte, en la marquant `taken_over`, une fois que son
+battement de cœur est resté plus ancien que `[migrate] boot_stale_after_secs` (120 s pour la CLI) ; avant, elle refuse,
+car l'exécution vit peut-être encore. `--abandon-fleet-run` la remplace aussitôt.
 
 Un tenant en échec au démarrage répond 503 maintenance à chaque requête qui ouvre sa base (un handler qui
 ne touche jamais la base du tenant répond toujours) jusqu'à ce qu'une exécution l'applique. Un serveur en marche relit le registre

@@ -229,6 +229,11 @@ pub enum MigrateError {
     #[error("{}: {}", super::v2::run::STOPPED, .0)]
     Stopped(String),
 
+    /// A data step failed: its code or statement errored, or a retryable
+    /// error outlived its retries. The run failed; it is not a refusal.
+    #[error("{0}")]
+    DataStep(String),
+
     /// The run's migrate lock, or its fencing token, went while it ran.
     #[error("lock lost: {0}")]
     LockLost(String),

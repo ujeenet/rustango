@@ -88,6 +88,10 @@ test_utils = []
 # pulls in nothing and costs a normal build nothing.
 testkit = []
 
+# Test-only: engine v2 pause points read from `RUSTANGO_MV2_PAUSE`, which the
+# multi-process harness (`tests/migrate_v2_k8s_tri.rs`) drives. Never ship it.
+failpoints = []
+
 # MySQL 8.0+ backend. Fully tri-dialect since v0.38: every framework
 # surface (ORM, migrations, admin, tenancy database-mode, jobs queue,
 # audit, media, contenttypes, permissions, inspectdb, ViewSet,
@@ -736,7 +740,7 @@ required-features = ["sqlite", "runserver"]
 [[example]]
 name              = "migration_v2_lab"
 path              = "examples/migration_v2_lab.rs"
-required-features = ["manage"]
+required-features = ["manage", "config"]
 
 # Epic #246 demo — full GenericForeignKey surface: generic_fk
 # accessor/setter codegen, list-view target links, register_admin_inline_generic!

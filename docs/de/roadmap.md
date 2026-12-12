@@ -62,7 +62,7 @@ Statuswerte:
 | Echtzeit | WebSockets und SSE | done | Siehe [WebSockets und SSE](websockets.md). |
 | KI-Agenten | Eingebauter MCP-Server | done | Hinter dem Feature `mcp`. Siehe [MCP](mcp.md). |
 | Testen | Test-Client, Factories, Datenbank-Helfer | done | Test-Client hinter `admin` oder `test-client`. Siehe [Testen](testing.md). |
-| Deployment | Kubernetes-Hinweise | partial | Sauberes Herunterfahren, die `/ready`-Probe und ein Migrationsschritt vor dem Deploy stehen in der [manage-Anleitung](manage.md). Keine fertigen Manifeste oder Charts. |
+| Deployment | Kubernetes-Hinweise | done | [Deployment auf Kubernetes](deploying-kubernetes.md): Job oder Migration beim Start, Probes, Exit-Codes, PgBouncer und Rollouts über viele Tenants, mit echten Replikas auf allen drei Backends getestet. Kein Helm-Chart. |
 | Datenbanken | PostgreSQL | done | Das Standard-Backend. |
 | Datenbanken | MySQL 8 | done | Engine v2 braucht 8.0.16 oder neuer. |
 | Datenbanken | SQLite | done | 3.35 oder neuer, mitgeliefert. |

@@ -507,7 +507,7 @@ pub(crate) async fn survey(
 /// checksum.
 #[cfg(feature = "tenancy")]
 fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief]) -> bool {
-    let files = chain_files(project, chains);
+    let files = chain_files(project, chains, None);
     rows.iter().all(|r| {
         r.state == RowState::Applied
             && (files.contains_key(&(r.app.as_str(), r.id.as_str()))
@@ -517,14 +517,16 @@ fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief
     }) && holds_files(&files, rows)
 }
 
-/// Each file of `chains`, by `(app, id)`, to its checksum.
+/// Each file of `chains` on configured database `db` (`None`: this
+/// database's own), by `(app, id)`, to its checksum.
 fn chain_files<'p>(
     project: &'p Project,
     chains: &[Target],
+    db: Option<&'p str>,
 ) -> HashMap<(&'p str, &'p str), &'p str> {
     chains
         .iter()
-        .flat_map(|&c| super::load::chain(project, c, None))
+        .flat_map(|&c| super::load::chain(project, c, db))
         .map(|i| {
             let f = &project.files[i];
             (
@@ -546,24 +548,56 @@ fn holds_files(files: &HashMap<(&str, &str), &str>, rows: &[super::ledger::Brief
     files.iter().all(|(k, sum)| have.get(k) == Some(sum))
 }
 
-/// Whether `pool` holds every file of `project` for `opts`' chains, and of
-/// the shipped system chain, applied as on disk: boot wait mode opens then.
+/// What has not reached this binary's head: `here` when `pool` misses a
+/// file of `opts`' chains or of the shipped system chain, then each
+/// configured database a run on `pool` migrates too that misses one of its
+/// `database` files. Boot wait mode opens once it is empty.
 ///
 /// # Errors
-/// Driver failures, or a broken system build.
+/// Driver failures, a broken system build, or a `database` file naming a
+/// database nobody configured.
 #[cfg_attr(not(feature = "manage"), allow(dead_code))]
-pub(crate) async fn reached_head(
+pub(crate) async fn behind_head(
     pool: &Pool,
     project: &Project,
     opts: &Options,
-) -> Result<bool, RunError> {
+    here: &str,
+) -> Result<Vec<String>, RunError> {
+    let mut behind = Vec::new();
     let rows = Ledger::of(opts).applied(pool).await?;
-    if !holds_files(&chain_files(project, opts.chains()), &rows) {
-        return Ok(false);
+    let own = opts.database.is_none();
+    let mut reached = holds_files(
+        &chain_files(project, opts.chains(), opts.database.as_deref()),
+        &rows,
+    );
+    if reached && own {
+        let sys = super::load::system_project()?;
+        let sys_rows = Ledger::system().applied(pool).await?;
+        reached = holds_files(&chain_files(&sys, opts.chains(), None), &sys_rows);
     }
-    let sys = super::load::system_project()?;
-    let sys_rows = Ledger::system().applied(pool).await?;
-    Ok(holds_files(&chain_files(&sys, opts.chains()), &sys_rows))
+    if !reached {
+        behind.push(here.to_owned());
+    }
+    // A pod on the default database alone would serve ahead of its aliases.
+    if own && opts.run_as.runs_databases() {
+        for db in super::load::databases(project)? {
+            let other = crate::orm::databases::get(db).ok_or_else(|| {
+                refused(
+                    Code::State,
+                    db,
+                    format!(
+                        "database `{db}` is not configured: register it with \
+                         `rustango::orm::databases::register(\"{db}\", pool)`"
+                    ),
+                )
+            })?;
+            let rows = Ledger::of(opts).applied(&other).await?;
+            if !holds_files(&chain_files(project, &[Target::Database], Some(db)), &rows) {
+                behind.push(format!("database `{db}`"));
+            }
+        }
+    }
+    Ok(behind)
 }
 
 /// The fleet's plan: every file of the project and its checksum, hashed,
@@ -2084,7 +2118,7 @@ async fn heartbeats(
     let path = &file.0;
     let beat = move || async move {
         crate::migrate::runner::sqlite_beat(path)
-            .map_err(|e| MigrateError::Validation(format!("heartbeat file: {e}")))
+            .map_err(MigrateError::Io)
     };
     // The file first: the ledger beat can wait behind this run's own unit,
     // and a waiter must not take a holder with no beat yet for a hung one.
@@ -3857,7 +3891,7 @@ impl Runner<'_> {
                         tokio::time::sleep(pause).await;
                     }
                     Err(Attempt::Retry(why)) => {
-                        return Err(MigrateError::Validation(format!(
+                        return Err(MigrateError::DataStep(format!(
                             "data step in `{}:{}`: {why} ({DATA_RETRIES} retries)",
                             k.0, k.1
                         ))
@@ -4091,6 +4125,10 @@ impl Runner<'_> {
                 (tx, r)
             }
         };
+        #[cfg(feature = "failpoints")]
+        if u.batch.is_some() && r.is_ok() {
+            super::failpoint::reached(super::failpoint::Point::MidBatch).await;
+        }
         #[cfg(test)]
         let r = match r {
             Ok(v)
@@ -4113,7 +4151,7 @@ impl Runner<'_> {
                 return Err(if e.retryable() {
                     Attempt::Retry(why)
                 } else {
-                    fatal(MigrateError::Validation(why).into())
+                    fatal(MigrateError::DataStep(why).into())
                 });
             }
         };
@@ -4278,7 +4316,7 @@ impl Runner<'_> {
                     return Err(if e.retryable() {
                         Attempt::Retry(why)
                     } else {
-                        fatal(MigrateError::Validation(why).into())
+                        fatal(MigrateError::DataStep(why).into())
                     });
                 }
             }
@@ -5207,6 +5245,7 @@ pub(crate) fn error_class(e: &RunError) -> &'static str {
         RunError::Db(
             MigrateError::Validation(_) | MigrateError::V2 { .. } | MigrateError::Stopped(_),
         ) => "refused",
+        RunError::Db(MigrateError::DataStep(_)) => "step",
         RunError::Db(_) => "other",
         RunError::Stopped(_) => "stopped",
     }

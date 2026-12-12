@@ -62,7 +62,7 @@ Valeurs d'état :
 | Temps réel | WebSockets et SSE | done | Voir [WebSockets et SSE](websockets.md). |
 | Agents IA | Serveur MCP intégré | done | Derrière la feature `mcp`. Voir [MCP](mcp.md). |
 | Tests | Client de test, fabriques, aides base de données | done | Client de test derrière `admin` ou `test-client`. Voir [tests](testing.md). |
-| Déploiement | Conseils pour Kubernetes | partial | L'arrêt propre, la sonde `/ready` et une étape de migration avant déploiement sont dans le [guide manage](manage.md). Pas de manifestes ni de chart prêts à l'emploi. |
+| Déploiement | Conseils pour Kubernetes | done | [Déployer sur Kubernetes](deploying-kubernetes.md) : Job ou migration au démarrage, sondes, codes de sortie, PgBouncer et déploiement sur une flotte de tenants, testé avec de vraies répliques sur les trois backends. Pas de chart Helm. |
 | Bases de données | PostgreSQL | done | Le backend par défaut. |
 | Bases de données | MySQL 8 | done | Le moteur v2 demande 8.0.16 ou plus récent. |
 | Bases de données | SQLite | done | 3.35 ou plus récent, embarqué. |
