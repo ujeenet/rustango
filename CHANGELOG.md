@@ -6,6 +6,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- `docs/roadmap.md` (also de, es, fr): the road to 1.0 and a done / partial / planned / not planned table for every feature area.
 - `Cli::request_id` / `server::Builder::request_id` set the framework-mounted `RequestIdLayer` (e.g. `always_generate()`). An inner `always_generate` layer also replaces an id taken from a trusted proxy's header.
 - `[migrate] table_lock_timeout_secs` and the `--table-lock-timeout <secs>` flag (5 s by default): how long a migration statement waits for a table or row lock, in both engines. `with_table_lock_timeout` sets it for an embedded run and `TableLockTimeout::install` for the process; running out is a typed `MigrateError::TableLocked` naming the table.
 - `OwnedBy::subject(kind, column)` scopes ViewSet rows to the request's `ActingSubject` (a customer, a person) instead of the user, on every action and with the create pin. Only an app `SubjectResolver` mounted with `RouterAuthExt::resolve_subject` sets it; no subject fails closed.

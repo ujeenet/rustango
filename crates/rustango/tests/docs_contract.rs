@@ -96,6 +96,8 @@ const UNBACKED: &[(&str, usize)] = &[
     // a zero row rather than a carve-out for fence-less pages, so that a
     // Rust example added here later is still caught by the budget.
     ("release-notes.md", 0),
+    // A roadmap and a status table: prose and links, no Rust examples.
+    ("roadmap.md", 0),
 ];
 
 fn repo_root() -> PathBuf {

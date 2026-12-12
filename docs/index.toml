@@ -35,4 +35,4 @@ pages = ["benchmarks.md"]
 [[section]]
 title = "Reference"
 slug = "reference"
-pages = ["api-conventions.md", "stability.md", "release-notes.md"]
+pages = ["api-conventions.md", "stability.md", "roadmap.md", "release-notes.md"]
