@@ -2,6 +2,8 @@
 
 This walkthrough takes you from an empty directory to a deployed blog: posts, an admin UI, a JSON API with sign-up and login (JWT), and tests. End to end.
 
+[![Watch first: scaffold a Rustango project (video)](https://img.youtube.com/vi/0qRGwJnlBQs/hqdefault.jpg)](https://youtu.be/0qRGwJnlBQs)
+
 > **Time:** ~45 minutes for the full tour, ~10 minutes if you just want to see it running.
 >
 > **Runnable version:** every step below is mirrored in a tested, compilable example at [`crates/rustango/examples/getting_started_blog`](https://github.com/ujeenet/rustango/tree/develop/crates/rustango/examples/getting_started_blog). If a step ever looks off, diff against it.
