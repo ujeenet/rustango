@@ -156,6 +156,7 @@ la racine `rustango::`, donc `RUST_LOG=rustango=warn` les atteint tous :
 | `rustango::real_ip` | En-têtes transférés sans proxy de confiance |
 | `rustango::request_timeout` | Délai par requête |
 | `rustango::scheduler` | Cron / tâches planifiées |
+| `rustango::security_stores` | Magasins de sécurité qui comptent par processus au démarrage, et un Redis `[cache]` injoignable |
 | `rustango::server` | Démarrage et arrêt du serveur |
 | `rustango::session` | Fichiers de clé de session et secrets : chargés, générés, droits resserrés |
 | `rustango::sessions` | Échecs du stockage de sessions dans `SessionLayer` |

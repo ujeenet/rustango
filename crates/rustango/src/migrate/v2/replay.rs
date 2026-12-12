@@ -130,6 +130,7 @@ pub(crate) fn apply(
             let fresh = TableState {
                 name: table.name.clone(),
                 scope: table.scope,
+                schema: table.schema.clone(),
                 columns,
                 indexes: Vec::new(),
                 checks: Vec::new(),
@@ -219,6 +220,17 @@ pub(crate) fn apply(
                     }
                 }
             }
+        }
+        // Only the place changes: names, keys and FKs stay as they are.
+        Op::MoveTable { table, from, to } => {
+            let t = get_mut(s, at, table)?;
+            if &t.schema != from {
+                return Err(fail(at, format!("move_table `{table}`: `from` differs")));
+            }
+            if from == to {
+                return Err(fail(at, format!("move_table `{table}`: `to` is `from`")));
+            }
+            t.schema.clone_from(to);
         }
         Op::AlterTableComment { table, from, to } => {
             let t = get_mut(s, at, table)?;
@@ -422,6 +434,7 @@ pub(crate) fn apply(
         }
         Op::ExternTable {
             table,
+            schema,
             columns,
             unique_sets,
             owner,
@@ -445,6 +458,7 @@ pub(crate) fn apply(
                 Arc::from(table.as_str()),
                 Arc::new(ExternTable {
                     table: table.clone(),
+                    schema: schema.clone(),
                     columns: columns.clone(),
                     unique_sets: unique_sets.clone(),
                     owner: *owner,
@@ -494,6 +508,23 @@ pub(crate) fn taken(s: &State, name: &str) -> bool {
         })
 }
 
+/// [`taken`] among the objects of tables at logical `schema` only: PG
+/// names a new table's pkey and sequence uniquely per schema.
+pub(crate) fn taken_in(s: &State, name: &str, schema: Option<&str>) -> bool {
+    s.externs
+        .get(name)
+        .is_some_and(|e| e.schema.as_deref() == schema)
+        || s.tables.iter().any(|(k, t)| {
+            t.schema.as_deref() == schema
+                && (&**k == name
+                    || t.pg_pkey.as_deref() == Some(name)
+                    || t.pg_sequence.as_deref() == Some(name)
+                    || t.indexes.iter().any(|i| i.name == name)
+                    || t.checks.iter().any(|c| c.name == name)
+                    || t.fks.iter().any(|f| f.name == name))
+        })
+}
+
 fn claim(s: &State, at: &str, name: &str) -> Result<(), LoadError> {
     ident(at, name)?;
     if taken(s, name) {
@@ -506,7 +537,8 @@ fn claim(s: &State, at: &str, name: &str) -> Result<(), LoadError> {
 fn name_pg_objects(s: &mut State, table: &str) {
     let has_pk = s.tables[table].columns.iter().any(|c| c.primary_key);
     if has_pk {
-        let name = pg_object_name(table, None, "pkey", |n| taken(s, n));
+        let schema = s.tables[table].schema.clone();
+        let name = pg_object_name(table, None, "pkey", |n| taken_in(s, n, schema.as_deref()));
         get_table(s, table).pg_pkey = Some(name);
     }
     name_pg_sequence(s, table);
@@ -519,7 +551,10 @@ fn name_pg_sequence(s: &mut State, table: &str) {
         .find(|c| c.auto)
         .map(|c| c.column.clone());
     if let Some(col) = auto {
-        let name = pg_object_name(table, Some(&col), "seq", |n| taken(s, n));
+        let schema = s.tables[table].schema.clone();
+        let name = pg_object_name(table, Some(&col), "seq", |n| {
+            taken_in(s, n, schema.as_deref())
+        });
         get_table(s, table).pg_sequence = Some(name);
     }
 }

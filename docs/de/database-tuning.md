@@ -176,9 +176,10 @@ kurzer Gültigkeit aus einem Secrets-Manager beziehen.
 **SQLite ist kein Server**, und Pool-Größen bedeuten dort etwas anderes.
 SQLite serialisiert Schreiber global — immer nur ein Schreiber,
 unabhängig von der Pool-Größe — ein höheres `pool_max_size` bringt also
-Lese-, aber nie Schreibparallelität. Bei einer In-Memory-Datenbank sind
-zusätzliche Verbindungen schlimmer als nutzlos: jede ist eine *eigene
-leere Datenbank*, sofern die URL nicht `cache=shared` setzt.
+Lese-, aber nie Schreibparallelität. Eine In-Memory-Datenbank ist eine
+einzige Datenbank für alle Verbindungen des Pools: `sqlite::memory:` und
+`?mode=memory` schalten beide den Shared Cache ein. Nur `cache=private`
+gibt jeder Verbindung eine eigene leere Datenbank.
 
 **PostgreSQL und MySQL** erzwingen beide ein serverseitiges
 Verbindungslimit. Bemessen Sie Ihre Pools an diesem Budget über alle

@@ -53,11 +53,11 @@ async fn ensure_table_pool_creates_sqlite_table() {
     let pool = sqlite_pool().await;
     contenttypes::ensure_table(&pool)
         .await
-        .expect("ensure_table_pool");
+        .expect("ensure_table");
     // Idempotent — second call is a no-op.
     contenttypes::ensure_table(&pool)
         .await
-        .expect("ensure_table_pool idempotent");
+        .expect("ensure_table idempotent");
 
     // Probe that the table actually exists by issuing a SELECT.
     if let Pool::Sqlite(sq) = &pool {

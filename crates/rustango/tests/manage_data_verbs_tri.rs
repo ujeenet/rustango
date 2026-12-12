@@ -363,7 +363,7 @@ async fn dumpdata_refuses_an_undecodable_cell(pool: &Pool) {
         "CREATE TABLE mdv_drift (id BIGINT PRIMARY KEY, label BIGINT NOT NULL)",
         "INSERT INTO mdv_drift (id, label) VALUES (1, 7)",
     ] {
-        raw_execute_pool(pool, sql, vec![]).await.expect(sql);
+        raw_execute_pool(sql, vec![], pool).await.expect(sql);
     }
     let err = manage(pool, &["dumpdata", "--model", "mdv.Drift"])
         .await
@@ -371,9 +371,9 @@ async fn dumpdata_refuses_an_undecodable_cell(pool: &Pool) {
     assert!(err.contains("label"), "{err}");
     let fields: Vec<_> = Drift::SCHEMA.scalar_fields().collect();
     let rows = rustango::sql::select_rows_as_json(
-        pool,
         &rustango::core::SelectQuery::new(Drift::SCHEMA),
         &fields,
+        pool,
     )
     .await
     .expect("the lenient read");
@@ -617,7 +617,7 @@ async fn a_failed_dump_keeps_the_old_output(pool: &Pool) {
     let out = dir.path().join("nodes.json");
     std::fs::write(&out, "OLD").unwrap();
     let table = <Node as rustango::core::Model>::SCHEMA.table;
-    rustango::sql::raw_execute_pool(pool, &format!("DROP TABLE {table}"), Vec::new())
+    rustango::sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), pool)
         .await
         .expect("drop the table");
     let res = manage(
@@ -676,13 +676,13 @@ async fn flush_yes_clears_the_table(pool: &Pool) {
 
 /// `flush` leaves unmanaged tables and views alone (#2285).
 async fn flush_skips_unmanaged_tables_and_views(pool: &Pool) {
-    let _ = raw_execute_pool(pool, "DROP VIEW IF EXISTS cli2285_view", vec![]).await;
+    let _ = raw_execute_pool("DROP VIEW IF EXISTS cli2285_view", vec![], pool).await;
     rustango::testkit::matrix::fresh_table::<Owned>(pool).await;
     rustango::testkit::matrix::fresh_table::<Legacy>(pool).await;
     raw_execute_pool(
-        pool,
         "CREATE VIEW cli2285_view AS SELECT id, name FROM cli2285_owned",
         vec![],
+        pool,
     )
     .await
     .expect("create view");
@@ -702,7 +702,7 @@ async fn flush_skips_unmanaged_tables_and_views(pool: &Pool) {
     let out = manage(pool, &["flush", "--yes", "--app", "cli2285"]).await;
     let owned: Vec<Owned> = Owned::objects().fetch(pool).await.expect("owned");
     let legacy: Vec<Legacy> = Legacy::objects().fetch(pool).await.expect("legacy");
-    raw_execute_pool(pool, "DROP VIEW cli2285_view", vec![])
+    raw_execute_pool("DROP VIEW cli2285_view", vec![], pool)
         .await
         .expect("drop view");
     let out = out.expect("flush --app cli2285");
@@ -727,7 +727,7 @@ async fn flush_refuses_when_an_unmanaged_table_references_a_target(pool: &Pool) 
     t.insert(pool).await.expect("target");
     let mut r = TargetRef {
         id: Auto::default(),
-        target: ForeignKey::unloaded(t.id.get().copied().expect("pk")),
+        target: ForeignKey::new(t.id.get().copied().expect("pk")),
     };
     r.insert(pool).await.expect("ref");
     rustango::testkit::matrix::fresh_table::<Bystander>(pool).await;
@@ -781,12 +781,12 @@ async fn flush_clears_children_before_parents(pool: &Pool) {
     pb.insert(pool).await.expect("parent b");
     let mut ca = ChildA {
         id: Auto::default(),
-        parent: ForeignKey::unloaded(pa.id.get().copied().expect("pk")),
+        parent: ForeignKey::new(pa.id.get().copied().expect("pk")),
     };
     ca.insert(pool).await.expect("child a");
     let mut cb = ChildB {
         id: Auto::default(),
-        parent: ForeignKey::unloaded(pb.id.get().copied().expect("pk")),
+        parent: ForeignKey::new(pb.id.get().copied().expect("pk")),
     };
     cb.insert(pool).await.expect("child b");
     // root <- mid <- leaf: the DELETE meets the root first.
@@ -829,7 +829,7 @@ async fn flush_breaks_a_nullable_cycle(pool: &Pool) {
         q(CycA::SCHEMA.table),
         q(CycB::SCHEMA.table)
     );
-    let _ = raw_execute_pool(pool, &both, vec![]).await;
+    let _ = raw_execute_pool(&both, vec![], pool).await;
     for t in [CycA::SCHEMA.table, CycB::SCHEMA.table] {
         drop_table(pool, t).await;
     }
@@ -870,7 +870,7 @@ async fn fresh_pair(pool: &Pool, a: &'static ModelSchema, b: &'static ModelSchem
         ""
     };
     let both = format!("{maria}DROP TABLE IF EXISTS {}, {}", q(a.table), q(b.table));
-    let _ = raw_execute_pool(pool, &both, vec![]).await;
+    let _ = raw_execute_pool(&both, vec![], pool).await;
     drop_table(pool, b.table).await;
     drop_table(pool, a.table).await;
     rustango::testkit::create_tables(pool, &[a, b])
@@ -920,7 +920,7 @@ async fn loaddata_breaks_a_nullable_cycle(pool: &Pool) {
         let org_id = org.id.get().copied().expect("org pk");
         let mut member = CycMember {
             id: Auto::default(),
-            org: ForeignKey::Unloaded(org_id),
+            org: ForeignKey::new(org_id),
         };
         member.insert(pool).await.expect("member");
         org.owner_id = member.id.get().copied();
@@ -1035,7 +1035,7 @@ async fn loaddata_keeps_an_orderable_fixture_inline(pool: &Pool) {
         }
         _ => unreachable!("unhandled variant"),
     };
-    raw_execute_pool(pool, &rule, vec![]).await.expect("rule");
+    raw_execute_pool(&rule, vec![], pool).await.expect("rule");
     let rows = serde_json::json!([
         {"model": "mdv.CkLeft", "pk": 1, "fields": {"right_id": 1}},
         {"model": "mdv.CkRight", "pk": 1, "fields": {"left_id": null}},
@@ -1157,9 +1157,9 @@ async fn dumpdata_pages_rows_and_links(pool: &Pool) {
     // Scans come back out of pk order unless sorted: PG in heap (insert)
     // order, MySQL through the covering index on `n`.
     raw_execute_pool(
-        pool,
         "CREATE INDEX cli2317_post_n ON cli2317_post (n)",
         vec![],
+        pool,
     )
     .await
     .expect("index");
@@ -1198,10 +1198,10 @@ async fn dumpdata_keeps_rows_tied_on_a_partial_pk(pool: &Pool) {
     use rustango::testkit::matrix::drop_table;
     drop_table(pool, Line::SCHEMA.table).await;
     raw_execute_pool(
-        pool,
         "CREATE TABLE cli1399_line (order_id BIGINT NOT NULL, line_no BIGINT NOT NULL, \
          PRIMARY KEY (order_id, line_no))",
         vec![],
+        pool,
     )
     .await
     .expect("table");
@@ -1306,7 +1306,7 @@ async fn dump_and_load_round_trip(pool: &Pool) {
     p.insert(pool).await.expect("parent");
     let mut c = Child {
         id: Auto::default(),
-        parent: ForeignKey::unloaded(p.id.get().copied().expect("pk")),
+        parent: ForeignKey::new(p.id.get().copied().expect("pk")),
         at: chrono::NaiveTime::from_hms_milli_opt(12, 34, 56, 789).unwrap(),
         n: 7,
     };

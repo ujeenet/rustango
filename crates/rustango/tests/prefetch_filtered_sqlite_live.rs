@@ -86,7 +86,7 @@ async fn seed(pool: &Pool) -> (i64, i64) {
             title: title.into(),
             published,
             created,
-            author: ForeignKey::unloaded(fk),
+            author: ForeignKey::new(fk),
         };
         p.save(pool).await.unwrap();
     }
@@ -156,7 +156,7 @@ async fn filtered_prefetch_preserves_user_order_by() {
 
 #[tokio::test]
 async fn unfiltered_child_queryset_falls_back_to_every_child() {
-    // Equivalent to v0.41's plain fetch_with_prefetch_pool — the
+    // Equivalent to v0.41's plain fetch_with_prefetch — the
     // filtered variant with an empty child_qs IS a superset.
     let pool = make_pool().await;
     let _ = seed(&pool).await;

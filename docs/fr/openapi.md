@@ -12,8 +12,8 @@ types permettent de construire n'importe quelle spécification à la main.
 
 > **Source :** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) et
-> `ViewSet::openapi_paths` — derrière la feature `openapi` (dans `batteries`, pas dans l'ensemble par défaut ; le
-> routeur du visualiseur nécessite aussi `admin`).
+> `ViewSet::openapi_paths` — derrière la feature `openapi` (dans `batteries`, pas dans l'ensemble par défaut ; elle
+> apporte axum, le routeur du visualiseur n'a pas besoin de `admin`).
 >
 > **Version exécutable :** chaque extrait ci-dessous est copié de l'exemple testé
 > [`getting_started_blog`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/getting_started_blog/tests/openapi.rs)
@@ -147,9 +147,10 @@ PATCH, DELETE), et il reste synchronisé avec la configuration du ViewSet :
   omises.
 - **Choix** → un champ `choices` ou `text_enum` porte un `enum` de ses noms
   stockés (les alias d'une enum n'y figurent pas).
-- **Corps et erreurs** → create, PUT et PATCH acceptent des corps JSON ou
-  urlencoded et documentent `422 validation_failed`, `400` pour un corps
-  malformé et `413` pour un corps trop gros. L'opération create décrit la
+- **Corps et erreurs** → create, PUT et PATCH acceptent des corps JSON
+  (urlencoded aussi avec `accept_forms()`) et documentent `422 validation_failed`,
+  `400` pour un corps malformé, `413` pour un corps trop gros et `415` pour un
+  autre type. L'opération create décrit la
   forme tableau en masse dans son texte (les schémas restent à une ligne). List
   documente un `400` quand ses filtres peuvent refuser une valeur ; retrieve et
   DELETE documentent `400` pour une pk malformée.
@@ -297,8 +298,9 @@ Constructeurs de type : `string` · `integer` / `int32` · `number` · `boolean`
 
   La route est servie dans tous les cas ; l'option décide seulement si le document
   la mentionne, et donc quelle version il doit déclarer.
-- **Le routeur du visualiseur nécessite la feature `admin`** (pour axum) ;
-  `openapi` seul suffit à *construire* et sérialiser une spec (`spec.to_json()`).
+- **Le routeur du visualiseur n'exige que `openapi`** (qui apporte axum), pas `admin` :
+  `axum::Router::new().merge(openapi_router(spec))` sert `/openapi.json`,
+  `/docs` et `/redoc` pour des routes écrites à la main.
 - **Les visualiseurs chargent depuis un CDN** — convient pour la documentation
   interne/dev ; héberger soi-même les assets pour les déploiements hors ligne ou
   verrouillés par CSP.

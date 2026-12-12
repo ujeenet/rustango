@@ -18,7 +18,7 @@ backend clé en main qui stocke les clés et authentifie les requêtes
 > `split_token`, `ApiKeyError`) — l'utilitaire autonome, derrière la
 > fonctionnalité `api_keys` (dans `batteries`, pas dans l'ensemble par défaut). Le backend avec stockage est
 > `rustango::tenancy::auth_backends` (`create_api_key`, `ApiKeyBackend`,
-> `ensure_api_keys_table_pool`, `set_api_key_secret`) — derrière la
+> `ensure_api_keys_table`, `set_api_key_secret`) — derrière la
 > fonctionnalité `tenancy`.
 >
 > **Version exécutable :** les extraits de l'utilitaire sont copiés depuis
@@ -66,14 +66,14 @@ votre propre schéma.
 ```rust
 use rustango::auth::api_keys::{generate_key, split_token, verify_key};
 
-// À la création : renvoie (full_token, prefix, hash).
-let (token, prefix, hash) = generate_key()?;
-// → token  = "a1b2c3d4.<secret>"   à montrer à l'utilisateur UNE FOIS
-// → prefix = "a1b2c3d4"            à stocker comme clé de recherche
-// → hash   = "$argon2id$v=19$..."  à stocker au lieu du secret
+// À la création : renvoie `NewApiKey { token, prefix, hash }`.
+let key = generate_key()?;
+// → key.token  = "a1b2c3d4.<secret>"   à montrer à l'utilisateur UNE FOIS
+// → key.prefix = "a1b2c3d4"            à stocker comme clé de recherche
+// → key.hash   = "$argon2id$v=19$..."  à stocker au lieu du secret
 
 // Sur une requête entrante : extraire le token, trouver la ligne par préfixe, vérifier.
-let (prefix, secret) = split_token(&token).expect("well-formed token");
+let (prefix, secret) = split_token(&key.token).expect("well-formed token");
 let stored_hash = lookup_hash_by_prefix(prefix);     // votre requête
 if verify_key(secret, &stored_hash)? {
     // authentifié
@@ -113,9 +113,9 @@ branche sur la [chaîne de backends](auth-backends.md).
 Amorcez la table une fois (tri-dialecte, idempotent) :
 
 ```rust
-use rustango::tenancy::auth_backends::ensure_api_keys_table_pool;
+use rustango::tenancy::auth_backends::ensure_api_keys_table;
 
-ensure_api_keys_table_pool(&pool).await?;   // CREATE TABLE IF NOT EXISTS
+ensure_api_keys_table(&pool).await?;   // CREATE TABLE IF NOT EXISTS
 ```
 
 La ligne `ApiKey` stocke `user_id` (FK vers `rustango_users`), le `key_prefix`
@@ -141,15 +141,16 @@ réécrites en HMAC à la première utilisation.
 `RUSTANGO_SESSION_SECRET` n'est pas défini :
 
 ```rust
+use rustango::auth::permissions::UserId;
 use rustango::tenancy::auth_backends::create_api_key;
 
 // Émettre une clé sans expiration pour l'utilisateur 42, étiquetée "ci-key".
-let token = create_api_key(42, "ci-key", None, &pool).await?;
+let token = create_api_key(UserId::new(42), "ci-key", None, &pool).await?;
 println!("Store this — it won't be shown again: {token}");
 
 // Ou avec une expiration :
 use chrono::{Duration, Utc};
-let token = create_api_key(42, "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
+let token = create_api_key(UserId::new(42), "tmp", Some(Utc::now() + Duration::days(30)), &pool).await?;
 ```
 
 Depuis la ligne de commande, la CLI `manage` enveloppe le même appel. Elle crée

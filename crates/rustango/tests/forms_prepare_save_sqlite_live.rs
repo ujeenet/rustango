@@ -1,6 +1,6 @@
 //! Issue #375 — `ModelForm::prepare_save()` returns a mutable
 //! `PreparedSave` the caller can adjust before
-//! `PreparedSave::commit_pool` actually runs the INSERT.
+//! `PreparedSave::commit` actually runs the INSERT.
 //!
 //! Validates the canonical use case: the form omits a column the
 //! DB requires (because it's derived from the session, not the
@@ -47,13 +47,13 @@ fn sqlite_pool(pool: &Pool) -> &sqlx::SqlitePool {
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE "ps_post" (
             "id"        INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"     TEXT NOT NULL,
             "author_id" INTEGER NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
@@ -79,7 +79,7 @@ async fn prepare_save_then_set_session_field_then_commit_inserts_row() {
     prep.set("author_id", SqlValue::I64(42));
     assert!(prep.has("author_id"));
 
-    let pk = prep.commit_pool(&pool).await.expect("insert");
+    let pk = prep.commit(&pool).await.expect("insert");
     assert!(matches!(pk, SqlValue::I64(_)));
 
     // Round-trip — the row landed with the session-derived author_id.
@@ -109,7 +109,7 @@ async fn prepare_save_then_unset_drops_field_from_insert() {
     prep.unset("title");
     assert!(!prep.has("title"), "unset() should remove title");
 
-    let result = prep.commit_pool(&pool).await;
+    let result = prep.commit(&pool).await;
     assert!(
         result.is_err(),
         "commit without NOT NULL title should fail at the DB, got {result:?}"
@@ -122,9 +122,9 @@ async fn prepare_save_updates_existing_row_with_overridden_value() {
 
     // Seed a row to update.
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO ps_post (id, title, author_id) VALUES (1, 'original', 7)"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed");
@@ -141,7 +141,7 @@ async fn prepare_save_updates_existing_row_with_overridden_value() {
     assert!(!prep.is_insert(), "pk_value supplied → UPDATE");
     prep.set("author_id", SqlValue::I64(99));
 
-    let pk = prep.commit_pool(&pool).await.expect("update");
+    let pk = prep.commit(&pool).await.expect("update");
     assert_eq!(pk, SqlValue::I64(1));
 
     let (title, author): (String, i64) =
@@ -172,7 +172,6 @@ pub struct Stamped {
 async fn stamped_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE "ps_stamped" (
             "id"         INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"      TEXT NOT NULL,
@@ -181,6 +180,7 @@ async fn stamped_pool() -> Pool {
             "updated_at" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
@@ -192,10 +192,10 @@ async fn stamped_pool() -> Pool {
 async fn model_form_update_restamps_auto_now() {
     let pool = stamped_pool().await;
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO ps_stamped (id, title, status, updated_at)
            VALUES (1, 'old', 'draft', '2000-01-01T00:00:00Z')"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed");

@@ -14,7 +14,7 @@ every op a file can hold, with its fields and one example. For the verbs see [en
 
 | Field | Meaning |
 |---|---|
-| `engine`, `format` | `2` and `1`. A higher `format` is refused with "upgrade rustango". |
+| `engine`, `format` | `2` and `1`; `format` is `2` for a file with a `move_table` or a placed checkpoint. A higher `format` is refused with "upgrade rustango". |
 | `id` | `<NNNN>_<slug>`: four or more digits, then a lowercase slug of at most 50 bytes. It must equal the file name without `.json`. The slug is never `auto`. |
 | `app` | The app label: one per folder, and each label in one folder. |
 | `target` | `tenant` (the default), `registry`, `every_database` or `database`. See [engine v2](migrations-v2.md). A `database` file also names `"database"`. |
@@ -29,7 +29,8 @@ every op a file can hold, with its fields and one example. For the verbs see [en
 
 Numbers in a file are integers. Write a decimal as a string.
 
-Every op carries `"op"` and `"v": 1` (a higher `v` is refused with "upgrade rustango"). Two optional keys fit any
+Every op carries `"op"` and `"v"`, 1 unless it places a table (`schema`, `move_table`): then 2. A higher `v` is
+refused with "upgrade rustango". Two optional keys fit any
 op. `allow` is `[{"code": "MV2-E028", "reason": "..."}]` and silences that check for the op; `MV2-W010` (a
 batched move runs inline) takes it too. `tx`: `"autocommit"` (only on `raw_sql`) runs the op outside a
 transaction; `"own"` keeps the op out of the transaction it would share with its neighbours. Data ops always run
@@ -69,7 +70,9 @@ tokens are `i16`, `i32`, `i64`, `f32`, `f64`, `bool`, `string`, `datetime`, `dat
  "checks": [{"name": "gift_card_balance_ok", "column": "balance_cents", "min": 0}]}
 ```
 
-`indexes` and `checks` use the same shapes as `add_index` and `add_check` below. An FK needs an index whose
+`"schema": "data_warehouse"` beside `name` puts the table in another database (Postgres: schema) by its logical name;
+see [tables in another database](migrations-v2.md#tables-in-another-database). `indexes` and `checks` use the same
+shapes as `add_index` and `add_check` below. An FK needs an index whose
 first columns are the FK's columns (`MV2-E012`). Rolling back drops the table with its rows.
 
 ### drop_table
@@ -98,6 +101,18 @@ When a table goes and one sharing a column with it comes, `make` refuses until y
 coupon:discount` writes this op and keeps the rows, `--no-rename` writes `drop_table` and `create_table`. FKs
 pointing at the table follow it. On PostgreSQL the owned sequence is renamed; the primary key, unique, check and
 FK constraints keep their old names, and `make` keeps them too.
+
+### move_table
+
+```json
+{"op": "move_table", "v": 2, "table": "facts", "from": null, "to": "data_warehouse"}
+```
+
+Moves a table between logical schemas; `null` is the tenant's own database. `from` must be where the table is. The
+rows, keys, indexes and FKs go with it. MySQL runs `RENAME TABLE` (its own unit, so a cut-off run resumes by
+probing); Postgres runs `ALTER TABLE … SET SCHEMA`. SQLite refuses it (`MV2-E035`). It is a contract op, like a
+rename, and rolling back swaps `from` and `to`. Before it runs, the target schema is checked for names the table
+brings (`MV2-E037`), and a MySQL table with triggers is refused: drop them, move, create them again.
 
 ### alter_table_comment
 
@@ -365,7 +380,11 @@ cannot carry an `fk`; add one with `add_fk`.
 
 PostgreSQL only: on another backend it needs `skipped_on`, or that backend fails with `MV2-E010`. It runs
 `CREATE EXTENSION IF NOT EXISTS`. Under tenancy the extension lives in the `extensions` schema, so do not write
-`schema`. A rollback past it is blocked.
+`schema`. A rollback past it is blocked. `make` writes one for `citext` in an `every_database` file when a
+case-insensitive column first needs it. `check --drift` reports an extension the state names that Postgres lacks.
+With schema-mode tenants, a `tenant` file's `create_extension` would install it in the first tenant's schema: `migrate`
+and tenant provisioning refuse it unless the extension is already in `extensions`. Declare it in an `every_database`
+file.
 
 ### extern_table
 

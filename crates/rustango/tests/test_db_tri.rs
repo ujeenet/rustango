@@ -63,7 +63,7 @@ async fn seed_parent_and_child(pool: &Pool) {
     p.insert(pool).await.expect("parent");
     let mut c = Child {
         id: Auto::default(),
-        parent: ForeignKey::unloaded(p.id.get().copied().expect("pk")),
+        parent: ForeignKey::new(p.id.get().copied().expect("pk")),
     };
     c.insert(pool).await.expect("child");
 }
@@ -191,7 +191,7 @@ async fn fixture_loads_typed_values_and_resets_the_sequence(pool: &Pool) {
             "token": token.to_string(),
             "label": "loaded",
         })))
-        .load_into_pool(Stamp::SCHEMA.table, pool)
+        .load_into(Stamp::SCHEMA.table, pool)
         .await
         .expect("typed load");
     assert_eq!(n, 1);
@@ -221,7 +221,7 @@ async fn fixture_load_is_all_or_nothing(pool: &Pool) {
     let res = Fixture::new("parents")
         .with_row(row(serde_json::json!({"id": 1, "name": "a"})))
         .with_row(row(serde_json::json!({"id": 1, "name": "duplicate"})))
-        .load_into_pool(Parent::SCHEMA.table, pool)
+        .load_into(Parent::SCHEMA.table, pool)
         .await;
     assert!(
         matches!(res, Err(FixtureError::Database(_))),
@@ -233,7 +233,7 @@ async fn fixture_load_is_all_or_nothing(pool: &Pool) {
 async fn fixture_rejects_a_key_the_model_lacks(pool: &Pool) {
     let res = Fixture::new("parents")
         .with_row(row(serde_json::json!({"id": 1, "nmae": "typo"})))
-        .load_into_pool(Parent::SCHEMA.table, pool)
+        .load_into(Parent::SCHEMA.table, pool)
         .await;
     assert!(matches!(res, Err(FixtureError::Format { .. })), "{res:?}");
 }
@@ -282,7 +282,7 @@ async fn with_rollback_undoes_a_nested_atomic(pool: &Pool) {
         Box::pin(async move {
             rustango::sql::atomic(&inner, move |tx| {
                 Box::pin(
-                    async move { rustango::sql::insert_tx(&mut *tx.lock().await?, &insert).await },
+                    async move { rustango::sql::insert_tx(&insert, &mut *tx.lock().await?).await },
                 )
             })
             .await?;
@@ -349,7 +349,7 @@ async fn user_fixture_with_an_extra_field_uses_the_custom_model() {
         .with_row(row(
             serde_json::json!({"username": "a", "display_name": "A"}),
         ))
-        .load_into_pool("rustango_users", &pool)
+        .load_into("rustango_users", &pool)
         .await
         .expect("load");
     let users = AppUser::objects().fetch(&pool).await.expect("fetch");

@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use super::format::{File, Kind};
-use super::ledger::Row;
+use super::ledger::{Row, RowState};
 use super::replay::{apply_file, Ctx};
 use super::state::State;
 use super::{Code, LoadError};
@@ -241,6 +241,19 @@ impl<'r> History<'r> {
         let Some(pos) = self.position(target)? else {
             return Ok(None);
         };
+        // A failed, stopped or running row resumes forward; a newer
+        // release's state is neither, so it is refused.
+        let row = self.rows[pos];
+        let state = row.known_state().map_err(|e| {
+            LoadError::new(
+                Code::Newer,
+                format!("ledger:{}:{}", row.app, row.id),
+                e.to_string(),
+            )
+        })?;
+        if state != RowState::Applied {
+            return Ok(None);
+        }
         Ok(Some(
             self.descendants(pos)
                 .into_iter()
@@ -333,6 +346,41 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(h.position("orders:0001_a").unwrap(), Some(1));
+    }
+
+    /// `apply <id>` on a failed, stopped or running row resumes it: only an
+    /// applied row means rolling back to it.
+    #[test]
+    fn an_unfinished_row_is_not_applied() {
+        use super::super::ledger::ReadState;
+        for state in [
+            ReadState::Known(RowState::Failed),
+            ReadState::Known(RowState::Running),
+            ReadState::Known(RowState::RollingBack),
+        ] {
+            let mut last = mig("0002_b", &["0001_a"]);
+            last.state = state;
+            let rows = [mig("0001_a", &[]), last];
+            let h = History::read(rows.iter().collect()).unwrap();
+            assert_eq!(h.after("0002_b").unwrap(), None);
+            assert_eq!(h.after("0001_a").unwrap().unwrap(), ["project:0002_b"]);
+        }
+    }
+
+    /// A state a newer release wrote is refused, never taken as pending.
+    #[test]
+    fn a_newer_release_state_is_refused() {
+        use super::super::ledger::ReadState;
+        let mut last = mig("0002_b", &["0001_a"]);
+        last.state = ReadState::Newer("paused".into());
+        let rows = [mig("0001_a", &[]), last];
+        let h = History::read(rows.iter().collect()).unwrap();
+        let e = h.after("0002_b").unwrap_err();
+        assert_eq!(e.code, Code::Newer);
+        assert!(
+            e.msg.contains("newer release") && e.msg.contains("paused"),
+            "{e}"
+        );
     }
 
     /// A checkpoint recorded last over the rows it replaces plans as if it

@@ -289,7 +289,7 @@ let seen: Vec<(Option<String>,)> = atomic_with(pool, opts, move |_tx| {
   est liée. Le nom doit contenir un point (`prefix.name`), chaque partie étant un
   identifiant simple ; `search_path` ou `role` renvoient donc
   `ExecError::InvalidTxSetting`. Sur MySQL et SQLite, les paramètres renvoient
-  `ExecError::Sql(SqlError::OperatorNotSupportedInDialect)` avant que le bloc ne
+  `ExecError::Sql(SqlError::FeatureNotSupportedInDialect)` avant que le bloc ne
   commence.
 - **Les blocs imbriqués** ne peuvent pas les changer : `atomic_with` avec des
   options dans un bloc sur le même pool renvoie `ExecError::InAtomic`.
@@ -430,7 +430,7 @@ let set_100 = BulkUpdateQuery::new(
         .map(|id| vec![SqlValue::from(*id), SqlValue::from(100_i64)])
         .collect(),
 );
-bulk_update_on(&mut tx, &set_100).await?;
+bulk_update_on(&set_100, &mut tx).await?;
 increment_one_on::<Account, _>("id", SqlValue::from(ids[0]), "balance", 5, &mut tx).await?;
 tx.commit().await?; // or drop `tx` to roll it all back
 ```

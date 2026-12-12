@@ -26,6 +26,8 @@ How the two storage modes, pools and routing fit together is on
 - [Backup and restore](#backup-and-restore)
 - [PostgreSQL notes](#postgresql-notes)
 - [MySQL notes](#mysql-notes)
+- [Changing the rule](#changing-the-rule)
+- [Names from stored data](#names-from-stored-data)
 - [Local development with Docker](#local-development-with-docker)
 
 ## Before you start
@@ -257,6 +259,27 @@ one another tenant's URL names (checked on the live server or file), and, on
 Postgres, a foreign session. The URL's login needs the right to drop it. An
 in-memory SQLite database has nothing to drop.
 
+**Sibling databases.** With
+[`[tenancy.schema_aliases]`](schema-aliases.md#per-tenant-names-tenancyschema_aliases),
+a purge also drops the siblings the rule gives the tenant: MySQL
+`DROP DATABASE IF EXISTS`, Postgres schema mode `DROP SCHEMA … CASCADE`
+(database mode: they go with the database). Only the siblings the tenant
+claimed in `rustango_tenant_siblings` are dropped, before the tenant row; a
+name the rule gives it that it has not claimed yet is claimed first. A shared
+sibling is never claimed and never dropped. `check` refuses when another
+tenant claimed one of them, when a claim names a shared or registry name,
+or when the rule now gives another name than the one claimed; in schema
+mode each sibling schema gets the same checks as the tenant's own (another
+tenant's schema, objects outside it). The claims go with the tenant row. A brought
+MySQL database is still left in place, but its siblings are dropped through
+the tenant's own login. A recorded MySQL database's siblings are dropped by
+the server's admin. MySQL drops them on one connection with
+`FOREIGN_KEY_CHECKS = 0`: FKs between the tenant's database and its
+siblings point both ways, so no drop order would pass the checks. The
+report lists them in `siblings_dropped`. The claims
+go in the transaction that removes the tenant row, so a failed purge keeps
+them.
+
 `migrate-tenant-storage` away from a recorded database deletes its record
 with the move. The old database and its login stay on the server; the command
 names both, to drop by hand once the new location is healthy.
@@ -336,6 +359,60 @@ point the saved server at the new host with `edit-db-server`.
   `add-db-server`, `test-db-server` and the console warn, and creating a
   tenant fails when the new login signs in. MariaDB is not affected.
 - Dual passwords need MySQL 8.0.14+; MariaDB rotates without them.
+- With `[tenancy.schema_aliases]` tenant migrations create and migrate the
+  sibling databases with the tenant's own login, so it needs `SELECT`,
+  `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` and
+  `REFERENCES` on each, for example
+  ``GRANT ALL ON `app\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Grant the exact
+  name: a prefix such as `` `app\_%` `` would also give this login every other
+  tenant's siblings.
+  `create-tenant` with `--database-url` checks this first and prints the
+  `GRANT` for each sibling it may not use (a right held only through a role
+  is not read). On a saved server, `create-tenant` claims and creates the
+  siblings with the admin login and grants the new login those rights on
+  each exact name (`_` escaped, so `app_a_dw` never covers `appxa_dw`),
+  for the login's own account only. A sibling that exists already is
+  refused. Any create refuses a tenant whose own or sibling name another
+  tenant claimed, before anything is made.
+  A hyphenated slug the rule matches is refused: a sibling name holds
+  only lowercase letters, digits and `_`.
+- Shared siblings (a name with no capture) that exist are granted
+  `SELECT` only, to every tenant login: they hold unmanaged models, and every
+  tenant sees the same rows. They are never created or dropped. A per-tenant
+  sibling gets `SELECT`, `INSERT`, `UPDATE`, `DELETE` and the rest of the
+  migrate rights above. Grants go to the login's `user@'%'` account only,
+  and run again at each tenant run, on the names the tenant claimed.
+
+## Changing the rule
+
+Changing `[tenancy.schema_aliases]` for existing tenants is not supported:
+the operator must not do it. The claims in `rustango_tenant_siblings` hold
+the names each tenant was given, and a run whose names differ from them is
+refused before it creates or grants anything; the error names the claimed and
+the new name. Restore the rule. There is no command to accept new names.
+Adding a map entry for a new logical name is fine: a name with no claim yet is
+new. A purge refuses the same difference. The refusal is `SchemaAliasError::RuleChanged`.
+
+## Names from stored data
+
+An app may read a database or schema name from stored data, such as a
+"source schema" setting. Pass it through
+`rustango::sql::tenant_schema_strict(name, &pool)` before it goes into SQL:
+
+- A `[tenancy.schema_aliases.map]` key gives the tenant's physical name.
+- One of the tenant's own databases (its own, or a per-tenant sibling) is
+  returned as it is.
+- Anything else is refused with `SchemaAliasError::NotOwn`, whatever
+  `no_tenant` says: another tenant's name, a shared name, a system database.
+  A name with quotes, dots or backticks is refused as `InvalidName`.
+- `rustango::sql::tenant_databases(&pool)` lists the tenant's own databases,
+  its own first. Check a name against it when the data is saved.
+- With no rule, the tenant's only own name is its database (Postgres schema
+  mode: its schema), read from its pool.
+- The source must name a tenant: its pool, `TenantConn`, `Tenant` or
+  `TenantScope`. The registry, or a pool opened by hand, is refused.
+  `tenant_schema_strict_on` and `tenant_databases_on` take a connection.
+- SQLite is refused (`Unsupported`).
 
 ## Local development with Docker
 

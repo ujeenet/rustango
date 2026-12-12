@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use fixture::{RcChild, RcParent, RcTag};
-use rustango::sql::{fetch_with_prefetch_pool, fetch_with_prefetch_related};
+use rustango::sql::{fetch_with_prefetch, fetch_with_prefetch_related};
 
 fn assert_golden(name: &str, actual: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -86,7 +86,7 @@ async fn viewset_lists_are_unchanged() {
 #[tokio::test]
 async fn prefetch_results_are_unchanged() {
     let pool = fixture::seeded_pool().await;
-    let fk: Vec<(RcParent, Vec<RcChild>)> = fetch_with_prefetch_pool(
+    let fk: Vec<(RcParent, Vec<RcChild>)> = fetch_with_prefetch(
         RcParent::objects().order_by(&[("id", false)]),
         "parent",
         &pool,
@@ -105,7 +105,7 @@ async fn prefetch_results_are_unchanged() {
         .iter()
         .all(|(_, k)| k.len() == fixture::CHILDREN_PER_PARENT as usize));
     let parent = |p: &RcParent| format!("{} {:?}", p.id, p.name);
-    let child = |c: &RcChild| format!("{} {} {:?} {}", c.id, c.parent.pk(), c.title, c.rank);
+    let child = |c: &RcChild| format!("{} {} {:?} {}", c.id, c.parent.key(), c.title, c.rank);
     let mut text = stitched(&fk, parent, child);
     text.push_str(&stitched(&m2m, parent, |t| {
         format!("{} {:?}", t.id, t.name)

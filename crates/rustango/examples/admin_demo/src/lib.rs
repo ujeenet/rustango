@@ -35,18 +35,18 @@ pub struct Tag {
     table = "posts",
     display = "title",
     admin(
-        list_display       = "id, title, author_id, status, view_count, published_at",
+        list_display = "id, title, author_id, status, view_count, published_at",
         list_display_links = "id, title",
-        list_filter        = "status, author_id",
-        search_fields      = "title, body",
-        search_help_text   = "Search posts by title or body",
-        ordering           = "-published_at",
-        list_per_page      = 10,
-        date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
-        actions            = "publish, archive",
+        list_filter = "status, author_id",
+        search_fields = "title, body",
+        search_help_text = "Search posts by title or body",
+        ordering = "-published_at",
+        list_per_page = 10,
+        date_hierarchy = "published_at",
+        fieldsets = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
+        actions = "publish, archive",
     ),
-    audit(track = "title, body, status"),
+    audit(track = "title, body, status")
 )]
 pub struct Post {
     #[rustango(primary_key)]
@@ -102,14 +102,21 @@ pub async fn seed(pool: &Pool) -> Result<(), Box<dyn std::error::Error + Send + 
         let mut a = Author {
             id: Auto::default(),
             name: name.into(),
-            email: format!("{}@example.com", name.split(' ').next().unwrap().to_lowercase()),
+            email: format!(
+                "{}@example.com",
+                name.split(' ').next().unwrap().to_lowercase()
+            ),
         };
         a.save(pool).await?;
         author_ids.push(a.id.get().copied().unwrap());
     }
 
     for t in ["rust", "web", "orm", "admin", "async"] {
-        let mut tag = Tag { id: Auto::default(), name: t.into(), slug: t.into() };
+        let mut tag = Tag {
+            id: Auto::default(),
+            name: t.into(),
+            slug: t.into(),
+        };
         tag.save(pool).await?;
     }
 
@@ -121,7 +128,9 @@ pub async fn seed(pool: &Pool) -> Result<(), Box<dyn std::error::Error + Send + 
             id: Auto::default(),
             title: format!("Post {i}: exploring rustango"),
             slug: format!("post-{i}"),
-            body: format!("This is the body of post {i}. It exists to fill the admin with browsable content."),
+            body: format!(
+                "This is the body of post {i}. It exists to fill the admin with browsable content."
+            ),
             status: statuses[(i as usize) % 3].into(),
             author_id: author_ids[(i as usize) % author_ids.len()],
             view_count: (i * 37) % 500,
@@ -149,7 +158,9 @@ pub async fn seed(pool: &Pool) -> Result<(), Box<dyn std::error::Error + Send + 
 ///
 /// # Errors
 /// On the prod tier without a valid `RUSTANGO_SESSION_SECRET`.
-pub fn admin_router(pool: Pool) -> Result<axum::Router, rustango::auth::signed_cookie::SessionSecretError> {
+pub fn admin_router(
+    pool: Pool,
+) -> Result<axum::Router, rustango::auth::signed_cookie::SessionSecretError> {
     use rustango::admin::ActionPerm;
     use rustango::auth::signed_cookie::{tier_from_env, try_load_session_secret_for_tier};
     let secret = try_load_session_secret_for_tier(
@@ -185,7 +196,7 @@ async fn set_status(
             .set("status", status)
             .compile()
             .map_err(|e| AdminError::Internal(e.to_string()))?;
-        rustango::sql::update_tx(ctx.tx(), &query).await?;
+        rustango::sql::update_tx(&query, ctx.tx()).await?;
     }
     Ok(())
 }

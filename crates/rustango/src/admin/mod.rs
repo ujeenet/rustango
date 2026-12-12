@@ -10,7 +10,7 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let pool = Pool::connect(&std::env::var("DATABASE_URL")?).await?;
-//!     migrate::apply_all_pool(&pool).await?;
+//!     migrate::apply_all(&pool).await?;
 //!
 //!     let app = admin::router(pool);
 //!     let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
@@ -31,11 +31,11 @@
 //!
 //! ## Module layout
 //!
-//! - [`urls`]: `router(pool)`, `Builder`, `Config`, `AppState`.
-//! - [`views`]: one async fn per route.
-//! - [`helpers`]: model lookup, FK joins, cell and form rendering, pager.
-//! - [`templates`]: the bundled Tera registry and the render entry point.
-//! - [`errors`]: `AdminError` and its `IntoResponse` impl.
+//! - `urls`: `router(pool)`, `Builder`, `Config`, `AppState`.
+//! - `views`: one async fn per route.
+//! - `helpers`: model lookup, FK joins, cell and form rendering, pager.
+//! - `templates`: the bundled Tera registry and the render entry point.
+//! - `errors`: `AdminError` and its `IntoResponse` impl.
 //! - `forms`, `render`, `auth`: value parsing, HTML rendering, HTTP
 //!   Basic auth middleware.
 
@@ -55,12 +55,6 @@ pub mod inlines;
 pub mod list_filters;
 mod login_view;
 mod manage_admin;
-#[doc(hidden)]
-#[deprecated(
-    since = "0.80.0",
-    note = "moved to rustango::auth::object_permissions; the old path is removed in 1.0.0"
-)]
-pub mod object_permissions;
 pub mod queryset_hooks;
 pub mod session;
 /// OpenID Connect and social-OAuth login for the admin. The core is

@@ -34,7 +34,8 @@
 //! | `makemigrations --empty <name>` | Write an empty scaffold for hand-authored data migrations. |
 //! | `migrate` | Apply every pending migration. |
 //! | `migrate <target>` | Forward-or-back to `<target>`. `zero` wipes everything. |
-//! | `downgrade [N]` | Step back N applied migrations (default 1). |
+//! | `migrate --fake <name>` | Record `<name>` as applied without running it. |
+//! | `downgrade [N]` | Step back N applied migrations (default 1); `--accept-data-loss` past a drop. |
 //! | `showmigrations` / `status` | List migrations with `[X]`/`[ ]` applied marker. |
 //! | `--help` / `-h` / `help` | Print usage. |
 
@@ -195,7 +196,23 @@ pub(crate) async fn run_with_writer_for<W: Write + Send, F: crate::migrate::v2::
     writer: &mut W,
     verbs: &[&[&str]],
 ) -> Result<(), MigrateError> {
-    let args: Vec<String> = args.into_iter().collect();
+    let mut args: Vec<String> = args.into_iter().collect();
+    // `--table-lock-timeout` goes with every verb that migrates.
+    let flag = crate::migrate::take_table_lock_flag(&mut args)?;
+    let run = Box::pin(dispatch_verb(route, dir, args, writer, verbs));
+    match flag {
+        Some(t) => crate::migrate::with_table_lock_timeout(t, run).await,
+        None => run.await,
+    }
+}
+
+async fn dispatch_verb<W: Write + Send, F: crate::migrate::v2::cli::Fleet>(
+    route: crate::migrate::v2::cli::Route<'_, F>,
+    dir: &Path,
+    args: Vec<String>,
+    writer: &mut W,
+    verbs: &[&[&str]],
+) -> Result<(), MigrateError> {
     let cmd = args.first().map_or("", String::as_str);
     if crate::cli_verbs::ENGINE_V1_VERBS.contains(&cmd) {
         crate::cli_verbs::require_v1_for(&args, dir)?;
@@ -594,7 +611,23 @@ fn print_v1_migration_help<W: Write>(w: &mut W) -> std::io::Result<()> {
         w,
         "      Forward or back to <target>. `zero` unapplies every"
     )?;
-    writeln!(w, "      applied migration.\n")?;
+    writeln!(
+        w,
+        "      applied migration. A rollback over a dropped table or"
+    )?;
+    writeln!(
+        w,
+        "      column needs --accept-data-loss: it comes back empty.\n"
+    )?;
+    writeln!(w, "  migrate --fake <name> [--system]")?;
+    writeln!(
+        w,
+        "      Record <name> as applied without running it, once the"
+    )?;
+    writeln!(
+        w,
+        "      database matches it (recovery after a partial apply).\n"
+    )?;
     writeln!(w, "  migrate --dry-run")?;
     writeln!(
         w,
@@ -631,7 +664,7 @@ fn print_v1_migration_help<W: Write>(w: &mut W) -> std::io::Result<()> {
         w,
         "      NOT NULL with no default). Refuses to touch applied rows.\n"
     )?;
-    writeln!(w, "  downgrade [N]")?;
+    writeln!(w, "  downgrade [N] [--plan] [--accept-data-loss]")?;
     writeln!(w, "      Step back N applied migrations (default 1).\n")?;
     writeln!(w, "  showmigrations | status")?;
     writeln!(w, "      List migrations with [X]/[ ] applied marker.\n")?;

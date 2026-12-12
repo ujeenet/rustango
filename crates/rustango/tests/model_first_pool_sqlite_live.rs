@@ -3,6 +3,7 @@
 //! `first_or_fail_pool` shortcuts — Eloquent `Model::first()` /
 //! `Model::firstOrFail()` parity.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, ExecError, Pool};
 use rustango::Model;
 

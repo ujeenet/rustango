@@ -8,6 +8,8 @@ pub(crate) mod checksum;
 pub(crate) mod cli;
 pub(crate) mod commute;
 pub(crate) mod data;
+#[cfg(feature = "_failpoints")]
+pub(crate) mod failpoint;
 pub(crate) mod format;
 pub(crate) mod graph;
 pub(crate) mod history;
@@ -32,23 +34,33 @@ pub(crate) mod system;
 pub mod testing;
 
 pub use step::{
-    leaked_bytes, Batch, DataStep, HistError, HistQuery, HistRow, HistTable, Progress, StepCtx,
-    StepError, StepFn, StepFuture, StepResult,
+    Batch, HistError, HistQuery, HistRow, HistTable, Progress, StepCtx, StepError, StepFn,
+    StepFuture, StepResult,
 };
+// What `#[data_step]` submits, and a diagnostic; not public API.
+#[doc(hidden)]
+pub use step::{leaked_bytes, DataStep};
+#[cfg(test)]
+#[path = "alias_live_tests.rs"]
+mod alias_live_tests;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
 pub(crate) mod perf_tests;
 #[cfg(test)]
+mod render_alias_tests;
+#[cfg(test)]
 mod render_live_tests;
 #[cfg(test)]
 mod render_tests;
 
-/// Why a v2 file or project does not load. Each code is stable: docs and
-/// `allow` entries name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a v2 file or project does not load, as [`MigrateError::V2`] carries
+/// it. Each code is stable: docs and `allow` entries name it.
+///
+/// [`MigrateError::V2`]: crate::migrate::MigrateError::V2
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub(crate) enum Code {
+pub enum Code {
     /// A replayed op does not match state, or a precondition fails.
     State,
     /// Not a valid v2 file: bad JSON, an unknown or missing key, a bad value.
@@ -122,10 +134,21 @@ pub(crate) enum Code {
     Unresolved,
     /// A partial or failed data step whose code changed since it started.
     StepChanged,
+    /// A table placed in a named schema where it cannot be: on SQLite, or
+    /// in an `every_database` file.
+    Placement,
+    /// A placed model the schema-alias rule refuses: a logical name it does
+    /// not map, or a managed tenant model or an FK on a shared name.
+    AliasRule,
+    /// A table moved or created in another schema whose names live objects
+    /// there already hold.
+    NameClash,
 }
 
 impl Code {
-    pub(crate) const fn as_str(self) -> &'static str {
+    /// The stable `MV2-E…` code.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::State => "MV2-E001",
             Self::File => "MV2-E002",
@@ -161,8 +184,27 @@ impl Code {
             Self::OtherSchema => "MV2-E031",
             Self::Conflict => "MV2-E033",
             Self::FrameworkTable => "MV2-E034",
+            Self::Placement => "MV2-E035",
+            Self::AliasRule => "MV2-E036",
+            Self::NameClash => "MV2-E037",
             Self::FkType => "MV2-E3780",
             Self::CheckColumn => "MV2-E3959",
+        }
+    }
+}
+
+impl std::fmt::Display for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<LoadError> for crate::migrate::MigrateError {
+    fn from(e: LoadError) -> Self {
+        Self::V2 {
+            code: e.code,
+            at: e.at,
+            msg: e.msg,
         }
     }
 }
@@ -186,5 +228,4 @@ impl LoadError {
     }
 }
 
-/// The longest identifier every backend takes (PG truncates at 63 bytes).
-pub(crate) const MAX_IDENT: usize = 63;
+pub(crate) use crate::core::MAX_IDENT;

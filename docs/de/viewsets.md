@@ -452,11 +452,57 @@ SQLite gleichermaßen.
 | `#[serializer(read_only)]` | in der Ausgabe enthalten |
 | `#[serializer(write_only)]` | **weggelassen** aus der Ausgabe |
 
-> **`nested` / `many`-Vorbehalt.** Verschachtelte und Sammlungs-Serializer-Felder werden
-> nur gerendert, wenn die verwandten Zeilen geladen wurden (über `select_related` / ein Eager-
-> Fetch); andernfalls fallen sie auf ihren Standardwert zurück. Die automatische ViewSet-Listen-
-> Abfrage lädt die Basiszeile — verdrahte Beziehungen explizit, wenn ein verschachteltes Feld befüllt
-> werden muss.
+### Verwandte Zeilen: `select_related` und `prefetch_related`
+
+Ein `nested`- oder `slug`-Feld braucht seine FK-Zeile, ein `many`-Feld seine
+Kindzeilen. Nenne sie am Builder, und die Antworten von list, retrieve und den
+Schreibaktionen laden sie:
+
+```rust
+let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
+    .serializer::<PostOut>()
+    .select_related(&["author"])            // FK, in derselben Abfrage gejoint
+    .prefetch_related(&["tags", "comments"]) // M2M / Reverse-FK, je eine Abfrage
+    .router("/api/posts", pool);
+```
+
+Eine Seite kostet für 3 Zeilen dieselben Abfragen wie für 100: die Seite, ihr
+`count` und eine pro vorab geladener Beziehung. Ein `many`-Feld füllt sich aus der
+Beziehung, die sein Name (oder `source`) nennt; `prefetch_related_filtered("comments", qs)`
+liest die Kinder über dein eigenes `QuerySet` (gefiltert, sortiert).
+
+Verwandte Zeilen bleiben in den Scopes ihres eigenen Modells: Ein soft-gelöschter
+Elterndatensatz oder eine Zeile, die ein Queryset-Scope verbirgt, wird nicht
+geladen, sein Feld rendert also seinen Standardwert (eine leere Liste bei `many`).
+Eine verwandte Tabelle mit `"view"`-Hook lässt das Einhängen paniken, außer mit
+`skip_object_permissions()`. Nicht geladene Felder rendern ebenfalls ihren Standardwert; ein `nested(strict)`-Feld rendert `null`.
+
+### Für den Aufrufer rendern
+
+Zeilen rendern über `from_model_in` / `to_value_in` mit einem
+`SerializerContext`: dem angemeldeten Benutzer und seinen Codenamen.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub id: i64,
+    #[serializer(source = "body", requires_perm = "posts.audit")]
+    pub raw_body: String,                 // fehlt ohne den Codenamen
+    #[serializer(method = "is_mine", context)]
+    pub mine: bool,
+}
+
+impl PostOut {
+    fn is_mine(p: &Post, ctx: &SerializerContext) -> bool {
+        ctx.user_id().is_some_and(|u| u.get() == p.author_id)
+    }
+}
+```
+
+Ohne den Codenamen ist ein Create, Update oder Partial Update, das ein
+`requires_perm`-Feld sendet, ein `403`. Codenamen werden nur gelesen, wenn ein
+Serializer den Kontext nutzt.
 
 ### Eingabe — Anfragen werden validiert und gefiltert
 
@@ -473,8 +519,12 @@ Bei `create` und `update`, wenn ein Serializer registriert ist:
    Spalte aufgelöst. So kann ein Client kein servergesteuertes Feld setzen, indem er es in den
    Body einschließt.
 
-> **Form-urlencoded-Bodies** (vs. JSON) überspringen `validate()` — es gibt keinen typisierten
-> Wert zu validieren — bekommen aber trotzdem die Filterung schreibbarer Felder.
+> **Standardmäßig nur JSON-Bodies.** Jeder andere `Content-Type`, oder keiner,
+> ergibt `415 unsupported_media_type`, damit ein fremdes HTML-Formular nicht
+> schreiben kann. `accept_forms()` liest auch `application/x-www-form-urlencoded`;
+> mit Cookie- oder HTTP-Basic-Anmeldung gehört dann ein CSRF-Layer dazu.
+> Formular-Bodies überspringen `validate()` — es gibt keinen typisierten Wert zu
+> validieren — bekommen aber trotzdem die Filterung schreibbarer Felder.
 
 Unter der Haube sind dies die Methoden `validate()`, `writable_source_fields()`
 und `from_writable_json()` des `ModelSerializer`-Traits, alle generiert von
@@ -573,9 +623,16 @@ Für eine **schreibgeschützte** Ressource (nur list + retrieve) füge `read_onl
 ViewSet::for_model(Post::SCHEMA, &["id", "title"]).read_only() // builder
 ```
 
-Es gibt keinen Umschalter pro Verb außer read_only. Für „alles außer Löschen"
-binde das ViewSet ein und überschreibe die eine Route mit deinem eigenen Handler (siehe
-[Eigene Aktionen](#eigene-aktionen-jenseits-von-crud)).
+Um einzelne Schreibaktionen wegzulassen, rufe `.without(..)` am Builder auf. Das
+weggelassene Verb wird nicht eingebunden (es antwortet mit `405`) und fehlt im
+OpenAPI-Dokument. `Update` deckt PUT und PATCH ab.
+
+```rust
+use rustango::api::viewset::WriteAction;
+
+// alles außer DELETE
+ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
+```
 
 ---
 
@@ -592,6 +649,7 @@ binde das ViewSet ein und überschreibe die eine Route mit deinem eigenen Handle
 | `page_size` | `20` | 20 | Zeilen pro Seite (Client-`?page_size=` gedeckelt bei 100). |
 | `read_only` | *(Flag)* | aus | Nur GET (list + retrieve) exponieren. |
 | `allow_anonymous` | *(Flag)* | aus | Erklärt, dass Schreibaktionen ohne Codenamen offen sein sollen; ohne es (oder `read_only`) verweigern sie das Einhängen. |
+| `accept_forms` | *(Flag)* | aus | Liest auch urlencoded-Bodies; ohne es nur JSON, alles andere ist ein `415`. |
 | `permissions(...)` | `permissions(create = "posts.add")` | keiner | Berechtigungs-Codenamen pro Aktion; braucht `tenancy`. |
 
 ---
@@ -604,6 +662,8 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | Methode | Zweck |
 |---|---|
 | `serializer::<S>()` | Einen Serializer für typisierte Ausgabe + Eingabe verdrahten (tri-dialektfähig). |
+| `select_related(&["author"])` | FK-Zeilen für `nested`- / `slug`-Felder joinen. |
+| `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | `many`-Felder laden, eine Abfrage pro Beziehung. |
 | `filter_fields(&["…"])` | `?field=value`-Filterung aktivieren. |
 | `search_fields(&["…"])` | `?search=` aktivieren. |
 | `ordering(&[("field", desc)])` | Standardsortierreihenfolge. |
@@ -618,6 +678,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `related_filter(fk_field, backend)` | Begrenzt, welche Zielzeilen ein FK im Body nennen darf; jede andere ist ein `422`. |
 | `read_only()` | Nur GET. |
 | `allow_anonymous()` | Schreibzugriffe ohne Codenamen sind gewollt; ohne es verweigern sie das Einhängen. |
+| `accept_forms()` | Liest auch urlencoded-Bodies (Standard: nur JSON, sonst `415`). |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Codename-Gates pro Aktion; beide brauchen `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Keyset-Paginierung (überspringt `COUNT(*)`). Jede total geordnete NOT-NULL-Spalte: Integer, Timestamp, Datum, UUID oder String. |
 | `limit_offset_pagination()` | `?limit=&offset=`-Fensterung. |
@@ -625,7 +686,7 @@ Felder, die Antworten zeigen und Bodies schreiben dürfen. Jede weitere Methode 
 | `filter_backend(closure)` | Eigene `WHERE`-Prädikate über `filter_fields` hinaus hinzufügen. |
 | `throttle(…)` / `throttle_all(max, secs)` | Rate-Limits pro Aktion mit festem Zeitfenster; `QUERY` verbraucht das Budget der Liste. |
 | `skip_object_permissions()` | Überspringt die Objekt-Berechtigungs-Hooks und Queryset-Scopes der App, für eine API, die ihre Zeilen selbst schützt. Die Hooks des Frameworks laufen weiter. |
-| `view_hook_scan_cap(n)` | Höchstens so viele Zeilen liest eine Liste für den `"view"`-Hook (Standard 2 000, im Admin 10 000; höchstens 100 000); darüber ist eine Seiten- oder Offset-Liste ein `400` (Cursor-Listen funktionieren weiter). Ein Serializer-Feld `nested` / `many` / `slug` auf eine Tabelle mit `view`-Hook oder Queryset-Scope lässt das Einhängen paniken, außer mit `skip_object_permissions()`. |
+| `view_hook_scan_cap(n)` | Höchstens so viele Zeilen liest eine Liste für den `"view"`-Hook (Standard 2 000, im Admin 10 000; höchstens 100 000); darüber ist eine Seiten- oder Offset-Liste ein `400` (Cursor-Listen funktionieren weiter). Ein Serializer-Feld `nested` / `many` / `slug` auf eine Tabelle mit `view`-Hook lässt das Einhängen paniken, außer mit `skip_object_permissions()`; Queryset-Scopes gelten für die verwandten Zeilen. |
 | `router(prefix, pool)` | Tri-dialektfähig einbinden (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(Mandantenfähigkeit)* mit Mandantenauflösung pro Anfrage einbinden. |
 
@@ -646,15 +707,20 @@ Lookups über ein `__suffix`:
 ?body__isnull=false
 ```
 
-Unterstützte Lookups: `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `contains`,
-`icontains`, `startswith`, `istartswith`, `endswith`, `iendswith`, `isnull`
-(kein Suffix = exakt). Felder, die nicht in `filter_fields` stehen, werden ignoriert.
+Unterstützte Lookups: `iexact`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`,
+`range` (`lo,hi`), `contains`, `icontains`, `startswith`, `istartswith`,
+`endswith`, `iendswith`, `isnull` und die Datumsteile `year`, `month`, `day`,
+`hour`, `minute`, `second`, `quarter`, `week`, `week_day`, `date`, optional
+gefolgt von einem Vergleich (`created_at__date__gte=2026-01-01`). Kein Suffix = exakt.
+Ein reines Datum auf einem Datetime-`__gte` / `__lte` deckt den ganzen UTC-Tag ab.
+
+Ein leerer Wert ist kein Filter. Ein unbekannter Lookup oder ein Wert, der sich nicht parsen lässt, ist ein `400`, das den Parameter nennt; ist ein `filter_backend` registriert, bleibt ein unbekannter Lookup dem Backend überlassen. Die LIKE-Lookups brauchen ein String-Feld. Felder, die nicht in `filter_fields` stehen, werden ignoriert.
 
 **Suche** — `?search=term` durchsucht `search_fields` mit einem Groß-/Kleinschreibung-unabhängigen ODER.
 
 **Sortierung** — `?ordering=field,-other` (`-` = DESC). Jedes Feld, das die Antwort
 zeigt (mit Serializer: die Felder, die er rendert), ist sortierbar, sofern du es nicht mit `.ordering_fields([...])` einschränkst. Ohne Parameter gilt der
-`ordering`-Standard. Alle lassen sich kombinieren.
+`ordering`-Standard, sonst das `default_order` des Models; der Primärschlüssel entscheidet immer Gleichstände. Alle lassen sich kombinieren.
 
 ---
 
@@ -721,8 +787,8 @@ Unabhängig von einem Serializer erzwingt der Schreibpfad immer das **Schema**:
   In einem JSON-Body ist nur `null` gleich `NULL`: `""` auf einem nullbaren `String` bleibt `""`.
 - **Zahlen** — NaN und Unendlich ergeben einen `400`; eine als JSON-Zahl gesendete
   Dezimalzahl behält alle Ziffern.
-- **Datenbank-Constraints** — Unique, Fremdschlüssel und Check-Constraints tauchen
-  als `400` beim INSERT/UPDATE auf.
+- **Datenbank-Constraints** — ein doppelter Schlüssel ist ein `409` (`conflict`); Fremdschlüssel
+  und Check-Constraints tauchen als `400` beim INSERT/UPDATE auf.
 
 Also bekommst du selbst ohne Serializer Typ- + Erforderlich- + DB-Constraint-Validierung;
 verdrahte einen Serializer, um deklarative Längen-/Bereichs-/Auswahl-Prüfungen (automatisch geerbt)
@@ -771,6 +837,33 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .tenant_router("/api/posts");
 ```
 
+Jede Aktion nimmt auch eine Any-of-Liste, `with_list_any(…)` … `with_destroy_any(…)`:
+der Benutzer braucht dann zusätzlich einen dieser Codenamen, etwa `posts.view` oder
+`posts.change`. Eine Anfrage liest die Codenamen des Benutzers einmal, egal wie viele
+Prüfungen sie ausführt.
+
+Dieselben Regeln schützen eine normale Route: `.require_perm("posts.view")`,
+`.require_any_perm(&["posts.view", "posts.change"])` oder
+`.require_all_perm(&[…])`, innerhalb von `require_auth`. Ein Handler oder eine
+eigene Aktion liest die Codenamen des Aufrufers mit dem Extraktor `CallerPerms`,
+der den Lesevorgang der Anfrage wiederverwendet:
+
+```rust
+use rustango::auth::permissions::CallerPerms;
+
+async fn export(perms: CallerPerms) -> StatusCode {
+    if !perms.has_any(&["posts.view", "posts.export"]) {
+        return StatusCode::FORBIDDEN;
+    }
+    StatusCode::OK
+}
+```
+
+`require_perm` nimmt dieselben Regeln wie die Decorators: einen Codenamen,
+einen `String`, ein Array (alle davon) oder eine `PermRule`. `CallerPerms` liest
+den Benutzer der Auth-Schicht, sonst den der Mandanten-Session, und funktioniert
+daher auch hinter den Decorator-Gates.
+
 An `tenant_router` muss der Benutzer zum gerouteten Tenant gehören. An einem
 `.router(prefix, pool)` mit festem Pool zählt nur ein Benutzer aus deiner eigenen
 Single-Database-Auth-Schicht; der Benutzer eines Tenants (`require_auth`, eine
@@ -796,7 +889,9 @@ Offset-Liste ein `400`: Queryset-Scope ergänzen oder Cursor-Paginierung nutzen)
 `change` prüft nur die gespeicherte Zeile. `auth::object_permissions::Actor::of(&parts)`
 sagt einem Hook, wer fragt; ein Agent-Token ist nie Superuser.
 `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`, `rustango_operators`,
-`rustango_admin_users` und die SSO-Tabellen lehnen
+`rustango_admin_users`, die Rechte-Tabellen
+(`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)
+und die SSO-Tabellen lehnen
 `ViewSet::for_model` und die fünf Template-Views ab.
 
 **Drosselung** wendet Limits pro Client mit festem Zeitfenster an, pro Aktion:
@@ -889,6 +984,41 @@ Body steht, Update verschiebt die Zeile nie, und ein Schreibzugriff ohne Princip
 Superuser sind standardmäßig nicht besonders; `.superuser_sees_all()` schaltet das frei, denn
 „Admins sehen alles" ist eine Produktentscheidung, keine des Frameworks.
 
+#### Nach einem handelnden Subjekt eingrenzen
+
+Manche Apps melden ein Konto an, das für eine andere Zeile handelt: Mitarbeiter am
+Datensatz eines Kunden, ein Portal-Nutzer, der an eine Person gebunden ist.
+`OwnedBy::subject(kind, column)` grenzt auf dieses Subjekt statt auf den Nutzer ein,
+bei denselben Aktionen und mit demselben Schreib-Pin.
+
+```rust
+use rustango::auth::{ActingSubject, Principal, SubjectResolver};
+use rustango::tenancy::middleware::RouterAuthExt as _;
+
+struct PortalCustomer;
+
+impl SubjectResolver for PortalCustomer {
+    async fn resolve(&self, p: &Principal, parts: &mut Parts) -> Option<ActingSubject> {
+        let id = customer_of(p.user_id(), parts).await?; // Ihre verifizierte Abfrage
+        Some(ActingSubject::new("customer", id))
+    }
+}
+
+ViewSet::for_model(Invoice::SCHEMA, &["id", "customer_id", "total"])
+    .filter_backend(OwnedBy::subject("customer", "customer_id"))
+    .tenant_router("/api/invoices")
+    .resolve_subject(PortalCustomer) // innerhalb der Auth-Schicht
+    .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+```
+
+Das Subjekt kommt nur aus Ihrem `SubjectResolver`, eingebunden mit
+`resolve_subject` innerhalb der Auth-Schicht. Er läuft einmal pro angemeldeter
+Anfrage; ein Header, ein Body-Feld oder ein von anderem Code eingefügtes
+`ActingSubject` wird nie gelesen. Kein Subjekt, oder eines anderer Art, scheitert
+geschlossen wie ein fehlender Principal: eine leere Liste, 404 auf Einträgen und 403
+beim Schreiben. Für einen `register_queryset_scope!`-Hook liefert
+`ActingSubject::scope(parts, "customer", "customer_id")` denselben Filter.
+
 #### Woher die Identität kommt
 
 [`Principal`] ist der eine Identitätstyp, aufgelöst aus dem, was die Anfrage
@@ -906,11 +1036,11 @@ bei der nächsten Anfrage auf zu funktionieren, nicht erst wenn das Token abläu
 use rustango::auth::{OptionalPrincipal, Principal};
 
 async fn mine(principal: Principal) -> String {          // 401 when absent
-    format!("user {}", principal.user_id)
+    format!("user {}", principal.user_id())
 }
 
 async fn home(OptionalPrincipal(who): OptionalPrincipal) -> String {
-    who.map_or("anonymous".into(), |p| format!("user {}", p.user_id))
+    who.map_or("anonymous".into(), |p| format!("user {}", p.user_id()))
 }
 ```
 
@@ -949,7 +1079,7 @@ impl ViewSetFilter for OwnerFilter {
         vec![WhereExpr::Predicate(Filter::new(
             schema.field("owner_id").expect("owner_id").column,
             Op::Eq,
-            SqlValue::from(principal.user_id),
+            SqlValue::from(principal.user_id()),
         ))]
     }
 }

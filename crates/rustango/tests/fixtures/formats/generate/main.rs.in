@@ -3,7 +3,13 @@
 //! `crates/rustango`) and this file as `src/main.rs`, copy the tag's
 //! Cargo.lock, then from a scratch cwd run it once built with `--features v2`
 //! (0.71.0 and later; no features before) and once with `--features payloads`,
-//! passing the output dir.
+//! passing the output dir. 0.95.0 and later: the `v2` dir comes from two more
+//! runs into a fresh dir, `--features aliases` then `--features aliases_moved`
+//! (placed models, a move, a drop and a squash), and the `v1` dir from one
+//! run with `--features aliases_v1` (a placed model in engine v1 files).
+//! 0.90.0 and later: `ledger/` comes from a run with `--features ledger`
+//! and `MYSQL_URL` set to an empty scratch database (MySQL probes every
+//! DDL unit, so its plans hold most `expect` kinds).
 #![allow(deprecated)]
 
 use std::collections::HashMap;
@@ -35,6 +41,40 @@ pub struct Post {
     pub published: bool,
 }
 
+/// A placed model.
+#[cfg(any(feature = "aliases", feature = "aliases_v1"))]
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fmt_fact", schema = "data_warehouse")]
+pub struct Fact {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    pub amount: i64,
+}
+
+/// Moves into `data_warehouse` with `aliases_moved`.
+#[cfg(feature = "aliases")]
+#[derive(Model, Debug, Clone)]
+#[cfg_attr(not(feature = "aliases_moved"), rustango(table = "fmt_moved"))]
+#[cfg_attr(
+    feature = "aliases_moved",
+    rustango(table = "fmt_moved", schema = "data_warehouse")
+)]
+pub struct Moved {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(max_length = 50)]
+    pub label: String,
+}
+
+/// Dropped with `aliases_moved`.
+#[cfg(all(feature = "aliases", not(feature = "aliases_moved")))]
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "fmt_gone", schema = "data_warehouse")]
+pub struct Gone {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+}
+
 fn put(dir: &Path, name: &str, v: &impl serde::Serialize) {
     let text = serde_json::to_string_pretty(v).unwrap();
     std::fs::write(dir.join(name), text + "\n").unwrap();
@@ -43,32 +83,134 @@ fn put(dir: &Path, name: &str, v: &impl serde::Serialize) {
 async fn manage(pool: &Pool, dir: &Path, args: &[&str]) {
     let mut out = Vec::new();
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-    rustango::migrate::manage::run_with_writer(pool, dir, args, &mut out)
+    rustango::manage::migrate::run_with_writer(pool, dir, args, &mut out)
         .await
         .unwrap_or_else(|e| panic!("{e}\n{}", String::from_utf8_lossy(&out)));
     print!("{}", String::from_utf8_lossy(&out));
 }
 
+#[cfg(not(any(feature = "aliases", feature = "aliases_v1")))]
 use rustango::migrate::file::{CallbackOp, Migration, Operation};
 
 #[tokio::main]
 async fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("out dir"));
 
-    #[cfg(not(feature = "payloads"))]
+    #[cfg(not(any(feature = "payloads", feature = "ledger")))]
     migrations(&out).await;
+    #[cfg(feature = "ledger")]
+    ledger(&out).await;
     #[cfg(feature = "payloads")]
     payloads(&out);
 }
 
-#[cfg(not(feature = "payloads"))]
+#[cfg(all(not(feature = "payloads"), feature = "aliases"))]
+async fn migrations(out: &Path) {
+    // Engine v2 files with placed models; SQLite writes them, never runs them.
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let v2 = out.join("v2");
+    std::fs::create_dir_all(&v2).unwrap();
+    #[cfg(not(feature = "aliases_moved"))]
+    manage(&pool, &v2, &["dbmigrate", "make", "initial"]).await;
+    #[cfg(feature = "aliases_moved")]
+    {
+        manage(&pool, &v2, &["dbmigrate", "make", "moved"]).await;
+        manage(&pool, &v2, &["dbmigrate", "squash", "project", "0001_initial..0002_moved"]).await;
+    }
+}
+
+#[cfg(all(not(feature = "payloads"), feature = "aliases_v1"))]
+async fn migrations(out: &Path) {
+    // Engine v1 files with a placed model; SQLite writes them, never runs them.
+    let pool = Pool::connect("sqlite::memory:").await.unwrap();
+    let v1 = out.join("v1");
+    std::fs::create_dir_all(&v1).unwrap();
+    manage(&pool, &v1, &["makemigrations"]).await;
+}
+
+/// The ledger's frozen unit plans after a run on MySQL, one row per file.
+#[cfg(feature = "ledger")]
+async fn ledger(out: &Path) {
+    use serde_json::json;
+    let url = std::env::var("MYSQL_URL").expect("MYSQL_URL: an empty scratch database");
+    let pool = Pool::connect(&url).await.unwrap();
+    let dir = out.join("ledger-project");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |id: &str, parents: &[&str], ops: serde_json::Value| {
+        json!({"engine": 2, "format": 1, "id": id, "app": "project", "parents": parents,
+               "target": "tenant", "operations": ops})
+    };
+    let name = json!({"column": "name", "ty": "string", "max_length": 50, "nullable": true});
+    let extra = json!({"column": "extra", "ty": "i32", "nullable": true});
+    let fk = json!({"to": "g_parent", "on": "id", "name": "g_child_parent_fk"});
+    let index = json!({"name": "g_child_name_idx", "columns": ["name"]});
+    put(&dir, "0001_tables.json", &file("0001_tables", &[], json!([
+        {"op": "create_table", "v": 1, "table": {"name": "g_parent", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}},
+        {"op": "create_table", "v": 1, "table": {"name": "g_child", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "auto": true, "nullable": false},
+            {"column": "parent_id", "ty": "i64", "nullable": true},
+            name.clone(),
+            {"column": "n", "ty": "i32", "nullable": true}]}},
+        {"op": "create_table", "v": 1, "table": {"name": "g_gone", "scope": "tenant", "fields": [
+            {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])));
+    put(&dir, "0002_add.json", &file("0002_add", &["0001_tables"], json!([
+        {"op": "add_column", "v": 1, "table": "g_child", "column": extra.clone()},
+        {"op": "add_index", "v": 1, "table": "g_child", "name": "g_child_name_idx",
+         "columns": ["name"]},
+        {"op": "add_index", "v": 1, "table": "g_child", "name": "g_child_parent_idx",
+         "columns": ["parent_id"]},
+        {"op": "add_fk", "v": 1, "table": "g_child", "column": "parent_id", "fk": fk.clone()},
+        {"op": "add_check", "v": 1, "table": "g_child", "name": "g_child_n_ck", "expr": "n >= 0"},
+        {"op": "raw_sql", "v": 1, "id": "raw_sql_probe", "tx": "autocommit",
+         "probe": {"sql": {"any": "SELECT 1 FROM g_parent WHERE id = 0"}},
+         "up": {"any": "INSERT INTO g_parent (id) VALUES (0)"},
+         "down": {"any": "DELETE FROM g_parent WHERE id = 0"}, "state": []},
+        {"op": "raw_sql", "v": 1, "id": "raw_idem", "tx": "autocommit",
+         "probe": {"idempotent": true},
+         "up": {"any": "UPDATE g_parent SET id = id WHERE id = 0"},
+         "down": {"any": "UPDATE g_parent SET id = id WHERE id = 0"}, "state": []}])));
+    put(&dir, "0003_batch.json", &file("0003_batch", &["0002_add"], json!([
+        {"op": "data_sql", "v": 1, "id": "fill_n", "tables": {"read": ["g_child"], "write": ["g_child.n"]},
+         "up": {"any": "UPDATE {{t:g_child}} SET {{c:n}} = 0 WHERE {{batch_range}}"},
+         "batch": {"table": "g_child", "key": "id", "size": 100},
+         "down": {"any": "UPDATE {{t:g_child}} SET {{c:n}} = NULL WHERE {{batch_range}}"}}])));
+    put(&dir, "0004_drop.json", &file("0004_drop", &["0003_batch"], json!([
+        {"op": "drop_check", "v": 1, "table": "g_child", "name": "g_child_n_ck", "was": "n >= 0"},
+        {"op": "drop_fk", "v": 1, "table": "g_child", "column": "parent_id", "was": fk},
+        {"op": "drop_index", "v": 1, "table": "g_child", "name": "g_child_name_idx", "was": index},
+        {"op": "drop_column", "v": 1, "table": "g_child", "column": "extra", "was": extra},
+        {"op": "drop_table", "v": 1, "table": "g_gone", "was": {"name": "g_gone", "scope": "tenant",
+            "pg_pkey": "g_gone_pkey", "columns": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}])));
+    manage(&pool, &dir, &["dbmigrate", "apply"]).await;
+    let rows: Vec<(String, String)> = rustango::sql::raw_query_pool(
+        "SELECT CAST(id AS CHAR), CAST(unit_plan AS CHAR) FROM __rustango_migrations_v2 ORDER BY seq",
+        Vec::new(),
+        &pool,
+    )
+    .await
+    .unwrap();
+    let l = out.join("ledger");
+    std::fs::create_dir_all(&l).unwrap();
+    for (id, plan) in rows {
+        std::fs::write(l.join(format!("{id}.unit_plan.json")), plan).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(all(
+    not(feature = "payloads"),
+    not(feature = "aliases"),
+    not(feature = "aliases_v1"),
+    not(feature = "ledger")
+))]
 async fn migrations(out: &Path) {
     let pool = Pool::connect("sqlite::memory:").await.unwrap();
     // Engine v1 migration files.
     let v1 = out.join("v1");
     std::fs::create_dir_all(&v1).unwrap();
     manage(&pool, &v1, &["makemigrations"]).await;
-    let data = rustango::migrate::manage::make_data_migration(
+    let data = rustango::manage::migrate::make_data_migration(
         &v1,
         "backfill_views",
         "UPDATE fmt_post SET views = 1 WHERE views = 0",
@@ -101,8 +243,8 @@ fn payloads(out: &Path) {
     // Cookie, session and token payloads.
     let p = out.join("payloads");
     std::fs::create_dir_all(&p).unwrap();
-    let secret = rustango::session::SessionSecret::from_bytes(vec![7u8; 32]);
-    let pwf = rustango::session::PasswordFingerprint::of(&secret, "argon2$hash");
+    let secret = rustango::auth::signed_cookie::SessionSecret::from_bytes(vec![7u8; 32]);
+    let pwf = rustango::auth::signed_cookie::PasswordFingerprint::of(&secret, "argon2$hash");
     put(
         &p,
         "tenancy_session.json",
@@ -113,7 +255,7 @@ fn payloads(out: &Path) {
         "member_session.json",
         &rustango::tenancy::member_auth::MemberSessionPayload::new(
             7,
-            &rustango::tenancy::TenantSlug::new(3, "acme"),
+            &rustango::core::tenant::TenantSlug::new(3, "acme"),
             3600,
             pwf.clone(),
         ),
@@ -136,15 +278,15 @@ fn payloads(out: &Path) {
         "admin_session.json",
         &rustango::admin::session::AdminSession::new(5, "alice", true),
     );
-    let mut bag = rustango::sessions::Session::new();
+    let mut bag = rustango::auth::session_store::Session::new();
     bag.set("cart", vec![1, 2, 3]);
     bag.set("theme", "dark");
     put(&p, "session_store.json", &bag);
     put(
         &p,
         "messages.json",
-        &vec![rustango::messages::Message {
-            level: rustango::messages::Level::Success,
+        &vec![rustango::http::messages::Message {
+            level: rustango::http::messages::Level::Success,
             body: "Saved".into(),
             tags: "flash".into(),
         }],
@@ -152,7 +294,7 @@ fn payloads(out: &Path) {
     put(
         &p,
         "oauth2_flow.json",
-        &rustango::oauth2::OAuth2Flow {
+        &rustango::auth::oauth2::OAuth2Flow {
             state: "st".into(),
             pkce_verifier: "pv".into(),
             created_at: 1_800_000_000,
@@ -160,7 +302,7 @@ fn payloads(out: &Path) {
             next: Some("/after".into()),
         },
     );
-    let token = rustango::signing::dumps(&serde_json::json!({"user": 9}), "fmt.salt", b"k3y").unwrap();
+    let token = rustango::crypto::signing::dumps(&serde_json::json!({"user": 9}), "fmt.salt", b"k3y").unwrap();
     std::fs::write(p.join("signing_dumps.txt"), token + "\n").unwrap();
 
     // Job payloads.
@@ -175,11 +317,11 @@ fn payloads(out: &Path) {
         .html_body("<p>Html</p>")
         .header("X-Tag", "fmt")
         .attach_text("note.txt", "hello");
-    put(&j, "email_job.json", &rustango::email_jobs::EmailJob { email });
+    put(&j, "email_job.json", &rustango::email::jobs::EmailJob { email });
     put(
         &j,
         "webhook_event.json",
-        &rustango::webhook_delivery::WebhookEvent {
+        &rustango::jobs::webhook_delivery::WebhookEvent {
             id: "evt_1".into(),
             event: "order.created".into(),
             target_url: "https://hooks.example.com/in".into(),

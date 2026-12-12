@@ -123,7 +123,7 @@ pub async fn email_gaps(pool: &crate::sql::Pool) -> Result<EmailGaps, crate::sql
     let active = WhereExpr::Predicate(Filter::new("active", Op::Eq, SqlValue::Bool(true)));
     let without = count_all().filter(WhereExpr::And(vec![active, blank.clone()]));
     let q = AggregateQuery::new(User::SCHEMA, vec![("n".into(), without.into())]);
-    let rows: Vec<(i64,)> = fetch_aggregate_pool(pool, &q).await?;
+    let rows: Vec<(i64,)> = fetch_aggregate_pool(&q, pool).await?;
     let without_email = rows.first().map_or(0, |r| r.0);
     // One row per email two or more users share, ignoring case and spaces.
     let mut q = AggregateQuery::new(User::SCHEMA, vec![("n".into(), count_all().into())]);
@@ -134,7 +134,7 @@ pub async fn email_gaps(pool: &crate::sql::Pool) -> Result<EmailGaps, crate::sql
         op: Op::Gt,
         rhs: Expr::Literal(SqlValue::I64(1)),
     });
-    let groups: Vec<(i64,)> = fetch_aggregate_pool(pool, &q).await?;
+    let groups: Vec<(i64,)> = fetch_aggregate_pool(&q, pool).await?;
     let count = |n: i64| usize::try_from(n).unwrap_or(0);
     Ok(EmailGaps {
         without_email: count(without_email),

@@ -2,9 +2,10 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{Column as _, Model as _, SelectQuery};
+use rustango::core::SelectQuery;
 use rustango::orm::audit::{self, AuditLog};
-use rustango::sql::{select_rows_as_json, Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::prelude::*;
+use rustango::sql::{select_rows_as_json, Auto, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 use uuid::Uuid;
 
@@ -77,7 +78,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::matrix::fresh_table::<Grant>(pool).await;
     rustango::testkit::matrix::fresh_table::<Key>(pool).await;
     rustango::testkit::matrix::fresh_table::<Session>(pool).await;
-    audit::ensure_table_pool(pool).await.expect("audit table");
+    audit::ensure_table(pool).await.expect("audit table");
     AuditLog::delete_where("entity_table", Key::SCHEMA.table, pool)
         .await
         .expect("clear audit rows");
@@ -157,7 +158,7 @@ async fn db_generated_uuid_pk_fills_on_every_backend(pool: &Pool) {
         d.quote_ident(Voucher::SCHEMA.table),
         d.quote_ident("label")
     );
-    rustango::sql::raw_execute_pool(pool, &insert, Vec::new())
+    rustango::sql::raw_execute_pool(&insert, Vec::new(), pool)
         .await
         .expect("the DB fills the PK");
     let rows: Vec<Voucher> = Voucher::objects().fetch(pool).await.expect("fetch");
@@ -170,8 +171,8 @@ async fn uuid_fk_loads_through_select_related(pool: &Pool) {
     seed_tokens(pool).await;
     let mut grant = Grant {
         id: Auto::default(),
-        token: ForeignKey::unloaded(ID),
-        backup: Some(ForeignKey::unloaded(PARENT)),
+        token: ForeignKey::new(ID),
+        backup: Some(ForeignKey::new(PARENT)),
     };
     grant.insert(pool).await.expect("insert grant");
     let rows: Vec<Grant> = Grant::objects()
@@ -179,8 +180,8 @@ async fn uuid_fk_loads_through_select_related(pool: &Pool) {
         .fetch(pool)
         .await
         .expect("fetch grants");
-    assert_eq!(rows[0].token.pk(), ID);
-    assert_eq!(rows[0].backup.as_ref().map(ForeignKey::pk), Some(PARENT));
+    assert_eq!(*rows[0].token.key(), ID);
+    assert_eq!(rows[0].backup.as_ref().map(|fk| *fk.key()), Some(PARENT));
     let token = rows[0].token.value().expect("token loaded");
     assert_eq!(token.parent, Some(PARENT), "{}", pool.dialect().name());
 }
@@ -190,7 +191,7 @@ async fn uuid_cells_decode_as_json(pool: &Pool) {
     let fields: Vec<_> = Token::SCHEMA.scalar_fields().collect();
     let mut q = SelectQuery::new(Token::SCHEMA);
     q.order_by = vec![rustango::core::OrderItem::column("parent", false)];
-    let rows = select_rows_as_json(pool, &q, &fields)
+    let rows = select_rows_as_json(&q, &fields, pool)
         .await
         .expect("select_rows_as_json");
     let ids: Vec<&serde_json::Value> = rows.iter().map(|r| &r["id"]).collect();
@@ -229,7 +230,7 @@ async fn audit_diff_skips_an_unchanged_uuid(pool: &Pool) {
     key.label = "b".into();
     key.save(pool).await.expect("save key");
     let pk = key.id.get().expect("pk").to_string();
-    let rows = audit::fetch_for_entity_pool(pool, Key::SCHEMA.table, &pk)
+    let rows = audit::fetch_for_entity(pool, Key::SCHEMA.table, &pk)
         .await
         .expect("audit rows");
     let update = rows
@@ -256,7 +257,7 @@ async fn raw_helpers_refuse_pg_only_values(pool: &Pool) {
     // A raw `List` bind panicked on every backend.
     let list = || vec![SqlValue::List(vec![SqlValue::I64(1)])];
     let sql = format!("SELECT {}", pool.dialect().placeholder(1));
-    let r = rustango::sql::raw_execute_pool(pool, &sql, list()).await;
+    let r = rustango::sql::raw_execute_pool(&sql, list(), pool).await;
     assert!(
         matches!(
             r,
@@ -281,17 +282,17 @@ async fn raw_helpers_refuse_pg_only_values(pool: &Pool) {
     }
     let arr = || vec![SqlValue::Array(vec![SqlValue::I64(1)])];
     assert!(refused(
-        rustango::sql::raw_execute_pool(pool, &sql, arr()).await
+        rustango::sql::raw_execute_pool(&sql, arr(), pool).await
     ));
     assert!(refused(
         rustango::sql::raw_query_pool::<(i64,)>(&sql, arr(), pool).await
     ));
     let mut tx = rustango::sql::transaction_pool(pool).await.expect("tx");
     assert!(refused(
-        rustango::sql::raw_execute_tx(&mut tx, &sql, arr()).await
+        rustango::sql::raw_execute_tx(&sql, arr(), &mut tx).await
     ));
     assert!(refused(
-        rustango::sql::raw_query_tx::<(i64,)>(&mut tx, &sql, arr()).await
+        rustango::sql::raw_query_tx::<(i64,)>(&sql, arr(), &mut tx).await
     ));
 }
 

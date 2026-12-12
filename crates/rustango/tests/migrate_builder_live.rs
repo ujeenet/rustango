@@ -70,10 +70,7 @@ fn snapshot_with_table(table_name: &str) -> SchemaSnapshot {
         ]
     }))
     .unwrap();
-    SchemaSnapshot {
-        tables: vec![table],
-        ..Default::default()
-    }
+    SchemaSnapshot::new(vec![table])
 }
 
 fn make_create_migration(name: &str, table: &str) -> Migration {
@@ -183,9 +180,7 @@ async fn two_builders_keep_distinct_ledgers() {
         .ensure_ledger(&pool.clone().into())
         .await
         .unwrap();
-    let default_set = migrate::applied_set_pool(&pool.clone().into())
-        .await
-        .unwrap();
+    let default_set = migrate::applied_set(&pool.clone().into()).await.unwrap();
     assert!(!default_set.contains(&mig_a_name));
     assert!(!default_set.contains(&mig_b_name));
 
@@ -212,9 +207,7 @@ async fn default_builder_matches_free_function_results() {
         .applied_set(&pool.clone().into())
         .await
         .unwrap();
-    let from_free_fn = migrate::applied_set_pool(&pool.clone().into())
-        .await
-        .unwrap();
+    let from_free_fn = migrate::applied_set(&pool.clone().into()).await.unwrap();
     assert_eq!(from_builder, from_free_fn);
 }
 

@@ -1,0 +1,357 @@
+//! The anti-escalation rule on the grant helpers, and the audit row each
+//! grant change leaves, on every backend.
+
+#![cfg(feature = "tenancy")]
+
+use rustango::auth::permissions::{
+    assign_role, clear_user_perm, create_role, get_or_create_role, grant_role_perm, has_perm,
+    remove_role, revoke_role_perm, set_user_perm, GrantRefusal, Grantor, RoleId, UserId,
+};
+use rustango::sql::Pool;
+use rustango::tenancy::TenancyError;
+use rustango::tri_dialect_test;
+
+async fn setup(pool: &Pool) {
+    // Shared with other suites: create what is missing, never drop.
+    rustango::testkit::migrate_framework(pool)
+        .await
+        .expect("framework tables");
+}
+
+fn unique(prefix: &str) -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{prefix}{n}")
+}
+
+async fn user(pool: &Pool, superuser: bool) -> UserId {
+    let mut u = rustango::testkit::user();
+    u.username = unique("ge");
+    u.is_superuser = superuser;
+    u.insert(pool).await.expect("user");
+    u.user_id().expect("pk")
+}
+
+/// A non-superuser who may change every grant table and holds `ge_post.change`.
+async fn manager(pool: &Pool) -> UserId {
+    let uid = user(pool, false).await;
+    for t in [
+        "rustango_roles",
+        "rustango_role_permissions",
+        "rustango_user_roles",
+        "rustango_user_permissions",
+    ] {
+        for a in ["add", "change", "delete"] {
+            let codename = format!("{t}.{a}");
+            set_user_perm(Grantor::System, uid, &codename, true, pool)
+                .await
+                .expect("grant");
+        }
+    }
+    set_user_perm(Grantor::System, uid, "ge_post.change", true, pool)
+        .await
+        .expect("grant");
+    uid
+}
+
+async fn role_with(pool: &Pool, codenames: &[&str]) -> RoleId {
+    let role = create_role(&unique("ger"), "", pool).await.expect("role");
+    for c in codenames {
+        grant_role_perm(Grantor::System, role, c, pool)
+            .await
+            .expect("role grant");
+    }
+    role
+}
+
+fn refusal(r: Result<(), TenancyError>) -> GrantRefusal {
+    match r {
+        Err(TenancyError::GrantRefused(why)) => why,
+        other => panic!("expected a grant refusal, got {other:?}"),
+    }
+}
+
+fn not_held(codename: &str) -> GrantRefusal {
+    GrantRefusal::NotHeld {
+        codename: codename.to_owned(),
+    }
+}
+
+/// A codename the grantor lacks can go to nobody: another user, a role, themselves.
+async fn a_codename_not_held_cannot_be_granted(pool: &Pool) {
+    let by = manager(pool).await;
+    let other = user(pool, false).await;
+    let role = role_with(pool, &[]).await;
+    let g = Grantor::User(by);
+    let r = refusal(set_user_perm(g, other, "ge_post.delete", true, pool).await);
+    assert_eq!(r, not_held("ge_post.delete"));
+    let r = refusal(grant_role_perm(g, role, "ge_post.delete", pool).await);
+    assert_eq!(r, not_held("ge_post.delete"));
+    let r = refusal(set_user_perm(g, by, "ge_post.delete", true, pool).await);
+    assert_eq!(r, GrantRefusal::OwnGrants);
+    assert!(!has_perm(other, "ge_post.delete", pool).await.unwrap());
+    assert!(!has_perm(by, "ge_post.delete", pool).await.unwrap());
+    // A codename held passes.
+    set_user_perm(g, other, "ge_post.change", true, pool)
+        .await
+        .expect("held codename");
+    grant_role_perm(g, role, "ge_post.change", pool)
+        .await
+        .expect("held codename");
+    revoke_role_perm(g, role, "ge_post.change", pool)
+        .await
+        .expect("held codename");
+    clear_user_perm(g, other, "ge_post.change", pool)
+        .await
+        .expect("held codename");
+}
+
+/// A role goes only to someone else, and only when every codename of it is held.
+async fn a_role_needs_all_its_codenames(pool: &Pool) {
+    let by = manager(pool).await;
+    let other = user(pool, false).await;
+    let g = Grantor::User(by);
+    let wide = role_with(pool, &["ge_post.change", "ge_post.delete"]).await;
+    let r = refusal(assign_role(g, other, wide, pool).await);
+    assert_eq!(r, not_held("ge_post.delete"));
+    assert!(!has_perm(other, "ge_post.delete", pool).await.unwrap());
+    let narrow = role_with(pool, &["ge_post.change"]).await;
+    assign_role(g, other, narrow, pool)
+        .await
+        .expect("held role");
+    remove_role(g, other, narrow, pool)
+        .await
+        .expect("held role");
+}
+
+/// Nobody but a superuser changes their own roles or grants.
+async fn own_roles_and_grants_are_off_limits(pool: &Pool) {
+    let by = manager(pool).await;
+    let g = Grantor::User(by);
+    let empty = role_with(pool, &[]).await;
+    let r = refusal(assign_role(g, by, empty, pool).await);
+    assert_eq!(r, GrantRefusal::OwnGrants);
+    let r = refusal(clear_user_perm(g, by, "ge_post.change", pool).await);
+    assert_eq!(r, GrantRefusal::OwnGrants);
+    // A role they belong to is theirs too.
+    let mine = role_with(pool, &["ge_post.change"]).await;
+    assign_role(Grantor::System, by, mine, pool).await.unwrap();
+    let r = refusal(grant_role_perm(g, mine, "ge_post.change", pool).await);
+    assert_eq!(r, GrantRefusal::OwnGrants);
+    // A superuser may.
+    let root = Grantor::User(user(pool, true).await);
+    set_user_perm(root, by, "ge_post.delete", true, pool)
+        .await
+        .expect("superuser");
+}
+
+async fn audit_rows(pool: &Pool, table: &str, source: &str) -> Vec<String> {
+    let filter = rustango::orm::audit::AuditFilter::default()
+        .with_entity_table(Some(table.to_owned()))
+        .with_source(Some(source.to_owned()));
+    rustango::orm::audit::list(pool, &filter, 1000, 0)
+        .await
+        .expect("audit")
+        .into_iter()
+        .filter(|e| e.source == source)
+        .map(|e| e.operation)
+        .collect()
+}
+
+/// Each grant change leaves an audit row naming who made it.
+async fn each_grant_change_is_audited(pool: &Pool) {
+    let by = manager(pool).await;
+    let other = user(pool, false).await;
+    let g = Grantor::User(by);
+    let source = format!("user:{by}");
+    let role = role_with(pool, &[]).await;
+    grant_role_perm(g, role, "ge_post.change", pool)
+        .await
+        .unwrap();
+    revoke_role_perm(g, role, "ge_post.change", pool)
+        .await
+        .unwrap();
+    let ops = audit_rows(pool, "rustango_role_permissions", &source).await;
+    assert_eq!(ops.len(), 2, "{ops:?}");
+    let narrow = role_with(pool, &["ge_post.change"]).await;
+    assign_role(g, other, narrow, pool).await.unwrap();
+    remove_role(g, other, narrow, pool).await.unwrap();
+    let ops = audit_rows(pool, "rustango_user_roles", &source).await;
+    assert_eq!(ops.len(), 2, "{ops:?}");
+    set_user_perm(g, other, "ge_post.change", true, pool)
+        .await
+        .unwrap();
+    set_user_perm(g, other, "ge_post.change", false, pool)
+        .await
+        .unwrap();
+    // Unchanged: no row.
+    set_user_perm(g, other, "ge_post.change", false, pool)
+        .await
+        .unwrap();
+    clear_user_perm(g, other, "ge_post.change", pool)
+        .await
+        .unwrap();
+    let mut ops = audit_rows(pool, "rustango_user_permissions", &source).await;
+    ops.sort();
+    assert_eq!(ops, ["create", "delete", "update"], "{ops:?}");
+    // A refused change writes nothing.
+    let before = audit_rows(pool, "rustango_user_permissions", &source)
+        .await
+        .len();
+    let _ = set_user_perm(g, other, "ge_post.delete", true, pool).await;
+    let after = audit_rows(pool, "rustango_user_permissions", &source)
+        .await
+        .len();
+    assert_eq!(before, after);
+}
+
+/// The `create` audit rows of one row.
+async fn creates(pool: &Pool, table: &str, pk: i64) -> usize {
+    rustango::orm::audit::fetch_for_entity(pool, table, &pk.to_string())
+        .await
+        .expect("audit")
+        .iter()
+        .filter(|e| e.operation == "create")
+        .count()
+}
+
+/// Two calls racing to make the same grant row leave one `create` row:
+/// only the call whose insert went in audits it.
+async fn racing_writes_audit_one_create(pool: &Pool) {
+    use rustango::auth::permissions::{RolePermission, UserPermission, UserRole};
+    use rustango::sql::FetcherPool as _;
+    // Two racers: three ON DUPLICATE KEY writers of one key can deadlock on MySQL.
+    const ROUNDS: usize = 8;
+    let g = Grantor::User(user(pool, true).await);
+    for _ in 0..ROUNDS {
+        let role = role_with(pool, &[]).await;
+        let other = user(pool, false).await;
+        let name = unique("ger_race");
+        let start = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let racer = || {
+            let (p, name, start) = (pool.clone(), name.clone(), start.clone());
+            tokio::spawn(async move {
+                start.wait().await;
+                grant_role_perm(g, role, "ge_race.go", &p)
+                    .await
+                    .expect("grant");
+                assign_role(g, other, role, &p).await.expect("assign");
+                set_user_perm(g, other, "ge_race.go", true, &p)
+                    .await
+                    .expect("set");
+                get_or_create_role(&name, "", &p).await.expect("role")
+            })
+        };
+        let (a, b) = (racer(), racer());
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        assert_eq!(a, b);
+        assert_eq!(creates(pool, "rustango_roles", a.get()).await, 1, "role");
+        let id = |r: &rustango::sql::Auto<i64>| *r.get().unwrap();
+        let perm = RolePermission::objects()
+            .filter("role_id", role.get())
+            .fetch(pool);
+        let perm = id(&perm.await.unwrap()[0].id);
+        assert_eq!(
+            creates(pool, "rustango_role_permissions", perm).await,
+            1,
+            "role perm"
+        );
+        let member = UserRole::objects()
+            .filter("role_id", role.get())
+            .fetch(pool);
+        let member = id(&member.await.unwrap()[0].id);
+        assert_eq!(
+            creates(pool, "rustango_user_roles", member).await,
+            1,
+            "membership"
+        );
+        let own = UserPermission::objects()
+            .filter("user_id", other.get())
+            .fetch(pool);
+        let own = id(&own.await.unwrap()[0].id);
+        assert_eq!(
+            creates(pool, "rustango_user_permissions", own).await,
+            1,
+            "user perm"
+        );
+    }
+}
+
+/// An unmanaged role, as a user would make it in the admin.
+async fn unmanaged_role(pool: &Pool, name: &str) -> i64 {
+    let mut r = rustango::auth::permissions::Role {
+        id: rustango::sql::Auto::default(),
+        name: name.to_owned(),
+        description: String::new(),
+        data: serde_json::json!({}),
+        managed: false,
+    };
+    r.insert(pool).await.expect("unmanaged role");
+    *r.id.get().unwrap()
+}
+
+/// Seeds find only managed roles by name: an unmanaged one with the name is
+/// refused, never adopted, until an operator adopts it.
+async fn seeds_find_only_managed_roles(pool: &Pool) {
+    let seeded = unique("ges");
+    let made = create_role(&seeded, "", pool).await.unwrap();
+    assert_eq!(get_or_create_role(&seeded, "", pool).await.unwrap(), made);
+
+    let squat = unique("gesq");
+    let id = unmanaged_role(pool, &squat).await;
+    match get_or_create_role(&squat, "", pool).await {
+        Err(TenancyError::GrantRefused(GrantRefusal::Unmanaged { name })) => {
+            assert_eq!(name, squat)
+        }
+        other => panic!("expected an unmanaged refusal, got {other:?}"),
+    }
+    let adopted = rustango::auth::permissions::adopt_role(&squat, pool)
+        .await
+        .unwrap();
+    assert_eq!(adopted.get(), id);
+    assert_eq!(
+        get_or_create_role(&squat, "", pool).await.unwrap().get(),
+        id
+    );
+    let ops: Vec<String> =
+        rustango::orm::audit::fetch_for_entity(pool, "rustango_roles", &id.to_string())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.operation)
+            .collect();
+    assert!(ops.contains(&"update".to_owned()), "{ops:?}");
+}
+
+tri_dialect_test!(
+    setup: setup,
+    scenarios: [
+        a_codename_not_held_cannot_be_granted,
+        a_role_needs_all_its_codenames,
+        own_roles_and_grants_are_off_limits,
+        each_grant_change_is_audited,
+        racing_writes_audit_one_create,
+        seeds_find_only_managed_roles,
+    ],
+);
+
+/// No ViewSet serves a grant table, so none can write one.
+#[cfg(feature = "admin")]
+#[test]
+fn no_viewset_serves_a_grant_table() {
+    use rustango::auth::permissions::{Role, RolePermission, UserPermission, UserRole};
+    use rustango::core::Model as _;
+    for schema in [
+        Role::SCHEMA,
+        RolePermission::SCHEMA,
+        UserRole::SCHEMA,
+        UserPermission::SCHEMA,
+    ] {
+        let built = std::panic::catch_unwind(|| {
+            rustango::api::viewset::ViewSet::for_model(schema, &["id"])
+        });
+        assert!(built.is_err(), "{} served by a ViewSet", schema.table);
+    }
+}

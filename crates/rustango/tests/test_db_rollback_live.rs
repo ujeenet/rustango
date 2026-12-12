@@ -76,15 +76,15 @@ async fn rollback_discards_inserts_on_ok_return() {
         Box::pin(async move {
             let mut guard = tx.lock().await?;
             raw_execute_tx(
-                &mut guard,
                 r#"INSERT INTO "trb_rollback_check" (label) VALUES ('a'), ('b')"#,
                 vec![],
+                &mut guard,
             )
             .await?;
             let rows: Vec<(i64,)> = raw_query_tx(
-                &mut guard,
                 r#"SELECT COUNT(*) FROM "trb_rollback_check""#,
                 vec![],
+                &mut guard,
             )
             .await?;
             let n = rows[0].0;
@@ -113,9 +113,9 @@ async fn rollback_fires_on_closure_err_too() {
         Box::pin(async move {
             let mut guard = tx.lock().await?;
             raw_execute_tx(
-                &mut guard,
                 r#"INSERT INTO "trb_rollback_check" (label) VALUES ('c')"#,
                 vec![],
+                &mut guard,
             )
             .await?;
             // Synthesize an error — should still roll back the insert.

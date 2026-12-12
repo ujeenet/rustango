@@ -30,14 +30,14 @@
 //!
 //! ## Crate-internal layout
 //!
-//! - [`tenants`] — `create-tenant`, `drop-tenant`, `purge-tenant`,
+//! - `tenants` — `create-tenant`, `drop-tenant`, `purge-tenant`,
 //!   `list-tenants` plus the database-mode admin-DROP helper.
-//! - [`users`] — `create-operator`, `create-user`, plus the
+//! - `users` — `create-operator`, `create-user`, plus the
 //!   schema-scoped pool builder used to land tenant inserts.
-//! - [`migrations`] — `init-tenancy`, `migrate`, `migrate-registry`,
+//! - `migrations` — `init-tenancy`, `migrate`, `migrate-registry`,
 //!   `migrate-tenants` and the tenant migration report formatter.
-//! - [`server`] — `run-server`, refused with a pointer to `manage::Cli`.
-//! - [`args`] — shared positional / flag parsing helpers.
+//! - `server` — `run-server`, refused with a pointer to `manage::Cli`.
+//! - `args` — shared positional / flag parsing helpers.
 
 // Agent / skill verbs are MCP-only (see `super::agents`, gated the same way).
 #[cfg(feature = "mcp")]
@@ -172,16 +172,15 @@ pub async fn run_with_writer_and_init<W: Write + Send, DB: TenantDb>(
     writer: &mut W,
     init_fn: InitTenancyFn,
 ) -> Result<(), TenancyError> {
+    let mut args: Vec<String> = args.into_iter().collect();
+    // `--table-lock-timeout` goes with every verb that migrates.
+    let flag = crate::migrate::take_table_lock_flag(&mut args)?;
     // Boxed: inline, dispatch's state overflows a 2 MiB test thread in debug builds.
-    Box::pin(dispatch(
-        pools,
-        registry_url,
-        dir,
-        args.into_iter().collect(),
-        writer,
-        init_fn,
-    ))
-    .await
+    let run = Box::pin(dispatch(pools, registry_url, dir, args, writer, init_fn));
+    match flag {
+        Some(t) => crate::migrate::with_table_lock_timeout(t, run).await,
+        None => run.await,
+    }
 }
 
 /// What `Cli` knows about the deployment that a verb cannot see.
@@ -249,7 +248,6 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
 ) -> Result<(), TenancyError> {
     let cmd = args.first().map_or("", String::as_str);
     // An offline `dbmigrate` verb (help, make) needs no registry yet.
-    #[cfg(feature = "postgres")]
     if !(cmd == "dbmigrate" && crate::migrate::v2::cli::pool_free(&args[1..])) {
         crate::tenancy::boot_checks(pools).await?;
     }
@@ -472,6 +470,7 @@ async fn dispatch_with<W: Write + Send, DB: TenantDb>(
                 .into(),
         )),
         "create-role" => boxed(|| roles::create_role_cmd(pools, &args[1..], writer)).await,
+        "adopt-role" => boxed(|| roles::adopt_role_cmd(pools, &args[1..], writer)).await,
         "list-roles" => boxed(|| roles::list_roles_cmd(pools, &args[1..], writer)).await,
         "assign-role" => boxed(|| roles::assign_role_cmd(pools, &args[1..], writer)).await,
         "revoke-role" => boxed(|| roles::revoke_role_cmd(pools, &args[1..], writer)).await,
@@ -982,6 +981,11 @@ pub fn write_help<W: Write>(w: &mut W, migrations_dir: &Path) -> Result<(), Tena
     writeln!(w, "ROLES & PERMISSIONS:")?;
     writeln!(w, "  create-role <slug> <name> [--description <s>]")?;
     writeln!(w, "                       Create a named role on a tenant.")?;
+    writeln!(w, "  adopt-role <slug> <name>")?;
+    writeln!(
+        w,
+        "                       Mark a role managed, for seeds and SSO role maps."
+    )?;
     writeln!(
         w,
         "  list-roles  <slug>   List roles and permission counts."

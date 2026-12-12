@@ -3,6 +3,11 @@
 > **Engine v1.** Diese Seite behandelt Migrations-Engine v1, die MariaDB-Projekte und noch nicht umgestellte
 > Projekte nutzen. Ein Projekt aus `cargo rustango new` startet auf [Engine v2](migrations-v2.md) (`manage dbmigrate`).
 
+> **Wechsel zu Engine v2?** Siehe [Wechsel von Engine v1 zu v2](migrations-v2-switch.md).
+
+> **Eingefroren für 1.x.** Engine v1 erhält nur noch Fehlerkorrekturen. Neue Funktionen kommen in
+> [Engine v2](migrations-v2.md). MariaDB-Projekte bleiben auf Engine v1, da Engine v2 MariaDB nicht unterstützt.
+
 **Rustango** liefert eine modellgetriebene Migrations-Engine: Sie bearbeiten Ihre Modelle,
 führen `makemigrations` aus, um eine versionierte JSON-Datei zu generieren, die die
 Schemaänderung beschreibt, und `migrate`, um sie anzuwenden. Seit **0.48** migriert das Framework
@@ -150,10 +155,8 @@ System-Kette des Frameworks führt die stückweise „erstelle die fehlenden“-
 
 ## Drift von Hand reparieren — `migrate --fake`
 
-> **Benötigt das Feature `tenancy`.** `--fake`, `--system` und `--all-tenants`
-> werden nur vom Tenancy-Dispatcher ausgewertet. In einem Single-Tenant-Build
-> nimmt das Verb `migrate` ein positionales Ziel, `--dry-run` und `--squash`
-> und lehnt alles andere mit `unknown flag` ab.
+> `--fake` und `--system` funktionieren in jedem Build. `--all-tenants` benötigt
+> das Feature `tenancy`.
 
 Wenn die Datenbank bereits im Zielzustand ist, aber das Ledger es nicht
 weiß (eine außerhalb der Reihe aufgesetzte DB, ein gelöschtes Ledger, eine teilweise
@@ -180,6 +183,28 @@ wiederholt werden, um eine Reihe von Zeilen in einem Befehl zu reparieren.
 
 ---
 
+## Teilweise angewendete Migrationen
+
+Eine Migration kann scheitern, nachdem ein Teil davon schon committet ist: eine
+`"atomic": false`-Datei committet jede Operation einzeln auf jedem Backend, und
+MySQL committet bei jeder DDL-Anweisung. Der Fehler ist
+`MigrateError::PartiallyApplied`. Der Runner vermerkt die Migration als
+unvollständig (Tabelle `__rustango_migrations_unfinished`), und das nächste
+`migrate` lehnt sie mit `MigrateError::Unfinished` ab, statt ihre ersten
+Operationen ein zweites Mal auszuführen. Zur Behebung erledigen Sie den Rest von
+Hand (`sqlmigrate <name>` zeigt ihn), dann `migrate --fake <name>`, das sie
+einträgt und den Vermerk löscht. Um sie stattdessen von vorn laufen zu lassen,
+machen Sie ihre Änderungen rückgängig und löschen ihre Zeile aus der Tabelle.
+
+## Ein Drop zurückrollen
+
+`downgrade` und `migrate <target>` machen ein `DropTable` oder `DropColumn`
+rückgängig, indem sie die Tabelle oder Spalte neu anlegen, **leer**: die Daten
+sind weg. Deshalb lehnen sie mit `MigrateError::DataLoss` ab, nennen jede
+Tabelle und Spalte und führen nichts aus. Mit `--accept-data-loss`
+(`downgrade --accept-data-loss`, `migrate <target> --accept-data-loss`) oder im
+Code `Builder::new().accept_data_loss(true)` wird trotzdem zurückgerollt.
+
 ## Migrate-Signale
 
 Receiver von `rustango::orm::signals::migrate::connect_pre_migrate` und
@@ -189,11 +214,94 @@ enthält den `pool` des Laufs und seinen `tenant`-Slug
 Tenant-Lauf sendet einmal pro Tenant mit dem Pool dieses Tenants, auf jedem
 Backend, sodass ein `post_migrate`-Receiver jeden Tenant befüllen kann.
 
+## Aus dem Code starten
+
+`migrate(&pool, dir)` wendet einen Ordner aus dem Code an. `rustango::migrate::Builder` führt dieselben Verben mit Optionen aus.
+
+- `Builder::new().ledger("__myapp_migrations__")` hält die angewendeten Namen einer App in einer eigenen Tabelle, sodass
+  sich zwei Apps in einer Datenbank nicht in die Quere kommen.
+- `.fake_initial(true)` vermerkt eine ausstehende Migration, ohne sie auszuführen, wenn sie nur Tabellen anlegt und jede
+  davon schon existiert. Gedacht für ein Subsystem, dessen Tabellen ein älteres Release außerhalb von Migrationen
+  angelegt hat. Jede andere ausstehende Migration läuft wie gewohnt.
+- `Builder::migrate_with_progress(&pool, dir, &observer)` ruft den Observer mit einem `MigrationEvent` auf: `Planned`,
+  dann `Started` und `Finished` je Migration, oder `Failed`. `Finished` trägt ein `Outcome` (`Ran`, `RanPartial`,
+  `Faked`) und die benötigte Zeit. Der Observer ist jede `Fn(MigrationEvent)` oder ein `MigrationObserver`. Er läuft,
+  während das Migrate-Lock gehalten wird, und darf deshalb nicht blockieren: sende an einen begrenzten Channel, der
+  bei Überlauf verwirft. Er ändert nie, was der Lauf anwendet.
+
+Engine-v2-Fehler stehen unter [Fehler im Code](migrations-v2.md#fehler-im-code).
+
+## Lock-Timeout
+
+Jede Anweisung einer Migration wartet höchstens `[migrate] table_lock_timeout_secs` (5 s) auf eine Sperre, die eine andere Sitzung hält, etwa eine offene Transaktion, die die Tabelle gelesen hat. Dann schlägt die Migration mit `MigrateError::TableLocked` fehl und nennt die Tabelle; eine atomare Migration wird zurückgerollt. Wiederhole sie, wenn die Sitzung endet, oder erhöhe das Limit: `manage migrate --table-lock-timeout 30`, oder im Code `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30)?, migrate(&pool, dir))`. PostgreSQL nutzt `lock_timeout`, MySQL `lock_wait_timeout` und `innodb_lock_wait_timeout`; SQLite wartet den Busy-Timeout seines Pools. Eine Datenoperation einer Migration mit `"atomic": false` läuft auf PostgreSQL ohne Lock-Timeout: so eine Datei ist für `CREATE INDEX CONCURRENTLY`, das ein Timeout als INVALID zurückließe. Die Einstellung nimmt 1 bis 2147483 Sekunden.
+
+## Namen von Indizes, CHECK und EXCLUDE
+
+Zwei Modelle dürfen einen Index-, CHECK- oder EXCLUDE-Namen nicht mit verschiedenen Definitionen deklarieren: `makemigrations` und `check` lehnen das mit `MigrateError::NameClash` ab und nennen beide Modelle. Gib einem davon einen anderen `name`.
+
 ## Ein neuer Unique-Schlüssel über doppelte Zeilen
 
 Bevor eine Migration einer bestehenden Tabelle einen Unique-Index oder eine Unique-Spalte hinzufügt, prüft `migrate`, dass sich keine zwei Zeilen den Schlüssel teilen (Zeilen mit einem NULL darin werden ignoriert). Tun es welche, stoppt es vor jeder DDL und gibt ein `SELECT … GROUP BY … HAVING COUNT(*) > 1` aus, das sie auflistet. Die Prüfung liest die Tabelle einmal pro neuem Schlüssel, kostet auf einer großen Tabelle also einen vollständigen Scan. Sie wird nach einem Datenschritt in derselben Migration übersprungen, denn der könnte die Duplikate gerade entfernen, und für Tabellen oder Spalten, die die Migration selbst anlegt oder umbenennt.
 
 ---
+
+## Tabellen in einer anderen Datenbank
+
+Ein verwaltetes Modell mit `#[rustango(schema = "data_warehouse")]` und einer
+`[tenancy.schema_aliases]`-Regel (siehe [Modelle](models.md#namen-pro-tenant-tenancyschema_aliases)) wird wie jedes
+andere Modell migriert. Die Datei behält den **logischen** Namen
+(`"schema": "data_warehouse"` an der Tabelle), sodass eine Datei jedem
+Tenant dient; der Runner löst ihn für die Datenbank auf, die er migriert.
+
+- **Geschwister-Datenbanken legen Tenant-Läufe an.** Vor dem Lauf eines
+  Tenants (`migrate`, `migrate-tenants`, `create-tenant`) beansprucht der
+  Runner dessen Namen in der Registry, legt seine Geschwister mit `CREATE
+  DATABASE IF NOT EXISTS` an (Postgres: `CREATE SCHEMA IF NOT EXISTS`),
+  außerhalb jeder Transaktion, und vergibt die Rechte (siehe
+  [Tenant-Datenbanken](tenant-databases.md#hinweise-zu-mysql)). Ein Lauf
+  außerhalb von Tenancy legt nichts an: Leg die Datenbank selbst an.
+- **DDL wird qualifiziert** mit den physischen Namen: `CREATE TABLE`,
+  `ALTER`, Indizes, `DROP` und FKs in beide Richtungen. Auf MySQL nennt ein
+  FK aus einer Geschwister-Tabelle seine Eltern-Tabelle in der
+  Tenant-Datenbank, da MySQL sonst im Geschwister suchen würde. FKs werden
+  wie immer erst angelegt, wenn alle Tabellen existieren.
+- **Eine Tabelle zieht nicht um.** Ändert man `schema` an einem Modell, dessen
+  Tabelle in einer früheren Migration steht, verweigert `makemigrations` das
+  mit `MigrateError::MovedTable`, das beide Orte nennt. Engine v1 verschiebt
+  nie eine Tabelle zwischen Datenbanken. Behalte das `schema`, oder stell das
+  Projekt auf [Engine v2](migrations-v2.md) um (`manage dbmigrate adopt`),
+  dessen Operation `move_table` das übernimmt.
+- **Rollback** (`downgrade`, `migrate <target>`) qualifiziert seine
+  Umkehr-DDL mit denselben Namen. Er löscht Tabellen, nie eine
+  Geschwister-Datenbank: ein geleertes Geschwister bleibt, bis der Tenant
+  gelöscht wird.
+- **Pläne zeigen beide Namen.** `migrate --dry-run` und `downgrade --plan`
+  (unter Tenancy auch `downgrade --tenant <slug> --plan`) beginnen eine
+  Migration mit platzierten Tabellen mit
+  `-- places: data_warehouse = app_0123456789ab_dw`; `sqlmigrate`, das keine
+  Datenbank hat, zeigt `-- places: logical`.
+- **Halb gelaufene Migrationen** werden nicht fortgesetzt. MySQL committet
+  jede DDL-Anweisung einzeln, also kann eine Migration über zwei Datenbanken
+  mittendrin scheitern. Wie bei jeder Engine-v1-Migration auf MySQL ist der
+  Fehler `MigrateError::PartiallyApplied`: Bring die Datenbank von Hand auf
+  den Stand der Migration, dann `migrate --fake`. Engine v2 setzt stattdessen
+  fort.
+- **Keine Namen pro Tenant, kein Lauf.** Ein Tenant-Lauf ohne installierte
+  Regel oder unter `no_tenant = "logical"` wird vor jedem DDL abgelehnt: Alle
+  Tenants würden eine wörtliche Datenbank teilen. Konfiguriere die Regel, oder
+  markiere das Modell mit `managed = false`. Dasselbe gilt für `apply_all`
+  (den Modell-Bootstrap), der ein verwaltetes `schema`-Modell in jedem Fall
+  ablehnt.
+- **Eine geänderte Regel wird abgelehnt.** Die Registry speichert die Namen,
+  mit denen jeder Tenant migriert wurde, und ein Lauf mit abweichenden Namen
+  hält an, bevor er etwas anlegt. Die Regel wird nie geändert, sobald Tenants
+  existieren (siehe [Tenant-Datenbanken](tenant-databases.md#die-regel-ändern)).
+- **Idempotent**: `create-tenant --resume` und `migrate` über Tenants
+  können jederzeit erneut laufen. Ein scheiternder Tenant stoppt die
+  anderen nie; der Bericht nennt den Tenant und seine Datenbanken:
+  `✗ acme [app_0123456789ab_web, app_0123456789ab_dw]: …`.
+- Geteilte Geschwister (ein Map-Eintrag ohne Capture) enthalten nur
+  nicht verwaltete Modelle: keine Migration legt sie an.
 
 ## Upgrade auf 0.51.2
 

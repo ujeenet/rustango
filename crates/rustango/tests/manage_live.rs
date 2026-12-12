@@ -6,8 +6,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
-use rustango::tenancy::{manage, Org, TenantPools};
+use rustango::tenancy::{manage, TenantPools};
 use rustango::{core::Column as _, migrate as rmig};
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -84,7 +85,7 @@ fn args_vec(parts: &[&str]) -> Vec<String> {
 }
 
 async fn run(
-    pools: &TenantPools,
+    pools: &TenantPools<rustango::sql::sqlx::Postgres>,
     url: &str,
     dir: &std::path::Path,
     parts: &[&str],
@@ -101,8 +102,8 @@ async fn create_tenant_inserts_row_creates_schema_and_runs_migrations() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("acme");
     drop_schema(&pool, &slug).await;
@@ -155,7 +156,7 @@ async fn create_tenant_inserts_row_creates_schema_and_runs_migrations() {
     assert!(exists, "schema `{slug}` should exist");
 
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -166,8 +167,8 @@ async fn create_tenant_database_mode_requires_database_url() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("nodb");
     let dir = fresh_dir("create_nodb");
@@ -187,7 +188,7 @@ async fn create_tenant_database_mode_requires_database_url() {
         "expected database_url validation error, got: {err}"
     );
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -198,8 +199,8 @@ async fn create_tenant_rejects_duplicate_slug() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("dup");
     drop_schema(&pool, &slug).await;
@@ -226,7 +227,7 @@ async fn create_tenant_rejects_duplicate_slug() {
     assert!(format!("{err}").contains("already exists"), "got: {err}");
 
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -237,8 +238,8 @@ async fn drop_tenant_soft_deletes_with_confirm() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("drop-me");
     drop_schema(&pool, &slug).await;
@@ -292,7 +293,7 @@ async fn drop_tenant_soft_deletes_with_confirm() {
     assert!(!rows[0].active, "active flipped to false");
 
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -303,8 +304,8 @@ async fn list_tenants_prints_all_orgs() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let dir = fresh_dir("list");
     let pools = TenantPools::new(pool.clone());
@@ -357,7 +358,7 @@ async fn list_tenants_prints_all_orgs() {
     assert!(out.contains("database"), "database mode missing: {out}");
 
     drop_schema(&pool, &s1).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -369,8 +370,8 @@ async fn migrate_tenants_seeds_reserved_perms_in_a_database_mode_tenant() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     let tenant_db = "rustango_tenant_perm_test";
     rustango::testkit::sql::query(&format!("DROP DATABASE IF EXISTS {tenant_db} WITH (FORCE)"))
         .execute(&pool)
@@ -406,7 +407,7 @@ async fn migrate_tenants_seeds_reserved_perms_in_a_database_mode_tenant() {
     .unwrap();
     assert_eq!(seeded, 1, "database-mode tenant lacks auth.access_admin");
     tenant.close().await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -418,8 +419,8 @@ async fn unrecognized_subcommand_delegates_to_migrate_manage() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let dir = fresh_dir("delegate");
     let pools = TenantPools::new(pool.clone());
@@ -428,7 +429,7 @@ async fn unrecognized_subcommand_delegates_to_migrate_manage() {
     res.unwrap();
     assert!(out.contains("print the SQL the named migration"), "{out}");
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -439,8 +440,8 @@ async fn migrate_tenants_runs_against_active_only() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("active");
     drop_schema(&pool, &slug).await;
@@ -507,7 +508,7 @@ async fn migrate_tenants_runs_against_active_only() {
     assert!(exists, "tenant table should be created");
 
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -520,8 +521,8 @@ async fn a_new_schema_tenant_does_not_read_publics_project_ledger() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("ledger");
     drop_schema(&pool, &slug).await;
@@ -596,7 +597,7 @@ async fn a_new_schema_tenant_does_not_read_publics_project_ledger() {
         .await
         .unwrap();
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -610,8 +611,8 @@ async fn purge_tenant_schema_mode_drops_schema_and_org_row() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("purgeme");
     drop_schema(&pool, &slug).await;
@@ -688,7 +689,7 @@ async fn purge_tenant_schema_mode_drops_schema_and_org_row() {
             .0;
     assert_eq!(row_count, 0);
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -701,8 +702,8 @@ async fn purge_tenant_drops_a_legacy_schema_name() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     let dir = fresh_dir("purge_legacy");
     let pools = TenantPools::new(pool.clone());
     let slug = unique("legacy");
@@ -779,7 +780,7 @@ async fn purge_tenant_drops_a_legacy_schema_name() {
         .to_string();
     assert!(err.contains("public"), "{err}");
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -794,8 +795,8 @@ async fn purge_tenant_forgets_slug_keyed_state() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     let dir = fresh_dir("purge_state");
     let pools = TenantPools::new(pool.clone());
     let slug = unique("forget");
@@ -866,7 +867,7 @@ async fn purge_tenant_forgets_slug_keyed_state() {
     );
     assert_eq!(theirs.get("stats").await.unwrap().as_deref(), Some("kept"));
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -878,8 +879,8 @@ async fn purge_tenant_rejects_confirm_mismatch() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("safe");
     drop_schema(&pool, &slug).await;
@@ -917,7 +918,7 @@ async fn purge_tenant_rejects_confirm_mismatch() {
     assert!(exists, "schema should still exist after rejected purge");
 
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -930,8 +931,8 @@ async fn purge_tenant_database_mode_requires_purge_database_flag() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("dbmode");
     let dir = fresh_dir("purge_db_no_flag");
@@ -974,7 +975,7 @@ async fn purge_tenant_database_mode_requires_purge_database_flag() {
             .0;
     assert_eq!(row_count, 1);
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -987,8 +988,8 @@ async fn purge_tenant_unknown_slug_errors() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let dir = fresh_dir("purge_missing");
     let pools = TenantPools::new(pool.clone());
@@ -1003,7 +1004,7 @@ async fn purge_tenant_unknown_slug_errors() {
     let err = res.unwrap_err().to_string();
     assert!(err.contains("no tenant"), "{err}");
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1016,8 +1017,8 @@ async fn purge_tenant_works_on_soft_deleted_org() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("ghost");
     drop_schema(&pool, &slug).await;
@@ -1071,7 +1072,7 @@ async fn purge_tenant_works_on_soft_deleted_org() {
             .0;
     assert_eq!(row_count, 0);
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1094,7 +1095,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
 
     // Clean slate: drop registry tables AND both migration ledgers so the
     // system migrations re-apply on this run.
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     for ledger in ["__rustango_migrations__", "__rustango_system_migrations__"] {
         rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#))
             .execute(&pool)
@@ -1257,7 +1258,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
     .await
     .unwrap();
     assert!(!is_super, "set-superuser --off did not land");
-    assert!(rustango::tenancy::password::verify("hunter3", &hash).unwrap());
+    assert!(rustango::auth::passwords::verify("hunter3", &hash).unwrap());
 
     // 6c. flush --tenant with no filter clears the tenant schema (#2284).
     let (out, res) = run(&pools, &url, &dir, &["flush", "--tenant", &slug, "--yes"]).await;
@@ -1357,7 +1358,7 @@ async fn full_provision_lifecycle_via_init_tenancy_and_migrate() {
 
     // Cleanup.
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     for ledger in ["__rustango_migrations__", "__rustango_system_migrations__"] {
         rustango::testkit::sql::query(&format!(r#"DROP TABLE IF EXISTS "{ledger}" CASCADE"#))
             .execute(&pool)
@@ -1376,8 +1377,8 @@ async fn create_tenant_refuses_a_schema_another_tenant_uses() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     let dir = fresh_dir("schema_clash");
     let pools = TenantPools::new(pool.clone());
 
@@ -1452,7 +1453,7 @@ async fn create_tenant_refuses_a_schema_another_tenant_uses() {
     assert_eq!(slugs, want, "a refused tenant left a row");
 
     drop_schema(&pool, &shared).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1461,8 +1462,8 @@ async fn create_tenant_refuses_a_schema_another_tenant_uses() {
 async fn console_create_refuses_a_schema_another_tenant_uses() {
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
-    use rustango::sql::{Auto, FetcherPool as _};
-    use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
+    use rustango::sql::FetcherPool as _;
+    use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
     use rustango::tenancy::provision::Provisioner;
     use tower::ServiceExt;
 
@@ -1471,8 +1472,8 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     let dir = fresh_dir("console_schema_clash");
     let pools = std::sync::Arc::new(TenantPools::new(pool.clone()));
     let registry = pools.registry_pool();
@@ -1488,23 +1489,15 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
     org.save(&registry).await.unwrap();
 
     let username = unique("op");
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::auth::passwords::hash("letmein").unwrap(),
+    );
     op.insert(&registry).await.unwrap();
     let provisioner = Provisioner::new(pools.clone(), url.clone(), &dir).erased();
-    let app = router_with_provisioning(
-        registry.clone(),
-        pools.clone(),
-        provisioner,
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .router();
     let login = app
         .clone()
         .oneshot(
@@ -1560,7 +1553,7 @@ async fn console_create_refuses_a_schema_another_tenant_uses() {
     );
 
     drop_schema(&pool, &shared).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1573,8 +1566,8 @@ async fn create_tenant_allows_a_schema_no_tenant_lives_in() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     let dir = fresh_dir("schema_free");
     let pools = TenantPools::new(pool.clone());
     let registry = rustango::sql::Pool::from(pool.clone());
@@ -1618,7 +1611,7 @@ async fn create_tenant_allows_a_schema_no_tenant_lives_in() {
         drop_schema(&pool, taken_slug).await;
     }
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1632,8 +1625,8 @@ async fn check_deploy_does_not_wait_on_silent_tenants() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     // Accepts connections and never answers.
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1678,7 +1671,7 @@ async fn check_deploy_does_not_wait_on_silent_tenants() {
     };
     let (c, b, a) = (at(&slugs[0]), at(&slugs[1]), at(&slugs[2]));
     assert!(a < b && b < c, "{out}");
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1688,7 +1681,6 @@ async fn check_deploy_does_not_wait_on_silent_tenants() {
 #[tokio::test]
 async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
     use rustango::auth::sso::{link::create_link, resolve_by_slug, LinkSource, SsoProvider};
-    use rustango::sql::Auto;
     let _g = live_lock().lock().await;
     let Some(pool) = pool().await else {
         return;
@@ -1696,8 +1688,8 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
     let url = std::env::var("DATABASE_URL").unwrap();
     // The provider's client secret is encrypted with it; the lock covers the env.
     std::env::set_var("RUSTANGO_SECRET_KEY", "manage-live-sso-key");
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     // A probe that looked in `public` would find no provider table there.
     sqlx::query("DROP TABLE IF EXISTS public.rustango_sso_providers CASCADE")
         .execute(&pool)
@@ -1719,7 +1711,7 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
     rustango::testkit::migrate_schema_tenant(&pools, &org, &url)
         .await
         .unwrap();
-    let tenant = pools.scoped_pool_dyn(&org).await.unwrap();
+    let tenant = pools.scoped_pool(&org).await.unwrap();
     let ddl = pools.ddl_pool(&org).await.unwrap();
     rustango::testkit::create_tables_for::<rustango::auth::User>(&ddl)
         .await
@@ -1728,48 +1720,13 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
         .await
         .unwrap();
     rustango::auth::sso::link::ensure_table(&ddl).await.unwrap();
-    let mut user = rustango::auth::User {
-        username: "ann".into(),
-        email: Some("ann@example.com".into()),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.username = "ann".into();
+    user.email = Some("ann@example.com".into());
     user.insert(&tenant).await.unwrap();
-    SsoProvider {
-        id: Auto::default(),
-        slug: "corp".into(),
-        label: "corp".into(),
-        kind: "oidc".into(),
-        issuer_url: Some("https://idp.example".into()),
-        client_id: "cid".into(),
-        client_secret: rustango::orm::casts::Cast::new("s3cret".into()),
-        enabled: true,
-        sort_order: 0,
-        scopes: None,
-        allow_email_link: false,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: Auto::default(),
-        updated_at: Auto::default(),
-    }
-    .insert(&tenant)
-    .await
-    .unwrap();
+    let mut corp = SsoProvider::new("corp", "oidc", "cid", "s3cret");
+    corp.issuer_url = Some("https://idp.example".into());
+    corp.insert(&tenant).await.unwrap();
 
     let dir = fresh_dir("sso_schema");
     let line = format!("[sso] tenant `{slug}`: provider `corp` has allow_email_link off");
@@ -1788,7 +1745,7 @@ async fn check_deploy_reads_a_schema_mode_tenant_in_its_schema() {
     assert!(!out.contains(&line), "{out}");
 
     drop_schema(&pool, &slug).await;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1802,8 +1759,8 @@ async fn check_deploy_skips_a_schema_mode_tenant_without_its_schema() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
     let ghost = unique("ghost");
     drop_schema(&pool, &ghost).await;
     let mut org = rustango::testkit::org_with(|o| {
@@ -1824,6 +1781,6 @@ async fn check_deploy_skips_a_schema_mode_tenant_without_its_schema() {
         )),
         "{out}"
     );
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

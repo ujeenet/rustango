@@ -35,7 +35,7 @@ async fn build_pool() -> Pool {
         "title" TEXT NOT NULL,
         "slug"  TEXT NOT NULL
     )"#;
-    rustango::sql::raw_execute_pool(&pool, ddl, Vec::new())
+    rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
         .await
         .expect("create");
     pool
@@ -89,12 +89,12 @@ async fn edit_form_suppresses_prepopulated_script() {
     let pool = build_pool().await;
     // Seed one row so the edit form has something to render.
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "pp_post" ("title", "slug") VALUES (?, ?)"#,
         vec![
             rustango::core::SqlValue::String("Hello World".into()),
             rustango::core::SqlValue::String("hello-world".into()),
         ],
+        &pool,
     )
     .await
     .expect("seed insert");

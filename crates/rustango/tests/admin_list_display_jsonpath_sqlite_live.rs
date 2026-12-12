@@ -27,18 +27,17 @@ pub struct JpPost {
 async fn build_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "jp_post" (
             "id"    INTEGER PRIMARY KEY AUTOINCREMENT,
             "title" TEXT NOT NULL,
             "data"  TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "jp_post" ("title", "data") VALUES (?, ?)"#,
         vec![
             rustango::core::SqlValue::String("First".into()),
@@ -47,6 +46,7 @@ async fn build_pool() -> Pool {
                 "featured": true,
             })),
         ],
+        &pool,
     )
     .await
     .expect("seed");
@@ -93,24 +93,24 @@ async fn list_renders_json_subkey_value() {
 async fn list_renders_null_for_missing_key() {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "jp_post" (
             "id"    INTEGER PRIMARY KEY AUTOINCREMENT,
             "title" TEXT NOT NULL,
             "data"  TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     // Row with empty data — no headline key.
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "jp_post" ("title", "data") VALUES (?, ?)"#,
         vec![
             rustango::core::SqlValue::String("Empty".into()),
             rustango::core::SqlValue::Json(serde_json::json!({})),
         ],
+        &pool,
     )
     .await
     .expect("seed");

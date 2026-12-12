@@ -20,7 +20,7 @@
 //! ## Who may do this
 //!
 //! Provisioning routes are mounted **only** when the deployment builds
-//! the console through [`super::router_with_provisioning`]. That is a
+//! the console through [`super::OperatorConsole::provisioner`]. That is a
 //! deployment-level gate, and it is the only one: operators are
 //! uniformly fully capable by design (#1342), so there is no
 //! per-operator permission to check here and none is coming. What a
@@ -96,7 +96,7 @@ async fn render_form(
         &(state.registry.dialect().kind() == crate::sql::DialectKind::Postgres),
     );
     // A tenant always uses the registry's backend.
-    ctx.insert("backend", BackendKind::of_pool(&state.registry).as_str());
+    ctx.insert("backend", BackendKind::of(&state.registry).as_str());
     let servers: Vec<String> = crate::tenancy::db_server::list(&state.registry)
         .await
         .unwrap_or_default()
@@ -412,8 +412,8 @@ async fn show_outcome(
 pub(super) async fn resumable(registry: &crate::sql::Pool, slug: &str) -> Option<i64> {
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
-    let org = super::super::Org::objects()
-        .where_(super::super::Org::slug.eq(slug.to_owned()))
+    let org = crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
         .fetch(registry)
         .await
         .ok()?
@@ -485,8 +485,8 @@ pub(super) async fn provision_resume(
     if resumable(&state.registry, &run.slug).await != Some(run_id) {
         return back("This run's tenant cannot be resumed any more.").await;
     }
-    let org = match super::super::Org::objects()
-        .where_(super::super::Org::slug.eq(run.slug.clone()))
+    let org = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(run.slug.clone()))
         .fetch(&state.registry)
         .await
     {
@@ -519,10 +519,10 @@ pub(super) async fn provision_resume(
     // The slot lives in the task, which outlives a dropped request: the
     // resume keeps running, so a second click must still be refused.
     let (provisioner, by) = (provisioner.clone(), op.username.clone());
-    let outcome = tokio::spawn(async move {
+    let outcome = tokio::spawn(crate::migrate::carry_timeouts(async move {
         let _slot = slot;
         provisioner.resume(&request, Some(&by)).await
-    })
+    }))
     .await
     .unwrap_or_else(|e| {
         Err(crate::tenancy::TenancyError::Validation(format!(
@@ -711,8 +711,8 @@ pub(super) async fn test_tenant_connection(
     let Some(pools) = state.pools.clone() else {
         return probe_bad("This console is read-only.");
     };
-    let rows: Vec<super::super::Org> = match super::super::Org::objects()
-        .where_(super::super::Org::slug.eq(slug.clone()))
+    let rows: Vec<crate::core::tenant::Org> = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.clone()))
         .fetch(&state.registry)
         .await
     {
@@ -723,7 +723,7 @@ pub(super) async fn test_tenant_connection(
                 &slug,
                 "Could not read the tenant",
                 &e,
-            ))
+            ));
         }
     };
     let Some(org) = rows.into_iter().next() else {
@@ -747,7 +747,7 @@ pub(super) async fn test_tenant_connection(
                 &slug,
                 "Could not resolve the tenant's database URL",
                 &e,
-            ))
+            ));
         }
     };
     match preflight::check(&url, &Preflight::default()).await {

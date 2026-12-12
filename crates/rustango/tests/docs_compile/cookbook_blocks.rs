@@ -85,6 +85,44 @@ mod b_5afe7ce8 {
     }
 }
 
+// // Find-or-default in one call. Returns (row, exists: bool) so
+mod b_07a04651 {
+    use crate::prelude::*;
+    pub async fn run(pool: Pool) -> Result<(), BoxError> {
+        let _ = {
+            // Find-or-default in one call. Returns (row, exists: bool) so
+            // edit-or-create form handlers know which path was taken.
+            let form = submitted_form(); // the edit form: { id, title }
+            let (mut post, exists) = Post::find_or_new(form.id, &pool, || Post {
+                id: Auto::default(),
+                title: form.title.clone(),
+            }).await?;
+
+            // Find by multiple PKs, error if any missing. Dedups duplicate
+            // PKs before counting.
+            let posts: Vec<Post> = Post::find_many_or_fail([1, 2, 3], &pool).await?;
+
+            // INSERT or silently skip on unique-constraint violation.
+            // PG/SQLite: `ON CONFLICT DO NOTHING`. MySQL: `INSERT IGNORE`.
+            let inserted: bool = post.insert_or_ignore(&pool).await?;
+
+            // Aggregate scalars on a filtered queryset (table-wide versions
+            // are `Model::sum` / `Model::avg` / etc.):
+            let total: Option<i64> = Post::objects()
+                .filter("published", true)
+                .sum::<i64>("views", &pool).await?;
+            let avg: Option<f64>  = Post::objects().avg::<f64>("views", &pool).await?;
+
+            // Row locking:
+            let row = Post::objects()
+                .filter("id", 42)
+                .select_for_update()
+                .first(&pool).await?;
+        };
+        Ok(())
+    }
+}
+
 // use rustango::sql::sqlx;
 mod b_73143c2c {
     use crate::prelude::*;

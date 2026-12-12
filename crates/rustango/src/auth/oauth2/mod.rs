@@ -125,6 +125,7 @@ impl OAuthError {
 /// `provider_user_id` is the stable key — email can change, names get
 /// edited, but the provider's user id is forever.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NormalizedUser {
     pub provider: String,
     pub provider_user_id: String,
@@ -136,8 +137,26 @@ pub struct NormalizedUser {
     pub raw: serde_json::Value,
 }
 
+impl NormalizedUser {
+    /// A user known only by `provider` and its stable `provider_user_id`;
+    /// set the profile fields after.
+    #[must_use]
+    pub fn new(provider: impl Into<String>, provider_user_id: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            provider_user_id: provider_user_id.into(),
+            email: None,
+            email_verified: false,
+            name: None,
+            avatar_url: None,
+            raw: serde_json::Value::Null,
+        }
+    }
+}
+
 /// Token bag returned by the provider's `/token` endpoint.
 #[derive(Clone, Deserialize, Serialize)]
+#[non_exhaustive]
 pub struct TokenResponse {
     pub access_token: String,
     #[serde(default)]
@@ -151,6 +170,21 @@ pub struct TokenResponse {
     pub id_token: Option<String>,
     #[serde(default)]
     pub scope: Option<String>,
+}
+
+impl TokenResponse {
+    /// A response carrying only `access_token`.
+    #[must_use]
+    pub fn new(access_token: impl Into<String>) -> Self {
+        Self {
+            access_token: access_token.into(),
+            refresh_token: None,
+            expires_in: None,
+            token_type: None,
+            id_token: None,
+            scope: None,
+        }
+    }
 }
 
 /// Redacted: the tokens are bearer credentials.
@@ -237,14 +271,6 @@ pub type UserMapper = Arc<
         + Send
         + Sync,
 >;
-
-/// Moved to [`crate::http::reqwest::ClientConfig`], which is exempt from semver.
-#[cfg(feature = "oauth2")]
-#[deprecated(
-    since = "0.90.0",
-    note = "moved to rustango::http::reqwest::ClientConfig; removed in 1.0.0"
-)]
-pub type ClientConfig = crate::http::reqwest::ClientConfig;
 
 /// Configuration for one OAuth2/OIDC provider.
 ///
@@ -482,6 +508,12 @@ impl OAuth2Provider {
     #[cfg(feature = "sso")]
     pub(crate) fn egress_policy(&self) -> TargetPolicy {
         self.egress.clone().unwrap_or_else(TargetPolicy::from_env)
+    }
+
+    /// Whether a client hook builds this provider's HTTP client.
+    #[cfg(feature = "sso")]
+    pub(crate) fn has_client_hook(&self) -> bool {
+        self.client_config.is_some()
     }
 
     /// Pin the egress policy for every later call.
@@ -785,15 +817,7 @@ impl OAuth2Provider {
                 body: error_code(resp).await,
             });
         }
-        let max_age = resp
-            .headers()
-            .get(reqwest::header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| {
-                v.split(',')
-                    .filter_map(|d| d.trim().strip_prefix("max-age="))
-                    .find_map(|n| n.trim().parse::<u64>().ok())
-            });
+        let max_age = outbound::max_age(resp.headers());
         let body = capped_body(resp, SUCCESS_BODY_MAX)
             .await
             .map_err(|e| OAuthError::Http(format!("GET {url}: {e}")))?;
@@ -1017,7 +1041,7 @@ pub fn seal_flow(flow: &OAuth2Flow, scope: FlowScope<'_>, secret: &[u8]) -> Stri
 }
 
 /// Verify and decode a flow sealed with [`seal_flow`]; a flow sealed for
-/// another `scope`, or older than [`MAX_FLOW_AGE_SECS`], is refused.
+/// another `scope`, or older than 600 s, is refused.
 pub fn open_flow(
     sealed: &str,
     scope: FlowScope<'_>,

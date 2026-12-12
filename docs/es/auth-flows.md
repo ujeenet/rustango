@@ -13,7 +13,7 @@ firma HMAC añadida, de modo que el servidor puede confiar en sus parámetros si
 
 > **Fuente:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) y
 > `rustango::auth::flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
-> `confirm_password_reset_pool_into`) — tras las funcionalidades `signed_url` / `auth_flows`
+> `confirm_password_reset_into`) — tras las funcionalidades `signed_url` / `auth_flows`
 > (en `batteries`, no en el conjunto por defecto; la confirmación de restablecimiento también necesita `passwords` + un backend de BD).
 >
 > **Versión ejecutable:** cada fragmento está copiado de
@@ -77,7 +77,7 @@ verifica el token y **rota el hash almacenado** en una sola llamada.
 
 ```rust
 use std::time::Duration;
-use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
+use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset};
 
 // The request's tenant (`t: Tenant`): links redeem only in it.
 let scope = LinkScope::from(&t);
@@ -93,7 +93,7 @@ let url = PasswordReset::issue(
 mailer.send(&Email::new().to(addr).subject("Reset your password").body(&url)).await?;
 
 // 2. User clicks + submits a new password → verify + rotate the hash.
-let user_id = confirm_password_reset_pool(
+let user_id = confirm_password_reset(
     &t, &url, "a-brand-new-strong-password", secret,
 ).await?;
 ```
@@ -129,7 +129,7 @@ rechazada en el registro no puede establecerse restableciéndola.
 
 ### Haz que el enlace sea de un solo uso
 
-`confirm_password_reset_pool` solo escribe mientras `password_changed_at` sea anterior al enlace,
+`confirm_password_reset` solo escribe mientras `password_changed_at` sea anterior al enlace,
 y actualiza esa columna. Así que cualquier cambio de contraseña, este incluido, invalida todos
 los enlaces anteriores: una repetición recibe `Err(Expired)`.
 

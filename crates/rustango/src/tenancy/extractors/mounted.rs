@@ -8,16 +8,16 @@ use std::sync::Arc;
 use axum::http::request::Parts;
 use axum::http::Extensions;
 
+use crate::core::tenant::Org;
 use crate::sql::{sqlx, Pool};
 use crate::tenancy::middleware::SessionKeys;
 use crate::tenancy::TenantDb;
-use crate::tenancy::{Org, OrgResolver as _, TenancyError, TenantRegistry};
+use crate::tenancy::{OrgResolver as _, TenancyError, TenantRegistry};
 
-use super::{DatabaseTenantContext, TenantContext};
+use super::TenantContext;
 
 /// The tenant context this request uses. With several mounted, a fixed
-/// type order wins, not mount order: `TenantContext` Postgres, SQLite,
-/// MySQL, then `DatabaseTenantContext` in the same order.
+/// type order wins, not mount order: Postgres, SQLite, then MySQL.
 #[derive(Clone, Copy)]
 pub(crate) enum MountedTenantContext<'a> {
     #[cfg(feature = "postgres")]
@@ -26,18 +26,11 @@ pub(crate) enum MountedTenantContext<'a> {
     Sqlite(&'a Arc<TenantContext<sqlx::Sqlite>>),
     #[cfg(feature = "mysql")]
     MySql(&'a Arc<TenantContext<sqlx::MySql>>),
-    #[cfg(feature = "postgres")]
-    DbPg(&'a Arc<DatabaseTenantContext<sqlx::Postgres>>),
-    #[cfg(feature = "sqlite")]
-    DbSqlite(&'a Arc<DatabaseTenantContext<sqlx::Sqlite>>),
-    #[cfg(feature = "mysql")]
-    DbMySql(&'a Arc<DatabaseTenantContext<sqlx::MySql>>),
 }
 
-/// Run `$full` on a `TenantContext` arm and `$db` on a
-/// `DatabaseTenantContext` arm, with the context bound to `$c`.
+/// Run `$full` on any arm, with the context bound to `$c`.
 macro_rules! each {
-    ($self:expr, |$c:ident| full => $full:expr, db => $db:expr) => {
+    ($self:expr, |$c:ident| $full:expr) => {
         match $self {
             #[cfg(feature = "postgres")]
             MountedTenantContext::Pg($c) => $full,
@@ -45,12 +38,6 @@ macro_rules! each {
             MountedTenantContext::Sqlite($c) => $full,
             #[cfg(feature = "mysql")]
             MountedTenantContext::MySql($c) => $full,
-            #[cfg(feature = "postgres")]
-            MountedTenantContext::DbPg($c) => $db,
-            #[cfg(feature = "sqlite")]
-            MountedTenantContext::DbSqlite($c) => $db,
-            #[cfg(feature = "mysql")]
-            MountedTenantContext::DbMySql($c) => $db,
         }
     };
 }
@@ -71,12 +58,6 @@ impl<'a> MountedTenantContext<'a> {
         pick!(Sqlite, TenantContext<sqlx::Sqlite>);
         #[cfg(feature = "mysql")]
         pick!(MySql, TenantContext<sqlx::MySql>);
-        #[cfg(feature = "postgres")]
-        pick!(DbPg, DatabaseTenantContext<sqlx::Postgres>);
-        #[cfg(feature = "sqlite")]
-        pick!(DbSqlite, DatabaseTenantContext<sqlx::Sqlite>);
-        #[cfg(feature = "mysql")]
-        pick!(DbMySql, DatabaseTenantContext<sqlx::MySql>);
         None
     }
 
@@ -97,25 +78,14 @@ impl<'a> MountedTenantContext<'a> {
         copy!(TenantContext<sqlx::Sqlite>);
         #[cfg(feature = "mysql")]
         copy!(TenantContext<sqlx::MySql>);
-        #[cfg(feature = "postgres")]
-        copy!(DatabaseTenantContext<sqlx::Postgres>);
-        #[cfg(feature = "sqlite")]
-        copy!(DatabaseTenantContext<sqlx::Sqlite>);
-        #[cfg(feature = "mysql")]
-        copy!(DatabaseTenantContext<sqlx::MySql>);
     }
 
     fn erased(self) -> &'a dyn Any {
-        each!(self, |c| full => c as &dyn Any, db => c as &dyn Any)
+        each!(self, |c| c as &dyn Any)
     }
 
     /// This context, if it is a `TenantContext<DB>`.
     pub(crate) fn full<DB: TenantDb>(self) -> Option<&'a Arc<TenantContext<DB>>> {
-        self.erased().downcast_ref()
-    }
-
-    /// This context, if it is a `DatabaseTenantContext<DB>`.
-    pub(crate) fn database<DB: TenantDb>(self) -> Option<&'a Arc<DatabaseTenantContext<DB>>> {
         self.erased().downcast_ref()
     }
 
@@ -126,35 +96,34 @@ impl<'a> MountedTenantContext<'a> {
         if let Some(d) = parts.extensions.get::<crate::core::tenant::DispatchedOrg>() {
             return Ok(Some(Arc::clone(&d.0)));
         }
-        each!(self, |c|
-            full => c.resolver.resolve_shared_in(parts, &TenantRegistry::new(c.pools.registry_pool())).await,
-            db => c.resolver.resolve_shared_in(parts, &TenantRegistry::new(c.registry.clone())).await)
+        each!(self, |c| {
+            let registry = TenantRegistry::new(c.pools.registry_pool());
+            c.resolver.resolve_shared_in(parts, &registry).await
+        })
     }
 
     /// The signing keys and registry pool of this context.
     pub(crate) fn session_keys(self) -> SessionKeys<'a> {
-        each!(self, |c|
-        full => SessionKeys {
+        each!(self, |c| SessionKeys {
             session: &c.session_secret,
             operator: &c.operator_secret,
             registry: c.pools.registry_pool(),
-        },
-        db => SessionKeys {
-            session: &c.session_secret,
-            operator: &c.operator_secret,
-            registry: c.registry.clone(),
         })
     }
 
     /// `org`'s data pool from this context: the request's stored pool when
     /// `org` is the dispatched org, so every lookup in a request agrees.
     pub(crate) async fn pool_for(self, ext: &Extensions, org: &Org) -> Result<Pool, TenancyError> {
-        crate::core::tenant::RequestPool::get_or_lookup(ext, org, self.lookup(org)).await
+        let pool = Box::pin(crate::core::tenant::RequestPool::get_or_lookup(
+            ext,
+            org,
+            self.lookup(org),
+        ))
+        .await?;
+        Ok(pool)
     }
 
     async fn lookup(self, org: &Org) -> Result<Pool, TenancyError> {
-        each!(self, |c|
-            full => c.pools.scoped_pool_dyn(org).await,
-            db => c.pools.pool_for_org(org).await.map(|p| Pool::from(p.pool().clone())))
+        each!(self, |c| c.pools.scoped_pool(org).await)
     }
 }

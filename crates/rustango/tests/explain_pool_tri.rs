@@ -59,7 +59,7 @@ fn select_query() -> rustango::core::SelectQuery {
 /// The table-name assertion is what makes this more than "did not error":
 /// an empty string or a generic banner would pass `!is_empty()`.
 async fn returns_plan_text(pool: &Pool) {
-    let plan = explain_pool(pool, &select_query(), ExplainOptions::default())
+    let plan = explain_pool(&select_query(), ExplainOptions::default(), pool)
         .await
         .expect("explain text");
 
@@ -82,9 +82,9 @@ async fn returns_plan_json(pool: &Pool) {
     };
 
     let plan = explain_pool(
-        pool,
         &select_query(),
         ExplainOptions::default().with_format(ExplainFormat::Json),
+        pool,
     )
     .await
     .expect("explain json");
@@ -135,13 +135,13 @@ async fn analyze_flag_is_accepted(pool: &Pool) {
     };
 
     let plan = explain_pool(
-        pool,
         &select_query(),
         ExplainOptions::default()
             .with_analyze(true)
             .with_buffers(true)
             .with_verbose(true)
             .with_format(ExplainFormat::Text),
+        pool,
     )
     .await
     .expect("analyze + buffers must be accepted on every backend");

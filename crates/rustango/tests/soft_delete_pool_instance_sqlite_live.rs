@@ -9,6 +9,7 @@
 //!   (hard DELETE, ignores soft-delete column).
 
 use chrono::{DateTime, Utc};
+use rustango::prelude::*;
 use rustango::query::QuerySet;
 use rustango::sql::{sqlx, Auto, FetcherPool, Pool};
 use rustango::Model;

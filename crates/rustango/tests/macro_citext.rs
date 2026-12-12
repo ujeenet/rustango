@@ -104,8 +104,8 @@ async fn fresh_pg(tag: &str) -> Option<(rustango::sql::Pool, rustango::sql::Pool
     let url = std::env::var("DATABASE_URL").ok()?;
     let admin = Pool::connect(&url).await.unwrap();
     let db = format!("rustango_citext_{tag}_{}", std::process::id());
-    let _ = raw_execute_pool(&admin, &format!("DROP DATABASE IF EXISTS {db}"), Vec::new()).await;
-    raw_execute_pool(&admin, &format!("CREATE DATABASE {db}"), Vec::new())
+    let _ = raw_execute_pool(&format!("DROP DATABASE IF EXISTS {db}"), Vec::new(), &admin).await;
+    raw_execute_pool(&format!("CREATE DATABASE {db}"), Vec::new(), &admin)
         .await
         .unwrap();
     let base = url.rsplit_once('/').unwrap().0;
@@ -118,9 +118,9 @@ async fn fresh_pg(tag: &str) -> Option<(rustango::sql::Pool, rustango::sql::Pool
 async fn assert_citext_works(admin: rustango::sql::Pool, pool: rustango::sql::Pool, db: String) {
     use rustango::sql::raw_execute_pool;
     raw_execute_pool(
-        &pool,
         "INSERT INTO ci_users (id, email, bio) VALUES (1, 'A@x.com', '')",
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();
@@ -134,9 +134,9 @@ async fn assert_citext_works(admin: rustango::sql::Pool, pool: rustango::sql::Po
     assert_eq!(got, [(1,)]);
     pool.close().await;
     let _ = raw_execute_pool(
-        &admin,
         &format!("DROP DATABASE {db} WITH (FORCE)"),
         Vec::new(),
+        &admin,
     )
     .await;
 }
@@ -160,7 +160,7 @@ async fn apply_all_creates_citext_on_a_fresh_database() {
     let Some((admin, pool, db)) = fresh_pg("apply_all").await else {
         return;
     };
-    rustango::migrate::apply_all_pool(&pool)
+    rustango::migrate::apply_all(&pool)
         .await
         .expect("CITEXT on a database without the extension");
     assert_citext_works(admin, pool, db).await;

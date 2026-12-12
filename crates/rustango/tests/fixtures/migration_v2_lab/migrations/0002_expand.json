@@ -1,0 +1,17 @@
+{
+  "engine": 2,
+  "format": 1,
+  "id": "0002_expand",
+  "app": "project",
+  "target": "tenant",
+  "parents": ["0001_initial"],
+  "phase": "expand",
+  "operations": [
+    {
+      "op": "add_column",
+      "v": 1,
+      "table": "qa_items",
+      "column": {"column": "score", "ty": "i64", "nullable": true}
+    }
+  ]
+}

@@ -79,8 +79,8 @@ fn order() -> Order {
     Order {
         id: Auto::Set(1),
         reference: "ORD-1".into(),
-        customer_id: ForeignKey::unloaded(42),
-        referred_by_id: Some(ForeignKey::unloaded(7)),
+        customer_id: ForeignKey::new(42),
+        referred_by_id: Some(ForeignKey::new(7)),
     }
 }
 
@@ -88,8 +88,8 @@ fn order() -> Order {
 fn a_foreign_key_column_reaches_the_serializer() {
     let s = OrderSerializer::from_model(&order());
     assert_eq!(s.ref_code, "ORD-1", "the source rename still works");
-    assert_eq!(*s.customer_id.pk_ref(), 42);
-    assert_eq!(s.referred_by_id.as_ref().map(|f| *f.pk_ref()), Some(7));
+    assert_eq!(*s.customer_id.key(), 42);
+    assert_eq!(s.referred_by_id.as_ref().map(|f| *f.key()), Some(7));
 }
 
 /// It must render as the **key**, not as an object — that is what a
@@ -118,7 +118,7 @@ fn it_round_trips_through_json() {
     .expect("deserialize");
 
     assert_eq!(parsed.ref_code, "ORD-9");
-    assert_eq!(*parsed.customer_id.pk_ref(), 99);
+    assert_eq!(*parsed.customer_id.key(), 99);
     assert!(
         parsed.referred_by_id.is_none(),
         "a null foreign key must deserialise to None, not to key 0"
@@ -144,6 +144,6 @@ fn the_foreign_key_is_writable() {
 #[test]
 fn default_is_a_placeholder_key_not_a_reference() {
     let d: ForeignKey<Customer, i64> = ForeignKey::default();
-    assert_eq!(*d.pk_ref(), 0);
+    assert_eq!(*d.key(), 0);
     assert!(!d.is_loaded());
 }

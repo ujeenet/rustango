@@ -34,9 +34,10 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use http_body_util::BodyExt as _;
+use rustango::auth::principal::CurrentUser;
 use rustango::sql::sqlx;
 use rustango::tenancy::auth_backends::{ApiKeyBackend, AuthBackend, ModelBackend};
-use rustango::tenancy::{CurrentUser, RouterAuthExt};
+use rustango::tenancy::RouterAuthExt;
 use tower::ServiceExt as _;
 
 const BIND: &str = "127.0.0.1:8870"; // chapter-unique port; 7c has 8868
@@ -362,9 +363,9 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     async fn profile(CurrentUser(user): CurrentUser) -> axum::response::Response {
         match user {
             Some(u) => axum::Json(serde_json::json!({
-                "id": u.id,
-                "username": u.username,
-                "is_superuser": u.is_superuser,
+                "id": u.id().get(),
+                "username": u.username(),
+                "is_superuser": u.is_superuser(),
             }))
             .into_response(),
             // Unreachable when require_auth is in the stack, but kept
@@ -374,18 +375,18 @@ async fn session_user_resolves_browser_cookie_and_falls_back_to_anonymous() {
     }
     // `require_auth` takes no pool as of 0.57.11. The tenant context
     // below is what it reads instead, per request.
-    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext {
-        pools: std::sync::Arc::new(rustango::tenancy::TenantPools::new(
+    let ctx = std::sync::Arc::new(rustango::tenancy::extractors::TenantContext::new(
+        std::sync::Arc::new(rustango::tenancy::TenantPools::new(
             sqlx::PgPool::connect(&db).await.expect("registry pool"),
         )),
-        resolver: rustango::tenancy::ChainResolver::new().push(CookbookTenant),
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::ChainResolver::new().push(CookbookTenant),
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"cookbook_ch06b_session_32bytes!!".to_vec(),
         ),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"cookbook_ch06b_operator_32byte!!".to_vec(),
         ),
-    });
+    ));
     let app: Router = Router::new()
         .route("/profile", get(profile))
         .require_auth(backends)

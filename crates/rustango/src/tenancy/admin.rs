@@ -8,26 +8,27 @@
 //!         pools.clone(),
 //!         registry_url,
 //!         ChainResolver::standard("app.example.com"),
-//!     ).read_only(["audit_log"]).build());
+//!     ).read_only(["audit_log"]).with_session(secret).build());
 //! ```
 //!
 //! Per request:
 //!
 //! 1. The resolver runs against the request parts and the registry.
 //! 2. No tenant means 404.
-//! 3. Otherwise `TenantPools::scoped_pool_dyn` gives a pool for that
+//! 3. Otherwise `TenantPools::scoped_pool` gives a pool for that
 //!    tenant. Database-mode tenants reuse a cached pool. Schema-mode
 //!    Postgres tenants get a short-lived pool with `search_path`
 //!    already set, dropped when the request ends.
 //! 4. A one-shot `rustango-admin` router runs on that pool and its
 //!    response is returned as-is.
 //!
-//! Resolution is cached (see [`super::resolver_cache`]), so the
+//! Resolution is cached (see `super::resolver_cache`), so the
 //! registry lookup is not per request.
 //!
 //! ## Per-tenant auth
 //!
-//! Opt in with `TenantAdminBuilder::with_session(SessionSecret)`:
+//! `build()` needs an auth choice: `with_session(SessionSecret)`, or
+//! `without_auth("reason")` for a demo or trusted intranet. With a session:
 //!
 //! * Anonymous traffic is redirected to `/__login`.
 //! * `POST /__login` checks the password on the resolved
@@ -54,11 +55,11 @@ use tracing::warn;
 
 use super::branding;
 use super::operator_console::flash;
-use super::pools::{DefaultTenantDb, TenantPools};
+use super::pools::TenantPools;
 use super::resolver::OrgResolver;
 use super::tenant_console::{self, TenantSessionPayload};
-use super::TenantSlug;
 use crate::core::tenant::Org;
+use crate::core::tenant::TenantSlug;
 use crate::storage::BoxedStorage;
 
 /// Builder for the tenant-aware admin router.
@@ -68,15 +69,25 @@ use crate::storage::BoxedStorage;
 /// `TenantAdminBuilder<sqlx::MySql>` work too.
 ///
 /// Schema mode is Postgres-only: on another backend
-/// `TenantPools::scoped_pool_dyn` rejects a schema-mode tenant, so
+/// `TenantPools::scoped_pool` rejects a schema-mode tenant, so
 /// that arm is never reached.
-pub struct TenantAdminBuilder<DB: TenantDb = DefaultTenantDb> {
+///
+/// `build()` exists only once auth is chosen, with [`Self::with_session`]
+/// or [`Self::without_auth`]:
+///
+/// ```compile_fail
+/// # use rustango::tenancy::{admin::TenantAdminBuilder, HeaderResolver, TenantPools};
+/// # fn f(pools: std::sync::Arc<TenantPools<rustango::sql::sqlx::Sqlite>>) {
+/// let _ = TenantAdminBuilder::new(pools, "sqlite::memory:", HeaderResolver::default()).build();
+/// # }
+/// ```
+pub struct TenantAdminBuilder<DB: TenantDb, A = AuthUnset> {
     pools: Arc<TenantPools<DB>>,
     registry_url: String,
     resolver: Arc<dyn OrgResolver>,
     show_only: Option<Vec<String>>,
     read_only: Vec<String>,
-    session: Option<TenantSessionConfig>,
+    auth: A,
     jti_store: Option<Arc<dyn crate::auth::jti_store::JtiStore>>,
     actions: Vec<RegisteredAction>,
     title: Option<String>,
@@ -85,7 +96,22 @@ pub struct TenantAdminBuilder<DB: TenantDb = DefaultTenantDb> {
     /// URL prefixes. Defaults to `RouteConfig::default()`.
     routes: Arc<super::routes::RouteConfig>,
     link_apex: super::server::LinkApex,
+    /// Non-superusers need `auth.access_admin` to enter.
+    require_access_admin: bool,
     _phantom: PhantomData<DB>,
+}
+
+/// A [`TenantAdminBuilder`] whose auth is not chosen yet: it cannot `build()`.
+#[non_exhaustive]
+pub struct AuthUnset;
+
+/// A [`TenantAdminBuilder`] whose auth is chosen: a session, or none on purpose.
+pub struct AuthChosen(AuthMode);
+
+enum AuthMode {
+    Session(TenantSessionConfig),
+    /// No auth, with the app's reason.
+    Open(&'static str),
 }
 
 /// One registered admin action. Re-applied on every request, when the
@@ -149,7 +175,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             resolver: Arc::new(resolver),
             show_only: None,
             read_only: Vec::new(),
-            session: None,
+            auth: AuthUnset,
             jti_store: None,
             actions: Vec::new(),
             title: None,
@@ -157,15 +183,28 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
             brand_storage: None,
             routes: Arc::new(super::routes::RouteConfig::default()),
             link_apex: super::server::LinkApex::default(),
+            require_access_admin: true,
             _phantom: PhantomData,
         }
     }
+}
 
+impl<DB: TenantDb, A> TenantAdminBuilder<DB, A> {
     /// The apex an ended impersonation goes back to, the one the server
     /// dispatches on. Default: `RUSTANGO_APEX_DOMAIN` / settings.
     #[must_use]
     pub(crate) fn link_apex(mut self, apex: super::server::LinkApex) -> Self {
         self.link_apex = apex;
+        self
+    }
+
+    /// Whether a signed-in non-superuser needs
+    /// [`ACCESS_ADMIN_CODENAME`](crate::auth::permissions::ACCESS_ADMIN_CODENAME)
+    /// to enter; without it they get a 403. On by default; `false` lets any
+    /// active user in, limited to their table permissions.
+    #[must_use]
+    pub fn require_access_admin(mut self, required: bool) -> Self {
+        self.require_access_admin = required;
         self
     }
 
@@ -279,42 +318,103 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
     /// You can share the `SessionSecret` with the operator console;
     /// the two use different cookie names.
     ///
-    /// Without this the tenant admin has no auth at all, which suits
-    /// demos and trusted intranets only.
+    /// `build()` needs this or [`Self::without_auth`].
     #[must_use]
-    pub fn with_session(mut self, secret: tenant_console::SessionSecret) -> Self {
-        let tera = tenant_tera();
-        self.session = Some(TenantSessionConfig {
+    pub fn with_session(
+        self,
+        secret: tenant_console::SessionSecret,
+    ) -> TenantAdminBuilder<DB, AuthChosen> {
+        let session = TenantSessionConfig {
             secret,
-            tera,
+            tera: tenant_tera(),
             // Shared and durable by default: an ended impersonation stays
             // ended on every replica and after a restart.
             jti: super::impersonation_handoff::JtiBlacklist::with_store(
                 super::used_jti::default_store(self.pools.registry_pool()),
             ),
             link_apex: super::server::LinkApex::default(),
-        });
-        self
+        };
+        self.choose(AuthMode::Session(session))
     }
 
+    /// Serve the admin with no auth: any visitor on a tenant host can read
+    /// and write that tenant's data. For demos and trusted intranets only;
+    /// `reason` is logged at `build()`.
+    ///
+    /// # Panics
+    /// If `reason` is blank.
+    #[must_use]
+    pub fn without_auth(self, reason: &'static str) -> TenantAdminBuilder<DB, AuthChosen> {
+        assert!(
+            !reason.trim().is_empty(),
+            "TenantAdminBuilder::without_auth: say why the tenant admin needs no auth"
+        );
+        self.choose(AuthMode::Open(reason))
+    }
+
+    fn choose(self, auth: AuthMode) -> TenantAdminBuilder<DB, AuthChosen> {
+        TenantAdminBuilder {
+            pools: self.pools,
+            registry_url: self.registry_url,
+            resolver: self.resolver,
+            show_only: self.show_only,
+            read_only: self.read_only,
+            auth: AuthChosen(auth),
+            jti_store: self.jti_store,
+            actions: self.actions,
+            title: self.title,
+            subtitle: self.subtitle,
+            brand_storage: self.brand_storage,
+            routes: self.routes,
+            link_apex: self.link_apex,
+            require_access_admin: self.require_access_admin,
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<DB: TenantDb> TenantAdminBuilder<DB, AuthChosen> {
     /// Build the tenant-aware `axum::Router`. Catches every request
     /// via a fallback handler — mount it under whatever prefix you
     /// want via `Router::nest`.
+    ///
+    /// # Panics
+    /// On the prod tier, when the resolver is an open
+    /// [`HeaderResolver`](crate::tenancy::HeaderResolver) (no allow list).
     #[must_use]
     pub fn build(self) -> Router {
+        super::resolver::assert_boot_safe(&*self.resolver, "TenantAdminBuilder::build");
         let pools = self.pools;
         let registry_url = Arc::new(self.registry_url);
         let resolver = self.resolver;
         let show_only = Arc::new(self.show_only);
         let read_only = Arc::new(self.read_only);
         let jti_store = self.jti_store;
-        if jti_store.is_some() && self.session.is_none() {
+        let session = match self.auth.0 {
+            AuthMode::Session(s) => Some(s),
+            AuthMode::Open(reason) => {
+                warn!(
+                    target: "rustango::tenancy::admin",
+                    reason,
+                    "the tenant admin has no auth: any visitor on a tenant host can read and write it",
+                );
+                if jti_store.is_some() {
+                    warn!(
+                        target: "rustango::tenancy::admin",
+                        "impersonation_jti_store is unused: the tenant admin has no with_session",
+                    );
+                }
+                None
+            }
+        };
+        let link_apex = self.link_apex;
+        let require_access_admin = self.require_access_admin;
+        if !require_access_admin && session.is_some() {
             warn!(
                 target: "rustango::tenancy::admin",
-                "impersonation_jti_store is unused: the tenant admin has no with_session",
+                "require_access_admin is off: every active tenant user can enter the admin",
             );
         }
-        let link_apex = self.link_apex;
         if jti_store.as_ref().is_some_and(|s| s.is_process_local()) {
             warn!(
                 target: "rustango::tenancy::admin",
@@ -322,7 +422,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
                  again on other replicas and after a restart",
             );
         }
-        let session = self.session.map(|mut s| {
+        let session = session.map(|mut s| {
             if let Some(store) = jti_store {
                 s.jti = super::impersonation_handoff::JtiBlacklist::with_store(store);
             }
@@ -377,6 +477,7 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
                     subtitle.as_deref().as_deref(),
                     &brand_storage,
                     &routes,
+                    require_access_admin,
                 )
                 .await
             }
@@ -389,6 +490,18 @@ impl<DB: TenantDb> TenantAdminBuilder<DB> {
                 .layer(crate::forms::csrf::layer()),
         )
     }
+}
+
+/// The 403 for a signed-in user without `auth.access_admin`.
+fn access_admin_refusal() -> Response {
+    let msg = "You are signed in, but your account has no access to the admin. \
+               Ask an administrator for the `auth.access_admin` permission.";
+    (
+        StatusCode::FORBIDDEN,
+        crate::http::error_pages::Message::new(msg),
+        crate::http::api_errors::ApiError::forbidden(msg),
+    )
+        .into_response()
 }
 
 async fn handle_request<DB: TenantDb>(
@@ -405,9 +518,10 @@ async fn handle_request<DB: TenantDb>(
     subtitle: Option<&str>,
     brand_storage: &BoxedStorage,
     routes: &super::routes::RouteConfig,
+    require_access_admin: bool,
 ) -> Response {
     // v0.38 — `registry_url` is unused now that schema-mode pool
-    // construction lives on `TenantPools<Postgres>::scoped_pool_dyn`.
+    // construction lives on `TenantPools<Postgres>::scoped_pool`.
     // Kept in the signature so the published `TenantAdminBuilder::new`
     // contract is unchanged.
     let _ = registry_url;
@@ -449,7 +563,7 @@ async fn handle_request<DB: TenantDb>(
     // `search_path` already set; a database-mode tenant gets a cheap
     // clone of its cached pool. Schema mode on another backend errors.
     // The request's stored pool when the dispatcher resolved this org.
-    let lookup = pools.scoped_pool_dyn(&org);
+    let lookup = pools.scoped_pool(&org);
     let pool = match crate::core::tenant::RequestPool::get_or_lookup(
         &parts.extensions,
         &org,
@@ -459,7 +573,7 @@ async fn handle_request<DB: TenantDb>(
     {
         Ok(p) => p,
         Err(super::TenancyError::Maintenance { .. }) => {
-            return super::TenancyError::maintenance_response()
+            return super::TenancyError::maintenance_response();
         }
         Err(e) => {
             // Before the session check, and the text can name the tenant DB host.
@@ -468,8 +582,7 @@ async fn handle_request<DB: TenantDb>(
         }
     };
 
-    // Per-tenant auth is opt-in. Without `with_session`, every request
-    // goes straight to the inner admin.
+    // Without a session (`without_auth`), every request goes straight to the inner admin.
     let mut user_perms: Option<std::collections::HashSet<String>> = None;
     // Who the session acts as: the chrome, the audit source and the
     // impersonation banner all come from it.
@@ -705,7 +818,7 @@ async fn handle_request<DB: TenantDb>(
                     // and thread them into the inner admin builder so
                     // individual views can check add/change/delete/view perms
                     // per table without extra DB round-trips.
-                    match crate::auth::permissions::user_permissions_pool(
+                    match crate::auth::permissions::user_permissions(
                         crate::auth::permissions::UserId::new(user_id),
                         &pool,
                     )
@@ -777,6 +890,11 @@ async fn handle_request<DB: TenantDb>(
                 _ => (StatusCode::METHOD_NOT_ALLOWED, "method not allowed").into_response(),
             };
         }
+        // A non-superuser enters only with `auth.access_admin`.
+        let codename = crate::auth::permissions::ACCESS_ADMIN_CODENAME;
+        if require_access_admin && user_perms.as_ref().is_some_and(|p| !p.contains(codename)) {
+            return access_admin_refusal();
+        }
     }
 
     let admin_state = inner_admin_state(
@@ -817,10 +935,12 @@ async fn handle_request<DB: TenantDb>(
     }
     parts.extensions.insert(admin_state);
     // Hooks bind the session, and an impersonation, to this tenant.
-    parts.extensions.insert(
-        super::TenantSlug::of(&org)
-            .map_or(super::RequestTenant::Unknown, super::RequestTenant::Tenant),
-    );
+    parts
+        .extensions
+        .insert(crate::core::tenant::TenantSlug::of(&org).map_or(
+            crate::core::tenant::RequestTenant::Unknown,
+            crate::core::tenant::RequestTenant::Tenant,
+        ));
     let inner_req = Request::from_parts(parts, body);
     // Dispatch inside an `audit::with_source` scope so audited writes
     // pick up the signed-in user. With no session the source stays
@@ -931,7 +1051,7 @@ fn decode_session_user(
         return (None, None);
     };
     match tenant_console::decode(&cfg.secret, &tenant, &cookie_value) {
-        Ok(p) => (Some(p.uid), None),
+        Ok(p) => (p.user_id().map(crate::core::UserId::get), None),
         Err(_) => (None, None),
     }
 }
@@ -959,7 +1079,7 @@ async fn validate_session(
     // An impersonation cookie from the operator console grants tenant
     // superuser. Re-check on every request that the operator still
     // exists, is active and has the same password.
-    if let Some(operator_id) = payload.imp {
+    if let Some(operator_id) = payload.impersonated_by() {
         // No `sid` means a pre-#2038 cookie that no logout can revoke.
         let Some(sid) = payload.sid.as_deref() else {
             return SessionCheck::Anonymous;
@@ -1004,11 +1124,11 @@ async fn validate_session(
             _ => SessionCheck::Anonymous,
         };
     }
-    // v0.38 — route through ORM `User::objects().fetch` so the
-    // same body runs on PG / MySQL / SQLite. Identifier quoting +
-    // placeholders are handled by the dialect emitter.
+    let Some(uid) = payload.user_id() else {
+        return SessionCheck::Anonymous;
+    };
     let users: Vec<super::auth::User> = match super::auth::User::objects()
-        .where_(super::auth::User::id.eq(payload.uid))
+        .where_(super::auth::User::id.eq(uid.get()))
         .fetch(tenant_pool)
         .await
     {
@@ -1042,7 +1162,7 @@ async fn validate_session(
     }
     SessionCheck::Authenticated {
         actor: SessionActor::User {
-            id: payload.uid,
+            id: uid.get(),
             username: user.username,
             is_superuser: user.is_superuser,
             sessions_revoked_at: user.sessions_revoked_at,
@@ -1268,7 +1388,7 @@ async fn login_submit(
     }
 
     // Locks bind to the org id: a registry org always has one.
-    let Some(tenant) = super::TenantSlug::of(org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     // Rate limits and the account lock, before the lookup (#1609).
@@ -1337,10 +1457,16 @@ async fn login_submit(
 
     // Verify before the active check so active vs inactive accounts take
     // the same time (audit H1).
-    let ok = match super::password::verify_async(&form.password, &user.password_hash).await {
-        Ok(ok) => ok,
+    let (ok, upgrade) = match super::password::verify_login_in(
+        super::password::HashLane::Login,
+        &form.password,
+        &user.password_hash,
+    )
+    .await
+    {
+        Ok(outcome) => (outcome.is_match(), outcome.rehash().map(str::to_owned)),
         Err(super::TenancyError::Busy) => return LoginRefused::Busy.into_response(),
-        Err(_) => false,
+        Err(_) => (false, None),
     };
 
     // Only after a right password, so the refusal reads as a wrong one.
@@ -1359,12 +1485,12 @@ async fn login_submit(
     }
 
     attempt.succeeded().await;
-    user.password_hash = crate::auth::passwords::upgrade_stored_hash(
+    user.password_hash = crate::auth::passwords::store_upgrade(
         tenant_pool,
         <super::auth::User as crate::core::Model>::SCHEMA,
         uid,
-        &form.password,
         &user.password_hash,
+        upgrade,
     )
     .await;
     let Some(tenant) = TenantSlug::of(org) else {
@@ -1411,7 +1537,7 @@ fn user_session_cookie(
     ttl_secs: i64,
 ) -> HeaderValue {
     let mut payload = TenantSessionPayload::new(
-        uid,
+        crate::core::UserId::new(uid),
         tenant,
         ttl_secs,
         super::session::PasswordFingerprint::of(secret, &user.password_hash),
@@ -1460,7 +1586,7 @@ fn logout_response(routes: &super::routes::RouteConfig, cookie_path: &str) -> Re
 /// Every failure returns a plain 401. Detail here would help an
 /// attacker probe the token format; the mint side logs the specifics.
 async fn redeem_impersonation_handoff(
-    org: &super::Org,
+    org: &crate::core::tenant::Org,
     cfg: &TenantSessionConfig,
     routes: &super::routes::RouteConfig,
     cookie_path: &str,
@@ -1516,6 +1642,9 @@ async fn redeem_impersonation_handoff(
         return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
     }
     if let Err(e) = cfg.jti.mark_used(&payload.jti, payload.exp).await {
+        if e == super::impersonation_handoff::HandoffError::StoreUnavailable {
+            return (StatusCode::SERVICE_UNAVAILABLE, "try again").into_response();
+        }
         tracing::warn!(
             target: "rustango::tenancy::admin",
             slug = %org.slug,
@@ -1596,11 +1725,13 @@ async fn end_impersonation_session(headers: &HeaderMap, cfg: &TenantSessionConfi
         return;
     };
     if let Ok(TenantSessionPayload {
-        imp: Some(_),
         sid: Some(sid),
         exp,
         ..
     }) = tenant_console::decode(&cfg.secret, &tenant, &value)
+        .ok()
+        .filter(TenantSessionPayload::is_impersonation)
+        .ok_or(())
     {
         if !cfg.jti.end_session(&sid, exp).await {
             // The cookie is still cleared, but a copy works until `exp`.
@@ -1773,7 +1904,7 @@ async fn change_password_submit(
     let form: ChangePasswordSubmitForm = match serde_urlencoded::from_bytes(&bytes) {
         Ok(f) => f,
         Err(_) => {
-            return (StatusCode::BAD_REQUEST, "malformed change-password form").into_response()
+            return (StatusCode::BAD_REQUEST, "malformed change-password form").into_response();
         }
     };
     let redir_err = |msg: &str| -> Response {
@@ -1822,7 +1953,7 @@ async fn change_password_submit(
             Err(_) => Ok(false),
         }
     };
-    let Some(tenant) = super::TenantSlug::of(org) else {
+    let Some(tenant) = crate::core::tenant::TenantSlug::of(org) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "tenant has no id").into_response();
     };
     let ok = match crate::auth::login_throttle::shared()
@@ -1843,7 +1974,7 @@ async fn change_password_submit(
     let new_hash = match super::password::hash_async(&form.new_password).await {
         Ok(h) => h,
         Err(super::TenancyError::Busy) => {
-            return crate::auth::login_throttle::LoginRefused::Busy.into_response()
+            return crate::auth::login_throttle::LoginRefused::Busy.into_response();
         }
         Err(e) => {
             // The hasher's text stays in the log, not the redirect URL (#2021).
@@ -1952,7 +2083,7 @@ async fn set_password(
                     ) {
                         // The same rule as the change-password form.
                         Err(e) => Err(e.message),
-                        Ok(()) => match crate::auth::flows::confirm_password_reset_pool(
+                        Ok(()) => match crate::auth::flows::confirm_password_reset(
                             LinkTarget::tenant(tenant_pool, org).with_registry(registry_pool),
                             link,
                             &f.new_password,
@@ -2115,11 +2246,8 @@ pub(super) async fn rule_landing(
         return None;
     }
     let roles: Vec<String> = if rules.needs_roles() {
-        match crate::auth::permissions::user_roles_pool(
-            crate::auth::permissions::UserId::new(uid),
-            pool,
-        )
-        .await
+        match crate::auth::permissions::user_roles(crate::auth::permissions::UserId::new(uid), pool)
+            .await
         {
             Ok(roles) => roles.into_iter().map(|(_, name)| name).collect(),
             Err(e) => {
@@ -2342,6 +2470,7 @@ mod resolver_error_tests {
             None,
             &storage,
             &super::super::routes::RouteConfig::default(),
+            true,
         )
         .await;
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -2350,6 +2479,42 @@ mod resolver_error_tests {
             .unwrap();
         let text = String::from_utf8_lossy(&body);
         assert!(!text.contains("registry-db"), "{text}");
+    }
+
+    /// An admin with no auth must say why.
+    #[tokio::test]
+    #[should_panic(expected = "say why the tenant admin needs no auth")]
+    async fn without_auth_refuses_a_blank_reason() {
+        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
+        let resolver = crate::tenancy::HeaderResolver::default();
+        let _ = TenantAdminBuilder::new(pools, "", resolver).without_auth(" ");
+    }
+
+    /// On prod, an open header resolver builds no tenant admin and joins no
+    /// chain; with an allow list it does.
+    #[tokio::test]
+    async fn an_open_header_resolver_does_not_build_on_prod() {
+        use crate::tenancy::{ChainResolver, HeaderResolver};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let mut env = crate::error::test_env::lock();
+        env.set("RUSTANGO_ENV", "prod");
+        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pools = Arc::new(TenantPools::<sqlx::Sqlite>::new(registry));
+        let admin = |r: HeaderResolver| {
+            let b = TenantAdminBuilder::new(pools.clone(), "", r).without_auth("test");
+            catch_unwind(AssertUnwindSafe(|| b.build())).is_ok()
+        };
+        let open = admin(HeaderResolver::default());
+        let listed = admin(HeaderResolver::default().allow_only(["acme"]));
+        let chain = catch_unwind(|| ChainResolver::new().push(HeaderResolver::default())).is_ok();
+        env.remove("RUSTANGO_ENV");
+        assert!(
+            !open,
+            "an open header resolver built a tenant admin on prod"
+        );
+        assert!(listed);
+        assert!(!chain, "an open header resolver joined a chain on prod");
     }
 }
 

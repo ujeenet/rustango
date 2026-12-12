@@ -15,16 +15,18 @@
 //! ## Mounting
 //!
 //! ```ignore
-//! // One tenant:
-//! let api = axum::Router::new().nest("/mcp", rustango::mcp::router(pool));
-//! rustango::manage::Cli::new().api(api).run().await?;
+//! // Many tenants, every request with an agent token:
+//! let api = axum::Router::new().nest("/mcp", rustango::mcp::secure_tenant_router());
 //!
-//! // Many tenants, where the tenancy Builder injects the context:
-//! let api = axum::Router::new().nest("/mcp", rustango::mcp::tenant_router());
+//! // One tenant, for signed-in users:
+//! let mcp = rustango::mcp::router(pool).with_auth(rustango::mcp::McpAuth::signed_in());
+//! let api = axum::Router::new().nest("/mcp", mcp);
+//! rustango::manage::Cli::new().api(api).run().await?;
 //! ```
 //!
-//! Use [`secure_tenant_router`]
-//! instead to require an agent token.
+//! [`router`] and [`tenant_router`] check no token, so they mount only
+//! behind an [`McpAuth`], a `.with_custom_auth(layer, "what it checks")`,
+//! or with `.allow_unauthenticated("reason")`.
 //! Either way, the client starts with `initialize` to agree on
 //! capabilities, acks with `notifications/initialized`, and can then
 //! `ping` to check the server is alive.
@@ -60,7 +62,7 @@ pub use progress::{cancel, CancelToken, ProgressReporter};
 pub use resources::{get_prompt, list_prompts, list_resources, read_resource, McpResource};
 pub use router::{
     router, secure_tenant_router, secure_tenant_router_for, tenant_router, tenant_router_authed,
-    tenant_router_authed_for,
+    tenant_router_authed_for, McpAuth, UnauthedMcpRouter,
 };
 #[cfg(feature = "config")]
 pub use router::{secure_tenant_router_from_settings, secure_tenant_router_from_settings_for};

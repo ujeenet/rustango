@@ -3,7 +3,10 @@ use serde_json::json;
 
 async fn sqlite(tmp: &Path) -> Pool {
     let url = format!("sqlite:{}?mode=rwc", tmp.join("cli.db").display());
-    Pool::connect(&url).await.unwrap()
+    // A loaded CI disk can stall the first open past the 5 s default.
+    Pool::connect_diagnosed(&url, std::time::Duration::from_secs(30))
+        .await
+        .unwrap()
 }
 
 async fn cli(pool: &Pool, dir: &Path, args: &[&str]) -> Result<String, MigrateError> {
@@ -178,9 +181,9 @@ async fn check_drift_reports_a_hand_added_column() {
         .unwrap();
     assert!(out.contains("No drift."), "{out}");
     crate::sql::raw_execute_pool(
-        &pool,
         "ALTER TABLE cl_t ADD COLUMN stray INTEGER",
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();

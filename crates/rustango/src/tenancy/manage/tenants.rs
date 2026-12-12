@@ -33,7 +33,7 @@ pub(super) async fn create_tenant<W: Write + Send, DB: TenantDb>(
     args: &[String],
     w: &mut W,
 ) -> Result<(), TenancyError> {
-    let registry = BackendKind::of_pool(&pools.registry_pool());
+    let registry = BackendKind::of(&pools.registry_pool());
     let (request, resume) = parse_create_tenant_args(args, registry)?;
     // Before anything is made: a missing prod key must not strand an admin.
     let handover = match &request.first_admin {
@@ -827,7 +827,7 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send>(
                 .into(),
         ));
     }
-    crate::tenancy::schema_role::check_can_create_roles(pools.registry()).await?;
+    crate::tenancy::schema_role::check_can_create_roles(pools.pg_registry("registry")?).await?;
     let orgs: Vec<Org> = Org::objects()
         .where_(Org::storage_mode.eq(StorageMode::Schema))
         .fetch_on(pools.registry())

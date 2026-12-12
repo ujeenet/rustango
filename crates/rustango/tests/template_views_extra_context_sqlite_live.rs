@@ -31,16 +31,16 @@ pub struct XcPost {
 async fn fresh_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE xc_post (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         "INSERT INTO xc_post (id, title) VALUES (1, 'Hello'), (2, 'World')",
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed");

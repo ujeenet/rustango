@@ -6,10 +6,9 @@
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
 use chrono::{NaiveDate, TimeZone as _, Utc};
-use rustango::core::{
-    joins::aliased, Column as _, Join, JoinKind, Model as _, Op, QueryError, WhereExpr,
-};
-use rustango::sql::{ExecError, FetcherPool as _, ForeignKey, Pool};
+use rustango::core::{joins::aliased, Join, Op, QueryError, WhereExpr};
+use rustango::prelude::*;
+use rustango::sql::{ExecError, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -26,8 +25,7 @@ pub struct Country {
 pub struct City {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(on = "num")]
-    pub country: ForeignKey<Country>,
+    pub country: ForeignKey<Country, i64, rustango::col!(Country::num)>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -236,7 +234,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<Ev>(pool).await;
     fresh_table::<Renamed>(pool).await;
     fresh_table::<Code>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
 }
@@ -248,7 +246,7 @@ async fn fk_get_follows_the_on_column(pool: &Pool) {
     }
     City {
         id: 1,
-        country: ForeignKey::unloaded(100),
+        country: ForeignKey::new(100),
     }
     .insert(pool)
     .await
@@ -263,20 +261,18 @@ async fn ad_hoc_alias_clashing_a_relation_filter(pool: &Pool) {
     let _ = pool;
     let compiled = City::objects()
         .filter("country__num", 100_i64)
-        .join(Join {
-            target: Leaf::SCHEMA,
-            alias: "country",
-            kind: JoinKind::Left,
-            on: WhereExpr::ExprCompare {
+        .join(Join::left(
+            Leaf::SCHEMA,
+            "country",
+            WhereExpr::ExprCompare {
                 lhs: aliased("country", "id"),
                 op: Op::Eq,
                 rhs: aliased("oqe_city", "id"),
             },
-            project: vec![],
-        })
+        ))
         .compile();
     assert!(
-        matches!(compiled, Err(QueryError::DuplicateJoinAlias { ref alias }) if alias == "country"),
+        matches!(compiled, Err(QueryError::DuplicateJoinAlias { ref alias, .. }) if alias == "country"),
         "{compiled:?}"
     );
 }
@@ -289,7 +285,7 @@ async fn ad_hoc_join_equal_to_the_relation_join(pool: &Pool) {
     for (id, num) in [(1, 100), (2, 200)] {
         City {
             id,
-            country: ForeignKey::unloaded(num),
+            country: ForeignKey::new(num),
         }
         .insert(pool)
         .await
@@ -299,17 +295,15 @@ async fn ad_hoc_join_equal_to_the_relation_join(pool: &Pool) {
     for (lhs, rhs) in [(city.clone(), country.clone()), (country, city)] {
         let rows: Vec<City> = City::objects()
             .filter("country__num", 200_i64)
-            .join(Join {
-                target: Country::SCHEMA,
-                alias: "country",
-                kind: JoinKind::Left,
-                on: WhereExpr::ExprCompare {
+            .join(Join::left(
+                Country::SCHEMA,
+                "country",
+                WhereExpr::ExprCompare {
                     lhs,
                     op: Op::Eq,
                     rhs,
                 },
-                project: vec![],
-            })
+            ))
             .fetch(pool)
             .await
             .expect("the same join is reused");
@@ -330,15 +324,15 @@ async fn long_select_related_chains(pool: &Pool) {
     }
     Mid {
         id: 1,
-        second_hop_relation_one: ForeignKey::unloaded(1),
-        second_hop_relation_two: ForeignKey::unloaded(2),
+        second_hop_relation_one: ForeignKey::new(1),
+        second_hop_relation_two: ForeignKey::new(2),
     }
     .insert(pool)
     .await
     .expect("mid");
     Top {
         id: 1,
-        the_middle_relation_with_a_much_longer_field_name: ForeignKey::unloaded(1),
+        the_middle_relation_with_a_much_longer_field_name: ForeignKey::new(1),
     }
     .insert(pool)
     .await
@@ -384,19 +378,33 @@ async fn in_bulk_on_past_the_bind_cap(pool: &Pool) {
     assert_eq!(got.expect("one list bind").len(), 2);
 }
 
+/// Repeated keys that only fit once deduped: a NULL keeps the list one bind
+/// per key on every backend.
+async fn in_bulk_on_dedupes_before_the_bind_cap(pool: &Pool) {
+    Bucket { id: 1 }.insert(pool).await.expect("bucket");
+    let mut ids = vec![None];
+    ids.extend(std::iter::repeat_n(Some(1_i64), 70_000));
+    let mut conn = pool.acquire().await.expect("conn");
+    let got = Bucket::objects()
+        .in_bulk_on(Bucket::id, ids, |b| Some(b.id), &mut conn)
+        .await
+        .expect("two distinct keys fit");
+    assert_eq!(got.keys().collect::<Vec<_>>(), [&Some(1)]);
+}
+
 /// `prefetch_soft` takes the FK's column, which may differ from its field.
 async fn prefetch_soft_by_a_renamed_column(pool: &Pool) {
     Owner { id: 1 }.insert(pool).await.expect("owner");
     Pet {
         id: 1,
-        owner: ForeignKey::unloaded(1),
+        owner: ForeignKey::new(1),
     }
     .insert(pool)
     .await
     .expect("pet");
     let grouped =
         rustango::orm::contenttypes::prefetch_soft::<Pet, _>(pool, &[1], "owner_ref", |p| {
-            p.owner.pk()
+            *p.owner.key()
         })
         .await
         .expect("prefetch_soft by column");
@@ -663,11 +671,11 @@ async fn f32_json_is_not_widened(pool: &Pool) {
         .expect("gauge");
     let select = Gauge::objects().compile().expect("compile");
     let fields: Vec<_> = Gauge::SCHEMA.scalar_fields().collect();
-    let rows = rustango::sql::select_rows_as_json(pool, &select, &fields)
+    let rows = rustango::sql::select_rows_as_json(&select, &fields, pool)
         .await
         .expect("json rows");
     assert_eq!(rows[0]["ratio"], serde_json::json!(0.1), "{rows:?}");
-    let audit = rustango::orm::audit::fetch_for_entity_pool(pool, Gauge::SCHEMA.table, "1")
+    let audit = rustango::orm::audit::fetch_for_entity(pool, Gauge::SCHEMA.table, "1")
         .await
         .expect("audit");
     assert_eq!(
@@ -775,13 +783,13 @@ async fn date_buckets_are_utc(pool: &Pool) {
         None => pool,
     };
     let months =
-        rustango::sql::fetch_dates_pool(pool, Item::objects().dates("created_at", DateKind::Month))
+        rustango::sql::fetch_dates_pool(Item::objects().dates("created_at", DateKind::Month), pool)
             .await
             .expect("dates");
     assert_eq!(months, [NaiveDate::from_ymd_opt(2026, 2, 1).unwrap()]);
     let days = rustango::sql::fetch_datetimes_pool(
-        pool,
         Item::objects().datetimes("created_at", DateTimeKind::Day),
+        pool,
     )
     .await
     .expect("datetimes");
@@ -807,17 +815,17 @@ async fn date_buckets_skip_nulls(pool: &Pool) {
     ] {
         ev.insert(pool).await.expect("ev");
     }
-    let months = rustango::sql::fetch_dates_pool(pool, Ev::objects().dates("at", DateKind::Month))
+    let months = rustango::sql::fetch_dates_pool(Ev::objects().dates("at", DateKind::Month), pool)
         .await
         .expect("dates on a nullable datetime");
     assert_eq!(months, [NaiveDate::from_ymd_opt(2026, 3, 1).unwrap()]);
-    let days = rustango::sql::fetch_dates_pool(pool, Ev::objects().dates("d", DateKind::Day))
+    let days = rustango::sql::fetch_dates_pool(Ev::objects().dates("d", DateKind::Day), pool)
         .await
         .expect("dates on a nullable date");
     assert_eq!(days, [d]);
     let hours = rustango::sql::fetch_datetimes_pool(
-        pool,
         Ev::objects().datetimes("at", DateTimeKind::Hour),
+        pool,
     )
     .await
     .expect("datetimes on a nullable datetime");
@@ -830,24 +838,22 @@ async fn window_columns_beside_a_join(pool: &Pool) {
     for id in [1, 2] {
         Pet {
             id,
-            owner: ForeignKey::unloaded(1),
+            owner: ForeignKey::new(1),
         }
         .insert(pool)
         .await
         .expect("pet");
     }
     let rows = Pet::objects()
-        .join(Join {
-            target: Owner::SCHEMA,
-            alias: "owner",
-            kind: JoinKind::Inner,
-            on: WhereExpr::ExprCompare {
+        .join(Join::inner(
+            Owner::SCHEMA,
+            "owner",
+            WhereExpr::ExprCompare {
                 lhs: aliased("owner", "id"),
                 op: Op::Eq,
                 rhs: aliased("oqe_pet", "owner_ref"),
             },
-            project: vec![],
-        })
+        ))
         .aggregate()
         .group_by("id")
         .group_by("owner_ref")
@@ -1077,10 +1083,11 @@ async fn key_list_shortcuts_past_the_bind_cap(pool: &Pool) {
     };
     let found = Bucket::find_many(many(), pool).await.expect("find_many");
     assert_eq!(ids(found), [1, 2, 3]);
-    let found = Bucket::where_in("id", many(), pool)
+    let found = Bucket::objects()
+        .in_bulk(Bucket::id, many(), |b| b.id, pool)
         .await
-        .expect("where_in");
-    assert_eq!(ids(found), [1, 2, 3]);
+        .expect("in_bulk");
+    assert_eq!(ids(found.into_values().collect()), [1, 2, 3]);
     let missing = Bucket::find_many_or_fail(many(), pool).await;
     assert!(
         matches!(
@@ -1111,10 +1118,11 @@ async fn split_key_lists_return_each_row_once(pool: &Pool) {
     };
     let found = Code::find_many(keys(), pool).await.expect("find_many");
     assert_eq!(found.len(), 1, "find_many: {found:?}");
-    let found = Code::where_in("code", keys(), pool)
+    let found = Code::objects()
+        .in_bulk(Code::code, keys(), |c| c.code.clone(), pool)
         .await
-        .expect("where_in");
-    assert_eq!(found.len(), 1, "where_in: {found:?}");
+        .expect("in_bulk");
+    assert_eq!(found.len(), 1, "in_bulk: {found:?}");
 }
 
 /// `find_many_or_fail` takes a key the database matched as found: MySQL
@@ -1285,8 +1293,7 @@ async fn get_or_create_keeps_a_violation_on_another_key(pool: &Pool) {
     assert!(wanted.is_empty());
 }
 
-/// `where_not_in` cannot split its list, so it binds it once on every
-/// backend; duplicates are dropped either way.
+/// A `NOT IN` cannot be split: an integer list binds once on every backend.
 async fn where_not_in_past_the_bind_cap(pool: &Pool) {
     for id in [1, 2, 3] {
         Bucket { id }.insert(pool).await.expect("bucket");
@@ -1297,11 +1304,16 @@ async fn where_not_in_past_the_bind_cap(pool: &Pool) {
         v
     };
     let repeated = vec![2_i64; 70_000];
-    let left = Bucket::where_not_in("id", repeated, pool)
+    let left = Bucket::objects()
+        .where_(Bucket::id.not_in(repeated))
+        .fetch(pool)
         .await
         .expect("duplicates fit");
     assert_eq!(ids(left), [1, 3]);
-    let got = Bucket::where_not_in("id", 3..70_003_i64, pool).await;
+    let got = Bucket::objects()
+        .where_(Bucket::id.not_in(3..70_003_i64))
+        .fetch(pool)
+        .await;
     assert_eq!(ids(got.expect("one list bind")), [1, 2]);
 }
 
@@ -1313,7 +1325,7 @@ async fn destroy_past_the_bind_cap_is_all_or_none(pool: &Pool) {
     }
     BucketRef {
         id: 1,
-        bucket: ForeignKey::Unloaded(70_000),
+        bucket: ForeignKey::new(70_000),
     }
     .insert(pool)
     .await
@@ -1406,6 +1418,7 @@ tri_dialect_test! {
         ad_hoc_join_equal_to_the_relation_join,
         long_select_related_chains,
         in_bulk_on_past_the_bind_cap,
+        in_bulk_on_dedupes_before_the_bind_cap,
         prefetch_soft_by_a_renamed_column,
         prefetch_reverse_generic_by_a_renamed_column,
         generic_reads_apply_global_scopes,

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use super::format::{decode, File};
-use super::render::{golden, render_file, strip_comments, Unit, UnitKind};
+use super::render::{golden, render_file, strip_comments, Place, Unit, UnitKind};
 use super::replay::Ctx;
 use super::state::{Backend, State, Target};
 use super::{Code, LoadError};
@@ -31,7 +31,52 @@ pub(super) fn render(
     ops: &Value,
     b: Backend,
 ) -> Result<(Vec<Unit>, State), LoadError> {
-    render_file(state, &file(ops), "case.json", &CTX, b)
+    render_file(state, &file(ops), "case.json", &CTX, b, Place::Logical)
+}
+
+/// SQLite holds one schema: a file that places a table is refused when it
+/// renders there (a connection or `--backends sqlite`), not at make; a
+/// move and a placed checkpoint too. PG and MySQL take the table.
+#[test]
+fn sqlite_refuses_a_placed_file_when_it_renders() {
+    let mut placed = create("s3_far", json!([id()]), json!({}));
+    placed["v"] = json!(2);
+    placed["table"]["schema"] = json!("data_warehouse");
+    let ops = json!([placed]);
+    let e = render(&State::default(), &ops, Backend::Sqlite).unwrap_err();
+    assert_eq!(e.code, Code::Placement, "{e}");
+    for b in [Backend::Postgres, Backend::Mysql] {
+        render(&State::default(), &ops, b).unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    }
+    let (_, st) = render(&State::default(), &ops, Backend::Postgres).unwrap();
+    let mv = decode(
+        &json!({"engine": 2, "format": 2, "id": "0002_mv", "app": "project",
+                "target": "tenant", "operations": [{"op": "move_table", "v": 2,
+                "table": "s3_far", "from": "data_warehouse", "to": null}]}),
+        "mv.json",
+    )
+    .unwrap();
+    let e = render_file(&st, &mv, "mv.json", &CTX, Backend::Sqlite, Place::Logical).unwrap_err();
+    assert_eq!(e.code, Code::Placement, "{e}");
+    let cp = decode(
+        &json!({"engine": 2, "format": 2, "kind": "checkpoint", "id": "0001_cp",
+                "app": "project", "target": "tenant", "operations": [],
+                "base": {"legacy": "0001_x", "state_sha256": "00"},
+                "state": {"tables": {"s3_far": {"name": "s3_far", "scope": "tenant",
+                    "schema": "data_warehouse", "columns": [id()]}}}}),
+        "cp.json",
+    )
+    .unwrap();
+    let e = render_file(
+        &State::default(),
+        &cp,
+        "cp.json",
+        &CTX,
+        Backend::Sqlite,
+        Place::Logical,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::Placement, "{e}");
 }
 
 /// A column: `name ty`, nullable, plus `extra` keys.
@@ -1003,7 +1048,8 @@ fn pg_and_sqlite_merge_consecutive_schema_units() {
     let f = file(&ops);
     let kinds = |b| {
         let (units, _) =
-            super::render::render_plan(&State::default(), &f, "case.json", &CTX, b).unwrap();
+            super::render::render_plan(&State::default(), &f, "case.json", &CTX, b, Place::Logical)
+                .unwrap();
         units
             .iter()
             .map(|u| (u.kind, u.sql.len()))
@@ -1034,7 +1080,14 @@ fn a_registry_extension_lives_in_extensions() {
             target: Target::Registry,
             registry: None,
         };
-        render_file(&State::default(), &f, "case.json", &ctx, Backend::Postgres)
+        render_file(
+            &State::default(),
+            &f,
+            "case.json",
+            &ctx,
+            Backend::Postgres,
+            Place::Logical,
+        )
     };
     let (units, _) = reg(&json!([{"op": "create_extension", "v": 1, "name": "citext"}])).unwrap();
     assert_eq!(
@@ -1063,10 +1116,17 @@ fn tx_none_and_own_keep_units_apart() {
             {"op": "add_column", "v": 1, "table": "tx_t", "column": col("c", "i32", json!({}))}])
     };
     let count = |f: &File| {
-        super::render::render_plan(&State::default(), f, "case.json", &CTX, Backend::Postgres)
-            .unwrap()
-            .0
-            .len()
+        super::render::render_plan(
+            &State::default(),
+            f,
+            "case.json",
+            &CTX,
+            Backend::Postgres,
+            Place::Logical,
+        )
+        .unwrap()
+        .0
+        .len()
     };
     assert_eq!(count(&file(&ops(false))), 1);
     assert_eq!(count(&file(&ops(true))), 3, "`own` runs alone");

@@ -13,10 +13,11 @@
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds.
 
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::{
-    add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError, Org,
+    add_host, list_for_org, normalize_hostname, remove_host, set_host_enabled, HostError,
 };
 
 /// Suite-wide lock. The resolver's cache is process-global, so a test that
@@ -683,13 +684,10 @@ async fn insert_host_behind_the_cache(pool: &Pool, org_slug: &str, hostname: &st
         .await
         .expect("query")
         .expect("org");
-    let mut row = rustango::tenancy::OrgHost {
-        id: rustango::sql::Auto::Unset,
-        org_id: org.id.get().copied().unwrap_or_default(),
-        hostname: hostname.to_owned(),
-        enabled: true,
-        created_at: rustango::sql::Auto::Unset,
-    };
+    let mut row = rustango::tenancy::OrgHost::new(
+        org.id.get().copied().unwrap_or_default(),
+        hostname.to_owned(),
+    );
     row.insert(pool).await.expect("insert");
 }
 

@@ -57,7 +57,7 @@ const DDL: &str = "CREATE TABLE cursor_ts_event (
 
 async fn seeded_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(&pool, DDL, Vec::new())
+    rustango::sql::raw_execute_pool(DDL, Vec::new(), &pool)
         .await
         .expect("create");
     for i in 0..7 {
@@ -67,7 +67,7 @@ async fn seeded_pool() -> Pool {
             i + 1,
             i
         );
-        rustango::sql::raw_execute_pool(&pool, &sql, Vec::new())
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("insert");
     }
@@ -254,7 +254,7 @@ fn an_unknown_column_is_refused_at_build_time() {
 /// boundaries fall *inside* a tie group rather than between groups.
 async fn tied_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(&pool, DDL, Vec::new())
+    rustango::sql::raw_execute_pool(DDL, Vec::new(), &pool)
         .await
         .expect("create");
     for i in 0..9 {
@@ -277,7 +277,7 @@ async fn tied_pool() -> Pool {
              VALUES ('e{i}', '2026-09-1{}T10:00:00.000000+00:00', {i}.5)",
             i / 3 + 1
         );
-        rustango::sql::raw_execute_pool(&pool, &sql, Vec::new())
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("insert");
     }
@@ -451,7 +451,7 @@ const MAX_PAGES: usize = 20;
 /// Nine rows in the pre-#1464 spelling, three per timestamp.
 async fn legacy_shape_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
-    rustango::sql::raw_execute_pool(&pool, DDL, Vec::new())
+    rustango::sql::raw_execute_pool(DDL, Vec::new(), &pool)
         .await
         .expect("create");
     for i in 0..9 {
@@ -462,7 +462,7 @@ async fn legacy_shape_pool() -> Pool {
              VALUES ('e{i}', '2026-09-1{}T10:00:00+00:00', {i}.5)",
             i / 3 + 1
         );
-        rustango::sql::raw_execute_pool(&pool, &sql, Vec::new())
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("insert");
     }

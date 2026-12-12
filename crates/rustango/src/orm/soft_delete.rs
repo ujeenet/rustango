@@ -2,8 +2,9 @@
 //!
 //! `#[rustango(soft_delete)]` marks one column as the "deleted at"
 //! timestamp. The admin delete handler sets that column instead of
-//! running a real `DELETE`. This module covers the rest: hide deleted
-//! rows from reads, restore them, or remove them for good.
+//! running a real `DELETE`. Every `QuerySet` hides deleted rows unless
+//! it calls `.with_trashed()`. This module covers the rest: hide them
+//! from hand-built queries, restore them, or remove them for good.
 //!
 //! ## Quick start
 //!
@@ -40,32 +41,14 @@ use crate::sql::{ExecError, Pool};
 /// matches the rows that are still live.
 #[must_use]
 pub fn active_filter(model: &'static ModelSchema) -> Option<WhereExpr> {
-    liveness_predicate(model, false).map(WhereExpr::Predicate)
-}
-
-/// The model's global scopes and, on a soft-delete model, live rows only:
-/// what every generated view reads and writes.
-#[cfg(any(feature = "admin", feature = "template_views"))]
-pub(crate) fn visible_scope(model: &'static ModelSchema) -> Vec<WhereExpr> {
-    let mut all = model.global_scope_exprs(&[]);
-    all.extend(active_filter(model));
-    all
-}
-
-/// `<col> IS NULL` (live) or `IS NOT NULL` (trashed); `None` without a soft-delete column.
-pub(crate) fn liveness_predicate(model: &'static ModelSchema, trashed: bool) -> Option<Filter> {
-    Some(Filter {
-        column: model.soft_delete_column?,
-        op: Op::IsNull,
-        value: SqlValue::Bool(!trashed),
-    })
+    model.liveness(false).map(WhereExpr::Predicate)
 }
 
 /// `Some(<col> IS NOT NULL)` for a soft-delete model, else `None`. It
 /// matches the deleted rows, as a Trash page needs.
 #[must_use]
 pub fn trashed_filter(model: &'static ModelSchema) -> Option<WhereExpr> {
-    liveness_predicate(model, true).map(WhereExpr::Predicate)
+    model.liveness(true).map(WhereExpr::Predicate)
 }
 
 /// Add "not deleted" to `existing`. A model with no soft-delete column
@@ -187,7 +170,7 @@ pub async fn soft_delete_tx(
         .into());
     }
     let query = __mark_query(model, col, pk_column, pk_value, Some(chrono::Utc::now()));
-    Ok(crate::sql::update_tx(tx, &query).await?)
+    Ok(crate::sql::update_tx(&query, tx).await?)
 }
 
 /// Undo a soft delete by setting the column back to `NULL`. Returns
@@ -335,6 +318,7 @@ mod tests {
     static MODEL_WITH_SD: ModelSchema = ModelSchema {
         name: "Post",
         table: "posts",
+        table_schema: None,
         fields: FIELDS_WITH_SD,
         display: None,
         app_label: None,
@@ -372,6 +356,7 @@ mod tests {
     static MODEL_WITHOUT_SD: ModelSchema = ModelSchema {
         name: "Tag",
         table: "tags",
+        table_schema: None,
         fields: FIELDS_WITH_SD, // same fields, but no soft_delete_column
         display: None,
         app_label: None,

@@ -2,10 +2,10 @@
 //!
 //! Receivers register globally and run around two migrate paths:
 //!
-//! - [`crate::migrate::apply_all_pool`] and
-//!   [`crate::migrate::apply_all_pool`], the bootstrap CREATE TABLE
+//! - [`crate::migrate::apply_all`] and
+//!   [`crate::migrate::apply_all`], the bootstrap CREATE TABLE
 //!   walk
-//! - [`crate::migrate::migrate_pool`], the file-based migrations
+//! - [`crate::migrate::migrate`], the file-based migrations
 //!
 //! ## Quick start
 //!
@@ -65,7 +65,7 @@ pub struct ReceiverId(u64);
 #[non_exhaustive]
 pub struct PreMigrateContext {
     /// Which entry point sent the signal: `"apply_all"` or
-    /// `"apply_all_pool"` for the bootstrap walk, `"migrate"` for
+    /// `"apply_all"` for the bootstrap walk, `"migrate"` for
     /// file-based migrations. One receiver can branch on it.
     pub source: &'static str,
     /// The pool the run migrates: the tenant's for a tenant run.

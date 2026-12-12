@@ -199,11 +199,7 @@ async fn foreign_key_get_pool_lazy_loads_author_on_sqlite() {
         .expect("fetch");
     assert_eq!(posts.len(), 1);
     let post = posts.first_mut().unwrap();
-    let author_ref = post
-        .author
-        .get_pool(&pool)
-        .await
-        .expect("get_pool lazy-load");
+    let author_ref = post.author.get(&pool).await.expect("get_pool lazy-load");
     assert_eq!(author_ref.name, "Alice");
 }
 
@@ -243,11 +239,8 @@ async fn upsert_via_insert_query_with_do_update_works_on_sqlite() {
             SqlValue::from(false),
         ],
     )
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["title"],
-        update_columns: vec!["published"],
-    });
-    rustango::sql::insert_pool(&pool, &q)
+    .on_conflict(ConflictClause::do_update(vec!["title"], vec!["published"]));
+    rustango::sql::insert_pool(&q, &pool)
         .await
         .expect("first upsert");
     // Conflict insert with different `published` flips the row.
@@ -260,11 +253,8 @@ async fn upsert_via_insert_query_with_do_update_works_on_sqlite() {
             SqlValue::from(true),
         ],
     )
-    .on_conflict(ConflictClause::DoUpdate {
-        target: vec!["title"],
-        update_columns: vec!["published"],
-    });
-    rustango::sql::insert_pool(&pool, &q2)
+    .on_conflict(ConflictClause::do_update(vec!["title"], vec!["published"]));
+    rustango::sql::insert_pool(&q2, &pool)
         .await
         .expect("conflict upsert");
     // Verify there's still only one row + `published` is now true.
@@ -379,7 +369,7 @@ async fn select_related_on_renamed_fk_column_loads_parent_on_sqlite() {
         .await
         .expect("fetch select_related");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].author.pk(), alice);
+    assert_eq!(*rows[0].author.key(), alice);
     assert_eq!(
         rows[0].author.value().map(|a| a.name.as_str()),
         Some("Alice"),

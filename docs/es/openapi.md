@@ -11,8 +11,8 @@ control total, los mismos tipos te permiten construir a mano cualquier especific
 
 > **Fuente:** `rustango::api::openapi` (`OpenApiSpec`, `Schema`, `OpenApiSchema`,
 > `PathItem`, `Operation`, `SecurityScheme`, `router::openapi_router`) y
-> `ViewSet::openapi_paths` — tras la característica `openapi` (en `batteries`, no en el conjunto por defecto; el
-> router del visor también necesita `admin`).
+> `ViewSet::openapi_paths` — tras la característica `openapi` (en `batteries`, no en el conjunto por defecto; trae
+> axum, así que el router del visor no necesita `admin`).
 >
 > **Versión ejecutable:** cada fragmento de abajo está copiado del ejemplo probado
 > [`getting_started_blog`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/getting_started_blog/tests/openapi.rs)
@@ -149,9 +149,9 @@ DELETE), y se mantiene sincronizado con la configuración del ViewSet:
   registrado. Un campo que un filter backend fija por petición sigue apareciendo (y
   puede aparecer como obligatorio); el servidor ignora el valor del cuerpo para él. Un campo `choices` o `text_enum`
   lleva un `enum` de sus nombres guardados (los alias de un enum no aparecen).
-- **Cuerpos y errores** → create, PUT y PATCH aceptan cuerpos JSON o urlencoded y
-  documentan `422 validation_failed`, `400` para un cuerpo mal formado y `413` para
-  uno demasiado grande. La operación create describe la forma de array masivo en su
+- **Cuerpos y errores** → create, PUT y PATCH aceptan cuerpos JSON (también
+  urlencoded con `accept_forms()`) y documentan `422 validation_failed`, `400` para
+  un cuerpo mal formado, `413` para uno demasiado grande y `415` para otro tipo. La operación create describe la forma de array masivo en su
   texto (los esquemas siguen siendo de una fila). List documenta un `400` cuando sus
   filtros pueden rechazar un valor; retrieve y DELETE documentan `400` para un pk mal
   formado.
@@ -296,8 +296,9 @@ Constructores de tipos: `string` · `integer` / `int32` · `number` · `boolean`
 
   La ruta se sirve en ambos casos; el flag solo decide si el documento la menciona
   y, por tanto, qué versión tiene que declarar.
-- **El router del visor necesita la característica `admin`** (para axum); `openapi` por
-  sí solo basta para *construir* y serializar una especificación (`spec.to_json()`).
+- **El router del visor solo necesita `openapi`** (trae axum), no `admin`:
+  `axum::Router::new().merge(openapi_router(spec))` sirve `/openapi.json`,
+  `/docs` y `/redoc` para rutas escritas a mano.
 - **Los visores cargan desde un CDN** — está bien para documentación interna/de
   desarrollo; auto-hospeda los assets para despliegues offline o bloqueados por CSP.
 - **`openapi_paths` cubre la forma CRUD estándar.** Las acciones personalizadas, o los

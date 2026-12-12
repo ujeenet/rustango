@@ -2,6 +2,7 @@
 //! Live SQLite test for `Model::last(&pool) -> Option<Self>` —
 //! Eloquent `Model::query()->latest('id')->first()` shortcut.
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

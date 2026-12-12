@@ -12,7 +12,8 @@ répondues par 401/403 (flux API) — avant même d'atteindre le handler.
 > `user_passes_test`, `superuser_required`, `active_required`,
 > `permission_required` + les variantes `_or_403` ; `safe_next`, `extract_next`) —
 > les verrous sont derrière la fonctionnalité `tenancy` et ne fonctionnent que
-> sous le serveur tenancy (ils lisent l'extracteur `SessionUser`). `safe_next`, `extract_next`, `extract_next_named` et
+> sous le serveur tenancy (ils lisent l'utilisateur prouvé par `require_auth`, sinon
+> l'extracteur `SessionUser`). `safe_next`, `extract_next`, `extract_next_named` et
 > `redirect_to_login` n'ont besoin que d'axum.
 >
 > **Version exécutable :** le comportement de verrouillage est couvert par le
@@ -24,13 +25,16 @@ répondues par 401/403 (flux API) — avant même d'atteindre le handler.
 
 > Compagnon d'approfondissement du [guide de sécurité](security.md).
 
-> **Applications tenancy uniquement.** Les verrous lisent une seule chose : le
-> cookie signé `rustango_tenant_session`, via l'extracteur `SessionUser`. Le
-> serveur tenancy pose ce cookie quand un utilisateur se connecte sur la page de
-> connexion du locataire (`/login` par défaut), via SSO, ou quand un opérateur
-> usurpe l'identité d'un utilisateur. L'extracteur a aussi besoin du contexte de
-> locataire que le serveur tenancy monte. Les verrous ne lisent **pas** les
-> sessions [`SessionStore`](auth-sessions.md). Dans une application à une seule
+> **Applications tenancy uniquement.** Les verrous admettent l'utilisateur
+> qu'une couche d'authentification a prouvé (`require_auth` avec Basic, Bearer
+> ou votre propre [backend](auth-backends.md)), sinon l'utilisateur du cookie
+> signé `rustango_tenant_session`, lu via l'extracteur `SessionUser`. Le serveur
+> tenancy pose ce cookie quand un utilisateur se connecte sur la page de
+> connexion du locataire (`/login` par défaut) ou via SSO. Un utilisateur de
+> session arrive au handler comme son `Principal`. Les jetons d'agent, les
+> sessions d'admin et les cookies d'usurpation ne passent jamais. Les verrous ont
+> besoin du contexte de locataire que le serveur tenancy monte, et ne lisent
+> **pas** les sessions [`SessionStore`](auth-sessions.md). Dans une application à une seule
 > base, ou sur un routeur sans serveur tenancy, chaque requête est anonyme :
 > `login_required` redirige vers la page de connexion à chaque fois. Voir
 > [Applications mono-base](#applications-mono-base) pour la solution.
@@ -147,6 +151,36 @@ let admin = Router::new()
     .layer(permission_required("/login", ACCESS_ADMIN_CODENAME));
 ```
 
+Les deux gardes acceptent aussi une `PermRule` pour plusieurs codenames : l'un
+d'eux, ou tous. Une liste vide ne laisse passer personne.
+
+```rust
+use rustango::auth::decorators::permission_required_or_403;
+use rustango::auth::permissions::PermRule;
+
+let reports = Router::new()
+    .route("/reports", get(reports))
+    .layer(permission_required_or_403(PermRule::any(&["report.view", "report.edit"])));
+```
+
+Une requête lit les codenames de l'appelant une seule fois, quelles que soient
+les gardes traversées. Un handler lit le même ensemble avec l'extracteur
+`CallerPerms` (`has`, `has_any`, `has_all`).
+
+Hors d'une requête, `has_any_perm(uid, &[..], &pool)` et `has_all_perms` dans
+`auth::permissions` prennent une liste et lisent les codenames une seule fois.
+Une liste vide donne `false`.
+
+### `Principal`
+
+Le `Principal` de l'extracteur a des champs privés. Construisez-en un avec
+`Principal::user(id).superuser(true).tenant(slug)` (`id` est un `UserId`, `slug`
+un `TenantSlug`) ou `Principal::admin(id)`, et lisez-le avec `user_id()`,
+`is_superuser()`, `tenant_slug()`, `kind()` et `agent_id()`. `PrincipalKind::Agent`
+porte l'`AgentId`. `principal.may_access(owner, superuser_sees_all)` dit s'il peut
+agir sur une ligne appartenant à `owner` (un `UserId`) : le propriétaire toujours,
+un superuser seulement si vous passez `true`.
+
 ---
 
 ## L'aller-retour `?next=`
@@ -208,13 +242,14 @@ tenancy. Utilisez l'une de ces options :
 
 ## Remarques et limites
 
-- **« Connecté » signifie une session de locataire.** L'extracteur
-  `SessionUser` a résolu un utilisateur actif depuis le cookie
-  `rustango_tenant_session` de ce locataire. Un cookie d'un autre locataire, un
+- **« Connecté » signifie un utilisateur de ce locataire.** Une couche
+  d'authentification ([JWT](auth-jwt-api.md), [clés d'API](auth-api-keys.md),
+  Basic) l'a prouvé pour ce locataire, ou l'extracteur `SessionUser` a résolu un
+  utilisateur actif depuis le cookie `rustango_tenant_session`. Un identifiant
+  lié à un autre locataire ou à aucun, et un jeton d'agent, reçoivent `403`,
+  même à côté d'un cookie de session. Un cookie d'un autre locataire, un
   cookie expiré, ou un cookie émis avant le dernier changement de mot de passe
-  ou la dernière déconnexion compte comme anonyme. L'authentification par jeton d'API ([JWT](auth-jwt-api.md), [clés
-  d'API](auth-api-keys.md)) se verrouille plutôt au niveau de la [chaîne de
-  backends](auth-backends.md), en lisant l'en-tête `Authorization`.
+  ou la dernière déconnexion compte comme anonyme.
 - **L'ordre des couches compte.** `.layer(gate)` protège chaque route ajoutée au
   routeur *avant* elle ; les routes ajoutées après sont publiques. Cantonner le
   verrou à un sous-routeur dédié (la forme du démarrage rapide) évite ce piège.

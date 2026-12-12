@@ -255,7 +255,11 @@ mod scenarios {
         if pool.dialect().kind() == rustango::sql::DialectKind::Sqlite {
             let err = res.expect_err("stddev must be rejected on sqlite");
             match err {
-                ExecError::Sql(SqlError::AggregateNotSupported { aggregate, dialect }) => {
+                ExecError::Sql(SqlError::AggregateNotSupportedInDialect {
+                    aggregate,
+                    dialect,
+                    ..
+                }) => {
                     assert!(
                         aggregate.to_uppercase().contains("STDDEV"),
                         "unexpected aggregate name: {aggregate}"
@@ -263,7 +267,7 @@ mod scenarios {
                     assert_eq!(dialect, "sqlite");
                 }
                 other => panic!(
-                    "expected AggregateNotSupported on sqlite, got {other:?} — \
+                    "expected AggregateNotSupportedInDialect on sqlite, got {other:?} — \
                      if stddev now works there, update the dialect support matrix"
                 ),
             }

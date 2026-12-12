@@ -1,10 +1,10 @@
 //! A cache view that namespaces every key.
 //!
-//! [`Cache`](super::Cache) is one flat keyspace. Under tenancy that is
+//! [`Cache`] is one flat keyspace. Under tenancy that is
 //! a trap: a handler, or a background task with no tenant in scope,
 //! writes `"stats:monthly"` for one tenant and all the others read it.
 //!
-//! [`ScopedCache`] wraps any [`BoxedCache`](super::BoxedCache) and
+//! [`ScopedCache`] wraps any [`BoxedCache`] and
 //! folds a namespace into every key, so the call site cannot forget:
 //!
 //! ```ignore

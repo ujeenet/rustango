@@ -8,9 +8,8 @@ publish = false
 # self-contained example anyone can copy out and `cargo run`. It is the
 # live server behind `docs/mcp.md`.
 #
-# Note: built WITHOUT the `postgres` feature on purpose — that makes the
-# framework's `DefaultTenantDb` resolve to SQLite, so the MCP handlers'
-# `Tenant` extractor reads the `TenantContext<Sqlite>` this demo injects.
+# Note: built WITHOUT the `postgres` feature on purpose — the MCP handlers'
+# `Tenant<Sqlite>` extractor reads the `TenantContext<Sqlite>` this demo injects.
 [workspace]
 
 [[bin]]
@@ -19,7 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 # In-repo example → path dep on the framework. A real project uses
-# `rustango = { version = "0.90", features = ["mcp", "sqlite"] }` instead.
+# `rustango = { version = "0.95", features = ["mcp", "sqlite"] }` instead.
 rustango = { path = "../..", default-features = false, features = ["mcp", "sqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }

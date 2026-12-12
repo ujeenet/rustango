@@ -368,20 +368,20 @@ enganche entre campos ve la fila guardada con esas claves encima.
 
 Para comprobar antes de guardar que una fila candidata no colisionará en un
 índice único multicolumna, llama a
-`check_unique_together_pool` antes de guardar (recibe un `rustango::sql::Pool`,
-así que funciona en todos los backends):
+`check_unique_together` antes de guardar (recibe al final un `&Pool`, o un
+`&mut PoolTx` abierto para comprobar dentro de la transacción; funciona en todos los backends):
 
 ```rust
 use std::collections::HashMap;
 use rustango::core::SqlValue;
-use rustango::api::serializer::check_unique_together_pool;
+use rustango::api::serializer::check_unique_together;
 
 let mut values: HashMap<&'static str, SqlValue> = HashMap::new();
 values.insert("org_id",  SqlValue::I64(self.org_id));
 values.insert("user_id", SqlValue::I64(self.user_id));
 
 // None on insert; Some(&pk) on update so the row doesn't clash with itself.
-check_unique_together_pool(&pool, Membership::SCHEMA, &values, None).await?;
+check_unique_together(Membership::SCHEMA, &values, None, &pool).await?;
 ```
 
 Recorre los índices únicos multicolumna declarados del modelo y devuelve

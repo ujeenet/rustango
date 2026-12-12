@@ -148,8 +148,8 @@ async fn insert(
 ) {
     for chunk in rows.chunks(500) {
         bulk_insert_pool(
-            pool,
             &BulkInsertQuery::new(schema, cols.clone(), chunk.to_vec()),
+            pool,
         )
         .await
         .unwrap_or_else(|e| panic!("seeding {}: {e}", schema.table));

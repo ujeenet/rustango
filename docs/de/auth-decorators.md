@@ -12,7 +12,8 @@ beantwortet (API-Ablauf) —, bevor sie je den Handler erreichen.
 > `user_passes_test`, `superuser_required`, `active_required`,
 > `permission_required` + die `_or_403`-Varianten; `safe_next`, `extract_next`) —
 > die Gatter liegen hinter dem Feature `tenancy` und funktionieren nur unter dem
-> Tenancy-Server (sie lesen den `SessionUser`-Extraktor). `safe_next`, `extract_next`, `extract_next_named` und
+> Tenancy-Server (sie lesen den Benutzer, den `require_auth` nachgewiesen hat, sonst den
+> `SessionUser`-Extraktor). `safe_next`, `extract_next`, `extract_next_named` und
 > `redirect_to_login` brauchen nur axum.
 >
 > **Ausführbare Version:** das Absicherungsverhalten wird vom getesteten
@@ -24,12 +25,15 @@ beantwortet (API-Ablauf) —, bevor sie je den Handler erreichen.
 
 > Vertiefungsbegleiter zum [Sicherheitsleitfaden](security.md).
 
-> **Nur für Tenancy-Apps.** Die Gatter lesen genau eines: das signierte Cookie
-> `rustango_tenant_session`, über den `SessionUser`-Extraktor. Der
+> **Nur für Tenancy-Apps.** Die Gatter lassen den Benutzer durch, den eine
+> Auth-Schicht nachgewiesen hat (`require_auth` mit Basic, Bearer oder einem
+> eigenen [Backend](auth-backends.md)), sonst den Benutzer des signierten Cookies
+> `rustango_tenant_session`, gelesen über den `SessionUser`-Extraktor. Der
 > Tenancy-Server setzt dieses Cookie, wenn sich ein Benutzer beim
-> Mandanten-Login (standardmäßig `/login`) oder per SSO anmeldet oder wenn ein
-> Operator einen Benutzer impersoniert. Der Extraktor braucht außerdem den
-> Mandantenkontext, den der Tenancy-Server einhängt. Die Gatter lesen **keine**
+> Mandanten-Login (standardmäßig `/login`) oder per SSO anmeldet. Ein
+> Session-Benutzer erreicht den Handler als dessen `Principal`. Agent-Tokens,
+> Admin-Sessions und Impersonation-Cookies kommen nie durch. Die Gatter brauchen
+> den Mandantenkontext, den der Tenancy-Server einhängt, und lesen **keine**
 > [`SessionStore`](auth-sessions.md)-Sessions. In einer App mit nur einer
 > Datenbank oder auf einem Router ohne Tenancy-Server gilt jede Anfrage als
 > anonym: `login_required` leitet jedes Mal auf die Anmeldeseite um. Was Sie
@@ -146,6 +150,36 @@ let admin = Router::new()
     .layer(permission_required("/login", ACCESS_ADMIN_CODENAME));
 ```
 
+Beide Gates nehmen auch eine `PermRule` für mehrere Codenamen: einen davon
+oder alle. Eine leere Liste lässt niemanden durch.
+
+```rust
+use rustango::auth::decorators::permission_required_or_403;
+use rustango::auth::permissions::PermRule;
+
+let reports = Router::new()
+    .route("/reports", get(reports))
+    .layer(permission_required_or_403(PermRule::any(&["report.view", "report.edit"])));
+```
+
+Eine Anfrage liest die Codenamen des Aufrufers einmal, egal welche Gates sie
+passiert. Ein Handler liest dieselbe Menge mit dem Extraktor `CallerPerms`
+(`has`, `has_any`, `has_all`).
+
+Außerhalb einer Anfrage nehmen `has_any_perm(uid, &[..], &pool)` und
+`has_all_perms` in `auth::permissions` eine Liste und lesen die Codenamen einmal.
+Eine leere Liste ist `false`.
+
+### `Principal`
+
+Der `Principal` des Extraktors hat private Felder. Baue einen mit
+`Principal::user(id).superuser(true).tenant(slug)` (`id` ist eine `UserId`, `slug`
+ein `TenantSlug`) oder `Principal::admin(id)` und lies ihn mit `user_id()`,
+`is_superuser()`, `tenant_slug()`, `kind()` und `agent_id()`. `PrincipalKind::Agent`
+trägt die `AgentId`. `principal.may_access(owner, superuser_sees_all)` sagt, ob er
+auf eine Zeile von `owner` (eine `UserId`) zugreifen darf: der Besitzer immer, ein
+Superuser nur, wenn du `true` übergibst.
+
 ---
 
 ## Der `?next=`-Umlauf
@@ -205,13 +239,14 @@ davon:
 
 ## Hinweise und Grenzen
 
-- **„Angemeldet" heißt: eine Mandanten-Session.** Der `SessionUser`-Extraktor
-  hat einen aktiven Benutzer aus dem Cookie `rustango_tenant_session` für diesen
-  Mandanten aufgelöst. Ein Cookie eines anderen Mandanten, ein abgelaufenes oder
-  eines, das vor der letzten Passwortänderung oder Abmeldung ausgestellt wurde,
-  gilt als anonym. API-Token-Auth ([JWT](auth-jwt-api.md), [API-Schlüssel](auth-api-keys.md))
-  sichert stattdessen auf der Ebene der [Backend-Kette](auth-backends.md) ab und
-  liest den `Authorization`-Header.
+- **„Angemeldet" heißt: ein Benutzer dieses Mandanten.** Eine Auth-Schicht
+  ([JWT](auth-jwt-api.md), [API-Schlüssel](auth-api-keys.md), Basic) hat ihn für
+  diesen Mandanten nachgewiesen, oder der `SessionUser`-Extraktor hat einen
+  aktiven Benutzer aus dem Cookie `rustango_tenant_session` aufgelöst. Ein
+  Credential eines anderen Mandanten oder ohne Mandant und ein Agent-Token
+  bekommen `403`, auch neben einem Session-Cookie. Ein Cookie eines anderen
+  Mandanten, ein abgelaufenes oder eines, das vor der letzten Passwortänderung
+  oder Abmeldung ausgestellt wurde, gilt als anonym.
 - **Die Layer-Reihenfolge ist wichtig.** `.layer(gate)` schützt jede Route, die
   dem Router *vor* ihm hinzugefügt wurde; danach hinzugefügte Routen sind
   öffentlich. Das Gatter auf einen dedizierten Sub-Router zu beschränken (die

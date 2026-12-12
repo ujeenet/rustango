@@ -1,5 +1,123 @@
 impl ::rustango::__rt::serializer::ModelSerializer for CommentSerializer {
     type Model = Comment;
+    fn from_model_in(
+        model: &Self::Model,
+        __ctx: &::rustango::__rt::serializer::SerializerContext,
+    ) -> Self {
+        #[allow(unused_mut)]
+        let mut __s = Self {
+            id: ::core::clone::Clone::clone(&model.id),
+            post: ::rustango::__rt::serializer::LoadedRelation::render(
+                &model.post,
+                |__loaded| ::rustango::__rt::serializer::ModelSerializer::from_model_in(
+                    __loaded,
+                    __ctx,
+                ),
+                ::core::default::Default::default,
+            ),
+            parent: ::rustango::__rt::serializer::LoadedRelation::render(
+                &model.parent,
+                |__loaded| ::rustango::__rt::serializer::ModelSerializer::from_model_in(
+                    __loaded,
+                    __ctx,
+                ),
+                ::core::default::Default::default,
+            ),
+            replies: ::std::vec::Vec::new(),
+            author: ::rustango::__rt::serializer::LoadedRelation::render(
+                &model.author,
+                |__loaded| ::core::clone::Clone::clone(&__loaded.name),
+                ::core::default::Default::default,
+            ),
+        };
+        __s
+    }
+    fn to_value_in(
+        &self,
+        __ctx: &::rustango::__rt::serializer::SerializerContext,
+    ) -> ::rustango::__rt::serde_json::Value {
+        #[allow(unused_mut)]
+        let mut __m = ::rustango::__rt::serde_json::Map::new();
+        __m.insert(
+            ::std::string::String::from("id"),
+            ::rustango::__rt::serde_json::to_value(&self.id)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null),
+        );
+        __m.insert(
+            ::std::string::String::from("post"),
+            ::rustango::__rt::serializer::RenderIn::render_in(&self.post, __ctx),
+        );
+        __m.insert(
+            ::std::string::String::from("parent"),
+            ::rustango::__rt::serializer::RenderIn::render_in(&self.parent, __ctx),
+        );
+        __m.insert(
+            ::std::string::String::from("replies"),
+            ::rustango::__rt::serializer::RenderIn::render_in(&self.replies, __ctx),
+        );
+        __m.insert(
+            ::std::string::String::from("author"),
+            ::rustango::__rt::serde_json::to_value(&self.author)
+                .unwrap_or(::rustango::__rt::serde_json::Value::Null),
+        );
+        ::rustango::__rt::serde_json::Value::Object(__m)
+    }
+    fn uses_context() -> bool {
+        false
+            || <PostSerializer as ::rustango::__rt::serializer::RenderIn>::uses_context()
+            || <Option<
+                ParentSerializer,
+            > as ::rustango::__rt::serializer::RenderIn>::uses_context()
+            || <Vec<
+                ReplySerializer,
+            > as ::rustango::__rt::serializer::RenderIn>::uses_context()
+    }
+    fn null_unloaded(
+        model: &Self::Model,
+        __out: &mut ::rustango::__rt::serde_json::Value,
+    ) {
+        ::rustango::__rt::serializer::null_unloaded_nested::<
+            _,
+            <PostSerializer as ::rustango::__rt::serializer::RenderIn>::Ser,
+        >(&model.post, false, __out, "post");
+        ::rustango::__rt::serializer::null_unloaded_nested::<
+            _,
+            <Option<ParentSerializer> as ::rustango::__rt::serializer::RenderIn>::Ser,
+        >(&model.parent, true, __out, "parent");
+    }
+    fn prefetch_many<'__a>(
+        relation: &str,
+        batch: ::rustango::__rt::serializer::PrefetchBatch<'__a, Self>,
+    ) -> ::core::option::Option<::rustango::__rt::serializer::PrefetchRun<'__a>>
+    where
+        Self: '__a,
+    {
+        match relation {
+            "replies" => {
+                ::core::option::Option::Some(
+                    batch
+                        .run::<
+                            ReplySerializer,
+                        >(
+                            "replies",
+                            |__s, __kids, __ctx| {
+                                __s.replies = __kids
+                                    .iter()
+                                    .map(|__k| <ReplySerializer as ::rustango::__rt::serializer::ModelSerializer>::from_model_in(
+                                        __k,
+                                        __ctx,
+                                    ))
+                                    .collect();
+                            },
+                        ),
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn has_strict_nested() -> bool {
+        true
+    }
     fn related_tables() -> ::std::vec::Vec<(&'static str, &'static str)> {
         ::std::vec![
             ("post", ::rustango::__rt::serializer::relation_table(| __m : & Comment | &
@@ -91,9 +209,32 @@ impl ::rustango::__rt::serializer::ModelSerializer for CommentSerializer {
         let mut __errors = ::rustango::__rt::forms::FormErrors::default();
         let __obj = __body.as_object();
         #[allow(unused_mut)]
-        let mut __merged = <Self as ::rustango::__rt::serializer::ModelSerializer>::from_model(
-            __stored,
-        );
+        let mut __merged = {
+            let model = __stored;
+            Self {
+                id: ::core::clone::Clone::clone(&model.id),
+                post: ::rustango::__rt::serializer::LoadedRelation::render(
+                    &model.post,
+                    |__loaded| ::rustango::__rt::serializer::ModelSerializer::from_model(
+                        __loaded,
+                    ),
+                    ::core::default::Default::default,
+                ),
+                parent: ::rustango::__rt::serializer::LoadedRelation::render(
+                    &model.parent,
+                    |__loaded| ::rustango::__rt::serializer::ModelSerializer::from_model(
+                        __loaded,
+                    ),
+                    ::core::default::Default::default,
+                ),
+                replies: ::std::vec::Vec::new(),
+                author: ::rustango::__rt::serializer::LoadedRelation::render(
+                    &model.author,
+                    |__loaded| ::core::clone::Clone::clone(&__loaded.name),
+                    ::core::default::Default::default,
+                ),
+            }
+        };
         if let ::core::option::Option::Some(__v) = __obj.and_then(|__o| __o.get("id")) {
             match ::rustango::__rt::serde_json::from_value::<
                 i64,

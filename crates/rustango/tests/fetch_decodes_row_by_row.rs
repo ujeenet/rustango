@@ -50,7 +50,7 @@ async fn fetch_decodes_each_row_before_the_next_arrives() {
         vec![SqlValue::I64(2), SqlValue::Null, SqlValue::I64(i64::MIN)],
     ];
     let q = BulkInsertQuery::new(Loose::SCHEMA, vec!["id", "b", "n"], rows);
-    rustango::sql::bulk_insert_pool(&pool, &q).await.unwrap();
+    rustango::sql::bulk_insert_pool(&q, &pool).await.unwrap();
 
     let res = Strict::objects()
         .where_raw(WhereExpr::ExprCompare {

@@ -62,7 +62,7 @@ pub struct Migration {
     /// On a database that already applied the replaced migrations the
     /// runner reconciles instead: it records the squash and tombstones
     /// the old ledger rows, running no DDL. See
-    /// [`crate::migrate::migrate_pool`] and the `--fake` flag.
+    /// [`crate::migrate::migrate`] and the `--fake` flag.
     ///
     /// Empty for an ordinary migration, and then left out of the JSON.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -226,7 +226,7 @@ pub(crate) fn private_tempdir(prefix: &str) -> std::io::Result<tempfile::TempDir
 ///
 /// A missing `dir` gives an empty list, which is what a fresh project
 /// needs. Each file is validated by [`load`], and the `prev` chain by
-/// [`validate_chain`], so a migration naming a predecessor that is not
+/// `validate_chain`, so a migration naming a predecessor that is not
 /// there fails here with a clear error instead of deep inside
 /// `unapply` or `migrate_to`.
 ///

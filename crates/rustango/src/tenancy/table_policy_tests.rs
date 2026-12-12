@@ -41,10 +41,23 @@ mod tests {
             "rustango_operators",
             "rustango_admin_users",
             "rustango_api_keys",
+            "rustango_permissions",
+            "rustango_roles",
+            "rustango_role_permissions",
+            "rustango_user_roles",
+            "rustango_user_permissions",
             #[cfg(feature = "mcp")]
             "rustango_agent_grants",
             #[cfg(feature = "mcp")]
             "rustango_agents",
+            #[cfg(feature = "mcp")]
+            "rustango_agent_skills",
+            #[cfg(feature = "mcp")]
+            "rustango_agent_skill_tools",
+            #[cfg(feature = "mcp")]
+            "rustango_agent_skill_permissions",
+            #[cfg(feature = "mcp")]
+            "rustango_agent_skill_resources",
         ] {
             assert_eq!(table_access(t), Some(TableAccess::AdminOnly), "{t}");
         }

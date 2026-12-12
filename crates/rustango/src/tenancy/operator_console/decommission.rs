@@ -200,8 +200,8 @@ async fn open_run(
     kind: RunKind,
 ) -> Result<i64, Response<Body>> {
     use crate::core::Column as _;
-    let org = match super::super::Org::objects()
-        .where_(super::super::Org::slug.eq(slug.to_owned()))
+    let org = match crate::core::tenant::Org::objects()
+        .where_(crate::core::tenant::Org::slug.eq(slug.to_owned()))
         .first(&state.registry)
         .await
     {

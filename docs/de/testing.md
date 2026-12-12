@@ -223,8 +223,8 @@ gelaufen ist. Gut zu wissen, bevor du ein grünes Ergebnis als Abdeckung liest.
 | Variable | Suites | Was sie brauchen |
 |---|---:|---|
 | *(keine)* | 236 | Nichts — eine In-Memory- oder temporäre Datei-SQLite. Laufen immer. |
-| `DATABASE_URL` | 216 | Ein erreichbarer PostgreSQL-Server. |
-| `MYSQL_TEST_URL` | 145 | Ein erreichbarer MySQL-8+-Server. **Nicht** `DATABASE_URL`. |
+| `DATABASE_URL` | 229 | Ein erreichbarer PostgreSQL-Server. |
+| `MYSQL_TEST_URL` | 161 | Ein erreichbarer MySQL-8+-Server. **Nicht** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Ein erreichbares Redis. |
 
 Eine Suite, die zwei Variablen liest, wird unter beiden gezählt, die Spalte
@@ -298,6 +298,8 @@ assert_cookie_set(&res, "rustango_session", None);
 Ebenfalls verfügbar: `assert_status` / `assert_status_in` / `assert_status_4xx` /
 `assert_status_5xx`, `assert_header`, `assert_content_type`,
 `assert_redirect_chain`, `assert_cookie_not_set` und `assert_messages`.
+
+Zum Zählen von Abfragen nutze `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`): Jede Abfrage erhöht ihn, darum liegt er in `sql`. `testkit::assertions::query_counter` exportiert ihn erneut.
 
 ---
 

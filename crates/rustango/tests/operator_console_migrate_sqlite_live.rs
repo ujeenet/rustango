@@ -10,8 +10,8 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, FetcherPool as _};
-use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
+use rustango::sql::{sqlx, FetcherPool as _};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
 use rustango::tenancy::provision_store::{self as store, ProvisioningRun, RunKind, RunState};
 use rustango::tenancy::{Operator, TenantPools};
@@ -56,24 +56,16 @@ async fn boot() -> Booted {
     let registry = pools.registry_pool();
     let username = unique("op");
     let password = "letmein-please";
-    let mut op = Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        username.clone(),
+        rustango::auth::passwords::hash(password).unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     let provisioner = Provisioner::new(pools.clone(), url.clone(), migrations.path()).erased();
-    let app = router_with_provisioning(
-        registry.clone(),
-        pools.clone(),
-        provisioner,
-        SessionSecret::from_env_or_random(),
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .provisioner(provisioner)
+        .router();
 
     let login = app
         .clone()

@@ -11,11 +11,14 @@
 
 pub mod callbacks;
 pub(crate) mod chains;
+#[doc(hidden)]
 pub mod ddl;
+#[doc(hidden)]
 pub mod diff;
 mod engine;
 pub(crate) mod ensure;
 mod error;
+mod exit;
 pub mod file;
 // Fixture JSON to SQL values; the engine, `loaddata` and `orm::fixtures` share it.
 pub(crate) mod fixture_values;
@@ -25,23 +28,20 @@ pub(crate) mod handwritten;
 // backend: `information_schema` on PG and MySQL, PRAGMA plus
 // `sqlite_master` on SQLite.
 pub(crate) mod inspectdb;
-pub mod invert;
-pub mod make;
-/// Moved to [`crate::manage::migrate`] in 0.80.0.
 #[doc(hidden)]
-#[deprecated(
-    since = "0.80.0",
-    note = "moved to rustango::manage::migrate; the old path is removed in 1.0.0"
-)]
-pub mod manage {
-    pub use crate::manage::migrate::*;
-}
+pub mod invert;
+mod lock_wait;
+#[doc(hidden)]
+pub mod make;
+pub(crate) mod places;
 /// Watching a migration run while it happens: the observer the
 /// progress-reporting entry points take.
 pub mod progress;
 mod rebuild;
 pub(crate) mod runner;
+#[doc(hidden)]
 pub mod scaffold;
+#[doc(hidden)]
 pub mod snapshot;
 /// Rewriting old `SQLite` datetime columns onto the one text shape that
 /// compares correctly against a Rust-bound timestamp.
@@ -51,40 +51,73 @@ pub mod sqlite_datetime;
 /// Migrations engine v2: data steps (`#[data_step]`) and their context.
 pub mod v2;
 
-/// Apply `embed_migrations!` entries of an engine v2 folder; returns the
-/// `<app>:<id>` of each migration applied. Engine v1 folders use
-/// [`migrate_embedded_pool`].
+/// What [`migrate_embedded_v2`] applied.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EmbeddedReport {
+    /// `<app>:<id>` of each framework system migration, run first.
+    pub system: Vec<String>,
+    /// The id of each project migration, in the order it ran.
+    pub applied: Vec<String>,
+    /// Data steps whose code changed after they ran, and long moves.
+    pub warnings: Vec<String>,
+}
+
+/// Apply an engine v2 project baked in with `embed_migrations!`, one call
+/// per app folder: the framework's system chain first, then every folder,
+/// as `manage dbmigrate apply` does. Engine v1 folders use
+/// [`migrate_embedded`]; registry files (tenancy) are refused.
+///
+/// ```no_run
+/// # async fn boot(pool: &rustango::sql::Pool) -> Result<(), rustango::migrate::MigrateError> {
+/// # const MIGRATIONS: &[(&str, &str)] = &[];
+/// # const BLOG: &[(&str, &str)] = &[];
+/// // MIGRATIONS = embed_migrations!("migrations"), BLOG = embed_migrations!("blog/migrations")
+/// let report = rustango::migrate::migrate_embedded_v2(pool, &[MIGRATIONS, BLOG]).await?;
+/// println!("applied {:?}", report.applied);
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// # Errors
-/// An engine v1 entry, every v2 load error, a refusal, a failed unit, or
+/// [`MigrateError::V2`] for a v2 load error or refusal (its code says
+/// which), [`MigrateError::Stopped`] for a planned stop, a failed unit, or
 /// a lost lock.
 pub async fn migrate_embedded_v2(
     pool: &crate::sql::Pool,
-    embedded: &[(&str, &str)],
-) -> Result<Vec<String>, MigrateError> {
-    v2::run::migrate_embedded(pool, embedded, &v2::run::Options::default())
-        .await
-        .map(|r| r.applied)
-        .map_err(MigrateError::from)
+    folders: &[&[(&str, &str)]],
+) -> Result<EmbeddedReport, MigrateError> {
+    let r = v2::run::migrate_embedded(pool, folders, &v2::run::Options::default()).await?;
+    if let Some(why) = r.stopped {
+        return Err(MigrateError::Stopped(why));
+    }
+    Ok(EmbeddedReport {
+        system: r.system,
+        applied: r.applied,
+        warnings: r.warnings,
+    })
 }
 
-pub use diff::{
-    detect_changes, detect_unsupported_field_changes, render_changes,
-    render_changes_split_with_dialect, RenderedBatch, SchemaChange,
-};
+pub use diff::{detect_changes, detect_unsupported_field_changes, SchemaChange};
+#[doc(hidden)]
+pub use diff::{render_changes, render_changes_split_with_dialect, RenderedBatch};
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) use engine::boot_skips_switched_db;
 pub(crate) use engine::require_v1_project;
+#[cfg_attr(not(feature = "manage"), allow(unused_imports))]
+pub(crate) use engine::DeclaredEngine;
 pub use engine::ProjectEngine;
 pub(crate) use engine::DBMIGRATE;
 #[cfg(all(feature = "admin", feature = "totp"))]
 pub(crate) use ensure::add_columns_idempotent;
 pub(crate) use ensure::apply_idempotent;
 pub use error::MigrateError;
+pub use exit::MigrateExit;
 pub use file::{
     discover_migration_dirs, list_dirs, CallbackOp, DataOp, Migration, MigrationScope, Operation,
 };
 pub use handwritten::{append_data_op, make_data_migration, make_data_migration_in_scope};
+#[doc(hidden)]
 pub use invert::invert;
 pub use make::{
     make_migrations, make_migrations_for_app, make_migrations_for_app_with,
@@ -93,16 +126,23 @@ pub use make::{
 };
 pub use progress::{MigrationEvent, MigrationObserver, Outcome};
 pub use rebuild::TableRebuild;
-pub use runner::migrate_dry_run_pool_with_ledger;
+// Engine v1 internals and the per-ledger permutations `Builder` covers.
+#[doc(hidden)]
+pub use runner::migrate_dry_run_with_ledger;
 #[cfg(any(feature = "manage", feature = "tenancy"))]
 pub(crate) use runner::migrate_pool_locked;
-pub use runner::migrate_pool_with_ledger;
-pub use runner::migrate_pool_with_ledger_fake_initial;
-pub use runner::migrate_pool_with_ledger_fake_initial_with_progress;
-pub use runner::migrate_pool_with_progress;
-pub use runner::{applied_set_pool_with_ledger, migrate_to_pool_with_ledger};
+#[doc(hidden)]
+pub use runner::migrate_with_ledger;
+#[doc(hidden)]
+pub use runner::migrate_with_ledger_fake_initial;
+#[doc(hidden)]
+pub use runner::migrate_with_ledger_fake_initial_with_progress;
+#[doc(hidden)]
+pub use runner::migrate_with_progress;
+#[doc(hidden)]
+pub use runner::{applied_set_with_ledger, migrate_to_with_ledger};
 #[cfg(feature = "tenancy")]
-pub(crate) use runner::{rollback_pool, ApplyOrder, Rollback};
+pub(crate) use runner::{rollback_pool, rollback_previews, ApplyOrder, Rollback};
 // Ungated like the fn itself: a caller list here drifts from the callers' gates.
 #[cfg(feature = "tenancy")]
 pub(crate) use runner::applied_or_empty;
@@ -110,7 +150,8 @@ pub(crate) use runner::applied_or_empty;
 pub(crate) use runner::try_table_exists_here;
 #[cfg(all(feature = "tenancy", feature = "media", feature = "postgres"))]
 pub(crate) use runner::try_table_exists_in_schema;
-pub use runner::unapply_pool_with_ledger;
+#[doc(hidden)]
+pub use runner::unapply_with_ledger;
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 pub(crate) use runner::LEDGER_TABLES;
 // Tests of `manage` read it in builds without tenancy.
@@ -119,15 +160,22 @@ pub(crate) use runner::sqlite_side_files;
 #[cfg(any(test, feature = "tenancy"))]
 #[cfg_attr(not(feature = "tenancy"), allow(unused_imports))]
 pub(crate) use runner::SYSTEM_LEDGER_TABLE;
-pub use runner::{ensure_ledger_pool_with_ledger, render_changes_between};
+#[doc(hidden)]
+pub use runner::{ensure_ledger_with_ledger, render_changes_between};
 pub(crate) use runner::{v2_ledger, with_migrate_lock_held_v2, LockScope};
 pub(crate) use runner::{LockHeld, Signals};
 // Always on: entry points that work on PG, MySQL and SQLite through the
 // `Pool` enum, plus the inventory and builder surface.
+#[cfg(feature = "tenancy")]
+pub(crate) use lock_wait::carry as carry_timeouts;
+pub(crate) use lock_wait::take_flag as take_table_lock_flag;
+pub(crate) use lock_wait::Scope as LockWaitScope;
+pub use lock_wait::{with_table_lock_timeout, TableLockTimeout};
 pub use runner::{
-    applied_set_pool, apply_all_pool, downgrade_pool, drop_all_pool, ensure_ledger_pool,
-    migrate_dry_run_pool, migrate_embedded_pool, migrate_pool, migrate_to_pool, registered_models,
-    sqlmigrate_one, unapply_force_pool, unapply_pool, with_lock_timeout, Builder, MigrationPreview,
-    LEDGER_TABLE,
+    applied_set, apply_all, downgrade, downgrade_plan, drop_all, ensure_ledger, migrate,
+    migrate_dry_run, migrate_embedded, migrate_to, unapply, unapply_force, with_lock_timeout,
+    Builder, MigrationPreview, LEDGER_TABLE,
 };
+#[doc(hidden)]
+pub use runner::{registered_models, sqlmigrate_one};
 pub use snapshot::{FieldSnapshot, IndexSnapshot, RelationSnapshot, SchemaSnapshot, TableSnapshot};

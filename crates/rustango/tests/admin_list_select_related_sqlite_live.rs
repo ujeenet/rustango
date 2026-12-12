@@ -104,22 +104,22 @@ async fn build_pool() -> Pool {
             "author_id" INTEGER NOT NULL REFERENCES "lsr_author"("id")
         )"#,
     ] {
-        rustango::sql::raw_execute_pool(&pool, ddl, Vec::new())
+        rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
             .await
             .expect("create");
     }
     // Seed one author + one post in each table; author's name should
     // appear in the JOIN-on cells but NOT when joins are off.
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "lsr_author" ("name") VALUES ('Asimov')"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("seed author");
     for table in ["lsr_default_post", "lsr_off_post"] {
         let sql = format!(r#"INSERT INTO "{table}" ("title", "author_id") VALUES ('Hello', 1)"#);
-        rustango::sql::raw_execute_pool(&pool, &sql, Vec::new())
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &pool)
             .await
             .expect("seed");
     }

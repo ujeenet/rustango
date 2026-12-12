@@ -9,7 +9,8 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
+use rustango::prelude::*;
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
@@ -320,7 +321,7 @@ async fn detail_page_bounds_inline_rows_and_history(pool: &Pool) {
         };
         l.insert(pool).await.expect("line");
     }
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     rustango::orm::audit::AuditLog::delete_where("entity_table", "aed_sorder", pool)
@@ -628,7 +629,7 @@ async fn rename_through_the_form(
     let id = *d.id.get().expect("pk");
     if legacy {
         // Written before `choices` dropped it; the ORM refuses it now.
-        rustango::sql::raw_execute_pool(pool, "UPDATE aed_doc SET status = 'legacy'", Vec::new())
+        rustango::sql::raw_execute_pool("UPDATE aed_doc SET status = 'legacy'", Vec::new(), pool)
             .await
             .expect("legacy status");
     }
@@ -1555,9 +1556,9 @@ mod sqlite_only {
             .expect("line key");
         let lid = lines[0].simple().to_string();
         rustango::sql::raw_execute_pool(
-            &pool,
             "UPDATE aed_tline SET id = ?",
             vec![rustango::core::SqlValue::String(lid.clone())],
+            &pool,
         )
         .await
         .expect("store the key as text");
@@ -1610,9 +1611,9 @@ mod pg_only {
         };
         for ext in ["hstore", "vector"] {
             rustango::sql::raw_execute_pool(
-                &pool,
                 &format!("CREATE EXTENSION IF NOT EXISTS {ext}"),
                 Vec::new(),
+                &pool,
             )
             .await
             .expect("extension");

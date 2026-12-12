@@ -113,6 +113,7 @@ pub(crate) fn check_op(state: &State, op: &Op, at: &str) -> Result<(), LoadError
                     tables,
                     binds.len(),
                     range,
+                    super::render::Place::Logical,
                     &format!("{at}/{key}"),
                 )?;
             }
@@ -204,7 +205,16 @@ pub(crate) fn resolve(
     binds: usize,
     at: &str,
 ) -> Result<String, LoadError> {
-    resolve_with(sql, b, state, fp, binds, None, at)
+    resolve_with(
+        sql,
+        b,
+        state,
+        fp,
+        binds,
+        None,
+        super::render::Place::Logical,
+        at,
+    )
 }
 
 /// The column a batched op ranges over, quoted for `b`.
@@ -212,6 +222,7 @@ pub(crate) type RangeKey<'a> = Option<&'a str>;
 
 /// [`resolve`]; with `range` (a batched op's key) `{{?}}` and
 /// `{{batch_range}}` stay as markers, numbered per batch by [`expand`].
+/// `{{t:name}}` names the table where `place` puts it.
 ///
 /// # Errors
 /// As [`resolve`]; `{{batch_range}}` missing from a batched op, or written
@@ -223,6 +234,7 @@ pub(crate) fn resolve_with(
     fp: &Footprint,
     binds: usize,
     range: RangeKey<'_>,
+    place: super::render::Place<'_>,
     at: &str,
 ) -> Result<String, LoadError> {
     let d = dialect(b);
@@ -264,7 +276,10 @@ pub(crate) fn resolve_with(
                         format!("this statement writes `{name}`, which `tables.write` lacks"),
                     ));
                 }
-                out.push_str(&d.quote_ident(name));
+                let at_place = place
+                    .of(state, name)
+                    .map_err(|e| LoadError::new(Code::AliasRule, at, e.to_string()))?;
+                out.push_str(&at_place.quoted(d));
             }
             Some(("c", name)) => {
                 let (table, col) = match name.split_once('.') {

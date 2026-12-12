@@ -92,7 +92,7 @@ async fn a_failure_after_committed_ddl_names_the_recovery_path() {
     std::fs::create_dir_all(&dir).unwrap();
     rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
 
-    let err = rustango::migrate::migrate_pool(&pool, &dir)
+    let err = rustango::migrate::migrate(&pool, &dir)
         .await
         .expect_err("the second operation is not valid SQL");
 
@@ -182,7 +182,7 @@ async fn a_failure_before_any_ddl_is_still_a_plain_driver_error() {
     std::fs::create_dir_all(&dir).unwrap();
     rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
 
-    let err = rustango::migrate::migrate_pool(&pool, &dir)
+    let err = rustango::migrate::migrate(&pool, &dir)
         .await
         .expect_err("invalid SQL must fail");
     assert!(
@@ -245,7 +245,7 @@ async fn data_committed_before_a_failing_ddl_is_reported() {
     std::fs::create_dir_all(&dir).unwrap();
     rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
 
-    let err = rustango::migrate::migrate_pool(&pool, &dir)
+    let err = rustango::migrate::migrate(&pool, &dir)
         .await
         .expect_err("the table to drop does not exist");
     let msg = err.to_string();
@@ -368,7 +368,7 @@ async fn a_failed_begin_after_the_commit_is_reported() {
     std::fs::create_dir_all(&dir).unwrap();
     rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
 
-    let err = rustango::migrate::migrate_pool(&pool, &dir)
+    let err = rustango::migrate::migrate(&pool, &dir)
         .await
         .expect_err("no connection for the second transaction");
     assert!(
@@ -414,7 +414,7 @@ async fn unapply_reports_data_committed_before_a_failing_ddl() {
     let dir = std::env::temp_dir().join(unique("rustango_unapply"));
     std::fs::create_dir_all(&dir).unwrap();
     rustango::migrate::file::write(&dir.join(format!("{name}.json")), &mig).unwrap();
-    rustango::migrate::ensure_ledger_pool_with_ledger(&pool, "__rustango_migrations__")
+    rustango::migrate::ensure_ledger_with_ledger(&pool, "__rustango_migrations__")
         .await
         .unwrap();
     sqlx::query("INSERT INTO __rustango_migrations__ (name, applied_at) VALUES (?, NOW())")
@@ -423,7 +423,7 @@ async fn unapply_reports_data_committed_before_a_failing_ddl() {
         .await
         .unwrap();
 
-    let err = rustango::migrate::unapply_force_pool(&pool, &dir, &name)
+    let err = rustango::migrate::unapply_force(&pool, &dir, &name)
         .await
         .expect_err("the table to drop does not exist");
     assert!(

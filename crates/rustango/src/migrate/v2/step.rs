@@ -125,6 +125,7 @@ impl From<crate::sql::SqlError> for StepError {
 }
 
 /// One `#[data_step]` registration, keyed `(app, id)`.
+#[doc(hidden)]
 #[derive(Debug)]
 pub struct DataStep {
     pub app: &'static str,
@@ -313,7 +314,7 @@ impl<'t> StepCtx<'t> {
         sql: &str,
         binds: Vec<SqlValue>,
     ) -> Result<u64, ExecError> {
-        let r = crate::sql::raw_execute_tx(&mut self.tx, sql, binds).await;
+        let r = crate::sql::raw_execute_tx(sql, binds, &mut self.tx).await;
         if let Err(e) = &r {
             if !self.poisoned {
                 self.retryable = retryable(e);
@@ -1356,7 +1357,7 @@ impl HistQuery {
             .dialect()
             .compile_count(&CountQuery::new(t.schema, where_clause))?;
         let params = stmt.params().to_vec();
-        let rows: Vec<(i64,)> = crate::sql::raw_query_tx(&mut ctx.tx, &stmt.sql, params)
+        let rows: Vec<(i64,)> = crate::sql::raw_query_tx(&stmt.sql, params, &mut ctx.tx)
             .await
             .inspect_err(|_| ctx.poisoned = true)?;
         Ok(rows.first().map_or(0, |r| r.0))

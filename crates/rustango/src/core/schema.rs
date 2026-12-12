@@ -355,7 +355,7 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail", max_length = 254)]
 ///     pub email: String,
-///     #[rustango(max_length = 8, on = "code")]
+///     #[rustango(max_length = 8)]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}
@@ -372,7 +372,7 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail", max_length = 254)]
 ///     pub email: String,
-///     #[rustango(max_length = 8, on = "code")]
+///     #[rustango(max_length = 8)]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}
@@ -389,7 +389,7 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail", max_length = 254)]
 ///     pub email: String,
-///     #[rustango(max_length = 8, on = "code")]
+///     #[rustango(max_length = 8)]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}
@@ -406,7 +406,7 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail")]
 ///     pub email: String,
-///     #[rustango(max_length = 8, on = "code")]
+///     #[rustango(max_length = 8)]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}
@@ -423,7 +423,6 @@ pub enum FieldCast {
 ///     pub tag: String,
 ///     #[rustango(column = "mail", max_length = 254)]
 ///     pub email: String,
-///     #[rustango(on = "code")]
 ///     pub parent: rustango::sql::ForeignKey<Parent, String>,
 /// }
 /// # fn main() {}
@@ -884,6 +883,30 @@ impl M2MRelation {
 pub struct ModelSchema {
     pub name: &'static str,
     pub table: &'static str,
+    /// The database (`MySQL`) or schema (`Postgres`; `SQLite`: an attached
+    /// database) holding `table`, from `#[rustango(schema = "…")]`.
+    /// `None` means the connection's default, which is every model
+    /// before this existed. When set, every query names the table
+    /// `<schema>.<table>`; columns stay `<table>.<column>`, since a
+    /// qualified table is still exposed under its bare name.
+    ///
+    /// A logical name: physical as written, unless `[tenancy.schema_aliases]`
+    /// maps it to each tenant's own sibling. Under tenancy a managed model
+    /// needs that rule; a `managed = false` model does not. At most 63 bytes.
+    ///
+    /// ```compile_fail
+    /// #[derive(rustango::Model)]
+    /// #[rustango(
+    ///     table = "doc_far",
+    ///     schema = "a_schema_name_longer_than_the_sixty_three_bytes_postgres_keeps_x"
+    /// )]
+    /// pub struct Far {
+    ///     #[rustango(primary_key)]
+    ///     pub id: i64,
+    /// }
+    /// # fn main() {}
+    /// ```
+    pub table_schema: Option<&'static str>,
     pub fields: &'static [FieldSchema],
     pub display: Option<&'static str>,
     /// App label from `#[rustango(app = "blog")]`. When `None`,
@@ -898,7 +921,7 @@ pub struct ModelSchema {
     /// this column to now, instead of a hard delete.
     pub soft_delete_column: Option<&'static str>,
     /// `true` when the model has `#[rustango(permissions)]`, so
-    /// [`rustango::auth::permissions::auto_create_permissions_pool`]
+    /// [`rustango::auth::permissions::auto_create_permissions`]
     /// seeds the four CRUD codenames (`table.add`, `table.change`,
     /// `table.delete`, `table.view`).
     pub permissions: bool,
@@ -988,7 +1011,7 @@ pub struct ModelSchema {
     pub is_view: bool,
     /// `verbose_name`: a readable singular label for
     /// the model, from `#[rustango(verbose_name = "blog post")]`. Used
-    /// in admin headers, breadcrumbs and "Add <X>" buttons. When
+    /// in admin headers, breadcrumbs and "Add `<X>`" buttons. When
     /// `None`, fall back to [`Self::name`].
     pub verbose_name: Option<&'static str>,
     /// `verbose_name_plural`: the plural of
@@ -1099,8 +1122,9 @@ pub struct ModelSchema {
     ///
     /// Set them with repeated
     /// `#[rustango(global_scope(name = "...", apply = fn_path))]`,
-    /// where `fn_path` names a `fn() -> WhereExpr` in scope. Use them
-    /// for soft-delete hiding and tenant isolation.
+    /// where `fn_path` names a `fn() -> WhereExpr` in scope. A
+    /// `#[rustango(soft_delete)]` model also gets the implicit
+    /// [`GlobalScope::SOFT_DELETE`] scope, which is not listed here.
     ///
     /// `ViewSet` and the template views apply them too. The admin does
     /// not, so staff can reach every row; narrow it with
@@ -1146,6 +1170,10 @@ pub struct GlobalScope {
 }
 
 impl GlobalScope {
+    /// Name of the implicit scope that hides the trashed rows of a
+    /// `#[rustango(soft_delete)]` model; `QuerySet::with_trashed` lifts it.
+    pub const SOFT_DELETE: &'static str = "soft_delete";
+
     /// A scope named `name` whose filter `apply` builds.
     #[must_use]
     pub const fn new(name: &'static str, apply: fn() -> crate::core::WhereExpr) -> Self {
@@ -1154,17 +1182,33 @@ impl GlobalScope {
 }
 
 impl ModelSchema {
-    /// Every global scope's filter, minus the scopes named in `skip`.
+    /// Every global scope's filter, the implicit soft-delete one last,
+    /// minus the scopes named in `skip`.
     pub(crate) fn global_scope_exprs(&self, skip: &[&str]) -> Vec<crate::core::WhereExpr> {
-        self.global_scopes
+        let mut all: Vec<_> = self
+            .global_scopes
             .iter()
             .filter(|s| !skip.contains(&s.name))
             .map(|s| (s.apply)())
-            .collect()
+            .collect();
+        if !skip.contains(&GlobalScope::SOFT_DELETE) {
+            all.extend(self.liveness(false).map(crate::core::WhereExpr::Predicate));
+        }
+        all
     }
 
-    /// `where_clause` ANDed with every global scope. For queries built
-    /// straight from the schema rather than through a `QuerySet`.
+    /// `<col> IS NULL` (live) or `IS NOT NULL` (trashed) on the
+    /// `#[rustango(soft_delete)]` column; `None` without one.
+    pub(crate) fn liveness(&self, trashed: bool) -> Option<crate::core::Filter> {
+        Some(crate::core::Filter {
+            column: self.soft_delete_column?,
+            op: crate::core::Op::IsNull,
+            value: crate::core::SqlValue::Bool(!trashed),
+        })
+    }
+
+    /// `where_clause` ANDed with every global scope, soft delete included.
+    /// For queries built straight from the schema rather than through a `QuerySet`.
     #[must_use]
     pub fn with_global_scopes(
         &self,
@@ -1214,6 +1258,7 @@ impl ModelSchema {
         Self {
             name,
             table,
+            table_schema: None,
             fields: &[],
             display: None,
             app_label: None,
@@ -1884,6 +1929,34 @@ impl ModelSchema {
 /// # fn main() {}
 /// ```
 ///
+/// `schema = "…"` names the database (`MySQL`) or schema holding a table that
+/// is not on the connection's own; queries then name it `schema.table`.
+/// With `[tenancy.schema_aliases]` set it is a logical name, and each
+/// tenant's rule picks the physical one. Migrations manage such a table only
+/// when that rule is set; otherwise mark it `managed = false`:
+///
+/// ```
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_kinds", schema = "config_db", managed = false)]
+/// pub struct Kind {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A schema name follows the table-name rule, `[A-Za-z_][A-Za-z0-9_]*`:
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(table = "doc_kinds", schema = "config-db", managed = false)]
+/// pub struct Kind {
+///     #[rustango(primary_key)]
+///     pub id: rustango::Auto<i64>,
+/// }
+/// # fn main() {}
+/// ```
+///
 /// `save_if` takes one of the model's own typed columns and a value of its type:
 ///
 /// ```no_run
@@ -1895,7 +1968,7 @@ impl ModelSchema {
 ///     pub version: i64,
 /// }
 /// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
-///     let _ = p.save_if(pool, Post::version, 3_i64).await;
+///     let _ = p.save_if(Post::version, 3_i64, pool).await;
 /// }
 /// # fn main() {}
 /// ```
@@ -1916,7 +1989,7 @@ impl ModelSchema {
 ///     pub version: i64,
 /// }
 /// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
-///     let _ = p.save_if(pool, Tag::version, 3_i64).await;
+///     let _ = p.save_if(Tag::version, 3_i64, pool).await;
 /// }
 /// # fn main() {}
 /// ```
@@ -1930,7 +2003,7 @@ impl ModelSchema {
 ///     pub version: i64,
 /// }
 /// async fn demo(p: &mut Post, pool: &rustango::sql::Pool) {
-///     let _ = p.save_if(pool, Post::version, "3").await;
+///     let _ = p.save_if(Post::version, "3", pool).await;
 /// }
 /// # fn main() {}
 /// ```
@@ -1963,7 +2036,7 @@ pub trait Model: Sized + Send + Sync + 'static {
         &[]
     }
 
-    /// Audited runner for `QuerySet::update().execute_pool`; the macro
+    /// Audited runner for `QuerySet::update().execute`; the macro
     /// sets it on audited models (#1747).
     #[doc(hidden)]
     fn __rustango_audited_update() -> Option<crate::orm::audit::AuditedUpdate> {
@@ -2342,6 +2415,7 @@ impl FieldSchema {
 pub struct ModelSchemaParts {
     pub name: &'static str,
     pub table: &'static str,
+    pub table_schema: Option<&'static str>,
     pub fields: &'static [FieldSchema],
     pub display: Option<&'static str>,
     pub app_label: Option<&'static str>,
@@ -2384,6 +2458,7 @@ impl ModelSchema {
         let ModelSchemaParts {
             name,
             table,
+            table_schema,
             fields,
             display,
             app_label,
@@ -2429,6 +2504,7 @@ impl ModelSchema {
         Self {
             name,
             table,
+            table_schema,
             fields,
             display,
             app_label,

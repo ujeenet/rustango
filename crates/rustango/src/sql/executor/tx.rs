@@ -30,6 +30,8 @@ use crate::sql::{Pool, PoolId};
 pub struct PoolTx<'a> {
     pub(crate) conn: TxConn<'a>,
     pool: PoolId,
+    /// The schema names its opener gave; `None` takes the pool's.
+    names: Option<crate::sql::SchemaNames>,
     /// Savepoints [`Self::next_savepoint`] has named so far.
     savepoints: usize,
     /// The temp tables of the connection it was opened on.
@@ -101,9 +103,19 @@ impl<'a> PoolTx<'a> {
         Self {
             conn,
             pool,
+            names: None,
             savepoints: 0,
             temps: crate::sql::temp::Held::default(),
         }
+    }
+
+    /// This transaction, opened on a connection that names its tenant
+    /// itself: the pool alone may not (a registry connection on a tenant's
+    /// `search_path`).
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn named(mut self, names: crate::sql::SchemaNames) -> Self {
+        self.names = Some(names);
+        self
     }
 
     /// This transaction, opened on a connection holding the temp tables `temps`.
@@ -135,6 +147,33 @@ impl<'a> PoolTx<'a> {
     /// The pool this transaction was opened on.
     pub(crate) fn pool_id(&self) -> &PoolId {
         &self.pool
+    }
+
+    /// The physical names for `schema = "…"` on this transaction: its
+    /// opener's, else its pool's.
+    pub(crate) fn schema_names(&self) -> crate::sql::SchemaNames {
+        match &self.names {
+            Some(n) => n.clone(),
+            None => crate::sql::schema_alias::for_pool(self.pool.pool()),
+        }
+    }
+
+    /// The tenant's own database or schema: its opener's names, else its
+    /// pool's tag.
+    pub(crate) fn own_name(&self) -> Option<String> {
+        self.names
+            .as_ref()
+            .and_then(|n| n.tenant().map(str::to_owned))
+            .or_else(|| crate::sql::schema_alias::tagged_tenant(self.pool.pool()))
+    }
+
+    /// Compile with this transaction's schema names.
+    pub(crate) fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
+        let d = self.dialect();
+        if !crate::sql::schema_alias::schema_aliases_configured() {
+            return f(d);
+        }
+        crate::sql::schema_alias::render_in(Some(self.schema_names()), || f(d))
     }
 
     /// Commit this transaction. Consumes the wrapper.

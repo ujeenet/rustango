@@ -47,6 +47,7 @@ pub enum SqlError {
     /// target column. The builder always supplies one, so this
     /// catches a hand-built node.
     #[error("relation aggregate `{kind}` requires a target column")]
+    #[non_exhaustive]
     RelAggregateMissingColumn { kind: &'static str },
 
     /// `Op::In` with an empty list. The writers no longer return it: an
@@ -58,8 +59,14 @@ pub enum SqlError {
     #[error("INSERT requires at least one column")]
     EmptyInsert,
 
+    /// A model's `schema` has no physical name here: see
+    /// [`crate::sql::SchemaNames::physical`].
+    #[error(transparent)]
+    SchemaAlias(#[from] super::schema_alias::SchemaAliasError),
+
     /// `InsertQuery.columns.len() != InsertQuery.values.len()`.
     #[error("INSERT columns ({columns}) and values ({values}) length mismatch")]
+    #[non_exhaustive]
     InsertShapeMismatch { columns: usize, values: usize },
 
     /// `UpdateQuery` had no assignments; `SET` needs at least one.
@@ -79,6 +86,7 @@ pub enum SqlError {
     /// `bulk_insert` returned a different number of rows than it was
     /// given, checked before filling in the `Auto` fields.
     #[error("bulk INSERT RETURNING returned {actual} rows but {expected} were inserted")]
+    #[non_exhaustive]
     BulkInsertReturningMismatch { expected: usize, actual: usize },
 
     /// An `Or` with no children, which would match nothing. It is
@@ -92,36 +100,29 @@ pub enum SqlError {
     #[error("`WhereExpr::Xor` with an empty branch list matches no rows; was that intentional?")]
     EmptyXorBranch,
 
-    /// `Dialect::compile_*` was called on a dialect whose query
-    /// compiler hasn't shipped yet.
-    #[error(
-        "{dialect} dialect query compilation is not implemented yet — \
-         lands in a future rustango v0.23.0 batch."
-    )]
-    DialectQueryCompilationNotImplemented { dialect: &'static str },
-
-    /// The IR has this operator but the active dialect has nothing
-    /// to write it as. The JSONB operators, for one, are
-    /// Postgres-only.
-    #[error("operator `{op}` is not supported by the `{dialect}` dialect")]
-    OperatorNotSupportedInDialect {
-        op: &'static str,
+    /// A statement shape or setting this backend cannot run: `RETURNING`
+    /// on MySQL, a multi-statement write on a raw executor, `set_config`.
+    // Text kept from the operator variant it split from.
+    #[error("operator `{feature}` is not supported by the `{dialect}` dialect")]
+    #[non_exhaustive]
+    FeatureNotSupportedInDialect {
+        feature: &'static str,
         dialect: &'static str,
     },
 
     /// The active dialect cannot express this `ON CONFLICT` shape.
     /// MySQL, for one, has no target column list.
     #[error("ON CONFLICT shape `{shape}` is not supported by the `{dialect}` dialect")]
+    #[non_exhaustive]
     ConflictNotSupportedInDialect {
         shape: &'static str,
         dialect: &'static str,
     },
 
-    /// A [`crate::core::BinOp`] this backend cannot write. Only
-    /// `BitXor` on SQLite so far, which has the other bitwise
-    /// operators but not that one; `(a | b) - (a & b)` is the same
-    /// thing.
+    /// An operator or function this backend cannot write: the JSONB and
+    /// full-text operators off Postgres, `BitXor` on SQLite.
     #[error("operator `{op}` is not supported by the `{dialect}` dialect")]
+    #[non_exhaustive]
     OpNotSupportedInDialect {
         op: &'static str,
         dialect: &'static str,
@@ -130,16 +131,17 @@ pub enum SqlError {
     /// A Postgres-only value (array, range, hstore, vector, geometry)
     /// bound on another backend, or a raw `List` bind on any backend.
     #[error("{value} values are not supported by the `{dialect}` dialect")]
+    #[non_exhaustive]
     ValueNotSupportedInDialect {
         value: &'static str,
         dialect: &'static str,
     },
 
-    /// A Postgres-only aggregate such as `array_agg` or `jsonb_agg`
-    /// on another backend. MySQL's nearest equivalents differ enough
-    /// that they are not translated automatically, so branch on
+    /// An aggregate this backend lacks: a Postgres-only one such as
+    /// `array_agg` elsewhere, or a statistical one on SQLite. Branch on
     /// `pool.dialect().name()` yourself.
     #[error("aggregate `{aggregate}` is not supported by the `{dialect}` dialect")]
+    #[non_exhaustive]
     AggregateNotSupportedInDialect {
         aggregate: &'static str,
         dialect: &'static str,
@@ -149,6 +151,7 @@ pub enum SqlError {
     /// builders fix the count at compile time, so this catches a
     /// hand-built `Expr::Function` before the database sees it.
     #[error("function `{func}` expects {expected} arg(s), got {got}")]
+    #[non_exhaustive]
     FunctionArityMismatch {
         func: &'static str,
         expected: &'static str,
@@ -174,6 +177,7 @@ pub enum SqlError {
          it can only appear inside Exists / NotExists / InSubquery / \
          Subquery wrappers that know the enclosing query's table"
     )]
+    #[non_exhaustive]
     OuterRefOutsideSubquery { column: &'static str },
 
     /// An aggregate call where SQL does not allow one. Only
@@ -195,20 +199,12 @@ pub enum SqlError {
     #[error("JOIN `on` predicate must not be empty")]
     EmptyJoinOnCondition,
 
-    /// The active dialect does not have this aggregate. Only the
-    /// statistical ones on SQLite so far, which has none built in;
-    /// compute them in your own code instead.
-    #[error("aggregate `{aggregate}` is not supported by the `{dialect}` dialect")]
-    AggregateNotSupported {
-        aggregate: &'static str,
-        dialect: &'static str,
-    },
-
     /// A badly nested `AggregateExpr`, such as a `Coalesced` inside
     /// a `Coalesced`. The [`crate::core::aggregates`] builders never
     /// make one, so this catches hand-built IR. `wrapper` names the
     /// shape.
     #[error("nested aggregate wrapper `{wrapper}` is not supported")]
+    #[non_exhaustive]
     NestedAggregateWrapper { wrapper: &'static str },
 
     /// A [`crate::core::JoinKind`] was used on a dialect that doesn't
@@ -218,6 +214,7 @@ pub enum SqlError {
     /// or emulate `Full` via two `Left`/`Right` joins UNION'd), or
     /// gate the feature behind a `cfg`-flag.
     #[error("`{kind} JOIN` is not supported by the `{dialect}` dialect")]
+    #[non_exhaustive]
     JoinKindNotSupported {
         kind: &'static str,
         dialect: &'static str,
@@ -231,6 +228,7 @@ pub enum SqlError {
     #[error(
         "`JOIN LATERAL` is not supported by the `{dialect}` dialect (PostgreSQL / MySQL only)"
     )]
+    #[non_exhaustive]
     LateralJoinNotSupported { dialect: &'static str },
 
     /// A deduplicating set operation (`UNION`, `INTERSECT`, `EXCEPT`) or a
@@ -240,7 +238,27 @@ pub enum SqlError {
         "ORDER BY `{column}` on a set operation that removes duplicates needs `{column}` \
          in the projection; select it, or combine with UNION ALL and no DISTINCT"
     )]
+    #[non_exhaustive]
     SetOpOrderOutsideProjection { column: &'static str },
+
+    /// An `IN` / `NOT IN` list, bound one key per bind, takes the statement
+    /// past the bind cap. Run, it is [`ExecError::InListUnsplittable`].
+    #[error("`{table}`: {keys} IN-list keys do not fit the {max} binds left")]
+    #[non_exhaustive]
+    InListUnsplittable {
+        table: &'static str,
+        keys: usize,
+        max: usize,
+    },
+}
+
+impl SqlError {
+    /// For derive-generated code; not public API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __bulk_insert_returning_mismatch(expected: usize, actual: usize) -> Self {
+        Self::BulkInsertReturningMismatch { expected, actual }
+    }
 }
 
 /// Formats a driver error as sqlx 0.8 did: sqlx-postgres 0.9 appends
@@ -280,7 +298,7 @@ pub enum ExecError {
     Query(#[from] QueryError),
 
     #[error(transparent)]
-    Sql(#[from] SqlError),
+    Sql(SqlError),
 
     #[error("{}", driver_message(.0))]
     Driver(sqlx::Error),
@@ -292,14 +310,27 @@ pub enum ExecError {
     /// A write that cannot record its audit rows, refused on an audited
     /// model rather than run unaudited (#1747).
     #[error("`{table}` is audited: {reason}")]
+    #[non_exhaustive]
     AuditUnsupported {
         table: &'static str,
         reason: &'static str,
     },
 
+    /// An operation that cannot yet reach a table in another database or
+    /// schema (`#[rustango(schema = "…")]`), refused rather than run
+    /// against a same-named table in the connection's own database.
+    #[error("`{operation}` is not supported on `{schema}.{table}`, a table outside the connection's database")]
+    #[non_exhaustive]
+    QualifiedTableUnsupported {
+        operation: &'static str,
+        schema: &'static str,
+        table: &'static str,
+    },
+
     /// A plain truncate refused: rows in another table still reference it
     /// under an FK whose `ON DELETE` does not let them go.
     #[error("cannot truncate `{table}`: other rows still reference it; use `truncate_cascade` to empty those tables too")]
+    #[non_exhaustive]
     TruncateReferenced {
         table: &'static str,
         #[source]
@@ -309,6 +340,7 @@ pub enum ExecError {
     /// The audit row for a write failed, so the write was rolled back.
     /// A server fault, even when the driver error inside is a rejection.
     #[error("`{table}` audit write failed")]
+    #[non_exhaustive]
     AuditWrite {
         table: &'static str,
         #[source]
@@ -318,6 +350,7 @@ pub enum ExecError {
     /// An INSERT's database-generated PK could not be read back: a PK
     /// type the backend can't return, or a failed decode.
     #[error("cannot read the generated primary key `{table}.{column}`")]
+    #[non_exhaustive]
     GeneratedPkUnreadable {
         table: &'static str,
         column: &'static str,
@@ -332,14 +365,20 @@ pub enum ExecError {
          Nothing was written. Find the row by its unique fields and `save()` it, or `insert` \
          a new one; PostgreSQL and SQLite return the stored key"
     )]
+    #[non_exhaustive]
     UpsertPkUnreadable {
         table: &'static str,
         column: &'static str,
     },
 
     /// A write keyed on the primary key of a row never saved (#2467).
-    #[error("{}", super::auto::UnsavedRow { table: *table })]
-    UnsavedRow { table: &'static str },
+    #[error("{}", super::auto::UnsavedRow { table: *table, column: *column })]
+    #[non_exhaustive]
+    UnsavedRow {
+        table: &'static str,
+        /// The key column read, `""` for the primary key.
+        column: &'static str,
+    },
 
     /// A pool query inside a migration data step: a step writes only
     /// through its own unit, never through the app's pools.
@@ -370,11 +409,13 @@ pub enum ExecError {
     /// A [`TxSetting`](crate::sql::TxSetting) name that is not a custom
     /// `prefix.name` of plain identifiers.
     #[error("transaction setting `{name}` must be a custom `prefix.name`")]
+    #[non_exhaustive]
     InvalidTxSetting { name: String },
 
     /// Refused inside an `atomic` block on the same pool: it would take a
     /// second connection, or end the block's transaction.
     #[error("{op} is refused inside an atomic block on its pool: {reason}")]
+    #[non_exhaustive]
     InAtomic {
         op: &'static str,
         reason: &'static str,
@@ -385,6 +426,7 @@ pub enum ExecError {
     /// non-CASCADE constraint, or the FK was constructed by hand with
     /// an out-of-band value.
     #[error("foreign-key target `{table}` has no row with primary key {pk}")]
+    #[non_exhaustive]
     ForeignKeyTargetMissing {
         table: &'static str,
         /// Display-formatted PK value. `String` rather than `i64` so
@@ -394,18 +436,10 @@ pub enum ExecError {
         pk: String,
     },
 
-    /// FKs to one model name different `on` columns, so a bare key cannot
-    /// say which one it holds.
-    #[error("foreign keys to `{table}` name different `on` columns ({columns}); the key cannot say which it holds")]
-    AmbiguousForeignKeyTarget {
-        table: &'static str,
-        /// Comma-separated candidate columns.
-        columns: String,
-    },
-
     /// Prefetch needs the parent column a child FK points at (`on`), and
     /// the parent's hand-written `HasPkValue` cannot read it.
     #[error("prefetch cannot read `{table}.{column}`, the column the child FK points at; derive `Model` for `{table}`")]
+    #[non_exhaustive]
     PrefetchColumnUnreadable {
         table: &'static str,
         column: &'static str,
@@ -414,6 +448,7 @@ pub enum ExecError {
     /// A named prefetch was asked to load rows of a model its relation
     /// does not point at.
     #[error("prefetch `{model}.{relation}` loads `{expected}` rows, not `{got}`")]
+    #[non_exhaustive]
     PrefetchTargetMismatch {
         model: &'static str,
         relation: String,
@@ -426,6 +461,7 @@ pub enum ExecError {
     /// no `#[rustango(primary_key)]` field. Programming error;
     /// surfaces only if a model deriving `Model` somehow lacks a PK.
     #[error("model `{table}` has no `#[rustango(primary_key)]` field — required for FK lookup")]
+    #[non_exhaustive]
     MissingPrimaryKey { table: &'static str },
 
     /// A polymorphic relation (generic FK / generic M2M, issues #818 /
@@ -434,16 +470,19 @@ pub enum ExecError {
     /// are normally auto-seeded at migrate time; run the contenttypes
     /// seed (or `migrate`) so the discriminator can be resolved.
     #[error("no content type registered for model `{table}` — seed `rustango_content_types` (run migrate)")]
+    #[non_exhaustive]
     ContentTypeNotRegistered { table: &'static str },
 
     /// An M2M manager was used on a source with no primary key yet (#1926).
     #[error("m2m on `{through}` needs a saved source row; its primary key is unset")]
+    #[non_exhaustive]
     M2mUnsavedSource { through: &'static str },
 
-    /// A prefetch or `in_bulk` needed more keys than one `IN` list takes
-    /// and the query cannot be split: a limit or offset would apply per
-    /// batch, or the query's own binds already fill the cap (#2295).
+    /// An `IN` list needs more binds than are left and cannot be split:
+    /// any `QuerySet` list, or a prefetch / `in_bulk` whose limit or offset
+    /// would apply per batch or whose own binds fill the cap.
     #[error("`{table}`: {keys} IN-list keys do not fit the {max} binds left, and the query cannot be split")]
+    #[non_exhaustive]
     InListUnsplittable {
         table: &'static str,
         keys: usize,
@@ -455,17 +494,48 @@ pub enum ExecError {
     /// [`crate::query::QuerySet::first`] when ambiguity is
     /// acceptable.
     #[error("`{op}` filter matched {count} rows on `{table}`; expected at most 1")]
+    #[non_exhaustive]
     MultipleRowsReturned {
         op: &'static str,
         table: &'static str,
         count: usize,
     },
+
+    /// A find-or-create missed, but a soft-deleted row matches its lookup:
+    /// creating would duplicate it or overwrite it, so nothing was written.
+    #[error("`{op}` on `{table}`: a soft-deleted row matches; restore it, or look it up with `.with_trashed()`")]
+    #[non_exhaustive]
+    SoftDeleted {
+        op: &'static str,
+        table: &'static str,
+    },
 }
 from_driver!(ExecError, Driver);
 
+/// One refusal for an over-cap `IN` list, however the statement was built.
+impl From<SqlError> for ExecError {
+    fn from(e: SqlError) -> Self {
+        match e {
+            SqlError::InListUnsplittable { table, keys, max } => {
+                Self::InListUnsplittable { table, keys, max }
+            }
+            e => Self::Sql(e),
+        }
+    }
+}
+
+impl From<super::schema_alias::SchemaAliasError> for ExecError {
+    fn from(e: super::schema_alias::SchemaAliasError) -> Self {
+        Self::Sql(SqlError::SchemaAlias(e))
+    }
+}
+
 impl From<super::auto::UnsavedRow> for ExecError {
     fn from(e: super::auto::UnsavedRow) -> Self {
-        Self::UnsavedRow { table: e.table }
+        Self::UnsavedRow {
+            table: e.table,
+            column: e.column,
+        }
     }
 }
 
@@ -513,6 +583,39 @@ fn not_null_column_in(msg: &str) -> Option<&str> {
 }
 
 impl ExecError {
+    /// For derive-generated code; not public API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __missing_primary_key(table: &'static str) -> Self {
+        Self::MissingPrimaryKey { table }
+    }
+
+    /// For derive-generated code; not public API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __audit_unsupported(table: &'static str, reason: &'static str) -> Self {
+        Self::AuditUnsupported { table, reason }
+    }
+
+    /// For derive-generated code; not public API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __multiple_rows_returned(op: &'static str, table: &'static str, count: usize) -> Self {
+        Self::MultipleRowsReturned { op, table, count }
+    }
+
+    pub(crate) fn qualified_table_unsupported(
+        operation: &'static str,
+        schema: &'static str,
+        table: &'static str,
+    ) -> Self {
+        Self::QualifiedTableUnsupported {
+            operation,
+            schema,
+            table,
+        }
+    }
+
     /// A delete refused because other rows still point at the row.
     #[cfg(any(feature = "template_views", feature = "admin", feature = "tenancy"))]
     pub(crate) fn is_still_referenced(&self) -> bool {
@@ -719,7 +822,7 @@ pub fn is_mysql_dup_index_error(_e: &crate::sql::sqlx::Error) -> bool {
 ///
 /// That is exactly what two processes starting together do — the
 /// documented web + worker topology, where both call
-/// `DatabaseJobQueue::ensure_table_pool` at boot. Before this predicate
+/// `DatabaseJobQueue::ensure_table` at boot. Before this predicate
 /// the loser's error propagated and killed the process; under a
 /// container restart policy the only trace was a restart count.
 ///

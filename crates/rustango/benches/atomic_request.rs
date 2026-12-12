@@ -162,11 +162,11 @@ async fn pool_with(url: &str, max: u32) -> Pool {
 async fn fresh(pool: &Pool) {
     let q = pool.dialect().quote_ident("bench_ar_row");
     let _ =
-        rustango::sql::raw_execute_pool(pool, &format!("DROP TABLE IF EXISTS {q}"), vec![]).await;
+        rustango::sql::raw_execute_pool(&format!("DROP TABLE IF EXISTS {q}"), vec![], pool).await;
     rustango::sql::raw_execute_pool(
-        pool,
         &format!("CREATE TABLE {q} (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)"),
         vec![],
+        pool,
     )
     .await
     .unwrap();

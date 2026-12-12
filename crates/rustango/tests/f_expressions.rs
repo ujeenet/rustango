@@ -117,11 +117,11 @@ fn select_views_gt_threshold() -> rustango::core::SelectQuery {
     // dodge ABI churn on `SelectQuery` field additions, then surgically
     // swap in the ColumnCompare WhereExpr.
     let mut q = Counter::objects().compile().unwrap();
-    q.where_clause = WhereExpr::ColumnCompare(ColumnFilter {
-        column: "views",
-        op: Op::Gt,
-        rhs: Expr::Column("threshold"),
-    });
+    q.where_clause = WhereExpr::ColumnCompare(ColumnFilter::new(
+        "views",
+        Op::Gt,
+        Expr::Column("threshold"),
+    ));
     q
 }
 
@@ -165,11 +165,8 @@ fn sqlite_where_column_gt_column() {
 #[test]
 fn pg_where_column_compared_to_arithmetic_expr() {
     let mut q = Counter::objects().compile().unwrap();
-    q.where_clause = WhereExpr::ColumnCompare(ColumnFilter {
-        column: "views",
-        op: Op::Gte,
-        rhs: F("threshold") * 2_i64,
-    });
+    q.where_clause =
+        WhereExpr::ColumnCompare(ColumnFilter::new("views", Op::Gte, F("threshold") * 2_i64));
     let stmt = Postgres.compile_select(&q).unwrap();
     assert!(
         stmt.sql.contains(r#"WHERE "views" >= ("threshold" * $1)"#),
@@ -213,7 +210,7 @@ fn mysql_bitxor_emits_caret_operator() {
 fn sqlite_bitxor_returns_op_not_supported_error() {
     let err = Sqlite.compile_update(&update_xor_threshold()).unwrap_err();
     match err {
-        SqlError::OpNotSupportedInDialect { op, dialect } => {
+        SqlError::OpNotSupportedInDialect { op, dialect, .. } => {
             assert_eq!(op, "BitXor");
             assert_eq!(dialect, "sqlite");
         }

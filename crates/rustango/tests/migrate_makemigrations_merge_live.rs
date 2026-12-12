@@ -17,13 +17,7 @@ use rustango::migrate::snapshot::SchemaSnapshot;
 use rustango::migrate::MigrationScope;
 
 fn empty_snap() -> SchemaSnapshot {
-    SchemaSnapshot {
-        tables: vec![],
-        m2m_tables: vec![],
-        indexes: vec![],
-        checks: vec![],
-        excludes: vec![],
-    }
+    SchemaSnapshot::new(vec![])
 }
 
 fn mig_at(name: &str, prev: Option<&str>) -> Migration {

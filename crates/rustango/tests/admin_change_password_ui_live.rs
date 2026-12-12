@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
+use rustango::core::tenant::StorageMode;
 use rustango::migrate as rmig;
 use rustango::sql::sqlx;
 use rustango::sql::Auto;
@@ -19,8 +20,7 @@ use rustango::tenancy::tenant_console::{
     encode as encode_session, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, StorageMode, SubdomainResolver,
-    TenantPools,
+    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, SubdomainResolver, TenantPools,
 };
 use tokio::sync::Mutex;
 use tower::ServiceExt;
@@ -59,8 +59,8 @@ async fn change_password_anonymous_redirects_to_login() {
     };
     let _g = live_lock().lock().await;
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     // Provision a tenant in database mode pointing at the registry DB
     // (degenerate but sufficient for routing — same trick the existing
@@ -109,7 +109,7 @@ async fn change_password_anonymous_redirects_to_login() {
         "expected redirect to /__login, got `{loc}`"
     );
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -119,8 +119,8 @@ async fn change_password_authenticated_get_renders_form() {
     };
     let _g = live_lock().lock().await;
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("chpw_auth");
     let host_pattern = format!("{slug}.app.test");
@@ -138,7 +138,7 @@ async fn change_password_authenticated_get_renders_form() {
     });
     org.insert(&pool.clone().into()).await.unwrap();
     // Seed a user so validate_session can look it up.
-    let hash = rustango::tenancy::password::hash("old-pw-secret").unwrap();
+    let hash = rustango::auth::passwords::hash("old-pw-secret").unwrap();
     let user_id: i64 = sqlx::query_scalar(
         "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
          VALUES ('alice', $1, TRUE, TRUE, NOW()) RETURNING id",
@@ -157,7 +157,7 @@ async fn change_password_authenticated_get_renders_form() {
         .build();
 
     let payload = TenantSessionPayload::new(
-        user_id,
+        rustango::auth::UserId::new(user_id),
         &rustango::core::tenant::TenantSlug::of(&org).expect("org id"),
         3600,
         PasswordFingerprint::of(&secret, &hash),
@@ -196,7 +196,7 @@ async fn change_password_authenticated_get_renders_form() {
         assert!(tag.contains(&min_length_attr()), "{tag}");
     }
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -206,8 +206,8 @@ async fn change_password_post_updates_stored_hash_when_current_matches() {
     };
     let _g = live_lock().lock().await;
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("chpw_post");
     let host_pattern = format!("{slug}.app.test");
@@ -224,7 +224,7 @@ async fn change_password_post_updates_stored_hash_when_current_matches() {
         o.path_prefix = None;
     });
     org.insert(&pool.clone().into()).await.unwrap();
-    let hash = rustango::tenancy::password::hash("old-pw-secret").unwrap();
+    let hash = rustango::auth::passwords::hash("old-pw-secret").unwrap();
     let user_id: i64 = sqlx::query_scalar(
         "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
          VALUES ('alice', $1, TRUE, TRUE, NOW()) RETURNING id",
@@ -243,7 +243,7 @@ async fn change_password_post_updates_stored_hash_when_current_matches() {
         .build();
 
     let payload = TenantSessionPayload::new(
-        user_id,
+        rustango::auth::UserId::new(user_id),
         &rustango::core::tenant::TenantSlug::of(&org).expect("org id"),
         3600,
         PasswordFingerprint::of(&secret, &hash),
@@ -283,10 +283,10 @@ async fn change_password_post_updates_stored_hash_when_current_matches() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(rustango::tenancy::password::verify("new-pw-secret", &stored).unwrap());
-    assert!(!rustango::tenancy::password::verify("old-pw-secret", &stored).unwrap());
+    assert!(rustango::auth::passwords::verify("new-pw-secret", &stored).unwrap());
+    assert!(!rustango::auth::passwords::verify("old-pw-secret", &stored).unwrap());
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -296,8 +296,8 @@ async fn change_password_post_rejects_wrong_current() {
     };
     let _g = live_lock().lock().await;
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("chpw_rej");
     let host_pattern = format!("{slug}.app.test");
@@ -314,7 +314,7 @@ async fn change_password_post_rejects_wrong_current() {
         o.path_prefix = None;
     });
     org.insert(&pool.clone().into()).await.unwrap();
-    let hash = rustango::tenancy::password::hash("real-current").unwrap();
+    let hash = rustango::auth::passwords::hash("real-current").unwrap();
     let user_id: i64 = sqlx::query_scalar(
         "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
          VALUES ('alice', $1, TRUE, TRUE, NOW()) RETURNING id",
@@ -333,7 +333,7 @@ async fn change_password_post_rejects_wrong_current() {
         .build();
 
     let payload = TenantSessionPayload::new(
-        user_id,
+        rustango::auth::UserId::new(user_id),
         &rustango::core::tenant::TenantSlug::of(&org).expect("org id"),
         3600,
         PasswordFingerprint::of(&secret, &hash),
@@ -379,9 +379,9 @@ async fn change_password_post_rejects_wrong_current() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(rustango::tenancy::password::verify("real-current", &stored).unwrap());
+    assert!(rustango::auth::passwords::verify("real-current", &stored).unwrap());
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 /// v0.28.4 (#77 follow-up) — sessions issued before the latest
@@ -398,8 +398,8 @@ async fn session_minted_before_password_rotation_is_rejected() {
     };
     let _g = live_lock().lock().await;
     let url = std::env::var("DATABASE_URL").unwrap();
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     let slug = unique("chpw_pwd_at");
     let host_pattern = format!("{slug}.app.test");
@@ -416,7 +416,7 @@ async fn session_minted_before_password_rotation_is_rejected() {
         o.path_prefix = None;
     });
     org.insert(&pool.clone().into()).await.unwrap();
-    let hash = rustango::tenancy::password::hash("starting-pw").unwrap();
+    let hash = rustango::auth::passwords::hash("starting-pw").unwrap();
     let user_id: i64 = sqlx::query_scalar(
         "INSERT INTO rustango_users (username, password_hash, is_superuser, active, created_at) \
          VALUES ('alice', $1, TRUE, TRUE, NOW()) RETURNING id",
@@ -440,7 +440,7 @@ async fn session_minted_before_password_rotation_is_rejected() {
     // greater than `iat`.
     let now_ts = chrono::Utc::now().timestamp();
     let mut payload = TenantSessionPayload::new(
-        user_id,
+        rustango::auth::UserId::new(user_id),
         &rustango::core::tenant::TenantSlug::of(&org).expect("org id"),
         3600,
         PasswordFingerprint::of(&secret, &hash),
@@ -502,7 +502,7 @@ async fn session_minted_before_password_rotation_is_rejected() {
         "expected redirect to login, got: {loc}",
     );
 
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 /// Every `<input>` tag in `html` that takes a new password.

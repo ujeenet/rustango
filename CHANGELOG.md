@@ -4,6 +4,224 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.95.0] — 2026-12-12
+
+The last release that breaks the API before 1.0.0; see UPGRADING.md. Thanks to [Aleksandr Pastukhanov](https://github.com/apastukhanov), who led migrations engine v2. **Upgrade step:** roles now have a `managed` flag, false on existing rows. Seeds and SSO role maps refuse an unmanaged role, so after `migrate` adopt each role they name with `manage adopt-role <tenant> <name>` (or tick Managed as a superuser).
+
+### Added
+
+- `require_any_perm(&[..])` and `require_all_perm(&[..])` route layers, and `PermRule::any` / `PermRule::all` for `permission_required` and `permission_required_or_403`.
+- `CallerPerms`: a handler extractor for the caller's codenames (the auth layer's user, else the tenant session's), read once per request and shared with the permission gates.
+- EdDSA (Ed25519) keys in `jwt-asym` and `OKP` keys in `Jwks`; the key still picks the algorithm.
+- `CacheJtiStore`: spent JWT ids in a shared cache such as Redis, one atomic `add` each, global (`~jti:<id>`, out of reach of app keys) or per tenant through `CacheJtiStore::in_scope`. A process-local cache is refused with `UnfitJtiCache`.
+- `RedisCache::get_many` is one `MGET` instead of a `GET` per key.
+- `docs/deploying-kubernetes.md` (also de, es, fr): Job, initContainer or boot migrate, probes, expand/contract order, exit codes for a Job's `podFailurePolicy`, PgBouncer, keepalive, fleet rollouts and read-only images.
+- `migrate_v2_k8s_tri`: real `runserver` and `dbmigrate` processes on PostgreSQL, MySQL and SQLite, killed or stopped mid-batch, in wait mode and over a 20-tenant fleet. The test-only `_failpoints` feature adds its pause point.
+- `openapi_router` (`/openapi.json`, `/docs`, `/redoc`) now needs only the `openapi` feature, so hand-written routes get docs without `admin`.
+- `docs/roadmap.md` (also de, es, fr): the road to 1.0 with target dates, a done / partial / planned / not planned table for every feature area, and parity tables against Django, Laravel and Cot.
+- `Cli::request_id` / `server::Builder::request_id` set the framework-mounted `RequestIdLayer` (e.g. `always_generate()`). An inner `always_generate` layer also replaces an id taken from a trusted proxy's header.
+- `[migrate] table_lock_timeout_secs` and the `--table-lock-timeout <secs>` flag (5 s by default): how long a migration statement waits for a table or row lock, in both engines. `with_table_lock_timeout` sets it for an embedded run and `TableLockTimeout::install` for the process; running out is a typed `MigrateError::TableLocked` naming the table.
+- `OwnedBy::subject(kind, column)` scopes ViewSet rows to the request's `ActingSubject` (a customer, a person) instead of the user, on every action and with the create pin. Only an app `SubjectResolver` mounted with `RouterAuthExt::resolve_subject` sets it; no subject fails closed.
+- `ViewSet::select_related` / `prefetch_related` / `prefetch_related_filtered` fill a serializer's `nested`, `slug` and `many` fields in a fixed number of queries per page; related rows stay inside their model's soft-delete and queryset scopes.
+- Serializers render for the caller: `SerializerContext`, `from_model_in` / `to_value_in`, `#[serializer(requires_perm = "…")]` to hide a field without the codename (a ViewSet write sending it is a 403), and `#[serializer(method = "…", context)]`. A ViewSet renders an unloaded `nested(strict)` field as `null` instead of panicking.
+- `ViewSetPerms::with_list_any(…)` … `with_destroy_any(…)`: an action can require one of several codenames, on top of its all-of list.
+- `auth::jwt::Validation` with `decode_with` / `decode_at_with`: opt-in `iss`, `aud` and clock-skew leeway checks; a mismatch is `JwtError::InvalidIssuer` / `InvalidAudience`. `decode` is unchanged.
+- RS256 / ES256 JWTs: `jwt-asym` adds `PublicKey` / `PrivateKey` (PEM), `encode_with_key` and `decode_with_key`; `jwt-jwks` adds `Jwks`, a cached JWKS URL verifier shared with SSO id_tokens. Each verifier accepts only its own algorithms, so `alg: none` and HS256 keyed with a public key are refused. HS256 stays the default. `cargo rustango new --features` offers both.
+- `raw_execute_on` / `raw_query_on` run raw SQL on any executor: a held `PoolConn` (advisory locks around DDL, session variables, temp tables), a `PoolTx` or a `Pool`.
+- A failed bind (`runserver` and every serve path) names the address and how to change it: `--bind`, `RUSTANGO_BIND` or `[server] bind` under `run-server`, the `serve(addr)` argument otherwise.
+- `sql::tenant_schema_strict` / `tenant_databases` (and `_on`) for schema or database names read from data: only a schema-alias key or the tenant's own databases pass, anything else is a typed `SchemaAliasError::NotOwn`. `SchemaSource::own_name()` names the source's tenant.
+- `sql::compile_with_names` and `with_schema_names` run a compile or a task with a tenant's `SchemaNames`, `CurrentTask` is the task's own `SchemaSource`, and `SchemaSource::own_name` gives a tenant's own database name; the schema-alias guide names them.
+- `auth::ApiKeyId`: `require_auth` (a stored key) and `HmacAuthLayer` (the signed `keyId`) leave it in the request extensions for audit lines and per-key limits. It is never the secret.
+- Rate limits keyed by the signed-in user, the API key's id, a user per route (`KeyBy::User` / `ApiKey` / `UserRoute`) or your own closure (`KeyBy::custom`), plus an `on_limited` hook to shape the 429 body, on both limiters. Both fall back to the client IP when no user or key is present.
+- Azure storage with Microsoft Entra ID, no account key: `AzureConfig::entra(account, AzureIdentity::managed_identity() / workload_identity_from_env() / ClientSecret {..}, container)` uses bearer tokens for blob calls and user delegation SAS for `presigned_get_url` / `presigned_put_url`. Tokens and keys are cached; a 401 retries once with a fresh token. Account-key setups are unchanged.
+- Strict ORM ordering: `Post::views.desc()` / `.asc()`, with `.nulls_first()` / `.nulls_last()`, in `order_by` / `reorder`, `aggregate().order_by` and a window's `order_by` (no NULL placement there).
+- Strict ORM expressions: `Post::views.f()` (a `ModelExpr<Post>`) and bare columns in `set_expr`, `eq_expr` and the other `*_expr`, and `order_by_expr`; arithmetic or a compare with another model's column does not compile.
+- Strict ORM relations and aggregates: `select_related(Post::author)` and `fetch_with_prefetch(qs, Post::author, ..)` take only a `ForeignKey` column; `sum` / `count` / `avg` / `min` / `max`, the window functions, `partition_by`, `group_by` and the queryset `sum::<U>(col, ..)` take typed columns. The string forms stay.
+- `docs/orm.md` (and de / fr / es) names the strict and relaxed ORM flavours, with a table, documents `set_typed` / `Column::set` / `Column::set_expr`, and shows strict examples first; `docs/stability.md` covers both.
+- `auth::session_store::SessionOwner`: who a session belongs to, a `UserId` or an app key such as `"op:1"`. `core::AgentId` and `JwtClaims::agent_id_in`, the typed exit for agent tokens. `jwt_lifecycle::TokenType` and `ClaimsError`.
+- `ViewSet::without(WriteAction)` leaves one write action (create, update or destroy) out of the router and the OpenAPI document; the dropped verb answers 405.
+- `docs/stability.md`: the 1.0 stability promise — what semver covers, what is exempt, trait defaults, the axum/sqlx/Tera major rule and the MSRV policy.
+- `DbJtiStore::with_spent_cache(capacity)` keeps ids read as spent in memory until their row may be pruned, so a revoked token presented again costs no query; a live answer is never cached. A `jti_store` bench measures the per-request check.
+- `JwtLifecycle::issue_pair_for_tenant` / `issue_access_for_tenant` mint tokens bound to a tenant's slug and org id, now that apps cannot set those claims.
+- `JwtLifecycle::issue_pair_for_user` / `issue_pair_for_tenant_user` stamp `iat` after the user's last logout-all, so `JwtBackend` accepts a pair minted in that second.
+- Constructors for the structs that became `#[non_exhaustive]`: `Operator::new`, `OrgHost::new`, `TenantDatabase::new`, `UsedJti::new`, `SharedSsoProvider::new`, `SchemaSnapshot::new`, `IndexSnapshot::new`, `Join::inner` / `left` / `new`, `WindowFrame::rows` / `range` / `new`, `PageInfo::new`, `NormalizedUser::new`, `TokenResponse::new`, the OpenAPI `Info` / `Server` / `Tag` / `License` / `MediaType` / `Header` constructors, and the other query IR structs' `new`.
+- `migrate::Builder::fake_initial(bool)` and `Builder::migrate_with_progress`, so the builder covers every v1 runner permutation.
+- Engine v1: `migrate --fake <name> [--system]` on a single database, `--accept-data-loss` on `downgrade` and `migrate <target>`, and `Builder::accept_data_loss` / `Builder::downgrade_plan`.
+- `SessionSecret::try_from(bytes)` refuses a key under 32 bytes without panicking; `auth::passwords::generate(length)` makes a random password.
+- `auth::User::new(username, password_hash)` and `admin::AdminUser::new(username, password_hash)`.
+- `MigrateError::V2 { code, .. }` with a public `migrate::v2::Code`, and `MigrateError::Stopped`, so a caller can branch on an MV2 code or a resumable stop.
+- `JtiStoreError`: `JtiStore` methods return `Result`, so a store outage refuses tokens by type.
+- `TenancyError::{SchemaModeUnsupported, MissingDatabaseUrl, BackendMismatch, BadOrgRow}` and `SqlError::FeatureNotSupportedInDialect`.
+- Constructors for `TenantContext`, `WebhookState`, `PendingEntry`, `ConflictClause::do_update` and the agent models.
+- `core::tenant::StoredValueCheck`, the result of `Org::check_stored_values`, can now be named.
+- `#[rustango(schema = "…")]` puts a model on a table in another database (MySQL) or schema (Postgres). `[tenancy.schema_aliases]` makes it a logical name each tenant resolves (`pattern`, `no_tenant`, `map`; a map entry with no capture is a shared name, for unmanaged models only). `sql::tenant_schema` / `tenant_schema_on` give the physical name for raw SQL, refusals are a typed `SchemaAliasError`, and `migrate::downgrade_plan` prints a rollback without running it. The rule matches whole names, every template uses every capture, it is installed once per process, and one table name takes one schema. Changing the rule for existing tenants is not supported.
+- Registry table `rustango_tenant_siblings` records which tenant owns each database (Postgres: schema) the rule names, one owner per name and server by unique index; sibling names are lowercase. Each tenant run claims its names, creates its siblings and grants them (the tenant login's `user@'%'` on MySQL, shared siblings read-only), and a run whose names differ from the claimed ones is refused. `TenancyError::SiblingRights` refuses a login that cannot migrate a sibling (rights read as unknown under MySQL `partial_revokes`).
+- `create-tenant` refuses a tenant whose own or sibling name is shared, the registry's, claimed by another tenant, or (schema mode) another tenant's schema, before anything is made. A MySQL tenant made on a saved server gets its siblings at create (an existing one is refused). `purge-tenant` drops only the siblings the tenant claimed, never a shared one, keeps the Postgres guards, and removes the claims with the tenant row.
+- Engine v2 places tables: `schema` on `create_table` and a new `move_table` op, stamped with the lowest `format` / op `v` they need; `--plan` prints `-- places: <logical> = <physical>`, resume probes where each unit wrote, and `dbmigrate adopt` keeps a table's `schema`. `MV2-E035` refuses a placed file on SQLite or in an `every_database` file, `MV2-E036` a model the rule cannot serve, `MV2-E037` a `create_table` or `move_table` whose names the target schema already holds (a MySQL move of a table with triggers too), before any statement.
+- Engine v1 runs placed tables too: reconcile reads a placed table where it lives, and `makemigrations` refuses a changed `schema` with `MigrateError::MovedTable`, which points at engine v2. A run with no per-tenant names for a placed table (a tenant with no rule, or `no_tenant = "logical"`) is refused before any DDL.
+- Every built-in password login (tenant, tenant admin, operator console, admin, JWT and HTTP Basic) verifies through one `PasswordHasherChain`. Install one with `Cli::password_hashers(chain)` or `auth::password_hashers::configure_password_hashers`, and users with an older hash (bcrypt, …) sign in and get an argon2id hash. The default stays argon2id alone. `auth::passwords::verify_login` runs the chain for an app's own login.
+- The operator console's sign-in page says it is the operator console and that site users sign in at their site's own address (`your-site.<apex>`).
+- `cache::configure_shared(cache)` installs the app's shared cache, and the `Cli` connects `[cache] backend = "redis"` at `runserver`. Account lockout, the login limits, `RateLimitLayer` and the HMAC nonce store count in it unless given their own cache.
+- `cache::OnStoreError::{Allow, Deny}` and `.on_store_error(..)` on `RateLimitLayer`, `CacheRateLimitLayer`, `LoginThrottle`, `HmacAuthLayer` and `IdempotencyLayer`: `Deny` refuses while the cache fails (`429` from a limiter, `503` otherwise); `Allow` stays the default.
+- Boot logs one warning for each security store that counts per process or stores nothing; `cache::warn_weak_stores()` does the same for an app served another way.
+- `[migrate] boot = "migrate" | "wait" | "off"` and `Cli::migrate_on_boot(MigrateOnBoot::Wait)`: in wait mode an engine v2 server never migrates and keeps `/ready` at 503 until the database, or the registry and every tenant, reaches its head, for a Job or initContainer that migrates.
+- `[migrate] engine = "v1" | "v2"`: boot refuses a missing migrations dir or files of the other engine.
+- `MigrateExit` and `manage::exit_code`: `dbmigrate apply`, `down` and the fleet exit 0 done, 65 refused, 69 lock lost or timed out, 75 stopped and resumable, 1 otherwise. New `MigrateError` variants `LockLost`, `HungLockHolder`, `MigrationsDirMissing` and `TenantsFailed`.
+
+### Changed
+
+- `cargo rustango new` closes with links to both repositories, the framework and Rustango CMS, and asks for a star on each; the generated README names the CMS too.
+- `PgJobQueue` reclaims stuck rows by default: a started queue unlocks its own rows (its `queue_name`, or unnamed rows) locked longer than 5 minutes (at least three heartbeats), so a killed worker's jobs run again. `.no_reclaim()` turns it off.
+- `auth::permissions::assign_role_tx` and `remove_role_tx` return `TenancyError` instead of `ExecError`, like the other permission functions.
+- `SsoProvider` and `SsoSharedOverride` are `#[non_exhaustive]`: build them with `SsoProvider::new(slug, kind, client_id, client_secret)` and `SsoSharedOverride::new(shared_slug)`.
+- A `#[rustango(soft_delete)]` model hides soft-deleted rows from every queryset by default (an implicit `"soft_delete"` global scope); `.with_trashed()` lifts it. Lookups from a held row still see them.
+- `get_or_create`, `first_or_create`, `update_or_create`, their `_tx` forms and `find_or_insert` refuse with `ExecError::SoftDeleted` when only a soft-deleted row matches, instead of adding a duplicate, overwriting the row, or failing on a key conflict, also when the soft-deleted row lands between the check and the insert. `find_or_insert` now runs through `get_or_create`; its errors name `find_or_insert`.
+- The `RuleChanged` schema-alias refusal points at the "Changing the rule" docs section.
+- A request reads the caller's codenames once for all its permission checks (ViewSet gates and read-back, cascade checks, template views, `require_perm`, `permission_required`); `has_perm`, `has_any_perm`, `has_all_perms` and `user_permissions` share that one-query read. Codenames compare exactly on every backend, MySQL included.
+- One identity type per job: `AuthUser` is gone and `AuthBackend` returns `AuthenticatedUser`. `Principal` and `AuthenticatedUser` have private fields, accessors and builders (`Principal::user(id).superuser(true).tenant(t)`); a principal's tenant is a `TenantSlug` and `PrincipalKind::Agent` carries the `AgentId`.
+- `UserId` lives in `rustango::core`, re-exported from `auth`, so `sessions` names a user without `tenancy`. The JWT issue methods, `JwtClaims::user_id_in`, `Principal::may_access`, `McpAgent` and `issue_agent_token` take or return typed ids; `JwtClaims.typ` is a `TokenType`.
+- `SessionStore::{login, sessions_of, revoke, revoke_all}` take `impl Into<SessionOwner>` and `Session::user()` returns one; the stored format is unchanged.
+- The `auth::decorators` gates admit a user an auth layer proved (Basic, Bearer, a custom backend) as well as the session cookie's, and a session user reaches the handler as its `Principal`. A credential bound to another tenant or to none, and an agent token, get 403; admin sessions and impersonation cookies never pass. ViewSet superuser-only fields and ownerless media uploads need a superuser of the routed tenant.
+- An impersonation names no user: `AdminSession.user_id` is `None` while an operator impersonates, and `TenantSessionPayload::user_id()` is `None` for one (`uid` and `imp` are private).
+- New `regex` dependency, pulled in by `tenancy`.
+- Schema aliases take the tenant from the connection: `TenantPools` tags each tenant pool it builds (schema and database mode), a `&mut TenantConn` names its tenant on every backend, and a request names only the tenant it was dispatched to. A tenant the pattern does not match is refused, and so is a pool opened by hand on a tenant's database or schema; a bare connection outside any tenant scope refuses an aliased table.
+- `testkit::matrix::Backend::admin_url` panics, as `pool()` does, when `RUSTANGO_REQUIRE_LIVE` names its backend and the URL is unset.
+- The Postgres `SqlExecutor` impls are `&PgPool`, `&mut PgConnection` and `&mut PgListener`, not every sqlx executor; a `&PgPool` names its tenant's schemas.
+- `tenancy::create_api_key` takes a typed `UserId` instead of a raw `i64`.
+- The operator console is built with one builder, `OperatorConsole::new(pools, secret)` plus `.read_only()`, `.provisioner(p)`, `.impersonation(..)` and `.brand_storage(s)`; the registry comes from the pools.
+- `TenantPools` has one accessor per need, each refusing a tenant in maintenance: `registry()`, `scoped_pool(org)` (now a `sql::Pool` on every backend), `acquire(org)` and `ddl_pool(org)`. `acquire` used to skip the maintenance check.
+- `TenantPools::url_template` and a backend check on database-mode tenants: an org whose `backend_kind` is not the pools' backend is refused with `BackendMismatch`.
+- `tenancy::migrate_tenants(&pools, dir, MigrateOptions)` migrates the registry and every tenant with either engine and returns one `TenantMigrationReport` (now with `registry`); the engine v1 runners are `#[doc(hidden)]`, the old Postgres one renamed `migrate_tenants_pg`.
+- `TenantPools::with_registry` keeps the registry on any backend (a Postgres registry with SQLite tenants), and `&mut TenantConn` runs the ORM's `_on` calls on MySQL and SQLite.
+- The mounted tenant lookup is a trait impl, not a registered hook: a build without it does not compile, so a request under a tenant can never read as global.
+- Before the 1.0 freeze, more public structs and every struct variant of the error and migration-event enums are `#[non_exhaustive]`; the M2M managers' fields are private. UPGRADING lists each type and its constructor.
+- Engine v1 internals, the per-ledger migrate functions, the internal `Dialect` methods and the derive plumbing in `rustango::sql` are `#[doc(hidden)]`, outside the semver promise. `auth::passkey::verify` is hidden too. `TenantPoolInvalidator` and `TenantProvisioner` are sealed; `OrgGeneration` is crate-private.
+- `PoolError::Connect` carries the `ConnectDiagnosis`; the permission API passes `ExecError` through instead of a text-only driver error. The duplicate `SqlError` variants are merged and the dead one removed.
+- The tenancy context and agent types, `PendingEntry`, `ProvisionPayload` and the `QueryError` / `ConflictClause::DoUpdate` struct variants are `#[non_exhaustive]`.
+- Docs name `ExecError::is_not_found()` as the stable "no row" check.
+- Building the admin panics, naming each model and column, when `fieldsets` leave out a NOT NULL column with no default on a table it can add to; that create form could never save. It was a boot warning.
+- Every DB call in `rustango::sql` takes the pool, transaction or executor last, and `save_if` / `save_if_on` too; `save_if` returns `SaveIf::Saved` or `SaveIf::Stale` instead of a row count.
+- `_pool` names with no bare sibling are gone: `bulk_upsert`, `bulk_insert_or_ignore`, `fetch_with_prefetch`, `UpdateBuilder::execute`, `ForeignKey::get`, `check_unique_together` (now on any reusable executor), and in `orm::audit` / `orm::fixtures` `ensure_table`, `fetch_for_entity`, `cleanup_older_than`, `cleanup_keep_last_n`, `load_into`, `load_all`.
+- More `_pool` names with no bare sibling are gone, outside the ORM: the permission, agent and key functions, the migrate runner, `i18n::db`, `PgJobQueue`, `tenancy::{authenticate_user, authenticate_operator, ensure_api_keys_table}`, `forms::PreparedSave::commit` and `BackendKind::of`. `PgJobQueue` lost its Postgres-typed twins: the one name takes any pool. UPGRADING has the table.
+- `QuerySet::explain_on(options, executor)` takes the executor last; `fetch_with_prefetch_related_on` is the executor form of `fetch_with_prefetch_related`.
+- One name per `QuerySet` behaviour: `lock_for_update`, `in_random_order`, `take`, `skip` and `replace_order_by` are gone (use `select_for_update`, `order_random`, `limit`, `offset`, `reorder`). `docs/stability.md` lists the pairs that stay on purpose.
+- `VersionStrategy::or_default(version)` gives `ApiVersion` a version when the request sends none; a `Query` version is percent-decoded.
+- `JwtBackend::new` and `JwtLifecycle::new` take a `SessionSecret`, so a short key cannot reach them; `member_auth::mint_cookie` returns `Err(UnsavedRow)` instead of panicking, and a short JWT key is `JwtError::WeakKey`.
+- Passkey `verify_registration` / `verify_authentication` take the user-verification policy, `Required` by default, and the options ask for `required` too; a touch-only key needs `UserVerification::Preferred`.
+- TOTP: `TotpSecret`'s bytes are private (`TryFrom<Vec<u8>>` enforces `MIN_SECRET_BYTES`), and the functions take a `TotpConfig`, which `otpauth_url` writes into the URL.
+- `api_keys::generate_key` returns a `NewApiKey { token, prefix, hash }` with a redacted `Debug`; `ApiVersion::as_str()` is `None` when no version was sent; the redirecting decorators take a `LoginRequiredConfig` or a login URL; `tenancy::password` is crate-private.
+- `User` and `AdminUser` have their `email` column in every build and are `#[non_exhaustive]`, so a dependency turning on `sso` or `admin-sso` no longer changes their fields or the schema. `create-user --email` works without `sso`.
+
+- `ForeignKey<T, K, On>` is a struct with private fields: `new`, `key`, `into_key`, `is_loaded`, `value`, `into_value`, `get`, `get_on` and `from_parent`. The `Unloaded` / `Loaded` variants, `unloaded`, `loaded`, `pk` and `pk_ref` are gone.
+- `ForeignKey` equality and hashing compare the key only, loaded or not.
+- A FK to a non-PK column names it in the type, `ForeignKey<Country, String, rustango::col!(Country::code)>`; `on = "…"` on a `ForeignKey` field is a compile error. A key type other than the target column's fails at the model.
+- `col!` names only a `primary_key` or `unique` field, and `FkTarget` is sealed. `from_parent` returns `UnsavedRow`, which now names the column it missed.
+- `ForeignKey::get` no longer scans the registry to guess the target column, so two FKs to one model on different columns both load. `ExecError::AmbiguousForeignKeyTarget` is gone.
+
+- The model shortcuts (`find`, `all`, `count`, `refresh_from_db`, `bulk_insert`, `upsert` …) moved to the prelude traits `ModelShortcuts`, `PkShortcuts` and `SoftDeleteShortcuts`; a field or user method with a shortcut's name now compiles. Only the write core (`objects`, `insert`, `save`, `save_if`, `delete` and their `_on` / `_tx` forms) stays inherent, frozen for 1.x; a field with one of those names is a compile error.
+- The generic FK accessor is `{name}(&pool)`, not `{name}_pool(&pool)`. `bulk_insert` and `insert_or_ignore` take `&mut` on every model.
+
+### Removed
+
+- The model-level `where_*` shortcuts, `query()` (use `objects()`) and the model-level `sum` / `avg` / `min` / `max` (use the `QuerySet`'s).
+- The old paths kept since the 0.80.0 module regroup: the root aliases (`rustango::cors`, `rustango::jwt`, ...), `tenancy::{Org, TenantSlug, User, Principal, ...}`, `tenancy::{permissions, principal, request_tenant}`, `admin::object_permissions`, `migrate::manage`, `auth::oauth2::ClientConfig` and `TenantPool::pool()`. UPGRADING lists each new path.
+- The duplicate database-mode stack: `DatabasePools`, `DatabaseTenant`, `DatabaseTenantContext`, `DatabaseTenantRejection`, `DatabasePool` and `DatabaseConn`. `TenantPools` with `url_template` and `TenantContext` do the same.
+- The six `operator_console::router*` constructors, the PG-only `TenantPools::{scoped_pool, pool_for_org}` returning `PgPool` / `TenantPool`, `database_pool_for_org`, `database_acquire`, `registry_inner`, `scoped_pool_dyn`, and `TenantPool` / `NoSchemaPool` / `TenantDb::SchemaPool`.
+- `DefaultTenantDb` and the default `DB` parameter on `Tenant`, `TenantContext`, `TenantPools`, `TenantConn`, `TenantAdminBuilder` and `Builder`: name the backend or take `TenantScope`.
+
+### Fixed
+
+- Boot `[migrate] boot = "wait"` also waits for each configured database a `database` file targets, so a pod no longer opens while an alias is behind.
+- A failed data step (its error, or a retryable one past its retries) exits 1 as `MigrateError::DataStep`, not 65: a Job may retry it. Its ledger error class is `step`.
+- The `migration_v2_lab` example reads `config/` and exits with the migrate exit codes.
+- Engine v1 no longer runs a partly applied `"atomic": false` migration again from its first operation, re-creates a dropped table or column empty on rollback without `--accept-data-loss`, or records a squash or fake-initial migration over tables whose columns differ from its snapshot.
+- Engine v2 boot no longer falls back to engine v1 when the migrations dir is missing on a v2 database; it refuses, and `Builder::migrate` creates no directory, so a read-only image boots.
+- A fleet run killed mid-way no longer blocks every later boot: a run of another plan takes over its record once its heartbeat stayed stale past `[migrate] boot_stale_after_secs`; a live one still refuses.
+- `dbmigrate down` stops on SIGTERM after the unit in flight and records `stopped`, and a rollback refreshes its heartbeat. `apply --max-duration` with work left exits 75, not 0.
+- Engine v2 schema units set no statement timeout (PG `statement_timeout`, MySQL `max_execution_time`), so a role or database default cannot kill a long DDL or index build.
+- `Egress::check` bounds its own DNS lookup, so OAuth2, SSO, webhook and S3 callers no longer wait on a stuck resolver; expiry is `TargetError::Dns("lookup timed out")`.
+- Migrations v2 on PostgreSQL: a long transactional unit no longer stamps the heartbeat with its transaction's start, which made the holder look hung to booting replicas. `F::Now` on PostgreSQL is now the statement's time (`statement_timestamp()`), as on MySQL and SQLite.
+- The migrate lock's session check gives up after 10 s and stops the run as a lost lock, instead of waiting on a silent connection for hours. On PostgreSQL it checks `pg_locks` for the lock's own backend, and the server drops a silent lock session after about a minute.
+- `[migrate] database_url` (also `RUSTANGO__MIGRATE__DATABASE_URL`): boot migrate, wait mode and the migrate verbs connect through it, so the app's URL can go through a transaction-mode pooler. Under tenancy it covers the registry and schema-mode tenants.
+- MySQL: the migrate lock's session idles out after 60 s instead of a year, so a client that went silent frees the lock about a minute later. Its 2 s check keeps a live run's session busy.
+- The migrate lock refuses a transaction-mode pooler such as PgBouncer (`MigrateError::TransactionPooler`), where its session lock leaked to other clients and two runs could both take it. On PostgreSQL a resumed run ends a recorded DDL session only while that backend still runs the unit's statement.
+- Schema-mode tenancy refuses a `tenant` migration's `create_extension` (in `migrate` and tenant provisioning) unless the extension is already in `extensions`, instead of installing it in the first tenant's schema where the other tenants cannot see it.
+- A second `RequestIdLayer` (the framework mounts one) no longer overwrites the response `X-Request-Id` with a different id: one id per request, the same in the handler, the log span and the header.
+- `scheduler::Handle::shutdown` now waits for aborted jobs (up to `Scheduler::shutdown_grace`, 10s by default) and the release of their `once_per_period` locks. Before, a process exiting right after shutdown left the window held for twice the period, so a rolling deploy skipped a run on every pod. A hard kill still keeps the window until its TTL ends.
+- The database job queue keeps dead jobs: a job out of attempts or failed fatally moves to `rustango_jobs_failed` before its dead-letter callback runs, so a panicking or missing callback no longer deletes it. `PgJobQueue::purge_failed_jobs` deletes old rows. A queue without either table fails with the new `JobError::TableMissing`; a failed queue read is `JobError::Store`.
+- The database job queue's first dispatch inside an `atomic` block reads the table's columns on the block's connection, so a small pool no longer stalls and the job keeps its enqueuer's context. A failed read is an error instead of a job queued without context.
+- Migrations v2 `squash` keeps `create_extension` and stateless `raw_sql` ops (triggers, functions, views) in the checkpoint: a fresh install creates the extensions before the tables, then runs the SQL; a range that renames, drops or adds an expression after such SQL is refused. Tenancy setup also sees a checkpoint's extensions, and `check --drift` reports a missing one on Postgres, or one outside `extensions` on the registry.
+- Migrations v2 `make` writes an `every_database` `create_extension citext` file when a case-insensitive column first needs it, so a fresh Postgres install no longer fails on `CITEXT`.
+- Migrations no longer wait forever behind another session's open transaction: every unit of both engines now runs with the lock timeout, PostgreSQL transactional DDL and engine v1 included; before, only data steps and engine v2 autocommit units had one.
+- `makemigrations`, `dbmigrate make` and both `check`s refuse two models declaring one index, CHECK or EXCLUDE name with different definitions (`MigrateError::NameClash`); the snapshot used to keep one and only log a warning.
+- `tenancy_manage_mysql_live` runs in its own registry and tenant databases, so it no longer collides with `tenancy_manage_tri` on one MySQL server.
+- A `QuerySet` `IN` / `NOT IN` list bound one key per bind drops exact duplicates and, past the bind cap, returns `ExecError::InListUnsplittable` instead of a driver error. `in_bulk_on` drops them before it checks the cap, as `in_bulk` does.
+- `aead` no longer calls generic-array's deprecated `from_slice`, so `auth_demo` builds warning-free on generic-array 0.14.9.
+- The admin's change-password and TOTP pages refuse an impersonating operator instead of acting on user id 0, and `SessionUser` no longer looks up user 0 for an impersonation cookie.
+- A pair from `JwtLifecycle::refresh` or `refresh_with` keeps the login's `iat`, so logout-all and a password change now end a refreshed chain. Before, each refresh stamped a new `iat`, and a refresh token kept working after logout-all.
+- serde_json 1.0.157 or newer is required: older versions have published advisories (RawValue validation, stack overflow on deep input, non-UTF-8 error text).
+- lettre 0.11.26 or newer is required: older versions have published advisories (`FileTransport` path traversal, quadratic line-ending conversion, predictable MIME boundaries on wasm).
+- `migrate_embedded_v2` runs the framework's system chain first, as `dbmigrate apply` does, and takes one `embed_migrations!` folder per app; it left framework tables uncreated. It returns an `EmbeddedReport`.
+- `#[derive(ViewSet)]` with `permissions(...)` compiles in the app's crate again; it built `ViewSetPerms` with a struct literal, which its `#[non_exhaustive]` forbids outside rustango.
+- `admin_demo`'s committed system chain matches the framework models again; CI now fails when a fresh-DB migrate writes into the `admin_demo` or `showcase` tree.
+- `check --deploy` collation advice says the pool's `utf8mb4_unicode_ci` connection collation only types literals and the database default decides `=` and `unique`; the MySQL docs say so too.
+- A SQLite pool that times out opening its file is diagnosed as a busy or locked file (naming `database.pool_acquire_timeout_secs`), not "nothing is listening".
+- `JwtLifecycle` tokens carry `iat`, so `JwtBackend` ends them on logout-all and on a password change; a token with no `iat` is refused everywhere.
+- The tenancy `runserver` picks the registry's backend from the URL scheme, like every other tenancy command; with `postgres` on (a default feature) it opened a SQLite or MySQL registry as Postgres.
+- `RESERVED_CLAIM_NAMES` covers every claim a verifier trusts (`iat`, `tenant`, `org_id`, `kind`, `pwf`, `sat`, `fam`); an app payload using one is refused at issue time.
+- `JwtLifecycle::refresh_with` keeps the token's tenant binding and session claims; it dropped them, so a tenant route refused the new pair.
+- `POST /api/auth/refresh` answers 503 with `Retry-After` when the JTI store fails a write, instead of a 401 that also ended the login's refresh chain.
+- The mail doubles and form address check follow lettre 0.11.26 without `email-smtp`: they accept IP address literals (`a@[192.0.2.1]`, `a@[IPv6:2001:db8::1]`, `a@::1`) and refuse a domain over 254 bytes before IDNA mapping.
+- The migrate lock check lets a check still waiting on its reply finish when the run ends; dropped mid-reply, it left the lock session out of step and a healthy run on a slow server reported "lock lost".
+- `TenantMigrationOutcome::databases` lists the tenant's own database and its per-tenant siblings only, read off the tenant pool; it listed shared names no run writes, and resolved a database-mode tenant's URL secret again.
+- `tenant_schema_on` on a bare connection to a Postgres database-mode tenant names the tenant by `current_database()`; it read the schema `public`.
+- A `[tenancy.schema_aliases]` shared name must be a lowercase sibling name and never a reserved one (`public`, `sys`, `pg_*`, …), and a rendered sibling name is refused when reserved; grants and drops reached such names before.
+- Every tenancy boot path, the manage verbs and `migrate_tenants` refuse a registry whose name the alias pattern matches; only the server build checked.
+- The schema-alias names cache drops one entry at its cap instead of all of them.
+- `#[rustango(schema = "…")]` over 63 bytes is a compile error; it compiled and failed at boot.
+- `#[derive(Model)]` no longer emits `cfg(feature = "postgres")` into the app: its Postgres impls follow rustango's features, as MySQL and SQLite already did. An app without its own `postgres` feature failed with hundreds of `MaybePgFromRow` errors.
+- `dbmigrate apply <app>:<id>` on a `database` alias runs that file and its ancestors only: pending files on the default database and on other aliases stay pending. They all ran before. A target on an alias reads that alias's ledger, so an applied one asks for `--allow-rollback` as with `--database`.
+- `dbmigrate apply <id> --database <alias>` refuses a file of another database; it ran every pending file of `<alias>`.
+- `dbmigrate apply <id>` naming a failed or stopped file resumes it; it answered "Nothing to apply." A ledger state a newer release wrote is refused.
+- `dbmigrate apply` runs configured databases in `depends_on` order, not by name; databases that depend on each other are refused when the project loads.
+- `dbmigrate apply --database <alias>` refuses, before it writes, a file whose `depends_on` names a file still pending on another database; it ran it anyway.
+- `dbmigrate down --to` on a database with no ledger refuses without creating the ledger tables.
+- `dbmigrate sql <id>` refuses an id two apps share, as `apply` does; it printed the first one.
+- `dbmigrate squash --prune --app <app>` reads the ledger of the database the app runs on; for an alias app it read the default one and always refused.
+- A fresh install leaves `on_fresh: "skip"` steps out on the normal path too, keeps that choice when a stopped install resumes, and records them as no-ops so a rollback never runs their `down`. Before, only the fleet's fast path skipped them.
+- `adopt_column` over a column added by hand that no migration knows creates its missing indexes; it failed with "no column". The ledger's unit plan keeps naming the file's own ops.
+- On SQLite, `apply --plan` and an online `check` no longer fail on a batched move over a table an earlier pending file creates; its row estimate is unknown.
+- `tri_dialect_test!` gates each backend's tests on rustango's features, not the calling crate's; an app without its own backend features got no tests at all.
+
+### Security
+
+- Role and grant changes follow one rule: a non-superuser grants or revokes only codenames they hold, assigns only roles whose codenames they all hold, and never changes their own roles or grants. The admin, the grant helpers and `assign_role_tx` all apply it; a refusal is `TenancyError::GrantRefused`. Non-superusers cannot edit grant rows through admin inlines. Deleting or renaming a role is judged as revoking all its codenames, read before the delete cascades.
+- Roles have a `managed` flag. Seeds (`get_or_create_role`) and SSO role maps use a role by name only when it is managed, and refuse an unmanaged one; only a superuser may create, rename, delete or change a managed role in the admin. `manage adopt-role` and `permissions::adopt_role` mark an existing role managed. Engine v2 adds the column in a new system step, `rustango_tenancy_role_managed`.
+- Every role, role-permission, user-role and user-permission change leaves an audit row, written in the change's transaction and naming the grantor; racing calls that make the same row audit it once.
+- The tenant admin lets a non-superuser in only with `auth.access_admin`; others get a 403. Opt out with `TenantAdminBuilder::require_access_admin(false)`, `server::Builder::admin_require_access_admin(false)` or `[admin] require_access_admin = false`.
+- `mcp::router(pool)` and `mcp::tenant_router()` return an `UnauthedMcpRouter`, which mounts only behind the framework's `McpAuth` (`.with_auth(McpAuth::signed_in())`), a `.with_custom_auth(layer, "what it checks")`, or with `.allow_unauthenticated("reason")`.
+- The database job queue uses only the job tables in its connection's own schema: a schema tenant without its own tables gets `JobError::TableMissing` instead of the tables a later search-path schema holds. `reclaim_stuck_jobs` and `purge_failed_jobs` check this too and return `JobError`.
+- Per-user, per-key, per-header and custom rate-limit buckets count per tenant on both limiters, from the tenant the credential is bound to (`require_bearer` included), else the request's; with tenancy mounted and no tenant resolved they count apart, never in a bare user bucket. `require_bearer` now also sets the request's `TenantSlug`.
+- `account_lockout`: `record_failure_for` / `is_locked_for` / `clear_for` take a `UserAccount` (`Tenant(tenant, id)` or `Global(id)`), so the same user id in two tenants never shares a lock. They replace the `_by_id` functions.
+- Login limits check the per-IP limit before reserving the account, so one IP past its limit writes no account keys.
+- Schema aliases: a per-tenant sibling name the rule's own pattern matches is refused for that tenant, templates may not put two captures side by side, and a new tenant whose own name an existing tenant's rule renders is refused even before that tenant claimed it, so one tenant's sibling can never be another tenant's database.
+- Schema aliases on Postgres: a schema tenant's login is granted only the sibling schemas the registry claimed for that tenant. A tenant the rule gives no siblings never reads the claims, so a registry not yet migrated to the claims table still serves it.
+- Schema aliases: the ORM refuses inserts, updates and deletes on a model on a shared name (`SchemaAliasError::SharedReadOnly`), so a shared MySQL login or `with_schema_tenant_roles(false)` cannot change rows every tenant reads. Engine v1 refuses a managed model on a shared name, or an FK into one, as engine v2 does.
+- Schema aliases on MySQL: a claimed name has one owner on the server however its host is spelled (`localhost`, `127.0.0.1`), and a collision error no longer names the other tenant.
+- Agent skills match permission and skill codenames exactly on every backend; on MySQL a codename that differed only in case (`POST.VIEW` for `post.view`) gave a personal key a skill its owner does not hold.
+- `TenantAdminBuilder::build()` compiles only after `with_session(secret)` or `without_auth("reason")`; the reason is logged at boot. `server::Builder` and `Cli` are unchanged.
+- On the prod tier `server::Builder` and `Cli` refuse to boot with a `HeaderResolver` that has neither `allow_only(..)` nor `allow_any_tenant("reason")` (`TenancyError::OpenHeaderResolver`).
+- ViewSets read only JSON write bodies; any other `Content-Type`, or none, is a 415. `accept_forms()` (`#[viewset(accept_forms)]`) reads urlencoded again. JSON is matched on the media type, so `text/plain; x=application/json` is refused.
+- The grant tables (`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`) are `admin_only`: a ViewSet or template view refuses to mount on them.
+- `HttpClient` follows no redirects by default; `.redirects(n)` opts in. Once a chain leaves the first origin it carries no caller header; https to http hops and cross-origin 307/308 with a body are not followed. `.egress(Egress::public()?)` checks every URL, redirect targets included (`HttpError::Target`).
+- `Jwks::decode` refuses a `Validation` with no audience (`JwtError::AudienceRequired`), before any fetch. JWKS key sets are cached per URL, egress policy and client hook, as discovery is.
+- A tenant ViewSet answers 403 to a principal bound to no tenant, as the codename gates do. `resolve_subject` runs only for a principal bound to the routed tenant, and the subject is read only on that tenant.
+- `ChainResolver::push` and `TenantAdminBuilder::build` panic on the prod tier for a `HeaderResolver` with no allow list, through the new `OrgResolver::check_boot`.
+- The agent skill tables (`rustango_agent_skills`, `_skill_tools`, `_skill_permissions`, `_skill_resources`) are `admin_only`.
+- `MediaPerms` reads grants from the routed tenant's database under a tenant context, not from the pool given at mount.
+- `require_bearer` answers 403 when an outer layer bound another tenant, with the same check as `require_auth`.
+- `Egress::tenant_allowed()` (`http-client`) for tenant-owned URLs: public addresses plus `RUSTANGO_TENANT_OUTBOUND_ALLOW`. `public_or_allowed()` is for operator-set URLs only.
+
 ## [0.90.0] — 2026-12-05
 
 ### Added

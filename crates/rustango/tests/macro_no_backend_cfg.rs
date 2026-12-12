@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// `cfg(feature = "postgres")` occurrences left in the macro source.
 /// Lower it when one goes; never raise it.
-const POSTGRES_ARMS_LEFT: usize = 3;
+const POSTGRES_ARMS_LEFT: usize = 0;
 
 /// Every `.rs` file under the macro crate's `src/`, concatenated.
 fn macro_source() -> String {

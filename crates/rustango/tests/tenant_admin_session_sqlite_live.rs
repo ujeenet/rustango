@@ -2,6 +2,7 @@
 //! Tenant admin sessions end on a password change (#1338), for tenant
 //! users and for operator impersonation (#1735). SQLite, no service.
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -9,13 +10,15 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use rustango::admin::AdminSession;
 use rustango::auth::object_permissions::Actor;
-use rustango::sql::{sqlx, Auto, FetcherPool as _};
+use rustango::auth::user::User;
+use rustango::core::tenant::Org;
+use rustango::sql::{sqlx, FetcherPool as _};
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, Org,
-    SubdomainResolver, TenantPools, User,
+    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, SubdomainResolver,
+    TenantPools,
 };
 use tower::ServiceExt;
 
@@ -170,16 +173,14 @@ impl Env {
 #[tokio::test]
 async fn a_password_change_in_the_login_second_ends_a_tenant_admin_session() {
     let env = boot().await;
-    let mut user = User {
-        is_superuser: true,
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.is_superuser = true;
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
 
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -191,7 +192,7 @@ async fn a_password_change_in_the_login_second_ends_a_tenant_admin_session() {
         "the session works before the change"
     );
 
-    user.password_hash = rustango::tenancy::password::hash("second-password").unwrap();
+    user.password_hash = rustango::auth::passwords::hash("second-password").unwrap();
     user.password_changed_at = chrono::DateTime::from_timestamp(login.iat, 999_000_000);
     user.save(&env.tenant).await.expect("change password");
 
@@ -206,27 +207,24 @@ async fn a_password_change_in_the_login_second_ends_a_tenant_admin_session() {
 /// Log an operator into the console: the operator, the console and its cookie.
 async fn console_session(env: &Env) -> (Operator, axum::Router, String) {
     let password = "operator-password-1";
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("op"),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        unique("op"),
+        rustango::auth::passwords::hash(password).unwrap(),
+    );
     op.insert(&env.registry).await.expect("seed operator");
 
-    let console = rustango::tenancy::operator_console::router_with_impersonation(
-        env.registry.clone(),
+    let console = OperatorConsole::new(
         env.pools.clone(),
         SessionSecret::from_bytes(b"operator-console-secret-32bytes!".to_vec()),
-        Arc::new(rustango::storage::LocalStorage::new(
-            env._dir.path().join("brand"),
-        )),
+    )
+    .brand_storage(Arc::new(rustango::storage::LocalStorage::new(
+        env._dir.path().join("brand"),
+    )))
+    .impersonation(
         env.secret.clone(),
         RouteConfig::legacy().impersonation_handoff_url,
-    );
+    )
+    .router();
     let post = |uri: String, body: String, cookie: String| {
         let console = console.clone();
         async move {
@@ -414,10 +412,8 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
     let page = env.get("/acme/__admin/", &cookie).await;
     assert_eq!(page.status(), StatusCode::OK);
     // On the apex path prefix too, the hooks see the impersonated tenant.
-    let mut seen_user = User {
-        username: "prefix-seen".into(),
-        ..rustango::testkit::user()
-    };
+    let mut seen_user = rustango::testkit::user();
+    seen_user.username = "prefix-seen".into();
     seen_user.insert(&env.tenant).await.expect("seed user");
     let uid = seen_user.id.get().copied().unwrap();
     SEEN.lock().unwrap().clear();
@@ -458,10 +454,8 @@ async fn a_path_prefix_tenant_admin_is_served_under_its_prefix() {
     assert_eq!(paths, ["/acme", "/"], "end-impersonation clears");
 
     // Login and logout use the prefix path too.
-    let mut user = User {
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let login = env
         .post(
@@ -511,15 +505,10 @@ async fn a_builder_serves_a_path_prefix_tenant_on_its_apex() {
     rustango::tenancy::invalidate_org_cache();
 
     let password = "operator-password-1";
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("op"),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        unique("op"),
+        rustango::auth::passwords::hash(password).unwrap(),
+    );
     op.insert(&env.registry).await.expect("seed operator");
 
     let registry = sqlx::SqlitePool::connect(&env.reg_url).await.unwrap();
@@ -635,15 +624,10 @@ async fn a_builder_serves_a_path_prefix_tenant_on_its_apex() {
 
 /// A seeded operator and a `server::Builder` app on apex `apex.test`.
 async fn builder_app(env: &Env) -> (Operator, axum::Router) {
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("op"),
-        password_hash: rustango::tenancy::password::hash("operator-password-1").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        unique("op"),
+        rustango::auth::passwords::hash("operator-password-1").unwrap(),
+    );
     op.insert(&env.registry).await.expect("seed operator");
     let registry = sqlx::SqlitePool::connect(&env.reg_url).await.unwrap();
     let app = rustango::server::Builder::from_pool(registry, env.reg_url.clone(), "apex.test")
@@ -701,15 +685,13 @@ async fn the_tenant_admin_names_itself_one_way_and_takes_the_org_color() {
     org.primary_color = Some("#123456".into());
     org.save(&env.registry).await.expect("brand org");
     rustango::tenancy::invalidate_org_cache();
-    let mut user = User {
-        username: "brand-boss".into(),
-        is_superuser: true,
-        password_hash: rustango::tenancy::password::hash("brand-password-1").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.username = "brand-boss".into();
+    user.is_superuser = true;
+    user.password_hash = rustango::auth::passwords::hash("brand-password-1").unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let login = TenantSessionPayload::new(
-        user.id.get().copied().unwrap(),
+        user.user_id().unwrap(),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -912,7 +894,7 @@ async fn an_operator_password_change_ends_their_impersonation_session() {
     );
 
     // A reset: new hash, stamped now.
-    op.password_hash = rustango::tenancy::password::hash("operator-password-2").unwrap();
+    op.password_hash = rustango::auth::passwords::hash("operator-password-2").unwrap();
     op.password_changed_at = Some(chrono::Utc::now());
     op.save(&env.registry).await.expect("reset password");
 
@@ -1091,15 +1073,13 @@ async fn a_plugged_jti_store_backs_the_impersonation_revoke() {
 #[tokio::test]
 async fn a_short_new_password_is_refused_by_the_tenant_admin() {
     let env = boot().await;
-    let mut user = User {
-        is_superuser: true,
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.is_superuser = true;
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -1135,7 +1115,7 @@ async fn a_short_new_password_is_refused_by_the_tenant_admin() {
     );
     let stored: Vec<User> = User::objects().fetch(&env.tenant).await.unwrap();
     assert!(
-        rustango::tenancy::password::verify("first-password", &stored[0].password_hash).unwrap(),
+        rustango::auth::passwords::verify("first-password", &stored[0].password_hash).unwrap(),
         "the short password must not be stored"
     );
 }
@@ -1147,15 +1127,13 @@ async fn tenant_pages_pass_a_strict_csp() {
     use rustango::testkit::{assert_strict_csp_page, with_strict_csp};
     let env = boot().await;
     let app = with_strict_csp(env.admin.clone());
-    let mut user = User {
-        is_superuser: true,
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.is_superuser = true;
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -1217,8 +1195,9 @@ async fn tenant_pages_pass_a_strict_csp() {
 /// port another tenant routes on.
 #[tokio::test]
 async fn api_create_tenant_checks_the_host() {
+    use rustango::core::tenant::{BackendKind, StorageMode};
     use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
-    use rustango::tenancy::{BackendKind, StorageMode, TenancyError};
+    use rustango::tenancy::TenancyError;
     let env = boot().await;
     let mut org = Org::objects()
         .filter("slug", env.slug.as_str())
@@ -1280,10 +1259,8 @@ async fn an_impersonation_is_attributed_to_the_operator_id() {
     let env = boot().await;
     let (op, location) = start_impersonation(&env).await;
     let op_id = op.id.get().copied().unwrap();
-    let mut user = User {
-        username: format!("operator:{}", op.username),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.username = format!("operator:{}", op.username);
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
 
@@ -1336,10 +1313,8 @@ async fn a_path_prefix_tenant_login_lands_under_its_prefix() {
     org.path_prefix = Some("/t1".into());
     org.save(&env.registry).await.expect("set prefix");
     rustango::tenancy::invalidate_org_cache();
-    let mut user = User {
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&env.tenant).await.expect("seed user");
 
     // Opened directly: the form invents no `next`.
@@ -1403,10 +1378,8 @@ async fn a_host_tenant_login_defaults_to_the_root() {
         html.contains(r#"name="next" value="""#),
         "login form next: {html}"
     );
-    let mut user = User {
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let resp = env
         .post(
@@ -1534,7 +1507,7 @@ async fn a_tenant_action_gets_the_tenant_tx_rows_user_and_org() {
                     SqlValue::List(ctx.pks().to_vec()),
                 )),
             );
-            rustango::sql::update_tx(ctx.tx(), &q).await?;
+            rustango::sql::update_tx(&q, ctx.tx()).await?;
             Ok(())
         })
     }
@@ -1551,14 +1524,12 @@ async fn a_tenant_action_gets_the_tenant_tx_rows_user_and_org() {
         .await
         .expect("seed");
     }
-    let mut user = User {
-        is_superuser: true,
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.is_superuser = true;
     user.insert(&env.tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.bound,
         3600,
         PasswordFingerprint::of(&env.secret, &user.password_hash),
@@ -1628,12 +1599,10 @@ async fn a_read_only_table_refuses_writes_in_the_tenant_admin() {
     org.path_prefix = Some("/acme".into());
     org.save(&env.registry).await.expect("prefix org");
     rustango::tenancy::invalidate_org_cache();
-    let mut user = User {
-        username: "ro-boss".into(),
-        is_superuser: true,
-        password_hash: rustango::tenancy::password::hash("ro-password-123").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.username = "ro-boss".into();
+    user.is_superuser = true;
+    user.password_hash = rustango::auth::passwords::hash("ro-password-123").unwrap();
     user.insert(&env.tenant).await.expect("seed user");
     let create = |read_only: bool| {
         let reg_url = env.reg_url.clone();

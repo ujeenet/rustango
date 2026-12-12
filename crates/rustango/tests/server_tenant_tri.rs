@@ -10,13 +10,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rustango::core::tenant::{BackendKind, Org};
 use rustango::core::Column as _;
 use rustango::sql::{DatabaseName, FetcherPool as _, Login, LoginPassword, Pool, UpdaterPool as _};
 use rustango::tenancy::provision::{self, ProvisionRequest};
 use rustango::tenancy::provision_store::{self as store, ProvisioningRun, RunKind, RunState};
 use rustango::tenancy::server_admin::{tenant_login_name, ServerAdmin};
 use rustango::tenancy::{
-    db_server, BackendKind, DbServerSpec, Org, TenancyError, TenantDatabase, TenantPools, TlsMode,
+    db_server, DbServerSpec, TenancyError, TenantDatabase, TenantPools, TlsMode,
 };
 use rustango::tri_dialect_test;
 
@@ -139,7 +140,7 @@ impl Env {
     }
 
     fn backend(&self) -> BackendKind {
-        BackendKind::of_pool(&self.registry)
+        BackendKind::of(&self.registry)
     }
 
     fn server_backend(&self) -> bool {
@@ -443,7 +444,7 @@ async fn purge_ends_the_tenants_sessions_on_other_pods(pool: &Pool) {
     let org = env.org(&a).await.unwrap();
 
     typed!(env.registry, other_pod => {
-        let held = other_pod.database_acquire(&org).await.expect("tenant session");
+        let held = other_pod.acquire(&org).await.expect("tenant session");
         let out = env.purge(&a).await.expect("purge with a session open");
         assert!(out.contains("  drop_database ... ok"), "{out}");
         drop(held);
@@ -478,7 +479,7 @@ async fn a_moved_tenant_is_refused_before_anything_changes(pool: &Pool) {
         .where_(Org::id.eq(org.id.get().copied().unwrap()))
         .update()
         .set("database_url", Some(moved))
-        .execute_pool(&env.registry)
+        .execute(&env.registry)
         .await
         .unwrap();
 
@@ -668,7 +669,7 @@ async fn a_replaced_admin_is_told_what_it_lacks(pool: &Pool) {
         .where_(TenantDatabase::org_slug.eq(a.clone()))
         .update()
         .set("server_name", "second")
-        .execute_pool(&env.registry)
+        .execute(&env.registry)
         .await
         .unwrap();
 
@@ -685,7 +686,7 @@ async fn a_replaced_admin_is_told_what_it_lacks(pool: &Pool) {
         .where_(TenantDatabase::org_slug.eq(a.clone()))
         .update()
         .set("server_name", "main")
-        .execute_pool(&env.registry)
+        .execute(&env.registry)
         .await
         .unwrap();
     env.clean(&[&a]).await;
@@ -701,22 +702,17 @@ struct Console {
 
 impl Console {
     async fn boot(env: &Env) -> Self {
-        use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
-        let mut op = rustango::tenancy::Operator {
-            id: rustango::sql::Auto::default(),
-            username: "op".into(),
-            password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-            active: true,
-            created_at: chrono::Utc::now(),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
+        let mut op = rustango::tenancy::Operator::new(
+            "op",
+            rustango::auth::passwords::hash("letmein").unwrap(),
+        );
         op.insert(&env.registry).await.expect("seed operator");
         let dir = env.dir("good");
         let app = typed!(env.registry, p => {
             let pools = std::sync::Arc::new(p);
             let provisioner = provision::Provisioner::new(pools.clone(), env.url.clone(), dir).erased();
-            router_with_provisioning(env.registry.clone(), pools, provisioner, SessionSecret::from_env_or_random())
+            OperatorConsole::new(pools, SessionSecret::from_env_or_random()).provisioner(provisioner).router()
         });
         let mut c = Self {
             app,

@@ -12,17 +12,15 @@ use axum::response::{Html, IntoResponse, Json, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
 
-use rustango::tenancy::extractors::{SessionUser, Tenant};
 use rustango::forms::{csrf, ModelFormFor};
-use rustango::sql::Auto;
+use rustango::sql::{sqlx::Postgres, Auto};
+use rustango::tenancy::extractors::{SessionUser, Tenant};
 use std::collections::HashMap;
 
 use super::models::Author;
 
 /// Tenant-scoped list.
-async fn list(
-    mut tenant: Tenant,
-) -> Result<Json<Vec<AuthorOut>>, (StatusCode, String)> {
+async fn list(mut tenant: Tenant<Postgres>) -> Result<Json<Vec<AuthorOut>>, (StatusCode, String)> {
     let rows: Vec<Author> = Author::objects()
         .order_by(&[("id", false)])
         .fetch_on(tenant.conn().await.map_err(rustango::server_error)?)
@@ -32,7 +30,7 @@ async fn list(
 }
 
 async fn retrieve(
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     Path(id): Path<i64>,
 ) -> Result<Json<AuthorOut>, (StatusCode, String)> {
     let row: Vec<Author> = Author::objects()
@@ -57,7 +55,10 @@ pub struct AuthorOut {
 impl From<Author> for AuthorOut {
     fn from(a: Author) -> Self {
         Self {
-            id: match a.id { Auto::Set(v) => v, _ => 0 },
+            id: match a.id {
+                Auto::Set(v) => v,
+                _ => 0,
+            },
             name: a.name,
             email: a.email,
             bio: a.bio,
@@ -101,11 +102,22 @@ fn new_form(
     prev: Option<&HashMap<String, String>>,
 ) -> Html<String> {
     let banner = error
-        .map(|e| format!(r#"<p class="error" style="color:#b00">{}</p>"#, html_escape(e)))
+        .map(|e| {
+            format!(
+                r#"<p class="error" style="color:#b00">{}</p>"#,
+                html_escape(e)
+            )
+        })
         .unwrap_or_default();
-    let pre_name  = prev.and_then(|p| p.get("name")).cloned().unwrap_or_default();
-    let pre_email = prev.and_then(|p| p.get("email")).cloned().unwrap_or_default();
-    let pre_bio   = prev.and_then(|p| p.get("bio")).cloned().unwrap_or_default();
+    let pre_name = prev
+        .and_then(|p| p.get("name"))
+        .cloned()
+        .unwrap_or_default();
+    let pre_email = prev
+        .and_then(|p| p.get("email"))
+        .cloned()
+        .unwrap_or_default();
+    let pre_bio = prev.and_then(|p| p.get("bio")).cloned().unwrap_or_default();
     Html(format!(
         r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>New Author</title></head>
@@ -145,7 +157,7 @@ async fn show_new_form(SessionUser(user): SessionUser, headers: HeaderMap) -> Re
 async fn submit_new_form(
     SessionUser(user): SessionUser,
     headers: HeaderMap,
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     axum::Form(form): axum::Form<HashMap<String, String>>,
 ) -> Response {
     if user.is_none() {
@@ -166,7 +178,7 @@ async fn submit_new_form(
         Ok(conn) => conn,
         Err(e) => return rustango::server_error(e).into_response(),
     };
-    if let Err(e) = rustango::sql::insert_on(conn, &query).await {
+    if let Err(e) = rustango::sql::insert_on(&query, conn).await {
         let page = new_form(&csrf_input, Some(save_error(&e)), Some(&form));
         return form_page(page, set_cookie);
     }
@@ -179,7 +191,7 @@ async fn submit_new_form(
 async fn show_edit_form(
     SessionUser(user): SessionUser,
     headers: HeaderMap,
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     Path(id): Path<i64>,
 ) -> Result<Response, (StatusCode, String)> {
     if user.is_none() {
@@ -190,7 +202,9 @@ async fn show_edit_form(
         .fetch_on(tenant.conn().await.map_err(rustango::server_error)?)
         .await
         .map_err(rustango::server_error)?;
-    let a = rows.pop().ok_or((StatusCode::NOT_FOUND, format!("author {id} not found")))?;
+    let a = rows
+        .pop()
+        .ok_or((StatusCode::NOT_FOUND, format!("author {id} not found")))?;
     let (csrf_input, set_cookie) = csrf_field(&headers);
     Ok(form_page(edit_form(id, &a, None, &csrf_input), set_cookie))
 }
@@ -198,7 +212,7 @@ async fn show_edit_form(
 async fn submit_edit_form(
     SessionUser(user): SessionUser,
     headers: HeaderMap,
-    mut tenant: Tenant,
+    mut tenant: Tenant<Postgres>,
     Path(id): Path<i64>,
     axum::Form(form): axum::Form<HashMap<String, String>>,
 ) -> Response {
@@ -226,7 +240,7 @@ async fn submit_edit_form(
         Ok(conn) => conn,
         Err(e) => return rustango::server_error(e).into_response(),
     };
-    if let Err(e) = rustango::sql::update_on(conn, &query).await {
+    if let Err(e) = rustango::sql::update_on(&query, conn).await {
         let preview = form_preview(&form);
         let page = edit_form(id, &preview, Some(save_error(&e)), &csrf_input);
         return form_page(page, set_cookie);
@@ -246,7 +260,12 @@ fn form_preview(form: &HashMap<String, String>) -> Author {
 
 fn edit_form(id: i64, a: &Author, error: Option<&str>, csrf_input: &str) -> Html<String> {
     let banner = error
-        .map(|e| format!(r#"<p class="error" style="color:#b00">{}</p>"#, html_escape(e)))
+        .map(|e| {
+            format!(
+                r#"<p class="error" style="color:#b00">{}</p>"#,
+                html_escape(e)
+            )
+        })
         .unwrap_or_default();
     Html(format!(
         r#"<!doctype html>
@@ -298,7 +317,10 @@ pub fn api() -> Router {
         .route("/api/authors", get(list))
         .route("/api/authors/{id}", get(retrieve))
         .route("/authors/new", get(show_new_form).post(submit_new_form))
-        .route("/authors/{id}/edit", get(show_edit_form).post(submit_edit_form))
+        .route(
+            "/authors/{id}/edit",
+            get(show_edit_form).post(submit_edit_form),
+        )
         .route("/whoami", get(whoami))
         // The form POSTs ride the session cookie, so they need a token.
         .layer(csrf::layer())

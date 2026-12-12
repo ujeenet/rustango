@@ -1,11 +1,11 @@
 //! End-to-end live test for the `SessionUser` extractor on SQLite
 //! (rustango#317).
 //!
-//! Before the fix, `crate::extractors::session_user` was gated
+//! Before the fix, `crate::tenancy::extractors::session_user` was gated
 //! behind `#[cfg(feature = "postgres")]` because its inner
 //! User-fetch ran through `pools.acquire(&org)` + `fetch_on(&mut **conn)`,
 //! a PG-specific path. The tri-dialect lift swapped that for
-//! `scoped_pool_dyn` + `fetch`, matching `SessionOperator`'s
+//! `scoped_pool` + `fetch`, matching `SessionOperator`'s
 //! shape and unblocking sqlite/mysql tenancy builds.
 //!
 //! This test proves the new path compiles + runs end-to-end on
@@ -34,9 +34,10 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx;
 use rustango::tenancy::extractors::{SessionUser, TenantContext};
-use rustango::tenancy::{ChainResolver, Org, OrgResolver, TenantPools};
+use rustango::tenancy::{ChainResolver, OrgResolver, TenantPools};
 use tower::ServiceExt;
 
 #[derive(Clone)]
@@ -83,16 +84,16 @@ async fn session_user_anon_path_returns_none_on_sqlite() {
 
     let resolver = ChainResolver::new().push(FixedResolver(fake_sqlite_org()));
 
-    let ctx = Arc::new(TenantContext {
+    let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_tenant_session_secret_32by!".to_vec(),
         ),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_oper_session_secret____32b!".to_vec(),
         ),
-    });
+    ));
 
     let app: Router = Router::new()
         .route("/whoami", get(whoami))
@@ -135,10 +136,8 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
         .await
         .expect("users table");
-    let mut user = rustango::auth::User {
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&tenant).await.expect("seed user");
     let uid = user.id.get().copied().unwrap();
 
@@ -150,14 +149,14 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
         .expect("registry pool");
     let mut org = fake_sqlite_org();
     org.database_url = Some(url.into());
-    let ctx = Arc::new(TenantContext {
-        pools: Arc::new(TenantPools::<sqlx::Sqlite>::new(registry)),
-        resolver: ChainResolver::new().push(FixedResolver(org)),
-        session_secret: secret.clone(),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+    let ctx = Arc::new(TenantContext::new(
+        Arc::new(TenantPools::<sqlx::Sqlite>::new(registry)),
+        ChainResolver::new().push(FixedResolver(org)),
+        secret.clone(),
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_oper_session_secret____32b!".to_vec(),
         ),
-    });
+    ));
     let app: Router = Router::new()
         .route("/whoami", get(whoami))
         .layer(axum::middleware::from_fn(
@@ -186,7 +185,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     };
 
     let login = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),
@@ -195,7 +194,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     assert_eq!(whoami_with(old_cookie.clone()).await, "user:alice");
 
     // Change the password, stamped in the same second the session was issued.
-    user.password_hash = rustango::tenancy::password::hash("second-password").unwrap();
+    user.password_hash = rustango::auth::passwords::hash("second-password").unwrap();
     user.password_changed_at = chrono::DateTime::from_timestamp(login.iat, 999_000_000);
     user.save(&tenant).await.expect("change password");
 
@@ -206,7 +205,7 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
     );
 
     let relogin = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),
@@ -216,6 +215,52 @@ async fn a_password_change_in_the_login_second_ends_that_session() {
         "user:alice",
         "a login after the change must work"
     );
+}
+
+/// An impersonation cookie stores `uid` 0: it never signs in a user row 0.
+#[tokio::test]
+async fn an_impersonation_cookie_never_signs_in_user_zero() {
+    use rustango::tenancy::tenant_console::{
+        encode, PasswordFingerprint, TenantSessionPayload, COOKIE_NAME,
+    };
+
+    let url = "sqlite:file:session_user_imp_zero?mode=memory&cache=shared";
+    let tenant = rustango::sql::Pool::connect(url).await.expect("tenant db");
+    rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
+        .await
+        .expect("users table");
+    let mut zero = rustango::testkit::user();
+    zero.id = rustango::sql::Auto::Set(0);
+    zero.username = "zero".into();
+    zero.insert(&tenant).await.expect("seed user 0");
+
+    let secret = rustango::tenancy::session::SessionSecret::from_bytes(
+        b"test_tenant_session_secret_32by!".to_vec(),
+    );
+    let mut org = fake_sqlite_org();
+    org.database_url = Some(url.into());
+    let registry = sqlx::SqlitePool::connect("sqlite::memory:")
+        .await
+        .expect("registry pool");
+    let app = app_with(
+        whoami,
+        registry,
+        org,
+        secret.clone(),
+        rustango::tenancy::session::SessionSecret::from_bytes(
+            b"test_oper_session_secret____32b!".to_vec(),
+        ),
+    );
+    // Fingerprint of row 0's hash, so only the impersonation check refuses it.
+    let imp = TenantSessionPayload::impersonation(
+        9,
+        &rustango::core::tenant::TenantSlug::new(1, "acme"),
+        3600,
+        PasswordFingerprint::of(&secret, &zero.password_hash),
+        "sid-1",
+    );
+    let cookie = format!("{COOKIE_NAME}={}", encode(&secret, &imp));
+    assert_eq!(whoami_with(&app, &cookie).await, "anon");
 }
 
 /// Mount `handler` behind a `TenantContext` on `registry`, resolving `org`.
@@ -230,12 +275,12 @@ where
     H: axum::handler::Handler<T, ()>,
     T: 'static,
 {
-    let ctx = Arc::new(TenantContext {
-        pools: Arc::new(TenantPools::<sqlx::Sqlite>::new(registry)),
-        resolver: ChainResolver::new().push(FixedResolver(org)),
+    let ctx = Arc::new(TenantContext::new(
+        Arc::new(TenantPools::<sqlx::Sqlite>::new(registry)),
+        ChainResolver::new().push(FixedResolver(org)),
         session_secret,
         operator_secret,
-    });
+    ));
     Router::new()
         .route("/whoami", get(handler))
         .layer(axum::middleware::from_fn(
@@ -281,15 +326,10 @@ async fn session_operator_ends_on_a_same_second_password_change() {
     rustango::testkit::create_tables_for::<rustango::tenancy::Operator>(&reg)
         .await
         .expect("operators table");
-    let mut op = rustango::tenancy::Operator {
-        id: rustango::sql::Auto::default(),
-        username: "root".into(),
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        "root",
+        rustango::auth::passwords::hash("first-password").unwrap(),
+    );
     op.insert(&reg).await.expect("seed operator");
 
     let op_secret = rustango::tenancy::session::SessionSecret::from_bytes(
@@ -312,7 +352,7 @@ async fn session_operator_ends_on_a_same_second_password_change() {
     let cookie = format!("{COOKIE_NAME}={}", encode(&op_secret, &login));
     assert_eq!(whoami_with(&app, &cookie).await, "op:root");
 
-    op.password_hash = rustango::tenancy::password::hash("second-password").unwrap();
+    op.password_hash = rustango::auth::passwords::hash("second-password").unwrap();
     op.password_changed_at = chrono::DateTime::from_timestamp(login.iat, 999_000_000);
     op.save(&reg).await.expect("change password");
     assert_eq!(
@@ -338,10 +378,8 @@ async fn current_member_ends_on_a_same_second_password_change() {
     rustango::testkit::create_tables_for::<rustango::auth::User>(&tenant)
         .await
         .expect("users table");
-    let mut user = rustango::auth::User {
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        ..rustango::testkit::user()
-    };
+    let mut user = rustango::testkit::user();
+    user.password_hash = rustango::auth::passwords::hash("first-password").unwrap();
     user.insert(&tenant).await.expect("seed user");
 
     let secret = rustango::tenancy::session::SessionSecret::from_bytes(
@@ -365,7 +403,8 @@ async fn current_member_ends_on_a_same_second_password_change() {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    );
+    )
+    .unwrap();
     let cookie = set_cookie.split(';').next().unwrap().to_owned();
     assert_eq!(whoami_with(&app, &cookie).await, "member:alice");
 
@@ -376,7 +415,7 @@ async fn current_member_ends_on_a_same_second_password_change() {
     )
     .unwrap()
     .iat;
-    user.password_hash = rustango::tenancy::password::hash("second-password").unwrap();
+    user.password_hash = rustango::auth::passwords::hash("second-password").unwrap();
     user.password_changed_at = chrono::DateTime::from_timestamp(iat, 999_000_000);
     user.save(&tenant).await.expect("change password");
     assert_eq!(
@@ -390,7 +429,8 @@ async fn current_member_ends_on_a_same_second_password_change() {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    );
+    )
+    .unwrap();
     assert_eq!(
         whoami_with(&app, relogin.split(';').next().unwrap()).await,
         "member:alice",
@@ -439,7 +479,7 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
         ),
     );
     let tenant_session = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
         PasswordFingerprint::of(&secret, &user.password_hash),
@@ -449,7 +489,8 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    );
+    )
+    .unwrap();
     let cookies = format!(
         "{COOKIE_NAME}={}; {}",
         encode(&secret, &tenant_session),
@@ -475,7 +516,8 @@ async fn a_member_logout_ends_member_and_tenant_sessions() {
         &user,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         3600,
-    );
+    )
+    .unwrap();
     assert_eq!(
         whoami_with(&app, relogin.split(';').next().unwrap()).await,
         "false|true",
@@ -501,15 +543,10 @@ async fn session_operator_ends_at_the_logout_cutoff() {
     rustango::testkit::create_tables_for::<rustango::tenancy::Operator>(&reg)
         .await
         .expect("operators table");
-    let mut op = rustango::tenancy::Operator {
-        id: rustango::sql::Auto::default(),
-        username: "root".into(),
-        password_hash: rustango::tenancy::password::hash("first-password").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        "root",
+        rustango::auth::passwords::hash("first-password").unwrap(),
+    );
     op.insert(&reg).await.expect("seed operator");
     let op_secret = rustango::tenancy::session::SessionSecret::from_bytes(
         b"test_oper_session_secret____32b!".to_vec(),
@@ -549,16 +586,16 @@ async fn session_user_malformed_cookie_returns_none_on_sqlite() {
 
     let resolver = ChainResolver::new().push(FixedResolver(fake_sqlite_org()));
 
-    let ctx = Arc::new(TenantContext {
+    let ctx = Arc::new(TenantContext::new(
         pools,
         resolver,
-        session_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_tenant_session_secret_32by!".to_vec(),
         ),
-        operator_secret: rustango::tenancy::session::SessionSecret::from_bytes(
+        rustango::tenancy::session::SessionSecret::from_bytes(
             b"test_oper_session_secret____32b!".to_vec(),
         ),
-    });
+    ));
 
     let app: Router = Router::new()
         .route("/whoami", get(whoami))

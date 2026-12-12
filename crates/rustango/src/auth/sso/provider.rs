@@ -38,6 +38,7 @@ use crate::sql::Auto;
         formfield_overrides = "client_secret: password, label: text, client_id: text, issuer_url: text, scopes: text, role_claims: text",
     )
 )]
+#[non_exhaustive]
 pub struct SsoProvider {
     #[rustango(primary_key)]
     pub id: Auto<i64>,
@@ -296,6 +297,53 @@ pub struct SsoProvider {
     #[rustango(verbose_name = "Updated at")]
     #[rustango(help_text = "When the row last changed. Set on every save.")]
     pub updated_at: Auto<chrono::DateTime<chrono::Utc>>,
+}
+
+impl SsoProvider {
+    /// An unsaved, enabled provider labelled `slug`; every policy field at
+    /// its column default.
+    #[must_use]
+    pub fn new(
+        slug: impl Into<String>,
+        kind: impl Into<String>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+    ) -> Self {
+        let slug = slug.into();
+        Self {
+            id: Auto::Unset,
+            label: slug.clone(),
+            slug,
+            kind: kind.into(),
+            issuer_url: None,
+            client_id: client_id.into(),
+            client_secret: Cast::new(client_secret.into()),
+            enabled: true,
+            sort_order: 0,
+            scopes: None,
+            allow_email_link: false,
+            allowed_email_domains: None,
+            blocked_email_domains: None,
+            allowed_idp_tenants: None,
+            allowed_hosted_domains: None,
+            required_claims: serde_json::json!({}),
+            signup_mode: None,
+            default_roles: None,
+            role_map: serde_json::json!({}),
+            role_claims: None,
+            sync_roles_on_login: false,
+            username_from: "email_local".into(),
+            username_clash: "suffix".into(),
+            sync_profile: false,
+            allow_email_link_staff: false,
+            sso_only: false,
+            auto_deactivate_after_days: None,
+            session_ttl_secs: None,
+            superuser_session_ttl_secs: None,
+            created_at: Auto::Unset,
+            updated_at: Auto::Unset,
+        }
+    }
 }
 
 use super::link::{LinkSource, ProviderKey};
@@ -760,10 +808,9 @@ pub async fn list_enabled(pool: &Pool, login_base: &str) -> Vec<ProviderButton> 
     rows.retain(|r| r.enabled);
     rows.sort_by_key(|r| r.sort_order);
     rows.into_iter()
-        .map(|r| ProviderButton {
-            login_url: format!("{login_base}/sso/{}", r.slug),
-            slug: r.slug,
-            label: r.label,
+        .map(|r| {
+            let url = format!("{login_base}/sso/{}", r.slug);
+            ProviderButton::new(r.slug, r.label, url)
         })
         .collect()
 }

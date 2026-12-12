@@ -140,6 +140,7 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 | `csrf` | Middleware de protection CSRF pour les POST de formulaires |
 | `sso` / `admin-sso` | Authentification unique OIDC, pour les utilisateurs / pour le site d'admin |
 | `passkey` | Authentification WebAuthn / passkey |
+| `jwt-asym` / `jwt-jwks` | JWT RS256 / ES256 / vérification via une URL JWKS mise en cache |
 | `cache-redis` / `cache-page` | Backend de cache Redis / mise en cache de pages entières |
 | `jobs` / `jobs-postgres` | File de tâches en arrière-plan, en processus / adossée à la base et donc résistante aux redémarrages |
 | `scheduler` | Tâches d'arrière-plan à intervalle fixe |
@@ -150,7 +151,7 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 | `test-client` | Client HTTP de test en processus, sans l'admin |
 | `testkit` / `test_utils` | Constructeurs de schéma, fabriques et constructeurs réservés aux tests |
 
-`--features tenancy` seul choisit `--template tenant` ; avec un autre template il est refusé, car seul le `main.rs` du template tenant sert la multi-tenancy. `cargo rustango new --help` affiche cette liste. Les backends ne sont **pas** valides ici — passez par `--backend`. En nommer un comme fonctionnalité est refusé : cela figerait le backend du framework alors que la fonctionnalité propre au projet resterait éteinte, et `#[derive(Model)]` aligne ses émissions sur les fonctionnalités du projet.
+`--features tenancy` seul choisit `--template tenant` ; avec un autre template il est refusé, car seul le `main.rs` du template tenant sert la multi-tenancy. `cargo rustango new --help` affiche cette liste. Les backends ne sont **pas** valides ici — passez par `--backend`. En nommer un comme fonctionnalité est refusé : cela figerait ce backend pour de bon, hors de portée de l'interrupteur `[features]` du projet.
 
 ### Un nom plus court : `rgo`
 
@@ -162,7 +163,7 @@ cargo rgo new shop --alias rgo
 
 ```toml
 [dependencies]
-rgo = { package = "rustango", version = "0.90", default-features = false, features = ["batteries"] }
+rgo = { package = "rustango", version = "0.95", default-features = false, features = ["batteries"] }
 
 [features]
 postgres = ["rgo/postgres"]

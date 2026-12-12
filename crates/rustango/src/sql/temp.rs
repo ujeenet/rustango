@@ -47,8 +47,6 @@ pub enum TempTableError {
 use std::marker::PhantomData;
 
 use crate::core::Model;
-#[cfg(feature = "tenancy")]
-use crate::sql::PooledConn;
 use crate::sql::{Dialect, ExecError, PoolConn};
 
 /// A `#[rustango(temporary)]` model, which only a [`TempConn`] can create.
@@ -112,6 +110,18 @@ use crate::sql::{Dialect, ExecError, PoolConn};
 /// # fn main() {}
 /// ```
 ///
+/// nor another database or schema:
+///
+/// ```compile_fail
+/// #[derive(rustango::Model)]
+/// #[rustango(temporary, table = "tmp_doc_row", schema = "warehouse")]
+/// pub struct Row {
+///     #[rustango(primary_key)]
+///     pub id: i64,
+/// }
+/// # fn main() {}
+/// ```
+///
 /// A real table cannot hold a foreign key to it:
 ///
 /// ```compile_fail
@@ -157,8 +167,8 @@ mod host {
     pub trait Sealed {}
 }
 
-/// A connection a [`TempConn`] can own: a [`PoolConn`], or a database-mode
-/// tenant's `DatabaseConn`. Sealed.
+/// A connection a [`TempConn`] can own: a [`PoolConn`], or a MySQL / SQLite
+/// tenant's held `TenantConn`. Sealed.
 pub trait TempHost: host::Sealed + Send + Sized {
     #[doc(hidden)]
     fn into_pool_conn(self) -> PoolConn;
@@ -176,19 +186,21 @@ impl TempHost for PoolConn {
     }
 }
 
-macro_rules! database_conn_host {
+// A held MySQL / SQLite tenant connection carries no session state, so it
+// can host temp tables; a Postgres schema connection must keep its reset.
+macro_rules! tenant_conn_host {
     ($feature:literal, $db:ty, $variant:ident) => {
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl host::Sealed for crate::sql::database_conn::DatabaseConn<$db> {}
+        impl host::Sealed for crate::sql::tenant_conn::TenantConn<$db> {}
         #[cfg(all(feature = "tenancy", feature = $feature))]
-        impl TempHost for crate::sql::database_conn::DatabaseConn<$db> {
+        impl TempHost for crate::sql::tenant_conn::TenantConn<$db> {
             fn into_pool_conn(self) -> PoolConn {
                 let (inner, pool) = self.into_parts();
-                PoolConn::from_parts(PooledConn::$variant(inner), pool)
+                PoolConn::from_parts(crate::sql::PooledConn::$variant(inner), pool)
             }
             fn from_pool_conn(conn: PoolConn) -> Self {
                 match conn.into_parts() {
-                    (PooledConn::$variant(inner), pool) => Self::from_parts(inner, pool),
+                    (crate::sql::PooledConn::$variant(inner), pool) => Self::database(inner, pool),
                     #[allow(unreachable_patterns)]
                     _ => unreachable!("a TempConn gives back the connection it was opened on"),
                 }
@@ -196,15 +208,15 @@ macro_rules! database_conn_host {
         }
     };
 }
-database_conn_host!("postgres", sqlx::Postgres, Postgres);
-database_conn_host!("mysql", sqlx::MySql, Mysql);
-database_conn_host!("sqlite", sqlx::Sqlite, Sqlite);
+tenant_conn_host!("mysql", sqlx::MySql, Mysql);
+tenant_conn_host!("sqlite", sqlx::Sqlite, Sqlite);
 
 /// One connection that owns temporary tables for its lifetime.
 ///
 /// ```no_run
+/// use rustango::prelude::*;
 /// use rustango::query::QuerySet;
-/// use rustango::sql::{FetcherPool as _, Pool, TempConn};
+/// use rustango::sql::{Pool, TempConn};
 ///
 /// #[derive(rustango::Model)]
 /// #[rustango(table = "product")]
@@ -224,7 +236,7 @@ database_conn_host!("sqlite", sqlx::Sqlite, Sqlite);
 ///     pub sku: String,
 /// }
 ///
-/// async fn run(pool: &Pool, rows: &[ImportRow]) -> Result<(), rustango::sql::ExecError> {
+/// async fn run(pool: &Pool, rows: &mut [ImportRow]) -> Result<(), rustango::sql::ExecError> {
 ///     let mut t = TempConn::open(pool.acquire().await?).await?;
 ///     t.create::<ImportRow>().await?;
 ///     ImportRow::bulk_insert_on(rows, &mut t).await?;
@@ -368,7 +380,8 @@ impl<C: TempHost> TempConn<C> {
         self.conn_ref().dialect()
     }
 
-    fn conn_ref(&self) -> &PoolConn {
+    /// The owned connection, read only.
+    pub(crate) fn conn_ref(&self) -> &PoolConn {
         self.conn
             .as_ref()
             .expect("a live TempConn holds its connection")
@@ -451,8 +464,8 @@ fn temp_table_ddl(
     use crate::migrate::v2::state::Backend;
     let b = Backend::of(d.kind());
     let unsupported = |op| {
-        ExecError::Sql(crate::sql::SqlError::OperatorNotSupportedInDialect {
-            op,
+        ExecError::Sql(crate::sql::SqlError::FeatureNotSupportedInDialect {
+            feature: op,
             dialect: d.name(),
         })
     };

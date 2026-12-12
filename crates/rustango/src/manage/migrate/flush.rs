@@ -198,7 +198,7 @@ pub(super) async fn delete_all_in_tx(
         .map_err(|e| ("BEGIN".to_owned(), e.to_string()))?;
     // SQLite: FK checks wait for COMMIT, for this transaction only.
     if let Some(sql) = defer {
-        crate::sql::raw_execute_tx(&mut tx, sql, Vec::new())
+        crate::sql::raw_execute_tx(sql, Vec::new(), &mut tx)
             .await
             .map_err(|e| ("BEGIN".to_owned(), e.to_string()))?;
     }
@@ -213,7 +213,7 @@ pub(super) async fn delete_all_in_tx(
                 .collect(),
             where_clause: WhereExpr::And(Vec::new()),
         };
-        crate::sql::update_tx(&mut tx, &unlink)
+        crate::sql::update_tx(&unlink, &mut tx)
             .await
             .map_err(|e| (schema.table.to_owned(), e.to_string()))?;
     }
@@ -222,7 +222,7 @@ pub(super) async fn delete_all_in_tx(
             model: schema,
             where_clause: WhereExpr::And(Vec::new()),
         };
-        crate::sql::delete_tx(&mut tx, &all)
+        crate::sql::delete_tx(&all, &mut tx)
             .await
             .map_err(|e| (schema.table.to_owned(), e.to_string()))?;
     }
@@ -349,7 +349,7 @@ pub(crate) async fn flush_cmd<W: Write>(
             .collect();
         // No CASCADE: a table outside the targets that references one makes PG refuse.
         let sql = format!("TRUNCATE TABLE {} RESTART IDENTITY", quoted.join(", "));
-        match crate::sql::raw_execute_pool(pool, &sql, Vec::new()).await {
+        match crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await {
             Ok(_) => cleared = quoted.len(),
             // PG's DETAIL names the blocking table; the message alone does not.
             Err(e) => failures.push((

@@ -119,35 +119,47 @@ pub(crate) fn system_project() -> Result<Project, LoadError> {
     })
 }
 
-/// Load `embed_migrations!` entries (`(stem, text)`) as one v2 folder.
+/// Load `embed_migrations!` folders (`(stem, text)` each), one app per
+/// folder as on disk.
 ///
 /// # Errors
 /// [`Code::Engine`] when an entry is not engine v2, and every file and
 /// graph error.
-pub(crate) fn load_embedded(entries: &[(&str, &str)]) -> Result<Project, LoadError> {
-    let folder = PathBuf::from("embedded");
-    let mut files = Vec::with_capacity(entries.len());
-    for (stem, text) in entries {
-        let path = folder.join(format!("{stem}.json"));
-        let engine = FileEngine::of(text);
-        if engine != FileEngine::V2 {
-            if engine == FileEngine::Unparsable {
-                load_file(&path, text)?;
+pub(crate) fn load_embedded(folders: &[&[(&str, &str)]]) -> Result<Project, LoadError> {
+    let mut raw = Vec::with_capacity(folders.len());
+    for (i, entries) in folders.iter().enumerate() {
+        let folder = PathBuf::from(format!("embedded/{i}"));
+        let mut files = Vec::with_capacity(entries.len());
+        for (stem, text) in *entries {
+            let path = folder.join(format!("{stem}.json"));
+            let engine = FileEngine::of(text);
+            if engine != FileEngine::V2 {
+                if engine == FileEngine::Unparsable {
+                    load_file(&path, text)?;
+                }
+                return Err(LoadError::new(
+                    Code::Engine,
+                    path.display().to_string(),
+                    "an engine v1 migration: embedded engine v2 migrations are all v2",
+                ));
             }
-            return Err(LoadError::new(
-                Code::Engine,
-                path.display().to_string(),
-                "an engine v1 migration: embedded engine v2 migrations are all v2",
-            ));
+            files.push(RawFile {
+                path,
+                text: (*text).to_owned(),
+                engine,
+            });
         }
-        files.push(RawFile {
-            path,
-            text: (*text).to_owned(),
-            engine,
-        });
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        raw.push((folder, files));
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    load_folders(vec![(folder, files)])
+    load_folders(raw).map_err(|mut e| {
+        if e.code == Code::AppLabel {
+            e.msg.push_str(
+                "; embed each app folder with its own `embed_migrations!` and pass them all",
+            );
+        }
+        e
+    })
 }
 
 /// Load already-read v2 folders: one app label per folder, then the graphs.
@@ -405,6 +417,7 @@ fn order_targets(files: &[Loaded]) -> Result<BTreeMap<Target, Vec<usize>>, LoadE
         let sorted = order(&nodes)?;
         out.insert(target, sorted.into_iter().map(|k| idx[k]).collect());
     }
+    alias_order(files)?;
     Ok(out)
 }
 
@@ -585,13 +598,97 @@ pub(crate) fn chain<'p>(
         .filter(move |&i| project.files[i].file.database.as_deref() == db)
 }
 
-/// The configured databases `database` files name.
-pub(crate) fn databases(project: &Project) -> std::collections::BTreeSet<&str> {
-    project
-        .files
+/// The configured databases `database` files name, each once, a database
+/// before every one with a file that `depends_on` a file of it.
+///
+/// # Errors
+/// As [`alias_order`].
+pub(crate) fn databases(project: &Project) -> Result<Vec<&str>, LoadError> {
+    alias_order(&project.files)
+}
+
+/// Each configured database runs its chain once, so the databases order
+/// by their files' cross-database `depends_on`; ties by name.
+///
+/// # Errors
+/// [`Code::Graph`]: databases that depend on each other (one would have to
+/// run, then the other, then the first again).
+fn alias_order(files: &[Loaded]) -> Result<Vec<&str>, LoadError> {
+    let by_key: std::collections::HashMap<(&str, &str), &Loaded> = files
         .iter()
-        .filter_map(|l| l.file.database.as_deref())
-        .collect()
+        .map(|l| ((l.file.app.as_str(), l.file.id.as_str()), l))
+        .collect();
+    // Database -> each database it needs first, with one file pair that says so.
+    let mut needs: BTreeMap<&str, BTreeMap<&str, (&Loaded, &Loaded)>> = BTreeMap::new();
+    for l in files.iter().filter(|l| l.file.target == Target::Database) {
+        let here = l.file.database.as_deref().unwrap_or_default();
+        let mine = needs.entry(here).or_default();
+        for (a, id) in &l.file.depends_on {
+            let Some(dep) = by_key.get(&(a.as_str(), id.as_str())) else {
+                continue;
+            };
+            if let Some(there) = dep.file.database.as_deref().filter(|d| *d != here) {
+                mine.entry(there).or_insert((l, dep));
+            }
+        }
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(needs.len());
+    while out.len() < needs.len() {
+        let next = needs
+            .iter()
+            .find(|(db, first)| !out.contains(db) && first.keys().all(|d| out.contains(d)))
+            .map(|(db, _)| *db);
+        if let Some(db) = next {
+            out.push(db);
+            continue;
+        }
+        // No database is ready: walk what is left until one repeats.
+        let mut path: Vec<&str> = vec![needs
+            .keys()
+            .find(|db| !out.contains(db))
+            .copied()
+            .unwrap_or_default()];
+        loop {
+            let last = path[path.len() - 1];
+            let dep = needs[last]
+                .keys()
+                .find(|d| !out.contains(d))
+                .copied()
+                .unwrap_or_default();
+            if let Some(start) = path.iter().position(|d| *d == dep) {
+                path.drain(..start);
+                path.push(dep);
+                break;
+            }
+            path.push(dep);
+        }
+        let why: Vec<String> = path
+            .windows(2)
+            .map(|w| {
+                let (l, dep) = needs[w[0]][w[1]];
+                format!(
+                    "`{}:{}` (database `{}`) depends on `{}:{}` (database `{}`)",
+                    l.file.app, l.file.id, w[0], dep.file.app, dep.file.id, w[1]
+                )
+            })
+            .collect();
+        let (l, _) = needs[path[0]][path[1]];
+        return Err(LoadError::new(
+            Code::Graph,
+            &l.at,
+            format!(
+                "databases {} depend on each other: {}. Each database runs its files once, \
+                 so no order works; move one of these files so the dependency goes one way",
+                path[..path.len() - 1]
+                    .iter()
+                    .map(|d| format!("`{d}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                why.join("; ")
+            ),
+        ));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -900,5 +997,45 @@ mod tests {
         v["state"]["extensions"] = json!(["citext"]);
         let e = load_file(Path::new("0011_adopt.json"), &v.to_string()).unwrap_err();
         assert_eq!(e.code, Code::Checkpoint);
+    }
+
+    /// Aliases run one after another, each once: a dependency between two
+    /// that goes both ways (`a`, then `b`, then `a` again) is refused at load.
+    #[test]
+    fn aliases_that_depend_on_each_other_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = |app: &str, id: &str, alias: &str, parents: &[&str], deps: &[&str]| {
+            let mut v = file(app, id, parents, json!([]));
+            v["target"] = json!("database");
+            v["database"] = json!(alias);
+            v["depends_on"] = json!(deps);
+            v
+        };
+        let reports = root.path().join("reports/migrations");
+        let archive = root.path().join("archive/migrations");
+        write(
+            &reports,
+            "0001_a",
+            &db("reports", "0001_a", "rep", &[], &[]),
+        );
+        write(
+            &archive,
+            "0001_b",
+            &db("archive", "0001_b", "arc", &[], &["reports:0001_a"]),
+        );
+        load_project(&dir).unwrap();
+        write(
+            &reports,
+            "0002_c",
+            &db("reports", "0002_c", "rep", &["0001_a"], &["archive:0001_b"]),
+        );
+        let e = load_project(&dir).unwrap_err();
+        assert_eq!(e.code, Code::Graph, "{e}");
+        assert!(
+            e.msg.contains("`arc`") && e.msg.contains("`rep`") && e.msg.contains("archive:0001_b"),
+            "{e}"
+        );
     }
 }

@@ -112,7 +112,7 @@ exerce presque tous les réglages :
         ordering           = "-published_at",
         list_per_page      = 10,
         date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, body, status | Publishing: author_id, published_at, view_count",
+        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
         actions            = "publish, archive",
     ),
     audit(track = "title, body, status"),
@@ -204,8 +204,8 @@ sections titrées ; sans lui, tous les champs modifiables apparaissent en un
 seul bloc.
 
 Un formulaire de création qui omet une colonne obligatoire (not null, sans valeur par
-défaut) ne peut pas enregistrer, sauf si un hook fixe la valeur. L'admin journalise au
-démarrage un avertissement qui nomme ces colonnes ; il ne refuse pas de démarrer.
+défaut) ne pourrait jamais enregistrer : la construction de l'admin panique et nomme le
+modèle et la colonne. Une table `read_only` est exemptée.
 
 [![Le formulaire de modification de Post regroupé en fieldsets Content et Publishing, chaque champ avec le widget de saisie adapté à son type](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 
@@ -321,7 +321,7 @@ let admin_router = admin::Builder::new(pool)
                 .set("status", "published")
                 .compile()
                 .map_err(|e| AdminError::Internal(e.to_string()))?;
-            rustango::sql::update_tx(ctx.tx(), &query).await?;
+            rustango::sql::update_tx(&query, ctx.tx()).await?;
             Ok(())
         })
     })
@@ -571,6 +571,7 @@ read_only_tables = ["orders"]
 | `url_prefix` | `/__admin` | `[routes] admin_url` | Préfixe de chaque lien de l'admin. Montez le routeur au même chemin : `Builder::settings_prefix(&settings)` le renvoie, et le projet généré se replie sur `/admin` |
 | `allowed_tables` | `[]`, chaque modèle | | Comme `show_only` |
 | `read_only_tables` | `[]` | | Comme `read_only` |
+| `require_access_admin` | `true` | | Admin tenant seulement : un non-superutilisateur a besoin de `auth.access_admin`, sinon 403. `false` laisse entrer tout utilisateur actif, limité à ses permissions de table |
 
 Une app multi-tenant (`Cli::tenancy()`) applique aussi `title`, `subtitle`,
 `url_prefix`, `allowed_tables` et `read_only_tables` à l'admin de tenant.
@@ -599,6 +600,32 @@ Dans un projet tenancy, l'admin de chaque tenant est servi sur l'hôte de ce
 tenant, à `/admin` (`RouteConfig::admin_url` ; la valeur par défaut `/__admin`
 du `Builder` seul ne s'applique pas). Les anciens liens `/__admin` y mènent
 toujours, sauf si `RouteConfig::legacy()` fait de `/__admin` le chemin principal.
+
+Un `TenantAdminBuilder` construit à la main doit choisir son authentification
+avant `build()` : `.with_session(secret)` pour la connexion du tenant, ou
+`.without_auth("raison")` pour une démo ou un intranet de confiance, où tout
+visiteur peut lire et modifier le tenant. Sans l'un ou l'autre, `build()` ne
+compile pas ; la raison est journalisée au démarrage. `server::Builder` et `Cli`
+ajoutent la session pour vous.
+
+Avec une session, un non-superutilisateur n'entre qu'avec `auth.access_admin`
+(directement ou via un rôle) ; sinon il reçoit un 403. Désactivez avec
+`.require_access_admin(false)` ou `[admin] require_access_admin = false`.
+Dans les tables des rôles, permissions de rôle, rôles d'utilisateur et
+permissions d'utilisateur, un non-superutilisateur n'accorde ou ne retire que
+les codenames qu'il détient, n'attribue que des rôles dont il détient tous les
+codenames, et ne modifie jamais ses propres rôles ou permissions. Supprimer ou
+renommer un rôle compte comme retirer tous ses codenames. Un rôle marqué géré
+(créé par `create_role`, `get_or_create_role` ou `create-role`) est celui que
+les seeds et les correspondances de rôles SSO trouvent par son nom : seul un
+superutilisateur peut en créer un ici, le renommer, le supprimer ou changer
+`managed`. Chaque modification
+laisse une ligne d'audit.
+
+Tant qu'un opérateur usurpe une identité, aucune ligne d'utilisateur n'est
+connectée : `AdminSession.user_id` vaut `None` (un `Option<i64>`), tout comme
+`TenantSessionPayload::user_id()`. Les pages de changement de mot de passe et de
+TOTP de l'admin refusent un opérateur qui usurpe.
 
 L'admin du tenant prend son nom dans `brand_name` de la ligne `Org`, sinon
 `[admin] title`, sinon `[brand] name`, sinon le nom affiché du tenant ; la

@@ -194,7 +194,7 @@ pub async fn set_active(
         .where_(Operator::id.eq(id))
         .update()
         .set_typed(Operator::active.set(true))
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     target.active = active;
     Ok(Outcome::Changed)
@@ -236,7 +236,7 @@ async fn deactivate_unless_last(
         .set_typed(Operator::sessions_revoked_at.set(Some(cutoff)))
         .compile()
         .map_err(crate::sql::ExecError::from)?;
-    crate::sql::update_tx(&mut tx, &update).await?;
+    crate::sql::update_tx(&update, &mut tx).await?;
     tx.commit().await.map_err(crate::sql::ExecError::from)?;
     target.active = false;
     Ok(Outcome::Changed)
@@ -282,7 +282,7 @@ mod tests {
             .where_(Operator::id.eq(id))
             .update()
             .set_typed(Operator::password_hash.set("NEW".to_owned()))
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .unwrap();
 
@@ -357,7 +357,7 @@ mod tests {
                     .where_(Operator::id.is_in(ids))
                     .compile_delete()
                     .unwrap();
-                crate::sql::delete_tx(&mut tx, &q).await.unwrap();
+                crate::sql::delete_tx(&q, &mut tx).await.unwrap();
                 let out = w.check(&mut tx).await;
                 tx.rollback().await.unwrap();
                 out

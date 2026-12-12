@@ -269,12 +269,13 @@ fn sqlite_stddev_is_rejected_at_emit_time() {
     assert!(
         matches!(
             err,
-            SqlError::AggregateNotSupported {
+            SqlError::AggregateNotSupportedInDialect {
                 aggregate: "STDDEV_SAMP",
-                dialect: "sqlite"
+                dialect: "sqlite",
+                ..
             }
         ),
-        "expected AggregateNotSupported, got {err:?}",
+        "expected AggregateNotSupportedInDialect, got {err:?}",
     );
 }
 
@@ -285,9 +286,10 @@ fn sqlite_variance_is_rejected_at_emit_time() {
     assert!(
         matches!(
             err,
-            SqlError::AggregateNotSupported {
+            SqlError::AggregateNotSupportedInDialect {
                 aggregate: "VAR_POP",
-                dialect: "sqlite"
+                dialect: "sqlite",
+                ..
             }
         ),
         "got {err:?}",
@@ -363,7 +365,8 @@ fn nested_filtered_is_rejected_at_emit_time() {
         matches!(
             err,
             SqlError::NestedAggregateWrapper {
-                wrapper: "Filtered"
+                wrapper: "Filtered",
+                ..
             }
         ),
         "got {err:?}",
@@ -385,7 +388,8 @@ fn nested_coalesced_is_rejected_at_emit_time() {
         matches!(
             err,
             SqlError::NestedAggregateWrapper {
-                wrapper: "Coalesced"
+                wrapper: "Coalesced",
+                ..
             }
         ),
         "got {err:?}",

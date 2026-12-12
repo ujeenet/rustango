@@ -48,9 +48,9 @@ enum ConnectFail {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PoolError {
-    /// `sqlx` couldn't connect (auth, host unreachable, schema bad…).
+    /// `sqlx` couldn't connect; branch on the diagnosis's `fault`.
     #[error("connect: {0}")]
-    Connect(String),
+    Connect(ConnectDiagnosis),
 
     /// URL didn't start with a recognized scheme (`postgres://`,
     /// `postgresql://`, `mysql://`, or `sqlite:`). Holds the scheme
@@ -63,6 +63,7 @@ pub enum PoolError {
         "URL scheme `{scheme}` requires the `{feature}` Cargo feature on rustango \
          — add `features = [\"{feature}\"]` to your dependency"
     )]
+    #[non_exhaustive]
     FeatureNotEnabled {
         scheme: &'static str,
         feature: &'static str,
@@ -252,7 +253,7 @@ impl Pool {
     }
 
     /// [`Self::connect`] with its own acquire timeout. That already
-    /// has a bounded default, see [`ACQUIRE_TIMEOUT_ENV`], so use
+    /// has a bounded default (`RUSTANGO_DB_ACQUIRE_TIMEOUT_SECS`), so use
     /// this only when one pool must differ from the rest.
     ///
     /// # Errors
@@ -262,13 +263,13 @@ impl Pool {
         Self::connect_inner(url, timeout)
             .await
             .map_err(|f| match f {
-                ConnectFail::Driver(d) => PoolError::Connect(d.to_string()),
+                ConnectFail::Driver(d) => PoolError::Connect(d),
                 ConnectFail::Pool(e) => e,
             })
     }
 
-    /// [`Self::connect_with_timeout`], but a failure comes back as a
-    /// [`ConnectDiagnosis`] instead of a string.
+    /// [`Self::connect_with_timeout`], but a failure comes back as a bare
+    /// [`ConnectDiagnosis`], even for a bad scheme.
     ///
     /// Use this when the caller needs to branch on the kind of
     /// fault, as a tenant pre-flight check or an operator console
@@ -488,6 +489,12 @@ impl Pool {
         }
     }
 
+    /// Compile with this pool's schema names (`schema = "…"`).
+    pub(crate) fn render<R>(&self, f: impl FnOnce(&'static dyn Dialect) -> R) -> R {
+        let d = self.dialect();
+        super::schema_alias::render_on(self, || f(d))
+    }
+
     /// The [`Dialect`] for this pool's backend. Use it to ask about
     /// identifier quoting, placeholder shape and the rest without
     /// caring which backend is underneath.
@@ -581,11 +588,15 @@ impl Pool {
     #[cfg(all(feature = "postgres", feature = "sse"))]
     pub(crate) fn pg_schema_scope(pg: &sqlx::PgPool) -> String {
         let o = pg.connect_options();
-        format!(
-            "{}|{}",
-            o.get_options().unwrap_or_default(),
-            schema_scope(&o).unwrap_or_default()
-        )
+        let options = o.get_options().unwrap_or_default();
+        // A `search_path` option already tells the schema apart: the tag part
+        // stays empty there, as before tenant pools were tagged.
+        let tag = if options.contains("search_path") {
+            None
+        } else {
+            schema_scope(&o)
+        };
+        format!("{options}|{}", tag.unwrap_or_default())
     }
 
     /// Borrow as a `PgPool` for code that needs Postgres itself.
@@ -652,7 +663,7 @@ impl Pool {
         tuned!(sqlx::postgres::PgPoolOptions::new())
             .connect(url)
             .await
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
     }
 
     /// [`Self::connect_postgres`] without dialling: the pool connects
@@ -664,7 +675,7 @@ impl Pool {
     pub fn connect_postgres_lazy(url: &str) -> Result<sqlx::PgPool, PoolError> {
         tuned!(sqlx::postgres::PgPoolOptions::new())
             .connect_lazy(url)
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
     }
 
     /// Connect to MySQL. [`Self::connect_postgres`] for MySQL.
@@ -673,8 +684,7 @@ impl Pool {
     /// As [`Self::connect`].
     #[cfg(feature = "mysql")]
     pub async fn connect_mysql(url: &str) -> Result<sqlx::MySqlPool, PoolError> {
-        let diagnose =
-            |e: sqlx::Error| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string());
+        let diagnose = |e: sqlx::Error| PoolError::Connect(ConnectDiagnosis::of(url, &e));
         tuned!(sqlx::mysql::MySqlPoolOptions::new())
             .connect_with(mysql_connect_options(url).map_err(diagnose)?)
             .await
@@ -688,12 +698,12 @@ impl Pool {
     #[cfg(feature = "mysql")]
     pub fn connect_mysql_lazy(url: &str) -> Result<sqlx::MySqlPool, PoolError> {
         let opts = mysql_connect_options(url)
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))?;
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?;
         Ok(tuned!(sqlx::mysql::MySqlPoolOptions::new()).connect_lazy_with(opts))
     }
 
     /// Connect to SQLite. This also applies the framework's pragmas
-    /// through [`sqlite_connect_options`]: WAL for a file-backed
+    /// through `sqlite_connect_options`: WAL for a file-backed
     /// database, and `?mode=rwc` so a missing file is created.
     ///
     /// # Errors
@@ -704,7 +714,7 @@ impl Pool {
         tuned!(sqlx::sqlite::SqlitePoolOptions::new())
             .connect_with(opts)
             .await
-            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))
+            .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))
     }
 
     /// [`Self::connect_sqlite`] without dialling.
@@ -835,8 +845,7 @@ pub struct PoolTuning {
     /// first request after a quiet spell pays for a new connection.
     pub min_connections: Option<u32>,
     /// How long a caller waits for a connection, whether dialling a
-    /// new one or queueing for a free one. See
-    /// [`ACQUIRE_TIMEOUT_DEFAULT_SECS`].
+    /// new one or queueing for a free one. Default 5 s.
     pub acquire_timeout: Option<Duration>,
     /// Close a connection idle this long. This guards against the
     /// other end dropping it first, which shows up as a broken
@@ -1062,7 +1071,7 @@ pub(crate) fn sqlite_connect_options(
     use std::str::FromStr;
     let url_with_default = ensure_sqlite_rwc_default(url);
     let mut opts = sqlx::sqlite::SqliteConnectOptions::from_str(&url_with_default)
-        .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e).to_string()))?
+        .map_err(|e| PoolError::Connect(ConnectDiagnosis::of(url, &e)))?
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
     if !url_with_default.contains(":memory:") && !url_with_default.contains("mode=memory") {
@@ -1412,18 +1421,6 @@ mod tuning_tests {
             .await
             .expect("build a tenant pool");
             assert_eq!(p.options().get_test_before_acquire(), want, "tenant pool");
-            let pools = crate::tenancy::DatabasePools::<sqlx::Sqlite>::new(
-                crate::core::tenant::BackendKind::Sqlite,
-            );
-            let p = pools
-                .build_pool("sqlite::memory:")
-                .await
-                .expect("DatabasePools pool");
-            assert_eq!(
-                p.options().get_test_before_acquire(),
-                want,
-                "DatabasePools pool"
-            );
         }
         #[cfg(all(feature = "tenancy", feature = "postgres"))]
         {
@@ -1455,28 +1452,123 @@ mod tuning_tests {
     }
 }
 
-/// Pools whose `search_path` comes from a `SET` on connect, keyed by their
-/// shared connect options (not a pool clone, which would keep it open), with
-/// that schema. A dead entry's `Weak` keeps the address from reuse.
-#[cfg(feature = "postgres")]
-type SchemaScopes = Vec<(std::sync::Weak<sqlx::postgres::PgConnectOptions>, String)>;
-
-#[cfg(feature = "postgres")]
-fn schema_scopes() -> &'static std::sync::RwLock<SchemaScopes> {
-    static SCOPES: std::sync::OnceLock<std::sync::RwLock<SchemaScopes>> =
-        std::sync::OnceLock::new();
-    SCOPES.get_or_init(Default::default)
+/// What a pool serves. Tenant pools are tagged where they are built; a
+/// pool nobody tagged is not a tenant's.
+// Only tenancy builds tag pools; without it every pool reads as untagged.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PoolRole {
+    /// A tenant's pool, on its own schema or database.
+    Tenant(TenantPlace),
+    /// The registry's pool.
+    Registry,
 }
 
-/// Record that `pool` runs in `schema`, for [`Pool::scope_key`].
-#[cfg(all(feature = "postgres", feature = "tenancy"))]
-pub(crate) fn tag_schema_scope(pool: &sqlx::PgPool, schema: &str) {
+/// Where a tenant's rows live: the name its schema aliases resolve from.
+#[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TenantPlace {
+    /// A Postgres schema-mode tenant: its schema in the registry database.
+    #[cfg(feature = "postgres")]
+    Schema(String),
+    /// A database-mode tenant: its database.
+    Database(String),
+}
+
+impl TenantPlace {
+    /// The schema or database name.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Schema(n) => n,
+            Self::Database(n) => n,
+        }
+    }
+}
+
+/// Each tagged pool's role, keyed by the address of its shared connect
+/// options (not a pool clone, which would keep it open). The `Weak` keeps
+/// the address from reuse while its entry stands.
+type Roles =
+    std::collections::HashMap<usize, (std::sync::Weak<dyn std::any::Any + Send + Sync>, PoolRole)>;
+
+fn roles() -> &'static std::sync::RwLock<Roles> {
+    static ROLES: std::sync::OnceLock<std::sync::RwLock<Roles>> = std::sync::OnceLock::new();
+    ROLES.get_or_init(Default::default)
+}
+
+fn options_key<T>(opts: &std::sync::Arc<T>) -> usize {
+    std::sync::Arc::as_ptr(opts).addr()
+}
+
+/// Record that `pool` serves `role`; a later tag of the same pool wins.
+#[cfg(feature = "tenancy")]
+pub(crate) fn tag_role<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, role: PoolRole) {
     let opts = pool.connect_options();
-    let mut scopes = schema_scopes()
+    let weak: std::sync::Weak<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::downgrade(&opts) as std::sync::Weak<_>;
+    let mut roles = roles()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    scopes.retain(|(w, _)| w.strong_count() > 0);
-    scopes.push((std::sync::Arc::downgrade(&opts), schema.to_owned()));
+    roles.retain(|_, (w, _)| w.strong_count() > 0);
+    roles.insert(options_key(&opts), (weak, role));
+}
+
+/// Tag `pool` as a database-mode tenant's: the database its options name.
+/// SQLite has no schema aliases, so its pools stay untagged.
+#[cfg(feature = "tenancy")]
+pub(crate) fn tag_tenant_database(pool: &Pool) {
+    let db = match pool {
+        #[cfg(feature = "postgres")]
+        Pool::Postgres(p) => p.connect_options().get_database().map(str::to_owned),
+        #[cfg(feature = "mysql")]
+        Pool::Mysql(p) => p.connect_options().get_database().map(str::to_owned),
+        #[cfg(feature = "sqlite")]
+        Pool::Sqlite(_) => None,
+    };
+    if let Some(db) = db {
+        pool.tag(PoolRole::Tenant(TenantPlace::Database(db)));
+    }
+}
+
+/// `f` of the role `opts`' pool was tagged with, under the lock: no clone.
+fn with_role_of<T, R>(opts: &std::sync::Arc<T>, f: impl FnOnce(Option<&PoolRole>) -> R) -> R {
+    let roles = roles()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(roles.get(&options_key(opts)).map(|(_, r)| r))
+}
+
+impl Pool {
+    /// Record that this pool serves `role`.
+    #[cfg(feature = "tenancy")]
+    pub(crate) fn tag(&self, role: PoolRole) {
+        match self {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => tag_role(p, role),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => tag_role(p, role),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => tag_role(p, role),
+        }
+    }
+
+    /// What this pool serves, when it was tagged.
+    pub(crate) fn role(&self) -> Option<PoolRole> {
+        self.with_role(|r| r.cloned())
+    }
+
+    /// `f` of this pool's role, read in place: the per-statement path.
+    pub(crate) fn with_role<R>(&self, f: impl FnOnce(Option<&PoolRole>) -> R) -> R {
+        match self {
+            #[cfg(feature = "postgres")]
+            Pool::Postgres(p) => with_role_of(&p.connect_options(), f),
+            #[cfg(feature = "mysql")]
+            Pool::Mysql(p) => with_role_of(&p.connect_options(), f),
+            #[cfg(feature = "sqlite")]
+            Pool::Sqlite(p) => with_role_of(&p.connect_options(), f),
+        }
+    }
 }
 
 /// Each live PG options' dial host, by address: reading `hostaddr` builds a
@@ -1541,16 +1633,13 @@ pub(crate) fn pg_dial_host(o: &sqlx::postgres::PgConnectOptions) -> std::borrow:
     }
 }
 
-/// The schema `opts`' pool was tagged with, if any.
+/// The schema `opts`' pool was tagged with, if it is a schema tenant's.
 #[cfg(feature = "postgres")]
 fn schema_scope(opts: &std::sync::Arc<sqlx::postgres::PgConnectOptions>) -> Option<String> {
-    let scopes = schema_scopes()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    scopes
-        .iter()
-        .find(|(w, _)| std::ptr::eq(w.as_ptr(), std::sync::Arc::as_ptr(opts)))
-        .map(|(_, s)| s.clone())
+    with_role_of(opts, |r| match r? {
+        PoolRole::Tenant(TenantPlace::Schema(s)) => Some(s.clone()),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -1577,6 +1666,38 @@ mod tests {
         assert_eq!(
             host("postgres://u@x/t?host=/var/run/postgresql&hostaddr=10.0.0.5"),
             "/var/run/postgresql"
+        );
+    }
+
+    /// Tagging a pool keeps the SSE scope string of 0.90.0: a `search_path`
+    /// option alone tells schemas apart; a `SET`-on-connect pool adds its tag.
+    #[cfg(all(feature = "postgres", feature = "sse", feature = "tenancy"))]
+    #[tokio::test]
+    async fn tagging_keeps_the_sse_scope_stable() {
+        let base: sqlx::postgres::PgConnectOptions =
+            "postgres://u@127.0.0.1:1/reg".parse().unwrap();
+        let tenant = |schema: &str| PoolRole::Tenant(TenantPlace::Schema(schema.to_owned()));
+        let startup =
+            sqlx::PgPool::connect_lazy_with(base.clone().options([("search_path", "\"acme\"")]));
+        let before = Pool::pg_schema_scope(&startup);
+        tag_role(&startup, tenant("acme"));
+        assert_eq!(Pool::pg_schema_scope(&startup), before);
+        let set_form = sqlx::PgPool::connect_lazy_with(base.clone());
+        tag_role(&set_form, tenant("acme"));
+        assert_eq!(Pool::pg_schema_scope(&set_form), "|acme");
+        let db_tenant = sqlx::PgPool::connect_lazy_with(base);
+        tag_role(
+            &db_tenant,
+            PoolRole::Tenant(TenantPlace::Database("reg".into())),
+        );
+        assert_eq!(Pool::pg_schema_scope(&db_tenant), "|");
+        // Two schema tenants on one `SET`-form base still key apart.
+        let other =
+            sqlx::PgPool::connect_lazy_with("postgres://u@127.0.0.1:1/reg".parse().unwrap());
+        tag_role(&other, tenant("globex"));
+        assert_ne!(
+            Pool::Postgres(set_form).scope_key(),
+            Pool::Postgres(other).scope_key()
         );
     }
 

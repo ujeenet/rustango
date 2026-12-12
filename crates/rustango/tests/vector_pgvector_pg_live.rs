@@ -9,7 +9,8 @@
 //! (the `Vector` PG binary `Encode`), a k-NN query ordered by L2
 //! distance, and typed decode of the stored embedding back to `Vec<f32>`.
 
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool, Vector};
+use rustango::prelude::*;
+use rustango::sql::{sqlx, Auto, Pool, Vector};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]

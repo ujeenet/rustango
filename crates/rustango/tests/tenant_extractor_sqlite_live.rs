@@ -1,7 +1,6 @@
 //! v0.38 — proof that `Tenant<sqlx::Sqlite>` extracts at runtime
-//! through `TenantPools<sqlx::Sqlite>::database_acquire`. Pairs with
-//! `tenant_pools_sqlite_live.rs` (unit-level pool test) +
-//! `database_tenant_sqlite_live.rs` (DatabaseTenant<Sqlite> path).
+//! through `TenantPools<sqlx::Sqlite>::acquire`. Pairs with
+//! `tenant_pools_sqlite_live.rs` (unit-level pool test).
 //!
 //! Confirms `fn handler(t: Tenant<sqlx::Sqlite>)` resolves the org,
 //! checks out a sqlite connection, and answers a real query, with or
@@ -17,10 +16,11 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx::{self, Row};
 use rustango::tenancy::extractors::{Tenant, TenantContext};
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
+    session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
 use tower::ServiceExt;
 
@@ -72,12 +72,12 @@ async fn tenant_sqlite_extractor_resolves_and_queries() {
 
     let resolver = ChainResolver::new().push(FixedResolver(fake_sqlite_org()));
 
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: Arc::new(pools),
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        Arc::new(pools),
         resolver,
-        session_secret: SessionSecret::from_bytes(b"test_tenant_session_secret_32by!".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"test_oper_session_secret____32b!".to_vec()),
-    });
+        SessionSecret::from_bytes(b"test_tenant_session_secret_32by!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_session_secret____32b!".to_vec()),
+    ));
 
     let app: Router =
         Router::new()

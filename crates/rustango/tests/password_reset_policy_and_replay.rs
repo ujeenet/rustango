@@ -30,8 +30,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustango::auth::flows::{
-    confirm_password_reset_pool_into, confirm_password_reset_single_use_into, AuthFlowError,
-    LinkScope, LinkTarget, PasswordReset, SingleDb,
+    confirm_password_reset_into, confirm_password_reset_single_use_into, AuthFlowError, LinkScope,
+    LinkTarget, PasswordReset, SingleDb,
 };
 use rustango::cache::{Cache, InMemoryCache};
 use rustango::core::SqlValue;
@@ -43,23 +43,23 @@ const STRONG: &str = "brand-new-strong-password-7!";
 async fn pool_with_user() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "prp_users" (
             "id"            INTEGER PRIMARY KEY AUTOINCREMENT,
             "username"      TEXT NOT NULL,
             "password_hash" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "prp_users" ("username", "password_hash") VALUES (?, ?)"#,
         vec![
             SqlValue::String("alice".into()),
             SqlValue::String("OLD-HASH".into()),
         ],
+        &pool,
     )
     .await
     .expect("seed user");
@@ -96,7 +96,7 @@ fn cache() -> Arc<dyn Cache> {
 }
 
 async fn confirm(pool: &Pool, url: &str, password: &str) -> Result<i64, AuthFlowError> {
-    confirm_password_reset_pool_into(
+    confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         url,
         password,

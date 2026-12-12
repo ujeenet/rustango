@@ -35,12 +35,7 @@ async fn sqlite_pool_with_junction() -> Pool {
 }
 
 fn mgr(post_id: i64) -> M2MManager {
-    M2MManager {
-        src_pk: SqlValue::I64(post_id),
-        through: "post_tags",
-        src_col: "post_id",
-        dst_col: "tag_id",
-    }
+    M2MManager::__new(SqlValue::I64(post_id), "post_tags", "post_id", "tag_id")
 }
 
 #[tokio::test]

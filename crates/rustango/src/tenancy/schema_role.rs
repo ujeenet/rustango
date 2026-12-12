@@ -10,7 +10,7 @@
 //! the registry login could later run or resolve.
 
 use crate::auth::signed_cookie::{SessionSecret, SessionSecretError};
-use crate::sql::server::{Login, LoginName, LoginPassword};
+use crate::sql::server::{Login, LoginName, LoginPassword, SiblingRights};
 use crate::sql::sqlx::{self, postgres::PgConnectOptions, postgres::PgPool};
 use crate::sql::Dialect as _;
 
@@ -168,6 +168,19 @@ pub(crate) async fn ensure(
 ) -> Result<(), TenancyError> {
     let pg = crate::sql::Postgres;
     let (r, s) = (q(&role.name), q(schema));
+    let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
+        .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
+        .unwrap_or_default();
+    let names = crate::sql::schema_alias::names_cached(schema);
+    let siblings = names.siblings();
+    // Only per-tenant siblings have claims: a registry not yet migrated to
+    // the claims table still serves tenants the rule gives none.
+    let claimed = if siblings.iter().any(|sib| !shared.iter().any(|s| s == sib)) {
+        super::siblings::claimed_by_schema(&crate::sql::Pool::from(registry.clone()), schema)
+            .await?
+    } else {
+        Vec::new()
+    };
     // Role DDL runs on a registry connection of its own.
     let mut tx = registry.begin().await?;
     // One process at a time per role, so two first logins don't race.
@@ -210,6 +223,28 @@ pub(crate) async fn ensure(
         format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT EXECUTE ON FUNCTIONS TO {r}"),
         format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT USAGE ON TYPES TO {r}"),
     ];
+    // Each sibling schema `[tenancy.schema_aliases]` gave the tenant and the
+    // registry holds claimed for it; one not made or claimed yet gets its
+    // grants from the run that claims and makes it.
+    for sib in siblings {
+        let rights = if shared.iter().any(|s| s == sib) {
+            SiblingRights::Read
+        } else if claimed.iter().any(|c| c == sib) {
+            SiblingRights::Rows
+        } else {
+            continue;
+        };
+        let made: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
+        )
+        .bind(sib)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !made {
+            continue;
+        }
+        stmts.extend(sibling_grants(sib, &role.name, rights));
+    }
     for ext in extension_schemas {
         let usable: bool = sqlx::query_scalar("SELECT has_schema_privilege($1, $2, 'USAGE')")
             .bind(&role.name)
@@ -330,6 +365,27 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
     }
     lock_ledgers(&mut conn, None, login).await?;
     refuse_writable(&mut conn, login, "then migrate again").await
+}
+
+/// What `role` gets in sibling schema `schema`: rows now and in tables
+/// made later, or only `USAGE` and `SELECT` in a shared one.
+pub(crate) fn sibling_grants(schema: &str, role: &str, rights: SiblingRights) -> Vec<String> {
+    let (x, r) = (q(schema), q(role));
+    if rights == SiblingRights::Read {
+        return vec![
+            format!("GRANT USAGE ON SCHEMA {x} TO {r}"),
+            format!("GRANT SELECT ON ALL TABLES IN SCHEMA {x} TO {r}"),
+        ];
+    }
+    vec![
+        format!("GRANT USAGE ON SCHEMA {x} TO {r}"),
+        format!("GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA {x} TO {r}"),
+        format!("GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA {x} TO {r}"),
+        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {x} GRANT {TABLE_RIGHTS} ON TABLES TO {r}"),
+        format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA {x} GRANT {SEQUENCE_RIGHTS} ON SEQUENCES TO {r}"
+        ),
+    ]
 }
 
 const TABLE_RIGHTS: &str = "SELECT, INSERT, UPDATE, DELETE";

@@ -32,7 +32,6 @@
 //!                 .json_content(Schema::array_of(Schema::ref_("Post"))))));
 //!
 //! // Mount /openapi.json and /docs, with Swagger UI from a CDN:
-//! # #[cfg(feature = "admin")]
 //! let app = axum::Router::new().merge(rustango::api::openapi::router::openapi_router(spec));
 //! ```
 //!
@@ -40,7 +39,6 @@
 //! [`PathItem::query`]: crate::api::openapi::PathItem::query
 //! [`Schema::for_serializer`]: crate::api::openapi::Schema::for_serializer
 
-#[cfg(feature = "admin")]
 pub mod router;
 
 mod schema_for;
@@ -54,6 +52,7 @@ use serde::Serialize;
 // =====================================================================
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct OpenApiSpec {
     pub openapi: String,
     pub info: Info,
@@ -73,13 +72,7 @@ impl OpenApiSpec {
     pub fn new(title: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             openapi: "3.1.0".into(),
-            info: Info {
-                title: title.into(),
-                version: version.into(),
-                description: None,
-                contact: None,
-                license: None,
-            },
+            info: Info::new(title, version),
             servers: Vec::new(),
             paths: IndexMap::new(),
             components: Components::default(),
@@ -88,6 +81,7 @@ impl OpenApiSpec {
         }
     }
 
+    /// The API's description, shown under the title (CommonMark).
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.info.description = Some(d.into());
@@ -181,6 +175,7 @@ impl OpenApiSpec {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Info {
     pub title: String,
     pub version: String,
@@ -192,7 +187,8 @@ pub struct Info {
     pub license: Option<License>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct Contact {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -203,6 +199,7 @@ pub struct Contact {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct License {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -210,6 +207,7 @@ pub struct License {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Server {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -217,10 +215,58 @@ pub struct Server {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Tag {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+impl Info {
+    /// `title` and `version`; every optional field empty.
+    #[must_use]
+    pub fn new(title: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            version: version.into(),
+            description: None,
+            contact: None,
+            license: None,
+        }
+    }
+}
+
+impl License {
+    /// A license called `name`, with no URL.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            url: None,
+        }
+    }
+}
+
+impl Server {
+    /// A server at `url`, with no description.
+    #[must_use]
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            description: None,
+        }
+    }
+}
+
+impl Tag {
+    /// A tag called `name`, with no description.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: None,
+        }
+    }
 }
 
 // =====================================================================
@@ -228,6 +274,7 @@ pub struct Tag {
 // =====================================================================
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct Components {
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
     pub schemas: IndexMap<String, Schema>,
@@ -247,6 +294,7 @@ impl Components {
 // =====================================================================
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct PathItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
@@ -323,9 +371,29 @@ impl PathItem {
         self.parameters.push(p);
         self
     }
+
+    /// A description for every operation on this path.
+    #[must_use]
+    pub fn description(mut self, d: impl Into<String>) -> Self {
+        self.description = Some(d.into());
+        self
+    }
+    /// The `HEAD` operation for this path.
+    #[must_use]
+    pub fn head(mut self, op: Operation) -> Self {
+        self.head = Some(op);
+        self
+    }
+    /// The `OPTIONS` operation for this path.
+    #[must_use]
+    pub fn options(mut self, op: Operation) -> Self {
+        self.options = Some(op);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
@@ -358,6 +426,7 @@ impl Operation {
         self
     }
 
+    /// A longer explanation of what the operation does (CommonMark).
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
@@ -427,6 +496,7 @@ impl Operation {
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ParameterIn {
     Query,
     Header,
@@ -435,6 +505,7 @@ pub enum ParameterIn {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Parameter {
     pub name: String,
     #[serde(rename = "in")]
@@ -479,17 +550,27 @@ impl Parameter {
             example: None,
         }
     }
+    /// A cookie parameter; set `required` and `description` as for a query one.
+    #[must_use]
+    pub fn cookie(name: impl Into<String>, schema: Schema) -> Self {
+        Self {
+            location: ParameterIn::Cookie,
+            ..Self::query(name, schema)
+        }
+    }
 
     #[must_use]
     pub fn required(mut self, r: bool) -> Self {
         self.required = r;
         self
     }
+    /// What the parameter is for.
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
         self
     }
+    /// An example value, serialized to JSON; a value that does not serialize is left out.
     #[must_use]
     pub fn example(mut self, v: impl Serialize) -> Self {
         self.example = serde_json::to_value(v).ok();
@@ -498,6 +579,7 @@ impl Parameter {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RequestBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -557,6 +639,7 @@ impl RequestBody {
         self
     }
 
+    /// What the request body is for.
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
@@ -570,6 +653,7 @@ impl RequestBody {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Response {
     pub description: String,
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
@@ -589,30 +673,27 @@ impl Response {
 
     #[must_use]
     pub fn json_content(mut self, schema: Schema) -> Self {
-        self.content.insert(
-            "application/json".to_owned(),
-            MediaType {
-                schema,
-                example: None,
-            },
-        );
+        self.content
+            .insert("application/json".to_owned(), MediaType::new(schema));
+        self
+    }
+
+    /// Add a body of `content_type`.
+    #[must_use]
+    pub fn content(mut self, content_type: impl Into<String>, media: MediaType) -> Self {
+        self.content.insert(content_type.into(), media);
         self
     }
 
     #[must_use]
     pub fn header(mut self, name: impl Into<String>, schema: Schema) -> Self {
-        self.headers.insert(
-            name.into(),
-            Header {
-                description: None,
-                schema,
-            },
-        );
+        self.headers.insert(name.into(), Header::new(schema));
         self
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct MediaType {
     pub schema: Schema,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -620,10 +701,47 @@ pub struct MediaType {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Header {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub schema: Schema,
+}
+
+impl MediaType {
+    /// Content of shape `schema`, with no example.
+    #[must_use]
+    pub fn new(schema: Schema) -> Self {
+        Self {
+            schema,
+            example: None,
+        }
+    }
+
+    /// An example body, serialized to JSON; a value that does not serialize is left out.
+    #[must_use]
+    pub fn example(mut self, v: impl Serialize) -> Self {
+        self.example = serde_json::to_value(v).ok();
+        self
+    }
+}
+
+impl Header {
+    /// A header of shape `schema`, with no description.
+    #[must_use]
+    pub fn new(schema: Schema) -> Self {
+        Self {
+            description: None,
+            schema,
+        }
+    }
+
+    /// What the header means.
+    #[must_use]
+    pub fn description(mut self, d: impl Into<String>) -> Self {
+        self.description = Some(d.into());
+        self
+    }
 }
 
 // =====================================================================
@@ -636,6 +754,7 @@ pub struct Header {
 /// [`Schema::string`], then chain `.required(...)`, `.format(...)`
 /// and the rest.
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct Schema {
     #[serde(skip_serializing_if = "Option::is_none", rename = "$ref")]
     pub ref_: Option<String>,
@@ -925,6 +1044,7 @@ impl Schema {
         self
     }
 
+    /// What the schema describes.
     #[must_use]
     pub fn description(mut self, d: impl Into<String>) -> Self {
         self.description = Some(d.into());
@@ -937,6 +1057,7 @@ impl Schema {
         self
     }
 
+    /// An example value, serialized to JSON; a value that does not serialize is left out.
     #[must_use]
     pub fn example(mut self, v: impl Serialize) -> Self {
         self.example = serde_json::to_value(v).ok();
@@ -969,6 +1090,18 @@ impl Schema {
     #[must_use]
     pub fn maximum(mut self, n: f64) -> Self {
         self.maximum = Some(n);
+        self
+    }
+    /// `anyOf`: matches when any of `schemas` does.
+    #[must_use]
+    pub fn any_of(mut self, schemas: Vec<Schema>) -> Self {
+        self.any_of = schemas;
+        self
+    }
+    /// `additionalProperties`: the shape of keys not listed in `properties`.
+    #[must_use]
+    pub fn additional_properties(mut self, schema: Schema) -> Self {
+        self.additional_properties = Some(Box::new(schema));
         self
     }
 }
@@ -1061,6 +1194,7 @@ impl SecurityScheme {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct OAuth2Flows {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implicit: Option<OAuth2Flow>,
@@ -1073,6 +1207,7 @@ pub struct OAuth2Flows {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct OAuth2Flow {
     #[serde(skip_serializing_if = "Option::is_none", rename = "authorizationUrl")]
     pub authorization_url: Option<String>,

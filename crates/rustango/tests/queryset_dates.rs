@@ -23,13 +23,13 @@ pub struct QsdPost {
 async fn build_pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "qsd_post" (
             "id"           INTEGER PRIMARY KEY AUTOINCREMENT,
             "title"        TEXT NOT NULL,
             "published_at" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
@@ -44,9 +44,9 @@ async fn build_pool() -> Pool {
             &chrono::NaiveDateTime::parse_from_str(ts, "%Y-%m-%dT%H:%M:%SZ").unwrap(),
         );
         rustango::sql::raw_execute_pool(
-            &pool,
             r#"INSERT INTO "qsd_post" ("title", "published_at") VALUES (?, ?)"#,
             vec![SqlValue::String(title.into()), SqlValue::DateTime(dt)],
+            &pool,
         )
         .await
         .expect("seed");
@@ -58,8 +58,8 @@ async fn build_pool() -> Pool {
 async fn dates_by_year_returns_distinct_years() {
     let pool = build_pool().await;
     let years = fetch_dates_pool(
-        &pool,
         QuerySet::<QsdPost>::new().dates("published_at", DateKind::Year),
+        &pool,
     )
     .await
     .expect("dates(year)");
@@ -76,8 +76,8 @@ async fn dates_by_year_returns_distinct_years() {
 async fn dates_by_month_returns_distinct_months() {
     let pool = build_pool().await;
     let months = fetch_dates_pool(
-        &pool,
         QuerySet::<QsdPost>::new().dates("published_at", DateKind::Month),
+        &pool,
     )
     .await
     .expect("dates(month)");
@@ -98,8 +98,8 @@ async fn dates_by_month_returns_distinct_months() {
 async fn dates_by_day_collapses_same_day() {
     let pool = build_pool().await;
     let days = fetch_dates_pool(
-        &pool,
         QuerySet::<QsdPost>::new().dates("published_at", DateKind::Day),
+        &pool,
     )
     .await
     .expect("dates(day)");
@@ -111,16 +111,16 @@ async fn dates_by_day_collapses_same_day() {
 async fn order_desc_reverses_output() {
     let pool = build_pool().await;
     let asc = fetch_dates_pool(
-        &pool,
         QuerySet::<QsdPost>::new().dates("published_at", DateKind::Year),
+        &pool,
     )
     .await
     .unwrap();
     let desc = fetch_dates_pool(
-        &pool,
         QuerySet::<QsdPost>::new()
             .dates("published_at", DateKind::Year)
             .order_desc(true),
+        &pool,
     )
     .await
     .unwrap();
@@ -134,7 +134,6 @@ async fn filter_passes_through_to_dates() {
     // Restrict to 2025 rows; .dates(year) should return only [2025].
     let pool = build_pool().await;
     let years = fetch_dates_pool(
-        &pool,
         QuerySet::<QsdPost>::new()
             .filter_op(
                 "title",
@@ -145,6 +144,7 @@ async fn filter_passes_through_to_dates() {
                 ]),
             )
             .dates("published_at", DateKind::Year),
+        &pool,
     )
     .await
     .expect("filter+dates");
@@ -155,8 +155,8 @@ async fn filter_passes_through_to_dates() {
 async fn datetimes_by_hour_collapses_minute() {
     let pool = build_pool().await;
     let buckets = fetch_datetimes_pool(
-        &pool,
         QuerySet::<QsdPost>::new().datetimes("published_at", DateTimeKind::Hour),
+        &pool,
     )
     .await
     .expect("datetimes(hour)");
@@ -175,8 +175,8 @@ async fn datetimes_by_hour_collapses_minute() {
 async fn datetimes_by_year_returns_yyyy_01_01_midnight() {
     let pool = build_pool().await;
     let buckets = fetch_datetimes_pool(
-        &pool,
         QuerySet::<QsdPost>::new().datetimes("published_at", DateTimeKind::Year),
+        &pool,
     )
     .await
     .expect("datetimes(year)");
@@ -193,8 +193,8 @@ async fn datetimes_by_year_returns_yyyy_01_01_midnight() {
 async fn unknown_field_surfaces_query_error() {
     let pool = build_pool().await;
     let err = fetch_dates_pool(
-        &pool,
         QuerySet::<QsdPost>::new().dates("not_a_field", DateKind::Year),
+        &pool,
     )
     .await
     .unwrap_err();

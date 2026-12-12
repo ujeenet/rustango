@@ -1,7 +1,9 @@
-//! A port of the mailbox check `lettre` 0.11.24 runs (`Mailbox::from_str`):
+//! A port of the mailbox check `lettre` 0.11.26 runs (`Mailbox::from_str`):
 //! its RFC 2822 parser, then the `email_address` local-part and domain
-//! rules, with the IDNA retry. Lets the mail doubles refuse what
-//! `SmtpMailer` refuses in builds without `email-smtp`.
+//! rules, address literals and the IDNA retry. Lets the mail doubles refuse
+//! what `SmtpMailer` refuses in builds without `email-smtp`.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// `true` when lettre would parse `input` as a `Mailbox`.
 pub(super) fn is_mailbox(input: &str) -> bool {
@@ -30,8 +32,12 @@ fn skip_fws(s: &str) -> &str {
     s.trim_start_matches([' ', '\t'])
 }
 
+fn is_ascii_atext(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "!#$%&'*+-/=?^_`{|}~".contains(c)
+}
+
 fn is_parser_atext(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "!#$%&'*+-/=?^_`{|}~".contains(c) || c.len_utf8() > 1
+    is_ascii_atext(c) || c.len_utf8() > 1
 }
 
 /// `[CFWS] 1*atext`, the leading space dropped.
@@ -116,16 +122,42 @@ fn name_addr(s: &str) -> Parsed<'_, (String, String)> {
     Some((addr, skip_fws(rest.strip_prefix('>')?)))
 }
 
-/// `local-part "@" domain`; lettre's domain is a dot-atom only. A quoted
-/// local part is kept as written, quotes included, as `Address` reads it.
+/// `local-part "@" domain`. A quoted local part is kept as written, quotes
+/// included, as `Address` reads it.
 fn addr_spec(s: &str) -> Parsed<'_, (String, String)> {
     let (user, rest) = dot_atom(s).or_else(|| {
         let t = skip_fws(s);
         let (_, rest) = quoted_string(t)?;
         Some((t[..t.len() - rest.len()].to_owned(), rest))
     })?;
-    let (domain, rest) = dot_atom(rest.strip_prefix('@')?)?;
+    let rest = rest.strip_prefix('@')?;
+    let (domain, rest) = ipv6_address(rest)
+        .or_else(|| dot_atom(rest))
+        .or_else(|| domain_literal(rest))?;
     Some(((user, domain), rest))
+}
+
+/// A bare IPv6 address, which lettre tries before a dot-atom.
+fn ipv6_address(s: &str) -> Parsed<'_, String> {
+    let s = skip_fws(s);
+    let end = s
+        .find(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.'))
+        .unwrap_or(s.len());
+    s[..end]
+        .parse::<Ipv6Addr>()
+        .is_ok()
+        .then(|| (s[..end].to_owned(), &s[end..]))
+}
+
+/// `[CFWS] "[" *dtext "]"`, kept as written; dtext takes any non-ASCII.
+fn domain_literal(s: &str) -> Parsed<'_, String> {
+    let s = skip_fws(s);
+    let inner = s.strip_prefix('[')?;
+    let end = inner
+        .find(|c: char| !(matches!(c as u32, 33..=90 | 94..=126) || !c.is_ascii()))
+        .unwrap_or(inner.len());
+    let rest = inner[end..].strip_prefix(']')?;
+    Some((s[..end + 2].to_owned(), rest))
 }
 
 // ---- `email_address` 0.2 rules, as lettre's `Address::new` applies them.
@@ -186,32 +218,42 @@ fn is_qcontent(s: &str) -> bool {
     true
 }
 
+/// Length and ASCII checks run on the domain as given, before the mapping
+/// can drop characters; a mapped domain must stay a host name.
 fn valid_domain(domain: &str) -> bool {
-    !domain.contains(is_non_ascii_space_or_control)
-        && (valid_ascii_domain(domain)
-            || idna::domain_to_ascii(domain).is_ok_and(|ascii| valid_ascii_domain(&ascii)))
+    if domain.len() > 254 || domain.contains(is_non_ascii_space_or_control) {
+        return false;
+    }
+    valid_ascii_domain(domain)
+        || !domain.contains(|c: char| c.is_ascii() && c != '.' && !is_ascii_atext(c))
+            && idna::domain_to_ascii(domain).is_ok_and(|ascii| {
+                is_host_name(&ascii) && !ascii.starts_with('[') && ascii.parse::<IpAddr>().is_err()
+            })
 }
 
+/// A host name, an IP, or an IP literal (`[IPv4]`, `[IPv6:…]`, `[v6]`).
 fn valid_ascii_domain(domain: &str) -> bool {
-    let text_ok = !domain.is_empty()
-        && domain.len() <= 254
-        && if let Some(lit) = domain.strip_prefix('[').and_then(|d| d.strip_suffix(']')) {
-            lit.chars().all(|c| {
-                ('\x21'..='\x5A').contains(&c)
-                    || ('\x5E'..='\x7E').contains(&c)
-                    || is_utf8_non_ascii(c)
-            })
-        } else {
-            domain.split('.').all(|l| {
-                l.starts_with(char::is_alphanumeric)
-                    && l.ends_with(char::is_alphanumeric)
-                    && l.len() <= 63
-                    && is_atom(l)
-            })
+    if !domain.is_ascii() {
+        return false;
+    }
+    if let Some(lit) = domain.strip_prefix('[').and_then(|d| d.strip_suffix(']')) {
+        let v6 = match lit.split_at_checked("IPv6:".len()) {
+            Some((tag, ip)) if tag.eq_ignore_ascii_case("IPv6:") => ip,
+            _ => lit,
         };
-    let ip = domain
-        .strip_prefix('[')
-        .and_then(|d| d.strip_suffix(']'))
-        .unwrap_or(domain);
-    text_ok || ip.parse::<std::net::IpAddr>().is_ok()
+        return lit.parse::<Ipv4Addr>().is_ok() || v6.parse::<Ipv6Addr>().is_ok();
+    }
+    is_host_name(domain) || domain.parse::<IpAddr>().is_ok()
+}
+
+/// `email_address`'s domain rule; its literal branch never decides here.
+fn is_host_name(domain: &str) -> bool {
+    !domain.is_empty()
+        && domain.len() <= 254
+        && domain.split('.').all(|l| {
+            l.starts_with(char::is_alphanumeric)
+                && l.ends_with(char::is_alphanumeric)
+                && l.len() <= 63
+                && is_atom(l)
+        })
 }

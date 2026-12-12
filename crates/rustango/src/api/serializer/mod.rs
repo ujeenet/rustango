@@ -43,9 +43,11 @@
 //! | `skip` | `Default::default()` | included | no |
 //! | `method = "fn"` | calls `Self::fn(&model)` | included | no |
 //! | `nested` | reads `model.<field>.value()` then `Child::from_model(parent)` | included | no |
-//! | `nested(strict)` | the same, but panics when the FK is not loaded | included | no |
+//! | `nested(strict)` | the same, but panics when the FK is not loaded | included; `null` from a ViewSet when not loaded | no |
 //! | `many = TagSerializer` | starts empty; fill it with the `set_<field>(&[Tag])` helper | included | no |
 //! | `slug = "name"` | clones `model.<source>.value()?.name` | included | no |
+//! | `requires_perm = "x"` | default in `from_model_in` without codename `x` | left out of `to_value_in` without it | yes; a ViewSet write sending it without `x` is a 403 |
+//! | `method = "fn", context` | calls `Self::fn(&model, &ctx)` | included | no |
 //! | `validate = "fn"` | per-field validator, run by `Self::validate(&self)` | n/a | n/a |
 //! | `max_length = N` | caps string length on write | n/a | n/a |
 //! | `min_length = N` | requires a minimum string length on write | n/a | n/a |
@@ -90,8 +92,8 @@
 //! For a list of children, use
 //! `#[serializer(many = ChildSerializer)]`. The macro emits a
 //! `set_<field>(&[Child])` setter. Fetch the children yourself and
-//! call it after `from_model`; it cannot happen automatically,
-//! because the M2M accessor is async.
+//! call it after `from_model`, or let a ViewSet's `prefetch_related`
+//! fill it.
 //!
 //! ## Computed fields: `#[serializer(method = "fn")]`
 //!
@@ -150,13 +152,18 @@ pub trait LoadedRelation {
         map: impl FnOnce(&Self::Target) -> V,
         unloaded: impl FnOnce() -> V,
     ) -> Self::Field<V>;
+    /// `None` for a NULL FK, else the parent when loaded.
+    fn loaded_state(&self) -> Option<Option<&Self::Target>>;
 }
 
-impl<T, K> LoadedRelation for crate::sql::ForeignKey<T, K> {
+impl<T, K, On> LoadedRelation for crate::sql::ForeignKey<T, K, On> {
     type Target = T;
     type Field<V> = V;
     fn render<V>(&self, map: impl FnOnce(&T) -> V, unloaded: impl FnOnce() -> V) -> V {
         self.value().map_or_else(unloaded, map)
+    }
+    fn loaded_state(&self) -> Option<Option<&T>> {
+        Some(self.value())
     }
 }
 
@@ -170,6 +177,30 @@ impl<R: LoadedRelation> LoadedRelation for Option<R> {
     ) -> Option<R::Field<V>> {
         self.as_ref().map(|r| r.render(map, unloaded))
     }
+    fn loaded_state(&self) -> Option<Option<&R::Target>> {
+        self.as_ref().and_then(LoadedRelation::loaded_state)
+    }
+}
+
+/// `out[key]`, a `nested` field rendered from `rel`: `null` when `strict` and
+/// the FK is set but not loaded (its scope hid the row), else the loaded
+/// child's own unloaded strict fields nulled. Not public API.
+#[doc(hidden)]
+pub fn null_unloaded_nested<R, S>(rel: &R, strict: bool, out: &mut Value, key: &str)
+where
+    R: LoadedRelation,
+    S: ModelSerializer<Model = R::Target>,
+{
+    // Absent: `requires_perm` or `skip_serializing_if` left it out.
+    let Some(slot) = out.get_mut(key) else {
+        return;
+    };
+    match rel.loaded_state() {
+        None => {}
+        Some(None) if strict => *slot = Value::Null,
+        Some(None) => {}
+        Some(Some(parent)) => S::null_unloaded(parent, slot),
+    }
 }
 
 /// The table of the rows a relation field reads, for
@@ -181,6 +212,218 @@ where
     R::Target: crate::core::Model,
 {
     <R::Target as crate::core::Model>::SCHEMA.table
+}
+
+/// Who a serializer renders for: the caller and the codenames they hold.
+/// A ViewSet builds one per request; [`Self::anonymous`] holds nothing.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct SerializerContext {
+    user_id: Option<crate::core::UserId>,
+    superuser: bool,
+    codenames: Vec<String>,
+}
+
+impl SerializerContext {
+    /// No caller: every `requires_perm` field is hidden.
+    #[must_use]
+    pub fn anonymous() -> Self {
+        Self::default()
+    }
+
+    /// A signed-in caller holding `codenames`; a superuser holds every one.
+    #[must_use]
+    pub fn for_user(
+        user_id: crate::core::UserId,
+        is_superuser: bool,
+        codenames: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            user_id: Some(user_id),
+            superuser: is_superuser,
+            codenames: codenames.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// The signed-in caller, if any.
+    #[must_use]
+    pub fn user_id(&self) -> Option<crate::core::UserId> {
+        self.user_id
+    }
+
+    /// Whether the caller is a superuser.
+    #[must_use]
+    pub fn is_superuser(&self) -> bool {
+        self.superuser
+    }
+
+    /// Whether the caller holds `codename`. Compared exactly.
+    #[must_use]
+    pub fn has_perm(&self, codename: &str) -> bool {
+        self.superuser || self.codenames.iter().any(|c| c == codename)
+    }
+}
+
+/// A `nested` or `many` field rendered for a context. Not public API.
+#[doc(hidden)]
+pub trait RenderIn {
+    /// The serializer it renders through.
+    type Ser: ModelSerializer;
+    fn render_in(&self, ctx: &SerializerContext) -> Value;
+    /// Whether rendering reads the context's codenames.
+    fn uses_context() -> bool;
+}
+
+impl<S: ModelSerializer> RenderIn for S {
+    type Ser = S;
+    fn render_in(&self, ctx: &SerializerContext) -> Value {
+        self.to_value_in(ctx)
+    }
+    fn uses_context() -> bool {
+        S::uses_context()
+    }
+}
+
+impl<T: RenderIn> RenderIn for Option<T> {
+    type Ser = T::Ser;
+    fn render_in(&self, ctx: &SerializerContext) -> Value {
+        self.as_ref().map_or(Value::Null, |v| v.render_in(ctx))
+    }
+    fn uses_context() -> bool {
+        T::uses_context()
+    }
+}
+
+impl<T: RenderIn> RenderIn for Vec<T> {
+    type Ser = T::Ser;
+    fn render_in(&self, ctx: &SerializerContext) -> Value {
+        Value::Array(self.iter().map(|v| v.render_in(ctx)).collect())
+    }
+    fn uses_context() -> bool {
+        T::uses_context()
+    }
+}
+
+/// A child queryset a ViewSet prefetch narrows, type-erased. Not public API.
+#[doc(hidden)]
+pub type ChildQuery = dyn std::any::Any + Send + Sync;
+
+/// One `many` relation to fill on a page of rendered rows, or (at mount) to
+/// check. The derive hands it to [`Self::run`]. Not public API.
+#[doc(hidden)]
+pub struct PrefetchBatch<'a, S: ModelSerializer> {
+    children: Option<&'a ChildQuery>,
+    load: Option<PrefetchLoad<'a, S>>,
+}
+
+struct PrefetchLoad<'a, S: ModelSerializer> {
+    models: &'a [S::Model],
+    out: &'a mut [S],
+    pool: &'a crate::sql::Pool,
+    scope: &'a (dyn Fn(&'static crate::core::ModelSchema) -> Vec<crate::core::WhereExpr>
+             + Send
+             + Sync),
+    ctx: &'a SerializerContext,
+}
+
+/// What [`PrefetchBatch::run`] returns. Not public API.
+#[doc(hidden)]
+#[non_exhaustive]
+pub enum PrefetchRun<'a> {
+    /// A mount check: the child table when the relation and child
+    /// queryset fit, or why not.
+    Checked(Result<&'static str, String>),
+    /// The query that fills the field.
+    Load(
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), crate::sql::ExecError>> + Send + 'a>,
+        >,
+    ),
+}
+
+impl<'a, S: ModelSerializer> PrefetchBatch<'a, S> {
+    /// A mount-time check of the relation and `children`.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn check(children: Option<&'a ChildQuery>) -> Self {
+        Self {
+            children,
+            load: None,
+        }
+    }
+
+    /// Fill `out` (rendered from `models`, in order) from one query, its
+    /// child rows narrowed by `scope` of their table.
+    #[cfg(any(feature = "admin", feature = "tenancy"))]
+    pub(crate) fn load(
+        (models, out): (&'a [S::Model], &'a mut [S]),
+        pool: &'a crate::sql::Pool,
+        children: Option<&'a ChildQuery>,
+        scope: &'a (dyn Fn(&'static crate::core::ModelSchema) -> Vec<crate::core::WhereExpr>
+                 + Send
+                 + Sync),
+        ctx: &'a SerializerContext,
+    ) -> Self {
+        Self {
+            children,
+            load: Some(PrefetchLoad {
+                models,
+                out,
+                pool,
+                scope,
+                ctx,
+            }),
+        }
+    }
+
+    /// Load `relation`'s rows of `I`'s model and hand each parent's to `set`.
+    pub fn run<I>(
+        self,
+        relation: &'static str,
+        set: fn(&mut S, &[I::Model], &SerializerContext),
+    ) -> PrefetchRun<'a>
+    where
+        S: Send,
+        S::Model: crate::core::Model + crate::sql::HasPkValue + Sync,
+        I: ModelSerializer,
+        I::Model:
+            crate::core::Model + crate::sql::DecodeModel + crate::sql::HasPkValue + Send + 'static,
+    {
+        let children = match self.children {
+            None => None,
+            Some(any) => match any.downcast_ref::<crate::query::QuerySet<I::Model>>() {
+                Some(qs) => Some(qs),
+                None => {
+                    return PrefetchRun::Checked(Err(format!(
+                        "the child queryset is not over `{}`",
+                        <I::Model as crate::core::Model>::SCHEMA.name
+                    )))
+                }
+            },
+        };
+        let Some(load) = self.load else {
+            if I::has_strict_nested() {
+                return PrefetchRun::Checked(Err(
+                    "its serializer has a `nested(strict)` field, which a prefetch never loads"
+                        .to_owned(),
+                ));
+            }
+            let checked = crate::sql::check_prefetch_related::<S::Model, I::Model>(relation)
+                .map(|()| <I::Model as crate::core::Model>::SCHEMA.table);
+            return PrefetchRun::Checked(checked.map_err(|e| e.to_string()));
+        };
+        let mut qs = children.cloned().unwrap_or_default();
+        for scope in (load.scope)(<I::Model as crate::core::Model>::SCHEMA) {
+            qs = qs.where_raw(scope);
+        }
+        PrefetchRun::Load(Box::pin(async move {
+            let kids =
+                crate::sql::prefetch_related_of(load.models, relation, &qs, load.pool).await?;
+            for (s, kids) in load.out.iter_mut().zip(kids) {
+                set(s, &kids, load.ctx);
+            }
+            Ok(())
+        }))
+    }
 }
 
 /// The serializer trait. `#[derive(Serializer)]` implements it.
@@ -204,6 +447,57 @@ pub trait ModelSerializer: serde::Serialize + Sized {
     /// out.
     fn to_value(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+
+    /// [`Self::from_model`] for the caller `ctx`: `method` fields marked
+    /// `context` read it, and `requires_perm` fields it lacks get their default.
+    fn from_model_in(model: &Self::Model, ctx: &SerializerContext) -> Self {
+        let _ = ctx;
+        Self::from_model(model)
+    }
+
+    /// [`Self::to_value`] for the caller `ctx`: a `requires_perm` field it
+    /// lacks is left out, in nested serializers too.
+    fn to_value_in(&self, ctx: &SerializerContext) -> Value {
+        let _ = ctx;
+        self.to_value()
+    }
+
+    /// Whether [`Self::from_model_in`] or [`Self::to_value_in`] read the
+    /// caller's codenames; a ViewSet reads them only then.
+    fn uses_context() -> bool {
+        false
+    }
+
+    /// Null `out`'s unloaded `nested(strict)` fields, which
+    /// [`Self::from_model_in`] defaulted. The macro writes this.
+    #[doc(hidden)]
+    fn null_unloaded(model: &Self::Model, out: &mut Value) {
+        let _ = (model, out);
+    }
+
+    /// Whether a field is `nested(strict)`. The macro writes this.
+    #[doc(hidden)]
+    fn has_strict_nested() -> bool {
+        false
+    }
+
+    /// `(JSON key, codename)` of each writable `requires_perm` field: a
+    /// ViewSet refuses a write sending one without the codename.
+    #[doc(hidden)]
+    fn write_perms() -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// Fill the `many` field over `relation` from one query. The macro
+    /// writes this; `None` for a relation no `many` field renders.
+    #[doc(hidden)]
+    fn prefetch_many<'a>(relation: &str, batch: PrefetchBatch<'a, Self>) -> Option<PrefetchRun<'a>>
+    where
+        Self: 'a,
+    {
+        let _ = (relation, batch);
+        None
     }
 
     /// Build one serializer per model.
@@ -253,7 +547,7 @@ pub trait ModelSerializer: serde::Serialize + Sized {
 
     /// `(field, table)` for each `nested`, `many` and `slug` field: the
     /// other table whose rows it renders. A ViewSet refuses one whose
-    /// table has a "view" hook or queryset scope. The macro writes this.
+    /// table has a "view" hook. The macro writes this.
     fn related_tables() -> Vec<(&'static str, &'static str)> {
         Vec::new()
     }
@@ -309,16 +603,18 @@ pub trait ModelSerializer: serde::Serialize + Sized {
 /// ```ignore
 /// use std::collections::HashMap;
 /// use rustango::core::SqlValue;
-/// use rustango::api::serializer::check_unique_together_pool;
+/// use rustango::api::serializer::check_unique_together;
 ///
 /// let mut values: HashMap<&'static str, SqlValue> = HashMap::new();
 /// values.insert("org_id", SqlValue::I64(self.org_id));
 /// values.insert("user_id", SqlValue::I64(self.user_id));
-/// check_unique_together_pool(&pool, Membership::SCHEMA, &values, None).await?;
+/// check_unique_together(Membership::SCHEMA, &values, None, &pool).await?;
 /// ```
 ///
 /// On an update, pass `exclude_pk = Some(&pk)` so the row being
 /// edited does not collide with itself. Pass `None` on an insert.
+/// `executor` is a `&Pool`, or an open `&mut PoolTx` to check inside
+/// the write's transaction.
 ///
 /// Partial unique indexes are skipped, because whether they conflict
 /// depends on a predicate this function does not evaluate.
@@ -326,13 +622,14 @@ pub trait ModelSerializer: serde::Serialize + Sized {
 /// # Errors
 /// A failed query returns `Err` rather than reporting "no
 /// collision".
-pub async fn check_unique_together_pool(
-    pool: &crate::sql::Pool,
+pub async fn check_unique_together<E: crate::sql::ReusableExecutor>(
     schema: &'static crate::core::ModelSchema,
     values: &std::collections::HashMap<&'static str, crate::core::SqlValue>,
     exclude_pk: Option<&crate::core::SqlValue>,
+    mut executor: E,
 ) -> Result<(), crate::forms::FormErrors> {
     use crate::core::{Filter, Op, SqlValue};
+    use futures_util::FutureExt as _;
 
     let mut errors = crate::forms::FormErrors::default();
 
@@ -384,13 +681,16 @@ pub async fn check_unique_together_pool(
                     .map(crate::core::WhereExpr::Predicate)
                     .collect(),
             ));
-        let hits = crate::sql::count_rows_pool(pool, &crate::core::CountQuery::exists(select))
-            .await
-            .map_err(|e| {
-                let mut errs = crate::forms::FormErrors::default();
-                errs.add_non_field(format!("unique_together check failed: {e}"));
-                errs
-            })?;
+        // Boxed: an `E::Exec` held across the `.await` would make the future not `Send`.
+        let hits =
+            crate::sql::count_rows_on(executor.again(), &crate::core::CountQuery::exists(select))
+                .boxed()
+                .await
+                .map_err(|e| {
+                    let mut errs = crate::forms::FormErrors::default();
+                    errs.add_non_field(format!("unique_together check failed: {e}"));
+                    errs
+                })?;
         if hits > 0 {
             errors.add_non_field(format!(
                 "The fields {} must be unique together.",

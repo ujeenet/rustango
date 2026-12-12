@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
-use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::operator_console::{router_with_brand_storage, SessionSecret};
+use rustango::sql::sqlx;
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::TenantPools;
 use tower::ServiceExt;
 
@@ -48,26 +48,18 @@ async fn boot() -> Booted {
         UNIQ.fetch_add(1, Ordering::SeqCst)
     );
     let password = "letmein";
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(
+        username.clone(),
+        rustango::auth::passwords::hash(password).unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     let storage: rustango::storage::BoxedStorage = Arc::new(rustango::storage::LocalStorage::new(
         tmp.path().join("brand"),
     ));
-    let app = router_with_brand_storage(
-        registry,
-        Some(pools.clone().into_invalidator()),
-        SessionSecret::from_env_or_random(),
-        storage,
-    );
+    let app = OperatorConsole::new(pools.clone(), SessionSecret::from_env_or_random())
+        .brand_storage(storage)
+        .router();
     let login = app
         .clone()
         .oneshot(
@@ -260,15 +252,10 @@ async fn a_failed_operator_create_withholds_the_driver_text() {
 #[tokio::test]
 async fn failed_operator_saves_withhold_the_driver_text() {
     let b = boot().await;
-    let mut other = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: format!("other-{}", UNIQ.fetch_add(1, Ordering::SeqCst)),
-        password_hash: rustango::tenancy::password::hash("x").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut other = rustango::tenancy::Operator::new(
+        format!("other-{}", UNIQ.fetch_add(1, Ordering::SeqCst)),
+        rustango::auth::passwords::hash("x").unwrap(),
+    );
     other
         .insert(&rustango::sql::Pool::from(b.raw.clone()))
         .await

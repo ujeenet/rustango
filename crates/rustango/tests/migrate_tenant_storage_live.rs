@@ -7,12 +7,11 @@
 
 use std::sync::Arc;
 
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::sql::sqlx::PgPool;
 use rustango::sql::Auto;
-use rustango::tenancy::{
-    manage::run_with_writer, ChainSecretsResolver, Org, StorageMode, TenantPools,
-};
+use rustango::tenancy::{manage::run_with_writer, ChainSecretsResolver, TenantPools};
 
 use tokio::sync::Mutex;
 
@@ -746,7 +745,7 @@ async fn sqlx_exec(pool: &PgPool, sql: &str) {
 async fn private_registry(prefix: &str) -> (ScratchDb, PgPool) {
     let db = ScratchDb::create(&std::env::var("DATABASE_URL").unwrap(), prefix).await;
     let pool = PgPool::connect(db.url()).await.unwrap();
-    rustango::migrate::apply_all_pool(&pool.clone().into())
+    rustango::migrate::apply_all(&pool.clone().into())
         .await
         .unwrap();
     (db, pool)
@@ -763,7 +762,7 @@ async fn extensions(pool: &PgPool) -> Vec<String> {
 // is the test runner.
 #[allow(dead_code)]
 fn _force_use_arc() {
-    let _: Option<Arc<TenantPools>> = None;
+    let _: Option<Arc<TenantPools<rustango::sql::sqlx::Postgres>>> = None;
 }
 
 /// An extension the target has but another role owns cannot be moved by
@@ -938,7 +937,7 @@ async fn movable_tenant(pool: &PgPool, slug: &str, src_url: &str) {
 }
 
 async fn move_into_schema(
-    pools: &TenantPools,
+    pools: &TenantPools<rustango::sql::sqlx::Postgres>,
     registry_url: &str,
     slug: &str,
     schema: &str,

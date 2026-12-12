@@ -8,7 +8,7 @@ pub mod serializer;
 
 /// OpenAPI 3.1 spec builder + Swagger UI / Redoc viewer routes.
 /// Hand-build a spec with [`openapi::OpenApiSpec`] and mount it under
-/// [`openapi::router::openapi_router`] (requires the `admin` feature).
+/// [`openapi::router::openapi_router`].
 #[cfg(feature = "openapi")]
 pub mod openapi;
 
@@ -31,8 +31,7 @@ pub mod pagination;
 /// about five lines. Runs on all three backends, including the
 /// `.serializer()` render extension. See [`viewset::ViewSet`].
 ///
-/// `router(prefix, &PgPool)` keeps a PG-typed pool argument for source
-/// compatibility. `tenant_router(prefix)` works on every dialect and needs
-/// the `tenancy` feature; the static-pool CRUD ViewSet needs only `admin`.
+/// `router(prefix, pool)` serves one static pool; `tenant_router(prefix)`
+/// serves the request's tenant and needs the `tenancy` feature.
 #[cfg(any(feature = "admin", feature = "tenancy"))]
 pub mod viewset;

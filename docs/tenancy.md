@@ -87,7 +87,10 @@ resolvers in order, and the first match wins:
    tenant.
 4. **Header (opt-in).** `Builder::header_resolver` adds an `X-Org` style
    header after the others. Pair it with `HeaderResolver::allow_only`: the
-   client chooses the header value.
+   client chooses the header value. On the prod tier the server refuses to
+   boot without it (`TenancyError::OpenHeaderResolver`), and
+   `ChainResolver::push` and `TenantAdminBuilder::build` panic, unless you call
+   `.allow_any_tenant("reason")` because every credential is tenant-scoped.
 
 Only **active** tenants match. The bare apex (`RUSTANGO_APEX_DOMAIN`)
 resolves to no tenant: it serves the operator console. The apex plus a path
@@ -106,9 +109,11 @@ A tenant with no host, no path prefix and no port is **unroutable**, and it
 is refused: by `create-tenant`, by the console, and by an edit that changes
 routing.
 
-Resolutions are cached for 30 seconds. Another server sees a change to
-`rustango_orgs` within two fingerprint polls (`RUSTANGO_HOST_GEN_CHECK_SECS`,
-default 5 seconds), and never later than the 30-second cache.
+Resolutions are cached for 30 seconds. Another server sees a tenant added,
+removed, suspended or reactivated within two fingerprint polls
+(`RUSTANGO_HOST_GEN_CHECK_SECS`, default 5 seconds). An in-place edit of
+`host_pattern`, `database_url` or `schema_name` does not move the
+fingerprint; it shows within the 30-second cache.
 
 In a handler, take `TenantScope` (holds no connection) or `Tenant` (holds
 one connection for the request):
@@ -187,7 +192,9 @@ A tenant pool **refuses to open** when:
 - a schema name on the path holds a tab or line break. Rename the schema.
 
 **Each schema tenant logs in as its own role.** Tenant pools connect as a
-role (`rgo_t_<hash>`) that can use the tenant's schema and nothing else, so
+role (`rgo_t_<hash>`) that can use the tenant's schema and, with
+[`[tenancy.schema_aliases]`](schema-aliases.md#per-tenant-names-tenancyschema_aliases),
+its own sibling schemas (shared ones read-only), and nothing else, so
 tenant SQL that names another tenant's schema, or a registry table, gets
 `permission denied`, even after a `SET ROLE` or `set_config('role', …)`.
 Migrations, provisioning, manage verbs and the operator console keep the
@@ -311,10 +318,14 @@ and 600 a minute (`max_pool_builds_per_minute`); past either a request gets a
 
 Generic tenancy code takes `DB: TenantDb`, a sealed trait for Postgres, MySQL
 and SQLite (as `sized` above does). `DB::into_pool(p)` turns a `sqlx::Pool<DB>`
-into a `rustango::sql::Pool`. For a database-mode tenant,
-`pools.database_pool_for_org(&org)` returns its pool (`Arc<sqlx::Pool<DB>>`).
-`TenantPool::Schema` exists on every backend, but off Postgres it can hold no
-value (its registry type is the empty `NoSchemaPool`).
+into a `rustango::sql::Pool`. `pools.scoped_pool(&org)` returns a tenant's
+pool, `pools.acquire(&org)` holds one of its connections and `pools.ddl_pool(&org)`
+can change its tables; all three refuse a tenant in maintenance. A database
+tenant with no `database_url` opens `TenantPools::url_template`'s URL, `{slug}`
+replaced by its slug. `TenantPools::<DB>::with_registry(pool)` takes a registry on
+another backend than the tenants, such as SQLite tenants listed in Postgres.
+
+A database tenant whose `backend_kind` is not the backend of the pools is refused with `TenancyError::BackendMismatch`; fix the row with `repair-tenant --backend` or route the tenant to a matching server. A pool that cannot connect fails with `PoolError::Connect`, which carries a `ConnectDiagnosis`: it names what to change and never shows the password. A SQLite tenant file that stays busy or locked past the acquire timeout gets that diagnosis.
 
 ## Migrations
 
@@ -344,12 +355,83 @@ kind. See [migrations](migrations.md).
 Each tenant has its own migration ledger, in its schema or database. A
 tenant that fails does not stop the others; the command reports each
 tenant at the end. In schema mode `public` is added at the end of the path
-while the tenant migrates, and the strict path checks run after.
+while the tenant migrates, and the strict path checks run after. With
+`[tenancy.schema_aliases]`, each `TenantMigrationOutcome::databases` names
+what that tenant's run writes: its own database (schema), then its
+per-tenant siblings; shared siblings are read-only and not listed.
 
 An engine v2 tenancy server migrates the registry and every tenant at boot
 (`[server] migrate_on_boot = false` turns it off). An engine v1 one never
 migrates on boot: run `migrate` as a deploy step. The console can migrate
 one tenant; `migrate-tenants` takes no slug.
+
+### Running the fleet from code
+
+`rustango::tenancy::migrate_tenants(&pools, dir, MigrateOptions::new())` is the one fleet entry point. It migrates the
+registry, then every tenant, with the engine the project in `dir` uses (engine v2's fleet run, or engine v1's
+registry and tenant passes). The `migrate_tenants_*` variants are hidden; use this one.
+
+- It returns a `TenantMigrationReport`: `registry` lists the registry migrations applied, and `tenants` holds one
+  `TenantMigrationOutcome` per tenant (`slug`, `applied`, `error`, `databases`).
+- A tenant that fails is reported in its outcome's `error`, not returned; the others still run.
+- It returns `Err` for the registry chain, for a refusal before any write (engine v2: a blocker, or another unfinished
+  fleet plan), for a registry whose name the `[tenancy.schema_aliases]` pattern matches, and when the orgs cannot be read.
+- `MigrateOptions::new().registry_url(url)` gives the registry's URL. Only schema-mode tenants need it: their migration
+  pools log in as the registry.
+- `MigrateOptions::new().observer(&obs)` takes an `Fn(TenantMigrationEvent)` or a `TenantMigrationObserver`. Engine v1
+  streams every event; engine v2 reports the plan and each tenant's result once the fleet run ends. The observer must
+  not block.
+
+### Per-tenant sibling databases
+
+A model with `#[rustango(schema = "data_warehouse")]` can live in a database
+next to each tenant's own, named per tenant by `[tenancy.schema_aliases]`:
+
+```toml
+[tenancy.schema_aliases]
+pattern = '^(?P<prefix>app_[0-9a-f]{12})_web$'
+no_tenant = "error"                       # or "logical"
+[tenancy.schema_aliases.map]
+data_warehouse = "{prefix}_dw"           # per tenant: uses every capture
+reference = "shared_reference"           # shared: no capture
+```
+
+Tenant database `app_0123456789ab_web` reads `app_0123456789ab_dw`. The
+keys are in [schema aliases](schema-aliases.md#per-tenant-names-tenancyschema_aliases).
+Every query through a tenant pool, transaction or connection uses that
+tenant's names; so do `with_tenant`, `for_each_tenant`, jobs and the
+scheduler, and handlers given a bare connection by the `Tenant` extractor
+(the server opens one slot per request for them). The registry gets the
+`no_tenant` names. MySQL uses sibling databases, Postgres schemas; SQLite is
+not supported.
+
+- **Per-tenant siblings** (a template with a capture) hold managed or
+  unmanaged models. Migrations create them and their tables (see
+  [migrations](migrations.md#tables-in-another-database) and
+  [engine v2](migrations-v2.md#tables-in-another-database)); a purge drops
+  them (see [tenant databases](tenant-databases.md#6-purge-a-tenant)).
+- **Shared siblings** (a name with no capture) are one database for every
+  tenant, so every tenant sees the same rows. They hold unmanaged models
+  only (`managed = false`): nothing migrates, creates or drops them, the ORM
+  refuses writes to them, and both engines refuse an FK into one.
+- **Claims.** The registry table `rustango_tenant_siblings` records which
+  tenant owns each name (its own database too) on each server, one owner
+  per name by unique index; on MySQL one owner per name across every
+  spelling of the server (`localhost`, `127.0.0.1`). Purge, grants and the
+  rule check act on these claims, never on what the rule renders today. A
+  new tenant whose own name another tenant's rule renders is refused, even
+  before that tenant claimed it. A tenant's claims are made
+  by its first migration run, or by the first fleet run for every tenant.
+  Sibling names are lowercase letters, digits and `_`.
+- **Grants on Postgres.** A tenant's role gets `USAGE` on each of its
+  claimed per-tenant sibling schemas, rows (`SELECT`, `INSERT`, `UPDATE`, `DELETE`)
+  on their tables and the sequences, and default privileges for tables made
+  later. A shared schema gets `USAGE` and `SELECT` only. Migrations refresh
+  these with the role's other grants. MySQL grants are in
+  [tenant databases](tenant-databases.md#mysql-notes).
+- **Changing the rule** for existing tenants is not supported: the operator
+  must not do it. The claims check refuses a run whose names differ from the
+  claimed ones. There is no command to accept new names.
 
 ## Credentials and caches bind to the org id
 

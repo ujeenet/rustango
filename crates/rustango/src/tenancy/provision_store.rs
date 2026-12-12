@@ -150,6 +150,7 @@ impl RunKind {
         ordering = "-started_at",
     )
 )]
+#[non_exhaustive]
 pub struct ProvisioningRun {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,
@@ -249,6 +250,7 @@ pub struct ProvisioningRun {
     display = "message",
     admin(list_display = "run_id, seq, step, status", ordering = "run_id, seq")
 )]
+#[non_exhaustive]
 pub struct ProvisioningEvent {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,
@@ -332,7 +334,7 @@ pub async fn open_run(
 /// a run's `error` (#2212).
 ///
 /// Built only from fixed text, an operator-facing [`TenancyError`], or a
-/// cause [`RunLog`] logged and withheld, so driver text cannot be stored.
+/// cause `RunLog` logged and withheld, so driver text cannot be stored.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunText(String);
 
@@ -582,7 +584,7 @@ pub async fn attach_org(registry: &Pool, run_id: i64, org_id: i64) -> Result<(),
         .where_(ProvisioningRun::id.eq(run_id))
         .update()
         .set("org_id", org_id)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(())
 }
@@ -605,7 +607,7 @@ pub async fn finish_run_text(
         .set("state", state.as_str())
         .set("error", error.map(RunText::as_str))
         .set("finished_at", chrono::Utc::now())
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(())
 }
@@ -706,7 +708,7 @@ pub async fn open_migrate_run(
 pub async fn open_operation_run(
     registry: &Pool,
     kind: RunKind,
-    org: &super::Org,
+    org: &crate::core::tenant::Org,
     requested_by: Option<&str>,
 ) -> Result<ProvisioningRun, TenancyError> {
     let run = insert_operation_run(registry, kind, org, requested_by).await?;
@@ -738,7 +740,7 @@ pub async fn open_operation_run(
 async fn insert_operation_run(
     registry: &Pool,
     kind: RunKind,
-    org: &super::Org,
+    org: &crate::core::tenant::Org,
     requested_by: Option<&str>,
 ) -> Result<ProvisioningRun, TenancyError> {
     let mut run = ProvisioningRun {
@@ -861,7 +863,7 @@ async fn close_interrupted(registry: &Pool, id: i64) -> Result<bool, TenancyErro
         )
         .set("finished_at", chrono::Utc::now())
         .set("idempotency_key", None::<String>)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(n > 0)
 }
@@ -930,7 +932,7 @@ pub async fn release_for_retry(
         .where_(ProvisioningRun::state.eq(RunState::Failed.as_str().to_owned()))
         .update()
         .set("idempotency_key", None::<String>)
-        .execute_pool(registry)
+        .execute(registry)
         .await?;
     Ok(n > 0)
 }

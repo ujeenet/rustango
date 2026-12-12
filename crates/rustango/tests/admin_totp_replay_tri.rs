@@ -35,7 +35,7 @@ async fn a_code_is_accepted_once(pool: &Pool) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let code = totp::generate_at(&secret, now, 30, 6);
+    let code = totp::generate_at(&secret, now, Default::default());
     assert!(totp_store::redeem_code(pool, UID, &secret, &code)
         .await
         .unwrap());
@@ -46,7 +46,7 @@ async fn a_code_is_accepted_once(pool: &Pool) {
         "a TOTP code was accepted twice"
     );
     // A still-valid code from an earlier step is refused too.
-    let earlier = totp::generate_at(&secret, now - 30, 30, 6);
+    let earlier = totp::generate_at(&secret, now - 30, Default::default());
     if earlier != code {
         assert!(!totp_store::redeem_code(pool, UID, &secret, &earlier)
             .await
@@ -59,7 +59,7 @@ async fn a_code_is_accepted_once(pool: &Pool) {
 
 async fn concurrent_redemptions_accept_one(pool: &Pool) {
     let secret = enroll(pool).await;
-    let code = totp::generate(&secret, 30, 6);
+    let code = totp::generate(&secret, Default::default());
     let (a, b) = tokio::join!(
         totp_store::redeem_code(pool, UID, &secret, &code),
         totp_store::redeem_code(pool, UID, &secret, &code),
@@ -80,7 +80,7 @@ async fn an_old_table_gains_the_column(pool: &Pool) {
         .expect("an old table still reads")
         .expect("the device survives");
     assert_eq!(got.to_base32(), secret.to_base32());
-    let code = totp::generate(&secret, 30, 6);
+    let code = totp::generate(&secret, Default::default());
     assert!(totp_store::redeem_code(pool, UID, &secret, &code)
         .await
         .unwrap());
@@ -106,7 +106,7 @@ async fn drop_column(pool: &Pool, column: &str) {
     )
     .unwrap();
     for stmt in &drop.immediate {
-        rustango::sql::raw_execute_pool(pool, stmt, Vec::new())
+        rustango::sql::raw_execute_pool(stmt, Vec::new(), pool)
             .await
             .unwrap();
     }
@@ -130,7 +130,7 @@ async fn ensure_table_adds_the_column(pool: &Pool) {
 async fn a_code_redeems_only_against_the_stored_secret(pool: &Pool) {
     enroll(pool).await;
     let other = TotpSecret::generate();
-    let code = totp::generate(&other, 30, 6);
+    let code = totp::generate(&other, Default::default());
     assert!(!totp_store::redeem_code(pool, UID, &other, &code)
         .await
         .unwrap());
@@ -142,7 +142,7 @@ async fn confirming_burns_the_code(pool: &Pool) {
     totp_store::start_enrollment(pool, UID, &secret)
         .await
         .unwrap();
-    let code = totp::generate(&secret, 30, 6);
+    let code = totp::generate(&secret, Default::default());
     assert!(totp_store::confirm_with_code(pool, UID, &secret, &code)
         .await
         .unwrap());
@@ -161,7 +161,7 @@ async fn an_unconfirmed_code_does_not_redeem(pool: &Pool) {
     totp_store::start_enrollment(pool, UID, &secret)
         .await
         .unwrap();
-    let code = totp::generate(&secret, 30, 6);
+    let code = totp::generate(&secret, Default::default());
     assert!(!totp_store::redeem_code(pool, UID, &secret, &code)
         .await
         .unwrap());
@@ -189,16 +189,22 @@ async fn a_pending_reenroll_keeps_the_old_factor(pool: &Pool) {
         .expect("a pending re-enroll dropped the confirmed factor");
     assert_eq!(gate.to_base32(), old.to_base32());
     let t = now();
-    assert!(
-        !totp_store::redeem_code(pool, UID, &new, &totp::generate_at(&new, t, 30, 6))
-            .await
-            .unwrap()
-    );
-    assert!(
-        totp_store::redeem_code(pool, UID, &old, &totp::generate_at(&old, t, 30, 6))
-            .await
-            .unwrap()
-    );
+    assert!(!totp_store::redeem_code(
+        pool,
+        UID,
+        &new,
+        &totp::generate_at(&new, t, Default::default())
+    )
+    .await
+    .unwrap());
+    assert!(totp_store::redeem_code(
+        pool,
+        UID,
+        &old,
+        &totp::generate_at(&old, t, Default::default())
+    )
+    .await
+    .unwrap());
     // A second restart keeps it too, and the page offers the new secret.
     let newer = TotpSecret::generate();
     totp_store::start_enrollment(pool, UID, &newer)
@@ -215,18 +221,21 @@ async fn finishing_a_reenroll_swaps_the_secret(pool: &Pool) {
     let old = enroll(pool).await;
     let t = now();
     // The old code signs in at this step first: the new one still confirms.
-    assert!(
-        totp_store::redeem_code(pool, UID, &old, &totp::generate_at(&old, t, 30, 6))
-            .await
-            .unwrap()
-    );
+    assert!(totp_store::redeem_code(
+        pool,
+        UID,
+        &old,
+        &totp::generate_at(&old, t, Default::default())
+    )
+    .await
+    .unwrap());
     let new = TotpSecret::generate();
     totp_store::start_enrollment(pool, UID, &new).await.unwrap();
-    let wrong = totp::generate_at(&old, t + 30, 30, 6);
+    let wrong = totp::generate_at(&old, t + 30, Default::default());
     assert!(!totp_store::confirm_with_code(pool, UID, &new, &wrong)
         .await
         .unwrap());
-    let code = totp::generate_at(&new, t, 30, 6);
+    let code = totp::generate_at(&new, t, Default::default());
     assert!(totp_store::confirm_with_code(pool, UID, &new, &code)
         .await
         .unwrap());
@@ -241,19 +250,27 @@ async fn finishing_a_reenroll_swaps_the_secret(pool: &Pool) {
         .pending_secret()
         .is_none());
     assert!(
-        !totp_store::redeem_code(pool, UID, &old, &totp::generate_at(&old, t + 30, 30, 6))
-            .await
-            .unwrap(),
+        !totp_store::redeem_code(
+            pool,
+            UID,
+            &old,
+            &totp::generate_at(&old, t + 30, Default::default())
+        )
+        .await
+        .unwrap(),
         "the old secret still signs in after the re-enroll"
     );
     assert!(!totp_store::redeem_code(pool, UID, &new, &code)
         .await
         .unwrap());
-    assert!(
-        totp_store::redeem_code(pool, UID, &new, &totp::generate_at(&new, t + 30, 30, 6))
-            .await
-            .unwrap()
-    );
+    assert!(totp_store::redeem_code(
+        pool,
+        UID,
+        &new,
+        &totp::generate_at(&new, t + 30, Default::default())
+    )
+    .await
+    .unwrap());
 }
 
 /// A table from before `pending_secret_base32` gains it on `ensure_table`.
@@ -280,17 +297,20 @@ async fn signing_in_drops_a_pending_reenroll(pool: &Pool) {
     let new = TotpSecret::generate();
     totp_store::start_enrollment(pool, UID, &new).await.unwrap();
     let t = now();
-    assert!(
-        totp_store::redeem_code(pool, UID, &old, &totp::generate_at(&old, t, 30, 6))
-            .await
-            .unwrap()
-    );
+    assert!(totp_store::redeem_code(
+        pool,
+        UID,
+        &old,
+        &totp::generate_at(&old, t, Default::default())
+    )
+    .await
+    .unwrap());
     assert!(totp_store::device(pool, UID)
         .await
         .unwrap()
         .pending_secret_base32
         .is_none());
-    let code = totp::generate_at(&new, t, 30, 6);
+    let code = totp::generate_at(&new, t, Default::default());
     assert!(!totp_store::confirm_with_code(pool, UID, &new, &code)
         .await
         .unwrap());
@@ -315,7 +335,7 @@ async fn confirming_on_an_old_table_adds_the_column(pool: &Pool) {
         .await
         .unwrap();
     drop_column(pool, "pending_secret_base32").await;
-    let code = totp::generate(&secret, 30, 6);
+    let code = totp::generate(&secret, Default::default());
     assert!(totp_store::confirm_with_code(pool, UID, &secret, &code)
         .await
         .unwrap());

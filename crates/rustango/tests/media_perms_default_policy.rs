@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use rustango::auth::permissions::set_user_perm_pool;
+use rustango::auth::permissions::set_user_perm;
 use rustango::auth::AuthenticatedUser;
 use rustango::media::router::{media_router_with, MediaPerms};
 use rustango::media::{MediaManager, SaveOpts};
@@ -72,7 +72,8 @@ async fn make_user(pool: &Pool, name: &str, superuser: bool) -> i64 {
 }
 
 async fn grant(pool: &Pool, uid: i64, codename: &str) {
-    set_user_perm_pool(
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         codename,
         true,
@@ -118,11 +119,7 @@ fn app(mgr: MediaManager, _pool: Pool, user: Option<AuthenticatedUser>) -> axum:
 }
 
 fn principal(id: i64, superuser: bool) -> AuthenticatedUser {
-    AuthenticatedUser {
-        id,
-        username: format!("u{id}"),
-        is_superuser: superuser,
-    }
+    AuthenticatedUser::new(rustango::auth::UserId::new(id), format!("u{id}")).superuser(superuser)
 }
 
 async fn get_media(
@@ -403,7 +400,7 @@ async fn a_failed_permission_lookup_refuses() {
          passes for the wrong reason"
     );
 
-    rustango::sql::raw_execute_pool(&pool, "DROP TABLE rustango_user_permissions", Vec::new())
+    rustango::sql::raw_execute_pool("DROP TABLE rustango_user_permissions", Vec::new(), &pool)
         .await
         .expect("drop the permission table");
 

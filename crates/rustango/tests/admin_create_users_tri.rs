@@ -9,7 +9,7 @@ use rustango::auth::User;
 use rustango::core::{Column as _, Filter, Op, SelectQuery, WhereExpr};
 use rustango::orm::casts::{CastValue as _, EncryptedString};
 use rustango::sql::{FetcherPool as _, Pool, UpdaterPool as _};
-use rustango::tenancy::auth::authenticate_user_pool;
+use rustango::tenancy::auth::authenticate_user;
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -124,7 +124,7 @@ async fn create_user(pool: &Pool, name: &str, password: &str) -> (StatusCode, St
 }
 
 async fn logs_in(pool: &Pool, name: &str, password: &str) -> bool {
-    authenticate_user_pool(pool, name, password)
+    authenticate_user(pool, name, password)
         .await
         .unwrap()
         .is_some()
@@ -208,10 +208,10 @@ async fn a_login_upgrades_a_weak_hash(pool: &Pool) {
         .where_(User::username.eq(name.clone()))
         .update()
         .set("password_hash", WEAK)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
-    let verified = authenticate_user_pool(pool, &name, "pw-weak-hash")
+    let verified = authenticate_user(pool, &name, "pw-weak-hash")
         .await
         .unwrap()
         .expect("right password");
@@ -256,7 +256,7 @@ async fn editing_a_user_keeps_or_rotates_the_password(pool: &Pool) {
     assert!(user_named(pool, &name).await.password_changed_at.is_some());
 
     // The audit log records the change, never the hash.
-    let log = rustango::orm::audit::fetch_for_entity_pool(pool, "rustango_users", &pk.to_string())
+    let log = rustango::orm::audit::fetch_for_entity(pool, "rustango_users", &pk.to_string())
         .await
         .unwrap();
     let text: Vec<String> = log.iter().map(|e| e.changes.to_string()).collect();
@@ -310,15 +310,10 @@ async fn deactivating_a_user_ends_its_sessions(pool: &Pool) {
 /// tenant's database URL; neither model has a `password` widget.
 async fn registry_admin_hides_credentials(pool: &Pool) {
     use rustango::tenancy::Operator;
-    let mut op = Operator {
-        id: rustango::sql::Auto::default(),
-        username: unique("op"),
-        password_hash: "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$HASH1158MARK".into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        unique("op"),
+        "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$HASH1158MARK",
+    );
     op.insert(pool).await.expect("seed operator");
     let mut org = rustango::testkit::org_with(|o| {
         o.slug = unique("o");
@@ -368,7 +363,7 @@ async fn admin_created_provider_secret_is_encrypted(pool: &Pool) {
         Op::Eq,
         slug.clone(),
     )));
-    let row = rustango::sql::select_one_row_as_json(pool, &query, &fields)
+    let row = rustango::sql::select_one_row_as_json(&query, &fields, pool)
         .await
         .unwrap()
         .expect("provider row");
@@ -393,9 +388,9 @@ async fn admin_created_provider_secret_is_encrypted(pool: &Pool) {
     assert!(!detail.contains(stored), "{detail}");
     // Sealed with this suite's key: no other suite sharing the table can open it.
     rustango::sql::raw_execute_pool(
-        pool,
         &format!("DELETE FROM rustango_shared_sso_providers WHERE id = {pk}"),
         Vec::new(),
+        pool,
     )
     .await
     .unwrap();
@@ -417,9 +412,14 @@ async fn api_key_owner_is_superuser_only(pool: &Pool) {
     create_user(pool, &owner, "pw-2520-owner-a").await;
     create_user(pool, &other, "pw-2520-owner-b").await;
     let (owner_pk, other_pk) = (user_pk(pool, &owner).await, user_pk(pool, &other).await);
-    rustango::tenancy::create_api_key(owner_pk, "k2520", None, pool)
-        .await
-        .unwrap();
+    rustango::tenancy::create_api_key(
+        rustango::auth::permissions::UserId::new(owner_pk),
+        "k2520",
+        None,
+        pool,
+    )
+    .await
+    .unwrap();
     let key_of = |uid: i64| async move {
         ApiKey::objects()
             .where_(ApiKey::user_id.eq(uid))
@@ -645,15 +645,7 @@ async fn admin_password_fields_apply_the_policy(pool: &Pool) {
 }
 
 async fn seed_operator(pool: &Pool, name: &str) -> i64 {
-    let mut op = rustango::tenancy::Operator {
-        id: rustango::sql::Auto::default(),
-        username: name.to_owned(),
-        password_hash: "x".into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = rustango::tenancy::Operator::new(name.to_owned(), "x");
     op.insert(pool).await.expect("seed operator");
     op.id.get().copied().unwrap()
 }
@@ -679,7 +671,7 @@ async fn admin_keeps_the_last_active_operator(pool: &Pool) {
         .where_(Operator::active.eq(true))
         .update()
         .set_typed(Operator::active.set(false))
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     let (a_id, b_id) = (seed_operator(pool, &a).await, seed_operator(pool, &b).await);
@@ -740,7 +732,7 @@ async fn console_and_admin_race_keeps_one_active(pool: &Pool) {
             .where_(Operator::active.eq(true))
             .update()
             .set_typed(Operator::active.set(false))
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .unwrap();
         let (a, b) = (

@@ -26,10 +26,10 @@ async fn seeded() -> Pool {
         .await
         .expect("sqlite");
     raw_execute_pool(
-        &Pool::Sqlite(sq.clone()),
         "CREATE TABLE qex_post (id INTEGER PRIMARY KEY AUTOINCREMENT, \
          status TEXT NOT NULL, views INTEGER NOT NULL, category TEXT)",
         vec![],
+        &Pool::Sqlite(sq.clone()),
     )
     .await
     .expect("create");
@@ -40,7 +40,7 @@ async fn seeded() -> Pool {
         "INSERT INTO qex_post (id, status, views, category) VALUES (3, 'archived', 50, NULL)",
         "INSERT INTO qex_post (id, status, views, category) VALUES (4, 'published', 100, 'a')",
     ] {
-        raw_execute_pool(&pool, sql, vec![]).await.expect("seed");
+        raw_execute_pool(sql, vec![], &pool).await.expect("seed");
     }
     pool
 }

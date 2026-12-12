@@ -3,6 +3,11 @@
 > **Engine v1.** This page covers migrations engine v1, which MariaDB projects and projects not yet
 > switched use. A project from `cargo rustango new` starts on [engine v2](migrations-v2.md) (`manage dbmigrate`).
 
+> **Moving to engine v2?** See [Switching from engine v1 to v2](migrations-v2-switch.md).
+
+> **Frozen for 1.x.** Engine v1 gets bug fixes only. New features land in [engine v2](migrations-v2.md).
+> MariaDB projects stay on engine v1, since engine v2 does not support MariaDB.
+
 **Rustango** ships a model-driven migration engine: you edit your models,
 run `makemigrations` to generate a versioned JSON file describing the
 schema change, and `migrate` to apply it. Since **0.48** the framework
@@ -96,7 +101,7 @@ automatic and depends entirely on what's already there:
 |---|---|
 | fresh — no history, no tables | runs the squash for real |
 | every replaced migration is in the ledger | records it, tombstones the predecessors, **no DDL** |
-| tables exist but the ledger has no history | records it, **no DDL** (the [guarded fake-initial](#the-guarded-fake-initial-reconcile)) |
+| tables exist but the ledger has no history | records it, **no DDL** (the [guarded fake-initial](#the-guarded-fake-initial-reconcile)), once their columns match |
 | only *some* replaced rows / tables present | **refused** — names what's missing, tells you to resolve by hand |
 
 The **partial** case is a hard error on purpose: no automatic choice is
@@ -130,6 +135,13 @@ without running any DDL**, and existing data is left untouched. If only
 *some* of its tables exist, the chain creates just the missing ones
 (`CREATE TABLE IF NOT EXISTS` semantics) and leaves the rest alone.
 
+Before it records a migration over existing tables (here, and for a squash),
+the runner reads each table's columns and compares them with the
+migration's snapshot: every column must be there, with the same type and
+nullability. If not, `migrate` stops with `MigrateError::DefinitionMismatch`,
+which lists each difference. Make the tables match, or `migrate --fake` the
+migration once you have checked them.
+
 The guard is deliberately narrow:
 
 - **Scoped to the framework's own system chain.** User migrations use the
@@ -151,10 +163,8 @@ repair.
 
 ## Repairing drift by hand — `migrate --fake`
 
-> **Needs the `tenancy` feature.** `--fake`, `--system` and `--all-tenants`
-> are parsed only by the tenancy dispatcher. On a single-tenant build the
-> `migrate` verb takes a positional target, `--dry-run` and `--squash`, and
-> rejects anything else with `unknown flag`.
+> `--fake` and `--system` work on every build. `--all-tenants` needs the
+> `tenancy` feature.
 
 When the database is already in the target state but the ledger doesn't
 know it (a DB set up out-of-band, a dropped ledger, a partially-succeeded
@@ -181,6 +191,27 @@ repeated to repair a stretch of rows in one command.
 
 ---
 
+## Partly applied migrations
+
+A migration can fail after part of it committed: an `"atomic": false` file
+commits each operation on its own on every backend, and MySQL commits at each
+DDL statement. The error is `MigrateError::PartiallyApplied`. The runner
+records the migration as unfinished (table `__rustango_migrations_unfinished`),
+and the next `migrate` refuses it with `MigrateError::Unfinished` instead of
+running its first operations twice. To recover, finish its remaining work by
+hand (`sqlmigrate <name>` prints it), then `migrate --fake <name>`, which
+records it and clears the mark. To run it from the top instead, undo what it
+did and delete its row from the unfinished table.
+
+## Rolling back a drop
+
+`downgrade` and `migrate <target>` undo a `DropTable` or `DropColumn` by
+creating the table or column again, **empty**: its data is gone. So they
+refuse with `MigrateError::DataLoss`, naming each table and column, and run
+nothing. Pass `--accept-data-loss` (`downgrade --accept-data-loss`,
+`migrate <target> --accept-data-loss`) or, in code,
+`Builder::new().accept_data_loss(true)` to roll back anyway.
+
 ## Migrate signals
 
 `rustango::orm::signals::migrate::connect_pre_migrate` and `connect_post_migrate`
@@ -189,11 +220,91 @@ the run's `pool` and its `tenant` slug (`None` for the registry or a
 single-database run). A tenant run sends once per tenant with that tenant's
 pool, on every backend, so a `post_migrate` receiver can seed each tenant.
 
+## Running from code
+
+`migrate(&pool, dir)` applies a folder from code. `rustango::migrate::Builder` runs the same verbs with options.
+
+- `Builder::new().ledger("__myapp_migrations__")` keeps an app's applied names in its own table, so two apps in one
+  database do not collide.
+- `.fake_initial(true)` records a pending migration without running it when it only creates tables and every one of
+  them already exists with the columns of its snapshot. It is for a subsystem whose tables an older release made
+  outside migrations. Any other pending migration runs as usual.
+- `.accept_data_loss(true)` lets `downgrade`, `migrate_to` and `unapply` re-create dropped tables and columns empty.
+- `Builder::migrate_with_progress(&pool, dir, &observer)` calls the observer with a `MigrationEvent`: `Planned`, then
+  `Started` and `Finished` per migration, or `Failed`. `Finished` carries an `Outcome` (`Ran`, `RanPartial`, `Faked`)
+  and the time it took. The observer is any `Fn(MigrationEvent)` or a `MigrationObserver`. It runs while the migrate
+  lock is held, so it must not block: send to a bounded channel that drops when full. It never changes what the run
+  applies.
+
+Engine v2 errors are in [Errors in code](migrations-v2.md#errors-in-code).
+
+## Lock timeout
+
+Every statement a migration runs waits at most `[migrate] table_lock_timeout_secs` (5 s) for a lock another session holds, such as an open transaction that read the table. Then the migration fails with `MigrateError::TableLocked`, naming the table; an atomic migration rolls back (MySQL: see partial applies). Retry once that session ends, or raise the timeout: `manage migrate --table-lock-timeout 30`, or `rustango::migrate::with_table_lock_timeout(TableLockTimeout::from_secs(30)?, migrate(&pool, dir))` in code. PostgreSQL uses `lock_timeout`, MySQL `lock_wait_timeout` and `innodb_lock_wait_timeout`; SQLite waits its pool's busy timeout. A data operation of an `"atomic": false` migration runs with no lock timeout on PostgreSQL: such a file is for `CREATE INDEX CONCURRENTLY`, which a timeout would leave INVALID. The setting takes 1 to 2147483 seconds.
+
+## Index, CHECK and EXCLUDE names
+
+Two models may not declare one index, CHECK or EXCLUDE name with different definitions: `makemigrations` and `check` refuse it with `MigrateError::NameClash`, naming both models. Give one of them another `name`.
+
 ## A new unique key over duplicate rows
 
 Before a migration adds a unique index or a unique column to an existing table, `migrate` checks that no two rows share the key (rows with a NULL in it are ignored). If some do, it stops before any DDL and prints a `SELECT … GROUP BY … HAVING COUNT(*) > 1` that lists them. The check scans the table once per new key, so on a large table it costs one full scan. It is skipped after a data step in the same migration, which may be the one removing the duplicates, and for tables or columns the migration itself creates or renames.
 
 ---
+
+## Tables in another database
+
+A managed model with `#[rustango(schema = "data_warehouse")]` and a
+[`[tenancy.schema_aliases]`](models.md#per-tenant-names-tenancyschema_aliases)
+rule is migrated like any other model. The file keeps the **logical**
+name (`"schema": "data_warehouse"` on the table), so one file serves every
+tenant; the runner resolves it for the database it migrates.
+
+- **Sibling databases are made by tenant runs.** Before a tenant's run
+  (`migrate`, `migrate-tenants`, `create-tenant`) the runner claims the
+  tenant's names in the registry, creates its siblings with `CREATE
+  DATABASE IF NOT EXISTS` (Postgres: `CREATE SCHEMA IF NOT EXISTS`) outside
+  any transaction, and grants them (see
+  [tenant databases](tenant-databases.md#mysql-notes)). A run outside
+  tenancy creates nothing: make the database yourself.
+- **DDL is qualified** with the physical names: `CREATE TABLE`, `ALTER`,
+  indexes, `DROP`, and FKs both ways. On MySQL an FK from a sibling table
+  names its parent in the tenant database, since MySQL would otherwise look
+  in the sibling. FKs are added after every table exists, as always.
+- **A table does not move.** Changing `schema` on a model whose table is in
+  an earlier migration is refused by `makemigrations` with
+  `MigrateError::MovedTable`, which names both places. Engine v1 never moves
+  a table between databases. Keep the `schema`, or switch the project to
+  [engine v2](migrations-v2.md) (`manage dbmigrate adopt`), whose
+  `move_table` op does it.
+- **Rollback** (`downgrade`, `migrate <target>`) qualifies its reverse
+  DDL with the same names. It drops tables, never a sibling database: an
+  emptied sibling stays until the tenant is purged.
+- **Plans show both names.** `migrate --dry-run` and `downgrade --plan`
+  (also `downgrade --tenant <slug> --plan` under tenancy) start a migration
+  with placed tables with `-- places: data_warehouse = app_0123456789ab_dw`;
+  `sqlmigrate`, which has no database, shows `-- places: logical`.
+- **Half-run migrations** are not resumed. MySQL commits each DDL statement
+  on its own, so a migration over two databases can fail halfway. As with
+  every engine v1 migration on MySQL, the failure is
+  `MigrateError::PartiallyApplied`: make the database match the migration by
+  hand, then `migrate --fake` it. Engine v2 resumes instead. See
+  [partly applied migrations](#partly-applied-migrations).
+- **No per-tenant names, no run.** A tenant run with no rule installed, or
+  under `no_tenant = "logical"`, is refused before any DDL: every tenant
+  would share one literal database. Configure the rule, or mark the model
+  `managed = false`. The same goes for `apply_all` (the model-walk
+  bootstrap), which refuses a managed `schema` model in every case.
+- **A changed rule is refused.** The registry records the names each tenant
+  was migrated with, and a run whose names differ from them stops before it
+  creates anything. The rule is never changed once tenants exist (see
+  [tenant databases](tenant-databases.md#changing-the-rule)).
+- **Idempotent**: `create-tenant --resume` and `migrate` across tenants
+  can run again at any point. One tenant failing never stops the others;
+  the report names the tenant and its databases:
+  `✗ acme [app_0123456789ab_web, app_0123456789ab_dw]: …`.
+- Shared siblings (a map entry with no capture) hold unmanaged models only:
+  no migration creates them.
 
 ## Upgrading to 0.51.2
 

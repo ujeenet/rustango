@@ -21,6 +21,7 @@ use crate::Model;
     managed = false,
     scope = "registry"
 )]
+#[non_exhaustive]
 pub struct OperatorTotp {
     #[rustango(primary_key)]
     pub operator_id: i64,
@@ -75,7 +76,7 @@ impl DeviceTable for OperatorTotp {
     const PENDING: &'static str = "pending_secret";
 
     fn seal(owner: i64, secret: &TotpSecret) -> Result<String, ExecError> {
-        crate::crypto::aead::encrypt(&secret.0, &aad(owner))
+        crate::crypto::aead::encrypt(secret.as_bytes(), &aad(owner))
             .map(|b64| format!("{SEALED_V1}{b64}"))
             .map_err(|_| {
                 ExecError::Driver(sqlx::Error::Configuration(
@@ -87,7 +88,7 @@ impl DeviceTable for OperatorTotp {
     fn open(owner: i64, stored: &str) -> Option<TotpSecret> {
         let b64 = stored.strip_prefix(SEALED_V1)?;
         let bytes = crate::crypto::aead::decrypt(b64, &aad(owner)).ok()?;
-        (bytes.len() >= crate::auth::totp::MIN_SECRET_BYTES).then_some(TotpSecret(bytes))
+        TotpSecret::try_from(bytes).ok()
     }
 
     fn upgrade(

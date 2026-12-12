@@ -892,10 +892,10 @@ pub(crate) fn in_any_block() -> bool {
 /// // The closures capture owned values: they must not borrow the caller.
 /// let (p, q1, q2) = (pool.clone(), q.clone(), q.clone());
 /// atomic(pool, move |tx| Box::pin(async move {
-///     insert_tx(&mut *tx.lock().await?, &q1).await?;
+///     insert_tx(&q1, &mut *tx.lock().await?).await?;
 ///     // Nested: a savepoint on the same connection.
 ///     let _ = atomic(&p, move |sp| Box::pin(async move {
-///         insert_tx(&mut *sp.lock().await?, &q2).await
+///         insert_tx(&q2, &mut *sp.lock().await?).await
 ///     }))
 ///     .await; // its failure keeps the first row
 ///     on_commit(|| println!("committed"));
@@ -1026,7 +1026,7 @@ where
 ///
 /// # Errors
 /// As [`atomic`]; settings on MySQL or SQLite are
-/// [`SqlError::OperatorNotSupportedInDialect`](crate::sql::SqlError::OperatorNotSupportedInDialect),
+/// [`SqlError::FeatureNotSupportedInDialect`](crate::sql::SqlError::FeatureNotSupportedInDialect),
 /// and options on a nested block (it cannot change them) [`ExecError::InAtomic`].
 pub async fn atomic_with<F, T>(pool: &Pool, opts: AtomicOptions, f: F) -> Result<T, ExecError>
 where
@@ -1287,7 +1287,7 @@ async fn begin_block(
         _ => super::tx::begin(pool, immediate).await?,
     };
     if let Some(sql) = settings {
-        super::raw_execute_tx(&mut tx, &sql, setting_binds(&opts.settings)).await?;
+        super::raw_execute_tx(&sql, setting_binds(&opts.settings), &mut tx).await?;
     }
     Ok(tx)
 }
@@ -1295,8 +1295,8 @@ async fn begin_block(
 /// The one statement setting `n` settings, or the dialect's refusal.
 fn settings_sql(pool: &Pool, n: usize) -> Result<String, ExecError> {
     pool.dialect().set_tx_settings_sql(n).ok_or_else(|| {
-        ExecError::Sql(crate::sql::SqlError::OperatorNotSupportedInDialect {
-            op: "set_config",
+        ExecError::Sql(crate::sql::SqlError::FeatureNotSupportedInDialect {
+            feature: "set_config",
             dialect: pool.dialect().name(),
         })
     })
@@ -1557,7 +1557,7 @@ where
 ///
 /// ```ignore
 /// rustango::atomic!(&pool, |tx| {
-///     insert_tx(&mut *tx.lock().await?, &q).await?;
+///     insert_tx(&q, &mut *tx.lock().await?).await?;
 ///     on_commit(|| spawn_email());
 ///     Ok(())
 /// })

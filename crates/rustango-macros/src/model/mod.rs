@@ -4,14 +4,14 @@ use crate::model::attrs::container::{parse_container_attrs, ContainerAttrs, Inde
 use crate::model::attrs::field::parse_field_attrs;
 use crate::model::fields::{collect_fields, detect_field, CollectedFields, ColumnEntry};
 use crate::model::from_row::from_row_impl_tokens;
-use crate::model::methods::inherent_impl_tokens;
+use crate::model::methods::{inherent_impl_tokens, FROZEN_INHERENT};
 use crate::model::relations::{
     generic_fk_accessor_tokens, generic_m2m_accessor_tokens, m2m_accessor_tokens,
     reverse_has_accessor_tokens, reverse_helper_tokens, through_accessor_tokens,
 };
 use crate::model::schema::{capped_index_name, model_impl_tokens};
 use crate::rustango_root;
-use crate::util::parse::{ident_name, to_snake_case};
+use crate::util::parse::{field_col_hash, ident_name, replace_self, to_snake_case};
 use crate::util::types::DetectedKind;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
@@ -51,6 +51,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let model_name = struct_name.to_string();
 
     let collected = collect_fields(named, &table, struct_name)?;
+    check_frozen_names(&collected)?;
     if container.temporary {
         check_temporary(
             &container,
@@ -278,6 +279,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         struct_name,
         &model_name,
         &table,
+        container.table_schema.as_ref().map(|(s, _)| s.as_str()),
         display.as_deref(),
         app_label.as_deref(),
         container.admin.as_ref(),
@@ -342,7 +344,12 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         upsert_unique.as_deref(),
         &container.manager_fns,
     );
-    let column_module = column_module_tokens(&module_ident, struct_name, &collected.column_entries);
+    let column_module = column_module_tokens(
+        &module_ident,
+        struct_name,
+        &collected.column_entries,
+        collected.primary_key.as_ref().map(|(ident, _)| ident),
+    );
     let from_row_impl = from_row_impl_tokens(
         struct_name,
         &collected.from_row_inits,
@@ -436,6 +443,24 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     })
 }
 
+/// A field named like a frozen inherent method would collide with it.
+fn check_frozen_names(collected: &CollectedFields) -> syn::Result<()> {
+    for entry in &collected.column_entries {
+        let name = ident_name(&entry.ident);
+        if FROZEN_INHERENT.contains(&name.as_str()) || name.starts_with("__rustango_") {
+            return Err(syn::Error::new(
+                entry.ident.span(),
+                format!(
+                    "field `{name}` takes the name of a generated model method; rename the \
+                     field and keep the column with `#[rustango(column = \"{name}\")]`. To \
+                     run code on writes, use the model signals in `rustango::orm::signals`"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// What `#[rustango(temporary)]` refuses: a connection-local table takes no
 /// part in migrations, the registry, auditing or tenancy, and needs a name
 /// that cannot clash with a real table or be cut by PostgreSQL.
@@ -455,6 +480,7 @@ pub(crate) fn check_temporary(
         ("soft_delete", soft_delete),
         ("generic_fk", !c.generic_fks.is_empty()),
         ("fk_composite", !c.composite_fks.is_empty()),
+        ("schema", c.table_schema.is_some()),
     ];
     if let Some((attr, _)) = clashes.iter().find(|(_, on)| *on) {
         return Err(syn::Error::new_spanned(
@@ -534,19 +560,36 @@ pub(crate) fn column_const_tokens(
 }
 
 /// Emit a hidden per-model module carrying one zero-sized type per field,
-/// each with a `Column` impl pointing back at the model.
+/// each with a `Column` impl pointing back at the model, plus the
+/// `__FieldCol` / `__PkKey` impls `ForeignKey`'s `On` resolves through
+/// (key and unique fields only).
 pub(crate) fn column_module_tokens(
     module_ident: &syn::Ident,
     struct_name: &syn::Ident,
     entries: &[ColumnEntry],
+    pk: Option<&syn::Ident>,
 ) -> TokenStream2 {
     let root = rustango_root();
     let items = entries.iter().map(|e| {
         let col_ty = column_type_ident(&e.ident);
-        let value_ty = &e.value_ty;
+        // Inside the module `Self` would be the column type.
+        let value_ty = {
+            let ty = &e.value_ty;
+            replace_self(quote!(#ty), struct_name)
+        };
+        let ident = &e.ident;
         let name = &e.name;
         let column = &e.column;
         let field_type_tokens = &e.field_type_tokens;
+        let get = e.fk_target.then(|| {
+            quote! {
+                impl #root::__rt::core::__ColumnGet for #col_ty {
+                    fn __get(model: &super::#struct_name) -> &#value_ty {
+                        &model.#ident
+                    }
+                }
+            }
+        });
         quote! {
             #[derive(::core::clone::Clone, ::core::marker::Copy)]
             pub struct #col_ty;
@@ -557,6 +600,27 @@ pub(crate) fn column_module_tokens(
                 const NAME: &'static str = #name;
                 const COLUMN: &'static str = #column;
                 const FIELD_TYPE: #root::__rt::core::FieldType = #field_type_tokens;
+            }
+
+            #get
+        }
+    });
+    // Only a key or unique field can be a FK target, and only those are
+    // readable through `FkTarget`.
+    let field_cols = entries.iter().filter(|e| e.fk_target).map(|e| {
+        let col_ty = column_type_ident(&e.ident);
+        let hash = field_col_hash(&e.name);
+        quote! {
+            impl #root::__rt::core::__FieldCol<#hash> for #struct_name {
+                type Col = #module_ident::#col_ty;
+            }
+        }
+    });
+    let pk_key = pk.map(|pk| {
+        let col_ty = column_type_ident(pk);
+        quote! {
+            impl #root::__rt::core::__PkKey for #struct_name {
+                type Col = #module_ident::#col_ty;
             }
         }
     });
@@ -572,6 +636,8 @@ pub(crate) fn column_module_tokens(
             use super::*;
             #(#items)*
         }
+        #(#field_cols)*
+        #pk_key
     }
 }
 

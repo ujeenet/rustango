@@ -62,6 +62,7 @@ pub fn make_migrations_with(
     drops: DropAndAdd,
 ) -> Result<Option<Migration>, MigrateError> {
     check_models()?;
+    super::snapshot::check_unscoped_object_names()?;
     let current = SchemaSnapshot::from_registry();
     make_migrations_from_with(dir, &current, name_override, drops)
 }
@@ -142,6 +143,7 @@ pub fn make_migrations_for_app_with(
         std::fs::create_dir_all(&app_dir)?;
     }
     check_models()?;
+    super::snapshot::check_unscoped_object_names()?;
     let current = SchemaSnapshot::from_registry_for_app(app);
     make_migrations_from_with(&app_dir, &current, name_override, drops)
 }
@@ -212,6 +214,7 @@ pub(crate) fn planned_migrations(
     check_models()?;
     let prior = file::list_dir(dir)?;
     if !tenancy {
+        super::snapshot::check_unscoped_object_names()?;
         return Ok(plan_from(
             &prior,
             &SchemaSnapshot::from_registry(),
@@ -397,6 +400,9 @@ fn plan_scoped(
     //   2. Add every `rustango_*` table the registry knows. The
     //      framework owns that prefix, so an app migration must
     //      never create one of those tables.
+    if model_scope == crate::core::ModelScope::Tenant {
+        refuse_shared(current)?;
+    }
     let prev_snapshot = legacy_baseline(&prior_scoped, current, model_scope);
     let mut current = current.clone();
     current.keep_unmanaged(&prev_snapshot);
@@ -419,6 +425,7 @@ fn plan_scoped(
     }
 
     refuse_unkeyed_composite_fks(&prev_snapshot, current)?;
+    refuse_moved_tables(&prev_snapshot, current)?;
     let changes = detect_changes(&prev_snapshot, current);
     if changes.is_empty() {
         return Ok(None);
@@ -448,6 +455,27 @@ fn plan_scoped(
         snapshot: current.clone(),
         forward: changes.into_iter().map(Operation::Schema).collect(),
     }))
+}
+
+/// A table whose `schema = "…"` changed would need a move, which only
+/// engine v2 writes; without this the change would be silently lost.
+fn refuse_moved_tables(
+    prev: &SchemaSnapshot,
+    current: &SchemaSnapshot,
+) -> Result<(), MigrateError> {
+    let moved = current.tables.iter().find_map(|t| {
+        prev.table(&t.name)
+            .filter(|p| p.schema != t.schema)
+            .map(|p| (t, p))
+    });
+    match moved {
+        Some((t, p)) => Err(MigrateError::MovedTable {
+            table: t.name.clone(),
+            from: p.schema.clone(),
+            to: t.schema.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// A composite FK must point at a primary or unique key; catch it here,
@@ -622,6 +650,7 @@ pub(crate) fn plan_system_step(
             unsupported.join("\n  - "),
         )));
     }
+    refuse_moved_tables(&prev_snapshot, &current)?;
     let mut changes = detect_changes(&prev_snapshot, &current);
     let repairs = on_delete_repairs(&prior_scoped, &current, &changes);
     let only_repairs = changes.is_empty() && !repairs.is_empty();
@@ -872,6 +901,7 @@ fn plan_from(
 ) -> Result<Option<Migration>, MigrateError> {
     let chain: Vec<&Migration> = prior.iter().collect();
     refuse_branched(&chain)?;
+    refuse_shared(current)?;
     let mut prev_snapshot = prior
         .last()
         .map_or_else(empty_snapshot, |m| effective_snapshot(&chain, m));
@@ -906,6 +936,7 @@ fn plan_from(
     }
 
     refuse_unkeyed_composite_fks(&prev_snapshot, current)?;
+    refuse_moved_tables(&prev_snapshot, current)?;
     let changes = detect_changes(&prev_snapshot, current);
     if changes.is_empty() {
         return Ok(None);
@@ -929,6 +960,19 @@ fn plan_from(
     }))
 }
 
+/// Under a schema-alias rule, refuse what engine v2's make refuses on a
+/// shared name.
+fn refuse_shared(current: &SchemaSnapshot) -> Result<(), MigrateError> {
+    #[cfg(feature = "tenancy")]
+    if let Some(rule) = crate::sql::schema_alias::schema_alias_rule() {
+        if let Some(msg) = super::places::shared_refusal(&rule, current) {
+            return Err(MigrateError::Validation(msg));
+        }
+    }
+    let _ = current;
+    Ok(())
+}
+
 /// Whether today's models hold a change no file in `prior` has yet; one
 /// diff per scope when `scoped`, as a plain `makemigrations` splits it.
 ///
@@ -938,6 +982,7 @@ pub(crate) fn models_ahead_of(prior: &[Migration], scoped: bool) -> Result<bool,
     use crate::core::ModelScope;
     check_models()?;
     if !scoped {
+        super::snapshot::check_unscoped_object_names()?;
         let current = SchemaSnapshot::from_registry();
         return Ok(plan_from(prior, &current, None, DropAndAdd::Allow)?.is_some());
     }
@@ -956,7 +1001,9 @@ pub(crate) fn models_ahead_of(prior: &[Migration], scoped: bool) -> Result<bool,
 /// The registry checks every `makemigrations` runs: `--squash` runs them
 /// before it deletes the files it regenerates.
 pub(crate) fn check_models() -> Result<(), MigrateError> {
+    crate::sql::schema_alias::check_table_schemas()?;
     super::snapshot::check_registry_junctions()?;
+    super::snapshot::check_registry_object_names()?;
     super::snapshot::check_relation_targets()
 }
 
@@ -1673,6 +1720,7 @@ mod tests {
             }],
             composite_fks: vec![],
             db_table_comment: None,
+            schema: None,
         }
     }
 

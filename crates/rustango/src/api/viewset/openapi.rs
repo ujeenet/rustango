@@ -22,7 +22,7 @@
 
 use crate::api::openapi::{Operation, Parameter, PathItem, RequestBody, Response, Schema};
 
-use super::{PaginationStyle, ViewSet};
+use super::{Bodies, PaginationStyle, ViewSet, WriteAction};
 use crate::core::{FieldType, WriteKind};
 use crate::forms::{absent_is_missing, absent_takes_default, Encoding};
 
@@ -36,9 +36,18 @@ fn moved_out_of_scope() -> Response {
     Response::new("updated; the row is now outside your scope")
 }
 
-/// `extract_create_body` reads JSON, and anything else as urlencoded.
-fn write_body(schema: Schema) -> RequestBody {
-    RequestBody::json(schema.clone()).and_content("application/x-www-form-urlencoded", schema)
+/// The types `extract_create_body` reads: JSON, and urlencoded with `accept_forms`.
+fn write_body(schema: Schema, bodies: Bodies) -> RequestBody {
+    match bodies {
+        Bodies::Json => RequestBody::json(schema),
+        Bodies::JsonOrForm => RequestBody::json(schema.clone())
+            .and_content("application/x-www-form-urlencoded", schema),
+    }
+}
+
+/// `BodyError::UnsupportedMediaType`.
+fn unsupported_body() -> Response {
+    Response::new("request body is not a content type this endpoint reads")
 }
 
 /// `BodyError::Bad` and a field value that does not parse.
@@ -80,7 +89,7 @@ impl ViewSet {
     ///
     /// Returns `(path, PathItem)` pairs for the collection (`/{prefix}`) and
     /// the item (`/{prefix}/{pk}`) routes. Skips create/update/destroy when
-    /// `read_only()` was called.
+    /// `read_only()` was called, and any action left out by `without()`.
     ///
     /// `item_schema_ref` is the name of the schema you registered in the
     /// spec's `components.schemas` (typically the model name, e.g. `"Post"`).
@@ -119,15 +128,13 @@ impl ViewSet {
         if self.list_can_refuse() {
             list_op = list_op.response("400", bad_list_criteria());
         }
-        p = p.get(self.gated(list_op, &self.perms.list, "list"));
+        p = p.get(self.gated(list_op, self.perms.list_need(), "list"));
 
         // -------- create (POST)
-        if !self.read_only {
+        if self.mounts(WriteAction::Create) {
             // The schemas stay one row, so clients built from the spec keep
-            // working; the bulk array form is described in prose until 0.62.0.
-            let one = self.request_schema(Body::Create);
-            let body = RequestBody::json(one.clone())
-                .and_content("application/x-www-form-urlencoded", one);
+            // working; the bulk array form is described in prose.
+            let body = write_body(self.request_schema(Body::Create), self.bodies);
             let created = self.written_row_schema(item_ref);
             let create_op = Operation::new()
                 .summary(format!("Create {tag}"))
@@ -161,8 +168,9 @@ impl ViewSet {
                         self.max_bulk_create
                     )),
                 )
+                .response("415", unsupported_body())
                 .response("422", validation_failed());
-            p = p.post(self.gated(create_op, &self.perms.create, "create"));
+            p = p.post(self.gated(create_op, self.perms.create_need(), "create"));
         }
 
         // -------- query (QUERY, RFC 10008)
@@ -220,7 +228,7 @@ impl ViewSet {
                     "422",
                     Response::new("body is not a JSON object of criteria"),
                 );
-            p = p.query(self.gated(query_op, &self.perms.list, "list"));
+            p = p.query(self.gated(query_op, self.perms.list_need(), "list"));
         }
 
         p
@@ -242,7 +250,7 @@ impl ViewSet {
         if self.pk_can_be_malformed() {
             retrieve_op = retrieve_op.response("400", malformed_pk());
         }
-        p = p.get(self.gated(retrieve_op, &self.perms.retrieve, "retrieve"));
+        p = p.get(self.gated(retrieve_op, self.perms.retrieve_need(), "retrieve"));
         // PUT/PATCH share one 400 for the path pk and the body.
         let bad_write = if self.pk_can_be_malformed() {
             Response::new("malformed primary key or body, or a value that does not parse")
@@ -250,12 +258,12 @@ impl ViewSet {
             malformed_body()
         };
 
-        if !self.read_only {
+        if self.mounts(WriteAction::Update) {
             let update_op = Operation::new()
                 .summary(format!("Replace {tag}"))
                 .operation_id(format!("update_{}", snake(tag)))
                 .tag(tag)
-                .request_body(write_body(self.request_schema(Body::Replace)))
+                .request_body(write_body(self.request_schema(Body::Replace), self.bodies))
                 .response(
                     "200",
                     Response::new("updated").json_content(self.written_row_schema(item_ref)),
@@ -265,14 +273,15 @@ impl ViewSet {
                 .response("404", Response::new("not found"))
                 .response("409", conflict())
                 .response("413", body_too_large())
+                .response("415", unsupported_body())
                 .response("422", validation_failed());
-            p = p.put(self.gated(update_op, &self.perms.update, "update"));
+            p = p.put(self.gated(update_op, self.perms.update_need(), "update"));
 
             let patch_op = Operation::new()
                 .summary(format!("Partially update {tag}"))
                 .operation_id(format!("partial_update_{}", snake(tag)))
                 .tag(tag)
-                .request_body(write_body(self.request_schema(Body::Patch)))
+                .request_body(write_body(self.request_schema(Body::Patch), self.bodies))
                 .response(
                     "200",
                     Response::new("updated").json_content(self.written_row_schema(item_ref)),
@@ -282,9 +291,12 @@ impl ViewSet {
                 .response("404", Response::new("not found"))
                 .response("409", conflict())
                 .response("413", body_too_large())
+                .response("415", unsupported_body())
                 .response("422", validation_failed());
-            p = p.patch(self.gated(patch_op, &self.perms.update, "update"));
+            p = p.patch(self.gated(patch_op, self.perms.update_need(), "update"));
+        }
 
+        if self.mounts(WriteAction::Destroy) {
             let mut destroy_op = Operation::new()
                 .summary(format!("Delete {tag}"))
                 .operation_id(format!("destroy_{}", snake(tag)))
@@ -295,7 +307,7 @@ impl ViewSet {
             if self.pk_can_be_malformed() {
                 destroy_op = destroy_op.response("400", malformed_pk());
             }
-            p = p.delete(self.gated(destroy_op, &self.perms.destroy, "destroy"));
+            p = p.delete(self.gated(destroy_op, self.perms.destroy_need(), "destroy"));
         }
 
         p
@@ -303,8 +315,13 @@ impl ViewSet {
 
     /// What `enter()` answers before the handler: 401/403 from the
     /// action's codenames, 429 from its throttle.
-    fn gated(&self, mut op: Operation, codenames: &[String], action: &str) -> Operation {
-        if !codenames.is_empty() {
+    fn gated(
+        &self,
+        mut op: Operation,
+        need: crate::auth::access::Need<'_>,
+        action: &str,
+    ) -> Operation {
+        if !need.is_empty() {
             // Without tenancy there is no principal, so `check_perm` only denies.
             #[cfg(feature = "tenancy")]
             {
@@ -329,7 +346,7 @@ impl ViewSet {
         let Some(pk) = self
             .schema
             .primary_key()
-            .filter(|_| !self.perms.retrieve.is_empty())
+            .filter(|_| !self.perms.retrieve_need().is_empty())
         else {
             return item;
         };
@@ -789,6 +806,7 @@ mod tests {
         static MS: ModelSchema = ModelSchema {
             name: "Post",
             table: "posts",
+            table_schema: None,
             fields: FIELDS,
             display: None,
             app_label: None,
@@ -935,7 +953,10 @@ mod tests {
     /// The schemas stay one row; the bulk array form is in the description.
     #[test]
     fn create_documents_the_bulk_shape() {
-        let paths = vs().max_bulk_create(50).openapi_paths("/api/posts", "Post");
+        let paths = vs()
+            .accept_forms()
+            .max_bulk_create(50)
+            .openapi_paths("/api/posts", "Post");
         let coll = &paths.iter().find(|(p, _)| p == "/api/posts").unwrap().1;
         let v = serde_json::to_value(coll.post.as_ref().unwrap()).unwrap();
         let content = &v["requestBody"]["content"];
@@ -1423,29 +1444,35 @@ mod tests {
         assert!(list_op(&plain).pointer("/responses/400").is_none());
     }
 
-    /// Writes take urlencoded bodies too, and a field-rule refusal is a 422.
+    /// Writes take JSON, urlencoded too with `accept_forms`; another type
+    /// is a 415 and a field-rule refusal is a 422.
     #[test]
-    fn writes_document_urlencoded_bodies_and_422() {
-        let paths = vs().openapi_paths("/api/posts", "Post");
-        let coll = &paths.iter().find(|(p, _)| p == "/api/posts").unwrap().1;
-        let item = &paths
-            .iter()
-            .find(|(p, _)| p == "/api/posts/{pk}")
-            .unwrap()
-            .1;
-        for (name, op) in [
-            ("POST", &coll.post),
-            ("PUT", &item.put),
-            ("PATCH", &item.patch),
-        ] {
-            let v = serde_json::to_value(op.as_ref().unwrap()).unwrap();
-            let content = &v["requestBody"]["content"];
-            assert_eq!(
-                content["application/x-www-form-urlencoded"]["schema"],
-                body_schema(op.as_ref()),
-                "{name}: {v}"
-            );
-            assert!(v["responses"]["422"].is_object(), "{name}: {v}");
+    fn writes_document_their_body_types_and_422() {
+        for forms in [false, true] {
+            let vs = if forms { vs().accept_forms() } else { vs() };
+            let paths = vs.openapi_paths("/api/posts", "Post");
+            let coll = &paths.iter().find(|(p, _)| p == "/api/posts").unwrap().1;
+            let item = &paths
+                .iter()
+                .find(|(p, _)| p == "/api/posts/{pk}")
+                .unwrap()
+                .1;
+            for (name, op) in [
+                ("POST", &coll.post),
+                ("PUT", &item.put),
+                ("PATCH", &item.patch),
+            ] {
+                let v = serde_json::to_value(op.as_ref().unwrap()).unwrap();
+                let content = &v["requestBody"]["content"];
+                let form = &content["application/x-www-form-urlencoded"]["schema"];
+                if forms {
+                    assert_eq!(form, &body_schema(op.as_ref()), "{name}: {v}");
+                } else {
+                    assert!(form.is_null(), "{name}: {v}");
+                }
+                assert!(v["responses"]["415"].is_object(), "{name}: {v}");
+                assert!(v["responses"]["422"].is_object(), "{name}: {v}");
+            }
         }
     }
 

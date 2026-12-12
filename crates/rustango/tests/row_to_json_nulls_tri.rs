@@ -71,7 +71,7 @@ async fn seed(pool: &Pool) {
     empty.insert(pool).await.expect("insert empty order");
     let mut full = Order {
         id: Auto::default(),
-        assigned_picker_id: Some(ForeignKey::unloaded(picker_pk)),
+        assigned_picker_id: Some(ForeignKey::new(picker_pk)),
         quantity: Some(7),
         rush: Some(true),
         note: Some("n".into()),
@@ -85,7 +85,7 @@ async fn json_rows(pool: &Pool) -> Vec<Value> {
     let fields: Vec<_> = Order::SCHEMA.scalar_fields().collect();
     let mut q = SelectQuery::new(Order::SCHEMA);
     q.order_by = vec![rustango::core::OrderItem::column("id", false)];
-    select_rows_as_json(pool, &q, &fields)
+    select_rows_as_json(&q, &fields, pool)
         .await
         .expect("select_rows_as_json")
 }

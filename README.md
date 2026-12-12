@@ -13,6 +13,7 @@
 
 One `#[derive(Model)]` is the whole contract — from it Rustango emits typed queries, migration diffs, admin screens, serializers, and CRUD endpoints. A tri-dialect ORM, first-class auth, and every standard middleware ship in the box: all opt-out via cargo features, and all working on **Postgres, MySQL, and SQLite** from the same source.
 
+🗺️ **Roadmap:** [roadmap and feature status](https://github.com/ujeenet/rustango/blob/main/docs/roadmap.md) — what is done, partial and planned, before 1.0.
 📚 **Docs:** [rustango.com](https://rustango.com) · [in-repo guides](https://github.com/ujeenet/rustango/tree/main/docs/) · [API reference](https://docs.rs/rustango)
 🌍 **Also in:** [Deutsch](https://github.com/ujeenet/rustango/tree/main/docs/de/) · [Español](https://github.com/ujeenet/rustango/tree/main/docs/es/) · [Français](https://github.com/ujeenet/rustango/tree/main/docs/fr/) — every published guide, not a subset.
 🍳 **Cookbook:** [`cookbook_blog/COOKBOOK.md`](https://github.com/ujeenet/rustango/blob/main/crates/rustango/examples/cookbook_blog/COOKBOOK.md) — a runnable, test-backed recipe for every feature below.
@@ -25,16 +26,16 @@ One `#[derive(Model)]` is the whole contract — from it Rustango emits typed qu
 ```toml
 [dependencies]
 # Postgres (default)
-rustango = "0.90"
+rustango = "0.95"
 
 # SQLite — file-backed or in-memory
-rustango = { version = "0.90", default-features = false, features = ["sqlite", "tenancy", "admin", "manage"] }
+rustango = { version = "0.95", default-features = false, features = ["sqlite", "tenancy", "admin", "manage"] }
 
 # MySQL 8+
-rustango = { version = "0.90", default-features = false, features = ["mysql", "tenancy", "admin", "manage"] }
+rustango = { version = "0.95", default-features = false, features = ["mysql", "tenancy", "admin", "manage"] }
 ```
 
-Every capability is a cargo feature you can turn off. Renaming the dep works too — `#[derive(Model)]` resolves the crate root via `proc-macro-crate`, so `orm = { package = "rustango", version = "0.90" }` needs no extra wiring.
+Every capability is a cargo feature you can turn off. Renaming the dep works too — `#[derive(Model)]` resolves the crate root via `proc-macro-crate`, so `orm = { package = "rustango", version = "0.95" }` needs no extra wiring.
 
 **Moving between versions?** Rustango is `0.x`, so a minor bump is allowed to break things and several have. [UPGRADING.md](https://github.com/ujeenet/rustango/blob/main/UPGRADING.md) has the per-version notes and a checklist — including the two that bite regardless of version: a session secret that can stop a booting app, and a generated system migration that has to reach production.
 
@@ -169,7 +170,7 @@ Full walkthrough: [getting started](https://github.com/ujeenet/rustango/blob/mai
 
 ## The ORM
 
-`#[derive(Model)]` registers a struct in a global inventory and emits typed query, save, and `FromRow` code. The query builder is lazy and chainable (`.filter()`, `.exclude()`, `.order_by()`, `.annotate()`, `.select_related()`) — nothing hits the database until you `.fetch()` — reverse relations batch through `sql::fetch_with_prefetch_pool(qs, "fk_col", &pool)`, and the **same code runs on all three backends** through the `Pool` enum.
+`#[derive(Model)]` registers a struct in a global inventory and emits typed query, save, and `FromRow` code. The query builder is lazy and chainable (`.filter()`, `.exclude()`, `.order_by()`, `.annotate()`, `.select_related()`) — nothing hits the database until you `.fetch()` — reverse relations batch through `sql::fetch_with_prefetch(qs, "fk_col", &pool)`, and the **same code runs on all three backends** through the `Pool` enum.
 
 ```rust
 // Filter, order, paginate
@@ -194,7 +195,7 @@ Supported: every field type (ints, floats, `String`, `bool`, `DateTime`/`Date`, 
 
 ## Migrations
 
-New projects run on migrations engine v2: `dbmigrate make` diffs your models against the files and writes JSON operations, `dbmigrate apply` applies pending ones, and `dbmigrate down` rolls back with a planned, probed rollback ([engine v2 guide](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2.md)). MariaDB projects stay on engine v1: `makemigrations`, `migrate`, `downgrade`. Schema changes (create/alter/drop tables, columns, indexes, constraints, composite FKs) are auto-detected; data steps are hand-written (`data_sql`, `data_rust`). `embed_migrations!("migrations")` bakes them into the binary.
+New projects run on migrations engine v2: `dbmigrate make` diffs your models against the files and writes JSON operations, `dbmigrate apply` applies pending ones, and `dbmigrate down` rolls back with a planned, probed rollback ([engine v2 guide](https://github.com/ujeenet/rustango/blob/main/docs/migrations-v2.md)). MariaDB projects stay on engine v1: `makemigrations`, `migrate`, `downgrade`. Schema changes (create/alter/drop tables, columns, indexes, constraints, composite FKs) are auto-detected; data steps are hand-written (`data_sql`, `data_rust`). `embed_migrations!("migrations")` bakes them into the binary. Engine v2 was led by [Aleksandr Pastukhanov](https://github.com/apastukhanov).
 
 ```bash
 cargo run -- dbmigrate make
@@ -229,7 +230,7 @@ Also included: a token-driven **theme system** with dark mode and per-tenant bra
     search_fields = "title, body",
     ordering = "-published_at",
     page_size = 20,
-    permissions(list = "post.view", create = "post.add", update = "post.change", destroy = "post.delete"),
+    permissions(list = "post.view", retrieve = "post.view", create = "post.add", update = "post.change", destroy = "post.delete"),
 )]
 pub struct PostViewSet;
 
@@ -286,7 +287,7 @@ One hardened middleware chain: request IDs, access logging, rate limiting (in-pr
 
 ## The `manage` CLI
 
-Your app's binary doubles as its admin CLI — `cargo run -- <cmd>`. Migrations (`makemigrations` / `migrate` / `inspectdb`), scaffolders (`startapp` / `make:viewset` / `make:serializer`), system commands (`check` / `check --deploy` / `dbshell`), and — with the `tenancy` feature — operator/tenant/superuser provisioning and recovery verbs.
+Your app's binary doubles as its admin CLI — `cargo run -- <cmd>`. Migrations (`dbmigrate make` / `apply` / `down`; `inspectdb`), scaffolders (`startapp` / `make:viewset` / `make:serializer`), system commands (`check` / `check --deploy` / `dbshell`), and — with the `tenancy` feature — operator/tenant/superuser provisioning and recovery verbs.
 
 📖 [manage reference](https://github.com/ujeenet/rustango/blob/main/docs/manage.md)
 
@@ -354,6 +355,8 @@ the rest of the list below except the ones you opt into by name: `mysql`, `sqlit
 | `serializer` | Typed JSON serializers. |
 | `openapi` | OpenAPI schemas generated from serializers. |
 | `jwt` | JWT with refresh, blacklist and custom claims. |
+| `jwt-asym` | RS256 / ES256 JWTs with PEM keys. |
+| `jwt-jwks` | JWT verification against a JWKS URL. |
 | `api_keys` | API key authentication. |
 | `hmac-auth` | HMAC request signing. |
 | `oauth2` | OAuth2 provider. |
@@ -427,6 +430,10 @@ list as the scaffolder sees it.
 ## Contributing
 
 Git hooks (fmt + secret/debris scan on pre-commit; `cargo check --all-features` + clippy + lib tests on pre-push) install with `bin/install-hooks.sh` (sets `git config core.hooksPath .githooks`). Please run `cargo fmt` and `cargo clippy --all-targets` before opening a PR.
+
+## Credits
+
+[Aleksandr Pastukhanov](https://github.com/apastukhanov) led the creation of migrations engine v2: resumable runs, expand/contract phases, data steps, planned rollbacks and drift checks on PostgreSQL, MySQL and SQLite. Thank you, Aleksandr.
 
 ## License
 

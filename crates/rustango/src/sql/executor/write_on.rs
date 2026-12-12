@@ -11,8 +11,8 @@ use crate::core::{BulkInsertQuery, DeleteQuery, InsertQuery, UpdateQuery};
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
 pub async fn insert_on<'c, E: SqlExecutor<'c>>(
-    executor: E,
     query: &InsertQuery,
+    executor: E,
 ) -> Result<(), ExecError> {
     insert_cow_on(executor, Cow::Borrowed(query)).await
 }
@@ -20,8 +20,8 @@ pub async fn insert_on<'c, E: SqlExecutor<'c>>(
 /// [`insert_on`] that moves `query`'s values into the statement.
 #[doc(hidden)]
 pub async fn insert_owned_on<'c, E: SqlExecutor<'c>>(
-    executor: E,
     query: InsertQuery,
+    executor: E,
 ) -> Result<(), ExecError> {
     insert_cow_on(executor, Cow::Owned(query)).await
 }
@@ -31,7 +31,7 @@ async fn insert_cow_on<'c, E: SqlExecutor<'c>>(
     query: Cow<'_, InsertQuery>,
 ) -> Result<(), ExecError> {
     query.validate()?;
-    let stmt = executor.dialect().compile_insert_cow(query)?;
+    let stmt = executor.render(|d| d.compile_insert_cow(query))?;
     write_on(executor, &stmt.sql, stmt.params).await.map(drop)
 }
 
@@ -42,8 +42,8 @@ async fn insert_cow_on<'c, E: SqlExecutor<'c>>(
 /// [`ExecError::EmptyReturning`] without a `RETURNING` list, else as
 /// [`insert_on`].
 pub async fn insert_returning_on<'c, E: SqlExecutor<'c>>(
-    executor: E,
     query: InsertQuery,
+    executor: E,
 ) -> Result<InsertReturningPool, ExecError> {
     if query.returning.is_empty() {
         return Err(ExecError::EmptyReturning);
@@ -57,11 +57,11 @@ pub async fn insert_returning_on<'c, E: SqlExecutor<'c>>(
 /// # Errors
 /// [`ExecError`] if the query is invalid or the driver rejects it.
 pub async fn update_on<'c, E: SqlExecutor<'c>>(
-    executor: E,
     query: &UpdateQuery,
+    executor: E,
 ) -> Result<u64, ExecError> {
     query.validate()?;
-    let stmt = executor.dialect().compile_update(query)?;
+    let stmt = executor.render(|d| d.compile_update(query))?;
     write_on(executor, &stmt.sql, stmt.params).await
 }
 
@@ -72,10 +72,10 @@ pub async fn update_on<'c, E: SqlExecutor<'c>>(
 /// [`ExecError::AuditUnsupported`] when a raw sqlx executor would cascade
 /// into an audited model it cannot audit.
 pub async fn delete_on<'c, E: SqlExecutor<'c>>(
-    executor: E,
     query: &DeleteQuery,
+    executor: E,
 ) -> Result<u64, ExecError> {
-    let plan = crate::sql::compile_delete_plan(executor.dialect(), query)?;
+    let plan = executor.render(|d| crate::sql::compile_delete_plan(d, query))?;
     if plan.is_one_statement() {
         return write_on(executor, &plan.owner.sql, plan.owner.params).await;
     }
@@ -102,13 +102,13 @@ pub async fn delete_on<'c, E: SqlExecutor<'c>>(
 /// [`ExecError`] if the query is invalid or the driver rejects it; rows
 /// asked of MySQL, or several chunks on a raw sqlx executor, are refused.
 pub async fn bulk_insert_on<'c, E: SqlExecutor<'c>>(
-    executor: E,
     query: &BulkInsertQuery,
+    executor: E,
 ) -> Result<Vec<InsertReturningPool>, ExecError> {
     if query.rows.is_empty() {
         return Ok(Vec::new());
     }
-    bulk_insert_owned_on(executor, query.clone()).await
+    bulk_insert_owned_on(query.clone(), executor).await
 }
 
 /// [`bulk_insert_on`] that moves `query`'s values into the statements.
@@ -117,8 +117,8 @@ pub async fn bulk_insert_on<'c, E: SqlExecutor<'c>>(
 /// As [`bulk_insert_on`].
 #[doc(hidden)]
 pub async fn bulk_insert_owned_on<'c, E: SqlExecutor<'c>>(
-    executor: E,
     mut query: BulkInsertQuery,
+    executor: E,
 ) -> Result<Vec<InsertReturningPool>, ExecError> {
     if query.rows.is_empty() {
         return Ok(Vec::new());

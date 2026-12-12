@@ -24,7 +24,7 @@ pub(crate) const ALLOW_ENV: &str = "RUSTANGO_OUTBOUND_ALLOW";
 
 /// The private targets a tenant-owned URL (a tenant's SSO issuer) may reach.
 /// Separate from [`ALLOW_ENV`], so trusting an internal `IdP` trusts no tenant.
-#[cfg(feature = "sso")]
+#[cfg(any(feature = "sso", feature = "http-client"))]
 pub(crate) const TENANT_ALLOW_ENV: &str = "RUSTANGO_TENANT_OUTBOUND_ALLOW";
 
 /// Private targets an operator allowed. A host entry matches the URL
@@ -119,7 +119,7 @@ impl TargetPolicy {
     }
 
     /// Public addresses plus [`TENANT_ALLOW_ENV`]: public only when unset.
-    #[cfg(feature = "sso")]
+    #[cfg(any(feature = "sso", feature = "http-client"))]
     pub(crate) fn tenant_from_env() -> Self {
         Self::Public(Allowlist::parse(
             &std::env::var(TENANT_ALLOW_ENV).unwrap_or_default(),
@@ -215,9 +215,10 @@ impl EgressCache {
             client
         };
         Ok(Egress {
-            proxied: key.1.is_some(),
             policy: key.0,
+            proxy: key.1,
             client,
+            lookup: DEFAULT_LOOKUP,
         })
     }
 }
@@ -282,8 +283,13 @@ impl reqwest::dns::Resolve for CheckingResolver {
 pub struct Egress {
     policy: TargetPolicy,
     client: reqwest::Client,
-    proxied: bool,
+    proxy: Option<String>,
+    /// Bounds the DNS lookup in [`Self::check`].
+    lookup: std::time::Duration,
 }
+
+/// Lookup bound for the shared clients (the default connect timeout).
+const DEFAULT_LOOKUP: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Egress {
     /// The shared client for public addresses only.
@@ -304,6 +310,10 @@ impl Egress {
 
     /// Public addresses plus the operator's `RUSTANGO_OUTBOUND_ALLOW` list.
     ///
+    /// For URLs the operator set only. Never use it for a URL a tenant or
+    /// user can set: that list names internal hosts no tenant may reach.
+    /// Use [`Self::tenant_allowed`] or [`Self::public`] there.
+    ///
     /// # Errors
     /// As [`Self::public`].
     #[cfg(any(feature = "oauth2", feature = "http-client"))]
@@ -311,15 +321,46 @@ impl Egress {
         shared(TargetPolicy::from_env())
     }
 
+    /// Public addresses plus `RUSTANGO_TENANT_OUTBOUND_ALLOW` (public only
+    /// when unset), for tenant-owned URLs such as a tenant's webhook or IdP.
+    ///
+    /// # Errors
+    /// As [`Self::public`].
+    #[cfg(feature = "http-client")]
+    pub fn tenant_allowed() -> Result<Self, TargetError> {
+        shared(TargetPolicy::tenant_from_env())
+    }
+
+    /// The same policy and proxy on a client from `builder` (own timeouts, UA);
+    /// `lookup` bounds the check's DNS lookup.
+    #[cfg(feature = "http-client")]
+    pub(crate) fn rebuild(
+        &self,
+        builder: reqwest::ClientBuilder,
+        lookup: std::time::Duration,
+    ) -> Result<Self, TargetError> {
+        let client = build_client(&self.policy, self.proxy.as_deref(), builder)
+            .map_err(|e| TargetError::Client(crate::http::reqwest::chain(&e)))?;
+        Ok(Self {
+            policy: self.policy.clone(),
+            proxy: self.proxy.clone(),
+            client,
+            lookup,
+        })
+    }
+
     /// Parse `url` and check it. Behind a proxy this is the only check:
     /// the proxy resolves the name itself.
     ///
     /// # Errors
-    /// [`TargetError`] when the URL is bad, private, or does not resolve.
+    /// [`TargetError`] when the URL is bad, private, or does not resolve in time.
     pub async fn check(&self, url: &str) -> Result<CheckedTarget, TargetError> {
-        let url = check_url(url, &self.policy).await.map_err(|e| match e {
+        let checked = tokio::time::timeout(self.lookup, check_url(url, &self.policy))
+            .await
+            .unwrap_or_else(|_| Err(TargetError::Dns("lookup timed out".into())));
+        let url = checked.map_err(|e| match e {
             // Fail closed: without local DNS nothing checks the target.
-            TargetError::Dns(m) if self.proxied => TargetError::Dns(format!(
+            TargetError::Dns(m) if self.proxy.is_some() => TargetError::Dns(format!(
                 "{m} (the target check needs local DNS even with {PROXY_ENV} set)"
             )),
             e => e,
@@ -392,7 +433,7 @@ pub(crate) async fn bounded_text(mut resp: reqwest::Response, max: usize) -> Str
 
 /// Read `resp`'s whole body, or fail once it passes `max` bytes, so a
 /// hostile server cannot make us buffer an unbounded answer.
-#[cfg(feature = "oauth2")]
+#[cfg(any(feature = "oauth2", feature = "jwt-jwks"))]
 pub(crate) async fn capped_body(
     mut resp: reqwest::Response,
     max: usize,
@@ -408,14 +449,14 @@ pub(crate) async fn capped_body(
 }
 
 /// Why [`capped_body`] failed.
-#[cfg(feature = "oauth2")]
+#[cfg(any(feature = "oauth2", feature = "jwt-jwks"))]
 #[derive(Debug)]
 pub(crate) enum BodyError {
     TooLarge { max: usize },
     Read(reqwest::Error),
 }
 
-#[cfg(feature = "oauth2")]
+#[cfg(any(feature = "oauth2", feature = "jwt-jwks"))]
 impl std::fmt::Display for BodyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -423,6 +464,19 @@ impl std::fmt::Display for BodyError {
             Self::Read(e) => write!(f, "read body: {e}"),
         }
     }
+}
+
+/// A response's `Cache-Control: max-age`, in seconds.
+#[cfg(any(feature = "sso", feature = "jwt-jwks"))]
+pub(crate) fn max_age(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.split(',')
+                .filter_map(|d| d.trim().strip_prefix("max-age="))
+                .find_map(|n| n.trim().parse::<u64>().ok())
+        })
 }
 
 async fn check_host(url: &reqwest::Url, allow: &Allowlist) -> Result<(), TargetError> {
@@ -583,6 +637,14 @@ fn is_blocked_v4(ip: Ipv4Addr) -> bool {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn check_bounds_the_dns_lookup() {
+        let mut egress = Egress::public().unwrap();
+        egress.lookup = std::time::Duration::ZERO;
+        let err = egress.check("http://slow-resolver.invalid/").await;
+        assert!(matches!(err, Err(TargetError::Dns(m)) if m == "lookup timed out"));
+    }
+
     #[test]
     fn blocked_ip_ranges() {
         for ip in [
@@ -675,6 +737,23 @@ mod tests {
         g.remove(ALLOW_ENV);
         assert!(matches!(public.err(), Some(TargetError::Blocked)));
         assert!(allowed.is_ok());
+    }
+
+    /// `tenant_allowed` reads the tenant list only: the operator's internal
+    /// hosts stay closed to tenant-owned URLs.
+    #[cfg(feature = "http-client")]
+    #[tokio::test]
+    async fn tenant_allowed_reads_only_the_tenant_list() {
+        let mut g = crate::error::test_env::lock();
+        g.set(ALLOW_ENV, "10.0.0.0/8");
+        g.set(TENANT_ALLOW_ENV, "192.168.7.0/24");
+        let egress = Egress::tenant_allowed().unwrap();
+        let operator_host = egress.check("http://10.0.0.1/").await;
+        let tenant_host = egress.check("http://192.168.7.5/").await;
+        g.remove(ALLOW_ENV);
+        g.remove(TENANT_ALLOW_ENV);
+        assert!(matches!(operator_host.err(), Some(TargetError::Blocked)));
+        assert!(tenant_host.is_ok());
     }
 
     #[tokio::test]

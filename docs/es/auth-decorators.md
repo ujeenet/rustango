@@ -12,7 +12,8 @@ tu página de inicio de sesión (flujo de navegador) o respondidas con 401/403
 > `user_passes_test`, `superuser_required`, `active_required`,
 > `permission_required` + las variantes `_or_403`; `safe_next`, `extract_next`) —
 > las barreras están detrás de la característica `tenancy` y solo funcionan bajo
-> el servidor de tenancy (leen el extractor `SessionUser`). `safe_next`, `extract_next`, `extract_next_named` y
+> el servidor de tenancy (leen el usuario que probó `require_auth`, si no el
+> extractor `SessionUser`). `safe_next`, `extract_next`, `extract_next_named` y
 > `redirect_to_login` solo necesitan axum.
 >
 > **Versión ejecutable:** el comportamiento de restricción está cubierto por el
@@ -24,12 +25,15 @@ tu página de inicio de sesión (flujo de navegador) o respondidas con 401/403
 
 > Compañero de inmersión profunda de la [guía de seguridad](security.md).
 
-> **Solo para apps con tenancy.** Las barreras leen una sola cosa: la cookie
-> firmada `rustango_tenant_session`, a través del extractor `SessionUser`. El
+> **Solo para apps con tenancy.** Las barreras admiten al usuario que probó una
+> capa de autenticación (`require_auth` con Basic, Bearer o tu propio
+> [backend](auth-backends.md)), si no al usuario de la cookie firmada
+> `rustango_tenant_session`, leída a través del extractor `SessionUser`. El
 > servidor de tenancy pone esa cookie cuando un usuario inicia sesión en el login
-> del inquilino (`/login` por defecto), por SSO, o cuando un operador suplanta a
-> un usuario. El extractor también necesita el contexto de inquilino que monta
-> el servidor de tenancy. Las barreras **no** leen sesiones de
+> del inquilino (`/login` por defecto) o por SSO. Un usuario de sesión llega al
+> handler como su `Principal`. Los tokens de agente, las sesiones de admin y las
+> cookies de suplantación nunca pasan. Las barreras necesitan el contexto de
+> inquilino que monta el servidor de tenancy, y **no** leen sesiones de
 > [`SessionStore`](auth-sessions.md). En una app de una sola base de datos, o en
 > un router sin el servidor de tenancy, toda petición cuenta como anónima:
 > `login_required` redirige a la página de login cada vez. Consulta
@@ -146,6 +150,36 @@ let admin = Router::new()
     .layer(permission_required("/login", ACCESS_ADMIN_CODENAME));
 ```
 
+Ambas puertas aceptan también una `PermRule` para varios codenames: uno de
+ellos o todos. Una lista vacía no deja pasar a nadie.
+
+```rust
+use rustango::auth::decorators::permission_required_or_403;
+use rustango::auth::permissions::PermRule;
+
+let reports = Router::new()
+    .route("/reports", get(reports))
+    .layer(permission_required_or_403(PermRule::any(&["report.view", "report.edit"])));
+```
+
+Una petición lee los codenames del llamante una vez, pase las puertas que pase.
+Un handler lee el mismo conjunto con el extractor `CallerPerms`
+(`has`, `has_any`, `has_all`).
+
+Fuera de una petición, `has_any_perm(uid, &[..], &pool)` y `has_all_perms` en
+`auth::permissions` reciben una lista y leen los codenames una sola vez. Una
+lista vacía es `false`.
+
+### `Principal`
+
+El `Principal` del extractor tiene campos privados. Construye uno con
+`Principal::user(id).superuser(true).tenant(slug)` (`id` es un `UserId`, `slug`
+un `TenantSlug`) o `Principal::admin(id)`, y léelo con `user_id()`,
+`is_superuser()`, `tenant_slug()`, `kind()` y `agent_id()`. `PrincipalKind::Agent`
+lleva el `AgentId`. `principal.may_access(owner, superuser_sees_all)` dice si puede
+actuar sobre una fila de `owner` (un `UserId`): el dueño siempre, un superusuario
+solo si pasas `true`.
+
 ---
 
 ## El viaje de ida y vuelta de `?next=`
@@ -205,13 +239,14 @@ opciones:
 
 ## Notas y límites
 
-- **«Con sesión iniciada» significa una sesión de inquilino.** El extractor
-  `SessionUser` resolvió un usuario activo a partir de la cookie
-  `rustango_tenant_session` de este inquilino. Una cookie de otro inquilino, una
+- **«Con sesión iniciada» significa un usuario de este inquilino.** Una capa de
+  autenticación ([JWT](auth-jwt-api.md), [claves de API](auth-api-keys.md),
+  Basic) lo probó para este inquilino, o el extractor `SessionUser` resolvió un
+  usuario activo a partir de la cookie `rustango_tenant_session`. Una credencial
+  ligada a otro inquilino o a ninguno, y un token de agente, reciben `403`,
+  incluso junto a una cookie de sesión. Una cookie de otro inquilino, una
   caducada, o una emitida antes del último cambio de contraseña o cierre de
-  sesión cuenta como anónima. La autenticación por token de API ([JWT](auth-jwt-api.md), [claves de
-  API](auth-api-keys.md)) se restringe en su lugar en la capa de la [cadena de
-  backends](auth-backends.md), leyendo la cabecera `Authorization`.
+  sesión cuenta como anónima.
 - **El orden de las capas importa.** `.layer(gate)` protege cada ruta añadida al
   router *antes* de ella; las rutas añadidas después son públicas. Acotar la
   barrera a un subrouter dedicado (la forma del inicio rápido) evita esa trampa.

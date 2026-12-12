@@ -2,6 +2,7 @@
 
 #![cfg(all(feature = "tenancy", feature = "totp", feature = "testkit"))]
 
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -9,8 +10,8 @@ use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use rustango::auth::totp::{self, TotpSecret};
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool, UpdaterPool as _};
-use rustango::tenancy::{Operator, OperatorTotp, TenantPoolInvalidator, TenantPools};
+use rustango::sql::{sqlx, FetcherPool as _, Pool, UpdaterPool as _};
+use rustango::tenancy::{Operator, OperatorTotp, TenantPools};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -25,7 +26,7 @@ async fn setup(pool: &Pool) {
     rustango::testkit::migrate_framework(pool)
         .await
         .expect("framework tables");
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     // Operator ids restart when another suite recreates the operators
@@ -41,14 +42,23 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}{n}")
 }
 
-fn invalidator(pool: &Pool) -> Arc<dyn TenantPoolInvalidator> {
+/// A console on `pool`'s backend.
+fn console_on(pool: &Pool, secret: SessionSecret) -> OperatorConsole {
     match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
+        Pool::Postgres(p) => OperatorConsole::new(
+            Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
+            secret,
+        ),
         #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())),
+        Pool::Mysql(p) => {
+            OperatorConsole::new(Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())), secret)
+        }
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
+        Pool::Sqlite(p) => OperatorConsole::new(
+            Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
+            secret,
+        ),
         #[allow(unreachable_patterns)]
         _ => unreachable!("unknown backend"),
     }
@@ -59,27 +69,18 @@ fn app(pool: &Pool, require: bool) -> Router {
     if require {
         std::env::set_var("RUSTANGO_OPERATOR_REQUIRE_TOTP", "1");
     }
-    let app = rustango::tenancy::operator_console::router_with_pools(
-        pool.clone(),
-        invalidator(pool),
-        rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![6u8; 32]),
-    );
+    let app = console_on(pool, SessionSecret::from_bytes(vec![6u8; 32])).router();
     std::env::remove_var("RUSTANGO_OPERATOR_REQUIRE_TOTP");
     app
 }
 
 async fn operator(pool: &Pool) -> Operator {
-    let mut op = Operator {
-        id: Auto::default(),
-        username: unique("totp"),
-        password_hash: rustango::tenancy::password::hash_async(PASSWORD)
+    let mut op = Operator::new(
+        unique("totp"),
+        rustango::auth::passwords::hash_async(PASSWORD)
             .await
             .unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    );
     op.insert(pool).await.expect("seed operator");
     op
 }
@@ -162,7 +163,7 @@ async fn fresh_step() -> u64 {
 fn wrong_code(secret: &TotpSecret, now: u64) -> String {
     let valid: Vec<String> = [now - 30, now, now + 30]
         .iter()
-        .map(|t| totp::generate_at(secret, *t, 30, 6))
+        .map(|t| totp::generate_at(secret, *t, Default::default()))
         .collect();
     (0..1_000_000u32)
         .map(|n| format!("{n:06}"))
@@ -191,7 +192,7 @@ async fn password_session(app: &Router, op: &Operator) -> String {
 async fn enroll(pool: &Pool, app: &Router, op: &Operator, session: &str, now: u64) -> TotpSecret {
     let page = html(send(app, "GET", "/account/totp", session, String::new()).await).await;
     let secret = shown_key(&page);
-    let confirm = totp::generate_at(&secret, now - 30, 30, 6);
+    let confirm = totp::generate_at(&secret, now - 30, Default::default());
     let resp = send(
         app,
         "POST",
@@ -266,7 +267,7 @@ async fn enroll_sign_in_replay_disable(pool: &Pool) {
         "a wrong code says so: {page}"
     );
 
-    let code = totp::generate_at(&secret, now, 30, 6);
+    let code = totp::generate_at(&secret, now, Default::default());
     let resp = send(
         &app,
         "POST",
@@ -301,7 +302,7 @@ async fn enroll_sign_in_replay_disable(pool: &Pool) {
     );
 
     // Off with a later code; then the password alone signs in again.
-    let later = totp::generate_at(&secret, now + 30, 30, 6);
+    let later = totp::generate_at(&secret, now + 30, Default::default());
     let resp = send(
         &app,
         "POST",
@@ -387,7 +388,7 @@ async fn a_required_policy_enrolls_at_sign_in(pool: &Pool) {
     let pending = set_cookie(&resp, PENDING).expect("pending cookie");
     let page = html(send(&app, "GET", "/login/totp", &pending, String::new()).await).await;
     let secret = shown_key(&page);
-    let code = totp::generate_at(&secret, now, 30, 6);
+    let code = totp::generate_at(&secret, now, Default::default());
     let resp = send(
         &app,
         "POST",
@@ -420,7 +421,7 @@ async fn a_code_sign_in_upgrades_a_weak_hash(pool: &Pool) {
         .filter("id", id)
         .update()
         .set("password_hash", WEAK)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
     let stored = || async {
@@ -438,7 +439,7 @@ async fn a_code_sign_in_upgrades_a_weak_hash(pool: &Pool) {
     let pending = set_cookie(&resp, PENDING).expect("pending cookie");
     assert_eq!(stored().await, WEAK, "the password alone wrote the hash");
     let page = html(send(&app, "GET", "/login/totp", &pending, String::new()).await).await;
-    let code = totp::generate_at(&shown_key(&page), now, 30, 6);
+    let code = totp::generate_at(&shown_key(&page), now, Default::default());
     let resp = send(
         &app,
         "POST",

@@ -40,7 +40,7 @@ pub type ActionFn = Arc<dyn for<'a> Fn(ActionCtx<'a>) -> AdminActionFuture<'a> +
 ///             .set("published_at", chrono::Utc::now())
 ///             .compile()
 ///             .map_err(|e| AdminError::Internal(e.to_string()))?;
-///         rustango::sql::update_tx(ctx.tx(), &query).await?;
+///         rustango::sql::update_tx(&query, ctx.tx()).await?;
 ///         Ok(())
 ///     })
 /// }

@@ -45,12 +45,12 @@ pub struct CsrfNote {
 async fn pool() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "csrf_post" (
             "id"    INTEGER PRIMARY KEY AUTOINCREMENT,
             "title" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
@@ -381,14 +381,10 @@ async fn signed_in_as(superuser: bool) -> (axum::Router, String, String) {
     rustango::admin::totp_store::ensure_table(&pool)
         .await
         .unwrap();
-    rustango::sql::raw_execute_pool(
-        &pool,
-        r#"CREATE TABLE "csrf_post" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "title" TEXT NOT NULL)"#,
-        Vec::new(),
-    )
+    rustango::sql::raw_execute_pool(r#"CREATE TABLE "csrf_post" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "title" TEXT NOT NULL)"#, Vec::new(), &pool)
     .await
     .unwrap();
-    rustango::i18n::db::ensure_table_pool(&pool).await.unwrap();
+    rustango::i18n::db::ensure_table(&pool).await.unwrap();
     rustango::testkit::create_tables_for::<CsrfNote>(&pool)
         .await
         .unwrap();

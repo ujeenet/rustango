@@ -4,7 +4,7 @@
 //! `RETURNING`.
 //!
 //! An operator with no MySQL translation gets
-//! [`SqlError::OperatorNotSupportedInDialect`] from the writers.
+//! [`SqlError::OpNotSupportedInDialect`] from the writers.
 
 use std::borrow::Cow;
 
@@ -14,7 +14,10 @@ use crate::core::{
 };
 
 use super::dialect::{datetime_bucket_mask, ListBind};
-use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
+use super::server::{
+    AdminRight, Collation, DatabaseName, GrantTarget, Login, LoginPassword, ServerAccount,
+    SiblingRights,
+};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_count, write_delete, write_insert,
     write_insert_select, write_select, write_update, Sql,
@@ -67,6 +70,15 @@ impl ByServer<'_> {
     }
 }
 
+/// `DATA_TYPE` of `information_schema.columns` aliased `c`, with MariaDB's
+/// JSON (LONGTEXT plus a `json_valid` CHECK named for the column) as `json`.
+pub(crate) const DATA_TYPE: ByServer<'static> = ByServer {
+    mysql: "c.DATA_TYPE",
+    mariadb: "IF(EXISTS (SELECT 1 FROM information_schema.CHECK_CONSTRAINTS k \
+         WHERE k.CONSTRAINT_SCHEMA = c.TABLE_SCHEMA AND k.TABLE_NAME = c.TABLE_NAME \
+         AND k.CHECK_CLAUSE = CONCAT('json_valid(`', c.COLUMN_NAME, '`)')), 'json', c.DATA_TYPE)",
+};
+
 /// `sql` as one server reads it: its own `/*!80000 …*/` or `/*M! …*/`
 /// text unwrapped, the other's dropped. `None` for any other comment,
 /// which this cannot read.
@@ -105,13 +117,86 @@ pub struct MySql;
 #[cfg(feature = "mysql")]
 pub static DIALECT: &MySql = &MySql;
 
+/// The columns and joins of [`Dialect::moved_foreign_keys_sql`]; its
+/// `WHERE` scope goes between this and [`moved_fks_match`].
+macro_rules! moved_fks_select {
+    () => {
+        "SELECT CAST(NULLIF(k.TABLE_SCHEMA, DATABASE()) AS CHAR), CAST(k.TABLE_NAME AS CHAR), \
+         CAST(k.CONSTRAINT_NAME AS CHAR), CAST(k.COLUMN_NAME AS CHAR), \
+         CAST(NULLIF(k.REFERENCED_TABLE_SCHEMA, DATABASE()) AS CHAR), \
+         CAST(k.REFERENCED_TABLE_NAME AS CHAR), \
+         CAST(k.REFERENCED_COLUMN_NAME AS CHAR), CAST(r.DELETE_RULE AS CHAR), \
+         CAST(r.UPDATE_RULE AS CHAR), '', '', CAST(NULL AS CHAR) \
+         FROM information_schema.KEY_COLUMN_USAGE k \
+         JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
+         ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME \
+         AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME "
+    };
+}
+
+/// The bound `(table, column, schema)` match, after the scope.
+macro_rules! moved_fks_match {
+    () => {
+        "AND EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE m \
+         JOIN (SELECT IF(LOCATE('.', q.n) > 0, SUBSTRING_INDEX(q.n, '.', 1), DATABASE()) AS d, \
+         SUBSTRING_INDEX(q.n, '.', -1) AS t, q.c FROM (SELECT ? AS n, ? AS c, ? AS s) q) p \
+         WHERE m.TABLE_SCHEMA = k.TABLE_SCHEMA AND m.TABLE_NAME = k.TABLE_NAME \
+         AND m.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
+         AND ((m.TABLE_SCHEMA = p.d AND m.TABLE_NAME = p.t AND m.COLUMN_NAME = p.c) \
+         OR (m.REFERENCED_TABLE_SCHEMA = p.d AND m.REFERENCED_TABLE_NAME = p.t \
+         AND m.REFERENCED_COLUMN_NAME = p.c))) \
+         ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION"
+    };
+}
+
 impl MySql {
     /// `user`@`host`, both identifier-quoted.
+    /// `(DATABASE(), 'a', …)`: the connection's database and `siblings`,
+    /// as literals, so the catalog reads only those and no bind moves.
+    fn within_databases(&self, siblings: &[&str]) -> String {
+        let mut out = String::from("(DATABASE()");
+        for s in siblings {
+            out.push_str(", ");
+            out.push_str(&self.quote_literal(s));
+        }
+        out.push(')');
+        out
+    }
+
     fn account(&self, login: &Login) -> String {
+        self.grantee(&login.account())
+    }
+
+    /// `user`@`host`, both identifier-quoted; no host is `%`.
+    fn grantee(&self, account: &ServerAccount) -> String {
         format!(
             "{}@{}",
-            self.quote_ident(login.name().as_str()),
-            self.quote_ident(login.host())
+            self.quote_ident(&account.user),
+            self.quote_ident(account.host.as_deref().unwrap_or("%"))
+        )
+    }
+
+    /// `(name, value)` of `partial_revokes`; no row where the server has
+    /// no such setting (MariaDB).
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    pub(crate) fn partial_revokes_sql(&self) -> &'static str {
+        "SHOW VARIABLES LIKE 'partial_revokes'"
+    }
+
+    /// `GRANT … ON <target>.* TO account`. A backtick does not escape `_`
+    /// there; the target's `\_` does, so only that database is granted.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
+    pub(crate) fn grant_sibling_sql(
+        &self,
+        target: &GrantTarget,
+        rights: SiblingRights,
+        to: &ServerAccount,
+    ) -> String {
+        format!(
+            "GRANT {} ON {}.* TO {}",
+            rights.privileges().join(", "),
+            self.quote_ident(target.as_pattern()),
+            self.grantee(to)
         )
     }
 }
@@ -621,13 +706,36 @@ impl Dialect for MySql {
     fn ci_columns_sql(&self, table: &str) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             "SELECT CAST(COLUMN_NAME AS CHAR) FROM information_schema.COLUMNS \
-                  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
+                  WHERE (TABLE_SCHEMA, TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) \
                   AND RIGHT(COLLATION_NAME, 3) = '_ci' \
                   AND EXISTS (SELECT 1 FROM information_schema.COLLATIONS WHERE COLLATION_NAME \
                   IN ('utf8mb4_0900_as_cs', 'utf8mb4_uca1400_as_cs'))"
                 .to_owned(),
             [table.to_owned()],
         ))
+    }
+
+    fn own_schema_sql(&self) -> Option<&'static str> {
+        Some("SELECT DATABASE()")
+    }
+
+    fn column_types_sql(&self) -> &'static str {
+        static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let mut sql = "SELECT CAST(c.COLUMN_NAME AS CHAR), CAST(".to_owned();
+            DATA_TYPE.write(&mut sql);
+            sql.push_str(
+                " AS CHAR) FROM information_schema.columns c \
+                 WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME = ?",
+            );
+            sql
+        });
+        &SQL
+    }
+
+    fn default_schemas_sql(&self) -> Option<&'static str> {
+        Some("SELECT DATABASE()")
     }
 
     // Columns inherit it, and a `_ci` one makes `=` and `unique` ignore
@@ -764,7 +872,7 @@ impl Dialect for MySql {
     }
 
     /// MariaDB ignores the `SET_VAR` hint and takes `SET STATEMENT` instead.
-    fn clear_tables_sql(&self, tables: &[&str]) -> Vec<String> {
+    fn clear_tables_sql(&self, tables: &[TableTarget<'_>]) -> Vec<String> {
         tables
             .iter()
             .map(|t| {
@@ -775,25 +883,51 @@ impl Dialect for MySql {
                 }
                 .write(&mut sql);
                 sql.push_str(" DELETE /*+ SET_VAR(foreign_key_checks=0) */ FROM ");
-                sql.push_str(&self.quote_ident(t));
+                sql.push_str(&t.quoted(self));
                 sql
             })
             .collect()
     }
 
-    fn referencing_tables_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT DISTINCT CAST(TABLE_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_SCHEMA = DATABASE() \
-             AND REFERENCED_TABLE_NAME = ?",
-        )
+    /// `db.table` for a table in another database; the catalog queries
+    /// split it, and read `DATABASE()` when there is no dot.
+    fn catalog_table(&self, table: TableTarget<'_>) -> String {
+        match table.schema() {
+            Some(s) => format!("{s}.{}", table.table()),
+            None => table.table().to_owned(),
+        }
+    }
+
+    /// A child in the connection's database or, with `siblings`, in one of
+    /// them: a sibling's FK to a table here counts. Unpinned reads the
+    /// whole server's catalog (about 60 ms with 3000 FKs), so it never is.
+    fn referencing_tables_sql(&self, siblings: &[&str]) -> Option<Cow<'static, str>> {
+        if siblings.is_empty() {
+            return Some(Cow::Borrowed(
+                "SELECT DISTINCT CAST(NULL AS CHAR), CAST(TABLE_NAME AS CHAR) \
+                 FROM information_schema.KEY_COLUMN_USAGE \
+                 WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_SCHEMA = DATABASE() \
+                 AND REFERENCED_TABLE_NAME = ?",
+            ));
+        }
+        let within = self.within_databases(siblings);
+        Some(Cow::Owned(format!(
+            "SELECT DISTINCT CAST(NULLIF(k.TABLE_SCHEMA, DATABASE()) AS CHAR), \
+             CAST(k.TABLE_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
+             WHERE k.TABLE_SCHEMA IN {within} \
+             AND (k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q)"
+        )))
     }
 
     /// `CAST AS CHAR`: information_schema columns decode as binary otherwise.
     fn foreign_key_names_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(k.CONSTRAINT_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
-             WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? AND k.COLUMN_NAME = ? \
+             WHERE (k.TABLE_SCHEMA, k.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) AND k.COLUMN_NAME = ? \
              AND k.REFERENCED_TABLE_NAME IS NOT NULL AND NOT EXISTS (\
              SELECT 1 FROM information_schema.KEY_COLUMN_USAGE o \
              WHERE o.TABLE_SCHEMA = k.TABLE_SCHEMA AND o.TABLE_NAME = k.TABLE_NAME \
@@ -803,25 +937,22 @@ impl Dialect for MySql {
 
     /// The derived table binds each parameter once, in text order. It sits
     /// inside the `EXISTS`: MariaDB 11.4 rejects an outer derived table there.
-    fn moved_foreign_keys_sql(&self) -> Option<&'static str> {
-        Some(
-            "SELECT CAST(NULL AS CHAR), CAST(k.TABLE_NAME AS CHAR), CAST(k.CONSTRAINT_NAME AS CHAR), \
-             CAST(k.COLUMN_NAME AS CHAR), CAST(NULL AS CHAR), CAST(k.REFERENCED_TABLE_NAME AS CHAR), \
-             CAST(k.REFERENCED_COLUMN_NAME AS CHAR), CAST(r.DELETE_RULE AS CHAR), \
-             CAST(r.UPDATE_RULE AS CHAR), '', '', CAST(NULL AS CHAR) \
-             FROM information_schema.KEY_COLUMN_USAGE k \
-             JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
-             ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME \
-             AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
-             WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() \
-             AND EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE m \
-             JOIN (SELECT ? AS t, ? AS c, ? AS s) p \
-             WHERE m.TABLE_SCHEMA = k.TABLE_SCHEMA AND m.TABLE_NAME = k.TABLE_NAME \
-             AND m.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
-             AND ((m.TABLE_NAME = p.t AND m.COLUMN_NAME = p.c) \
-             OR (m.REFERENCED_TABLE_NAME = p.t AND m.REFERENCED_COLUMN_NAME = p.c))) \
-             ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION",
-        )
+    /// The table may be `db.table`; an FK from or to another database (a
+    /// sibling) is found too, and names that database.
+    fn moved_foreign_keys_sql(&self, siblings: &[&str]) -> Option<Cow<'static, str>> {
+        if siblings.is_empty() {
+            return Some(Cow::Borrowed(concat!(
+                moved_fks_select!(),
+                "WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() ",
+                moved_fks_match!()
+            )));
+        }
+        let within = self.within_databases(siblings);
+        Some(Cow::Owned(format!(
+            "{}WHERE k.TABLE_SCHEMA IN {within} AND k.REFERENCED_TABLE_SCHEMA IN {within} {}",
+            moved_fks_select!(),
+            moved_fks_match!()
+        )))
     }
 
     fn foreign_key_columns_sql(&self) -> Option<&'static str> {
@@ -829,7 +960,9 @@ impl Dialect for MySql {
             "SELECT CAST(CONSTRAINT_NAME AS CHAR), CAST(COLUMN_NAME AS CHAR), \
              CAST(REFERENCED_TABLE_NAME AS CHAR) \
              FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
+             WHERE (TABLE_SCHEMA, TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) \
              AND REFERENCED_TABLE_NAME IS NOT NULL \
              ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION",
         )
@@ -838,7 +971,9 @@ impl Dialect for MySql {
     fn sole_leading_column_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(s.COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS s \
-             WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = ? AND s.INDEX_NAME = ? \
+             WHERE (s.TABLE_SCHEMA, s.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) AND s.INDEX_NAME = ? \
              AND s.SEQ_IN_INDEX = 1 AND NOT EXISTS (\
              SELECT 1 FROM information_schema.STATISTICS o \
              WHERE o.TABLE_SCHEMA = s.TABLE_SCHEMA AND o.TABLE_NAME = s.TABLE_NAME \
@@ -852,7 +987,9 @@ impl Dialect for MySql {
     fn composite_fks_needing_index_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(k.CONSTRAINT_NAME AS CHAR) FROM information_schema.KEY_COLUMN_USAGE k \
-             WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? \
+             WHERE (k.TABLE_SCHEMA, k.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) \
              AND k.REFERENCED_TABLE_NAME IS NOT NULL AND k.ORDINAL_POSITION = 2 \
              AND NOT EXISTS (SELECT 1 FROM information_schema.KEY_COLUMN_USAGE f \
              WHERE f.TABLE_SCHEMA = k.TABLE_SCHEMA AND f.TABLE_NAME = k.TABLE_NAME \
@@ -892,7 +1029,9 @@ impl Dialect for MySql {
     fn unique_index_names_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(s.INDEX_NAME AS CHAR) FROM information_schema.STATISTICS s \
-             WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = ? AND s.COLUMN_NAME = ? \
+             WHERE (s.TABLE_SCHEMA, s.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) AND s.COLUMN_NAME = ? \
              AND s.NON_UNIQUE = 0 AND s.INDEX_NAME <> 'PRIMARY' AND NOT EXISTS (\
              SELECT 1 FROM information_schema.STATISTICS o \
              WHERE o.TABLE_SCHEMA = s.TABLE_SCHEMA AND o.TABLE_NAME = s.TABLE_NAME \
@@ -903,7 +1042,9 @@ impl Dialect for MySql {
     fn unique_columns_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT CAST(s.COLUMN_NAME AS CHAR) FROM information_schema.STATISTICS s \
-             WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = ? AND s.NON_UNIQUE = 0 \
+             WHERE (s.TABLE_SCHEMA, s.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) AND s.NON_UNIQUE = 0 \
              AND s.INDEX_NAME <> 'PRIMARY' AND s.COLUMN_NAME IS NOT NULL \
              AND s.SUB_PART IS NULL AND NOT EXISTS (\
              SELECT 1 FROM information_schema.STATISTICS o \
@@ -919,7 +1060,9 @@ impl Dialect for MySql {
              JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
              ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA \
              AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME \
-             WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? \
+             WHERE (k.TABLE_SCHEMA, k.TABLE_NAME) = (SELECT IF(LOCATE('.', q.n) > 0, \
+             SUBSTRING_INDEX(q.n, '.', 1), DATABASE()), SUBSTRING_INDEX(q.n, '.', -1) \
+             FROM (SELECT ? AS n) q) \
              AND k.REFERENCED_TABLE_NAME IS NOT NULL AND NOT EXISTS (\
              SELECT 1 FROM information_schema.KEY_COLUMN_USAGE o \
              WHERE o.TABLE_SCHEMA = k.TABLE_SCHEMA AND o.TABLE_NAME = k.TABLE_NAME \
@@ -1349,6 +1492,12 @@ impl Dialect for MySql {
     }
 }
 
+/// The lock session's idle limit: far above its check cadence, so a live
+/// run never idles out, yet a client gone silent frees the lock in a minute.
+#[cfg_attr(not(feature = "mysql"), allow(dead_code))]
+pub(crate) const LOCK_SESSION_IDLE_SQL: &str =
+    "SET SESSION wait_timeout = 60, interactive_timeout = 60";
+
 /// `1` while this session holds the lock `acquire_session_lock_sql` takes
 /// for the prefix and database bound at the two `?`.
 #[cfg_attr(not(feature = "mysql"), allow(dead_code))]
@@ -1561,6 +1710,46 @@ mod tests {
         assert_eq!(d("7"), "7");
     }
 
+    /// With no sibling the FK lookups stay pinned to the connection's
+    /// database: unpinned they read the whole server's catalog.
+    #[test]
+    fn fk_lookups_stay_pinned_without_siblings() {
+        assert_eq!(
+            MySql.referencing_tables_sql(&[]).unwrap(),
+            "SELECT DISTINCT CAST(NULL AS CHAR), CAST(TABLE_NAME AS CHAR) \
+             FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_SCHEMA = DATABASE() \
+             AND REFERENCED_TABLE_NAME = ?"
+        );
+        let moved = MySql.moved_foreign_keys_sql(&[]).unwrap();
+        assert!(
+            moved.contains(
+                "WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() \
+                 AND EXISTS"
+            ),
+            "{moved}"
+        );
+        assert!(!moved.contains(" IN ("), "{moved}");
+        assert!(matches!(moved, Cow::Borrowed(_)), "no allocation per step");
+    }
+
+    /// With siblings each lookup reads the own database and those only, and
+    /// the bound parameters keep their place.
+    #[test]
+    fn fk_lookups_read_only_the_named_siblings() {
+        let within = "IN (DATABASE(), 'acme_dw', 'o''x')";
+        let moved = MySql.moved_foreign_keys_sql(&["acme_dw", "o'x"]).unwrap();
+        assert_eq!(moved.matches(within).count(), 2, "{moved}");
+        assert_eq!(moved.matches('?').count(), 3, "{moved}");
+        assert!(!moved.contains("TABLE_SCHEMA = DATABASE()"), "{moved}");
+        let referencing = MySql.referencing_tables_sql(&["acme_dw", "o'x"]).unwrap();
+        assert!(
+            referencing.contains(&format!("k.TABLE_SCHEMA {within}")),
+            "{referencing}"
+        );
+        assert_eq!(referencing.matches('?').count(), 1, "{referencing}");
+    }
+
     #[test]
     fn quote_literal_escapes_backslash_and_quote() {
         assert_eq!(MySql.quote_literal(r"a\'b"), r"'a\\''b'");
@@ -1623,7 +1812,7 @@ mod tests {
     #[test]
     fn clear_tables_drops_fk_checks_on_both_servers() {
         assert_eq!(
-            MySql.clear_tables_sql(&["t"]),
+            MySql.clear_tables_sql(&[TableTarget::bare("t")]),
             [
                 "/*!80000  */ /*M! SET STATEMENT foreign_key_checks=0 FOR */ \
               DELETE /*+ SET_VAR(foreign_key_checks=0) */ FROM `t`"
@@ -2364,8 +2553,8 @@ mod tests {
         let err = MySql.compile_insert(&q).unwrap_err();
         assert!(matches!(
             err,
-            SqlError::OperatorNotSupportedInDialect {
-                op: "RETURNING",
+            SqlError::FeatureNotSupportedInDialect {
+                feature: "RETURNING",
                 dialect: "mysql"
             }
         ));
@@ -2412,6 +2601,7 @@ mod tests {
         Box::leak(Box::new(crate::core::ModelSchema {
             name: table,
             table,
+            table_schema: None,
             fields: leaked,
             display: None,
             app_label: None,

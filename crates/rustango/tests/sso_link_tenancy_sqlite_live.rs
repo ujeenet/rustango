@@ -4,6 +4,7 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin-sso"))]
 #![allow(irrefutable_let_patterns)]
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -11,13 +12,15 @@ use axum::http::{header, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rustango::auth::sso::{LinkSource, SsoProvider};
+use rustango::auth::user::User;
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
 use rustango::tenancy::tenant_console::{
     decode, encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, Org,
-    PathPrefixResolver, SubdomainResolver, TenantPools, User,
+    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, PathPrefixResolver,
+    SubdomainResolver, TenantPools,
 };
 use tower::ServiceExt as _;
 
@@ -227,7 +230,7 @@ async fn boot_with(permissions: bool) -> Env {
             .await
             .unwrap();
         if permissions {
-            rustango::auth::permissions::ensure_tables_pool(&pool)
+            rustango::auth::permissions::ensure_tables(&pool)
                 .await
                 .unwrap();
         }
@@ -252,22 +255,23 @@ async fn boot_with(permissions: bool) -> Env {
     .build();
     let op_secret =
         || rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![9u8; 32]);
-    let console = rustango::tenancy::operator_console::router_with_pools(
-        registry.clone(),
-        pools.clone(),
+    let console = OperatorConsole::new(pools.clone(), op_secret()).router();
+    let readonly_console = OperatorConsole::new(
+        Arc::new(TenantPools::new(
+            registry
+                .clone()
+                .as_sqlite()
+                .expect("a SQLite registry")
+                .clone(),
+        )),
         op_secret(),
+    )
+    .read_only()
+    .router();
+    let mut op = Operator::new(
+        "op",
+        rustango::auth::passwords::hash("op-pass-123").unwrap(),
     );
-    let readonly_console =
-        rustango::tenancy::operator_console::router(registry.clone(), op_secret());
-    let mut op = Operator {
-        id: Auto::default(),
-        username: "op".into(),
-        password_hash: rustango::tenancy::password::hash("op-pass-123").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
     op.insert(&registry).await.unwrap();
 
     let [a, b]: [Tenant; 2] = tenants.try_into().ok().unwrap();
@@ -399,7 +403,7 @@ async fn set_policy(pool: &Pool, slug: &str, column: &'static str, value: &str) 
         .filter("slug", slug.to_owned())
         .update()
         .set(column, value.to_owned())
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
 }
@@ -411,14 +415,14 @@ async fn set_number(pool: &Pool, slug: &str, column: &'static str, value: i64) {
         .filter("slug", slug.to_owned())
         .update()
         .set(column, value)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
 }
 
 /// The rules of the `sso_refused` audit rows for `provider:subject`.
 async fn refused_rules(pool: &Pool, provider: &str, subject: &str) -> Vec<String> {
-    rustango::orm::audit::fetch_for_entity_pool(
+    rustango::orm::audit::fetch_for_entity(
         pool,
         "rustango_sso_links",
         &format!("{provider}:{subject}"),
@@ -432,39 +436,10 @@ async fn refused_rules(pool: &Pool, provider: &str, subject: &str) -> Vec<String
 }
 
 fn provider_row(issuer: &str, slug: &str, allow_email_link: bool) -> SsoProvider {
-    SsoProvider {
-        id: Auto::default(),
-        slug: slug.into(),
-        label: slug.into(),
-        kind: "oidc".into(),
-        issuer_url: Some(issuer.to_owned()),
-        client_id: "cid".into(),
-        client_secret: rustango::orm::casts::Cast::new("csecret".into()),
-        enabled: true,
-        sort_order: 0,
-        scopes: None,
-        allow_email_link,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: Auto::default(),
-        updated_at: Auto::default(),
-    }
+    let mut p = SsoProvider::new(slug, "oidc", "cid", "csecret");
+    p.issuer_url = Some(issuer.to_owned());
+    p.allow_email_link = allow_email_link;
+    p
 }
 
 impl Env {
@@ -473,13 +448,11 @@ impl Env {
     }
 
     async fn user_in(&self, t: usize, name: &str, email: &str, superuser: bool) -> i64 {
-        let mut u = User {
-            username: name.into(),
-            password_hash: "x".into(),
-            email: Some(email.into()),
-            is_superuser: superuser,
-            ..rustango::testkit::user()
-        };
+        let mut u = rustango::testkit::user();
+        u.username = name.into();
+        u.password_hash = "x".into();
+        u.email = Some(email.into());
+        u.is_superuser = superuser;
         u.insert(&self.tenants[t].pool).await.unwrap();
         u.id.get().copied().unwrap()
     }
@@ -644,7 +617,11 @@ impl Env {
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| panic!("no session cookie; location {to:?}"));
-        Ok(decode(&self.secret, &tenant.bound, &session).unwrap().uid)
+        Ok(decode(&self.secret, &tenant.bound, &session)
+            .unwrap()
+            .user_id()
+            .expect("a user session")
+            .get())
     }
 
     async fn sso(&self, slug: &str, sub: &str, email: &str) -> Result<i64, String> {
@@ -672,7 +649,7 @@ impl Env {
     /// POST a tenant admin form as user `uid`; the response status.
     async fn admin_post(&self, uid: i64, path: &str, form: &str) -> StatusCode {
         let payload = TenantSessionPayload::new(
-            uid,
+            rustango::auth::UserId::new(uid),
             &self.tenants[0].bound,
             3600,
             PasswordFingerprint::of(&self.secret, "x"),
@@ -822,7 +799,8 @@ async fn opt_in_never_links_a_superuser_or_staff() {
     let env = boot().await;
     env.user("root", "root@example.com", true).await;
     let staff = env.user("staff", "staff@example.com", false).await;
-    rustango::auth::permissions::set_user_perm_pool(
+    rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(staff),
         "post.change",
         true,
@@ -881,17 +859,17 @@ async fn a_failing_user_read_keeps_the_link() {
     // Test-only DDL: the user table goes away, like a broken read.
     let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
     raw_execute_pool(
-        env.pool(),
         &rename("rustango_users", "users_away"),
         Vec::new(),
+        env.pool(),
     )
     .await
     .unwrap();
     assert!(env.sso("corp", "sub-ann", "ann@example.com").await.is_err());
     raw_execute_pool(
-        env.pool(),
         &rename("users_away", "rustango_users"),
         Vec::new(),
+        env.pool(),
     )
     .await
     .unwrap();
@@ -1335,7 +1313,8 @@ async fn check_deploy_names_an_email_linking_provider_with_only_privileged_users
     // No email, so nothing to link by.
     env.user("noemail", "", false).await;
     let staff = env.user("staff", "staff@example.com", false).await;
-    rustango::auth::permissions::set_user_perm_pool(
+    rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(staff),
         "post.change",
         true,
@@ -1490,7 +1469,8 @@ async fn only_a_superuser_writes_links_and_providers() {
     ] {
         for action in ["add", "change", "delete", "view"] {
             let codename = format!("{table}.{action}");
-            rustango::auth::permissions::set_user_perm_pool(
+            rustango::auth::permissions::set_user_perm(
+                rustango::auth::permissions::Grantor::System,
                 rustango::auth::permissions::UserId::new(staff),
                 &codename,
                 true,
@@ -1500,6 +1480,16 @@ async fn only_a_superuser_writes_links_and_providers() {
             .unwrap();
         }
     }
+    // The tenant admin lets a non-superuser in with this.
+    rustango::auth::permissions::set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        rustango::auth::permissions::UserId::new(staff),
+        rustango::auth::permissions::ACCESS_ADMIN_CODENAME,
+        true,
+        env.pool(),
+    )
+    .await
+    .unwrap();
     env.tenant_provider("corp", true).await;
     assert_eq!(env.sso("corp", "sub-ann", "ann@example.com").await, Ok(ann));
     let link_id = rustango::auth::sso::SsoLink::objects()
@@ -1584,10 +1574,10 @@ async fn a_failed_link_insert_leaves_no_member_behind() {
     let env = boot().await;
     // Test-only DDL: make every link insert fail.
     rustango::sql::raw_execute_pool(
-        env.pool(),
         "CREATE TRIGGER no_links BEFORE INSERT ON rustango_sso_links \
          BEGIN SELECT RAISE(ABORT, 'no links'); END",
         Vec::new(),
+        env.pool(),
     )
     .await
     .unwrap();
@@ -1674,7 +1664,7 @@ async fn real_tenant_migrations_create_the_link_table() {
 async fn idp_tenant_pinning_trusts_only_a_verified_id_token() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     let ann = env.user("ann", "ann@example.com", false).await;
@@ -1714,7 +1704,7 @@ async fn tenant_domain_rule_refuses_a_linked_user() {
     use rustango::auth::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(env.pool())
@@ -1771,18 +1761,18 @@ async fn member_domain_rule_refuses_before_provisioning() {
     use rustango::tenancy::{MemberAuthConfig, MEMBER_COOKIE};
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     env.tenant_provider("corp", false).await;
     env.set_policy("corp", "allowed_email_domains", "client.org")
         .await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -1845,11 +1835,11 @@ async fn tenant_console_signs_up_an_invitee_only() {
     use rustango::auth::sso::policy::SsoInvite;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     env.tenant_provider("corp", false).await;
-    let viewer = rustango::auth::permissions::get_or_create_role_pool("Viewer", "", env.pool())
+    let viewer = rustango::auth::permissions::get_or_create_role("Viewer", "", env.pool())
         .await
         .unwrap();
     let callback = |sub: &'static str, email: &'static str| {
@@ -1891,7 +1881,7 @@ async fn tenant_console_signs_up_an_invitee_only() {
         .remove(0);
     assert!(!ann.is_superuser);
     assert_eq!(
-        rustango::auth::permissions::user_roles_pool(
+        rustango::auth::permissions::user_roles(
             rustango::auth::permissions::UserId::new(uid),
             env.pool()
         )
@@ -1921,12 +1911,12 @@ async fn member_refusals_look_like_no_account() {
     env.tenant_provider("corp", false).await;
     env.set_policy("corp", "allowed_email_domains", "client.org")
         .await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx));
     let page = |sub: &'static str, email: &'static str| {
@@ -2338,7 +2328,7 @@ async fn a_bare_admin_password_next_survives_the_totp_prompt() {
     assert!(!signed_in(&prompt));
     let html = body_of(prompt).await;
     assert!(html.contains(r#"name="next" value="/cms-admin""#), "{html}");
-    let code = rustango::auth::totp::generate(&device, 30, 6);
+    let code = rustango::auth::totp::generate(&device, Default::default());
     let done = bare_password_login(&app, &format!("&next=%2Fcms-admin&totp_code={code}")).await;
     assert!(signed_in(&done), "{}", location(&done));
     assert_eq!(location(&done), "/cms-admin");
@@ -2378,7 +2368,7 @@ async fn a_bare_admin_sso_next_survives_the_totp_step() {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(format!(
                 "_csrf=t&totp_code={}",
-                rustango::auth::totp::generate(&device, 30, 6)
+                rustango::auth::totp::generate(&device, Default::default())
             )))
             .unwrap(),
     )
@@ -2449,7 +2439,7 @@ async fn a_bare_admin_sso_login_owes_the_totp_code() {
         !signed_in(&submit(String::new(), "rustango_admin_sso_totp=forged.x".into()).await),
         "forged pending cookie"
     );
-    let code = rustango::auth::totp::generate(&device, 30, 6);
+    let code = rustango::auth::totp::generate(&device, Default::default());
     let done = submit(code, pending).await;
     assert!(signed_in(&done), "right code signs in");
     // The provider's lifetime survives the code step.
@@ -2492,14 +2482,12 @@ async fn real_admin_migrations_create_the_link_table() {
 // ---- member flow --------------------------------------------------------
 
 fn profile(sub: &str, email: &str) -> rustango::auth::oauth2::NormalizedUser {
-    rustango::auth::oauth2::NormalizedUser {
-        provider: "google".into(),
-        provider_user_id: sub.into(),
-        email: Some(email.into()),
-        email_verified: true,
-        name: None,
-        avatar_url: None,
-        raw: serde_json::json!({}),
+    {
+        let mut v = rustango::auth::oauth2::NormalizedUser::new("google", sub);
+        v.email = Some(email.into());
+        v.email_verified = true;
+        v.raw = serde_json::json!({});
+        v
     }
 }
 
@@ -2597,12 +2585,12 @@ async fn member_callback_signs_in_by_link_only() {
     let env = boot().await;
     let ann = env.user("ann", "ann@example.com", false).await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     // #2560: the default refuses an unknown email.
     let strict = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx.clone()));
@@ -2675,12 +2663,12 @@ async fn member_sso_under_a_path_prefix_keeps_the_prefix() {
         .remove(0);
     org.path_prefix = Some("/acme".into());
     org.save(&registry).await.unwrap();
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(PathPrefixResolver),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(PathPrefixResolver),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -2817,12 +2805,12 @@ async fn sso_sign_ins_fire_the_auth_signals() {
     );
 
     // Member SSO: the default refuses a stranger; provisioning signs in.
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let host = env.tenants[0].host.clone();
     let strict = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx.clone()));
@@ -2927,17 +2915,17 @@ async fn upgrading_adds_the_framework_column_once() {
     .unwrap();
     // Test-only DDL: the old table had no such column.
     rustango::sql::raw_execute_pool(
-        &pool,
         "ALTER TABLE rustango_sso_providers DROP COLUMN allow_email_link",
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();
     // The strip above also took the tenant override's column of that name.
     rustango::sql::raw_execute_pool(
-        &pool,
         "ALTER TABLE rustango_sso_shared_overrides DROP COLUMN allow_email_link",
         Vec::new(),
+        &pool,
     )
     .await
     .unwrap();
@@ -3015,7 +3003,7 @@ async fn admin_written_links_get_the_key_and_stay_unique() {
 
 /// Audit sources recorded on the registry for `(table, pk)`.
 async fn audit_sources(env: &Env, table: &str, pk: &str) -> Vec<String> {
-    rustango::orm::audit::fetch_for_entity_pool(&env._pools.registry_pool(), table, pk)
+    rustango::orm::audit::fetch_for_entity(&env._pools.registry_pool(), table, pk)
         .await
         .unwrap()
         .into_iter()
@@ -3082,12 +3070,12 @@ async fn member_sso_failures_have_an_error_status_and_no_store() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(MemberAuthConfig::default())
         .layer(axum::Extension(ctx));
     let host = env.tenants[0].host.clone();
@@ -3146,13 +3134,11 @@ async fn tenant_settings(env: &Env, password_login: &str, default_provider: Opti
 impl Env {
     /// A tenant 0 user with a real password.
     async fn password_user(&self, name: &str, superuser: bool) -> i64 {
-        let mut u = User {
-            username: name.into(),
-            password_hash: rustango::tenancy::password::hash("pw-123456789").unwrap(),
-            email: Some(format!("{name}@example.com")),
-            is_superuser: superuser,
-            ..rustango::testkit::user()
-        };
+        let mut u = rustango::testkit::user();
+        u.username = name.into();
+        u.password_hash = rustango::auth::passwords::hash("pw-123456789").unwrap();
+        u.email = Some(format!("{name}@example.com"));
+        u.is_superuser = superuser;
         u.insert(self.pool()).await.unwrap();
         u.id.get().copied().unwrap()
     }
@@ -3252,7 +3238,7 @@ async fn a_disabled_tenant_provider_never_falls_through_to_the_shared_one() {
         .filter("slug", "corp")
         .update()
         .set("enabled", false)
-        .execute_pool(env.pool())
+        .execute(env.pool())
         .await
         .unwrap();
     // Refused at the start: never sent to the shared provider's IdP.
@@ -3271,7 +3257,7 @@ async fn a_disabled_tenant_provider_never_falls_through_to_the_shared_one() {
 async fn sso_refusals_are_throttled_apart_from_passwords() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     env.password_user("ann", false).await;
@@ -3355,7 +3341,7 @@ async fn the_tenant_session_ttl_is_the_shortest() {
         .unwrap()
         .trim_start_matches(&format!("{COOKIE_NAME}="));
     let p = decode(&env.secret, &env.tenants[0].bound, value).unwrap();
-    assert_eq!(p.uid, ann);
+    assert_eq!(p.user_id().map(rustango::auth::UserId::get), Some(ann));
     let left = p.exp - chrono::Utc::now().timestamp();
     assert!((590..=600).contains(&left), "{left}");
 }
@@ -3370,12 +3356,12 @@ async fn the_member_session_ttl_is_the_shortest() {
     let env = boot().await;
     env.tenant_provider("corp", false).await;
     set_number(env.pool(), "corp", "session_ttl_secs", 900).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -3502,7 +3488,7 @@ async fn a_password_change_keeps_the_session_expiry() {
         .remove(0)
         .password_hash;
     let payload = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &env.tenants[0].bound,
         600,
         PasswordFingerprint::of(&env.secret, &hash),
@@ -3591,7 +3577,7 @@ async fn bare_admin_password_login_honours_sso_only() {
             .filter("slug", "corp")
             .update()
             .set("sso_only", true)
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .unwrap();
     }
@@ -3701,8 +3687,9 @@ async fn tenant_console_sso_works_on_its_host_and_under_its_prefix() {
         assert_eq!(
             decode(&env.secret, &env.tenants[0].bound, &value)
                 .unwrap()
-                .uid,
-            ann,
+                .user_id()
+                .map(rustango::auth::UserId::get),
+            Some(ann),
             "{host}"
         );
     }
@@ -3765,7 +3752,7 @@ async fn sso_login_page_pieces_keep_the_prefix() {
 async fn a_flow_completes_once_and_needs_its_nonce() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     let ann = env.user("ann", "ann@example.com", false).await;
@@ -3841,12 +3828,12 @@ async fn the_member_landing_is_sealed_at_begin() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -3941,12 +3928,12 @@ async fn a_replayed_callback_is_refused_on_member_and_bare_admin() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let members = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -4069,8 +4056,9 @@ async fn secure_flow_cookies_take_the_host_prefix_only_on_the_own_host() {
         assert_eq!(
             decode(&env.secret, &env.tenants[0].bound, &value)
                 .unwrap()
-                .uid,
-            ann,
+                .user_id()
+                .map(rustango::auth::UserId::get),
+            Some(ann),
             "{host}"
         );
     }
@@ -4119,7 +4107,7 @@ async fn a_shared_override_row_tightens_the_tenant_console() {
     use rustango::auth::sso::policy::SsoSharedOverride;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::orm::audit::ensure_table_pool(env.pool())
+    rustango::orm::audit::ensure_table(env.pool())
         .await
         .unwrap();
     let ann = env.user("ann", "ann@example.com", false).await;
@@ -4129,27 +4117,9 @@ async fn a_shared_override_row_tightens_the_tenant_console() {
     rustango::testkit::create_tables_for::<SsoSharedOverride>(env.pool())
         .await
         .unwrap();
-    SsoSharedOverride {
-        id: Auto::default(),
-        shared_slug: "corp".into(),
-        shared_provider_id: None,
-        shared_issuer: None,
-        allowed_email_domains: None,
-        blocked_email_domains: Some("example.com".into()),
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        allow_email_link: None,
-        allow_email_link_staff: None,
-        sso_only: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        allowed_roles: None,
-    }
-    .insert(env.pool())
-    .await
-    .unwrap();
+    let mut corp = SsoSharedOverride::new("corp");
+    corp.blocked_email_domains = Some("example.com".into());
+    corp.insert(env.pool()).await.unwrap();
     assert_eq!(
         env.sso("corp", "sub-ann", "ann@example.com").await,
         Err("nouser".into()),
@@ -4206,7 +4176,7 @@ impl Env {
 
     /// `name` in tenant 0, linked to `sub-{name}` at `corp`, optionally in role `ops`.
     async fn linked_user(&self, name: &str, ops: bool) -> i64 {
-        use rustango::auth::permissions::{assign_role_pool, get_or_create_role_pool};
+        use rustango::auth::permissions::{assign_role, get_or_create_role};
         let uid = self.password_user(name, false).await;
         let key = rustango::auth::sso::resolve_by_slug(self.pool(), "corp", String::new())
             .await
@@ -4217,10 +4187,9 @@ impl Env {
             .await
             .unwrap();
         if ops {
-            let role = get_or_create_role_pool("ops", "", self.pool())
-                .await
-                .unwrap();
-            assign_role_pool(
+            let role = get_or_create_role("ops", "", self.pool()).await.unwrap();
+            assign_role(
+                rustango::auth::permissions::Grantor::System,
                 rustango::auth::permissions::UserId::new(uid),
                 role,
                 self.pool(),
@@ -4424,7 +4393,7 @@ async fn landing_rules_lead_the_bare_admin_through_totp() {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from(format!(
                 "_csrf=t&totp_code={}",
-                rustango::auth::totp::generate(&device, 30, 6)
+                rustango::auth::totp::generate(&device, Default::default())
             )))
             .unwrap(),
     )
@@ -4512,12 +4481,12 @@ async fn member_sso_ignores_the_landing_rules() {
     let env = boot().await;
     env.tenant_provider("corp", false).await;
     landing_rule(env.pool(), 0, "any", None, None, "/__admin/home").await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router_for::<sqlx::Sqlite>(
         MemberAuthConfig::default().with_auto_provision(true),
     )
@@ -4543,12 +4512,12 @@ async fn the_default_member_router_serves_a_sqlite_tenant() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     env.tenant_provider("corp", false).await;
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: env._pools.clone(),
-        resolver: ChainResolver::new().push(SubdomainResolver::new("app.test")),
-        session_secret: env.secret.clone(),
-        operator_secret: env.secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        env._pools.clone(),
+        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        env.secret.clone(),
+        env.secret.clone(),
+    ));
     let app = member_sso_router(MemberAuthConfig::default().with_auto_provision(true))
         .layer(axum::Extension(ctx));
     env.idp.assert("sub-dflt", "dflt@example.com");

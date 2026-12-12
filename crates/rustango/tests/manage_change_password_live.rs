@@ -35,10 +35,10 @@ async fn pool() -> Option<sqlx::PgPool> {
 }
 
 async fn fresh(pool: &sqlx::PgPool) {
-    rustango::migrate::drop_all_pool(&pool.clone().into())
+    rustango::migrate::drop_all(&pool.clone().into())
         .await
         .unwrap();
-    rustango::migrate::apply_all_pool(&pool.clone().into())
+    rustango::migrate::apply_all(&pool.clone().into())
         .await
         .unwrap();
 }
@@ -103,11 +103,11 @@ async fn change_operator_password_round_trip() {
             .unwrap();
     let stored_hash = stored.expect("operator row");
     assert!(
-        rustango::tenancy::password::verify("new-secret-456", &stored_hash).unwrap(),
+        rustango::auth::passwords::verify("new-secret-456", &stored_hash).unwrap(),
         "new password failed to verify against updated hash"
     );
     assert!(
-        !rustango::tenancy::password::verify("old-secret-123", &stored_hash).unwrap(),
+        !rustango::auth::passwords::verify("old-secret-123", &stored_hash).unwrap(),
         "old password still verifies — UPDATE didn't take"
     );
 
@@ -183,7 +183,7 @@ async fn create_operator_with_generate_emits_random_password() {
             .unwrap();
     let stored_hash = stored.expect("operator row");
     assert!(
-        rustango::tenancy::password::verify(generated, &stored_hash).unwrap(),
+        rustango::auth::passwords::verify(generated, &stored_hash).unwrap(),
         "printed password didn't verify against stored hash"
     );
 }

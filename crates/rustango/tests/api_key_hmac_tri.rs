@@ -6,12 +6,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::http::{header, request::Parts, Request};
+use rustango::auth::permissions::UserId;
+use rustango::core::tenant::TenantSlug;
 use rustango::core::Column as _;
 use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
     create_api_key, set_api_key_secret, ApiKey, ApiKeyBackend, AuthBackend,
 };
-use rustango::tenancy::{TenantSlug, User};
 use rustango::tri_dialect_test;
 
 /// The throttle and the hash queue are process-global.
@@ -59,10 +60,8 @@ fn parts_at(token: &str, addr: std::net::SocketAddr) -> Parts {
 }
 
 async fn seed_user(pool: &Pool, name: &str) -> i64 {
-    let mut u = User {
-        username: name.to_owned(),
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = name.to_owned();
     u.insert(pool).await.expect("seed user");
     *u.id.get().unwrap()
 }
@@ -87,7 +86,9 @@ async fn ok(pool: &Pool, token: &str) -> bool {
 async fn a_new_key_is_an_hmac_and_skips_argon2(pool: &Pool) {
     let _g = SUITE.lock().await;
     let uid = seed_user(pool, &unique(pool, "hmac")).await;
-    let token = create_api_key(uid, "t", None, pool).await.unwrap();
+    let token = create_api_key(UserId::new(uid), "t", None, pool)
+        .await
+        .unwrap();
     let (prefix, _) = token.split_once('.').unwrap();
     assert!(
         row(pool, prefix).await.key_hash.starts_with(MAC),
@@ -112,7 +113,7 @@ async fn a_legacy_argon2_key_is_upgraded_on_use(pool: &Pool) {
         .subsec_nanos();
     let prefix = format!("{:08x}", nanos ^ UNIQ.fetch_add(1, Ordering::SeqCst) as u32);
     let secret = "0123456789abcdef0123456789abcdef";
-    let argon = rustango::tenancy::password::hash(secret).unwrap();
+    let argon = rustango::auth::passwords::hash(secret).unwrap();
     let mut key = ApiKey {
         id: Default::default(),
         user_id: uid,
@@ -194,7 +195,9 @@ async fn a_key_maced_with_the_raw_secret_still_verifies(pool: &Pool) {
 async fn parallel_calls_from_one_ip_all_pass(pool: &Pool) {
     let _g = SUITE.lock().await;
     let uid = seed_user(pool, &unique(pool, "parallel")).await;
-    let token = create_api_key(uid, "t", None, pool).await.unwrap();
+    let token = create_api_key(UserId::new(uid), "t", None, pool)
+        .await
+        .unwrap();
     let addr: std::net::SocketAddr = "10.63.0.1:1".parse().unwrap();
     let n = rustango::auth::login_throttle::DEFAULT_IP_LIMIT as usize + 5;
     let runs = (0..n).map(|_| {

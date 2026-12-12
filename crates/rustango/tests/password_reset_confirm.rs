@@ -1,6 +1,6 @@
 //! Issue #391 — the password-reset confirmation view.
 //!
-//! Verifies `auth_flows::confirm_password_reset_pool_into` against
+//! Verifies `auth_flows::confirm_password_reset_into` against
 //! sqlite: token round-trips, password gets hashed + written, weak
 //! passwords rejected, expired / tampered tokens rejected.
 
@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use rustango::auth::flows::{
-    confirm_password_reset_pool_into, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
+    confirm_password_reset_into, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
 };
 use rustango::core::SqlValue;
 use rustango::sql::Pool;
@@ -19,23 +19,23 @@ const SECRET: &[u8] = b"a-strong-32-byte-secret-key-here";
 async fn build_pool_with_user(initial_hash: &str) -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite pool");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"CREATE TABLE IF NOT EXISTS "prc_users" (
             "id"            INTEGER PRIMARY KEY AUTOINCREMENT,
             "username"      TEXT NOT NULL,
             "password_hash" TEXT NOT NULL
         )"#,
         Vec::new(),
+        &pool,
     )
     .await
     .expect("create");
     rustango::sql::raw_execute_pool(
-        &pool,
         r#"INSERT INTO "prc_users" ("username", "password_hash") VALUES (?, ?)"#,
         vec![
             SqlValue::String("alice".into()),
             SqlValue::String(initial_hash.into()),
         ],
+        &pool,
     )
     .await
     .expect("seed user");
@@ -69,7 +69,7 @@ async fn confirm_updates_password_on_valid_token() {
         SECRET,
         Duration::from_secs(60),
     );
-    let user_id = confirm_password_reset_pool_into(
+    let user_id = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &url,
         "brand-new-strong-password",
@@ -101,7 +101,7 @@ async fn weak_password_rejected_without_writing() {
         SECRET,
         Duration::from_secs(60),
     );
-    let err = confirm_password_reset_pool_into(
+    let err = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &url,
         "short",
@@ -130,7 +130,7 @@ async fn tampered_signature_rejected() {
     // Flip a single character of the URL after the `?` so the
     // signature no longer matches.
     let tampered = url.replacen("user_id=1", "user_id=2", 1);
-    let err = confirm_password_reset_pool_into(
+    let err = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &tampered,
         "brand-new-strong-password",
@@ -155,7 +155,7 @@ async fn wrong_secret_rejected() {
         SECRET,
         Duration::from_secs(60),
     );
-    let err = confirm_password_reset_pool_into(
+    let err = confirm_password_reset_into(
         LinkTarget::audience(SingleDb::new(&pool), "app"),
         &url,
         "brand-new-strong-password",

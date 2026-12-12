@@ -5,6 +5,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
+use rustango::prelude::*;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use rustango::sql::{on_commit, AtomicTx, ExecError, FetcherPool as _, Pool, SqlError};
+use rustango::sql::{on_commit, AtomicTx, ExecError, Pool, SqlError};
 use rustango::{tri_dialect_test, Model};
 
 #[derive(Model, Debug, Clone)]
@@ -768,9 +769,9 @@ async fn mysql_ddl_implicit_commit_is_reported(pool: &Pool) {
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
         put(tx, 1).await?;
         raw_execute_tx(
-            &mut *tx.lock().await?,
             "CREATE TABLE asp_ddl_probe (id INT)",
             vec![],
+            &mut *tx.lock().await?,
         )
         .await?;
         Ok(())
@@ -785,7 +786,7 @@ async fn mysql_ddl_implicit_commit_is_reported(pool: &Pool) {
     // check at its end finds the implicit commit.
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
         put(tx, 2).await?;
-        raw_execute_pool(&q, "CREATE TABLE asp_ddl_probe (id INT)", vec![]).await?;
+        raw_execute_pool("CREATE TABLE asp_ddl_probe (id INT)", vec![], &q).await?;
         Ok(())
     }))
     .await;
@@ -862,9 +863,9 @@ async fn on_reads_refuse_a_dead_atomic_block(pool: &Pool) {
             let lock = || Note::objects().filter("id", 5_i64).select_for_update();
             lock().fetch_on(&mut held).await?;
             raw_execute_tx(
-                &mut guard,
                 "SET SESSION innodb_lock_wait_timeout = 1",
                 vec![],
+                &mut guard,
             )
             .await?;
             let timed_out = lock().fetch_on(&mut *guard).await;
@@ -881,7 +882,7 @@ async fn on_reads_refuse_a_dead_atomic_block(pool: &Pool) {
                     .fetch_one(&mut **t)
                     .await?;
                 let kill = format!("SELECT pg_terminate_backend({pid})");
-                rustango::sql::raw_execute_pool(&registry, &kill, vec![]).await?;
+                rustango::sql::raw_execute_pool(&kill, vec![], &registry).await?;
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
             #[cfg(feature = "sqlite")]
@@ -961,7 +962,7 @@ async fn pool_writes_roll_back_with_the_block(pool: &Pool) {
         .insert(&q)
         .await?;
         Note::bulk_insert(
-            &[Note {
+            &mut [Note {
                 id: 4,
                 label: "n4".into(),
             }],
@@ -1115,11 +1116,11 @@ async fn mysql_deadlock_aborts_the_block() {
             .unwrap()
     };
     let res: Result<(), ExecError> = within(rustango::atomic!(&p, |tx| {
-        update_tx(&mut *tx.lock().await?, &relabel(1)).await?;
+        update_tx(&relabel(1), &mut *tx.lock().await?).await?;
         a_locked.notify_one();
         b_locked.notified().await;
         let mut guard = tx.lock().await?;
-        let dead = update_tx(&mut guard, &relabel(2)).await;
+        let dead = update_tx(&relabel(2), &mut guard).await;
         let Err(ExecError::Driver(e)) = &dead else {
             panic!("expected the deadlock victim, got {dead:?}");
         };

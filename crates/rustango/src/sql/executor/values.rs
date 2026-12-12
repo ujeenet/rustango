@@ -115,8 +115,8 @@ fn aggregate_cols(query: &AggregateQuery) -> Vec<TypedCol> {
 /// # Errors
 /// SQL compilation or driver failure.
 pub async fn fetch_values_dict(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
     fetch_values_dict_on(pool, query).await
 }
@@ -125,7 +125,7 @@ async fn fetch_values_dict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,
 ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
-    let stmt = exec.dialect().compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     let mut reader = RowReader::new(|| select_model_cols(query), values_width(query));
     run_on(
         exec,
@@ -136,7 +136,7 @@ async fn fetch_values_dict_on<'c, E: SqlExecutor<'c>>(
     .await
 }
 
-/// [`fetch_values_dict`] for an [`AggregateQuery`]: each row comes
+/// `fetch_values_dict` for an [`AggregateQuery`]: each row comes
 /// back keyed by output-column alias. Backs
 /// [`crate::query::AggregateBuilder::fetch`].
 ///
@@ -147,8 +147,8 @@ async fn fetch_values_dict_on<'c, E: SqlExecutor<'c>>(
 /// # Errors
 /// SQL compilation or driver failure.
 pub async fn fetch_aggregate_dict(
-    pool: &Pool,
     query: &AggregateQuery,
+    pool: &Pool,
 ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
     fetch_aggregate_dict_on(pool, query).await
 }
@@ -157,7 +157,7 @@ pub(super) async fn fetch_aggregate_dict_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &AggregateQuery,
 ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
-    let stmt = exec.dialect().compile_aggregate(query)?;
+    let stmt = exec.render(|d| d.compile_aggregate(query))?;
     let mut reader = RowReader::new(|| aggregate_cols(query), usize::MAX);
     run_on(
         exec,
@@ -175,8 +175,8 @@ pub(super) async fn fetch_aggregate_dict_on<'c, E: SqlExecutor<'c>>(
 /// # Errors
 /// SQL compilation or driver failure.
 pub async fn fetch_values_list(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
     fetch_values_list_on(pool, query).await
 }
@@ -185,7 +185,7 @@ pub(crate) async fn fetch_values_list_on<'c, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,
 ) -> Result<Vec<Vec<SqlValue>>, ExecError> {
-    let stmt = exec.dialect().compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     let mut reader = RowReader::new(|| select_model_cols(query), values_width(query));
     run_on(
         exec,
@@ -706,8 +706,8 @@ where
 /// SQL compilation or driver failure, including a decode error when
 /// `U` does not match the column's type or a bare `U` meets NULL.
 pub async fn fetch_values_flat<U: FlatScalar>(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<U>, ExecError> {
     fetch_values_flat_on(pool, query).await
 }
@@ -716,7 +716,7 @@ pub(crate) async fn fetch_values_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
     exec: E,
     query: &SelectQuery,
 ) -> Result<Vec<U>, ExecError> {
-    let stmt = exec.dialect().compile_select(query)?;
+    let stmt = exec.render(|d| d.compile_select(query))?;
     let spec = col_spec(&select_model_cols(query), 0);
     run_on(exec, &stmt.sql, stmt.params, |row| {
         let v: U = match row {
@@ -750,7 +750,7 @@ async fn fetch_aggregate_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
     exec: E,
     query: &AggregateQuery,
 ) -> Result<Vec<U>, ExecError> {
-    let stmt = exec.dialect().compile_aggregate(query)?;
+    let stmt = exec.render(|d| d.compile_aggregate(query))?;
     let spec = col_spec(&aggregate_cols(query), 0);
     run_on(exec, &stmt.sql, stmt.params, |row| {
         let v: U = match row {
@@ -773,14 +773,14 @@ async fn fetch_aggregate_flat_on<'c, U: FlatScalar, E: SqlExecutor<'c>>(
 /// SQL compilation or driver failure, including a decode error when
 /// `K` or `V` does not match its column's type.
 pub async fn fetch_values_pairs<K, V>(
-    pool: &Pool,
     query: &SelectQuery,
+    pool: &Pool,
 ) -> Result<Vec<(K, V)>, ExecError>
 where
     K: FlatScalar,
     V: FlatScalar,
 {
-    let stmt = pool.dialect().compile_select(query)?;
+    let stmt = pool.render(|d| d.compile_select(query))?;
     let cols = select_model_cols(query);
     let (ks, vs) = (col_spec(&cols, 0), col_spec(&cols, 1));
     run_on(pool, &stmt.sql, stmt.params, |row| {
@@ -811,7 +811,7 @@ impl<T: crate::core::Model> crate::query::ValuesQuerySet<T> {
         pool: &Pool,
     ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
         let q = self.compile()?;
-        fetch_values_dict(pool, &q).await
+        fetch_values_dict(&q, pool).await
     }
 }
 
@@ -848,7 +848,7 @@ impl<T: crate::core::Model> crate::query::AggregateBuilder<T> {
         pool: &Pool,
     ) -> Result<Vec<std::collections::HashMap<String, SqlValue>>, ExecError> {
         let q = self.compile()?;
-        fetch_aggregate_dict(pool, &q).await
+        fetch_aggregate_dict(&q, pool).await
     }
 
     /// [`Self::fetch`] on a [`SqlExecutor`]. See
@@ -880,7 +880,7 @@ impl<T: crate::core::Model> crate::query::ValuesListQuerySet<T> {
     /// As [`crate::query::ValuesQuerySet::fetch`].
     pub async fn fetch(self, pool: &Pool) -> Result<Vec<Vec<SqlValue>>, ExecError> {
         let q = self.compile()?;
-        fetch_values_list(pool, &q).await
+        fetch_values_list(&q, pool).await
     }
 
     /// [`Self::fetch`] on a [`SqlExecutor`].
@@ -968,7 +968,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
         V: FlatScalar,
     {
         let q = self.values_list(&[key_col, value_col]).compile()?;
-        fetch_values_pairs::<K, V>(pool, &q).await
+        fetch_values_pairs::<K, V>(&q, pool).await
     }
 
     /// Read one column from the first matching row, or `None` when
@@ -1013,22 +1013,27 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// [`ExecError::Sql`] from the dialect's writer.
     pub fn to_sql(self, pool: &Pool) -> Result<String, ExecError> {
         let q = self.compile()?;
-        let stmt = pool.dialect().compile_select(&q)?;
+        let stmt = pool.render(|d| d.compile_select(&q))?;
         Ok(stmt.sql)
     }
 
     /// `SELECT SUM(col)` over the matching rows, or `Ok(None)` when
-    /// none match. `Model::sum` is this over the default queryset.
+    /// none match. `col` is a typed column (`Post::views`) or a field
+    /// name. `Model::sum` is this over the default queryset.
     ///
     /// # Errors
     /// As [`crate::sql::fetch_aggregate_pool`], plus
     /// `ExecError::Query(QueryError::UnknownField)` when the model
     /// has no such column.
-    pub async fn sum<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
+    pub async fn sum<U>(
+        self,
+        col: impl crate::core::ColumnOf<'_, T>,
+        pool: &Pool,
+    ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Sum, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Sum, pool)
             .await
     }
 
@@ -1073,11 +1078,15 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     ///
     /// # Errors
     /// As [`Self::sum`].
-    pub async fn avg<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
+    pub async fn avg<U>(
+        self,
+        col: impl crate::core::ColumnOf<'_, T>,
+        pool: &Pool,
+    ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Avg, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Avg, pool)
             .await
     }
 
@@ -1085,11 +1094,15 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     ///
     /// # Errors
     /// As [`Self::sum`].
-    pub async fn min<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
+    pub async fn min<U>(
+        self,
+        col: impl crate::core::ColumnOf<'_, T>,
+        pool: &Pool,
+    ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Min, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Min, pool)
             .await
     }
 
@@ -1097,11 +1110,15 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     ///
     /// # Errors
     /// As [`Self::sum`].
-    pub async fn max<U>(self, col: &str, pool: &Pool) -> Result<Option<U>, ExecError>
+    pub async fn max<U>(
+        self,
+        col: impl crate::core::ColumnOf<'_, T>,
+        pool: &Pool,
+    ) -> Result<Option<U>, ExecError>
     where
         Option<U>: FlatScalar,
     {
-        self.queryset_aggregate_one::<U>(col, crate::core::AggregateExpr::Max, pool)
+        self.queryset_aggregate_one::<U>(col.field_name(), crate::core::AggregateExpr::Max, pool)
             .await
     }
 
@@ -1138,7 +1155,7 @@ impl<T: crate::core::Model> crate::query::QuerySet<T> {
     /// As [`Self::to_sql`].
     pub fn to_compiled(self, pool: &Pool) -> Result<crate::sql::CompiledStatement, ExecError> {
         let q = self.compile()?;
-        let stmt = pool.dialect().compile_select(&q)?;
+        let stmt = pool.render(|d| d.compile_select(&q))?;
         Ok(stmt)
     }
 }
@@ -1163,7 +1180,7 @@ where
     /// ```
     ///
     /// # Errors
-    /// As [`UpdaterPool::execute_pool`](crate::sql::UpdaterPool::execute_pool),
+    /// As [`UpdaterPool::execute`](crate::sql::UpdaterPool::execute),
     /// plus [`ExecError::Query`] with `QueryError::UnknownField` when
     /// `col` is not a declared field on `T`.
     pub async fn increment(self, col: &str, by: i64, pool: &Pool) -> Result<u64, ExecError> {
@@ -1173,7 +1190,7 @@ where
                 col,
                 crate::sql::model_shortcuts::add_signed_expr(col_static, by),
             )
-            .execute_pool(pool)
+            .execute(pool)
             .await
     }
 
@@ -1204,7 +1221,7 @@ impl<T: crate::core::Model> crate::query::ValuesFlatQuerySet<T> {
         U: FlatScalar,
     {
         let q = self.compile()?;
-        fetch_values_flat::<U>(pool, &q).await
+        fetch_values_flat::<U>(&q, pool).await
     }
 
     /// Return the first row's cell, or `None` when nothing matches.
@@ -1212,7 +1229,7 @@ impl<T: crate::core::Model> crate::query::ValuesFlatQuerySet<T> {
     /// does not build rows you will not read.
     ///
     /// ```ignore
-    /// let name: Option<String> = User::query()
+    /// let name: Option<String> = User::objects()
     ///     .filter("id", 1_i64)
     ///     .values_list_flat("name")
     ///     .first::<String>(&pool).await?;

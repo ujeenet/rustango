@@ -1,49 +1,22 @@
-//! `insert` / `insert_on` and the `&Pool` insert.
+//! `insert` / `insert_on`, the `&Pool` insert and `insert_or_ignore`.
 
 use crate::model::methods::{restore_auto_now_unless, ModelCtx};
 use crate::util::parse::ident_name;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
-pub(crate) fn pool_insert_plain(cx: &ModelCtx) -> TokenStream2 {
+/// `insert_or_ignore`, as `__InsertOrIgnore`: an audited model has none.
+pub(crate) fn emit_insert_or_ignore(cx: &ModelCtx) -> TokenStream2 {
     let ModelCtx {
         fields,
         audited_fields,
         ..
     } = *cx;
     let root = &cx.root;
-    // `insert_pool(&Pool)` — v0.23.0-batch9. Non-audited models only
-    // (audit-on-connection over &Pool needs a bi-dialect transaction
-    // helper, deferred). Two body shapes:
-    // - has_auto: build InsertQuery skipping Auto::Unset columns,
-    //   request Auto cols in `returning`, dispatch via
-    //   `insert_returning_pool`, then on the returned `PgRow` /
-    //   `MySqlAutoId(id)` enum — pull each Auto field from the PG
-    //   row OR drop the single i64 into the first Auto field on MySQL
-    //   (multi-Auto models on MySQL error at runtime since
-    //   `LAST_INSERT_ID()` only reports one)
-    // - non-Auto: build InsertQuery with explicit columns/values and
-    //   call `insert_pool` (no returning needed)
-    // pool_insert_method body for the audited Auto-PK case is moved
-    // to after audit_pair_tokens / audit_pk_to_string (they live
-    // ~150 lines below). This block keeps the non-audited and
-    // non-Auto branches in place — the audited Auto-PK arm is
-    // computed below and merged via the dispatch helper variable.
-    if audited_fields.is_some() && !fields.has_auto {
-        // Audited models with explicit (non-Auto) PKs go through
-        // the non-Auto insert path below — the audit emit is one
-        // round-trip after the INSERT inside the same tx via
-        // audit::save_one_with_audit? No, INSERT semantics
-        // differ. For non-Auto PK + audited, route through a
-        // dedicated insert + audit emit on the same tx, but defer
-        // the macro emission to the audit-bundle-aware block below
-        // — this `quote!()` placeholder gets overwritten there.
-        quote!()
-    } else if audited_fields.is_some() && fields.has_auto {
-        // Audited Auto-PK insert_pool — assembled after the audit
-        // bundles. Placeholder; real emission below.
-        quote!()
-    } else if fields.has_auto {
+    if audited_fields.is_some() {
+        return quote!();
+    }
+    let body = if fields.has_auto {
         let pushes = &fields.insert_pushes;
         // A row not inserted was never saved, so a Rust-filled value must not stay (#1937).
         let filled = &fields.rust_filled_idents;
@@ -51,7 +24,7 @@ pub(crate) fn pool_insert_plain(cx: &ModelCtx) -> TokenStream2 {
             .iter()
             .map(|i| quote::format_ident!("__{}_was_unset", ident_name(i)))
             .collect();
-        let insert_or_ignore_call = quote! {
+        quote! {
             #( let #was_unset = matches!(&self.#filled, #root::__rt::sql::Auto::Unset); )*
             let mut _columns: ::std::vec::Vec<&'static str> =
                 ::std::vec::Vec::new();
@@ -63,97 +36,30 @@ pub(crate) fn pool_insert_plain(cx: &ModelCtx) -> TokenStream2 {
                 _columns,
                 _values,
             );
-            let _result = #root::__rt::sql::insert_or_ignore(pool, &_query).await;
+            let _result = #root::__rt::sql::insert_or_ignore(&_query, pool).await;
             if !matches!(_result, ::core::result::Result::Ok(true)) {
                 #( if #was_unset { self.#filled = #root::__rt::sql::Auto::Unset; } )*
             }
             _result
-        };
-        // When every `Auto<T>` field is filled Rust-side
-        // (`default_uuid_v7`, issue #823), there is no column to read
-        // back from the database — `returning_cols` is empty. Route
-        // through plain `insert_pool` instead of
-        // `insert_returning_pool` to skip the redundant RETURNING /
-        // LAST_INSERT_ID round-trip.
-        if fields.returning_cols.is_empty() {
-            quote! {
-
-                /// Eloquent `Model::insertOrIgnore()` — same shape
-                /// as the auto-PK branch above. Returns `Ok(true)`
-                /// when inserted, `Ok(false)` when a conflict caused
-                /// the INSERT to silently skip.
-                ///
-                /// # Errors
-                /// As [`Self::insert`].
-                pub async fn insert_or_ignore(
-                    &mut self,
-                    pool: &#root::__rt::sql::Pool,
-                ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
-                    #insert_or_ignore_call
-                }
-            }
-        } else {
-            quote! {
-
-                /// Eloquent `Model::insertOrIgnore()` — INSERT this
-                /// row or silently skip on unique-constraint
-                /// violation. Returns `Ok(true)` when a row was
-                /// inserted, `Ok(false)` when a conflict caused the
-                /// INSERT to silently skip.
-                ///
-                /// **Caveat on auto-PK models**: when the row is
-                /// skipped (conflict), this instance's `Auto<T>`
-                /// fields stay `Unset` — no PK is back-populated
-                /// because the server didn't auto-assign one. For
-                /// "insert then read back the PK or the existing
-                /// row's PK", use the `upsert` family or
-                /// `get_or_create`.
-                ///
-                /// # Errors
-                /// As [`Self::insert`].
-                pub async fn insert_or_ignore(
-                    &mut self,
-                    pool: &#root::__rt::sql::Pool,
-                ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
-                    #insert_or_ignore_call
-                }
-            }
         }
     } else {
         let insert_columns = &fields.insert_columns;
         let insert_values = &fields.insert_values;
         quote! {
-
-            /// Eloquent `Model::insertOrIgnore()` — INSERT this row
-            /// or silently skip on unique-constraint violation. Maps
-            /// to per-dialect "INSERT ... DO NOTHING on conflict":
-            /// PG `INSERT … ON CONFLICT DO NOTHING`, SQLite
-            /// `INSERT … ON CONFLICT DO NOTHING` (3.24+), MySQL an
-            /// `ON DUPLICATE KEY UPDATE` that leaves the row as is.
-            ///
-            /// Returns `Ok(true)` when a row was inserted,
-            /// `Ok(false)` when a conflict caused the INSERT to
-            /// silently skip.
-            ///
-            /// Use for "create-if-absent" patterns where you don't
-            /// need the row back. For "find-or-create with the row
-            /// returned", use the queryset-level
-            /// `crate::sql::get_or_create` free function.
-            ///
-            /// # Errors
-            /// As [`Self::insert`], plus any dialect-specific
-            /// translation error from the ConflictClause writer.
-            pub async fn insert_or_ignore(
-                &self,
-                pool: &#root::__rt::sql::Pool,
-            ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
-                let _query = #root::__rt::core::InsertQuery::new(
-                    <Self as #root::__rt::core::Model>::SCHEMA,
-                    ::std::vec![ #( #insert_columns ),* ],
-                    ::std::vec![ #( #insert_values ),* ],
-                );
-                #root::__rt::sql::insert_or_ignore(pool, &_query).await
-            }
+            let _query = #root::__rt::core::InsertQuery::new(
+                <Self as #root::__rt::core::Model>::SCHEMA,
+                ::std::vec![ #( #insert_columns ),* ],
+                ::std::vec![ #( #insert_values ),* ],
+            );
+            #root::__rt::sql::insert_or_ignore(&_query, pool).await
+        }
+    };
+    quote! {
+        async fn __rustango_insert_or_ignore(
+            &mut self,
+            pool: &#root::__rt::sql::Pool,
+        ) -> ::core::result::Result<bool, #root::__rt::sql::ExecError> {
+            #body
         }
     }
 }
@@ -233,8 +139,7 @@ pub(crate) fn emit_pool_insert(cx: &ModelCtx) -> TokenStream2 {
             quote!()
         }
     } else {
-        // Keep the non-audited pool_insert_method we built earlier.
-        pool_insert_plain(cx)
+        quote!()
     }
 }
 
@@ -252,9 +157,7 @@ pub(crate) fn emit_insert(cx: &ModelCtx) -> TokenStream2 {
     let audited_insert = audited_fields.is_some() && primary_key.is_some();
     let insert_pool_body = if audited_fields.is_some() {
         quote! {
-            ::core::result::Result::Err(#root::__rt::sql::ExecError::MissingPrimaryKey {
-                table: <Self as #root::__rt::core::Model>::SCHEMA.table,
-            })
+            ::core::result::Result::Err(#root::__rt::sql::ExecError::__missing_primary_key(<Self as #root::__rt::core::Model>::SCHEMA.table))
         }
     } else {
         quote!(self.__rustango_insert_exec(pool).await)
@@ -318,11 +221,9 @@ pub(crate) fn emit_insert(cx: &ModelCtx) -> TokenStream2 {
                 let _query = self.__rustango_insert_query();
                 // Every `Auto` filled Rust-side: nothing to read back.
                 if _query.returning.is_empty() {
-                    return #root::__rt::sql::__macro_internals::insert_owned_on(_executor, _query).await;
+                    return #root::__rt::sql::__macro_internals::insert_owned_on(_query, _executor).await;
                 }
-                let _row = #root::__rt::sql::__macro_internals::insert_returning_on(
-                    _executor, _query,
-                )
+                let _row = #root::__rt::sql::__macro_internals::insert_returning_on(_query, _executor)
                 .await?;
                 #root::__rt::sql::apply_auto_pk(_row, self)
             }
@@ -365,10 +266,7 @@ pub(crate) fn emit_insert(cx: &ModelCtx) -> TokenStream2 {
                 &self,
                 _executor: _E,
             ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
-                #root::__rt::sql::__macro_internals::insert_owned_on(
-                    _executor,
-                    self.__rustango_insert_query(),
-                )
+                #root::__rt::sql::__macro_internals::insert_owned_on(self.__rustango_insert_query(), _executor)
                 .await
             }
 

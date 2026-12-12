@@ -151,6 +151,7 @@ Jedes Event trägt ein **Target**, und genau darauf passt
 | `rustango::real_ip` | Weitergeleitete Header ohne vertrauenswürdige Proxys |
 | `rustango::request_timeout` | Request-Timeout |
 | `rustango::scheduler` | Cron / geplante Tasks |
+| `rustango::security_stores` | Sicherheits-Stores, die beim Start pro Prozess zählen, und ein nicht erreichbares `[cache]`-Redis |
 | `rustango::server` | Serverstart und -shutdown |
 | `rustango::session` | Session- und Schlüsseldateien: geladen, erzeugt, Rechte verschärft |
 | `rustango::sessions` | Fehler des Session-Stores in `SessionLayer` |

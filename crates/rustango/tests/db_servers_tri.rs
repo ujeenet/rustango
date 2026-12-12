@@ -9,11 +9,10 @@ mod field_text;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use rustango::core::tenant::BackendKind;
 use rustango::sql::{LoginPassword, Pool};
 use rustango::tenancy::db_server::{self, PasswordChange};
-use rustango::tenancy::{
-    BackendKind, DbServerError, DbServerSpec, TenancyError, TenantPools, TlsMode,
-};
+use rustango::tenancy::{DbServerError, DbServerSpec, TenancyError, TenantPools, TlsMode};
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -117,7 +116,7 @@ impl Env {
     }
 
     fn backend(&self) -> BackendKind {
-        BackendKind::of_pool(&self.registry)
+        BackendKind::of(&self.registry)
     }
 
     fn dir(&self) -> PathBuf {
@@ -718,7 +717,7 @@ async fn reseal_covers_operator_totp(pool: &Pool) {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let code = totp::generate_at(&secret, now, 30, 6);
+        let code = totp::generate_at(&secret, now, Default::default());
         let page = body(c.post("/account/totp", &format!("totp_code={code}")).await).await;
         assert!(page.contains("now on"), "{page}");
         // A NULL `pending_secret` is not an odd row.
@@ -734,7 +733,7 @@ async fn reseal_covers_operator_totp(pool: &Pool) {
             .filter("confirmed", true)
             .update()
             .set("pending_secret", sealed[0].clone())
-            .execute_pool(&env.registry)
+            .execute(&env.registry)
             .await
             .expect("stage a re-enrollment");
 
@@ -785,15 +784,8 @@ enum Mode {
 }
 
 async fn seed_operator(env: &Env) {
-    let mut op = rustango::tenancy::Operator {
-        id: rustango::sql::Auto::default(),
-        username: "op".into(),
-        password_hash: rustango::tenancy::password::hash("letmein").unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op =
+        rustango::tenancy::Operator::new("op", rustango::auth::passwords::hash("letmein").unwrap());
     op.insert(&env.registry).await.expect("seed operator");
 }
 
@@ -891,31 +883,29 @@ impl Console {
     }
 
     async fn boot_with(env: &Env, mode: Mode) -> Self {
-        use rustango::tenancy::operator_console::{
-            router, router_full, router_with_provisioning, SessionSecret,
-        };
+        use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
         let dir = env.dir();
         let app = match mode {
             Mode::Full => typed!(env.registry, p => {
                 let pools = std::sync::Arc::new(p);
                 let provisioner = rustango::tenancy::provision::Provisioner::new(
                     pools.clone(), env.url.clone(), dir).erased();
-                router_with_provisioning(env.registry.clone(), pools, provisioner, SessionSecret::from_env_or_random())
+                OperatorConsole::new(pools, SessionSecret::from_env_or_random()).provisioner(provisioner).router()
             }),
             Mode::NoPools => typed!(env.registry, p => {
+                let pools = std::sync::Arc::new(p);
                 let provisioner = rustango::tenancy::provision::Provisioner::new(
-                    std::sync::Arc::new(p), env.url.clone(), dir).erased();
-                router_full(
-                    env.registry.clone(),
-                    None,
-                    Some(provisioner),
-                    SessionSecret::from_env_or_random(),
-                    rustango::tenancy::branding::default_brand_storage(),
-                    None,
-                    "/_impersonation_handoff".into(),
-                )
+                    pools.clone(), env.url.clone(), dir).erased();
+                OperatorConsole::new(pools, SessionSecret::from_env_or_random())
+                    .read_only()
+                    .provisioner(provisioner)
+                    .router()
             }),
-            Mode::ReadOnly => router(env.registry.clone(), SessionSecret::from_env_or_random()),
+            Mode::ReadOnly => typed!(env.registry, p => {
+                OperatorConsole::new(std::sync::Arc::new(p), SessionSecret::from_env_or_random())
+                    .read_only()
+                    .router()
+            }),
         };
         let mut c = Self {
             app,
@@ -1148,7 +1138,7 @@ async fn reseal_covers_sso_client_secrets() {
          enabled, sort_order, allow_email_link, created_at, updated_at) VALUES ('g', 'G', \
          'google', 'cid', '{sealed}', 1, 0, 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
     );
-    rustango::sql::raw_execute_pool(&env.registry, &insert, Vec::new())
+    rustango::sql::raw_execute_pool(&insert, Vec::new(), &env.registry)
         .await
         .unwrap();
     std::env::set_var("RUSTANGO_SECRET_KEY_PREVIOUS", old);

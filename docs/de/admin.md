@@ -108,7 +108,7 @@ ausübt:
         ordering           = "-published_at",
         list_per_page      = 10,
         date_hierarchy     = "published_at",
-        fieldsets          = "Content: title, body, status | Publishing: author_id, published_at, view_count",
+        fieldsets          = "Content: title, slug, body, status | Publishing: author_id, published_at, view_count",
         actions            = "publish, archive",
     ),
     audit(track = "title, body, status"),
@@ -192,8 +192,8 @@ Spalte hinzu, unter Verwendung der tri-dialektalen Datumsextraktion (PostgreSQL
 Abschnitte; ohne es erscheinen alle bearbeitbaren Felder in einem Block.
 
 Ein Erstellen-Formular, das eine Pflichtspalte weglässt (not null, ohne Default), lässt
-sich nicht speichern, wenn kein Hook den Wert setzt. Der Admin loggt beim Start eine
-Warnung, die solche Spalten nennt; er verweigert den Start nicht.
+sich nie speichern, daher panikt der Aufbau des Admins und nennt Modell und Spalte.
+Eine `read_only`-Tabelle ist ausgenommen.
 
 [![Das Post-Änderungsformular gegliedert in die Feldgruppen Content und Publishing, jedes Feld mit dem passenden Eingabe-Widget für seinen Typ](../img/admin-fieldsets.png)](../img/admin-fieldsets.png)
 
@@ -300,7 +300,7 @@ let admin_router = admin::Builder::new(pool)
                 .set("status", "published")
                 .compile()
                 .map_err(|e| AdminError::Internal(e.to_string()))?;
-            rustango::sql::update_tx(ctx.tx(), &query).await?;
+            rustango::sql::update_tx(&query, ctx.tx()).await?;
             Ok(())
         })
     })
@@ -536,6 +536,7 @@ read_only_tables = ["orders"]
 | `url_prefix` | `/__admin` | `[routes] admin_url` | Präfix jedes Admin-Links. Hänge den Router unter demselben Pfad ein: `Builder::settings_prefix(&settings)` liefert ihn, und das Scaffold fällt auf `/admin` zurück |
 | `allowed_tables` | `[]`, jedes Modell | | Wie `show_only` |
 | `read_only_tables` | `[]` | | Wie `read_only` |
+| `require_access_admin` | `true` | | Nur Tenant-Admin: Ein Nicht-Superuser braucht `auth.access_admin`, sonst 403. `false` lässt jeden aktiven Benutzer hinein, begrenzt auf seine Tabellenrechte |
 
 Eine Tenancy-App (`Cli::tenancy()`) wendet `title`, `subtitle`, `url_prefix`,
 `allowed_tables` und `read_only_tables` auch auf den Tenant-Admin an.
@@ -562,6 +563,30 @@ In einem Tenancy-Projekt läuft der Admin jedes Tenants auf dessen Host unter
 `/admin` (`RouteConfig::admin_url`; der `Builder`-Standard `/__admin` gilt hier
 nicht). Alte `/__admin`-Links erreichen ihn weiterhin, außer
 `RouteConfig::legacy()` macht `/__admin` zum Hauptpfad.
+
+Ein selbst gebauter `TenantAdminBuilder` muss vor `build()` seine Anmeldung
+wählen: `.with_session(secret)` für den Tenant-Login oder
+`.without_auth("Grund")` für eine Demo oder ein vertrautes Intranet, in dem
+jeder Besucher den Tenant lesen und ändern kann. Ohne eins von beiden kompiliert
+`build()` nicht; der Grund wird beim Start geloggt. `server::Builder` und `Cli`
+fügen die Session selbst hinzu.
+
+Mit Session kommt ein Nicht-Superuser nur mit `auth.access_admin` hinein
+(direkt oder über eine Rolle); ohne bekommt er 403. Abschalten mit
+`.require_access_admin(false)` oder `[admin] require_access_admin = false`.
+In den Tabellen für Rollen, Rollenrechte, Benutzerrollen und Benutzerrechte
+vergibt oder entzieht ein Nicht-Superuser nur Codenamen, die er selbst hat,
+weist nur Rollen zu, deren Codenamen er alle hat, und ändert nie seine eigenen
+Rollen oder Rechte. Eine Rolle löschen oder umbenennen zählt wie das Entziehen
+all ihrer Codenamen. Eine als verwaltet markierte Rolle (angelegt von
+`create_role`, `get_or_create_role` oder `create-role`) finden Seeds und
+SSO-Rollenzuordnungen über ihren Namen; nur ein Superuser darf hier eine
+anlegen, sie umbenennen oder löschen oder `managed` ändern. Jede solche Änderung hinterlässt eine Audit-Zeile.
+
+Solange ein Operator impersoniert, ist kein Benutzerdatensatz angemeldet:
+`AdminSession.user_id` ist `None` (ein `Option<i64>`), ebenso
+`TenantSessionPayload::user_id()`. Die Seiten für Passwortänderung und TOTP im
+Admin lehnen einen impersonierenden Operator ab.
 
 Der Tenant-Admin nimmt seinen Namen aus `brand_name` der `Org`-Zeile, sonst
 `[admin] title`, sonst `[brand] name`, sonst dem Anzeigenamen des Tenants;

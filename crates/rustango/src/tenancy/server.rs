@@ -26,8 +26,8 @@
 //! `#[derive(Model)]` available under tenant subdomains. If you need
 //! per-model allow-lists, custom resolver chains, operator routes that
 //! mutate, or arbitrary middleware, hand-roll your binary using
-//! `operator_console::router` + `admin::TenantAdminBuilder` directly
-//! (`examples/multitenant_demo.rs` shows the full shape).
+//! `operator_console::OperatorConsole` + `admin::TenantAdminBuilder` directly
+//! (see [`crate::server::Builder`] for how the framework wires them).
 
 /// Defaults for `manage run-server`. All fields are env-overridable;
 /// the struct is exposed so programmatic callers can tweak them.
@@ -54,7 +54,7 @@ impl Default for ServerConfig {
 
 impl ServerConfig {
     /// Read overrides from env: `RUSTANGO_BIND` and the apex from
-    /// [`apex_domain`]. Anything unset uses the default.
+    /// `apex_domain`. Anything unset uses the default.
     #[must_use]
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
@@ -177,7 +177,7 @@ pub(crate) fn tenant_origin(host: &str, port_suffix: &str) -> String {
 /// [`super::TenancyError::Validation`] for an org no resolver routes: no
 /// host or path prefix (a port alone counts only with port routing on).
 pub(crate) fn tenant_link(
-    org: &super::Org,
+    org: &crate::core::tenant::Org,
     path: &str,
     request_host: Option<&str>,
     apex: &LinkApex,

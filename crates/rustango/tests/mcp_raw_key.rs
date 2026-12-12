@@ -14,12 +14,11 @@
 #![cfg(all(feature = "sqlite", feature = "mcp", feature = "testkit"))]
 #![allow(irrefutable_let_patterns)] // Pool is single-variant in sqlite-only builds
 
-use rustango::auth::permissions::set_user_perm_pool;
+use rustango::auth::permissions::set_user_perm;
 use rustango::mcp::verify_raw_agent_credential;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::{
-    create_skill_pool, create_user_key_pool, map_skill_to_permission_pool, revoke_user_key_pool,
-    rotate_agent_secret_pool,
+    create_skill, create_user_key, map_skill_to_permission, revoke_user_key, rotate_agent_secret,
 };
 
 async fn world() -> Pool {
@@ -55,7 +54,7 @@ async fn make_user(pool: &Pool, name: &str) -> i64 {
 }
 
 async fn skill_world(pool: &Pool) {
-    create_skill_pool(
+    create_skill(
         pool,
         "editor",
         "Editor",
@@ -65,7 +64,7 @@ async fn skill_world(pool: &Pool) {
     )
     .await
     .expect("skill");
-    map_skill_to_permission_pool(pool, "editor", "thing.edit")
+    map_skill_to_permission(pool, "editor", "thing.edit")
         .await
         .expect("map");
 }
@@ -75,7 +74,8 @@ async fn raw_credential_resolves_live_rbac_scope() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "alice").await;
-    set_user_perm_pool(
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
@@ -84,7 +84,7 @@ async fn raw_credential_resolves_live_rbac_scope() {
     .await
     .expect("grant perm");
 
-    let issued = create_user_key_pool(&pool, uid, "alice's key", &[])
+    let issued = create_user_key(&pool, uid, "alice's key", &[])
         .await
         .expect("key");
 
@@ -97,7 +97,7 @@ async fn raw_credential_resolves_live_rbac_scope() {
     .await
     .expect("check runs")
     .expect("raw credential verifies");
-    assert_eq!(agent.user_id, Some(uid));
+    assert_eq!(agent.user_id, Some(rustango::auth::UserId::new(uid)));
     assert_eq!(agent.tenant, "acme");
     assert_eq!(agent.skills, vec!["editor"]);
     assert_eq!(agent.tools, vec!["edit_thing"]);
@@ -105,7 +105,8 @@ async fn raw_credential_resolves_live_rbac_scope() {
 
     // RBAC change reflects on the very next request (grants are never
     // cached), including through the argon2-skip cache-hit path.
-    set_user_perm_pool(
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         false,
@@ -130,7 +131,8 @@ async fn revoked_key_is_refused_immediately() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "bob").await;
-    set_user_perm_pool(
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
@@ -138,7 +140,7 @@ async fn revoked_key_is_refused_immediately() {
     )
     .await
     .expect("grant");
-    let issued = create_user_key_pool(&pool, uid, "bob's key", &[])
+    let issued = create_user_key(&pool, uid, "bob's key", &[])
         .await
         .expect("key");
     let agent_id = issued.agent.id.get().copied().unwrap();
@@ -154,9 +156,7 @@ async fn revoked_key_is_refused_immediately() {
     .is_some());
     // …then revoke: the liveness check runs per request, so even a cached
     // verification is refused straight away.
-    revoke_user_key_pool(&pool, uid, agent_id)
-        .await
-        .expect("revoke");
+    revoke_user_key(&pool, uid, agent_id).await.expect("revoke");
     assert!(
         verify_raw_agent_credential(
             &pool,
@@ -184,7 +184,8 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
     let pool = world().await;
     skill_world(&pool).await;
     let uid = make_user(&pool, "carol").await;
-    set_user_perm_pool(
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
@@ -192,7 +193,7 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
     )
     .await
     .expect("grant");
-    let issued = create_user_key_pool(&pool, uid, "carol's key", &[])
+    let issued = create_user_key(&pool, uid, "carol's key", &[])
         .await
         .expect("key");
     let name = issued.agent.name.clone();
@@ -211,9 +212,7 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
         "precondition: the freshly issued token authenticates",
     );
 
-    let rotated = rotate_agent_secret_pool(&pool, &name)
-        .await
-        .expect("rotate");
+    let rotated = rotate_agent_secret(&pool, &name).await.expect("rotate");
 
     assert!(
         verify_raw_agent_credential(
@@ -247,7 +246,7 @@ async fn a_rotated_secret_stops_working_even_with_a_warm_cache() {
 async fn deactivated_owner_is_refused() {
     let pool = world().await;
     let uid = make_user(&pool, "carol").await;
-    let issued = create_user_key_pool(&pool, uid, "carol's key", &[])
+    let issued = create_user_key(&pool, uid, "carol's key", &[])
         .await
         .expect("key");
     assert!(verify_raw_agent_credential(
@@ -284,7 +283,7 @@ async fn deactivated_owner_is_refused() {
 async fn garbage_and_wrong_secrets_are_refused() {
     let pool = world().await;
     let uid = make_user(&pool, "dave").await;
-    let issued = create_user_key_pool(&pool, uid, "dave's key", &[])
+    let issued = create_user_key(&pool, uid, "dave's key", &[])
         .await
         .expect("key");
 
@@ -346,7 +345,8 @@ async fn credential_does_not_cross_tenants() {
     skill_world(&globex).await;
 
     let uid = make_user(&acme, "alice").await;
-    set_user_perm_pool(
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "thing.edit",
         true,
@@ -354,7 +354,7 @@ async fn credential_does_not_cross_tenants() {
     )
     .await
     .expect("grant perm");
-    let issued = create_user_key_pool(&acme, uid, "alice's key", &[])
+    let issued = create_user_key(&acme, uid, "alice's key", &[])
         .await
         .expect("key");
 
@@ -393,10 +393,10 @@ async fn credential_does_not_cross_tenants() {
     // sequences, so giving globex one key makes them collide at 1.
     //
     // Without that row this assertion passed for the wrong reason:
-    // `agent_auth_state_pool` returned `None` and the refusal proved
+    // `agent_auth_state` returned `None` and the refusal proved
     // nothing about re-binding (#1604 review, tenancy-001).
     let g_uid = make_user(&globex, "mallory").await;
-    let g_issued = create_user_key_pool(&globex, g_uid, "mallory's key", &[])
+    let g_issued = create_user_key(&globex, g_uid, "mallory's key", &[])
         .await
         .expect("globex key");
     assert_eq!(

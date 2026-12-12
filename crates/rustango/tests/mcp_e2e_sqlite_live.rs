@@ -21,8 +21,8 @@ use rustango::mcp::{
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 use rustango::tenancy::{
-    add_skill_resource_pool, authenticate_agent_pool, create_agent_pool, create_skill_pool,
-    grant_skill_pool, resolve_agent_grants_pool, Agent,
+    add_skill_resource, authenticate_agent, create_agent, create_skill, grant_skill,
+    resolve_agent_grants, Agent,
 };
 use serde_json::json;
 
@@ -70,10 +70,10 @@ async fn full_agent_loop() {
         .expect("migrate framework");
 
     // 1. Provision an agent (one-time secret).
-    let issued = create_agent_pool(&pool, "e2e-bot").await.expect("agent");
+    let issued = create_agent(&pool, "e2e-bot").await.expect("agent");
 
     // 2. Define a skill bundling the `echo` tool + a resource + a prompt.
-    create_skill_pool(
+    create_skill(
         &pool,
         "greeter",
         "Greeter",
@@ -83,7 +83,7 @@ async fn full_agent_loop() {
     )
     .await
     .expect("skill");
-    add_skill_resource_pool(
+    add_skill_resource(
         &pool,
         "greeter",
         "greet://welcome",
@@ -94,7 +94,7 @@ async fn full_agent_loop() {
     .expect("resource");
 
     // 3. Grant the skill to the agent.
-    grant_skill_pool(
+    grant_skill(
         &pool,
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         "e2e-bot",
@@ -104,7 +104,7 @@ async fn full_agent_loop() {
     .expect("grant");
 
     // 4. Credential → identity (what the `/token` endpoint does).
-    let agent_row = authenticate_agent_pool(&pool, "e2e-bot", &issued.token)
+    let agent_row = authenticate_agent(&pool, "e2e-bot", &issued.token)
         .await
         .expect("auth call")
         .expect("valid credential");
@@ -123,16 +123,18 @@ async fn full_agent_loop() {
     );
 
     // 5. Resolve grants → issue a tenant-pinned scoped JWT.
-    let (skills, tools) = resolve_agent_grants_pool(&pool, agent_id).await.unwrap();
+    let (skills, tools) = resolve_agent_grants(&pool, agent_id).await.unwrap();
     assert_eq!(skills, vec!["greeter"]);
     assert_eq!(tools, vec!["echo"]);
     let jwt = Arc::new(
-        JwtLifecycle::new(b"e2e-secret-at-least-32-bytes-long!!".to_vec())
-            .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
+        JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"e2e-secret-at-least-32-bytes-long!!".to_vec(),
+        ))
+        .with_jti_store(Arc::new(rustango::auth::jti_store::InMemoryJtiStore::new())),
     );
     let token = issue_agent_token(
         &jwt,
-        agent_id,
+        rustango::auth::AgentId::new(agent_id),
         &rustango::core::tenant::TenantSlug::new(1, "acme"),
         &skills,
         &tools,

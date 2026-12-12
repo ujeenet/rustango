@@ -28,7 +28,8 @@
 //! The accessor is chainable — additional filters, ordering, and
 //! limits compose normally on top of the through-clause.
 
-use rustango::sql::{sqlx, Auto, FetcherPool as _, ForeignKey, Pool};
+use rustango::prelude::*;
+use rustango::sql::{sqlx, Auto, ForeignKey, Pool};
 use rustango::Model;
 
 #[derive(Model, Debug, Clone)]
@@ -132,7 +133,7 @@ async fn seed(pool: &Pool) -> (i64, i64) {
             let mut u = User {
                 id: Auto::default(),
                 name: (*n).into(),
-                country_id: ForeignKey::unloaded(country_id),
+                country_id: ForeignKey::new(country_id),
             };
             u.save(pool).await.unwrap();
             let user_id = u.id.get().copied().unwrap();
@@ -140,7 +141,7 @@ async fn seed(pool: &Pool) -> (i64, i64) {
                 let mut p = Post {
                     id: Auto::default(),
                     title: format!("{n}-post-{i}"),
-                    author_id: ForeignKey::unloaded(user_id),
+                    author_id: ForeignKey::new(user_id),
                 };
                 p.save(pool).await.unwrap();
             }

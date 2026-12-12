@@ -23,8 +23,7 @@ fn back_to_migrate(e: TenancyError) -> MigrateError {
     match e {
         TenancyError::Migrate(e) => e,
         // The dispatcher wraps it again: one prefix, not two.
-        TenancyError::Validation(msg) => MigrateError::Validation(msg),
-        other => MigrateError::Validation(other.to_string()),
+        other => MigrateError::Validation(other.refusal().unwrap_or_else(|| other.to_string())),
     }
 }
 
@@ -158,7 +157,9 @@ async fn apply<DB: TenantDb>(
     let (mut fo, plan) = fleet_flags(args)?;
     if plan {
         let mut refused = 0;
-        for (label, planned) in fleet::plan_fleet(f.pools, dir, f.registry_url, &fo).await? {
+        // Boxed: the fleet futures are large in debug builds.
+        let planned = Box::pin(fleet::plan_fleet(f.pools, dir, f.registry_url, &fo)).await?;
+        for (label, planned) in planned {
             writeln!(w, "-- {label}")?;
             match planned {
                 Ok(lines) if lines.is_empty() => writeln!(w, "nothing to apply")?,
@@ -183,7 +184,7 @@ async fn apply<DB: TenantDb>(
     // SIGTERM or Ctrl-C: each tenant finishes its unit in flight, then it stops (6.11).
     let on_signal = crate::server::shutdown::StopOnSignal::listen();
     fo.stop = Some(on_signal.flag());
-    let report = fleet::run_fleet(f.pools, dir, f.registry_url, &fo).await?;
+    let report = Box::pin(fleet::run_fleet(f.pools, dir, f.registry_url, &fo)).await?;
     drop(on_signal);
     writeln!(
         w,
@@ -219,11 +220,11 @@ async fn apply<DB: TenantDb>(
     }
     let failed = report.failed().count();
     if failed > 0 {
-        return Err(TenancyError::Validation(format!(
-            "{failed} of {} tenant(s) failed, {} skipped; see the report above",
-            report.tenants.len() + report.skipped.len(),
-            report.skipped.len()
-        )));
+        return Err(TenancyError::Migrate(MigrateError::TenantsFailed {
+            failed,
+            total: report.tenants.len() + report.skipped.len(),
+            skipped: report.skipped.len(),
+        }));
     }
     Ok(())
 }
@@ -275,11 +276,14 @@ async fn down<DB: TenantDb>(
         )));
     }
     let registry = f.pools.registry_pool();
+    // SIGTERM or Ctrl-C: the unit in flight finishes, no further database starts.
+    let on_signal = crate::server::shutdown::StopOnSignal::listen();
     let cmd = DownCmd {
         back: &back,
         tenants,
         registry_too,
         abandon: p.has("--abandon-fleet-run"),
+        stop: on_signal.flag(),
     };
     let (reg, cmd) = (&registry, &cmd);
     // Boxed: inline, the down future overflowed a debug test thread's stack.
@@ -293,9 +297,29 @@ struct DownCmd<'a> {
     tenants: Option<Tenants<'a>>,
     registry_too: bool,
     abandon: bool,
+    /// Set by a shutdown signal.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl DownCmd<'_> {
+    /// `opts` with the shutdown flag.
+    fn stoppable(&self, opts: Options) -> Options {
+        Options {
+            stop: Some(self.stop.clone()),
+            ..opts
+        }
+    }
+
+    /// Before the next database: a shutdown already came.
+    fn halted(&self) -> Result<(), TenancyError> {
+        if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(TenancyError::Migrate(MigrateError::Stopped(
+                "a shutdown signal; later databases were not rolled back".to_owned(),
+            )));
+        }
+        Ok(())
+    }
+
     /// The command as its fleet record names it: a rerun of the same one
     /// resumes that record.
     fn spec(&self) -> String {
@@ -389,6 +413,7 @@ async fn down_locked<DB: TenantDb>(
             "down",
             &run::plan_hash(&project),
             cmd.abandon,
+            run::STALE_AFTER,
             Some(&serde_json::to_string(&detail).map_err(MigrateError::from)?),
         )
         .await?;
@@ -400,10 +425,10 @@ async fn down_locked<DB: TenantDb>(
         Box::pin(down_each(f, dir, cmd, &heads, registry, w)),
     )
     .await;
-    let state = if result.is_ok() {
-        "succeeded"
-    } else {
-        "failed"
+    let state = match &result {
+        Ok(()) => "succeeded",
+        Err(TenancyError::Migrate(MigrateError::Stopped(_))) => "stopped",
+        Err(_) => "failed",
     };
     crate::migrate::v2::ledger::fleet_close(registry, &run_id, state).await?;
     result
@@ -496,8 +521,11 @@ async fn down_each<DB: TenantDb>(
                     }
                     Reached::Unreachable(e) => return Err(stop(&e)),
                 };
+                if !dry {
+                    cmd.halted()?;
+                }
                 let open = t.open().await.map_err(|e| stop(&e))?;
-                let opts = back.opts(fleet::tenant_opts(&t));
+                let opts = cmd.stoppable(back.opts(fleet::tenant_opts(&t)));
                 let r = match steps_on(&slug, &open.pool, &opts).await {
                     Ok(None) => Ok(None),
                     Ok(Some(n)) if n == 0 && back.to().is_none() => {
@@ -523,18 +551,18 @@ async fn down_each<DB: TenantDb>(
             }
             .await;
             match ran {
-                Ok(Some(report)) => crate::migrate::v2::cli::write_back(
-                    w,
-                    Some(&format!("tenant {slug}")),
-                    &report,
-                    dry,
-                )?,
+                Ok(Some(report)) => {
+                    crate::migrate::v2::cli::write_back(
+                        w,
+                        Some(&format!("tenant {slug}")),
+                        &report,
+                        dry,
+                    )?;
+                    crate::migrate::v2::cli::stopped(w, report.stopped)?;
+                }
                 Ok(None) => {}
                 Err(e) if dry => {
-                    let why = match e {
-                        TenancyError::Validation(m) => m,
-                        other => other.to_string(),
-                    };
+                    let why = e.refusal().unwrap_or_else(|| e.to_string());
                     writeln!(w, "tenant {slug}: refused: {why}")?;
                     refused.push(slug);
                 }
@@ -543,16 +571,20 @@ async fn down_each<DB: TenantDb>(
         }
     }
     if cmd.registry_too {
-        let opts = back.opts(Options {
+        if !dry {
+            cmd.halted()?;
+        }
+        let opts = cmd.stoppable(back.opts(Options {
             run_as: RunAs::Registry,
             ..Options::default()
-        });
+        }));
         let report = match steps_on(REGISTRY, registry, &opts).await? {
             Some(0) if back.to().is_none() => run::Report::default(),
             Some(n) => back.run_steps(registry, dir, &opts, n).await?,
             None => back.run(registry, dir, &opts).await?,
         };
         crate::migrate::v2::cli::write_back(w, Some("registry"), &report, dry)?;
+        crate::migrate::v2::cli::stopped(w, report.stopped)?;
     }
     if !refused.is_empty() {
         return Err(TenancyError::Validation(format!(

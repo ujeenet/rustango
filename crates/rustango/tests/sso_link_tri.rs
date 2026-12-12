@@ -7,7 +7,6 @@ use rustango::auth::sso::link::{
     create_link, linked_user, sign_in, Account, AccountLookup, EmailLookup, LinkRefusal, SsoLink,
 };
 use rustango::auth::sso::{list_enabled, resolve_by_slug, LinkSource, ProviderKey, SsoProvider};
-use rustango::auth::User;
 use rustango::orm::casts::{Cast, EncryptedString};
 use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
@@ -61,14 +60,12 @@ async fn setup(pool: &Pool) {
 }
 
 fn profile(sub: &str, email: &str) -> NormalizedUser {
-    NormalizedUser {
-        provider: "oidc".into(),
-        provider_user_id: sub.into(),
-        email: Some(email.into()),
-        email_verified: true,
-        name: None,
-        avatar_url: None,
-        raw: serde_json::json!({}),
+    {
+        let mut v = NormalizedUser::new("oidc", sub);
+        v.email = Some(email.into());
+        v.email_verified = true;
+        v.raw = serde_json::json!({});
+        v
     }
 }
 
@@ -120,48 +117,19 @@ impl AccountLookup for Racing<'_> {
 }
 
 async fn provider(pool: &Pool, slug: &str, allow_email_link: bool) {
-    let mut p = SsoProvider {
-        id: Auto::default(),
-        slug: slug.into(),
-        label: format!("Sign in with {slug}"),
-        kind: "oidc".into(),
-        issuer_url: Some("https://idp.example".into()),
-        client_id: "cid".into(),
-        client_secret: Cast::new("s3cret".into()),
-        enabled: true,
-        sort_order: 3,
-        scopes: Some("openid email".into()),
-        allow_email_link,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: Auto::default(),
-        updated_at: Auto::default(),
-    };
+    let mut p = SsoProvider::new(slug, "oidc", "cid", "s3cret");
+    p.label = format!("Sign in with {slug}");
+    p.issuer_url = Some("https://idp.example".into());
+    p.sort_order = 3;
+    p.scopes = Some("openid email".into());
+    p.allow_email_link = allow_email_link;
     p.insert(pool).await.expect("insert provider");
 }
 
 async fn user(pool: &Pool, name: &str, email: &str) -> i64 {
-    let mut u = User {
-        username: name.into(),
-        email: Some(email.into()),
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = name.into();
+    u.email = Some(email.into());
     u.insert(pool).await.expect("insert user");
     u.id.get().copied().unwrap()
 }
@@ -398,7 +366,7 @@ async fn age_link_by(pool: &Pool, subject: &str, by: chrono::TimeDelta) {
         .filter("subject", subject.to_owned())
         .update()
         .set("created_at", chrono::Utc::now() - by)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .unwrap();
 }
@@ -669,43 +637,11 @@ async fn check_finds_providers_that_refuse_every_user(pool: &Pool) {
             ("free", true),
             ("off", false),
         ] {
-            SharedSsoProvider {
-                id: Auto::default(),
-                slug: slug.into(),
-                label: slug.into(),
-                kind: "oidc".into(),
-                // Not the tenant rows' issuer, so their shared-source link above is no match.
-                issuer_url: Some("https://shared.example".into()),
-                client_id: "cid".into(),
-                client_secret: Cast::new("s3cret".into()),
-                enabled: true,
-                sort_order: 0,
-                scopes: None,
-                allow_email_link: allow,
-                allowed_email_domains: None,
-                blocked_email_domains: None,
-                allowed_idp_tenants: None,
-                allowed_hosted_domains: None,
-                required_claims: serde_json::json!({}),
-                signup_mode: None,
-                default_roles: None,
-                role_map: serde_json::json!({}),
-                role_claims: None,
-                sync_roles_on_login: false,
-                username_from: "email_local".into(),
-                username_clash: "suffix".into(),
-                sync_profile: false,
-                allow_email_link_staff: false,
-                sso_only: false,
-                auto_deactivate_after_days: None,
-                session_ttl_secs: None,
-                superuser_session_ttl_secs: None,
-                created_at: Auto::default(),
-                updated_at: Auto::default(),
-            }
-            .insert(pool)
-            .await
-            .unwrap();
+            let mut p = SharedSsoProvider::new(slug, "oidc", "cid", "s3cret");
+            // Not the tenant rows' issuer, so their shared-source link above is no match.
+            p.issuer_url = Some("https://shared.example".into());
+            p.allow_email_link = allow;
+            p.insert(pool).await.unwrap();
         }
         // `corp` is the tenant's own enabled row, so the shared one is never
         // used here; the tenant's `off` row is disabled, so the shared one is.
@@ -836,42 +772,12 @@ async fn check_warns_about_risky_settings(pool: &Pool) {
             ("invited", Some("invite_only")),
             ("closed", None),
         ] {
-            SharedSsoProvider {
-                id: Auto::default(),
-                slug: slug.into(),
-                label: slug.into(),
-                kind: "oidc".into(),
-                issuer_url: Some("https://shared.example".into()),
-                client_id: "cid".into(),
-                client_secret: Cast::new("s3cret".into()),
-                enabled: true,
-                sort_order: 0,
-                scopes: None,
-                allow_email_link: slug == "closed",
-                allowed_email_domains: Some("example.com".into()),
-                blocked_email_domains: None,
-                allowed_idp_tenants: None,
-                allowed_hosted_domains: None,
-                required_claims: serde_json::json!({}),
-                signup_mode: signup.map(str::to_owned),
-                default_roles: None,
-                role_map: serde_json::json!({}),
-                role_claims: None,
-                sync_roles_on_login: false,
-                username_from: "email_local".into(),
-                username_clash: "suffix".into(),
-                sync_profile: false,
-                allow_email_link_staff: false,
-                sso_only: false,
-                auto_deactivate_after_days: None,
-                session_ttl_secs: None,
-                superuser_session_ttl_secs: None,
-                created_at: Auto::default(),
-                updated_at: Auto::default(),
-            }
-            .insert(pool)
-            .await
-            .unwrap();
+            let mut p = SharedSsoProvider::new(slug, "oidc", "cid", "s3cret");
+            p.issuer_url = Some("https://shared.example".into());
+            p.allow_email_link = slug == "closed";
+            p.allowed_email_domains = Some("example.com".into());
+            p.signup_mode = signup.map(str::to_owned);
+            p.insert(pool).await.unwrap();
         }
         assert_eq!(
             risks(shared_risks(pool).await.unwrap()),
@@ -929,7 +835,7 @@ async fn subject_lookup_has_an_index(pool: &Pool) {
             .filter("subject", "sub-1".to_owned())
             .compile()
             .expect("compile");
-        let plan = rustango::sql::explain_pool(pool, &query, Default::default())
+        let plan = rustango::sql::explain_pool(&query, Default::default(), pool)
             .await
             .expect("explain");
         assert!(plan.contains("subject=?"), "{plan}");

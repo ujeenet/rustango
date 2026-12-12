@@ -1,14 +1,14 @@
 //! v0.41 — MySQL parity for the tri-dialect audit log helpers.
 //!
 //! Mirrors `audit_pool_sqlite_live.rs`. Covers:
-//! - `ensure_table_pool` creates the audit table with the MySQL shape
+//! - `ensure_table` creates the audit table with the MySQL shape
 //!   (JSON column type, BIGINT AUTO_INCREMENT id)
 //! - `emit_one_pool` / `emit_many_pool` insert rows through the
 //!   Pool enum dispatch
-//! - `fetch_for_entity_pool` round-trips JSON `changes`
-//! - `cleanup_older_than_pool` deletes by chrono-side cutoff (not
+//! - `fetch_for_entity` round-trips JSON `changes`
+//! - `cleanup_older_than` deletes by chrono-side cutoff (not
 //!   PG's `NOW() - INTERVAL`)
-//! - `cleanup_keep_last_n_pool` per-entity retention via window
+//! - `cleanup_keep_last_n` per-entity retention via window
 //!   functions (MySQL 8.0+ supports `ROW_NUMBER() OVER`)
 //! - `list` / `count` / `facet_counts` activity-feed
 //!   helpers
@@ -21,8 +21,8 @@
 use std::sync::OnceLock;
 
 use rustango::orm::audit::{
-    self, cleanup_keep_last_n_pool, cleanup_older_than_pool, emit_many, emit_one,
-    ensure_table_pool, fetch_for_entity_pool, AuditOp, AuditSource, PendingEntry,
+    self, cleanup_keep_last_n, cleanup_older_than, emit_many, emit_one, ensure_table,
+    fetch_for_entity, AuditOp, AuditSource, PendingEntry,
 };
 use rustango::sql::Pool;
 use serde_json::json;
@@ -37,18 +37,18 @@ async fn mysql_pool() -> Option<Pool> {
     let _ = sqlx::query("DROP TABLE IF EXISTS rustango_audit_log")
         .execute(pool.as_mysql().expect("a MySQL pool"))
         .await;
-    ensure_table_pool(&pool).await.expect("ensure_table_pool");
+    ensure_table(&pool).await.expect("ensure_table");
     Some(pool)
 }
 
 fn entry(table: &'static str, pk: &str, op: AuditOp, changes: serde_json::Value) -> PendingEntry {
-    PendingEntry {
-        entity_table: table,
-        entity_pk: pk.to_owned(),
-        operation: op,
-        source: AuditSource::Custom("test".into()),
+    PendingEntry::new(
+        table,
+        pk.to_owned(),
+        op,
+        AuditSource::Custom("test".into()),
         changes,
-    }
+    )
 }
 
 #[tokio::test]
@@ -65,9 +65,7 @@ async fn ensure_table_then_emit_one_then_fetch_round_trips_on_mysql() {
     );
     emit_one(&pool, &e).await.expect("emit_one");
 
-    let rows = fetch_for_entity_pool(&pool, "post", "1")
-        .await
-        .expect("fetch");
+    let rows = fetch_for_entity(&pool, "post", "1").await.expect("fetch");
     assert_eq!(rows.len(), 1);
     let r = &rows[0];
     assert_eq!(r.entity_table, "post");
@@ -89,7 +87,7 @@ async fn emit_many_writes_all_entries_in_one_tx_on_mysql() {
     ];
     emit_many(&pool, &entries).await.expect("emit_many");
 
-    let rows = fetch_for_entity_pool(&pool, "post", "10").await.unwrap();
+    let rows = fetch_for_entity(&pool, "post", "10").await.unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].operation, "soft_delete");
     assert_eq!(rows[1].operation, "update");
@@ -110,7 +108,7 @@ async fn cleanup_older_than_clears_when_cutoff_zero_on_mysql() {
         .await
         .unwrap();
     }
-    let removed = cleanup_older_than_pool(&pool, 0).await.unwrap();
+    let removed = cleanup_older_than(&pool, 0).await.unwrap();
     assert_eq!(removed, 5);
 }
 
@@ -126,9 +124,9 @@ async fn cleanup_older_than_keeps_recent_rows_on_mysql() {
     )
     .await
     .unwrap();
-    let removed = cleanup_older_than_pool(&pool, 7).await.unwrap();
+    let removed = cleanup_older_than(&pool, 7).await.unwrap();
     assert_eq!(removed, 0);
-    let still = fetch_for_entity_pool(&pool, "post", "1").await.unwrap();
+    let still = fetch_for_entity(&pool, "post", "1").await.unwrap();
     assert_eq!(still.len(), 1);
 }
 
@@ -148,12 +146,12 @@ async fn cleanup_keep_last_n_prunes_per_entity_history_on_mysql() {
             .await
             .unwrap();
     }
-    let removed = cleanup_keep_last_n_pool(&pool, 2).await.unwrap();
+    let removed = cleanup_keep_last_n(&pool, 2).await.unwrap();
     assert_eq!(removed, 2);
 
-    let p1 = fetch_for_entity_pool(&pool, "post", "1").await.unwrap();
+    let p1 = fetch_for_entity(&pool, "post", "1").await.unwrap();
     assert_eq!(p1.len(), 2);
-    let p2 = fetch_for_entity_pool(&pool, "post", "2").await.unwrap();
+    let p2 = fetch_for_entity(&pool, "post", "2").await.unwrap();
     assert_eq!(p2.len(), 2);
 }
 
@@ -218,17 +216,7 @@ async fn cleanup_older_than_huge_days_keeps_rows_on_mysql() {
         .await
         .unwrap();
     for days in [1_000_000, 200_000_000, i64::MAX] {
-        assert_eq!(
-            cleanup_older_than_pool(&pool, days).await.unwrap(),
-            0,
-            "{days}"
-        );
+        assert_eq!(cleanup_older_than(&pool, days).await.unwrap(), 0, "{days}");
     }
-    assert_eq!(
-        fetch_for_entity_pool(&pool, "post", "1")
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(fetch_for_entity(&pool, "post", "1").await.unwrap().len(), 1);
 }

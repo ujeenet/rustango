@@ -8,10 +8,29 @@
 mod scratch_db;
 
 use rustango::auth::signed_cookie::SessionSecret;
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::sqlx::{self, PgPool};
-use rustango::tenancy::{Org, TenantPools, TenantPoolsConfig};
+use rustango::tenancy::{TenantPools, TenantPoolsConfig};
 use scratch_db::ScratchDb;
+
+/// The tenant's scoped pool as a `PgPool`, for raw `sqlx` calls.
+trait ScopedPg {
+    async fn scoped_pg(
+        &self,
+        org: &rustango::core::tenant::Org,
+    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError>;
+}
+
+impl ScopedPg for rustango::tenancy::TenantPools<rustango::sql::sqlx::Postgres> {
+    async fn scoped_pg(
+        &self,
+        org: &rustango::core::tenant::Org,
+    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError> {
+        let pool = self.scoped_pool(org).await?;
+        Ok(pool.as_postgres().expect("a Postgres tenant").clone())
+    }
+}
 
 struct Env {
     db: ScratchDb,
@@ -134,7 +153,7 @@ async fn tenant_sql_cannot_read_another_tenants_schema() {
         .unwrap();
     let registry = env.registry_user().await;
 
-    let scoped = pools.scoped_pool(&alpha).await.expect("alpha pool");
+    let scoped = pools.scoped_pg(&alpha).await.expect("alpha pool");
     let mut c = scoped.acquire().await.unwrap();
     let role = current_user(&mut c).await;
     assert!(role.starts_with("rgo_t_"), "alpha runs as {role}");
@@ -185,7 +204,7 @@ async fn tenant_sql_cannot_read_another_tenants_schema() {
         .expect_err("cap 0 with roles");
     assert!(err.contains("max_cached_scoped_pools"), "{err}");
 
-    let beta_pool = pools.scoped_pool(&beta).await.expect("beta pool");
+    let beta_pool = pools.scoped_pg(&beta).await.expect("beta pool");
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM notes")
         .fetch_one(&beta_pool)
         .await
@@ -215,7 +234,7 @@ async fn tenants_from_before_roles_get_them() {
     let delta = env.create_schema_tenant(&off, "delta").await;
     let registry = env.registry_user().await;
     let mut c = off
-        .scoped_pool(&gamma)
+        .scoped_pg(&gamma)
         .await
         .unwrap()
         .acquire()
@@ -237,13 +256,7 @@ async fn tenants_from_before_roles_get_them() {
         out.contains("gamma") && out.contains("2 schema tenant"),
         "{out}"
     );
-    let mut c = on
-        .scoped_pool(&gamma)
-        .await
-        .unwrap()
-        .acquire()
-        .await
-        .unwrap();
+    let mut c = on.scoped_pg(&gamma).await.unwrap().acquire().await.unwrap();
     let role = current_user(&mut c).await;
     assert!(role.starts_with("rgo_t_"), "{role}");
     assert_eq!(
@@ -256,7 +269,7 @@ async fn tenants_from_before_roles_get_them() {
     let fresh = env.pools(true);
     let delta_role = {
         let mut c = fresh
-            .scoped_pool(&delta)
+            .scoped_pg(&delta)
             .await
             .expect("first login")
             .acquire()
@@ -275,7 +288,7 @@ async fn tenants_from_before_roles_get_them() {
     }
     let again = env.pools(true);
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM t")
-        .fetch_one(&again.scoped_pool(&delta).await.expect("recreated schema"))
+        .fetch_one(&again.scoped_pg(&delta).await.expect("recreated schema"))
         .await
         .expect("grants on the recreated schema");
     assert_eq!(n, 0);
@@ -284,15 +297,15 @@ async fn tenants_from_before_roles_get_them() {
     let secret = |b: u8| SessionSecret::from_bytes(vec![b; 32]);
     let new_only = TenantPools::new(env.raw.clone()).tenant_role_secret(secret(7));
     let err = new_only
-        .scoped_pool(&delta)
+        .scoped_pg(&delta)
         .await
         .expect_err("new secret alone");
     assert!(err.to_string().contains("ensure-tenant-roles"), "{err}");
     let rotating =
         TenantPools::new(env.raw.clone()).tenant_role_secrets(secret(7), Some(secret(42)));
-    rotating.scoped_pool(&delta).await.expect("previous secret");
+    rotating.scoped_pg(&delta).await.expect("previous secret");
     env.pools(true)
-        .scoped_pool(&delta)
+        .scoped_pg(&delta)
         .await
         .expect("old process still logs in");
     env.run(&rotating, &["ensure-tenant-roles"])
@@ -300,7 +313,7 @@ async fn tenants_from_before_roles_get_them() {
         .expect("move to the new secret");
     TenantPools::new(env.raw.clone())
         .tenant_role_secret(secret(7))
-        .scoped_pool(&delta)
+        .scoped_pg(&delta)
         .await
         .expect("new secret after ensure-tenant-roles");
 
@@ -411,7 +424,7 @@ async fn a_tenant_role_creates_nothing() {
         .execute(&env.raw)
         .await
         .unwrap();
-    let scoped = pools.scoped_pool(&theta).await.expect("theta pool");
+    let scoped = pools.scoped_pg(&theta).await.expect("theta pool");
     let got = refusals(
         &scoped,
         &[
@@ -481,7 +494,7 @@ async fn provisioning_and_migrations_set_up_the_role() {
     assert_eq!(roles, 1, "provisioning made no role");
 
     let kappa = env.create_schema_tenant(&pools, "kappa").await;
-    let tenant = pools.scoped_pool(&kappa).await.expect("kappa pool");
+    let tenant = pools.scoped_pg(&kappa).await.expect("kappa pool");
     let other = format!("rgo_other_{}", std::process::id());
     let mut c = env.raw.acquire().await.unwrap();
     for sql in [

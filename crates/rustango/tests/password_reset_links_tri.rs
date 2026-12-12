@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use rustango::auth::flows::{
-    confirm_password_reset_pool, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
+    confirm_password_reset, AuthFlowError, LinkScope, LinkTarget, PasswordReset, SingleDb,
 };
 use rustango::auth::User;
 use rustango::sql::{FetcherPool as _, Pool};
@@ -32,12 +32,10 @@ async fn user(pool: &Pool, changed: Option<chrono::DateTime<chrono::Utc>>) -> i6
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let mut u = User {
-        username: format!("reset{n}"),
-        password_hash: "OLD-HASH".into(),
-        password_changed_at: changed,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = format!("reset{n}");
+    u.password_hash = "OLD-HASH".into();
+    u.password_changed_at = changed;
     u.insert(pool).await.expect("insert user");
     *u.id.get().unwrap()
 }
@@ -66,7 +64,7 @@ async fn using_a_newer_link_ends_an_older_one(pool: &Pool) {
     let id = user(pool, None).await;
     let (older, newer) = (link(pool, id), link(pool, id));
 
-    confirm_password_reset_pool(
+    confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &newer,
         STRONG,
@@ -76,7 +74,7 @@ async fn using_a_newer_link_ends_an_older_one(pool: &Pool) {
     .expect("newer link resets");
     let after = hash(pool, id).await;
 
-    let res = confirm_password_reset_pool(
+    let res = confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &older,
         "another-strong-pass-8?",
@@ -90,7 +88,7 @@ async fn using_a_newer_link_ends_an_older_one(pool: &Pool) {
 async fn a_used_link_cannot_be_replayed(pool: &Pool) {
     let id = user(pool, None).await;
     let url = link(pool, id);
-    confirm_password_reset_pool(
+    confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &url,
         STRONG,
@@ -98,7 +96,7 @@ async fn a_used_link_cannot_be_replayed(pool: &Pool) {
     )
     .await
     .expect("first use");
-    let res = confirm_password_reset_pool(
+    let res = confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &url,
         STRONG,
@@ -111,7 +109,7 @@ async fn a_used_link_cannot_be_replayed(pool: &Pool) {
 async fn a_link_issued_after_the_last_change_works(pool: &Pool) {
     let earlier = chrono::Utc::now() - chrono::Duration::seconds(60);
     let id = user(pool, Some(earlier)).await;
-    confirm_password_reset_pool(
+    confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &link(pool, id),
         STRONG,
@@ -124,7 +122,7 @@ async fn a_link_issued_after_the_last_change_works(pool: &Pool) {
 
 async fn a_link_asked_for_just_after_a_change_works(pool: &Pool) {
     let id = user(pool, Some(chrono::Utc::now())).await;
-    confirm_password_reset_pool(
+    confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &link(pool, id),
         STRONG,
@@ -138,7 +136,7 @@ async fn a_link_without_an_issue_time_is_refused(pool: &Pool) {
     let id = user(pool, None).await;
     let url = format!("https://x/reset?user_id={id}&purpose=pwreset&scope=aud%3Aapp");
     let url = rustango::crypto::signed_url::sign(&url, SECRET, Some(Duration::from_secs(600)));
-    let res = confirm_password_reset_pool(
+    let res = confirm_password_reset(
         LinkTarget::audience(SingleDb::new(pool), "app"),
         &url,
         STRONG,

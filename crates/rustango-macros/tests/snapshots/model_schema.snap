@@ -1,0 +1,1029 @@
+impl ::rustango::__rt::core::Model for Far {
+    const SCHEMA: &'static ::rustango::__rt::core::ModelSchema = &{
+        ::rustango::__rt::core::ModelSchema::from_parts(::rustango::__rt::core::ModelSchemaParts {
+            name: "Far",
+            table: "snap_far",
+            table_schema: ::core::option::Option::Some("warehouse"),
+            fields: {
+                const ITEMS: &[::rustango::__rt::core::FieldSchema] = &[
+                    {
+                        ::rustango::__rt::core::FieldSchema::from_parts(::rustango::__rt::core::FieldSchemaParts {
+                            name: "id",
+                            column: "id",
+                            ty: ::rustango::__rt::core::FieldType::I64,
+                            nullable: false,
+                            primary_key: true,
+                            relation: ::core::option::Option::None,
+                            max_length: ::core::option::Option::None,
+                            min: ::core::option::Option::None,
+                            max: ::core::option::Option::None,
+                            default: ::core::option::Option::None,
+                            auto: false,
+                            auto_now: false,
+                            unique: false,
+                            generated_as: ::core::option::Option::None,
+                            help_text: ::core::option::Option::None,
+                            choices: ::core::option::Option::None,
+                            db_comment: ::core::option::Option::None,
+                            verbose_name: ::core::option::Option::None,
+                            editable: true,
+                            blank: false,
+                            case_insensitive: false,
+                            fk_on_delete: ::core::option::Option::None,
+                            validators: &[],
+                            cast: ::core::option::Option::None,
+                            secret: ::core::option::Option::None,
+                            decimal: ::core::option::Option::None,
+                        })
+                    },
+                ];
+                ITEMS
+            },
+            display: ::core::option::Option::None,
+            app_label: ::core::option::Option::None,
+            admin: ::core::option::Option::None,
+            soft_delete_column: ::core::option::Option::None,
+            permissions: true,
+            audit_track: ::core::option::Option::None,
+            m2m: {
+                const ITEMS: &[::rustango::__rt::core::M2MRelation] = &[];
+                ITEMS
+            },
+            indexes: {
+                const ITEMS: &[::rustango::__rt::core::IndexSchema] = &[];
+                ITEMS
+            },
+            check_constraints: {
+                const ITEMS: &[::rustango::__rt::core::CheckConstraint] = &[];
+                ITEMS
+            },
+            exclusion_constraints: {
+                const ITEMS: &[::rustango::__rt::core::ExclusionConstraint] = &[];
+                ITEMS
+            },
+            composite_relations: {
+                const ITEMS: &[::rustango::__rt::core::CompositeFkRelation] = &[];
+                ITEMS
+            },
+            generic_relations: {
+                const ITEMS: &[::rustango::__rt::core::GenericRelation] = &[];
+                ITEMS
+            },
+            scope: ::rustango::__rt::core::ModelScope::Tenant,
+            default_order: &[],
+            is_view: false,
+            verbose_name: ::core::option::Option::None,
+            verbose_name_plural: ::core::option::Option::None,
+            managed: false,
+            base_manager_name: ::core::option::Option::None,
+            order_with_respect_to: ::core::option::Option::None,
+            proxy: false,
+            required_db_features: &[],
+            required_db_vendor: ::core::option::Option::None,
+            default_related_name: ::core::option::Option::None,
+            db_table_comment: ::core::option::Option::None,
+            get_latest_by: ::core::option::Option::None,
+            extra_permissions: &[],
+            default_permissions: &[],
+            global_scopes: {
+                const ITEMS: &[::rustango::__rt::core::GlobalScope] = &[];
+                ITEMS
+            },
+            access: ::core::option::Option::None,
+            temporary: false,
+        })
+    };
+}
+impl Far {
+    /// Start a new `QuerySet` over this model.
+    #[must_use]
+    pub fn objects() -> ::rustango::__rt::query::QuerySet<Far> {
+        ::rustango::__rt::query::QuerySet::new()
+    }
+    /// Insert this row on any backend.
+    ///
+    /// # Errors
+    /// Returns [`#root::sql::ExecError`] for SQL-writing or driver failures.
+    pub async fn insert(
+        &self,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        self.__rustango_insert_exec(pool).await
+    }
+    /// [`Self::insert`] on any [`#root::sql::SqlExecutor`]. An audited
+    /// model refuses it: use [`Self::insert`].
+    ///
+    /// # Errors
+    /// As [`Self::insert`].
+    pub async fn insert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        &self,
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`insert_on` cannot audit; use the `&Pool` method")?;
+        self.__rustango_insert_exec(_executor).await
+    }
+    #[doc(hidden)]
+    pub async fn __rustango_insert_exec<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+    >(
+        &self,
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::insert_owned_on(
+                self.__rustango_insert_query(),
+                _executor,
+            )
+            .await
+    }
+    /// The INSERT for this row.
+    #[doc(hidden)]
+    pub fn __rustango_insert_query(&self) -> ::rustango::__rt::core::InsertQuery {
+        ::rustango::__rt::core::InsertQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            ::std::vec!["id"],
+            ::std::vec![
+                ::core::convert::Into:: < ::rustango::__rt::core::SqlValue >
+                ::into(::core::clone::Clone::clone(& self.id))
+            ],
+        )
+    }
+    #[doc(hidden)]
+    pub async fn __rustango_bulk_insert_exec<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+    >(
+        rows: &[Self],
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        if rows.is_empty() {
+            return ::core::result::Result::Ok(());
+        }
+        let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
+        let _query = ::rustango::__rt::core::BulkInsertQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            _columns,
+            _all_rows,
+        );
+        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
+            .await
+            .map(drop)
+    }
+    /// Columns and per-row values for every bulk write.
+    #[doc(hidden)]
+    pub fn __rustango_bulk_rows(
+        rows: &[Self],
+    ) -> ::core::result::Result<
+        (
+            ::std::vec::Vec<&'static str>,
+            ::std::vec::Vec<::std::vec::Vec<::rustango::__rt::core::SqlValue>>,
+        ),
+        ::rustango::__rt::sql::ExecError,
+    > {
+        let mut _all_rows: ::std::vec::Vec<
+            ::std::vec::Vec<::rustango::__rt::core::SqlValue>,
+        > = ::std::vec::Vec::with_capacity(rows.len());
+        for _row in rows.iter() {
+            let mut _row_vals: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::new();
+            _row_vals
+                .push(
+                    ::core::convert::Into::<
+                        ::rustango::__rt::core::SqlValue,
+                    >::into(::core::clone::Clone::clone(&_row.id)),
+                );
+            _all_rows.push(_row_vals);
+        }
+        ::core::result::Result::Ok((::std::vec!["id"], _all_rows))
+    }
+    #[doc(hidden)]
+    fn __rustango_bulk_upsert_query(
+        rows: &[Self],
+        target: &[&'static str],
+        update_cols: &[&'static str],
+    ) -> ::core::result::Result<
+        ::rustango::__rt::core::BulkInsertQuery,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
+        #[allow(unused_mut)]
+        let mut _generated: ::std::vec::Vec<&'static str> = ::std::vec::Vec::new();
+        ::core::result::Result::Ok(
+            ::rustango::__rt::core::BulkInsertQuery::new(
+                    <Self as ::rustango::__rt::core::Model>::SCHEMA,
+                    _columns,
+                    _all_rows,
+                )
+                .on_conflict_do_update(target, update_cols)
+                .generated(_generated),
+        )
+    }
+    #[doc(hidden)]
+    fn __rustango_bulk_ignore_query(
+        rows: &[Self],
+    ) -> ::core::result::Result<
+        ::rustango::__rt::core::BulkInsertQuery,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        let (_columns, _all_rows) = Self::__rustango_bulk_rows(rows)?;
+        ::core::result::Result::Ok(
+            ::rustango::__rt::core::BulkInsertQuery::new(
+                    <Self as ::rustango::__rt::core::Model>::SCHEMA,
+                    _columns,
+                    _all_rows,
+                )
+                .on_conflict_do_nothing(),
+        )
+    }
+    /// [`Self::save`] on any [`#root::sql::SqlExecutor`]: a held
+    /// `PoolConn`, a `PoolTx`, a tenant connection or a Postgres sqlx
+    /// executor. An audited model refuses it: use [`Self::save`].
+    ///
+    /// # Errors
+    /// As [`Self::save`].
+    pub async fn save_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        &mut self,
+        _executor: _E,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`save_on` cannot audit; use the `&Pool` method")?;
+        self.__rustango_save_exec(_executor).await
+    }
+    #[doc(hidden)]
+    pub async fn __rustango_save_exec<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        &mut self,
+        _executor: _E,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::core::UpdateQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            ::std::vec![],
+            ::rustango::__rt::core::WhereExpr::Predicate(
+                ::rustango::__rt::core::Filter::new(
+                    "id",
+                    ::rustango::__rt::core::Op::Eq,
+                    ::core::convert::Into::<
+                        ::rustango::__rt::core::SqlValue,
+                    >::into(::core::clone::Clone::clone(&self.id)),
+                ),
+            ),
+        );
+        ::rustango::__rt::sql::__macro_internals::update_on(&_query, _executor)
+            .await
+            .and_then(::rustango::__rt::sql::__macro_internals::row_saved)
+    }
+    /// [`Self::save_if`] on any [`#root::sql::SqlExecutor`]. An
+    /// audited model refuses it: use [`Self::save_if`].
+    ///
+    /// # Errors
+    /// As [`Self::save_if`].
+    pub async fn save_if_on<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+        C: ::rustango::__rt::core::Column<Model = Self>,
+    >(
+        &mut self,
+        column: C,
+        expected: impl ::core::convert::Into<C::Value>,
+        _executor: _E,
+    ) -> ::core::result::Result<
+        ::rustango::__rt::sql::SaveIf,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`save_if_on` cannot audit; use the `&Pool` method")?;
+        self.__rustango_save_if_exec(
+                _executor,
+                column,
+                ::core::convert::Into::<
+                    ::rustango::__rt::core::SqlValue,
+                >::into(::core::convert::Into::<C::Value>::into(expected)),
+            )
+            .await
+            .map(::rustango::__rt::sql::__macro_internals::save_if_outcome)
+    }
+    #[doc(hidden)]
+    pub async fn __rustango_save_if_exec<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+        C: ::rustango::__rt::core::Column<Model = Self>,
+    >(
+        &mut self,
+        _executor: _E,
+        _column: C,
+        _expected: ::rustango::__rt::core::SqlValue,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = self.__rustango_save_if_query(_column, _expected)?;
+        ::rustango::__rt::sql::__macro_internals::update_on(&_query, _executor).await
+    }
+    /// The save's `UPDATE`, keyed on the PK and on `C` holding `expected`.
+    #[doc(hidden)]
+    pub fn __rustango_save_if_query<C: ::rustango::__rt::core::Column<Model = Self>>(
+        &mut self,
+        _column: C,
+        expected: ::rustango::__rt::core::SqlValue,
+    ) -> ::core::result::Result<
+        ::rustango::__rt::core::UpdateQuery,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        let column = <C as ::rustango::__rt::core::Column>::COLUMN;
+        let _guard = if matches!(expected, ::rustango::__rt::core::SqlValue::Null) {
+            ::rustango::__rt::core::Filter::new(
+                column,
+                ::rustango::__rt::core::Op::IsNull,
+                ::rustango::__rt::core::SqlValue::Bool(true),
+            )
+        } else {
+            ::rustango::__rt::core::Filter::new(
+                column,
+                ::rustango::__rt::core::Op::SameInstant,
+                expected,
+            )
+        };
+        ::core::result::Result::Ok(
+            ::rustango::__rt::core::UpdateQuery::new(
+                <Self as ::rustango::__rt::core::Model>::SCHEMA,
+                ::std::vec![],
+                ::rustango::__rt::core::WhereExpr::and_predicates(
+                    ::std::vec![
+                        ::rustango::__rt::core::Filter::new("id",
+                        ::rustango::__rt::core::Op::Eq, ::core::convert::Into:: <
+                        ::rustango::__rt::core::SqlValue >
+                        ::into(::core::clone::Clone::clone(& self.id)),), _guard,
+                    ],
+                ),
+            ),
+        )
+    }
+    /// [`Self::delete`] on any [`#root::sql::SqlExecutor`]. An audited
+    /// model refuses it: use [`Self::delete`].
+    ///
+    /// # Errors
+    /// As [`Self::delete`].
+    pub async fn delete_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        &self,
+        _executor: _E,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`delete_on` cannot audit; use the `&Pool` method")?;
+        self.__rustango_delete_exec(_executor).await
+    }
+    #[doc(hidden)]
+    pub async fn __rustango_delete_exec<
+        '_c,
+        _E: ::rustango::__rt::sql::SqlExecutor<'_c>,
+    >(
+        &self,
+        _executor: _E,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::core::DeleteQuery::by_pk(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            "id",
+            ::core::convert::Into::<
+                ::rustango::__rt::core::SqlValue,
+            >::into(::core::clone::Clone::clone(&self.id)),
+        );
+        ::rustango::__rt::sql::__macro_internals::delete_on(&_query, _executor).await
+    }
+    /// Delete the row identified by this instance's primary key
+    /// against either backend. Equivalent to [`Self::delete`] but
+    /// takes [`#root::sql::Pool`] and dispatches per backend.
+    /// Global scopes do not apply.
+    ///
+    /// # Errors
+    /// As [`Self::delete`].
+    pub async fn delete(
+        &self,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        self.__rustango_delete_exec(pool).await
+    }
+    /// Delete this row inside an open transaction; an audited model
+    /// writes its audit row there too.
+    ///
+    /// # Errors
+    /// As [`Self::delete`].
+    pub async fn delete_tx(
+        &self,
+        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _n = self.__rustango_delete_exec(&mut *tx).await?;
+        if _n > 0 {}
+        ::core::result::Result::Ok(_n)
+    }
+    /// Insert this row inside an open transaction; an audited model
+    /// writes its audit row there too.
+    ///
+    /// # Errors
+    /// As [`Self::insert`].
+    #[allow(unreachable_code)]
+    pub async fn insert_tx(
+        &self,
+        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        self.__rustango_insert_exec(&mut *tx).await?;
+        ::core::result::Result::Ok(())
+    }
+    /// Save this row inside an open transaction; an audited model
+    /// writes its audit row there too.
+    ///
+    /// # Errors
+    /// As [`Self::save`].
+    pub async fn save_tx(
+        &mut self,
+        tx: &mut ::rustango::__rt::sql::PoolTx<'_>,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _was_unset = false;
+        let _n = self.__rustango_save_exec(&mut *tx).await?;
+        if _n > 0 {
+            if _was_unset {} else {}
+        }
+        ::core::result::Result::Ok(_n)
+    }
+    /// Save this row to its table against either backend.
+    /// `INSERT` when the `Auto<T>` PK is `Unset`, else
+    /// `UPDATE` keyed on the PK; global scopes do not apply.
+    /// A PK with no row is `RowNotFound`: use `insert` for a new row.
+    ///
+    /// # Errors
+    /// As [`Self::save`].
+    pub async fn save(
+        &mut self,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        self.__rustango_save_exec(pool).await
+    }
+    /// [`Self::save`], but only while `column` still holds
+    /// `expected` — the value read with the row, such as
+    /// `Post::updated_at`. `SaveIf::Stale` when another write
+    /// changed it first, or the row is gone: nothing is written,
+    /// and the caller reloads. A `NULL` `expected` matches `IS NULL`.
+    ///
+    /// # Errors
+    /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
+    pub async fn save_if<C: ::rustango::__rt::core::Column<Model = Self>>(
+        &mut self,
+        column: C,
+        expected: impl ::core::convert::Into<C::Value>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::rustango::__rt::sql::SaveIf,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        self.__rustango_save_if_exec(
+                pool,
+                column,
+                ::core::convert::Into::<
+                    ::rustango::__rt::core::SqlValue,
+                >::into(::core::convert::Into::<C::Value>::into(expected)),
+            )
+            .await
+            .map(::rustango::__rt::sql::__macro_internals::save_if_outcome)
+    }
+    /// Hidden runtime accessor for the primary-key value as a
+    /// [`SqlValue`]. Used by reverse-relation helpers
+    /// (`<parent>::<child>_set`) emitted from sibling models'
+    /// FK fields. Not part of the public API.
+    #[doc(hidden)]
+    pub fn __rustango_pk_value(&self) -> ::rustango::__rt::core::SqlValue {
+        ::core::convert::Into::<
+            ::rustango::__rt::core::SqlValue,
+        >::into(::core::clone::Clone::clone(&self.id))
+    }
+    ///Typed column for the `id` field.
+    #[allow(non_upper_case_globals)]
+    pub const id: __rustango_cols_Far::id_col = __rustango_cols_Far::id_col;
+}
+impl ::rustango::__rt::shortcuts::__Sealed for Far {}
+impl ::rustango::__rt::shortcuts::ModelShortcuts for Far {
+    async fn bulk_insert(
+        rows: &mut [Self],
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        Self::__rustango_bulk_insert_exec(rows, pool).await
+    }
+    async fn bulk_insert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        rows: &mut [Self],
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`bulk_insert_on` cannot audit; use the `&Pool` method")?;
+        Self::__rustango_bulk_insert_exec(rows, _executor).await
+    }
+    async fn bulk_upsert(
+        rows: &[Self],
+        target: &[&'static str],
+        update_cols: &[&'static str],
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        if rows.is_empty() {
+            return ::core::result::Result::Ok(());
+        }
+        let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
+        ::rustango::__rt::sql::bulk_insert_pool(&_query, pool).await
+    }
+    async fn bulk_upsert_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        rows: &[Self],
+        target: &[&'static str],
+        update_cols: &[&'static str],
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`bulk_upsert_on` cannot audit; use the `&Pool` method")?;
+        if rows.is_empty() {
+            return ::core::result::Result::Ok(());
+        }
+        let _query = Self::__rustango_bulk_upsert_query(rows, target, update_cols)?;
+        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
+            .await
+            .map(drop)
+    }
+    async fn bulk_insert_or_ignore(
+        rows: &[Self],
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        if rows.is_empty() {
+            return ::core::result::Result::Ok(());
+        }
+        let _query = Self::__rustango_bulk_ignore_query(rows)?;
+        ::rustango::__rt::sql::bulk_insert_pool(&_query, pool).await
+    }
+    async fn bulk_insert_or_ignore_on<'_c, _E: ::rustango::__rt::sql::SqlExecutor<'_c>>(
+        rows: &[Self],
+        _executor: _E,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::__macro_internals::refuse_audited::<
+            Self,
+        >("`bulk_insert_or_ignore_on` cannot audit; use the `&Pool` method")?;
+        if rows.is_empty() {
+            return ::core::result::Result::Ok(());
+        }
+        let _query = Self::__rustango_bulk_ignore_query(rows)?;
+        ::rustango::__rt::sql::__macro_internals::bulk_insert_owned_on(_query, _executor)
+            .await
+            .map(drop)
+    }
+}
+impl ::rustango::__rt::shortcuts::PkShortcuts for Far {
+    async fn bulk_update(
+        objs: &[Self],
+        fields: &[&str],
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        if objs.is_empty() || fields.is_empty() {
+            return ::core::result::Result::Ok(0);
+        }
+        let _model_name = <Self as ::rustango::__rt::core::Model>::SCHEMA.name;
+        let mut _update_columns: ::std::vec::Vec<&'static str> = ::std::vec::Vec::with_capacity(
+            fields.len(),
+        );
+        for &_f in fields {
+            let _col: &'static str = match _f {
+                "id" => {
+                    return ::core::result::Result::Err(
+                        ::core::convert::Into::into(
+                            ::rustango::__rt::core::QueryError::__bulk_update_primary_key(
+                                _model_name,
+                                ::std::string::ToString::to_string(_f),
+                            ),
+                        ),
+                    );
+                }
+                _ => {
+                    return ::core::result::Result::Err(
+                        ::core::convert::Into::into(
+                            ::rustango::__rt::core::QueryError::__unknown_field(
+                                _model_name,
+                                ::std::string::ToString::to_string(_f),
+                            ),
+                        ),
+                    );
+                }
+            };
+            #[allow(unreachable_code)] _update_columns.push(_col);
+        }
+        let mut _rows: ::std::vec::Vec<
+            ::std::vec::Vec<::rustango::__rt::core::SqlValue>,
+        > = ::std::vec::Vec::with_capacity(objs.len());
+        for _o in objs.iter() {
+            let mut _row_vals: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = ::std::vec::Vec::with_capacity(
+                fields.len() + 1,
+            );
+            _row_vals
+                .push(
+                    ::core::convert::Into::<
+                        ::rustango::__rt::core::SqlValue,
+                    >::into(::core::clone::Clone::clone(&_o.id)),
+                );
+            for &_f in fields {
+                match _f {
+                    _ => {}
+                }
+            }
+            _rows.push(_row_vals);
+        }
+        let _query = ::rustango::__rt::core::BulkUpdateQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            _update_columns,
+            _rows,
+        );
+        ::rustango::__rt::sql::bulk_update_pool(&_query, pool).await
+    }
+    async fn save_partial(
+        &mut self,
+        fields: &[&str],
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        if fields.is_empty() {
+            ::rustango::__rt::tracing::warn!(
+                target : "rustango::save_partial", model = < Self as
+                ::rustango::__rt::core::Model > ::SCHEMA.name,
+                "save_partial called with empty field list — no-op"
+            );
+            return ::core::result::Result::Ok(0);
+        }
+        let _schema = <Self as ::rustango::__rt::core::Model>::SCHEMA;
+        let mut _wanted_cols: ::std::collections::HashSet<&'static str> = ::std::collections::HashSet::with_capacity(
+            fields.len(),
+        );
+        for f in fields {
+            match _schema.field(f) {
+                ::core::option::Option::Some(fs) => {
+                    _wanted_cols.insert(fs.column);
+                }
+                ::core::option::Option::None => {
+                    return ::core::result::Result::Err(
+                        ::rustango::__rt::sql::ExecError::Query(
+                            ::rustango::__rt::core::QueryError::__unknown_field(
+                                _schema.name,
+                                (*f).to_owned(),
+                            ),
+                        ),
+                    );
+                }
+            }
+        }
+        let mut _filtered: ::std::vec::Vec<::rustango::__rt::core::Assignment> = ::std::vec::Vec::with_capacity(
+            _wanted_cols.len(),
+        );
+        if _filtered.is_empty() {
+            ::rustango::__rt::tracing::warn!(
+                target : "rustango::save_partial", model = _schema.name,
+                "save_partial: every named field maps to a non-assignable column — no-op"
+            );
+            return ::core::result::Result::Ok(0);
+        }
+        let _query = ::rustango::__rt::core::UpdateQuery::new(
+            _schema,
+            _filtered,
+            ::rustango::__rt::core::WhereExpr::Predicate(
+                ::rustango::__rt::core::Filter::new(
+                    "id",
+                    ::rustango::__rt::core::Op::Eq,
+                    ::core::convert::Into::<
+                        ::rustango::__rt::core::SqlValue,
+                    >::into(::core::clone::Clone::clone(&self.id)),
+                ),
+            ),
+        );
+        let _saved = { ::rustango::__rt::sql::update_pool(&_query, pool).await };
+        _saved.and_then(::rustango::__rt::sql::__macro_internals::row_saved)
+    }
+    async fn fresh(
+        &self,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<
+        ::core::option::Option<Self>,
+        ::rustango::__rt::sql::ExecError,
+    > {
+        use ::rustango::__rt::sql::FetcherPool as _;
+        let _pk_val: ::rustango::__rt::core::SqlValue = ::core::convert::Into::into(
+            ::core::clone::Clone::clone(&self.id),
+        );
+        let _rows: ::std::vec::Vec<Self> = ::rustango::__rt::query::QuerySet::<
+            Self,
+        >::default()
+            .without_global_scopes()
+            .filter(::core::stringify!(id), _pk_val)
+            .limit(1)
+            .fetch(pool)
+            .await?;
+        ::core::result::Result::Ok(_rows.into_iter().next())
+    }
+    fn replicate(&self) -> Self {
+        Self {
+            id: ::core::clone::Clone::clone(&self.id),
+        }
+    }
+    async fn increment(
+        &self,
+        col: &str,
+        by: i64,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _pk_val: ::rustango::__rt::core::SqlValue = ::core::convert::Into::into(
+            ::core::clone::Clone::clone(&self.id),
+        );
+        ::rustango::__rt::sql::model_shortcuts::increment_one_pool::<
+            Self,
+        >(::core::stringify!(id), _pk_val, col, by, pool)
+            .await
+    }
+    async fn increment_each(
+        col: &str,
+        by: i64,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::sql::model_shortcuts::increment_all_query::<
+            Self,
+        >(col, by)?;
+        ::rustango::__rt::sql::update_pool(&_query, pool).await
+    }
+    async fn find_or_insert<F>(
+        pk: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+        fallback: F,
+    ) -> ::core::result::Result<(Self, bool), ::rustango::__rt::sql::ExecError>
+    where
+        F: ::core::ops::FnOnce() -> Self,
+    {
+        let (_row, _created) = ::rustango::__rt::sql::get_or_create_as(
+                "find_or_insert",
+                ::rustango::__rt::query::QuerySet::<Self>::default().where_key(pk),
+                move |_pool: ::rustango::__rt::sql::Pool| async move {
+                    let mut _new = fallback();
+                    Self::save(&mut _new, &_pool).await?;
+                    ::core::result::Result::Ok(_new)
+                },
+                pool,
+            )
+            .await?;
+        ::core::result::Result::Ok((_row, !_created))
+    }
+    fn update_where(
+        where_col: &str,
+        where_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        set_col: &str,
+        set_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> impl ::core::future::Future<
+        Output = ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>,
+    > + ::core::marker::Send {
+        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter(where_col, where_val)
+            .update()
+            .set(set_col, set_val)
+            .compile();
+        async move {
+            let _query = _query?;
+            ::rustango::__rt::sql::update_pool(&_query, pool).await
+        }
+    }
+    fn delete_where(
+        where_col: &str,
+        where_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> impl ::core::future::Future<
+        Output = ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>,
+    > + ::core::marker::Send {
+        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
+            .filter_op(where_col, ::rustango::__rt::core::Op::Eq, where_val)
+            .compile_delete();
+        async move {
+            let _query = _query?;
+            ::rustango::__rt::sql::delete_pool(&_query, pool).await
+        }
+    }
+    fn update_all(
+        set_col: &str,
+        set_val: impl ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> impl ::core::future::Future<
+        Output = ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>,
+    > + ::core::marker::Send {
+        let _query = ::rustango::__rt::query::QuerySet::<Self>::default()
+            .update()
+            .set(set_col, set_val)
+            .compile();
+        async move {
+            let _query = _query?;
+            ::rustango::__rt::sql::update_pool(&_query, pool).await
+        }
+    }
+    async fn truncate(
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<u64, ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::truncate(
+                <Self as ::rustango::__rt::core::Model>::SCHEMA,
+                pool,
+            )
+            .await
+    }
+    async fn truncate_cascade(
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::rustango::__rt::sql::truncate_cascade(
+                <Self as ::rustango::__rt::core::Model>::SCHEMA,
+                pool,
+            )
+            .await
+    }
+    fn destroy<V>(
+        pks: impl ::core::iter::IntoIterator<Item = V>,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> impl ::core::future::Future<
+        Output = ::core::result::Result<u64, ::rustango::__rt::sql::ExecError>,
+    > + ::core::marker::Send
+    where
+        V: ::core::convert::Into<::rustango::__rt::core::SqlValue>,
+    {
+        let _values: ::std::vec::Vec<::rustango::__rt::core::SqlValue> = pks
+            .into_iter()
+            .map(::core::convert::Into::into)
+            .collect();
+        async move {
+            if _values.is_empty() {
+                return ::core::result::Result::Ok(0);
+            }
+            let _pk = <Self as ::rustango::__rt::core::Model>::SCHEMA
+                .primary_key()
+                .ok_or_else(|| {
+                    ::rustango::__rt::sql::ExecError::Sql(
+                        ::rustango::__rt::sql::SqlError::MissingPrimaryKey,
+                    )
+                })?;
+            let mut _queries = ::std::vec::Vec::new();
+            for _keys in ::rustango::__rt::sql::__rustango_in_batches::<
+                Self,
+            >(_values, pool)? {
+                _queries
+                    .push(
+                        ::rustango::__rt::query::QuerySet::<Self>::default()
+                            .filter_op(
+                                _pk.name,
+                                ::rustango::__rt::core::Op::In,
+                                ::rustango::__rt::core::SqlValue::List(_keys),
+                            )
+                            .compile_delete()?,
+                    );
+            }
+            ::rustango::__rt::sql::__rustango_delete_all_or_none(_queries, pool).await
+        }
+    }
+    fn is(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+impl ::rustango::__rt::shortcuts::__InsertOrIgnore for Far {
+    async fn __rustango_insert_or_ignore(
+        &mut self,
+        pool: &::rustango::__rt::sql::Pool,
+    ) -> ::core::result::Result<bool, ::rustango::__rt::sql::ExecError> {
+        let _query = ::rustango::__rt::core::InsertQuery::new(
+            <Self as ::rustango::__rt::core::Model>::SCHEMA,
+            ::std::vec!["id"],
+            ::std::vec![
+                ::core::convert::Into:: < ::rustango::__rt::core::SqlValue >
+                ::into(::core::clone::Clone::clone(& self.id))
+            ],
+        );
+        ::rustango::__rt::sql::insert_or_ignore(&_query, pool).await
+    }
+}
+::rustango::__rt::__impl_pg_aliased_row_decoder!(
+    Far, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ? }
+);
+::rustango::__rt::__impl_my_aliased_row_decoder!(
+    Far, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ? }
+);
+::rustango::__rt::__impl_sqlite_aliased_row_decoder!(
+    Far, | row, prefix | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row,
+    ::rustango::__rt::core::joins::joined_label(prefix, "id").as_str(),) ? }
+);
+::rustango::__rt::__impl_pg_load_related!(
+    Far, | __self, row, field_name, alias, __rest, __next_alias | {}
+);
+::rustango::__rt::__impl_my_load_related!(
+    Far, | __self, row, field_name, alias, __rest, __next_alias | {}
+);
+::rustango::__rt::__impl_sqlite_load_related!(
+    Far, | __self, row, field_name, alias, __rest, __next_alias | {}
+);
+impl ::rustango::__rt::sql::HasPkValue for Far {
+    fn __rustango_pk_value_impl(&self) -> ::rustango::__rt::core::SqlValue {
+        ::core::convert::Into::<
+            ::rustango::__rt::core::SqlValue,
+        >::into(::core::clone::Clone::clone(&self.id))
+    }
+    fn __rustango_column_value(
+        &self,
+        column: &str,
+    ) -> ::core::option::Option<::rustango::__rt::core::SqlValue> {
+        match column {
+            "id" => {
+                ::core::option::Option::Some(
+                    ::core::convert::Into::<
+                        ::rustango::__rt::core::SqlValue,
+                    >::into(::core::clone::Clone::clone(&self.id)),
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+}
+impl ::rustango::__rt::sql::FkPkAccess for Far {
+    #[allow(unused_variables)]
+    fn __rustango_fk_pk(&self, field_name: &str) -> ::core::option::Option<i64> {
+        match field_name {
+            _ => ::core::option::Option::None,
+        }
+    }
+    #[allow(unused_variables)]
+    fn __rustango_fk_pk_value(
+        &self,
+        field_name: &str,
+    ) -> ::core::option::Option<::rustango::__rt::core::SqlValue> {
+        match field_name {
+            _ => ::core::option::Option::None,
+        }
+    }
+}
+impl ::rustango::__rt::sql::AssignAutoPkPool for Far {
+    fn __rustango_assign_from_pg_row(
+        &mut self,
+        _returning_row: &::rustango::__rt::sql::PgReturningRow,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::core::result::Result::Ok(())
+    }
+    fn __rustango_assign_from_mysql_id(
+        &mut self,
+        _id: i64,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        let _ = _id;
+        ::core::result::Result::Ok(())
+    }
+    fn __rustango_assign_from_mysql_row(
+        &mut self,
+        _returning_row: &::rustango::__rt::sql::MyReturningRow,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::core::result::Result::Ok(())
+    }
+    fn __rustango_assign_from_sqlite_row(
+        &mut self,
+        _returning_row: &::rustango::__rt::sql::SqliteReturningRow,
+    ) -> ::core::result::Result<(), ::rustango::__rt::sql::ExecError> {
+        ::core::result::Result::Ok(())
+    }
+}
+::rustango::__rt::__impl_pg_from_row!(
+    Far, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ? }
+);
+::rustango::__rt::__impl_my_from_row!(
+    Far, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ? }
+);
+::rustango::__rt::__impl_sqlite_from_row!(
+    Far, | row | { id : ::rustango::__rt::sql::sqlx::Row::try_get(row, "id") ? }
+);
+#[doc(hidden)]
+#[allow(non_camel_case_types, non_snake_case)]
+pub mod __rustango_cols_Far {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(::core::clone::Clone, ::core::marker::Copy)]
+    pub struct id_col;
+    impl ::rustango::__rt::core::Column for id_col {
+        type Model = super::Far;
+        type Value = i64;
+        const NAME: &'static str = "id";
+        const COLUMN: &'static str = "id";
+        const FIELD_TYPE: ::rustango::__rt::core::FieldType = ::rustango::__rt::core::FieldType::I64;
+    }
+    impl ::rustango::__rt::core::__ColumnGet for id_col {
+        fn __get(model: &super::Far) -> &i64 {
+            &model.id
+        }
+    }
+}
+impl ::rustango::__rt::core::__FieldCol<628021283683842752u64> for Far {
+    type Col = __rustango_cols_Far::id_col;
+}
+impl ::rustango::__rt::core::__PkKey for Far {
+    type Col = __rustango_cols_Far::id_col;
+}
+::rustango::__rt::core::inventory::submit! {
+    ::rustango::__rt::core::ModelEntry::new(< Far as ::rustango::__rt::core::Model >
+    ::SCHEMA, ::core::module_path!(),).with_audited(< Far as
+    ::rustango::__rt::core::Model > ::__rustango_audited_update, < Far as
+    ::rustango::__rt::core::Model > ::__rustango_audited_delete,).with_audited_create(<
+    Far as ::rustango::__rt::core::Model > ::__rustango_audited_create)
+    .with_audited_update_record(< Far as ::rustango::__rt::core::Model >
+    ::__rustango_audited_update_record,).with_audited_cascade(< Far as
+    ::rustango::__rt::core::Model > ::__rustango_audited_cascade)
+}

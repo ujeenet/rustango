@@ -211,11 +211,11 @@ mod step1 {
         use std::time::Duration;
 
         // 1. Create the jobs table once at boot (idempotent, tri-dialect).
-        DatabaseJobQueue::ensure_table_pool(&pool).await?;
+        DatabaseJobQueue::ensure_table(&pool).await?;
 
         // 2. Build the queue over your pool + N workers, and start it.
         let queue = Arc::new(
-            DatabaseJobQueue::with_workers_pool(pool.clone(), 4)
+            DatabaseJobQueue::with_workers(pool.clone(), 4)
                 .poll_interval(Duration::from_millis(50)),
         );
         queue.register::<WelcomeEmail>().await;
@@ -418,9 +418,9 @@ mod worker {
         let settings = rustango::config::Settings::load_from_env()?;
         let mailer = rustango::email::from_settings(&settings.mail)?;
         let pool = Pool::connect_from_env().await?; // DATABASE_URL
-        DatabaseJobQueue::ensure_table_pool(&pool).await?;
+        DatabaseJobQueue::ensure_table(&pool).await?;
 
-        let queue = Arc::new(DatabaseJobQueue::with_workers_pool(pool.clone(), 8));
+        let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 8));
         // Register the SAME job types the web process dispatches.
         queue
             .register_with(move |job: WelcomeEmail| {

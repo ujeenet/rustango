@@ -96,17 +96,17 @@ async fn assert_num_queries_counts_update_delete() {
     assert_num_queries(2, async {
         // 1: UPDATE
         rustango::sql::raw_execute_pool(
-            &pool,
             "UPDATE assert_nq_post SET title = 'after' WHERE id = ?",
             vec![rustango::core::SqlValue::I64(id)],
+            &pool,
         )
         .await
         .unwrap();
         // 2: DELETE
         rustango::sql::raw_execute_pool(
-            &pool,
             "DELETE FROM assert_nq_post WHERE id = ?",
             vec![rustango::core::SqlValue::I64(id)],
+            &pool,
         )
         .await
         .unwrap();
@@ -181,7 +181,7 @@ async fn fails_loudly_when_count_diverges() {
 //
 // The header above claims this file proves the counter fires from
 // *every* instrumented `_pool` entry point. It proved it for writes
-// (`execute_pool`, one bump for all of them) and for two reads —
+// (`execute`, one bump for all of them) and for two reads —
 // `select_one_row_pool` and `select_rows_pool_with_related`.
 //
 // Five more read paths issued their query directly and bumped nothing:
@@ -306,8 +306,14 @@ async fn an_aggregate_is_counted() {
     }
 
     assert_num_queries(2, async {
-        assert_eq!(Post::max::<i64>("id", &pool).await.unwrap(), Some(3));
-        assert_eq!(Post::min::<i64>("id", &pool).await.unwrap(), Some(1));
+        assert_eq!(
+            Post::objects().max::<i64>("id", &pool).await.unwrap(),
+            Some(3)
+        );
+        assert_eq!(
+            Post::objects().min::<i64>("id", &pool).await.unwrap(),
+            Some(1)
+        );
     })
     .await;
 }
@@ -326,7 +332,7 @@ async fn a_plain_typed_read_is_counted() {
 
     assert_num_queries(1, async {
         let select = Post::objects().compile().unwrap();
-        let rows: Vec<Post> = rustango::sql::select_rows_pool(&pool, &select)
+        let rows: Vec<Post> = rustango::sql::select_rows_pool(&select, &pool)
             .await
             .unwrap();
         assert_eq!(rows.len(), 1);
@@ -347,21 +353,21 @@ async fn statements_inside_a_transaction_are_counted() {
         let mut tx = rustango::sql::transaction_pool(&pool).await.unwrap();
         // 1: raw insert
         rustango::sql::raw_execute_tx(
-            &mut tx,
             "INSERT INTO assert_nq_post (title) VALUES ('tx')",
             Vec::new(),
+            &mut tx,
         )
         .await
         .unwrap();
         // 2: raw read back
         let rows: Vec<(i64,)> =
-            rustango::sql::raw_query_tx(&mut tx, "SELECT id FROM assert_nq_post", Vec::new())
+            rustango::sql::raw_query_tx("SELECT id FROM assert_nq_post", Vec::new(), &mut tx)
                 .await
                 .unwrap();
         assert_eq!(rows.len(), 1);
         // 3: typed read through the tx path that was not counted
         let select = Post::objects().compile().unwrap();
-        let typed: Vec<Post> = rustango::sql::select_rows_tx_with_related(&mut tx, &select)
+        let typed: Vec<Post> = rustango::sql::select_rows_tx_with_related(&select, &mut tx)
             .await
             .unwrap();
         assert_eq!(typed.len(), 1);

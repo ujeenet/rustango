@@ -14,7 +14,8 @@ use crate::sql::connect_diagnosis::ConnectDiagnosis;
 use crate::sql::{FetcherPool as _, LoginPassword, Pool};
 
 use super::server_admin::{PrivilegeReport, ServerAdmin, TenantDbError};
-use super::{BackendKind, Org, SecretsResolver as _, StorageMode, TenantSecrets};
+use super::{SecretsResolver as _, TenantSecrets};
+use crate::core::tenant::{BackendKind, Org, StorageMode};
 
 /// One saved database server (or SQLite directory) in the registry.
 ///
@@ -28,6 +29,7 @@ use super::{BackendKind, Org, SecretsResolver as _, StorageMode, TenantSecrets};
     scope = "registry",
     display = "name"
 )]
+#[non_exhaustive]
 pub struct DbServer {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,
@@ -114,6 +116,7 @@ pub struct DbServer {
     display = "database_name",
     unique_together = "server_name, database_name"
 )]
+#[non_exhaustive]
 pub struct TenantDatabase {
     #[rustango(primary_key)]
     pub id: crate::sql::Auto<i64>,
@@ -743,6 +746,25 @@ fn url_database_and_user(backend: BackendKind, url: &str) -> (Option<String>, Op
 }
 
 impl TenantDatabase {
+    /// An unsaved, unlinked record of `database_name` on `server_name`.
+    #[must_use]
+    pub fn new(
+        org_slug: impl Into<String>,
+        server_name: impl Into<String>,
+        database_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: crate::sql::Auto::Unset,
+            org_slug: org_slug.into(),
+            org_id: None,
+            server_name: server_name.into(),
+            database_name: database_name.into(),
+            login_name: None,
+            created: false,
+            created_at: crate::sql::Auto::Unset,
+        }
+    }
+
     /// The record of the database rustango made for `org`: by tenant id,
     /// else by slug while the record was never linked.
     ///
@@ -809,7 +831,7 @@ pub async fn add(
     spec: &DbServerSpec,
     password: Option<&LoginPassword>,
 ) -> Result<DbServer, DbServerError> {
-    let mut spec = validate(spec, BackendKind::of_pool(registry))?;
+    let mut spec = validate(spec, BackendKind::of(registry))?;
     // TLS unless the operator turned it off: the login can drop every database.
     if spec.backend != BackendKind::Sqlite && spec.tls.is_none() {
         spec.tls = Some(TlsMode::Require);
@@ -870,7 +892,7 @@ pub async fn update(
     if seen.is_some() && seen != read_at {
         return Err(DbServerError::Stale(row.name));
     }
-    let spec = validate(spec, BackendKind::of_pool(registry))?;
+    let spec = validate(spec, BackendKind::of(registry))?;
     if spec.name != row.name {
         return Err(DbServerError::Invalid(
             "a database server cannot be renamed; add a new one instead".into(),
@@ -963,7 +985,7 @@ async fn write_if_unchanged(
         ],
         where_clause: WhereExpr::and_predicates(filters),
     };
-    if crate::sql::update_pool(registry, &query).await? == 0 {
+    if crate::sql::update_pool(&query, registry).await? == 0 {
         return Err(DbServerError::Stale(row.name.clone()));
     }
     row.updated_at = crate::sql::Auto::Set(now);
@@ -1051,7 +1073,7 @@ pub(crate) async fn reseal_password(registry: &Pool, row: &DbServer, apply: bool
             },
         ]),
     };
-    match crate::sql::update_pool(registry, &query).await {
+    match crate::sql::update_pool(&query, registry).await {
         Ok(0) => Resealed::Skipped,
         Ok(_) => Resealed::Done,
         Err(e) => Resealed::Failed(e.to_string()),
@@ -1257,7 +1279,7 @@ mod tests {
             .where_(DbServer::id.eq(id))
             .update()
             .set("admin_password", Some(newer.clone()))
-            .execute_pool(&pool)
+            .execute(&pool)
             .await
             .unwrap();
         assert!(matches!(

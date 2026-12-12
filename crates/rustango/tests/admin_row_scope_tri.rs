@@ -10,8 +10,9 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use rustango::core::{Filter, Model as _, Op, SqlValue};
-use rustango::sql::{Auto, CounterPool as _, FetcherPool as _, Pool};
+use rustango::core::{Filter, Op, SqlValue};
+use rustango::prelude::*;
+use rustango::sql::{Auto, Pool};
 use rustango::{tri_dialect_test, Model};
 use tower::ServiceExt as _;
 
@@ -284,7 +285,7 @@ async fn setup(pool: &Pool) {
     fresh_table::<AuditedChild>(pool).await;
     fresh_table::<FlagParent>(pool).await;
     fresh_table::<Flag>(pool).await;
-    rustango::orm::audit::ensure_table_pool(pool)
+    rustango::orm::audit::ensure_table(pool)
         .await
         .expect("audit table");
     rustango::orm::audit::AuditLog::delete_where("entity_table", "rowscope_item", pool)
@@ -1050,7 +1051,7 @@ impl Flip {
                             Filter::new("title", Op::Like, SqlValue::from("flip%")),
                         ]),
                     );
-                    rustango::sql::update_pool(&pool, &q).await.expect("flip");
+                    rustango::sql::update_pool(&q, &pool).await.expect("flip");
                 }
             }
         };
@@ -1229,7 +1230,7 @@ async fn admin_writes_judge_a_concurrent_change(pool: &Pool) {
             vec![Assignment::new("title", SqlValue::from("locked"))],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
         );
-        rustango::sql::update_tx(&mut tx, &edit)
+        rustango::sql::update_tx(&edit, &mut tx)
             .await
             .expect("edit");
         let call = tokio::spawn({

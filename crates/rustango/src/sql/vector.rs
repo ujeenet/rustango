@@ -1,51 +1,49 @@
-//! `Vector` — pgvector embedding column wrapper (Eloquent 13
-//! `vector(...)` / similarity search, issue #824).
-//!
-//! Declare a `vector(N)` column on a model and round-trip it as a Rust
-//! `Vec<f32>`:
-//!
-//! ```ignore
-//! #[derive(Model)]
-//! #[rustango(table = "doc")]
-//! struct Doc {
-//!     #[rustango(primary_key)]
-//!     id: Auto<i64>,
-//!     // → DDL `embedding vector(3)`; round-trips as a `Vec<f32>`.
-//!     #[rustango(vector(dims = 3))]
-//!     embedding: Vector,
-//! }
-//! ```
-//!
-//! Pairs with the distance operators
-//! ([`crate::core::BinOp::L2Distance`] / `CosineDistance` /
-//! `InnerProduct`, pgvector `<->` / `<=>` / `<#>`) and the queryset
-//! helpers [`crate::query::QuerySet::order_by_distance`] /
-//! [`k_nearest`](crate::query::QuerySet::k_nearest).
-//!
-//! ## PostgreSQL only, by language semantics
-//!
-//! `vector` is a Postgres extension type (pgvector). Like trigram /
-//! full-text / `Array<T>`, `Vector` is **PG-only by language
-//! semantics**: the migration writer emits a degraded `TEXT` column on
-//! MySQL / SQLite, and the [`sqlx::Decode`] path + the distance
-//! operators raise a clear error on those backends rather than silently
-//! mis-storing. The type still *compiles* under every backend (the
-//! per-backend [`sqlx::Type`] / [`sqlx::Decode`] impls below are total),
-//! so the `sqlite,tenancy` litmus build keeps passing.
-//!
-//! ## Why a newtype rather than a bare `Vec<f32>`
-//!
-//! Same rationale as [`crate::sql::Array`]: `#[derive(Model)]` emits one
-//! shared `FromRow` body reused across the PG / MySQL / SQLite decoders.
-//! A bare `Vec<f32>` doesn't decode the pgvector `vector` type at all,
-//! and would fail to compile the non-PG decoder arms. `Vector` carries
-//! total `Decode` / `Type` impls for all three backends (a real
-//! pgvector binary codec on PG, erroring stubs elsewhere).
+//! `Vector`: pgvector embedding column; see [`Vector`](crate::sql::Vector).
 
 use std::ops::{Deref, DerefMut};
 
-/// pgvector embedding column — see the [module docs](self). Transparent
-/// newtype over `Vec<f32>`.
+/// pgvector embedding column: a transparent newtype over `Vec<f32>`.
+///
+/// Declare a `vector(N)` column on a model and round-trip it as a Rust
+/// `Vec<f32>`:
+///
+/// ```ignore
+/// #[derive(Model)]
+/// #[rustango(table = "doc")]
+/// struct Doc {
+///     #[rustango(primary_key)]
+///     id: Auto<i64>,
+///     // → DDL `embedding vector(3)`; round-trips as a `Vec<f32>`.
+///     #[rustango(vector(dims = 3))]
+///     embedding: Vector,
+/// }
+/// ```
+///
+/// Pairs with the distance operators
+/// ([`crate::core::BinOp::L2Distance`] / `CosineDistance` /
+/// `InnerProduct`, pgvector `<->` / `<=>` / `<#>`) and the queryset
+/// helpers [`crate::query::QuerySet::order_by_distance`] /
+/// [`k_nearest`](crate::query::QuerySet::k_nearest).
+///
+/// ## PostgreSQL only, by language semantics
+///
+/// `vector` is a Postgres extension type (pgvector). Like trigram /
+/// full-text / `Array<T>`, `Vector` is **PG-only by language
+/// semantics**: the migration writer emits a degraded `TEXT` column on
+/// MySQL / SQLite, and the [`sqlx::Decode`] path + the distance
+/// operators raise a clear error on those backends rather than silently
+/// mis-storing. The type still *compiles* under every backend (the
+/// per-backend [`sqlx::Type`] / [`sqlx::Decode`] impls are total),
+/// so the `sqlite,tenancy` litmus build keeps passing.
+///
+/// ## Why a newtype rather than a bare `Vec<f32>`
+///
+/// Same rationale as [`crate::sql::Array`]: `#[derive(Model)]` emits one
+/// shared `FromRow` body reused across the PG / MySQL / SQLite decoders.
+/// A bare `Vec<f32>` doesn't decode the pgvector `vector` type at all,
+/// and would fail to compile the non-PG decoder arms. `Vector` carries
+/// total `Decode` / `Type` impls for all three backends (a real
+/// pgvector binary codec on PG, erroring stubs elsewhere).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Vector(pub Vec<f32>);
 

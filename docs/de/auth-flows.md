@@ -13,7 +13,7 @@ der Server ihren Parametern vertrauen kann, ohne irgendetwas zu speichern.
 
 > **Quelle:** `rustango::crypto::signed_url` (`sign`, `verify`, `SignedUrlError`) und
 > `rustango::auth::flows` (`PasswordReset`, `EmailVerification`, `MagicLink`,
-> `confirm_password_reset_pool_into`) — hinter den Features `signed_url` / `auth_flows`
+> `confirm_password_reset_into`) — hinter den Features `signed_url` / `auth_flows`
 > (in `batteries`, nicht im Standardsatz; die Reset-Bestätigung braucht zusätzlich `passwords` + ein DB-Backend).
 >
 > **Ausführbare Version:** jeder Ausschnitt ist aus
@@ -76,7 +76,7 @@ Reset-Token nicht als Magic Link wiederverwendet werden kann) und kodieren die B
 
 ```rust
 use std::time::Duration;
-use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset_pool};
+use rustango::auth::flows::{LinkScope, PasswordReset, confirm_password_reset};
 
 // The request's tenant (`t: Tenant`): links redeem only in it.
 let scope = LinkScope::from(&t);
@@ -92,7 +92,7 @@ let url = PasswordReset::issue(
 mailer.send(&Email::new().to(addr).subject("Reset your password").body(&url)).await?;
 
 // 2. User clicks + submits a new password → verify + rotate the hash.
-let user_id = confirm_password_reset_pool(
+let user_id = confirm_password_reset(
     &t, &url, "a-brand-new-strong-password", secret,
 ).await?;
 ```
@@ -128,7 +128,7 @@ Registrierung abgelehntes Passwort lässt sich also nicht per Zurücksetzen setz
 
 ### Den Link einmalig machen
 
-`confirm_password_reset_pool` schreibt nur, solange `password_changed_at` älter als der Link ist,
+`confirm_password_reset` schreibt nur, solange `password_changed_at` älter als der Link ist,
 und setzt die Spalte neu. Jede Passwortänderung, auch dieser Reset, beendet also alle älteren
 Links: eine Wiederholung bekommt `Err(Expired)`.
 

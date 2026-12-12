@@ -245,9 +245,9 @@ auto-admin; el inicio de sesión de miembro también necesita `tenancy`, que sí
 ```toml
 [dependencies]
 # Admin login with SSO:
-rustango = { version = "0.90", features = ["admin-sso"] }
+rustango = { version = "0.95", features = ["admin-sso"] }
 # Member (end-user) SSO; `tenancy` itself pulls in `admin`:
-rustango = { version = "0.90", features = ["tenancy", "sso"] }
+rustango = { version = "0.95", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` y las rutas históricas del núcleo `admin::sso::*` son
@@ -257,12 +257,9 @@ los imports existentes de `crate::admin::sso::{build_provider, ResolvedSso, …}
 Desde 0.58 `rustango_sso_providers` tiene una columna `allow_email_link` y existe
 una tabla `rustango_sso_links`; `makemigrations` emite ambas.
 
-El correo que compara el enlace opcional por correo es la columna `email`. En el modelo
-`User` del tenant está condicionado por la funcionalidad **`sso`** (movida fuera de
-`admin-sso` en 0.49, de modo que las compilaciones solo con SSO de miembro siguen
-obteniendo la columna); el `AdminUser.email` escueto permanece tras `admin-sso`.
-Activar o desactivar la funcionalidad emite una migración `AddColumn` / `DropColumn`
-para esa columna.
+El correo que compara el enlace opcional por correo es la columna `email` del
+`User` del tenant y del `AdminUser` escueto. Desde 0.95 ambos la tienen en cada
+compilación, así que activar o desactivar `sso` o `admin-sso` nunca cambia el esquema.
 
 ## Cómo funciona
 
@@ -514,6 +511,17 @@ los claims de roles solo de un id_token verificado; uno solo con userinfo,
 de userinfo. `sync_roles_on_login` solo añade o quita roles nombrados en
 `role_map`; los roles dados a mano se quedan, y un inicio de sesión sin
 claims de roles no cambia nada.
+
+Un rol nombrado en `default_roles`, una invitación o `role_map` debe estar **gestionado**.
+Un rol que existe pero no está gestionado se rechaza (`GrantRefusal::Unmanaged`), y
+el inicio de sesión con él también, porque cualquier usuario del admin pudo crear
+ese rol. Los roles de `create-role`, `create_role` o `get_or_create_role` están
+gestionados. Para un rol anterior a 0.95.0, ejecuta una vez
+`manage adopt-role <tenant> <name>` (o llama a `permissions::adopt_role(name, &pool)`);
+un superusuario también puede marcar Managed en el admin.
+
+Un usuario que crea un inicio de sesión SSO entra en el admin del tenant solo si
+un rol mapeado tiene `auth.access_admin`.
 
 Un usuario nuevo nunca es superusuario. Los roles pasan por el motor de
 permisos (`UserRole`); un nombre de rol sin fila `Role` se omite y se anota

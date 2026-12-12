@@ -367,13 +367,13 @@ pub(crate) async fn emit_truncated(
                     serde_json::json!({ "bulk": "truncate", "cascade_from": table, "set": column }),
                 ),
             };
-            entries.push(PendingEntry {
-                entity_table: r.schema.table,
-                entity_pk: String::new(),
+            entries.push(PendingEntry::new(
+                r.schema.table,
+                String::new(),
                 operation,
-                source: super::current_source(),
+                super::current_source(),
                 changes,
-            });
+            ));
         }
     }
     emit_many_tx(tx, &entries).await
@@ -433,7 +433,7 @@ async fn delete_chunk(
     seen: &mut HashSet<(&'static str, String)>,
 ) -> Result<u64, ExecError> {
     let pending = snapshot(tx, query, seen).await?;
-    let plan = crate::sql::compile_delete_plan(tx.dialect(), query)?;
+    let plan = tx.render(|d| crate::sql::compile_delete_plan(d, query))?;
     let affected = crate::sql::run_delete_statements_tx(tx, plan).await?;
     emit_set(tx, pending.set, seen).await?;
     emit_removed(tx, pending.removed).await?;
@@ -607,9 +607,8 @@ async fn column_values(
 #[cfg(all(test, feature = "tenancy"))]
 mod tx_source_tests {
     use crate::core::Model as _;
-    use crate::orm::audit::{
-        fetch_for_entity_pool, with_tenant_source, writing_to_tenant, AuditSource,
-    };
+    use crate::orm::audit::{fetch_for_entity, with_tenant_source, writing_to_tenant, AuditSource};
+    use crate::orm::shortcuts::PkShortcuts as _;
     #[cfg(feature = "postgres")]
     use crate::sql::CounterPool as _;
     use crate::sql::Pool;
@@ -642,14 +641,14 @@ mod tx_source_tests {
         crate::testkit::matrix::drop_table(pool, Book::SCHEMA.table).await;
         crate::testkit::matrix::fresh_table::<Shelf>(pool).await;
         crate::testkit::matrix::fresh_table::<Book>(pool).await;
-        crate::orm::audit::ensure_table_pool(pool).await.unwrap();
+        crate::orm::audit::ensure_table(pool).await.unwrap();
         crate::orm::audit::AuditLog::delete_where("entity_table", Book::SCHEMA.table, pool)
             .await
             .unwrap();
         Shelf { id: 1 }.insert(pool).await.unwrap();
         let mut book = Book {
             id: 1,
-            shelf: crate::sql::ForeignKey::unloaded(1_i64),
+            shelf: crate::sql::ForeignKey::new(1_i64),
             title: "b".into(),
         };
         book.insert(pool).await.unwrap();
@@ -680,7 +679,7 @@ mod tx_source_tests {
                     Via::DeleteTx | Via::DeleteOnTx => {
                         let mut tx = crate::sql::transaction_pool(pool).await.unwrap();
                         if matches!(via, Via::DeleteTx) {
-                            crate::sql::delete_tx(&mut tx, &query()).await.unwrap();
+                            crate::sql::delete_tx(&query(), &mut tx).await.unwrap();
                         } else {
                             let qs = Shelf::objects().filter("id", 1_i64);
                             qs.delete_on(&mut tx).await.unwrap();
@@ -690,7 +689,7 @@ mod tx_source_tests {
                     Via::ConnBegin => {
                         let mut conn = pool.acquire().await.unwrap();
                         let mut tx = conn.begin().await.unwrap();
-                        crate::sql::delete_tx(&mut tx, &query()).await.unwrap();
+                        crate::sql::delete_tx(&query(), &mut tx).await.unwrap();
                         tx.commit().await.unwrap();
                     }
                     Via::DeleteOnConn => {
@@ -704,7 +703,7 @@ mod tx_source_tests {
             .await;
         })
         .await;
-        let rows = fetch_for_entity_pool(pool, Book::SCHEMA.table, "1")
+        let rows = fetch_for_entity(pool, Book::SCHEMA.table, "1")
             .await
             .unwrap();
         rows.first().map(|e| e.source.clone())
@@ -713,18 +712,21 @@ mod tx_source_tests {
     /// `delete_on` through a database-mode tenant connection out of `pool`.
     async fn delete_on_tenant_conn(pool: &Pool) {
         #[cfg(any(feature = "mysql", feature = "sqlite"))]
-        use crate::tenancy::DatabaseConn;
+        use crate::tenancy::TenantConn;
         #[cfg(any(feature = "mysql", feature = "sqlite"))]
-        let qs = Shelf::objects().filter("id", 1_i64);
+        let (qs, id) = (
+            Shelf::objects().filter("id", 1_i64),
+            crate::sql::PoolId::of(pool),
+        );
         match pool {
             #[cfg(feature = "mysql")]
             Pool::Mysql(p) => {
-                let mut conn = DatabaseConn::new(p.acquire().await.unwrap(), pool);
+                let mut conn = TenantConn::database(p.acquire().await.unwrap(), id);
                 qs.delete_on(&mut conn).await.unwrap();
             }
             #[cfg(feature = "sqlite")]
             Pool::Sqlite(p) => {
-                let mut conn = DatabaseConn::new(p.acquire().await.unwrap(), pool);
+                let mut conn = TenantConn::database(p.acquire().await.unwrap(), id);
                 qs.delete_on(&mut conn).await.unwrap();
             }
             #[allow(unreachable_patterns)]

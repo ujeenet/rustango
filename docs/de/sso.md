@@ -248,9 +248,9 @@ Auto-Admin ab; die Member-Anmeldung braucht außerdem `tenancy`, und das tut es:
 ```toml
 [dependencies]
 # Admin login with SSO:
-rustango = { version = "0.90", features = ["admin-sso"] }
+rustango = { version = "0.95", features = ["admin-sso"] }
 # Member (end-user) SSO; `tenancy` itself pulls in `admin`:
-rustango = { version = "0.90", features = ["tenancy", "sso"] }
+rustango = { version = "0.95", features = ["tenancy", "sso"] }
 ```
 
 `admin::sso_provider` und die historischen `admin::sso::*`-Kernpfade sind
@@ -260,12 +260,9 @@ Imports von `crate::admin::sso::{build_provider, ResolvedSso, …}` und
 werden. Seit 0.58 hat `rustango_sso_providers` eine Spalte `allow_email_link`,
 und es gibt eine Tabelle `rustango_sso_links`; `makemigrations` erzeugt beides.
 
-Die E-Mail, die das optionale Verknüpfen per E-Mail abgleicht, ist die `email`-Spalte. Beim
-Tenant-`User`-Modell hängt sie am Feature **`sso`** (in 0.49 von `admin-sso`
-weggezogen, sodass reine Member-SSO-Builds die Spalte trotzdem erhalten); das
-nackte `AdminUser.email` bleibt hinter `admin-sso`. Das Aktivieren oder
-Deaktivieren des Features gibt eine `AddColumn` / `DropColumn`-Migration für
-diese Spalte aus.
+Die E-Mail, die das optionale Verknüpfen per E-Mail abgleicht, ist die `email`-Spalte
+des Tenant-`User` und des nackten `AdminUser`. Seit 0.95 haben beide sie in jedem
+Build, sodass das Ein- oder Ausschalten von `sso` oder `admin-sso` das Schema nie ändert.
 
 ## Wie es funktioniert
 
@@ -518,6 +515,18 @@ Rollen-Claims nur aus einem verifizierten id_token, ein Anbieter nur mit
 Userinfo aus Userinfo. `sync_roles_on_login` fügt nur in `role_map`
 genannte Rollen hinzu oder entfernt sie; von Hand vergebene Rollen
 bleiben, und eine Anmeldung ohne Rollen-Claims ändert nichts.
+
+Eine Rolle in `default_roles`, einer Einladung oder `role_map` muss **verwaltet** sein.
+Eine vorhandene, aber nicht verwaltete Rolle wird abgelehnt
+(`GrantRefusal::Unmanaged`), und die Anmeldung damit auch, weil jeder
+Admin-Benutzer diese Rolle angelegt haben kann. Rollen aus `create-role`,
+`create_role` oder `get_or_create_role` sind verwaltet. Für eine Rolle aus der
+Zeit vor 0.95.0 führe einmal `manage adopt-role <tenant> <name>` aus (oder rufe
+`permissions::adopt_role(name, &pool)` auf); ein Superuser kann auch im Admin
+Managed ankreuzen.
+
+Ein Benutzer, den eine SSO-Anmeldung anlegt, kommt nur in den Tenant-Admin, wenn
+eine zugeordnete Rolle `auth.access_admin` hält.
 
 Ein neuer Benutzer ist nie Superuser. Rollen laufen über die
 Berechtigungs-Engine (`UserRole`); ein Rollenname ohne `Role`-Zeile wird

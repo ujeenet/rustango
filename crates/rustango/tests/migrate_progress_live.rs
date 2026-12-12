@@ -52,10 +52,7 @@ mod scenarios {
                 .unwrap()
             })
             .collect();
-        SchemaSnapshot {
-            tables: ts,
-            ..Default::default()
-        }
+        SchemaSnapshot::new(ts)
     }
 
     /// A migration that creates `table`, carrying the cumulative
@@ -105,8 +102,10 @@ mod scenarios {
             self.events()
                 .iter()
                 .map(|e| match e {
-                    MigrationEvent::Planned { total } => format!("planned:{total}"),
-                    MigrationEvent::Started { name, index, total } => {
+                    MigrationEvent::Planned { total, .. } => format!("planned:{total}"),
+                    MigrationEvent::Started {
+                        name, index, total, ..
+                    } => {
                         format!("start:{name}:{index}/{total}")
                     }
                     MigrationEvent::Finished {
@@ -151,7 +150,7 @@ mod scenarios {
         ]);
 
         let rec = Recorder::default();
-        let applied = migrate::migrate_pool_with_progress(pool, &dir, &rec.observer())
+        let applied = migrate::migrate_with_progress(pool, &dir, &rec.observer())
             .await
             .expect("migrate");
 
@@ -181,10 +180,10 @@ mod scenarios {
         let table = format!("{p}_none");
         let dir = write_dir(&[create_table_mig("0001_a", &table, &[&table])]);
 
-        migrate::migrate_pool(pool, &dir).await.expect("first");
+        migrate::migrate(pool, &dir).await.expect("first");
 
         let rec = Recorder::default();
-        let applied = migrate::migrate_pool_with_progress(pool, &dir, &rec.observer())
+        let applied = migrate::migrate_with_progress(pool, &dir, &rec.observer())
             .await
             .expect("second");
 
@@ -207,7 +206,7 @@ mod scenarios {
         ]);
 
         let rec = Recorder::default();
-        let err = migrate::migrate_pool_with_progress(pool, &dir, &rec.observer())
+        let err = migrate::migrate_with_progress(pool, &dir, &rec.observer())
             .await
             .expect_err("second migration must collide");
 
@@ -253,7 +252,7 @@ mod scenarios {
         let dir = write_dir(&[create_table_mig("0001_create", &table, &[&table])]);
 
         let rec = Recorder::default();
-        migrate::migrate_pool_with_ledger_fake_initial_with_progress(
+        migrate::migrate_with_ledger_fake_initial_with_progress(
             pool,
             &dir,
             SYSTEM_LEDGER,
@@ -294,9 +293,9 @@ mod scenarios {
             ),
         ]);
 
-        let quiet = migrate::migrate_pool(silent, &dir).await.expect("silent");
+        let quiet = migrate::migrate(silent, &dir).await.expect("silent");
         let rec = Recorder::default();
-        let loud = migrate::migrate_pool_with_progress(watched, &dir, &rec.observer())
+        let loud = migrate::migrate_with_progress(watched, &dir, &rec.observer())
             .await
             .expect("watched");
 

@@ -63,6 +63,8 @@ pub(crate) mod boot_gate;
 mod cli;
 #[cfg(feature = "manage")]
 mod command;
+#[cfg(feature = "manage")]
+mod exit;
 pub mod migrate;
 #[cfg(feature = "manage")]
 mod serve_args;
@@ -74,3 +76,5 @@ pub use command::{CommandContext, CommandError, CommandFuture};
 #[cfg(feature = "manage")]
 #[doc(hidden)]
 pub use command::{CommandEntry, __command_future};
+#[cfg(feature = "manage")]
+pub use exit::exit_code;

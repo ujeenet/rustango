@@ -3,6 +3,7 @@
 //! `$model->is($other)`) + `Model::value::<U>(col, &pool)`
 //! (Eloquent `Model::query()->value($col)`).
 
+use rustango::prelude::*;
 use rustango::sql::{sqlx, Auto, Pool};
 use rustango::Model;
 

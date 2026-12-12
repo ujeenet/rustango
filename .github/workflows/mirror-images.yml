@@ -23,6 +23,7 @@ jobs:
         include:
           - { src: 'pgvector/pgvector:pg16', dst: 'ci-pgvector:pg16' }
           - { src: 'postgis/postgis:16-3.4', dst: 'ci-postgis:16-3.4' }
+          - { src: 'edoburu/pgbouncer:v1.26.1-p0', dst: 'ci-pgbouncer:v1.26.1-p0' }
           - { src: 'public.ecr.aws/docker/library/postgres:16-alpine', dst: 'ci-postgres:16-alpine' }
           - { src: 'public.ecr.aws/docker/library/mysql:8.0', dst: 'ci-mysql:8.0' }
           - { src: 'public.ecr.aws/docker/library/mysql:8', dst: 'ci-mysql:8' }

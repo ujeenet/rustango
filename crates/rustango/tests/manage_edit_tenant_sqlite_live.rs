@@ -13,9 +13,10 @@
 
 use std::sync::Arc;
 
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
-use rustango::tenancy::{Org, TenantPools};
+use rustango::tenancy::TenantPools;
 
 struct Booted {
     pools: Arc<TenantPools<sqlx::Sqlite>>,
@@ -233,7 +234,7 @@ async fn a_legacy_unroutable_tenant_keeps_non_routing_edits() {
         .where_(Org::slug.eq("acme".to_owned()))
         .update()
         .set("host_pattern", rustango::core::SqlValue::Null)
-        .execute_pool(&b.registry)
+        .execute(&b.registry)
         .await
         .expect("make it legacy");
     assert!(b.org("acme").await.host_pattern.is_none());
@@ -455,13 +456,10 @@ async fn own_extra_hosts_are_not_a_clash_and_case_is_ignored() {
         .await
         .expect("acme's own extra host");
 
-    let mut legacy = rustango::tenancy::OrgHost {
-        id: rustango::sql::Auto::Unset,
-        org_id: b.org("acme").await.id.get().copied().unwrap_or_default(),
-        hostname: "LEGACY.example.com".to_owned(),
-        enabled: true,
-        created_at: rustango::sql::Auto::Unset,
-    };
+    let mut legacy = rustango::tenancy::OrgHost::new(
+        b.org("acme").await.id.get().copied().unwrap_or_default(),
+        "LEGACY.example.com".to_owned(),
+    );
     legacy.insert(&b.registry).await.expect("legacy row");
     let err = b
         .run(&[
@@ -567,7 +565,7 @@ async fn purge_closes_the_tenant_pool() {
     .await
     .expect("create");
     let org = b.org("acme").await;
-    let pool = b.pools.database_pool_for_org(&org).await.expect("pool");
+    let pool = b.pools.scoped_pool(&org).await.expect("pool");
     let files = || std::fs::read_dir(&dir).unwrap().count();
     assert!(files() > 0, "the tenant has a file");
     b.run(&[
@@ -579,7 +577,10 @@ async fn purge_closes_the_tenant_pool() {
     ])
     .await
     .expect("purge");
-    assert!(pool.is_closed(), "the cached pool stayed open");
+    assert!(
+        pool.as_sqlite().unwrap().is_closed(),
+        "the cached pool stayed open"
+    );
     assert_eq!(files(), 0, "the tenant's file survived");
 }
 
@@ -612,7 +613,7 @@ async fn purge_finishes_while_a_connection_is_held() {
     .await
     .expect("create");
     let org = b.org("acme").await;
-    let pool = b.pools.database_pool_for_org(&org).await.expect("pool");
+    let pool = b.pools.scoped_pool(&org).await.expect("pool");
     let held = pool.acquire().await.expect("held connection");
     let purge = b.run(&[
         "purge-tenant",

@@ -14,10 +14,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::manage::{Cli, CommandContext};
 use rustango::sql::Pool;
 use rustango::tenancy::manage::api::{create_tenant, CreateTenantOpts};
-use rustango::tenancy::{Org, StorageMode, TenantPools};
+use rustango::tenancy::TenantPools;
 use rustango::tri_dialect_test;
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -31,7 +32,7 @@ rustango::register_command!(
     "tri-registered",
     "A command another crate registered",
     |ctx: CommandContext, args: Vec<String>| async move {
-        rustango::sql::raw_execute_pool(ctx.pool(), "SELECT 1", Vec::new()).await?;
+        rustango::sql::raw_execute_pool("SELECT 1", Vec::new(), ctx.pool()).await?;
         let dialect = ctx.pool().dialect().name().to_owned();
         REGISTERED.lock().unwrap().push((dialect, args));
         Ok(())
@@ -186,7 +187,7 @@ impl Env {
         let org = typed!(self.registry, p => create_tenant(&p, &self.url, &dir, slug, rustango::testkit::routed_opts(slug, opts)).await)
             .expect("create tenant");
         let pool = typed!(self.registry, p => p.ddl_pool(&org).await.expect("tenant DDL pool"));
-        rustango::sql::raw_execute_pool(&pool, "CREATE TABLE cmd_marker (id INT)", Vec::new())
+        rustango::sql::raw_execute_pool("CREATE TABLE cmd_marker (id INT)", Vec::new(), &pool)
             .await
             .expect("marker table");
         org
@@ -249,13 +250,13 @@ async fn manage_connects_with_only_the_db_vars(backend: &Pool) {
         .migrations_dir(env.dir())
         .command("tri-make", "", |ctx: CommandContext, _| async move {
             let sql = "CREATE TABLE cmd_made (id INT)";
-            rustango::sql::raw_execute_pool(ctx.pool(), sql, Vec::new()).await?;
+            rustango::sql::raw_execute_pool(sql, Vec::new(), ctx.pool()).await?;
             Ok(())
         })
         .run_with_args(args(&["tri-make"]))
         .await
         .expect("app command");
-    rustango::sql::raw_execute_pool(&env.registry, "SELECT COUNT(*) FROM cmd_made", Vec::new())
+    rustango::sql::raw_execute_pool("SELECT COUNT(*) FROM cmd_made", Vec::new(), &env.registry)
         .await
         .expect("the command wrote to the DB_* database");
 }
@@ -380,6 +381,99 @@ async fn migrate_target_names_each_direction(backend: &Pool) {
     );
 }
 
+/// A non-atomic file that fails at its second op is not run again: the
+/// next `migrate` refuses it, and `migrate --fake` records it.
+async fn unfinished_migration_is_refused_until_faked(backend: &Pool) {
+    use rustango::migrate::{DataOp, Migration, Operation};
+    let env = Env::new(backend).await;
+    let dir = env.tmp.path().join("unfinished").join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = |sql: &str| {
+        Operation::Data(DataOp {
+            sql: sql.into(),
+            reverse_sql: None,
+            reversible: false,
+        })
+    };
+    let mig = |name: &str, prev: Option<&str>, atomic: bool, forward| Migration {
+        name: name.into(),
+        created_at: "2026-12-11T00:00:00Z".into(),
+        prev: prev.map(Into::into),
+        atomic,
+        scope: rustango::migrate::MigrationScope::default(),
+        replaces: Vec::new(),
+        merges: Vec::new(),
+        snapshot: Default::default(),
+        forward,
+    };
+    let files = [
+        mig(
+            "0001_t",
+            None,
+            true,
+            vec![data("CREATE TABLE mc_unf_t (n INTEGER NOT NULL)")],
+        ),
+        mig(
+            "0002_fill",
+            Some("0001_t"),
+            false,
+            vec![
+                data("INSERT INTO mc_unf_t (n) VALUES (1)"),
+                data("INSERT INTO mc_unf_missing (n) VALUES (1)"),
+            ],
+        ),
+    ];
+    for m in &files {
+        rustango::migrate::file::write(&dir.join(format!("{}.json", m.name)), m).unwrap();
+    }
+    let run = |argv: &'static [&'static str]| {
+        let (pool, dir) = (env.registry.clone(), dir.clone());
+        async move {
+            let mut out = Vec::new();
+            rustango::manage::migrate::run_with_writer(&pool, &dir, args(argv), &mut out).await
+        }
+    };
+    let rows = || async {
+        rustango::sql::raw_query_pool::<(i64,)>(
+            "SELECT COUNT(*) FROM mc_unf_t",
+            Vec::new(),
+            &env.registry,
+        )
+        .await
+        .unwrap()[0]
+            .0
+    };
+    let d = backend.dialect().name();
+    // The CLI adds what the system chain applied, so match the text.
+    let e = run(&["migrate"]).await.expect_err("op 2 fails").to_string();
+    assert!(
+        e.contains("`0002_fill` failed after committing 1 of 2"),
+        "{d}: {e}"
+    );
+    assert_eq!(rows().await, 1, "{d}");
+    let e = run(&["migrate"]).await.expect_err("refused").to_string();
+    assert!(
+        e.contains("`0002_fill` stopped after 1 of 2 operations on an earlier run"),
+        "{d}: {e}"
+    );
+    assert_eq!(rows().await, 1, "op 1 ran again on {d}");
+
+    let out = manage_out(&env.registry, &dir, &["migrate", "--fake", "0002_fill"]).await;
+    assert!(out.contains("faked 0002_fill"), "{out}");
+    let out = manage_out(&env.registry, &dir, &["migrate"]).await;
+    assert!(out.contains("nothing to migrate"), "{d}: {out}");
+    assert_eq!(rows().await, 1, "{d}");
+    let applied = rustango::migrate::applied_set(&env.registry).await.unwrap();
+    assert!(applied.contains("0002_fill"), "{applied:?}");
+    let e = run(&["migrate", "--fake", "0009_none"])
+        .await
+        .expect_err("an unknown name is refused");
+    assert!(
+        e.to_string().contains("no migration named `0009_none`"),
+        "{e}"
+    );
+}
+
 /// `--tenant <slug>` opens that tenant's pool, schema or database mode,
 /// and stays out of the command's arguments.
 async fn tenant_flag_opens_the_tenant_pool(backend: &Pool) {
@@ -417,9 +511,9 @@ async fn tenant_flag_opens_the_tenant_pool(backend: &Pool) {
                     async move {
                         let sql = "SELECT COUNT(*) FROM cmd_marker";
                         let tenant = ctx.tenant_pool().ok_or("no tenant pool")?;
-                        rustango::sql::raw_execute_pool(tenant, sql, Vec::new()).await?;
+                        rustango::sql::raw_execute_pool(sql, Vec::new(), tenant).await?;
                         let on_registry =
-                            rustango::sql::raw_execute_pool(ctx.pool(), sql, Vec::new()).await;
+                            rustango::sql::raw_execute_pool(sql, Vec::new(), ctx.pool()).await;
                         let mut log = log.lock().unwrap();
                         log.push(ctx.tenant().map(|o| o.slug.clone()).unwrap_or_default());
                         log.push(format!("registry has marker: {}", on_registry.is_ok()));
@@ -471,7 +565,7 @@ async fn seed_expired(pool: &Pool, table: &str) {
         "INSERT INTO {} (cache_key, value, expires) VALUES ('old', 'v', 1)",
         pool.dialect().quote_ident(table)
     );
-    rustango::sql::raw_execute_pool(pool, &sql, Vec::new())
+    rustango::sql::raw_execute_pool(&sql, Vec::new(), pool)
         .await
         .unwrap();
 }
@@ -499,7 +593,7 @@ async fn clearsessions_without_a_cache_table_has_nothing_to_clear(pool: &Pool) {
         out.contains("clearsessions: purged 1 expired row(s)"),
         "{out}"
     );
-    rustango::sql::raw_execute_pool(pool, &format!("DROP TABLE {table}"), Vec::new())
+    rustango::sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), pool)
         .await
         .unwrap();
 }
@@ -568,7 +662,7 @@ async fn clearsessions_on_a_schema_qualified_table(pool: &Pool) {
     // A schema that does not exist has no table, on every backend.
     let out = cache_verb(pool, "clearsessions", &format!("cc_no_schema.{table}")).await;
     assert!(out.contains("nothing to clear"), "{out}");
-    rustango::sql::raw_execute_pool(pool, &format!("DROP TABLE {table}"), Vec::new())
+    rustango::sql::raw_execute_pool(&format!("DROP TABLE {table}"), Vec::new(), pool)
         .await
         .unwrap();
 }
@@ -580,6 +674,7 @@ tri_dialect_test! {
         tenant_flag_opens_the_tenant_pool,
         check_reports_unapplied_and_unmade_migrations,
         migrate_target_names_each_direction,
+        unfinished_migration_is_refused_until_faked,
         clearsessions_without_a_cache_table_has_nothing_to_clear,
         clearsessions_finds_the_cache_table_through_the_search_path,
         clearsessions_on_a_schema_qualified_table,

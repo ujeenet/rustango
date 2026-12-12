@@ -77,7 +77,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::cache::keyspace::{Area, KeySpace};
-use crate::cache::BoxedCache;
+use crate::cache::{BoxedCache, OnStoreError};
 use crate::http::api_errors::ApiError;
 use crate::http::vary::CREDENTIAL_HEADERS;
 use crate::middleware::body_limit::{collect_capped, over_cap};
@@ -106,6 +106,7 @@ pub struct IdempotencyLayer {
     body_cap: usize,
     lock_ttl: Duration,
     cache_status: Arc<dyn Fn(StatusCode) -> bool + Send + Sync>,
+    on_store_error: OnStoreError,
 }
 
 impl IdempotencyLayer {
@@ -127,7 +128,18 @@ impl IdempotencyLayer {
             body_cap: DEFAULT_BODY_CAP,
             lock_ttl: Duration::from_secs(60),
             cache_status: Arc::new(|s| s.is_success()),
+            on_store_error: OnStoreError::Allow,
         }
+    }
+
+    /// What a cache error on the in-flight marker does:
+    /// [`OnStoreError::Allow`] (the default) runs the handler unguarded,
+    /// logged, so a cache outage does not stop writes;
+    /// [`OnStoreError::Deny`] answers `503`, so a retry never runs it twice.
+    #[must_use]
+    pub fn on_store_error(mut self, policy: OnStoreError) -> Self {
+        self.on_store_error = policy;
+        self
     }
 
     /// Read the key from another header, such as `"x-request-id"`.
@@ -242,7 +254,7 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
                 "bad_request",
                 "request body could not be read",
             )
-            .into_response()
+            .into_response();
         }
     };
     // Org id and slug, not the slug alone: a reused slug must not replay the old org's.
@@ -276,6 +288,10 @@ async fn handle(cfg: Arc<IdempotencyLayer>, req: Request<Body>, next: Next) -> R
             }
             let holder = cfg.cache.get(&marker).await.ok().flatten();
             return busy(holder.as_deref().unwrap_or(""), &request_sha256);
+        }
+        Err(e) if cfg.on_store_error == OnStoreError::Deny => {
+            tracing::error!(target: "rustango::idempotency", error = %e, cache_key, "idempotency: in-flight marker failed; refusing the request");
+            return ApiError::store_unavailable_response();
         }
         Err(e) => {
             // Fail open like the read and the write: a cache outage must not stop writes.
@@ -574,13 +590,18 @@ fn principal_fields(h: &mut KeyHasher, parts: &Parts) -> bool {
         h.field(b"anonymous");
         return false;
     };
-    h.field(match p.kind {
+    h.field(match p.kind() {
+        PrincipalKind::Agent(_) => b"agent",
         PrincipalKind::User => b"user",
-        PrincipalKind::Agent => b"agent",
     });
-    h.field(&p.user_id.to_le_bytes());
-    h.opt(p.agent_id.map(i64::to_le_bytes).as_ref().map(|b| &b[..]));
-    h.opt(p.tenant.as_deref().map(str::as_bytes));
+    h.field(&p.user_id().get().to_le_bytes());
+    h.opt(
+        p.agent_id()
+            .map(|a| a.get().to_le_bytes())
+            .as_ref()
+            .map(|b| &b[..]),
+    );
+    h.opt(p.tenant_slug().map(|t| t.slug.as_bytes()));
     true
 }
 
@@ -1079,6 +1100,30 @@ mod tests {
             .header("idempotency-key", "k1")
     }
 
+    /// A cache outage runs the handler by default and answers 503 under `Deny`.
+    #[tokio::test]
+    async fn a_cache_outage_follows_the_policy() {
+        let down: BoxedCache = StdArc::new(crate::cache::testing::Down);
+        let counter = StdArc::new(AtomicUsize::new(0));
+        let allow = counting_app(counter.clone(), IdempotencyLayer::new(down.clone()));
+        let r = allow
+            .oneshot(keyed("/a").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let deny = counting_app(
+            counter.clone(),
+            IdempotencyLayer::new(down).on_store_error(OnStoreError::Deny),
+        );
+        let r = deny
+            .oneshot(keyed("/a").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(r.headers()["retry-after"], "1");
+        assert_eq!(counter.load(Ordering::SeqCst), 1, "the denied request ran");
+    }
+
     #[tokio::test]
     async fn same_key_from_two_credentials_does_not_replay() {
         let counter = StdArc::new(AtomicUsize::new(0));
@@ -1113,7 +1158,7 @@ mod tests {
                     .and_then(|s| s.parse::<i64>().ok());
                 if let Some(id) = user {
                     req.extensions_mut()
-                        .insert(Principal::user(id, false, None));
+                        .insert(Principal::user(crate::core::UserId::new(id)));
                 }
                 next.run(req).await
             }),
@@ -1663,7 +1708,7 @@ mod tests {
                     .and_then(|(id, slug)| Some(TenantSlug::new(id.parse().ok()?, slug)));
                 if let Some(id) = user {
                     req.extensions_mut()
-                        .insert(Principal::user(id, false, None));
+                        .insert(Principal::user(crate::core::UserId::new(id)));
                 }
                 if let Some(t) = org {
                     req.extensions_mut().insert(t);
@@ -1766,16 +1811,15 @@ mod tests {
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     #[tokio::test]
     async fn two_tenants_by_header_on_one_host_do_not_share_replays() {
-        use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
-        let ctx = StdArc::new(DatabaseTenantContext {
-            pools: StdArc::new(DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)),
+        use crate::tenancy::extractors::TenantContext;
+        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
+        let ctx = StdArc::new(TenantContext {
+            pools: StdArc::new(TenantPools::new(
+                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+            )),
             resolver: ChainResolver::new().push(XOrgResolver),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-            registry: crate::sql::Pool::Sqlite(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-            ),
         });
         let counter = StdArc::new(AtomicUsize::new(0));
         let app = counting_app(counter.clone(), IdempotencyLayer::new(cache()))
@@ -1889,16 +1933,15 @@ mod tests {
 
     #[cfg(all(feature = "tenancy", feature = "sqlite"))]
     fn with_failing_context(app: Router) -> Router {
-        use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
-        app.layer(axum::Extension(StdArc::new(DatabaseTenantContext {
-            pools: StdArc::new(DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite)),
+        use crate::tenancy::extractors::TenantContext;
+        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
+        app.layer(axum::Extension(StdArc::new(TenantContext {
+            pools: StdArc::new(TenantPools::new(
+                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+            )),
             resolver: ChainResolver::new().push(FailOrX),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-            registry: crate::sql::Pool::Sqlite(
-                sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
-            ),
         })))
     }
 

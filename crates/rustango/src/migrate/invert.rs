@@ -16,6 +16,7 @@ use super::diff::SchemaChange;
 use super::error::MigrateError;
 use super::file::{DataOp, Migration, Operation};
 use super::snapshot::SchemaSnapshot;
+pub(crate) use super::v2::invert::Allow;
 
 /// Compute the rollback form of a forward operation list.
 ///
@@ -48,10 +49,34 @@ pub fn invert(
 
 /// [`invert`] for a whole file. The tables it created drop child first:
 /// their FKs are in `mig`'s own snapshot, not in `prev`.
+///
+/// # Errors
+/// [`MigrateError::DataLoss`] when it dropped tables or columns and
+/// `allow` does not accept re-creating them empty; else as [`invert`].
 pub(crate) fn invert_migration(
     mig: &Migration,
     prev: &SchemaSnapshot,
+    allow: Allow,
 ) -> Result<Vec<Operation>, MigrateError> {
+    let lost: Vec<String> = mig
+        .forward
+        .iter()
+        .filter_map(|op| match op {
+            Operation::Schema(
+                SchemaChange::DropTable(t) | SchemaChange::DropM2MTable { through: t },
+            ) => Some(t.clone()),
+            Operation::Schema(SchemaChange::DropColumn { table, column }) => {
+                Some(format!("{table}.{column}"))
+            }
+            _ => None,
+        })
+        .collect();
+    if !allow.data_loss && !lost.is_empty() {
+        return Err(MigrateError::DataLoss {
+            migration: mig.name.clone(),
+            lost,
+        });
+    }
     let mut out = invert(&mig.forward, prev)?;
     let created = super::diff::dropped_tables_child_first(&mig.snapshot, prev);
     let dropped = |op: &Operation| match op {

@@ -217,16 +217,16 @@ async fn index_failure_is_not_fatal(pool: &Pool) {
     let cache = DatabaseCache::new(pool.clone(), table);
     let _ = cache.drop_table().await;
     let quoted = pool.dialect().quote_ident(table);
-    let _ = raw_execute_pool(pool, &format!("DROP VIEW IF EXISTS {quoted}"), vec![]).await;
+    let _ = raw_execute_pool(&format!("DROP VIEW IF EXISTS {quoted}"), vec![], pool).await;
     raw_execute_pool(
-        pool,
         &format!("CREATE VIEW {quoted} AS SELECT 1 AS expires"),
         vec![],
+        pool,
     )
     .await
     .unwrap();
     let result = cache.ensure_table().await;
-    raw_execute_pool(pool, &format!("DROP VIEW {quoted}"), vec![])
+    raw_execute_pool(&format!("DROP VIEW {quoted}"), vec![], pool)
         .await
         .unwrap();
     result.expect("index failure must not fail ensure_table");

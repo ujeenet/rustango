@@ -1,24 +1,49 @@
 //! A framework router serves whichever tenant backend is mounted.
 //!
-//! The default `Tenant` is `Tenant<DefaultTenantDb>`, Postgres whenever
-//! `postgres` is compiled in, so a router whose handler takes it answers
-//! 500 to a SQLite or MySQL tenant in a multi-backend build. Handlers take
+//! A router whose handler takes `Tenant<Postgres>` answers 500 to a SQLite
+//! or MySQL tenant in a multi-backend build. Handlers take
 //! `TenantScope` (any backend) or a `TenantArg` the router picks; the
 //! `_for::<DB>` variants name their backend. A real exception goes in
 //! `ALLOWED` with its reason.
 
 use std::path::Path;
 
-/// `(file, line text, why)` allowed to name the default backend.
-const ALLOWED: &[(&str, &str, &str)] = &[];
+/// `(file, line text, why)` allowed to name a fixed backend.
+const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "tenancy/extractors/tenant.rs",
+        "impl Tenant<sqlx::Postgres> {",
+        "per-backend impl; the SQLite and MySQL twins sit beside it",
+    ),
+    (
+        "tenancy/extractors/tenant.rs",
+        "FromRequestParts<S> for Tenant<sqlx::Postgres>",
+        "per-backend extractor; the SQLite and MySQL twins sit beside it",
+    ),
+    (
+        "tenancy/extractors/mounted.rs",
+        "Pg(&'a Arc<TenantContext<sqlx::Postgres>>),",
+        "the Postgres variant of the any-backend dispatcher",
+    ),
+    (
+        "tenancy/extractors/mounted.rs",
+        "pick!(Pg, TenantContext<sqlx::Postgres>);",
+        "the Postgres arm of the any-backend dispatcher",
+    ),
+    (
+        "tenancy/extractors/mounted.rs",
+        "copy!(TenantContext<sqlx::Postgres>);",
+        "the Postgres arm of the any-backend context copy",
+    ),
+];
 
-/// Code that pins a handler or router to the default backend.
+/// Code that pins a handler or router to one backend.
 const PINNED: &[&str] = &[
-    "t: Tenant,",
-    "t: Tenant)",
-    "_for::<DefaultTenantDb>",
-    "Tenant<DefaultTenantDb>",
-    "TenantContext<DefaultTenantDb>",
+    "_for::<sqlx::Postgres>",
+    "Tenant<sqlx::Postgres>",
+    "TenantContext<sqlx::Postgres>",
+    "Tenant<Postgres>",
+    "TenantContext<Postgres>",
 ];
 
 #[path = "support/rust_files.rs"]
@@ -26,7 +51,7 @@ mod rust_files;
 use rust_files::rust_files;
 
 #[test]
-fn no_framework_router_is_pinned_to_the_default_backend() {
+fn no_framework_router_is_pinned_to_one_backend() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     rust_files(&src, &mut files);
@@ -50,7 +75,7 @@ fn no_framework_router_is_pinned_to_the_default_backend() {
     }
     assert!(
         found.is_empty(),
-        "these pin a handler to the default tenant backend; take `TenantScope` \
+        "these pin a handler to the fixed tenant backend; take `TenantScope` \
          (or a `TenantArg` the router picks) so SQLite and MySQL tenants work in a \
          build that also has postgres, or add them to ALLOWED with a reason:\n{}",
         found.join("\n")

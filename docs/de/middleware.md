@@ -88,6 +88,11 @@ Es gibt zwei Formen, und du wirst beide verwenden:
        .security_headers(SecurityHeadersLayer::strict());
    ```
 
+   `Cli` und `server::Builder` mounten `RequestIdLayer` für dich, also lässt du dort
+   `.request_id(...)` weg (setze ihn mit `Cli::request_id`); ein einfacher
+   `Router` muss ihn selbst hinzufügen. Ein zweiter Layer ist harmlos: Die äußerste ID
+   ist die, die Handler, Logs und der `X-Request-Id`-Header alle tragen.
+
 2. **Eine Funktion über `axum::middleware::from_fn`** — der schnellste Weg, eine
    einmalige zu schreiben. Du erhältst den `Request` und ein `Next`; du rufst
    `next.run(req)` auf, um fortzufahren, und du kannst auf beiden Seiten dieses
@@ -187,8 +192,53 @@ den Key auf; außerhalb der Tenancy-Schicht sieht er keinen Tenant und cacht
 nicht. Ein CDN davor muss ebenfalls nach dem Tenant-Header (`X-Org`) variieren,
 sonst mischt es selbst Tenants.
 
+**API-Version.** `VersionStrategy` sagt, woher die Version kommt: `Header("X-API-Version")`, `Query("version")` (prozentdekodiert), `UrlPrefix` (`/v1/users` ergibt `v1`) oder `Fixed("v1")`. Binde sie mit `.layer(strategy.as_layer())` ein und lies sie mit dem Extractor `ApiVersion`. `strategy.or_default("v1")` gibt einer Anfrage ohne Version diese Version; ohne es ist `ApiVersion::as_str()` für eine solche Anfrage `None`.
+
 Die nächsten Abschnitte gehen die im Detail durch, nach denen der Request
 gefragt hat.
+
+### Rate-Limit-Schlüssel und der 429-Body
+
+`KeyBy` bestimmt, wer sich einen Bucket teilt: `Ip`, `Header`, `Global`,
+`Tenant` sowie `User` (der angemeldete Nutzer, je Mandant), `ApiKey` (die ID
+des Schlüssels, nie sein Secret: ein `require_auth`-API-Key oder die HMAC-`keyId`),
+`UserRoute` (ein Nutzer auf einem Routenmuster) und `KeyBy::custom(name, |parts| ..)`
+für einen eigenen Schlüssel. `User`, `ApiKey` und `UserRoute` brauchen den
+Limiter **innerhalb** der Auth-Schicht (`.rate_limit(..)` vor `.require_auth()`)
+und fallen auf die Client-IP zurück, wenn kein Nutzer oder Schlüssel da ist; ebenso
+eine eigene Closure, die `None` liefert. Ohne `tenancy` gibt es keinen eingebauten
+Nutzer, dort ist `User` gleich `Ip`. Gib jeder eigenen Closure einen eigenen
+`name`: Limiter in einem geteilten Cache unterscheiden sich darüber. Mit
+`tenancy` zählen `Header`, eigene Closures sowie Nutzer- und Schlüssel-Buckets je
+Mandant: der Mandant, an den die Anmeldung gebunden ist, sonst der des Requests.
+Ein Request mit Mandanten-Kontext, aber ohne aufgelösten Mandanten zählt in eigenen
+Buckets.
+`.on_limited(|info, req| ..)` an `RateLimitLayer` und `CacheRateLimitLayer`
+formt den `429`-Body; `Retry-After` und die `x-ratelimit-*`-Header werden ergänzt,
+falls du sie weglässt. Ohne Hook bleibt der Body die Fehlerform des Frameworks.
+
+```rust
+use rustango::middleware::rate_limit::{KeyBy, RateLimitLayer, RateLimitRouterExt};
+use std::time::Duration;
+
+let minute = Duration::from_secs(60);
+let app = Router::new()
+    // 10 requests a minute per signed-in user.
+    .route("/reports", get(reports))
+    .rate_limit(RateLimitLayer::per_user(10, minute))
+    // Any key you like; `None` falls back to the client IP.
+    .rate_limit(RateLimitLayer::keyed(
+        KeyBy::custom("plan", |parts| {
+            parts.headers.get("x-plan")?.to_str().ok().map(str::to_owned)
+        }),
+        100,
+        minute,
+    ))
+    // Your own 429 body; `Retry-After` is still set.
+    .rate_limit(RateLimitLayer::global(1000, minute).on_limited(|info, _req| {
+        (StatusCode::TOO_MANY_REQUESTS, format!("retry in {}s", info.retry_after)).into_response()
+    }));
+```
 
 ---
 

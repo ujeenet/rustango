@@ -64,7 +64,7 @@ impl CompiledStatement {
 
 /// Bind values checked against the dialect that will bind them: no raw
 /// `List`, and no Postgres-only value off Postgres. Only
-/// [`BindParams::check`] (and the text-only constructor) builds one.
+/// `BindParams::check` (and the text-only constructor) builds one.
 ///
 /// It also carries the temp tables the statement names, since every path
 /// to the driver hands these to a binder: the binder refuses the statement

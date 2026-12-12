@@ -24,12 +24,13 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::migrate as rmig;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::{
-    operator_console::{router_with_pools, SessionSecret},
-    Org, StorageMode, TenantPools,
+    operator_console::{OperatorConsole, SessionSecret},
+    TenantPools,
 };
 use tower::ServiceExt;
 
@@ -73,27 +74,20 @@ async fn body_text(resp: axum::response::Response) -> String {
 /// password) so individual tests can issue authenticated requests.
 async fn boot() -> Option<(axum::Router, String, sqlx::PgPool, String)> {
     let pool = pool().await?;
-    rmig::drop_all_pool(&pool.clone().into()).await.unwrap();
-    rmig::apply_all_pool(&pool.clone().into()).await.unwrap();
+    rmig::drop_all(&pool.clone().into()).await.unwrap();
+    rmig::apply_all(&pool.clone().into()).await.unwrap();
 
     // Seed an operator. Pre-hashed password = "letmein".
     let username = unique("op");
     let password = "letmein".to_owned();
-    let hash = rustango::tenancy::password::hash(&password).unwrap();
-    let mut op = rustango::tenancy::Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: hash,
-        active: true,
-        created_at: now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let hash = rustango::auth::passwords::hash(&password).unwrap();
+    let mut op = rustango::tenancy::Operator::new(username.clone(), hash);
+    op.created_at = now();
     op.insert(&pool.clone().into()).await.unwrap();
 
     let pools = Arc::new(TenantPools::new(pool.clone()));
     let secret = SessionSecret::from_env_or_random();
-    let app = router_with_pools(pool.clone(), pools.clone(), secret);
+    let app = OperatorConsole::new(pools.clone(), secret).router();
 
     // POST /login → cookie.
     let login_resp = app

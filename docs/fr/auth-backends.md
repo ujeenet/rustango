@@ -15,8 +15,8 @@ liste de configuration, câblée à axum. Associez-la à
 > *codename de permission* — voir le [glossaire](glossary.md).
 
 > **Source :** `rustango::tenancy::auth_backends` (`AuthBackend`, `ModelBackend`,
-> `ApiKeyBackend`, `JwtBackend`, `AuthUser`, `AuthError`) et
-> `rustango::tenancy::RouterAuthExt`, `rustango::auth::CurrentUser` — derrière la fonctionnalité
+> `ApiKeyBackend`, `JwtBackend`, `AuthError`) et
+> `rustango::tenancy::RouterAuthExt`, `rustango::auth::{AuthenticatedUser, CurrentUser}` — derrière la fonctionnalité
 > `tenancy`.
 >
 > **Version exécutable :** chaque extrait est copié depuis
@@ -73,14 +73,15 @@ exactement 8 caractères). Une valeur `Bearer` qui a la forme d'un JWT mais
 échoue à la vérification est un `401` ferme, pas un passage au backend suivant.
 `ModelBackend` compte les mots de passe faux par tenant, IP et nom d'utilisateur ;
 des essais répétés reçoivent `429`. Construisez `JwtBackend` avec un secret d'**au moins 32
-octets** (`JwtBackend::new(secret)` panique sinon) :
+octets** (il prend un `SessionSecret` ; `SessionSecret::try_from(bytes)` refuse une clé plus courte) :
 
 ```rust
+use rustango::auth::signed_cookie::SessionSecret;
 use rustango::tenancy::auth_backends::JwtBackend;
 
 let backends: Vec<Arc<dyn AuthBackend>> = vec![
     Arc::new(ModelBackend),
-    Arc::new(JwtBackend::new(jwt_secret_at_least_32_bytes.to_vec())),
+    Arc::new(JwtBackend::new(SessionSecret::try_from(jwt_key_bytes)?)),
 ];
 ```
 
@@ -93,7 +94,11 @@ un token de `issue` de cette seconde est refusé.
 `JwtBackend` accepte les tokens d'accès émis par `JwtLifecycle` et refuse ses
 tokens de rafraîchissement — les deux sont identiques sur le fil à `typ` près,
 donc un token de rafraîchissement présenté comme bearer serait une
-authentification valant des jours au lieu de quelques minutes.
+authentification valant des jours au lieu de quelques minutes. Ses tokens portent
+`iat` : ils prennent donc fin aussi au logout-all et au changement de mot de passe ;
+pour une route de tenant, émettez-les avec `issue_pair_for_tenant`. Juste après un
+logout-all, émettez avec `issue_pair_for_user` / `issue_pair_for_tenant_user`. Un token sans
+`iat` est refusé.
 
 **La révocation est active par défaut.** Comme un `JwtLifecycle` par défaut,
 `JwtBackend` consulte le registre du contexte de tenant de la requête (un `EXISTS`
@@ -114,22 +119,23 @@ rien : la déconnexion écrit dans l'un et la vérification lit l'autre. Voir
 [révocation et le magasin de JTI](auth-jwt-api.md#révocation-et-le-magasin-de-jti).
 
 Écrivez un backend personnalisé en implémentant le trait (une seule méthode async
-qui inspecte les `Parts` de la requête et renvoie `Option<AuthUser>`) :
+qui inspecte les `Parts` de la requête et renvoie `Option<AuthenticatedUser>`) :
 
 ```rust
 use async_trait::async_trait;   // add `async-trait` to your Cargo.toml
 use axum::http::request::Parts;
 use rustango::sql::Pool;
-use rustango::tenancy::auth_backends::{AuthBackend, AuthError, AuthUser};
+use rustango::auth::AuthenticatedUser;
+use rustango::tenancy::auth_backends::{AuthBackend, AuthError};
 
 struct HeaderBackend;
 
 #[async_trait]
 impl AuthBackend for HeaderBackend {
     async fn authenticate(&self, parts: &Parts, _pool: &Pool)
-        -> Result<Option<AuthUser>, AuthError>
+        -> Result<Option<AuthenticatedUser>, AuthError>
     {
-        // ...inspect parts.headers, return Some(AuthUser{..}) or Ok(None)
+        // ...inspect parts.headers, return Some(AuthenticatedUser::new(id, username)) or Ok(None)
         Ok(None)
     }
 }
@@ -192,7 +198,7 @@ use rustango::auth::CurrentUser;
 
 async fn profile(CurrentUser(user): CurrentUser) -> Response {
     match user {
-        Some(u) => format!("hello {}", u.username).into_response(),
+        Some(u) => format!("hello {}", u.username()).into_response(),
         None    => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
@@ -233,17 +239,79 @@ Résolution : un **superutilisateur** (actif) passe tout ; un utilisateur
 **désactivé** est refusé même avec des octrois ; une surcharge explicite par
 utilisateur l'emporte sur les octrois de rôle ; sinon, tout rôle détenu par
 l'utilisateur qui octroie le codename passe. Octroyez avec
-`set_user_perm_pool` / les rôles via `create_role_pool` + `assign_role_pool`, tous
+`set_user_perm` / les rôles via `create_role` + `assign_role`, tous
 dans `rustango::auth::permissions` (les tables de permissions sont créées par
-`ensure_tables_pool`). Ils prennent un `UserId` / `RoleId` typé, pas un `i64` :
+`ensure_tables`). Ils prennent un `UserId` / `RoleId` typé, pas un `i64` :
 
 ```rust
-use rustango::auth::permissions::{assign_role_pool, create_role_pool, set_user_perm_pool, RoleId, UserId};
+use rustango::auth::permissions::{assign_role, create_role, set_user_perm, Grantor, RoleId, UserId};
 
-let editor: RoleId = create_role_pool("editor", "", &pool).await?;
-assign_role_pool(user.user_id()?, editor, &pool).await?;
-set_user_perm_pool(UserId::new(42), "post.add", true, &pool).await?;
+let editor: RoleId = create_role("editor", "", &pool).await?;
+assign_role(Grantor::System, user.user_id()?, editor, &pool).await?;
+set_user_perm(Grantor::System, UserId::new(42), "post.add", true, &pool).await?;
 ```
+
+### Qui accorde
+
+Le premier argument de chaque aide d'octroi est un `Grantor` :
+`grant_role_perm`, `revoke_role_perm`, `assign_role`, `remove_role`,
+`set_user_perm`, `clear_user_perm`, leurs formes `_for_model`, et
+`assign_role_tx` / `remove_role_tx` (ces deux-là prennent d'abord `tx`, puis le
+grantor).
+
+- `Grantor::System` est du code d'app, un seed ou un job. Il est de confiance et n'est pas vérifié.
+- `Grantor::User(id)` est un utilisateur connecté qui agit par votre code. Un superuser passe. Tout autre n'accorde ou ne retire que les codenames qu'il détient, n'assigne que des rôles dont il détient tous les codenames, et ne change jamais ses propres rôles ou droits.
+
+Un changement refusé renvoie `TenancyError::GrantRefused(GrantRefusal)`. Les
+variantes de `GrantRefusal` sont `NotHeld { codename }`, `OwnGrants`,
+`Unidentified`, `Managed { name }` et `Unmanaged { name }`. L'admin applique la
+même règle et répond 403 (`AdminError::GrantRefused`).
+
+```rust
+use rustango::auth::permissions::{assign_role, Grantor};
+use rustango::tenancy::TenancyError;
+
+match assign_role(Grantor::User(acting_user), target, role, &pool).await {
+    Err(TenancyError::GrantRefused(why)) => eprintln!("refused: {why}"),
+    other => other?,
+}
+```
+
+`assign_role_tx` et `remove_role_tx` renvoient `TenancyError`, comme les autres
+fonctions de permission. Utilisez-les pour changer un rôle dans votre propre transaction.
+
+Chaque changement de rôle, de permission de rôle, de rôle d'utilisateur ou de
+permission d'utilisateur écrit une ligne d'audit dans la même transaction. La
+ligne nomme le grantor. `ensure_tables` crée aussi la table d'audit.
+
+### Rôles gérés
+
+Un rôle a un drapeau `managed`. `create_role`, `get_or_create_role` et le verbe
+`create-role` créent des rôles gérés. `get_or_create_role` et les mappings de
+rôles SSO n'utilisent un rôle par son nom que s'il est géré. Un rôle non géré
+portant ce nom est refusé avec `GrantRefusal::Unmanaged`, car n'importe quel
+utilisateur de l'admin peut l'avoir créé. Seul un superuser peut créer,
+renommer, supprimer ou modifier un rôle géré dans l'admin.
+
+Les rôles créés avant 0.95.0 ne sont pas gérés. Adoptez une fois, après
+`migrate`, chaque rôle que vos seeds ou mappings SSO nomment :
+
+```rust
+use rustango::auth::permissions::adopt_role;
+
+let editor: RoleId = adopt_role("editor", &pool).await?;
+```
+
+`adopt_role` renvoie `TenancyError::Validation` quand aucun rôle ne porte ce
+nom. La forme CLI est `manage adopt-role <tenant> <name>` ; voir [manage](manage.md).
+
+### Vérifier plusieurs codenames
+
+`has_perm` vérifie un codename. `has_any_perm(uid, &["a", "b"], &pool)` et
+`has_all_perms(uid, &[..], &pool)` en vérifient plusieurs ; une liste vide donne
+`false`. Tous partagent une seule lecture des codenames de l'utilisateur par
+requête. Les codenames se comparent exactement sur chaque backend, MySQL
+compris : gardez chacun dans une seule graphie.
 
 `ViewSet` et les vues de template lisent le même utilisateur pour leurs
 codenames, mais seulement sur `tenant_router`. Sur un `.router(..)` à pool fixe,

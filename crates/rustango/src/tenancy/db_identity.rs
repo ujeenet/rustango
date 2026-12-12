@@ -1,7 +1,7 @@
 //! Which database a URL or pool lands on, read from the server or the
 //! file itself, so a host alias, a link or a mount cannot hide a twin.
 
-use super::BackendKind;
+use crate::core::tenant::BackendKind;
 
 /// An existing file: `(dev, ino)` on unix; elsewhere its canonical path,
 /// case-folded (see [`folded_canonical`]).
@@ -124,7 +124,7 @@ impl DbIdentity {
             .ok_or("the server sent no identity")?;
         let database = database.ok_or("the connection selects no database")?;
         Ok(Some(Self::Server {
-            backend: BackendKind::of_pool(pool),
+            backend: BackendKind::of(pool),
             key,
             database,
         }))
@@ -144,7 +144,7 @@ fn folded_canonical(path: &std::path::Path) -> Option<std::path::PathBuf> {
 
 /// The database a server URL names, as its driver reads it; `None` when
 /// unreadable or another backend.
-fn url_database(url: &str) -> Option<String> {
+pub(crate) fn url_database(url: &str) -> Option<String> {
     match BackendKind::of_url(url)? {
         #[cfg(feature = "postgres")]
         BackendKind::Postgres => url

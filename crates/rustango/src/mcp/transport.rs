@@ -81,7 +81,11 @@ pub(crate) async fn handle_message(
                     .and_then(|p| p.get("requestId"))
                     .map(jsonrpc_id_string),
             ) {
-                super::progress::cancel(&ctx.agent.tenant_binding(), ctx.agent.agent_id, &rid);
+                super::progress::cancel(
+                    &ctx.agent.tenant_binding(),
+                    ctx.agent.agent_id.get(),
+                    &rid,
+                );
             }
         }
         return StatusCode::ACCEPTED.into_response();
@@ -182,10 +186,10 @@ impl Liveness {
                 return Ok(false);
             }
         }
-        crate::tenancy::agent_token_still_valid_pool(
+        crate::tenancy::agent_token_still_valid(
             &self.pool,
-            agent.agent_id,
-            agent.user_id,
+            agent.agent_id.get(),
+            agent.user_id.map(crate::core::UserId::get),
             &agent.secret_prefix,
         )
         .await
@@ -202,7 +206,7 @@ fn open_capped(
     shutdown: crate::server::shutdown::Shutdown,
 ) -> Response {
     let scope = agent.tenant_binding().namespace();
-    let Some(slot) = StreamSlot::acquire(&scope, agent.agent_id, caps) else {
+    let Some(slot) = StreamSlot::acquire(&scope, agent.agent_id.get(), caps) else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             "too many open notification streams",
@@ -377,7 +381,7 @@ fn agent_sse(
             };
             match received {
                 Ok(frame) => {
-                    if super::notifications::frame_visible(&frame, &tenant, agent.agent_id) {
+                    if super::notifications::frame_visible(&frame, &tenant, agent.agent_id.get()) {
                         yield Ok::<Event, std::convert::Infallible>(Event::default().data(frame.body));
                     }
                     // Frames for anyone else are dropped.
@@ -412,7 +416,7 @@ fn jsonrpc_id_string(id: &Value) -> String {
 mod tests {
     use super::*;
     use crate::server::shutdown::Shutdown;
-    use crate::tenancy::{create_agent_pool, rotate_agent_secret_pool};
+    use crate::tenancy::{create_agent, rotate_agent_secret};
 
     type World = (
         crate::sql::Pool,
@@ -426,7 +430,7 @@ mod tests {
         let jwt = std::sync::Arc::new(jwt);
         let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
         crate::testkit::migrate_framework(&pool).await.unwrap();
-        let bot = create_agent_pool(&pool, "bot").await.unwrap();
+        let bot = create_agent(&pool, "bot").await.unwrap();
         let ip = crate::auth::login_throttle::ClientIp::default();
         let bearer = if raw_key {
             bot.token
@@ -494,7 +498,7 @@ mod tests {
         recheck: Duration,
     ) -> Response {
         let scope = agent.tenant_binding().namespace();
-        let slot = StreamSlot::acquire(&scope, agent.agent_id, NO_CAP).unwrap();
+        let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
         agent_sse(live, agent, token, recheck, slot, Shutdown::default())
     }
 
@@ -529,13 +533,13 @@ mod tests {
     async fn the_handler_refuses_past_the_cap() {
         let (pool, mut agent, _, _) = world(jwt(), false).await;
         // Its own agent id: parallel tests hold streams for the shared one.
-        agent.agent_id = i64::MAX - 443;
+        agent.agent_id = crate::core::AgentId::new(i64::MAX - 443);
         let caps = StreamCaps {
             per_agent: 1,
             per_tenant: 0,
         };
         let scope = agent.tenant_binding().namespace();
-        let held = StreamSlot::acquire(&scope, agent.agent_id, caps).unwrap();
+        let held = StreamSlot::acquire(&scope, agent.agent_id.get(), caps).unwrap();
         let live = Liveness {
             pool,
             registry: None,
@@ -554,7 +558,7 @@ mod tests {
         let body = drain(open(pool.clone(), agent, token, Duration::from_millis(50)));
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!body.is_finished(), "a live agent's stream must stay open");
-        rotate_agent_secret_pool(&pool, "bot").await.unwrap();
+        rotate_agent_secret(&pool, "bot").await.unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(5), body).await;
         assert!(ended.is_ok(), "the stream outlived the revoke");
     }
@@ -601,7 +605,7 @@ mod tests {
         let (pool, agent, token, _) = world(jwt(), false).await;
         let (stop, on_stop) = tokio::sync::watch::channel(());
         let scope = agent.tenant_binding().namespace();
-        let slot = StreamSlot::acquire(&scope, agent.agent_id, NO_CAP).unwrap();
+        let slot = StreamSlot::acquire(&scope, agent.agent_id.get(), NO_CAP).unwrap();
         let resp = agent_sse(
             Liveness {
                 pool,
@@ -637,7 +641,7 @@ mod tests {
         let (pool, agent, token, _) = world(jwt(), false).await;
         let own = agent.tenant_binding();
         let heir = crate::core::tenant::TenantSlug::new(own.org_id + 1, own.slug.clone());
-        let agent_id = agent.agent_id;
+        let agent_id = agent.agent_id.get();
         let mut body = open(pool, agent, token, Duration::from_secs(3600)).into_body();
         super::super::notifications::notify_tools_list_changed(&heir, Some(agent_id));
         super::super::notifications::notify_resources_list_changed(&own, None);
@@ -715,21 +719,18 @@ mod tests {
     /// The handler re-checks against the mounted tenant context's registry.
     #[tokio::test]
     async fn the_handler_wires_the_registry_from_the_tenant_context() {
-        use crate::tenancy::extractors::DatabaseTenantContext;
-        use crate::tenancy::{session::SessionSecret, BackendKind, ChainResolver, DatabasePools};
+        use crate::tenancy::extractors::TenantContext;
+        use crate::tenancy::{session::SessionSecret, ChainResolver, TenantPools};
         let (pool, _, _, _) = world(jwt(), false).await;
         assert!(Liveness::of(&pool, &axum::http::Extensions::new())
             .registry
             .is_none());
         let mut ext = axum::http::Extensions::new();
-        ext.insert(std::sync::Arc::new(DatabaseTenantContext {
-            pools: std::sync::Arc::new(DatabasePools::<crate::sql::sqlx::Sqlite>::new(
-                BackendKind::Sqlite,
-            )),
+        ext.insert(std::sync::Arc::new(TenantContext {
+            pools: std::sync::Arc::new(TenantPools::new(pool.as_sqlite().unwrap().clone())),
             resolver: ChainResolver::new(),
             session_secret: SessionSecret::from_bytes(vec![1; 32]),
             operator_secret: SessionSecret::from_bytes(vec![2; 32]),
-            registry: pool.clone(),
         }));
         assert!(Liveness::of(&pool, &ext).registry.is_some());
     }
@@ -768,9 +769,9 @@ mod tests {
             let pool = pool.clone();
             async move {
                 crate::sql::raw_execute_pool(
-                    &pool,
                     &format!("ALTER TABLE {from} RENAME TO {to}"),
                     vec![],
+                    &pool,
                 )
                 .await
                 .unwrap();
@@ -782,7 +783,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert!(!body.is_finished(), "a DB error must not end the stream");
         rename("rustango_agents_off", "rustango_agents").await;
-        rotate_agent_secret_pool(&pool, "bot").await.unwrap();
+        rotate_agent_secret(&pool, "bot").await.unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(5), body).await;
         assert!(ended.is_ok(), "the stream outlived the revoke");
     }
@@ -795,9 +796,9 @@ mod tests {
         let (pool, agent, token, _) = world(jwt(), true).await;
         assert!(token.is_none());
         crate::sql::raw_execute_pool(
-            &pool,
             "ALTER TABLE rustango_agents RENAME TO rustango_agents_gone",
             vec![],
+            &pool,
         )
         .await
         .unwrap();

@@ -258,6 +258,7 @@ async fn widget_router() -> axum::Router {
         &["id", "code", "note", "priority", "status"],
     )
     .allow_anonymous()
+    .accept_forms()
     .serializer::<WidgetSerializer>()
     .router("/widgets", Pool::Sqlite(sq))
 }
@@ -426,6 +427,7 @@ async fn doc_router() -> axum::Router {
     .expect("create");
     rustango::api::viewset::ViewSet::for_model(Doc::SCHEMA, &["id", "title", "body"])
         .allow_anonymous()
+        .accept_forms()
         .serializer::<DocSerializer>()
         .router("/docs", Pool::Sqlite(sq))
 }

@@ -227,8 +227,8 @@ couverture.
 | Variable | Suites | Ce dont elles ont besoin |
 |---|---:|---|
 | *(aucune)* | 236 | Rien — une SQLite en mémoire ou en fichier temporaire. Tournent toujours. |
-| `DATABASE_URL` | 216 | Un serveur PostgreSQL joignable. |
-| `MYSQL_TEST_URL` | 145 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
+| `DATABASE_URL` | 229 | Un serveur PostgreSQL joignable. |
+| `MYSQL_TEST_URL` | 161 | Un serveur MySQL 8+ joignable. **Pas** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Un Redis joignable. |
 
 Une suite qui lit deux variables est comptée sous les deux ; la colonne ne
@@ -304,6 +304,8 @@ assert_cookie_set(&res, "rustango_session", None);
 Également disponibles : `assert_status` / `assert_status_in` / `assert_status_4xx` /
 `assert_status_5xx`, `assert_header`, `assert_content_type`,
 `assert_redirect_chain`, `assert_cookie_not_set`, et `assert_messages`.
+
+Pour compter les requêtes, utilisez `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`) : chaque requête l'incrémente, il vit donc dans `sql`. `testkit::assertions::query_counter` le réexporte.
 
 ---
 

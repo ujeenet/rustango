@@ -15,8 +15,8 @@
 //!   `/operator` even with that flag.
 //!
 //! The hard wall is enforced by middleware: operator routes call
-//! [`authenticate_operator_pool`] against the registry; tenant routes
-//! call [`authenticate_user_pool`] against the resolved tenant's pool.
+//! [`authenticate_operator`] against the registry; tenant routes
+//! call [`authenticate_user`] against the resolved tenant's pool.
 //! An operator's `Authorization: Basic …` header sent to a tenant
 //! URL won't authenticate (the username doesn't exist in the
 //! tenant's `rustango_users`); a user's header sent to `/operator`
@@ -42,13 +42,11 @@
 use crate::core::Column as _;
 #[cfg(feature = "postgres")]
 use crate::sql::sqlx::PgConnection;
-#[allow(unused_imports)]
-use crate::sql::Auto;
 use crate::Model;
 use base64::Engine;
 
 use super::error::TenancyError;
-use super::password;
+use super::password::{self, HashLane};
 
 pub use crate::auth::user::User;
 
@@ -63,6 +61,7 @@ pub use crate::auth::user::User;
     scope = "registry",
     admin(readonly_fields = "created_at")
 )]
+#[non_exhaustive]
 pub struct Operator {
     #[rustango(primary_key)]
     pub id: rustango::sql::Auto<i64>,
@@ -106,6 +105,23 @@ pub struct Operator {
     )]
     #[rustango(verbose_name = "Sessions revoked at")]
     pub sessions_revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Operator {
+    /// An unsaved active operator; `password_hash` is a PHC string from
+    /// `super::password::hash`.
+    #[must_use]
+    pub fn new(username: impl Into<String>, password_hash: impl Into<String>) -> Self {
+        Self {
+            id: crate::sql::Auto::Unset,
+            username: username.into(),
+            password_hash: password_hash.into(),
+            active: true,
+            created_at: chrono::Utc::now(),
+            password_changed_at: None,
+            sessions_revoked_at: None,
+        }
+    }
 }
 
 redacted_debug!(Operator { id, username, active, created_at, password_changed_at, sessions_revoked_at; password_hash });
@@ -177,9 +193,7 @@ inventory::submit! {
 // One role must not grant superuser or take another account (#2521).
 // Ungated: `tenancy` implies `admin`, so a tenancy build always locks these.
 crate::auth::object_permissions::lock_user_credentials!(User, "rustango_users");
-#[cfg(feature = "sso")]
 crate::register_admin_superuser_fields!(User, Add, [email]);
-#[cfg(feature = "sso")]
 crate::register_admin_superuser_fields!(User, Change, [email]);
 
 /// A tenant user to insert. `create-user`, the typed API and the first
@@ -188,27 +202,14 @@ pub(crate) struct NewUser<'a> {
     pub(crate) username: &'a str,
     pub(crate) password_hash: String,
     pub(crate) is_superuser: bool,
-    /// Stored only with `sso`, the one build with an email column.
     pub(crate) email: Option<&'a str>,
 }
 
 impl NewUser<'_> {
     pub(crate) async fn insert(self, pool: &crate::sql::Pool) -> Result<User, TenancyError> {
-        #[cfg(not(feature = "sso"))]
-        let _ = self.email;
-        let mut user = User {
-            id: Auto::default(),
-            username: self.username.to_owned(),
-            password_hash: self.password_hash,
-            #[cfg(feature = "sso")]
-            email: self.email.map(str::to_owned),
-            is_superuser: self.is_superuser,
-            active: true,
-            created_at: chrono::Utc::now(),
-            data: serde_json::Value::Object(serde_json::Map::new()),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        let mut user = User::new(self.username, self.password_hash);
+        user.email = self.email.map(str::to_owned);
+        user.is_superuser = self.is_superuser;
         user.save(pool).await?;
         Ok(user)
     }
@@ -286,7 +287,7 @@ impl PasswordVerified<User> {
                         &new,
                         None,
                     );
-                    let applied = crate::sql::update_on(&mut *conn, &q).await;
+                    let applied = crate::sql::update_on(&q, &mut *conn).await;
                     row.password_hash = crate::auth::passwords::rehash_applied(
                         applied,
                         model,
@@ -334,7 +335,7 @@ impl PasswordVerified<Operator> {
 ///
 /// # Errors
 /// A database error.
-pub async fn authenticate_operator_pool(
+pub async fn authenticate_operator(
     registry: &crate::sql::Pool,
     username: &str,
     password: &str,
@@ -370,11 +371,11 @@ pub(crate) async fn check_operator_password(
     };
     // Verify before the active check so active vs inactive accounts
     // take the same time (audit H1).
-    let password_ok = password::verify_async(password, &op.password_hash).await?;
-    if !op.active || !password_ok {
+    let outcome = password::verify_login_in(HashLane::Login, password, &op.password_hash).await?;
+    if !op.active || !outcome.is_match() {
         return Ok(None);
     }
-    let upgrade = crate::auth::passwords::rehash_async(password, &op.password_hash).await;
+    let upgrade = outcome.rehash().map(str::to_owned);
     Ok(Some(PasswordVerified { row: op, upgrade }))
 }
 
@@ -389,9 +390,9 @@ pub(crate) async fn check_operator_password(
 /// * Schema-mode (PG-only by language): a short-lived `PgPool` whose
 ///   `after_connect` set `search_path` to the tenant's schema —
 ///   typically built via
-///   [`super::TenantPools::scoped_pool_dyn`].
+///   [`super::TenantPools::scoped_pool`].
 ///
-/// Same return semantics as [`authenticate_operator_pool`]: `Ok(None)`
+/// Same return semantics as [`authenticate_operator`]: `Ok(None)`
 /// for unknown user, wrong password, or inactive row; `Ok(Some(_))`
 /// only on a successful match.
 ///
@@ -403,8 +404,8 @@ pub(crate) async fn check_operator_password(
 /// the built-in logins pass the registry and are not.
 ///
 /// # Errors
-/// As [`authenticate_operator_pool`].
-pub async fn authenticate_user_pool(
+/// As [`authenticate_operator`].
+pub async fn authenticate_user(
     pool: &crate::sql::Pool,
     identifier: &str,
     password: &str,
@@ -442,8 +443,8 @@ async fn check_user_password(
         password::verify_dummy_async(password).await?;
         return Ok(None);
     };
-    let password_ok = password::verify_async(password, &user.password_hash).await?;
-    if !user.active || !password_ok {
+    let outcome = password::verify_login_in(HashLane::Login, password, &user.password_hash).await?;
+    if !user.active || !outcome.is_match() {
         return Ok(None);
     }
     if let Some(pool) = pool {
@@ -451,7 +452,7 @@ async fn check_user_password(
             return Ok(None);
         }
     }
-    let upgrade = crate::auth::passwords::rehash_async(password, &user.password_hash).await;
+    let upgrade = outcome.rehash().map(str::to_owned);
     Ok(Some(PasswordVerified { row: user, upgrade }))
 }
 

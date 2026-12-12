@@ -1,7 +1,7 @@
 //! A tenant database on disk must actually be normalised by `migrate`
 //! (#1464).
 //!
-//! The fix for #1464 shipped wired into `migrate::manage::migrate`, the
+//! The fix for #1464 shipped wired into `manage::migrate::migrate`, the
 //! single-database path — and `tenancy::manage` intercepts the
 //! `migrate` verb *before* the fall-through to it, deliberately, so
 //! migrations stay scope-aware. The result was that no tenancy
@@ -19,8 +19,14 @@
 
 #![cfg(all(feature = "tenancy", feature = "sqlite"))]
 
+use rustango::core::tenant::Org;
 use rustango::sql::sqlx::{self, Row};
-use rustango::tenancy::{BackendKind, DatabasePools, Org};
+use rustango::tenancy::TenantPools;
+
+fn pools(template: &str) -> TenantPools<sqlx::Sqlite> {
+    TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy registry"))
+        .url_template(template)
+}
 use tempfile::TempDir;
 
 fn sqlite_org(slug: &str) -> Org {
@@ -36,8 +42,8 @@ fn sqlite_org(slug: &str) -> Org {
 
 /// Seed one tenant database with the two shapes a pre-0.57.11
 /// deployment holds, and return its file path.
-async fn seed_legacy_tenant(pools: &DatabasePools<sqlx::Sqlite>, org: &Org) {
-    let pool = pools.pool_for_org(org).await.expect("acquire tenant pool");
+async fn seed_legacy_tenant(pools: &TenantPools<sqlx::Sqlite>, org: &Org) {
+    let pool = pools.scoped_pool(org).await.expect("acquire tenant pool");
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS rustango_translations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -49,7 +55,7 @@ async fn seed_legacy_tenant(pools: &DatabasePools<sqlx::Sqlite>, org: &Org) {
             updated_at TEXT NOT NULL
         )",
     )
-    .execute(pool.pool())
+    .execute(pool.as_sqlite().unwrap())
     .await
     .expect("create");
 
@@ -69,17 +75,17 @@ async fn seed_legacy_tenant(pools: &DatabasePools<sqlx::Sqlite>, org: &Org) {
         .bind(locale)
         .bind(ts)
         .bind(ts)
-        .execute(pool.pool())
+        .execute(pool.as_sqlite().unwrap())
         .await
         .expect("seed");
     }
 }
 
-async fn created_at_for(pools: &DatabasePools<sqlx::Sqlite>, org: &Org, locale: &str) -> String {
-    let pool = pools.pool_for_org(org).await.expect("acquire");
+async fn created_at_for(pools: &TenantPools<sqlx::Sqlite>, org: &Org, locale: &str) -> String {
+    let pool = pools.scoped_pool(org).await.expect("acquire");
     sqlx::query("SELECT created_at FROM rustango_translations WHERE locale = ?")
         .bind(locale)
-        .fetch_one(pool.pool())
+        .fetch_one(pool.as_sqlite().unwrap())
         .await
         .expect("read")
         .get::<String, _>(0)
@@ -94,8 +100,7 @@ async fn migrate_normalises_every_tenant_database_on_disk() {
         "sqlite:{}/{{slug}}.db?mode=rwc",
         dir.path().to_string_lossy()
     );
-    let pools: DatabasePools<sqlx::Sqlite> =
-        DatabasePools::new(BackendKind::Sqlite).with_url_template(&template);
+    let pools = pools(&template);
 
     let acme = sqlite_org("acme");
     let beta = sqlite_org("beta");
@@ -119,8 +124,8 @@ async fn migrate_normalises_every_tenant_database_on_disk() {
     // database. This is the call the fix adds; before it, this loop was
     // the thing that never happened.
     for org in [&acme, &beta] {
-        let pool = pools.pool_for_org(org).await.expect("acquire");
-        let p: rustango::sql::Pool = pool.pool().clone().into();
+        let pool = pools.scoped_pool(org).await.expect("acquire");
+        let p: rustango::sql::Pool = pool.as_sqlite().unwrap().clone().into();
         let fixed = rustango::migrate::sqlite_datetime::normalise_sqlite_datetimes(&p)
             .await
             .expect("sweep");
@@ -167,8 +172,7 @@ async fn the_two_tenants_are_separate_files() {
         "sqlite:{}/{{slug}}.db?mode=rwc",
         dir.path().to_string_lossy()
     );
-    let pools: DatabasePools<sqlx::Sqlite> =
-        DatabasePools::new(BackendKind::Sqlite).with_url_template(&template);
+    let pools = pools(&template);
 
     let acme = sqlite_org("acme");
     let beta = sqlite_org("beta");
@@ -176,8 +180,8 @@ async fn the_two_tenants_are_separate_files() {
     seed_legacy_tenant(&pools, &beta).await;
 
     // Sweep only one.
-    let pool = pools.pool_for_org(&acme).await.expect("acquire");
-    let p: rustango::sql::Pool = pool.pool().clone().into();
+    let pool = pools.scoped_pool(&acme).await.expect("acquire");
+    let p: rustango::sql::Pool = pool.as_sqlite().unwrap().clone().into();
     rustango::migrate::sqlite_datetime::normalise_sqlite_datetimes(&p)
         .await
         .expect("sweep");

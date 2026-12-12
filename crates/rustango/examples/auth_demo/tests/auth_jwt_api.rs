@@ -13,21 +13,23 @@ use rustango::tenancy::jwt_lifecycle::JwtLifecycle;
 
 fn jwt() -> JwtLifecycle {
     // No registry here, so the in-memory store is chosen explicitly.
-    JwtLifecycle::new(b"a-signing-secret-at-least-32-bytes-long!!".to_vec())
-        .with_jti_store(Arc::new(InMemoryJtiStore::new()))
+    JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        b"a-signing-secret-at-least-32-bytes-long!!".to_vec(),
+    ))
+    .with_jti_store(Arc::new(InMemoryJtiStore::new()))
 }
 
 #[tokio::test]
 async fn login_issues_a_pair_and_the_token_types_are_distinct() {
     let j = jwt();
-    let pair = j.issue_pair(42); // what POST /api/auth/login returns
+    let pair = j.issue_pair(rustango::auth::UserId::new(42)); // what POST /api/auth/login returns
 
     let claims = j
         .verify_access(&pair.access)
         .await
         .expect("access verifies");
     assert_eq!(claims.sub, 42);
-    assert_eq!(claims.typ, "access");
+    assert_eq!(claims.typ, rustango::tenancy::jwt_lifecycle::TokenType::Access);
 
     // An access token is rejected where a refresh is required, and vice versa —
     // so a stolen short-lived access token can't be used to mint new ones.
@@ -38,7 +40,7 @@ async fn login_issues_a_pair_and_the_token_types_are_distinct() {
 #[tokio::test]
 async fn refresh_rotates_and_blacklists_the_old_refresh_token() {
     let j = jwt();
-    let pair = j.issue_pair(7);
+    let pair = j.issue_pair(rustango::auth::UserId::new(7));
 
     let rotated = j
         .refresh(&pair.refresh)
@@ -54,7 +56,7 @@ async fn refresh_rotates_and_blacklists_the_old_refresh_token() {
 #[tokio::test]
 async fn logout_revokes_the_token() {
     let j = jwt();
-    let pair = j.issue_pair(1);
+    let pair = j.issue_pair(rustango::auth::UserId::new(1));
     assert!(j.verify_access(&pair.access).await.is_some());
 
     assert!(j.revoke(&pair.access).await); // what POST /api/auth/logout does
@@ -64,12 +66,12 @@ async fn logout_revokes_the_token() {
 #[tokio::test]
 async fn custom_claims_ride_in_the_token_and_survive_refresh() {
     let j = jwt();
-    let custom = serde_json::json!({ "roles": ["admin"], "tenant": "acme" })
+    let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
         .as_object()
         .unwrap()
         .clone();
 
-    let pair = j.issue_pair_with(99, custom).unwrap();
+    let pair = j.issue_pair_with(rustango::auth::UserId::new(99), custom).unwrap();
     let claims = j.verify_access(&pair.access).await.unwrap();
     assert_eq!(
         claims.get_custom::<Vec<String>>("roles").unwrap(),
@@ -80,7 +82,7 @@ async fn custom_claims_ride_in_the_token_and_survive_refresh() {
     // refresh_with() to re-evaluate permissions instead).
     let rotated = j.refresh(&pair.refresh).await.unwrap();
     let rc = j.verify_access(&rotated.access).await.unwrap();
-    assert_eq!(rc.get_custom::<String>("tenant").as_deref(), Some("acme"));
+    assert_eq!(rc.get_custom::<String>("plan").as_deref(), Some("pro"));
 }
 
 #[tokio::test]
@@ -90,10 +92,16 @@ async fn revocation_is_visible_across_handles_via_a_shared_store() {
     // here two handles share one in-memory store to prove the wiring.
     let secret = b"shared-signing-secret-32-bytes-long-xx!!".to_vec();
     let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new());
-    let a = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
-    let b = JwtLifecycle::new(secret).with_jti_store(Arc::clone(&shared));
+    let a = JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret.clone(),
+    ))
+    .with_jti_store(Arc::clone(&shared));
+    let b = JwtLifecycle::new(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+        secret,
+    ))
+    .with_jti_store(Arc::clone(&shared));
 
-    let pair = a.issue_pair(5);
+    let pair = a.issue_pair(rustango::auth::UserId::new(5));
     assert!(b.verify_access(&pair.access).await.is_some());
     a.revoke(&pair.access).await;
     assert!(

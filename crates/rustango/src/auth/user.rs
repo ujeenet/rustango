@@ -5,6 +5,8 @@ use crate::Model;
 /// Per-tenant user. Lives in the tenant's storage (schema or
 /// dedicated DB). `is_superuser = true` elevates to org-admin inside
 /// the tenant — never grants access to `/operator`.
+///
+/// Build one with [`User::new`]; the struct may gain fields.
 #[derive(Model, Clone)]
 #[rustango(
     table = "rustango_users",
@@ -19,6 +21,7 @@ use crate::Model;
         formfield_overrides = "password_hash: password",
     )
 )]
+#[non_exhaustive]
 pub struct User {
     #[rustango(primary_key)]
     pub id: rustango::sql::Auto<i64>,
@@ -40,10 +43,7 @@ pub struct User {
     /// column; `None` means the account can't sign in via SSO. Unique
     /// within the tenant, but multiple `NULL`s are allowed.
     ///
-    /// `#[cfg(feature = "sso")]`-gated (the admin-independent SSO core,
-    /// which `admin-sso` also enables) — enabling/disabling SSO generates
-    /// an Add/DropColumn migration for this column.
-    #[cfg(feature = "sso")]
+    /// In every build, so turning `sso` on never changes the schema.
     #[rustango(max_length = 254, unique)]
     #[rustango(
         help_text = "Address that links an SSO sign-in to this account: the IdP's verified email must match. Empty means the account cannot use SSO. Unique within the tenant."
@@ -52,7 +52,7 @@ pub struct User {
     pub email: Option<String>,
     /// Org-admin within this tenant. Renders write-buttons, allows
     /// edit/delete; non-superusers see read-only views (admin
-    /// authorization is the v0.6.x story; slice 6 stores the flag).
+    /// authorization is a separate layer; this column only stores the flag).
     #[rustango(
         help_text = "Security: a superuser passes every permission check in this tenant, whatever their roles say."
     )]
@@ -97,3 +97,23 @@ pub struct User {
 }
 
 redacted_debug!(User { id, username, is_superuser, active, created_at, data, password_changed_at, sessions_revoked_at; password_hash });
+
+impl User {
+    /// An active, non-superuser user to insert. `password_hash` is a PHC
+    /// string from [`crate::auth::passwords::hash`], never the password.
+    #[must_use]
+    pub fn new(username: impl Into<String>, password_hash: impl Into<String>) -> Self {
+        Self {
+            id: rustango::sql::Auto::Unset,
+            username: username.into(),
+            password_hash: password_hash.into(),
+            email: None,
+            is_superuser: false,
+            active: true,
+            created_at: chrono::Utc::now(),
+            data: serde_json::Value::Object(serde_json::Map::new()),
+            password_changed_at: None,
+            sessions_revoked_at: None,
+        }
+    }
+}

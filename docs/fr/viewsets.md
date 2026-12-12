@@ -452,11 +452,57 @@ Les réponses de `list`, `retrieve`, `create` et `update` sont produites par
 | `#[serializer(read_only)]` | inclus dans la sortie |
 | `#[serializer(write_only)]` | **omis** de la sortie |
 
-> **Mise en garde `nested` / `many`.** Les champs de sérialiseur imbriqués et de collection ne sont rendus
-> que lorsque les lignes liées ont été chargées (via `select_related` / une récupération
-> anticipée) ; sinon ils reviennent à leur valeur par défaut. La requête de liste automatique du ViewSet
-> charge la ligne de base — branchez les relations explicitement si un champ imbriqué doit
-> être renseigné.
+### Lignes liées : `select_related` et `prefetch_related`
+
+Un champ `nested` ou `slug` a besoin de sa ligne FK, un champ `many` de ses
+lignes enfants. Nommez-les sur le builder et les réponses de list, retrieve et
+des écritures les chargent :
+
+```rust
+let router = ViewSet::for_model(Post::SCHEMA, &["id", "title", "author"])
+    .serializer::<PostOut>()
+    .select_related(&["author"])            // FK, jointe dans la même requête
+    .prefetch_related(&["tags", "comments"]) // M2M / FK inverse, une requête chacune
+    .router("/api/posts", pool);
+```
+
+Une page coûte les mêmes requêtes pour 3 lignes que pour 100 : la page, son
+`count` et une par relation préchargée. Un champ `many` se remplit depuis la
+relation que son nom (ou `source`) désigne ; `prefetch_related_filtered("comments", qs)`
+lit les enfants via votre propre `QuerySet` (filtré, trié).
+
+Les lignes liées restent dans les scopes de leur propre modèle : un parent
+supprimé en douceur (soft delete) ou une ligne qu'un scope de queryset masque n'est
+pas chargé, son champ rend donc sa valeur par défaut (une liste vide pour `many`).
+Une table liée avec un hook `"view"` fait paniquer le montage, sauf avec
+`skip_object_permissions()`. Les champs non chargés rendent aussi leur valeur par défaut ; un champ `nested(strict)` rend `null`.
+
+### Rendre pour l'appelant
+
+Les lignes sont rendues via `from_model_in` / `to_value_in` avec un
+`SerializerContext` : l'utilisateur connecté et les codenames qu'il détient.
+
+```rust
+#[derive(Serializer, serde::Deserialize, Default)]
+#[serializer(model = Post)]
+pub struct PostOut {
+    pub id: i64,
+    #[serializer(source = "body", requires_perm = "posts.audit")]
+    pub raw_body: String,                 // omis sans le codename
+    #[serializer(method = "is_mine", context)]
+    pub mine: bool,
+}
+
+impl PostOut {
+    fn is_mine(p: &Post, ctx: &SerializerContext) -> bool {
+        ctx.user_id().is_some_and(|u| u.get() == p.author_id)
+    }
+}
+```
+
+Sans le codename, un create, update ou partial update qui envoie un champ
+`requires_perm` reçoit un `403`. Les codenames ne sont lus que si un sérialiseur
+utilise le contexte.
 
 ### Entrée — les requêtes sont validées et filtrées
 
@@ -473,8 +519,13 @@ Sur `create` et `update`, lorsqu'un sérialiseur est enregistré :
    modèle. Ainsi un client ne peut pas définir un champ contrôlé par le serveur en l'incluant dans
    le corps.
 
-> **Les corps form-urlencoded** (par opposition à JSON) sautent `validate()` — il n'y a pas de valeur
-> typée à valider — mais bénéficient tout de même du filtrage des champs modifiables.
+> **Les corps sont JSON uniquement par défaut.** Tout autre `Content-Type`, ou
+> aucun, donne un `415 unsupported_media_type`, pour qu'un formulaire HTML d'un
+> autre site ne puisse pas écrire. `accept_forms()` lit aussi
+> `application/x-www-form-urlencoded` ; avec une authentification par cookie ou
+> HTTP Basic, montez aussi une couche CSRF. Les corps de formulaire sautent
+> `validate()` — il n'y a pas de valeur typée à valider — mais bénéficient tout
+> de même du filtrage des champs modifiables.
 
 Sous le capot, ce sont les méthodes `validate()`,
 `writable_source_fields()` et `from_writable_json()` du trait `ModelSerializer`, toutes générées par
@@ -575,9 +626,16 @@ Pour une ressource en **lecture seule** (list + retrieve uniquement), ajoutez `r
 ViewSet::for_model(Post::SCHEMA, &["id", "title"]).read_only() // builder
 ```
 
-Il n'y a pas de bascule par verbe au-delà de read_only. Pour « tout sauf delete »,
-montez le ViewSet et surchargez la route unique avec votre propre handler (voir
-[Actions personnalisées](#actions-personnalisées-au-delà-du-crud)).
+Pour écarter une seule action d'écriture, appelez `.without(..)` sur le builder.
+Le verbe écarté n'est pas monté (il répond `405`) et manque dans le document
+OpenAPI. `Update` couvre PUT et PATCH.
+
+```rust
+use rustango::api::viewset::WriteAction;
+
+// tout sauf DELETE
+ViewSet::for_model(Post::SCHEMA, &["id", "title"]).without(WriteAction::Destroy)
+```
 
 ---
 
@@ -594,6 +652,7 @@ montez le ViewSet et surchargez la route unique avec votre propre handler (voir
 | `page_size` | `20` | 20 | Lignes par page (le `?page_size=` du client est plafonné à 100). |
 | `read_only` | *(drapeau)* | désactivé | N'exposer que GET (list + retrieve). |
 | `allow_anonymous` | *(drapeau)* | désactivé | Indique que les actions d'écriture sans codename sont voulues ouvertes ; sans lui (ni `read_only`), le montage est refusé. |
+| `accept_forms` | *(drapeau)* | désactivé | Lit aussi les corps urlencoded ; sans lui, seul JSON est lu et le reste donne un `415`. |
 | `permissions(...)` | `permissions(create = "posts.add")` | aucun | Codenames de permission par action ; exige `tenancy`. |
 
 ---
@@ -606,6 +665,8 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | Méthode | But |
 |---|---|
 | `serializer::<S>()` | Brancher un sérialiseur pour une sortie + entrée typées (tri-dialecte). |
+| `select_related(&["author"])` | Joindre les lignes FK pour les champs `nested` / `slug`. |
+| `prefetch_related(&["tags"])` / `prefetch_related_filtered("tags", qs)` | Charger les champs `many`, une requête par relation. |
 | `filter_fields(&["…"])` | Activer le filtrage `?field=value`. |
 | `search_fields(&["…"])` | Activer `?search=`. |
 | `ordering(&[("field", desc)])` | Ordre de tri par défaut. |
@@ -620,6 +681,7 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | `related_filter(fk_field, backend)` | Limite les lignes cibles qu'une FK du corps peut nommer ; toute autre donne un `422`. |
 | `read_only()` | GET uniquement. |
 | `allow_anonymous()` | Les écritures sans codename sont voulues ; sans lui, le montage est refusé. |
+| `accept_forms()` | Lit aussi les corps urlencoded (par défaut : JSON seul, sinon `415`). |
 | `permissions(ViewSetPerms::default().with_list(…))` / `permissions_for_model::<T>()` | Barrières de codename par action ; les deux exigent `tenancy`. |
 | `cursor_pagination("id")` / `cursor_pagination_desc("id")` | Pagination par keyset (saute `COUNT(*)`). Toute colonne NOT NULL totalement ordonnée : entier, horodatage, date, uuid ou chaîne. |
 | `limit_offset_pagination()` | Fenêtrage `?limit=&offset=`. |
@@ -627,7 +689,7 @@ que les réponses affichent et que les bodies peuvent écrire. Chaque autre mét
 | `filter_backend(closure)` | Ajouter des prédicats `WHERE` personnalisés au-delà de `filter_fields`. |
 | `throttle(…)` / `throttle_all(max, secs)` | Limites de débit à fenêtre fixe par action ; `QUERY` consomme le budget de la liste. |
 | `skip_object_permissions()` | Ignore les hooks de permission objet et les scopes de queryset de l'application, pour une API qui protège ses lignes elle-même. Les hooks du framework s'exécutent toujours. |
-| `view_hook_scan_cap(n)` | Nombre maximal de lignes qu'une liste lit pour le hook `"view"` (2 000 par défaut, 10 000 dans l'admin ; au plus 100 000) ; au-delà, une liste paginée ou à offset donne un `400` (le mode curseur fonctionne toujours). Un champ de serializer `nested` / `many` / `slug` vers une table avec un hook `view` ou un scope de queryset fait paniquer le montage, sauf avec `skip_object_permissions()`. |
+| `view_hook_scan_cap(n)` | Nombre maximal de lignes qu'une liste lit pour le hook `"view"` (2 000 par défaut, 10 000 dans l'admin ; au plus 100 000) ; au-delà, une liste paginée ou à offset donne un `400` (le mode curseur fonctionne toujours). Un champ de serializer `nested` / `many` / `slug` vers une table avec un hook `view` fait paniquer le montage, sauf avec `skip_object_permissions()` ; les scopes de queryset s'appliquent aux lignes liées. |
 | `router(prefix, pool)` | Monter en tri-dialecte (PG / SQLite / MySQL). |
 | `tenant_router(prefix)` | *(multi-location)* monter avec résolution du locataire par requête. |
 
@@ -789,6 +851,33 @@ ViewSet::for_model(Post::SCHEMA, &["id", "title", "body"])
     .tenant_router("/api/posts");
 ```
 
+Chaque action accepte aussi une liste « l'un des », `with_list_any(…)` … `with_destroy_any(…)` :
+l'utilisateur doit alors détenir en plus l'un de ces codenames, par exemple `posts.view`
+ou `posts.change`. Une requête lit les codenames de l'utilisateur une seule fois, quel
+que soit le nombre de vérifications.
+
+Les mêmes règles protègent une route simple : `.require_perm("posts.view")`,
+`.require_any_perm(&["posts.view", "posts.change"])` ou
+`.require_all_perm(&[…])`, à l'intérieur de `require_auth`. Un handler ou une
+action personnalisée lit les codenames de l'appelant avec l'extracteur
+`CallerPerms`, qui réutilise la lecture de la requête :
+
+```rust
+use rustango::auth::permissions::CallerPerms;
+
+async fn export(perms: CallerPerms) -> StatusCode {
+    if !perms.has_any(&["posts.view", "posts.export"]) {
+        return StatusCode::FORBIDDEN;
+    }
+    StatusCode::OK
+}
+```
+
+`require_perm` accepte les mêmes règles que les décorateurs : un codename, un
+`String`, un tableau (tous) ou une `PermRule`. `CallerPerms` lit l'utilisateur
+de la couche d'auth, sinon celui de la session du tenant, et marche donc aussi
+derrière les gardes des décorateurs.
+
 Sur `tenant_router`, l'utilisateur doit appartenir au tenant routé. Sur un
 `.router(prefix, pool)` à pool fixe, seul compte un utilisateur posé par votre
 propre couche d'auth mono-base ; l'utilisateur d'un tenant (`require_auth`, une
@@ -818,7 +907,9 @@ transaction d'écriture ; un identifiant d'un autre tenant donne un `403`. `chan
 ligne stockée. `auth::object_permissions::Actor::of(&parts)` indique à un hook qui
 demande ; un jeton d'agent n'est jamais superuser. `ViewSet::for_model` et les
 cinq vues de template refusent `rustango_api_keys`, `rustango_agents`, `rustango_agent_grants`,
-`rustango_operators`, `rustango_admin_users` et les tables SSO.
+`rustango_operators`, `rustango_admin_users`, les tables de droits
+(`rustango_permissions`, `rustango_roles`, `rustango_role_permissions`, `rustango_user_roles`, `rustango_user_permissions`)
+et les tables SSO.
 
 **Le throttling** applique des limites à fenêtre fixe par client, par action :
 
@@ -910,6 +1001,41 @@ le corps, la mise à jour ne déplace jamais la ligne, et une écriture sans pri
 Les superusers ne sont pas spéciaux par défaut ; `.superuser_sees_all()` active l'option, parce que
 « les admins voient tout » est une décision produit, pas une décision du framework.
 
+#### Restreindre à un sujet agissant
+
+Certaines apps connectent un compte qui agit pour une autre ligne : un employé sur le
+dossier d'un client, un utilisateur de portail lié à une personne.
+`OwnedBy::subject(kind, column)` restreint à ce sujet plutôt qu'à l'utilisateur, sur
+les mêmes actions et avec la même épingle d'écriture.
+
+```rust
+use rustango::auth::{ActingSubject, Principal, SubjectResolver};
+use rustango::tenancy::middleware::RouterAuthExt as _;
+
+struct PortalCustomer;
+
+impl SubjectResolver for PortalCustomer {
+    async fn resolve(&self, p: &Principal, parts: &mut Parts) -> Option<ActingSubject> {
+        let id = customer_of(p.user_id(), parts).await?; // votre recherche vérifiée
+        Some(ActingSubject::new("customer", id))
+    }
+}
+
+ViewSet::for_model(Invoice::SCHEMA, &["id", "customer_id", "total"])
+    .filter_backend(OwnedBy::subject("customer", "customer_id"))
+    .tenant_router("/api/invoices")
+    .resolve_subject(PortalCustomer) // à l'intérieur de la couche d'auth
+    .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+```
+
+Le sujet vient uniquement de votre `SubjectResolver`, monté avec
+`resolve_subject` à l'intérieur de la couche d'auth. Il s'exécute une fois par
+requête authentifiée ; un en-tête, un champ du corps ou un `ActingSubject` inséré
+par un autre code n'est jamais lu. Sans sujet, ou avec un sujet d'un autre type,
+l'accès échoue fermé comme sans principal : une liste vide, un 404 sur les éléments
+et un 403 à l'écriture. Pour un hook `register_queryset_scope!`,
+`ActingSubject::scope(parts, "customer", "customer_id")` donne le même filtre.
+
 #### D'où vient l'identité
 
 [`Principal`] est le seul type d'identité, résolu depuis ce qui a vérifié la
@@ -927,11 +1053,11 @@ de fonctionner à la prochaine requête, pas à l'expiration du token), et insè
 use rustango::auth::{OptionalPrincipal, Principal};
 
 async fn mine(principal: Principal) -> String {          // 401 when absent
-    format!("user {}", principal.user_id)
+    format!("user {}", principal.user_id())
 }
 
 async fn home(OptionalPrincipal(who): OptionalPrincipal) -> String {
-    who.map_or("anonymous".into(), |p| format!("user {}", p.user_id))
+    who.map_or("anonymous".into(), |p| format!("user {}", p.user_id()))
 }
 ```
 
@@ -970,7 +1096,7 @@ impl ViewSetFilter for OwnerFilter {
         vec![WhereExpr::Predicate(Filter::new(
             schema.field("owner_id").expect("owner_id").column,
             Op::Eq,
-            SqlValue::from(principal.user_id),
+            SqlValue::from(principal.user_id()),
         ))]
     }
 }

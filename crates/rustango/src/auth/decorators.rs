@@ -39,7 +39,7 @@
 //! redirect an attacker can use for phishing.
 //!
 //! ```ignore
-//! async fn login_post(Query(q): Query<HashMap<String, String>>, …) -> Response {
+//! async fn login_post(Query(q): Query<HashMap<String, String>> /* , … */) -> Response {
 //!     // … verify credentials …
 //!     let next = auth_decorators::extract_next(&q)
 //!         .and_then(|n| auth_decorators::safe_next(&n))
@@ -50,10 +50,12 @@
 //!
 //! ## Scope
 //!
-//! Every gate here reads `SessionUser`, so they need the `tenancy`
-//! feature and session cookies. Apps on JWT or basic auth should
-//! write their own gate and reuse [`redirect_to_login`] and
-//! [`safe_next`].
+//! Every gate here admits the user an auth layer proved (`require_auth`
+//! with Basic, Bearer or your own backend), else the tenant session
+//! cookie's, so they need the `tenancy` feature. A session user reaches
+//! the handler as its `Principal`. Agent tokens, admin sessions and
+//! impersonation cookies never pass. Hand-written gates can reuse
+//! [`redirect_to_login`] and [`safe_next`].
 //!
 //! [`redirect_to_login`]: crate::auth::decorators::redirect_to_login
 //! [`safe_next`]: crate::auth::decorators::safe_next
@@ -71,7 +73,8 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 
-/// Configuration for [`login_required`]. Defaults:
+/// Where the redirecting gates send anonymous users. Pass it, or just a
+/// login URL, to [`login_required`] and its siblings. Defaults:
 /// `login_url = "/login"`, `redirect_field = "next"`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -96,16 +99,30 @@ impl Default for LoginRequiredConfig {
     }
 }
 
+/// A bare login URL, with the default `next` redirect field.
+impl From<&str> for LoginRequiredConfig {
+    fn from(login_url: &str) -> Self {
+        Self::default().with_login_url(login_url.to_owned())
+    }
+}
+
+impl From<String> for LoginRequiredConfig {
+    fn from(login_url: String) -> Self {
+        Self::default().with_login_url(login_url.to_owned())
+    }
+}
+
 /// Middleware layer that redirects anonymous requests to `login_url`,
-/// keeping the original URL in `?next=`.
+/// keeping the original URL in `?next=`. Pass a [`LoginRequiredConfig`]
+/// to name another redirect field.
 ///
-/// "Anonymous" means `SessionUser` resolved to `None`: no session
-/// cookie, or a cookie for a different tenant.
+/// "Anonymous" means no auth-layer user and no session user: no
+/// credential, or one for a different tenant.
 ///
 /// See the module docs for wiring and login-handler examples.
 #[cfg(feature = "tenancy")]
 pub fn login_required(
-    login_url: impl Into<String>,
+    login_url: impl Into<LoginRequiredConfig>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -118,10 +135,7 @@ pub fn login_required(
                   + Sync
                   + 'static,
 > + Clone {
-    let cfg = Arc::new(LoginRequiredConfig {
-        login_url: login_url.into(),
-        ..Default::default()
-    });
+    let cfg = Arc::new(login_url.into());
     axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
         let cfg = cfg.clone();
         async move { handle_login_required(cfg, req, next).await }
@@ -148,7 +162,7 @@ pub fn login_required(
 /// straight away. You do not need to add [`login_required`] as well.
 #[cfg(feature = "tenancy")]
 pub fn user_passes_test<F>(
-    login_url: impl Into<String>,
+    login_url: impl Into<LoginRequiredConfig>,
     predicate: F,
 ) -> impl tower::Layer<
     axum::routing::Route,
@@ -165,10 +179,7 @@ pub fn user_passes_test<F>(
 where
     F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
-    let cfg = Arc::new(LoginRequiredConfig {
-        login_url: login_url.into(),
-        ..Default::default()
-    });
+    let cfg = Arc::new(login_url.into());
     let pred = Arc::new(predicate);
     axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
         let cfg = cfg.clone();
@@ -187,16 +198,13 @@ async fn handle_user_passes_test<F>(
 where
     F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
-    use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    if let Some(u) = user.0.as_ref() {
-        if pred(u) {
-            let req = Request::from_parts(parts, body);
-            return next.run(req).await;
+    match gate_user(&mut parts, true).await {
+        Ok(Some(u)) if u.row.as_ref().is_some_and(|row| pred(row)) => {
+            return next.run(Request::from_parts(parts, body)).await;
         }
+        Err(refused) => return refused,
+        _ => {}
     }
     // Anonymous, or the predicate said no: redirect to login.
     let original = next_target(&parts);
@@ -247,20 +255,17 @@ async fn handle_user_passes_test_or_403<F>(pred: Arc<F>, req: Request<Body>, nex
 where
     F: Fn(&crate::auth::User) -> bool + Send + Sync + 'static,
 {
-    use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    match user.0.as_ref() {
+    let row = match gate_user(&mut parts, true).await {
+        Ok(user) => user.and_then(|u| u.row),
+        Err(refused) => return refused,
+    };
+    match row {
         None => Response::builder()
             .status(StatusCode::UNAUTHORIZED)
             .body(Body::empty())
             .expect("401 + empty body is always valid"),
-        Some(u) if pred(u) => {
-            let req = Request::from_parts(parts, body);
-            next.run(req).await
-        }
+        Some(u) if pred(&u) => next.run(Request::from_parts(parts, body)).await,
         Some(_) => Response::builder()
             .status(StatusCode::FORBIDDEN)
             .body(Body::empty())
@@ -300,7 +305,7 @@ pub fn login_required_or_401() -> impl tower::Layer<
 /// ```
 #[cfg(feature = "tenancy")]
 pub fn superuser_required(
-    login_url: impl Into<String>,
+    login_url: impl Into<LoginRequiredConfig>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -343,7 +348,7 @@ pub fn superuser_required_or_403() -> impl tower::Layer<
 /// active-only rule at the call site.
 #[cfg(feature = "tenancy")]
 pub fn active_required(
-    login_url: impl Into<String>,
+    login_url: impl Into<LoginRequiredConfig>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -384,7 +389,7 @@ pub fn active_required_or_403() -> impl tower::Layer<
 /// Anonymous requests redirect to `login_url` with `?next=`. A signed-in
 /// user without the codename gets `403 Forbidden`. Superusers skip the
 /// codename check: the bypass lives in
-/// [`crate::auth::permissions::has_perm_pool`].
+/// [`crate::auth::permissions::has_perm`].
 ///
 /// ```ignore
 /// use rustango::auth::decorators::permission_required;
@@ -392,7 +397,7 @@ pub fn active_required_or_403() -> impl tower::Layer<
 ///
 /// // Gate the framework admin behind the reserved codename. Existing
 /// // superusers keep working (bypass is automatic); non-superusers
-/// // need an explicit grant via `set_user_perm_pool(uid,
+/// // need an explicit grant via `set_user_perm(Grantor::System, uid,
 /// // ACCESS_ADMIN_CODENAME, true, ...)`.
 /// let admin = Router::new()
 ///     .route("/admin", get(dashboard))
@@ -400,16 +405,19 @@ pub fn active_required_or_403() -> impl tower::Layer<
 /// ```
 ///
 /// **Tenant resolution**: the gate extracts [`crate::tenancy::extractors::TenantScope`]
-/// for the pool that `has_perm_pool` queries, on any backend. Routes using this
+/// for the pool that `has_perm` queries, on any backend. Routes using this
 /// middleware MUST be mounted under the tenant context. A route
 /// without one gets a 500, never an allow.
 ///
-/// **Cost**: every request pays two extractor calls and one
-/// `has_perm_pool` query. There is no caching.
+/// `rule` is one codename, or a [`PermRule`](crate::auth::permissions::PermRule)
+/// for any or all of several: `PermRule::any(&["post.view", "post.edit"])`.
+///
+/// **Cost**: one codename read per request, shared with the other gates
+/// and the handler's [`CallerPerms`](crate::auth::permissions::CallerPerms).
 #[cfg(feature = "tenancy")]
 pub fn permission_required(
-    login_url: impl Into<String>,
-    codename: &'static str,
+    login_url: impl Into<LoginRequiredConfig>,
+    rule: impl Into<crate::auth::permissions::PermRule>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -422,19 +430,17 @@ pub fn permission_required(
                   + Sync
                   + 'static,
 > + Clone {
-    let cfg = Arc::new(LoginRequiredConfig {
-        login_url: login_url.into(),
-        ..Default::default()
-    });
+    let cfg = Arc::new(login_url.into());
+    let rule = Arc::new(rule.into());
     axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
-        let cfg = cfg.clone();
-        async move { handle_permission_required(cfg, codename, req, next).await }
+        let (cfg, rule) = (cfg.clone(), rule.clone());
+        async move { handle_permission_required(cfg, rule, req, next).await }
     })
 }
 
 /// API variant of [`permission_required`]: 401 for anonymous, 403 for
-/// a signed-in user without the codename. Same codename rules and
-/// superuser bypass.
+/// a signed-in user without the codename. Same rules, `PermRule`
+/// included, and superuser bypass.
 ///
 /// ```ignore
 /// use rustango::auth::decorators::permission_required_or_403;
@@ -445,7 +451,7 @@ pub fn permission_required(
 /// ```
 #[cfg(feature = "tenancy")]
 pub fn permission_required_or_403(
-    codename: &'static str,
+    rule: impl Into<crate::auth::permissions::PermRule>,
 ) -> impl tower::Layer<
     axum::routing::Route,
     Service = impl tower::Service<
@@ -458,47 +464,45 @@ pub fn permission_required_or_403(
                   + Sync
                   + 'static,
 > + Clone {
-    axum::middleware::from_fn(move |req: Request<Body>, next: Next| async move {
-        handle_permission_required_or_403(codename, req, next).await
+    let rule = Arc::new(rule.into());
+    axum::middleware::from_fn(move |req: Request<Body>, next: Next| {
+        let rule = rule.clone();
+        async move { handle_permission_required_or_403(rule, req, next).await }
     })
 }
 
 #[cfg(feature = "tenancy")]
 async fn handle_permission_required(
     cfg: Arc<LoginRequiredConfig>,
-    codename: &'static str,
+    rule: Arc<crate::auth::permissions::PermRule>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    let Some(u) = user.0.as_ref() else {
-        // Anonymous: redirect to login with ?next=.
-        let original = next_target(&parts);
-        return redirect_to_login(&cfg.login_url, &cfg.redirect_field, &original);
-    };
-    let uid = match u.user_id().ok() {
-        Some(id) => id,
-        None => {
-            // A session pointing at an unsaved user is a framework
-            // bug. Fail with 500 rather than guess.
-            return Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                .body(Body::empty())
-                .expect("500 + empty body is always valid");
+    let uid = match gate_user(&mut parts, false).await {
+        Ok(Some(u)) => u.caller.id,
+        Ok(None) => {
+            // Anonymous: redirect to login with ?next=.
+            let original = next_target(&parts);
+            return redirect_to_login(&cfg.login_url, &cfg.redirect_field, &original);
         }
+        Err(refused) => return refused,
     };
     let tenant = match tenant_scope(&mut parts).await {
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let has = match crate::auth::permissions::has_perm_pool(uid, codename, tenant.pool()).await {
-        Ok(has) => has,
+    let perms = match crate::auth::permissions::CallerPerms::read(
+        &mut parts.extensions,
+        uid,
+        tenant.pool(),
+    )
+    .await
+    {
+        Ok(perms) => perms,
         Err(e) => return perm_read_failed(&e),
     };
+    let has = perms.satisfies(&rule);
     if has {
         let req = Request::from_parts(parts, body);
         return next.run(req).await;
@@ -507,6 +511,63 @@ async fn handle_permission_required(
         .status(StatusCode::FORBIDDEN)
         .body(Body::empty())
         .expect("403 + empty body is always valid")
+}
+
+/// The gate's signed-in user, with its active `User` row when `row` asks
+/// for it. An unresolved tenant or a failed read signs nobody in; `Err`
+/// refuses a credential bound to another tenant.
+#[cfg(feature = "tenancy")]
+async fn gate_user(
+    parts: &mut axum::http::request::Parts,
+    row: bool,
+) -> Result<Option<crate::auth::access::SignedIn>, Response> {
+    use crate::auth::access::{Caller, Outcome};
+    let Some(Ok(Some(org))) =
+        crate::tenancy::middleware::request_org(parts, &parts.extensions).await
+    else {
+        return Ok(None);
+    };
+    let mut user = match Caller::signed_in(parts, &org).await {
+        Ok(Some(user)) => user,
+        Ok(None) | Err(Outcome::Unavailable(_)) => return Ok(None),
+        Err(refused) => {
+            return Err(refused.refusal().unwrap_or_else(|| {
+                Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .body(Body::empty())
+                    .expect("403 + empty body is always valid")
+            }))
+        }
+    };
+    if row && user.row.is_none() {
+        user.row = user_row(parts, &org, user.caller.id).await;
+        if user.row.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(user))
+}
+
+/// `id`'s row in `org`, if it is active.
+#[cfg(feature = "tenancy")]
+async fn user_row(
+    parts: &axum::http::request::Parts,
+    org: &crate::core::tenant::Org,
+    id: crate::core::UserId,
+) -> Option<crate::auth::User> {
+    use crate::core::Column as _;
+    use crate::sql::FetcherPool as _;
+    let pool = crate::tenancy::middleware::request_pool(&parts.extensions, org)
+        .await?
+        .ok()?;
+    crate::auth::User::objects()
+        .where_(crate::auth::User::id.eq(id.get()))
+        .fetch(&pool)
+        .await
+        .ok()?
+        .into_iter()
+        .next()
+        .filter(|u| u.active)
 }
 
 /// The tenant pool the perm engine reads, on any backend. An unresolved
@@ -539,41 +600,37 @@ fn perm_read_failed(e: &crate::tenancy::TenancyError) -> Response {
 
 #[cfg(feature = "tenancy")]
 async fn handle_permission_required_or_403(
-    codename: &'static str,
+    rule: Arc<crate::auth::permissions::PermRule>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    use axum::extract::FromRequestParts as _;
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    let Some(u) = user.0.as_ref() else {
-        // Anonymous: 401 means "sign in first".
-        return Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .body(Body::empty())
-            .expect("401 + empty body is always valid");
-    };
-    let uid = match u.user_id().ok() {
-        Some(id) => id,
-        None => {
-            // A session pointing at an unsaved user is a framework
-            // bug. Fail with 500 rather than guess.
+    let uid = match gate_user(&mut parts, false).await {
+        Ok(Some(u)) => u.caller.id,
+        Ok(None) => {
+            // Anonymous: 401 means "sign in first".
             return Response::builder()
-                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .status(StatusCode::UNAUTHORIZED)
                 .body(Body::empty())
-                .expect("500 + empty body is always valid");
+                .expect("401 + empty body is always valid");
         }
+        Err(refused) => return refused,
     };
     let tenant = match tenant_scope(&mut parts).await {
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let has = match crate::auth::permissions::has_perm_pool(uid, codename, tenant.pool()).await {
-        Ok(has) => has,
+    let perms = match crate::auth::permissions::CallerPerms::read(
+        &mut parts.extensions,
+        uid,
+        tenant.pool(),
+    )
+    .await
+    {
+        Ok(perms) => perms,
         Err(e) => return perm_read_failed(&e),
     };
+    let has = perms.satisfies(&rule);
     if has {
         let req = Request::from_parts(parts, body);
         return next.run(req).await;
@@ -590,16 +647,11 @@ async fn handle_login_required(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    use axum::extract::FromRequestParts as _;
-    // Run the SessionUser extractor by hand: as a `from_fn` argument
-    // it would need `FromRequest`, not just `FromRequestParts`.
     let (mut parts, body) = req.into_parts();
-    let user = crate::tenancy::extractors::SessionUser::from_request_parts(&mut parts, &())
-        .await
-        .unwrap_or(crate::tenancy::extractors::SessionUser(None));
-    if user.0.is_some() {
-        let req = Request::from_parts(parts, body);
-        return next.run(req).await;
+    match gate_user(&mut parts, false).await {
+        Ok(Some(_)) => return next.run(Request::from_parts(parts, body)).await,
+        Err(refused) => return refused,
+        Ok(None) => {}
     }
     // Anonymous: build the 302 target from the original URL.
     let original = next_target(&parts);
@@ -753,6 +805,27 @@ fn is_safe_path(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A config passed to the gate names the redirect field it uses.
+    #[cfg(feature = "tenancy")]
+    #[tokio::test]
+    async fn login_required_takes_a_config_with_its_redirect_field() {
+        use tower::ServiceExt as _;
+        let gate = |cfg: LoginRequiredConfig| {
+            axum::Router::new()
+                .route("/x", axum::routing::get(|| async { "in" }))
+                .route_layer(login_required(cfg))
+        };
+        let location = |res: Response| res.headers()[header::LOCATION].to_str().unwrap().to_owned();
+        let req = || axum::http::Request::get("/x").body(Body::empty()).unwrap();
+        let cfg = LoginRequiredConfig::default()
+            .with_login_url("/signin".into())
+            .with_redirect_field("return_to".into());
+        let res = gate(cfg).oneshot(req()).await.unwrap();
+        assert_eq!(location(res), "/signin?return_to=%2Fx");
+        let res = gate("/login".into()).oneshot(req()).await.unwrap();
+        assert_eq!(location(res), "/login?next=%2Fx");
+    }
 
     #[test]
     fn build_login_url_appends_next_as_query() {

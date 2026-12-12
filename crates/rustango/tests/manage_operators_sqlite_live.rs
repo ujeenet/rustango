@@ -266,7 +266,7 @@ async fn reset_operator_totp_removes_the_device() {
             SqlValue::DateTime(chrono::Utc::now()),
         ],
     );
-    rustango::sql::insert_pool(&b.registry, &row).await.unwrap();
+    rustango::sql::insert_pool(&row, &b.registry).await.unwrap();
 
     let out = b.run(&["reset-operator-totp", "ada"]).await.expect("reset");
     assert!(out.contains("removed"), "{out}");

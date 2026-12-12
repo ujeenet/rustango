@@ -695,15 +695,8 @@ async fn list_columns_my(
     // See `list_tables_my` for why every string column is `CAST AS CHAR`.
     let use_default = schema == "public" || schema.is_empty();
     let schema_filter = if use_default { "DATABASE()" } else { "?" };
-    // MariaDB's JSON is LONGTEXT plus a `json_valid` CHECK named for the column.
     let mut data_type = String::new();
-    crate::sql::ByServer {
-        mysql: "DATA_TYPE",
-        mariadb: "IF(EXISTS (SELECT 1 FROM information_schema.CHECK_CONSTRAINTS k \
-         WHERE k.CONSTRAINT_SCHEMA = columns.TABLE_SCHEMA AND k.TABLE_NAME = columns.TABLE_NAME \
-         AND k.CHECK_CLAUSE = CONCAT('json_valid(`', columns.COLUMN_NAME, '`)')), 'json', DATA_TYPE)",
-    }
-    .write(&mut data_type);
+    crate::sql::MYSQL_DATA_TYPE.write(&mut data_type);
     let sql = format!(
         r#"SELECT CAST(COLUMN_NAME AS CHAR)    AS COLUMN_NAME,
                   CAST({data_type} AS CHAR)      AS DATA_TYPE,
@@ -713,7 +706,7 @@ async fn list_columns_my(
                   CAST(COLUMN_DEFAULT AS CHAR) AS COLUMN_DEFAULT,
                   CAST(EXTRA AS CHAR)          AS EXTRA,
                   CAST(VERSION() LIKE '%MariaDB%' AS SIGNED) AS IS_MARIADB
-           FROM information_schema.columns
+           FROM information_schema.columns c
            WHERE TABLE_SCHEMA = {schema_filter} AND TABLE_NAME = ?
            ORDER BY ORDINAL_POSITION"#
     );

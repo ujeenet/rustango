@@ -13,7 +13,7 @@
 //!
 //! Fixture::new("users")
 //!     .from_file("fixtures/users.json")?
-//!     .load_into_pool("rustango_users", &pool).await?;
+//!     .load_into("rustango_users", &pool).await?;
 //! ```
 //!
 //! ## How it works
@@ -127,8 +127,8 @@ impl Fixture {
     /// [`FixtureError::Format`] for a key the model has no field for or
     /// a value of the wrong type; [`FixtureError::Database`] on driver
     /// failures. Nothing is inserted on error.
-    pub async fn load_into_pool(&self, table: &str, pool: &Pool) -> Result<usize, FixtureError> {
-        load_all_pool(&[(table, self)], pool).await
+    pub async fn load_into(&self, table: &str, pool: &Pool) -> Result<usize, FixtureError> {
+        load_all(&[(table, self)], pool).await
     }
 
     async fn load_tx(&self, table: &str, tx: &mut PoolTx<'_>) -> Result<usize, FixtureError> {
@@ -143,7 +143,7 @@ impl Fixture {
         if let Some((sql, binds)) = schema
             .and_then(|s| crate::migrate::fixture_values::reset_sequence_stmt(tx.dialect(), s))
         {
-            crate::sql::raw_execute_tx(tx, &sql, binds)
+            crate::sql::raw_execute_tx(&sql, binds, tx)
                 .await
                 .map_err(|e| FixtureError::Database(e.to_string()))?;
         }
@@ -156,10 +156,7 @@ impl Fixture {
 ///
 /// # Errors
 /// First fixture error encountered.
-pub async fn load_all_pool(
-    fixtures: &[(&str, &Fixture)],
-    pool: &Pool,
-) -> Result<usize, FixtureError> {
+pub async fn load_all(fixtures: &[(&str, &Fixture)], pool: &Pool) -> Result<usize, FixtureError> {
     let db = |e: crate::sql::ExecError| FixtureError::Database(e.to_string());
     let mut tx = crate::sql::write_tx(pool).await.map_err(db)?;
     let mut total = 0;
@@ -258,7 +255,7 @@ async fn insert_typed_row(
         on_conflict: None,
         generated: vec![],
     };
-    crate::sql::insert_tx(tx, &query)
+    crate::sql::insert_tx(&query, tx)
         .await
         .map_err(|e| FixtureError::Database(e.to_string()))
 }
@@ -293,7 +290,7 @@ async fn insert_row_raw(
         .iter()
         .map(|col| value_to_sqlvalue(&row[col.as_str()]))
         .collect();
-    crate::sql::raw_execute_tx(tx, &sql, binds)
+    crate::sql::raw_execute_tx(&sql, binds, tx)
         .await
         .map_err(|e| FixtureError::Database(e.to_string()))?;
     Ok(())

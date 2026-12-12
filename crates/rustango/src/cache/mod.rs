@@ -66,9 +66,20 @@ pub(crate) mod keyspace;
 #[cfg(feature = "tenancy")]
 mod scope;
 pub mod scoped;
+mod shared;
 #[cfg(feature = "tenancy")]
 pub use scope::CacheScope;
 pub use scoped::{ScopedCache, TENANT_PREFIX};
+#[cfg(all(feature = "config", feature = "manage"))]
+pub(crate) use shared::install_shared_from_settings;
+pub use shared::{configure_shared, shared, warn_weak_stores, OnStoreError};
+#[allow(unused_imports)] // each is used under some feature set
+pub(crate) use shared::{
+    note_cache, note_on_shared, note_weak_store, shared_or_local, shared_store, SecurityStore,
+    WeakStoreProbe, Weakness,
+};
+#[cfg(test)]
+pub(crate) use shared::{testing, with_test_shared};
 
 // ------------------------------------------------------------------ CacheError
 
@@ -262,8 +273,7 @@ pub trait Cache: Send + Sync + 'static {
     /// Fetch many keys at once. Missing and expired keys are left out
     /// of the map. The order is not defined.
     ///
-    /// The default runs one `get` per key. No shipped backend overrides
-    /// it yet, so it is one round trip per key everywhere.
+    /// The default runs one `get` per key; Redis overrides it with one `MGET`.
     async fn get_many(&self, keys: &[&str]) -> Result<HashMap<String, String>, CacheError> {
         let mut out = HashMap::with_capacity(keys.len());
         for k in keys {

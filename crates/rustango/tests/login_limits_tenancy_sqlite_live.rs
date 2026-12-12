@@ -7,6 +7,7 @@
 #![cfg(all(feature = "sqlite", feature = "tenancy", feature = "admin"))]
 #![allow(irrefutable_let_patterns)] // Pool enum is single-variant in sqlite-only builds.
 
+use rustango::tenancy::operator_console::OperatorConsole;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -19,22 +20,29 @@ use axum::response::IntoResponse as _;
 use axum::routing::get;
 use axum::Router;
 use rustango::auth::login_throttle::{configure_shared, LoginLimits, LoginThrottle};
+use rustango::auth::principal::CurrentUser;
+use rustango::auth::user::User;
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, FetcherPool as _, Pool};
+use rustango::middleware::rate_limit::{RateLimitLayer, RateLimitRouterExt as _};
+use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{
-    ensure_api_keys_table_pool, ApiKeyBackend, AuthBackend, AuthError, ModelBackend,
+    ensure_api_keys_table, ApiKeyBackend, AuthBackend, AuthError, ModelBackend,
 };
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::tenant_console::{
     encode, PasswordFingerprint, SessionSecret, TenantSessionPayload, COOKIE_NAME,
 };
 use rustango::tenancy::{
-    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, CurrentUser, Operator, Org,
-    OrgResolver, RouterAuthExt, SubdomainResolver, TenancyError, TenantPools, User,
+    admin::TenantAdminBuilder, routes::RouteConfig, ChainResolver, Operator, OrgResolver,
+    RouterAuthExt, SubdomainResolver, TenancyError, TenantPools,
 };
 use tower::ServiceExt as _;
 
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One request a minute per user, behind `require_bearer` on every env.
+static PER_USER: std::sync::LazyLock<RateLimitLayer> =
+    std::sync::LazyLock::new(|| RateLimitLayer::per_user(1, Duration::from_secs(60)));
 static UNIQ: AtomicU64 = AtomicU64::new(0);
 
 const IP_LIMIT: u32 = 3;
@@ -84,7 +92,7 @@ fn tenant_of(env: &Env) -> rustango::tenancy::extractors::Tenant<sqlx::Sqlite> {
         _ => unreachable!("sqlite tenant"),
     };
     let org = rustango::testkit::org_with(|o| {
-        o.id = Auto::Set(env.org_id);
+        o.id = rustango::sql::Auto::Set(env.org_id);
         o.slug = env.slug.clone();
     });
     rustango::tenancy::extractors::Tenant::for_test_sqlite(org, sq)
@@ -112,7 +120,7 @@ struct Env {
 
 async fn whoami(CurrentUser(user): CurrentUser) -> axum::response::Response {
     match user {
-        Some(u) => (StatusCode::OK, u.username).into_response(),
+        Some(u) => (StatusCode::OK, u.username().to_owned()).into_response(),
         None => (StatusCode::UNAUTHORIZED, "anonymous").into_response(),
     }
 }
@@ -161,7 +169,7 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
     rustango::testkit::create_tables_for::<User>(&tenant)
         .await
         .expect("users table");
-    ensure_api_keys_table_pool(&tenant)
+    ensure_api_keys_table(&tenant)
         .await
         .expect("api keys table");
 
@@ -183,17 +191,25 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
     .into_router()
     .await
     .expect("assemble");
-    let console = rustango::tenancy::operator_console::router(
-        registry.clone(),
+    let console = OperatorConsole::new(
+        Arc::new(TenantPools::new(
+            registry
+                .clone()
+                .as_sqlite()
+                .expect("a SQLite registry")
+                .clone(),
+        )),
         rustango::tenancy::operator_console::SessionSecret::from_bytes(vec![9u8; 32]),
-    );
+    )
+    .read_only()
+    .router();
 
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: pools.clone(),
-        resolver: ChainResolver::new().push(FixedResolver(org)),
-        session_secret: secret.clone(),
-        operator_secret: secret.clone(),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        pools.clone(),
+        ChainResolver::new().push(FixedResolver(org)),
+        secret.clone(),
+        secret.clone(),
+    ));
     let mut cfg = rustango::tenancy::auth_routes::Config::default()
         .with_session_secret(Some(b"login_limits_jwt_secret_32_bytes!!".to_vec()));
     jwt_cfg(&mut cfg);
@@ -227,6 +243,16 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
                     rustango::tenancy::auth_routes::require_bearer_for::<sqlx::Sqlite>,
                 )),
         )
+        .merge(
+            // One limiter for every env: the tenants share its buckets.
+            Router::new()
+                .route("/limited", get(|| async { "ok" }))
+                .rate_limit(PER_USER.clone())
+                .route_layer(axum::middleware::from_fn_with_state(
+                    jwt.clone(),
+                    rustango::tenancy::auth_routes::require_bearer,
+                )),
+        )
         .layer(axum::middleware::from_fn(
             move |mut req: Request<Body>, next: axum::middleware::Next| {
                 let ctx = ctx.clone();
@@ -255,27 +281,20 @@ async fn boot_with(jwt_cfg: impl FnOnce(&mut rustango::tenancy::auth_routes::Con
 
 impl Env {
     async fn user(&self, name: &str) -> i64 {
-        let mut u = User {
-            username: name.to_owned(),
-            password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
-            // No permission tables here; a superuser skips the lookup.
-            is_superuser: true,
-            ..rustango::testkit::user()
-        };
+        let mut u = rustango::testkit::user();
+        u.username = name.to_owned();
+        u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+        // No permission tables here; a superuser skips the lookup.
+        u.is_superuser = true;
         u.insert(&self.tenant).await.expect("seed user");
         u.id.get().copied().unwrap()
     }
 
     async fn operator(&self, name: &str) {
-        let mut op = Operator {
-            id: Auto::default(),
-            username: name.to_owned(),
-            password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
-            active: true,
-            created_at: chrono::Utc::now(),
-            password_changed_at: None,
-            sessions_revoked_at: None,
-        };
+        let mut op = Operator::new(
+            name.to_owned(),
+            rustango::auth::passwords::hash(PASS).unwrap(),
+        );
         op.insert(&self.registry).await.expect("seed operator");
     }
 
@@ -584,7 +603,7 @@ async fn change_password_misses_lock_the_account() {
         .remove(0)
         .password_hash;
     let payload = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone()),
         3600,
         PasswordFingerprint::of(&env.secret, &hash),
@@ -843,7 +862,7 @@ async fn a_password_change_ends_the_access_token() {
     assert_eq!(env.bearer_status("/bearer", &access).await, StatusCode::OK);
 
     let mut user = env.user_row(id).await;
-    user.password_hash = rustango::tenancy::password::hash("another-password").unwrap();
+    user.password_hash = rustango::auth::passwords::hash("another-password").unwrap();
     user.password_changed_at = Some(chrono::Utc::now());
     user.save(&env.tenant).await.expect("change password");
 
@@ -868,10 +887,15 @@ async fn a_token_without_a_session_is_refused() {
         rustango::tenancy::auth_routes::Config::default()
             .with_session_secret(Some(b"login_limits_jwt_secret_32_bytes!!".to_vec())),
     );
-    let mut custom = serde_json::Map::new();
-    custom.insert("tenant".into(), env.slug.clone().into());
-    custom.insert("org_id".into(), env.org_id.into());
-    let token = jwt.lifecycle().issue_access_with(id, custom).unwrap();
+    let tenant = rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone());
+    let token = jwt
+        .lifecycle()
+        .issue_access_for_tenant(
+            rustango::auth::UserId::new(id),
+            &tenant,
+            serde_json::Map::new(),
+        )
+        .unwrap();
     assert_eq!(
         env.bearer_status("/bearer", &token).await,
         StatusCode::UNAUTHORIZED
@@ -906,6 +930,34 @@ async fn a_token_from_another_tenant_is_refused_with_the_same_hash() {
     assert_eq!(
         acme.bearer_status("/bearer", &token).await,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+/// The same user id in two tenants behind `require_bearer`: a per-user
+/// limit spent in one leaves the other open.
+#[tokio::test]
+async fn a_per_user_limit_counts_each_tenant_apart() {
+    let _g = SUITE.lock().await;
+    let acme = boot().await;
+    let globex = boot().await;
+    let name = unique("rl");
+    let acme_id = acme.user(&name).await;
+    let globex_id = globex.user(&name).await;
+    assert_eq!(acme_id, globex_id, "both tenant databases start at id 1");
+    let (in_acme, in_globex) = (acme.access(&name).await, globex.access(&name).await);
+
+    assert_eq!(
+        acme.bearer_status("/limited", &in_acme).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        acme.bearer_status("/limited", &in_acme).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        globex.bearer_status("/limited", &in_globex).await,
+        StatusCode::OK,
+        "another tenant's user with the same id"
     );
 }
 
@@ -1212,9 +1264,14 @@ async fn api_key_failures_are_limited_per_ip() {
     let _g = SUITE.lock().await;
     let env = boot().await;
     let uid = env.user(&unique("key")).await;
-    let good = rustango::tenancy::auth_backends::create_api_key(uid, "t", None, &env.tenant)
-        .await
-        .unwrap();
+    let good = rustango::tenancy::auth_backends::create_api_key(
+        rustango::auth::permissions::UserId::new(uid),
+        "t",
+        None,
+        &env.tenant,
+    )
+    .await
+    .unwrap();
     let ip = next_ip();
     for _ in 0..(IP_LIMIT * 2) {
         assert_eq!(env.api_key(&ip, &good).await.status(), StatusCode::OK);
@@ -1229,12 +1286,17 @@ async fn api_key_failures_are_limited_per_ip() {
 /// #2250 — keys whose random prefixes collide each still authenticate.
 #[tokio::test]
 async fn api_keys_sharing_a_prefix_each_authenticate() {
+    use rustango::auth::permissions::UserId;
     use rustango::tenancy::auth_backends::{create_api_key, ApiKey};
     let _g = SUITE.lock().await;
     let env = boot().await;
     let uid = env.user(&unique("pfx")).await;
-    let first = create_api_key(uid, "a", None, &env.tenant).await.unwrap();
-    let second = create_api_key(uid, "b", None, &env.tenant).await.unwrap();
+    let first = create_api_key(UserId::new(uid), "a", None, &env.tenant)
+        .await
+        .unwrap();
+    let second = create_api_key(UserId::new(uid), "b", None, &env.tenant)
+        .await
+        .unwrap();
     let (prefix, _) = first.split_once('.').unwrap();
     let (old, secret) = second.split_once('.').unwrap();
     let mut row = ApiKey::objects()
@@ -1266,10 +1328,14 @@ async fn an_expired_api_key_costs_a_verify_like_an_unknown_one() {
     let env = boot().await;
     let uid = env.user(&unique("exp")).await;
     let past = chrono::Utc::now() - chrono::Duration::hours(1);
-    let expired =
-        rustango::tenancy::auth_backends::create_api_key(uid, "t", Some(past), &env.tenant)
-            .await
-            .unwrap();
+    let expired = rustango::tenancy::auth_backends::create_api_key(
+        rustango::auth::permissions::UserId::new(uid),
+        "t",
+        Some(past),
+        &env.tenant,
+    )
+    .await
+    .unwrap();
     let r = env.api_key(&next_ip(), &expired).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
@@ -1330,7 +1396,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
         .remove(0)
         .password_hash;
     let payload = TenantSessionPayload::new(
-        uid,
+        rustango::auth::UserId::new(uid),
         &rustango::core::tenant::TenantSlug::new(env.org_id, env.slug.clone()),
         3600,
         PasswordFingerprint::of(&env.secret, &hash),
@@ -1341,7 +1407,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
         rustango::testkit::create_tables_for::<rustango::tenancy::Agent>(&env.tenant)
             .await
             .unwrap();
-        rustango::tenancy::create_agent_pool(&env.tenant, "busy-bot")
+        rustango::tenancy::create_agent(&env.tenant, "busy-bot")
             .await
             .unwrap()
     };
@@ -1397,7 +1463,7 @@ async fn a_full_hash_queue_answers_503_everywhere() {
     ];
     #[cfg(feature = "mcp")]
     let agent_auth =
-        rustango::tenancy::authenticate_agent_pool(&env.tenant, "busy-bot", &agent.token).await;
+        rustango::tenancy::authenticate_agent(&env.tenant, "busy-bot", &agent.token).await;
     #[cfg(feature = "mcp")]
     let raw_auth = rustango::mcp::verify_raw_agent_credential(
         &env.tenant,
@@ -1459,25 +1525,23 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     use rustango::auth::sso::policy::SsoTenantPolicy;
     let _g = SUITE.lock().await;
     let env = boot().await;
-    rustango::auth::permissions::ensure_tables_pool(&env.tenant)
+    rustango::auth::permissions::ensure_tables(&env.tenant)
         .await
         .unwrap();
     let boss = unique("boss");
     env.user(&boss).await;
     let ann = unique("ann");
-    let mut u = User {
-        username: ann.clone(),
-        password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
-        is_superuser: false,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = ann.clone();
+    u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+    u.is_superuser = false;
     u.insert(&env.tenant).await.unwrap();
     let ann_id = u.id.get().copied().unwrap();
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(&env.tenant)
         .await
         .unwrap();
     let mut policy = SsoTenantPolicy {
-        id: Auto::default(),
+        id: rustango::sql::Auto::default(),
         name: "default".into(),
         access_denied_message: None,
         password_login: "on".into(),
@@ -1502,12 +1566,12 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
     if env.basic(&next_ip(), &ann, PASS).await.status() != StatusCode::UNAUTHORIZED {
         through.push("basic");
     }
-    if rustango::tenancy::authenticate_user_pool(&env.tenant, &ann, PASS)
+    if rustango::tenancy::authenticate_user(&env.tenant, &ann, PASS)
         .await
         .unwrap()
         .is_some()
     {
-        through.push("authenticate_user_pool");
+        through.push("authenticate_user");
     }
     use rustango::auth::flows::{AuthFlowError, LinkScope, PasswordReset};
     let tenant = tenant_of(&env);
@@ -1519,7 +1583,7 @@ async fn sso_only_refuses_every_password_path_but_a_superuser() {
         secret,
         Duration::from_secs(600),
     );
-    if rustango::auth::flows::confirm_password_reset_pool(
+    if rustango::auth::flows::confirm_password_reset(
         &tenant,
         &url,
         "Another-strong-pass-9!",
@@ -1584,12 +1648,10 @@ async fn sso_only_refuses_the_reset_into_variants() {
     let env = boot().await;
     let tenant = tenant_of(&env);
     let ann = unique("ann-into");
-    let mut u = User {
-        username: ann.clone(),
-        password_hash: rustango::tenancy::password::hash(PASS).unwrap(),
-        is_superuser: false,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = ann.clone();
+    u.password_hash = rustango::auth::passwords::hash(PASS).unwrap();
+    u.is_superuser = false;
     u.insert(&env.tenant).await.unwrap();
     let ann_id = u.id.get().copied().unwrap();
     rustango::testkit::create_tables_for::<SsoTenantPolicy>(&env.tenant)
@@ -1600,7 +1662,7 @@ async fn sso_only_refuses_the_reset_into_variants() {
         old.delete(&env.tenant).await.unwrap();
     }
     let mut policy = SsoTenantPolicy {
-        id: Auto::default(),
+        id: rustango::sql::Auto::default(),
         name: "default".into(),
         access_denied_message: None,
         password_login: "on".into(),
@@ -1621,7 +1683,7 @@ async fn sso_only_refuses_the_reset_into_variants() {
     let table = "rustango_users";
     let pass = "Another-strong-pass-9!";
     assert_eq!(
-        rustango::auth::flows::confirm_password_reset_pool_into(
+        rustango::auth::flows::confirm_password_reset_into(
             &tenant,
             &url,
             pass,

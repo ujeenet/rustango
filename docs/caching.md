@@ -235,6 +235,13 @@ Same `get` / `set` / `get_or_set` calls — only the constructor changed.
 
 ---
 
+The security stores (login limits, account lockout, the rate limiter and the HMAC nonce store) count in the shared
+cache, else per process. Every built-in serve path calls `cache::warn_weak_stores()` when it binds; it logs once, under
+the target `rustango::security_stores`, each store that counts per process or stores nothing. If you serve the app
+another way, call it yourself after building the app.
+
+---
+
 ## Caching under multi-tenancy
 
 `Cache` is a flat `&str`-keyed store, which under tenancy makes the natural

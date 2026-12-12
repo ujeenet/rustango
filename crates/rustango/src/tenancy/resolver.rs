@@ -43,9 +43,8 @@ use std::sync::{Arc, PoisonError};
 
 /// Resolve an HTTP request to an [`Org`] from the registry.
 ///
-/// Implementations live in `rustango-tenancy::resolver` (built-ins)
-/// or in user crates (custom resolvers — JWT claims, API key
-/// prefixes, geo routing, etc.).
+/// Built-ins live in this module; apps add their own (JWT claims, API
+/// key prefixes, geo routing, etc.).
 ///
 /// `Ok(None)` means "no tenant matched"; the caller decides whether
 /// that's a 404 or a fallthrough (e.g. the apex hits the operator
@@ -89,6 +88,26 @@ pub trait OrgResolver: Send + Sync + 'static {
     ) -> Result<Option<Arc<Org>>, TenancyError> {
         Ok(self.resolve_in(parts, registry).await?.map(Arc::new))
     }
+
+    /// Refuse this resolver at boot when it is unsafe on `tier` (the
+    /// `RUSTANGO_ENV` value). `ChainResolver::push` and the tenant admin's
+    /// `build` run it; a resolver that wraps another forwards it.
+    ///
+    /// # Errors
+    /// [`TenancyError::OpenHeaderResolver`] for a [`HeaderResolver`] with
+    /// no allow list on the prod tier.
+    fn check_boot(&self, tier: &str) -> Result<(), TenancyError> {
+        let _ = tier;
+        Ok(())
+    }
+}
+
+/// Panic when `resolver` is unsafe on this process's tier: the boot check
+/// for builders that cannot return an error.
+pub(crate) fn assert_boot_safe(resolver: &dyn OrgResolver, who: &str) {
+    if let Err(e) = resolver.check_boot(&crate::env::tier_from_env()) {
+        panic!("{who}: {e}");
+    }
 }
 
 /// The owned answer for the public `resolve`: one copy, at the API boundary.
@@ -99,9 +118,11 @@ fn owned(found: Result<Option<Arc<Org>>, TenancyError>) -> Result<Option<Org>, T
 /// [`OrgResolver`] for a built-in resolver: `resolve` and
 /// `resolve_shared_in`, both from its inherent `shared` lookup.
 macro_rules! shared_resolver {
-    ($t:ty) => {
+    ($t:ty $(, { $($extra:tt)* })?) => {
         #[async_trait]
         impl OrgResolver for $t {
+            $($($extra)*)?
+
             async fn resolve(
                 &self,
                 parts: &Parts,
@@ -134,6 +155,7 @@ macro_rules! shared_resolver {
 /// looks malformed. It does NOT auto-derive slugs from subdomains;
 /// `cargo run -- create-tenant <slug>` writes the full `host_pattern`
 /// to the Org row, and the resolver matches it verbatim.
+#[non_exhaustive]
 pub struct SubdomainResolver {
     pub apex_domain: String,
 }
@@ -216,6 +238,7 @@ impl SubdomainResolver {
 ///
 /// The apex never matches: a host row equal to it would hide the
 /// console's fallback and every path-prefix tenant.
+#[non_exhaustive]
 pub struct RegisteredHostResolver {
     pub apex_domain: String,
 }
@@ -357,7 +380,7 @@ const CACHE_MAX: usize = 1024;
 /// Call after any write to `rustango_orgs`, so the pod that made the
 /// change sees it immediately rather than waiting out the TTL. Other
 /// pods converge via the registry fingerprint — see
-/// [`sync_org_generation`].
+/// `sync_org_generation`.
 ///
 /// Clearing the extra-host cache as well is not incidental. It holds whole
 /// `Org` rows now, and it previously re-ran the active-filtered lookup on every
@@ -772,11 +795,26 @@ impl ApexPathPrefixResolver {
 /// tenant-scoped this is fine; for ambient-cookie deployments,
 /// always pair this resolver with `allow_only`.
 ///
+/// On the prod tier `server::Builder` and `Cli` refuse to boot with it,
+/// and [`ChainResolver::push`] and the tenant admin's `build` panic, until
+/// [`Self::allow_only`] or [`Self::allow_any_tenant`] is set.
+///
 /// Not in [`ChainResolver::standard`]: push it yourself (#1856).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct HeaderResolver {
     pub header_name: HeaderName,
-    allowed_slugs: Option<std::collections::HashSet<String>>,
+    allowed: HeaderAllow,
+}
+
+/// Which tenants a [`HeaderResolver`] lets the client pick.
+#[derive(Clone)]
+enum HeaderAllow {
+    /// Nothing said: refused at boot on the prod tier.
+    Unset,
+    Only(std::collections::HashSet<String>),
+    /// Any tenant, with the app's reason.
+    Any(&'static str),
 }
 
 impl HeaderResolver {
@@ -785,7 +823,7 @@ impl HeaderResolver {
     pub fn new(header_name: HeaderName) -> Self {
         Self {
             header_name,
-            allowed_slugs: None,
+            allowed: HeaderAllow::Unset,
         }
     }
 
@@ -803,7 +841,23 @@ impl HeaderResolver {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.allowed_slugs = Some(slugs.into_iter().map(Into::into).collect());
+        self.allowed = HeaderAllow::Only(slugs.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Let the client pick any registered tenant, with no allow list.
+    /// Fine when every credential is tenant-scoped (API keys, JWTs);
+    /// `reason` is logged at boot.
+    ///
+    /// # Panics
+    /// If `reason` is blank.
+    #[must_use]
+    pub fn allow_any_tenant(mut self, reason: &'static str) -> Self {
+        assert!(
+            !reason.trim().is_empty(),
+            "HeaderResolver::allow_any_tenant: say why any tenant may be picked"
+        );
+        self.allowed = HeaderAllow::Any(reason);
         self
     }
 }
@@ -811,14 +865,37 @@ impl HeaderResolver {
 impl Default for HeaderResolver {
     /// `X-Org` is the recommended default header.
     fn default() -> Self {
-        Self {
-            header_name: HeaderName::from_static("x-org"),
-            allowed_slugs: None,
-        }
+        Self::new(HeaderName::from_static("x-org"))
     }
 }
 
-shared_resolver!(HeaderResolver);
+shared_resolver!(HeaderResolver, {
+    /// Refuse to boot on the prod tier when the client may pick any
+    /// tenant and the app never said so.
+    fn check_boot(&self, tier: &str) -> Result<(), TenancyError> {
+        match &self.allowed {
+            HeaderAllow::Unset if crate::env::is_prod_tier(tier) => {
+                Err(TenancyError::OpenHeaderResolver {
+                    header: self.header_name.to_string(),
+                })
+            }
+            HeaderAllow::Any(reason) => {
+                // Once: the chain, the admin and the server each check it.
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    tracing::warn!(
+                        target: "rustango::tenancy",
+                        header = %self.header_name,
+                        reason,
+                        "the tenant header resolver lets a client pick any tenant",
+                    );
+                });
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+});
 
 impl HeaderResolver {
     async fn shared(
@@ -837,7 +914,7 @@ impl HeaderResolver {
             return Ok(None);
         }
         // v0.43 — allowlist short-circuit, before the DB lookup.
-        if let Some(allowed) = &self.allowed_slugs {
+        if let HeaderAllow::Only(allowed) = &self.allowed {
             if !allowed.contains(slug) {
                 return Ok(None);
             }
@@ -911,8 +988,13 @@ impl ChainResolver {
 
     /// Append a resolver to the chain. Returns `self` for builder
     /// ergonomics.
+    ///
+    /// # Panics
+    /// On the prod tier, for a [`HeaderResolver`] with neither
+    /// [`HeaderResolver::allow_only`] nor [`HeaderResolver::allow_any_tenant`].
     #[must_use]
     pub fn push<R: OrgResolver>(mut self, resolver: R) -> Self {
+        assert_boot_safe(&resolver, "ChainResolver::push");
         self.resolvers.push(Box::new(resolver));
         self
     }
@@ -948,6 +1030,10 @@ impl Default for ChainResolver {
 
 #[async_trait]
 impl OrgResolver for ChainResolver {
+    fn check_boot(&self, tier: &str) -> Result<(), TenancyError> {
+        self.resolvers.iter().try_for_each(|r| r.check_boot(tier))
+    }
+
     async fn resolve(&self, parts: &Parts, registry: &Pool) -> Result<Option<Org>, TenancyError> {
         owned(
             self.resolve_shared_in(parts, &TenantRegistry::new(registry.clone()))
@@ -1125,7 +1211,7 @@ async fn active_org_by_id_answers_from_the_cache() {
     org.insert(&pool).await.unwrap();
     let id = *org.id.get().unwrap();
     assert!(active_org_by_id(&pool, id).await.unwrap().is_some());
-    crate::sql::raw_execute_pool(&pool, "DROP TABLE rustango_orgs", Vec::new())
+    crate::sql::raw_execute_pool("DROP TABLE rustango_orgs", Vec::new(), &pool)
         .await
         .unwrap();
     assert!(
@@ -1180,9 +1266,36 @@ mod tests {
     fn default_has_no_allowlist() {
         let r = HeaderResolver::default();
         assert!(
-            r.allowed_slugs.is_none(),
+            matches!(r.allowed, HeaderAllow::Unset),
             "default resolver should not have an allowlist"
         );
+    }
+
+    /// With no allow list and no reason, the prod tier refuses to boot.
+    #[test]
+    fn a_bare_header_resolver_refuses_the_prod_tier() {
+        let bare = HeaderResolver::default();
+        for tier in ["prod", "Production"] {
+            assert!(
+                matches!(
+                    bare.check_boot(tier),
+                    Err(TenancyError::OpenHeaderResolver { ref header }) if header == "x-org"
+                ),
+                "{tier}"
+            );
+        }
+        for tier in ["", "dev", "test", "staging"] {
+            assert!(bare.check_boot(tier).is_ok(), "{tier}");
+        }
+        assert!(bare.clone().allow_only(["acme"]).check_boot("prod").is_ok());
+        let any = bare.allow_any_tenant("every credential is tenant-scoped");
+        assert!(any.check_boot("prod").is_ok());
+    }
+
+    #[test]
+    #[should_panic(expected = "say why any tenant may be picked")]
+    fn allow_any_tenant_refuses_a_blank_reason() {
+        let _ = HeaderResolver::default().allow_any_tenant("");
     }
 
     /// #1856 — `APP.test` is the apex, not a tenant host to fall through on.
@@ -1344,7 +1457,9 @@ mod tests {
     #[test]
     fn allow_only_stores_slugs() {
         let r = HeaderResolver::default().allow_only(["acme", "globex"]);
-        let set = r.allowed_slugs.expect("allow_only sets the slug set");
+        let HeaderAllow::Only(set) = r.allowed else {
+            panic!("allow_only sets the slug set");
+        };
         assert_eq!(set.len(), 2);
         assert!(set.contains("acme"));
         assert!(set.contains("globex"));
@@ -1356,9 +1471,9 @@ mod tests {
         // `Into<String>` bound — verify Vec<String> also works.
         let slugs: Vec<String> = vec!["a".into(), "b".into()];
         let r = HeaderResolver::default().allow_only(slugs);
-        assert_eq!(
-            r.allowed_slugs.expect("allow_only sets the slug set").len(),
-            2
-        );
+        let HeaderAllow::Only(set) = r.allowed else {
+            panic!("allow_only sets the slug set");
+        };
+        assert_eq!(set.len(), 2);
     }
 }

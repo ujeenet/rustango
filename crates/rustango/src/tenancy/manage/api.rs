@@ -148,9 +148,11 @@ pub async fn create_tenant<DB: TenantDb>(
         migrations_dir.to_owned(),
         slug.to_owned(),
     );
-    tokio::spawn(async move { create_tenant_inner(&pools, &url, &dir, &slug, opts).await })
-        .await
-        .map_err(|e| TenancyError::Validation(format!("the create task stopped: {e}")))?
+    tokio::spawn(crate::migrate::carry_timeouts(async move {
+        create_tenant_inner(&pools, &url, &dir, &slug, opts).await
+    }))
+    .await
+    .map_err(|e| TenancyError::Validation(format!("the create task stopped: {e}")))?
 }
 
 async fn create_tenant_inner<DB: TenantDb>(
@@ -263,7 +265,7 @@ pub async fn create_tenant_if_missing<DB: TenantDb>(
     .await?;
     let org = created_org(pools, slug, outcome).await?;
     let forget = crate::tenancy::provision_store::forget_unsucceeded_runs(org_id)?;
-    crate::sql::update_pool(&registry, &forget).await?;
+    crate::sql::update_pool(&forget, &registry).await?;
     Ok(org)
 }
 
@@ -317,7 +319,7 @@ pub async fn create_user_if_missing<DB: TenantDb>(
         .ok_or_else(|| TenancyError::Validation(format!("no tenant with slug `{slug}`")))?;
 
     // v0.38 — route through the backend-agnostic
-    // `TenantPools::scoped_pool_dyn` (schema-mode-aware on PG, db-mode
+    // `TenantPools::scoped_pool` (schema-mode-aware on PG, db-mode
     // elsewhere) + ORM `_pool` family so the same code runs on every
     // dialect.
     let scoped = pools.operator_pool_dyn(&org).await?.0;

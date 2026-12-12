@@ -1042,7 +1042,7 @@ impl ModelForm {
     /// [`ModelFormError::Validation`] if any field is invalid.
     /// [`ModelFormError::Database`] for driver-level failures.
     pub async fn save(&self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
-        self.prepare_save()?.commit_pool(pool).await
+        self.prepare_save()?.commit(pool).await
     }
 
     /// Validate without writing. Checks
@@ -1051,13 +1051,13 @@ impl ModelForm {
     /// touching the DB. The caller can `.set(column, value)` to add
     /// fields the form didn't have (e.g. `author_id` derived from the
     /// session) or override parsed values, then call
-    /// [`PreparedSave::commit_pool`] to actually run the
+    /// [`PreparedSave::commit`] to actually run the
     /// INSERT or UPDATE.
     ///
     /// ```ignore
     /// let mut prep = form.prepare_save()?;
     /// prep.set("author_id", SqlValue::I64(request_user_id));
-    /// let pk = prep.commit_pool(&pool).await?;
+    /// let pk = prep.commit(&pool).await?;
     /// ```
     ///
     /// # Errors
@@ -1110,7 +1110,7 @@ impl ModelForm {
 
 /// Result of `form.prepare_save()`. Holds the validated columns +
 /// values ready to INSERT or UPDATE; the caller can mutate before
-/// [`Self::commit_pool`] to add session-derived fields the form
+/// [`Self::commit`] to add session-derived fields the form
 /// didn't expose.
 ///
 /// There is no deferred M2M apply yet, because `ModelForm` does not
@@ -1141,7 +1141,7 @@ impl PreparedSave {
     /// parsed value before commit.
     ///
     /// Unknown field names are a no-op — callers that care can
-    /// inspect [`Self::columns`] / [`Self::has`] first.
+    /// inspect [`Self::has`] first.
     pub fn set(&mut self, field: &str, value: impl Into<SqlValue>) -> &mut Self {
         let Some(target_col) = self
             .schema
@@ -1181,7 +1181,7 @@ impl PreparedSave {
 
     /// `true` when the named field is currently in the prepared
     /// write set. Useful for caller-side branching before
-    /// [`Self::commit_pool`].
+    /// [`Self::commit`].
     #[must_use]
     pub fn has(&self, field: &str) -> bool {
         self.schema
@@ -1204,7 +1204,7 @@ impl PreparedSave {
     ///
     /// # Errors
     /// [`ModelFormError::Database`] for driver-level failures.
-    pub async fn commit_pool(self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
+    pub async fn commit(self, pool: &crate::sql::Pool) -> Result<SqlValue, ModelFormError> {
         if let Some(pk_val) = self.pk_value {
             let mut set: Vec<(&'static str, SqlValue)> =
                 self.columns.into_iter().zip(self.values).collect();
@@ -1846,7 +1846,7 @@ mod dynamic_form_tests {
 /// // POST /posts { title: "hello", body: "world" }
 /// let mf: ModelFormFor<Post> = ModelForm::parse(&form_payload)?;
 /// let query = mf.into_insert_query();
-/// rustango::sql::insert_on(&pool, &query).await?;
+/// rustango::sql::insert_on(&query, &pool).await?;
 /// ```
 ///
 /// Skips server-assigned and generated columns. [`Self::from_json`]
@@ -1855,7 +1855,7 @@ mod dynamic_form_tests {
 #[derive(Debug)]
 pub struct ModelFormFor<T: crate::core::Model> {
     /// Column names in the same declaration order as the model
-    /// schema (sans Auto<T> PK on create).
+    /// schema (sans `Auto<T>` PK on create).
     columns: Vec<&'static str>,
     /// Parsed `SqlValue`s, parallel to `columns`.
     values: Vec<crate::core::SqlValue>,
@@ -2093,7 +2093,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
             let select = crate::core::SelectQuery::new(T::SCHEMA)
                 .where_clause(crate::core::WhereExpr::And(predicates));
             let hits =
-                crate::sql::count_rows_pool(pool, &crate::core::CountQuery::exists(select)).await;
+                crate::sql::count_rows_pool(&crate::core::CountQuery::exists(select), pool).await;
             match hits.map(|n| n > 0) {
                 Ok(true) => {
                     let label = idx.columns.join(", ");
@@ -2116,7 +2116,7 @@ impl<T: crate::core::Model> ModelFormFor<T> {
     // (continued)
 
     /// Convert into an [`crate::core::InsertQuery`] ready to feed
-    /// `sql::insert(&pool, &query)` or `sql::insert_pool(&pool, &query)`.
+    /// `sql::insert(&pool, &query)` or `sql::insert_pool(&query, &pool)`.
     ///
     /// Sets `returning = vec![]` and `on_conflict = None` — for
     /// upsert / RETURNING flows, build the InsertQuery yourself

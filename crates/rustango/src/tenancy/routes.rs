@@ -261,7 +261,7 @@ impl RouteConfig {
 
 /// The cookie `Path` for `org` at request `path`: its prefix when `path`
 /// is under it, so prefix tenants on one host keep apart; else `/`.
-pub(crate) fn cookie_path<'a>(org: &'a super::Org, path: &str) -> &'a str {
+pub(crate) fn cookie_path<'a>(org: &'a crate::core::tenant::Org, path: &str) -> &'a str {
     org.path_prefix
         .as_deref()
         .filter(|p| path_is_under(path, p))

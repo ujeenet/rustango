@@ -1,6 +1,6 @@
 //! The built-in `manage` verbs, and the hint for a mistyped one.
 
-/// The verbs a single-database project dispatches: `Cli` and `migrate::manage`.
+/// The verbs a single-database project dispatches: `Cli` and `manage::migrate`.
 /// Includes verbs this build's features drop.
 pub(crate) const SINGLE_DB_VERBS: &[&str] = &[
     // `Cli` itself.
@@ -10,7 +10,7 @@ pub(crate) const SINGLE_DB_VERBS: &[&str] = &[
     "help",
     "--help",
     "-h",
-    // `migrate::manage`.
+    // `manage::migrate`.
     "makemigrations",
     "dbmigrate",
     "migrate",
@@ -191,6 +191,7 @@ pub(crate) const TENANCY_VERBS: &[&str] = &[
     "menu",
     "actions",
     "create-role",
+    "adopt-role",
     "list-roles",
     "assign-role",
     "revoke-role",

@@ -317,7 +317,7 @@ async fn a_codeless_reenroll_spends_no_limit_tokens() {
         .await
         .unwrap();
     totp_store::confirm(&pool, id).await.unwrap();
-    let code = rustango::auth::totp::generate(&secret, 30, 6);
+    let code = rustango::auth::totp::generate(&secret, Default::default());
     let a = login_code(&app, "10.70.0.1", "thr_hank", "right-pass", &code).await;
     let session = a.cookie.expect("session");
 
@@ -432,7 +432,7 @@ async fn a_right_enrollment_code_clears_the_count() {
         let status = post_totp(&app, &session, &format!("10.73.1.{n}"), "abcdef").await;
         assert_eq!(status, StatusCode::OK);
     }
-    let code = rustango::auth::totp::generate(&secret, 30, 6);
+    let code = rustango::auth::totp::generate(&secret, Default::default());
     assert_eq!(
         post_totp(&app, &session, "10.73.2.1", &code).await,
         StatusCode::OK

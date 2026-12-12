@@ -129,14 +129,14 @@ async fn handler(State(c): State<Ctx>, Query(op): Query<Op>) -> Response {
                 p.dialect().quote_ident("areq_item"),
                 b + 1
             );
-            raw_execute_pool(p, &sql, vec![]).await.unwrap();
+            raw_execute_pool(&sql, vec![], p).await.unwrap();
             // Swallowed: on PG it aborts the block.
-            let _ = raw_execute_pool(p, &sql, vec![]).await;
+            let _ = raw_execute_pool(&sql, vec![], p).await;
         }
         "ddl" => {
             put(p, b + 1).await.unwrap();
             let sql = "CREATE TABLE IF NOT EXISTS areq_ddl (id INT)";
-            raw_execute_pool(p, sql, vec![]).await.unwrap();
+            raw_execute_pool(sql, vec![], p).await.unwrap();
         }
         "hold" => {
             put(p, b + 1).await.unwrap();
@@ -162,7 +162,7 @@ async fn handler(State(c): State<Ctx>, Query(op): Query<Op>) -> Response {
                 .filter("id", id)
                 .update()
                 .set("password_hash", "changed")
-                .execute_pool(p)
+                .execute(p)
                 .await
                 .unwrap();
             assert!(
@@ -311,7 +311,7 @@ async fn deferred_fk(pool: &Pool) {
         "CREATE TABLE areq_item (id BIGINT PRIMARY KEY \
          REFERENCES areq_parent (id) DEFERRABLE INITIALLY DEFERRED)",
     ] {
-        raw_execute_pool(pool, sql, vec![]).await.unwrap();
+        raw_execute_pool(sql, vec![], pool).await.unwrap();
     }
 }
 
@@ -356,7 +356,7 @@ async fn a_failed_commit_is_never_replayed(pool: &Pool) {
     };
     let first = routes.clone().oneshot(keyed()).await.unwrap();
     assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    raw_execute_pool(pool, "INSERT INTO areq_parent (id) VALUES (1), (2)", vec![])
+    raw_execute_pool("INSERT INTO areq_parent (id) VALUES (1), (2)", vec![], pool)
         .await
         .unwrap();
     let again = routes.clone().oneshot(keyed()).await.unwrap();
@@ -393,7 +393,7 @@ async fn mysql_ddl_in_a_handler_is_a_500(pool: &Pool) {
         "{}",
         log.contents()
     );
-    let _ = raw_execute_pool(pool, "DROP TABLE IF EXISTS areq_ddl", vec![]).await;
+    let _ = raw_execute_pool("DROP TABLE IF EXISTS areq_ddl", vec![], pool).await;
 }
 
 /// PG serializable write skew: the losing COMMIT is a 503 with
@@ -486,15 +486,7 @@ async fn an_outside_write_survives_a_500(pool: &Pool) {
 #[cfg(feature = "tenancy")]
 async fn operator(pool: &Pool) -> i64 {
     use rustango::tenancy::Operator;
-    let mut op = Operator {
-        id: rustango::sql::Auto::default(),
-        username: format!("areq-{}", uuid::Uuid::new_v4().simple()),
-        password_hash: "x".into(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(format!("areq-{}", uuid::Uuid::new_v4().simple()), "x");
     op.insert(pool).await.unwrap();
     *op.id.get().unwrap()
 }
@@ -639,7 +631,7 @@ async fn lock_row(p: &Pool, id: i64) -> Result<u64, ExecError> {
         .filter("id", id)
         .update()
         .set("id", id)
-        .execute_pool(p)
+        .execute(p)
         .await
 }
 

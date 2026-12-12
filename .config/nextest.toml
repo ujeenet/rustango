@@ -54,6 +54,11 @@ fail-fast = false
 # CI's database jobs run this profile; repeat failures after the summary.
 failure-output = "immediate-final"
 
+[profile.live.junit]
+# Read by `.github/scripts/junit-annotate.py`, which turns failures into
+# annotations: those stay readable when a job log can't be fetched.
+path = "junit.xml"
+
 [profile.ci]
 # CI jobs with no shared database server: the whole picture in one go, and
 # a little more patience for a cold or loaded runner. Server jobs use `live`.
@@ -62,6 +67,9 @@ retries = 0
 fail-fast = false
 failure-output = "immediate-final"
 status-level = "retry"
+
+[profile.ci.junit]
+path = "junit.xml"
 
 # A note worth keeping with the config rather than in a commit message:
 #

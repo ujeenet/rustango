@@ -18,12 +18,26 @@ impl ScratchDb {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let name = format!("{prefix}_{}_{nanos}", std::process::id());
+        Self::named(
+            admin_url,
+            &format!("{prefix}_{}_{nanos}", std::process::id()),
+        )
+        .await
+    }
+
+    /// Creates `name` exactly, dropping a copy an earlier run left.
+    pub async fn named(admin_url: &str, name: &str) -> Self {
+        let name = name.to_owned();
         let admin = Pool::connect(admin_url).await.expect("connect admin");
-        let sql = format!("CREATE DATABASE {}", admin.dialect().quote_ident(&name));
-        rustango::sql::raw_execute_pool(&admin, &sql, Vec::new())
-            .await
-            .expect("create database");
+        let quoted = admin.dialect().quote_ident(&name);
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {quoted}"),
+            format!("CREATE DATABASE {quoted}"),
+        ] {
+            rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin)
+                .await
+                .expect("create database");
+        }
         admin.close().await;
         let (base, _) = admin_url.rsplit_once('/').expect("URL names a database");
         Self {
@@ -31,6 +45,19 @@ impl ScratchDb {
             name,
             admin_url: admin_url.to_owned(),
         }
+    }
+
+    /// Guards `name`, which the test has the code under test create: drops
+    /// a copy an earlier run left, but creates nothing.
+    pub async fn adopt(admin_url: &str, name: &str) -> Self {
+        let made = Self::named(admin_url, name).await;
+        let admin = Pool::connect(admin_url).await.expect("connect admin");
+        let sql = format!("DROP DATABASE {}", admin.dialect().quote_ident(name));
+        rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin)
+            .await
+            .expect("drop database");
+        admin.close().await;
+        made
     }
 
     pub fn name(&self) -> &str {
@@ -70,11 +97,11 @@ impl Drop for ScratchDb {
                     "DROP DATABASE IF EXISTS {}{force}",
                     dialect.quote_ident(&name)
                 );
-                let res = rustango::sql::raw_execute_pool(&admin, &sql, Vec::new()).await;
+                let res = rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                 // Roles are server-wide; once the database is gone nothing holds them.
                 for role in roles {
                     let sql = format!("DROP ROLE IF EXISTS {}", dialect.quote_ident(&role));
-                    let _ = rustango::sql::raw_execute_pool(&admin, &sql, Vec::new()).await;
+                    let _ = rustango::sql::raw_execute_pool(&sql, Vec::new(), &admin).await;
                 }
                 admin.close().await;
                 res.map(drop).map_err(|e| e.to_string())

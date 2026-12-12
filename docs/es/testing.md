@@ -229,8 +229,8 @@ ejecutado. Conviene saberlo antes de leer un resultado en verde como cobertura.
 | Variable | Suites | Qué necesitan |
 |---|---:|---|
 | *(ninguna)* | 236 | Nada — una SQLite en memoria o en archivo temporal. Se ejecutan siempre. |
-| `DATABASE_URL` | 216 | Un servidor PostgreSQL accesible. |
-| `MYSQL_TEST_URL` | 145 | Un servidor MySQL 8+ accesible. **No** `DATABASE_URL`. |
+| `DATABASE_URL` | 229 | Un servidor PostgreSQL accesible. |
+| `MYSQL_TEST_URL` | 161 | Un servidor MySQL 8+ accesible. **No** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | Un Redis accesible. |
 
 Una suite que lee dos variables se cuenta en ambas, así que la columna no suma el
@@ -303,6 +303,8 @@ assert_cookie_set(&res, "rustango_session", None);
 También disponibles: `assert_status` / `assert_status_in` / `assert_status_4xx` /
 `assert_status_5xx`, `assert_header`, `assert_content_type`,
 `assert_redirect_chain`, `assert_cookie_not_set`, y `assert_messages`.
+
+Para contar consultas usa `rustango::sql::query_counter` (`assert_num_queries`, `QueryCounter`): cada consulta lo incrementa, por eso vive en `sql`. `testkit::assertions::query_counter` lo reexporta.
 
 ---
 

@@ -11,7 +11,7 @@ use rustango::mcp::{
     get_prompt, list_prompts, list_resources, read_resource, McpAgent, McpContext,
 };
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::{add_skill_resource_pool, create_skill_pool};
+use rustango::tenancy::{add_skill_resource, create_skill};
 use serde_json::json;
 
 rustango::register_mcp_resource!("rustango://about", "About", "text/plain", || {
@@ -36,7 +36,7 @@ fn ctx(pool: Pool, skills: &[&str]) -> McpContext {
         pool,
         agent: McpAgent {
             org_id: 1,
-            agent_id: 1,
+            agent_id: rustango::auth::AgentId::new(1),
             tenant: "acme".into(),
             skills: skills.iter().map(|s| s.to_string()).collect(),
             tools: vec![],
@@ -52,7 +52,7 @@ fn ctx(pool: Pool, skills: &[&str]) -> McpContext {
 #[tokio::test]
 async fn granted_skill_prompt_is_listed_and_readable() {
     let pool = pool().await;
-    create_skill_pool(
+    create_skill(
         &pool,
         "writer",
         "Writer",
@@ -80,7 +80,7 @@ async fn granted_skill_prompt_is_listed_and_readable() {
 #[tokio::test]
 async fn ungranted_prompt_is_refused() {
     let pool = pool().await;
-    create_skill_pool(&pool, "secret", "Secret", "", "classified", &[])
+    create_skill(&pool, "secret", "Secret", "", "classified", &[])
         .await
         .unwrap();
     // Agent granted nothing → not listed, not gettable.
@@ -98,10 +98,10 @@ async fn ungranted_prompt_is_refused() {
 #[tokio::test]
 async fn granted_skill_resource_reads_and_static_resource_always_reads() {
     let pool = pool().await;
-    create_skill_pool(&pool, "docs", "Docs", "", "", &[])
+    create_skill(&pool, "docs", "Docs", "", "", &[])
         .await
         .unwrap();
-    add_skill_resource_pool(&pool, "docs", "file://readme", "text/markdown", "# Hello")
+    add_skill_resource(&pool, "docs", "file://readme", "text/markdown", "# Hello")
         .await
         .expect("resource");
 
@@ -132,10 +132,10 @@ async fn granted_skill_resource_reads_and_static_resource_always_reads() {
 #[tokio::test]
 async fn ungranted_resource_is_refused() {
     let pool = pool().await;
-    create_skill_pool(&pool, "priv", "Priv", "", "", &[])
+    create_skill(&pool, "priv", "Priv", "", "", &[])
         .await
         .unwrap();
-    add_skill_resource_pool(&pool, "priv", "file://secret", "text/plain", "nope")
+    add_skill_resource(&pool, "priv", "file://secret", "text/plain", "nope")
         .await
         .unwrap();
     // Agent without the "priv" grant cannot read its resource.

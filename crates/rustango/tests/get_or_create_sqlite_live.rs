@@ -27,10 +27,10 @@ pub struct Widget {
 async fn pool_with_table() -> Pool {
     let pool = Pool::connect("sqlite::memory:").await.expect("sqlite");
     rustango::sql::raw_execute_pool(
-        &pool,
         "CREATE TABLE v045_widget (id INTEGER PRIMARY KEY AUTOINCREMENT, \
          slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL)",
         vec![],
+        &pool,
     )
     .await
     .unwrap();
@@ -112,7 +112,9 @@ async fn get_or_create_errors_when_filter_matches_multiple() {
     .await
     .expect_err("should error on multiple rows");
     match err {
-        ExecError::MultipleRowsReturned { op, table, count } => {
+        ExecError::MultipleRowsReturned {
+            op, table, count, ..
+        } => {
             assert_eq!(op, "get_or_create");
             assert_eq!(table, "v045_widget");
             assert_eq!(count, 2);

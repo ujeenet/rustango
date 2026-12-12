@@ -388,6 +388,8 @@ A filter that needs runtime state (the translator, an asset manifest) goes on
 the `html_tera()` value first; then call
 `rustango::templates::extensions::load_glob(&mut tera, "templates/**/*")`.
 
+`rustango::templates::default_filters::FILTERS` lists every built-in filter by template name; `register_filters` installs them all.
+
 Tera 2 dropped some Tera 1 built-ins (`date`, `slice`, `urlencode`, `slugify`,
 `json_encode`, …), renamed others (`linebreaksbr` is `newlines_to_br`), and
 takes named arguments (`default(value="")`, `truncate(length=20)`).

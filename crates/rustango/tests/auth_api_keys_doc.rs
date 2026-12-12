@@ -5,14 +5,19 @@
 
 #![cfg(feature = "api_keys")]
 
-use rustango::auth::api_keys::{generate_key, hash_secret, split_token, verify_key};
+use rustango::auth::api_keys::{generate_key, hash_secret, split_token, verify_key, NewApiKey};
 
 #[test]
 fn generate_split_verify_roundtrip() {
-    // generate_key() returns (full_token, prefix, hash). The full token —
+    // generate_key() returns a NewApiKey. Its token —
     // "{prefix}.{secret}" — is shown to the user ONCE; you persist only the
     // 8-char prefix (lookup index) and the argon2id hash of the secret.
-    let (token, prefix, hash) = generate_key().unwrap();
+    let NewApiKey {
+        token,
+        prefix,
+        hash,
+        ..
+    } = generate_key().unwrap();
     assert_eq!(prefix.len(), 8, "prefix is an 8-char lookup key");
     assert!(token.starts_with(&prefix));
     assert!(token.contains('.'), "token is prefix.secret");
@@ -42,8 +47,16 @@ fn split_token_rejects_malformed_tokens() {
 
 #[test]
 fn each_key_is_unique_and_hashing_is_salted() {
-    let (t1, p1, _) = generate_key().unwrap();
-    let (t2, p2, _) = generate_key().unwrap();
+    let NewApiKey {
+        token: t1,
+        prefix: p1,
+        ..
+    } = generate_key().unwrap();
+    let NewApiKey {
+        token: t2,
+        prefix: p2,
+        ..
+    } = generate_key().unwrap();
     assert_ne!(t1, t2);
     assert_ne!(p1, p2);
 

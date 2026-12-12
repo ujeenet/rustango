@@ -1,7 +1,6 @@
 //! Tenant routers serve a `TenantContext<Sqlite>` through their `*_for::<DB>`
 //! entry and their defaults. With `postgres` also on, the default `Tenant` is Postgres and
-//! these got 500 (#1741, #1787). The pure `DatabaseTenantContext` stack got
-//! 500 too (#1802).
+//! these got 500 (#1741, #1787).
 
 #![cfg(all(
     feature = "sqlite",
@@ -16,12 +15,11 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request};
 use axum::Router;
+use rustango::core::tenant::Org;
 use rustango::sql::{sqlx, Pool};
-use rustango::tenancy::extractors::{DatabaseTenantContext, TenantContext};
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::session::SessionSecret;
-use rustango::tenancy::{
-    BackendKind, ChainResolver, DatabasePools, Org, OrgResolver, TenancyError, TenantPools,
-};
+use rustango::tenancy::{ChainResolver, OrgResolver, TenancyError, TenantPools};
 use tower::ServiceExt as _;
 
 static SUITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -42,8 +40,10 @@ impl OrgResolver for FixedResolver {
 
 struct Env {
     ctx: Arc<TenantContext<sqlx::Sqlite>>,
-    /// The same registry and tenant, as the pure SQLite stack mounts it.
-    db_ctx: Arc<DatabaseTenantContext<sqlx::Sqlite>>,
+    /// The same registry and tenant, on pools handed the registry as a
+    /// backend-erased pool, as a mixed-backend app builds them.
+    #[cfg_attr(not(feature = "mcp"), allow(dead_code))]
+    split_ctx: Arc<TenantContext<sqlx::Sqlite>>,
     tenant: Pool,
     _dir: tempfile::TempDir,
 }
@@ -81,22 +81,23 @@ async fn boot() -> Env {
         .await
         .expect("migrate framework");
     let secret = SessionSecret::from_bytes(b"non-default-backend-secret-32b!!".to_vec());
-    let db_ctx = Arc::new(DatabaseTenantContext::<sqlx::Sqlite> {
-        pools: Arc::new(DatabasePools::new(BackendKind::Sqlite)),
-        resolver: ChainResolver::new().push(FixedResolver(org.clone())),
-        session_secret: secret.clone(),
-        operator_secret: secret.clone(),
-        registry: pools.registry_pool(),
-    });
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
+    let split_ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        Arc::new(TenantPools::<sqlx::Sqlite>::with_registry(
+            pools.registry_pool(),
+        )),
+        ChainResolver::new().push(FixedResolver(org.clone())),
+        secret.clone(),
+        secret.clone(),
+    ));
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
         pools,
-        resolver: ChainResolver::new().push(FixedResolver(org)),
-        session_secret: secret.clone(),
-        operator_secret: secret,
-    });
+        ChainResolver::new().push(FixedResolver(org)),
+        secret.clone(),
+        secret,
+    ));
     Env {
         ctx,
-        db_ctx,
+        split_ctx,
         tenant,
         _dir: dir,
     }
@@ -108,9 +109,10 @@ impl Env {
         inject(router, self.ctx.clone())
     }
 
-    /// `router` with the pure-stack `DatabaseTenantContext` injected.
-    fn mount_db(&self, router: Router) -> Router {
-        inject(router, self.db_ctx.clone())
+    /// `router` with the `with_registry` context injected.
+    #[cfg(feature = "mcp")]
+    fn mount_split(&self, router: Router) -> Router {
+        inject(router, self.split_ctx.clone())
     }
 }
 
@@ -130,10 +132,10 @@ async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
     app.clone().oneshot(req).await.unwrap()
 }
 
-/// `Tenant<Sqlite>` resolves on the pure stack; `t.pool()` and the
-/// deferred `pool_conn()` both reach the tenant's database (#1802).
+/// `Tenant<Sqlite>` resolves; `t.pool()` and the deferred `pool_conn()`
+/// both reach the tenant's database (#1802).
 #[tokio::test]
-async fn tenant_extractor_reads_the_database_tenant_context() {
+async fn tenant_extractor_reads_the_sqlite_context() {
     use rustango::auth::User;
     use rustango::sql::CounterPool as _;
     use rustango::tenancy::extractors::Tenant;
@@ -145,7 +147,7 @@ async fn tenant_extractor_reads_the_database_tenant_context() {
         .insert(&env.tenant)
         .await
         .expect("user");
-    let app = env.mount_db(Router::new().route(
+    let app = env.mount(Router::new().route(
         "/",
         axum::routing::get(|mut t: Tenant<sqlx::Sqlite>| async move {
             let via_pool = User::objects().count(t.pool()).await.expect("t.pool()");
@@ -182,10 +184,10 @@ async fn mcp_default_router_serves_a_non_default_backend() {
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn mcp_tenant_router_serves_the_database_tenant_stack() {
+async fn mcp_tenant_router_serves_pools_on_an_erased_registry() {
     let _g = SUITE.lock().await;
     let env = boot().await;
-    mcp_flow(&env, Env::mount_db, false).await;
+    mcp_flow(&env, Env::mount_split, false).await;
 }
 
 /// Token, OAuth, JSON-RPC and SSE all answer through `mount`'s context;
@@ -201,11 +203,13 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
         serde_json::from_slice(&b).unwrap()
     }
 
-    let issued = rustango::tenancy::create_agent_pool(&env.tenant, "bot")
+    let issued = rustango::tenancy::create_agent(&env.tenant, "bot")
         .await
         .expect("agent");
     let jwt = Arc::new(JwtLifecycle::new(
-        b"non-default-backend-mcp-secret-32b!!".to_vec(),
+        rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            b"non-default-backend-mcp-secret-32b!!".to_vec(),
+        ),
     ));
     let app = mount(
         env,
@@ -300,7 +304,7 @@ async fn mcp_flow(env: &Env, mount: fn(&Env, Router) -> Router, default: bool) {
     }
 
     // A rotated secret revokes both the minted JWT and the raw key (#2259).
-    rustango::tenancy::rotate_agent_secret_pool(&env.tenant, "bot")
+    rustango::tenancy::rotate_agent_secret(&env.tenant, "bot")
         .await
         .expect("rotate");
     for (bearer, what) in [(&access, "revoked JWT"), (&issued.token, "revoked raw key")] {
@@ -352,7 +356,7 @@ async fn member_sso_router_serves_a_non_default_backend() {
     use axum::Json;
     use rustango::auth::sso::SsoProvider;
     use rustango::auth::User;
-    use rustango::sql::{Auto, FetcherPool as _};
+    use rustango::sql::FetcherPool as _;
     use rustango::tenancy::member_auth::{member_sso_router_for, CurrentMember, MemberAuthConfig};
 
     let _g = SUITE.lock().await;
@@ -397,39 +401,8 @@ async fn member_sso_router_serves_a_non_default_backend() {
     rustango::auth::sso::link::ensure_table(&env.tenant)
         .await
         .unwrap();
-    let mut provider = SsoProvider {
-        id: Auto::default(),
-        slug: "idp".into(),
-        label: "idp".into(),
-        kind: "oidc".into(),
-        issuer_url: Some(issuer.clone()),
-        client_id: "cid".into(),
-        client_secret: rustango::orm::casts::Cast::new("csecret".into()),
-        enabled: true,
-        sort_order: 0,
-        scopes: None,
-        allow_email_link: false,
-        allowed_email_domains: None,
-        blocked_email_domains: None,
-        allowed_idp_tenants: None,
-        allowed_hosted_domains: None,
-        required_claims: serde_json::json!({}),
-        signup_mode: None,
-        default_roles: None,
-        role_map: serde_json::json!({}),
-        role_claims: None,
-        sync_roles_on_login: false,
-        username_from: "email_local".into(),
-        username_clash: "suffix".into(),
-        sync_profile: false,
-        allow_email_link_staff: false,
-        sso_only: false,
-        auto_deactivate_after_days: None,
-        session_ttl_secs: None,
-        superuser_session_ttl_secs: None,
-        created_at: Auto::default(),
-        updated_at: Auto::default(),
-    };
+    let mut provider = SsoProvider::new("idp", "oidc", "cid", "csecret");
+    provider.issuer_url = Some(issuer.clone());
     provider.insert(&env.tenant).await.unwrap();
     let app = env.mount(
         member_sso_router_for::<sqlx::Sqlite>(

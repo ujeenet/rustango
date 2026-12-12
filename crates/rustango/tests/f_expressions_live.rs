@@ -14,7 +14,7 @@
 //! `F()` collapses the read into the UPDATE statement itself:
 //!
 //! ```ignore
-//! Post::objects().filter(...).update().set_expr("views", F("views") + 1).execute_pool(...).await?;
+//! Post::objects().filter(...).update().set_expr("views", F("views") + 1).execute(...).await?;
 //! ```
 //!
 //! PostgreSQL takes a row lock for the UPDATE, so 20 concurrent

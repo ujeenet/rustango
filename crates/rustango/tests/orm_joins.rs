@@ -29,7 +29,7 @@
 #[cfg(any(feature = "postgres", feature = "sqlite", feature = "mysql"))]
 mod scenarios {
     use rustango::core::joins::{aliased, col_filter};
-    use rustango::core::{Expr, Join, JoinKind, Model as _, Op, SqlValue, WhereExpr};
+    use rustango::core::{Expr, Join, Model as _, Op, SqlValue, WhereExpr};
     use rustango::sql::{raw_execute_pool, ExecError, FetcherPool as _, ForeignKey, Pool};
     use rustango::Model;
 
@@ -119,7 +119,7 @@ mod scenarios {
             "INSERT INTO d6join_like (id, post_id) VALUES (2, 1)",
             "INSERT INTO d6join_like (id, post_id) VALUES (3, 2)",
         ] {
-            raw_execute_pool(pool, sql, vec![]).await.expect("seed");
+            raw_execute_pool(sql, vec![], pool).await.expect("seed");
         }
     }
 
@@ -275,17 +275,15 @@ mod scenarios {
     /// `.join()` + `col_filter` on the alias.
     pub async fn check_cross_table_filter_via_join(pool: &Pool) {
         let posts: Vec<Post> = Post::objects()
-            .join(Join {
-                target: Author::SCHEMA,
-                alias: "a",
-                kind: JoinKind::Inner,
-                on: WhereExpr::ExprCompare {
+            .join(Join::inner(
+                Author::SCHEMA,
+                "a",
+                WhereExpr::ExprCompare {
                     lhs: aliased("a", "id"),
                     op: Op::Eq,
                     rhs: aliased("d6join_post", "author"),
                 },
-                project: vec![],
-            })
+            ))
             .where_raw(col_filter("a", "name", Op::Eq, "Ada"))
             .fetch(pool)
             .await
@@ -299,17 +297,15 @@ mod scenarios {
     /// score 12 and 20 qualify.
     pub async fn check_f_comparison_across_join(pool: &Pool) {
         let comments: Vec<Comment> = Comment::objects()
-            .join(Join {
-                target: Post::SCHEMA,
-                alias: "p",
-                kind: JoinKind::Inner,
-                on: WhereExpr::ExprCompare {
+            .join(Join::inner(
+                Post::SCHEMA,
+                "p",
+                WhereExpr::ExprCompare {
                     lhs: aliased("p", "id"),
                     op: Op::Eq,
                     rhs: aliased("d6join_comment", "post_id"),
                 },
-                project: vec![],
-            })
+            ))
             .where_raw(WhereExpr::ExprCompare {
                 lhs: Expr::Column("score"),
                 op: Op::Gt,
@@ -375,17 +371,15 @@ mod scenarios {
     /// post (Ada → "Hello", Bob → "World"), so the grouped counts are 1/1.
     pub async fn check_group_by_related_column(pool: &Pool) {
         let rows = Post::objects()
-            .join(Join {
-                target: Author::SCHEMA,
-                alias: "author",
-                kind: JoinKind::Inner,
-                on: WhereExpr::ExprCompare {
+            .join(Join::inner(
+                Author::SCHEMA,
+                "author",
+                WhereExpr::ExprCompare {
                     lhs: aliased("author", "id"),
                     op: Op::Eq,
                     rhs: aliased("d6join_post", "author"),
                 },
-                project: vec![],
-            })
+            ))
             .aggregate()
             .group_by("author.name")
             .annotate("n", rustango::core::AggregateExpr::Count(None))

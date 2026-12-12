@@ -11,7 +11,7 @@
 
 #![cfg(feature = "tenancy")]
 
-use rustango::sql::fetch_with_prefetch_pool;
+use rustango::sql::fetch_with_prefetch;
 use rustango::sql::{sqlx, Auto, ForeignKey};
 
 #[derive(rustango::Model, Debug, Clone)]
@@ -97,13 +97,13 @@ async fn fetch_with_prefetch_groups_children_under_string_pk_parents() {
     ] {
         let mut d = StrDoc {
             id: Auto::default(),
-            tenant: ForeignKey::Unloaded(slug.to_owned()),
+            tenant: ForeignKey::new(slug.to_owned()),
             title: title.into(),
         };
         d.insert(&pool.clone().into()).await.unwrap();
     }
 
-    let bundles = fetch_with_prefetch_pool::<StrTenant, StrDoc>(
+    let bundles = fetch_with_prefetch::<StrTenant, StrDoc>(
         StrTenant::objects(),
         "tenant",
         &pool.clone().into(),

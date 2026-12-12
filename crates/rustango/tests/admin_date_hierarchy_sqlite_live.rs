@@ -34,7 +34,7 @@ async fn build_pool() -> Pool {
         "title"        TEXT NOT NULL,
         "published_at" TEXT NOT NULL
     )"#;
-    rustango::sql::raw_execute_pool(&pool, ddl, Vec::new())
+    rustango::sql::raw_execute_pool(ddl, Vec::new(), &pool)
         .await
         .expect("create");
     // Seed three rows across two distinct years + months.
@@ -44,12 +44,12 @@ async fn build_pool() -> Pool {
         ("Fall", "2025-11-15T18:00:00Z"),
     ] {
         rustango::sql::raw_execute_pool(
-            &pool,
             r#"INSERT INTO "dh_post" ("title", "published_at") VALUES (?, ?)"#,
             vec![
                 rustango::core::SqlValue::String(title.into()),
                 rustango::core::SqlValue::String(ts.into()),
             ],
+            &pool,
         )
         .await
         .expect("seed insert");

@@ -57,7 +57,7 @@ async fn assert_expr_parses(p: &Pool, e: Expr) {
         rhs: Expr::Literal(SqlValue::I64(1)),
     });
     let q = qs.compile().unwrap();
-    let plan = explain_pool(p, &q, ExplainOptions::default())
+    let plan = explain_pool(&q, ExplainOptions::default(), p)
         .await
         .expect("explain SHOULD parse");
     assert!(!plan.is_empty(), "expected non-empty plan");

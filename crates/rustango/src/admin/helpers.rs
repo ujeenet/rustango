@@ -1056,9 +1056,13 @@ impl FormLayout {
     }
 }
 
-/// Required columns (NOT NULL, no default, not auto) the create form leaves
-/// out, so an INSERT fails unless a hook fills them.
+/// Required columns (NOT NULL, no default, not server-filled) the create
+/// form leaves out, so every INSERT through it fails.
 pub(crate) fn omitted_required_columns(model: &'static ModelSchema) -> Vec<&'static str> {
+    // A derived-field hook may fill any column of its table.
+    if super::derived_fields::has_hook(model.table) {
+        return Vec::new();
+    }
     let cfg = admin_config_or_default(model);
     let layout = FormLayout::of(model, &cfg, false);
     let omitted = layout.unrendered(model);
@@ -1068,6 +1072,7 @@ pub(crate) fn omitted_required_columns(model: &'static ModelSchema) -> Vec<&'sta
             omitted.contains(&f.name)
                 && !f.nullable
                 && f.default.is_none()
+                && f.generated_as.is_none()
                 && f.editable
                 && !cfg.readonly_fields.contains(&f.name)
         })
@@ -1075,51 +1080,31 @@ pub(crate) fn omitted_required_columns(model: &'static ModelSchema) -> Vec<&'sta
         .collect()
 }
 
-/// Warn once per model whose admin form omits a required column. Never
-/// refuses: a hook may set the value.
-pub(crate) fn warn_omitted_required_columns() {
-    for entry in inventory_entries_dedup_by_table() {
-        let model = entry.schema;
-        let omitted = omitted_required_columns(model);
-        if !omitted.is_empty() {
-            tracing::warn!(
-                target: "rustango::admin",
-                model = %model.name,
-                columns = %omitted.join(", "),
-                "admin create form omits required columns with no default; saving fails unless a hook sets them"
-            );
-        }
-    }
+/// Refuse to build an admin whose create form for a served model can never
+/// insert a row. `creates` names the tables this admin can add to.
+///
+/// # Panics
+/// Naming the model and its omitted columns, as axum does for a bad route.
+pub(crate) fn refuse_omitted_required_columns(creates: &dyn Fn(&str) -> bool) {
+    let bad: Vec<String> = inventory_entries_dedup_by_table()
+        .into_iter()
+        .map(|e| e.schema)
+        .filter(|m| creates(m.table))
+        .filter_map(|m| {
+            let cols = omitted_required_columns(m);
+            (!cols.is_empty()).then(|| format!("{} ({})", m.name, cols.join(", ")))
+        })
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "admin fieldsets leave out required columns (NOT NULL, no default): {}; \
+         add them to the fieldsets, give them a default, or make them nullable",
+        bad.join("; ")
+    );
 }
 
 #[cfg(test)]
 mod tests {
-    #[derive(crate::Model, Debug)]
-    #[rustango(
-        table = "adm_omit_post",
-        admin(fieldsets = "Content: title | Extra: note")
-    )]
-    #[allow(dead_code)]
-    pub struct OmitPost {
-        #[rustango(primary_key)]
-        id: crate::sql::Auto<i64>,
-        #[rustango(max_length = 50)]
-        title: String,
-        #[rustango(max_length = 50)]
-        slug: String,
-        #[rustango(max_length = 50, default = "'x'")]
-        kind: String,
-        #[rustango(max_length = 50)]
-        note: Option<String>,
-    }
-
-    /// A NOT NULL column with no default that the fieldsets leave out is flagged.
-    #[test]
-    fn a_required_column_left_out_of_the_fieldsets_is_flagged() {
-        let m = <OmitPost as crate::core::Model>::SCHEMA;
-        assert_eq!(super::omitted_required_columns(m), vec!["slug"]);
-    }
-
     /// Home is the prefix itself, and `/` for an admin mounted at the root.
     #[test]
     fn admin_home_has_no_trailing_slash() {

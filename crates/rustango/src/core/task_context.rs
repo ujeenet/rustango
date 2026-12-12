@@ -14,6 +14,7 @@
 //! |---|---|---|
 //! | `audit::AUDIT_SOURCE` (+ its tenant binding) | yes | who triggered the work |
 //! | `ACTIVE_TZ` (the `i18n::timezone` override) | yes | a formatting preference |
+//! | `sql::schema_alias::AMBIENT` | yes | the tenant's aliased schema names |
 //! | `sql::executor::atomic::BLOCK` | **no** | the caller's live transaction and its on-commit queue |
 //! | `signals::SUPPRESS_SIGNALS` | **no** | `save_quietly` must not silence a job days later |
 //! | `admin::session::CURRENT_SESSION`, `CURRENT_CSRF_TOKEN` | **no** | belong to one request |
@@ -65,6 +66,7 @@ pub(crate) fn active_override() -> Option<chrono::FixedOffset> {
 pub struct TaskContext {
     source: Option<CapturedSource>,
     offset: Option<chrono::FixedOffset>,
+    names: Option<crate::sql::SchemaNames>,
 }
 
 impl TaskContext {
@@ -74,6 +76,7 @@ impl TaskContext {
         Self {
             source: CapturedSource::capture(),
             offset: active_override(),
+            names: crate::sql::schema_alias::ambient_names(),
         }
     }
 
@@ -87,7 +90,11 @@ impl TaskContext {
     /// when nothing was set, so the column stays NULL.
     #[cfg(feature = "jobs-postgres")]
     pub(crate) fn to_stored(&self) -> Option<serde_json::Value> {
-        if self.source.is_none() && self.offset.is_none() {
+        let schema_tenant = self
+            .names
+            .as_ref()
+            .and_then(|n| n.tenant().map(str::to_owned));
+        if self.source.is_none() && self.offset.is_none() && schema_tenant.is_none() {
             return None;
         }
         let stored = Stored {
@@ -97,6 +104,7 @@ impl TaskContext {
                 .as_ref()
                 .and_then(|s| s.tenant().map(str::to_owned)),
             offset: self.offset.map(|o| o.local_minus_utc()),
+            schema_tenant,
         };
         serde_json::to_value(stored).ok()
     }
@@ -108,6 +116,7 @@ impl TaskContext {
         let empty = Self {
             source: None,
             offset: None,
+            names: None,
         };
         let Some(value) = value else { return empty };
         let Ok(stored) = serde_json::from_value::<Stored>(value) else {
@@ -119,6 +128,11 @@ impl TaskContext {
                 .source
                 .map(|s| CapturedSource::from_parts(s.into(), stored.tenant)),
             offset: stored.offset.and_then(chrono::FixedOffset::east_opt),
+            // Resolved again under the rule the worker has now.
+            names: stored
+                .schema_tenant
+                .as_deref()
+                .map(crate::sql::schema_alias::names_for_tenant),
         }
     }
 
@@ -127,6 +141,7 @@ impl TaskContext {
     where
         F: std::future::Future<Output = T>,
     {
+        let fut = scoped(&crate::sql::schema_alias::AMBIENT, self.names, fut);
         let fut = async move {
             match self.offset {
                 Some(offset) => ACTIVE_TZ.scope(offset, fut).await,
@@ -149,6 +164,7 @@ pub(crate) struct Inherited {
     source_tenant: Option<Option<String>>,
     write_tenant: Option<crate::orm::audit::WriteScope>,
     offset: Option<chrono::FixedOffset>,
+    names: Option<crate::sql::SchemaNames>,
     #[cfg(feature = "signals")]
     quiet: Option<bool>,
     #[cfg(feature = "_http_layers")]
@@ -192,6 +208,8 @@ impl Inherited {
             source_tenant: grab(&crate::orm::audit::SOURCE_TENANT),
             write_tenant: grab(&crate::orm::audit::WRITE_TENANT),
             offset: active_override(),
+            // A request's names may sit in its slot, not in `AMBIENT`.
+            names: crate::sql::schema_alias::ambient_names(),
             #[cfg(feature = "signals")]
             quiet: grab(&crate::orm::signals::SUPPRESS_SIGNALS),
             #[cfg(feature = "_http_layers")]
@@ -207,6 +225,7 @@ impl Inherited {
         let fut = scoped(&crate::orm::audit::SOURCE_TENANT, self.source_tenant, fut);
         let fut = scoped(&crate::orm::audit::WRITE_TENANT, self.write_tenant, fut);
         let fut = scoped(&ACTIVE_TZ, self.offset, fut);
+        let fut = scoped(&crate::sql::schema_alias::AMBIENT, self.names, fut);
         #[cfg(feature = "signals")]
         let fut = scoped(&crate::orm::signals::SUPPRESS_SIGNALS, self.quiet, fut);
         #[cfg(feature = "_http_layers")]
@@ -226,6 +245,7 @@ impl Inherited {
         let f = move || sync_scoped(&crate::orm::audit::SOURCE_TENANT, self.source_tenant, f);
         let f = move || sync_scoped(&crate::orm::audit::WRITE_TENANT, self.write_tenant, f);
         let f = move || sync_scoped(&ACTIVE_TZ, self.offset, f);
+        let f = move || sync_scoped(&crate::sql::schema_alias::AMBIENT, self.names, f);
         #[cfg(feature = "signals")]
         let f = move || sync_scoped(&crate::orm::signals::SUPPRESS_SIGNALS, self.quiet, f);
         #[cfg(feature = "_http_layers")]
@@ -245,6 +265,9 @@ struct Stored {
     source: Option<StoredSource>,
     tenant: Option<String>,
     offset: Option<i32>,
+    /// The database name the job's schema names resolve from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schema_tenant: Option<String>,
 }
 
 /// Stored format: additive; an unknown kind runs the job as `system`.

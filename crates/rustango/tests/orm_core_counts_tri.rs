@@ -7,8 +7,8 @@
 
 use rustango::core::joins::{aliased, col_filter};
 use rustango::core::{
-    AggregateExpr, BulkInsertQuery, CountQuery, Join, JoinKind, Model as _, Op, QueryError,
-    SqlValue, WhereExpr,
+    AggregateExpr, BulkInsertQuery, CountQuery, Join, Model as _, Op, QueryError, SqlValue,
+    WhereExpr,
 };
 use rustango::sql::{
     atomic, bulk_insert_pool, raw_query_pool, CounterPool as _, ExecError, ExistsPool as _,
@@ -139,7 +139,7 @@ async fn seeded(pool: &Pool) {
     for (id, author, price, pages) in [(1, 1, 10.75, 100), (2, 1, 0.5, 200), (3, 2, 3.0, 300)] {
         Book {
             id,
-            author: ForeignKey::unloaded(author),
+            author: ForeignKey::new(author),
             price,
             pages,
         }
@@ -155,7 +155,7 @@ async fn renamed_fk_column_loads_on_every_path(pool: &Pool) {
     for (id, writer) in [(1, 1), (2, 2), (3, 1)] {
         RenamedFkBook {
             id,
-            writer: ForeignKey::unloaded(writer),
+            writer: ForeignKey::new(writer),
         }
         .insert(pool)
         .await
@@ -176,7 +176,7 @@ async fn renamed_fk_column_loads_on_every_path(pool: &Pool) {
         [Some("Ada".into()), Some("Bob".into()), Some("Ada".into())]
     );
 
-    let grouped = rustango::sql::fetch_with_prefetch_pool::<Author, RenamedFkBook>(
+    let grouped = rustango::sql::fetch_with_prefetch::<Author, RenamedFkBook>(
         Author::objects().order_by(&[("id", false)]),
         "writer",
         pool,
@@ -201,7 +201,7 @@ async fn raw_ident_fk_loads_on_every_path(pool: &Pool) {
     for (id, author) in [(1, 1), (2, 2), (3, 1)] {
         RawFkBook {
             id,
-            r#ref: ForeignKey::unloaded(author),
+            r#ref: ForeignKey::new(author),
         }
         .insert(pool)
         .await
@@ -222,7 +222,7 @@ async fn raw_ident_fk_loads_on_every_path(pool: &Pool) {
         [Some("Ada".into()), Some("Bob".into()), Some("Ada".into())]
     );
 
-    let grouped = rustango::sql::fetch_with_prefetch_pool::<Author, RawFkBook>(
+    let grouped = rustango::sql::fetch_with_prefetch::<Author, RawFkBook>(
         Author::objects().order_by(&[("id", false)]),
         "ref",
         pool,
@@ -382,32 +382,28 @@ async fn grouped_aggregate_honours_distinct(pool: &Pool) {
 
 /// `INNER JOIN occ_book AS <alias>` on the same author.
 fn same_author(alias: &'static str) -> Join {
-    Join {
-        target: Book::SCHEMA,
+    Join::inner(
+        Book::SCHEMA,
         alias,
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+        WhereExpr::ExprCompare {
             lhs: aliased(alias, "author"),
             op: Op::Eq,
             rhs: aliased("occ_book", "author"),
         },
-        project: vec![],
-    }
+    )
 }
 
 /// `INNER JOIN occ_author AS a` on the book's author.
 fn author_join() -> Join {
-    Join {
-        target: Author::SCHEMA,
-        alias: "a",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    Join::inner(
+        Author::SCHEMA,
+        "a",
+        WhereExpr::ExprCompare {
             lhs: aliased("a", "id"),
             op: Op::Eq,
             rhs: aliased("occ_book", "author"),
         },
-        project: vec![],
-    }
+    )
 }
 
 /// A self-join shares every column name: WHERE and the aggregate's
@@ -643,17 +639,15 @@ async fn grouped_aggregate_order_by_ungrouped_join_column(pool: &Pool) {
 
 /// A subquery in `having` keeps its own `a` alias, not the derived one.
 async fn grouped_aggregate_having_subquery_alias(pool: &Pool) {
-    let self_join = Join {
-        target: Author::SCHEMA,
-        alias: "a",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    let self_join = Join::inner(
+        Author::SCHEMA,
+        "a",
+        WhereExpr::ExprCompare {
             lhs: aliased("a", "id"),
             op: Op::Eq,
             rhs: aliased("occ_author", "id"),
         },
-        project: vec![],
-    };
+    );
     let bob = Author::objects()
         .join(self_join)
         .where_raw(col_filter("a", "name", Op::Eq, "Bob"))
@@ -691,7 +685,7 @@ async fn float_division_keeps_fraction(pool: &Pool) {
         .filter("id", 1_i64)
         .update()
         .set_expr("price", half)
-        .execute_pool(pool)
+        .execute(pool)
         .await
         .expect("update");
     let back = Book::objects()
@@ -741,14 +735,14 @@ async fn bulk_insert_rolls_back_every_batch(pool: &Pool) {
     // The last row repeats id 1, so only the second batch fails.
     let mut rows = wide_rows(1..n);
     rows.extend(wide_rows(std::iter::once(1)));
-    let err = bulk_insert_pool(pool, &wide_query(rows)).await;
+    let err = bulk_insert_pool(&wide_query(rows), pool).await;
     assert!(err.is_err(), "duplicate pk must fail");
     assert_eq!(
         Wide::objects().count(pool).await.unwrap(),
         0,
         "the first batch must not stay committed"
     );
-    bulk_insert_pool(pool, &wide_query(wide_rows(1..=n)))
+    bulk_insert_pool(&wide_query(wide_rows(1..=n)), pool)
         .await
         .expect("clean multi-batch insert");
     assert_eq!(Wide::objects().count(pool).await.unwrap(), n);
@@ -765,7 +759,7 @@ async fn bulk_insert_rolled_back_with_outer(pool: &Pool, n: i64) {
     let (p, q) = (pool.clone(), wide_query(wide_rows(1..=n)));
     let r: Result<(), ExecError> = atomic(pool, move |_tx| {
         Box::pin(async move {
-            bulk_insert_pool(&p, &q).await?;
+            bulk_insert_pool(&q, &p).await?;
             Err(ExecError::AtomicAborted)
         })
     })
@@ -786,7 +780,7 @@ async fn bulk_insert_checks_field_limits(pool: &Pool) {
         vec!["id", "name"],
         vec![vec![SqlValue::I64(9), long]],
     );
-    let err = bulk_insert_pool(pool, &q).await.unwrap_err();
+    let err = bulk_insert_pool(&q, pool).await.unwrap_err();
     assert!(
         matches!(err, ExecError::Query(QueryError::MaxLengthExceeded { .. })),
         "{err:?}"
@@ -1005,7 +999,7 @@ mod decimal {
         Ledger::objects()
             .update()
             .set_expr("amount", quarter)
-            .execute_pool(pool)
+            .execute(pool)
             .await
             .expect("update");
         let back = Ledger::objects().fetch(pool).await.unwrap();

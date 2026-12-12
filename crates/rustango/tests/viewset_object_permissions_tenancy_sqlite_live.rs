@@ -12,14 +12,14 @@ use axum::Router;
 use rustango::api::viewset::ViewSet;
 use rustango::auth::AuthenticatedUser;
 use rustango::auth::User;
+use rustango::core::tenant::{Org, TenantSlug};
 use rustango::core::Model as _;
 use rustango::sql::FetcherPool as _;
 use rustango::sql::{sqlx, Auto};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
-use rustango::tenancy::extractors::DatabaseTenantContext;
+use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, BackendKind, ChainResolver, DatabasePools, Org, OrgResolver,
-    RouterAuthExt, TenancyError, TenantSlug,
+    session::SessionSecret, ChainResolver, OrgResolver, RouterAuthExt, TenancyError, TenantPools,
 };
 use tower::ServiceExt as _;
 
@@ -92,29 +92,7 @@ fn app(ns: &str, outer: Option<(AuthenticatedUser, &str)>) -> (Router, String) {
 
 /// [`app`] with the outer credential bound to any `TenantSlug`.
 fn app_bound(ns: &str, outer: Option<(AuthenticatedUser, TenantSlug)>) -> (Router, String) {
-    let template = format!("sqlite:file:vopt_{ns}_{{slug}}?mode=memory&cache=shared");
-    let pools = Arc::new(
-        DatabasePools::<sqlx::Sqlite>::new(BackendKind::Sqlite).with_url_template(&template),
-    );
-    let ctx = Arc::new(DatabaseTenantContext {
-        pools,
-        resolver: ChainResolver::new().push(HostOrPrefix),
-        session_secret: SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
-        operator_secret: SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
-        registry: rustango::sql::Pool::Sqlite(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"),
-        ),
-    });
-    let vs = || ViewSet::for_model(Note::SCHEMA, &["id", "title"]).allow_anonymous();
-    let users =
-        || ViewSet::for_model(User::SCHEMA, &["id", "username", "is_superuser"]).allow_anonymous();
-    let mut router = Router::new()
-        .merge(vs().tenant_router("/api/notes"))
-        .merge(vs().tenant_router("/alpha/api/notes"))
-        .merge(vs().tenant_router("/beta/api/notes"))
-        .merge(users().tenant_router("/api/users"))
-        .merge(users().tenant_router("/beta/api/users"));
-    router = match outer {
+    app_layered(ns, |router| match outer {
         // An app layer that already decided who the caller is, for one tenant.
         Some((user, tenant)) => router
             .layer(axum::Extension(user))
@@ -123,8 +101,32 @@ fn app_bound(ns: &str, outer: Option<(AuthenticatedUser, TenantSlug)>) -> (Route
             let backends: Vec<Arc<dyn AuthBackend>> = vec![Arc::new(ModelBackend)];
             router.require_auth(backends)
         }
-    };
-    (router.layer(axum::Extension(ctx)), template)
+    })
+}
+
+/// The tenant routes, with `outer` deciding who the caller is.
+fn app_layered(ns: &str, outer: impl FnOnce(Router) -> Router) -> (Router, String) {
+    let template = format!("sqlite:file:vopt_{ns}_{{slug}}?mode=memory&cache=shared");
+    let pools = Arc::new(
+        TenantPools::new(sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite"))
+            .url_template(&template),
+    );
+    let ctx = Arc::new(TenantContext::new(
+        pools,
+        ChainResolver::new().push(HostOrPrefix),
+        SessionSecret::from_bytes(b"test_tenant_secret_____32bytes!!".to_vec()),
+        SessionSecret::from_bytes(b"test_oper_secret_______32bytes!!".to_vec()),
+    ));
+    let vs = || ViewSet::for_model(Note::SCHEMA, &["id", "title"]).allow_anonymous();
+    let users =
+        || ViewSet::for_model(User::SCHEMA, &["id", "username", "is_superuser"]).allow_anonymous();
+    let router = Router::new()
+        .merge(vs().tenant_router("/api/notes"))
+        .merge(vs().tenant_router("/alpha/api/notes"))
+        .merge(vs().tenant_router("/beta/api/notes"))
+        .merge(users().tenant_router("/api/users"))
+        .merge(users().tenant_router("/beta/api/users"));
+    (outer(router).layer(axum::Extension(ctx)), template)
 }
 
 /// A tenant database with one note and one superuser `ann`.
@@ -136,17 +138,13 @@ async fn tenant(url: &str) -> rustango::sql::Pool {
     rustango::testkit::create_tables_for::<Note>(&pool)
         .await
         .expect("notes");
-    let mut ann = rustango::auth::User {
-        username: "ann".into(),
-        password_hash: rustango::tenancy::password::hash("s3cret").expect("hash"),
-        is_superuser: true,
-        ..rustango::testkit::user()
-    };
+    let mut ann = rustango::testkit::user();
+    ann.username = "ann".into();
+    ann.password_hash = rustango::auth::passwords::hash("s3cret").expect("hash");
+    ann.is_superuser = true;
     ann.insert(&pool).await.expect("ann");
-    let mut bob = rustango::auth::User {
-        username: "bob".into(),
-        ..rustango::testkit::user()
-    };
+    let mut bob = rustango::testkit::user();
+    bob.username = "bob".into();
     bob.insert(&pool).await.expect("bob");
     let mut note = Note {
         id: Auto::default(),
@@ -187,11 +185,7 @@ async fn count(
 /// A superuser of `alpha` is one there, by host or by prefix, and refused on `beta`.
 #[tokio::test]
 async fn a_credential_counts_only_on_its_own_tenant() {
-    let su = AuthenticatedUser {
-        id: 1,
-        username: "ann".into(),
-        is_superuser: true,
-    };
+    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
     let (app, template) = app("outer", Some((su, "alpha")));
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
     let _beta = tenant(&template.replace("{slug}", "beta")).await;
@@ -218,11 +212,7 @@ async fn a_credential_counts_only_on_its_own_tenant() {
 /// it cannot grant superuser there through the field rules.
 #[tokio::test]
 async fn a_credential_for_another_tenant_cannot_write() {
-    let su = AuthenticatedUser {
-        id: 1,
-        username: "ann".into(),
-        is_superuser: true,
-    };
+    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
     let (app, template) = app("write", Some((su, "alpha")));
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
     let beta = tenant(&template.replace("{slug}", "beta")).await;
@@ -254,6 +244,57 @@ async fn a_credential_for_another_tenant_cannot_write() {
         .expect("bob")
         .remove(0);
     assert!(!bob.is_superuser, "alpha's superuser promoted a beta user");
+}
+
+/// An agent is never an API superuser, even on its own tenant: it cannot
+/// change that tenant's superuser row, where the tenant's superuser can.
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn an_agent_is_never_an_api_superuser_on_its_tenant() {
+    let alpha = || TenantSlug::new(org_id("alpha"), "alpha");
+    // Owned by `ann`, the superuser whose row it tries to change.
+    let agent = rustango::mcp::auth::McpAgent {
+        agent_id: rustango::auth::AgentId::new(5),
+        tenant: "alpha".into(),
+        org_id: org_id("alpha"),
+        skills: Vec::new(),
+        tools: Vec::new(),
+        user_id: Some(rustango::auth::UserId::new(1)),
+        jti: "raw:5".into(),
+        secret_prefix: "abcd1234".into(),
+    };
+    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
+    let (as_agent, template) = app_layered("agent", |r| r.layer(axum::Extension(agent)));
+    let (as_su, _) = app_bound("agent", Some((su, alpha())));
+    let pool = tenant(&template.replace("{slug}", "alpha")).await;
+    let ann = User::objects()
+        .filter("username", "ann")
+        .fetch(&pool)
+        .await
+        .expect("ann")
+        .remove(0);
+    let rename = |app: &Router, to: &str| {
+        let req = Request::builder()
+            .method("PATCH")
+            .uri(format!("/api/users/{}", ann.id.get().unwrap()))
+            .header(HOST, "alpha.localhost")
+            .header("content-type", "application/json")
+            .body(Body::from(format!(r#"{{"username": "{to}"}}"#)))
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    let res = rename(&as_agent, "agent-was-here").await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::FORBIDDEN,
+        "the agent edited a superuser"
+    );
+    let res = rename(&as_su, "ann2").await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "the tenant's superuser could not"
+    );
 }
 
 /// The control through `require_auth`: the tenant's own superuser sees its note.
@@ -290,11 +331,7 @@ fn dispatched(router: Router, slug: &'static str) -> Router {
 #[tokio::test]
 async fn a_tenant_superuser_is_nobody_on_a_shared_pool() {
     let shared = tenant("sqlite:file:vopt_shared?mode=memory&cache=shared").await;
-    let su = AuthenticatedUser {
-        id: 1,
-        username: "ann".into(),
-        is_superuser: true,
-    };
+    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
     let router = ViewSet::for_model(Note::SCHEMA, &["id", "title"])
         .allow_anonymous()
         .router("/shared/notes", shared)
@@ -312,11 +349,7 @@ async fn a_tenant_superuser_is_nobody_on_a_shared_pool() {
 /// tenant that reused the slug, as `require_auth` refuses it.
 #[tokio::test]
 async fn a_credential_of_a_purged_tenant_is_refused_on_its_heir() {
-    let su = AuthenticatedUser {
-        id: 1,
-        username: "ann".into(),
-        is_superuser: true,
-    };
+    let su = AuthenticatedUser::new(rustango::auth::UserId::new(1), "ann").superuser(true);
     let (app, template) = app_bound("heir", Some((su, TenantSlug::new(99, "alpha"))));
     let _alpha = tenant(&template.replace("{slug}", "alpha")).await;
     for (host, path) in [

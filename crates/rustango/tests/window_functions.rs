@@ -158,11 +158,10 @@ fn rows_between_unbounded_preceding_and_current_row() {
     let w = last_value("score")
         .partition_by("tenant_id")
         .order_by(&[("id", false)])
-        .frame(WindowFrame {
-            kind: FrameKind::Rows,
-            start: FrameBoundary::UnboundedPreceding,
-            end: Some(FrameBoundary::CurrentRow),
-        });
+        .frame(WindowFrame::rows(
+            FrameBoundary::UnboundedPreceding,
+            FrameBoundary::CurrentRow,
+        ));
     let stmt = Postgres.compile_aggregate(&agg(w.into())).unwrap();
     assert!(
         stmt.sql
@@ -176,11 +175,10 @@ fn rows_between_unbounded_preceding_and_current_row() {
 fn rows_n_preceding_to_n_following() {
     let w = first_value("score")
         .order_by(&[("id", false)])
-        .frame(WindowFrame {
-            kind: FrameKind::Rows,
-            start: FrameBoundary::Preceding(5),
-            end: Some(FrameBoundary::Following(5)),
-        });
+        .frame(WindowFrame::rows(
+            FrameBoundary::Preceding(5),
+            FrameBoundary::Following(5),
+        ));
     let stmt = Postgres.compile_aggregate(&agg(w.into())).unwrap();
     assert!(
         stmt.sql
@@ -194,11 +192,11 @@ fn rows_n_preceding_to_n_following() {
 fn range_unbounded_preceding_only_no_end() {
     let w = first_value("score")
         .order_by(&[("id", false)])
-        .frame(WindowFrame {
-            kind: FrameKind::Range,
-            start: FrameBoundary::UnboundedPreceding,
-            end: None,
-        });
+        .frame(WindowFrame::new(
+            FrameKind::Range,
+            FrameBoundary::UnboundedPreceding,
+            None,
+        ));
     let stmt = Postgres.compile_aggregate(&agg(w.into())).unwrap();
     assert!(
         stmt.sql.contains("RANGE UNBOUNDED PRECEDING"),
@@ -418,11 +416,10 @@ fn last_value_with_unbounded_following_frame_emits_full_form() {
     let w = last_value("score")
         .partition_by("tenant_id")
         .order_by(&[("id", false)])
-        .frame(WindowFrame {
-            kind: FrameKind::Rows,
-            start: FrameBoundary::UnboundedPreceding,
-            end: Some(FrameBoundary::UnboundedFollowing),
-        });
+        .frame(WindowFrame::rows(
+            FrameBoundary::UnboundedPreceding,
+            FrameBoundary::UnboundedFollowing,
+        ));
     let stmt = Postgres.compile_aggregate(&agg(w.into())).unwrap();
     assert!(
         stmt.sql
@@ -444,13 +441,10 @@ fn filtered_window_rejection_msg_consistent_across_dialects() {
     use rustango::core::{Filter, Op, WindowExpr, WindowFn};
     use rustango::sql::{MySql, SqlError, Sqlite};
     let f = AggregateExpr::Filtered {
-        inner: Box::new(AggregateExpr::Window(Box::new(WindowExpr {
-            kind: WindowFn::RowNumber,
-            args: vec![],
-            partition_by: vec![],
-            order_by: vec![],
-            frame: None,
-        }))),
+        inner: Box::new(AggregateExpr::Window(Box::new(WindowExpr::new(
+            WindowFn::RowNumber,
+            vec![],
+        )))),
         filter: WhereExpr::Predicate(Filter::new("score", Op::Eq, SqlValue::I64(1))),
     };
     let q = agg(f);
@@ -463,7 +457,8 @@ fn filtered_window_rejection_msg_consistent_across_dialects() {
             matches!(
                 err,
                 SqlError::NestedAggregateWrapper {
-                    wrapper: "Filtered(Window)"
+                    wrapper: "Filtered(Window)",
+                    ..
                 }
             ),
             "{label}: expected wrapper=Filtered(Window), got {err:?}",

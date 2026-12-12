@@ -96,7 +96,8 @@ fn req(method: Method, uri: &str, body: &str, uid: Option<i64>) -> Request<Body>
         .body(Body::from(body.to_owned()))
         .unwrap();
     if let Some(uid) = uid {
-        r.extensions_mut().insert(Principal::user(uid, false, None));
+        r.extensions_mut()
+            .insert(Principal::user(rustango::auth::UserId::new(uid)));
     }
     r
 }
@@ -150,6 +151,52 @@ async fn fields_limits_what_create_writes() {
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id = created["id"].as_i64().expect("id");
     assert_eq!(row(&sq, id).await, Some((0, "n".into(), 0)));
+}
+
+#[derive(rustango::ViewSet)]
+#[viewset(model = Doc, fields = "id, title", allow_anonymous)]
+struct JsonDocs;
+
+#[derive(rustango::ViewSet)]
+#[viewset(model = Doc, fields = "id, title", allow_anonymous, accept_forms)]
+struct FormDocs;
+
+fn form(method: Method, uri: &str, body: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+/// A form post writes nothing by default: a cross-site HTML form gets a 415.
+#[tokio::test]
+async fn a_form_body_is_415_unless_accept_forms() {
+    let sq = pool().await;
+    let app = JsonDocs::router("/docs", Pool::Sqlite(sq.clone()));
+    for (method, uri) in [
+        (Method::POST, "/docs"),
+        (Method::PUT, "/docs/1"),
+        (Method::PATCH, "/docs/1"),
+    ] {
+        let (status, body) = send(&app, form(method.clone(), uri, "title=x")).await;
+        assert_eq!(
+            status,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{method}: {body}"
+        );
+        assert_eq!(body["error"], "unsupported_media_type", "{method}: {body}");
+    }
+    assert_eq!(count(&sq).await, 3);
+    assert_eq!(row(&sq, 1).await, Some((1, "a".into(), 30)));
+
+    let app = FormDocs::router("/docs", Pool::Sqlite(sq.clone()));
+    let (status, created) = send(&app, form(Method::POST, "/docs", "title=f")).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (status, _) = send(&app, form(Method::PATCH, "/docs/1", "title=g")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(row(&sq, 1).await, Some((1, "g".into(), 30)));
 }
 
 fn owned(sq: &sqlx::SqlitePool) -> axum::Router {
@@ -225,7 +272,8 @@ async fn owned_by_superuser_sees_all_may_set_the_owner() {
         .filter_backend(OwnedBy::column("owner_id").superuser_sees_all())
         .router("/docs", Pool::Sqlite(sq.clone()));
     let mut r = req(Method::PATCH, "/docs/1", r#"{"owner_id":2}"#, None);
-    r.extensions_mut().insert(Principal::admin(9));
+    r.extensions_mut()
+        .insert(Principal::admin(rustango::auth::UserId::new(9)));
     let (status, _) = send(&app, r).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(row(&sq, 1).await, Some((2, "a".into(), 30)));
@@ -371,6 +419,7 @@ async fn item_pool() -> sqlx::SqlitePool {
 fn items(sq: &sqlx::SqlitePool) -> axum::Router {
     ViewSet::for_model(Item::SCHEMA, ITEM_FIELDS)
         .allow_anonymous()
+        .accept_forms()
         .router("/items", Pool::Sqlite(sq.clone()))
 }
 

@@ -26,12 +26,12 @@ const TABLES: &[&str] = &[
 
 async fn clean(pool: &Pool) {
     for t in TABLES {
-        let _ = raw_execute_pool(pool, &format!("DROP TABLE IF EXISTS {t}"), Vec::new()).await;
+        let _ = raw_execute_pool(&format!("DROP TABLE IF EXISTS {t}"), Vec::new(), pool).await;
     }
 }
 
 async fn exec(pool: &Pool, sql: &str) -> Result<(), String> {
-    raw_execute_pool(pool, sql, Vec::new())
+    raw_execute_pool(sql, Vec::new(), pool)
         .await
         .map(drop)
         .map_err(|e| format!("{sql}: {e}"))
@@ -52,7 +52,7 @@ async fn run_unit(pool: &Pool, u: &Unit) -> Result<(), String> {
             let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
             let mut tx = conn.begin().await.map_err(|e| e.to_string())?;
             for s in &u.sql {
-                raw_execute_tx(&mut tx, s, binds.clone())
+                raw_execute_tx(s, binds.clone(), &mut tx)
                     .await
                     .map_err(|e| format!("{s}: {e}"))?;
             }
@@ -137,7 +137,12 @@ async fn verify(pool: &Pool, name: &str, before: &State, after: &State) {
     let b = backend(pool);
     for (t, ts) in &after.tables {
         let table = Box::new((**ts).clone());
-        probe(pool, &[Expect::Table { table }])
+        let table_expect = Expect::Table {
+            table,
+            schema: None,
+            parents: std::collections::BTreeMap::new(),
+        };
+        probe(pool, &[table_expect])
             .await
             .unwrap_or_else(|m| panic!("{name} {}: table {t}: {m}", b.as_str()));
         if b == Backend::Postgres {
@@ -163,7 +168,7 @@ async fn verify(pool: &Pool, name: &str, before: &State, after: &State) {
         .filter(|t| !after.tables.contains_key(*t))
     {
         let gone = [Expect::NoTable {
-            table: t.to_string(),
+            table: super::render::TableRef::own(t.to_string()),
         }];
         probe(pool, &gone)
             .await

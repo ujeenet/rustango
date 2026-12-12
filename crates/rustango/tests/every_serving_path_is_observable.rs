@@ -1,11 +1,11 @@
 //! Every path that serves HTTP mounts the request span and access log
 //! (#1480).
 //!
-//! `Cli` has **five** serving paths, not one. Three go through
+//! `Cli` has **four** serving paths, not one. Three go through
 //! `assemble_app` — a non-Postgres build, a Postgres build on a
 //! `postgres://` URL, and a multi-backend build on a non-PG URL (#560).
-//! The other two are the `runserver_tenancy` variants, which never call
-//! `assemble_app` at all: they hand their router to `server::Builder`.
+//! The fourth is `runserver_tenancy`, which never calls
+//! `assemble_app` at all: it hands its router to `server::Builder`.
 //!
 //! The first cut of the observability mount went into `assemble_app`
 //! only, with a commit message calling it "the single serving path". It
@@ -118,7 +118,7 @@ fn the_comment_stripper_respects_string_literals() {
 /// here, or hand it to the builder, which layers it outermost.
 const DIRECT_MOUNT: &str = "mount_observability(api)";
 const BUILDER_HANDOFF: &str = "server::Builder::";
-/// The one helper both tenancy paths hand their builder to (#1700); it
+/// The one helper the tenancy path hands its builder to (#1700); it
 /// sets observability and the `[security]` outer layers together.
 const HANDS_TO_BUILDER: &str = ".tenancy_builder(";
 const HELPER_SETS_IT: &str = ".observability(";
@@ -171,8 +171,8 @@ fn every_router_assembly_is_followed_by_the_observability_mount() {
          serve), or pass the layer to the server builder with \
          `builder = builder.observability(layer)` (correct when you hand the router \
          to `server::Builder`, which merges and dispatches after you). There are \
-         five serving paths in `Cli`, not one — three through `assemble_app` and \
-         both `runserver_tenancy` variants.",
+         four serving paths in `Cli`, not one — three through `assemble_app` and \
+         `runserver_tenancy`.",
         unmounted.join("\n  ")
     );
 }

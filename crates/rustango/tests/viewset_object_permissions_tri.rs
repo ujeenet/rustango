@@ -6,10 +6,10 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use rustango::api::viewset::ViewSet;
+use rustango::auth::user::User;
 use rustango::auth::AuthenticatedUser;
 use rustango::core::{Filter, Model as _, Op, SqlValue};
 use rustango::sql::{Auto, FetcherPool as _, Pool};
-use rustango::tenancy::{Principal, PrincipalKind, User};
 use rustango::tri_dialect_test;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
@@ -531,14 +531,13 @@ async fn a_bulk_create_reads_each_fk_target_once(pool: &Pool) {
     assert!(body.to_string().contains("bulk entry 2"), "{body}");
 }
 
-/// A superuser's row needs a superuser through the API too: an agent never is one,
-/// and the opt-out does not skip this framework rule.
+/// A superuser's row needs a superuser through the API too, and the opt-out
+/// does not skip this framework rule. The agent case needs a tenant route; it
+/// lives in `viewset_object_permissions_tenancy_sqlite_live`.
 async fn a_superuser_row_needs_an_api_superuser(pool: &Pool) {
-    let mut u = User {
-        username: format!("vop{}", std::process::id()),
-        is_superuser: true,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = format!("vop{}", std::process::id());
+    u.is_superuser = true;
     u.insert(pool).await.expect("seed");
     let id = *u.id.get().expect("pk");
     let vs = |skip: bool| {
@@ -549,22 +548,8 @@ async fn a_superuser_row_needs_an_api_superuser(pool: &Pool) {
             vs
         }
     };
-    let member = AuthenticatedUser {
-        id: 999,
-        username: "m".into(),
-        is_superuser: false,
-    };
-    let superuser = AuthenticatedUser {
-        is_superuser: true,
-        ..member.clone()
-    };
-    let agent = Principal {
-        user_id: 999,
-        is_superuser: true,
-        tenant: None,
-        kind: PrincipalKind::Agent,
-        agent_id: Some(5),
-    };
+    let member = AuthenticatedUser::new(rustango::auth::UserId::new(999), "m");
+    let superuser = member.clone().superuser(true);
     let patch = || Some(json!({ "active": false }));
     let uri = format!("/users/{id}");
     for skip in [false, true] {
@@ -582,13 +567,6 @@ async fn a_superuser_row_needs_an_api_superuser(pool: &Pool) {
             "skip {skip}"
         );
     }
-    let app = vs(false)
-        .router("/users", pool.clone())
-        .layer(axum::Extension(agent));
-    assert_eq!(
-        send(&app, "PATCH", &uri, patch()).await.0,
-        StatusCode::FORBIDDEN
-    );
     let app = vs(false)
         .router("/users", pool.clone())
         .layer(axum::Extension(superuser));
@@ -754,7 +732,7 @@ async fn a_concurrent_edit_is_judged_after_it_lands(pool: &Pool) {
             vec![Assignment::new("title", SqlValue::from(title))],
             WhereExpr::Predicate(Filter::new("id", Op::Eq, SqlValue::I64(id))),
         );
-        rustango::sql::update_tx(&mut tx, &edit)
+        rustango::sql::update_tx(&edit, &mut tx)
             .await
             .expect("edit");
         let app = app.clone();

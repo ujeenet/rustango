@@ -4,9 +4,7 @@
 
 #![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 
-use rustango::core::{
-    joins::aliased, Join, JoinKind, Model as _, Op, Relation, SqlValue, WhereExpr,
-};
+use rustango::core::{joins::aliased, Join, Model as _, Op, Relation, SqlValue, WhereExpr};
 use rustango::sql::{Auto, FetcherPool as _, ForeignKey, Pool};
 use rustango::{tri_dialect_test, Model};
 
@@ -41,8 +39,7 @@ pub struct Country {
 pub struct City {
     #[rustango(primary_key)]
     pub id: i64,
-    #[rustango(on = "num")]
-    pub country: ForeignKey<Country>,
+    pub country: ForeignKey<Country, i64, rustango::col!(Country::num)>,
 }
 
 #[derive(Model, Debug, Clone)]
@@ -193,7 +190,7 @@ async fn fk_targets_a_renamed_pk_column(pool: &Pool) {
     .expect("acct");
     Txn {
         id: 1,
-        acct: ForeignKey::unloaded(7),
+        acct: ForeignKey::new(7),
     }
     .insert(pool)
     .await
@@ -213,7 +210,7 @@ async fn seed_city(pool: &Pool) {
         .expect("country");
     City {
         id: 1,
-        country: ForeignKey::unloaded(100),
+        country: ForeignKey::new(100),
     }
     .insert(pool)
     .await
@@ -230,7 +227,7 @@ async fn select_related_keeps_the_fk_key(pool: &Pool) {
         .expect("fetch");
     let fk = &rows[0].country;
     assert_eq!(fk.value().map(|c| c.id), Some(1));
-    assert_eq!(fk.pk(), 100, "the FK still holds the referenced key");
+    assert_eq!(*fk.key(), 100, "the FK still holds the referenced key");
 }
 
 /// The reverse helper matches children on the `on` column, not the parent's PK.
@@ -249,17 +246,18 @@ async fn reverse_set_reads_the_fk_target_column(pool: &Pool) {
 async fn ad_hoc_join_named_like_an_fk(pool: &Pool) {
     seed_city(pool).await;
     let rows: Vec<City> = City::objects()
-        .join(Join {
-            target: Country::SCHEMA,
-            alias: "country",
-            kind: JoinKind::Inner,
-            on: WhereExpr::ExprCompare {
-                lhs: aliased("country", "num"),
-                op: Op::Eq,
-                rhs: aliased("edg_city", "country"),
-            },
-            project: vec!["num"],
-        })
+        .join(
+            Join::inner(
+                Country::SCHEMA,
+                "country",
+                WhereExpr::ExprCompare {
+                    lhs: aliased("country", "num"),
+                    op: Op::Eq,
+                    rhs: aliased("edg_city", "country"),
+                },
+            )
+            .with_project(vec!["num"]),
+        )
         .fetch(pool)
         .await
         .expect("an ad-hoc join is not decoded as a relation");
@@ -277,7 +275,7 @@ async fn seed_long(pool: &Pool) {
     .expect("parent");
     LongChild {
         id: 1,
-        a_rather_long_foreign_key_field_name_here: ForeignKey::unloaded(1),
+        a_rather_long_foreign_key_field_name_here: ForeignKey::new(1),
     }
     .insert(pool)
     .await
@@ -305,21 +303,22 @@ async fn long_join_labels_keep_their_key(pool: &Pool) {
     let alias = "a_rather_long_foreign_key_field_name_here";
     let key = "a_rather_long_foreign_key_field_name_here__an_extremely_long_column_name_for_labels";
     let joined = || {
-        LongChild::objects().join(Join {
-            target: LongParent::SCHEMA,
-            alias,
-            kind: JoinKind::Inner,
-            on: WhereExpr::ExprCompare {
-                lhs: aliased(alias, "id"),
-                op: Op::Eq,
-                rhs: aliased("edg_lc", alias),
-            },
-            project: vec!["an_extremely_long_column_name_for_labels"],
-        })
+        LongChild::objects().join(
+            Join::inner(
+                LongParent::SCHEMA,
+                alias,
+                WhereExpr::ExprCompare {
+                    lhs: aliased(alias, "id"),
+                    op: Op::Eq,
+                    rhs: aliased("edg_lc", alias),
+                },
+            )
+            .with_project(vec!["an_extremely_long_column_name_for_labels"]),
+        )
     };
     let select = joined().compile().expect("compile");
     let fields: Vec<_> = LongChild::SCHEMA.scalar_fields().collect();
-    let json = rustango::sql::select_rows_as_json(pool, &select, &fields)
+    let json = rustango::sql::select_rows_as_json(&select, &fields, pool)
         .await
         .expect("json rows");
     assert_eq!(json[0][key], "deep", "json: {json:?}");

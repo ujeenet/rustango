@@ -23,7 +23,7 @@ use super::types::{codes, JsonRpcError};
 /// # Errors
 /// A database failure while loading the grants.
 pub async fn list_prompts(ctx: &McpContext) -> Result<Value, JsonRpcError> {
-    let skills = crate::tenancy::skills_by_codenames_pool(&ctx.pool, &ctx.agent.skills)
+    let skills = crate::tenancy::skills_by_codenames(&ctx.pool, &ctx.agent.skills)
         .await
         .map_err(internal)?;
     let prompts: Vec<Value> = skills
@@ -51,7 +51,7 @@ pub async fn get_prompt(ctx: &McpContext, params: Value) -> Result<Value, JsonRp
             format!("prompt `{name}` is not granted to this agent"),
         ));
     }
-    let skill = crate::tenancy::skills_by_codenames_pool(&ctx.pool, &[name.to_owned()])
+    let skill = crate::tenancy::skills_by_codenames(&ctx.pool, &[name.to_owned()])
         .await
         .map_err(internal)?
         .into_iter()
@@ -101,7 +101,7 @@ pub async fn list_resources(ctx: &McpContext) -> Result<Value, JsonRpcError> {
         .map(|r| json!({ "uri": r.uri, "name": r.name, "mimeType": r.mime_type }))
         .collect();
 
-    let skill_resources = crate::tenancy::resources_for_skills_pool(&ctx.pool, &ctx.agent.skills)
+    let skill_resources = crate::tenancy::resources_for_skills(&ctx.pool, &ctx.agent.skills)
         .await
         .map_err(internal)?;
     push_skill_resources(&mut out, &skill_resources);
@@ -150,7 +150,7 @@ pub async fn read_resource(ctx: &McpContext, params: Value) -> Result<Value, Jso
     }
 
     // Otherwise it must belong to a skill the agent was granted.
-    let skill_resources = crate::tenancy::resources_for_skills_pool(&ctx.pool, &ctx.agent.skills)
+    let skill_resources = crate::tenancy::resources_for_skills(&ctx.pool, &ctx.agent.skills)
         .await
         .map_err(internal)?;
     let res = skill_resources

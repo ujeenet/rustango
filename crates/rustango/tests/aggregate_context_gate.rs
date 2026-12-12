@@ -177,11 +177,11 @@ fn aggregate_in_aggregate_query_where_is_rejected() {
         rustango::core::SqlValue::Null,
     ));
     // Stash an aggregate inside the WHERE via a ColumnCompare predicate.
-    q.where_clause = rustango::core::WhereExpr::ColumnCompare(rustango::core::ColumnFilter {
-        column: "views",
-        op: Op::Eq,
-        rhs: count_aggregate_expr(),
-    });
+    q.where_clause = rustango::core::WhereExpr::ColumnCompare(rustango::core::ColumnFilter::new(
+        "views",
+        Op::Eq,
+        count_aggregate_expr(),
+    ));
     for d in &[
         &Postgres as &dyn Dialect,
         &MySql as &dyn Dialect,
@@ -244,11 +244,7 @@ fn aggregate_in_subquery_where_is_rejected_even_inside_having() {
     // way to be sure the gate's stack discipline holds across the
     // SELECT-subquery boundary.
     q.having = Some(rustango::core::WhereExpr::ColumnCompare(
-        rustango::core::ColumnFilter {
-            column: "c",
-            op: Op::Eq,
-            rhs: Expr::Subquery(Box::new(inner)),
-        },
+        rustango::core::ColumnFilter::new("c", Op::Eq, Expr::Subquery(Box::new(inner))),
     ));
     for d in &[
         &Postgres as &dyn Dialect,

@@ -27,6 +27,8 @@ voir [Multi-tenancy](tenancy.md).
 - [Sauvegarde et restauration](#sauvegarde-et-restauration)
 - [Notes PostgreSQL](#notes-postgresql)
 - [Notes MySQL](#notes-mysql)
+- [Changer la règle](#changer-la-règle)
+- [Noms lus dans les données](#noms-lus-dans-les-données)
 - [Développement local avec Docker](#développement-local-avec-docker)
 
 ## Avant de commencer
@@ -266,6 +268,25 @@ d'abord : la base du registre, une base que l'URL d'un autre tenant désigne
 étrangère. Le login de l'URL doit avoir le droit de la supprimer. Une base SQLite
 en mémoire n'a rien à supprimer.
 
+**Bases sœurs.** Avec
+[`[tenancy.schema_aliases]`](schema-aliases.md#noms-par-tenant-avec-tenancyschema_aliases), une purge supprime aussi les sœurs que la règle donne
+au tenant : MySQL `DROP DATABASE IF EXISTS`, Postgres en mode schéma
+`DROP SCHEMA … CASCADE` (mode base : elles partent avec la base). Seules les
+sœurs que le tenant a revendiquées dans `rustango_tenant_siblings` sont
+supprimées, avant la ligne du tenant ; un nom que la règle lui donne et qu'il n'a
+pas encore revendiqué est d'abord revendiqué. Une sœur partagée n'est jamais
+revendiquée ni supprimée. `check` refuse quand un autre tenant en a revendiqué
+une, quand une revendication nomme un nom partagé ou celui du registry, ou quand
+la règle donne maintenant un autre nom que celui revendiqué ; en mode schéma,
+chaque schéma sœur subit les mêmes contrôles que le schéma du tenant (schéma d'un
+autre tenant, objets extérieurs). Une base MySQL apportée reste en place, mais
+ses sœurs sont supprimées par le login propre du tenant. Les sœurs d'une base
+MySQL enregistrée sont supprimées par l'admin du serveur. MySQL les supprime
+sur une seule connexion avec `FOREIGN_KEY_CHECKS = 0` : les FK entre la base du
+tenant et ses sœurs vont dans les deux sens, donc aucun ordre ne passerait les
+vérifications. Le rapport les liste dans `siblings_dropped`. Les revendications partent dans la transaction qui
+supprime la ligne du tenant : une purge échouée les conserve.
+
 `migrate-tenant-storage` depuis une base enregistrée supprime son
 enregistrement avec le déplacement. L'ancienne base et son login restent sur le
 serveur ; la commande les nomme, à supprimer à la main une fois le nouvel
@@ -355,6 +376,62 @@ le serveur enregistré vers le nouvel hôte avec `edit-db-server`.
   échoue quand le nouveau login se connecte. MariaDB n'est pas concernée.
 - Les doubles mots de passe demandent MySQL 8.0.14+ ; MariaDB fait la rotation
   sans eux.
+- Avec `[tenancy.schema_aliases]`, les migrations de tenant créent et migrent
+  les bases sœurs avec le login propre du tenant, qui a donc besoin de `SELECT`,
+  `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `INDEX` et
+  `REFERENCES` sur chacune, par exemple
+  ``GRANT ALL ON `app\_0123456789ab\_dw`.* TO 'tenant'@'%'``. Accordez le nom
+  exact : un préfixe comme `` `app\_%` `` donnerait aussi à ce login les sœurs
+  de tous les autres tenants. Sur un serveur enregistré, `create-tenant`
+  revendique et crée les sœurs avec le login admin et accorde ces droits au
+  nouveau login sur chaque nom exact (`_` échappé, si bien que `app_a_dw` ne
+  couvre jamais `appxa_dw`) ; une sœur déjà existante est refusée. Toute
+  création refuse un tenant dont le nom propre ou un nom de sœur est revendiqué
+  par un autre tenant, avant de rien créer. Un slug avec trait d'union que la
+  règle reconnaît est refusé : un nom de sœur ne contient que des minuscules,
+  des chiffres et `_`.
+- Les sœurs partagées (un nom sans capture) qui existent reçoivent seulement
+  `SELECT`, pour chaque login de tenant : elles contiennent des modèles non
+  gérés, et chaque tenant voit les mêmes lignes. Elles ne sont jamais créées ni
+  supprimées. Une sœur par tenant reçoit `SELECT`, `INSERT`, `UPDATE`, `DELETE`
+  et les autres droits de migration. Les droits vont au seul compte `user@'%'`
+  du login et sont rejoués à chaque exécution de tenant, sur les noms que le
+  tenant a revendiqués.
+
+## Changer la règle
+
+Changer `[tenancy.schema_aliases]` pour des tenants existants n'est pas pris en
+charge : l'opérateur ne doit pas le faire. Les revendications de
+`rustango_tenant_siblings` gardent les noms donnés à chaque tenant, et une
+exécution dont les noms diffèrent est refusée avant de créer ou d'accorder quoi
+que ce soit ; l'erreur nomme le nom revendiqué et le nouveau. Rétablissez la
+règle. Aucune commande n'accepte de nouveaux noms. Ajouter une entrée de map pour
+un nouveau nom logique est correct : un nom sans revendication est nouveau. Une
+purge refuse la même différence. Le refus est `SchemaAliasError::RuleChanged`.
+
+## Noms lus dans les données
+
+Une app lit parfois un nom de base ou de schéma dans des données enregistrées,
+comme un réglage « schéma source ». Passez-le par
+`rustango::sql::tenant_schema_strict(name, &pool)` avant qu'il n'entre dans du
+SQL :
+
+- Une clé de `[tenancy.schema_aliases.map]` donne le nom physique du tenant.
+- Une des bases propres du tenant (la sienne, ou une base sœur par tenant)
+  est renvoyée telle quelle.
+- Tout le reste est refusé avec `SchemaAliasError::NotOwn`, quoi que dise
+  `no_tenant` : le nom d'un autre tenant, un nom partagé, une base système.
+  Un nom avec des guillemets, des points ou des backticks est refusé comme
+  `InvalidName`.
+- `rustango::sql::tenant_databases(&pool)` liste les bases propres du tenant,
+  la sienne en premier. Vérifiez un nom avec elle quand les données sont
+  enregistrées.
+- Sans règle, le seul nom propre du tenant est sa base (mode schéma
+  Postgres : son schéma), lu depuis son pool.
+- La source doit nommer un tenant : son pool, `TenantConn`, `Tenant` ou
+  `TenantScope`. Le registre, ou un pool ouvert à la main, est refusé.
+  `tenant_schema_strict_on` et `tenant_databases_on` prennent une connexion.
+- SQLite est refusé (`Unsupported`).
 
 ## Développement local avec Docker
 

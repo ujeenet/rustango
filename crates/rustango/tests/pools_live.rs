@@ -6,11 +6,30 @@
 //!
 //! Reads `DATABASE_URL`. Skips silently when unset.
 
+use rustango::core::tenant::{Org, StorageMode};
 use rustango::migrate;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::{Org, StorageMode, TenantPool, TenantPools};
+use rustango::tenancy::TenantPools;
 
 use tokio::sync::Mutex;
+
+/// The tenant's scoped pool as a `PgPool`, for raw `sqlx` calls.
+trait ScopedPg {
+    async fn scoped_pg(
+        &self,
+        org: &rustango::core::tenant::Org,
+    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError>;
+}
+
+impl ScopedPg for rustango::tenancy::TenantPools<rustango::sql::sqlx::Postgres> {
+    async fn scoped_pg(
+        &self,
+        org: &rustango::core::tenant::Org,
+    ) -> Result<rustango::sql::sqlx::PgPool, rustango::tenancy::TenancyError> {
+        let pool = self.scoped_pool(org).await?;
+        Ok(pool.as_postgres().expect("a Postgres tenant").clone())
+    }
+}
 
 /// Suite-wide lock. Every test in this file resets the shared PG
 /// schema; under cargo's default parallel harness two tests would race
@@ -85,9 +104,10 @@ async fn schema_mode_pool_for_org_returns_schema_variant() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     drop_schema(&pool, "acme_tp_t1").await;
+    create_schema(&pool, "acme_tp_t1").await;
 
     let acme = seed_org(
         &pool,
@@ -99,16 +119,53 @@ async fn schema_mode_pool_for_org_returns_schema_variant() {
     .await;
 
     let pools = TenantPools::new(pool.clone());
-    let tp = pools.pool_for_org(&acme).await.unwrap();
-    assert!(tp.is_schema(), "schema mode org → TenantPool::Schema");
-    match tp {
-        TenantPool::Schema { schema, .. } => assert_eq!(schema, "acme_tp_t1"),
-        TenantPool::Database { .. } => panic!("expected Schema variant"),
-        _ => unreachable!("unhandled variant"),
-    }
+    let conn = pools.acquire(&acme).await.unwrap();
+    assert_eq!(
+        conn.schema(),
+        Some("acme_tp_t1"),
+        "schema mode org → its schema"
+    );
+    drop(conn);
 
     drop_schema(&pool, "acme_tp_t1").await;
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+}
+
+/// A registry from before the sibling claims table still makes and opens
+/// schema tenants when no schema alias rule gives them siblings.
+#[tokio::test]
+async fn schema_tenant_opens_on_a_registry_without_the_claims_table() {
+    let _g = live_lock().lock().await;
+    let Some(pool) = pool().await else {
+        return;
+    };
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
+    rustango::testkit::sql::query("DROP TABLE IF EXISTS rustango_tenant_siblings")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drop_schema(&pool, "acme_tp_noclaims").await;
+    create_schema(&pool, "acme_tp_noclaims").await;
+    let acme = seed_org(
+        &pool,
+        "acme_tp_noclaims",
+        StorageMode::Schema,
+        Some("acme_tp_noclaims"),
+        None,
+    )
+    .await;
+    let scoped = TenantPools::new(pool.clone())
+        .scoped_pg(&acme)
+        .await
+        .unwrap();
+    let mut conn = scoped.acquire().await.unwrap();
+    assert_eq!(current_schema(&mut conn).await, "acme_tp_noclaims");
+    drop(conn);
+    scoped.close().await;
+
+    drop_schema(&pool, "acme_tp_noclaims").await;
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -117,8 +174,8 @@ async fn schema_mode_acquire_sets_search_path_to_tenant_schema() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     drop_schema(&pool, "acme_tp_t2").await;
     create_schema(&pool, "acme_tp_t2").await;
 
@@ -141,7 +198,7 @@ async fn schema_mode_acquire_sets_search_path_to_tenant_schema() {
     assert_eq!(conn.schema(), Some("acme_tp_t2"));
 
     drop_schema(&pool, "acme_tp_t2").await;
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 /// Schema-mode `acquire` issues a session-level `SET search_path` on a
@@ -166,8 +223,8 @@ async fn schema_mode_acquire_resets_search_path_on_release() {
         .await
         .expect("connect to DATABASE_URL");
 
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     drop_schema(&pool, "acme_tp_leak").await;
     create_schema(&pool, "acme_tp_leak").await;
 
@@ -212,7 +269,7 @@ async fn schema_mode_acquire_resets_search_path_on_release() {
     drop(plain);
 
     drop_schema(&pool, "acme_tp_leak").await;
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 /// The same leak stated as data rather than as a setting: a table name
@@ -232,8 +289,8 @@ async fn released_registry_connection_does_not_read_tenant_rows() {
         .await
         .expect("connect to DATABASE_URL");
 
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     drop_schema(&pool, "acme_tp_rows").await;
     create_schema(&pool, "acme_tp_rows").await;
 
@@ -280,7 +337,7 @@ async fn released_registry_connection_does_not_read_tenant_rows() {
         .await
         .unwrap();
     drop_schema(&pool, "acme_tp_rows").await;
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -290,8 +347,8 @@ async fn schema_mode_pool_uses_slug_when_schema_name_is_none() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     drop_schema(&pool, "fallback_tp_t3").await;
     create_schema(&pool, "fallback_tp_t3").await;
 
@@ -302,7 +359,7 @@ async fn schema_mode_pool_uses_slug_when_schema_name_is_none() {
     assert_eq!(current_schema(&mut conn).await, "fallback_tp_t3");
 
     drop_schema(&pool, "fallback_tp_t3").await;
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -311,16 +368,16 @@ async fn database_mode_without_database_url_errors() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
 
     let bad = seed_org(&pool, "bad_tp_t4", StorageMode::Database, None, None).await;
     let pools = TenantPools::new(pool.clone());
-    let err = pools.pool_for_org(&bad).await.unwrap_err();
+    let err = pools.scoped_pool(&bad).await.unwrap_err();
     let msg = format!("{err}");
     assert!(msg.contains("database_url"), "got: {msg}");
 
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -334,8 +391,8 @@ async fn database_mode_pool_caches_per_slug() {
         return;
     };
     let url = std::env::var("DATABASE_URL").unwrap();
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
 
     let dbm = seed_org(&pool, "dbm_tp_t5", StorageMode::Database, None, Some(&url)).await;
 
@@ -343,18 +400,18 @@ async fn database_mode_pool_caches_per_slug() {
     assert_eq!(pools.cached_database_pool_count().await, 0);
 
     // First lookup builds the pool and caches it.
-    let _tp1 = pools.pool_for_org(&dbm).await.unwrap();
+    let _tp1 = pools.scoped_pool(&dbm).await.unwrap();
     assert_eq!(pools.cached_database_pool_count().await, 1);
 
     // Second lookup hits the cache; count stays at 1.
-    let _tp2 = pools.pool_for_org(&dbm).await.unwrap();
+    let _tp2 = pools.scoped_pool(&dbm).await.unwrap();
     assert_eq!(pools.cached_database_pool_count().await, 1);
 
     // Invalidate drops the cached pool.
     pools.invalidate(&dbm.slug).await;
     assert_eq!(pools.cached_database_pool_count().await, 0);
 
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -372,8 +429,8 @@ async fn database_mode_resolves_secret_reference_via_resolver() {
     if std::env::var(url_var).is_err() {
         return;
     }
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
 
     let dbm = seed_org(
         &pool,
@@ -388,10 +445,14 @@ async fn database_mode_resolves_secret_reference_via_resolver() {
         pool.clone(),
         rustango::tenancy::ChainSecretsResolver::standard(),
     );
-    let tp = pools.pool_for_org(&dbm).await.unwrap();
-    assert!(!tp.is_schema(), "database-mode tenant");
+    pools.scoped_pool(&dbm).await.unwrap();
+    assert_eq!(
+        pools.cached_database_pool_count().await,
+        1,
+        "database-mode tenant"
+    );
 
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 // ---------------------------------------------------------------- #1235
@@ -413,8 +474,8 @@ async fn a_second_held_conn_times_out_with_a_clear_error() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     drop_schema(&pool, "acme_held_busy").await;
     create_schema(&pool, "acme_held_busy").await;
     let acme = seed_org(
@@ -443,7 +504,7 @@ async fn a_second_held_conn_times_out_with_a_clear_error() {
     drop(first);
     pools.acquire(&acme).await.expect("free again");
     drop_schema(&pool, "acme_held_busy").await;
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -452,8 +513,8 @@ async fn scoped_pool_is_cached_per_tenant() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     drop_schema(&pool, "acme_sp_cache").await;
     create_schema(&pool, "acme_sp_cache").await;
 
@@ -469,7 +530,7 @@ async fn scoped_pool_is_cached_per_tenant() {
 
     // Two checkouts (default `scoped_pool_max_connections` is 3)
     // put the first pool's size at 2.
-    let first = pools.scoped_pool(&acme).await.unwrap();
+    let first = pools.scoped_pg(&acme).await.unwrap();
     let _c1 = first.acquire().await.unwrap();
     let _c2 = first.acquire().await.unwrap();
     assert_eq!(first.size(), 2, "expected both connections established");
@@ -477,7 +538,7 @@ async fn scoped_pool_is_cached_per_tenant() {
     // A cached pool IS the first one, so it reports the same size.
     // Pre-#1235 this was a brand-new pool and reported 1 — the single
     // connection `connect_with` opens eagerly.
-    let second = pools.scoped_pool(&acme).await.unwrap();
+    let second = pools.scoped_pg(&acme).await.unwrap();
     assert_eq!(
         second.size(),
         2,
@@ -487,7 +548,7 @@ async fn scoped_pool_is_cached_per_tenant() {
     drop(_c1);
     drop(_c2);
     drop_schema(&pool, "acme_sp_cache").await;
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -496,8 +557,8 @@ async fn scoped_pool_cache_is_keyed_per_tenant_and_stays_scoped() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     for s in ["acme_sp_key", "globex_sp_key"] {
         drop_schema(&pool, s).await;
         create_schema(&pool, s).await;
@@ -524,10 +585,10 @@ async fn scoped_pool_cache_is_keyed_per_tenant_and_stays_scoped() {
     // Caching must not collapse two tenants onto one pool — each keeps
     // its own baked-in search_path. Interleaved on purpose, so a
     // single shared entry would show up.
-    let a1 = pools.scoped_pool(&acme).await.unwrap();
-    let g1 = pools.scoped_pool(&globex).await.unwrap();
-    let a2 = pools.scoped_pool(&acme).await.unwrap();
-    let g2 = pools.scoped_pool(&globex).await.unwrap();
+    let a1 = pools.scoped_pg(&acme).await.unwrap();
+    let g1 = pools.scoped_pg(&globex).await.unwrap();
+    let a2 = pools.scoped_pg(&acme).await.unwrap();
+    let g2 = pools.scoped_pg(&globex).await.unwrap();
 
     for (p, want) in [
         (&a1, "acme_sp_key"),
@@ -542,7 +603,7 @@ async fn scoped_pool_cache_is_keyed_per_tenant_and_stays_scoped() {
     for s in ["acme_sp_key", "globex_sp_key"] {
         drop_schema(&pool, s).await;
     }
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 /// #2325: a legacy `Acme` schema stays `Acme`, not the `acme` another
@@ -553,8 +614,8 @@ async fn scoped_pool_quotes_the_schema_name() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     let schemas = ["Acme_sp_q", "acme_sp_q", "acme sp q"];
     for s in schemas {
         drop_schema(&pool, s).await;
@@ -563,7 +624,7 @@ async fn scoped_pool_quotes_the_schema_name() {
     let pools = TenantPools::new(pool.clone());
     for (slug, schema) in [("acme_q_upper", "Acme_sp_q"), ("acme_q_space", "acme sp q")] {
         let org = seed_org(&pool, slug, StorageMode::Schema, Some(schema), None).await;
-        let scoped = pools.scoped_pool(&org).await.expect("scoped pool");
+        let scoped = pools.scoped_pg(&org).await.expect("scoped pool");
         let mut conn = scoped.acquire().await.unwrap();
         assert_eq!(current_schema(&mut conn).await, schema);
         let mut conn = pools.acquire(&org).await.unwrap();
@@ -572,7 +633,7 @@ async fn scoped_pool_quotes_the_schema_name() {
     for s in schemas {
         drop_schema(&pool, s).await;
     }
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 /// A schema change made by another process reaches this cache: the fresh
@@ -583,8 +644,8 @@ async fn scoped_pool_follows_a_schema_change_without_invalidate() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     for s in ["acme_src_old", "acme_src_new"] {
         drop_schema(&pool, s).await;
         create_schema(&pool, s).await;
@@ -598,7 +659,7 @@ async fn scoped_pool_follows_a_schema_change_without_invalidate() {
     )
     .await;
     let pools = TenantPools::new(pool.clone());
-    let old = pools.scoped_pool(&acme).await.unwrap();
+    let old = pools.scoped_pg(&acme).await.unwrap();
     assert_eq!(
         current_schema(&mut old.acquire().await.unwrap()).await,
         "acme_src_old"
@@ -606,7 +667,7 @@ async fn scoped_pool_follows_a_schema_change_without_invalidate() {
 
     // What `edit-tenant` in another process leaves: a new row, no evict here.
     acme.schema_name = Some("acme_src_new".into());
-    let new = pools.scoped_pool(&acme).await.unwrap();
+    let new = pools.scoped_pg(&acme).await.unwrap();
     assert_eq!(
         current_schema(&mut new.acquire().await.unwrap()).await,
         "acme_src_new",
@@ -617,7 +678,7 @@ async fn scoped_pool_follows_a_schema_change_without_invalidate() {
     for s in ["acme_src_old", "acme_src_new"] {
         drop_schema(&pool, s).await;
     }
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -626,8 +687,8 @@ async fn invalidate_drops_the_scoped_pool_too() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     drop_schema(&pool, "acme_sp_inval").await;
     create_schema(&pool, "acme_sp_inval").await;
 
@@ -641,7 +702,7 @@ async fn invalidate_drops_the_scoped_pool_too() {
     .await;
     let pools = TenantPools::new(pool.clone());
 
-    let first = pools.scoped_pool(&acme).await.unwrap();
+    let first = pools.scoped_pg(&acme).await.unwrap();
     let c1 = first.acquire().await.unwrap();
     let c2 = first.acquire().await.unwrap();
     assert_eq!(first.size(), 2);
@@ -653,7 +714,7 @@ async fn invalidate_drops_the_scoped_pool_too() {
     // connect options — a cross-tenant read.
     pools.invalidate(&acme.slug).await;
 
-    let rebuilt = pools.scoped_pool(&acme).await.unwrap();
+    let rebuilt = pools.scoped_pg(&acme).await.unwrap();
     assert!(
         rebuilt.size() < 2,
         "invalidate must drop the scoped pool; got a pool with {} connections \
@@ -662,7 +723,7 @@ async fn invalidate_drops_the_scoped_pool_too() {
     );
 
     drop_schema(&pool, "acme_sp_inval").await;
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 #[tokio::test]
@@ -671,8 +732,8 @@ async fn scoped_pool_past_the_cap_still_serves_every_tenant() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     for s in ["acme_sp_cap", "globex_sp_cap"] {
         drop_schema(&pool, s).await;
         create_schema(&pool, s).await;
@@ -701,8 +762,8 @@ async fn scoped_pool_past_the_cap_still_serves_every_tenant() {
     let cfg = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_scoped_pools(1);
     let pools = TenantPools::new(pool.clone()).config(cfg);
 
-    let a = pools.scoped_pool(&acme).await.unwrap();
-    let g = pools.scoped_pool(&globex).await.unwrap();
+    let a = pools.scoped_pg(&acme).await.unwrap();
+    let g = pools.scoped_pg(&globex).await.unwrap();
 
     // Both still work, and both are still correctly scoped — the
     // uncached one is just rebuilt each time.
@@ -711,14 +772,14 @@ async fn scoped_pool_past_the_cap_still_serves_every_tenant() {
     let mut cg = g.acquire().await.unwrap();
     assert_eq!(current_schema(&mut cg).await, "globex_sp_cap");
 
-    let g_again = pools.scoped_pool(&globex).await.unwrap();
+    let g_again = pools.scoped_pg(&globex).await.unwrap();
     let mut cg2 = g_again.acquire().await.unwrap();
     assert_eq!(current_schema(&mut cg2).await, "globex_sp_cap");
 
     for s in ["acme_sp_cap", "globex_sp_cap"] {
         drop_schema(&pool, s).await;
     }
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 /// Backends this database currently has open, excluding the counting
@@ -742,8 +803,8 @@ async fn scoped_pool_over_cap_holds_the_connection_budget() {
     let Some(pool) = pool().await else {
         return;
     };
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
-    migrate::apply_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
+    migrate::apply_all(&pool.clone().into()).await.unwrap();
     for s in ["acme_sp_budget", "globex_sp_budget"] {
         drop_schema(&pool, s).await;
         create_schema(&pool, s).await;
@@ -770,13 +831,13 @@ async fn scoped_pool_over_cap_holds_the_connection_budget() {
 
     // Hold the handle so eviction does not close its connections
     // mid-measurement.
-    let _warm = pools.scoped_pool(&acme).await.unwrap();
+    let _warm = pools.scoped_pg(&acme).await.unwrap();
     let before = backend_count(&pool).await;
 
     const REQUESTS: usize = 12;
     let mut held = Vec::with_capacity(REQUESTS);
     for _ in 0..REQUESTS {
-        held.push(pools.scoped_pool(&globex).await.unwrap());
+        held.push(pools.scoped_pg(&globex).await.unwrap());
     }
     let after = backend_count(&pool).await;
     let opened = after - before;
@@ -800,7 +861,7 @@ async fn scoped_pool_over_cap_holds_the_connection_budget() {
     for s in ["acme_sp_budget", "globex_sp_budget"] {
         drop_schema(&pool, s).await;
     }
-    migrate::drop_all_pool(&pool.clone().into()).await.unwrap();
+    migrate::drop_all(&pool.clone().into()).await.unwrap();
 }
 
 /// A resolver that returns one org without touching the registry.
@@ -818,15 +879,18 @@ impl rustango::tenancy::OrgResolver for FixedOrg {
 }
 
 /// Request parts carrying a `TenantContext` that resolves `org`.
-fn tenant_parts(pools: std::sync::Arc<TenantPools>, org: Org) -> axum::http::request::Parts {
+fn tenant_parts(
+    pools: std::sync::Arc<TenantPools<rustango::sql::sqlx::Postgres>>,
+    org: Org,
+) -> axum::http::request::Parts {
     use rustango::auth::signed_cookie::SessionSecret;
     use rustango::tenancy::extractors::TenantContext;
-    let ctx = TenantContext::<sqlx::Postgres> {
+    let ctx = TenantContext::<sqlx::Postgres>::new(
         pools,
-        resolver: rustango::tenancy::ChainResolver::new().push(FixedOrg(org)),
-        session_secret: SessionSecret::from_bytes(vec![7; 32]),
-        operator_secret: SessionSecret::from_bytes(vec![8; 32]),
-    };
+        rustango::tenancy::ChainResolver::new().push(FixedOrg(org)),
+        SessionSecret::from_bytes(vec![7; 32]),
+        SessionSecret::from_bytes(vec![8; 32]),
+    );
     let mut parts = axum::http::Request::new(()).into_parts().0;
     parts.extensions.insert(std::sync::Arc::new(ctx));
     parts
@@ -1237,7 +1301,7 @@ async fn uncached_schema_tenants_do_not_share_prepared_statements() {
 /// holding the registry's does not make it wait.
 #[tokio::test]
 async fn schema_tenant_migrate_lock_is_its_own() {
-    use rustango::migrate::{migrate_pool_with_ledger, with_lock_timeout, MigrateError};
+    use rustango::migrate::{migrate_with_ledger, with_lock_timeout, MigrateError};
     use std::time::Duration;
     let _g = live_lock().lock().await;
     let Some(admin) = pool().await else {
@@ -1265,17 +1329,17 @@ async fn schema_tenant_migrate_lock_is_its_own() {
     // Migrations run as the registry login: tenant roles cannot change tables.
     let pools = TenantPools::new(admin.clone())
         .config(rustango::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(false));
-    let tenant: rustango::sql::Pool = pools.scoped_pool(&schema_org(schema)).await.unwrap().into();
+    let tenant: rustango::sql::Pool = pools.scoped_pg(&schema_org(schema)).await.unwrap().into();
     let limit = Duration::from_secs(2);
     let ran = with_lock_timeout(
         limit,
-        migrate_pool_with_ledger(&tenant, dir.path(), "tp_lock_ledger"),
+        migrate_with_ledger(&tenant, dir.path(), "tp_lock_ledger"),
     )
     .await;
     let registry: rustango::sql::Pool = admin.clone().into();
     let blocked = with_lock_timeout(
         limit,
-        migrate_pool_with_ledger(&registry, dir.path(), "tp_lock_ledger"),
+        migrate_with_ledger(&registry, dir.path(), "tp_lock_ledger"),
     )
     .await;
     sqlx::query("SELECT pg_advisory_unlock(5932739705669502804)")

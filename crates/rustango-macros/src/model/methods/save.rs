@@ -1,13 +1,12 @@
 //! `save` / `save_on`, partial saves and the `&Pool` save.
 
 use crate::model::fields::ColumnEntry;
-use crate::model::methods::{require_pk_tokens, restore_auto_now_unless, ModelCtx};
+use crate::model::methods::{require_pk_tokens, restore_auto_now_unless, ModelCtx, Parts};
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
-// `save_pool(&Pool)` — emitted for every model with a PK. The
-// audited `save_pool` is built below on the diff path; both share
-// `save_partial_methods`, which differ only in how they run `_query`.
+// `save_partial` (`PkShortcuts`), for the plain and the audited (diff)
+// `save`: they differ only in how they run `_query`.
 pub(crate) fn save_partial_methods(
     cx: &ModelCtx,
     pk_ident: &syn::Ident,
@@ -65,33 +64,7 @@ pub(crate) fn save_partial_methods(
         },
     );
     quote! {
-        /// Save (UPDATE) only the listed Rust-side fields,
-        /// leaving every other column untouched. Issue #66.
-        ///
-        /// `fields` are Rust-side struct field names; the macro
-        /// resolves each to its SQL column. Unknown field
-        /// names return [`#root::core::QueryError::UnknownField`]
-        /// wrapped in `ExecError::Query`. An empty list is a
-        /// no-op (returns `Ok(())` and logs a `tracing::warn!`).
-        /// On an audited model the audit diff covers only these fields.
-        ///
-        /// Use this when:
-        /// * you only mutated a couple of fields on a wide row
-        ///   (avoid re-writing every column on every save), or
-        /// * two writers diverged after their initial read and
-        ///   you want to preserve the other writer's changes to
-        ///   columns you didn't touch.
-        ///
-        /// Auto-PK models with an unset PK, and a PK with no row,
-        /// return `RowNotFound` as [`Self::save`] does — `save_partial` is an
-        /// UPDATE-only path. Call [`Self::insert`]
-        /// (or [`Self::save`] which dispatches based on
-        /// PK state) for the INSERT case.
-        ///
-        /// # Errors
-        /// As [`Self::save`], plus `UnknownField` for
-        /// unknown field names.
-        pub async fn save_partial(
+        async fn save_partial(
             &mut self,
             fields: &[&str],
             pool: &#root::__rt::sql::Pool,
@@ -116,10 +89,10 @@ pub(crate) fn save_partial_methods(
                     ::core::option::Option::None => {
                         return ::core::result::Result::Err(
                             #root::__rt::sql::ExecError::Query(
-                                #root::__rt::core::QueryError::UnknownField {
-                                    model: _schema.name,
-                                    field: (*f).to_owned(),
-                                }
+                                #root::__rt::core::QueryError::__unknown_field(
+                                    _schema.name,
+                                    (*f).to_owned(),
+                                )
                             )
                         );
                     }
@@ -127,42 +100,10 @@ pub(crate) fn save_partial_methods(
             }
             #write
         }
-
-        /// Typed-column counterpart of [`Self::save_partial`] —
-        /// issue #67. `fields` is a tuple of [`Column`]
-        /// constants whose `Model` matches `Self`; typos and
-        /// model mismatches surface at *compile time*
-        /// (`Author::name` inside a `Post::save_partial_typed`
-        /// call is a type error, no runtime check).
-        ///
-        /// ```ignore
-        /// post.save_partial_typed((Post::title, Post::slug), &pool).await?;
-        /// ```
-        ///
-        /// Lowers to [`Self::save_partial`] under the hood — the
-        /// tuple is reduced to a `&[&str]` slice of Rust-side
-        /// field names and forwarded.
-        ///
-        /// [`Column`]: #root::core::Column
-        ///
-        /// # Errors
-        /// As [`Self::save_partial`].
-        pub async fn save_partial_typed<
-            L: #root::__rt::core::TypedFieldList<Self>,
-        >(
-            &mut self,
-            fields: L,
-            pool: &#root::__rt::sql::Pool,
-        ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
-            let _names = fields.rust_field_names();
-            let _refs: ::std::vec::Vec<&str> =
-                _names.iter().copied().collect();
-            self.save_partial(&_refs, pool).await
-        }
     }
 }
 
-pub(crate) fn pool_save_plain(cx: &ModelCtx) -> TokenStream2 {
+pub(crate) fn pool_save_plain(cx: &ModelCtx) -> Parts {
     let ModelCtx {
         primary_key,
         audited_fields,
@@ -173,15 +114,15 @@ pub(crate) fn pool_save_plain(cx: &ModelCtx) -> TokenStream2 {
     if let Some((pk_ident, pk_col)) = primary_key {
         let pk_column_lit = pk_col.as_str();
         if audited_fields.is_some() {
-            quote!()
+            Parts::default()
         } else {
-            let partial = save_partial_methods(
+            let pk_sc = save_partial_methods(
                 cx,
                 pk_ident,
                 pk_column_lit,
-                &quote!(#root::__rt::sql::update_pool(pool, &_query).await),
+                &quote!(#root::__rt::sql::update_pool(&_query, pool).await),
             );
-            quote! {
+            let inherent = quote! {
                 /// Save this row to its table against either backend.
                 /// `INSERT` when the `Auto<T>` PK is `Unset`, else
                 /// `UPDATE` keyed on the PK; global scopes do not apply.
@@ -198,30 +139,35 @@ pub(crate) fn pool_save_plain(cx: &ModelCtx) -> TokenStream2 {
 
                 /// [`Self::save`], but only while `column` still holds
                 /// `expected` — the value read with the row, such as
-                /// `Post::updated_at`. `Ok(0)` when another write changed it
-                /// first, or the row is gone: nothing is written, and the
-                /// caller reloads. A `NULL` `expected` matches `IS NULL`.
+                /// `Post::updated_at`. `SaveIf::Stale` when another write
+                /// changed it first, or the row is gone: nothing is written,
+                /// and the caller reloads. A `NULL` `expected` matches `IS NULL`.
                 ///
                 /// # Errors
                 /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
                 pub async fn save_if<C: #root::__rt::core::Column<Model = Self>>(
                     &mut self,
-                    pool: &#root::__rt::sql::Pool,
                     column: C,
                     expected: impl ::core::convert::Into<C::Value>,
-                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
-                    self.__rustango_save_if_exec(pool, column, #expected_value).await
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<#root::__rt::sql::SaveIf, #root::__rt::sql::ExecError> {
+                    self.__rustango_save_if_exec(pool, column, #expected_value)
+                        .await
+                        .map(#root::__rt::sql::__macro_internals::save_if_outcome)
                 }
-
-                #partial
+            };
+            Parts {
+                inherent,
+                pk_sc,
+                ..Parts::default()
             }
         }
     } else {
-        quote!()
+        Parts::default()
     }
 }
 
-pub(crate) fn emit_pool_save(cx: &ModelCtx) -> TokenStream2 {
+pub(crate) fn emit_pool_save(cx: &ModelCtx) -> Parts {
     let ModelCtx {
         fields,
         primary_key,
@@ -255,7 +201,7 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> TokenStream2 {
     if let Some(tracked) = audited_fields {
         if let Some((pk_ident, pk_col)) = primary_key {
             let pk_column_lit = pk_col.as_str();
-            let partial = save_partial_methods(
+            let pk_sc = save_partial_methods(
                 cx,
                 pk_ident,
                 pk_column_lit,
@@ -353,7 +299,7 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> TokenStream2 {
                         .await
                 },
             );
-            quote! {
+            let inherent = quote! {
                 /// Save this row on any backend, with a diff audit row
                 /// (before and after) in the same transaction. An `Unset`
                 /// `Auto` PK inserts instead; a PK with no row is `RowNotFound`.
@@ -375,19 +321,23 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> TokenStream2 {
 
                 /// [`Self::save`], but only while `column` still holds
                 /// `expected` — the value read with the row, such as
-                /// `Post::updated_at`. `Ok(0)` when another write changed it
-                /// first, or the row is gone: nothing is written or audited,
-                /// and the caller reloads. A `NULL` `expected` matches `IS NULL`.
+                /// `Post::updated_at`. `SaveIf::Stale` when another write
+                /// changed it first, or the row is gone: nothing is written or
+                /// audited, and the caller reloads. A `NULL` `expected` matches `IS NULL`.
                 ///
                 /// # Errors
                 /// `RowNotFound` for an `Unset` PK; otherwise as [`Self::save`].
                 pub async fn save_if<C: #root::__rt::core::Column<Model = Self>>(
                     &mut self,
-                    pool: &#root::__rt::sql::Pool,
                     column: C,
                     expected: impl ::core::convert::Into<C::Value>,
-                ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
-                    #write_if_audited
+                    pool: &#root::__rt::sql::Pool,
+                ) -> ::core::result::Result<#root::__rt::sql::SaveIf, #root::__rt::sql::ExecError> {
+                    let _rows: ::core::result::Result<u64, #root::__rt::sql::ExecError> = async {
+                        #write_if_audited
+                    }
+                    .await;
+                    _rows.map(#root::__rt::sql::__macro_internals::save_if_outcome)
                 }
 
                 /// Run `query` and write its diff entry, limited to `only` columns.
@@ -422,18 +372,21 @@ pub(crate) fn emit_pool_save(cx: &ModelCtx) -> TokenStream2 {
                         |_audit_before_row| ::std::vec![ #( #before_pairs_sqlite ),* ],
                     ).await
                 }
-
-                #partial
+            };
+            Parts {
+                inherent,
+                pk_sc,
+                ..Parts::default()
             }
         } else {
-            quote!()
+            Parts::default()
         }
     } else {
         pool_save_plain(cx)
     }
 }
 
-pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
+pub(crate) fn emit_save(cx: &ModelCtx) -> Option<Parts> {
     let ModelCtx {
         fields,
         primary_key,
@@ -473,7 +426,7 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
                         ),
                     )),
                 );
-                #root::__rt::sql::__macro_internals::update_on(_executor, &_query)
+                #root::__rt::sql::__macro_internals::update_on(&_query, _executor)
                     .await
                     .and_then(#root::__rt::sql::__macro_internals::row_saved)
             },
@@ -498,9 +451,7 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
             }
             let readback_guard = if pk_readback {
                 quote! {
-                    #root::__rt::sql::__macro_internals::refuse_unreadable_pk(
-                        &_executor, <Self as #root::__rt::core::Model>::SCHEMA,
-                    )?;
+                    #root::__rt::sql::__macro_internals::refuse_unreadable_pk(<Self as #root::__rt::core::Model>::SCHEMA, &_executor)?;
                 }
             } else {
                 quote!()
@@ -528,10 +479,10 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
             let conflict_clause = if fields.upsert_update_columns.is_empty() {
                 quote!(#root::__rt::core::ConflictClause::DoNothing)
             } else {
-                quote!(#root::__rt::core::ConflictClause::DoUpdate {
-                    target: ::std::vec![ #( #upsert_target_lits ),* ],
-                    update_columns: ::std::vec![ #( #upsert_cols ),* ],
-                })
+                quote!(#root::__rt::core::ConflictClause::do_update(
+                    ::std::vec![ #( #upsert_target_lits ),* ],
+                    ::std::vec![ #( #upsert_cols ),* ],
+                ))
             };
             let unit_ret = quote!(::core::result::Result<(), #root::__rt::sql::ExecError>);
             let unit_keep = quote!(_saved.is_ok());
@@ -543,13 +494,11 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
                     let _query = self.__rustango_upsert_query();
                     // Every `Auto` filled Rust-side: nothing to read back.
                     if _query.returning.is_empty() {
-                        return #root::__rt::sql::__macro_internals::insert_owned_on(_executor, _query)
+                        return #root::__rt::sql::__macro_internals::insert_owned_on(_query, _executor)
                             .await;
                     }
                     #readback_guard
-                    let _row = #root::__rt::sql::__macro_internals::insert_returning_on(
-                        _executor, _query,
-                    )
+                    let _row = #root::__rt::sql::__macro_internals::insert_returning_on(_query, _executor)
                     .await?;
                     #readback_assign
                     #root::__rt::sql::apply_auto_pk(_row, self)
@@ -572,36 +521,23 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
                 quote!(self.__rustango_upsert_exec(pool).await)
             };
             let refuse_upsert = cx.refuse("upsert_on");
-            quote! {
-                /// Insert this row, or update the row it conflicts with: one
-                /// `INSERT … ON CONFLICT` (MySQL: `ON DUPLICATE KEY UPDATE`).
-                /// The target is the first `unique_together`, else the PK.
-                /// Fills the `Auto<T>` fields from the written row. MySQL has no
-                /// `RETURNING`, so a model with `auto_now_add` columns pays one
-                /// extra `SELECT` by PK, on the same connection, to read them.
-                ///
-                /// # Errors
-                /// As [`Self::insert`].
-                pub async fn upsert(
+            let shortcuts = quote! {
+                async fn __rustango_upsert(
                     &mut self,
                     pool: &#root::__rt::sql::Pool,
                 ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #pool_body
                 }
 
-                /// [`Self::upsert`] on any [`#root::sql::SqlExecutor`]. An
-                /// audited model refuses it: use [`Self::upsert`].
-                ///
-                /// # Errors
-                /// As [`Self::upsert`].
-                pub async fn upsert_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
+                async fn __rustango_upsert_on<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                     &mut self,
                     _executor: _E,
                 ) -> ::core::result::Result<(), #root::__rt::sql::ExecError> {
                     #refuse_upsert
                     self.__rustango_upsert_exec(_executor).await
                 }
-
+            };
+            let inherent = quote! {
                 #[doc(hidden)]
                 pub async fn __rustango_upsert_exec<'_c, _E: #root::__rt::sql::SqlExecutor<'_c>>(
                     &mut self,
@@ -634,11 +570,13 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
                     .on_conflict(#conflict_clause)
                     .generated(_generated)
                 }
-            }
+            };
+            (inherent, shortcuts)
         } else {
-            quote!()
+            (quote!(), quote!())
         };
-        Some(quote! {
+        let (upsert_inherent, upsert_sc) = upsert;
+        let inherent = quote! {
             /// [`Self::save`] on any [`#root::sql::SqlExecutor`]: a held
             /// `PoolConn`, a `PoolTx`, a tenant connection or a Postgres sqlx
             /// executor. An audited model refuses it: use [`Self::save`].
@@ -664,7 +602,12 @@ pub(crate) fn emit_save(cx: &ModelCtx) -> Option<TokenStream2> {
 
             #save_if
 
-            #upsert
+            #upsert_inherent
+        };
+        Some(Parts {
+            inherent,
+            upsert: upsert_sc,
+            ..Parts::default()
         })
     } else {
         None
@@ -685,7 +628,7 @@ fn emit_save_if(cx: &ModelCtx, pk_ident: &syn::Ident, pk_column_lit: &str) -> To
         save_keep,
         &quote! {
             let _query = self.__rustango_save_if_query(_column, _expected)?;
-            #root::__rt::sql::__macro_internals::update_on(_executor, &_query).await
+            #root::__rt::sql::__macro_internals::update_on(&_query, _executor).await
         },
     );
     let require_pk = require_pk_tokens(root, pk_ident, fields.pk_is_auto);
@@ -702,12 +645,14 @@ fn emit_save_if(cx: &ModelCtx, pk_ident: &syn::Ident, pk_column_lit: &str) -> To
             C: #root::__rt::core::Column<Model = Self>,
         >(
             &mut self,
-            _executor: _E,
             column: C,
             expected: impl ::core::convert::Into<C::Value>,
-        ) -> ::core::result::Result<u64, #root::__rt::sql::ExecError> {
+            _executor: _E,
+        ) -> ::core::result::Result<#root::__rt::sql::SaveIf, #root::__rt::sql::ExecError> {
             #refuse_save_if
-            self.__rustango_save_if_exec(_executor, column, #expected_value).await
+            self.__rustango_save_if_exec(_executor, column, #expected_value)
+                .await
+                .map(#root::__rt::sql::__macro_internals::save_if_outcome)
         }
 
         #[doc(hidden)]

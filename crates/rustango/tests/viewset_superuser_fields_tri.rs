@@ -48,11 +48,9 @@ fn unique(prefix: &str) -> String {
 
 /// `/users` over `rustango_users`, the caller signed in as `superuser` or not.
 fn app(pool: &Pool, superuser: bool) -> axum::Router {
-    anonymous(pool).layer(axum::Extension(AuthenticatedUser {
-        id: 1,
-        username: "caller".into(),
-        is_superuser: superuser,
-    }))
+    anonymous(pool).layer(axum::Extension(
+        AuthenticatedUser::new(rustango::auth::UserId::new(1), "caller").superuser(superuser),
+    ))
 }
 
 /// `/users` with no `AuthenticatedUser` at all. `is_superuser` is listed, so
@@ -126,11 +124,9 @@ async fn by_name(pool: &Pool, username: &str) -> User {
 }
 
 async fn seed(pool: &Pool) -> (i64, String) {
-    let mut u = User {
-        username: unique("vsu"),
-        password_hash: "old-hash".into(),
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = unique("vsu");
+    u.password_hash = "old-hash".into();
     u.insert(pool).await.expect("seed");
     (*u.id.get().expect("pk"), u.username)
 }
@@ -222,6 +218,22 @@ async fn a_superuser_writes_them(pool: &Pool) {
     );
 }
 
+/// A tenant's superuser is a member on a pool shared by every tenant: it
+/// cannot grant superuser there.
+async fn a_tenant_superuser_cannot_write_them_on_a_shared_pool(pool: &Pool) {
+    let (id, name) = seed(pool).await;
+    let app = app(pool, true).layer(axum::Extension(rustango::core::tenant::TenantSlug::new(
+        1, "acme",
+    )));
+    let body = serde_json::json!({ "is_superuser": true });
+    let (status, res) = send(app, "PATCH", &format!("/users/{id}"), body).await;
+    assert!(status.is_success(), "{status}: {res}");
+    assert!(
+        !by_name(pool, &name).await.is_superuser,
+        "acme's superuser granted it"
+    );
+}
+
 /// A create runs the `add` hooks: on the request, then on each written row,
 /// single or bulk; a denied row writes nothing. `skip_object_permissions` skips them.
 async fn create_runs_the_add_hooks(pool: &Pool) {
@@ -283,10 +295,11 @@ async fn create_runs_the_add_hooks(pool: &Pool) {
 /// else gets the new pk, and a create its `Location`.
 async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
     use rustango::api::viewset::ViewSetPerms;
-    use rustango::auth::permissions::set_user_perm_pool;
+    use rustango::auth::permissions::set_user_perm;
     let (uid, _) = seed(pool).await;
     for cn in ["vsf_hooked.add", "vsf_hooked.change"] {
-        set_user_perm_pool(
+        set_user_perm(
+            rustango::auth::permissions::Grantor::System,
             rustango::auth::permissions::UserId::new(uid),
             cn,
             true,
@@ -307,11 +320,10 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
                     .with_destroy(cn("delete")),
             )
             .router("/hooked", pool.clone())
-            .layer(axum::Extension(AuthenticatedUser {
-                id: uid,
-                username: "member".into(),
-                is_superuser: false,
-            }))
+            .layer(axum::Extension(AuthenticatedUser::new(
+                rustango::auth::UserId::new(uid),
+                "member",
+            )))
     };
     let nested = axum::Router::new().nest("/api", app());
     let res = nested
@@ -355,7 +367,8 @@ async fn a_write_echoes_only_with_the_view_perm(pool: &Pool) {
     let keys: Vec<_> = rows[0].as_object().expect("pk object").keys().collect();
     assert_eq!(keys, ["id"], "{body}");
 
-    set_user_perm_pool(
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
         rustango::auth::permissions::UserId::new(uid),
         "vsf_hooked.view",
         true,
@@ -380,5 +393,6 @@ tri_dialect_test!(
         an_anonymous_write_keeps_them,
         a_locked_only_patch_is_a_no_op,
         a_superuser_writes_them,
+        a_tenant_superuser_cannot_write_them_on_a_shared_pool,
     ],
 );

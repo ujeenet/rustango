@@ -91,26 +91,26 @@ fn order_random_emits_no_param_bindings() {
 
 #[test]
 fn replace_order_by_clears_random_item() {
-    // `.replace_order_by(&[...])` must clear a prior `.order_random()`
+    // `.reorder(&[...])` must clear a prior `.order_random()`
     // call along with column-keyed items — the docstring on
-    // replace_order_by promises a clean slate.
+    // reorder promises a clean slate.
     let stmt = Postgres
         .compile_select(
             &Post::objects()
                 .order_random()
-                .replace_order_by(&[("id", false)])
+                .reorder(&[("id", false)])
                 .compile()
                 .unwrap(),
         )
         .unwrap();
     assert!(
         stmt.sql.ends_with(r#"ORDER BY "id""#),
-        "random must be cleared by replace_order_by: {}",
+        "random must be cleared by reorder: {}",
         stmt.sql
     );
     assert!(
         !stmt.sql.contains("RANDOM"),
-        "random must not survive replace_order_by: {}",
+        "random must not survive reorder: {}",
         stmt.sql
     );
 }

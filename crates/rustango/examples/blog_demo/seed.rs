@@ -13,13 +13,18 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use rustango::sql::{sqlx::PgPool, Auto, ForeignKey};
+use rustango::auth::passwords as password;
+use rustango::core::tenant::StorageMode;
+use rustango::sql::{
+    sqlx::{self, PgPool},
+    Auto, ForeignKey,
+};
 use rustango::tenancy::{
     manage::api::{
         create_operator_if_missing, create_tenant_if_missing, create_user_if_missing,
         CreateTenantOpts,
     },
-    password, StorageMode, TenantPools,
+    TenantPools,
 };
 
 use crate::models::{Author, Post};
@@ -28,7 +33,7 @@ pub const TENANT_SLUG: &str = "acme";
 const MIGRATIONS_DIR: &str = "crates/rustango/examples/blog_demo/migrations";
 
 pub async fn run(
-    pools: Arc<TenantPools>,
+    pools: Arc<TenantPools<sqlx::Postgres>>,
     _registry: PgPool,
     registry_url: String,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -95,7 +100,7 @@ pub async fn run(
                 id: Auto::default(),
                 title: "On the Analytical Engine".into(),
                 body: "Notes on Babbage's design and how patterns of operation foreshadow software.".into(),
-                author_id: ForeignKey::unloaded(ada_id),
+                author_id: ForeignKey::new(ada_id),
                 published_at: chrono::Utc::now(),
                 featured: true,
             },
@@ -103,7 +108,7 @@ pub async fn run(
                 id: Auto::default(),
                 title: "Looping and the Punch Card".into(),
                 body: "How iteration was encoded before electricity powered the computation.".into(),
-                author_id: ForeignKey::unloaded(ada_id),
+                author_id: ForeignKey::new(ada_id),
                 published_at: chrono::Utc::now(),
                 featured: false,
             },
@@ -111,7 +116,7 @@ pub async fn run(
                 id: Auto::default(),
                 title: "Why Compilers Matter".into(),
                 body: "The jump from machine code to human-readable language changed everything.".into(),
-                author_id: ForeignKey::unloaded(grace_id),
+                author_id: ForeignKey::new(grace_id),
                 published_at: chrono::Utc::now(),
                 featured: false,
             },
@@ -119,7 +124,7 @@ pub async fn run(
                 id: Auto::default(),
                 title: "Debugging at 3am".into(),
                 body: "The literal moth, the metaphor, and what rigorous testing really means.".into(),
-                author_id: ForeignKey::unloaded(grace_id),
+                author_id: ForeignKey::new(grace_id),
                 published_at: chrono::Utc::now(),
                 featured: false,
             },
@@ -127,7 +132,7 @@ pub async fn run(
                 id: Auto::default(),
                 title: "Software as Mission-Critical Infrastructure".into(),
                 body: "When a program has to work the first time, every time, there are no second chances.".into(),
-                author_id: ForeignKey::unloaded(margaret_id),
+                author_id: ForeignKey::new(margaret_id),
                 published_at: chrono::Utc::now(),
                 featured: false,
             },
@@ -135,7 +140,7 @@ pub async fn run(
                 id: Auto::default(),
                 title: "Priority Displays and Error Recovery".into(),
                 body: "How Apollo's onboard computer saved the mission by doing less, not more.".into(),
-                author_id: ForeignKey::unloaded(margaret_id),
+                author_id: ForeignKey::new(margaret_id),
                 published_at: chrono::Utc::now(),
                 featured: false,
             },

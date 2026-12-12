@@ -7,14 +7,15 @@
     any(feature = "postgres", feature = "mysql", feature = "sqlite")
 ))]
 
+use rustango::prelude::*;
 use std::time::Duration;
 
 use rustango::core::joins::aliased;
-use rustango::core::{Join, JoinKind, Model as _, Op, WhereExpr};
+use rustango::core::{Join, Op, WhereExpr};
 use rustango::query::QuerySet;
 use rustango::sql::{
-    atomic, raw_execute_pool, raw_query_pool, DialectKind, ExecError, FetcherPool as _, ForeignKey,
-    Pool, TableTarget, TempConn, TempTableError,
+    atomic, raw_execute_pool, raw_query_pool, DialectKind, ExecError, ForeignKey, Pool,
+    TableTarget, TempConn, TempTableError,
 };
 use rustango::{tri_dialect_test, Model};
 
@@ -62,8 +63,8 @@ pub struct TmpLine {
 fn line(id: i64, row: i64, item: i64) -> TmpLine {
     TmpLine {
         id,
-        row: ForeignKey::unloaded(row),
-        item: ForeignKey::unloaded(item),
+        row: ForeignKey::new(row),
+        item: ForeignKey::new(item),
     }
 }
 
@@ -212,14 +213,17 @@ tri_dialect_test!(
 );
 
 async fn create_fill_join_finish(pool: &Pool) {
-    Item::bulk_insert(&[item(1, "a"), item(2, "b"), item(3, "c")], pool)
+    Item::bulk_insert(&mut [item(1, "a"), item(2, "b"), item(3, "c")], pool)
         .await
         .unwrap();
     let mut t = open(pool).await;
     t.create::<TmpRow>().await.unwrap();
-    TmpRow::bulk_insert_on(&[row(1, "a", 5), row(2, "c", 7), row(3, "zz", 1)], &mut t)
-        .await
-        .unwrap();
+    TmpRow::bulk_insert_on(
+        &mut [row(1, "a", 5), row(2, "c", 7), row(3, "zz", 1)],
+        &mut t,
+    )
+    .await
+    .unwrap();
     t.analyze::<TmpRow>().await.unwrap();
 
     let hits = Item::objects()
@@ -230,17 +234,15 @@ async fn create_fill_join_finish(pool: &Pool) {
         .unwrap();
     assert_eq!(hits.iter().map(|i| i.id).collect::<Vec<_>>(), vec![1, 3]);
 
-    let join = Join {
-        target: TmpRow::SCHEMA,
-        alias: "r",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    let join = Join::inner(
+        TmpRow::SCHEMA,
+        "r",
+        WhereExpr::ExprCompare {
             lhs: aliased("r", "sku"),
             op: Op::Eq,
             rhs: aliased("ttri_item", "sku"),
         },
-        project: vec![],
-    };
+    );
     let joined = Item::objects()
         .join(join)
         .order_by(&[("id", false)])
@@ -290,22 +292,22 @@ async fn create_fill_join_finish(pool: &Pool) {
 async fn binder_refuses_temp_tables_off_their_connection(pool: &Pool) {
     let mut t = open(pool).await;
     t.create::<TmpRow>().await.unwrap();
-    TmpRow::bulk_insert_on(&[row(1, "a", 1)], &mut t)
+    TmpRow::bulk_insert_on(&mut [row(1, "a", 1)], &mut t)
         .await
         .unwrap();
 
     on_wrong_connection(QuerySet::<TmpRow>::new().fetch(pool).await);
-    on_wrong_connection(TmpRow::bulk_insert(&[row(2, "b", 1)], pool).await);
+    on_wrong_connection(TmpRow::bulk_insert(&mut [row(2, "b", 1)], pool).await);
     on_wrong_connection(
         Item::objects()
             .where_in_subquery("sku", skus())
             .fetch(pool)
             .await,
     );
-    on_wrong_connection(rustango::sql::truncate(pool, TmpRow::SCHEMA).await);
+    on_wrong_connection(rustango::sql::truncate(TmpRow::SCHEMA, pool).await);
     let mut other = pool.acquire().await.unwrap();
     on_wrong_connection(QuerySet::<TmpRow>::new().fetch_on(&mut other).await);
-    on_wrong_connection(TmpRow::bulk_insert_on(&[row(3, "c", 1)], &mut other).await);
+    on_wrong_connection(TmpRow::bulk_insert_on(&mut [row(3, "c", 1)], &mut other).await);
     {
         let mut tx = other.begin().await.unwrap();
         on_wrong_connection(QuerySet::<TmpRow>::new().count_on(&mut tx).await);
@@ -353,20 +355,20 @@ async fn create_refusals(pool: &Pool) {
 async fn real_table_of_the_same_name(pool: &Pool) {
     let d = pool.dialect();
     let real = d.quote_ident(TmpRow::SCHEMA.table);
-    raw_execute_pool(pool, &format!("DROP TABLE IF EXISTS {real}"), vec![])
+    raw_execute_pool(&format!("DROP TABLE IF EXISTS {real}"), vec![], pool)
         .await
         .unwrap();
     raw_execute_pool(
-        pool,
         &format!("CREATE TABLE {real} (id BIGINT PRIMARY KEY, sku VARCHAR(32), qty INT)"),
         vec![],
+        pool,
     )
     .await
     .unwrap();
     raw_execute_pool(
-        pool,
         &format!("INSERT INTO {real} VALUES (7, 'r', 1)"),
         vec![],
+        pool,
     )
     .await
     .unwrap();
@@ -385,7 +387,7 @@ async fn real_table_of_the_same_name(pool: &Pool) {
         );
     } else {
         created.unwrap();
-        TmpRow::bulk_insert_on(&[row(1, "t", 1)], &mut t)
+        TmpRow::bulk_insert_on(&mut [row(1, "t", 1)], &mut t)
             .await
             .unwrap();
         let ids: Vec<i64> = QuerySet::<TmpRow>::new()
@@ -402,7 +404,7 @@ async fn real_table_of_the_same_name(pool: &Pool) {
         .await
         .unwrap();
     assert_eq!(rows, vec![(7,)], "the real table was touched");
-    raw_execute_pool(pool, &format!("DROP TABLE {real}"), vec![])
+    raw_execute_pool(&format!("DROP TABLE {real}"), vec![], pool)
         .await
         .unwrap();
 }
@@ -414,7 +416,7 @@ async fn real_writes_commit_at_finish(pool: &Pool) {
     let one = one_conn(pool).await;
     let mut t = open(&one).await;
     t.create::<TmpRow>().await.unwrap();
-    Item::bulk_insert_on(&[item(10, "x")], &mut t)
+    Item::bulk_insert_on(&mut [item(10, "x")], &mut t)
         .await
         .unwrap();
     drop(t);
@@ -428,7 +430,7 @@ async fn real_writes_commit_at_finish(pool: &Pool) {
 
     let mut t = open(&one).await;
     t.create::<TmpRow>().await.unwrap();
-    Item::bulk_insert_on(&[item(11, "y")], &mut t)
+    Item::bulk_insert_on(&mut [item(11, "y")], &mut t)
         .await
         .unwrap();
     let conn = t.finish().await.unwrap();
@@ -443,7 +445,7 @@ async fn unfinished_and_cancelled_leave_nothing(pool: &Pool) {
     let one = one_conn(pool).await;
     let mut t = open(&one).await;
     t.create::<TmpRow>().await.unwrap();
-    TmpRow::bulk_insert_on(&[row(1, "a", 1)], &mut t)
+    TmpRow::bulk_insert_on(&mut [row(1, "a", 1)], &mut t)
         .await
         .unwrap();
     drop(t);
@@ -486,7 +488,7 @@ async fn open_inside_atomic_is_refused(pool: &Pool) {
 async fn mysql_refuses_a_temp_table_named_twice(pool: &Pool) {
     let mut t = open(pool).await;
     t.create::<TmpRow>().await.unwrap();
-    TmpRow::bulk_insert_on(&[row(1, "a", 1), row(2, "b", 5)], &mut t)
+    TmpRow::bulk_insert_on(&mut [row(1, "a", 1), row(2, "b", 5)], &mut t)
         .await
         .unwrap();
     let big = || {
@@ -530,10 +532,10 @@ async fn two_connections_keep_their_own_rows(pool: &Pool) {
     let mut b = open(pool).await;
     a.create::<TmpRow>().await.unwrap();
     b.create::<TmpRow>().await.unwrap();
-    TmpRow::bulk_insert_on(&[row(1, "a", 1)], &mut a)
+    TmpRow::bulk_insert_on(&mut [row(1, "a", 1)], &mut a)
         .await
         .unwrap();
-    TmpRow::bulk_insert_on(&[row(2, "b", 1), row(3, "c", 1)], &mut b)
+    TmpRow::bulk_insert_on(&mut [row(2, "b", 1), row(3, "c", 1)], &mut b)
         .await
         .unwrap();
     assert_eq!(QuerySet::<TmpRow>::new().count_on(&mut a).await.unwrap(), 1);
@@ -548,17 +550,16 @@ async fn foreign_keys_between_temp_models(pool: &Pool) {
     let mut t = open(pool).await;
     t.create::<TmpLine>().await.unwrap();
     t.create::<TmpRow>().await.unwrap();
-    TmpRow::bulk_insert_on(&[row(1, "a", 1)], &mut t)
+    TmpRow::bulk_insert_on(&mut [row(1, "a", 1)], &mut t)
         .await
         .unwrap();
-    TmpLine::bulk_insert_on(&[line(1, 1, 5), line(2, 99, 999)], &mut t)
+    TmpLine::bulk_insert_on(&mut [line(1, 1, 5), line(2, 99, 999)], &mut t)
         .await
         .unwrap();
-    let join = Join {
-        target: TmpRow::SCHEMA,
-        alias: "r",
-        kind: JoinKind::Inner,
-        on: WhereExpr::ExprCompare {
+    let join = Join::inner(
+        TmpRow::SCHEMA,
+        "r",
+        WhereExpr::ExprCompare {
             lhs: aliased("r", "id"),
             op: Op::Eq,
             rhs: aliased(
@@ -566,8 +567,7 @@ async fn foreign_keys_between_temp_models(pool: &Pool) {
                 TmpLine::SCHEMA.field("row").unwrap().column,
             ),
         },
-        project: vec![],
-    };
+    );
     let joined: Vec<i64> = QuerySet::<TmpLine>::new()
         .join(join)
         .fetch_on(&mut t)
@@ -584,7 +584,7 @@ async fn foreign_keys_between_temp_models(pool: &Pool) {
 /// real on the TempConn, and real into real on the pool.
 async fn insert_from_copies_rows_in_sql(pool: &Pool) {
     use rustango::testkit::matrix::{drop_table, fresh_table};
-    Item::bulk_insert(&[item(1, "a"), item(2, "b"), item(3, "c")], pool)
+    Item::bulk_insert(&mut [item(1, "a"), item(2, "b"), item(3, "c")], pool)
         .await
         .unwrap();
     let mut t = open(pool).await;
@@ -609,7 +609,7 @@ async fn insert_from_copies_rows_in_sql(pool: &Pool) {
         .unwrap();
     assert_eq!(rows, vec![row(1, "a", 1), row(3, "c", 1)]);
 
-    TmpRow::bulk_insert_on(&[row(10, "x", 4)], &mut t)
+    TmpRow::bulk_insert_on(&mut [row(10, "x", 4)], &mut t)
         .await
         .unwrap();
     let back = QuerySet::<TmpRow>::new()
@@ -664,7 +664,8 @@ async fn insert_from_refusals(pool: &Pool) {
             Err(ExecError::Sql(
                 rustango::sql::SqlError::InsertShapeMismatch {
                     columns: 2,
-                    values: 3
+                    values: 3,
+                    ..
                 }
             ))
         ),
@@ -745,7 +746,7 @@ async fn sqlite_memory_pool_survives_an_unfinished_temp_conn() {
             .unwrap(),
     );
     rustango::testkit::matrix::fresh_table::<Item>(&pool).await;
-    Item::bulk_insert(&[item(1, "a")], &pool).await.unwrap();
+    Item::bulk_insert(&mut [item(1, "a")], &pool).await.unwrap();
     let mut t = open(&pool).await;
     t.create::<TmpRow>().await.unwrap();
     drop(t);
@@ -753,27 +754,26 @@ async fn sqlite_memory_pool_survives_an_unfinished_temp_conn() {
     assert!(!temp_table_left(&pool).await);
 }
 
-/// One round trip through a database-mode tenant's `DatabaseConn`; the
-/// connection `finish` gives back is clean, so the table can be made again.
+/// One round trip through a connection from a database-mode tenant's pool;
+/// the connection `finish` gives back is clean, so the table can be made again.
 #[cfg(feature = "tenancy")]
 async fn database_tenant_round_trip<DB: rustango::tenancy::TenantDb>(
-    pools: rustango::tenancy::DatabasePools<DB>,
+    pools: rustango::tenancy::TenantPools<DB>,
     kind: rustango::core::tenant::BackendKind,
     url: &str,
-) where
-    rustango::tenancy::DatabaseConn<DB>: rustango::sql::TempHost,
-{
+) {
     let org = rustango::testkit::org_with(|o| {
         o.slug = "ttri".to_owned();
         o.backend_kind = kind;
         o.storage_mode = rustango::core::tenant::StorageMode::Database;
         o.database_url = Some(url.to_owned());
     });
-    let mut conn = pools.acquire(&org).await.unwrap();
+    let pool = pools.scoped_pool(&org).await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
     for _ in 0..2 {
         let mut t = TempConn::open(conn).await.unwrap();
         t.create::<TmpRow>().await.unwrap();
-        TmpRow::bulk_insert_on(&[row(1, "a", 1), row(2, "b", 1)], &mut t)
+        TmpRow::bulk_insert_on(&mut [row(1, "a", 1), row(2, "b", 1)], &mut t)
             .await
             .unwrap();
         assert_eq!(QuerySet::<TmpRow>::new().count_on(&mut t).await.unwrap(), 2);
@@ -784,10 +784,11 @@ async fn database_tenant_round_trip<DB: rustango::tenancy::TenantDb>(
 #[cfg(all(feature = "tenancy", feature = "sqlite"))]
 #[tokio::test]
 async fn sqlite_database_tenant_holds_temp_tables() {
+    use rustango::sql::sqlx;
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display());
-    let pools = rustango::tenancy::DatabasePools::<rustango::sql::sqlx::Sqlite>::new(
-        rustango::core::tenant::BackendKind::Sqlite,
+    let pools = rustango::tenancy::TenantPools::new(
+        sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
     );
     database_tenant_round_trip(pools, rustango::core::tenant::BackendKind::Sqlite, &url).await;
 }
@@ -795,28 +796,27 @@ async fn sqlite_database_tenant_holds_temp_tables() {
 #[cfg(all(feature = "tenancy", feature = "mysql"))]
 #[tokio::test]
 async fn mysql_database_tenant_holds_temp_tables() {
+    use rustango::sql::sqlx;
     use rustango::testkit::matrix::Backend;
     let Some(admin) = Backend::MySql.admin_url("mysql_database_tenant_holds_temp_tables") else {
         return;
     };
     let db = scratch_db::ScratchDb::create(&admin, "rgo_ttri_db").await;
-    let pools = rustango::tenancy::DatabasePools::<rustango::sql::sqlx::MySql>::new(
-        rustango::core::tenant::BackendKind::MySql,
-    );
+    let pools =
+        rustango::tenancy::TenantPools::new(sqlx::MySqlPool::connect_lazy(db.url()).unwrap());
     database_tenant_round_trip(pools, rustango::core::tenant::BackendKind::MySql, db.url()).await;
 }
 
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 #[tokio::test]
 async fn pg_database_tenant_holds_temp_tables() {
+    use rustango::sql::sqlx;
     use rustango::testkit::matrix::Backend;
     let Some(admin) = Backend::Postgres.admin_url("pg_database_tenant_holds_temp_tables") else {
         return;
     };
     let db = scratch_db::ScratchDb::create(&admin, "rgo_ttri_db").await;
-    let pools = rustango::tenancy::DatabasePools::<rustango::sql::sqlx::Postgres>::new(
-        rustango::core::tenant::BackendKind::Postgres,
-    );
+    let pools = rustango::tenancy::TenantPools::new(sqlx::PgPool::connect_lazy(db.url()).unwrap());
     database_tenant_round_trip(
         pools,
         rustango::core::tenant::BackendKind::Postgres,
@@ -831,9 +831,10 @@ async fn pg_database_tenant_holds_temp_tables() {
 #[cfg(all(feature = "tenancy", feature = "postgres"))]
 #[tokio::test]
 async fn pg_schema_tenants_with_and_without_roles() {
+    use rustango::core::tenant::Org;
     use rustango::core::Column as _;
     use rustango::sql::sqlx::{self, PgPool};
-    use rustango::tenancy::{Org, TenantPools, TenantPoolsConfig};
+    use rustango::tenancy::{TenantPools, TenantPoolsConfig};
     use rustango::testkit::matrix::Backend;
 
     let Some(admin) = Backend::Postgres.admin_url("pg_schema_tenants_with_and_without_roles")
@@ -890,7 +891,7 @@ async fn pg_schema_tenants_with_and_without_roles() {
         orgs.push(org);
     }
 
-    let with_roles = Pool::from(pools(true).scoped_pool(&orgs[0]).await.unwrap());
+    let with_roles = pools(true).scoped_pool(&orgs[0]).await.unwrap();
     let mut t = open(&with_roles).await;
     let e = temp_error(t.create::<TmpRow>().await);
     assert!(
@@ -905,10 +906,10 @@ async fn pg_schema_tenants_with_and_without_roles() {
     );
     drop(t);
 
-    let shared = Pool::from(pools(false).scoped_pool(&orgs[1]).await.unwrap());
+    let shared = pools(false).scoped_pool(&orgs[1]).await.unwrap();
     let mut t = open(&shared).await;
     t.create::<TmpRow>().await.unwrap();
-    TmpRow::bulk_insert_on(&[row(1, "a", 1)], &mut t)
+    TmpRow::bulk_insert_on(&mut [row(1, "a", 1)], &mut t)
         .await
         .unwrap();
     assert_eq!(QuerySet::<TmpRow>::new().count_on(&mut t).await.unwrap(), 1);

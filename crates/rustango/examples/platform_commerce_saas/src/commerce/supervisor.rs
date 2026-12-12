@@ -10,7 +10,7 @@
 //! the payload, so a job cannot scope itself — the pool the queue was
 //! built on is the only thing that does. In database mode
 //! `rustango_jobs` lives inside the tenant's own database; in Postgres
-//! schema mode `scoped_pool_dyn` bakes `search_path` into the pool's
+//! schema mode `scoped_pool` bakes `search_path` into the pool's
 //! *connect options*, so a worker that lives for days stays scoped
 //! without a per-query `SET`.
 //!
@@ -27,9 +27,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use rustango::core::tenant::Org;
 use rustango::jobs::{DatabaseJobQueue, JobQueue as _};
 use rustango::sql::{FetcherPool as _, Pool};
-use rustango::tenancy::{DefaultTenantDb, Org, TenantPools};
+use rustango::tenancy::TenantPools;
 
 use super::jobs;
 
@@ -126,22 +127,21 @@ impl QueueMap {
 /// Build and start a queue for one tenant. Idempotent by slug.
 async fn ensure_queue(
     map: &QueueMap,
-    pools: &TenantPools<DefaultTenantDb>,
+    pools: &TenantPools<crate::Db>,
     org: &Org,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     if map.contains(&org.slug) {
         return Ok(false);
     }
     // Scoped for the pool's whole lifetime, not per request.
-    let pool: Pool = pools.scoped_pool_dyn(org).await?;
-    DatabaseJobQueue::ensure_table_pool(&pool).await?;
+    let pool: Pool = pools.scoped_pool(org).await?;
+    DatabaseJobQueue::ensure_table(&pool).await?;
 
     // The handlers receive no pool, so they look it up by slug.
     jobs::register_pool(&org.slug, pool.clone());
 
-    let q = Arc::new(
-        DatabaseJobQueue::with_workers_pool(pool, 2).poll_interval(Duration::from_millis(500)),
-    );
+    let q =
+        Arc::new(DatabaseJobQueue::with_workers(pool, 2).poll_interval(Duration::from_millis(500)));
     // ALL FOUR types. A worker that picks up a row whose name is not
     // registered *in this process* logs and returns without unlocking
     // it — stranded until a reclaim sweep frees it, whereupon it is
@@ -195,7 +195,7 @@ pub fn retired_slugs(running: &[String], active: &[String]) -> Vec<String> {
 ///
 /// Drain first, then evict: shutting the queue down lets in-flight jobs
 /// finish on a pool that is still open. The reverse order kills them.
-async fn retire_queue(map: &QueueMap, pools: &TenantPools<DefaultTenantDb>, slug: &str) {
+async fn retire_queue(map: &QueueMap, pools: &TenantPools<crate::Db>, slug: &str) {
     let Some(q) = map.remove(slug) else {
         return;
     };
@@ -211,7 +211,7 @@ async fn retire_queue(map: &QueueMap, pools: &TenantPools<DefaultTenantDb>, slug
 /// Build queues for every currently-active tenant.
 pub async fn boot(
     registry: &Pool,
-    pools: &TenantPools<DefaultTenantDb>,
+    pools: &TenantPools<crate::Db>,
 ) -> Result<Arc<QueueMap>, Box<dyn std::error::Error + Send + Sync>> {
     let map = Arc::new(QueueMap::default());
     let orgs: Vec<Org> = Org::objects()
@@ -240,7 +240,7 @@ pub async fn boot(
 pub fn spawn_refresh(
     map: Arc<QueueMap>,
     registry: Pool,
-    pools: Arc<TenantPools<DefaultTenantDb>>,
+    pools: Arc<TenantPools<crate::Db>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(15));

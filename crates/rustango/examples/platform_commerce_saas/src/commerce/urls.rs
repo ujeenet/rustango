@@ -7,7 +7,7 @@
 //! 1. `.tenant_router(prefix)` replaces `.router(prefix, pool)` —
 //!    the ViewSet resolves the tenant's pool per request instead of
 //!    closing over one.
-//! 2. The hand-written handlers take `Tenant<DefaultTenantDb>` and read
+//! 2. The hand-written handlers take `Tenant<crate::Db>` and read
 //!    `t.pool()` / `t.org.slug` rather than carrying a pool and a fixed
 //!    slug in state.
 //! 3. The ViewSets and hand-written writes need a Bearer token from
@@ -30,17 +30,18 @@ use axum::http::StatusCode;
 use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
+use rustango::api::viewset::ViewSet;
+use rustango::auth::principal::AuthenticatedUser;
+use rustango::core::tenant::Org;
 use rustango::core::Model as _;
-use rustango::tenancy::extractors::{SessionUser, Tenant};
+use rustango::jobs::JobQueue as _;
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
-use rustango::jobs::JobQueue as _;
 use rustango::middleware::real_ip::RealIpRouterExt as _;
 use rustango::sql::UpdaterPool as _;
 use rustango::templates::views::{CreateView, DeleteView, DetailView, ListView, UpdateView};
 use rustango::tenancy::auth_routes::{require_bearer, Config as JwtConfig, JwtAuth};
-use rustango::tenancy::{AuthenticatedUser, DefaultTenantDb, Org};
-use rustango::api::viewset::ViewSet;
+use rustango::tenancy::extractors::{SessionUser, Tenant};
 
 use super::jobs::{self, FlakyPaymentCapture, OrderConfirmation};
 use super::models::{Customer, GiftCard, InventoryItem, Order, OrderLine, Product, Promotion};
@@ -119,7 +120,10 @@ pub fn rest_api(auth: &JwtAuth) -> Router<()> {
         .merge(inventory())
         .merge(promotions())
         .merge(gift_cards())
-        .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+        .layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_bearer,
+        ))
 }
 
 /// Hand-written order writes: a Bearer token, as the ViewSets, and the
@@ -128,18 +132,31 @@ pub fn rest_api(auth: &JwtAuth) -> Router<()> {
 pub fn order_actions(auth: &JwtAuth) -> Router<AppState> {
     Router::new()
         .route("/api/v1/orders/{id}/confirm", post(confirm_order))
-        .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+        .layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_bearer,
+        ))
 }
 
 /// Promotions over the API. The global scope hides `visible = false`
 /// rows from list, detail, update and delete (#1746).
 fn promotions() -> Router {
-    ViewSet::for_model(Promotion::SCHEMA, &["id", "code", "label", "amount_cents", "visible", "deleted_at"])
-        .permissions_for_model::<Promotion>()
-        .filter_fields(&["code", "visible"])
-        .search_fields(&["code"])
-        .limit_offset_pagination()
-        .tenant_router("/api/v1/promotions")
+    ViewSet::for_model(
+        Promotion::SCHEMA,
+        &[
+            "id",
+            "code",
+            "label",
+            "amount_cents",
+            "visible",
+            "deleted_at",
+        ],
+    )
+    .permissions_for_model::<Promotion>()
+    .filter_fields(&["code", "visible"])
+    .search_fields(&["code"])
+    .limit_offset_pagination()
+    .tenant_router("/api/v1/promotions")
 }
 
 /// The card code is the primary key, and a create keeps it (#1671).
@@ -160,23 +177,31 @@ fn promotion_pages() -> Router<AppState> {
     let s = Promotion::SCHEMA;
     Router::new()
         .merge(
-            ListView::for_model(s).permissions_for_model()
+            ListView::for_model(s)
+                .permissions_for_model()
                 .order_by("id", true)
                 .tenant_router("/promos", tera.clone()),
         )
         .merge(
-            CreateView::for_model(s, PROMO_FIELDS).permissions_for_model()
-                .success_url("/promos")
-                .tenant_router("/promos", tera.clone()),
-        )
-        .merge(DetailView::for_model(s).permissions_for_model().tenant_router("/promos", tera.clone()))
-        .merge(
-            UpdateView::for_model(s, PROMO_FIELDS).permissions_for_model()
+            CreateView::for_model(s, PROMO_FIELDS)
+                .permissions_for_model()
                 .success_url("/promos")
                 .tenant_router("/promos", tera.clone()),
         )
         .merge(
-            DeleteView::for_model(s).permissions_for_model()
+            DetailView::for_model(s)
+                .permissions_for_model()
+                .tenant_router("/promos", tera.clone()),
+        )
+        .merge(
+            UpdateView::for_model(s, PROMO_FIELDS)
+                .permissions_for_model()
+                .success_url("/promos")
+                .tenant_router("/promos", tera.clone()),
+        )
+        .merge(
+            DeleteView::for_model(s)
+                .permissions_for_model()
                 .success_url("/promos")
                 .tenant_router("/promos", tera),
         )
@@ -193,7 +218,7 @@ fn account() -> Router<AppState> {
         .route(
             "/api/v1/account",
             get(|CurrentUser(u): CurrentUser| async move {
-                Json(serde_json::json!({ "user": u.map(|u| u.username) }))
+                Json(serde_json::json!({ "user": u.map(|u| u.username().to_owned()) }))
             }),
         )
         .require_auth(backends)
@@ -208,11 +233,14 @@ pub fn payments(auth: &JwtAuth, cache: rustango::cache::BoxedCache) -> Router<Ap
         .route("/api/v1/payments", post(payment))
         .route("/api/v1/refunds", post(payment))
         .idempotency(IdempotencyLayer::new(cache).scope(format!("{}.payments", cache_namespace())))
-        .layer(axum::middleware::from_fn_with_state(auth.clone(), require_bearer))
+        .layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            require_bearer,
+        ))
 }
 
 async fn payment(
-    t: Tenant<DefaultTenantDb>,
+    t: Tenant<crate::Db>,
     Extension(user): Extension<AuthenticatedUser>,
     body: Json<serde_json::Value>,
 ) -> Result<axum::response::Response, (StatusCode, String)> {
@@ -222,12 +250,12 @@ async fn payment(
 
 /// 403 unless `user` holds the order change codename on this tenant.
 async fn may_change_orders(
-    t: &Tenant<DefaultTenantDb>,
+    t: &Tenant<crate::Db>,
     user: &AuthenticatedUser,
 ) -> Result<(), (StatusCode, String)> {
     let codename = rustango::auth::permissions::codename_for::<Order>("change");
-    let uid = rustango::auth::permissions::UserId::new(user.id);
-    let allowed = rustango::auth::permissions::has_perm_pool(uid, &codename, t.pool())
+    let uid = user.id();
+    let allowed = rustango::auth::permissions::has_perm(uid, &codename, t.pool())
         .await
         .map_err(rustango::server_error)?;
     if allowed {
@@ -249,23 +277,41 @@ fn probe_routes() -> Router<AppState> {
         )
         .route("/_soak/service-token", get(probes::service_token))
         .route("/_soak/whoami", get(whoami))
-        .route("/_soak/webhooks/probe", post(|Json(b): Json<serde_json::Value>| probes::webhook_probe(b)))
+        .route(
+            "/_soak/webhooks/probe",
+            post(|Json(b): Json<serde_json::Value>| probes::webhook_probe(b)),
+        )
         .route(
             "/_soak/hook-sink/{nonce}",
             get(|Path(n): Path<String>| probes::hook_sink_count(n))
                 .post(|Path(n): Path<String>| probes::hook_sink_hit(n)),
         )
-        .route("/_soak/scopes/seed", post(|t: Tenant<DefaultTenantDb>| async move { probes::scopes_seed(t.pool()).await }))
+        .route(
+            "/_soak/scopes/seed",
+            post(|t: Tenant<crate::Db>| async move { probes::scopes_seed(t.pool()).await }),
+        )
         .route("/_soak/scopes/row/{pk}", get(scopes_row))
-        .route("/_soak/scopes/shortcuts", post(|t: Tenant<DefaultTenantDb>| async move { probes::scopes_shortcuts(t.pool()).await }))
-        .route("/_soak/audit/probe", post(|t: Tenant<DefaultTenantDb>| async move { probes::audit_probe(t.pool()).await }))
-        .route("/_soak/dml/bounded", post(|t: Tenant<DefaultTenantDb>| async move { probes::dml_bounded(t.pool()).await }))
-        .route("/_soak/dml/atomic", post(|t: Tenant<DefaultTenantDb>| async move { probes::dml_atomic(t.pool()).await }))
+        .route(
+            "/_soak/scopes/shortcuts",
+            post(|t: Tenant<crate::Db>| async move { probes::scopes_shortcuts(t.pool()).await }),
+        )
+        .route(
+            "/_soak/audit/probe",
+            post(|t: Tenant<crate::Db>| async move { probes::audit_probe(t.pool()).await }),
+        )
+        .route(
+            "/_soak/dml/bounded",
+            post(|t: Tenant<crate::Db>| async move { probes::dml_bounded(t.pool()).await }),
+        )
+        .route(
+            "/_soak/dml/atomic",
+            post(|t: Tenant<crate::Db>| async move { probes::dml_atomic(t.pool()).await }),
+        )
         .route("/_soak/dbcache", post(dbcache))
         .route("/_soak/sso/seed", post(sso_seed))
 }
 
-async fn scopes_row(t: Tenant<DefaultTenantDb>, Path(pk): Path<i64>) -> ProbeResult {
+async fn scopes_row(t: Tenant<crate::Db>, Path(pk): Path<i64>) -> ProbeResult {
     probes::scopes_row(t.pool(), pk).await
 }
 
@@ -277,7 +323,7 @@ async fn dbcache(State(st): State<AppState>, Json(b): Json<serde_json::Value>) -
 
 /// Who the tenant session cookie belongs to, via `SessionUser`, which
 /// must resolve on every backend.
-async fn whoami(t: Tenant<DefaultTenantDb>, user: SessionUser) -> Json<serde_json::Value> {
+async fn whoami(t: Tenant<crate::Db>, user: SessionUser) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "tenant": t.org.slug,
         "user": user.0.map(|u| u.username),
@@ -286,10 +332,10 @@ async fn whoami(t: Tenant<DefaultTenantDb>, user: SessionUser) -> Json<serde_jso
 
 /// SSO providers against the soak's fake IdP, and emails on the three
 /// SSO users `bootstrap.sh` created. Idempotent.
-async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
-    use rustango::sql::{Auto, FetcherPool as _};
+async fn sso_seed(t: Tenant<crate::Db>) -> ProbeResult {
     use rustango::auth::sso::SsoProvider;
     use rustango::auth::User;
+    use rustango::sql::FetcherPool as _;
     probes::gate()?;
     let pool = t.pool();
     let err = |e: &dyn std::fmt::Display| rustango::server_error(e);
@@ -304,38 +350,12 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
         if !have.is_empty() {
             continue;
         }
-        let mut row = SsoProvider {
-            id: Auto::default(),
-            slug: slug.into(),
-            label: format!("Sign in with {slug}"),
-            kind: "oidc".into(),
-            issuer_url: Some(issuer.clone()),
-            client_id: "soak-client".into(),
-            client_secret: rustango::orm::casts::Cast::new("soak-client-secret".into()),
-            enabled: true,
-            sort_order: 0,
-            scopes: None,
-            allow_email_link,
-            allowed_email_domains: None,
-            blocked_email_domains: None,
-            allowed_idp_tenants: None,
-            allowed_hosted_domains: None,
-            required_claims: serde_json::json!({}),
-            signup_mode: None,
-            default_roles: None,
-            role_map: serde_json::json!({}),
-            role_claims: None,
-            sync_roles_on_login: false,
-            username_from: "email_local".into(),
-            username_clash: "suffix".into(),
-            sync_profile: false,
-            allow_email_link_staff: false,
-            sso_only: false,
-            auto_deactivate_after_days: None,
-            session_ttl_secs: None,
-            superuser_session_ttl_secs: None,
-            created_at: Auto::default(),
-            updated_at: Auto::default(),
+        let mut row = {
+            let mut p = SsoProvider::new(slug, "oidc", "soak-client", "soak-client-secret");
+            p.label = format!("Sign in with {slug}");
+            p.issuer_url = Some(issuer.clone());
+            p.allow_email_link = allow_email_link;
+            p
         };
         row.insert(pool).await.map_err(|e| err(&e))?;
     }
@@ -360,7 +380,7 @@ async fn sso_seed(t: Tenant<DefaultTenantDb>) -> ProbeResult {
                 "rustango_sso_links.view",
             ] {
                 let uid = rustango::auth::permissions::UserId::new(id);
-                rustango::auth::permissions::set_user_perm_pool(uid, code, true, pool)
+                rustango::auth::permissions::set_user_perm(rustango::auth::permissions::Grantor::System, uid, code, true, pool)
                     .await
                     .map_err(|e| err(&e))?;
             }
@@ -441,16 +461,27 @@ fn cache_namespace() -> String {
 }
 
 fn products() -> Router {
-    ViewSet::for_model(Product::SCHEMA, &["id", "sku", "name", "description", "price_cents", "active", "created_at"])
-        .permissions_for_model::<Product>()
-        .serializer::<ProductSerializer>()
-        .filter_fields(&["active", "sku"])
-        .search_fields(&["sku", "name"])
-        .ordering_fields(&["created_at", "price_cents", "sku"])
-        .limit_offset_pagination()
-        .page_size(25)
-        .max_page_size(200)
-        .tenant_router("/api/v1/products")
+    ViewSet::for_model(
+        Product::SCHEMA,
+        &[
+            "id",
+            "sku",
+            "name",
+            "description",
+            "price_cents",
+            "active",
+            "created_at",
+        ],
+    )
+    .permissions_for_model::<Product>()
+    .serializer::<ProductSerializer>()
+    .filter_fields(&["active", "sku"])
+    .search_fields(&["sku", "name"])
+    .ordering_fields(&["created_at", "price_cents", "sku"])
+    .limit_offset_pagination()
+    .page_size(25)
+    .max_page_size(200)
+    .tenant_router("/api/v1/products")
 }
 
 /// What the two order APIs render and write.
@@ -495,29 +526,44 @@ fn orders_raw() -> Router {
 
 /// The bulk-create endpoint (#1403).
 fn order_lines() -> Router {
-    ViewSet::for_model(OrderLine::SCHEMA, &["id", "order_id", "product_id", "quantity", "unit_price_cents"])
-        .permissions_for_model::<OrderLine>()
-        .filter_fields(&["order_id", "product_id"])
-        .page_size(50)
-        .tenant_router("/api/v1/order-lines")
+    ViewSet::for_model(
+        OrderLine::SCHEMA,
+        &[
+            "id",
+            "order_id",
+            "product_id",
+            "quantity",
+            "unit_price_cents",
+        ],
+    )
+    .permissions_for_model::<OrderLine>()
+    .filter_fields(&["order_id", "product_id"])
+    .page_size(50)
+    .tenant_router("/api/v1/order-lines")
 }
 
 fn customers() -> Router {
-    ViewSet::for_model(Customer::SCHEMA, &["id", "email", "full_name", "loyalty_tier", "created_at"])
-        .permissions_for_model::<Customer>()
-        .serializer::<CustomerSerializer>()
-        .filter_fields(&["loyalty_tier"])
-        .search_fields(&["email", "full_name"])
-        .limit_offset_pagination()
-        .tenant_router("/api/v1/customers")
+    ViewSet::for_model(
+        Customer::SCHEMA,
+        &["id", "email", "full_name", "loyalty_tier", "created_at"],
+    )
+    .permissions_for_model::<Customer>()
+    .serializer::<CustomerSerializer>()
+    .filter_fields(&["loyalty_tier"])
+    .search_fields(&["email", "full_name"])
+    .limit_offset_pagination()
+    .tenant_router("/api/v1/customers")
 }
 
 fn inventory() -> Router {
-    ViewSet::for_model(InventoryItem::SCHEMA, &["id", "product_id", "location", "on_hand", "updated_at"])
-        .permissions_for_model::<InventoryItem>()
-        .filter_fields(&["product_id", "location"])
-        .limit_offset_pagination()
-        .tenant_router("/api/v1/inventory")
+    ViewSet::for_model(
+        InventoryItem::SCHEMA,
+        &["id", "product_id", "location", "on_hand", "updated_at"],
+    )
+    .permissions_for_model::<InventoryItem>()
+    .filter_fields(&["product_id", "location"])
+    .limit_offset_pagination()
+    .tenant_router("/api/v1/inventory")
 }
 
 /// Dispatch onto **this tenant's** queue.
@@ -530,7 +576,7 @@ fn inventory() -> Router {
 /// honest response.
 async fn confirm_order(
     State(st): State<AppState>,
-    t: Tenant<DefaultTenantDb>,
+    t: Tenant<crate::Db>,
     Extension(user): Extension<AuthenticatedUser>,
     Path(id): Path<i64>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
@@ -578,10 +624,7 @@ async fn confirm_order(
 /// header it sent: the resolver caches negative results for 30s, so
 /// "the tenant I meant" and "the tenant I got" can differ for a minute
 /// after provisioning.
-async fn soak_info(
-    State(st): State<AppState>,
-    t: Tenant<DefaultTenantDb>,
-) -> Json<serde_json::Value> {
+async fn soak_info(State(st): State<AppState>, t: Tenant<crate::Db>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "app": "platform_commerce_saas",
         "tenancy": "multi",
@@ -600,10 +643,7 @@ async fn soak_info(
     }))
 }
 
-async fn soak_jobs(
-    State(st): State<AppState>,
-    t: Tenant<DefaultTenantDb>,
-) -> Json<serde_json::Value> {
+async fn soak_jobs(State(st): State<AppState>, t: Tenant<crate::Db>) -> Json<serde_json::Value> {
     let slug = t.org.slug.clone();
     let pending = match st.queues.get(&slug) {
         Some(q) => Some(q.pending_count().await),
@@ -649,7 +689,7 @@ async fn soak_set_tenant_active(
         .filter("slug", slug.clone())
         .update()
         .set("active", active)
-        .execute_pool(&st.registry)
+        .execute(&st.registry)
         .await
         .map_err(rustango::server_error)?;
 

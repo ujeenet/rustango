@@ -518,7 +518,6 @@ pub(crate) async fn table_view(
         0
     } else {
         crate::sql::count_rows_pool(
-            &state.pool,
             &CountQuery {
                 model,
                 where_clause: where_clause.clone(),
@@ -527,6 +526,7 @@ pub(crate) async fn table_view(
                 search: search.clone(),
                 source: None,
             },
+            &state.pool,
         )
         .await?
     };
@@ -542,7 +542,6 @@ pub(crate) async fn table_view(
     };
     let scalar_fields: Vec<&'static FieldSchema> = model.scalar_fields().collect();
     let mut rows = crate::sql::select_rows_as_json(
-        &state.pool,
         &SelectQuery {
             where_clause: where_clause.clone(),
             search: search.clone(),
@@ -553,6 +552,7 @@ pub(crate) async fn table_view(
             ..SelectQuery::new(model)
         },
         &scalar_fields,
+        &state.pool,
     )
     .await?;
     let mut has_next_skipped = if count_skipped && rows.len() as i64 > page_size {
@@ -566,7 +566,6 @@ pub(crate) async fn table_view(
     if aggregates_withheld && has_next_skipped {
         let cap = i64::try_from(state.view_hook_scan_cap()).unwrap_or(i64::MAX);
         let after = crate::sql::select_rows_as_json(
-            &state.pool,
             &SelectQuery {
                 where_clause: where_clause.clone(),
                 search: search.clone(),
@@ -577,6 +576,7 @@ pub(crate) async fn table_view(
                 ..SelectQuery::new(model)
             },
             &scalar_fields,
+            &state.pool,
         )
         .await?;
         has_next_skipped = after.iter().any(|row| {
@@ -1274,7 +1274,7 @@ pub(crate) async fn fetch_facet_value_total(
             ),
         ],
     );
-    let row = crate::sql::fetch_aggregate_dict(pool, &agg)
+    let row = crate::sql::fetch_aggregate_dict(&agg, pool)
         .await?
         .into_iter()
         .next()
@@ -1304,7 +1304,7 @@ pub(crate) async fn fetch_facet_counts(
         OrderItem::column(field.column, false),
     ];
     agg.limit = limit.and_then(|n| i64::try_from(n).ok());
-    let rows = crate::sql::fetch_aggregate_dict(pool, &agg).await?;
+    let rows = crate::sql::fetch_aggregate_dict(&agg, pool).await?;
     Ok(rows
         .into_iter()
         .map(|mut row| {
@@ -1386,9 +1386,9 @@ async fn fk_display_names(
     let mut names = HashMap::new();
     for chunk in keys.chunks(MAX_IN_KEYS) {
         let rows = crate::sql::select_rows_as_json(
-            &state.pool,
             &scope.by_pk_in(target, on_field.column, chunk.to_vec()),
             &columns,
+            &state.pool,
         )
         .await?;
         names.extend(rows.iter().filter_map(|row| {
@@ -1628,7 +1628,7 @@ async fn year_span(
             ("hi".into(), AggregateExpr::Max(field.column)),
         ],
     );
-    let row = crate::sql::fetch_aggregate_dict(&state.pool, &agg)
+    let row = crate::sql::fetch_aggregate_dict(&agg, &state.pool)
         .await?
         .into_iter()
         .next();
@@ -1669,7 +1669,7 @@ async fn bucket_counts(
         })
         .collect();
     let agg = crate::core::AggregateQuery::over_select(source, aggregates);
-    let row = crate::sql::fetch_aggregate_dict(&state.pool, &agg)
+    let row = crate::sql::fetch_aggregate_dict(&agg, &state.pool)
         .await?
         .into_iter()
         .next()
@@ -1815,7 +1815,6 @@ pub(crate) async fn autocomplete_view(
     let mut results: Vec<serde_json::Value> = Vec::new();
     for page in 0..AUTOCOMPLETE_MAX_PAGES {
         let rows = crate::sql::select_rows_as_json(
-            &state.pool,
             &SelectQuery {
                 where_clause: RowScope::of(model, &parts).constrain(WhereExpr::And(Vec::new())),
                 search: search.clone(),
@@ -1829,6 +1828,7 @@ pub(crate) async fn autocomplete_view(
                 ..SelectQuery::new(model)
             },
             &scalar_fields,
+            &state.pool,
         )
         .await?;
         let last = (rows.len() as i64) < limit;
@@ -1881,12 +1881,12 @@ pub(crate) async fn detail_view(
     // Single PK lookup, plus LEFT JOINs that carry the FK display
     // names.
     let row = crate::sql::select_one_row_as_json(
-        &state.pool,
         &SelectQuery {
             joins: build_fk_joins(&state, model, &parts),
             ..RowScope::of(model, &parts).by_pk(model, pk_field.column, pk_value.clone())
         },
         &detail_fields,
+        &state.pool,
     )
     .await?
     .ok_or(AdminError::RowNotFound {
@@ -2056,10 +2056,10 @@ pub(crate) async fn detail_view(
 #[cfg(feature = "tenancy")]
 async fn user_roles_panel_ctx(state: &AppState, pk_raw: &str) -> Option<serde_json::Value> {
     let user_id = crate::auth::permissions::UserId::new(pk_raw.parse().ok()?);
-    let roles = crate::auth::permissions::user_roles_qs_pool(user_id, &state.pool)
+    let roles = crate::auth::permissions::user_roles_qs(user_id, &state.pool)
         .await
         .ok()?;
-    let perms = crate::auth::permissions::user_permissions_pool(user_id, &state.pool)
+    let perms = crate::auth::permissions::user_permissions(user_id, &state.pool)
         .await
         .ok()?;
     let roles_ctx = roles
@@ -2262,48 +2262,70 @@ pub(crate) async fn create_submit(
     // MySQL breaks two claims of one free value with a deadlock: retry once.
     #[cfg(feature = "tenancy")]
     let mut retry = claims.retries();
-    let (mut tx, pk, deferred) = loop {
-        let mut tx = match crate::sql::write_tx(&state.pool).await {
-            Ok(tx) => tx,
-            Err(e) => return Ok(refused(write_error(model, &e)).await),
-        };
-        let written = crate::orm::audit::insert_one_with_entry_tx(
-            &mut tx,
-            &query,
-            pk_field,
-            |pk| {
-                let pk = pk.to_display_string();
-                super::audit::admin_audit_entry(
-                    model,
-                    &pk,
-                    crate::orm::audit::AuditOp::Create,
-                    &audit_form,
-                )
-            },
-            emit,
-        )
-        .await;
-        let (pk, deferred) = match written {
-            Ok(w) => w,
-            Err(e) => {
+    let (mut tx, pk, deferred) =
+        loop {
+            let mut tx = match crate::sql::write_tx(&state.pool).await {
+                Ok(tx) => tx,
+                Err(e) => return Ok(refused(write_error(model, &e)).await),
+            };
+            let written = crate::orm::audit::insert_one_with_entry_tx(
+                &mut tx,
+                &query,
+                pk_field,
+                |pk| {
+                    let pk = pk.to_display_string();
+                    super::audit::admin_audit_entry(
+                        model,
+                        &pk,
+                        crate::orm::audit::AuditOp::Create,
+                        &audit_form,
+                    )
+                },
+                emit,
+            )
+            .await;
+            let (pk, deferred) = match written {
+                Ok(w) => w,
+                Err(e) => {
+                    rollback_quietly(tx, model.table).await;
+                    #[cfg(feature = "tenancy")]
+                    if std::mem::take(&mut retry) && e.is_deadlock() {
+                        continue;
+                    }
+                    return Ok(refused(write_error(model, &e)).await);
+                }
+            };
+            #[cfg(feature = "tenancy")]
+            if let Err(e) = claims.after_write(&mut tx, &pk).await {
                 rollback_quietly(tx, model.table).await;
-                #[cfg(feature = "tenancy")]
                 if std::mem::take(&mut retry) && e.is_deadlock() {
                     continue;
                 }
-                return Ok(refused(write_error(model, &e)).await);
+                return Ok(refused(claim_refusal(model, e)).await);
             }
+            // Roles and grants: only what the user holds, never their own.
+            #[cfg(feature = "tenancy")]
+            {
+                let pks = std::slice::from_ref(&pk);
+                let judged =
+                    match crate::auth::permissions::AdminGrantWrite::before(&mut tx, model, &[])
+                        .await
+                    {
+                        Ok(w) => w.check(&mut tx, grantor(&state, &parts), pks).await,
+                        Err(e) => Err(e.into()),
+                    };
+                if let Err(e) = judged {
+                    rollback_quietly(tx, model.table).await;
+                    return match grant_refusal(model, e) {
+                        AdminError::GrantRefused { refusal, .. } => {
+                            Ok(refused(refusal.to_string()).await)
+                        }
+                        e => Err(e),
+                    };
+                }
+            }
+            break (tx, pk, deferred);
         };
-        #[cfg(feature = "tenancy")]
-        if let Err(e) = claims.after_write(&mut tx, &pk).await {
-            rollback_quietly(tx, model.table).await;
-            if std::mem::take(&mut retry) && e.is_deadlock() {
-                continue;
-            }
-            return Ok(refused(claim_refusal(model, e)).await);
-        }
-        break (tx, pk, deferred);
-    };
     match admits_written(
         &mut tx,
         &parts,
@@ -2473,7 +2495,9 @@ fn deactivates_self(
     let truthy = |v: &serde_json::Value| v.as_bool() == Some(true) || v.as_i64() == Some(1);
     session.impersonated_by.is_none()
         && user_tables.contains(&model.table)
-        && row.get("id").and_then(serde_json::Value::as_i64) == Some(session.user_id)
+        && session
+            .user_id
+            .is_some_and(|id| row.get("id").and_then(serde_json::Value::as_i64) == Some(id))
         && row.get("username").and_then(serde_json::Value::as_str)
             == Some(session.username.as_str())
         && row.get("active").is_some_and(truthy)
@@ -2540,9 +2564,9 @@ pub(crate) async fn edit_form(
 
     let edit_fields: Vec<&'static FieldSchema> = model.scalar_fields().collect();
     let row = crate::sql::select_one_row_as_json(
-        &state.pool,
         &RowScope::of(model, &parts).by_pk(model, pk_field.column, pk_value.clone()),
         &edit_fields,
+        &state.pool,
     )
     .await?
     .ok_or(AdminError::RowNotFound {
@@ -2686,9 +2710,9 @@ pub(crate) async fn update_submit(
     // behind a 500.
     let pre_update_fields: Vec<&'static FieldSchema> = model.scalar_fields().collect();
     let pre_update_row = crate::sql::select_one_row_as_json(
-        &state.pool,
         &RowScope::of(model, &parts).by_pk(model, pk_field.column, pk_value.clone()),
         &pre_update_fields,
+        &state.pool,
     )
     .await?;
     // Missing, outside the queryset hooks' scope, or hidden by the `view` hook.
@@ -2793,6 +2817,16 @@ pub(crate) async fn update_submit(
             return Ok(refused(e.to_string()).await);
         }
     };
+    // Inline grant rows are not judged one by one: only a trusted grantor writes them.
+    #[cfg(feature = "tenancy")]
+    if grantor(&state, &parts) != Some(crate::auth::permissions::Grantor::System)
+        && crate::auth::permissions::GRANT_TABLES
+            .iter()
+            .any(|t| inline_plan.writes(t))
+    {
+        let why = crate::auth::permissions::GrantRefusal::Unidentified;
+        return Ok(refused(why.to_string()).await);
+    }
 
     // The diff's "before" is re-read under lock in the UPDATE's tx.
     let before_select = RowScope::of(model, &parts).by_pk(model, pk_field.column, pk_value.clone());
@@ -2863,6 +2897,20 @@ pub(crate) async fn update_submit(
             }
         }
         #[cfg(feature = "tenancy")]
+        let grants = match crate::auth::permissions::AdminGrantWrite::before(
+            &mut tx,
+            model,
+            std::slice::from_ref(&pk_value),
+        )
+        .await
+        {
+            Ok(w) => w,
+            Err(e) => {
+                rollback_quietly(tx, model.table).await;
+                return Err(e.into());
+            }
+        };
+        #[cfg(feature = "tenancy")]
         let operators = match crate::tenancy::operators::AdminOperatorWrite::lock(
             &mut tx,
             model.table,
@@ -2910,6 +2958,21 @@ pub(crate) async fn update_submit(
                 continue;
             }
             return Ok(refused(claim_refusal(model, e)).await);
+        }
+        #[cfg(feature = "tenancy")]
+        if let Err(e) = grants
+            .check(
+                &mut tx,
+                grantor(&state, &parts),
+                std::slice::from_ref(&pk_value),
+            )
+            .await
+        {
+            rollback_quietly(tx, model.table).await;
+            return match grant_refusal(model, e) {
+                AdminError::GrantRefused { refusal, .. } => Ok(refused(refusal.to_string()).await),
+                e => Err(e),
+            };
         }
         #[cfg(feature = "tenancy")]
         match operators.check(&mut tx).await {
@@ -3084,9 +3147,9 @@ pub(crate) async fn delete_submit(
     // scope is a 404.
     let delete_fields: Vec<&'static FieldSchema> = model.scalar_fields().collect();
     let before_row = crate::sql::select_one_row_as_json(
-        &state.pool,
         &RowScope::of(model, &parts).by_pk(model, pk_field.column, pk_value.clone()),
         &delete_fields,
+        &state.pool,
     )
     .await?;
     let Some(before_row) = before_row.filter(|row| {
@@ -3155,6 +3218,22 @@ pub(crate) async fn delete_submit(
     let entry =
         super::audit::admin_row_snapshot_entry(model, pk_text.clone(), audit_op, &before_row, None);
     #[cfg(feature = "tenancy")]
+    let grants = match crate::auth::permissions::AdminGrantWrite::before(
+        &mut tx,
+        model,
+        std::slice::from_ref(&pk_value),
+    )
+    .await
+    {
+        Ok(w) => w,
+        Err(e) => {
+            rollback_quietly(tx, model.table).await;
+            return Err(e.into());
+        }
+    };
+    #[cfg(feature = "tenancy")]
+    let grant_pk = pk_value.clone();
+    #[cfg(feature = "tenancy")]
     let operators = match crate::tenancy::operators::AdminOperatorWrite::lock(
         &mut tx,
         model.table,
@@ -3173,7 +3252,7 @@ pub(crate) async fn delete_submit(
         let mut stamp =
             crate::orm::soft_delete::__mark_query(model, col, pk_field.column, pk_value, now);
         stamp.where_clause = scope.constrain(stamp.where_clause);
-        crate::sql::update_tx(&mut tx, &stamp).await
+        crate::sql::update_tx(&stamp, &mut tx).await
     } else {
         #[cfg(feature = "sso")]
         if let Some(links) = &links {
@@ -3191,7 +3270,7 @@ pub(crate) async fn delete_submit(
             rollback_quietly(tx, model.table).await;
             return Err(e);
         }
-        crate::sql::delete_tx(&mut tx, &query).await
+        crate::sql::delete_tx(&query, &mut tx).await
     };
     let affected = match written {
         Ok(n) => n,
@@ -3208,6 +3287,18 @@ pub(crate) async fn delete_submit(
     if let Err(e) = operators.check(&mut tx).await {
         rollback_quietly(tx, model.table).await;
         return Err(operator_refusal(e, pk_raw));
+    }
+    #[cfg(feature = "tenancy")]
+    if let Err(e) = grants
+        .check(
+            &mut tx,
+            grantor(&state, &parts),
+            std::slice::from_ref(&grant_pk),
+        )
+        .await
+    {
+        rollback_quietly(tx, model.table).await;
+        return Err(grant_refusal(model, e));
     }
     if emit == crate::orm::audit::DiffEmit::InTx {
         if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, std::slice::from_ref(&entry)).await {
@@ -3465,7 +3556,7 @@ pub(crate) async fn action_submit(
     };
     let action_fields: Vec<&'static FieldSchema> = model.scalar_fields().collect();
     let read = scope.by_pk_in(model, pk_field.column, pk_values.clone());
-    let read = crate::sql::select_rows_as_json(&state.pool, &read, &action_fields).await?;
+    let read = crate::sql::select_rows_as_json(&read, &action_fields, &state.pool).await?;
     // A row the `view` hook hides is dropped like one outside the scope:
     // acting on it, or refusing because of it, would confirm it exists.
     // Every action runs the per-row hooks, as the single-row pages do. One
@@ -3557,6 +3648,15 @@ pub(crate) async fn action_submit(
         .map(|row| render::read_value_as_string_json(row, pk_field).unwrap_or_default())
         .collect();
     let entries = entries_for(&before_rows, &row_pks);
+    #[cfg(feature = "tenancy")]
+    let grants =
+        match crate::auth::permissions::AdminGrantWrite::before(&mut tx, model, &pk_values).await {
+            Ok(w) => w,
+            Err(e) => {
+                rollback_quietly(tx, model.table).await;
+                return Err(e.into());
+            }
+        };
     let Some(builtin) = builtin else {
         let BulkWrite::Custom(a) = &write else {
             unreachable!("only a custom action has no built-in write")
@@ -3574,6 +3674,14 @@ pub(crate) async fn action_submit(
         if let Err(e) = (a.handler)(ctx).await {
             rollback_quietly(tx, model.table).await;
             return Err(e);
+        }
+        #[cfg(feature = "tenancy")]
+        if let Err(e) = grants
+            .check(&mut tx, grantor(&state, &parts), &pk_values)
+            .await
+        {
+            rollback_quietly(tx, model.table).await;
+            return Err(grant_refusal(model, e));
         }
         if emit == crate::orm::audit::DiffEmit::InTx {
             if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
@@ -3632,6 +3740,14 @@ pub(crate) async fn action_submit(
         rollback_quietly(tx, model.table).await;
         return Err(operator_refusal(e, String::new()));
     }
+    #[cfg(feature = "tenancy")]
+    if let Err(e) = grants
+        .check(&mut tx, grantor(&state, &parts), &pk_values)
+        .await
+    {
+        rollback_quietly(tx, model.table).await;
+        return Err(grant_refusal(model, e));
+    }
     if emit == crate::orm::audit::DiffEmit::InTx {
         if let Err(e) = crate::orm::audit::emit_in_tx(&mut tx, &entries).await {
             rollback_quietly(tx, model.table).await;
@@ -3683,6 +3799,41 @@ pub(super) fn admitted_rows(
             table: model.table.to_owned(),
             action: perm,
         })
+}
+
+/// Who this request writes roles and grants as: an acting superuser is
+/// trusted, a tenant user is held to the anti-escalation rule, anyone else
+/// (`None`) may not change them.
+#[cfg(feature = "tenancy")]
+fn grantor(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+) -> Option<crate::auth::permissions::Grantor> {
+    use crate::auth::permissions::{Grantor, UserId};
+    if super::session::acting_superuser(state.config.user_perms.is_some()) {
+        return Some(Grantor::System);
+    }
+    // A user id means `rustango_users` only on a tenant's admin.
+    crate::core::tenant::RequestTenant::get(&parts.extensions)
+        .and_then(crate::core::tenant::RequestTenant::tenant)?;
+    let id = super::session::from_extensions(&parts.extensions)?.user_id?;
+    Some(Grantor::User(UserId::new(id)))
+}
+
+/// The anti-escalation rule's refusal: a 403 saying why.
+#[cfg(feature = "tenancy")]
+fn grant_refusal(
+    model: &crate::core::ModelSchema,
+    e: crate::auth::permissions::GrantCheckError,
+) -> AdminError {
+    use crate::auth::permissions::GrantCheckError;
+    match e {
+        GrantCheckError::Refused(refusal) => AdminError::GrantRefused {
+            table: model.table.to_owned(),
+            refusal,
+        },
+        GrantCheckError::Exec(e) => e.into(),
+    }
 }
 
 /// A refused last-active-operator write: a 400; a driver error stays one.
@@ -3808,12 +3959,12 @@ impl BuiltinWrite {
             let target = scope.constrain(WhereExpr::Predicate(keys));
             match self {
                 Self::HardDelete => {
-                    crate::sql::delete_tx(tx, &DeleteQuery::new(model, target)).await?;
+                    crate::sql::delete_tx(&DeleteQuery::new(model, target), tx).await?;
                 }
                 Self::Mark(col, deleted_at) => {
                     let value = deleted_at.map_or(SqlValue::Null, SqlValue::DateTime);
                     let set = vec![Assignment::new(col, value)];
-                    crate::sql::update_tx(tx, &UpdateQuery::new(model, set, target)).await?;
+                    crate::sql::update_tx(&UpdateQuery::new(model, set, target), tx).await?;
                 }
             }
         }

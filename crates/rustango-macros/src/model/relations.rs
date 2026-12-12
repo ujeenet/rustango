@@ -5,7 +5,7 @@ use crate::model::attrs::container::{
 };
 use crate::model::fields::{ColumnEntry, FkRelation};
 use crate::rustango_root;
-use crate::util::parse::{ident_name, to_snake_case};
+use crate::util::parse::{ident_from_name, ident_name, to_snake_case};
 use crate::util::types::DetectedKind;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
@@ -41,17 +41,16 @@ pub(crate) fn loaded_reuse_tokens(
     receiver: &TokenStream2,
     load: &TokenStream2,
 ) -> TokenStream2 {
-    let root = rustango_root();
     let field_ident = &rel.field_ident;
-    let pattern = if rel.nullable {
-        quote!(::core::option::Option::Some(#root::__rt::sql::ForeignKey::Loaded { value: __loaded, .. }))
+    let loaded = if rel.nullable {
+        quote!(#receiver.#field_ident.as_mut().and_then(|__fk| __fk.__value_mut()))
     } else {
-        quote!(#root::__rt::sql::ForeignKey::Loaded { value: __loaded, .. })
+        quote!(#receiver.#field_ident.__value_mut())
     };
     quote! {
-        if let #pattern = &mut #receiver.#field_ident {
+        if let ::core::option::Option::Some(__loaded) = #loaded {
             if let ::core::option::Option::Some(__r) = __rest {
-                let _ = #load(&mut **__loaded, row, __r, &__next_alias)?;
+                let _ = #load(__loaded, row, __r, &__next_alias)?;
             }
             return ::core::result::Result::Ok(true);
         }
@@ -59,204 +58,86 @@ pub(crate) fn loaded_reuse_tokens(
 }
 
 /// Store the decoded `_parent` on the FK field, keeping the key the row
-/// holds: with `on = <unique column>` it is not the parent's PK.
+/// holds: with a `col!` target it is not the parent's PK.
 pub(crate) fn loaded_assign_tokens(rel: &FkRelation, receiver: &TokenStream2) -> TokenStream2 {
-    let root = rustango_root();
     let field_ident = &rel.field_ident;
     if rel.nullable {
         quote! {
             if let ::core::option::Option::Some(__fk) = &mut #receiver.#field_ident {
-                let _pk = ::core::clone::Clone::clone(__fk.pk_ref());
-                *__fk = #root::__rt::sql::ForeignKey::loaded(_pk, _parent);
+                __fk.__set_loaded(_parent);
             }
         }
     } else {
         quote! {
-            let _pk = ::core::clone::Clone::clone(#receiver.#field_ident.pk_ref());
-            #receiver.#field_ident = #root::__rt::sql::ForeignKey::loaded(_pk, _parent);
+            #receiver.#field_ident.__set_loaded(_parent);
         }
     }
 }
 
-/// Emit `impl LoadRelated for #StructName` — slice 9.0d. Pattern-
-/// matches `field_name` against the model's FK fields and, for a
-/// match, decodes the FK target via the parent's macro-generated
-/// `__rustango_from_aliased_row`, and stores `ForeignKey::Loaded` on
-/// `self` under the key the row already holds.
+/// Emit `LoadRelated` and its MySQL / SQLite twins, each through a
+/// cfg-gated `macro_rules` in rustango. Pattern-matches `field_name`
+/// against the model's FK fields and, for a match, decodes the FK target
+/// via the parent's aliased-row decoder and caches it on the `ForeignKey`
+/// under the key the row already holds.
 ///
-/// Always emitted (with empty arms for FK-less models, which
-/// return `Ok(false)` for any field name) so the `T: LoadRelated`
-/// trait bound on `fetch_on` is universally satisfied — users
-/// never have to think about implementing it.
+/// Always emitted (FK-less models return `Ok(false)`) so the decode
+/// bounds on the executors hold for every model.
 pub(crate) fn load_related_impl_tokens(
     struct_name: &syn::Ident,
     fk_relations: &[FkRelation],
 ) -> TokenStream2 {
     let root = rustango_root();
-    let arms = fk_relations.iter().map(|rel| {
-        let parent_ty = &rel.parent_type;
-        let field_ident = &rel.field_ident;
-        let fk_name = ident_name(field_ident);
-        let fk_col = fk_name.as_str();
-        let guard = join_guard_tokens(rel, &quote!(self));
-        let reuse = loaded_reuse_tokens(
-            rel,
-            &quote!(self),
-            &quote!(#root::__rt::sql::LoadRelated::__rustango_load_related),
-        );
-        let assign = loaded_assign_tokens(rel, &quote!(self));
-        quote! {
-            #fk_col => {
-                #guard
-                #reuse
-                let mut _parent: #parent_ty = <#parent_ty>::__rustango_from_aliased_row(row, alias)?;
-                // Audit #451 — multi-hop `select_related("a__b__c")`:
-                // stitch the deeper relation onto this parent first,
-                // decoding it at the accumulated `__next_alias`. The
-                // parent type also impls `LoadRelated`, so this recurses
-                // the FK chain to arbitrary depth.
-                if let ::core::option::Option::Some(__r) = __rest {
-                    let _ = #root::__rt::sql::LoadRelated::__rustango_load_related(
-                        &mut _parent, row, __r, &__next_alias,
-                    )?;
-                }
-                #assign
-                ::core::result::Result::Ok(true)
-            }
-        }
-    });
-    quote! {
-        #[cfg(feature = "postgres")]
-        impl #root::__rt::sql::LoadRelated for #struct_name {
-            #[allow(unused_variables)]
-            fn __rustango_load_related(
-                &mut self,
-                row: &#root::__rt::sql::sqlx::postgres::PgRow,
-                field_name: &str,
-                alias: &str,
-            ) -> ::core::result::Result<bool, #root::__rt::sql::sqlx::Error> {
-                // Audit #451 — split the multi-hop path: `base` is the FK
-                // on THIS model, `__rest` (if any) is the remaining chain
-                // to stitch onto the loaded parent. `__next_alias` is the
-                // accumulated join alias the parent's columns live under
-                // (`{alias}__{next-hop}`), matching `lower_select_related`.
-                let (__base, __rest): (&str, ::core::option::Option<&str>) =
-                    match field_name.split_once("__") {
-                        ::core::option::Option::Some((b, r)) => (b, ::core::option::Option::Some(r)),
-                        ::core::option::Option::None => (field_name, ::core::option::Option::None),
-                    };
-                let __next_alias: ::std::string::String = match __rest {
-                    ::core::option::Option::Some(__r) => {
-                        let __rb = __r.split_once("__").map(|(b, _)| b).unwrap_or(__r);
-                        ::std::format!("{}__{}", alias, __rb)
+    let backends = [
+        (
+            quote!(__impl_pg_load_related),
+            quote!(#root::__rt::sql::LoadRelated::__rustango_load_related),
+            quote!(__rustango_from_aliased_row),
+        ),
+        (
+            quote!(__impl_my_load_related),
+            quote!(#root::__rt::sql::LoadRelatedMy::__rustango_load_related_my),
+            quote!(__rustango_from_aliased_my_row),
+        ),
+        (
+            quote!(__impl_sqlite_load_related),
+            quote!(#root::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite),
+            quote!(__rustango_from_aliased_sqlite_row),
+        ),
+    ];
+    backends
+        .iter()
+        .map(|(mac, load, decode)| {
+            let arms = fk_relations.iter().map(|rel| {
+                let parent_ty = &rel.parent_type;
+                let fk_name = ident_name(&rel.field_ident);
+                let fk_col = fk_name.as_str();
+                // `self` is hygiene-tracked through macro_rules, so the
+                // arms name the receiver `__self` and the macro binds it.
+                let guard = join_guard_tokens(rel, &quote!(__self));
+                let reuse = loaded_reuse_tokens(rel, &quote!(__self), load);
+                let assign = loaded_assign_tokens(rel, &quote!(__self));
+                quote! {
+                    #fk_col => {
+                        #guard
+                        #reuse
+                        let mut _parent: #parent_ty = <#parent_ty>::#decode(row, alias)?;
+                        // Multi-hop `select_related("a__b__c")`: stitch the
+                        // deeper relation onto the parent at `__next_alias`.
+                        if let ::core::option::Option::Some(__r) = __rest {
+                            let _ = #load(&mut _parent, row, __r, &__next_alias)?;
+                        }
+                        #assign
+                        ::core::result::Result::Ok(true)
                     }
-                    ::core::option::Option::None => ::std::string::String::new(),
-                };
-                match __base {
+                }
+            });
+            quote! {
+                #root::__rt::#mac!(#struct_name, |__self, row, field_name, alias, __rest, __next_alias| {
                     #( #arms )*
-                    _ => ::core::result::Result::Ok(false),
-                }
+                });
             }
-        }
-    }
-}
-
-/// MySQL counterpart of [`load_related_impl_tokens`] — v0.23.0-batch8.
-/// Emits a call to the cfg-gated `__impl_my_load_related!` `macro_rules`,
-/// which expands to a `LoadRelatedMy` impl when rustango is built with
-/// the `mysql` feature, and to nothing otherwise. The decoded parent
-/// is read via `__rustango_from_aliased_my_row` (the MySQL aliased
-/// decoder, also batch8) so the dual emission is symmetric across
-/// backends.
-pub(crate) fn load_related_impl_my_tokens(
-    struct_name: &syn::Ident,
-    fk_relations: &[FkRelation],
-) -> TokenStream2 {
-    let root = rustango_root();
-    let arms = fk_relations.iter().map(|rel| {
-        let parent_ty = &rel.parent_type;
-        let field_ident = &rel.field_ident;
-        let fk_name = ident_name(field_ident);
-        let fk_col = fk_name.as_str();
-        let guard = join_guard_tokens(rel, &quote!(__self));
-        let reuse = loaded_reuse_tokens(
-            rel,
-            &quote!(__self),
-            &quote!(#root::__rt::sql::LoadRelatedMy::__rustango_load_related_my),
-        );
-        let assign = loaded_assign_tokens(rel, &quote!(__self));
-        // `self` IS hygiene-tracked through macro_rules — emitted from
-        // a different context than the `&mut self` parameter inside
-        // the macro_rules-expanded fn. Pass it through as `__self`
-        // and let the macro_rules rebind it to the receiver.
-        quote! {
-            #fk_col => {
-                #guard
-                #reuse
-                let mut _parent: #parent_ty =
-                    <#parent_ty>::__rustango_from_aliased_my_row(row, alias)?;
-                // Audit #451 — multi-hop: stitch the deeper relation onto
-                // the parent at the accumulated alias (see PG twin).
-                if let ::core::option::Option::Some(__r) = __rest {
-                    let _ = #root::__rt::sql::LoadRelatedMy::__rustango_load_related_my(
-                        &mut _parent, row, __r, &__next_alias,
-                    )?;
-                }
-                #assign
-                ::core::result::Result::Ok(true)
-            }
-        }
-    });
-    quote! {
-        #root::__rt::__impl_my_load_related!(#struct_name, |__self, row, field_name, alias, __rest, __next_alias| {
-            #( #arms )*
-        });
-    }
-}
-
-/// Same shape as [`load_related_impl_my_tokens`] but for SQLite.
-/// Emits a call to `__impl_sqlite_load_related!` which expands to a
-/// `LoadRelatedSqlite` impl when the `sqlite` feature is on.
-pub(crate) fn load_related_impl_sqlite_tokens(
-    struct_name: &syn::Ident,
-    fk_relations: &[FkRelation],
-) -> TokenStream2 {
-    let root = rustango_root();
-    let arms = fk_relations.iter().map(|rel| {
-        let parent_ty = &rel.parent_type;
-        let field_ident = &rel.field_ident;
-        let fk_name = ident_name(field_ident);
-        let fk_col = fk_name.as_str();
-        let guard = join_guard_tokens(rel, &quote!(__self));
-        let reuse = loaded_reuse_tokens(
-            rel,
-            &quote!(__self),
-            &quote!(#root::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite),
-        );
-        let assign = loaded_assign_tokens(rel, &quote!(__self));
-        quote! {
-            #fk_col => {
-                #guard
-                #reuse
-                let mut _parent: #parent_ty =
-                    <#parent_ty>::__rustango_from_aliased_sqlite_row(row, alias)?;
-                // Audit #451 — multi-hop: stitch the deeper relation onto
-                // the parent at the accumulated alias (see PG twin).
-                if let ::core::option::Option::Some(__r) = __rest {
-                    let _ = #root::__rt::sql::LoadRelatedSqlite::__rustango_load_related_sqlite(
-                        &mut _parent, row, __r, &__next_alias,
-                    )?;
-                }
-                #assign
-                ::core::result::Result::Ok(true)
-            }
-        }
-    });
-    quote! {
-        #root::__rt::__impl_sqlite_load_related!(#struct_name, |__self, row, field_name, alias, __rest, __next_alias| {
-            #( #arms )*
-        });
-    }
+        })
+        .collect()
 }
 
 /// Emit `impl FkPkAccess for #StructName` — slice 9.0e. Pattern-
@@ -285,11 +166,11 @@ pub(crate) fn fk_pk_access_impl_tokens(
                 quote! {
                     #fk_col => self.#field_ident
                         .as_ref()
-                        .map(|fk| #root::__rt::sql::ForeignKey::pk(fk)),
+                        .map(|fk| *fk.key()),
                 }
             } else {
                 quote! {
-                    #fk_col => ::core::option::Option::Some(self.#field_ident.pk()),
+                    #fk_col => ::core::option::Option::Some(*self.#field_ident.key()),
                 }
             }
         } else {
@@ -319,14 +200,14 @@ pub(crate) fn fk_pk_access_impl_tokens(
                 #fk_col => self.#field_ident
                     .as_ref()
                     .map(|fk| ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
-                        #root::__rt::sql::ForeignKey::pk(fk)
+                        ::core::clone::Clone::clone(fk.key())
                     )),
             }
         } else {
             quote! {
                 #fk_col => ::core::option::Option::Some(
                     ::core::convert::Into::<#root::__rt::core::SqlValue>::into(
-                        self.#field_ident.pk()
+                        ::core::clone::Clone::clone(self.#field_ident.key())
                     )
                 ),
             }
@@ -496,8 +377,7 @@ pub(crate) fn generic_fk_accessor_tokens(
             .find(|c| c.column == gfk.pk_column)
             .map(|c| c.ident.clone())?;
 
-        let accessor_ident =
-            syn::Ident::new(&format!("{}_pool", gfk.name), struct_name.span());
+        let accessor_ident = ident_from_name(&gfk.name, struct_name.span());
         let setter_ident =
             syn::Ident::new(&format!("set_{}_for", gfk.name), struct_name.span());
         let name_literal = gfk.name.as_str();
@@ -578,12 +458,12 @@ pub(crate) fn m2m_accessor_tokens(
         let dst_col = rel.dst.as_str();
         quote! {
             pub fn #method_ident(&self) -> #root::__rt::sql::M2MManager {
-                #root::__rt::sql::M2MManager {
-                    src_pk: self.__rustango_pk_value(),
-                    through: #through,
-                    src_col: #src_col,
-                    dst_col: #dst_col,
-                }
+                #root::__rt::sql::M2MManager::__new(
+                    self.__rustango_pk_value(),
+                    #through,
+                    #src_col,
+                    #dst_col,
+                )
             }
         }
     });
@@ -612,14 +492,14 @@ pub(crate) fn generic_m2m_accessor_tokens(
         let related_col = rel.related_column.as_str();
         quote! {
             pub fn #method_ident(&self) -> #root::__rt::sql::GenericM2MManager {
-                #root::__rt::sql::GenericM2MManager {
-                    src_pk: self.__rustango_pk_value(),
-                    src_schema: <Self as #root::__rt::core::Model>::SCHEMA,
-                    through: #through,
-                    pk_col: #pk_col,
-                    ct_col: #ct_col,
-                    dst_col: #related_col,
-                }
+                #root::__rt::sql::GenericM2MManager::__new(
+                    self.__rustango_pk_value(),
+                    <Self as #root::__rt::core::Model>::SCHEMA,
+                    #through,
+                    #pk_col,
+                    #ct_col,
+                    #related_col,
+                )
             }
         }
     });

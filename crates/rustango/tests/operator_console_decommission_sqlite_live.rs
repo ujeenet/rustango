@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use rustango::core::tenant::Org;
 use rustango::core::Column as _;
-use rustango::sql::{sqlx, Auto, FetcherPool as _};
-use rustango::tenancy::operator_console::{router_with_provisioning, SessionSecret};
+use rustango::sql::{sqlx, FetcherPool as _};
+use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
 use rustango::tenancy::provision::Provisioner;
-use rustango::tenancy::{Operator, Org, TenantPools};
+use rustango::tenancy::{Operator, TenantPools};
 use tower::ServiceExt;
 
 static UNIQ: AtomicU64 = AtomicU64::new(0);
@@ -58,27 +59,19 @@ async fn boot() -> Booted {
     let registry = pools.registry_pool();
     let username = unique("op");
     let password = "letmein-please";
-    let mut op = Operator {
-        id: Auto::default(),
-        username: username.clone(),
-        password_hash: rustango::tenancy::password::hash(password).unwrap(),
-        active: true,
-        created_at: chrono::Utc::now(),
-        password_changed_at: None,
-        sessions_revoked_at: None,
-    };
+    let mut op = Operator::new(
+        username.clone(),
+        rustango::auth::passwords::hash(password).unwrap(),
+    );
     op.insert(&registry).await.expect("seed operator");
 
     let provisioner = Provisioner::new(pools.clone(), url.clone(), migrations.path()).erased();
     let secret = SessionSecret::from_env_or_random();
-    let app =
-        router_with_provisioning(registry.clone(), pools.clone(), provisioner, secret.clone());
+    let app = OperatorConsole::new(pools.clone(), secret.clone())
+        .provisioner(provisioner)
+        .router();
     // Without a provisioner a purge runs inline and reports by redirect.
-    let direct = rustango::tenancy::operator_console::router_with_pools(
-        registry.clone(),
-        pools.clone(),
-        secret,
-    );
+    let direct = OperatorConsole::new(pools.clone(), secret).router();
 
     let login = app
         .clone()

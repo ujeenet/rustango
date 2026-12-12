@@ -6,10 +6,11 @@
 
 use http::request::Parts;
 use http::Request;
+use rustango::core::tenant::Org;
 use rustango::sql::CounterPool as _;
 use rustango::sql::{sqlx, Pool};
 use rustango::tenancy::{
-    invalidate_org_cache, HeaderResolver, ListenerPort, Org, OrgResolver, PathPrefixResolver,
+    invalidate_org_cache, HeaderResolver, ListenerPort, OrgResolver, PathPrefixResolver,
     PortResolver, SubdomainResolver,
 };
 use rustango::tri_dialect_test;

@@ -229,3 +229,64 @@ async fn delete_prefixes_deletes_exactly_each_prefix() {
     }
     redis.clear().await.ok();
 }
+
+/// The cache JTI store on Redis: an id is spent once across two stores
+/// (`SET NX`), out of reach of app keys, and looked up with one `MGET`.
+#[tokio::test]
+async fn the_cache_jti_store_is_single_use_and_apart_from_app_keys() {
+    use rustango::auth::jti_store::{CacheJtiStore, JtiStore as _};
+    let _g = live_lock().lock().await;
+    let Some(redis) = cache().await else {
+        return;
+    };
+    redis.clear().await.expect("start from an empty db");
+    let root: BoxedCache = Arc::new(redis);
+    let exp = chrono::Utc::now().timestamp() + 60;
+    let (a, b) = (
+        CacheJtiStore::new(root.clone()).unwrap(),
+        CacheJtiStore::new(root.clone()).unwrap(),
+    );
+    assert!(a.mark_used("r1", exp).await.unwrap());
+    assert!(!b.mark_used("r1", exp).await.unwrap(), "a replay");
+    assert!(b.any_used(&["x", "r1"]).await.unwrap());
+    assert!(!b.any_used(&["x", "y"]).await.unwrap());
+    assert!(!b.is_process_local());
+    let (x, y) = tokio::join!(a.mark_used("race", exp), b.mark_used("race", exp));
+    assert!(x.unwrap() ^ y.unwrap(), "exactly one wins");
+    // An app's `jti:` keys are not the spent ids.
+    root.delete("jti:r1").await.unwrap();
+    root.delete_prefix("jti:").await.unwrap();
+    assert!(a.is_used("r1").await.unwrap());
+    assert!(root.exists("~jti:r1").await.unwrap());
+    let both = root.get_many(&["~jti:r1", "~jti:nope"]).await.unwrap();
+    assert_eq!(both.len(), 1);
+    assert!(both.contains_key("~jti:r1"));
+}
+
+/// A tenant's spent ids are its own, and its purge drops only them.
+#[cfg(feature = "tenancy")]
+#[tokio::test]
+async fn the_cache_jti_store_is_per_tenant() {
+    use rustango::auth::jti_store::{CacheJtiStore, JtiStore as _};
+    use rustango::cache::CacheScope;
+    use rustango::core::tenant::TenantSlug;
+    let _g = live_lock().lock().await;
+    let Some(redis) = cache().await else {
+        return;
+    };
+    redis.clear().await.expect("start from an empty db");
+    let root: BoxedCache = Arc::new(redis);
+    let exp = chrono::Utc::now().timestamp() + 60;
+    let global = CacheJtiStore::new(root.clone()).unwrap();
+    assert!(global.mark_used("r1", exp).await.unwrap());
+    let acme = CacheScope::for_tenant(root.clone(), &TenantSlug::new(1, "acme"));
+    let globex = CacheScope::for_tenant(root.clone(), &TenantSlug::new(2, "globex"));
+    let of = |s: &CacheScope| CacheJtiStore::in_scope(s).unwrap();
+    assert!(of(&acme).mark_used("r2", exp).await.unwrap());
+    assert!(!of(&globex).is_used("r2").await.unwrap());
+    assert!(of(&globex).mark_used("r2", exp).await.unwrap());
+    acme.purge().await.unwrap();
+    assert!(!of(&acme).is_used("r2").await.unwrap());
+    assert!(of(&globex).is_used("r2").await.unwrap());
+    assert!(global.is_used("r1").await.unwrap());
+}

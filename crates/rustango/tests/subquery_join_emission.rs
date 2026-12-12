@@ -128,7 +128,13 @@ fn lateral_errors_cleanly_on_sqlite() {
         .unwrap();
     let err = Sqlite.compile_select(&q).unwrap_err();
     assert!(
-        matches!(err, SqlError::LateralJoinNotSupported { dialect: "sqlite" }),
+        matches!(
+            err,
+            SqlError::LateralJoinNotSupported {
+                dialect: "sqlite",
+                ..
+            }
+        ),
         "expected LateralJoinNotSupported, got: {err:?}"
     );
 }

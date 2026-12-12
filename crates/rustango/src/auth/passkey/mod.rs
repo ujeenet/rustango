@@ -1,8 +1,7 @@
-//! Passkey / WebAuthn support — issue #392.
+//! Passkey / WebAuthn support.
 //!
-//! This is the **foundation slice**: credential storage. It defines the
-//! `rustango_webauthn_credentials` table + a small store API that the
-//! registration / authentication ceremonies (the next slice) build on.
+//! Credential storage (the `rustango_webauthn_credentials` table and a
+//! small store API) plus the registration and authentication ceremonies.
 //!
 //! ## Design
 //!
@@ -23,9 +22,11 @@
 //! ## User verification and PRF
 //!
 //! [`RegistrationOptions`](crate::auth::passkey::RegistrationOptions) and [`AuthenticationOptions`](crate::auth::passkey::AuthenticationOptions) ask for
-//! `userVerification: "required"` and the PRF extension; check the flag on
-//! the outcome with `require(UserVerification::Required)`. The browser
-//! gets base64url fields; decode them before calling the API:
+//! `userVerification: "required"` by default, and for PRF with `.prf()` /
+//! `.prf_salt(..)`. Pass the same [`UserVerification`](crate::auth::passkey::UserVerification)
+//! to `verify_registration` / `verify_authentication`, which refuse a
+//! touch-only key under `Required`. The browser gets base64url fields;
+//! decode them before calling the API:
 //!
 //! ```text
 //! const b64 = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
@@ -40,9 +41,13 @@
 //!
 //! [`ensure_table`]: crate::auth::passkey::ensure_table
 
+#[cfg(any(feature = "admin", feature = "tenancy"))]
+use crate::orm::shortcuts::PkShortcuts as _;
 pub mod ceremony;
 pub mod error;
 pub mod session;
+// WebAuthn parsing building blocks; the ceremony functions are the API.
+#[doc(hidden)]
 pub mod verify;
 
 pub use ceremony::{
@@ -216,7 +221,7 @@ pub async fn revoke<U: crate::core::Model + Send>(
         .filter("user_id", user_id)
         .filter("credential_id", credential_id.to_owned())
         .compile_delete()?;
-    if crate::sql::delete_pool(pool, &query).await? == 0 {
+    if crate::sql::delete_pool(&query, pool).await? == 0 {
         return Ok(false);
     }
     crate::auth::signed_cookie::revoke_sessions::<U>(pool, user_id, None, 0).await?;
@@ -281,7 +286,7 @@ pub async fn update_sign_count(
             .filter("sign_count__lt", new_count)
             .update()
             .set("sign_count", new_count)
-            .execute_pool(pool)
+            .execute(pool)
             .await?;
         if moved > 0 {
             return Ok(SignCountUpdate::Advanced);

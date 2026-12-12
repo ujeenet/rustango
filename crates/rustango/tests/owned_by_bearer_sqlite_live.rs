@@ -25,13 +25,14 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use rustango::api::viewset::{OwnedBy, ViewSet};
+use rustango::core::tenant::Org;
 use rustango::core::Model as _;
 use rustango::sql::sqlx;
 use rustango::sql::{Auto, FetcherPool as _, Pool};
 use rustango::tenancy::auth_routes::{require_bearer, Config, JwtAuth};
 use rustango::tenancy::extractors::TenantContext;
 use rustango::tenancy::{
-    session::SessionSecret, ChainResolver, Org, OrgResolver, TenancyError, TenantPools,
+    session::SessionSecret, ChainResolver, OrgResolver, TenancyError, TenantPools,
 };
 use rustango::Model;
 use serde_json::Value;
@@ -104,12 +105,10 @@ fn org(slug: &str, name: &str) -> Org {
 }
 
 async fn seed_member(pool: &Pool, username: &str, active: bool) -> i64 {
-    let mut u = rustango::auth::User {
-        username: username.into(),
-        password_hash: rustango::tenancy::password::hash("irrelevant").expect("hash"),
-        active,
-        ..rustango::testkit::user()
-    };
+    let mut u = rustango::testkit::user();
+    u.username = username.into();
+    u.password_hash = rustango::auth::passwords::hash("irrelevant").expect("hash");
+    u.active = active;
     u.insert(pool).await.expect("seed user");
     u.id.get().copied().expect("user id")
 }
@@ -153,12 +152,12 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
     rustango::testkit::create_tables_for::<rustango::tenancy::UsedJti>(&registry.clone().into())
         .await
         .expect("used jti table");
-    let ctx = Arc::new(TenantContext::<sqlx::Sqlite> {
-        pools: Arc::new(TenantPools::new(registry)),
-        resolver: ChainResolver::new().push(FixedResolver(org(slug, name))),
-        session_secret: SessionSecret::from_bytes(SECRET.to_vec()),
-        operator_secret: SessionSecret::from_bytes(SECRET.to_vec()),
-    });
+    let ctx = Arc::new(TenantContext::<sqlx::Sqlite>::new(
+        Arc::new(TenantPools::new(registry)),
+        ChainResolver::new().push(FixedResolver(org(slug, name))),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+        SessionSecret::from_bytes(SECRET.to_vec()),
+    ));
 
     // One instance for both, so a logout revokes for the middleware too.
     let auth = auth();
@@ -167,6 +166,7 @@ async fn app(slug: &str, name: &str) -> (Router, i64, i64, i64) {
         .page_size(100)
         .filter_backend(OwnedBy::column("member_id"))
         .tenant_router("/notes")
+        .route("/ping", axum::routing::get(|| async { "pong" }))
         .layer(axum::middleware::from_fn_with_state(
             auth.clone(),
             require_bearer,
@@ -373,6 +373,24 @@ async fn a_token_from_another_tenant_is_refused() {
         .await
         .expect("response");
     assert_unauthorized(resp, "invalid or expired token").await;
+}
+
+/// An outer layer bound to another tenant is refused, as `require_auth` does.
+#[tokio::test]
+async fn an_outer_binding_to_another_tenant_is_refused() {
+    let (acme, ..) = app("acme", "outer_binding").await;
+    let token = login(&acme, "alice").await;
+    let resp = acme
+        .clone()
+        .oneshot(req(Method::GET, "/ping", Some(&token)))
+        .await
+        .expect("response");
+    assert_eq!(resp.status(), StatusCode::OK, "own tenant");
+    let mut r = req(Method::GET, "/ping", Some(&token));
+    r.extensions_mut()
+        .insert(rustango::core::tenant::TenantSlug::new(99, "globex"));
+    let resp = acme.oneshot(r).await.expect("response");
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
 
 /// The `ApiError` 401 `require_bearer` sends (#1684).
