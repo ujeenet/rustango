@@ -246,10 +246,14 @@ damit Sie das richtige Secret wählen können, und rufen Sie dann `decode` echt 
 
 ```rust
 let peek = rustango::auth::jwt::decode_unverified(&token)?;   // NICHT vertrauenswürdig
-let kid = peek.get::<String>("kid");
-// ... das Secret für `kid` nachschlagen, dann korrekt verifizieren:
+let kid = peek.get::<String>("key_id");   // Ihr eigener Claim, beim Ausstellen gesetzt
+// ... das Secret für `key_id` nachschlagen, dann korrekt verifizieren:
 let claims = decode(&token, &resolved_secret)?;
 ```
+
+Es liest nur Payload-Claims. Der JOSE-Header und damit ein `kid` im Header
+werden nicht zurückgegeben: Legen Sie einen eigenen Schlüssel-ID-Claim ins
+Token, wenn Sie Secrets rotieren.
 
 **Autorisieren Sie niemals auf Basis der Ausgabe von `decode_unverified`** — sie
 trägt keine Integritätsgarantie.

@@ -111,7 +111,7 @@ champs de `Config` :
 | `refresh_reuse_grace_secs` | `10` | fenêtre de nouvel essai après une rotation ; `0` traite toute réutilisation comme un vol |
 | `refresh_per_minute` | `30` | rafraîchissements par utilisateur et par minute dans ce processus ; au-delà un 429 ; `0` le désactive |
 | `session_secret` | `None` | clé de signature explicite au lieu de `RUSTANGO_SESSION_SECRET` |
-| `jti_store` | `None` | magasin de révocation ; `None` est celui en mémoire |
+| `jti_store` | `None` | magasin de révocation ; `None` est un `DbJtiStore` sur le registre de la requête |
 | `extra_claims` | `None` | hook qui ajoute des claims aux deux tokens au login et à chaque rafraîchissement |
 
 `extra_claims` reçoit un `ClaimsContext` (`user_id`, `username`,
@@ -119,8 +119,7 @@ champs de `Config` :
 `jti`, `typ`, `kind`) fait échouer le login en `500` ; `tenant`, `org_id`,
 `pwf`, `sat` et `fam` appartiennent au routeur. Avec la fonctionnalité `config`,
 `Config::with_jwt_settings(&settings.auth.jwt)` lit `access_ttl_secs` et
-`refresh_ttl_secs` depuis `[auth.jwt]` ; les clés `issuer` et `audience` y sont
-encore sans effet.
+`refresh_ttl_secs` depuis `[auth.jwt]`. Cette section n'a pas d'autres clés.
 
 Les endpoints s'exécutent dans le contexte du tenant, montez-les donc dans une
 application tenancy. Pour un type de base tenant autre que celui par défaut,
@@ -374,7 +373,7 @@ vérification ne nécessite aucune consultation de BD. Les noms que le framework
 ```rust
 let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
     .as_object().unwrap().clone();
-let pair = jwt.issue_pair_with(99, custom)?;
+let pair = jwt.issue_pair_with(UserId::new(99), custom)?;
 
 let claims = jwt.verify_access(&pair.access).await.unwrap();
 let roles: Vec<String> = claims.get_custom("roles").unwrap();   // ["admin"]
@@ -406,13 +405,8 @@ sauf si vous utilisez `refresh_with`.
   d'API, un autre service auquel vous confiez un jeton. Trois segments, un en-tête
   JOSE `{"alg":"HS256","typ":"JWT"}`, signé sur `header.payload`.
 
-  Avant 0.57.5, c'étaient deux
-  segments sans en-tête, signés sur la seule charge utile — lisibles par rien
-  d'autre que rustango, et rejetés jusque par `rustango::auth::jwt::decode`. Si vous
-  aviez écrit un vérificateur maison pour contourner cela, vous pouvez le jeter.
-
-  Depuis 0.62.0, un jeton en deux segments est refusé, par `JwtLifecycle`
-  comme par `JwtBackend`.
+  Un jeton en deux segments (la forme d'avant 0.62, sans en-tête) est refusé,
+  par `JwtLifecycle` comme par `JwtBackend`.
 
 
 ---

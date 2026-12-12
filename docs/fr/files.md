@@ -722,25 +722,6 @@ chaque fois que vous exécutez `migrate` / provisionnez un locataire. Il n'y a p
 de « création à la première utilisation » ; si la fonctionnalité est désactivée, les tables ne sont
 jamais créées.
 
-> **Mise à niveau depuis une version antérieure à 0.51.** Les versions plus anciennes créaient les
-> tables de médias de façon paresseuse via un appel DDL `ensure_table` plutôt que via une migration.
-> Au premier `migrate` (ou provisionnement de locataire) après la mise à niveau, le framework
-> **réconcilie automatiquement** :
-> parce que les tables existent déjà, la migration de médias générée est enregistrée dans
-> le registre des migrations système *sans* réexécuter son `CREATE TABLE`, et vos
-> lignes existantes sont laissées intactes. **Aucune étape manuelle n'est requise** — la mise à
-> niveau qui échouerait autrement avec `relation already exists` / `table already exists`
-> fonctionne désormais tout simplement.
->
-> **Passez à 0.51.2 ou plus récent, pas à 0.51.1.** 0.51.0 a déplacé les tables de
-> médias vers les migrations système et 0.51.1 annonçait cette réconciliation —
-> des tests entre versions sur de vraies bases 0.46–0.50 ont montré qu'aucune des
-> deux ne fonctionnait, et **les deux sont retirées (yanked)**. La garde de
-> réconciliation exigeait qu'une migration soit purement `CreateTable`, alors
-> qu'une migration initiale générée contient des tables *et* des index : elle
-> abandonnait donc sur chaque cas réel. 0.51.2 est la version où elle se
-> déclenche réellement.
-
 ---
 
 ## Ressources statiques : noms hachés, SRI et images en un seul fichier

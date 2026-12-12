@@ -111,8 +111,8 @@ server refuses to start. `Config` is `#[non_exhaustive]`: start from
 `tenant_slug`). Returning a reserved name (`sub`, `exp`, `iat`, `jti`, `typ`, `kind`)
 fails the login with `500`; `tenant`, `org_id`, `pwf`, `sat` and `fam` are the
 router's own. With the `config` feature, `Config::with_jwt_settings(&settings.auth.jwt)`
-reads `access_ttl_secs` and `refresh_ttl_secs` from `[auth.jwt]`; the
-`issuer` and `audience` keys there have no effect yet.
+reads `access_ttl_secs` and `refresh_ttl_secs` from `[auth.jwt]`. Those are the
+only two keys in that section.
 
 The endpoints run under the tenant context, so mount them in a tenancy app.
 For a tenant database type other than the default, use `router_for::<DB>()`
@@ -354,7 +354,7 @@ lookup. The names the framework writes and trusts (`sub`, `exp`, `iat`, `jti`,
 ```rust
 let custom = serde_json::json!({ "roles": ["admin"], "plan": "pro" })
     .as_object().unwrap().clone();
-let pair = jwt.issue_pair_with(99, custom)?;
+let pair = jwt.issue_pair_with(UserId::new(99), custom)?;
 
 let claims = jwt.verify_access(&pair.access).await.unwrap();
 let roles: Vec<String> = claims.get_custom("roles").unwrap();   // ["admin"]
@@ -387,13 +387,8 @@ Custom claims survive `refresh` (carried onto the new pair) unless you use
   service you hand a token to. Three segments, a JOSE header of
   `{"alg":"HS256","typ":"JWT"}`, signed over `header.payload`.
 
-  Before 0.57.5 they were two
-  segments with no header, signed over the payload alone — readable by nothing
-  but rustango, and rejected even by `rustango::auth::jwt::decode`. If you wrote a
-  custom verifier to work around that, you can drop it.
-
-  Since 0.62.0 a two-segment token is refused, by `JwtLifecycle` and
-  `JwtBackend` alike.
+  A two-segment token (the pre-0.62 shape, with no header) is refused, by
+  `JwtLifecycle` and `JwtBackend` alike.
 
 
 ---
