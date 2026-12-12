@@ -1249,8 +1249,15 @@ mod tests {
         s.database.url = Some("postgres://app:DBSECRET@db/app?password=QSECRET".into());
         s.cache.redis_url = Some("redis://:REDISSECRET@cache:6379/0".into());
         s.mail.smtp_password = Some("SMTPSECRET".into());
+        s.migrate.database_url = Some("postgres://migrator:MIGSECRET@db/app".into());
         let dbg = format!("{s:?} {s:#?}");
-        for secret in ["DBSECRET", "QSECRET", "REDISSECRET", "SMTPSECRET"] {
+        for secret in [
+            "DBSECRET",
+            "QSECRET",
+            "REDISSECRET",
+            "SMTPSECRET",
+            "MIGSECRET",
+        ] {
             assert!(!dbg.contains(secret), "{secret} in {dbg}");
         }
         assert!(
@@ -1354,8 +1361,9 @@ read_only_tables = ["audit_log"]
 /// fleet_max_failures = 10       # stop after more tenants failed
 /// fleet_active_only = false     # inactive tenants are migrated too by default
 /// table_lock_timeout_secs = 5   # a migration statement waits this long for a lock
+/// database_url = "postgres://migrator@db:5432/app"  # direct, past a transaction pooler
 /// ```
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct MigrateSettings {
@@ -1383,4 +1391,25 @@ pub struct MigrateSettings {
     /// How long a migration statement waits for a table or row lock, both
     /// engines; `--table-lock-timeout` beats it. `None` means 5.
     pub table_lock_timeout_secs: Option<u64>,
+    /// The database migrations connect to, when the app's URL goes through
+    /// a transaction-mode pooler: boot migrate, wait mode, the migrate verbs
+    /// and, under tenancy, the registry and schema-mode tenants. `None`
+    /// uses the app's URL. Also `RUSTANGO__MIGRATE__DATABASE_URL`.
+    pub database_url: Option<String>,
+}
+
+impl std::fmt::Debug for MigrateSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MigrateSettings")
+            .field("engine", &self.engine)
+            .field("boot", &self.boot)
+            .field("boot_stale_after_secs", &self.boot_stale_after_secs)
+            .field("fleet_parallel", &self.fleet_parallel)
+            .field("fleet_canaries", &self.fleet_canaries)
+            .field("fleet_max_failures", &self.fleet_max_failures)
+            .field("fleet_active_only", &self.fleet_active_only)
+            .field("table_lock_timeout_secs", &self.table_lock_timeout_secs)
+            .field("database_url", &redacted_url(&self.database_url))
+            .finish()
+    }
 }

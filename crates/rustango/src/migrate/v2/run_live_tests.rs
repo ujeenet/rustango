@@ -4459,8 +4459,9 @@ async fn a_killed_lock_backend_stops_the_run_by_fencing(b: B) {
     assert_eq!(batch_events(&db.pool, "0002_mark").await, 30);
 }
 
-/// The lock's session never idles out on MySQL (`wait_timeout`), and a
-/// lock lost mid-run stops its holder at once, with no second run needed.
+/// The lock's session outlasts its 2 s checks on MySQL (`wait_timeout`)
+/// but not a silent client by much, and a lock lost mid-run stops its
+/// holder at once, with no second run needed.
 async fn a_lost_lock_stops_its_holder(b: B) {
     if b == B::Lite {
         return;
@@ -4504,9 +4505,10 @@ async fn a_lost_lock_stops_its_holder(b: B) {
         .await
         .unwrap();
         assert_eq!(holder.len(), 1, "{holder:?}");
+        let idle = holder[0].1.parse::<u64>().unwrap();
         assert!(
-            holder[0].1.parse::<u64>().unwrap() >= 86_400,
-            "the lock session can idle out: {holder:?}"
+            (30..=300).contains(&idle),
+            "the lock session must outlast its checks and free a dead client's lock: {holder:?}"
         );
         raw_execute_pool(&format!("KILL {}", holder[0].0), Vec::new(), &db.pool)
             .await
@@ -4853,13 +4855,15 @@ async fn freezing_proxy(url: &str) -> (String, std::sync::Arc<std::sync::atomic:
     ) {
         let mut buf = vec![0_u8; 16 * 1024];
         loop {
-            let n = match r.read(&mut buf).await {
-                Ok(0) | Err(_) => return,
-                Ok(n) => n,
-            };
+            let read = r.read(&mut buf).await;
+            // Frozen: no data and no FIN either way, as on a cut path.
             if frozen.load(SeqCst) {
                 return std::future::pending().await;
             }
+            let n = match read {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
             if w.write_all(&buf[..n]).await.is_err() {
                 return;
             }
@@ -4916,6 +4920,50 @@ async fn a_silent_lock_session_stops_the_run(b: B) {
         .unwrap()
         .expect_err("a silent lock session is a lost lock");
     assert!(e.to_string().contains("lock lost"), "{b:?}: {e}");
+}
+
+/// MySQL: the server ends a lock session whose client went silent within
+/// its idle limit, so the next run takes the lock instead of waiting hours.
+async fn a_silent_mysql_lock_session_frees_the_lock(b: B) {
+    if b != B::My {
+        return;
+    }
+    let Some(db) = fresh(b).await else { return };
+    let (url, frozen) = freezing_proxy(&db.url).await;
+    let pool = Pool::connect(&url).await.unwrap();
+    let (held_tx, held) = tokio::sync::oneshot::channel::<()>();
+    let run = tokio::spawn(async move {
+        crate::migrate::with_migrate_lock_held_v2(
+            &pool,
+            &crate::migrate::LockScope::Session,
+            || async move {
+                held_tx.send(()).unwrap();
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                Ok(())
+            },
+        )
+        .await
+    });
+    held.await.unwrap();
+    frozen.store(true, std::sync::atomic::Ordering::SeqCst);
+    let since = std::time::Instant::now();
+    let next = Pool::connect(&db.url).await.unwrap();
+    crate::migrate::with_lock_timeout(
+        Duration::from_secs(90),
+        crate::migrate::with_migrate_lock_held_v2(
+            &next,
+            &crate::migrate::LockScope::Session,
+            || async { Ok(()) },
+        ),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("a silent client's lock was not freed: {e}"));
+    assert!(
+        since.elapsed() < Duration::from_secs(90),
+        "{:?}",
+        since.elapsed()
+    );
+    run.abort();
 }
 
 /// PG never ends a recorded DDL session's backend that now runs another
@@ -6176,6 +6224,7 @@ per_backend!(
     the_heartbeat_ticks_during_a_long_unit,
     a_long_tx_unit_does_not_age_the_heartbeat,
     a_silent_lock_session_stops_the_run,
+    a_silent_mysql_lock_session_frees_the_lock,
     a_pg_backend_running_something_else_is_not_reaped,
     a_recycled_thread_id_is_never_killed,
     nulls_written_since_block_the_rollback,

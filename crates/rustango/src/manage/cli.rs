@@ -105,6 +105,16 @@ fn wait_needs_v2() -> crate::migrate::MigrateError {
     )
 }
 
+/// Verbs that take the migrate lock: they connect through `[migrate] database_url`.
+const MIGRATOR_VERBS: &[&str] = &[
+    "migrate",
+    "downgrade",
+    "forget-pending",
+    "dbmigrate",
+    "migrate-tenants",
+    "migrate-registry",
+];
+
 /// A booting waiter gives up when the lock holder's heartbeat is this old
 /// (6.11), unless `[migrate] boot_stale_after_secs` says otherwise.
 const BOOT_STALE_AFTER: std::time::Duration = crate::migrate::v2::run::STALE_AFTER;
@@ -1317,6 +1327,34 @@ impl Cli {
         Ok(None)
     }
 
+    /// `[migrate] database_url`: the migrator's own connection, past a pooler.
+    #[allow(clippy::unused_self)]
+    fn migrator_url(&self) -> Option<String> {
+        #[cfg(feature = "config")]
+        if let Some(url) = self
+            .settings_for_layers
+            .as_ref()
+            .and_then(|s| s.migrate.database_url.clone())
+        {
+            return Some(url);
+        }
+        None
+    }
+
+    /// The boot migration's own pool on `[migrate] database_url`; `None`
+    /// migrates on the app's pool.
+    async fn migrator_pool(&self) -> Result<Option<crate::sql::Pool>, Box<dyn std::error::Error>> {
+        let Some(url) = self.migrator_url() else {
+            return Ok(None);
+        };
+        let shown = crate::sql::connect_diagnosis::redact(&url);
+        tracing::info!(target: "rustango::migrate", url = %shown, "migrating through [migrate] database_url");
+        crate::sql::Pool::connect(&url)
+            .await
+            .map(Some)
+            .map_err(|e| format!("[migrate] database_url ({shown}): {e}").into())
+    }
+
     /// Apply `run-server`'s flags; `Some` is the usage text to print instead.
     fn take_serve_args(&mut self, args: &[String]) -> Result<Option<String>, String> {
         match serve_args::parse(args, self.tenancy)? {
@@ -1484,19 +1522,25 @@ impl Cli {
                     | Some("make:middleware")
                     | Some("make:test")
             );
-        let url = match crate::env::database_url_or_advice() {
-            Ok(url) => url,
-            // Never dialled; the scheme only has to be a compiled-in backend.
-            Err(_) if no_db_verb => {
-                if cfg!(feature = "postgres") {
-                    "postgres://offline".into()
-                } else if cfg!(feature = "sqlite") {
-                    "sqlite::memory:".into()
-                } else {
-                    "mysql://offline".into()
+        let migrator = args
+            .first()
+            .is_some_and(|v| MIGRATOR_VERBS.contains(&v.as_str()));
+        let url = match self.migrator_url().filter(|_| migrator) {
+            Some(url) => url,
+            None => match crate::env::database_url_or_advice() {
+                Ok(url) => url,
+                // Never dialled; the scheme only has to be a compiled-in backend.
+                Err(_) if no_db_verb => {
+                    if cfg!(feature = "postgres") {
+                        "postgres://offline".into()
+                    } else if cfg!(feature = "sqlite") {
+                        "sqlite::memory:".into()
+                    } else {
+                        "mysql://offline".into()
+                    }
                 }
-            }
-            Err(e) => return Err(e.into()),
+                Err(e) => return Err(e.into()),
+            },
         };
 
         #[cfg(feature = "tenancy")]
@@ -2050,11 +2094,18 @@ impl Cli {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let drain = self.drain_timeout();
         let boot = self.boot_migrate()?;
+        // Migrations, and wait mode's head check, on `[migrate] database_url`.
+        let own = if boot == BootMigrate::Skip {
+            None
+        } else {
+            self.migrator_pool().await?
+        };
+        let migrator = own.clone().unwrap_or_else(|| pool.clone());
         // A missing dir or a declared engine is refused here, never booted as v1.
         let v2 = boot != BootMigrate::Skip
             && matches!(
                 crate::migrate::ProjectEngine::for_boot(
-                    &pool,
+                    &migrator,
                     &self.migrations_dir,
                     self.declared_engine()?
                 )
@@ -2065,7 +2116,11 @@ impl Cli {
             return Err(wait_needs_v2().into());
         }
         if !v2 || boot == BootMigrate::Skip {
-            boot.run(auto_migrate(&pool, &self.migrations_dir)).await?;
+            boot.run(auto_migrate(&migrator, &self.migrations_dir))
+                .await?;
+            if let Some(own) = own {
+                own.close().await;
+            }
             // The hooks' error is `Send + Sync` (so a hook can hold an error
             // across an `.await` without the future losing `Send`); coerce to
             // this fn's `Box<dyn Error>` at the boundary.
@@ -2100,10 +2155,18 @@ impl Cli {
         let stale_after = self.boot_stale_after();
         let booted = async {
             if boot == BootMigrate::Wait {
-                boot_wait_v2(&pool, &dir, &on_signal.flag()).await?;
+                boot_wait_v2(&migrator, &dir, &on_signal.flag()).await?;
             } else {
-                boot.run(boot_migrate_v2(&pool, &dir, on_signal.flag(), stale_after))
-                    .await?;
+                boot.run(boot_migrate_v2(
+                    &migrator,
+                    &dir,
+                    on_signal.flag(),
+                    stale_after,
+                ))
+                .await?;
+            }
+            if let Some(own) = &own {
+                own.close().await;
             }
             run_boot_hooks(self.seed.take(), self.before_serve.take(), &pool)
                 .await
@@ -2198,6 +2261,21 @@ impl Cli {
             .unwrap_or_else(crate::tenancy::server::apex_domain);
         let registry = DB::connect_registry(&registry_url).await?;
         let registry_pool = DB::into_pool(registry.clone());
+        // The registry and schema-mode tenants migrate on `[migrate] database_url`.
+        let migrator = match self.migrator_url().filter(|_| boot != BootMigrate::Skip) {
+            Some(url) => {
+                let shown = crate::sql::connect_diagnosis::redact(&url);
+                tracing::info!(target: "rustango::migrate", url = %shown, "migrating through [migrate] database_url");
+                let pool = DB::connect_registry(&url)
+                    .await
+                    .map_err(|e| format!("[migrate] database_url ({shown}): {e}"))?;
+                Some((pool, url))
+            }
+            None => None,
+        };
+        let engine_pool = migrator
+            .as_ref()
+            .map_or_else(|| registry_pool.clone(), |(p, _)| DB::into_pool(p.clone()));
         let mut builder =
             crate::server::Builder::<DB>::from_pool(registry, registry_url, apex).api(api);
         if let Some(apex) = apex_flag {
@@ -2226,6 +2304,9 @@ impl Cli {
         if let Some(cfg) = self.tenant_pools.clone() {
             builder = builder.tenant_pools(cfg);
         }
+        if let Some((pool, url)) = migrator {
+            builder = builder.migrate_through(pool, url);
+        }
         // A v2 project migrates its registry and fleet before it serves (8.3),
         // or waits for another process to; a v1 one never migrates on boot.
         // It waits on a live holder's heartbeat, never a flat lock timeout (6.11).
@@ -2233,7 +2314,7 @@ impl Cli {
             None
         } else {
             let engine =
-                crate::migrate::ProjectEngine::for_boot(&registry_pool, &migrations_dir, declared)
+                crate::migrate::ProjectEngine::for_boot(&engine_pool, &migrations_dir, declared)
                     .await?;
             match (
                 boot,
@@ -3269,6 +3350,194 @@ mod tests {
             cli = cli.migrate_on_boot(MigrateOnBoot::Wait);
         }
         let res = cli.run_with_args(vec!["runserver".into()]).await;
+        if let Err(e) = res {
+            eprintln!("{e}");
+            std::process::exit(3);
+        }
+    }
+
+    #[cfg(all(feature = "postgres", feature = "sqlite", feature = "config"))]
+    const MIGRATOR_CHILD: &str = "RUSTANGO_TEST_MIGRATOR_CHILD";
+    #[cfg(all(feature = "postgres", feature = "sqlite", feature = "config"))]
+    const MIGRATOR_URL: &str = "RUSTANGO_TEST_MIGRATOR_URL";
+    #[cfg(all(feature = "postgres", feature = "sqlite", feature = "config"))]
+    const MIGRATOR_VERB: &str = "RUSTANGO_TEST_MIGRATOR_VERB";
+
+    /// `MIGRATOR_VERB` run by [`migrator_url_child`] on `app`, with
+    /// `[migrate] database_url` set to `migrator`, if given; its stderr
+    /// goes to `err` (a pipe could fill and stall it).
+    #[cfg(all(feature = "postgres", feature = "sqlite", feature = "config"))]
+    fn migrator_child(
+        dir: &std::path::Path,
+        app: &str,
+        migrator: Option<&str>,
+        verb: &str,
+        port: u16,
+        err: &std::path::Path,
+    ) -> std::process::Child {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--ignored",
+                "--exact",
+                "manage::cli::tests::migrator_url_child",
+                "--nocapture",
+            ])
+            .env(MIGRATOR_CHILD, dir)
+            .env(MIGRATOR_VERB, verb)
+            .env("DATABASE_URL", app)
+            .env("RUSTANGO_BIND", format!("127.0.0.1:{port}"))
+            .env_remove(MIGRATOR_URL)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(err).unwrap());
+        if let Some(m) = migrator {
+            child.env(MIGRATOR_URL, m);
+        }
+        child.spawn().unwrap()
+    }
+
+    /// The child's exit code and stderr; `None` once it ran 60 s.
+    #[cfg(all(feature = "postgres", feature = "sqlite", feature = "config"))]
+    async fn exited(
+        child: &mut std::process::Child,
+        err: &std::path::Path,
+    ) -> Option<(Option<i32>, String)> {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                return Some((s.code(), std::fs::read_to_string(err).unwrap()));
+            }
+            if started.elapsed() > std::time::Duration::from_secs(60) {
+                let _ = child.kill();
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The app's URL goes through PgBouncer in transaction mode and
+    /// `[migrate] database_url` straight to the server: boot migrate and
+    /// `dbmigrate` succeed; without the setting the boot is refused.
+    #[cfg(all(feature = "postgres", feature = "sqlite", feature = "config"))]
+    #[tokio::test]
+    async fn a_migrator_url_migrates_past_a_transaction_pooler() {
+        let live = crate::testkit::matrix::live_url;
+        let (Some(direct), Some(pooled)) = (
+            live("DATABASE_URL", "postgres"),
+            live("PGBOUNCER_TEST_URL", "pgbouncer"),
+        ) else {
+            return;
+        };
+        let name = format!("rgo_migrator_{}", std::process::id());
+        let admin = crate::sql::Pool::connect(&direct).await.unwrap();
+        let drop_db = format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
+        crate::sql::raw_execute_pool(&drop_db, Vec::new(), &admin)
+            .await
+            .unwrap();
+        crate::sql::raw_execute_pool(&format!("CREATE DATABASE \"{name}\""), Vec::new(), &admin)
+            .await
+            .unwrap();
+        let on = |url: &str| format!("{}/{name}", url.rsplit_once('/').unwrap().0);
+        let (direct_db, pooled_db) = (on(&direct), on(&pooled));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |id: &str, parents: Vec<&str>, table: &str| {
+            serde_json::json!({"engine": 2, "format": 1, "id": id, "app": "project",
+                "parents": parents, "target": "tenant", "operations": [{"op": "create_table",
+                "v": 1, "table": {"name": table, "scope": "tenant", "fields": [
+                    {"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]})
+        };
+        std::fs::write(
+            dir.join("0001_a.json"),
+            file("0001_a", vec![], "mu_a").to_string(),
+        )
+        .unwrap();
+        let db = crate::sql::Pool::connect(&direct_db).await.unwrap();
+        let exists = |t: &'static str| {
+            let db = db.clone();
+            async move { crate::migrate::try_table_exists_here(&db, t).await.unwrap() }
+        };
+        // No migrator URL: the boot is refused, nothing applied.
+        let log = |n: &str| tmp.path().join(format!("{n}.err"));
+        let mut refused = migrator_child(
+            &dir,
+            &pooled_db,
+            None,
+            "runserver",
+            free_port(),
+            &log("refused"),
+        );
+        let (code, err) = exited(&mut refused, &log("refused"))
+            .await
+            .expect("a refused boot exits");
+        assert_eq!(code, Some(3), "{err}");
+        assert!(err.contains("transaction-mode pooler"), "{err}");
+        assert!(!exists("mu_a").await);
+        // The migrator URL: boot migrates directly and serves through the pooler.
+        let port = free_port();
+        let mut boot = migrator_child(
+            &dir,
+            &pooled_db,
+            Some(&direct_db),
+            "runserver",
+            port,
+            &log("boot"),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while http_status(port, "/ready").await != Some(200) {
+            if let Some(s) = boot.try_wait().unwrap() {
+                let err = std::fs::read_to_string(log("boot")).unwrap();
+                panic!("the boot exited ({s}): {err}");
+            }
+            assert!(std::time::Instant::now() < deadline, "never ready");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let _ = boot.kill();
+        let _ = boot.wait();
+        assert!(exists("mu_a").await);
+        // `dbmigrate apply` connects through it too.
+        std::fs::write(
+            dir.join("0002_b.json"),
+            file("0002_b", vec!["0001_a"], "mu_b").to_string(),
+        )
+        .unwrap();
+        let mut cli = migrator_child(
+            &dir,
+            &pooled_db,
+            Some(&direct_db),
+            "dbmigrate apply",
+            0,
+            &log("cli"),
+        );
+        let (code, err) = exited(&mut cli, &log("cli"))
+            .await
+            .expect("dbmigrate exits");
+        assert_eq!(code, Some(0), "{err}");
+        assert!(exists("mu_b").await);
+        db.close().await;
+        crate::sql::raw_execute_pool(&drop_db, Vec::new(), &admin)
+            .await
+            .unwrap();
+    }
+
+    /// The child of [`a_migrator_url_migrates_past_a_transaction_pooler`].
+    #[cfg(all(feature = "postgres", feature = "sqlite", feature = "config"))]
+    #[tokio::test]
+    #[ignore = "run by a_migrator_url_migrates_past_a_transaction_pooler"]
+    async fn migrator_url_child() {
+        let Some(dir) = std::env::var_os(MIGRATOR_CHILD) else {
+            return;
+        };
+        let mut s = crate::config::Settings::default();
+        s.migrate.database_url = std::env::var(MIGRATOR_URL).ok();
+        let verb = std::env::var(MIGRATOR_VERB).unwrap_or_default();
+        let res = Cli::new()
+            .with_settings(&s)
+            .migrations_dir(std::path::PathBuf::from(dir))
+            .with_health()
+            .run_with_args(verb.split(' ').map(str::to_owned).collect())
+            .await;
         if let Err(e) = res {
             eprintln!("{e}");
             std::process::exit(3);
