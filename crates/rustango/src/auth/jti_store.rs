@@ -295,14 +295,6 @@ mod cache_store {
     use crate::cache::keyspace::{Area, KeySpace};
     use crate::cache::BoxedCache;
 
-    /// [`JtiStore`] on a cache every replica shares, such as Redis: one
-    /// atomic `add` per spent id, kept until the token's `exp`.
-    ///
-    /// [`Self::new`] keys ids globally; `Self::in_scope` keys them under a
-    /// tenant, so the tenant's purge drops them too. A process-local cache
-    /// is refused: it evicts, and an evicted id is a token that redeems again.
-    /// Redis must not evict these keys either (`maxmemory-policy noeviction`
-    /// or `volatile-*` with room).
     /// Why [`CacheJtiStore`] refused a cache.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
     #[non_exhaustive]
@@ -316,6 +308,14 @@ mod cache_store {
         StoresNothing,
     }
 
+    /// [`JtiStore`] on a cache every replica shares, such as Redis: one
+    /// atomic `add` per spent id, kept until the token's `exp`.
+    ///
+    /// [`Self::new`] keys ids globally; `Self::in_scope` keys them under a
+    /// tenant, so the tenant's purge drops them too. A process-local cache
+    /// is refused: it evicts, and an evicted id is a token that redeems again.
+    /// Redis must not evict these keys either (`maxmemory-policy noeviction`
+    /// or `volatile-*` with room).
     #[derive(Clone)]
     pub struct CacheJtiStore {
         cache: BoxedCache,
