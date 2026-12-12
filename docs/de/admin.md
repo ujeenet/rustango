@@ -542,8 +542,10 @@ Eine Tenancy-App (`Cli::tenancy()`) wendet `title`, `subtitle`, `url_prefix`,
 `allowed_tables` und `read_only_tables` auch auf den Tenant-Admin an.
 
 Auch `[brand] primary_color` färbt diesen Admin nicht; es ist für die
-[Operator-Konsole](operator-console.md#branding). Das Session-Cookie ist
-`Secure`, außer bei `[security] secure_cookies = false`.
+[Operator-Konsole](operator-console.md#branding). Über `Cli` und
+`Builder::from_settings` ist das Session-Cookie `Secure`, außer bei
+`[security] secure_cookies = false`. Ein nacktes `Builder::new` ist nur auf der
+Prod-Stufe `Secure`; rufen Sie dort `.secure_cookies(true)` auf.
 
 Die `config/dev_settings.toml` des Scaffolds setzt `[brand] tagline = "dev"`,
 was hier als Untertitel erscheint; siehe

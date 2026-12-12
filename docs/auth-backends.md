@@ -155,25 +155,7 @@ let app = Router::new()
     .require_auth(backends);           // 401 if no backend matches
 ```
 
-> **These took a `Pool` before 0.57.11.** They do not any more, and the
-> change is a security fix, not tidying. The pool
-> was captured when the router was built and reused for every request,
-> so a credential issued by one tenant authenticated on another
-> tenant's host — the backends looked the user up in whichever database
-> the router happened to be constructed with, and `is_superuser`
-> travelled onward in a request extension without a re-query.
->
-> The pool now comes from the tenant resolved for **each request**.
-> Migration is dropping the argument:
->
-> ```rust
-> .require_auth(backends, pool.clone())  →  .require_auth(backends)
-> .require_perm("post.add", pool)        →  .require_perm("post.add")
-> ```
->
-> Mount the tenancy layer outside these. Without a tenant context in
-> request extensions they fail closed with a `500` rather than guess a
-> database.
+The database pool comes from the tenant resolved for **each request**, so a credential from one tenant never authenticates on another. Mount the tenancy layer outside these. Without a tenant context in the request extensions they fail closed with a `500` rather than guess a database.
 
 Verified behaviour:
 

@@ -579,8 +579,10 @@ Une app multi-tenant (`Cli::tenancy()`) applique aussi `title`, `subtitle`,
 `[brand]` habille aussi les pages d'erreur intégrées, qu'active `[errors]` ; voir [Pages d'erreur](html-views.md#pages-derreur).
 
 `[brand] primary_color` ne teinte pas non plus cet admin ; il sert à la
-[console opérateur](operator-console.md#identité-visuelle). Le cookie de session
-est `Secure` sauf si `[security] secure_cookies = false`.
+[console opérateur](operator-console.md#identité-visuelle). Via `Cli` et
+`Builder::from_settings`, le cookie de session est `Secure` sauf si
+`[security] secure_cookies = false`. Un `Builder::new` seul n'est `Secure` que
+sur le palier prod : appelez-y `.secure_cookies(true)`.
 
 Le `config/dev_settings.toml` du projet généré définit `[brand] tagline = "dev"`,
 qui s'affiche ici comme sous-titre ; voir

@@ -535,8 +535,10 @@ A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
 `[brand]` also styles the built-in error pages, which `[errors]` turns on; see [Error pages](html-views.md#error-pages).
 
 `[brand] primary_color` does not tint this admin either; it is for the
-[operator console](operator-console.md#branding). The session cookie is
-`Secure` unless `[security] secure_cookies = false`.
+[operator console](operator-console.md#branding). Through `Cli` and
+`Builder::from_settings` the session cookie is `Secure` unless
+`[security] secure_cookies = false`. A bare `Builder::new` is `Secure` only on
+the prod tier, so call `.secure_cookies(true)` there.
 
 The scaffold's `config/dev_settings.toml` sets `[brand] tagline = "dev"`,
 which shows here as the subtitle; see

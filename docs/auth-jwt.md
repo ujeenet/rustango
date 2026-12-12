@@ -242,10 +242,13 @@ secret, then call `decode` for real.
 
 ```rust
 let peek = rustango::auth::jwt::decode_unverified(&token)?;   // NOT trusted
-let kid = peek.get::<String>("kid");
-// ... look up the secret for `kid`, then verify properly:
+let kid = peek.get::<String>("key_id");   // your own claim, set at issue time
+// ... look up the secret for `key_id`, then verify properly:
 let claims = decode(&token, &resolved_secret)?;
 ```
+
+It reads payload claims only. The JOSE header, and so a header `kid`, is not
+returned: put your own key-id claim in the token if you rotate secrets.
 
 **Never authorize on `decode_unverified` output** — it carries no integrity
 guarantee.

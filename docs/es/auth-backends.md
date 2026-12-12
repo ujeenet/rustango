@@ -153,25 +153,7 @@ let app = Router::new()
     .require_auth(backends);           // 401 if no backend matches
 ```
 
-> **Antes de 0.57.11 recibían un `Pool`.** Ya no, y el cambio es una corrección
-> de seguridad, no un arreglo cosmético. El pool se capturaba al construir el
-> router y se reutilizaba en cada petición, así que una credencial emitida por un
-> tenant autenticaba en el host de otro tenant — los backends buscaban al usuario
-> en la base de datos con la que se hubiera construido el router, y
-> `is_superuser` seguía adelante en una extensión de la petición sin volver a
-> consultarse.
->
-> Ahora el pool sale del tenant resuelto en **cada petición**. Migrar consiste en
-> quitar el argumento:
->
-> ```rust
-> .require_auth(backends, pool.clone())  →  .require_auth(backends)
-> .require_perm("post.add", pool)        →  .require_perm("post.add")
-> ```
->
-> Monta la capa de tenancy por fuera de estas. Sin un contexto de tenant en las
-> extensiones de la petición fallan de forma cerrada con un `500` en lugar de
-> adivinar una base de datos.
+El pool de base de datos sale del tenant resuelto para **cada petición**, así que la credencial de un tenant nunca autentica en otro. Monta la capa de tenancy por fuera de estas. Sin contexto de tenant en las extensiones de la petición, fallan en modo cerrado con un `500` en vez de adivinar una base de datos.
 
 Comportamiento verificado:
 
