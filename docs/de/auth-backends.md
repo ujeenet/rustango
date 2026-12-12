@@ -106,9 +106,10 @@ abgelehnt. Außerhalb einer Tenant-Anfrage wird jeder Token mit `jti` abgelehnt,
 Sie einen Speicher übergeben, und zwar denselben wie der Lifecycle:
 
 ```rust
-use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::JtiStore;
+use rustango::tenancy::DbJtiStore;
 
-let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // in Produktion Redis
+let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));
 let lifecycle = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let backend = JwtBackend::new(secret).with_jti_store(Arc::clone(&shared));
 ```

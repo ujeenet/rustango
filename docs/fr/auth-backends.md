@@ -107,9 +107,10 @@ aussitôt. Hors d'une requête de tenant, tout token avec `jti` est refusé tant
 ne passez pas de magasin, qui doit être celui du cycle de vie :
 
 ```rust
-use rustango::auth::jti_store::{InMemoryJtiStore, JtiStore};
+use rustango::auth::jti_store::JtiStore;
+use rustango::tenancy::DbJtiStore;
 
-let shared: Arc<dyn JtiStore> = Arc::new(InMemoryJtiStore::new()); // Redis en production
+let shared: Arc<dyn JtiStore> = Arc::new(DbJtiStore::new(registry_pool));
 let lifecycle = JwtLifecycle::new(secret.clone()).with_jti_store(Arc::clone(&shared));
 let backend = JwtBackend::new(secret).with_jti_store(Arc::clone(&shared));
 ```
