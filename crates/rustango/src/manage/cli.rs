@@ -2229,6 +2229,18 @@ impl Cli {
         let boot = self.boot_migrate()?;
         let declared = self.declared_engine()?;
         let (migrations_dir, fleet_opts) = (self.migrations_dir.clone(), self.boot_fleet_options());
+        // The registry and schema-mode tenants migrate on `[migrate] database_url`.
+        let migrator = match self.migrator_url().filter(|_| boot != BootMigrate::Skip) {
+            Some(url) => {
+                let shown = crate::sql::connect_diagnosis::redact(&url);
+                tracing::info!(target: "rustango::migrate", url = %shown, "migrating through [migrate] database_url");
+                let pool = DB::connect_registry(&url)
+                    .await
+                    .map_err(|e| format!("[migrate] database_url ({shown}): {e}"))?;
+                Some((pool, url))
+            }
+            None => None,
+        };
         // `take` rather than a move: `mount_observability` below needs
         // `&self`, and moving the field out would partially move `self`.
         let api = std::mem::take(&mut self.api);
@@ -2261,18 +2273,6 @@ impl Cli {
             .unwrap_or_else(crate::tenancy::server::apex_domain);
         let registry = DB::connect_registry(&registry_url).await?;
         let registry_pool = DB::into_pool(registry.clone());
-        // The registry and schema-mode tenants migrate on `[migrate] database_url`.
-        let migrator = match self.migrator_url().filter(|_| boot != BootMigrate::Skip) {
-            Some(url) => {
-                let shown = crate::sql::connect_diagnosis::redact(&url);
-                tracing::info!(target: "rustango::migrate", url = %shown, "migrating through [migrate] database_url");
-                let pool = DB::connect_registry(&url)
-                    .await
-                    .map_err(|e| format!("[migrate] database_url ({shown}): {e}"))?;
-                Some((pool, url))
-            }
-            None => None,
-        };
         let engine_pool = migrator
             .as_ref()
             .map_or_else(|| registry_pool.clone(), |(p, _)| DB::into_pool(p.clone()));
