@@ -92,6 +92,7 @@ const UNBACKED: &[(&str, usize)] = &[
     ("migrations-v2-data-steps.md", 4),
     ("migrations-v2-adopt.md", 0),
     ("migrations-v2-rollback.md", 0),
+    ("migrations-v2-switch.md", 0),
     // Added when #1391 published the page. Pure prose, links and a table —
     // a zero row rather than a carve-out for fence-less pages, so that a
     // Rust example added here later is still caught by the budget.
