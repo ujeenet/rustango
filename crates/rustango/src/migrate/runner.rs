@@ -3122,8 +3122,8 @@ where
                     })
                 })
                 .await?;
-            // A server `wait_timeout` would end the idle session and free the lock.
-            Box::pin(sqlx::query("SET SESSION wait_timeout = 31536000").execute(held.conn()))
+            // The 2 s check keeps the session busy; a silent client's ends in a minute.
+            Box::pin(sqlx::query(crate::sql::mysql::LOCK_SESSION_IDLE_SQL).execute(held.conn()))
                 .await?;
             let check = crate::sql::mysql::session_lock_held_sql();
             // Boxed, like `body`: these futures sit in every migrate's stack.

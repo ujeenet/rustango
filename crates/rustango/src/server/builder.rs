@@ -31,6 +31,9 @@ pub struct Builder<DB: TenantDb> {
     registry_url: String,
     pools: Arc<TenantPools<DB>>,
     registry: sqlx::Pool<DB>,
+    /// `[migrate] database_url`'s registry and URL: the boot fleet migrates
+    /// and waits through it; the app keeps `registry`.
+    migrator: Option<(sqlx::Pool<DB>, String)>,
     pub(crate) show_only: Vec<String>,
     pub(crate) read_only: Vec<String>,
     admin_title: Option<String>,
@@ -184,6 +187,7 @@ impl<DB: TenantDb> Builder<DB> {
             registry_url: registry_url.into(),
             pools,
             registry,
+            migrator: None,
             show_only: Vec::new(),
             read_only: Vec::new(),
             admin_title: None,
@@ -616,6 +620,27 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// Migrate the registry and schema-mode tenants at boot through
+    /// `registry`, on `url`, not the app's pool (`[migrate] database_url`).
+    #[cfg(feature = "manage")]
+    #[must_use]
+    pub(crate) fn migrate_through(mut self, registry: sqlx::Pool<DB>, url: String) -> Self {
+        self.migrator = Some((registry, url));
+        self
+    }
+
+    /// The pools and registry URL the boot fleet migrates through: the
+    /// migrator's, configured as the app's, or the app's own.
+    fn migrator_pools(&self) -> (Arc<TenantPools<DB>>, String) {
+        match &self.migrator {
+            Some((registry, url)) => (
+                Arc::new(self.pools.on_registry(DB::into_pool(registry.clone()))),
+                url.clone(),
+            ),
+            None => (self.pools.clone(), self.registry_url.clone()),
+        }
+    }
+
     /// Check a custom tenant user model at startup. Same as
     /// [`crate::manage::Cli::user_model`].
     #[must_use]
@@ -823,13 +848,10 @@ impl<DB: TenantDb> Builder<DB> {
         &self,
         root: &std::path::Path,
     ) -> Result<(), crate::tenancy::TenancyError> {
-        let report = crate::tenancy::migrate_v2::run_fleet(
-            self.pools.as_ref(),
-            root,
-            &self.registry_url,
-            &self.fleet,
-        )
-        .await?;
+        let (pools, url) = self.migrator_pools();
+        let report =
+            crate::tenancy::migrate_v2::run_fleet(pools.as_ref(), root, &url, &self.fleet).await?;
+        drop(pools);
         {
             use crate::migrate::v2::run::{log_applied, AppliedOn};
             log_applied(AppliedOn::Registry, &report.registry);
@@ -1444,14 +1466,15 @@ impl<DB: TenantDb> Builder<DB> {
                 FleetBoot::Migrate => self.migrate_fleet_v2(&dir).await?,
                 FleetBoot::Wait => {
                     let stop = on_signal.flag();
+                    let (pools, url) = self.migrator_pools();
                     crate::migrate::v2::run::wait_for_head(
                         &stop,
                         crate::migrate::v2::run::BOOT_WAIT_EVERY,
                         || {
                             crate::tenancy::migrate_v2::fleet_behind(
-                                self.pools.as_ref(),
+                                pools.as_ref(),
                                 &dir,
-                                &self.registry_url,
+                                &url,
                                 &self.fleet,
                             )
                         },
@@ -1462,7 +1485,11 @@ impl<DB: TenantDb> Builder<DB> {
                     self.pools.watch_maintenance();
                 }
             }
-            let b = self;
+            let mut b = self;
+            // The migrator's pool is for boot only.
+            if let Some((registry, _)) = b.migrator.take() {
+                registry.close().await;
+            }
             // Boot hooks see the migrated registry, before `/ready` opens.
             after(b.registry.clone())
                 .await
