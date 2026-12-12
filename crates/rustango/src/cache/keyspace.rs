@@ -57,6 +57,9 @@ impl KeySpace {
     /// The key of `rest` in `area`.
     pub(crate) fn key(&self, area: Area, rest: &str) -> String {
         match self {
+            // An escaped bare key starts `~~` or `~tenant:`, never `~jti:`, so no
+            // app key reaches a spent token id.
+            Self::Global if area == Area::Jti => format!("{ESCAPE}{}:{rest}", area.name()),
             Self::Global => {
                 // The name is escaped in every area: a global key must never
                 // start with `tenant:<ns>:`, a tenant's key space.
@@ -141,6 +144,19 @@ mod tests {
         Area::Jti,
     ];
 
+    /// No app, page or rate-limit key is a global spent-token key.
+    #[test]
+    fn no_bare_key_reaches_a_spent_token_id() {
+        let jti = KeySpace::Global.key(Area::Jti, "x");
+        assert_eq!(jti, "~jti:x");
+        for area in [Area::App, Area::Page, Area::Rl] {
+            for rest in ["jti:x", "~jti:x", "~~jti:x", "tenant:x"] {
+                let k = KeySpace::Global.key(area, rest);
+                assert!(!k.starts_with("~jti:"), "{area:?} {rest}: {k}");
+            }
+        }
+    }
+
     /// Global keys are byte for byte what each module wrote before.
     #[test]
     fn global_keys_are_unchanged() {
@@ -158,7 +174,7 @@ mod tests {
                 "x:1",
                 "flag:x:1",
                 "session:x:1",
-                "jti:x:1"
+                "~jti:x:1"
             ]
         );
     }

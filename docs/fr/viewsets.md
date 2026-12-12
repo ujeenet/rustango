@@ -873,6 +873,11 @@ async fn export(perms: CallerPerms) -> StatusCode {
 }
 ```
 
+`require_perm` accepte les mêmes règles que les décorateurs : un codename, un
+`String`, un tableau (tous) ou une `PermRule`. `CallerPerms` lit l'utilisateur
+de la couche d'auth, sinon celui de la session du tenant, et marche donc aussi
+derrière les gardes des décorateurs.
+
 Sur `tenant_router`, l'utilisateur doit appartenir au tenant routé. Sur un
 `.router(prefix, pool)` à pool fixe, seul compte un utilisateur posé par votre
 propre couche d'auth mono-base ; l'utilisateur d'un tenant (`require_auth`, une

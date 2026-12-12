@@ -860,6 +860,10 @@ async fn export(perms: CallerPerms) -> StatusCode {
 }
 ```
 
+`require_perm` takes the same rules as the decorators: a codename, a `String`,
+an array (all of them) or a `PermRule`. `CallerPerms` reads the auth layer's
+user, else the tenant session's, so it also works behind the decorator gates.
+
 On `tenant_router` the user must belong to the routed tenant. On a fixed-pool
 `.router(prefix, pool)` only a user your own single-database auth layer put on
 the request counts; a tenant's user (`require_auth`, a session) is refused with

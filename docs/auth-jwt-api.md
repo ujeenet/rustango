@@ -274,6 +274,11 @@ persistence), and a lost id is a revoked token that works again, so keep
 globally; `CacheJtiStore::in_scope(&CacheScope::for_tenant(cache, &tenant))` keys them under
 the tenant, so the tenant's `purge()` drops them.
 
+`new` and `in_scope` return `UnfitJtiCache` for a process-local cache:
+`InMemoryCache` evicts, and an evicted id is a token that redeems again. Give
+Redis `maxmemory-policy noeviction` (or a `volatile-*` policy with room).
+Global ids are stored as `~jti:<id>`, a key no app key can be.
+
 ```rust
 use rustango::auth::jti_store::CacheJtiStore;
 
