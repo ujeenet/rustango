@@ -482,6 +482,57 @@ crate::register_library!(&[("0001_initial", DUP_1)]);
 crate::register_library!(&[("0001_initial", DUP_1)]);
 crate::register_library!(&[("0001_initial", BROKEN_1), ("0002_req", BROKEN_2)]);
 
+/// `make` before a linked library's sync would take its tables into the
+/// project chain, after which the sync is refused for good: it refuses,
+/// naming the sync; after the sync the project chain leaves them out.
+#[test]
+fn make_before_a_library_sync_refuses_and_after_it_leaves_the_tables_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let id = field("id", "i64", json!({"primary_key": true, "nullable": false}));
+    let m: crate::migrate::snapshot::SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "regshop_item", "model": "RegshopItem", "fields": [id.clone()]},
+        {"name": "pj_cart", "model": "PjCart", "fields": [id,
+            field("item_id", "i64", json!({"nullable": false,
+                "fk": {"kind": "fk", "to": "regshop_item", "on": "id", "on_delete": "CASCADE"}}))]},
+    ]}))
+    .unwrap();
+    let o = MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..MakeOptions::default()
+    };
+    let e = crate::migrate::v2::make::make(&dir, &dir, &m, &o).unwrap_err();
+    assert_eq!(e.code, Code::AppLabel, "{e}");
+    assert!(
+        e.msg.contains("regshop_item")
+            && e.msg.contains(env!("CARGO_PKG_NAME"))
+            && e.msg.contains("sync"),
+        "{e}"
+    );
+    assert!(!dir.exists(), "nothing written");
+    let lib = Library::registered("regshop").unwrap().unwrap();
+    lib.sync(&dir).unwrap();
+    let made = crate::migrate::v2::make::make(&dir, &dir, &m, &o)
+        .unwrap()
+        .unwrap();
+    let text = std::fs::read_to_string(&made.path).unwrap();
+    let file: Value = serde_json::from_str(&text).unwrap();
+    let created: Vec<&str> = file["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["op"] == "create_table")
+        .map(|o| o["table"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(created, ["pj_cart"], "{text}");
+    assert_eq!(
+        file["depends_on"],
+        json!(["regshop:0001_initial"]),
+        "{text}"
+    );
+    load(&dir).unwrap();
+}
+
 #[test]
 fn registered_finds_the_app_s_library_and_reports_the_rest() {
     let lib = Library::registered("regshop").unwrap().unwrap();

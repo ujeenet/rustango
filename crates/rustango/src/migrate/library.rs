@@ -717,6 +717,60 @@ impl<'a> TableOwner<'a> {
     }
 }
 
+/// A table `make` would write into `app`'s chain that a linked library
+/// claims while its folder is not synced: the project would own it, and
+/// every later sync of the library would be refused.
+///
+/// # Errors
+/// [`Code::AppLabel`] naming the table and the crate to sync.
+pub(crate) fn refuse_unsynced<'t>(
+    tables: impl IntoIterator<Item = &'t str>,
+    app: &str,
+    project: &super::v2::load::Project,
+    at: &str,
+) -> Result<(), LoadError> {
+    // A folder with files is a chain already, synced or the library's own checkout.
+    let has_files = |a: &str| project.files.iter().any(|f| f.file.app == a);
+    let pending: Vec<(&LibraryEntry, String)> = inventory::iter::<LibraryEntry>
+        .into_iter()
+        .filter_map(|e| e.app().map(|a| (e, a)))
+        .filter(|(_, a)| {
+            a != app && !has_files(a) && !project.libraries.iter().any(|m| m.app == *a)
+        })
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    // A registration that does not load still claims its app's models.
+    let linked: Vec<Marker> = pending
+        .iter()
+        .filter_map(|(e, _)| Library::new(e.crate_name, e.version, e.files).ok())
+        .map(|l| l.marker)
+        .collect();
+    for t in tables {
+        let label = crate::core::ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
+        let owner = match TableOwner::of(t, &linked) {
+            TableOwner::Library(m) => Some((m.crate_name.as_str(), m.version.as_str(), &m.app)),
+            _ => pending
+                .iter()
+                .find(|(_, a)| label == Some(a.as_str()))
+                .map(|(e, a)| (e.crate_name, e.version, a)),
+        };
+        if let Some((krate, version, lib_app)) = owner {
+            return Err(LoadError::new(
+                Code::AppLabel,
+                at,
+                format!(
+                    "`{t}` belongs to {krate} {version} (app `{lib_app}`), whose migrations are \
+                     not synced yet: run the sync command of {krate} first, so its own chain \
+                     creates the table, then run make again"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The table prefix the framework's system chain owns.
 const FRAMEWORK_PREFIX: &str = "rustango_";
 

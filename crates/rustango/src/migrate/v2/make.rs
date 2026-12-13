@@ -113,7 +113,7 @@ fn drops_required_default(op: &Op, new: &StateDoc) -> bool {
         new.tables
             .get(table)
             .and_then(|t| t.column(column))
-            .is_some_and(|c| !c.nullable && !c.has_default())
+            .is_some_and(ColumnDef::required)
     })
 }
 
@@ -487,6 +487,12 @@ fn make_target(
         );
         !others.contains_key(t) && !library && !label.is_some_and(|l| l != app && apps.contains(l))
     });
+    crate::migrate::library::refuse_unsynced(
+        new.tables.keys().map(String::as_str),
+        app,
+        project,
+        &at,
+    )?;
     refuse_unused_fills(&old, &owned, &new, &opts.fills, &at)?;
     // The differ starts from the chain with the table renames done.
     let (renamed, owned_now, rename_ops) = table_renames(&old, &owned, &new, opts, target, &at)?;
@@ -598,13 +604,17 @@ fn make_target(
             files.push((path2, t2));
         }
     }
-    if files.is_empty() && plan.fill_split {
+    if files.is_empty() && !plan.fill_split.is_empty() {
         return Err(err(
             Code::Fill,
             &at,
-            "a `--fill` default must be dropped in a contract file, and this change cannot be \
-             split into an expand and a contract file: pass `--no-split` to fill in one step \
-             (old code then fails to insert), or make the other changes in their own migration",
+            format!(
+                "`{}` is NOT NULL with no default, so its `--fill` stays a default until a \
+                 contract file drops it, and this change cannot be split into an expand and a \
+                 contract file: pass `--no-split` to fill in one step (old code then fails to \
+                 insert), or make the other changes in their own migration",
+                plan.fill_split.join("`, `")
+            ),
         ));
     }
     if files.is_empty() {
@@ -1604,8 +1614,9 @@ struct Plan {
     lines: Vec<String>,
     depends_on: Vec<String>,
     new: StateDoc,
-    /// A `--fill` became a default the contract file drops: no one-file plan.
-    fill_split: bool,
+    /// Each required column whose `--fill` became a default the contract
+    /// file drops: no one-file plan.
+    fill_split: Vec<String>,
 }
 
 /// An op without `v`: the file's [`super::format::stamp`] sets it.
@@ -1749,8 +1760,10 @@ fn diff(
     let mut add_indexes = Vec::new();
     let mut add_checks = Vec::new();
     let mut add_fks = Vec::new();
-    // Each `--fill` default's drop: last, alone, so it splits into contract.
+    // Each `--fill` default's drop on a required column: last, alone, so it
+    // splits into contract; `fill_split` names those columns.
     let mut fill_drops = Vec::new();
+    let mut fill_split = Vec::new();
     let mut lines: Vec<(usize, String)> = Vec::new();
     let mut depends_on = BTreeSet::new();
     // SQLite drops a default by a rebuild, so a split buys it nothing.
@@ -1988,29 +2001,47 @@ fn diff(
                 None => {
                     let key = format!("{name}.{}", c.column);
                     let mut payload = json!({"table": name, "column": field_json(c, None)});
-                    if let Some(fill) = fills.get(&key).filter(|_| split_fills) {
+                    let fill = fills.get(&key);
+                    // `fill` is only for a required column; any other takes the
+                    // fill as a temporary default, its own restored in this file.
+                    if let Some(fill) = fill.filter(|_| !c.required() || split_fills) {
                         let lit =
                             super::fill::FillLiteral::parse(fill, c, &backends).map_err(|why| {
-                                err(
-                                    Code::Fill,
-                                    at,
+                                let fix = if c.required() {
                                     format!(
-                                        "`--fill {key}={fill}` cannot stay as a default until the \
-                                     contract file: {why}. Give a literal, or `--no-split` to \
-                                     fill in one step (old code then fails to insert)"
-                                    ),
-                                )
+                                        "cannot stay as a default until the contract file: \
+                                         {why}. Give a literal, or `--no-split` to fill in one \
+                                         step (old code then fails to insert)"
+                                    )
+                                } else {
+                                    format!(
+                                        "fills the rows already there through a temporary \
+                                         default, as the column is nullable or has a default: \
+                                         {why}. Give a literal"
+                                    )
+                                };
+                                err(Code::Fill, at, format!("`--fill {key}={fill}` {fix}"))
                             })?;
                         let with = lit.on(c);
                         payload["column"] = field_json(&with, None);
-                        fill_drops.push(op(
+                        let restore = op(
                             "alter_column",
                             json!({"table": name, "column": c.column, "changes": changes(&with, c)}),
-                        ));
-                        lines.push((12, format!("~ alter_column {key} (drop the fill default)")));
-                    } else if let Some(fill) = fills.get(&key) {
+                        );
+                        if c.required() {
+                            fill_drops.push(restore);
+                            fill_split.push(key.clone());
+                            lines.push((
+                                12,
+                                format!("~ alter_column {key} (drop the fill default)"),
+                            ));
+                        } else if with != *c {
+                            alters.push(restore);
+                            lines.push((7, format!("~ alter_column {key} (end the fill default)")));
+                        }
+                    } else if let Some(fill) = fill {
                         payload["fill"] = json!(fill);
-                    } else if !c.nullable && !c.has_default() && c.generated_as.is_none() {
+                    } else if c.required() && c.generated_as.is_none() {
                         return Err(err(
                             Code::Fill,
                             at,
@@ -2109,11 +2140,10 @@ fn diff(
     .into_iter()
     .flatten()
     .collect();
-    let before_fill_drops = ops.len();
     ops.extend(fill_drops);
     lines.sort_by_key(|(k, _)| *k);
     Ok(Plan {
-        fill_split: ops.len() > before_fill_drops,
+        fill_split,
         ops,
         lines: lines.into_iter().map(|(_, l)| l).collect(),
         depends_on: depends_on.into_iter().collect(),

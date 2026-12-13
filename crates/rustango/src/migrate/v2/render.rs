@@ -842,7 +842,13 @@ fn mysql_default_only(from: &ColumnDef, to: &ColumnDef) -> Option<String> {
         return None;
     }
     let Some(text) = to.rendered_default(Backend::Mysql) else {
-        return Some("DROP DEFAULT".to_owned());
+        // `DROP DEFAULT` leaves a nullable column no default: inserts omitting it fail (1364).
+        let clause = if to.nullable {
+            "SET DEFAULT NULL"
+        } else {
+            "DROP DEFAULT"
+        };
+        return Some(clause.to_owned());
     };
     (!text.trim_start().starts_with('(')).then(|| format!("SET DEFAULT {text}"))
 }
@@ -2328,8 +2334,7 @@ impl Render<'_> {
         fill: Option<&str>,
     ) -> Result<Vec<Unit>, LoadError> {
         let d = self.d;
-        let not_null_no_default =
-            !column.nullable && !column.has_default() && column.generated_as.is_none();
+        let not_null_no_default = column.required() && column.generated_as.is_none();
         if fill.is_some() && !not_null_no_default {
             return Err(self.err(
                 Code::Fill,

@@ -1487,3 +1487,46 @@ fn a_fill_in_a_change_that_cannot_split_is_refused() {
     assert!(e.to_string().contains("cannot be split"), "{e}");
     assert_eq!(files_in(&dir).len(), 1, "nothing written");
 }
+
+/// `--fill` on a nullable or defaulted column fills the rows already there
+/// in one file: no old writer needs the temporary default, so its removal
+/// waits for no contract file, on any backend set.
+#[test]
+fn a_fill_on_a_nullable_or_defaulted_column_is_one_file() {
+    for (extra, to) in [
+        (json!({"nullable": true}), Value::Null),
+        (json!({"default": "3"}), json!("3")),
+    ] {
+        for o in [
+            opts(),
+            MakeOptions {
+                no_split: true,
+                ..opts()
+            },
+            MakeOptions {
+                backends: vec![Backend::Sqlite],
+                ..opts()
+            },
+        ] {
+            let (_tmp, dir, m) = with_pages("i32", extra.clone());
+            let mut o = o;
+            o.fills.insert("mk_book.pages".into(), "7".into());
+            let made = make(&dir, &dir, &m, &o).unwrap_or_else(|e| panic!("{extra}: {e}"));
+            let made = made.unwrap();
+            assert_eq!(files_in(&dir).len(), 2, "{extra}: no contract file");
+            let file = read_json(&made.path);
+            assert!(file.get("phase").is_none(), "{file}");
+            assert_eq!(ops_of(&made.path), ["add_column", "alter_column"], "{file}");
+            let add = &file["operations"][0];
+            assert_eq!(add["column"]["default"], "7", "{add}");
+            assert!(add.get("fill").is_none(), "{add}");
+            assert_eq!(
+                file["operations"][1]["changes"]["default"],
+                json!({"from": "7", "to": to}),
+                "{file}"
+            );
+            super::super::load::load_project(&dir).unwrap();
+            assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+        }
+    }
+}

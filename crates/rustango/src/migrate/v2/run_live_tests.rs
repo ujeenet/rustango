@@ -6397,6 +6397,88 @@ async fn old_writer_survives_expand(b: B) {
     assert_eq!(ids, [(1,), (2,), (3,), (4,)], "{b:?}: window rows survive");
 }
 
+/// `--fill` on a nullable and on a defaulted column fills the rows already
+/// there in the expand file; a NOT NULL column with no default still keeps
+/// its fill default until the contract file.
+async fn a_fill_on_nullable_and_defaulted_columns_applies(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let models = |fields: Value| -> crate::migrate::snapshot::SchemaSnapshot {
+        serde_json::from_value(json!({"tables": [{"name": "fn_item", "model": "FnItem",
+            "fields": fields}]}))
+        .unwrap()
+    };
+    let field = |name: &str, extra: Value| {
+        let mut f = json!({"name": name, "column": name, "ty": "i64", "nullable": false,
+            "primary_key": false});
+        for (k, v) in extra.as_object().unwrap() {
+            f[k] = v.clone();
+        }
+        f
+    };
+    let id = field("id", json!({"primary_key": true}));
+    let src = field(
+        "src",
+        json!({"ty": "string", "max_length": 20, "nullable": true}),
+    );
+    let st = field(
+        "st",
+        json!({"ty": "string", "max_length": 20, "default": "'new'"}),
+    );
+    let qty = field("qty", json!({}));
+    let mut mk = super::super::make::MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..super::super::make::MakeOptions::default()
+    };
+    super::super::make::make(&dir, &dir, &models(json!([id])), &mk)
+        .unwrap()
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let exec = |sql: &'static str| raw_execute_pool(sql, Vec::new(), pool);
+    exec("INSERT INTO fn_item (id) VALUES (1)").await.unwrap();
+    mk.fills.insert("fn_item.src".into(), "'legacy'".into());
+    mk.fills.insert("fn_item.st".into(), "'old'".into());
+    let made = super::super::make::make(&dir, &dir, &models(json!([id, src, st])), &mk)
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"))
+        .unwrap();
+    assert_eq!(made.written.len(), 1, "{b:?}: no contract file: {made:?}");
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    exec("INSERT INTO fn_item (id) VALUES (2)").await.unwrap();
+    mk.fills.clear();
+    mk.fills.insert("fn_item.qty".into(), "5".into());
+    let made = super::super::make::make(&dir, &dir, &models(json!([id, src, st, qty])), &mk)
+        .unwrap()
+        .unwrap();
+    assert_eq!(made.written.len(), 2, "{b:?}: qty still splits: {made:?}");
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    exec("INSERT INTO fn_item (id, qty) VALUES (3, 9)")
+        .await
+        .unwrap();
+    let rows: Vec<(i64, Option<String>, String, i64)> = raw_query_pool(
+        "SELECT id, src, st, qty FROM fn_item ORDER BY id",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (1, Some("legacy".to_owned()), "old".to_owned(), 5),
+            (2, None, "new".to_owned(), 5),
+            (3, None, "new".to_owned(), 9)
+        ],
+        "{b:?}"
+    );
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
 // ---- library chains ----
 
 /// The library's `lb_item` and the project's `lb_order` pointing at it;
@@ -6579,6 +6661,7 @@ per_backend!(
     a_removed_library_only_warns,
     a_deleted_app_folder_still_refuses,
     old_writer_survives_expand,
+    a_fill_on_nullable_and_defaulted_columns_applies,
     a_model_on_the_through_table_owns_it,
     apply_rollback_reapply,
     embedded_runs_system_chain_and_apps,
