@@ -262,23 +262,31 @@ impl Dialect for Postgres {
     }
 
     /// `DROP DATABASE` ends an autovacuum worker itself, so it is neither.
-    fn database_sessions_sql(&self, db: &DatabaseName, tag: &str) -> Option<CompiledStatement> {
+    fn database_sessions_sql(&self, db: &str, tag: &str) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             "SELECT count(*) FILTER (WHERE application_name = $2), \
                   count(*) FILTER (WHERE application_name IS DISTINCT FROM $2) \
                   FROM pg_stat_activity WHERE datname = $1 \
                   AND backend_type IS DISTINCT FROM 'autovacuum worker'"
                 .to_owned(),
-            [db.as_str().to_owned(), tag.to_owned()],
+            [db.to_owned(), tag.to_owned()],
         ))
     }
 
-    fn end_sessions_sql(&self, db: &DatabaseName, tag: &str) -> Option<CompiledStatement> {
+    fn end_sessions_sql(&self, db: &str, tag: &str) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
                   WHERE datname = $1 AND application_name = $2"
                 .to_owned(),
-            [db.as_str().to_owned(), tag.to_owned()],
+            [db.to_owned(), tag.to_owned()],
+        ))
+    }
+
+    /// Refuses everyone, superusers too; sessions already open stay.
+    fn allow_connections_sql(&self, db: &str, allow: bool) -> Option<String> {
+        Some(format!(
+            "ALTER DATABASE {} ALLOW_CONNECTIONS {allow}",
+            self.quote_ident(db)
         ))
     }
 

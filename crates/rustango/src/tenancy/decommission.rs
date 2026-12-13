@@ -553,6 +553,8 @@ async fn close_plan(plan: DropPlan) {
         DropPlan::Server(s) => s.admin.close().await,
         #[cfg(feature = "mysql")]
         DropPlan::BroughtElsewhere(BroughtDrop::Server { pool, .. }) => pool.close().await,
+        #[cfg(feature = "postgres")]
+        DropPlan::Brought(target) => target.admin.close().await,
         _ => {}
     }
 }
@@ -617,7 +619,7 @@ async fn check_purge<DB: TenantDb>(
                 "refusing to drop this tenant's database — tenant `{other}` uses it too"
             )));
         }
-        let mut target = PgDropTarget::connect(&opts, super::pools::tenant_session_tag(id)).await?;
+        let target = PgDropTarget::connect(&opts, super::pools::tenant_session_tag(id)).await?;
         target.refuse_foreign_sessions().await?;
         // An idle alias holds no session and spells the host its own way.
         if let Ok(Some(me)) = DbIdentity::of_url(&url).await {
@@ -1260,8 +1262,8 @@ async fn database_claimed<DB: TenantDb>(
 /// dropped. Built and checked before the org is touched.
 #[cfg(feature = "postgres")]
 struct PgDropTarget {
-    admin: crate::sql::sqlx::PgConnection,
-    dbname: String,
+    admin: crate::sql::Pool,
+    database: crate::sql::server::BroughtDatabase,
     /// The `application_name` this tenant's pools connect with.
     tag: String,
 }
@@ -1272,7 +1274,6 @@ impl PgDropTarget {
         opts: &crate::sql::sqlx::postgres::PgConnectOptions,
         tag: String,
     ) -> Result<Self, TenancyError> {
-        use crate::sql::sqlx::ConnectOptions;
         let dbname = opts.get_database().ok_or_else(|| {
             TenancyError::Validation(
                 "the tenant's database URL names no database — nothing to drop".into(),
@@ -1283,70 +1284,58 @@ impl PgDropTarget {
                 "refusing to drop `{dbname}` — that is a Postgres system database"
             )));
         }
-        let dbname = dbname.to_owned();
+        let database = crate::sql::server::BroughtDatabase::new(dbname)
+            .map_err(|e| TenancyError::Validation(e.to_string()))?;
         // `DROP DATABASE` cannot run from inside the database being
         // dropped, so this connects to `postgres` on the same server.
-        let admin = opts
-            .clone()
-            .database(crate::sql::server::PG_MAINTENANCE_DATABASE)
-            .connect()
+        let admin = crate::sql::sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                opts.clone()
+                    .database(crate::sql::server::PG_MAINTENANCE_DATABASE),
+            )
             .await?;
-        Ok(Self { admin, dbname, tag })
+        Ok(Self {
+            admin: admin.into(),
+            database,
+            tag,
+        })
     }
 
     fn in_use(&self) -> TenancyError {
         TenancyError::Validation(format!(
             "database `{}` has sessions this tenant's pools did not open \
              (another tenant, the registry or an operator); close them and purge again",
-            self.dbname
+            self.database.as_str()
         ))
     }
 
     /// Refuse while any session not tagged as this tenant is open. Not an
     /// autovacuum worker: the drop ends that one itself.
-    async fn refuse_foreign_sessions(&mut self) -> Result<(), TenancyError> {
-        let foreign: i64 = crate::sql::sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity \
-             WHERE datname = $1 AND application_name IS DISTINCT FROM $2 \
-             AND backend_type IS DISTINCT FROM 'autovacuum worker'",
-        )
-        .bind(&self.dbname)
-        .bind(&self.tag)
-        .fetch_one(&mut self.admin)
-        .await?;
-        if foreign > 0 {
+    async fn refuse_foreign_sessions(&self) -> Result<(), TenancyError> {
+        let open = super::server_admin::sessions_in(&self.admin, self.database.as_str(), &self.tag)
+            .await?;
+        if open.foreign > 0 {
             return Err(self.in_use());
         }
         Ok(())
     }
 
-    /// End this tenant's own sessions, on any pod, then a plain drop: a
-    /// session that appeared since the check still blocks it (#2291).
-    async fn drop(&mut self) -> Result<(), TenancyError> {
-        crate::sql::sqlx::query(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
-             WHERE datname = $1 AND application_name = $2",
-        )
-        .bind(&self.dbname)
-        .bind(&self.tag)
-        .execute(&mut self.admin)
-        .await?;
-        // Postgres by construction — the caller checks `backend_kind`.
-        let sql = format!(
-            "DROP DATABASE IF EXISTS \"{}\"",
-            self.dbname.replace('"', "\"\"")
-        );
-        match crate::sql::audited::query(sql)
-            .execute(&mut self.admin)
+    /// Refuse new sessions, end this tenant's own on any pod, then drop: no
+    /// pod can reconnect in between.
+    async fn drop(&self) -> Result<(), TenancyError> {
+        use super::server_admin::ClosedDropError;
+        super::server_admin::drop_closed(&self.admin, &self.database, &self.tag)
             .await
-        {
-            Ok(_) => Ok(()),
-            // 55006 object_in_use.
-            Err(crate::sql::sqlx::Error::Database(e)) if e.code().as_deref() == Some("55006") => {
-                Err(self.in_use())
-            }
-            Err(e) => Err(e.into()),
-        }
+            .map_err(|e| match e {
+                ClosedDropError::Foreign => self.in_use(),
+                ClosedDropError::Busy => TenancyError::Validation(format!(
+                    "database `{}` still had this tenant's sessions after they were ended; \
+                     purge again",
+                    self.database.as_str()
+                )),
+                ClosedDropError::Db(e) => e.into(),
+            })
     }
 }
 

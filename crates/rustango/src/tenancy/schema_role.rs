@@ -110,20 +110,44 @@ impl TenantRole {
     }
 }
 
-/// The role exists and may use `schema`.
-pub(crate) async fn can_use(
+/// What the running login must do before `role` may use `schema`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoleSetup {
+    /// The role is missing or lacks the schema: [`ensure`].
+    Ensure,
+    /// Tables this login makes would not reach the role: [`cover`].
+    Cover,
+    Ready,
+}
+
+/// Read in one query, as it runs on every scoped pool build.
+pub(crate) async fn setup_needed(
     registry: &PgPool,
     role: &TenantRole,
     schema: &str,
-) -> Result<bool, TenancyError> {
-    Ok(sqlx::query_scalar(
-        "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1) \
-         THEN has_schema_privilege($1, $2, 'USAGE') ELSE false END",
+) -> Result<RoleSetup, TenancyError> {
+    let state: i32 = sqlx::query_scalar(
+        "SELECT CASE \
+           WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1) THEN 0 \
+           WHEN NOT has_schema_privilege($1, $2, 'USAGE') THEN 0 \
+           WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl d \
+             JOIN pg_catalog.pg_namespace n ON n.oid = d.defaclnamespace \
+             CROSS JOIN LATERAL aclexplode(d.defaclacl) a \
+             JOIN pg_catalog.pg_roles g ON g.oid = a.grantee \
+             JOIN pg_catalog.pg_roles me ON me.oid = d.defaclrole \
+             WHERE me.rolname = current_user AND n.nspname = $2 \
+               AND d.defaclobjtype = 'r' AND g.rolname = $1) THEN 2 \
+           ELSE 1 END",
     )
     .bind(&role.name)
     .bind(schema)
     .fetch_one(registry)
-    .await?)
+    .await?;
+    Ok(match state {
+        0 => RoleSetup::Ensure,
+        1 => RoleSetup::Cover,
+        _ => RoleSetup::Ready,
+    })
 }
 
 /// `true` for a wrong password, as after a secret rotation. Not `28000`:
@@ -183,11 +207,7 @@ pub(crate) async fn ensure(
     };
     // Role DDL runs on a registry connection of its own.
     let mut tx = registry.begin().await?;
-    // One process at a time per role, so two first logins don't race.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-        .bind(format!("rustango.tenant-role:{}", role.name))
-        .execute(&mut *tx)
-        .await?;
+    lock_role(&mut tx, &role.name).await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)")
             .bind(&role.name)
@@ -209,20 +229,8 @@ pub(crate) async fn ensure(
     for sql in &login {
         run(&mut tx, sql, schema).await?;
     }
-    // Rows only: TRIGGER, TRUNCATE or REFERENCES would let tenant SQL act
-    // when the registry login writes these tables.
-    let mut stmts = vec![
-        format!("GRANT USAGE ON SCHEMA {s} TO {r}"),
-        format!("GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA {s} TO {r}"),
-        format!("GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA {s} TO {r}"),
-        format!("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {s} TO {r}"),
-        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT {TABLE_RIGHTS} ON TABLES TO {r}"),
-        format!(
-            "ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT {SEQUENCE_RIGHTS} ON SEQUENCES TO {r}"
-        ),
-        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT EXECUTE ON FUNCTIONS TO {r}"),
-        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT USAGE ON TYPES TO {r}"),
-    ];
+    let mut stmts = vec![format!("GRANT USAGE ON SCHEMA {s} TO {r}")];
+    stmts.extend(own_object_grants(&mut tx, schema, &role.name).await?);
     // Each sibling schema `[tenancy.schema_aliases]` gave the tenant and the
     // registry holds claimed for it; one not made or claimed yet gets its
     // grants from the run that claims and makes it.
@@ -277,6 +285,124 @@ async fn lock_ledgers(
     Ledger::pg_lock_down(&[&project, &system], conn, schema, role)
         .await
         .map_err(TenancyError::Migrate)
+}
+
+/// Let `role` use what the running login made in `schema` and makes there
+/// later. For a second DDL login beside the one that ran [`ensure`] (the app
+/// beside a migrator): default privileges hold per creating login. Needs no
+/// CREATEROLE.
+pub(crate) async fn cover(
+    registry: &PgPool,
+    role: &TenantRole,
+    schema: &str,
+) -> Result<(), TenancyError> {
+    let mut tx = registry.begin().await?;
+    lock_role(&mut tx, &role.name).await?;
+    for sql in own_object_grants(&mut tx, schema, &role.name).await? {
+        run(&mut tx, &sql, schema).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// One process at a time per role, so two first logins don't race.
+async fn lock_role(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    role: &str,
+) -> Result<(), TenancyError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("rustango.tenant-role:{role}"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Rows for `role` on what the running login may grant in `schema` (owns,
+/// or holds with grant option), and on what it makes there later. Not
+/// `ON ALL TABLES`: a table another login made fails that with `42501`.
+/// Not the ledgers: [`lock_ledgers`] gives those.
+async fn own_object_grants(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema: &str,
+    role: &str,
+) -> Result<Vec<String>, TenancyError> {
+    use crate::migrate::v2::ledger::Ledger;
+    let ledgers: Vec<String> = [Ledger::default_names(), Ledger::system()]
+        .into_iter()
+        .flat_map(|l| [l.table, l.events, l.progress, l.undo])
+        .collect();
+    let relations: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT c.relname::text, c.relkind = 'S' FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') \
+           AND NOT c.relname::text = ANY($2) \
+           AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(c.oid, \
+                 'USAGE WITH GRANT OPTION, SELECT WITH GRANT OPTION, UPDATE WITH GRANT OPTION') \
+               ELSE has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION, \
+                 INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION, DELETE WITH GRANT OPTION') \
+               END \
+         ORDER BY 1",
+    )
+    .bind(schema)
+    .bind(&ledgers)
+    .fetch_all(&mut **tx)
+    .await?;
+    // `regprocedure` prints a name and argument types that read back the same.
+    let routines: Vec<String> = sqlx::query_scalar(
+        "SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc p \
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = $1 AND p.prokind <> 'p' \
+           AND has_function_privilege(p.oid, 'EXECUTE WITH GRANT OPTION') \
+         ORDER BY 1",
+    )
+    .bind(schema)
+    .fetch_all(&mut **tx)
+    .await?;
+    let (s, r) = (q(schema), q(role));
+    let named = |sequences: bool| -> Vec<String> {
+        relations
+            .iter()
+            .filter(|(_, seq)| *seq == sequences)
+            .map(|(name, _)| format!("{s}.{}", q(name)))
+            .collect()
+    };
+    let (tables, sequences) = (named(false), named(true));
+    // Rows only: TRIGGER, TRUNCATE or REFERENCES would let tenant SQL act
+    // when the registry login writes these tables.
+    let mut stmts = Vec::new();
+    if !tables.is_empty() {
+        stmts.push(format!(
+            "GRANT {TABLE_RIGHTS} ON TABLE {} TO {r}",
+            tables.join(", ")
+        ));
+    }
+    if !sequences.is_empty() {
+        stmts.push(format!(
+            "GRANT {SEQUENCE_RIGHTS} ON SEQUENCE {} TO {r}",
+            sequences.join(", ")
+        ));
+    }
+    if !routines.is_empty() {
+        stmts.push(format!(
+            "GRANT EXECUTE ON ROUTINE {} TO {r}",
+            routines.join(", ")
+        ));
+    }
+    stmts.extend(default_privileges(&s, &r));
+    Ok(stmts)
+}
+
+/// Rows in tables, sequences, functions and types the running login makes
+/// later in schema `s`, for `to` (both quoted).
+fn default_privileges(s: &str, to: &str) -> [String; 4] {
+    [
+        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT {TABLE_RIGHTS} ON TABLES TO {to}"),
+        format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT {SEQUENCE_RIGHTS} ON SEQUENCES TO {to}"
+        ),
+        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT EXECUTE ON FUNCTIONS TO {to}"),
+        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {s} GRANT USAGE ON TYPES TO {to}"),
+    ]
 }
 
 /// Database mode with a separate migrator login (this pool's): the schema
@@ -350,13 +476,8 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
             format!("GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA public TO {l}"),
             format!("GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA public TO {l}"),
             format!("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO {l}"),
-            format!("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT {TABLE_RIGHTS} ON TABLES TO {l}"),
-            format!(
-                "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT {SEQUENCE_RIGHTS} ON SEQUENCES TO {l}"
-            ),
-            format!("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO {l}"),
-            format!("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON TYPES TO {l}"),
         ]);
+        stmts.extend(default_privileges("public", &l));
     }
     for sql in &stmts {
         crate::sql::audited::query(sql.to_owned())

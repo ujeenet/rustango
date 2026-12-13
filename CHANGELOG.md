@@ -63,6 +63,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Nine CSS variables the templates used were never defined (the login button text was black on the brand colour).
 - Required fields are no longer red before the user types.
 - `[brand] primary_color` on the error pages no longer needs the `tenancy` feature.
+- A PostgreSQL tenant purge refuses new connections to the database before it ends the tenant's sessions, so another pod reconnecting no longer makes the drop fail half-way.
+- Schema tenant roles can use tables a second login makes (the app beside a `[migrate]` login, as `ddl_pool` does), and role set-up no longer fails on a table another login owns.
 
 ## [0.95.0] — 2026-12-12
 

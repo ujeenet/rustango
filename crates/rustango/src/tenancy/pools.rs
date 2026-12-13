@@ -39,6 +39,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
 
 #[cfg(feature = "postgres")]
+use super::schema_role::RoleSetup;
+#[cfg(feature = "postgres")]
 use crate::sql::sqlx::postgres::{PgPool, PgPoolOptions};
 use crate::sql::sqlx::{self, Database};
 use tokio::sync::RwLock;
@@ -2051,8 +2053,12 @@ impl TenantPools<sqlx::Postgres> {
             ));
         };
         // A missing role, or a schema recreated since its grants: set it up first.
-        if !super::schema_role::can_use(registry, &role, schema).await? {
-            super::schema_role::ensure(registry, &role, schema, &path.schemas[1..]).await?;
+        match super::schema_role::setup_needed(registry, &role, schema).await? {
+            RoleSetup::Ensure => {
+                super::schema_role::ensure(registry, &role, schema, &path.schemas[1..]).await?;
+            }
+            RoleSetup::Cover => super::schema_role::cover(registry, &role, schema).await?,
+            RoleSetup::Ready => {}
         }
         // Never reset the password here: two secrets would flip it back and forth.
         let err = match path
@@ -2076,11 +2082,19 @@ impl TenantPools<sqlx::Postgres> {
         Err(super::schema_role::login_error(&role, err))
     }
 
-    /// A small uncached pool on the tenant's schema logging in as the registry.
+    /// A small uncached pool on the tenant's schema logging in as the
+    /// registry. Tables it makes reach the tenant role, set up or not.
     async fn registry_scoped_pool(&self, org: &Org) -> Result<PgPool, TenancyError> {
         let timeout = self.config.database_pool_acquire_timeout;
         let schema = org.effective_schema();
         let registry = self.pg_registry(&org.slug)?;
+        if let Some(role) = self.tenant_role(schema).await? {
+            // No role yet: the `ensure` that makes it grants what is here by then.
+            if super::schema_role::setup_needed(registry, &role, schema).await? == RoleSetup::Cover
+            {
+                super::schema_role::cover(registry, &role, schema).await?;
+            }
+        }
         let path = TenantSearchPath::open(registry, schema, FallThrough::OpenPool, timeout).await?;
         let options = PgPoolOptions::new()
             .max_connections(2)
