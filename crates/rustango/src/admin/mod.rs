@@ -40,6 +40,7 @@
 //!   Basic auth middleware.
 
 mod action;
+pub(crate) mod assets;
 mod audit;
 mod auth;
 pub mod computed_fields;
@@ -53,7 +54,9 @@ mod forms;
 mod helpers;
 pub mod inlines;
 pub mod list_filters;
+pub(crate) mod login_facts;
 mod login_view;
+mod notice;
 mod manage_admin;
 pub mod queryset_hooks;
 pub mod session;

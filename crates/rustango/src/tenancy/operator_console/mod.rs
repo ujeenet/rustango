@@ -583,10 +583,7 @@ pub(crate) fn access_log_layer() -> crate::middleware::access_log::AccessLogLaye
 
 /// The operator console's templates, by name.
 pub(crate) const OPERATOR_TEMPLATES: &[(&str, &str)] = &[
-    (
-        "_theme_tokens.html",
-        include_str!("../../styles/theme_tokens.html"),
-    ),
+    crate::styles::THEME_TOKENS,
     (
         "_op_styles.html",
         include_str!("../templates/_op_styles.html"),

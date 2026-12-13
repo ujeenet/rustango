@@ -1,30 +1,40 @@
 {% extends "base.html" %}
 {% block title %}{{ model.label_plural | default(value=model.name) }} — rustango admin{% endblock title %}
-{% block body %}
+{% block breadcrumbs %}
 <nav class="breadcrumb" aria-label="breadcrumb">
   <ol>
     <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
     <li><strong>{{ model.label_plural | default(value=model.name) }}</strong></li>
   </ol>
 </nav>
-<h1>{{ model.label_plural | default(value=model.name) }}</h1>
+{% endblock breadcrumbs %}
+{% block body %}
+<div class="page-head">
+  <div class="titles">
+    <h1>{{ model.label_plural | default(value=model.name) }}</h1>
+    <p class="meta list-meta">Table: <code>{{ model.table }}</code>
+    <span class="dot"></span>
+    {% if count_skipped %}
+      <em>row count hidden (large table)</em>
+    {% else %}
+      <span>{{ total }} row{{ plural }}</span>
+    {% endif %}
+    {% if read_only %}
+      <span class="dot"></span><span class="badge b-neutral">read-only</span>
+    {% endif %}
+    </p>
+  </div>
+  <div class="page-actions">
+    {% if trash_toggle_url %}
+      <a class="btn btn-ghost trash-toggle" href="{{ trash_toggle_url | safe }}">{% if trashed %}Show live rows{% else %}Show deleted rows{% endif %}</a>
+    {% endif %}
+    {% if can_add and not read_only %}
+      <a href="{{ admin_prefix }}/{{ model.table }}/new" class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a>
+    {% endif %}
+  </div>
+</div>
 <div class="list-shell">
 <div class="list-main">
-<p>Table: <code>{{ model.table }}</code>
-{% if count_skipped %}
-  &mdash; <em>row count hidden (large table)</em>
-{% else %}
-  &mdash; {{ total }} row{{ plural }}
-{% endif %}
-{% if read_only %}
-  &nbsp;&middot;&nbsp; <em>read-only</em>
-{% elif can_add %}
-  &nbsp;&middot;&nbsp; <a href="{{ admin_prefix }}/{{ model.table }}/new">+ new {{ model.label | default(value=model.name) }}</a>
-{% endif %}
-{% if trash_toggle_url %}
-  &nbsp;&middot;&nbsp; <a class="trash-toggle" href="{{ trash_toggle_url | safe }}">{% if trashed %}Show live rows{% else %}Show deleted rows{% endif %}</a>
-{% endif %}
-</p>
 
 {% if date_hierarchy %}
 <nav class="date-hierarchy" aria-label="date hierarchy">
@@ -48,7 +58,7 @@
 {% if has_searchable %}
 <form method="get" action="{{ admin_prefix }}/{{ model.table }}" class="search">
   <input type="search" name="q" value="{{ q }}" placeholder="Search&hellip;">
-  <button type="submit" class="btn btn-secondary">Go</button>
+  <button type="submit" class="btn btn-secondary">Search</button>
   {% for f in hidden_params %}
     <input type="hidden" name="{{ f.key }}" value="{{ f.value }}">
   {% endfor %}
@@ -65,7 +75,7 @@
 {% endif %}
 
 {% if rows | length == 0 %}
-<p><em>No rows on this page.</em></p>
+<section class="card"><p class="empty-note"><em>No rows on this page.</em></p></section>
 {% else %}
 <form method="post" action="{{ admin_prefix }}/{{ model.table }}/__action" class="list-form">
   {{ csrf_input | safe }}
@@ -102,7 +112,7 @@
         <td class="checkbox-col">{% if row.pk %}<input type="checkbox" name="_selected" value="{{ row.pk }}">{% endif %}</td>
         {% endif %}
         {% for cell in row.cells %}<td>{{ cell | safe }}</td>{% endfor %}
-        <td>{% if row.pk_path %}<a href="{{ admin_prefix }}/{{ model.table }}/{{ row.pk_path }}">View</a>{% endif %}</td>
+        <td>{% if row.pk_path %}<a class="btn-row-action" href="{{ admin_prefix }}/{{ model.table }}/{{ row.pk_path }}">View</a>{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>

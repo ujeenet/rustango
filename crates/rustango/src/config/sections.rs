@@ -832,8 +832,9 @@ pub struct BrandSettings {
     /// working directory. Read once at boot with the tenant upload
     /// checks (PNG, JPEG, WebP or ICO; size cap) and served by the console.
     pub logo_path: Option<std::path::PathBuf>,
-    /// Accent color in hex, such as `"#2c6fb0"`. Only the operator
-    /// console uses it, to tint primary buttons and links.
+    /// Accent color in hex, such as `"#2c6fb0"`. Tints primary buttons,
+    /// links and the active nav item in the admin, the operator console
+    /// and the built-in error pages; the tenant admin uses `Org.primary_color`.
     pub primary_color: Option<String>,
     /// Starting theme: `"auto"` (default), `"light"` or `"dark"`. The
     /// operator console and the plain admin read it; the tenant admin

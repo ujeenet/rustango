@@ -119,16 +119,15 @@ impl ErrorPagesLayer {
     }
 
     /// Name, logo URL, accent colour and theme of the built-in page, from
-    /// `[brand]`. The colour needs `tenancy`, whose brand code it reuses.
+    /// `[brand]`. The theme needs `tenancy`, whose brand code it reuses.
     #[cfg(feature = "config")]
     #[must_use]
     pub fn brand(mut self, brand: &crate::config::BrandSettings) -> Self {
         self.brand_name = brand.name.clone().filter(|n| !n.is_empty());
         self.brand_logo_url = brand.logo_url.clone().filter(|u| !u.is_empty());
+        self.brand_css = crate::styles::brand_css(brand.primary_color.as_deref());
         #[cfg(feature = "tenancy")]
         {
-            self.brand_css =
-                crate::tenancy::branding::build_op_brand_css(brand.primary_color.as_deref());
             if let Some(mode) = brand
                 .theme_mode
                 .as_deref()
@@ -504,10 +503,7 @@ fn render(
 
 /// The built-in error page templates, by name.
 pub(crate) const BUILTIN_TEMPLATES: &[(&str, &str)] = &[
-    (
-        "_theme_tokens.html",
-        include_str!("../../styles/theme_tokens.html"),
-    ),
+    crate::styles::THEME_TOKENS,
     ("error.html", include_str!("error.html")),
     ("partial.html", include_str!("partial.html")),
 ];

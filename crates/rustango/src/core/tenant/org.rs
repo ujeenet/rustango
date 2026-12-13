@@ -187,9 +187,8 @@ pub struct Org {
     #[rustango(verbose_name = "Favicon file")]
     pub favicon_path: Option<String>,
 
-    /// Hex primary color (e.g. `"#b04a2c"`). Maps to the
-    /// `--color-accent` CSS variable; the branding module derives
-    /// hover + soft-bg shades from it.
+    /// Hex primary color (e.g. `"#b04a2c"`). Sets the `--rg-brand`
+    /// token; the shared token file derives hover and soft shades from it.
     #[rustango(max_length = 7)]
     #[rustango(
         help_text = "Accent color as hex, e.g. `#b04a2c`. Hover and soft background shades are derived from it. Empty keeps the default."

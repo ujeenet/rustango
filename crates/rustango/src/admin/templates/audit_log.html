@@ -1,14 +1,20 @@
 {% extends "base.html" %}
 {% block title %}Activity — rustango admin{% endblock title %}
-{% block body %}
+{% block breadcrumbs %}
 <nav class="breadcrumb" aria-label="breadcrumb">
   <ol>
     <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
     <li><strong>Activity</strong></li>
   </ol>
 </nav>
-<h1>Activity</h1>
-<p>{{ total }} audit entr{% if total == 1 %}y{% else %}ies{% endif %} across every model. Newest first.</p>
+{% endblock breadcrumbs %}
+{% block body %}
+<div class="page-head">
+  <div class="titles">
+    <h1>Activity</h1>
+    <p class="meta">{{ total }} audit entr{% if total == 1 %}y{% else %}ies{% endif %} across every model. Newest first.</p>
+  </div>
+</div>
 
 {% if active_filters | length > 0 %}
 <p class="active-filters">filtered by:

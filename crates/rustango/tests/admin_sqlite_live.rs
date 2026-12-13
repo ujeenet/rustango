@@ -380,3 +380,108 @@ async fn list_view_search_filters_results() {
         "non-match leaked through: {body}"
     );
 }
+
+async fn get(app: &axum::Router, uri: &str) -> (StatusCode, axum::http::HeaderMap, String) {
+    let resp = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (status, headers) = (resp.status(), resp.headers().clone());
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// A save redirects with a fixed toast code and the next page shows the
+/// toast; a crafted code shows nothing.
+#[tokio::test]
+async fn a_write_redirect_shows_a_toast_on_the_next_page() {
+    let pool = pool().await;
+    create_table(&pool).await;
+    let app = rustango::admin::router(pool);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin_blog_post")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("title=Toast&views=1"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let to = resp.headers()[header::LOCATION].to_str().unwrap().to_owned();
+    assert_eq!(to, "/__admin/admin_blog_post?_notice=created");
+    let (status, _, body) = get(&app, to.strip_prefix("/__admin").unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#"class="toast-stack""#), "{body}");
+    assert!(body.contains("Created."), "{body}");
+    assert!(body.contains("1 row"), "the code is not a filter: {body}");
+    let (_, _, body) = get(&app, "/admin_blog_post?_notice=%3Cb%3E").await;
+    assert!(!body.contains(r#"class="toast-stack""#), "{body}");
+}
+
+/// Every admin page fits a phone and loads the same-origin stylesheet,
+/// which the admin serves with its fonts.
+#[tokio::test]
+async fn pages_have_a_viewport_and_the_stylesheet_is_served() {
+    let pool = pool().await;
+    create_table(&pool).await;
+    let app = rustango::admin::router(pool);
+    let mut css_url = String::new();
+    for uri in ["/", "/admin_blog_post", "/admin_blog_post/new", "/__docs"] {
+        let (status, _, body) = get(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert!(body.contains(r#"<meta name="viewport""#), "{uri}: {body}");
+        // `router` links under its `/__admin` mount; the router itself serves `/`.
+        let start = body.find("/__admin/__static__/admin.css?v=").expect("stylesheet link");
+        let end = start + body[start..].find('"').unwrap();
+        css_url = body[start + "/__admin".len()..end].to_owned();
+    }
+    let (status, headers, css) = get(&app, &css_url).await;
+    assert_eq!(status, StatusCode::OK, "{css_url}");
+    assert_eq!(headers[header::CONTENT_TYPE], "text/css; charset=utf-8");
+    assert!(css.contains("@font-face"));
+    let (status, headers, _) = get(&app, "/__static__/fonts/InstrumentSans-latin.var.woff2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "font/woff2");
+    let (status, _, licence) = get(&app, "/__static__/fonts/OFL.txt").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(licence.contains("SIL OPEN FONT LICENSE"));
+}
+
+/// The brand colour reaches the admin as the one `--rg-brand` token.
+#[tokio::test]
+async fn the_brand_colour_tints_the_admin() {
+    let pool = pool().await;
+    create_table(&pool).await;
+    let app = rustango::admin::Builder::new(pool)
+        .admin_prefix("")
+        .primary_color("#2C6FB0")
+        .build();
+    let (_, _, body) = get(&app, "/").await;
+    assert!(body.contains(":root { --rg-brand: #2c6fb0; }"), "{body}");
+    // Signed-in pages name the version; the login page does not.
+    assert!(body.contains(env!("CARGO_PKG_VERSION")), "{body}");
+}
+
+/// The sign-in page lists only facts from config, and no version.
+#[tokio::test]
+async fn the_login_page_shows_config_facts_and_no_version() {
+    let pool = pool().await;
+    create_table(&pool).await;
+    let app = rustango::admin::Builder::new(pool)
+        .admin_prefix("")
+        .secure_cookies(true)
+        .with_session_auth(rustango::auth::signed_cookie::SessionSecret::from_bytes(
+            vec![7u8; 32],
+        ))
+        .build();
+    let (status, _, body) = get(&app, "/login").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#"<meta name="viewport""#), "{body}");
+    assert!(body.contains("HttpOnly · SameSite=Lax · Secure"), "{body}");
+    assert!(!body.contains("TLS"), "{body}");
+    assert!(!body.contains(env!("CARGO_PKG_VERSION")), "version leaked: {body}");
+}

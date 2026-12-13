@@ -1,75 +1,74 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ title }} · {{ admin_title }}</title>
-  <style nonce="{{ csp_nonce }}">
-    .totp-wrap { max-width: 32rem; margin: 3rem auto; padding: 0 1rem; }
-    .totp-secret { font-family: monospace; font-size: 1.1rem; letter-spacing: .1em;
-      background: #f3f4f6; padding: .5rem .75rem; border-radius: .375rem; word-break: break-all; }
-    .totp-uri { font-family: monospace; font-size: .8rem; color: #555; word-break: break-all; }
-    .totp-msg.error { color: #b91c1c; }
-    .totp-msg.ok { color: #15803d; }
-    .hint { color: #6b7280; font-weight: normal; }
-  </style>
-</head>
-<body>
-  <div class="totp-wrap">
+{% extends "base.html" %}
+{% block title %}{{ title }} · {{ admin_title }}{% endblock title %}
+{% block breadcrumbs %}
+<nav class="breadcrumb" aria-label="breadcrumb">
+  <ol>
+    <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
+    <li><strong>{{ title }}</strong></li>
+  </ol>
+</nav>
+{% endblock breadcrumbs %}
+{% block body %}
+<div class="page-head">
+  <div class="titles">
     <h1>Two-factor authentication</h1>
+    <p class="meta">{% if already_enabled %}<span class="badge b-success">Enabled</span>{% else %}<span class="badge b-neutral">Not enabled</span>{% endif %}</p>
+  </div>
+</div>
 
-    {% if error %}<p class="totp-msg error">{{ error }}</p>{% endif %}
-    {% if success %}<p class="totp-msg ok">{{ success }}</p>{% endif %}
+{% if error %}<p class="totp-msg error" role="alert">{{ error }}</p>{% endif %}
+{% if success %}<p class="totp-msg flash success" role="status">{{ success }}</p>{% endif %}
 
-    {% if already_enabled %}
-      <p>Two-factor authentication is <strong>enabled</strong> for your account.</p>
-      <p>To re-enroll (e.g. on a new device), enter a current code from your authenticator —
-         your current device keeps working until the new one is confirmed.</p>
-      <form method="post" action="{{ action }}">
-        {{ csrf_input | safe }}
-        <label>
-          Current code
-          <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
-                 pattern="[0-9]*" maxlength="8" placeholder="123456" required>
-        </label>
-        <button type="submit" name="reset" value="1">Re-enroll</button>
-      </form>
-      <p>To turn two-factor off, enter a current code.</p>
-      <form method="post" action="{{ action }}/disable">
-        {{ csrf_input | safe }}
-        <label>
-          Current code
-          <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
-                 pattern="[0-9]*" maxlength="8" placeholder="123456" required>
-        </label>
-        <button type="submit">Turn off</button>
-      </form>
+<section class="card totp-wrap">
+  <div class="card-body stack">
+  {% if already_enabled %}
+    <p>Two-factor authentication is <strong>enabled</strong> for your account.</p>
+    <p>To re-enroll (e.g. on a new device), enter a current code from your authenticator —
+       your current device keeps working until the new one is confirmed.</p>
+    <form method="post" action="{{ action }}" class="totp-form">
+      {{ csrf_input | safe }}
+      <label>
+        Current code
+        <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
+               pattern="[0-9]*" maxlength="8" placeholder="123456" required>
+      </label>
+      <button type="submit" name="reset" value="1" class="btn btn-secondary">Re-enroll</button>
+    </form>
+    <p>To turn two-factor off, enter a current code.</p>
+    <form method="post" action="{{ action }}/disable" class="totp-form">
+      {{ csrf_input | safe }}
+      <label>
+        Current code
+        <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
+               pattern="[0-9]*" maxlength="8" placeholder="123456" required>
+      </label>
+      <button type="submit" class="btn btn-danger">Turn off</button>
+    </form>
+  {% else %}
+    {% if secret_base32 %}
+    <p>Scan this setup key in your authenticator app (Google Authenticator, 1Password,
+       Authy, …), or enter it manually, then confirm with the 6-digit code it shows.</p>
+
+    <p><strong>Setup key</strong></p>
+    <p class="totp-secret">{{ secret_base32 }}</p>
+
+    <p><strong>otpauth URI</strong> <span class="hint">(for manual / QR import)</span></p>
+    <p class="totp-uri">{{ otpauth_url }}</p>
     {% else %}
-      {% if secret_base32 %}
-      <p>Scan this setup key in your authenticator app (Google Authenticator, 1Password,
-         Authy, …), or enter it manually, then confirm with the 6-digit code it shows.</p>
-
-      <p><strong>Setup key</strong></p>
-      <p class="totp-secret">{{ secret_base32 }}</p>
-
-      <p><strong>otpauth URI</strong> <span class="hint">(for manual / QR import)</span></p>
-      <p class="totp-uri">{{ otpauth_url }}</p>
-      {% else %}
-      <p>Enter the 6-digit code from the new setup in your authenticator app.</p>
-      {% endif %}
-
-      <form method="post" action="{{ action }}">
-        {{ csrf_input | safe }}
-        <label>
-          Verification code
-          <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
-                 pattern="[0-9]*" maxlength="8" placeholder="123456" autofocus required>
-        </label>
-        <button type="submit">Enable two-factor</button>
-      </form>
+    <p>Enter the 6-digit code from the new setup in your authenticator app.</p>
     {% endif %}
 
-    <p><a href="{{ admin_home }}">← Back to admin</a></p>
+    <form method="post" action="{{ action }}" class="totp-form">
+      {{ csrf_input | safe }}
+      <label>
+        Verification code
+        <input type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
+               pattern="[0-9]*" maxlength="8" placeholder="123456" autofocus required>
+      </label>
+      <button type="submit" class="btn btn-primary">Enable two-factor</button>
+    </form>
+  {% endif %}
   </div>
-</body>
-</html>
+</section>
+<p><a href="{{ admin_home }}">← Back to admin</a></p>
+{% endblock body %}

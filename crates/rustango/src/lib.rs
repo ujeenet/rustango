@@ -159,6 +159,10 @@ pub mod testkit;
 #[cfg(feature = "admin")]
 pub mod admin;
 
+/// Design tokens and the brand colour, shared by every built-in page.
+#[cfg(any(feature = "admin", feature = "template_views"))]
+pub(crate) mod styles;
+
 /// A write may only point an FK at a row the writer can see.
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) mod fk_target;

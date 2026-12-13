@@ -541,6 +541,7 @@ cookie.
 | `.title(s)` / `.subtitle(s)` | Texte d'en-tête de la barre latérale. |
 | `.brand_logo_url(url)` | Logo affiché au-dessus du titre. |
 | `.brand_name(s)` / `.brand_tagline(s)` | Surcharges par tenant du titre/sous-titre. |
+| `.primary_color("#2c6fb0")` | Couleur de marque : boutons, liens et élément de menu actif. Le texte dessus passe au sombre quand le blanc serait peu lisible. |
 | `.tenant_brand_css(css)` | Un bloc CSS `:root{…}` de variables déjà construit, inliné pour des palettes par tenant. |
 | `.from_settings(pool, &settings)` | Construit l'image de marque + la visibilité à partir des sections `[admin]` / `[brand]` de votre fichier de configuration ; voir ci-dessous. |
 
@@ -578,8 +579,8 @@ Une app multi-tenant (`Cli::tenancy()`) applique aussi `title`, `subtitle`,
 
 `[brand]` habille aussi les pages d'erreur intégrées, qu'active `[errors]` ; voir [Pages d'erreur](html-views.md#pages-derreur).
 
-`[brand] primary_color` ne teinte pas non plus cet admin ; il sert à la
-[console opérateur](operator-console.md#identité-visuelle). Via `Cli` et
+`[brand] primary_color` teinte cet admin, la console opérateur et les pages
+d'erreur. Via `Cli` et
 `Builder::from_settings`, le cookie de session est `Secure` sauf si
 `[security] secure_cookies = false`. Un `Builder::new` seul n'est `Secure` que
 sur le palier prod : appelez-y `.secure_cookies(true)`.
@@ -595,6 +596,43 @@ ajoutez `.with_static("/static", "./assets")` à votre chaîne `Cli::new()` dans
 montage statique partagent un hôte, donc un chemin fonctionne. Une URL complète
 vers un CDN fonctionne aussi. `[brand] logo_path` ne sert qu'à la console
 opérateur ; cet admin l'ignore.
+
+### Couleurs, polices et thème
+
+Toutes les couleurs vivent dans un seul fichier de jetons, `styles/tokens.css`, en
+propriétés personnalisées CSS (`--rg-bg`, `--rg-fg`, `--rg-primary`, …), valeur claire
+et sombre côte à côte (`light-dark()`). L'admin, la connexion du tenant, la console
+opérateur et les pages d'erreur ne lisent que ces jetons ; aucune autre feuille de style
+ni aucun template ne contient de couleur, et un test échoue sinon. Une couleur de marque
+fixe un seul jeton, `--rg-brand` ; les teintes de survol, douces et du mode sombre en
+dérivent dans le fichier de jetons. Pour changer les couleurs, surchargez des jetons
+dans votre propre bloc `:root { … }`.
+
+Le thème suit le système (`auto`) jusqu'à ce que l'utilisateur choisisse clair ou sombre
+avec le bouton de la barre du haut ; le choix reste dans `localStorage`. Les jetons
+demandent un navigateur de 2024 ou plus récent (`light-dark()`, couleurs relatives).
+
+Le CSS des pages est un fichier, `admin.css`, servi sous l'URL statique (`/__static__`
+par défaut) avec ses polices : Instrument Sans, Red Hat Text et Spline Sans Mono,
+sous-ensemble latin, auto-hébergées sous la SIL Open Font License (`fonts/OFL.txt` est
+à côté). Rien ne vient d'un CDN, et chaque pile de polices retombe sur les polices
+système. Les liens portent `?v=<hash>` : les fichiers sont mis en cache un an et un
+nouveau build obtient de nouvelles URL. Si `static_url` pointe vers un autre hôte,
+servez-y aussi `admin.css` et `fonts/`.
+
+**CSP stricte.** La feuille de style et les polices sont de même origine, donc
+`default-src 'self'` les couvre. Les jetons et la couleur de marque sont un `<style>`
+inline et les scripts des `<script>` inline, chacun avec le nonce de la requête. Aucune
+page n'utilise d'attribut `style="…"` ni de gestionnaire d'événement inline.
+
+Après une création, un enregistrement, une suppression ou une action groupée, la page
+suivante affiche une courte confirmation qui se masque après cinq secondes. La
+redirection porte un code fixe (`?_notice=saved`), jamais de texte : un lien forgé ne
+peut afficher qu'un des messages prévus.
+
+La page de connexion liste des faits lus dans la configuration de ce serveur : méthodes
+de connexion, double facteur, options du cookie de session et journal d'audit. Elle
+n'affiche jamais la version ; la page d'accueil l'affiche après connexion.
 
 ### L'admin du tenant
 
@@ -668,6 +706,7 @@ sauf indication contraire) :
 | `brand_logo_url(url)` | Logo au-dessus du titre. |
 | `brand_favicon_url(url)` | URL du favicon ; sans valeur, l'icône fournie reste. |
 | `brand_name(s)` / `brand_tagline(s)` | Surcharges de marque par tenant. |
+| `primary_color(hex)` | Couleur de marque ; fixe le jeton `--rg-brand`. |
 | `tenant_brand_css(css)` | Bloc CSS de variables par tenant. |
 | `impersonated_by(operator_id)` | Affiche une bannière d'emprunt d'identité (console opérateur). |
 | `tenant_mode()` | Masque les modèles à portée registre (défini automatiquement pour les admins de tenant). |

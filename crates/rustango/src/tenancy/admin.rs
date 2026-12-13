@@ -135,9 +135,16 @@ struct TenantSessionConfig {
 
 /// The tenant login and change-password templates, by name.
 pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
+    crate::styles::THEME_TOKENS,
+    // The sign-in layout the bare admin's login uses too.
     (
-        "_theme_tokens.html",
-        include_str!("../styles/theme_tokens.html"),
+        "_auth_base.html",
+        include_str!("../admin/templates/_auth_base.html"),
+    ),
+    ("_icons.html", include_str!("../admin/templates/_icons.html")),
+    (
+        "_theme_toggle.html",
+        include_str!("../admin/templates/_theme_toggle.html"),
     ),
     (
         "tenant_login.html",
@@ -531,6 +538,9 @@ async fn handle_request<DB: TenantDb>(
     if let Some(resp) = brand_response(req.uri().path(), routes, brand_storage).await {
         return resp;
     }
+    if let Some(resp) = admin_asset_response(req.uri().path(), routes) {
+        return resp;
+    }
 
     let (mut parts, body) = req.into_parts();
     let registry = super::TenantRegistry::new(pools.registry_pool());
@@ -554,6 +564,9 @@ async fn handle_request<DB: TenantDb>(
         prefixed = routes.under_prefix(cookie_path);
         // On the apex only the prefix reaches the tenant, so its brand URL carries it.
         if let Some(resp) = brand_response(parts.uri.path(), &prefixed, brand_storage).await {
+            return resp;
+        }
+        if let Some(resp) = admin_asset_response(parts.uri.path(), &prefixed) {
             return resp;
         }
         &prefixed
@@ -1244,6 +1257,9 @@ async fn login_form(
     // come from RouteConfig so apps can flip to /login etc.
     ctx.insert("login_url", &routes.login_url);
     ctx.insert("static_url", &routes.static_url);
+    ctx.insert("asset_v", crate::admin::assets::version());
+    #[cfg(not(feature = "admin-sso"))]
+    ctx.insert("login_facts", &tenant_login_facts(0));
     // SSO (admin-sso) — one button per enabled provider (the tenant's own
     // `SsoProvider` rows merged with the registry-wide shared set).
     #[cfg(feature = "admin-sso")]
@@ -1276,6 +1292,7 @@ async fn login_form(
         }
         ctx.insert("sso_enabled", &!providers.is_empty());
         ctx.insert("sso_providers", &providers);
+        ctx.insert("login_facts", &tenant_login_facts(providers.len()));
         if let Some((notice, note)) = super::sso::login_notice(tenant_pool, query).await {
             ctx.insert("sso_notice", notice);
             ctx.insert("sso_denied_note", &note);
@@ -1848,6 +1865,7 @@ fn password_page_ctx(
     ctx.insert("logout_url", &routes.logout_url);
     ctx.insert("login_url", &routes.login_url);
     ctx.insert("static_url", &routes.static_url);
+    ctx.insert("asset_v", crate::admin::assets::version());
     ctx.insert(
         "password_min_length",
         &crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
@@ -2375,6 +2393,24 @@ fn tenant_admin_name<'a>(org: &'a Org, title: Option<&'a str>) -> Option<&'a str
         .filter(set)
         .or(title.filter(set))
         .or(Some(org.display_name.as_str()).filter(set))
+}
+
+/// The sign-in page's side panel. Tenant logins have no second factor
+/// to report, so that row is left out.
+fn tenant_login_facts(sso_providers: usize) -> serde_json::Value {
+    crate::admin::login_facts::LoginFacts {
+        two_factor: None,
+        sso_providers,
+        secure_cookie: crate::auth::signed_cookie::secure_cookies(),
+    }
+    .rows()
+}
+
+/// The admin stylesheet and fonts under `static_url`: public, the same
+/// for every tenant, so served before any tenant or session check.
+fn admin_asset_response(path: &str, routes: &super::routes::RouteConfig) -> Option<Response> {
+    let rel = path.strip_prefix(routes.static_url.as_str())?.strip_prefix('/')?;
+    crate::admin::assets::response(rel)
 }
 
 /// The brand asset at `path` when it is under `routes.brand_url`, else `None`.

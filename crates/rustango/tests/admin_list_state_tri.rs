@@ -479,7 +479,7 @@ async fn soft_deleted_rows_leave_the_list(pool: &Pool) {
     assert!(res.status().is_redirection(), "{}", res.status());
     assert_eq!(
         res.headers()["location"],
-        format!("{PREFIX}/adminls_item?trashed=1")
+        format!("{PREFIX}/adminls_item?trashed=1&_notice=action")
     );
     let body = get(pool, "/adminls_item").await;
     assert!(
@@ -576,7 +576,10 @@ async fn string_pk_redirect_is_encoded(pool: &Pool) {
     let res = app.oneshot(req.body(body).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let to = res.headers()["location"].to_str().unwrap().to_owned();
-    assert_eq!(to, format!("{PREFIX}/adminls_slug/a%0D%0Ab%2Fc"));
+    assert_eq!(
+        to,
+        format!("{PREFIX}/adminls_slug/a%0D%0Ab%2Fc?_notice=created")
+    );
     // The encoded segment routes back to the row (404 otherwise).
     get(pool, to.strip_prefix(PREFIX).unwrap()).await;
 }

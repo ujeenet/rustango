@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} — rustango admin{% endblock title %}
-{% block body %}
+{% block breadcrumbs %}
 <nav class="breadcrumb" aria-label="breadcrumb">
   <ol>
     <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
@@ -9,9 +9,16 @@
     <li><strong>{{ title }}</strong></li>
   </ol>
 </nav>
-<h1>{{ title }}</h1>
+{% endblock breadcrumbs %}
+{% block body %}
+<div class="page-head">
+  <div class="titles">
+    <h1>{{ title }}</h1>
+    <p class="meta"><a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a><span class="dot"></span><code>{{ model.table }}</code></p>
+  </div>
+</div>
 {% if error %}
-<p class="error">{{ error }}</p>
+<p class="error" role="alert">{{ error }}</p>
 {% endif %}
 <form method="post" action="{{ action }}">
 {{ csrf_input | safe }}

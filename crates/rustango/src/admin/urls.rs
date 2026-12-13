@@ -325,6 +325,9 @@ impl Builder {
         {
             builder = builder.theme_mode(mode);
         }
+        if let Some(color) = settings.brand.primary_color.as_deref() {
+            builder = builder.primary_color(color);
+        }
 
         // 2. URL prefix, else the `Builder::new` default.
         if let Some(prefix) = Self::settings_prefix(settings) {
@@ -657,6 +660,22 @@ impl Builder {
         self
     }
 
+    /// Brand colour (`#rgb` / `#rrggbb`) that tints buttons, links and the
+    /// active nav item; text on it turns dark when white would be
+    /// unreadable. Anything else is ignored with a warning.
+    #[must_use]
+    pub fn primary_color(mut self, hex: &str) -> Self {
+        match crate::styles::brand_css(Some(hex)) {
+            Some(css) => self.config.tenant_brand_css = Some(css),
+            None => tracing::warn!(
+                target: "rustango::admin",
+                value = hex,
+                "primary_color is not a #rgb or #rrggbb colour; ignored"
+            ),
+        }
+        self
+    }
+
     /// Pre-built per-tenant CSS variable override block. Inlined
     /// inside `<style>:root{ ... }`. Build it via
     /// `crate::tenancy::branding::build_brand_css(&org)`.
@@ -744,6 +763,19 @@ impl Builder {
                 &icon,
                 get(|| async { crate::server::welcome::icon_png_response() }),
             );
+            for rel in super::assets::paths() {
+                let path = format!("{}/{rel}", self.config.static_url);
+                assets = assets.route(
+                    &path,
+                    get(move || async move {
+                        super::assets::response(rel).unwrap_or_else(|| {
+                            axum::response::IntoResponse::into_response(
+                                axum::http::StatusCode::NOT_FOUND,
+                            )
+                        })
+                    }),
+                );
+            }
             self.config.static_url =
                 format!("{}{}", self.config.admin_prefix, self.config.static_url);
         }
@@ -772,6 +804,7 @@ impl Builder {
                     format!("{admin_prefix}/login")
                 },
                 logout_path: format!("{admin_prefix}/logout"),
+                static_url: state.config.static_url.clone(),
                 // The bare admin is superuser-only.
                 require_superuser: true,
                 // Pool for the per-request password-fingerprint
@@ -946,6 +979,7 @@ fn protected_routes(
         StateSource::PerRequest => routes,
     };
     routes
+        .layer(axum::middleware::from_fn(super::notice::scope_request_notice))
         .layer(axum::middleware::from_fn(
             super::session::scope_request_session,
         ))
@@ -1442,6 +1476,7 @@ mod scope_filter_tests {
             tagline: Some("Things".into()),
             logo_url: Some("/brand/logo.png".into()),
             theme_mode: Some("light".into()),
+            primary_color: Some("#2C6FB0".into()),
             ..Default::default()
         };
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
@@ -1449,6 +1484,11 @@ mod scope_filter_tests {
         assert_eq!(b.config.subtitle.as_deref(), Some("Things"));
         assert_eq!(b.config.brand_logo_url.as_deref(), Some("/brand/logo.png"));
         assert_eq!(b.config.theme_mode.as_deref(), Some("light"));
+        // The brand colour tints the admin through its one token.
+        assert_eq!(
+            b.config.tenant_brand_css.as_deref(),
+            Some("--rg-brand: #2c6fb0;")
+        );
     }
 
     #[tokio::test]

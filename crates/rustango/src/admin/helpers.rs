@@ -146,6 +146,10 @@ pub(crate) fn chrome_context_with_session(
         "brand_favicon_url": state.config.brand_favicon_url.as_deref(),
         "theme_mode": state.config.theme_mode.as_deref().unwrap_or("auto"),
         "tenant_brand_css": state.config.tenant_brand_css.as_deref(),
+        // `?v=` on the stylesheet link: a new build busts the cache.
+        "asset_v": super::assets::version(),
+        // The toast a write's redirect asked for.
+        "notice": super::notice::current().map(super::notice::Notice::view),
         // v0.27.8 (#78) — impersonation banner. Templates render
         // an unmissable warning when this is non-null so the
         // operator can't accidentally mutate tenant data while
@@ -198,6 +202,8 @@ pub(crate) fn chrome_context_with_session(
             (Some(s), _) => serde_json::json!({
                 "authenticated": true,
                 "username": s.username,
+                // The sidebar avatar's letter.
+                "initial": s.username.chars().next().map(|c| c.to_uppercase().to_string()),
                 "is_superuser": s.is_superuser,
                 "impersonated_by": s.impersonated_by,
             }),

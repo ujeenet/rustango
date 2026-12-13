@@ -4,6 +4,26 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- Admin redesign, first part: a dark sidebar with a "jump to model" filter, a top bar with breadcrumbs and the theme button, page headers with actions, and a split sign-in page. Self-hosted fonts (SIL OFL) and inline SVG icons; no CDN.
+- One token file (`styles/tokens.css`) holds every colour, light and dark, for the admin, tenant login, operator console and error pages; a test refuses a colour literal anywhere else.
+- `admin::Builder::primary_color` and `[brand] primary_color` tint the admin. A light brand colour gets dark text on it.
+- A toast confirms a create, save, delete or bulk action on the next page.
+- The sign-in page lists facts from config (sign-in methods, two-factor, cookie flags, audit log) and never the version; the home page shows the version after sign-in.
+
+### Changed
+
+- The admin stylesheet is a file, `<static_url>/admin.css`, with its fonts under `<static_url>/fonts/`, served by the bare and the tenant admin.
+- Every admin page has `<meta name="viewport">`, so phones get the mobile layout.
+- The 403 and table-not-migrated admin pages share the new layout instead of unstyled HTML.
+
+### Fixed
+
+- Nine CSS variables the templates used were never defined (the login button text was black on the brand colour).
+- Required fields are no longer red before the user types.
+- `[brand] primary_color` on the error pages no longer needs the `tenancy` feature.
+
 ## [0.95.0] — 2026-12-12
 
 The last release that breaks the API before 1.0.0; see UPGRADING.md. Thanks to [Aleksandr Pastukhanov](https://github.com/apastukhanov), who led migrations engine v2. **Upgrade step:** roles now have a `managed` flag, false on existing rows. Seeds and SSO role maps refuse an unmanaged role, so after `migrate` adopt each role they name with `manage adopt-role <tenant> <name>` (or tick Managed as a superuser).

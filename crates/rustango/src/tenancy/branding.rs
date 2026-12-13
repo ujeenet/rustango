@@ -7,9 +7,9 @@
 //! * **Storage layout** — assets live under
 //!   `{root}/{slug}/{logo|favicon}.{ext}`, where `root` comes from
 //!   `RUSTANGO_BRAND_STORAGE_DIR` (default `./var/brand`).
-//! * **CSS variable derivation** — [`build_brand_css`] takes an
-//!   [`Org`] and emits a single line of `--color-* : <hex>;`
-//!   assignments suitable for inlining inside `<style>:root{ ... }`.
+//! * **Brand colour** — [`build_brand_css`] takes an [`Org`] and emits
+//!   the `--rg-brand` token override for `<style>:root{ ... }`; the
+//!   accent shades derive from it in the shared token file.
 //!   No raw CSS from operator input ever reaches the page.
 //! * **Validation** — [`validate_hex_color`] guards `primary_color`,
 //!   [`validate_theme_mode`] guards `theme_mode`. Anything that
@@ -323,26 +323,7 @@ pub(crate) async fn brand_asset_response(
 /// 6-digit form on success, or `None` for anything else.
 #[must_use]
 pub fn validate_hex_color(s: &str) -> Option<String> {
-    let s = s.trim();
-    let rest = s.strip_prefix('#')?;
-    let valid = rest.chars().all(|c| c.is_ascii_hexdigit());
-    if !valid {
-        return None;
-    }
-    match rest.len() {
-        6 => Some(format!("#{}", rest.to_ascii_lowercase())),
-        3 => {
-            let mut out = String::with_capacity(7);
-            out.push('#');
-            for c in rest.chars() {
-                let lc = c.to_ascii_lowercase();
-                out.push(lc);
-                out.push(lc);
-            }
-            Some(out)
-        }
-        _ => None,
-    }
+    crate::styles::BrandColor::parse(s).map(crate::styles::BrandColor::hex)
 }
 
 /// Validate a `theme_mode` string. Returns one of `"light"`,
@@ -379,55 +360,7 @@ pub fn build_op_brand_css(primary_color: Option<&str>) -> Option<String> {
 }
 
 fn build_brand_css_from_color(primary_color: Option<&str>) -> Option<String> {
-    let raw = primary_color?;
-    let hex = validate_hex_color(raw)?;
-    let hover = shade(&hex, 0.85);
-    let soft = tint(&hex, 0.88);
-    let mut out = String::with_capacity(180);
-    // Links take the accent too, not only buttons and the sidebar.
-    out.push_str("--color-link: ");
-    out.push_str(&hex);
-    out.push_str("; --color-accent: ");
-    out.push_str(&hex);
-    out.push_str("; --color-accent-hover: ");
-    out.push_str(&hover);
-    out.push_str("; --color-accent-bg-soft: ");
-    out.push_str(&soft);
-    out.push(';');
-    Some(out)
-}
-
-/// Multiply each channel of a `#rrggbb` color by `factor` (in 0..=1
-/// to darken, >1 to lighten). Result is clamped to `[0, 255]` and
-/// formatted lowercase.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn shade(hex: &str, factor: f64) -> String {
-    let (r, g, b) = parse_rgb(hex).unwrap_or((176, 74, 44));
-    let mul = |c: u8| ((f64::from(c) * factor).round().clamp(0.0, 255.0)) as u8;
-    format!("#{:02x}{:02x}{:02x}", mul(r), mul(g), mul(b))
-}
-
-/// Mix `hex` with white by `factor` (`0.0` = pure original,
-/// `1.0` = pure white). Used to derive the soft-bg accent.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn tint(hex: &str, factor: f64) -> String {
-    let (r, g, b) = parse_rgb(hex).unwrap_or((176, 74, 44));
-    let mix = |c: u8| {
-        let v = f64::from(c) + (255.0 - f64::from(c)) * factor;
-        v.round().clamp(0.0, 255.0) as u8
-    };
-    format!("#{:02x}{:02x}{:02x}", mix(r), mix(g), mix(b))
-}
-
-fn parse_rgb(hex: &str) -> Option<(u8, u8, u8)> {
-    let rest = hex.strip_prefix('#')?;
-    if rest.len() != 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&rest[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&rest[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&rest[4..6], 16).ok()?;
-    Some((r, g, b))
+    crate::styles::brand_css(primary_color)
 }
 
 /// Where the operator console serves brand assets. Tenant hosts serve
@@ -595,10 +528,8 @@ mod tests {
     #[test]
     fn build_brand_css_emits_safe_assignments() {
         let css = build_brand_css_from_color(Some("#b04a2c")).unwrap();
-        assert!(css.starts_with("--color-link: #b04a2c"), "got: {css}");
-        assert!(css.contains("--color-accent: #b04a2c"), "got: {css}");
-        assert!(css.contains("--color-accent-hover: #"));
-        assert!(css.contains("--color-accent-bg-soft: #"));
+        // Only the brand token: the shades derive in `tokens.css`.
+        assert_eq!(css, "--rg-brand: #b04a2c;");
         // No path through the function can introduce </style> tokens.
         assert!(!css.contains('<'));
         assert!(!css.contains('>'));
@@ -673,21 +604,6 @@ mod tests {
             None
         );
         assert_eq!(brand_asset_url("../bad", Some("logo.png"), &storage), None);
-    }
-
-    #[test]
-    fn shade_darkens_within_range() {
-        let dark = shade("#b04a2c", 0.5);
-        // Each channel halved (rounded).
-        assert_eq!(dark, "#582516");
-    }
-
-    #[test]
-    fn tint_lightens_toward_white() {
-        let soft = tint("#b04a2c", 1.0);
-        assert_eq!(soft, "#ffffff");
-        let none = tint("#b04a2c", 0.0);
-        assert_eq!(none, "#b04a2c");
     }
 
     #[tokio::test]

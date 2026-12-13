@@ -497,6 +497,7 @@ so a later reactivation revives no old cookie.
 | `.title(s)` / `.subtitle(s)` | Sidebar header text. |
 | `.brand_logo_url(url)` | Logo rendered above the title. |
 | `.brand_name(s)` / `.brand_tagline(s)` | Per-tenant overrides of title/subtitle. |
+| `.primary_color("#2c6fb0")` | Brand colour: buttons, links and the active nav item. Text on it turns dark when white would be hard to read. |
 | `.tenant_brand_css(css)` | A pre-built `:root{…}` CSS-variable block, inlined for per-tenant palettes. |
 | `.from_settings(pool, &settings)` | Build branding + visibility from your config file's `[admin]` / `[brand]` sections; see below. |
 
@@ -534,8 +535,8 @@ A tenancy app (`Cli::tenancy()`) applies `title`, `subtitle`, `url_prefix`,
 
 `[brand]` also styles the built-in error pages, which `[errors]` turns on; see [Error pages](html-views.md#error-pages).
 
-`[brand] primary_color` does not tint this admin either; it is for the
-[operator console](operator-console.md#branding). Through `Cli` and
+`[brand] primary_color` tints this admin, the operator console and the error
+pages. Through `Cli` and
 `Builder::from_settings` the session cookie is `Secure` unless
 `[security] secure_cookies = false`. A bare `Builder::new` is `Secure` only on
 the prod tier, so call `.secure_cookies(true)` there.
@@ -550,6 +551,42 @@ from your app: put it at `assets/acme-logo.png`, add
 and set `logo_url = "/static/acme-logo.png"`. The admin and the static mount
 share a host, so a path works. A full URL to a CDN works too.
 `[brand] logo_path` is for the operator console only; this admin ignores it.
+
+### Colours, fonts and the theme
+
+Every colour lives in one token file, `styles/tokens.css`, as CSS custom
+properties (`--rg-bg`, `--rg-fg`, `--rg-primary`, …) with the light and dark
+value side by side (`light-dark()`). The admin, the tenant login, the operator
+console and the error pages all read these tokens; no other stylesheet or
+template holds a colour, and a test fails if one does. A brand colour sets one
+token, `--rg-brand`; the hover, soft and dark-mode shades derive from it in the
+token file. To retheme, override tokens in your own `:root { … }` block.
+
+The theme follows the system (`auto`) until the user picks light or dark with
+the button in the top bar; the choice is kept in `localStorage`. The tokens need
+a browser from 2024 or later (`light-dark()`, relative colours).
+
+The page CSS is a file, `admin.css`, served under the static URL
+(`/__static__` by default) with its fonts: Instrument Sans, Red Hat Text and
+Spline Sans Mono, latin subset, self-hosted under the SIL Open Font License
+(`fonts/OFL.txt` sits next to them). Nothing loads from a CDN. Every font
+stack falls back to the system fonts. Links carry `?v=<hash>`, so the files are
+cached for a year and a new build gets new URLs. If you point `static_url` at
+another host, serve `admin.css` and `fonts/` from there too.
+
+**Strict CSP.** The stylesheet and fonts are same-origin, so
+`default-src 'self'` covers them. The tokens and the brand colour are an inline
+`<style>` and the scripts inline `<script>` tags, each with the request's
+nonce. No page uses a `style="…"` attribute or an inline event handler.
+
+After a create, save, delete or bulk action the next page shows a short
+confirmation that hides itself after five seconds. The redirect carries a fixed
+code (`?_notice=saved`), never text, so a crafted link can only show one of
+the stock messages.
+
+The sign-in page lists facts read from this server's configuration: sign-in
+methods, two-factor, the session cookie flags and the audit log. It never shows
+the version; the home page does, after sign-in.
 
 ### The tenant admin
 
@@ -618,6 +655,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `brand_logo_url(url)` | Logo above the title. |
 | `brand_favicon_url(url)` | Favicon URL; unset keeps the bundled icon. |
 | `brand_name(s)` / `brand_tagline(s)` | Per-tenant brand overrides. |
+| `primary_color(hex)` | Brand colour; sets the `--rg-brand` token. |
 | `tenant_brand_css(css)` | Per-tenant CSS-variable block. |
 | `impersonated_by(operator_id)` | Render an impersonation banner (operator console). |
 | `tenant_mode()` | Hide registry-scoped models (set automatically for tenant admins). |

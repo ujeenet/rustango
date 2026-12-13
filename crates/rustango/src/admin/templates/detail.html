@@ -2,7 +2,7 @@
 {% block title %}
     {{ model.label | default(value=model.name) }} #{{ pk }} — rustango admin
 {% endblock title %}
-{% block body %}
+{% block breadcrumbs %}
     <nav class="breadcrumb" aria-label="breadcrumb">
         <ol>
             <li>
@@ -16,9 +16,32 @@
             </li>
         </ol>
     </nav>
-    <h1>
-        {{ model.label | default(value=model.name) }} <small>#{{ pk }}</small>
-    </h1>
+{% endblock breadcrumbs %}
+{% block body %}
+    <div class="page-head">
+        <div class="titles">
+            <h1>
+                {{ model.label | default(value=model.name) }} <small>#{{ pk }}</small>
+            </h1>
+            <p class="meta"><code>{{ model.table }}</code></p>
+        </div>
+        {% if read_only %}
+            <p class="page-actions">
+                <em>This table is read-only.</em>
+            </p>
+        {% else %}
+            <div class="action-row page-actions">
+                <form method="post"
+                      action="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/delete"
+                      data-confirm="Delete this row?">
+                    {{ csrf_input | safe }}
+                    <button type="submit" class="btn btn-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>
+                </form>
+                <a class="btn btn-primary"
+                   href="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/edit"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Edit</a>
+            </div>
+        {% endif %}
+    </div>
     <dl>
         {% for cell in cells %}
             <dt>{{ cell.label }}</dt>
@@ -27,22 +50,6 @@
             </dd>
         {% endfor %}
     </dl>
-    {% if read_only %}
-        <p>
-            <em>This table is read-only.</em>
-        </p>
-    {% else %}
-        <div class="action-row">
-            <a class="btn btn-primary"
-               href="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/edit">Edit</a>
-            <form method="post"
-                  action="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/delete"
-                  data-confirm="Delete this row?">
-                {{ csrf_input | safe }}
-                <button type="submit" class="btn btn-danger">Delete</button>
-            </form>
-        </div>
-    {% endif %}
     {% include "_inline_panels.html" %}
     {% if user_roles_panel %}
         <section class="user-roles-panel">

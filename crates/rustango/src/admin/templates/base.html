@@ -2,6 +2,7 @@
 <html lang="en" data-theme="{{ theme_mode | default(value='auto') }}">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}{{ brand_name | default(value='Rustango Admin') }}{% endblock title %}</title>
 {# Admin favicon: the embedded `icon.png` at `<static_url>/icon.png`,
    served by the bare admin router or the tenancy admin route.
@@ -21,8 +22,10 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
 {% include "_theme_tokens.html" %}
 {% include "_admin_styles.html" %}
 {% if tenant_brand_css %}<style nonce="{{ csp_nonce }}">:root { {{ tenant_brand_css | safe }} }</style>{% endif %}
+{% block extra_head %}{% endblock extra_head %}
 </head>
 <body>
+{% include "_icons.html" %}
 {# v0.27.8 — impersonation banner. Threaded through every
    admin page so an operator who's impersonating a tenant can't
    forget. The end-impersonation form posts to the tenant admin's
@@ -40,12 +43,81 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   </form>
 </div>
 {% endif %}
-<div class="layout">
+<div class="app layout" data-rustango-app>
   {% include "_sidebar.html" %}
-  <main class="content">
+  <div class="nav-scrim" data-rustango-nav-close></div>
+  <div class="main">
+    <header class="topbar">
+      <button type="button" class="icon-btn menu-btn" data-rustango-nav-open aria-label="Open navigation"><svg class="icon"><use href="#i-menu"/></svg></button>
+      {% block breadcrumbs %}
+      <nav class="breadcrumb" aria-label="breadcrumb">
+        <ol><li><strong>{{ admin_title | default(value='Rustango Admin') }}</strong></li></ol>
+      </nav>
+      {% endblock breadcrumbs %}
+      <div class="topbar-right">
+        {% block topbar_actions %}{% endblock topbar_actions %}
+        {% include "_theme_toggle.html" %}
+      </div>
+    </header>
+    <main class="content">
 {% block body %}{% endblock body %}
-  </main>
+    </main>
+  </div>
 </div>
-{% include "_theme_toggle.html" %}
+{% if notice %}
+<div class="toast-stack" role="status" aria-live="polite">
+  <div class="toast{% if notice.tone == 'error' %} is-error{% endif %}" data-rustango-toast>
+    <svg class="icon" aria-hidden="true"><use href="#i-{% if notice.tone == 'error' %}alert{% else %}check-circle{% endif %}"/></svg>
+    <span class="toast-text">{{ notice.text }}</span>
+    <button type="button" class="icon-btn" data-rustango-toast-close aria-label="Dismiss"><svg class="icon icon-sm"><use href="#i-x"/></svg></button>
+  </div>
+</div>
+{% endif %}
+<script nonce="{{ csp_nonce }}">
+(function () {
+  const app = document.querySelector('[data-rustango-app]');
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-rustango-nav-open]')) app.classList.add('nav-open');
+    if (e.target.closest('[data-rustango-nav-close]')) app.classList.remove('nav-open');
+    const close = e.target.closest('[data-rustango-toast-close]');
+    if (close) close.closest('[data-rustango-toast]').remove();
+  });
+  // Sidebar "jump to model": filters the nav list; "/" focuses it.
+  const filter = document.querySelector('[data-rustango-nav-filter]');
+  if (filter) {
+    filter.addEventListener('input', () => {
+      const q = filter.value.trim().toLowerCase();
+      document.querySelectorAll('[data-rustango-nav-group]').forEach((group) => {
+        let shown = 0;
+        group.querySelectorAll('li').forEach((li) => {
+          const hit = !q || li.textContent.toLowerCase().includes(q);
+          li.hidden = !hit;
+          if (hit) shown += 1;
+        });
+        group.hidden = shown === 0;
+      });
+    });
+    document.addEventListener('keydown', (e) => {
+      const t = e.target;
+      if (e.key === '/' && !(t.closest && t.closest('input, textarea, select, [contenteditable]'))) {
+        e.preventDefault();
+        filter.focus();
+      }
+    });
+  }
+  // The toast hides itself; reloading the page must not show it again.
+  const toast = document.querySelector('[data-rustango-toast]');
+  if (toast) {
+    setTimeout(() => { toast.classList.add('is-leaving'); setTimeout(() => toast.remove(), 250); }, 5000);
+    try {
+      const url = new URL(location.href);
+      if (url.searchParams.has('_notice')) {
+        url.searchParams.delete('_notice');
+        history.replaceState(null, '', url.pathname + url.search + url.hash);
+      }
+    } catch (e) { /* old browser: the toast still shows once */ }
+  }
+})();
+</script>
 </body>
 </html>

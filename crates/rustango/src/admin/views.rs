@@ -23,6 +23,7 @@ use super::helpers::{
 };
 use super::queryset_hooks::{LinkedWrite, RowScope};
 use super::render;
+use super::notice::Notice;
 use super::templates::render_with_chrome;
 use super::urls::{ActionPerm, AppState, CREATE_SEGMENT};
 use crate::auth::object_permissions::AdminWrite;
@@ -235,6 +236,8 @@ pub(crate) async fn index(state: AppState) -> Html<String> {
         "groups": groups_ctx,
         "models": flat_models_ctx,
         "recent_actions": recent_actions_ctx,
+        // Signed-in pages only: the login page names no version.
+        "rustango_version": env!("CARGO_PKG_VERSION"),
     });
     Html(render_with_chrome(
         "index.html",
@@ -264,6 +267,8 @@ const RESERVED_PARAMS: &[&str] = &[
     "day",
     // `trashed=1` lists the soft-deleted rows (#1918).
     "trashed",
+    // The toast code a write's redirect carries.
+    super::notice::Notice::PARAM,
 ];
 
 /// Most keys one `IN` list binds: under every dialect's bind cap (#2049).
@@ -2368,7 +2373,7 @@ pub(crate) async fn create_submit(
     )
     .await;
     let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_value, &form);
-    Ok(Redirect::to(&target).into_response())
+    Ok(Redirect::to(&Notice::Created.on(&target)).into_response())
 }
 
 /// The form error for a routing claim another tenant holds.
@@ -3054,7 +3059,7 @@ pub(crate) async fn update_submit(
     }
 
     let target = post_save_redirect(&state.config.admin_prefix, model.table, &pk_raw, &form);
-    Ok(Redirect::to(&target).into_response())
+    Ok(Redirect::to(&Notice::Saved.on(&target)).into_response())
 }
 
 /// How a written row was made, which picks its re-check.
@@ -3320,7 +3325,7 @@ pub(crate) async fn delete_submit(
         },
     )
     .await;
-    Ok(Redirect::to(&list_url).into_response())
+    Ok(Redirect::to(&Notice::Deleted.on(&list_url)).into_response())
 }
 
 /// A 403 naming the table when `query`, a hard delete, would reach rows
@@ -3508,6 +3513,14 @@ pub(crate) async fn action_submit(
         format!("{}/{}", state.config.admin_prefix, model.table)
     };
     let back = || Ok(Redirect::to(&list_url).into_response());
+    let done = |deleted: bool| {
+        let notice = if deleted {
+            Notice::Deleted
+        } else {
+            Notice::ActionDone
+        };
+        Ok(Redirect::to(&notice.on(&list_url)).into_response())
+    };
     let Some(action) = action_name.filter(|s| !s.is_empty()) else {
         // No action picked: go back to the list.
         return back();
@@ -3694,7 +3707,7 @@ pub(crate) async fn action_submit(
             super::audit::emit_many_best_effort(&state, &entries, &action).await;
         }
         send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
-        return back();
+        return done(is_delete);
     };
     #[cfg(feature = "tenancy")]
     let operators = match crate::tenancy::operators::AdminOperatorWrite::lock(
@@ -3760,7 +3773,7 @@ pub(crate) async fn action_submit(
     }
     send_row_signals(&state, model.table, &row_pks, is_delete, false).await;
 
-    back()
+    done(is_delete)
 }
 
 /// The rows of `pks` inside `scope`, locked in `tx` and judged there by the

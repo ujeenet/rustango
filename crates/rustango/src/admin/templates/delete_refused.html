@@ -2,7 +2,7 @@
 {% block title %}
     Cannot delete — {{ admin_title }}
 {% endblock title %}
-{% block body %}
+{% block breadcrumbs %}
     <nav class="breadcrumb" aria-label="breadcrumb">
         <ol>
             <li>
@@ -16,6 +16,8 @@
             </li>
         </ol>
     </nav>
+{% endblock breadcrumbs %}
+{% block body %}
     <h1>Cannot delete</h1>
     <p class="error flash">{{ message }}</p>
     <p>

@@ -1,41 +1,45 @@
 {% extends "base.html" %}
 {% block body %}
-<h1>{{ admin_title | default(value='Rustango Admin') }}</h1>
+<div class="page-head">
+  <div class="titles">
+    <h1>{{ admin_title | default(value='Rustango Admin') }}</h1>
+    <div class="meta">
+      <span>{{ models | length }} model{% if models | length != 1 %}s{% endif %}</span>
+      {% if rustango_version %}<span class="dot"></span><span>rustango <code>{{ rustango_version }}</code></span>{% endif %}
+    </div>
+  </div>
+</div>
 <div class="index-shell">
 <div class="index-main">
 {% if models | length == 0 %}
-<p><em>No models registered.</em></p>
+<section class="card"><p class="empty-note"><em>No models registered.</em></p></section>
 {% else %}
 {% for group in groups %}
-<section>
-  <h2>{{ group.app }}</h2>
-  <table>
-    <thead>
-      <tr><th>Model</th><th>Table</th><th>Fields</th></tr>
-    </thead>
-    <tbody>
+<section class="card app-card">
+  <div class="app-group-head"><h2>{{ group.app }}</h2></div>
+  <div class="model-grid">
     {% for m in group.models %}
-      <tr>
-        <td><a href="{{ admin_prefix }}/{{ m.table }}">{{ m.name }}</a></td>
-        <td>{{ m.table }}</td>
-        <td>{{ m.field_count }}</td>
-      </tr>
+    <a class="model-tile" href="{{ admin_prefix }}/{{ m.table }}">
+      <span class="top"><span class="ico"><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg></span><b>{{ m.name }}</b></span>
+      <span class="tbl">{{ m.table }}</span>
+    </a>
     {% endfor %}
-    </tbody>
-  </table>
+  </div>
 </section>
 {% endfor %}
 {% endif %}
 </div>
 {% if recent_actions and recent_actions | length > 0 %}
-<aside class="recent-actions">
-  <h3>Recent actions</h3>
-  <ul>
+<aside class="card recent-actions">
+  <div class="card-head"><h2>Recent actions</h2></div>
+  <ul class="feed">
   {% for a in recent_actions %}
     <li>
-      <strong>{{ a.operation }}</strong>
-      <a href="{{ a.url }}">{{ a.table }}/{{ a.pk }}</a>
-      <small>{{ a.occurred_at }}{% if a.source %} &middot; {{ a.source }}{% endif %}</small>
+      <span class="audit-op audit-op-{{ a.operation }}">{{ a.operation }}</span>
+      <span class="what">
+        <a href="{{ a.url }}">{{ a.table }}/{{ a.pk }}</a>
+        <small>{{ a.occurred_at }}{% if a.source %} &middot; {{ a.source }}{% endif %}</small>
+      </span>
     </li>
   {% endfor %}
   </ul>

@@ -703,7 +703,7 @@ async fn the_tenant_admin_names_itself_one_way_and_takes_the_org_color() {
             "<title>: {html}"
         );
         assert!(
-            html.contains(&format!("<h2>{name}</h2>")),
+            html.contains(&format!(r#"class="brand-name">{name}</span>"#)),
             "sidebar: {html}"
         );
         assert!(
@@ -711,7 +711,7 @@ async fn the_tenant_admin_names_itself_one_way_and_takes_the_org_color() {
             "heading: {html}"
         );
         assert!(!html.contains("Rustango Admin"), "{html}");
-        assert!(html.contains("--color-link: #123456"), "link color: {html}");
+        assert!(html.contains("--rg-brand: #123456;"), "brand color: {html}");
     };
 
     // Own host: the configured title, then the org's display name.

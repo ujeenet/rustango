@@ -8,10 +8,7 @@ use std::sync::OnceLock;
 
 /// The bundled admin templates, by name.
 pub(crate) const TEMPLATES: &[(&str, &str)] = &[
-    (
-        "_theme_tokens.html",
-        include_str!("../styles/theme_tokens.html"),
-    ),
+    crate::styles::THEME_TOKENS,
     (
         "_admin_styles.html",
         include_str!("templates/_admin_styles.html"),
@@ -20,6 +17,8 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
         "_theme_toggle.html",
         include_str!("templates/_theme_toggle.html"),
     ),
+    ("_icons.html", include_str!("templates/_icons.html")),
+    ("_auth_base.html", include_str!("templates/_auth_base.html")),
     ("base.html", include_str!("templates/base.html")),
     ("_sidebar.html", include_str!("templates/_sidebar.html")),
     ("index.html", include_str!("templates/index.html")),
@@ -35,6 +34,11 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
         include_str!("templates/delete_refused.html"),
     ),
     ("login.html", include_str!("templates/login.html")),
+    ("forbidden.html", include_str!("templates/forbidden.html")),
+    (
+        "table_missing.html",
+        include_str!("templates/table_missing.html"),
+    ),
     (
         "change_password.html",
         include_str!("templates/change_password.html"),
