@@ -5538,15 +5538,19 @@ async fn a_placed_table_goes_to_the_tenants_sibling<DB: TenantDb>(
                     "column": {"column": "m", "ty": "i32", "nullable": true}}]),
         ),
     );
-    let e = run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
+    // The tenant's own run refuses it; the fleet reports that tenant failed.
+    let rep = run_fleet(&pools, &dir, &r.url, &FleetOptions::default())
         .await
-        .unwrap_err();
+        .unwrap();
+    let failed: Vec<_> = rep.failed().collect();
+    assert_eq!(failed.len(), 1, "{rep:?}");
+    let (t, err) = (failed[0], failed[0].error.as_deref().unwrap_or_default());
+    assert_eq!(t.slug, "al", "{rep:?}");
+    assert_eq!(t.error_class.as_deref(), Some("MV2-E036"), "{rep:?}");
+    assert!(t.applied.is_empty(), "{rep:?}");
     assert!(
-        matches!(
-            &e,
-            TenancyError::SchemaAlias(crate::sql::SchemaAliasError::RuleChanged { .. })
-        ),
-        "{e:?}"
+        err.contains(&format!("claimed as `{dw}`")) && err.contains(&format!("now gives `{wh}`")),
+        "{err}"
     );
     assert!(!sibling_exists(&tenant, &wh).await, "no new sibling");
     let live = crate::migrate::v2::catalog::read_table(&tenant, &at(Some(&dw)))

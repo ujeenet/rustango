@@ -378,7 +378,7 @@ Une jonction déjà créée a la clé primaire `(book_id, tag_id)` ; les deux
 moteurs refusent de la changer en modèle avec `id` au lieu de supprimer la
 table. Le déplacement de la clé à la main (`raw_sql`, par base) est décrit
 dans la section anglaise
-[Switching an existing junction to a through model](../models.md#switching-an-existing-junction-to-a-through-model).
+[Switching an existing junction to a through model](https://github.com/ujeenet/rustango/blob/main/docs/models.md#switching-an-existing-junction-to-a-through-model).
 
 ---
 
