@@ -20,6 +20,7 @@ use rustango::tenancy::{
     admin::TenantAdminBuilder, routes::RouteConfig, tenant_console, ChainResolver,
     SubdomainResolver, TenantPools,
 };
+use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -51,16 +52,18 @@ fn unique(prefix: &str) -> String {
 
 struct Tenant {
     admin: Router,
+    /// Tenant A's pool, never the registry.
     db: Pool,
     host: String,
-    _dir: tempfile::TempDir,
+    /// Keeps the fixture's databases alive.
+    _tt: Box<dyn std::any::Any + Send + Sync>,
 }
 
 fn wire<DB: TenantDb>(pools: Arc<TenantPools<DB>>, url: &str, session: bool) -> Router {
     let b = TenantAdminBuilder::new(
         pools,
         url,
-        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        ChainResolver::new().push(SubdomainResolver::new("localhost")),
     )
     .routes(RouteConfig::legacy());
     if session {
@@ -74,67 +77,37 @@ fn wire<DB: TenantDb>(pools: Arc<TenantPools<DB>>, url: &str, session: bool) -> 
     }
 }
 
-/// One database-mode tenant on `pool`'s backend and its admin.
+/// Tenant A of a two-tenant fixture on `pool`'s backend, and its admin.
+/// The registry is never the tenant's database.
 async fn tenant(pool: &Pool, session: bool) -> Tenant {
-    let dir = tempfile::tempdir().unwrap();
-    let (url, kind) = match pool {
+    match pool {
         #[cfg(feature = "postgres")]
-        Pool::Postgres(_) => (
-            rustango::testkit::matrix::Backend::Postgres.url().unwrap(),
-            "postgres",
-        ),
+        Pool::Postgres(_) => tenant_on::<sqlx::Postgres>(session).await,
         #[cfg(feature = "mysql")]
-        Pool::Mysql(_) => (
-            rustango::testkit::matrix::Backend::MySql.url().unwrap(),
-            "mysql",
-        ),
+        Pool::Mysql(_) => tenant_on::<sqlx::MySql>(session).await,
         #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => (
-            format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display()),
-            "sqlite",
-        ),
+        Pool::Sqlite(_) => tenant_on::<sqlx::Sqlite>(session).await,
         #[allow(unreachable_patterns)]
         _ => unreachable!("unknown backend"),
-    };
-    let db = Pool::connect(&url).await.unwrap();
-    setup(&db).await;
-    let slug = unique("st");
-    let host = format!("{slug}.app.test");
-    let mut org = rustango::testkit::org_with(|o| {
-        o.slug = slug;
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = kind.parse().unwrap();
-        o.database_url = Some(url.clone());
-        o.host_pattern = Some(host.clone());
-    });
-    org.insert(&db).await.expect("seed org");
-    let admin = match &db {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => wire(
-            Arc::new(TenantPools::<sqlx::Postgres>::new(p.clone())),
-            &url,
-            session,
-        ),
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => wire(
-            Arc::new(TenantPools::<sqlx::MySql>::new(p.clone())),
-            &url,
-            session,
-        ),
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => wire(
-            Arc::new(TenantPools::<sqlx::Sqlite>::new(p.clone())),
-            &url,
-            session,
-        ),
-        #[allow(unreachable_patterns)]
-        _ => unreachable!("unknown backend"),
-    };
+    }
+}
+
+async fn tenant_on<DB: TenantDb>(session: bool) -> Tenant {
+    let tt = TwoTenants::<DB>::database("tenant_admin_state_tri")
+        .await
+        .expect("two tenants")
+        .expect("the arm's backend is configured");
+    let db = tt.pool(Side::A).await.expect("tenant pool");
+    #[cfg(feature = "totp")]
+    rustango::admin::totp_store::ensure_table(&db)
+        .await
+        .expect("totp table");
+    let admin = wire(tt.pools().clone(), tt.registry_url(), session);
     Tenant {
         admin,
         db,
-        host,
-        _dir: dir,
+        host: tt.host(Side::A).to_owned(),
+        _tt: Box::new(tt),
     }
 }
 

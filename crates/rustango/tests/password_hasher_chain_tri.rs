@@ -16,13 +16,14 @@ use rustango::auth::password_hashers::{
 };
 use rustango::auth::user::User;
 use rustango::core::tenant::TenantSlug;
-use rustango::sql::{sqlx, FetcherPool as _, Pool};
+use rustango::sql::{FetcherPool as _, Pool};
 use rustango::tenancy::auth_backends::{AuthBackend, ModelBackend};
 use rustango::tenancy::session::SessionSecret;
 use rustango::tenancy::{
     admin::TenantAdminBuilder, authenticate_operator, authenticate_user, routes::RouteConfig,
     ChainResolver, Operator, SubdomainResolver, TenantDb, TenantPools,
 };
+use rustango::testkit::two_tenants::{Side, TwoTenants};
 use rustango::tri_dialect_test;
 use tower::ServiceExt;
 
@@ -70,14 +71,18 @@ fn is_argon2id(hash: &str) -> bool {
     hash.starts_with("$argon2id$") && !rustango::auth::passwords::needs_rehash(hash)
 }
 
-async fn setup(pool: &Pool) {
+/// Process-wide; every scenario wants the same chain.
+fn configure() {
     std::env::set_var("RUSTANGO_SECRET_KEY", "password-hasher-chain-tri-key");
-    // Process-wide; every scenario wants the same chain.
     rustango::auth::password_hashers::configure_password_hashers(
         PasswordHasherChain::new()
             .with(Box::new(Argon2idHasher))
             .with(Box::new(Bcrypt)),
     );
+}
+
+async fn setup(pool: &Pool) {
+    configure();
     // Shared with other suites: create what is missing, never drop.
     rustango::testkit::migrate_framework(pool)
         .await
@@ -228,77 +233,56 @@ async fn basic_auth_accepts_bcrypt(pool: &Pool) {
     assert_eq!(got.map(|u| u.username().to_owned()), Some(user.username));
 }
 
-/// The tenant admin's own `/login`, over a database-mode tenant.
-async fn the_tenant_admin_login_moves_bcrypt_to_argon2id(pool: &Pool) {
-    // Holds the SQLite tenant file for the whole test.
-    #[cfg(feature = "sqlite")]
-    let dir = tempfile::tempdir().unwrap();
-    let (url, kind) = match pool {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(_) => (
-            rustango::testkit::matrix::Backend::Postgres.url().unwrap(),
-            "postgres",
-        ),
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(_) => (
-            rustango::testkit::matrix::Backend::MySql.url().unwrap(),
-            "mysql",
-        ),
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(_) => (
-            format!("sqlite://{}?mode=rwc", dir.path().join("t.db").display()),
-            "sqlite",
-        ),
-        #[allow(unreachable_patterns)]
-        _ => unreachable!("unknown backend"),
-    };
-    let db = Pool::connect(&url).await.unwrap();
-    setup(&db).await;
-    let slug = unique("t");
-    let host = format!("{slug}.app.test");
-    let mut org = rustango::testkit::org_with(|o| {
-        o.slug = slug.clone();
-        o.storage_mode = rustango::core::tenant::StorageMode::Database;
-        o.backend_kind = kind.parse().unwrap();
-        o.database_url = Some(url.clone());
-        o.host_pattern = Some(host.clone());
-    });
-    org.insert(&db).await.expect("seed org");
+/// The tenant admin's own `/login`: the upgrade lands in that tenant only.
+async fn the_tenant_admin_login_moves_bcrypt_to_argon2id<DB: TenantDb>(tt: &TwoTenants<DB>) {
+    configure();
+    let (a, b) = (
+        tt.pool(Side::A).await.unwrap(),
+        tt.pool(Side::B).await.unwrap(),
+    );
+    #[cfg(feature = "totp")]
+    for p in [&a, &b] {
+        rustango::admin::totp_store::ensure_table(p)
+            .await
+            .expect("totp table");
+    }
     let secret = SessionSecret::from_bytes(b"tenant-admin-session-secret-32b!".to_vec());
-    let admin = match &db {
-        #[cfg(feature = "postgres")]
-        Pool::Postgres(p) => {
-            tenant_admin(TenantPools::<sqlx::Postgres>::new(p.clone()), &url, &secret)
-        }
-        #[cfg(feature = "mysql")]
-        Pool::Mysql(p) => tenant_admin(TenantPools::<sqlx::MySql>::new(p.clone()), &url, &secret),
-        #[cfg(feature = "sqlite")]
-        Pool::Sqlite(p) => tenant_admin(TenantPools::<sqlx::Sqlite>::new(p.clone()), &url, &secret),
-        #[allow(unreachable_patterns)]
-        _ => unreachable!("unknown backend"),
-    };
+    let admin = tenant_admin(tt.pools().clone(), tt.registry_url(), &secret);
 
     let mut user = rustango::testkit::user();
     user.username = unique("u");
     user.is_superuser = true;
     user.password_hash = bcrypt_hash();
-    user.insert(&db).await.expect("seed user");
+    user.insert(&a).await.expect("seed user");
+    // The same name and hash on B, which nobody signs in to.
+    let mut twin = user.clone();
+    twin.id = rustango::sql::Auto::Unset;
+    twin.insert(&b).await.expect("seed twin");
     let form = format!("username={}&password={PASS}&_csrf=t", user.username);
-    let res = post(&admin, "/__login", &host, form).await;
+    let res = post(&admin, "/__login", tt.host(Side::A), form).await;
     assert!(
         sets_cookie(&res, rustango::tenancy::tenant_console::COOKIE_NAME),
         "{}",
         res.status()
     );
-    let stored = user_hash(&db, &user).await;
+    let stored = user_hash(&a, &user).await;
     assert!(is_argon2id(&stored), "{stored}");
+    let untouched = user_hash(&b, &twin).await;
+    assert!(
+        !is_argon2id(&untouched),
+        "tenant B's hash moved: {untouched}"
+    );
 }
 
-fn tenant_admin<DB: TenantDb>(pools: TenantPools<DB>, url: &str, secret: &SessionSecret) -> Router {
+fn tenant_admin<DB: TenantDb>(
+    pools: Arc<TenantPools<DB>>,
+    url: &str,
+    secret: &SessionSecret,
+) -> Router {
     TenantAdminBuilder::new(
-        Arc::new(pools),
+        pools,
         url,
-        ChainResolver::new().push(SubdomainResolver::new("app.test")),
+        ChainResolver::new().push(SubdomainResolver::new("localhost")),
     )
     .routes(RouteConfig::legacy())
     .with_session(secret.clone())
@@ -313,8 +297,11 @@ tri_dialect_test! {
         an_operator_login_moves_bcrypt_to_argon2id,
         the_admin_login_moves_bcrypt_to_argon2id,
         basic_auth_accepts_bcrypt,
-        the_tenant_admin_login_moves_bcrypt_to_argon2id,
     ],
+}
+
+rustango::two_tenants_test! {
+    scenarios: [the_tenant_admin_login_moves_bcrypt_to_argon2id],
 }
 
 /// Schema mode: the upgrade lands in the tenant's own schema.
