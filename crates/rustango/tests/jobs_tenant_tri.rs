@@ -1,0 +1,820 @@
+//! `TenantJobs`: one supervisor runs every active tenant's jobs on its own
+//! pool, follows the registry, and never evicts a request pool.
+//!
+//! Rows: SQLite files, MySQL and Postgres databases, and Postgres schemas
+//! with and without tenant login roles. A row skips when its server is not
+//! configured. Each test sets how often the registry fingerprint is read, so
+//! run it under nextest (one process per test).
+
+#![cfg(all(feature = "tenancy", feature = "testkit", feature = "jobs-postgres"))]
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use rustango::core::tenant::{Org, TenantSlug};
+use rustango::jobs::pg::PgJobQueue;
+use rustango::jobs::{Job, JobCtx, JobError, JobQueue, JobRegistry, JobSink, TenantJobs};
+use rustango::sql::Pool;
+use rustango::tenancy::{TenantDb, TenantPools};
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+use serde::{Deserialize, Serialize};
+
+/// Which fixture a scenario runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+enum Row {
+    Sqlite,
+    MySql,
+    PgDatabase,
+    PgSchema,
+    PgSchemaNoRoles,
+}
+
+impl Row {
+    fn schema(self) -> bool {
+        matches!(self, Row::PgSchema | Row::PgSchemaNoRoles)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Mark {
+    tag: String,
+}
+
+impl Job for Mark {
+    const NAME: &'static str = "jobs_tenant_tri:mark";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+/// Fails for good: its tenant shows on the dead letter.
+#[derive(Serialize, Deserialize)]
+struct Boom;
+
+impl Job for Boom {
+    const NAME: &'static str = "jobs_tenant_tri:boom";
+    async fn run(&self) -> Result<(), JobError> {
+        Err(JobError::Fatal("boom".into()))
+    }
+}
+
+/// Never ends by itself and ignores the stop signal.
+#[derive(Serialize, Deserialize)]
+struct Stuck;
+
+impl Job for Stuck {
+    const NAME: &'static str = "jobs_tenant_tri:stuck";
+    async fn run(&self) -> Result<(), JobError> {
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        Ok(())
+    }
+}
+
+/// One finished `Mark`.
+#[derive(Debug, Clone)]
+struct Ran {
+    tag: String,
+    tenant: Option<TenantSlug>,
+    /// The `warehouse` alias the job's own code sees.
+    warehouse: Option<String>,
+}
+
+static RAN: Mutex<Vec<Ran>> = Mutex::new(Vec::new());
+static DEAD: Mutex<Vec<Option<TenantSlug>>> = Mutex::new(Vec::new());
+static STUCK_STARTED: Mutex<usize> = Mutex::new(0);
+
+fn ran(tag: &str) -> Vec<Ran> {
+    RAN.lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.tag == tag)
+        .cloned()
+        .collect()
+}
+
+/// Workers that probe an idle tenant at least every 300 ms.
+fn tenant_jobs() -> TenantJobs {
+    TenantJobs::new()
+        .idle_poll_max(Duration::from_millis(300))
+        .shutdown_grace(Duration::from_secs(1))
+}
+
+async fn register(jobs: &TenantJobs) {
+    jobs.register_with(|m: Mark, ctx: JobCtx| async move {
+        let warehouse = rustango::sql::tenant_schema("warehouse", &rustango::sql::CurrentTask).ok();
+        RAN.lock().unwrap().push(Ran {
+            tag: m.tag,
+            tenant: ctx.tenant().map(|t| t.slug().clone()),
+            warehouse,
+        });
+        Ok(())
+    })
+    .await;
+    jobs.register::<Boom>().await;
+    jobs.register_with(|_: Stuck, _ctx| async move {
+        *STUCK_STARTED.lock().unwrap() += 1;
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        Ok(())
+    })
+    .await;
+    jobs.on_dead_letter(|dl| async move {
+        DEAD.lock().unwrap().push(dl.tenant.clone());
+    })
+    .await;
+}
+
+/// A job written straight into `pool`'s table, as another process would:
+/// nothing in this process is woken.
+async fn dispatch_direct<T: Job>(pool: &Pool, job: &T) {
+    PgJobQueue::with_workers(pool.clone(), 0)
+        .allow_unregistered_dispatch()
+        .dispatch(job)
+        .await
+        .expect("dispatch into the tenant's table");
+}
+
+fn mark(tag: &str) -> Mark {
+    Mark { tag: tag.into() }
+}
+
+async fn wait_until(limit: Duration, f: impl Fn() -> bool) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < limit {
+        if f() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    f()
+}
+
+/// Write `org` to the registry, as an operator in another process would.
+async fn save<DB: TenantDb>(tt: &TwoTenants<DB>, org: &Org) {
+    org.clone().save(&tt.registry()).await.expect("save org");
+}
+
+async fn set_active<DB: TenantDb>(tt: &TwoTenants<DB>, side: Side, active: bool) -> Org {
+    let mut org = tt.org(side).clone();
+    org.active = active;
+    save(tt, &org).await;
+    org
+}
+
+async fn pending(pool: &Pool) -> usize {
+    PgJobQueue::with_workers(pool.clone(), 0)
+        .pending_count()
+        .await
+}
+
+// ------------------------------------------------------------ following the registry
+
+/// A tenant activated in this process gets workers at once, without a
+/// restart. The fingerprint poll is off: only the write's nudge reaches it.
+async fn new_tenant_gets_workers_on_nudge<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    set_active(tt, Side::B, false).await;
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    dispatch_direct(&tt.pool(Side::B).await.unwrap(), &mark("b1")).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(ran("b1").is_empty(), "an inactive tenant's job ran");
+
+    set_active(tt, Side::B, true).await;
+    rustango::tenancy::invalidate_org_cache();
+    let found = wait_until(Duration::from_secs(10), || !ran("b1").is_empty()).await;
+    workers.shutdown().await;
+    assert!(found, "the activated tenant got no workers");
+    assert_eq!(ran("b1")[0].tenant, Some(tt.tenant_slug(Side::B)));
+}
+
+/// Another process activates a tenant (no nudge here): the registry
+/// fingerprint finds it before the list ages out.
+async fn reactivated_tenant_found_by_fingerprint<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    // Fingerprint every 3 s, list re-read every 6 s.
+    set_active(tt, Side::B, false).await;
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let started = Instant::now();
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    set_active(tt, Side::B, true).await;
+    dispatch_direct(&tt.pool(Side::B).await.unwrap(), &mark("b1")).await;
+    let limit = Duration::from_millis(5200).saturating_sub(started.elapsed());
+    let found = wait_until(limit, || !ran("b1").is_empty()).await;
+    workers.shutdown().await;
+    assert!(found, "the fingerprint did not bring the tenant back");
+}
+
+/// A deactivated tenant's queued jobs pause, the other tenant's run, and
+/// they resume when it is active again.
+async fn removed_tenant_stops_then_resumes<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let qa = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    qa.dispatch(&mark("a1")).await.unwrap();
+    assert!(wait_until(Duration::from_secs(5), || !ran("a1").is_empty()).await);
+
+    set_active(tt, Side::A, false).await;
+    rustango::tenancy::invalidate_org_cache();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    dispatch_direct(&tt.pool(Side::A).await.unwrap(), &mark("a2")).await;
+    dispatch_direct(&tt.pool(Side::B).await.unwrap(), &mark("b2")).await;
+    assert!(
+        wait_until(Duration::from_secs(5), || !ran("b2").is_empty()).await,
+        "the active tenant stopped too"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(ran("a2").is_empty(), "a deactivated tenant's job ran");
+
+    set_active(tt, Side::A, true).await;
+    rustango::tenancy::invalidate_org_cache();
+    let resumed = wait_until(Duration::from_secs(5), || !ran("a2").is_empty()).await;
+    workers.shutdown().await;
+    assert!(resumed, "the reactivated tenant's job never ran");
+}
+
+/// A tenant moved to another database by another process: its next job
+/// runs there, within the list's age bound (2 s here), with no nudge.
+async fn edited_database_url_reaches_supervisor<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    if row.schema() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _db) = if DB::BACKEND == rustango::core::tenant::BackendKind::Sqlite {
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("moved.db").display()
+        );
+        (url, None)
+    } else {
+        let admin = rustango::testkit::matrix::Backend::of_tenant(DB::BACKEND)
+            .admin_url("edited_database_url_reaches_supervisor")
+            .expect("the fixture's server");
+        let db = rustango::testkit::matrix::ScratchDb::try_create(&admin, "rgo_jt_moved")
+            .await
+            .expect("scratch database");
+        (db.url().to_owned(), Some(db))
+    };
+    let moved = Pool::connect(&url).await.unwrap();
+    PgJobQueue::ensure_table(&moved).await.unwrap();
+    dispatch_direct(&moved, &mark("moved")).await;
+
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut org = tt.org(Side::A).clone();
+    org.database_url = Some(url);
+    save(tt, &org).await;
+    let found = wait_until(Duration::from_secs(8), || !ran("moved").is_empty()).await;
+    workers.shutdown().await;
+    tt.pools().close_tenant(&org.slug).await;
+    let left = pending(&moved).await;
+    moved.close().await;
+    assert!(
+        found,
+        "the moved tenant's job never ran on its new database"
+    );
+    assert_eq!(ran("moved")[0].tenant, Some(tt.tenant_slug(Side::A)));
+    assert_eq!(left, 0);
+}
+
+/// A tenant whose pools were closed (rotated, invalidated) runs its next
+/// job on a new pool: the workers hold no pool between turns.
+async fn closed_tenant_pool_is_replaced<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    q.dispatch(&mark("a1")).await.unwrap();
+    assert!(wait_until(Duration::from_secs(5), || !ran("a1").is_empty()).await);
+    assert!(tt.pools().close_tenant(tt.slug(Side::A)).await);
+    dispatch_direct(&tt.pool(Side::A).await.unwrap(), &mark("a2")).await;
+    let found = wait_until(Duration::from_secs(5), || !ran("a2").is_empty()).await;
+    workers.shutdown().await;
+    assert!(found, "the job after the pool was closed never ran");
+}
+
+/// One tenant that cannot connect never holds up the other, even with a
+/// single worker.
+async fn broken_tenant_does_not_stop_others<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    if row.schema() {
+        return;
+    }
+    let url = tt.org(Side::A).database_url.clone().unwrap();
+    let broken = if url.starts_with("sqlite:") {
+        url.replace(".db?", "-missing.db?")
+    } else {
+        let (base, _) = url.rsplit_once('/').unwrap();
+        format!("{base}/rgo_jt_missing_{}", std::process::id())
+    };
+    let mut org = tt.org(Side::A).clone();
+    org.database_url = Some(broken);
+    save(tt, &org).await;
+    tt.pools().close_tenant(&org.slug).await;
+    rustango::tenancy::invalidate_org_cache();
+
+    let jobs = tenant_jobs().workers(std::num::NonZeroUsize::MIN);
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let b = tt.pool(Side::B).await.unwrap();
+    for n in 0..5 {
+        dispatch_direct(&b, &mark(&format!("b{n}"))).await;
+    }
+    let all = wait_until(Duration::from_secs(10), || {
+        (0..5).all(|n| !ran(&format!("b{n}")).is_empty())
+    })
+    .await;
+    workers.shutdown().await;
+    assert!(all, "a broken tenant held up the healthy one");
+}
+
+/// A schema tenant missing its job tables, with `public` on its path,
+/// never claims `public`'s jobs, even after another tenant's tables were read.
+async fn schema_tenant_without_tables_does_not_claim_from_public<DB: TenantDb>(
+    tt: &TwoTenants<DB>,
+    row: Row,
+) {
+    if row != Row::PgSchemaNoRoles {
+        return;
+    }
+    let registry = tt.registry();
+    PgJobQueue::ensure_table(&registry).await.unwrap();
+    dispatch_direct(&registry, &mark("public")).await;
+    let schema = tt.org(Side::A).schema_name.clone().unwrap();
+    rustango::sql::raw_execute_pool(
+        &format!("DROP TABLE \"{schema}\".rustango_jobs, \"{schema}\".rustango_jobs_failed"),
+        Vec::new(),
+        &registry,
+    )
+    .await
+    .unwrap();
+    set_active(tt, Side::A, false).await;
+
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    dispatch_direct(&tt.pool(Side::B).await.unwrap(), &mark("b1")).await;
+    assert!(wait_until(Duration::from_secs(5), || !ran("b1").is_empty()).await);
+    set_active(tt, Side::A, true).await;
+    rustango::tenancy::invalidate_org_cache();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    workers.shutdown().await;
+    assert!(ran("public").is_empty(), "a schema tenant ran public's job");
+    assert_eq!(pending(&registry).await, 1, "public's job was claimed");
+}
+
+/// A job dispatched inside a block on the tenant's pool is rolled back with
+/// it, and runs after a commit.
+#[cfg(feature = "test_utils")]
+async fn dispatch_joins_request_block<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    use rustango::sql::ExecError;
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let tenant = tt.tenant(Side::A).await.unwrap();
+    let q = jobs.on(&tenant);
+    let rolled: Result<(), ExecError> = rustango::sql::atomic(tenant.pool(), move |_tx| {
+        Box::pin(async move {
+            q.dispatch(&mark("rolled")).await.expect("dispatch");
+            Err(ExecError::Driver(rustango::sql::sqlx::Error::RowNotFound))
+        })
+    })
+    .await;
+    assert!(rolled.is_err());
+    let q = jobs.on(&tenant);
+    rustango::sql::atomic(tenant.pool(), move |_tx| {
+        Box::pin(async move {
+            q.dispatch(&mark("kept")).await.expect("dispatch");
+            Ok(())
+        })
+    })
+    .await
+    .expect("commit");
+    let found = wait_until(Duration::from_secs(5), || !ran("kept").is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    workers.shutdown().await;
+    assert!(found, "the committed job never ran");
+    assert!(ran("rolled").is_empty(), "a rolled-back job ran");
+    assert_eq!(pending(tenant.pool()).await, 0);
+}
+
+/// A dispatch for tenant B made while tenant A's names are in scope runs
+/// with B's names, both when the queue stores them and when a row carries
+/// A's names anyway.
+async fn job_runs_with_target_tenant_names<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    use rustango::sql::SchemaSource as _;
+    if !row.schema() {
+        return;
+    }
+    let rule = rustango::tenancy::SchemaAliasRule::new(
+        r"^(?P<prefix>t[ab]_[0-9]+_[0-9]+)$",
+        rustango::tenancy::NoTenant::Error,
+        [("warehouse", "{prefix}_dw")],
+    )
+    .expect("rule");
+    rustango::testkit::reset_schema_aliases();
+    rustango::tenancy::install_schema_aliases(rule).expect("install");
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            rustango::testkit::reset_schema_aliases();
+        }
+    }
+    let _reset = Reset;
+    let (schema_a, schema_b) = (
+        tt.org(Side::A).schema_name.clone().unwrap(),
+        tt.org(Side::B).schema_name.clone().unwrap(),
+    );
+    let names_a = tt.pool(Side::A).await.unwrap().schema_names();
+
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    // The queue stores B's names.
+    let qb = jobs.for_org(tt.org(Side::B), tt.pools()).await.unwrap();
+    rustango::sql::with_schema_names(names_a.clone(), async {
+        qb.dispatch(&mark("stored")).await.unwrap();
+    })
+    .await;
+    // A pool with no tenant tag keeps A's names in B's row.
+    let sep = if tt.registry_url().contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    let untagged = Pool::connect(&format!(
+        "{}{sep}options=-c%20search_path%3D{schema_b}",
+        tt.registry_url()
+    ))
+    .await
+    .unwrap();
+    rustango::sql::with_schema_names(names_a, dispatch_direct(&untagged, &mark("carried"))).await;
+    untagged.close().await;
+    let found = wait_until(Duration::from_secs(5), || {
+        !ran("stored").is_empty() && !ran("carried").is_empty()
+    })
+    .await;
+    workers.shutdown().await;
+    assert!(found, "the jobs never ran");
+    let want = Some(format!("{schema_b}_dw"));
+    assert_ne!(want, Some(format!("{schema_a}_dw")));
+    assert_eq!(ran("stored")[0].warehouse, want, "stored names");
+    assert_eq!(ran("carried")[0].warehouse, want, "carried names");
+}
+
+/// The job context and the dead letter name the tenant by registry id, so a
+/// re-provisioned tenant with the same slug is told apart.
+async fn ctx_tenant_and_dead_letter_carry_org_id<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let qa = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    qa.dispatch(&mark("a1")).await.unwrap();
+    qa.dispatch(&Boom).await.unwrap();
+    let both = wait_until(Duration::from_secs(5), || {
+        !ran("a1").is_empty() && !DEAD.lock().unwrap().is_empty()
+    })
+    .await;
+    assert!(both, "the jobs never finished");
+    assert_eq!(ran("a1")[0].tenant, Some(tt.tenant_slug(Side::A)));
+    assert_eq!(DEAD.lock().unwrap()[0], Some(tt.tenant_slug(Side::A)));
+
+    let heir = tt.heir_of_a().await.unwrap();
+    rustango::tenancy::invalidate_org_cache();
+    dispatch_direct(&tt.pool(Side::A).await.unwrap(), &mark("heir")).await;
+    let found = wait_until(Duration::from_secs(5), || !ran("heir").is_empty()).await;
+    workers.shutdown().await;
+    assert!(found, "the heir's job never ran");
+    let got = ran("heir")[0].tenant.clone().expect("a tenant");
+    assert_eq!(got, TenantSlug::of(&heir).unwrap());
+    assert_ne!(got, tt.tenant_slug(Side::A));
+}
+
+/// The framework's email job runs on tenant workers through the same
+/// register and dispatch helpers as any queue.
+#[cfg(feature = "email")]
+async fn framework_email_job_runs_on_tenant_workers<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    use rustango::email::jobs::{dispatch_email, register_email_job, EmailJobConfig};
+    let mailer = std::sync::Arc::new(rustango::email::InMemoryMailer::new());
+    let jobs = tenant_jobs();
+    register_email_job(&jobs, EmailJobConfig::new(mailer.clone())).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let email = rustango::email::Email::new()
+        .to("ann@example.com")
+        .subject("hi")
+        .body("hello");
+    dispatch_email(&q, &email).await.unwrap();
+    let sent = wait_until(Duration::from_secs(5), || mailer.sent().len() == 1).await;
+    workers.shutdown().await;
+    assert!(sent, "the email job never ran");
+}
+
+/// A tenant a migration run left failed is parked in a binary that serves
+/// no requests, and resumes once a later run applies.
+async fn worker_only_binary_respects_maintenance<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let registry = tt.registry();
+    let d = registry.dialect();
+    let table = d.quote_ident("__rustango_tenant_migrations__");
+    rustango::sql::raw_execute_pool(
+        &format!(
+            "CREATE TABLE IF NOT EXISTS {table} (slug VARCHAR(200) PRIMARY KEY, \
+             state VARCHAR(16) NOT NULL, head VARCHAR(200), error_class VARCHAR(64), \
+             run_id VARCHAR(64))"
+        ),
+        Vec::new(),
+        &registry,
+    )
+    .await
+    .unwrap();
+    let put = |state: &'static str, run: &'static str| {
+        let (registry, table) = (registry.clone(), table.clone());
+        let slug = tt.slug(Side::A).to_owned();
+        async move {
+            let d = registry.dialect();
+            rustango::sql::raw_execute_pool(
+                &format!("DELETE FROM {table} WHERE slug = {}", d.placeholder(1)),
+                vec![slug.clone().into()],
+                &registry,
+            )
+            .await
+            .unwrap();
+            rustango::sql::raw_execute_pool(
+                &format!(
+                    "INSERT INTO {table} (slug, state, run_id) VALUES ({}, {}, {})",
+                    d.placeholder(1),
+                    d.placeholder(2),
+                    d.placeholder(3)
+                ),
+                vec![slug.into(), state.into(), run.into()],
+                &registry,
+            )
+            .await
+            .unwrap();
+        }
+    };
+    // Taken before the tenant is parked: its pool is refused after.
+    let pool_a = tt.pool(Side::A).await.unwrap();
+    put("failed", "run-1").await;
+
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    dispatch_direct(&pool_a, &mark("a1")).await;
+    dispatch_direct(&tt.pool(Side::B).await.unwrap(), &mark("b1")).await;
+    assert!(
+        wait_until(Duration::from_secs(5), || !ran("b1").is_empty()).await,
+        "the healthy tenant's job never ran"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(ran("a1").is_empty(), "a tenant in maintenance ran a job");
+
+    put("applied", "run-2").await;
+    let resumed = wait_until(Duration::from_secs(12), || !ran("a1").is_empty()).await;
+    workers.shutdown().await;
+    assert!(resumed, "the tenant never left maintenance");
+}
+
+/// Stuck jobs on both tenants are stopped under one grace period, not one
+/// per tenant, and handed back on their own pools.
+async fn shutdown_grace_is_one_deadline<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    for side in [Side::A, Side::B] {
+        jobs.for_org(tt.org(side), tt.pools())
+            .await
+            .unwrap()
+            .dispatch(&Stuck)
+            .await
+            .unwrap();
+    }
+    assert!(
+        wait_until(Duration::from_secs(5), || *STUCK_STARTED.lock().unwrap()
+            == 2)
+        .await
+    );
+    let started = Instant::now();
+    workers.shutdown().await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(1700), "shutdown took {took:?}");
+    for side in [Side::A, Side::B] {
+        assert_eq!(
+            pending(&tt.pool(side).await.unwrap()).await,
+            1,
+            "{side:?}'s job handed back"
+        );
+    }
+}
+
+/// A sweep over more tenants than the pool cache holds leaves the cached
+/// request pool in place, and the job workers' probes do too.
+async fn background_pool_neither_evicts_nor_creates<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    if row.schema() {
+        return;
+    }
+    let config = rustango::tenancy::TenantPoolsConfig::default().with_max_cached_database_pools(1);
+    let pools = std::sync::Arc::new(
+        TenantPools::new(DB::connect_registry(tt.registry_url()).await.unwrap()).config(config),
+    );
+    let (a, b) = (tt.org(Side::A), tt.org(Side::B));
+    pools.scoped_pool(a).await.unwrap();
+    let sweep = rustango::tenancy::for_each_tenant(&pools, |_, pool| async move {
+        pending(&pool).await;
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(sweep.succeeded(), 2);
+    pools.invalidate(&b.slug).await;
+    assert_eq!(
+        pools.cached_database_pool_count().await,
+        1,
+        "the sweep evicted A"
+    );
+
+    let jobs = tenant_jobs();
+    register(&jobs).await;
+    let workers = jobs.start(pools.clone()).await.expect("start");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    workers.shutdown().await;
+    pools.invalidate(&b.slug).await;
+    assert_eq!(
+        pools.cached_database_pool_count().await,
+        1,
+        "a probe evicted A"
+    );
+    assert!(
+        jobs.probe_stats().1 > 0,
+        "B was probed on a pool of its own"
+    );
+
+    if row == Row::Sqlite {
+        let mut gone = b.clone();
+        let path = tempfile::tempdir().unwrap().path().join("gone.db");
+        gone.database_url = Some(format!("sqlite://{}?mode=rwc", path.display()));
+        let got = rustango::tenancy::with_tenant(&pools, &gone, |_| async {}).await;
+        assert!(got.is_err(), "a missing SQLite tenant opened");
+        assert!(!path.exists(), "a sweep created a tenant's file");
+    }
+    pools.registry_pool().close().await;
+}
+
+/// Idle tenants are probed with backoff, not in a loop.
+async fn idle_fleet_probe_count_is_bounded<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs().idle_poll_max(Duration::from_millis(400));
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    workers.shutdown().await;
+    let (probes, _) = jobs.probe_stats();
+    assert!((2..=24).contains(&probes), "{probes} probes in 3 s");
+}
+
+/// Two processes' workers on the same tenants run each job once.
+async fn two_supervisors_run_each_job_once<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let n = std::num::NonZeroUsize::new(2).unwrap();
+    let (one, two) = (tenant_jobs().per_tenant(n), tenant_jobs().per_tenant(n));
+    register(&one).await;
+    register(&two).await;
+    let w1 = one.start(tt.pools().clone()).await.expect("start");
+    let w2 = two.start(tt.pools().clone()).await.expect("start");
+    let a = tt.pool(Side::A).await.unwrap();
+    for i in 0..20 {
+        dispatch_direct(&a, &mark(&format!("j{i}"))).await;
+    }
+    let all = wait_until(Duration::from_secs(15), || {
+        (0..20).all(|i| !ran(&format!("j{i}")).is_empty())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    w1.shutdown().await;
+    w2.shutdown().await;
+    assert!(all, "not every job ran");
+    for i in 0..20 {
+        assert_eq!(ran(&format!("j{i}")).len(), 1, "job j{i} ran twice");
+    }
+}
+
+/// A delayed job runs when due, not at the next idle backoff step.
+async fn delayed_job_runs_on_time<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs().idle_poll_max(Duration::from_secs(60));
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let q = jobs.for_org(tt.org(Side::A), tt.pools()).await.unwrap();
+    let started = Instant::now();
+    q.dispatch_at(
+        &mark("later"),
+        chrono::Utc::now() + chrono::Duration::milliseconds(1500),
+    )
+    .await
+    .unwrap();
+    let found = wait_until(Duration::from_secs(5), || !ran("later").is_empty()).await;
+    let took = started.elapsed();
+    workers.shutdown().await;
+    assert!(found, "the delayed job never ran");
+    assert!(
+        (Duration::from_millis(1300)..Duration::from_millis(2600)).contains(&took),
+        "ran after {took:?}"
+    );
+}
+
+/// `start` twice is refused while running, and works again after shutdown.
+async fn one_running_set_per_tenant_jobs<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let jobs = tenant_jobs();
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    assert!(jobs.start(tt.pools().clone()).await.is_err());
+    workers.shutdown().await;
+    workers.shutdown().await;
+    let again = jobs.start(tt.pools().clone()).await.expect("start again");
+    again.shutdown().await;
+}
+
+/// An org never read from the registry has no id: refused.
+async fn for_org_refuses_an_org_without_id<DB: TenantDb>(tt: &TwoTenants<DB>, _row: Row) {
+    let mut org = tt.org(Side::A).clone();
+    org.id = rustango::sql::Auto::Unset;
+    let got = tenant_jobs().for_org(&org, tt.pools()).await;
+    assert!(matches!(
+        got,
+        Err(rustango::tenancy::TenancyError::Validation(_))
+    ));
+}
+
+// ------------------------------------------------------------ rows
+
+macro_rules! arm {
+    ($name:ident, $gen:literal, $db:ty, $ctor:ident, $row:expr) => {
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $name() {
+            std::env::set_var("RUSTANGO_HOST_GEN_CHECK_SECS", $gen);
+            let _guard = rustango::testkit::matrix::live_lock().lock().await;
+            let Some(tt) = TwoTenants::<$db>::$ctor(stringify!($name))
+                .await
+                .expect("two-tenant fixture")
+            else {
+                return;
+            };
+            super::$name(&tt, $row).await;
+        }
+    };
+}
+
+macro_rules! rows {
+    ($($(#[$m:meta])* $name:ident: $gen:literal),* $(,)?) => {
+        #[cfg(feature = "sqlite")]
+        mod sqlite {
+            use super::*;
+            $( $(#[$m])* arm!($name, $gen, rustango::sql::sqlx::Sqlite, database, Row::Sqlite); )*
+        }
+        #[cfg(feature = "mysql")]
+        mod mysql {
+            use super::*;
+            $( $(#[$m])* arm!($name, $gen, rustango::sql::sqlx::MySql, database, Row::MySql); )*
+        }
+        #[cfg(feature = "postgres")]
+        mod postgres_database {
+            use super::*;
+            $( $(#[$m])* arm!($name, $gen, rustango::sql::sqlx::Postgres, database, Row::PgDatabase); )*
+        }
+        #[cfg(feature = "postgres")]
+        mod postgres_schema {
+            use super::*;
+            $( $(#[$m])* arm!($name, $gen, rustango::sql::sqlx::Postgres, schema, Row::PgSchema); )*
+        }
+        #[cfg(feature = "postgres")]
+        mod postgres_schema_no_roles {
+            use super::*;
+            $( $(#[$m])* arm!($name, $gen, rustango::sql::sqlx::Postgres, schema_without_roles, Row::PgSchemaNoRoles); )*
+        }
+    };
+}
+
+rows! {
+    new_tenant_gets_workers_on_nudge: "0",
+    reactivated_tenant_found_by_fingerprint: "3",
+    removed_tenant_stops_then_resumes: "0",
+    edited_database_url_reaches_supervisor: "1",
+    closed_tenant_pool_is_replaced: "0",
+    broken_tenant_does_not_stop_others: "0",
+    schema_tenant_without_tables_does_not_claim_from_public: "0",
+    #[cfg(feature = "test_utils")]
+    dispatch_joins_request_block: "0",
+    job_runs_with_target_tenant_names: "0",
+    ctx_tenant_and_dead_letter_carry_org_id: "0",
+    #[cfg(feature = "email")]
+    framework_email_job_runs_on_tenant_workers: "0",
+    worker_only_binary_respects_maintenance: "0",
+    shutdown_grace_is_one_deadline: "0",
+    background_pool_neither_evicts_nor_creates: "0",
+    idle_fleet_probe_count_is_bounded: "0",
+    two_supervisors_run_each_job_once: "0",
+    delayed_job_runs_on_time: "0",
+    one_running_set_per_tenant_jobs: "0",
+    for_org_refuses_an_org_without_id: "0",
+}
