@@ -62,19 +62,27 @@ pub struct InvalidName(String);
 /// A database an operator named in a tenant URL, to drop on purge: any
 /// name but a system database's. Unlike [`DatabaseName`] it need not be a slug.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(all(feature = "tenancy", feature = "mysql"))]
+#[cfg(feature = "tenancy")]
 pub(crate) struct BroughtDatabase(String);
 
-#[cfg(all(feature = "tenancy", feature = "mysql"))]
+#[cfg(feature = "tenancy")]
 impl BroughtDatabase {
-    pub(crate) fn new(name: &str) -> Result<Self, InvalidName> {
+    /// Refuses only `backend`'s own system databases: `sys` is a fine
+    /// Postgres database name.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    pub(crate) fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
         let lower = name.to_ascii_lowercase();
         if name.is_empty() {
             return Err(InvalidName(
                 "the tenant's database URL names no database".into(),
             ));
         }
-        if is_system_database(&lower) {
+        let system = match backend {
+            super::DialectKind::Postgres => PG_SYSTEM_DATABASES,
+            super::DialectKind::Mysql => MYSQL_SYSTEM_DATABASES,
+            _ => &[],
+        };
+        if system.contains(&lower.as_str()) {
             return Err(InvalidName(format!("`{name}` is a system database")));
         }
         Ok(Self(name.to_owned()))
@@ -83,6 +91,18 @@ impl BroughtDatabase {
     /// `DROP DATABASE IF EXISTS`, the name quoted by `dialect`.
     pub(crate) fn drop_sql(&self, dialect: &dyn super::Dialect) -> String {
         format!("DROP DATABASE IF EXISTS {}", dialect.quote_ident(&self.0))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A tenant database name is always one a purge may drop.
+#[cfg(feature = "tenancy")]
+impl From<&DatabaseName> for BroughtDatabase {
+    fn from(name: &DatabaseName) -> Self {
+        Self(name.0.clone())
     }
 }
 
@@ -750,16 +770,18 @@ mod tests {
         let rights = d.tenant_rights_sql(&db("acme-shop"), &login("u")).unwrap();
         assert!(rights.sql.contains("ADMIN OPTION") && rights.sql.contains("pg_signal_backend"));
         assert_eq!(rights.params().len(), 2);
-        let sessions = d
-            .database_sessions_sql(&db("a"), "rustango-tenant:7")
-            .unwrap();
+        let sessions = d.database_sessions_sql("a", "rustango-tenant:7").unwrap();
         assert!(
             sessions.sql.contains("IS DISTINCT FROM $2"),
             "{}",
             sessions.sql
         );
-        let end = d.end_sessions_sql(&db("a"), "rustango-tenant:7").unwrap();
+        let end = d.end_sessions_sql("a", "rustango-tenant:7").unwrap();
         assert!(end.sql.contains("pg_terminate_backend") && end.sql.contains("= $2"));
+        assert_eq!(
+            d.allow_connections_sql("a\"b", false).unwrap(),
+            r#"ALTER DATABASE "a""b" ALLOW_CONNECTIONS false"#
+        );
     }
 
     #[test]
@@ -780,7 +802,9 @@ mod tests {
             "ALTER USER `u`@`%` DISCARD OLD PASSWORD"
         );
         assert!(d.tenant_rights_sql(&db("a"), &u).is_none());
-        assert!(d.end_sessions_sql(&db("a"), "t").is_none());
+        assert!(d.end_sessions_sql("a", "t").is_none());
+        assert!(d.allow_connections_sql("a", false).is_none());
+        assert!(d.database_allows_connections_sql("a").is_none());
     }
 
     /// The new password never reaches the statement as text on Postgres.
@@ -888,6 +912,6 @@ mod tests {
         assert!(d.grant_database_sql(&db("a"), &login("a")).is_empty());
         let pw = LoginPassword::new("x").unwrap();
         assert!(d.alter_login_password_sql(&login("a"), &pw, true).is_none());
-        assert!(d.database_sessions_sql(&db("a"), "t").is_none());
+        assert!(d.database_sessions_sql("a", "t").is_none());
     }
 }

@@ -681,6 +681,284 @@ async fn a_separate_migrator_role_runs_the_fleet() {
     mig.close().await;
 }
 
+/// A schema tenant migrated by a separate migrator login, beside an app
+/// login that reads the registry and may make tables in the tenant schema
+/// (and its sibling, with `sibling`), as for job tables. Roles on.
+#[cfg(feature = "postgres")]
+struct TwoLogins {
+    f: PgFleet,
+    migrator: TenantPools<sqlx::Postgres>,
+    app: TenantPools<sqlx::Postgres>,
+    mig_url: String,
+    app_url: String,
+    org: Org,
+    schema: String,
+    sibling: Option<String>,
+    _rule: Option<crate::sql::schema_alias::test_rule::Installed>,
+}
+
+#[cfg(feature = "postgres")]
+impl TwoLogins {
+    async fn new(tag: &str, sibling: bool) -> Option<Self> {
+        use crate::sql::schema_alias::{test_rule, NoTenant, SchemaAliasRule};
+        let mut f = PgFleet::new(tag).await?;
+        let hex = format!("{:012x}", u64::from(std::process::id()));
+        let schema = format!("sx_{hex}_web");
+        let rule = if sibling {
+            let rule = SchemaAliasRule::new(
+                r"^(?P<prefix>sx_[0-9a-f]{12})_web$",
+                NoTenant::Error,
+                [("warehouse", "{prefix}_dw")],
+            )
+            .unwrap();
+            Some(test_rule::install(rule).await)
+        } else {
+            None
+        };
+        let (mig_role, app_role) = (
+            format!("rv5_{tag}_mig_{}", std::process::id()),
+            format!("rv5_{tag}_app_{}", std::process::id()),
+        );
+        f.db.roles.extend([mig_role.clone(), app_role.clone()]);
+        let reg = f.registry();
+        for sql in [
+            format!("CREATE ROLE {mig_role} LOGIN CREATEROLE PASSWORD 'pw'"),
+            format!("CREATE ROLE {app_role} LOGIN PASSWORD 'pw'"),
+            format!("GRANT CREATE ON DATABASE {} TO {mig_role}", f.db.name),
+            format!("GRANT CREATE ON SCHEMA public TO {mig_role}"),
+            format!("REVOKE TEMPORARY ON DATABASE {} FROM PUBLIC", f.db.name),
+        ] {
+            raw_execute_pool(&sql, Vec::new(), &reg).await.unwrap();
+        }
+        let (scheme, rest) = f.db.url.split_once("://").unwrap();
+        let host = rest.rsplit_once('@').map_or(rest, |(_, h)| h);
+        let login = |role: &str| format!("{scheme}://{role}:pw@{host}");
+        let (mig_url, app_url) = (login(&mig_role), login(&app_role));
+        let secret = crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]);
+        let with_roles = |pg: sqlx::PgPool| {
+            TenantPools::new(pg)
+                .config(crate::tenancy::TenantPoolsConfig {
+                    schema_tenant_roles: true,
+                    ..crate::tenancy::TenantPoolsConfig::default()
+                })
+                .tenant_role_secret(secret.clone())
+        };
+        let mig = sqlx::PgPool::connect(&mig_url).await.unwrap();
+        let migrator = with_roles(mig.clone());
+        std::fs::create_dir_all(f.dir()).unwrap();
+        run_fleet(&migrator, &f.dir(), &mig_url, &FleetOptions::default())
+            .await
+            .unwrap();
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = "a1".into();
+            o.display_name = "a1".into();
+            o.storage_mode = StorageMode::Schema;
+            o.backend_kind = crate::core::tenant::BackendKind::Postgres;
+            o.database_url = None;
+            o.schema_name = Some(schema.clone());
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+        });
+        org.insert(&mig.clone().into()).await.unwrap();
+        put(&f.dir(), "0001_items", &file("0001_items", &[], "tenant", items()));
+        let rep = run_fleet(&migrator, &f.dir(), &mig_url, &FleetOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(rep.failed().count(), 0, "{rep:?}");
+        let sibling = sibling.then(|| format!("sx_{hex}_dw"));
+        let mut grants = vec![
+            format!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {app_role}"),
+            format!("GRANT USAGE, CREATE ON SCHEMA {schema} TO {app_role}"),
+        ];
+        if let Some(sib) = &sibling {
+            assert!(exists_schema(&reg, sib).await, "the fleet made {sib}");
+            grants.push(format!("GRANT USAGE, CREATE ON SCHEMA {sib} TO {app_role}"));
+        }
+        for sql in &grants {
+            raw_execute_pool(sql, Vec::new(), &reg).await.unwrap();
+        }
+        let app = with_roles(sqlx::PgPool::connect(&app_url).await.unwrap());
+        Some(Self {
+            f,
+            migrator,
+            app,
+            mig_url,
+            app_url,
+            org,
+            schema,
+            sibling,
+            _rule: rule,
+        })
+    }
+
+    /// A connection as the tenant's own role.
+    async fn tenant(&self) -> sqlx::PgConnection {
+        let role = self
+            .migrator
+            .tenant_role(&self.schema)
+            .await
+            .unwrap()
+            .expect("roles on");
+        let opts: sqlx::postgres::PgConnectOptions = self.f.db.url.parse().unwrap();
+        <sqlx::PgConnection as sqlx::Connection>::connect_with(&role.login(opts))
+            .await
+            .unwrap()
+    }
+
+    /// Run `sql` as the app login on a bare connection: no rustango pool.
+    async fn as_app(&self, sql: &str) {
+        let pool = Pool::connect(&self.app_url).await.unwrap();
+        raw_execute_pool(sql, Vec::new(), &pool).await.unwrap();
+        pool.close().await;
+    }
+
+    async fn done(self) {
+        self.app.invalidate("a1").await;
+    }
+}
+
+#[cfg(feature = "postgres")]
+async fn exists_schema(pool: &Pool, schema: &str) -> bool {
+    let rows: Vec<(i64,)> = raw_query_pool(
+        "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname = $1",
+        vec![schema.into()],
+        pool,
+    )
+    .await
+    .unwrap();
+    rows[0].0 == 1
+}
+
+/// Beside a migrator, a table the app login makes through `ddl_pool` reaches
+/// the tenant role, and the migrator still sets the role up afterwards.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_table_the_app_login_makes_beside_a_migrator_reaches_the_tenant_role() {
+    let _g = serial().lock().await;
+    let Some(t) = TwoLogins::new("ddl2nd", false).await else {
+        return;
+    };
+    let ddl = t.app.ddl_pool(&t.org).await.unwrap();
+    raw_execute_pool("CREATE TABLE app_jobs (id INT)", Vec::new(), &ddl)
+        .await
+        .unwrap();
+    ddl.close().await;
+    let mut conn = t.tenant().await;
+    crate::testkit::sql::query(&format!("INSERT INTO {}.app_jobs VALUES (1)", t.schema))
+        .execute(&mut conn)
+        .await
+        .expect("the tenant role writes the app login's table");
+    // The migrator's next set-up skips the table it may not grant on.
+    t.migrator
+        .ensure_tenant_role(&t.schema)
+        .await
+        .expect("set-up beside a table the app login owns");
+    let scoped = t.app.scoped_pool(&t.org).await.unwrap();
+    let rows: Vec<(i32,)> = raw_query_pool("SELECT id FROM app_jobs", Vec::new(), &scoped)
+        .await
+        .expect("the app's tenant pool reads it");
+    assert_eq!(rows.len(), 1);
+    <sqlx::PgConnection as sqlx::Connection>::close(conn)
+        .await
+        .unwrap();
+    t.done().await;
+}
+
+/// A table the app login made before its first pool for the tenant reaches
+/// the tenant role through that pool's set-up, not only later ones.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_table_the_app_login_made_earlier_reaches_the_tenant_role() {
+    let _g = serial().lock().await;
+    let Some(t) = TwoLogins::new("ddlpre", false).await else {
+        return;
+    };
+    t.as_app(&format!("CREATE TABLE {}.early (id INT)", t.schema))
+        .await;
+    let scoped = t.app.scoped_pool(&t.org).await.unwrap();
+    raw_execute_pool("INSERT INTO early VALUES (1)", Vec::new(), &scoped)
+        .await
+        .expect("the tenant pool writes the earlier table");
+    t.done().await;
+}
+
+/// A ledger the app login makes after its default privileges are in stays
+/// read-only to the tenant role.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_ledger_the_app_login_makes_stays_read_only_to_the_tenant() {
+    let _g = serial().lock().await;
+    let Some(t) = TwoLogins::new("ddlledg", false).await else {
+        return;
+    };
+    let ledger = Ledger::default_names();
+    let reg = t.f.registry();
+    for table in [&ledger.table, &ledger.events, &ledger.progress, &ledger.undo] {
+        let sql = format!("DROP TABLE {}.{table}", t.schema);
+        raw_execute_pool(&sql, Vec::new(), &reg).await.unwrap();
+    }
+    let ddl = t.app.ddl_pool(&t.org).await.unwrap();
+    ledger.ensure(&ddl).await.unwrap();
+    ddl.close().await;
+    let mut conn = t.tenant().await;
+    let main = format!("{}.{}", t.schema, ledger.table);
+    crate::testkit::sql::query(&format!("SELECT count(*) FROM {main}"))
+        .execute(&mut conn)
+        .await
+        .expect("the tenant reads the ledger");
+    for table in [&ledger.table, &ledger.events] {
+        let write = crate::testkit::sql::query(&format!("DELETE FROM {}.{table}", t.schema))
+            .execute(&mut conn)
+            .await;
+        assert!(
+            write.is_err_and(|e| e.to_string().contains("permission denied")),
+            "the tenant role writes {table}"
+        );
+    }
+    <sqlx::PgConnection as sqlx::Connection>::close(conn)
+        .await
+        .unwrap();
+    t.done().await;
+}
+
+/// A sibling table the app login makes reaches the tenant role, and the
+/// migrator's set-up and runs still pass beside it.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_sibling_table_the_app_login_makes_reaches_the_tenant_role() {
+    let _g = serial().lock().await;
+    let Some(t) = TwoLogins::new("ddlsib", true).await else {
+        return;
+    };
+    let sib = t.sibling.clone().unwrap();
+    let ddl = t.app.ddl_pool(&t.org).await.unwrap();
+    let sql = format!("CREATE TABLE {sib}.app_rows (id INT)");
+    raw_execute_pool(&sql, Vec::new(), &ddl).await.unwrap();
+    ddl.close().await;
+    let mut conn = t.tenant().await;
+    crate::testkit::sql::query(&format!("INSERT INTO {sib}.app_rows VALUES (1)"))
+        .execute(&mut conn)
+        .await
+        .expect("the tenant role writes the app login's sibling table");
+    t.migrator
+        .ensure_tenant_role(&t.schema)
+        .await
+        .expect("set-up beside a sibling table the app login owns");
+    let more = json!([{"op": "create_table", "v": 1, "table": {"name": "more", "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]);
+    put(&t.f.dir(), "0002_more", &file("0002_more", &["0001_items"], "tenant", more));
+    let rep = run_fleet(&t.migrator, &t.f.dir(), &t.mig_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    <sqlx::PgConnection as sqlx::Connection>::close(conn)
+        .await
+        .unwrap();
+    t.done().await;
+}
+
 /// DB mode on `DB`: a registry and two tenant databases; the same row ids
 /// in both; rolling one back leaves the other as it was (8.6).
 async fn db_mode_tenants_stay_apart<DB: TenantDb>(

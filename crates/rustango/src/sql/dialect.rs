@@ -1599,17 +1599,31 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
-    /// One row, two counts: sessions in `db` whose application name is
-    /// `tag`, and the others.
+    /// One row, two counts: sessions in database `db` whose application
+    /// name is `tag`, and the others.
     #[doc(hidden)]
-    fn database_sessions_sql(&self, _db: &DatabaseName, _tag: &str) -> Option<CompiledStatement> {
+    fn database_sessions_sql(&self, _db: &str, _tag: &str) -> Option<CompiledStatement> {
         None
     }
 
-    /// End the sessions in `db` whose application name is `tag`. One row,
-    /// one count.
+    /// End the sessions in database `db` whose application name is `tag`.
+    /// One row, one count.
     #[doc(hidden)]
-    fn end_sessions_sql(&self, _db: &DatabaseName, _tag: &str) -> Option<CompiledStatement> {
+    fn end_sessions_sql(&self, _db: &str, _tag: &str) -> Option<CompiledStatement> {
+        None
+    }
+
+    /// Let new sessions into database `db`, or refuse them all, where the
+    /// backend can: a drop then has no reconnect to race.
+    #[doc(hidden)]
+    fn allow_connections_sql(&self, _db: &str, _allow: bool) -> Option<String> {
+        None
+    }
+
+    /// Zero rows when database `db` is absent, else one: whether it lets
+    /// new sessions in. `None` where [`Self::allow_connections_sql`] is.
+    #[doc(hidden)]
+    fn database_allows_connections_sql(&self, _db: &str) -> Option<CompiledStatement> {
         None
     }
 

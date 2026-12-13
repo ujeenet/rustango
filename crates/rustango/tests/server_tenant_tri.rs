@@ -25,6 +25,9 @@ use rustango::tri_dialect_test;
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
 
+#[path = "support/reconnecting_pod.rs"]
+mod reconnecting_pod;
+
 const KEY: &str = "server-tenant-tri-key-0123456789abcdefgh";
 const T: Duration = Duration::from_secs(10);
 
@@ -450,6 +453,42 @@ async fn purge_ends_the_tenants_sessions_on_other_pods(pool: &Pool) {
         drop(held);
     });
     assert!(!env.database_exists(&a).await, "the database survived");
+}
+
+/// A pod that reconnects as soon as its session ends cannot slip in before
+/// the drop. MySQL drops a database with sessions in it, so only Postgres
+/// had the race; SQLite deletes the file whatever holds it open.
+async fn purge_wins_against_a_pod_that_reconnects(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("repod");
+    env.clean(&[&a]).await;
+    env.add_server_as("main", None).await;
+    env.server_tenant(&a).await;
+    let org = env.org(&a).await.unwrap();
+
+    let purged = typed!(env.registry, other_pod => {
+        let pod = reconnecting_pod::ReconnectingPod::start(other_pod, org).await;
+        let purged = match env.backend() {
+            #[cfg(feature = "postgres")]
+            BackendKind::Postgres => {
+                let db = db_name(&a);
+                reconnecting_pod::race_the_drop(&env.url, db.as_str(), env.purge(&a)).await
+            }
+            _ => env.purge(&a).await,
+        };
+        pod.stop().await;
+        purged
+    });
+    let left = env.database_exists(&a).await;
+    env.clean(&[&a]).await;
+    let out = purged.expect("purge beside a reconnecting pod");
+    assert!(out.contains("  drop_database ... ok"), "{out}");
+    assert!(!left, "the database survived");
 }
 
 /// A tenant whose URL was moved off the recorded database is refused
@@ -897,6 +936,7 @@ tri_dialect_test! {
         an_unreadable_tenant_url_blocks_the_drop,
         purge_drops_a_server_tenant_as_the_admin,
         purge_ends_the_tenants_sessions_on_other_pods,
+        purge_wins_against_a_pod_that_reconnects,
         a_moved_tenant_is_refused_before_anything_changes,
         a_brought_database_is_dropped_off_postgres,
         rotation_gives_the_login_a_new_password,
