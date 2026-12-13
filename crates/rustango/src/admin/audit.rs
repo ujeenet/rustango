@@ -352,8 +352,15 @@ pub(crate) async fn audit_log_view(
         let more_count = total_values.saturating_sub(values.len());
         let show_all_url = (more_count > 0 && !show_all)
             .then(|| feed_query.clone().with("facet_show_all", col).url());
+        let title = match col {
+            "entity_table" => "Model",
+            "operation" => "Operation",
+            "source" => "Source",
+            other => other,
+        };
         facets_ctx.push(serde_json::json!({
             "field": col,
+            "title": title,
             "counted": facets_counted,
             "values": values,
             "more_count": more_count,

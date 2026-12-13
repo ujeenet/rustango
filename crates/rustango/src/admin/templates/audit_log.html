@@ -20,7 +20,7 @@
 {% endif %}
 
 {% if can_clean_audit %}
-<form method="post" action="{{ admin_prefix }}{{ audit_url }}/cleanup" class="audit-cleanup" data-confirm="Apply audit cleanup? This is irreversible.">
+<form method="post" action="{{ admin_prefix }}{{ audit_url }}/cleanup" class="audit-cleanup" data-confirm="Apply audit cleanup? This is irreversible." data-confirm-label="Apply cleanup">
   {{ csrf_input | safe }}
   <label>
     <input type="radio" name="mode" value="older_than" checked>
@@ -94,15 +94,15 @@
 {% endif %}
 </div>{# /list-main #}
 {% if facets and facets | length > 0 %}
-<aside class="list-rail">
+<aside class="list-rail filters" aria-label="Filters">
+  <div class="card-head"><h2>Filters</h2></div>
   {% for facet in facets %}
   <section class="facet">
-    <h4>By {{ facet.field }}</h4>
+    <h4>{{ facet.title | default(value=facet.field) }}</h4>
     <ul>
     {% for v in facet.values %}
       <li>
-        <a href="{{ v.toggle_url | safe }}"{% if v.active %} class="active"{% endif %}>{{ v.display | safe }}</a>
-        {% if facet.counted %}<span class="count">({{ v.count }})</span>{% endif %}
+        <a href="{{ v.toggle_url | safe }}"{% if v.active %} class="active" aria-current="true"{% endif %}>{{ v.display | safe }}{% if facet.counted %}<span class="count">{{ v.count }}</span>{% endif %}</a>
       </li>
     {% endfor %}
     {% if facet.more_count and facet.more_count > 0 %}

@@ -133,10 +133,19 @@ pub(crate) fn chrome_context_with_session(
     let csrf_token = super::session::current_csrf_token().unwrap_or_default();
     let csrf_input = csrf_input_for(&csrf_token);
 
+    let sidebar = sidebar_context(state, active_table);
+    let framework_open = sidebar.iter().any(|g| {
+        g["framework"] == true
+            && g["models"]
+                .as_array()
+                .is_some_and(|ms| ms.iter().any(|m| m["active"] == true))
+    });
     let mut ctx = serde_json::json!({
         "csrf_token": csrf_token,
         "csrf_input": csrf_input,
-        "sidebar_groups": sidebar_context(state, active_table),
+        "sidebar_groups": sidebar,
+        // The framework tables stay folded unless the page is one of them.
+        "sidebar_framework_open": framework_open,
         "active_table": active_table.unwrap_or(""),
         "admin_title": admin_title,
         "admin_subtitle": state.config.subtitle.as_deref(),
@@ -224,31 +233,15 @@ pub(crate) fn sidebar_context(
     state: &AppState,
     active_table: Option<&str>,
 ) -> Vec<serde_json::Value> {
-    let mut entries: Vec<&'static ModelEntry> = inventory_entries_dedup_by_table()
+    let mut folded = false;
+    app_groups(state)
         .into_iter()
-        .filter(|e| state.is_visible(e.schema.table))
-        .collect();
-    entries.sort_by_key(|e| e.schema.name);
-
-    let mut by_app: indexmap::IndexMap<String, Vec<&'static ModelEntry>> =
-        indexmap::IndexMap::new();
-    for e in entries {
-        let label = e
-            .resolved_app_label()
-            .map_or_else(|| "Project".to_owned(), str::to_owned);
-        by_app.entry(label).or_default().push(e);
-    }
-    let mut groups: Vec<(String, Vec<&'static ModelEntry>)> = by_app.into_iter().collect();
-    groups.sort_by(|a, b| match (a.0.as_str(), b.0.as_str()) {
-        ("Project", _) => std::cmp::Ordering::Greater,
-        (_, "Project") => std::cmp::Ordering::Less,
-        _ => a.0.cmp(&b.0),
-    });
-
-    groups
-        .into_iter()
-        .map(|(label, items)| {
-            let models: Vec<serde_json::Value> = items
+        .map(|g| {
+            // Framework groups sort last; the first one opens the fold.
+            let fold_start = g.framework && !folded;
+            folded |= g.framework;
+            let models: Vec<serde_json::Value> = g
+                .models
                 .into_iter()
                 .map(|e| {
                     serde_json::json!({
@@ -258,9 +251,55 @@ pub(crate) fn sidebar_context(
                     })
                 })
                 .collect();
-            serde_json::json!({ "app": label, "models": models })
+            serde_json::json!({
+                "app": g.label,
+                "framework": g.framework,
+                "fold_start": fold_start,
+                "models": models,
+            })
         })
         .collect()
+}
+
+/// One app's visible models, for the sidebar and the home page.
+pub(crate) struct AppGroup {
+    pub(crate) label: String,
+    /// Models the framework ships (auth, audit, media…), shown folded.
+    pub(crate) framework: bool,
+    pub(crate) models: Vec<&'static ModelEntry>,
+}
+
+/// Visible models by app label, sorted by name: the project's apps first
+/// ("Project" last among them), then the framework's.
+pub(crate) fn app_groups(state: &AppState) -> Vec<AppGroup> {
+    let mut entries: Vec<&'static ModelEntry> = inventory_entries_dedup_by_table()
+        .into_iter()
+        .filter(|e| state.is_visible(e.schema.table))
+        .collect();
+    entries.sort_by_key(|e| e.schema.name);
+
+    let mut by_app: indexmap::IndexMap<(bool, String), Vec<&'static ModelEntry>> =
+        indexmap::IndexMap::new();
+    for e in entries {
+        let label = e
+            .resolved_app_label()
+            .map_or_else(|| "Project".to_owned(), str::to_owned);
+        let framework = e.module_path.starts_with("rustango::");
+        by_app.entry((framework, label)).or_default().push(e);
+    }
+    let mut groups: Vec<AppGroup> = by_app
+        .into_iter()
+        .map(|((framework, label), models)| AppGroup { label, framework, models })
+        .collect();
+    groups.sort_by(|a, b| {
+        a.framework.cmp(&b.framework).then_with(|| match (a.label.as_str(), b.label.as_str()) {
+            ("Project", "Project") => std::cmp::Ordering::Equal,
+            ("Project", _) => std::cmp::Ordering::Greater,
+            (_, "Project") => std::cmp::Ordering::Less,
+            _ => a.label.cmp(&b.label),
+        })
+    });
+    groups
 }
 
 /// Resolve `table` to a `ModelSchema` or emit `AdminError::TableNotFound`.

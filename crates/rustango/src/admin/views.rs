@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use crate::core::{
-    Assignment, DeleteQuery, FieldSchema, Filter, InsertQuery, ModelEntry, Op,
+    Assignment, DeleteQuery, FieldSchema, Filter, InsertQuery, Op,
     SearchClause, SelectQuery, SqlValue, UpdateQuery, WhereExpr,
 };
 use axum::extract::{Path, Query};
@@ -140,46 +140,24 @@ async fn gfk_ct_map(
 // ============================================================== INDEX
 
 pub(crate) async fn index(state: AppState) -> Html<String> {
-    // Group registered models by app label. `resolved_app_label()`
-    // returns the `#[rustango(app = "...")]` override, or infers one
-    // from the module path. Models with no app label go to "Project".
-    let mut entries: Vec<&'static ModelEntry> = super::helpers::inventory_entries_dedup_by_table()
+    // Project apps first; the framework's own tables come after, folded.
+    let groups_ctx: Vec<serde_json::Value> = super::helpers::app_groups(&state)
         .into_iter()
-        .filter(|e| state.is_visible(e.schema.table))
-        .collect();
-    entries.sort_by_key(|e| e.schema.name);
-
-    let mut by_app: indexmap::IndexMap<String, Vec<&'static ModelEntry>> =
-        indexmap::IndexMap::new();
-    for e in entries {
-        let label = e
-            .resolved_app_label()
-            .map_or_else(|| "Project".to_owned(), str::to_owned);
-        by_app.entry(label).or_default().push(e);
-    }
-    // Alphabetical, with "Project" last so named apps come first in
-    // the sidebar.
-    let mut groups: Vec<(String, Vec<&'static ModelEntry>)> = by_app.into_iter().collect();
-    groups.sort_by(|a, b| match (a.0.as_str(), b.0.as_str()) {
-        ("Project", _) => std::cmp::Ordering::Greater,
-        (_, "Project") => std::cmp::Ordering::Less,
-        _ => a.0.cmp(&b.0),
-    });
-
-    let groups_ctx: Vec<serde_json::Value> = groups
-        .into_iter()
-        .map(|(label, items)| {
-            let models_ctx: Vec<serde_json::Value> = items
+        .map(|g| {
+            let models_ctx: Vec<serde_json::Value> = g
+                .models
                 .into_iter()
                 .map(|e| {
                     serde_json::json!({
                         "name": e.schema.name,
+                        "label": e.schema.display_label_plural(),
                         "table": e.schema.table,
+                        "can_add": !state.is_read_only(e.schema.table),
                         "field_count": e.schema.scalar_fields().count(),
                     })
                 })
                 .collect();
-            serde_json::json!({ "app": label, "models": models_ctx })
+            serde_json::json!({ "app": g.label, "framework": g.framework, "models": models_ctx })
         })
         .collect();
 
@@ -221,18 +199,26 @@ pub(crate) async fn index(state: AppState) -> Html<String> {
                 "pk": entry.entity_pk,
                 "operation": entry.operation,
                 "source": entry.source,
-                "occurred_at": entry.occurred_at.to_rfc3339(),
+                "occurred_at": entry.occurred_at.format("%Y-%m-%d %H:%M UTC").to_string(),
                 "url": action_url,
             })
         })
         .collect();
 
+    let framework_models: usize = groups_ctx
+        .iter()
+        .filter(|g| g["framework"] == true)
+        .filter_map(|g| g["models"].as_array().map(Vec::len))
+        .sum();
     let ctx = serde_json::json!({
         "groups": groups_ctx,
+        "framework_models": framework_models,
         "models": flat_models_ctx,
         "recent_actions": recent_actions_ctx,
         // Signed-in pages only: the login page names no version.
         "rustango_version": env!("CARGO_PKG_VERSION"),
+        "backend": state.pool.backend_name(),
+        "audit_on": state.audit_reader().is_some(),
     });
     Html(render_with_chrome(
         "index.html",

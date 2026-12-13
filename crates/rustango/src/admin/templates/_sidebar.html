@@ -26,6 +26,10 @@
     </nav>
     {% if sidebar_groups %}
         {% for group in sidebar_groups %}
+            {% if group.fold_start %}
+            <details class="nav-fold" data-rustango-nav-fold{% if sidebar_framework_open %} open{% endif %}>
+                <summary class="nav-label"><svg class="icon icon-sm chev" aria-hidden="true"><use href="#i-chev-right"/></svg>Framework tables</summary>
+            {% endif %}
             <section class="nav-group" data-rustango-nav-group>
                 <h3 class="nav-label">{{ group.app }}</h3>
                 <ul class="nav-list">
@@ -37,6 +41,7 @@
                     {% endfor %}
                 </ul>
             </section>
+            {% if group.framework and loop.last %}</details>{% endif %}
         {% endfor %}
     {% else %}
         <p class="nav-empty empty">No models registered.</p>

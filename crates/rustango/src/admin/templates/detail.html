@@ -25,7 +25,7 @@
         <form method="post"
               class="inline-form"
               action="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/delete"
-              data-confirm="Delete this row?">
+              data-confirm="Delete this row?" data-confirm-label="Delete">
             {{ csrf_input | safe }}
             <button type="submit" class="btn btn-danger btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>
         </form>

@@ -13,7 +13,10 @@ fn chrome() -> Value {
         "theme_override_url": "/static/theme-override.css?v=0",
         "csp_nonce": "NONCE",
         "csrf_input": "<input type=\"hidden\" name=\"csrf_token\" value=\"TOKEN\">",
-        "sidebar_groups": [{"app": "blog", "models": [{"table": "post", "name": "Post", "active": true}]}],
+        "sidebar_groups": [
+            {"app": "blog", "framework": false, "fold_start": false, "models": [{"table": "post", "name": "Post", "active": true}]},
+            {"app": "audit", "framework": true, "fold_start": true, "models": [{"table": "rustango_audit_log", "name": "AuditLog", "active": false}]}],
+        "sidebar_framework_open": false,
         "active_table": "post",
         "can_view_audit": true,
         "audit_url": "/admin/__audit",
@@ -49,7 +52,10 @@ fn cases() -> Vec<(&'static str, Value)> {
             "index.html",
             with(json!({
                 "models": [{"table": "post"}],
-                "groups": [{"app": "blog", "models": [{"table": "post", "name": "Post", "field_count": 3}]}],
+                "groups": [
+                    {"app": "blog", "framework": false, "models": [{"table": "post", "name": "Post", "label": "Posts", "can_add": true, "field_count": 3}]},
+                    {"app": "audit", "framework": true, "models": [{"table": "rustango_audit_log", "name": "AuditLog", "label": "Audit logs", "can_add": false, "field_count": 9}]}],
+                "framework_models": 1, "rustango_version": "0.0.0", "backend": "sqlite", "audit_on": true,
                 "recent_actions": [{"operation": "create", "url": "/admin/post/1", "table": "post", "pk": "1", "occurred_at": "2026-01-02 03:04", "source": "alice"}],
             })),
         ),

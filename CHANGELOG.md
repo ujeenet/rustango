@@ -15,6 +15,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - One theme for every built-in page (admin, tenant login, operator console, error, welcome and debug pages): `styles/tokens.css` holds colour, font, size, spacing, radius, shadow and z-index tokens, `styles/theme.css` the rules; a test refuses `<style>` or `style=` anywhere else.
 - `[theme] css`, `admin::Builder::theme_css` and `rustango::theme::set_css` load a project stylesheet after the theme on every built-in page.
 - Change form redesign: a six-column field grid sized by field type, human labels, an "Optional" marker, read-only values in a locked well, switches for bools, an error summary, a Details side panel, and a sticky save bar with Delete and an unsaved-changes hint. Inline formsets are cards with a row count and a trash toggle; the detail page gets the same side panel.
+- Admin home: project models first as tiles with View all / Add, the framework's own tables folded below (and folded in the sidebar), plus a "This instance" card. No per-table row counts.
+- Confirmations (delete, audit cleanup) open a `<dialog>` instead of the browser prompt.
+- A mounted admin answers `/admin/` with a 308 to `/admin`, keeping the query.
 - `admin::Builder::count_cap(n)` (default 10 000): list and audit totals read at most `n + 1` rows.
 
 ### Changed

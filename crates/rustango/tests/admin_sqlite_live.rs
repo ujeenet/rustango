@@ -667,3 +667,22 @@ async fn the_change_form_marks_optional_fields_and_offers_delete() {
     assert!(body.contains(r#"<dt>Table</dt><dd class="mono">admin_form_item</dd>"#), "{body}");
     assert!(body.contains("<dt>Short name</dt>"), "{body}");
 }
+
+/// The home page lists the project's models first and folds the
+/// framework's own tables below them; the sidebar folds them too.
+#[tokio::test]
+async fn the_home_page_folds_the_framework_tables() {
+    let pool = pool().await;
+    create_table(&pool).await;
+    let app = rustango::admin::Builder::new(pool).admin_prefix("").build();
+    let (_, _, body) = get(&app, "/").await;
+    let main = &body[body.find(r#"class="index-main""#).expect("index")..];
+    let project = main.find(r#"href="/admin_blog_post""#).expect("project model");
+    let fold = main.find(r#"<details class="card app-card framework-tables">"#).expect("fold");
+    let audit = main.find(r#"href="/rustango_audit_log""#).expect("framework model");
+    assert!(project < fold && fold < audit, "{main}");
+    assert!(body.contains(r#"<details class="nav-fold" data-rustango-nav-fold>"#), "{body}");
+    // On a framework table's own page the sidebar fold opens.
+    let (_, _, body) = get(&app, "/rustango_audit_log").await;
+    assert!(body.contains(r#"<details class="nav-fold" data-rustango-nav-fold open>"#), "{body}");
+}

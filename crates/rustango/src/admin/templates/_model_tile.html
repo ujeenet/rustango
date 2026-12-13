@@ -1,0 +1,5 @@
+<div class="model-tile">
+  <a class="top" href="{{ admin_prefix }}/{{ m.table }}"><span class="ico"><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg></span><b>{{ m.label | default(value=m.name) }}</b></a>
+  <span class="tbl">{{ m.table }}</span>
+  <span class="tile-links"><a href="{{ admin_prefix }}/{{ m.table }}">View all</a>{% if m.can_add %}<a href="{{ admin_prefix }}/{{ m.table }}/new"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus"/></svg>Add</a>{% endif %}</span>
+</div>

@@ -12,8 +12,10 @@
 // data-theme attribute set above.
 (function(){try{var t=localStorage.getItem('rustango-theme');if(t==='light'||t==='dark'||t==='auto'){document.documentElement.dataset.theme=t;}}catch(e){}})();
 // Delegated handlers: a strict CSP blocks inline on* attributes.
-document.addEventListener('submit',function(e){var m=e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
-document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-confirm]');if(b&&!confirm(b.getAttribute('data-confirm')))e.preventDefault();});
+// `data-confirm` asks in the #rg-confirm dialog, then sends the form.
+function rgConfirm(el,go){var d=document.getElementById('rg-confirm'),m=el.getAttribute('data-confirm');if(!d||typeof d.showModal!=='function'){if(confirm(m))go();return;}d.querySelector('[data-confirm-text]').textContent=m;d.querySelector('[data-confirm-ok]').textContent=el.getAttribute('data-confirm-label')||'Confirm';d.returnValue='';d.addEventListener('close',function(){if(d.returnValue==='ok')go();},{once:true});d.showModal();}
+document.addEventListener('submit',function(e){var f=e.target,s=e.submitter;if(!f.hasAttribute('data-confirm')||f.dataset.confirmed)return;e.preventDefault();rgConfirm(f,function(){f.dataset.confirmed='1';f.requestSubmit(s&&s.form===f?s:undefined);});});
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-confirm]');if(!b||b.dataset.confirmed)return;e.preventDefault();rgConfirm(b,function(){b.dataset.confirmed='1';b.click();});});
 document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.matches('select[data-nav]')){location.href=s.options[s.selectedIndex].dataset.href;}});
 </script>
 
@@ -90,6 +92,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     </nav>
     
         
+            
             <section class="nav-group" data-rustango-nav-group>
                 <h3 class="nav-label">blog</h3>
                 <ul class="nav-list">
@@ -101,6 +104,24 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
                     
                 </ul>
             </section>
+            
+        
+            
+            <details class="nav-fold" data-rustango-nav-fold>
+                <summary class="nav-label"><svg class="icon icon-sm chev" aria-hidden="true"><use href="#i-chev-right"/></svg>Framework tables</summary>
+            
+            <section class="nav-group" data-rustango-nav-group>
+                <h3 class="nav-label">audit</h3>
+                <ul class="nav-list">
+                    
+                        <li>
+                            <a class="nav-item" href="/admin/rustango_audit_log"
+                               ><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>AuditLog</a>
+                        </li>
+                    
+                </ul>
+            </section>
+            </details>
         
     
     
@@ -287,7 +308,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   </div>
 </form>
 
-<form id="delete-form" method="post" class="inline-form" action="/admin/post/1/delete" data-confirm="Delete this row?"><input type="hidden" name="csrf_token" value="TOKEN"></form>
+<form id="delete-form" method="post" class="inline-form" action="/admin/post/1/delete" data-confirm="Delete this row?" data-confirm-label="Delete"><input type="hidden" name="csrf_token" value="TOKEN"></form>
 
 <script nonce="NONCE">
 (function() {
@@ -342,6 +363,16 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     </main>
   </div>
 </div>
+<dialog class="confirm-dialog" id="rg-confirm" aria-labelledby="rg-confirm-text">
+  <form method="dialog">
+    <span class="confirm-icon" aria-hidden="true"><svg class="icon"><use href="#i-warn"/></svg></span>
+    <h2 id="rg-confirm-text" data-confirm-text>Are you sure?</h2>
+    <div class="confirm-actions">
+      <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+      <button type="submit" value="ok" class="btn btn-danger-solid" data-confirm-ok>Confirm</button>
+    </div>
+  </form>
+</dialog>
 
 <script nonce="NONCE">
 (function () {
@@ -366,6 +397,9 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
         });
         group.hidden = shown === 0;
       });
+      // A search looks inside the folded framework tables too.
+      const fold = document.querySelector('[data-rustango-nav-fold]');
+      if (fold && q) fold.open = true;
     });
     document.addEventListener('keydown', (e) => {
       const t = e.target;
