@@ -504,6 +504,8 @@ Ohne den Codenamen ist ein Create, Update oder Partial Update, das ein
 `requires_perm`-Feld sendet, ein `403`. Codenamen werden nur gelesen, wenn ein
 Serializer den Kontext nutzt.
 
+`requires_perm` und `context` brauchen beide das Feature `tenancy`, wie die Codenamen oben: Ohne es ist der Aufrufer `None`, daher ist ein `requires_perm`-Feld immer verborgen und ein Schreibzugriff, der es sendet, immer `403`, auch für einen Superuser.
+
 ### Eingabe — Anfragen werden validiert und gefiltert
 
 Bei `create` und `update`, wenn ein Serializer registriert ist:

@@ -11,44 +11,64 @@
 //!
 //! ## `#[derive(Form)]` usage
 //!
-//! ```ignore
-//! use rustango::forms::Form;
+//! The derive is `rustango::Form`; the trait it implements is
+//! [`forms::Form`](Form). A field is optional when its type is `Option<T>`.
 //!
-//! #[derive(Form)]
+//! ```
+//! use std::collections::HashMap;
+//!
+//! use rustango::forms::Form as _;
+//!
+//! #[derive(rustango::Form)]
 //! struct ContactForm {
 //!     #[form(max_length = 100)]
 //!     name: String,
 //!     #[form(max_length = 200)]
 //!     email: String,
-//!     #[form(required = false)]
 //!     message: Option<String>,
 //! }
 //!
-//! // In a handler:
-//! let form_data: HashMap<String, String> = /* axum Form extractor */;
-//! match ContactForm::parse(&form_data) {
-//!     Ok(form) => { /* use form.name, form.email, form.message */ }
-//!     Err(errors) => { /* render errors */ }
+//! // In a handler, `data` comes from axum's `Form<HashMap<String, String>>`.
+//! let mut data = HashMap::new();
+//! data.insert("name".to_owned(), "Ada".to_owned());
+//! data.insert("email".to_owned(), "ada@example.com".to_owned());
+//! match ContactForm::parse(&data) {
+//!     Ok(form) => assert!(form.message.is_none() && form.name == "Ada"),
+//!     Err(errors) => panic!("{errors}"),
 //! }
 //! ```
 //!
 //! ## `ModelForm` usage
 //!
-//! ```ignore
-//! use rustango::forms::ModelForm;
+//! ```no_run
+//! use std::collections::HashMap;
 //!
+//! use rustango::core::{Model as _, SqlValue};
+//! use rustango::forms::{ModelForm, ModelFormError};
+//! use rustango::sql::Pool;
+//!
+//! #[derive(rustango::Model)]
+//! #[rustango(table = "posts")]
+//! struct Post {
+//!     #[rustango(primary_key)]
+//!     id: rustango::Auto<i64>,
+//!     title: String,
+//! }
+//!
+//! # async fn demo(pool: Pool, form_data: HashMap<String, String>, post_id: i64) {
 //! // Insert
-//! let form = ModelForm::new(Post::SCHEMA, form_data);
+//! let form = ModelForm::new(Post::SCHEMA, form_data.clone());
 //! match form.save(&pool).await {
-//!     Ok(pk) => redirect(pk),
-//!     Err(ModelFormError::Validation(errors)) => render_with_errors(errors),
-//!     Err(ModelFormError::Database(e)) => server_error(e),
+//!     Ok(pk) => println!("created {pk:?}"),
+//!     Err(ModelFormError::Validation(errors)) => println!("{errors}"),
+//!     Err(ModelFormError::Database(e)) => eprintln!("{e}"),
 //! }
 //!
 //! // Update (provide the existing PK)
 //! let pk = SqlValue::I64(post_id);
 //! let form = ModelForm::for_update(Post::SCHEMA, form_data, pk);
-//! form.save(&pool).await?;
+//! let _ = form.save(&pool).await;
+//! # }
 //! ```
 
 use std::collections::HashMap;

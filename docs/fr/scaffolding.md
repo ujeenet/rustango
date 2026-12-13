@@ -151,6 +151,8 @@ Un template active un ensemble raisonnable ; `--features` ajoute les options qu'
 | `test-client` | Client HTTP de test en processus, sans l'admin |
 | `testkit` / `test_utils` | Constructeurs de schéma, fabriques et constructeurs réservés aux tests |
 
+Avec `csrf`, le `main.rs` généré appelle `.with_csrf()`, qui couvre toutes les routes : un client Bearer ou JSON sans cookie CSRF reçoit `403`. Remplacez-le par `.with_csrf_config(CsrfConfig::default().token_api_prefix("/api"))` (votre préfixe d'API) pour que ces appels n'aient pas besoin de jeton. Voir [Sécurité](security.md#se-protéger-contre-le-csrf).
+
 `--features tenancy` seul choisit `--template tenant` ; avec un autre template il est refusé, car seul le `main.rs` du template tenant sert la multi-tenancy. `cargo rustango new --help` affiche cette liste. Les backends ne sont **pas** valides ici — passez par `--backend`. En nommer un comme fonctionnalité est refusé : cela figerait ce backend pour de bon, hors de portée de l'interrupteur `[features]` du projet.
 
 ### Un nom plus court : `rgo`

@@ -303,6 +303,29 @@ let app = Router::new()
 
 **Collector-Endpunkte ausnehmen.** `CsrfConfig::exempt_prefix("/path")` (wiederholbar) überspringt die CSRF-Durchsetzung für unsichere Methoden bei Anfragen, deren Pfad mit dem angegebenen Präfix beginnt. Das ist für Append-only-, zustandslose Endpunkte gedacht, die per `navigator.sendBeacon` angesprochen werden — z. B. ein Analytics-Collector — die keinen `X-CSRF-Token`-Header setzen können und, wenn die Seite aus einem CDN-Cache ausgeliefert wird, der `Set-Cookie` entfernt, möglicherweise gar kein CSRF-Cookie mitführen. Halte Präfixe eng und nimm niemals etwas aus, das Auth-Zustand liest oder schreibt.
 
+**Multipart-Formulare.** Das Feld `_csrf` wird nur aus `application/x-www-form-urlencoded`-Bodies gelesen. Ein `multipart/form-data`-Formular (ein Upload), das nur `{{ csrf_input | safe }}` trägt, wird mit `403` abgelehnt. Sende den Token stattdessen im Header `X-CSRF-Token`, gelesen aus dem Cookie `rustango_csrf` (es ist nicht `HttpOnly`):
+
+```js
+const token = document.cookie.match(/(?:^|; )rustango_csrf=([^;]+)/)?.[1];
+await fetch("/profiles/1/avatar", {
+  method: "POST",
+  headers: { "X-CSRF-Token": token },
+  body: new FormData(form),
+});
+```
+
+Mit HTMX setzt du den Header einmal für alle Requests: `<body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>`. Unter `SessionLayer::with_csrf` gibt es kein Cookie: Hole den Token von einer eigenen Route (dem `GET /api/csrf` oben) und sende ihn genauso.
+
+**Bearer-/JSON-APIs neben Cookie-Seiten.** `Cli::with_csrf()` (das, was die `main.rs` des Scaffolds mit `--features csrf` aufruft) deckt jede Route ab, daher bekommt ein Bearer- oder JSON-Client ohne CSRF-Cookie `403`. Standardmäßig ist nur das `JwtAuth`-Präfix `/api/auth` ausgenommen. Deklariere dein eigenes API-Präfix mit `CsrfConfig::token_api_prefix`: Ein Aufruf dort braucht keinen Token, solange er kein Cookie außer `rustango_csrf` trägt und einen `Authorization: Bearer`-Header oder einen JSON-Body hat. `exempt_prefix` überspringt die Prüfung für das ganze Präfix, mit oder ohne Cookie; nutze es nur dort, wo es keine Cookie-Auth gibt.
+
+```rust
+use rustango::forms::csrf::CsrfConfig;
+
+let cli = Cli::new()
+    .api(urls::api())
+    .with_csrf_config(CsrfConfig::default().token_api_prefix("/api"));
+```
+
 Mit dem Feature `mcp` nehmen `Cli::with_csrf()` und `with_csrf_config()` die MCP-Endpunkte selbst aus: `{prefix}`, `{prefix}/token` und `{prefix}/oauth/token` für das `[mcp] prefix` (Standard `/mcp`), sonst nichts darunter. MCP-Clients senden kein CSRF-Cookie. Der Tenant-Router prüft dort ein Agent-Token; das Single-Database-`mcp::router(pool)` prüft keins, also setze deine eigene Auth davor. Ein Präfix `/` nimmt nichts aus und loggt eine Warnung. Die Ausnahme gilt auch ohne gemounteten MCP-Router, und der Start loggt eine Warnung mit den Pfaden: Lege dort keine Cookie-Auth-Routen an.
 
 Mit dem Feature `tenancy` lassen `Cli::with_csrf()` und `with_csrf_config()` auch Token-Aufrufe an die [`JwtAuth`](auth-jwt-api.md)-Endpunkte unter `/api/auth` durch: Ein solcher Aufruf braucht kein CSRF-Token, solange er kein Cookie außer `rustango_csrf` trägt und einen `Authorization: Bearer`-Header oder einen JSON-Body hat; beides sendet ein Browser seitenübergreifend erst nach einem CORS-Preflight. Ein Aufruf mit einem anderen Cookie, ein Formular-POST oder ein Body ohne oder mit anderem Typ braucht weiter das Token. Für ein anderes `JwtAuth`-Präfix füge `CsrfConfig::token_api_prefix("/v2/auth")` hinzu.

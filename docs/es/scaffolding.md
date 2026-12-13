@@ -151,6 +151,8 @@ Una plantilla enciende un conjunto razonable; `--features` añade las opciones q
 | `test-client` | Cliente HTTP de pruebas en proceso, sin el admin |
 | `testkit` / `test_utils` | Constructores de esquema, factorías y constructores solo para tests |
 
+Con `csrf`, el `main.rs` generado llama a `.with_csrf()`, que cubre todas las rutas: un cliente Bearer o JSON sin cookie CSRF recibe `403`. Sustitúyelo por `.with_csrf_config(CsrfConfig::default().token_api_prefix("/api"))` (tu prefijo de API) para que esas llamadas no necesiten token. Consulta [Seguridad](security.md#protección-contra-csrf).
+
 `--features tenancy` solo elige `--template tenant`; con otra plantilla se rechaza, porque solo el `main.rs` de la plantilla tenant sirve la multi-tenancy. `cargo rustango new --help` imprime esta lista. Los backends **no** son válidos aquí — usa `--backend`. Nombrar uno como funcionalidad se rechaza, porque fijaría ese backend para siempre, fuera del alcance del interruptor `[features]` del proyecto.
 
 ### Un nombre más corto: `rgo`

@@ -151,6 +151,8 @@ A template turns on a sensible set; `--features` adds the opt-ins none of them r
 | `test-client` | In-process HTTP test client, without the admin |
 | `testkit` / `test_utils` | Test-only schema builders, factories, and constructors |
 
+With `csrf`, the generated `main.rs` calls `.with_csrf()`, which covers every route: a Bearer or JSON client without a CSRF cookie gets `403`. Replace it with `.with_csrf_config(CsrfConfig::default().token_api_prefix("/api"))` (your API prefix) so those calls need no token. See [Security](security.md#protecting-against-csrf).
+
 `--features tenancy` alone picks `--template tenant`; with another template it is refused, because only the tenant `main.rs` serves tenancy. `cargo rustango new --help` prints this list. Backends are **not** valid here — pass `--backend` instead; naming one as a feature is refused, because it would pin that backend on for good, out of reach of the project's `[features]` switch.
 
 ### A shorter name: `rgo`

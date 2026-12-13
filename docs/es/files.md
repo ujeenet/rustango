@@ -273,6 +273,8 @@ Rustango la activa, así que esto compila tal cual. Añade `"multipart"` a las
 features de `axum` en tu `Cargo.toml` de todos modos, para que tu código nombre lo
 que usa.
 
+**CSRF y subidas.** Con la capa `csrf` activa, un formulario de subida multipart necesita el token en la cabecera `X-CSRF-Token`: `{{ csrf_input | safe }}` solo se rechaza con `403`, porque `_csrf` solo se lee de cuerpos urlencoded. Lee la cookie `rustango_csrf` en JavaScript y envíala con `fetch`, o fija `hx-headers` con HTMX. Consulta [Seguridad](security.md#protección-contra-csrf).
+
 ### 3. Crea el almacenamiento y monta la ruta
 
 Crea el almacenamiento una vez, junto al router que lo usa. Añade esto a

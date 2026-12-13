@@ -271,6 +271,8 @@ string**, not a list — `join` on it is an error. And there is no top-level
 `{{ csrf_input | safe }}` needs the filter: `html_tera` autoescapes every template, so without
 it the token renders as text and every POST is rejected.
 
+A form that uploads a file is `multipart/form-data`, and `{{ csrf_input | safe }}` alone is refused with `403` there: the `_csrf` field is read only from urlencoded bodies. Send the token in the `X-CSRF-Token` header instead (`fetch`, or `hx-headers` with HTMX); see [Security](security.md#protecting-against-csrf).
+
 **Validation.** Schema rules (type, `max_length`, NOT NULL…) are enforced
 automatically. Add your own with a closure validator — on `Err`, the form
 re-renders with the messages and a `422` status instead of saving:
