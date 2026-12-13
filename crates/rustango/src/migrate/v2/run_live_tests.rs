@@ -6262,6 +6262,7 @@ per_backend!(
     aliases_run_in_dependency_order,
     down_to_on_an_empty_database_creates_no_ledger,
     fresh_skip_survives_resume_and_rollback,
+    a_view_is_not_read_as_a_table,
     a_hand_added_column_gets_its_missing_index,
     upgrade_from_0_69_runs_no_ddl,
     cli_apply_stops_on_a_shutdown,
@@ -9632,4 +9633,29 @@ async fn a_failed_data_step_is_a_failure_not_a_refusal(b: B) {
         .expect_err("a duplicate key")
         .into();
     assert_eq!(MigrateExit::of(&e).code(), 1, "{b:?}: {e}");
+}
+
+/// A view named like a table is no table to the catalog reader.
+async fn a_view_is_not_read_as_a_table(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let (_root, dir) = author_only();
+    migrate(&db.pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool(
+        "CREATE VIEW rv_author_view AS SELECT id, name FROM rv_author",
+        Vec::new(),
+        &db.pool,
+    )
+    .await
+    .unwrap();
+    assert!(
+        super::super::catalog::read_table(&db.pool, "rv_author_view")
+            .await
+            .unwrap()
+            .is_none(),
+        "{b:?}"
+    );
+    assert!(super::super::catalog::read_table(&db.pool, "rv_author")
+        .await
+        .unwrap()
+        .is_some());
 }

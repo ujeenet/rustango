@@ -405,16 +405,11 @@ async fn prune_gate<F: Fleet>(
     let checkpoint = &super::squash::squash_checkpoint(&project, &folder, id)
         .map_err(load)?
         .file;
-    let app = checkpoint.app.clone();
     match route {
         Route::Single(pool) => {
-            // An alias app's checkpoint is recorded on its own database.
-            let db = checkpoint.database.as_deref().map(alias_pool).transpose()?;
-            let pool = db.as_ref().map_or(pool, |(_, p)| p);
-            let rows = super::ledger::Ledger::default_names().rows(pool).await?;
-            let state = rows
-                .iter()
-                .find(|r| r.app == app && r.id == id)
+            let state = own_row(pool, checkpoint, id)
+                .await?
+                .as_ref()
                 .map(super::ledger::Row::known_state)
                 .transpose()?;
             Ok(super::squash::PruneGate::Here {
@@ -423,6 +418,19 @@ async fn prune_gate<F: Fleet>(
         }
         Route::Fleet(f) => f.prune_gate(dir, &folder, id).await,
     }
+}
+
+/// `file`'s ledger row for `id` on the database it runs on: an alias
+/// app's rows are on its alias, never on `pool`.
+async fn own_row(
+    pool: &Pool,
+    file: &super::format::File,
+    id: &str,
+) -> Result<Option<super::ledger::Row>, MigrateError> {
+    let db = file.database.as_deref().map(alias_pool).transpose()?;
+    let pool = db.as_ref().map_or(pool, |(_, p)| p);
+    let rows = super::ledger::Ledger::default_names().rows(pool).await?;
+    Ok(rows.into_iter().find(|r| r.app == file.app && r.id == id))
 }
 
 /// `squash --prune` once its gate is known.
@@ -479,11 +487,8 @@ async fn rebase<W: Write>(
 ) -> Result<(), MigrateError> {
     let id = value(args, "--rebase")?.unwrap_or_default();
     let folder = app_folder(dir, args)?;
-    let applied = super::ledger::Ledger::default_names()
-        .rows(pool)
-        .await?
-        .iter()
-        .any(|r| r.id == id);
+    let mine = super::merge::leaf_file(&folder, id).map_err(load)?;
+    let applied = own_row(pool, &mine.file, id).await?.is_some();
     let shared = super::merge::on_remote_branch(&folder.join(format!("{id}.json")));
     let force = args.iter().any(|a| a == "--force");
     let path = super::merge::rebase(dir, &folder, id, applied, shared, force).map_err(load)?;

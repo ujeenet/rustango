@@ -153,6 +153,10 @@ untouched.
 
 ---
 
+## Unreleased
+
+- **`make --rebase` of a database-alias app needs the alias registered.** It reads that alias's ledger now; an unregistered alias is a usage error.
+
 ## 0.95.0
 
 - **Grant helpers name the grantor.** `grant_role_perm`, `revoke_role_perm`, `assign_role`, `remove_role`, `set_user_perm`, `clear_user_perm`, their `_for_model` forms and `assign_role_tx` / `remove_role_tx` take a `Grantor` first (after `tx`). Pass `Grantor::System` from app code, seeds and jobs; pass `Grantor::User(id)` when acting for a signed-in user, who then grants only codenames they hold and never to themselves.

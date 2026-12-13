@@ -4,6 +4,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Fixed
+
+- Migrations v2: `make --rebase --app <app>` of a database-alias app checks that alias's ledger, and only rows of the file's own app.
+- Migrations v2: drift checks compare PostgreSQL `timestamp(N)` / `time(N)` with or without time zone correctly, and see a case-only change to MySQL enum values.
+- Migrations v2: the MySQL catalog reader no longer reads a view as a table.
+
 ## [0.95.0] — 2026-12-12
 
 The last release that breaks the API before 1.0.0; see UPGRADING.md. Thanks to [Aleksandr Pastukhanov](https://github.com/apastukhanov), who led migrations engine v2. **Upgrade step:** roles now have a `managed` flag, false on existing rows. Seeds and SSO role maps refuse an unmanaged role, so after `migrate` adopt each role they name with `manage adopt-role <tenant> <name>` (or tick Managed as a superuser).
