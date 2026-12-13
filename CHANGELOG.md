@@ -9,6 +9,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `m2m(..., through = PostTag)` names a through model instead of a table: the model owns the table (an `id`, extra columns, its own queries), and the derive checks at compile time that its two ends cascade (to this model's key and to the `to` table), a unique key covers the link, and `add` can fill every other column; `make` / `check` check that the far end references the target's key.
 - `testkit::two_tenants::TwoTenants` and `two_tenants_test!`: two migrated tenants of one registry holding different data, in database mode on every backend and schema mode on PostgreSQL, for cross-tenant tests. `ScratchDb` moved into `testkit::matrix`.
 - `Tenant::for_test_pools` builds a test `Tenant` on every backend, not only Postgres; `TwoTenants::tenant` and `TwoTenants::host` use it. The tenant admin, auth flow, session, ViewSet and `TenantConn` suites now run on two tenants with their own databases.
+- `ProjectEngine::of_project` and `migrate::project_root_of` are public, and `TenantScope::registry` / `TenantScope::session_secret` give the registry pool and session key on any backend, for library crates.
 ### Changed
 
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
@@ -17,6 +18,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `dbmigrate make` lists the models it read, by app, and warns on an app with no registered model (the linker drops a model nothing references).
 - Migrations v2: `make --fill` on PostgreSQL and MySQL keeps the value as the new NOT NULL column's default until the contract file drops it, so code deployed before the change keeps inserting. A value that cannot be a default on every backend is refused (use `--no-split` for the one-step fill). `status` shows a pending contract file's expand age, `check --drift` notes the temporary default, and MySQL drops or sets a literal default without rebuilding the table.
 - Migrations v2 refuses PostgreSQL before 11 and MySQL before 8.0.16 (MySQL's floor was documented but not checked).
+- A project with no migration file yet that declares `[migrate] engine = "v2"` in its `config/` is an engine v2 project to every engine check, also before the CLI loads settings (`server::Builder::migrate`, `startapp`, menus).
 
 ### Fixed
 
