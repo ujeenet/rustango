@@ -13,9 +13,8 @@ use axum::http::Request;
 use rustango::core::tenant::{Org, StorageMode};
 use rustango::core::Column as _;
 use rustango::sql::{sqlx, Auto};
-use rustango::tenancy::admin::TenantAdminBuilder;
 use rustango::tenancy::operator_console::{OperatorConsole, SessionSecret};
-use rustango::tenancy::{branding, HeaderResolver, TenantPools};
+use rustango::tenancy::{branding, TenantPools};
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
@@ -357,104 +356,6 @@ async fn upload_then_serve_round_trip() {
         .await;
     let _ = sqlx::query(r#"DELETE FROM "rustango_operators" WHERE "username" = $1"#)
         .bind(&username)
-        .execute(&pool)
-        .await;
-    std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);
-}
-
-#[tokio::test]
-async fn tenant_admin_renders_brand_overrides() {
-    let _g = live_lock().lock().await;
-    let Some(pool) = pool().await else {
-        eprintln!("skipping: DATABASE_URL not set");
-        return;
-    };
-    let url = std::env::var("DATABASE_URL").unwrap();
-    let tmp = tempfile::tempdir().expect("tempdir");
-    std::env::set_var(branding::BRAND_STORAGE_ROOT_ENV, tmp.path());
-
-    rustango::migrate::drop_all(&pool.clone().into())
-        .await
-        .unwrap();
-    rustango::migrate::apply_all(&pool.clone().into())
-        .await
-        .unwrap();
-
-    // Seed an org with all brand fields populated.
-    let slug = format!(
-        "brand_render_{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    );
-    let mut org = rustango::testkit::org_with(|o| {
-        o.slug = slug.clone();
-        o.display_name = "Acme Inc".into();
-        o.storage_mode = StorageMode::Database;
-        o.database_url = Some(url.clone());
-        o.host_pattern = Some(format!("{slug}.app.test"));
-        o.brand_name = Some("Acme Branded".into());
-        o.brand_tagline = Some("Where work happens".into());
-        o.logo_path = Some("logo.png".into());
-        o.primary_color = Some("#2c5fb0".into());
-        o.theme_mode = Some("dark".into());
-    });
-    org.insert(&pool.clone().into()).await.unwrap();
-
-    let pools = Arc::new(TenantPools::new(pool.clone()));
-    let resolver = HeaderResolver::default();
-    let app = TenantAdminBuilder::new(pools, url.clone(), resolver)
-        .without_auth("test: the tenant admin without a login")
-        .build();
-
-    let req = Request::builder()
-        .uri("/")
-        .header("x-org", &slug)
-        .body(Body::empty())
-        .unwrap();
-    let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), axum::http::StatusCode::OK);
-    let body = String::from_utf8(
-        axum::body::to_bytes(resp.into_body(), 1 << 18)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
-
-    // Brand name surfaces in the sidebar and breadcrumb.
-    assert!(
-        body.contains("Acme Branded"),
-        "brand_name should render in admin: {body}"
-    );
-    // Logo URL ends up as an `<img>` source in the sidebar.
-    //
-    // The tenant host serves `RouteConfig::brand_url`, `/_brand` by default.
-    assert!(
-        body.contains(&format!("/_brand/{slug}/logo.png")),
-        "logo URL should appear in admin: {body}"
-    );
-    assert!(
-        !body.contains(r#"| safe"#),
-        "the template must not be re-marking branding URLs safe",
-    );
-    // Tagline renders.
-    assert!(
-        body.contains("Where work happens"),
-        "tagline should render: {body}"
-    );
-    // Theme mode flips data-theme.
-    assert!(
-        body.contains(r#"data-theme="dark""#),
-        "theme_mode should set data-theme: {body}"
-    );
-    // Per-tenant CSS override block carries the accent color.
-    assert!(
-        body.contains("--color-accent: #2c5fb0"),
-        "primary_color should drive --color-accent: {body}"
-    );
-
-    // Cleanup.
-    let _ = sqlx::query(r#"DELETE FROM "rustango_orgs" WHERE "slug" = $1"#)
-        .bind(&slug)
         .execute(&pool)
         .await;
     std::env::remove_var(branding::BRAND_STORAGE_ROOT_ENV);

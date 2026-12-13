@@ -235,6 +235,16 @@ impl<DB: TenantDb> TwoTenants<DB> {
         &self.org(side).slug
     }
 
+    /// The tenant's `Host`, `<slug>.localhost`: resolve it with
+    /// `SubdomainResolver::new("localhost")`.
+    #[must_use]
+    pub fn host(&self, side: Side) -> &str {
+        self.org(side)
+            .host_pattern
+            .as_deref()
+            .expect("the fixture sets a host")
+    }
+
     /// The tenant as a request carries it.
     #[must_use]
     pub fn tenant_slug(&self, side: Side) -> TenantSlug {
@@ -255,6 +265,19 @@ impl<DB: TenantDb> TwoTenants<DB> {
     /// As [`TenantPools::acquire`].
     pub async fn conn(&self, side: Side) -> Result<TenantConn<DB>, TenancyError> {
         self.pools.acquire(self.org(side)).await
+    }
+
+    /// The tenant as the `Tenant` extractor builds it, over the fixture's pools.
+    ///
+    /// # Errors
+    /// As [`TenantPools::scoped_pool`].
+    #[cfg(feature = "test_utils")]
+    pub async fn tenant(
+        &self,
+        side: Side,
+    ) -> Result<crate::tenancy::extractors::Tenant<DB>, TenancyError> {
+        crate::tenancy::extractors::Tenant::for_test_pools(self.org(side).clone(), &self.pools)
+            .await
     }
 
     /// Create `models`' tables in both tenants, as migrations would.

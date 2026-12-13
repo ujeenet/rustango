@@ -265,8 +265,8 @@ impl Tenant<sqlx::MySql> {
     }
 }
 
-#[cfg(all(feature = "postgres", any(test, feature = "test_utils")))]
-impl Tenant<sqlx::Postgres> {
+#[cfg(any(test, feature = "test_utils"))]
+impl<DB: TenantDb> Tenant<DB> {
     /// **For tests only.** `org`'s `Tenant` from `pools`, built as the
     /// extractor does, so its connection and `pool()` cannot disagree.
     ///
@@ -279,37 +279,27 @@ impl Tenant<sqlx::Postgres> {
     /// The pool lookup or acquire failing.
     pub async fn for_test_pools(
         org: Org,
-        pools: &Arc<TenantPools<sqlx::Postgres>>,
-    ) -> Result<Self, TenancyError> {
-        Self::from_pools(org, pools).await
-    }
-}
-
-#[cfg(feature = "postgres")]
-impl Tenant<sqlx::Postgres> {
-    /// The held connection and the scoped pool, both from `org`'s pools.
-    #[cfg(any(test, feature = "test_utils"))]
-    async fn from_pools(
-        org: Org,
-        pools: &Arc<TenantPools<sqlx::Postgres>>,
+        pools: &Arc<TenantPools<DB>>,
     ) -> Result<Self, TenancyError> {
         let pool = pools.scoped_pool(&org).await?;
         Ok(Self::with_pool(org, pool, pools))
     }
+}
 
+impl<DB: TenantDb> Tenant<DB> {
     /// `org`'s `Tenant` over `pool`, its scoped pool; the held connection
     /// comes from `pools`.
-    fn with_pool(
-        org: Org,
-        pool: crate::sql::Pool,
-        pools: &Arc<TenantPools<sqlx::Postgres>>,
-    ) -> Self {
+    #[cfg_attr(
+        not(any(feature = "postgres", test, feature = "test_utils")),
+        allow(dead_code)
+    )]
+    fn with_pool(org: Org, pool: crate::sql::Pool, pools: &Arc<TenantPools<DB>>) -> Self {
         // Taken on first use from the tenant's own held pool, in both
         // modes, never the registry's or the one `t.pool()` uses: a busy
         // tenant would block the others, or deadlock at max size.
         let registry = pools.registry_pool();
         let (pools, held_org) = (Arc::clone(pools), org.clone());
-        let source: ConnSource<sqlx::Postgres> = Arc::new(move || {
+        let source: ConnSource<DB> = Arc::new(move || {
             let (pools, org) = (Arc::clone(&pools), held_org.clone());
             Box::pin(async move { pools.acquire(&org).await })
         });

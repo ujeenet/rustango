@@ -114,6 +114,17 @@ async fn count(pool: &Pool, sql: &str) -> i64 {
     r[0].0
 }
 
+/// Every `(id, code)` in `table`, in id order: an exact list per tenant.
+async fn rows(pool: &Pool, table: &str) -> Vec<(i64, String)> {
+    raw_query_pool(
+        &format!("SELECT id, code FROM {table} ORDER BY id"),
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap()
+}
+
 #[cfg(feature = "postgres")]
 async fn exists_in(pool: &Pool, schema: &str, table: &str) -> bool {
     count(
@@ -220,9 +231,10 @@ async fn schema_tenants_stay_apart() {
     let rep = f.fleet(&FleetOptions::default()).await.unwrap();
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
     let reg = f.registry();
-    for s in ["s_t1", "s_t2"] {
+    // The same id in both, with a code of each tenant's own.
+    for (s, code) in [("s_t1", "a"), ("s_t2", "b")] {
         raw_execute_pool(
-            &format!("INSERT INTO {s}.items (id, code) VALUES (1, 'a')"),
+            &format!("INSERT INTO {s}.items (id, code) VALUES (1, '{code}')"),
             Vec::new(),
             &reg,
         )
@@ -263,16 +275,10 @@ async fn schema_tenants_stay_apart() {
         ["0001_items"]
     );
     assert!(!exists_in(&reg, "s_t1", "items").await);
-    assert_eq!(
-        count(&reg, "SELECT COUNT(*) FROM s_t2.items WHERE id = 1").await,
-        1
-    );
+    assert_eq!(rows(&reg, "s_t2.items").await, [(1, "b".to_owned())]);
     f.fleet(&FleetOptions::default()).await.unwrap();
-    assert_eq!(count(&reg, "SELECT COUNT(*) FROM s_t1.items").await, 0);
-    assert_eq!(
-        count(&reg, "SELECT COUNT(*) FROM s_t2.items WHERE id = 1").await,
-        1
-    );
+    assert_eq!(rows(&reg, "s_t1.items").await, []);
+    assert_eq!(rows(&reg, "s_t2.items").await, [(1, "b".to_owned())]);
 }
 
 /// The app's registry goes through PgBouncer in transaction mode: the
@@ -723,15 +729,18 @@ async fn db_mode_tenants_stay_apart<DB: TenantDb>(
         }
         v
     };
-    for c in &conns {
+    // The same id in both, with a code of each tenant's own.
+    for (c, code) in conns.iter().zip(["a", "b"]) {
         raw_execute_pool(
-            "INSERT INTO items (id, code) VALUES (1, 'a')",
+            &format!("INSERT INTO items (id, code) VALUES (1, '{code}')"),
             Vec::new(),
             c,
         )
         .await
         .unwrap();
     }
+    assert_eq!(rows(&conns[0], "items").await, [(1, "a".to_owned())]);
+    assert_eq!(rows(&conns[1], "items").await, [(1, "b".to_owned())]);
     use crate::core::Column as _;
     use crate::sql::FetcherPool as _;
     let d0 = Org::objects()
@@ -771,10 +780,7 @@ async fn db_mode_tenants_stay_apart<DB: TenantDb>(
         .await
         .unwrap()
         .is_none());
-    assert_eq!(
-        count(&conns[1], "SELECT COUNT(*) FROM items WHERE id = 1").await,
-        1
-    );
+    assert_eq!(rows(&conns[1], "items").await, [(1, "b".to_owned())]);
     // Nothing of the tenants' reached the registry.
     assert!(crate::migrate::v2::catalog::read_table(&registry, "items")
         .await
