@@ -2151,11 +2151,12 @@ where
 /// As [`crate::sql::truncate`], plus the audit emit.
 pub async fn truncate_with_audit(
     pool: &crate::sql::Pool,
-    entity_table: &'static str,
+    model: &'static crate::core::ModelSchema,
     mode: crate::sql::TruncateMode,
 ) -> Result<u64, crate::sql::ExecError> {
+    let entity_table = model.table;
     let mut tx = crate::sql::write_tx(pool).await?;
-    let affected = crate::sql::truncate_tx(&mut tx, entity_table, mode).await?;
+    let affected = crate::sql::truncate_tx(&mut tx, model, mode).await?;
     let entry = PendingEntry {
         entity_table,
         entity_pk: String::new(),

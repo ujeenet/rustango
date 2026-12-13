@@ -383,17 +383,11 @@ impl Dialect for Postgres {
 
     /// `CASCADE` finds the referencing tables itself; ids keep counting, as
     /// a `DELETE` leaves them on MySQL / SQLite.
-    fn truncate_sql(
-        &self,
-        table: &str,
-        mode: crate::sql::TruncateMode,
-        _referencing: &[TableTarget<'_>],
-    ) -> Vec<String> {
-        let quoted = self.quote_ident(table);
-        match mode {
-            crate::sql::TruncateMode::Plain => vec![format!("DELETE FROM {quoted}")],
-            crate::sql::TruncateMode::Cascade => vec![format!("TRUNCATE TABLE {quoted} CASCADE")],
-        }
+    fn truncate_cascade_sql(&self, table: &str, _referencing: &[TableTarget<'_>]) -> Vec<String> {
+        vec![format!(
+            "TRUNCATE TABLE {} CASCADE",
+            self.quote_ident(table)
+        )]
     }
 
     fn drop_foreign_key_sql(&self, table: TableTarget<'_>, name: &str) -> Option<String> {

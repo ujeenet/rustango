@@ -2082,14 +2082,28 @@ pub(crate) fn truncate_refusal(table: &'static str, mode: TruncateMode, e: ExecE
     }
 }
 
-/// Truncate `table` in `tx` after clearing its generic M2M junction rows,
-/// so a reused id inherits no links. The audited tables it takes rows from
-/// through FKs get a bulk entry. Returns a plain truncate's deleted rows.
+/// Truncate `model`'s table in `tx` after clearing its generic M2M junction
+/// rows, so a reused id inherits no links. The audited tables it takes rows
+/// from through FKs get a bulk entry. Returns a plain truncate's deleted rows.
 pub(crate) async fn truncate_tx(
     tx: &mut PoolTx<'_>,
-    table: &'static str,
+    model: &'static crate::core::ModelSchema,
     mode: TruncateMode,
 ) -> Result<u64, ExecError> {
+    refuse_temp(model)?;
+    let table = model.table;
+    // A plain truncate is a `DELETE` through the writer: a `schema = "…"`
+    // model names its own table there, and a shared name stays read-only.
+    let plain = match mode {
+        TruncateMode::Plain => {
+            let all = DeleteQuery::new(model, crate::core::WhereExpr::And(Vec::new()));
+            Some(tx.render(|d| d.compile_delete(&all))?)
+        }
+        TruncateMode::Cascade => {
+            refuse_qualified(model, "truncate_cascade")?;
+            None
+        }
+    };
     for link in crate::sql::m2m::generic_m2m_truncate_links(table) {
         let stmt = tx.render(|d| d.compile_delete(&link))?;
         execute_tx(tx, &stmt.sql, stmt.params).await?;
@@ -2099,23 +2113,26 @@ pub(crate) async fn truncate_tx(
         TruncateMode::Cascade => referencing_tables(tx, table).await?,
     };
     let before = crate::orm::audit::cascade::truncate_counts(tx, table, mode).await?;
-    let referencing: Vec<TableTarget<'_>> = referencing
-        .iter()
-        .map(|(s, t)| TableTarget::in_schema(s.as_deref(), t))
-        .collect();
-    let mut affected = 0;
-    for sql in tx.dialect().truncate_sql(table, mode, &referencing) {
-        affected = execute_tx(tx, &sql, BindParams::default())
+    // `TRUNCATE` reports no count.
+    let affected = match plain {
+        Some(stmt) => execute_tx(tx, &stmt.sql, stmt.params)
             .await
-            .map_err(|e| truncate_refusal(table, mode, e))?;
-    }
+            .map_err(|e| truncate_refusal(table, mode, e))?,
+        None => {
+            let referencing: Vec<TableTarget<'_>> = referencing
+                .iter()
+                .map(|(s, t)| TableTarget::in_schema(s.as_deref(), t))
+                .collect();
+            for sql in tx.dialect().truncate_cascade_sql(table, &referencing) {
+                execute_tx(tx, &sql, BindParams::default())
+                    .await
+                    .map_err(|e| truncate_refusal(table, mode, e))?;
+            }
+            0
+        }
+    };
     crate::orm::audit::cascade::emit_truncated(tx, table, before).await?;
-    // A plain truncate is one `DELETE`; `TRUNCATE` reports no count.
-    Ok(if mode == TruncateMode::Plain {
-        affected
-    } else {
-        0
-    })
+    Ok(affected)
 }
 
 /// `DELETE` every row of `model`'s table, and its generic M2M junction
@@ -2125,14 +2142,14 @@ pub(crate) async fn truncate_tx(
 /// row still pointing here refuses the whole truncate. Ids keep counting.
 ///
 /// # Errors
-/// [`ExecError::TruncateReferenced`] while such a row exists; driver errors.
+/// [`ExecError::TruncateReferenced`] while such a row exists; a shared
+/// schema alias's [`SchemaAliasError::SharedReadOnly`](crate::sql::SchemaAliasError::SharedReadOnly);
+/// driver errors.
 pub async fn truncate(
     model: &'static crate::core::ModelSchema,
     pool: &Pool,
 ) -> Result<u64, ExecError> {
-    refuse_temp(model)?;
-    refuse_qualified(model, "truncate")?;
-    run_truncate(pool, model.table, TruncateMode::Plain).await
+    run_truncate(pool, model, TruncateMode::Plain).await
 }
 
 /// A pool has no temp table: refuse before a raw-name statement could hit
@@ -2149,21 +2166,19 @@ fn refuse_temp(model: &'static crate::core::ModelSchema) -> Result<(), ExecError
 /// Postgres; on MySQL / SQLite a `DELETE` per table, FK checks off / deferred.
 ///
 /// # Errors
-/// Driver errors; nothing is emptied then.
+/// [`ExecError::QualifiedTableUnsupported`] on a `schema = "…"` model;
+/// driver errors; nothing is emptied then.
 pub async fn truncate_cascade(
     model: &'static crate::core::ModelSchema,
     pool: &Pool,
 ) -> Result<(), ExecError> {
-    refuse_temp(model)?;
-    refuse_qualified(model, "truncate_cascade")?;
-    run_truncate(pool, model.table, TruncateMode::Cascade)
+    run_truncate(pool, model, TruncateMode::Cascade)
         .await
         .map(drop)
 }
 
-/// Truncate names the table bare and looks referencing tables up in the
-/// connection's own catalog, so on a model in another database it would
-/// empty a same-named table here. Refused until it can name the right one.
+/// A cascade looks referencing tables up in the connection's own catalog,
+/// so on a model in another database it would miss them. Refused.
 fn refuse_qualified(
     model: &'static crate::core::ModelSchema,
     operation: &'static str,
@@ -2180,14 +2195,14 @@ fn refuse_qualified(
 
 async fn run_truncate(
     pool: &Pool,
-    table: &'static str,
+    model: &'static crate::core::ModelSchema,
     mode: TruncateMode,
 ) -> Result<u64, ExecError> {
     let mut tx = write_tx(pool).await?;
-    let affected = truncate_tx(&mut tx, table, mode).await?;
+    let affected = truncate_tx(&mut tx, model, mode).await?;
     tx.commit()
         .await
-        .map_err(|e| truncate_refusal(table, mode, e))?;
+        .map_err(|e| truncate_refusal(model.table, mode, e))?;
     Ok(affected)
 }
 

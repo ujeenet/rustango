@@ -656,6 +656,79 @@ impl SchemaSnapshot {
         self.sort();
     }
 
+    /// Index each FK of a managed table that no index, unique column or
+    /// primary key leads with, as engine v2's make does: a new FK gets
+    /// `<table>_<columns>_idx`, one `prev` has keeps only the index this gave it.
+    /// Returns the names of the indexes it adds for new FKs.
+    pub(crate) fn cover_fks(&mut self, prev: &Self) -> Vec<String> {
+        let mut add: Vec<IndexSnapshot> = Vec::new();
+        let mut new: Vec<String> = Vec::new();
+        for t in &self.tables {
+            if ModelEntry::for_table(&t.name).is_some_and(|e| !e.schema.managed || e.schema.is_view)
+            {
+                continue;
+            }
+            let single = t
+                .fields
+                .iter()
+                .filter(|f| f.fk.is_some())
+                .map(|f| vec![f.column.clone()]);
+            let mut fks: Vec<Vec<String>> = single
+                .chain(t.composite_fks.iter().map(|c| c.from.clone()))
+                .collect();
+            // Wider FKs first: their index covers a narrower one on its lead.
+            fks.sort_by_key(|c| std::cmp::Reverse(c.len()));
+            let pk: Vec<String> = t
+                .fields
+                .iter()
+                .filter(|f| f.primary_key)
+                .map(|f| f.column.clone())
+                .collect();
+            for cols in fks {
+                let leads = |ix: &[String]| ix.len() >= cols.len() && ix[..cols.len()] == cols[..];
+                let unique =
+                    cols.len() == 1 && t.fields.iter().any(|f| f.column == cols[0] && f.unique);
+                let indexed = self
+                    .indexes
+                    .iter()
+                    .chain(&add)
+                    .any(|i| i.table == t.name && leads(&i.columns));
+                if unique || leads(&pk) || indexed {
+                    continue;
+                }
+                let had = prev.table(&t.name).is_some_and(|p| {
+                    p.fields
+                        .iter()
+                        .any(|f| f.fk.is_some() && cols.len() == 1 && f.column == cols[0])
+                        || p.composite_fks.iter().any(|c| c.from == cols)
+                });
+                let joined = cols.join("_");
+                let on_cols = |i: &IndexSnapshot| i.table == t.name && i.columns == cols;
+                if had {
+                    // An FK made before these indexes keeps what it has: the
+                    // index this added for it, else none. A declared one goes.
+                    let auto =
+                        super::v2::state::pg_object_name(&t.name, Some(&joined), "idx", |n| {
+                            prev.indexes.iter().any(|i| i.name == n && !on_cols(i))
+                        });
+                    let kept = prev.indexes.iter().find(|i| i.name == auto && on_cols(i));
+                    add.extend(kept.cloned());
+                    continue;
+                }
+                let name = super::v2::state::pg_object_name(&t.name, Some(&joined), "idx", |n| {
+                    self.index(n).is_some() || add.iter().any(|i| i.name == n)
+                });
+                new.push(name.clone());
+                add.push(IndexSnapshot::new(name, t.name.clone(), cols));
+            }
+        }
+        if !add.is_empty() {
+            self.indexes.extend(add);
+            self.sort();
+        }
+        new
+    }
+
     /// Apply a hand-written `RenameTable` / `RenameColumn`; one already in
     /// the snapshot is a no-op (#2573).
     pub(crate) fn apply_rename(&mut self, change: &super::SchemaChange) {

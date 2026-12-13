@@ -328,10 +328,7 @@ where
                     let names: Vec<&str> = all.iter().map(|m| m.name.as_str()).collect();
                     format!("; applied before it: {}", names.join(", "))
                 };
-                return Err(MigrateError::Validation(format!(
-                    "{}: {e}{before}",
-                    source.display()
-                )));
+                return Err(e.with_context(|e| format!("{}: {e}{before}", source.display())));
             }
         }
     }

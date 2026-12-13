@@ -1357,6 +1357,7 @@ async fn adopt_case(
     opts: &Options,
 ) -> Result<AdoptCase, RunError> {
     let base = f.file.base.as_ref().expect("an adopt checkpoint");
+    refuse_unfinished_v1(pool, f, opts).await?;
     let checkpoint = State::from_doc(f.file.state.clone().unwrap_or_default());
     if legacy.contains(&base.legacy) {
         let diff = drift(pool, &checkpoint, place).await?;
@@ -1379,6 +1380,32 @@ async fn adopt_case(
     }
     refuse_unowned(pool, place, f, &checkpoint).await?;
     Ok(AdoptCase::Fresh)
+}
+
+/// An engine v1 migration or rollback that stopped part way leaves the
+/// database between two v1 states: no checkpoint matches it. Reads only.
+async fn refuse_unfinished_v1(pool: &Pool, f: &Loaded, opts: &Options) -> Result<(), RunError> {
+    let project = opts
+        .ledger
+        .as_deref()
+        .unwrap_or(crate::migrate::LEDGER_TABLE);
+    for ledger in [project, crate::migrate::SYSTEM_LEDGER_TABLE] {
+        let stopped = crate::migrate::runner::Unfinished::find(pool, ledger, None).await?;
+        if let Some((name, applied, total)) = stopped.first() {
+            return Err(refused(
+                Code::Behind,
+                &f.at,
+                format!(
+                    "engine v1 migration `{name}` stopped after {applied} of {total} operations \
+                     (`{}`): settle it on engine v1 first (finish it by hand, then `manage \
+                     migrate --fake {name}` from the commit before `dbmigrate adopt`), then \
+                     `manage dbmigrate apply`",
+                    crate::migrate::runner::Unfinished::table(ledger)
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A checkpoint `f` installs `checkpoint` fresh: refused when one of its

@@ -112,6 +112,28 @@ pub enum MigrateError {
         marker: String,
     },
 
+    /// An applied migration whose rollback stopped part way on an earlier
+    /// run: rolling it back again would repeat the operations that committed.
+    #[error(
+        "rolling back migration `{migration}` stopped after {applied} of {total} operations on \
+         an earlier run, so it will not run again (its first operations would run twice).\n\
+         Recovery: finish the rollback by hand, then delete its rows from `{ledger}` and \
+         `{marker}`; or restore what it undid, then `manage migrate --fake {migration}` to \
+         clear the record."
+    )]
+    #[non_exhaustive]
+    RollbackUnfinished {
+        migration: String,
+        /// Operations of the rollback that committed before it failed.
+        applied: usize,
+        /// Operations in the rollback.
+        total: usize,
+        /// The ledger that still lists the migration as applied.
+        ledger: String,
+        /// The table holding the unfinished record.
+        marker: String,
+    },
+
     /// A rollback would re-create dropped tables or columns empty: the data
     /// they held is gone. Pass `--accept-data-loss` (`Builder::accept_data_loss`).
     #[error(
@@ -336,5 +358,21 @@ fn place(schema: &Option<String>) -> String {
 impl From<crate::sql::UnsavedRow> for MigrateError {
     fn from(e: crate::sql::UnsavedRow) -> Self {
         Self::Exec(e.into())
+    }
+}
+
+impl MigrateError {
+    /// `self` with `text` (built from it) as a [`Self::Validation`]. A partial
+    /// run keeps its type, so its recovery stays matchable; `text` is logged.
+    pub(crate) fn with_context(self, text: impl FnOnce(&Self) -> String) -> Self {
+        match self {
+            Self::PartiallyApplied { .. }
+            | Self::Unfinished { .. }
+            | Self::RollbackUnfinished { .. } => {
+                tracing::warn!(target: "rustango::migrate", "{}", text(&self));
+                self
+            }
+            other => Self::Validation(text(&other)),
+        }
     }
 }

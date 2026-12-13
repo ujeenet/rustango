@@ -160,6 +160,10 @@ untouched.
 - **M2M `set` keeps unchanged rows.** It no longer deletes and re-inserts every link, so kept rows keep their `id` (no renumbering) and extra columns.
 - `Model` has a new hidden associated const, `TABLE`, defaulted to `SCHEMA.table`; a hand-written impl must not override it with another value (naming such a model in `through` is a compile error).
 - **`make --rebase` of a database-alias app needs the alias registered.** It reads that alias's ledger now; an unregistered alias is a usage error.
+- `truncate` on a `schema = "…"` model now empties that table instead of returning `QualifiedTableUnsupported`; `truncate_cascade` still refuses it. `orm::audit::truncate_with_audit` takes the model's `ModelSchema` instead of its table name.
+- Engine v1 `makemigrations` adds `<table>_<column>_idx` for each new uncovered foreign key, so a new file may carry a `CreateIndex` it did not before.
+- `MigrateError::RollbackUnfinished` is new. A rollback recorded as stopped is refused until you settle it (finish it and delete its ledger and marker rows, or restore and `migrate --fake <name>`).
+- `Builder::ledger` panics, and a run refuses, for a ledger name over 51 bytes (its `_v2_progress` table would pass 63).
 
 ---
 

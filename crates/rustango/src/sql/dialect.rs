@@ -818,25 +818,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         ))
     }
 
-    /// Statements that truncate `table`. `Plain` is a `DELETE`, so each FK's
-    /// `ON DELETE` applies; `Cascade` also empties `referencing`, in any order.
+    /// Statements that empty `table` and `referencing`, in any order, for a
+    /// cascading truncate. A plain one is a `DELETE` from the writer.
     #[doc(hidden)]
-    fn truncate_sql(
-        &self,
-        table: &str,
-        mode: crate::sql::TruncateMode,
-        referencing: &[TableTarget<'_>],
-    ) -> Vec<String> {
-        match mode {
-            crate::sql::TruncateMode::Plain => {
-                vec![format!("DELETE FROM {}", self.quote_ident(table))]
-            }
-            crate::sql::TruncateMode::Cascade => {
-                let mut tables = vec![TableTarget::bare(table)];
-                tables.extend_from_slice(referencing);
-                self.clear_tables_sql(&tables)
-            }
-        }
+    fn truncate_cascade_sql(&self, table: &str, referencing: &[TableTarget<'_>]) -> Vec<String> {
+        let mut tables = vec![TableTarget::bare(table)];
+        tables.extend_from_slice(referencing);
+        self.clear_tables_sql(&tables)
     }
 
     /// Add a named UNIQUE on one column of an existing table. PG and MySQL

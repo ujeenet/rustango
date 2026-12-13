@@ -107,6 +107,7 @@ async fn shared_writes_are_refused(pool: &Pool) {
         "delete where",
         LookupRow::delete_where("id", 1_i64, pool).await.err(),
     );
+    refused("truncate", LookupRow::truncate(pool).await.err());
     let rows = LookupRow::objects().fetch(pool).await.expect("read shared");
     assert_eq!(
         rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),

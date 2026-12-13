@@ -11,6 +11,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 ### Changed
 
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
+- `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.
+- Engine v1 `makemigrations` indexes each new foreign key that no index, unique column or primary key covers (`<table>_<column>_idx`), as engine v2 does. Existing foreign keys are left as they are.
 
 ### Fixed
 
@@ -19,6 +21,12 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Migrations v2: `make --rebase --app <app>` of a database-alias app checks that alias's ledger, and only rows of the file's own app.
 - Migrations v2: drift checks compare PostgreSQL `timestamp(N)` / `time(N)` with or without time zone correctly, and see a case-only change to MySQL enum values.
 - Migrations v2: the MySQL catalog reader no longer reads a view as a table. It and `inspectdb` count MariaDB system-versioned tables as tables.
+- An audited `schema = "…"` model's `truncate` / `truncate_cascade` emptied the same-named table in the connection's own database.
+- Engine v1 records a rollback that fails part way and refuses to run it again (`MigrateError::RollbackUnfinished`); a failure inside a non-atomic migration's first operation is recorded too.
+- `manage migrate` returns `PartiallyApplied` / `Unfinished` typed after the system chain or another app folder applied, not as text.
+- Engine v2 `adopt` refuses a database with an engine v1 migration or rollback recorded as unfinished.
+- A ledger name whose marker or engine v2 tables would pass 63 bytes is refused instead of failing on MySQL and colliding on Postgres.
+- Creating a tenant refuses a sibling name that is an existing off-pattern tenant's database; its first run would have adopted it.
 
 ## [0.95.0] — 2026-12-12
 

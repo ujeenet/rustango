@@ -584,6 +584,41 @@ async fn adopt_and_switch(b: B) {
     assert!(!columns(pool, "ad_book").await.contains(&"isbn".to_owned()));
 }
 
+/// A v1 migration or rollback recorded as stopped part way leaves the
+/// database between v1 states: the switch is refused until it is settled.
+async fn adopt_refuses_a_stopped_v1_run(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    v1_project(&dir);
+    crate::migrate::migrate(pool, &dir).await.unwrap();
+    let marker = crate::migrate::runner::Unfinished::table(crate::migrate::LEDGER_TABLE);
+    for sql in [
+        format!(
+            "CREATE TABLE {marker} (name VARCHAR(255) PRIMARY KEY, applied BIGINT NOT NULL, \
+             total BIGINT NOT NULL)"
+        ),
+        format!("INSERT INTO {marker} (name, applied, total) VALUES ('0002_pages', 0, 1)"),
+    ] {
+        raw_execute_pool(&sql, Vec::new(), pool).await.unwrap();
+    }
+    super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+    let err = migrate(pool, &dir, &opts()).await.expect_err("refused");
+    assert_eq!(err.code(), Some(Code::Behind), "{b:?}: {err}");
+    assert!(
+        err.to_string().contains("`0002_pages` stopped"),
+        "{b:?}: {err}"
+    );
+    untouched(pool, b).await;
+    raw_execute_pool(&format!("DELETE FROM {marker}"), Vec::new(), pool)
+        .await
+        .unwrap();
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+}
+
 /// A database behind the v1 head, a fresh one, tables with no ledger, and drift.
 async fn adopt_switch_cases(b: B) {
     let root = tempfile::tempdir().unwrap();
@@ -6289,6 +6324,7 @@ per_backend!(
     crash_and_resume,
     runs_exclude_each_other,
     adopt_and_switch,
+    adopt_refuses_a_stopped_v1_run,
     adopt_switch_cases,
     switch_renames_and_fresh_matches,
     three_replicas_one_migrates,

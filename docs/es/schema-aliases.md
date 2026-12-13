@@ -109,10 +109,11 @@ una vez por nombre de base de datos y se guardan en caché.
 
 Límites:
 
-- **Sin `truncate`.** `Model::truncate` y `truncate_cascade` devuelven
-  `ExecError::QualifiedTableUnsupported` en lugar de vaciar una tabla con el
-  mismo nombre en la base de datos de la conexión. Esto sigue así con una
-  regla. En MySQL, `truncate_cascade` sobre una tabla de tenant también vacía
+- **Sin `truncate_cascade`.** `Model::truncate` vacía la tabla propia del
+  modelo (un nombre compartido lo rechaza como cualquier escritura);
+  `truncate_cascade` devuelve `ExecError::QualifiedTableUnsupported`, porque
+  no encuentra las tablas que apuntan a una tabla de otra base de datos. En
+  MySQL, `truncate_cascade` sobre una tabla de tenant también vacía
   sus tablas hijas en las bases de datos hermanas.
 - Las tablas de unión M2M viven en la base de datos propia del tenant.
 - El login de la conexión necesita derechos sobre la otra base de datos
