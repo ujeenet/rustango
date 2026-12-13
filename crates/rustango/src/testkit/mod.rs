@@ -39,6 +39,11 @@
 #[cfg(any(test, feature = "testkit"))]
 pub mod matrix;
 
+/// Two tenants of one registry holding different data, in database and
+/// schema mode, for cross-tenant tests. See [`two_tenants::TwoTenants`].
+#[cfg(all(any(test, feature = "testkit"), feature = "tenancy"))]
+pub mod two_tenants;
+
 /// Captures rendered `tracing` output for assertions. Needs `runtime`
 /// (for `tracing-subscriber`) as well as `testkit`.
 #[cfg(all(any(test, feature = "testkit"), feature = "runtime"))]

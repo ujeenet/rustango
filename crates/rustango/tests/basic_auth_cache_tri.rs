@@ -190,3 +190,44 @@ tri_dialect_test! {
         a_password_login_switch_off_is_not_masked,
     ],
 }
+
+/// The same credential, active on tenant A and inactive on B: B refuses it,
+/// also right after A verified and cached it.
+async fn a_credential_cached_on_one_tenant_is_refused_where_inactive<
+    DB: rustango::tenancy::TenantDb,
+>(
+    tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+) {
+    use rustango::testkit::two_tenants::Side;
+    let _g = SUITE.lock().await;
+    tt.seed_users(Side::A, &["same"], PASS).await.unwrap();
+    let mut b = tt.seed_users(Side::B, &["same"], PASS).await.unwrap();
+    let (pa, pb) = (
+        tt.pool(Side::A).await.unwrap(),
+        tt.pool(Side::B).await.unwrap(),
+    );
+    b[0].active = false;
+    b[0].save(&pb).await.unwrap();
+    let on = |side: Side| {
+        let mut p = parts("same", PASS);
+        p.extensions.insert(tt.tenant_slug(side));
+        p
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            ModelBackend.authenticate(&on(Side::A), &pa).await,
+            Ok(Some(_))
+        ));
+    }
+    assert!(
+        !matches!(
+            ModelBackend.authenticate(&on(Side::B), &pb).await,
+            Ok(Some(_))
+        ),
+        "tenant B accepted a credential its user may not use"
+    );
+}
+
+rustango::two_tenants_test! {
+    scenarios: [a_credential_cached_on_one_tenant_is_refused_where_inactive],
+}
