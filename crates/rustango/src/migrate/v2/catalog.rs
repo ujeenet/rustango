@@ -370,10 +370,12 @@ mod my {
         let (here, binds) = place(at, "");
         let t = |_: &str| binds.clone();
         let table = at.table.as_str();
+        // A view is no table, as the PG and SQLite readers see it.
         let head: Vec<(String, String)> = raw_query_pool(
             &format!(
                 "SELECT CAST(TABLE_COMMENT AS CHAR), CAST(VERSION() AS CHAR) \
-                 FROM information_schema.TABLES WHERE {here}"
+                 FROM information_schema.TABLES WHERE {here} AND {}",
+                crate::sql::BASE_TABLE
             ),
             t(table),
             pool,

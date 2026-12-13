@@ -159,6 +159,7 @@ untouched.
 - **Switching a junction to a through model is refused on both engines** until the primary key is moved by hand; models.md has the per-database recipe. A project whose engine v2 `make` already wrote the bare junction for a modelled table hits the same refusal.
 - **M2M `set` keeps unchanged rows.** It no longer deletes and re-inserts every link, so kept rows keep their `id` (no renumbering) and extra columns.
 - `Model` has a new hidden associated const, `TABLE`, defaulted to `SCHEMA.table`; a hand-written impl must not override it with another value (naming such a model in `through` is a compile error).
+- **`make --rebase` of a database-alias app needs the alias registered.** It reads that alias's ledger now; an unregistered alias is a usage error.
 
 ---
 

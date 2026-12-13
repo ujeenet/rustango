@@ -1181,8 +1181,11 @@ impl Ledger {
         )
         .await?;
         let tables: Vec<(String,)> = raw_query_pool(
-            "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.TABLES \
-             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'",
+            &format!(
+                "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.TABLES \
+                 WHERE TABLE_SCHEMA = DATABASE() AND {}",
+                crate::sql::BASE_TABLE
+            ),
             Vec::new(),
             pool,
         )
