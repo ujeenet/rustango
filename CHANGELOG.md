@@ -28,7 +28,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Engine v2 `adopt` refuses a database with an engine v1 migration or rollback recorded as unfinished.
 - A ledger name whose marker or engine v2 tables would pass 63 bytes is refused instead of failing on MySQL and colliding on Postgres.
 - Creating a tenant refuses a sibling name that is an existing off-pattern tenant's database; its first run would have adopted it.
-- The job queue's and content types' `ensure_table` look up their indexes first and create only the missing ones, so a boot no longer queues behind an open write on PostgreSQL.
+- Boot-time `ensure_table` helpers (job queue, content types, audit, TOTP, passkeys and the rest) look up their indexes first and create only the missing ones, so a boot no longer queues behind an open write on PostgreSQL.
 - A fleet migrate no longer looks up the URL of each database tenant whose schema-alias names are all claimed.
 
 ## [0.95.0] — 2026-12-12
