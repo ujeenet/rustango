@@ -707,7 +707,7 @@ pub(crate) fn render_cell_json(
             Relation::Fk { to, .. } | Relation::O2O { to, .. } => to,
         };
         let Some(raw_value) = render::read_value_as_string_json(row, field) else {
-            return "<em>NULL</em>".to_owned();
+            return render::NULL_HTML.to_owned();
         };
         return match fk_map.get(to, &raw_value) {
             Some(FkName {

@@ -11,14 +11,13 @@
             <li>
                 <a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a>
             </li>
-            <li>
-                <strong>Cannot delete</strong>
-            </li>
         </ol>
     </nav>
 {% endblock breadcrumbs %}
-{% block body %}
+{% block page_title %}
     <h1>Cannot delete</h1>
+{% endblock page_title %}
+{% block body %}
     <p class="error flash">{{ message }}</p>
     <p>
         <a href="{{ admin_prefix }}/{{ model.table }}">Back to {{ model.label_plural | default(value=model.name) }}</a>

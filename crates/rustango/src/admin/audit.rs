@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::errors::AdminError;
 use super::helpers::{chrome_context, ListQuery};
 use super::render;
+use super::row_total::{CountCap, RowTotal};
 use super::templates::render_with_chrome;
 use super::urls::AppState;
 use super::views::{fetch_capped_facet, FacetRow};
@@ -57,11 +58,15 @@ impl AuditReader<'_> {
             .await
     }
 
+    /// Bounded by `cap`, so a big log is never scanned in full.
     pub(crate) async fn count(
         &self,
         filter: &crate::orm::audit::AuditFilter,
-    ) -> Result<i64, crate::sql::ExecError> {
-        crate::orm::audit::count_in(self.pool, filter, self.tables.as_deref()).await
+        cap: CountCap,
+    ) -> Result<RowTotal, crate::sql::ExecError> {
+        let limit = Some(cap.probe_limit());
+        let n = crate::orm::audit::count_in(self.pool, filter, self.tables.as_deref(), limit).await?;
+        Ok(cap.total(n))
     }
 
     /// The newest `limit` entries of one row's history. The caller already
@@ -119,6 +124,47 @@ impl AuditReader<'_> {
             active == Some(r.raw.as_str())
         })
         .await
+    }
+}
+
+impl AuditReader<'_> {
+    /// `column`'s values without counts, for a log past the count cap:
+    /// operations from the enum, tables from the reader's scope. `None`
+    /// for `source`, which only a scan could list.
+    pub(crate) fn listed_values(
+        &self,
+        state: &AppState,
+        column: &str,
+        active: Option<&str>,
+    ) -> Option<Vec<FacetRow>> {
+        use crate::orm::audit::AuditOp;
+        let mut values: Vec<String> = match column {
+            "operation" => [
+                AuditOp::Create,
+                AuditOp::Update,
+                AuditOp::Delete,
+                AuditOp::SoftDelete,
+                AuditOp::Restore,
+                AuditOp::Action,
+            ]
+            .iter()
+            .map(|op| op.as_str().to_owned())
+            .collect(),
+            "entity_table" => match &self.tables {
+                Some(t) => t.clone(),
+                None => super::helpers::inventory_entries_dedup_by_table()
+                    .into_iter()
+                    .map(|e| e.schema.table)
+                    .filter(|t| state.is_visible(t))
+                    .map(str::to_owned)
+                    .collect(),
+            },
+            _ => return None,
+        };
+        if let Some(a) = active.filter(|a| !values.iter().any(|v| v == a)) {
+            values.push(a.to_owned());
+        }
+        Some(values.into_iter().map(FacetRow::listed).collect())
     }
 }
 
@@ -230,11 +276,23 @@ pub(crate) async fn audit_log_view(
     // Count, page of rows and facet group-bys all go through the
     // helpers in `crate::orm::audit`, which render SQL per dialect, so this
     // view works on any supported backend.
-    let total = reader.count(&filter).await.unwrap_or(0);
-    let entries = reader
-        .list(&filter, AUDIT_PAGE_SIZE, offset)
-        .await
-        .unwrap_or_default();
+    // Bounded: a page view reads at most `count_cap + 1` log rows to count.
+    let count_cap = state.count_cap();
+    let row_total = reader.count(&filter, count_cap).await.unwrap_or(RowTotal::Exact(0));
+    let total = row_total.shown();
+    let capped = row_total.exact().is_none();
+    // Past the cap there is no last page: one extra row tells "next".
+    let fetch = if capped { AUDIT_PAGE_SIZE + 1 } else { AUDIT_PAGE_SIZE };
+    let mut entries = reader.list(&filter, fetch, offset).await.unwrap_or_default();
+    let has_next = capped && entries.len() as i64 > AUDIT_PAGE_SIZE;
+    entries.truncate(usize::try_from(AUDIT_PAGE_SIZE).unwrap_or(usize::MAX));
+    // Facets read the whole log, so they count only when it is under the cap.
+    let facets_counted = if active_field_filters.is_empty() {
+        !capped
+    } else {
+        let all = crate::orm::audit::AuditFilter::default();
+        reader.count(&all, count_cap).await.is_ok_and(|t| t.exact().is_some())
+    };
 
     // Distinct values and counts per facet. Always read from the
     // unfiltered table, so an operator can still reach any value.
@@ -252,10 +310,18 @@ pub(crate) async fn audit_log_view(
         } else {
             AUDIT_FACET_TRUNCATE
         };
-        let (facet_rows, total_values) = reader
-            .facet(col, cap, active_value)
-            .await
-            .unwrap_or_default();
+        let (facet_rows, total_values) = if facets_counted {
+            reader.facet(col, cap, active_value).await.unwrap_or_default()
+        } else {
+            match reader.listed_values(&state, col, active_value) {
+                Some(rows) => {
+                    let n = rows.len();
+                    (rows, n)
+                }
+                // `source` names every writer: not listable without a scan.
+                None => continue,
+            }
+        };
         let mut values: Vec<Value> = facet_rows
             .iter()
             .map(|FacetRow { raw, count, .. }| {
@@ -288,13 +354,16 @@ pub(crate) async fn audit_log_view(
             .then(|| feed_query.clone().with("facet_show_all", col).url());
         facets_ctx.push(serde_json::json!({
             "field": col,
+            "counted": facets_counted,
             "values": values,
             "more_count": more_count,
             "show_all_url": show_all_url,
         }));
     }
 
-    let last_page = if total == 0 {
+    let last_page = if capped {
+        page
+    } else if total == 0 {
         1
     } else {
         ((total - 1) / AUDIT_PAGE_SIZE) + 1
@@ -336,6 +405,9 @@ pub(crate) async fn audit_log_view(
     let ctx = serde_json::json!({
         "total": total,
         "plural": if total == 1 { "" } else { "s" },
+        "total_label": row_total.label(("audit entry", "audit entries")),
+        "count_capped": capped,
+        "has_next": has_next,
         "entries": entries_ctx,
         "facets": facets_ctx,
         "active_filters": active_filters_ctx,

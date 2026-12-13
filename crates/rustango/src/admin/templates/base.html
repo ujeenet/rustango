@@ -49,11 +49,12 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   <div class="main">
     <header class="topbar">
       <button type="button" class="icon-btn menu-btn" data-rustango-nav-open aria-label="Open navigation"><svg class="icon"><use href="#i-menu"/></svg></button>
-      {% block breadcrumbs %}
-      <nav class="breadcrumb" aria-label="breadcrumb">
-        <ol><li><strong>{{ admin_title | default(value='Rustango Admin') }}</strong></li></ol>
-      </nav>
-      {% endblock breadcrumbs %}
+      {# One bar: parent crumbs, the page title and its meta, search, actions. #}
+      <div class="topbar-title">
+        {% block breadcrumbs %}{% endblock breadcrumbs %}
+        {% block page_title %}<h1>{{ admin_title | default(value='Rustango Admin') }}</h1>{% endblock page_title %}
+      </div>
+      {% block topbar_search %}{% endblock topbar_search %}
       <div class="topbar-right">
         {% block topbar_actions %}{% endblock topbar_actions %}
         {% include "_theme_toggle.html" %}

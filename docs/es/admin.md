@@ -661,6 +661,7 @@ indique lo contrario):
 | `show_only([tables])` | Lista blanca de qué tablas aparecen; las demás devuelven 404 y quedan ocultas. |
 | `read_only([tables])` | Renderiza esas tablas pero prohíbe crear/editar/eliminar. |
 | `read_only_all()` | Marca **cada** tabla como de solo lectura. |
+| `count_cap(n)` | Máximo de filas que cuentan la lista y el registro de auditoría (10 000 por defecto); por encima, "N+ rows". |
 | `skip_count_for([tables])` | Omite `COUNT(*)` en tablas enormes (el paginador muestra "Page N"). |
 | `view_hook_scan_cap(rows)` | Cuántas filas recorre la lista con los hooks `view` antes de retener el resto. Por defecto 10 000. |
 | `with_user_perms([codenames])` | Condiciona tablas a `{table}.view/add/change/delete`. |

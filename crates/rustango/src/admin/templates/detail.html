@@ -11,37 +11,29 @@
             <li>
                 <a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a>
             </li>
-            <li>
-                <strong>#{{ pk }}</strong>
-            </li>
         </ol>
     </nav>
 {% endblock breadcrumbs %}
+{% block page_title %}
+    <h1>{{ model.label | default(value=model.name) }} <small>#{{ pk }}</small></h1>
+    <p class="meta"><code>{{ model.table }}</code></p>
+{% endblock page_title %}
+{% block topbar_actions %}
+    {% if read_only %}
+        <span class="badge b-neutral">read-only</span>
+    {% else %}
+        <form method="post"
+              class="inline-form"
+              action="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/delete"
+              data-confirm="Delete this row?">
+            {{ csrf_input | safe }}
+            <button type="submit" class="btn btn-danger btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>
+        </form>
+        <a class="btn btn-primary btn-sm"
+           href="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/edit"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Edit</a>
+    {% endif %}
+{% endblock topbar_actions %}
 {% block body %}
-    <div class="page-head">
-        <div class="titles">
-            <h1>
-                {{ model.label | default(value=model.name) }} <small>#{{ pk }}</small>
-            </h1>
-            <p class="meta"><code>{{ model.table }}</code></p>
-        </div>
-        {% if read_only %}
-            <p class="page-actions">
-                <em>This table is read-only.</em>
-            </p>
-        {% else %}
-            <div class="action-row page-actions">
-                <form method="post"
-                      action="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/delete"
-                      data-confirm="Delete this row?">
-                    {{ csrf_input | safe }}
-                    <button type="submit" class="btn btn-danger"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button>
-                </form>
-                <a class="btn btn-primary"
-                   href="{{ admin_prefix }}/{{ model.table }}/{{ pk_path }}/edit"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Edit</a>
-            </div>
-        {% endif %}
-    </div>
     <dl>
         {% for cell in cells %}
             <dt>{{ cell.label }}</dt>

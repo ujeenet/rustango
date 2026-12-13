@@ -4,17 +4,14 @@
 <nav class="breadcrumb" aria-label="breadcrumb">
   <ol>
     <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
-    <li><strong>{{ title }}</strong></li>
   </ol>
 </nav>
 {% endblock breadcrumbs %}
+{% block page_title %}
+<h1>Two-factor authentication</h1>
+<p class="meta">{% if already_enabled %}<span class="badge b-success">Enabled</span>{% else %}<span class="badge b-neutral">Not enabled</span>{% endif %}</p>
+{% endblock page_title %}
 {% block body %}
-<div class="page-head">
-  <div class="titles">
-    <h1>Two-factor authentication</h1>
-    <p class="meta">{% if already_enabled %}<span class="badge b-success">Enabled</span>{% else %}<span class="badge b-neutral">Not enabled</span>{% endif %}</p>
-  </div>
-</div>
 
 {% if error %}<p class="totp-msg error" role="alert">{{ error }}</p>{% endif %}
 {% if success %}<p class="totp-msg flash success" role="status">{{ success }}</p>{% endif %}

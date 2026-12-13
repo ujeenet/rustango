@@ -1,14 +1,12 @@
 {% extends "base.html" %}
+{% block page_title %}
+<h1>{{ admin_title | default(value='Rustango Admin') }}</h1>
+<p class="meta">
+  <span>{{ models | length }} model{% if models | length != 1 %}s{% endif %}</span>
+  {% if rustango_version %}<span class="dot"></span><span>rustango <code>{{ rustango_version }}</code></span>{% endif %}
+</p>
+{% endblock page_title %}
 {% block body %}
-<div class="page-head">
-  <div class="titles">
-    <h1>{{ admin_title | default(value='Rustango Admin') }}</h1>
-    <div class="meta">
-      <span>{{ models | length }} model{% if models | length != 1 %}s{% endif %}</span>
-      {% if rustango_version %}<span class="dot"></span><span>rustango <code>{{ rustango_version }}</code></span>{% endif %}
-    </div>
-  </div>
-</div>
 <div class="index-shell">
 <div class="index-main">
 {% if models | length == 0 %}

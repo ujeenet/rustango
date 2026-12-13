@@ -4,44 +4,63 @@
 <nav class="breadcrumb" aria-label="breadcrumb">
   <ol>
     <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
-    <li><strong>{{ model.label_plural | default(value=model.name) }}</strong></li>
   </ol>
 </nav>
 {% endblock breadcrumbs %}
+{% block page_title %}
+<h1>{{ model.label_plural | default(value=model.name) }}</h1>
+<p class="meta list-meta">
+{% if count_skipped %}
+  <em>row count hidden (large table)</em>
+{% else %}
+  <span>{{ total_label }}</span>
+{% endif %}
+  <span class="dot"></span><code>{{ model.table }}</code>
+{% if read_only %}
+  <span class="dot"></span><span class="badge b-neutral">read-only</span>
+{% endif %}
+{% if trashed %}
+  <span class="dot"></span><span class="badge b-warning">deleted rows</span>
+{% endif %}
+</p>
+{% endblock page_title %}
+{% block topbar_search %}
+{% if has_searchable %}
+<form method="get" action="{{ admin_prefix }}/{{ model.table }}" class="topbar-search search" role="search">
+  <label class="input-wrap search-field">
+    <span class="sr-only">Search {{ model.label_plural | default(value=model.name) }}</span>
+    <input type="search" name="q" value="{{ q }}"{% if search_help_text %} placeholder="{{ search_help_text }}" title="{{ search_help_text }}" aria-describedby="search-help"{% else %} placeholder="Search&hellip;"{% endif %}>
+  </label>
+  <button type="submit" class="icon-btn search-go" aria-label="Search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+  {% for f in hidden_params %}
+    <input type="hidden" name="{{ f.key }}" value="{{ f.value }}">
+  {% endfor %}
+  {% if search_help_text %}<small class="search-help sr-only" id="search-help">{{ search_help_text }}</small>{% endif %}
+</form>
+{% endif %}
+{% endblock topbar_search %}
+{% block topbar_actions %}
+{% if trash_toggle_url %}
+  <a class="btn btn-ghost btn-sm trash-toggle" href="{{ trash_toggle_url | safe }}">{% if trashed %}Show live rows{% else %}Show deleted rows{% endif %}</a>
+{% endif %}
+{% if can_add and not read_only %}
+  <a href="{{ admin_prefix }}/{{ model.table }}/new" class="btn btn-primary btn-sm add-link"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a>
+{% endif %}
+{% endblock topbar_actions %}
 {% block body %}
-<div class="page-head">
-  <div class="titles">
-    <h1>{{ model.label_plural | default(value=model.name) }}</h1>
-    <p class="meta list-meta">Table: <code>{{ model.table }}</code>
-    <span class="dot"></span>
-    {% if count_skipped %}
-      <em>row count hidden (large table)</em>
-    {% else %}
-      <span>{{ total }} row{{ plural }}</span>
-    {% endif %}
-    {% if read_only %}
-      <span class="dot"></span><span class="badge b-neutral">read-only</span>
-    {% endif %}
-    </p>
-  </div>
-  <div class="page-actions">
-    {% if trash_toggle_url %}
-      <a class="btn btn-ghost trash-toggle" href="{{ trash_toggle_url | safe }}">{% if trashed %}Show live rows{% else %}Show deleted rows{% endif %}</a>
-    {% endif %}
-    {% if can_add and not read_only %}
-      <a href="{{ admin_prefix }}/{{ model.table }}/new" class="btn btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a>
-    {% endif %}
-  </div>
-</div>
-<div class="list-shell">
-<div class="list-main">
+{% set selectable = actions and actions | length > 0 and not read_only %}
+{% set has_rail = (facets and facets | length > 0) or (custom_filters and custom_filters | length > 0) %}
+<div class="list-shell{% if not has_rail %} no-rail{% endif %}">
+<section class="card list-card list-main" aria-label="{{ model.label_plural | default(value=model.name) }}">
+
 
 {% if date_hierarchy %}
-<nav class="date-hierarchy" aria-label="date hierarchy">
+<nav class="date-hierarchy date-strip" aria-label="date hierarchy">
+  <span class="lbl">{{ date_hierarchy.title | default(value=date_hierarchy.field) }}</span>
   <ol class="date-hierarchy-crumbs">
     {% for c in date_hierarchy.crumbs %}
       <li{% if c.active %} class="active"{% endif %}>
-        {% if c.active %}<strong>{{ c.label }}</strong>{% else %}<a href="{{ c.url }}">{{ c.label }}</a>{% endif %}
+        {% if c.active %}<strong aria-current="true">{{ c.label }}</strong>{% else %}<a href="{{ c.url }}">{{ c.label }}</a>{% endif %}
       </li>
     {% endfor %}
   </ol>
@@ -55,116 +74,129 @@
 </nav>
 {% endif %}
 
-{% if has_searchable %}
-<form method="get" action="{{ admin_prefix }}/{{ model.table }}" class="search">
-  <input type="search" name="q" value="{{ q }}" placeholder="Search&hellip;">
-  <button type="submit" class="btn btn-secondary">Search</button>
-  {% for f in hidden_params %}
-    <input type="hidden" name="{{ f.key }}" value="{{ f.value }}">
-  {% endfor %}
-  {% if search_help_text %}<small class="search-help">{{ search_help_text }}</small>{% endif %}
-</form>
-{% endif %}
-
 {% if q or active_filters | length > 0 %}
-<p class="active-filters">filtered by:
-  {% if q %}<code>q={{ q }}</code> {% endif %}
-  {% for f in active_filters %}<code>{{ f.key }}={{ f.value }}</code> {% endfor %}
-  &middot; <a href="{{ admin_prefix }}/{{ model.table }}">clear</a>
-</p>
+<div class="chips active-filters">
+  <span class="chips-label">Filtered by</span>
+  {% if q %}<span class="chip"><b>Search</b> {{ q }} <a class="chip-x" href="{{ q_remove_url | safe }}" aria-label="Remove search"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-x"/></svg></a></span>{% endif %}
+  {% for f in active_filters %}<span class="chip" data-key="{{ f.key }}"><b>{{ f.label }}</b> {{ f.value }} <a class="chip-x" href="{{ f.remove_url | safe }}" aria-label="Remove {{ f.label }} filter"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-x"/></svg></a></span>{% endfor %}
+  <a class="clear" href="{{ admin_prefix }}/{{ model.table }}">Clear all</a>
+</div>
 {% endif %}
 
 {% if rows | length == 0 %}
-<section class="card"><p class="empty-note"><em>No rows on this page.</em></p></section>
+<div class="empty">
+  <svg class="empty-art" viewBox="0 0 120 96" aria-hidden="true"><rect x="14" y="14" width="92" height="68" rx="10"/><path d="M14 34h92M38 34v48"/><circle cx="86" cy="62" r="11"/><path d="m94 70 9 9"/></svg>
+  {% if q or active_filters | length > 0 %}
+  <h2>No results</h2>
+  <p>No rows match {% if q %}&ldquo;{{ q }}&rdquo;{% else %}these filters{% endif %}.</p>
+  <div class="actions"><a class="btn btn-secondary" href="{{ admin_prefix }}/{{ model.table }}">Clear {% if q %}search{% else %}filters{% endif %}</a></div>
+  {% else %}
+  <h2>No rows yet</h2>
+  <p>{% if can_add and not read_only %}Add the first {{ model.label | default(value=model.name) }} to get started.{% endif %}</p>
+  {% if can_add and not read_only %}<div class="actions"><a class="btn btn-primary" href="{{ admin_prefix }}/{{ model.table }}/new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a></div>{% endif %}
+  {% endif %}
+</div>
 {% else %}
-<form method="post" action="{{ admin_prefix }}/{{ model.table }}/__action" class="list-form">
+<form method="post" action="{{ admin_prefix }}/{{ model.table }}/__action" class="list-form" data-rustango-bulk>
   {{ csrf_input | safe }}
   {% if trashed %}<input type="hidden" name="trashed" value="1">{% endif %}
-  {% if actions and actions | length > 0 and not read_only and actions_on_top %}
-  <div class="action-bar action-bar-top">
-    <label>Action:
+  {% if selectable and actions_on_top %}
+  <div class="bulk-bar action-bar action-bar-top" role="region" aria-label="Bulk actions">
+    <span class="bulk-count" data-rustango-bulk-count aria-live="polite">Select rows to act on</span>
+    <label><span class="sr-only">Action</span>
       <select name="action">
-        <option value="">— Select —</option>
+        <option value="">Choose an action&hellip;</option>
         {% for a in actions %}
         <option value="{{ a.name }}">{{ a.label }}</option>
         {% endfor %}
       </select>
     </label>
-    <button type="submit" class="btn btn-secondary">Go</button>
+    <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
+    <button type="button" class="btn btn-ghost btn-sm ml-auto" data-rustango-bulk-clear>Clear selection</button>
   </div>
   {% endif %}
-  <table>
+  <div class="table-wrap">
+  <table class="table list-table">
     <thead>
       <tr>
-      {% if actions and actions | length > 0 and not read_only %}
-        <th class="checkbox-col"></th>
+      {% if selectable %}
+        <th class="checkbox-col col-check"><input type="checkbox" class="check" data-rustango-select-all aria-label="Select all rows on this page"></th>
       {% endif %}
       {% for col in columns %}
-        <th>{{ col.label | safe }}</th>
+        <th{% if col.num %} class="num"{% endif %} scope="col">{{ col.label | safe }}</th>
       {% endfor %}
-        <th></th>
+        <th class="col-actions"><span class="sr-only">Actions</span></th>
       </tr>
     </thead>
     <tbody>
     {% for row in rows %}
       <tr>
-        {% if actions and actions | length > 0 and not read_only %}
-        <td class="checkbox-col">{% if row.pk %}<input type="checkbox" name="_selected" value="{{ row.pk }}">{% endif %}</td>
+        {% if selectable %}
+        <td class="checkbox-col col-check">{% if row.pk %}<input type="checkbox" class="check" name="_selected" value="{{ row.pk }}" aria-label="Select row {{ row.pk }}">{% endif %}</td>
         {% endif %}
-        {% for cell in row.cells %}<td>{{ cell | safe }}</td>{% endfor %}
-        <td>{% if row.pk_path %}<a class="btn-row-action" href="{{ admin_prefix }}/{{ model.table }}/{{ row.pk_path }}">View</a>{% endif %}</td>
+        {% for cell in row.cells %}{% set col = columns[loop.index0] %}<td data-label="{{ col.text }}"{% if col.num %} class="num"{% elif col.id %} class="id"{% endif %}>{{ cell | safe }}</td>{% endfor %}
+        <td class="col-actions">{% if row.pk_path %}<a class="btn-row-action" href="{{ admin_prefix }}/{{ model.table }}/{{ row.pk_path }}">View</a>{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
-  {% if actions and actions | length > 0 and not read_only and actions_on_bottom %}
-  <div class="action-bar action-bar-bottom">
-    <label>Action:
+  </div>
+  {% if selectable and actions_on_bottom %}
+  <div class="bulk-bar action-bar action-bar-bottom" role="region" aria-label="Bulk actions">
+    <label><span class="sr-only">Action</span>
       <select name="action_bottom">
-        <option value="">— Select —</option>
+        <option value="">Choose an action&hellip;</option>
         {% for a in actions %}
         <option value="{{ a.name }}">{{ a.label }}</option>
         {% endfor %}
       </select>
     </label>
-    <button type="submit" class="btn btn-secondary">Go</button>
+    <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
   </div>
   {% endif %}
 </form>
 {% endif %}
 
-{% if count_skipped %}
-<p class="pager">
+{% if count_skipped or count_capped %}
+<div class="list-foot pager-foot">
+  <span>Page {{ page }}</span>
+  <nav class="pager" aria-label="Pagination">
   {% if page > 1 %}
-    <a href="{{ admin_prefix }}/{{ model.table }}?page={{ page - 1 }}{{ pager_suffix | safe }}">&larr; prev</a>
+    <a rel="prev" href="{{ admin_prefix }}/{{ model.table }}?page={{ page - 1 }}{{ pager_suffix | safe }}">&larr; prev</a>
   {% else %}
-    <span class="muted">&larr; prev</span>
+    <span class="disabled">&larr; prev</span>
   {% endif %}
-  &middot; Page {{ page }} &middot;
   {% if has_next %}
-    <a href="{{ admin_prefix }}/{{ model.table }}?page={{ page + 1 }}{{ pager_suffix | safe }}">next &rarr;</a>
+    <a rel="next" href="{{ admin_prefix }}/{{ model.table }}?page={{ page + 1 }}{{ pager_suffix | safe }}">next &rarr;</a>
   {% else %}
-    <span class="muted">next &rarr;</span>
+    <span class="disabled">next &rarr;</span>
   {% endif %}
-</p>
-{% elif last_page > 1 %}
-<p class="pager">
+  </nav>
+</div>
+{% elif rows | length > 0 %}
+<div class="list-foot pager-foot">
+  <span>Showing <b>{{ first_row }}&ndash;{{ last_row }}</b> of <b>{{ total }}</b>{% if last_page > 1 %} &middot; Page {{ page }} of {{ last_page }}{% endif %}</span>
+  {% if last_page > 1 %}
+  <nav class="pager" aria-label="Pagination">
   {% if page > 1 %}
-    <a href="{{ admin_prefix }}/{{ model.table }}?page={{ page - 1 }}{{ pager_suffix | safe }}">&larr; prev</a>
+    <a rel="prev" href="{{ admin_prefix }}/{{ model.table }}?page={{ page - 1 }}{{ pager_suffix | safe }}">&larr; prev</a>
   {% else %}
-    <span class="muted">&larr; prev</span>
+    <span class="disabled">&larr; prev</span>
   {% endif %}
-  &middot; Page {{ page }} of {{ last_page }} &middot;
+  {% for p in pages %}{% if p.gap %}<span class="gap">&hellip;</span>{% elif p.current %}<span aria-current="page">{{ p.n }}</span>{% else %}<a href="{{ p.url }}">{{ p.n }}</a>{% endif %}{% endfor %}
   {% if page < last_page %}
-    <a href="{{ admin_prefix }}/{{ model.table }}?page={{ page + 1 }}{{ pager_suffix | safe }}">next &rarr;</a>
+    <a rel="next" href="{{ admin_prefix }}/{{ model.table }}?page={{ page + 1 }}{{ pager_suffix | safe }}">next &rarr;</a>
   {% else %}
-    <span class="muted">next &rarr;</span>
+    <span class="disabled">next &rarr;</span>
   {% endif %}
-</p>
+  </nav>
+  {% endif %}
+</div>
 {% endif %}
-</div>{# /list-main #}
-{% if (facets and facets | length > 0) or (custom_filters and custom_filters | length > 0) %}
-<aside class="list-rail">
+</section>
+{% if has_rail %}
+<aside class="list-rail filters" aria-label="Filters">
+  <div class="card-head"><h2>Filters</h2>{% if active_filters | length > 0 %}<a class="hint" href="{{ filters_reset_url | safe }}">Reset</a>{% endif %}</div>
   {% if custom_filters %}{% for cf in custom_filters %}
   <section class="facet custom-filter">
     <h4>{{ cf.title }}</h4>
@@ -172,7 +204,7 @@
       <li><a href="{{ cf.clear_url | safe }}">All</a></li>
       {% for v in cf.values %}
       <li>
-        <a href="{{ v.url | safe }}"{% if v.active %} class="active"{% endif %}>{{ v.label }}</a>
+        <a href="{{ v.url | safe }}"{% if v.active %} class="active" aria-current="true"{% endif %}>{{ v.label }}</a>
       </li>
       {% endfor %}
     </ul>
@@ -180,29 +212,27 @@
   {% endfor %}{% endif %}
   {% for facet in facets %}
   <section class="facet">
-    <h4>By {{ facet.field }}</h4>
+    <h4>{{ facet.title | default(value=facet.field) }}</h4>
     {% if facet.is_fk %}
     {# FK facets: dropdown so the operator picks from named options #}
-    <select data-nav class="filter-select">
-      <option data-href="{{ facet.clear_url | safe }}">— all —</option>
+    <select data-nav class="filter-select" aria-label="{{ facet.title | default(value=facet.field) }}">
+      <option data-href="{{ facet.clear_url | safe }}">All</option>
       {% for v in facet.values %}
-      <option data-href="{{ v.toggle_url | safe }}"{% if v.active %} selected{% endif %}>{{ v.display | safe }} ({{ v.count }})</option>
+      <option data-href="{{ v.toggle_url | safe }}"{% if v.active %} selected{% endif %}>{{ v.display | safe }}{% if facet.counted %} ({{ v.count }}){% endif %}</option>
       {% endfor %}
     </select>
     {% if facet.more_count and facet.more_count > 0 %}
-    <ul><li class="facet-more">{% if facet.show_all_url %}<a href="{{ facet.show_all_url | safe }}">+{{ facet.more_count }} more&hellip;</a>{% else %}+{{ facet.more_count }} more&hellip;{% endif %}</li></ul>
+    <ul><li class="facet-more">{% if facet.show_all_url %}<a href="{{ facet.show_all_url | safe }}">{% if facet.more_exact %}+{{ facet.more_count }} more{% else %}More{% endif %}&hellip;</a>{% else %}{% if facet.more_exact %}+{{ facet.more_count }} more{% else %}More{% endif %}&hellip;{% endif %}</li></ul>
     {% endif %}
     {% else %}
-    {# Non-FK facets: link list (original behaviour) #}
     <ul>
     {% for v in facet.values %}
       <li>
-        <a href="{{ v.toggle_url | safe }}"{% if v.active %} class="active"{% endif %}>{{ v.display | safe }}</a>
-        <span class="count">({{ v.count }})</span>
+        <a href="{{ v.toggle_url | safe }}"{% if v.active %} class="active" aria-current="true"{% endif %}>{{ v.display | safe }}{% if facet.counted %}<span class="count">{{ v.count }}</span>{% endif %}</a>
       </li>
     {% endfor %}
     {% if facet.more_count and facet.more_count > 0 %}
-      <li class="facet-more">{% if facet.show_all_url %}<a href="{{ facet.show_all_url | safe }}">+{{ facet.more_count }} more&hellip;</a>{% else %}+{{ facet.more_count }} more&hellip;{% endif %}</li>
+      <li class="facet-more">{% if facet.show_all_url %}<a href="{{ facet.show_all_url | safe }}">{% if facet.more_exact %}+{{ facet.more_count }} more{% else %}More{% endif %}&hellip;</a>{% else %}{% if facet.more_exact %}+{{ facet.more_count }} more{% else %}More{% endif %}&hellip;{% endif %}</li>
     {% endif %}
     </ul>
     {% endif %}
@@ -211,4 +241,33 @@
 </aside>
 {% endif %}
 </div>{# /list-shell #}
+{% if can_add and not read_only %}
+<a class="btn btn-primary fab" href="{{ admin_prefix }}/{{ model.table }}/new" aria-label="Add {{ model.label | default(value=model.name) }}"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add</a>
+{% endif %}
+<script nonce="{{ csp_nonce }}">
+// Bulk selection: select all, a live count, and tinted rows.
+(function () {
+  const form = document.querySelector('[data-rustango-bulk]');
+  if (!form) return;
+  const all = form.querySelector('[data-rustango-select-all]');
+  const boxes = () => Array.from(form.querySelectorAll('input[name="_selected"]'));
+  const count = form.querySelector('[data-rustango-bulk-count]');
+  const sync = () => {
+    const b = boxes();
+    const n = b.filter((x) => x.checked).length;
+    b.forEach((x) => x.closest('tr').classList.toggle('is-selected', x.checked));
+    if (all) { all.checked = n > 0 && n === b.length; all.indeterminate = n > 0 && n < b.length; }
+    if (count) count.textContent = n ? n + ' selected of ' + b.length : 'Select rows to act on';
+    form.classList.toggle('has-selection', n > 0);
+  };
+  form.addEventListener('change', (e) => {
+    if (e.target === all) boxes().forEach((x) => { x.checked = all.checked; });
+    sync();
+  });
+  form.addEventListener('click', (e) => {
+    if (e.target.closest('[data-rustango-bulk-clear]')) { boxes().forEach((x) => { x.checked = false; }); sync(); }
+  });
+  sync();
+})();
+</script>
 {% endblock body %}

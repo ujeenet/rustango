@@ -173,13 +173,13 @@ async fn table_view_renders_seeded_rows() {
     // Numeric & boolean rendering
     assert!(body.contains(">30<"), "missing alice age 30: {body}");
     assert!(body.contains(">45<"), "missing bob age 45: {body}");
-    // v0.29+ renders bools as Unicode checkbox glyphs with aria-label.
+    // Bools render as an icon plus a Yes / No word for screen readers.
     assert!(
-        body.contains("aria-label=\"true\""),
+        body.contains(r#"class="rcms-bool yes""#),
         "missing true marker: {body}"
     );
     assert!(
-        body.contains("aria-label=\"false\""),
+        body.contains(r#"class="rcms-bool no""#),
         "missing false marker: {body}"
     );
     // PK marker
@@ -323,7 +323,7 @@ async fn detail_view_renders_full_row() {
         "missing age 30: {body}"
     );
     assert!(
-        body.contains("aria-label=\"true\""),
+        body.contains(r#"class="rcms-bool yes""#),
         "missing active true marker: {body}"
     );
     assert!(
@@ -1560,7 +1560,7 @@ async fn search_filters_to_matching_rows() {
     assert!(!body.contains("bob"), "bob should not match: {body}");
     // Active filter badge surfaces the query
     assert!(
-        body.contains("filtered by:"),
+        body.contains("Filtered by"),
         "missing active filters note: {body}",
     );
 
@@ -1930,11 +1930,11 @@ async fn sidebar_renders_on_admin_pages() {
         .await
         .unwrap();
     let body = body_string(resp).await;
-    // Sidebar link is multi-line (`<a href="..."\n   class="active">AdminUser</a>`)
-    // and the URL leading slash is Tera-escaped to `&#x2F;`; assert each
+    // The active sidebar link carries `aria-current`; assert each
     // ingredient separately rather than reconstructing the inline DOM.
     assert!(
-        body.contains("__admin/admin_user") && body.contains(r#"class="active">AdminUser"#),
+        body.contains("__admin/admin_user")
+            && body.contains(r##"aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>AdminUser</a>"##),
         "active sidebar link not highlighted: {body}"
     );
 
@@ -2005,7 +2005,7 @@ async fn list_filter_active_value_highlights_and_filters_rows() {
     );
     assert!(!body.contains(">charlie<"), "charlie leaked: {body}");
     assert!(
-        body.contains(r#"class="active">red<"#),
+        body.contains(r#"aria-current="true">red<"#),
         "active facet link not highlighted: {body}"
     );
 

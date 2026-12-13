@@ -485,3 +485,97 @@ async fn the_login_page_shows_config_facts_and_no_version() {
     assert!(!body.contains("TLS"), "{body}");
     assert!(!body.contains(env!("CARGO_PKG_VERSION")), "version leaked: {body}");
 }
+
+/// The changelist reads like a product: sentence-case headers, numbers on
+/// the right, bools as icons with a word, chips that drop one filter, and
+/// a pager that says which rows are shown.
+#[tokio::test]
+async fn the_changelist_has_labels_icons_chips_and_a_row_range() {
+    let pool = pool().await;
+    create_table(&pool).await;
+    for (i, title) in ["Alpha", "Beta", "Gamma"].iter().enumerate() {
+        AdminBlogPost {
+            id: rustango::Auto::Set(i as i64 + 1),
+            title: (*title).into(),
+            views: i as i64 * 10,
+            is_published: i % 2 == 0,
+        }
+        .insert(&pool)
+        .await
+        .unwrap();
+    }
+    let app = rustango::admin::router(pool);
+    let (status, _, body) = get(&app, "/admin_blog_post?q=a").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#"scope="col">Is published</th>"#), "{body}");
+    assert!(body.contains(r#"<th class="num" scope="col">Views</th>"#), "{body}");
+    assert!(body.contains(r#"data-label="Views" class="num">"#), "{body}");
+    assert!(body.contains(r#"<span class="sr-only">Yes</span>"#), "{body}");
+    assert!(body.contains(r#"class="chip-x" href="/__admin/admin_blog_post""#), "{body}");
+    assert!(body.contains("Showing <b>1&ndash;3</b> of <b>3</b>"), "{body}");
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(
+    table = "admin_cap_item",
+    display = "name",
+    admin(list_display = "name, kind, is_on", list_filter = "kind, is_on, name")
+)]
+pub struct AdminCapItem {
+    #[rustango(primary_key)]
+    id: rustango::Auto<i64>,
+    #[rustango(max_length = 40)]
+    name: String,
+    #[rustango(max_length = 16, choices = "new:New, used:Used")]
+    kind: String,
+    is_on: bool,
+}
+
+/// Past the count cap the list never counts the whole table: "5+ rows", no
+/// last page, and facets list schema values without counts.
+#[tokio::test]
+async fn a_table_past_the_count_cap_shows_a_lower_bound() {
+    let pool = pool().await;
+    rustango::sql::raw_execute_pool(
+        r#"CREATE TABLE "admin_cap_item" (
+            "id" INTEGER PRIMARY KEY AUTOINCREMENT, "name" TEXT NOT NULL,
+            "kind" TEXT NOT NULL, "is_on" INTEGER NOT NULL)"#,
+        Vec::new(),
+        &pool,
+    )
+    .await
+    .unwrap();
+    for i in 0..7_i64 {
+        AdminCapItem {
+            id: rustango::Auto::Set(i + 1),
+            name: format!("item{i}"),
+            kind: if i % 2 == 0 { "new" } else { "used" }.into(),
+            is_on: i % 3 == 0,
+        }
+        .insert(&pool)
+        .await
+        .unwrap();
+    }
+    let capped = rustango::admin::Builder::new(pool.clone())
+        .admin_prefix("")
+        .count_cap(5)
+        .build();
+    let (status, _, body) = get(&capped, "/admin_cap_item").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("<span>5+ rows</span>"), "{body}");
+    assert!(body.contains("<span>Page 1</span>"), "open pager: {body}");
+    assert!(!body.contains(" of <b>"), "no last page: {body}");
+    // One page of 7 rows: no next page, found without a count.
+    assert!(body.contains(r#"<span class="disabled">next &rarr;</span>"#), "{body}");
+    // Schema values, no counts; a plain text column has no facet.
+    assert!(body.contains("<h4>Kind</h4>") && body.contains("<h4>Is on</h4>"), "{body}");
+    assert!(!body.contains("<h4>Name</h4>"), "{body}");
+    assert!(body.contains(">Used</a>"), "{body}");
+    assert!(!body.contains(r#"<span class="count">"#), "{body}");
+    // Under the cap the total is exact and facets count.
+    let exact = rustango::admin::Builder::new(pool).admin_prefix("").build();
+    let (_, _, body) = get(&exact, "/admin_cap_item").await;
+    assert!(body.contains("<span>7 rows</span>"), "{body}");
+    assert!(body.contains("Showing <b>1&ndash;7</b> of <b>7</b>"), "{body}");
+    assert!(body.contains(r#"<span class="count">4</span>"#), "{body}");
+}

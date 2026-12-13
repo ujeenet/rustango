@@ -167,6 +167,10 @@ headers do not sort, and `?sort=` is ignored.
 
 **Pagination.** `list_per_page` sets the page size; navigate with `?page=N`.
 A page past row 100 000 (list and audit log) answers 400; narrow it with search or filters.
+Totals are bounded: a list counts at most `count_cap` rows (default 10 000,
+`Builder::count_cap(n)`). Past it the header shows "10,000+ rows", the pager has
+no last page, and facets list values without counts (bools and choices from the
+schema, FK values from the target table).
 For very large tables, register them with `Builder::skip_count_for([...])` to
 skip the `SELECT COUNT(*)` (the pager then shows "Page N" without a grand
 total); a per-request `?count=skip` does the same ad hoc. Such a table also
@@ -644,6 +648,7 @@ Every method on `admin::Builder` (each returns `Self` for chaining unless noted)
 | `show_only([tables])` | Whitelist which tables appear; others 404 and are hidden. |
 | `read_only([tables])` | Render those tables but forbid create/edit/delete. |
 | `read_only_all()` | Mark **every** table read-only. |
+| `count_cap(n)` | Most rows a list or the audit log counts (default 10 000); above it, "N+ rows". |
 | `skip_count_for([tables])` | Skip `COUNT(*)` on huge tables (pager shows "Page N"). |
 | `view_hook_scan_cap(rows)` | How many rows the list scans through `view` hooks before it withholds the rest. Default 10 000. |
 | `with_user_perms([codenames])` | Gate tables on `{table}.view/add/change/delete`. |

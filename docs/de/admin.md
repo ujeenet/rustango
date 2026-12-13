@@ -655,6 +655,7 @@ anders angegeben):
 | `show_only([tables])` | Whitelist, welche Tabellen erscheinen; andere liefern 404 und sind verborgen. |
 | `read_only([tables])` | Diese Tabellen rendern, aber Erstellen/Bearbeiten/Löschen verbieten. |
 | `read_only_all()` | Markiert **jede** Tabelle als schreibgeschützt. |
+| `count_cap(n)` | Höchstzahl gezählter Zeilen in Liste und Audit-Log (Standard 10 000); darüber "N+ rows". |
 | `skip_count_for([tables])` | Überspringt `COUNT(*)` auf riesigen Tabellen (Pager zeigt "Page N"). |
 | `view_hook_scan_cap(rows)` | Wie viele Zeilen die Liste durch `view`-Hooks prüft, bevor sie den Rest zurückhält. Standard 10 000. |
 | `with_user_perms([codenames])` | Sperrt Tabellen auf `{table}.view/add/change/delete`. |

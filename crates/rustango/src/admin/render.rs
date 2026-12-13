@@ -56,6 +56,79 @@ pub(crate) fn coerce_form_to_json(field: &FieldSchema, raw: &str) -> serde_json:
 
 pub(crate) use crate::forms::input_value::{json_bool, render_value_for_input_json};
 
+/// An empty cell: a subtle dash the screen reader names.
+pub(crate) const NULL_HTML: &str = r#"<span class="null" title="NULL">—<span class="sr-only">empty</span></span>"#;
+
+/// A boolean cell: an icon plus the word for screen readers.
+pub(crate) fn bool_html(value: bool) -> &'static str {
+    if value {
+        r##"<span class="rcms-bool yes" title="Yes"><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg><span class="sr-only">Yes</span></span>"##
+    } else {
+        r##"<span class="rcms-bool no" title="No"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span class="sr-only">No</span></span>"##
+    }
+}
+
+/// A column or field caption: the declared label, else the name in
+/// sentence case (`launch_date` → "Launch date", `id` → "ID").
+pub(crate) fn caption(field: &FieldSchema) -> String {
+    match field.verbose_name {
+        Some(label) => label.to_owned(),
+        None => humanize(field.name),
+    }
+}
+
+/// `snake_case` → "Snake case"; `id` and a trailing `_id` read "ID".
+pub(crate) fn humanize(name: &str) -> String {
+    let words: Vec<&str> = name.split('_').filter(|w| !w.is_empty()).collect();
+    let mut out = String::with_capacity(name.len());
+    for (i, w) in words.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        if w.eq_ignore_ascii_case("id") {
+            out.push_str("ID");
+        } else if i == 0 {
+            let mut chars = w.chars();
+            if let Some(c) = chars.next() {
+                out.extend(c.to_uppercase());
+                out.push_str(chars.as_str());
+            }
+        } else {
+            out.push_str(w);
+        }
+    }
+    if out.is_empty() {
+        name.to_owned()
+    } else {
+        out
+    }
+}
+
+/// The badge tone for a choice value: a few common states get a colour,
+/// the rest stay neutral.
+fn choice_tone(value: &str) -> &'static str {
+    match value.to_ascii_lowercase().as_str() {
+        "active" | "published" | "done" | "complete" | "completed" | "approved" | "paid"
+        | "open" | "enabled" | "live" | "success" => "b-success",
+        "archived" | "pending" | "review" | "in_review" | "paused" | "on_hold" | "waiting"
+        | "warning" => "b-warning",
+        "failed" | "error" | "rejected" | "cancelled" | "canceled" | "blocked"
+        | "disabled" | "deleted" => "b-error",
+        _ => "b-neutral",
+    }
+}
+
+/// A choice field's value as its label in a badge.
+fn choice_html(field: &FieldSchema, raw: &str) -> Option<String> {
+    let (value, label) = field.choices?.iter().find(|(v, _)| *v == raw)?;
+    Some(format!(
+        r#"<span class="badge {tone}" data-value="{value}">{label}</span>"#,
+        tone = choice_tone(value),
+        value = escape(value),
+        label = escape(label),
+    ))
+}
+
 /// Render a `<select>` widget over registered ContentType rows, for
 /// the `ct_column` of a `#[rustango(generic_fk(...))]` declaration.
 /// Issue #244 — replaces the raw `<input type="number">` an operator
@@ -435,32 +508,33 @@ fn render_named_widget(
 /// type-specific formatting:
 ///
 /// * scalars → JSON numeric → `to_string`
-/// * `Bool`  → ☑ / ☐ checkbox glyph (matches `render_value`)
+/// * `Bool`  → [`bool_html`]: a check or minus icon plus the word
+/// * a choice value → its label in a badge
 /// * `String` / `Uuid` / `Date` / `DateTime` → escaped text
 /// * `Json`  → compact JSON text
 ///
-/// `null` (or missing key) renders as `<em>NULL</em>` — same as the
+/// `null` (or missing key) renders as [`NULL_HTML`] — same as the
 /// PG path's NULL marker. Decode errors aren't possible at this
 /// layer (JSON is already typed); shape mismatches fall back to a
 /// best-effort `to_string` of the underlying JSON node.
 pub(crate) fn render_value_json(row: &serde_json::Value, field: &FieldSchema) -> String {
     let v = row.get(field.name);
     if matches!(v, None | Some(serde_json::Value::Null)) {
-        // Bool keeps its checkbox-glyph shape even for NULL — admin
-        // list rows scan cleaner as a vertical line of ☑/☐ than
+        // Bool keeps its icon shape even for NULL — admin
+        // list rows scan cleaner as a vertical line of icons than
         // text/NULL mixed.
         return if field.ty == FieldType::Bool {
-            r#"<span class="rcms-bool no" aria-label="false">☐</span>"#.to_owned()
+            bool_html(false).to_owned()
         } else {
-            "<em>NULL</em>".to_owned()
+            NULL_HTML.to_owned()
         };
     }
     let v = v.unwrap();
+    if let Some(badge) = v.as_str().and_then(|raw| choice_html(field, raw)) {
+        return badge;
+    }
     match field.ty {
-        FieldType::Bool => match json_bool(v) {
-            Some(true) => r#"<span class="rcms-bool yes" aria-label="true">☑</span>"#.to_owned(),
-            _ => r#"<span class="rcms-bool no" aria-label="false">☐</span>"#.to_owned(),
-        },
+        FieldType::Bool => bool_html(json_bool(v) == Some(true)).to_owned(),
         // A number's text has nothing to escape.
         FieldType::I16 | FieldType::I32 | FieldType::I64 => v
             .as_i64()
@@ -684,29 +758,49 @@ mod tests {
     }
 
     #[test]
-    fn render_value_json_bool_uses_checkbox_glyph() {
+    fn render_value_json_bool_uses_an_icon_and_a_word() {
         let f = field("active", "active", FieldType::Bool);
         let row = json!({ "active": true });
         let html = render_value_json(&row, &f);
         assert!(html.contains("rcms-bool yes"));
-        assert!(html.contains("☑"));
+        assert!(html.contains("#i-check-circle") && html.contains(">Yes<"), "{html}");
         let row = json!({ "active": false });
         let html = render_value_json(&row, &f);
         assert!(html.contains("rcms-bool no"));
-        assert!(html.contains("☐"));
+        assert!(html.contains("#i-minus") && html.contains(">No<"), "{html}");
+    }
+
+    #[test]
+    fn a_choice_renders_its_label_in_a_badge() {
+        let mut f = field("status", "status", FieldType::String);
+        f.choices = Some(&[("active", "Active"), ("draft", "Draft <x>")]);
+        let html = render_value_json(&json!({ "status": "active" }), &f);
+        assert_eq!(html, r#"<span class="badge b-success" data-value="active">Active</span>"#);
+        let html = render_value_json(&json!({ "status": "draft" }), &f);
+        assert!(html.contains("b-neutral") && html.contains("Draft &lt;x&gt;"), "{html}");
+        // A value outside the choices stays plain text.
+        assert_eq!(render_value_json(&json!({ "status": "gone" }), &f), "gone");
+    }
+
+    #[test]
+    fn humanize_reads_like_a_label() {
+        assert_eq!(humanize("launch_date"), "Launch date");
+        assert_eq!(humanize("id"), "ID");
+        assert_eq!(humanize("category_id"), "Category ID");
+        assert_eq!(humanize("title"), "Title");
     }
 
     #[test]
     fn render_value_json_null_renders_em_null_except_for_bool() {
         let f_str = field("name", "name", FieldType::String);
         let row = json!({ "name": null });
-        assert_eq!(render_value_json(&row, &f_str), "<em>NULL</em>");
-        // Bool NULL still renders as the empty-checkbox so list cells
-        // stay a clean vertical line of ☑/☐.
+        assert_eq!(render_value_json(&row, &f_str), NULL_HTML);
+        // Bool NULL still renders as the "no" icon so list cells
+        // stay a clean vertical line of icons.
         let f_bool = field("active", "active", FieldType::Bool);
         let row = json!({ "active": null });
         let html = render_value_json(&row, &f_bool);
-        assert!(html.contains("☐"));
+        assert!(html.contains("rcms-bool no"));
     }
 
     #[test]

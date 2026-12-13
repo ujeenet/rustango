@@ -6,17 +6,14 @@
     <li><a href="{{ admin_home }}">{{ admin_title }}</a></li>
     <li><a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a></li>
     {% if edit_pk %}<li><a href="{{ admin_prefix }}/{{ model.table }}/{{ edit_pk_path }}">#{{ edit_pk }}</a></li>{% endif %}
-    <li><strong>{{ title }}</strong></li>
   </ol>
 </nav>
 {% endblock breadcrumbs %}
+{% block page_title %}
+<h1>{{ title }}</h1>
+<p class="meta"><code>{{ model.table }}</code></p>
+{% endblock page_title %}
 {% block body %}
-<div class="page-head">
-  <div class="titles">
-    <h1>{{ title }}</h1>
-    <p class="meta"><a href="{{ admin_prefix }}/{{ model.table }}">{{ model.label_plural | default(value=model.name) }}</a><span class="dot"></span><code>{{ model.table }}</code></p>
-  </div>
-</div>
 {% if error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}

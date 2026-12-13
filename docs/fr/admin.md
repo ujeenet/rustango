@@ -695,6 +695,7 @@ sauf indication contraire) :
 | `show_only([tables])` | Liste blanche des tables qui apparaissent ; les autres renvoient une 404 et sont masquées. |
 | `read_only([tables])` | Affiche ces tables mais interdit la création/édition/suppression. |
 | `read_only_all()` | Marque **toutes** les tables en lecture seule. |
+| `count_cap(n)` | Nombre maximal de lignes comptées par liste et journal d'audit (10 000 par défaut) ; au-delà, « N+ rows ». |
 | `skip_count_for([tables])` | Évite `COUNT(*)` sur les tables volumineuses (le pagineur affiche « Page N »). |
 | `view_hook_scan_cap(rows)` | Nombre de lignes que la liste parcourt via les hooks `view` avant de retenir le reste. Par défaut 10 000. |
 | `with_user_perms([codenames])` | Conditionne les tables sur `{table}.view/add/change/delete`. |

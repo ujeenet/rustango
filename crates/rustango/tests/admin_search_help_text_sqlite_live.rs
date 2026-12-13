@@ -74,8 +74,14 @@ async fn list_view_renders_caption_when_set() {
         body.contains("Search by title only"),
         "expected caption text in list view, got: {body}",
     );
+    // The caption is the placeholder, and stays readable to screen readers.
     assert!(
-        body.contains(r#"<small class="search-help">"#),
-        "expected caption wrapper class, got: {body}",
+        body.contains(r#"placeholder="Search by title only"#),
+        "expected caption as the placeholder, got: {body}",
+    );
+    assert!(
+        body.contains(r#"aria-describedby="search-help""#)
+            && body.contains(r#"<small class="search-help sr-only" id="search-help">"#),
+        "expected caption wired as the input description, got: {body}",
     );
 }

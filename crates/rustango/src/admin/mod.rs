@@ -78,6 +78,7 @@ pub mod user;
 // `render_value_for_input` for its `/orgs/{slug}/edit` form. The
 // signatures stay internal to the crate.
 pub(crate) mod render;
+mod row_total;
 pub(crate) mod templates;
 pub(crate) mod urls;
 mod views;
