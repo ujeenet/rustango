@@ -233,6 +233,41 @@ Les bases configurées passent après la base par défaut, chacune avant toute b
 `depends_on` ; des bases qui dépendent l'une de l'autre sont refusées au chargement du projet. Avec `--database`, un
 fichier dont `depends_on` nomme un fichier encore en attente sur une autre base est refusé avant toute exécution.
 
+## Ajouter une colonne obligatoire
+
+`make --fill t.c=<valeur>` pour une nouvelle colonne NOT NULL écrit deux fichiers sur PostgreSQL et MySQL :
+
+- le fichier expand ajoute la colonne avec `<valeur>` comme valeur par défaut : les lignes existantes la reçoivent
+  et le code qui ne connaît pas encore la colonne continue d'insérer ;
+- le fichier contract retire cette valeur par défaut (un `alter_column` seul dans son fichier). Ensuite un insert
+  sans la colonne échoue : livrez-le seulement quand plus aucun ancien code ne tourne. Pour revenir en arrière,
+  revenez sur l'app avant cette étape, pas après.
+
+La valeur doit être un littéral du type de la colonne, lu de la même façon sur chaque backend configuré : un nombre,
+`true`/`false`, ou une chaîne, une date ou une heure entre apostrophes sans barre oblique inverse. Sur MySQL, une
+chaîne sans `max_length`, une valeur JSON ou `now()` sont refusées, car MySQL copierait toute la table pour
+l'ajouter. Une valeur que `make` ne peut pas garder comme défaut (une expression, une autre colonne) est refusée
+avec la correction : `--no-split` écrit à la place le `fill` en une étape, qui remplit chaque ligne sans laisser de
+défaut ; l'ancien code échoue alors à insérer dès le fichier expand. Le même refus arrive quand les autres
+changements du lancement ne peuvent pas se séparer en deux fichiers.
+
+Sur SQLite seul (`--backends sqlite`), `make` écrit le `fill` en une étape : retirer un défaut y reconstruit la
+table, et un projet SQLite tourne sur un seul nœud. Avec tenancy, un fichier contract attend la tête expand de
+chaque tenant : un tenant en retard ou en échec retient tous les fichiers contract.
+
+## Renommer une colonne sans interruption
+
+`rename_column` est un renommage natif dans le fichier contract : l'ancien code qui lit l'ancien nom échoue dès
+qu'il tourne. Pour que l'ancien et le nouveau code survivent tous les deux, suivez cinq étapes sur trois versions :
+
+1. Ajouter la nouvelle colonne nullable (`make`) et la remplir depuis l'ancienne par lots (une op `data_sql` avec
+   `batch`, ou une [étape de données Rust](migrations-v2-data-steps.md)).
+2. Livrer du code qui écrit les deux colonnes et lit encore l'ancienne.
+3. Quand ce code tourne partout, remplir à nouveau (lignes écrites par le plus ancien code), puis livrer du code qui
+   lit et écrit seulement la nouvelle colonne.
+4. Passer la nouvelle colonne en NOT NULL si besoin, dans un fichier contract.
+5. Retirer l'ancien champ du modèle et lancer `make` : la suppression va dans un fichier contract.
+
 ## Écrire un fichier à la main
 
 `make` écrit les opérations de schéma. Écrivez à la main les opérations de données et de SQL brut dans un nouveau fichier (le numéro suivant, `parents` réglé sur le

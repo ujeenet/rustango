@@ -295,6 +295,29 @@ pub(super) fn cases(b: Backend) -> Vec<Case> {
                  "column": col("created", "datetime", json!({"default": now(b)}))}
             ]),
         ),
+        // `make --fill`: a temporary default, dropped by the contract file.
+        case(
+            "add_column_fill_default",
+            json!([parent()]),
+            vec![SEED_PARENT],
+            json!([
+                {"op": "add_column", "v": 1, "table": "s3_parent",
+                 "column": col("motto", "string", json!({"max_length": 20, "nullable": false,
+                    "default": "'it''s'"}))},
+                {"op": "add_column", "v": 1, "table": "s3_parent",
+                 "column": col("active", "bool", json!({"nullable": false,
+                    "portable_default": "true"}))},
+                {"op": "add_column", "v": 1, "table": "s3_parent",
+                 "column": col("since", "date", json!({"nullable": false,
+                    "default": "'2024-02-29'"}))},
+                {"op": "alter_column", "v": 1, "table": "s3_parent", "column": "motto",
+                 "changes": {"default": {"from": "'it''s'", "to": null}}},
+                {"op": "alter_column", "v": 1, "table": "s3_parent", "column": "active",
+                 "changes": {"portable_default": {"from": "true", "to": null}}},
+                {"op": "alter_column", "v": 1, "table": "s3_parent", "column": "since",
+                 "changes": {"default": {"from": "'2024-02-29'", "to": null}}}
+            ]),
+        ),
         case(
             "drop_column",
             json!([s3_t(

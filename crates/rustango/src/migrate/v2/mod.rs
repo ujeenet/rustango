@@ -10,6 +10,7 @@ pub(crate) mod commute;
 pub(crate) mod data;
 #[cfg(feature = "_failpoints")]
 pub(crate) mod failpoint;
+pub(crate) mod fill;
 pub(crate) mod format;
 pub(crate) mod graph;
 pub(crate) mod history;

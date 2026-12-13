@@ -245,6 +245,17 @@ pub enum MigrateError {
         server: String,
     },
 
+    /// Engine v2 met a server older than its floor: an expand-safe column
+    /// add would copy the table there.
+    #[error("migrations engine v2 needs {needs} or later (server {server})")]
+    #[non_exhaustive]
+    ServerTooOld {
+        /// What the server reports as its version.
+        server: String,
+        /// The oldest release engine v2 runs on.
+        needs: &'static str,
+    },
+
     /// An engine v2 file or project refused, with its stable code.
     #[error("{code}: {at}: {msg}")]
     #[non_exhaustive]

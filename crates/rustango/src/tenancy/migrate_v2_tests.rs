@@ -1259,6 +1259,61 @@ async fn a_parallel_fleet_migrates_every_tenant() {
     }
 }
 
+/// Schema mode: a `make --fill` default holds in the tenant schemas until
+/// the fleet's contract stage, so an old writer keeps inserting in between.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn an_old_writer_survives_a_fleet_expand() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("oldw").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    put(
+        &f.dir(),
+        "0001_items",
+        &file("0001_items", &[], "tenant", items()),
+    );
+    f.fleet(&FleetOptions::default()).await.unwrap();
+    let add = json!([{"op": "add_column", "v": 1, "table": "items",
+        "column": {"column": "qty", "ty": "i64", "nullable": false, "default": "5"}}]);
+    let drop = json!([{"op": "alter_column", "v": 1, "table": "items", "column": "qty",
+        "changes": {"default": {"from": "5", "to": null}}}]);
+    put(
+        &f.dir(),
+        "0002_qty",
+        &file("0002_qty", &["0001_items"], "tenant", add),
+    );
+    put(
+        &f.dir(),
+        "0003_qty_contract",
+        &phased("0003_qty_contract", &["0002_qty"], "contract", drop),
+    );
+    f.fleet(&FleetOptions {
+        expand_only: true,
+        ..FleetOptions::default()
+    })
+    .await
+    .unwrap();
+    let reg = f.registry();
+    for s in ["s_t1", "s_t2"] {
+        let sql = format!("INSERT INTO {s}.items (id, code) VALUES (1, 'old')");
+        raw_execute_pool(&sql, Vec::new(), &reg)
+            .await
+            .unwrap_or_else(|e| panic!("{s}: an old writer fails after expand: {e}"));
+        let qty = count(&reg, &format!("SELECT qty FROM {s}.items WHERE id = 1")).await;
+        assert_eq!(qty, 5, "{s}");
+    }
+    f.fleet(&FleetOptions::default()).await.unwrap();
+    for s in ["s_t1", "s_t2"] {
+        let sql = format!("INSERT INTO {s}.items (id, code) VALUES (2, 'old')");
+        assert!(
+            raw_execute_pool(&sql, Vec::new(), &reg).await.is_err(),
+            "{s}: the contract stage left the default"
+        );
+    }
+}
+
 /// Contract files wait until every tenant reached its expand head (8.3):
 /// one tenant failing an expand file keeps contract files off all of them;
 /// `--phase expand` stops there; `--allow-mixed-heads` lifts the gate.

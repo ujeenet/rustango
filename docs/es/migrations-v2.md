@@ -233,6 +233,41 @@ Las bases configuradas corren después de la base por defecto, cada una antes de
 nombran en `depends_on`; bases que dependen una de otra se rechazan al cargar el proyecto. Con `--database`, un
 archivo cuyo `depends_on` nombra un archivo aún pendiente en otra base se rechaza antes de ejecutar nada.
 
+## Añadir una columna obligatoria
+
+`make --fill t.c=<valor>` para una nueva columna NOT NULL escribe dos archivos en PostgreSQL y MySQL:
+
+- el archivo expand añade la columna con `<valor>` como valor por defecto: las filas existentes lo reciben y el
+  código que aún no conoce la columna sigue insertando;
+- el archivo contract quita ese valor por defecto (un `alter_column` solo en su archivo). Después, un insert sin la
+  columna falla: publícalo solo cuando ya no corra código antiguo. Para volver atrás, revierte la app antes de este
+  paso, no después.
+
+El valor debe ser un literal del tipo de la columna que se lea igual en cada backend configurado: un número,
+`true`/`false`, o una cadena, fecha u hora entre comillas simples sin barra invertida. En MySQL se rechazan una
+cadena sin `max_length`, un valor JSON y `now()`, porque MySQL copiaría toda la tabla para añadirla. Un valor que
+`make` no puede mantener como valor por defecto (una expresión, otra columna) se rechaza con la solución:
+`--no-split` escribe en su lugar el `fill` de un paso, que rellena cada fila y no deja valor por defecto; el código
+antiguo falla al insertar desde el archivo expand. El mismo rechazo llega cuando los demás cambios de la ejecución no
+se pueden dividir en dos archivos.
+
+Solo en SQLite (`--backends sqlite`), `make` escribe el `fill` de un paso: quitar un valor por defecto allí
+reconstruye la tabla, y un proyecto SQLite corre en un solo nodo. Con tenancy, un archivo contract espera la cabeza
+expand de cada tenant, así que un tenant retrasado o fallido retiene todos los archivos contract.
+
+## Renombrar una columna sin cortes
+
+`rename_column` es un renombrado nativo en el archivo contract: el código antiguo que lee el nombre viejo falla en
+cuanto se ejecuta. Para que el código antiguo y el nuevo sobrevivan, usa cinco pasos en tres versiones:
+
+1. Añadir la nueva columna como nullable (`make`) y rellenarla desde la antigua por lotes (una op `data_sql` con
+   `batch`, o un [paso de datos en Rust](migrations-v2-data-steps.md)).
+2. Publicar código que escribe ambas columnas y aún lee la antigua.
+3. Cuando ese código corra en todas partes, rellenar de nuevo (filas del código más antiguo) y publicar código que
+   solo lee y escribe la nueva columna.
+4. Hacer NOT NULL la nueva columna si hace falta, en un archivo contract.
+5. Quitar el campo antiguo del modelo y ejecutar `make`: el borrado va en un archivo contract.
+
 ## Escribir un archivo a mano
 
 `make` escribe operaciones de esquema. Escribe las operaciones de datos y de SQL crudo a mano en un archivo nuevo (el siguiente número, con `parents` puesto en el

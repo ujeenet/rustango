@@ -132,7 +132,10 @@ brings (`MV2-E037`), and a MySQL table with triggers is refused: drop them, move
 ```
 
 A NOT NULL column on an existing table needs a `default` or a `fill` (`MV2-E011`). `fill` is a SQL value written
-into the existing rows, and no default is left behind. The column cannot be a primary key or `auto`, and cannot
+into the existing rows in one step, and no default is left behind: code that does not know the column fails to
+insert from this op on. `make` writes `fill` only with `--no-split` or on SQLite alone; otherwise it writes a
+`default` here and an `alter_column` that drops it in the contract file (see
+[Adding a required column](migrations-v2.md#adding-a-required-column)). The column cannot be a primary key or `auto`, and cannot
 carry an `fk`: add the column, an index on it, then `add_fk`.
 
 ### drop_column
@@ -155,7 +158,9 @@ default. An archive over 256 MiB needs `apply --accept-archive-size`. Archive ne
 {"op": "rename_column", "v": 1, "table": "product", "from": "title", "to": "name"}
 ```
 
-`make` writes this when you pass `--rename product.title:name`. A CHECK that names the column blocks it
+`make` writes this when you pass `--rename product.title:name`. It is one native rename in the contract file, with
+no window where both names work; for that, see
+[Renaming a column with no downtime](migrations-v2.md#renaming-a-column-with-no-downtime). A CHECK that names the column blocks it
 (`MV2-E3959`): write `drop_check` before and `add_check` with the new text after.
 
 ### alter_column

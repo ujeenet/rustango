@@ -15,6 +15,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.
 - Engine v1 `makemigrations` indexes each new foreign key that no index, unique column or primary key covers (`<table>_<column>_idx`), as engine v2 does. Existing foreign keys are left as they are.
 - `dbmigrate make` lists the models it read, by app, and warns on an app with no registered model (the linker drops a model nothing references).
+- Migrations v2: `make --fill` on PostgreSQL and MySQL keeps the value as the new NOT NULL column's default until the contract file drops it, so code deployed before the change keeps inserting. A value that cannot be a default on every backend is refused (use `--no-split` for the one-step fill). `status` shows a pending contract file's expand age, `check --drift` notes the temporary default, and MySQL drops or sets a literal default without rebuilding the table.
+- Migrations v2 refuses PostgreSQL before 11 and MySQL before 8.0.16 (MySQL's floor was documented but not checked).
 
 ### Fixed
 

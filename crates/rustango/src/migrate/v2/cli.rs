@@ -759,6 +759,27 @@ pub(crate) async fn apply<W: Write>(
     super::run::refuse_pending_alias_deps(pool, dir, &opts)
         .await
         .map_err(run_err)?;
+    if !opts.dry_run && target.is_none() {
+        let project = super::load::load_project(dir).map_err(load)?;
+        let ledger = super::ledger::Ledger::of(&opts);
+        for (c, _) in pending_contracts(
+            pool,
+            &project,
+            &ledger,
+            opts.chains(),
+            opts.database.as_deref(),
+        )
+        .await?
+        {
+            writeln!(
+                w,
+                "Contract file {} runs now: old code must be gone. To go back, roll the app \
+                 back before this step, not after.",
+                c.file.id
+            )
+            .map_err(io)?;
+        }
+    }
     let report = super::run::migrate(pool, dir, &opts)
         .await
         .map_err(run_err)?;
@@ -930,7 +951,16 @@ pub(crate) async fn status_lines(
     opts: &super::run::Options,
 ) -> Result<Vec<String>, MigrateError> {
     use super::ledger::{ReadState, RowState};
-    let rows = super::ledger::Ledger::of(opts).rows(pool).await?;
+    let ledger = super::ledger::Ledger::of(opts);
+    let rows = ledger.rows(pool).await?;
+    let contracts = pending_contracts(
+        pool,
+        project,
+        &ledger,
+        opts.chains(),
+        opts.database.as_deref(),
+    )
+    .await?;
     let mut out = Vec::new();
     for &chain in opts.chains() {
         for i in super::load::chain(project, chain, opts.database.as_deref()) {
@@ -955,7 +985,54 @@ pub(crate) async fn status_lines(
                 ) => format!(" (state `{raw}`, plan from rustango {})", r.engine_version),
                 _ => String::new(),
             };
+            let note = match contracts.iter().find(|(c, _)| std::ptr::eq(&c.file, f)) {
+                Some((_, Some(secs))) => format!(
+                    "{note} (contract; its expand file was applied {} day(s) ago)",
+                    secs / 86_400
+                ),
+                _ => note,
+            };
             out.push(format!("[{mark}] {}:{}{note}", f.app, f.id));
+        }
+    }
+    Ok(out)
+}
+
+/// The pending contract files of `chains`, each with the seconds since its
+/// last expand parent was applied (`None` while one is pending).
+///
+/// # Errors
+/// Reading the ledger.
+pub(crate) async fn pending_contracts<'p>(
+    pool: &Pool,
+    project: &'p super::load::Project,
+    ledger: &super::ledger::Ledger,
+    chains: &[Target],
+    db: Option<&str>,
+) -> Result<Vec<(&'p super::load::Loaded, Option<i64>)>, MigrateError> {
+    let ages = ledger.applied_ages(pool).await?;
+    let age = |app: &str, id: &str| {
+        ages.iter()
+            .find(|(a, i, _)| a == app && i == id)
+            .map(|(_, _, s)| s.unwrap_or(0))
+    };
+    let mut out = Vec::new();
+    for &chain in chains {
+        for i in super::load::chain(project, chain, db) {
+            let l = &project.files[i];
+            if l.file.phase != super::format::Phase::Contract
+                || age(&l.file.app, &l.file.id).is_some()
+            {
+                continue;
+            }
+            let since = l
+                .file
+                .parents
+                .iter()
+                .map(|p| age(&l.file.app, p))
+                .collect::<Option<Vec<i64>>>()
+                .and_then(|a| a.into_iter().min());
+            out.push((l, since));
         }
     }
     Ok(out)
@@ -1037,13 +1114,28 @@ async fn drift<W: Write>(
         Some(other) => return Err(usage(format!("--target {other}: `registry` or `tenant`"))),
     };
     // Files that do not load are refused, as on every other verb.
-    super::load::load_project(dir).map_err(load)?;
+    let project = super::load::load_project(dir).map_err(load)?;
     let Some(found) = drift_lines(pool, target).await? else {
         writeln!(w, "{NOTHING_APPLIED}").map_err(io)?;
         return Ok(());
     };
     for m in &found {
         writeln!(w, "{m}").map_err(io)?;
+    }
+    // Not drift: the applied state has the default until the contract runs.
+    let ledger = super::ledger::Ledger::default_names();
+    for (c, _) in pending_contracts(pool, &project, &ledger, &[target], None).await? {
+        for e in &c.file.operations {
+            if let Some((table, column)) = super::make::drops_default(&e.op) {
+                writeln!(
+                    w,
+                    "note: `{table}.{column}` keeps a temporary default until contract file \
+                     {} runs",
+                    c.file.id
+                )
+                .map_err(io)?;
+            }
+        }
     }
     if !found.is_empty() {
         return Err(MigrateError::Validation(format!(

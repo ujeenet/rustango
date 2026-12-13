@@ -7,8 +7,8 @@ An older project switches once with `adopt`; after that the engine v1 verbs refu
 Engine v1 (`manage migrate`, `makemigrations`) is frozen at 1.0: it gets bug fixes only. New features land in
 engine v2 only.
 
-Engine v2 runs on PostgreSQL, SQLite and MySQL 8.0.16+. It does not support MariaDB: every verb, `adopt`
-included, refuses a MariaDB server before it writes anything. A MariaDB project stays on engine v1.
+Engine v2 runs on PostgreSQL 11+, SQLite and MySQL 8.0.16+. It does not support MariaDB: every verb, `adopt`
+included, refuses a MariaDB server, or an older one, before it writes anything. A MariaDB project stays on engine v1.
 
 Engine v2 was led by [Aleksandr Pastukhanov](https://github.com/apastukhanov). Thank you, Aleksandr.
 
@@ -17,13 +17,14 @@ Engine v2 was led by [Aleksandr Pastukhanov](https://github.com/apastukhanov). T
 - **Resumable runs.** A run records each unit it finishes. A crash, SIGTERM or `--max-duration` stops it
   cleanly (exit 75) and the next run continues where it stopped.
 - **Expand and contract.** `make` splits drops, renames, moves and NOT NULL on an existing column into a second
-  `phase: contract` file, so old and new code can run side by side during a rolling deploy.
+  `phase: contract` file, so old and new code can run side by side during a rolling deploy. A new NOT NULL
+  column keeps its `--fill` value as a default until the contract file (see [Adding a required column](#adding-a-required-column)).
 - **Rust data steps.** A data change is a `#[data_step]` function with batches, undo, resume and a test. See
   [Rust data steps](migrations-v2-data-steps.md).
 - **Planned rollbacks.** `down` plans the whole rollback before it runs anything, `--plan` prints it, and resume
   probes check where each unit really wrote. See [Rolling back](migrations-v2-rollback.md).
 - **Drift check.** `check --drift` compares the database with the state at its applied files.
-- **Three backends.** PostgreSQL, MySQL 8.0.16+ and SQLite, with defaults that must read the same on all of them
+- **Three backends.** PostgreSQL 11+, MySQL 8.0.16+ and SQLite, with defaults that must read the same on all of them
   (`--backends`, [portable defaults](#portable-defaults)).
 - **Tenancy fleet runs.** One `apply` migrates the registry, then every tenant, with canaries, parallelism and a
   failure budget. See [Under tenancy](#under-tenancy).
@@ -47,12 +48,12 @@ More pages on engine v2:
 
 | Verb | What it does |
 |---|---|
-| `make [name]` | Writes the next file from your models. Contract ops (drops, renames, moves, NOT NULL on an existing column) go in a second `phase: contract` file. |
+| `make [name]` | Writes the next file from your models. Contract ops (drops, renames, moves, NOT NULL on an existing column, the drop of a `--fill` default) go in a second `phase: contract` file. |
 | `apply [<id>]` | Applies pending files, resuming a run that stopped. With an id, applies that file and its ancestors (parents, `depends_on`) only. `--plan` prints the SQL and runs nothing. `<app>:<id>` names the app; see [Targeted apply](#targeted-apply). |
 | `down [N]` / `down --to <id>` | Rolls back the last N files, or the descendants of `<id>`. Planned in full before anything runs; `--plan` prints that plan and runs nothing. |
-| `status` | Lists applied, pending and partial files. |
+| `status` | Lists applied, pending and partial files; a pending contract file shows how many days ago its expand file ran. |
 | `check` | Checks files, defaults and data steps; online it also warns about long moves and a contract file shipped with its expand file (`MV2-W012`). |
-| `check --drift` | Compares the database with the state at its applied files. |
+| `check --drift` | Compares the database with the state at its applied files, and notes each temporary `--fill` default a pending contract file still has to drop. |
 | `sql <id>` | Prints the SQL a file runs on this database's backend (under tenancy, on each backend in use); `--dialect pg\|mysql\|sqlite\|all` picks others. |
 | `adopt` | Switches an engine v1 project: one checkpoint per app and target, then the v1 files go. |
 | `squash <app> <from>..<to>` | Replaces an app's chain from its root with one checkpoint. |
@@ -67,8 +68,8 @@ An `<id>` is `<app>:<id>` (`orders:0002_fields`) or a bare id. A bare id that se
 | `--app <app>` | `make`, `squash --prune` | Work in that app's folder. |
 | `--rename t.old:new` / `--no-rename` | `make` | A drop and an add of one type: keep the data, or drop and add. |
 | `--rename old_table:new_table` | `make` | A table that goes while one with a shared column comes: `rename_table` keeps the rows (the table keeps its constraint names). Without it, or `--no-rename`, `make` refuses. |
-| `--fill t.c=<sql>` | `make` | Value written into existing rows by a new NOT NULL column. A `--fill` for a column that already exists is refused. |
-| `--no-split` | `make` | Keep contract ops in the one file. |
+| `--fill t.c=<value>` | `make` | Value for the existing rows of a new NOT NULL column. It stays as the column's default until the contract file; see [Adding a required column](#adding-a-required-column). A `--fill` for a column that already exists is refused. |
+| `--no-split` | `make` | Keep contract ops in the one file; a `--fill` is then the one-step `fill` (old code fails to insert at once). |
 | `--merge` | `make` | Write a merge file over two leaves. Branches that do not commute are refused (`MV2-E033`). |
 | `--rebase <id> [--force]` | `make` | Move a leaf on top of the other one. Refused once a database ran it or a remote branch has it. |
 | `--data-rust <name> [--tables a,b] [--write a,b]` | `make` | Write a `data_rust` op, its step stub and a test. `--tables` is the read list, `--write` the write list. See [Rust data steps](migrations-v2-data-steps.md). |
@@ -246,6 +247,39 @@ has; nothing runs.
 Configured databases run after the default one, each before any database whose files `depends_on` its files;
 databases that depend on each other are refused when the project loads. With `--database`, a file whose
 `depends_on` names a file still pending on another database is refused before anything runs.
+
+## Adding a required column
+
+`make --fill t.c=<value>` for a new NOT NULL column writes two files on PostgreSQL and MySQL:
+
+- the expand file adds the column with `<value>` as its default, so existing rows get it and code that does not
+  know the column yet keeps inserting;
+- the contract file drops that default (an `alter_column` alone in its file). After it, an insert without the
+  column fails, so ship it only once no old code runs. To go back, roll the app back before this step, not after.
+
+The value must be a literal of the column's type that reads the same on every configured backend: a number,
+`true`/`false`, or a quoted string, date or time with no backslash. On MySQL a string without `max_length`, a
+JSON value or `now()` is refused, as MySQL would copy the whole table to add it. A value `make` cannot keep as a
+default (an expression, another column) is refused with the fix: `--no-split` writes the one-step `fill` instead,
+which sets every row and leaves no default, so old code fails to insert from the expand file on. The same refusal
+comes when the other changes in the run cannot split into two files.
+
+On SQLite alone (`--backends sqlite`) `make` writes the one-step `fill`: dropping a default there rebuilds the
+table, and a SQLite project runs on one node. Under tenancy a contract file waits for every tenant's expand head, so
+one lagging or failed tenant holds every contract file back.
+
+## Renaming a column with no downtime
+
+`rename_column` is one native rename in the contract file: old code that reads the old name fails once it runs.
+For a rename old and new code both survive, use five steps over three releases:
+
+1. Add the new column as nullable (`make`), and backfill it from the old one in batches (a `data_sql` op with
+   `batch`, or a [Rust data step](migrations-v2-data-steps.md)).
+2. Release code that writes both columns and still reads the old one.
+3. Once that code runs everywhere, backfill again for rows the oldest code wrote, then release code that reads
+   and writes only the new column.
+4. Make the new column NOT NULL if it should be, in a contract file.
+5. Remove the old field from the model and run `make`: the drop goes in a contract file.
 
 ## Writing a file by hand
 

@@ -60,6 +60,7 @@ impl MigrateExit {
             | MigrateError::SystemChainV2 { .. }
             | MigrateError::SwitchedToV2 { .. }
             | MigrateError::UnsupportedServer { .. }
+            | MigrateError::ServerTooOld { .. }
             | MigrateError::MigrationsDirMissing { .. }
             | MigrateError::MovedTable { .. }
             | MigrateError::NameClash { .. } => Self::Refused,
