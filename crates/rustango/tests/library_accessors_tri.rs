@@ -13,6 +13,7 @@ use axum::routing::get;
 use axum::Router;
 use rustango::auth::signed_cookie::sign;
 use rustango::core::tenant::{BackendKind, Org, StorageMode};
+#[cfg(feature = "config")]
 use rustango::migrate::{project_root_of, ProjectEngine};
 use rustango::sql::{sqlx, FetcherPool as _, Pool};
 use rustango::tenancy::extractors::{TenantContext, TenantScope};
@@ -25,9 +26,11 @@ use tower::ServiceExt as _;
 #[path = "support/scratch_db.rs"]
 mod scratch_db;
 
+#[cfg(feature = "config")]
 const V1_FILE: &str =
     r#"{"name": "0001_a", "created_at": "", "snapshot": {"tables": []}, "forward": []}"#;
 
+#[cfg(feature = "config")]
 fn write(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, body).unwrap();
