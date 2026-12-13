@@ -235,6 +235,8 @@ pub(crate) struct Config {
     /// with millions of rows, where the count takes seconds even
     /// with indexes. `?count=skip` does the same per request.
     pub(crate) skip_count_tables: HashSet<String>,
+    /// Most rows a list counts before it shows "N+". See [`Builder::count_cap`].
+    pub(crate) count_cap: super::row_total::CountCap,
     /// Most rows a list scans to run a `"view"` hook. `None`: 10 000.
     pub(crate) view_hook_scan_cap: Option<usize>,
     /// Opt-in session auth. When `Some`, the Builder mounts
@@ -324,6 +326,9 @@ impl Builder {
             .or(settings.brand.theme_mode.as_deref())
         {
             builder = builder.theme_mode(mode);
+        }
+        if let Some(color) = settings.brand.primary_color.as_deref() {
+            builder = builder.primary_color(color);
         }
 
         // 2. URL prefix, else the `Builder::new` default.
@@ -549,6 +554,14 @@ impl Builder {
         self
     }
 
+    /// Most rows a list counts (default 10 000). Past it the header shows
+    /// "10,000+ rows", the pager has no last page and facets have no counts.
+    #[must_use]
+    pub fn count_cap(mut self, rows: u64) -> Self {
+        self.config.count_cap = super::row_total::CountCap::new(rows);
+        self
+    }
+
     /// Most rows a list view reads to run a `"view"` object-permission
     /// hook (default 10 000). Past it the total, facets and date strip are
     /// withheld rather than count rows the hook denies.
@@ -657,6 +670,41 @@ impl Builder {
         self
     }
 
+    /// The project's stylesheet, loaded after the built-in theme on every
+    /// built-in page (admin, tenant sign-in, operator console, error pages),
+    /// so it can override any `--rg-*` token or rule. Process-wide, like
+    /// `[theme] css`; the last call wins.
+    ///
+    /// ```ignore
+    /// admin::Builder::new(pool).theme_css(include_str!("../static/theme.css"))
+    /// ```
+    ///
+    /// # Panics
+    /// When `css` contains `</style`: standalone pages inline it.
+    #[must_use]
+    pub fn theme_css(self, css: &str) -> Self {
+        if let Err(e) = crate::styles::set_override_css(css) {
+            panic!("admin::Builder::theme_css: {e}");
+        }
+        self
+    }
+
+    /// Brand colour (`#rgb` / `#rrggbb`) that tints buttons, links and the
+    /// active nav item; text on it turns dark when white would be
+    /// unreadable. Anything else is ignored with a warning.
+    #[must_use]
+    pub fn primary_color(mut self, hex: &str) -> Self {
+        match crate::styles::brand_css(Some(hex)) {
+            Some(css) => self.config.tenant_brand_css = Some(css),
+            None => tracing::warn!(
+                target: "rustango::admin",
+                value = hex,
+                "primary_color is not a #rgb or #rrggbb colour; ignored"
+            ),
+        }
+        self
+    }
+
     /// Pre-built per-tenant CSS variable override block. Inlined
     /// inside `<style>:root{ ... }`. Build it via
     /// `crate::tenancy::branding::build_brand_css(&org)`.
@@ -744,6 +792,19 @@ impl Builder {
                 &icon,
                 get(|| async { crate::server::welcome::icon_png_response() }),
             );
+            for rel in crate::styles::assets::paths() {
+                let path = format!("{}/{rel}", self.config.static_url);
+                assets = assets.route(
+                    &path,
+                    get(move || async move {
+                        crate::styles::assets::response(rel).unwrap_or_else(|| {
+                            axum::response::IntoResponse::into_response(
+                                axum::http::StatusCode::NOT_FOUND,
+                            )
+                        })
+                    }),
+                );
+            }
             self.config.static_url =
                 format!("{}{}", self.config.admin_prefix, self.config.static_url);
         }
@@ -772,6 +833,7 @@ impl Builder {
                     format!("{admin_prefix}/login")
                 },
                 logout_path: format!("{admin_prefix}/logout"),
+                static_url: state.config.static_url.clone(),
                 // The bare admin is superuser-only.
                 require_superuser: true,
                 // Pool for the per-request password-fingerprint
@@ -946,6 +1008,7 @@ fn protected_routes(
         StateSource::PerRequest => routes,
     };
     routes
+        .layer(axum::middleware::from_fn(super::notice::scope_request_notice))
         .layer(axum::middleware::from_fn(
             super::session::scope_request_session,
         ))
@@ -1053,6 +1116,11 @@ impl AppState {
             return !perms.contains(&format!("{table}.change"));
         }
         false
+    }
+
+    /// See [`Builder::count_cap`].
+    pub(crate) fn count_cap(&self) -> super::row_total::CountCap {
+        self.config.count_cap
     }
 
     /// See [`Builder::view_hook_scan_cap`].
@@ -1442,6 +1510,7 @@ mod scope_filter_tests {
             tagline: Some("Things".into()),
             logo_url: Some("/brand/logo.png".into()),
             theme_mode: Some("light".into()),
+            primary_color: Some("#2C6FB0".into()),
             ..Default::default()
         };
         let b = Builder::from_settings(lazy_pg_pool(), &settings);
@@ -1449,6 +1518,11 @@ mod scope_filter_tests {
         assert_eq!(b.config.subtitle.as_deref(), Some("Things"));
         assert_eq!(b.config.brand_logo_url.as_deref(), Some("/brand/logo.png"));
         assert_eq!(b.config.theme_mode.as_deref(), Some("light"));
+        // The brand colour tints the admin through its one token.
+        assert_eq!(
+            b.config.tenant_brand_css.as_deref(),
+            Some("--rg-brand: #2c6fb0;")
+        );
     }
 
     #[tokio::test]

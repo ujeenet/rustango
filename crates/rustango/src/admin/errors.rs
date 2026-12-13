@@ -197,30 +197,9 @@ impl IntoResponse for AdminError {
                 ApiError::not_found("table not found").with_details(json!({ "table": table })),
             ),
             Self::TableMissing { table } => {
-                let body = format!(
-                    r##"<!doctype html>
-<html><head><meta charset="utf-8"><title>Table not migrated — rustango admin</title>
-<style{nonce}>body{{font-family:system-ui,sans-serif;max-width:680px;margin:4em auto;padding:0 1em;color:#222}}
-h1{{color:#b00;font-size:1.25em}} code{{background:#f3f3f3;padding:.1em .35em;border-radius:.2em}}
-.hint{{background:#fff8dc;border-left:4px solid #d4a000;padding:.8em 1em;margin:1em 0}}</style>
-</head><body>
-<h1>Table <code>{table}</code> isn&rsquo;t in this database yet</h1>
-<p>The model is registered but the underlying SQL table doesn&rsquo;t exist
-in the connected schema. This usually means migrations haven&rsquo;t been
-applied yet for this tenant / database.</p>
-<div class="hint">
-  <p><strong>No migration for it yet?</strong> Run <code>cargo run -- makemigrations</code>
-  first, then the command below.</p>
-  <p><strong>Single-tenant?</strong> Run <code>cargo run -- migrate</code>.</p>
-  <p><strong>Multi-tenant?</strong> Run <code>cargo run -- migrate-tenants</code>
-  to apply tenant-scoped migrations to every active org.</p>
-</div>
-<p>Once migrations are applied this page will list the model&rsquo;s rows.</p>
-</body></html>
-"##,
-                    table = html_escape(&table),
-                    nonce = crate::middleware::csp_nonce::nonce_attr(),
-                );
+                let mut ctx = json!({ "table": table });
+                crate::styles::insert_vars(&mut ctx, crate::styles::inline_vars());
+                let body = super::templates::render_template("table_missing.html", ctx);
                 // Its migrate hint beats a generic error page.
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -304,8 +283,6 @@ fn short_correlation_id() -> String {
     out
 }
 
-use crate::text::html_escape;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,9 +329,10 @@ mod tests {
             table: "x'<b>".into(),
         }
         .into_response();
-        let body = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
-        assert!(html.contains("x&#x27;&lt;b&gt;"), "{html}");
+        // Rendered by Tera now, which writes `'` as `&#39;`.
+        assert!(html.contains("x&#39;&lt;b&gt;"), "{html}");
     }
 
     /// A model with no migration file yet needs `makemigrations`; `migrate` alone finds nothing.
@@ -364,7 +342,7 @@ mod tests {
             table: "item".into(),
         }
         .into_response();
-        let body = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains("cargo run -- makemigrations"), "{html}");
     }
@@ -378,7 +356,7 @@ mod tests {
         let err = AdminError::Internal(raw.to_owned());
         let resp = err.into_response();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let body = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let body_str = String::from_utf8_lossy(&body);
         assert!(
             !body_str.contains("sensitive_internal"),
@@ -438,7 +416,7 @@ mod tests {
         };
         let resp = err.into_response();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let body_str = String::from_utf8_lossy(&body);
         assert!(body_str.contains("posts"));
         assert!(body_str.contains("migrations"));

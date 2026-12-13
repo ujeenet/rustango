@@ -84,28 +84,8 @@ pub fn error_page_html(err: &tera::Error, template_name: &str) -> String {
 <html lang="en"><head>
 <meta charset="utf-8">
 <title>Template error: {name}</title>
-<style>
-body {{
-    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    margin: 0; padding: 0; background: #fafafa; color: #1a1a1a;
-}}
-.banner {{
-    background: #b00020; color: #fff; padding: 1.2rem 2rem;
-}}
-.banner h1 {{ margin: 0; font-size: 1.5rem; }}
-.banner small {{ display: block; opacity: 0.8; margin-top: 0.2rem; }}
-main {{ padding: 1.5rem 2rem; max-width: 64rem; }}
-section {{ margin-bottom: 1.5rem; }}
-h2 {{ font-size: 1rem; text-transform: uppercase;
-       letter-spacing: 0.05em; color: #777; margin: 0 0 0.4rem 0; }}
-pre, code {{ font-family: "SF Mono", "Menlo", "Consolas", monospace;
-              font-size: 13px; }}
-pre {{ background: #fff; border: 1px solid #ddd;
-       border-radius: 4px; padding: 0.8rem 1rem; overflow-x: auto;
-       white-space: pre-wrap; word-break: break-word; }}
-.footer {{ color: #888; font-size: 12px; padding: 1rem 2rem; }}
-</style>
-</head><body>
+{style}
+</head><body class="rg-template-error">
 <div class="banner">
     <h1>Template error</h1>
     <small>Rendering <code>{name}</code></small>
@@ -113,6 +93,7 @@ pre {{ background: #fff; border: 1px solid #ddd;
 <main>
 "#,
         name = escape_html(template_name),
+        style = crate::styles::inline_style(),
     );
 
     let _ = write!(

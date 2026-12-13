@@ -159,6 +159,28 @@ pub mod testkit;
 #[cfg(feature = "admin")]
 pub mod admin;
 
+/// The one theme (tokens, rules, override) and the brand colour, shared by
+/// every built-in page.
+#[cfg(any(
+    feature = "admin",
+    feature = "template_views",
+    feature = "_http_layers",
+    feature = "_tera"
+))]
+pub(crate) mod styles;
+
+/// The project's stylesheet for every built-in page; see [`theme::set_css`]
+/// and `[theme] css`.
+#[cfg(any(
+    feature = "admin",
+    feature = "template_views",
+    feature = "_http_layers",
+    feature = "_tera"
+))]
+pub mod theme {
+    pub use crate::styles::{set_override_css as set_css, BadThemeCss};
+}
+
 /// A write may only point an FK at a row the writer can see.
 #[cfg(any(feature = "admin", feature = "tenancy", feature = "template_views"))]
 pub(crate) mod fk_target;

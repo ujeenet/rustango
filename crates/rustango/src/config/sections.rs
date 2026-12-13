@@ -40,6 +40,9 @@ pub struct Settings {
     /// `[brand]`: display strings for the admin and operator console.
     pub brand: BrandSettings,
 
+    /// `[theme]`: the project's stylesheet loaded after the built-in theme.
+    pub theme: ThemeSettings,
+
     /// `[security]`: headers preset, CSP, allowed CORS origins.
     pub security: SecuritySettings,
 
@@ -84,6 +87,7 @@ with_setters!(Settings {
     with_server => server: ServerSettings,
     with_auth => auth: AuthSettings,
     with_brand => brand: BrandSettings,
+    with_theme => theme: ThemeSettings,
     with_security => security: SecuritySettings,
     with_routes => routes: RoutesSettings,
     with_audit => audit: AuditSettings,
@@ -832,14 +836,31 @@ pub struct BrandSettings {
     /// working directory. Read once at boot with the tenant upload
     /// checks (PNG, JPEG, WebP or ICO; size cap) and served by the console.
     pub logo_path: Option<std::path::PathBuf>,
-    /// Accent color in hex, such as `"#2c6fb0"`. Only the operator
-    /// console uses it, to tint primary buttons and links.
+    /// Accent color in hex, such as `"#2c6fb0"`. Tints primary buttons,
+    /// links and the active nav item in the admin, the operator console
+    /// and the built-in error pages; the tenant admin uses `Org.primary_color`.
     pub primary_color: Option<String>,
     /// Starting theme: `"auto"` (default), `"light"` or `"dark"`. The
     /// operator console and the plain admin read it; the tenant admin
     /// uses `Org.theme_mode` instead.
     pub theme_mode: Option<String>,
 }
+
+/// `[theme]`: one stylesheet that restyles every built-in page (admin,
+/// tenant sign-in, operator console, error pages). It loads after the
+/// theme, so it can override any `--rg-*` token or rule.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ThemeSettings {
+    /// CSS file, relative to the working directory, such as
+    /// `"static/theme.css"`. Read once at boot.
+    pub css: Option<std::path::PathBuf>,
+}
+
+with_setters!(ThemeSettings {
+    with_css => css: Option<std::path::PathBuf>,
+});
 
 with_setters!(BrandSettings {
     with_name => name: Option<String>,

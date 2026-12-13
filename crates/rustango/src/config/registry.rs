@@ -201,6 +201,7 @@ pub(crate) const KEYS: &[Key] = &[
     key("brand.logo_path", F),
     key("brand.primary_color", F),
     key("brand.theme_mode", F),
+    key("theme.css", F),
     key("security.headers_preset", F),
     key("security.csp", F),
     key("security.hsts_max_age_secs", F),

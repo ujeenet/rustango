@@ -115,8 +115,8 @@ async fn tenant_admin_renders_brand_overrides<DB: TenantDb>(tt: &TwoTenants<DB>)
         "theme_mode should set data-theme: {body}"
     );
     assert!(
-        body.contains("--color-accent: #2c5fb0"),
-        "primary_color should drive --color-accent: {body}"
+        body.contains("--rg-brand: #2c5fb0;"),
+        "primary_color should drive --rg-brand: {body}"
     );
     for leaked in ["Acme Branded", "Where work happens", "#2c5fb0", "logo.png"] {
         assert!(!other.contains(leaked), "tenant A's {leaked} on B: {other}");

@@ -68,6 +68,7 @@ pub(crate) fn icon_png_response() -> Response {
 }
 
 fn welcome_html(version: &str, icon_url: &str) -> String {
+    let style = crate::styles::inline_style();
     format!(
         r##"<!doctype html>
 <html lang="en">
@@ -76,109 +77,9 @@ fn welcome_html(version: &str, icon_url: &str) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rustango — it works!</title>
-<style>
-:root {{
-  color-scheme: light dark;
-  --accent: #3672e0;
-  --rust: #e07a3a;
-  --bg-card: rgba(127,127,127,.08);
-  --border: rgba(127,127,127,.2);
-}}
-* {{ box-sizing: border-box; }}
-body {{
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  max-width: 880px;
-  margin: 3rem auto;
-  padding: 0 1.5rem;
-  line-height: 1.55;
-}}
-.hero {{
-  display: flex;
-  align-items: center;
-  gap: 1.5rem;
-  margin-bottom: 2rem;
-}}
-.hero img {{
-  width: 64px;
-  height: 64px;
-  flex-shrink: 0;
-}}
-h1 {{
-  margin: 0 0 .15rem;
-  font-weight: 700;
-  letter-spacing: -.02em;
-  font-size: 2rem;
-}}
-.tag {{
-  color: #888;
-  margin: 0;
-}}
-.pill {{
-  display: inline-block;
-  font-size: .75rem;
-  font-weight: 600;
-  background: var(--bg-card);
-  color: inherit;
-  padding: .15em .55em;
-  border-radius: 999px;
-  margin-left: .5rem;
-  vertical-align: middle;
-  border: 1px solid var(--border);
-}}
-h2 {{
-  margin: 2.25rem 0 .75rem;
-  font-size: 1rem;
-  text-transform: uppercase;
-  letter-spacing: .08em;
-  color: #888;
-}}
-ul {{ padding-left: 1.25rem; margin: 0; }}
-ul li + li {{ margin-top: .35rem; }}
-code {{
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: var(--bg-card);
-  padding: .12em .4em;
-  border-radius: 4px;
-  font-size: .9em;
-}}
-.cards {{
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 1rem;
-  margin: .5rem 0 0;
-}}
-.card {{
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  padding: 1rem 1.25rem;
-  border-radius: 10px;
-}}
-.card h3 {{
-  margin: 0 0 .5rem;
-  font-size: .95rem;
-  font-weight: 600;
-}}
-.card ul {{ padding-left: 1.1rem; font-size: .92rem; }}
-a {{ color: var(--accent); text-decoration: none; }}
-a:hover {{ text-decoration: underline; }}
-.foot {{
-  color: #999;
-  font-size: .85rem;
-  margin-top: 3rem;
-  padding-top: 1.5rem;
-  border-top: 1px solid var(--border);
-  text-align: center;
-}}
-.links {{
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1rem;
-  margin: .5rem 0 0;
-  font-size: .92rem;
-}}
-</style>
+{style}
 </head>
-<body>
+<body class="rg-welcome">
 <header class="hero">
   <img src="{icon_url}" alt="rustango">
   <div>

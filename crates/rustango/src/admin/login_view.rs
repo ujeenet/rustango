@@ -198,7 +198,12 @@ async fn render_login_form(
     let sso_enabled = false;
     #[cfg(not(feature = "admin-sso"))]
     let sso_providers_json = serde_json::Value::Array(Vec::new());
-    let ctx = serde_json::json!({
+    let login_facts = super::login_facts::LoginFacts {
+        two_factor: Some(cfg!(feature = "totp")),
+        sso_providers: sso_providers_json.as_array().map_or(0, Vec::len),
+        secure_cookie: state.config.secure_cookies,
+    };
+    let mut ctx = serde_json::json!({
         "title": "Sign in",
         "action": if totp_step {
             format!("{admin_prefix}/login/sso-totp")
@@ -217,13 +222,20 @@ async fn render_login_form(
             .as_deref()
             .unwrap_or("Rustango Admin"),
         "admin_prefix": admin_prefix,
+        "brand_name": state.config.title.as_deref().unwrap_or("Rustango Admin"),
         "static_url": &state.config.static_url,
         "brand_favicon_url": state.config.brand_favicon_url.as_deref(),
+        "brand_logo_url": state.config.brand_logo_url.as_deref(),
+        "brand_tagline": state.config.brand_tagline.as_deref().or(state.config.subtitle.as_deref()),
+        "theme_mode": state.config.theme_mode.as_deref().unwrap_or("auto"),
+        "tenant_brand_css": state.config.tenant_brand_css.as_deref(),
+        "login_facts": login_facts.rows(),
         // Show the authenticator-code field when `totp` is compiled in.
         // Users who are not enrolled just leave it blank, so a
         // build-time flag is enough and the login GET needs no lookup.
         "totp_enabled": cfg!(feature = "totp"),
     });
+    crate::styles::insert_vars(&mut ctx, crate::styles::linked_vars(&state.config.static_url));
     render_template("login.html", ctx)
 }
 
@@ -799,7 +811,11 @@ fn render_totp_enroll(
         "success": success,
         "csrf_input": super::helpers::current_csrf_input(),
     });
-    render_template("totp_enroll.html", ctx)
+    super::templates::render_with_chrome(
+        "totp_enroll.html",
+        ctx,
+        super::helpers::chrome_context(state, None),
+    )
 }
 
 /// Build an `otpauth://` URI for the session user against `secret`.
@@ -1195,6 +1211,8 @@ pub(crate) struct SessionGate {
     pub(crate) login_path: String,
     /// The 403 page's sign-out target, under the admin prefix.
     pub(crate) logout_path: String,
+    /// Where the 403 page loads the stylesheet from.
+    pub(crate) static_url: String,
     /// When `true`, a non-superuser session gets a 403 page. On by
     /// default for the bare admin.
     pub(crate) require_superuser: bool,
@@ -1242,7 +1260,7 @@ pub(crate) async fn require_session(
         if gate.require_superuser && !session.is_superuser {
             // Render a 403 here instead of redirecting to /login. A
             // redirect would loop: login, 403, login again.
-            return forbidden_page(&session, &gate.logout_path);
+            return forbidden_page(&session, &gate.logout_path, &gate.static_url);
         }
         request.extensions_mut().insert(session.clone());
         // Audited writes record the signed-in user, not `system`.
@@ -1297,38 +1315,22 @@ impl SessionGate {
     }
 }
 
-/// Minimal 403 page for a non-superuser session. Plain HTML with no
-/// chrome: rendering the chrome needs this same gate to have passed.
-/// The body offers a sign-out button.
-fn forbidden_page(session: &AdminSession, logout_path: &str) -> Response {
-    let username = crate::text::html_escape(&session.username);
-    let logout_path = crate::text::html_escape(logout_path);
-    let nonce = crate::middleware::csp_nonce::nonce_attr();
+/// 403 page for a non-superuser session. No sidebar: rendering the
+/// chrome needs this same gate to have passed. The body offers a sign-out.
+fn forbidden_page(session: &AdminSession, logout_path: &str, static_url: &str) -> Response {
     // `/logout` sits behind the CSRF layer.
-    let csrf_input = super::helpers::current_csrf_input();
-    let body = format!(
-        "<!doctype html>\
-         <html><head><title>Forbidden</title>\
-         <style{nonce}>body{{font-family:system-ui;max-width:42em;margin:4em auto;padding:0 1em;line-height:1.5}}\
-         h1{{font-size:1.4em}}\
-         .meta{{color:#666;font-size:.9em}}\
-         </style></head><body>\
-         <h1>403 — Admin access required</h1>\
-         <p>You are signed in as <strong>{username}</strong>, but only \
-         superusers can use the admin.</p>\
-         <p class=\"meta\">Ask your administrator to grant superuser \
-         status, or sign out below if this isn't the account you \
-         intended to use.</p>\
-         <form method=\"post\" action=\"{logout_path}\">{csrf_input}\
-           <button type=\"submit\">Sign out</button>\
-         </form>\
-         </body></html>"
-    );
+    let mut ctx = serde_json::json!({
+        "username": session.username,
+        "logout_path": logout_path,
+        "static_url": static_url,
+        "csrf_input": super::helpers::current_csrf_input(),
+    });
+    crate::styles::insert_vars(&mut ctx, crate::styles::linked_vars(static_url));
     // Its sign-out form beats a generic error page.
     (
         StatusCode::FORBIDDEN,
         crate::http::error_pages::KeepBody,
-        Html(body),
+        Html(render_template("forbidden.html", ctx)),
     )
         .into_response()
 }
@@ -1457,13 +1459,20 @@ mod tests {
         }
     }
 
-    /// The TOTP page links no stylesheet: none is served.
+    /// The TOTP page links only the stylesheet the admin serves.
     #[cfg(feature = "totp")]
     #[tokio::test]
-    async fn totp_page_links_no_missing_stylesheet() {
-        let html = render_totp_enroll(&test_state(), false, "S", "otpauth://x", None, None);
+    async fn totp_page_links_the_served_stylesheet() {
+        let state = test_state();
+        let html = render_totp_enroll(&state, false, "S", "otpauth://x", None, None);
         assert!(html.contains("Two-factor"), "{html}");
-        assert!(!html.contains(r#"rel="stylesheet""#), "{html}");
+        let link = format!(
+            r#"<link rel="stylesheet" href="{}/theme.css?v={}">"#,
+            state.config.static_url,
+            crate::styles::assets::version()
+        );
+        assert!(html.contains(&link), "{html}");
+        assert_eq!(html.matches(r#"rel="stylesheet""#).count(), 1, "{html}");
     }
 
     #[tokio::test]
@@ -1616,7 +1625,7 @@ mod prefix_tests {
     #[tokio::test]
     async fn forbidden_page_signs_out_under_the_prefix() {
         let session = AdminSession::new(1, "u", false);
-        let res = forbidden_page(&session, "/adm/logout");
+        let res = forbidden_page(&session, "/adm/logout", "/adm/__static__");
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)
             .await
             .unwrap();
@@ -1629,7 +1638,7 @@ mod prefix_tests {
     async fn forbidden_page_style_carries_the_nonce() {
         let session = AdminSession::new(1, "u", false);
         let res = crate::middleware::csp_nonce::scoped("N0nce", async {
-            forbidden_page(&session, "/logout")
+            forbidden_page(&session, "/logout", "/__static__")
         })
         .await;
         let body = axum::body::to_bytes(res.into_body(), 1 << 20)

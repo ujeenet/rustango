@@ -89,7 +89,6 @@ const REDOC_HTML: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>API Docs</title>
-<style>body { margin: 0; }</style>
 </head>
 <body>
 <redoc spec-url="{{SPEC_URL}}"></redoc>

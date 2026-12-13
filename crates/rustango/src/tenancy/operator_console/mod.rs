@@ -583,10 +583,14 @@ pub(crate) fn access_log_layer() -> crate::middleware::access_log::AccessLogLaye
 
 /// The operator console's templates, by name.
 pub(crate) const OPERATOR_TEMPLATES: &[(&str, &str)] = &[
+    crate::styles::THEME_HEAD,
+    crate::styles::THEME_TOKENS,
+    // The sign-in layout and icons the admin uses.
     (
-        "_theme_tokens.html",
-        include_str!("../../styles/theme_tokens.html"),
+        "_auth_base.html",
+        include_str!("../../admin/templates/_auth_base.html"),
     ),
+    ("_icons.html", include_str!("../../admin/templates/_icons.html")),
     (
         "_op_styles.html",
         include_str!("../templates/_op_styles.html"),
@@ -719,6 +723,10 @@ fn router_unlogged(
     // shared cache stores a `Set-Cookie` with them.
     let mut assets = Router::new()
         .route(at("/__static__/rustango.png"), get(static_rustango_png))
+        .route(
+            at("/__static__/icon.png"),
+            get(|| async { crate::server::welcome::icon_png_response() }),
+        )
         // Browsers ask for it whatever the page links; the admin's icon.
         .route(
             at("/favicon.ico"),
@@ -731,6 +739,16 @@ fn router_unlogged(
             )),
             get(serve_brand_asset),
         );
+    // The shared theme and its fonts.
+    for rel in crate::styles::assets::paths() {
+        assets = assets.route(
+            at(&format!("/__static__/{rel}")),
+            get(move || async move {
+                crate::styles::assets::response(rel)
+                    .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+            }),
+        );
+    }
     if let OpLogo::File(logo) = &state.op_brand.logo {
         let served = logo.clone();
         assets = assets.route(
@@ -1129,6 +1147,15 @@ fn render(state: &ConsoleState, template: &str, ctx: &Context) -> Response<Body>
     );
     // The `/db-servers` routes mount with the provisioner.
     ctx.insert("nav_db_servers", &state.provisioner.is_some());
+    // The shared theme, served under the console's own static path.
+    let static_url = mount::MountPrefix::current().url("/__static__");
+    for (k, v) in crate::styles::linked_vars(&static_url) {
+        ctx.insert(k, &v);
+    }
+    ctx.insert("static_url", &static_url);
+    if !ctx.contains_key("login_facts") {
+        ctx.insert("login_facts", &Vec::<serde_json::Value>::new());
+    }
     // `csrf_token` is for scripts that send `X-CSRF-Token` (fetch, and
     // the multipart branding form, whose body the layer cannot read).
     if let Some(token) = crate::admin::session::current_csrf_token() {
@@ -2750,7 +2777,7 @@ mod flash_tests {
         let page = String::from_utf8_lossy(&body);
         // No tagline configured: the default subtitle names the console.
         assert!(
-            page.contains(r#"<p class="sub">Operator console</p>"#),
+            page.contains(r#"<p class="lead sub">Operator console</p>"#),
             "{page}"
         );
         assert!(

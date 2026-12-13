@@ -10,6 +10,21 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `testkit::two_tenants::TwoTenants` and `two_tenants_test!`: two migrated tenants of one registry holding different data, in database mode on every backend and schema mode on PostgreSQL, for cross-tenant tests. `ScratchDb` moved into `testkit::matrix`.
 - `Tenant::for_test_pools` builds a test `Tenant` on every backend, not only Postgres; `TwoTenants::tenant` and `TwoTenants::host` use it. The tenant admin, auth flow, session, ViewSet and `TenantConn` suites now run on two tenants with their own databases.
 - `ProjectEngine::of_project` and `migrate::project_root_of` are public, and `TenantScope::registry` / `TenantScope::session_secret` give the registry pool and session key on any backend, for library crates.
+- Admin redesign, first part: a dark sidebar with a "jump to model" filter, a top bar with breadcrumbs and the theme button, page headers with actions, and a split sign-in page. Self-hosted fonts (SIL OFL) and inline SVG icons; no CDN.
+- One token file (`styles/tokens.css`) holds every colour, light and dark, for the admin, tenant login, operator console and error pages; a test refuses a colour literal anywhere else.
+- `admin::Builder::primary_color` and `[brand] primary_color` tint the admin. A light brand colour gets dark text on it.
+- A toast confirms a create, save, delete or bulk action on the next page.
+- The sign-in page lists facts from config (sign-in methods, two-factor, cookie flags, audit log) and never the version; the home page shows the version after sign-in.
+- Changelist redesign: one sticky top bar with crumbs, title, row count, search and actions; sentence-case column labels, numbers on the right, bools as icons with a word, choices as badges, filter chips with a per-filter remove, a bulk bar, numbered pages with a row range, and phone cards.
+- One theme for every built-in page (admin, tenant login, operator console, error, welcome and debug pages): `styles/tokens.css` holds colour, font, size, spacing, radius, shadow and z-index tokens, `styles/theme.css` the rules; a test refuses `<style>` or `style=` anywhere else.
+- Default palette: dark blue buttons and sidebar, light blue and white surfaces; `[brand] primary_color` still overrides the accent.
+- `[theme] css`, `admin::Builder::theme_css` and `rustango::theme::set_css` load a project stylesheet after the theme on every built-in page.
+- Change form redesign: a six-column field grid sized by field type, human labels, an "Optional" marker, read-only values in a locked well, switches for bools, an error summary, a Details side panel, and a sticky save bar with Delete and an unsaved-changes hint. Inline formsets are cards with a row count and a trash toggle; the detail page gets the same side panel.
+- Admin home: project models first as tiles with View all / Add, the framework's own tables folded below (and folded in the sidebar), plus a "This instance" card. No per-table row counts.
+- Confirmations (delete, audit cleanup) open a `<dialog>` instead of the browser prompt.
+- A mounted admin answers `/admin/` with a 308 to `/admin`, keeping the query.
+- `admin::Builder::count_cap(n)` (default 10 000): list and audit totals read at most `n + 1` rows.
+
 ### Changed
 
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
@@ -19,6 +34,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Migrations v2: `make --fill` on PostgreSQL and MySQL keeps the value as the new NOT NULL column's default until the contract file drops it, so code deployed before the change keeps inserting. A value that cannot be a default on every backend is refused (use `--no-split` for the one-step fill). `status` shows a pending contract file's expand age, `check --drift` notes the temporary default, and MySQL drops or sets a literal default without rebuilding the table.
 - Migrations v2 refuses PostgreSQL before 11 and MySQL before 8.0.16 (MySQL's floor was documented but not checked).
 - A project with no migration file yet that declares `[migrate] engine = "v2"` in its `config/` is an engine v2 project to every engine check, also before the CLI loads settings (`server::Builder::migrate`, `startapp`, menus).
+- The admin stylesheet is a file, `<static_url>/theme.css`, with its fonts under `<static_url>/fonts/`, served by the bare and the tenant admin.
+- Every admin page has `<meta name="viewport">`, so phones get the mobile layout.
+- The 403 and table-not-migrated admin pages share the new layout instead of unstyled HTML.
+- Past the count cap a list shows "10,000+ rows", a pager without a last page, and facets without counts (bools and choices from the schema, FK values from the target table); no GROUP BY runs over the big table.
 
 ### Fixed
 
@@ -35,6 +54,9 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Creating a tenant refuses a sibling name that is an existing off-pattern tenant's database; its first run would have adopted it.
 - Boot-time `ensure_table` helpers (job queue, content types, audit, TOTP, passkeys and the rest) look up their indexes first and create only the missing ones, so a boot no longer queues behind an open write on PostgreSQL.
 - A fleet migrate no longer looks up the URL of each database tenant whose schema-alias names are all claimed.
+- Nine CSS variables the templates used were never defined (the login button text was black on the brand colour).
+- Required fields are no longer red before the user types.
+- `[brand] primary_color` on the error pages no longer needs the `tenancy` feature.
 
 ## [0.95.0] — 2026-12-12
 

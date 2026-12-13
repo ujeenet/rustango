@@ -1269,6 +1269,13 @@ impl Cli {
             )
             .into());
         }
+        // `[theme] css` restyles every built-in page; a bad path refuses boot.
+        #[cfg(feature = "config")]
+        if crate::logging::is_server_verb(verb) {
+            if let Some(s) = self.settings_for_layers.as_ref() {
+                crate::styles::apply_settings(s).map_err(|e| -> Box<dyn std::error::Error> { e })?;
+            }
+        }
         // v0.30.11 — install logging here (the outermost dispatch
         // point) so the WorkerGuard outlives BOTH the runserver
         // future AND the management-verb dispatch path. Installing
@@ -1771,6 +1778,7 @@ impl Cli {
         for (path, build) in std::mem::take(&mut self.nested) {
             let router = build(pool.clone()).map_err(|e| -> Box<dyn std::error::Error> { e })?;
             api = api.nest(&path, router);
+            api = with_trailing_slash_redirect(api, &path);
         }
         // `_http_layers`, not `admin`: the manage-only `api` template calls
         // `.with_welcome()` / `.with_health()` too (#2013).
@@ -2952,6 +2960,26 @@ fn admin_title_setting(s: &crate::config::Settings) -> Option<String> {
         .filter(set)
         .or(s.brand.name.as_ref().filter(set))
         .cloned()
+}
+
+/// `{path}/` answers 308 to `{path}`, query kept: a nested router does not
+/// match its own prefix with a trailing slash.
+fn with_trailing_slash_redirect(api: Router, path: &str) -> Router {
+    let target = path.trim_end_matches('/').to_owned();
+    if target.is_empty() {
+        return api;
+    }
+    let slash = format!("{target}/");
+    api.route(
+        &slash,
+        axum::routing::get(move |uri: axum::http::Uri| async move {
+            let to = match uri.query() {
+                Some(q) => format!("{target}?{q}"),
+                None => target.clone(),
+            };
+            axum::response::Redirect::permanent(&to)
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -5802,6 +5830,34 @@ mod observability_without_admin_tests {
             .expect("request");
         let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
         assert_eq!(&body[..], b"sqlite");
+    }
+
+    /// `/admin/` redirects to the mount, keeping the query; `/admin` serves.
+    #[tokio::test]
+    async fn a_nested_mount_redirects_its_trailing_slash() {
+        let _serial = serialized();
+        let pool = crate::sql::Pool::connect("sqlite::memory:")
+            .await
+            .expect("sqlite");
+        let app = Cli::new()
+            .nest_with("/admin", |_| {
+                Router::new().route("/", axum::routing::get(|| async { "home" }))
+            })
+            .assemble_app(pool)
+            .expect("app");
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri("/admin/?q=1").body(Body::empty()).unwrap())
+            .await
+            .expect("request");
+        assert_eq!(res.status(), axum::http::StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(res.headers()[axum::http::header::LOCATION], "/admin?q=1");
+        let res = app
+            .oneshot(Request::builder().uri("/admin").body(Body::empty()).unwrap())
+            .await
+            .expect("request");
+        let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
+        assert_eq!(&body[..], b"home");
     }
 
     /// The tenancy boot hooks see the registry the boot fleet migrated:

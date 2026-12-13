@@ -1115,12 +1115,13 @@ impl SsoFailure {
 fn sso_error(failure: SsoFailure, mount: &Mount) -> Response {
     let back = crate::text::html_escape(&mount.login_url());
     let message = crate::text::html_escape(failure.message());
-    // A nonce'd `<style>`, not a style attribute: strict CSP (#2144).
-    let nonce = crate::middleware::csp_nonce::nonce_attr();
+    // The inlined theme carries the request's nonce: strict CSP (#2144).
+    let style = crate::styles::inline_style();
     let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Sign-in error</title>\
-         <style{nonce}>body{{font-family:system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem}}</style>\
-         <body><h1>Sign-in error</h1><p>{message}</p><p><a href=\"{back}\">Back to sign-in</a></p></body>"
+        "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>Sign-in error</title>{style}\
+         <body class=\"rg-standalone rg-error\"><main><h1>Sign-in error</h1><p class=\"message\">{message}</p>\
+         <p class=\"actions\"><a class=\"btn btn-primary\" href=\"{back}\">Back to sign-in</a></p></main></body>"
     );
     let mut resp = Response::builder()
         .status(failure.status())

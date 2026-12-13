@@ -924,20 +924,25 @@ pub(crate) async fn list_in(
 /// # Errors
 /// Driver / SQL failures from the SELECT COUNT(*).
 pub async fn count(pool: &crate::sql::Pool, filter: &AuditFilter) -> Result<i64, ExecError> {
-    count_in(pool, filter, None).await
+    count_in(pool, filter, None, None).await
 }
 
-/// [`count`] limited to `tables`, as [`list_in`].
+/// [`count`] limited to `tables`, as [`list_in`], reading at most `limit` rows.
 pub(crate) async fn count_in(
     pool: &crate::sql::Pool,
     filter: &AuditFilter,
     tables: Option<&[String]>,
+    limit: Option<i64>,
 ) -> Result<i64, ExecError> {
     use crate::sql::CounterPool as _;
     if tables.is_some_and(<[String]>::is_empty) {
         return Ok(0);
     }
-    audit_scope(filter, tables).count(pool).await
+    let qs = audit_scope(filter, tables);
+    match limit {
+        Some(n) => qs.limit(n).count(pool).await,
+        None => qs.count(pool).await,
+    }
 }
 
 /// `(value, count)` facets for the audit-log side panel, ordered by count

@@ -1,68 +1,75 @@
-<aside class="sidebar">
-    <div class="brand-head">
-        {% if brand_logo_url %}<img class="brand-logo" src="{{ brand_logo_url }}" alt="">{% endif %}
-        <div class="brand-text">
-            <h2>{{ brand_name | default(value="Rustango Admin") }}</h2>
-            {% if brand_tagline %}<p class="subtitle">{{ brand_tagline }}</p>{% endif %}
-        </div>
-    </div>
-    <p>
-        <a href="{{ admin_home }}"
-           class="{% if active_table is undefined or active_table == '' %}active{% endif %}">Home</a>
-    </p>
-    {% if can_view_audit %}
-    <p>
-        <a href="{{ admin_prefix }}{{ audit_url }}"
-           class="{% if active_table == '__audit' %}active{% endif %}">Activity</a>
-    </p>
+<aside class="sidebar" aria-label="Admin navigation">
+    <a class="brand" href="{{ admin_home }}">
+        {% if brand_logo_url %}<img class="brand-logo" src="{{ brand_logo_url }}" alt="">
+        {% else %}<img class="brand-logo" src="{{ static_url }}/icon.png" alt="">{% endif %}
+        <span class="brand-name">{{ brand_name | default(value="Rustango Admin") }}</span>
+        {% if brand_tagline %}<span class="env-badge subtitle" title="{{ brand_tagline }}">{{ brand_tagline }}</span>{% endif %}
+    </a>
+    {% if sidebar_groups %}
+    <label class="side-search">
+        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-search"/></svg>
+        <span class="sr-only">Jump to model</span>
+        <input type="search" placeholder="Jump to model" autocomplete="off" data-rustango-nav-filter>
+        <kbd aria-hidden="true">/</kbd>
+    </label>
     {% endif %}
-    <p>
+    <nav class="nav-group" aria-label="General">
+        <a class="nav-item" href="{{ admin_home }}"
+           {% if active_table is undefined or active_table == '' %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>Home</a>
+        {% if can_view_audit %}
+        <a class="nav-item" href="{{ admin_prefix }}{{ audit_url }}"
+           {% if active_table == '__audit' %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Activity</a>
+        {% endif %}
         {# In-admin model reference: every registered model and field. #}
-        <a href="{{ admin_prefix }}/__docs"
-           class="{% if active_table == '__docs' %}active{% endif %}">Model reference</a>
-    </p>
-    {# #253 follow-up — Change-password link moved into the
-       Logout form at the bottom of the sidebar to keep all
-       account actions in one place. The old standalone <p>
-       link above the model list is intentionally removed. #}
+        <a class="nav-item" href="{{ admin_prefix }}/__docs"
+           {% if active_table == '__docs' %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Model reference</a>
+    </nav>
     {% if sidebar_groups %}
         {% for group in sidebar_groups %}
-            <h3>{{ group.app }}</h3>
-            <ul>
-                {% for m in group.models %}
-                    <li>
-                        <a href="{{ admin_prefix }}/{{ m.table }}"
-                           {% if m.active %}class="active"{% endif %}>{{ m.name }}</a>
-                    </li>
-                {% endfor %}
-            </ul>
+            {% if group.fold_start %}
+            <details class="nav-fold" data-rustango-nav-fold{% if sidebar_framework_open %} open{% endif %}>
+                <summary class="nav-label"><svg class="icon icon-sm chev" aria-hidden="true"><use href="#i-chev-right"/></svg>Framework tables</summary>
+            {% endif %}
+            <section class="nav-group" data-rustango-nav-group>
+                <h3 class="nav-label">{{ group.app }}</h3>
+                <ul class="nav-list">
+                    {% for m in group.models %}
+                        <li>
+                            <a class="nav-item" href="{{ admin_prefix }}/{{ m.table }}"
+                               {% if m.active %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>{{ m.name }}</a>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </section>
+            {% if group.framework and loop.last %}</details>{% endif %}
         {% endfor %}
     {% else %}
-        <p class="empty">No models registered.</p>
+        <p class="nav-empty empty">No models registered.</p>
     {% endif %}
-    {# #253 — sidebar Logout button. Rendered as a POST form so a
-       cross-site GET can't sign the operator out. The chrome
-       context only sets `session_user` when the session-auth
-       middleware seated an `AdminSession` on the request. #}
+    {# Account actions sit together at the bottom. Logout is a POST
+       form so a cross-site GET can't sign the user out; `session_user`
+       is set only when a session is seated on the request. #}
     {% if session_user %}
-        <form method="post" action="{{ logout_url | default(value=admin_prefix ~ '/logout') }}" class="logout-form">
-            {{ csrf_input | safe }}
-            <p class="signed-in-as">
-                {% if session_user.impersonated_by %}
-                    Impersonating as operator <strong>#{{ session_user.impersonated_by }}</strong>
-                {% elif session_user.username %}
-                    Signed in as <strong>{{ session_user.username }}</strong>
-                {% else %}
-                    Signed in
-                {% endif %}
-                {% if session_user.is_superuser %}<small>(superuser)</small>{% endif %}
-            </p>
-            <div class="action-row">
-                {% if change_password_url %}
-                    <a class="btn btn-link" href="{{ change_password_url }}">Change password</a>
-                {% endif %}
-                <button type="submit" class="btn btn-secondary">Logout</button>
+        <div class="sidebar-foot">
+            <div class="account signed-in-as">
+                <span class="avatar" aria-hidden="true">{% if session_user.initial %}{{ session_user.initial }}{% else %}?{% endif %}</span>
+                <span class="who">
+                    {% if session_user.impersonated_by %}
+                        <b>Impersonating as operator <strong>#{{ session_user.impersonated_by }}</strong></b><span>Operator session</span>
+                    {% elif session_user.username %}
+                        <b>{{ session_user.username }}</b><span>{% if session_user.is_superuser %}Superuser{% else %}Staff{% endif %}</span>
+                    {% else %}
+                        <b>Signed in</b>{% if session_user.is_superuser %}<span>Superuser</span>{% endif %}
+                    {% endif %}
+                </span>
             </div>
-        </form>
+            <form method="post" action="{{ logout_url | default(value=admin_prefix ~ '/logout') }}" class="logout-form account-actions">
+                {{ csrf_input | safe }}
+                {% if change_password_url %}
+                    <a href="{{ change_password_url }}"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"/></svg>Change password</a>
+                {% endif %}
+                <button type="submit"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-logout"/></svg>Logout</button>
+            </form>
+        </div>
     {% endif %}
 </aside>
