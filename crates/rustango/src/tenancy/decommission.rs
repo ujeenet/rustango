@@ -668,8 +668,9 @@ async fn check_brought<DB: TenantDb>(
             let DbIdentity::Server { database, .. } = &me else {
                 return Ok(DropPlan::Left);
             };
-            let database = crate::sql::server::BroughtDatabase::new(database)
-                .map_err(|e| refused(e.to_string()))?;
+            let database =
+                crate::sql::server::BroughtDatabase::new(database, crate::sql::DialectKind::Mysql)
+                    .map_err(|e| refused(e.to_string()))?;
             let pool = crate::sql::Pool::connect_admin(url, None, BROUGHT_CONNECT_TIMEOUT)
                 .await
                 .map_err(|d| refused(d.summary()))?;
@@ -1279,13 +1280,11 @@ impl PgDropTarget {
                 "the tenant's database URL names no database — nothing to drop".into(),
             )
         })?;
-        if crate::sql::server::PG_SYSTEM_DATABASES.contains(&dbname.to_ascii_lowercase().as_str()) {
-            return Err(TenancyError::Validation(format!(
-                "refusing to drop `{dbname}` — that is a Postgres system database"
-            )));
-        }
-        let database = crate::sql::server::BroughtDatabase::new(dbname)
-            .map_err(|e| TenancyError::Validation(e.to_string()))?;
+        let database =
+            crate::sql::server::BroughtDatabase::new(dbname, crate::sql::DialectKind::Postgres)
+                .map_err(|e| {
+                    TenancyError::Validation(format!("refusing to drop this tenant's database — {e}"))
+                })?;
         // `DROP DATABASE` cannot run from inside the database being
         // dropped, so this connects to `postgres` on the same server.
         let admin = crate::sql::sqlx::postgres::PgPoolOptions::new()
@@ -1324,18 +1323,27 @@ impl PgDropTarget {
     /// Refuse new sessions, end this tenant's own on any pod, then drop: no
     /// pod can reconnect in between.
     async fn drop(&self) -> Result<(), TenancyError> {
-        use super::server_admin::ClosedDropError;
         super::server_admin::drop_closed(&self.admin, &self.database, &self.tag)
             .await
-            .map_err(|e| match e {
-                ClosedDropError::Foreign => self.in_use(),
-                ClosedDropError::Busy => TenancyError::Validation(format!(
-                    "database `{}` still had this tenant's sessions after they were ended; \
-                     purge again",
-                    self.database.as_str()
-                )),
-                ClosedDropError::Db(e) => e.into(),
-            })
+            .map_err(|e| self.refusal(e))
+    }
+
+    fn refusal(&self, e: super::server_admin::ClosedDropError) -> TenancyError {
+        use super::server_admin::ClosedDropError;
+        let db = self.database.as_str();
+        match e {
+            ClosedDropError::Foreign => self.in_use(),
+            ClosedDropError::Busy => TenancyError::Validation(format!(
+                "database `{db}` still had this tenant's sessions after they were ended; \
+                 purge again"
+            )),
+            ClosedDropError::Db(e) => e.into(),
+            ClosedDropError::LeftClosed { cause, reopen } => TenancyError::Validation(format!(
+                "{}; letting new sessions in again also failed ({reopen}), so database `{db}` \
+                 refuses connections until the purge is run again",
+                self.refusal(*cause)
+            )),
+        }
     }
 }
 

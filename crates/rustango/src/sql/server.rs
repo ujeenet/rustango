@@ -67,15 +67,22 @@ pub(crate) struct BroughtDatabase(String);
 
 #[cfg(feature = "tenancy")]
 impl BroughtDatabase {
+    /// Refuses only `backend`'s own system databases: `sys` is a fine
+    /// Postgres database name.
     #[cfg(any(feature = "postgres", feature = "mysql"))]
-    pub(crate) fn new(name: &str) -> Result<Self, InvalidName> {
+    pub(crate) fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
         let lower = name.to_ascii_lowercase();
         if name.is_empty() {
             return Err(InvalidName(
                 "the tenant's database URL names no database".into(),
             ));
         }
-        if is_system_database(&lower) {
+        let system = match backend {
+            super::DialectKind::Postgres => PG_SYSTEM_DATABASES,
+            super::DialectKind::Mysql => MYSQL_SYSTEM_DATABASES,
+            _ => &[],
+        };
+        if system.contains(&lower.as_str()) {
             return Err(InvalidName(format!("`{name}` is a system database")));
         }
         Ok(Self(name.to_owned()))
@@ -797,6 +804,7 @@ mod tests {
         assert!(d.tenant_rights_sql(&db("a"), &u).is_none());
         assert!(d.end_sessions_sql("a", "t").is_none());
         assert!(d.allow_connections_sql("a", false).is_none());
+        assert!(d.database_allows_connections_sql("a").is_none());
     }
 
     /// The new password never reaches the statement as text on Postgres.

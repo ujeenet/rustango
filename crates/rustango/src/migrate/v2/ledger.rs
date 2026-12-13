@@ -1041,6 +1041,7 @@ impl Ledger {
     pub(crate) async fn ensure(&self, pool: &Pool) -> Result<(), MigrateError> {
         refuse_unsupported(pool).await?;
         let d = pool.dialect();
+        let mut created = false;
         for t in [
             ledger_table(&self.table),
             events_table(&self.events),
@@ -1048,6 +1049,7 @@ impl Ledger {
             undo_table(&self.undo),
         ] {
             if !crate::migrate::try_table_exists_here(pool, &t.name).await? {
+                created = true;
                 raw_execute_pool(&create_table_sql_for(d, &t), Vec::new(), pool).await?;
                 // The restore finds a key's captured changes by its hash (7.4).
                 if t.name == self.undo {
@@ -1060,7 +1062,43 @@ impl Ledger {
                 }
             }
         }
+        #[cfg(all(feature = "tenancy", feature = "postgres"))]
+        if created {
+            self.lock_for_schema_tenant(pool).await?;
+        }
+        #[cfg(not(all(feature = "tenancy", feature = "postgres")))]
+        let _ = created;
         Ok(())
+    }
+
+    /// New tables take the creating login's default privileges, which give a
+    /// schema tenant's role rows: take them back as that login, whichever
+    /// it is (8.1).
+    #[cfg(all(feature = "tenancy", feature = "postgres"))]
+    async fn lock_for_schema_tenant(&self, pool: &Pool) -> Result<(), MigrateError> {
+        #[allow(irrefutable_let_patterns)] // Postgres-only builds
+        let Pool::Postgres(pg) = pool
+        else {
+            return Ok(());
+        };
+        let mut conn = pg.acquire().await?;
+        let (db, schema): (String, Option<String>) =
+            sqlx::query_as("SELECT current_database()::text, current_schema()::text")
+                .fetch_one(&mut *conn)
+                .await?;
+        let Some(schema) = schema else {
+            return Ok(());
+        };
+        let role = crate::tenancy::schema_role::role_name(&db, &schema);
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)")
+                .bind(&role)
+                .fetch_one(&mut *conn)
+                .await?;
+        if !exists {
+            return Ok(());
+        }
+        Self::pg_lock_down(&[self], &mut conn, Some(&schema), &role).await
     }
 
     /// The tenant login gets no write access to the ledger tables, only
@@ -1089,7 +1127,8 @@ impl Ledger {
 
     /// PG: `role` keeps only SELECT on the tables of `ledgers` that exist
     /// (in `schema`, or on the path), and the revoke is checked: an owner or
-    /// a right through another role would keep writing, so it refuses.
+    /// a right through another role would keep writing, so it refuses. Only
+    /// tables this login may revoke on are touched; the check covers all.
     ///
     /// # Errors
     /// Driver failures, or `role` can still write a ledger table.
@@ -1117,12 +1156,20 @@ impl Ledger {
         if present.is_empty() {
             return Ok(());
         }
+        // Another login's table: PG refuses a REVOKE there with 42501.
+        let mine: Vec<String> = sqlx::query_scalar(
+            "SELECT t FROM unnest($1::text[]) t \
+             WHERE has_table_privilege(t, 'SELECT WITH GRANT OPTION')",
+        )
+        .bind(&present)
+        .fetch_all(&mut *conn)
+        .await?;
         let r = q(role);
-        let mut stmts = vec![format!(
-            "REVOKE ALL ON TABLE {} FROM {r}",
-            present.join(", ")
-        )];
-        let read: Vec<&String> = readable.iter().filter(|t| present.contains(t)).collect();
+        let mut stmts = Vec::new();
+        if !mine.is_empty() {
+            stmts.push(format!("REVOKE ALL ON TABLE {} FROM {r}", mine.join(", ")));
+        }
+        let read: Vec<&String> = readable.iter().filter(|t| mine.contains(t)).collect();
         if !read.is_empty() {
             let list: Vec<&str> = read.iter().map(|t| t.as_str()).collect();
             stmts.push(format!("GRANT SELECT ON TABLE {} TO {r}", list.join(", ")));

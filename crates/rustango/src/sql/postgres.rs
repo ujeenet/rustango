@@ -290,6 +290,13 @@ impl Dialect for Postgres {
         ))
     }
 
+    fn database_allows_connections_sql(&self, db: &str) -> Option<CompiledStatement> {
+        Some(CompiledStatement::with_text(
+            "SELECT datallowconn FROM pg_catalog.pg_database WHERE datname = $1".to_owned(),
+            [db.to_owned()],
+        ))
+    }
+
     /// PUBLIC has CONNECT on every new database; revoking it keeps the
     /// other tenants' logins out.
     fn grant_database_sql(&self, db: &DatabaseName, login: &Login) -> Vec<String> {

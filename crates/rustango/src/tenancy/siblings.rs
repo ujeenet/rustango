@@ -684,15 +684,18 @@ async fn grant_siblings(
         #[cfg(feature = "postgres")]
         crate::sql::DialectKind::Postgres => {
             use super::schema_role::sibling_grants;
+            let shared = existing_shared(pool, rule).await?;
+            let pg = pool
+                .as_postgres()
+                .expect("a Postgres dialect is a Postgres pool");
+            let mut conn = pg.acquire().await?;
+            let user = &grant.to.user;
             for s in siblings {
-                stmts.extend(sibling_grants(s.as_str(), &grant.to.user, grant.rights));
+                stmts.extend(sibling_grants(&mut conn, s.as_str(), user, grant.rights).await?);
             }
-            for s in existing_shared(pool, rule).await? {
-                stmts.extend(sibling_grants(
-                    s.as_str(),
-                    &grant.to.user,
-                    SiblingRights::Read,
-                ));
+            for s in shared {
+                let read = SiblingRights::Read;
+                stmts.extend(sibling_grants(&mut conn, s.as_str(), user, read).await?);
             }
         }
         _ => {}

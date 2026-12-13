@@ -1620,6 +1620,13 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         None
     }
 
+    /// Zero rows when database `db` is absent, else one: whether it lets
+    /// new sessions in. `None` where [`Self::allow_connections_sql`] is.
+    #[doc(hidden)]
+    fn database_allows_connections_sql(&self, _db: &str) -> Option<CompiledStatement> {
+        None
+    }
+
     /// Statements on the server connection that give `login` all rights
     /// on `db` and keep other logins out of it.
     #[doc(hidden)]

@@ -48,7 +48,8 @@ impl ReconnectingPod {
 
 /// Run `purge` with `pg_database` held, so its next `ALTER` or `DROP
 /// DATABASE` on `db` waits; let go once that wait is seen and the pod has
-/// had time to reconnect. The reconnect then always lands in the gap.
+/// had time to reconnect, or as soon as `purge` ends. The reconnect then
+/// always lands in the gap, and other suites on the server wait briefly.
 #[cfg(feature = "postgres")]
 #[allow(dead_code)]
 pub async fn race_the_drop<F: std::future::Future>(
@@ -63,9 +64,9 @@ pub async fn race_the_drop<F: std::future::Future>(
         .await
         .unwrap();
     let watcher = sqlx::PgPool::connect(admin_url).await.unwrap();
-    let release = async {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        loop {
+    let seen = async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
             let waiting: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
                  AND query ~* '^(ALTER|DROP) DATABASE' AND strpos(query, $1) > 0",
@@ -74,15 +75,24 @@ pub async fn race_the_drop<F: std::future::Future>(
             .fetch_one(&watcher)
             .await
             .unwrap();
-            if waiting > 0 || std::time::Instant::now() > deadline {
+            if waiting > 0 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        sqlx::raw_sql("COMMIT").execute(&mut hold).await.unwrap();
     };
-    let (out, ()) = tokio::join!(purge, release);
+    tokio::pin!(purge);
+    let out = tokio::select! {
+        out = &mut purge => {
+            hold.close().await.unwrap();
+            out
+        }
+        () = seen => {
+            hold.close().await.unwrap();
+            purge.await
+        }
+    };
     watcher.close().await;
     out
 }

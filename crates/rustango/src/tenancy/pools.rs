@@ -2083,13 +2083,13 @@ impl TenantPools<sqlx::Postgres> {
     }
 
     /// A small uncached pool on the tenant's schema logging in as the
-    /// registry. Tables it makes reach the tenant role, set up or not.
+    /// registry. Tables it makes reach the tenant role once that exists.
     async fn registry_scoped_pool(&self, org: &Org) -> Result<PgPool, TenancyError> {
         let timeout = self.config.database_pool_acquire_timeout;
         let schema = org.effective_schema();
         let registry = self.pg_registry(&org.slug)?;
         if let Some(role) = self.tenant_role(schema).await? {
-            // No role yet: the `ensure` that makes it grants what is here by then.
+            // No role yet: this login's next pool after `ensure` covers it.
             if super::schema_role::setup_needed(registry, &role, schema).await? == RoleSetup::Cover
             {
                 super::schema_role::cover(registry, &role, schema).await?;

@@ -249,7 +249,8 @@ run page; the CLI prints the same steps. Every refusal comes first, in
 
 Then: `deactivate`, `purge_media`, `drop_database` (on Postgres refusing new
 connections, then ending this tenant's own sessions on every pod; a failed
-drop lets connections in again), `drop_login`, `remove_org`,
+drop sets the database back as it was, and a crash in between leaves it
+refusing connections until the purge runs again), `drop_login`, `remove_org`,
 `delete_record`. A retry after a failed step skips what is already gone. SQLite deletes the tenant's file and its `-wal`, `-shm` and
 `-journal` files.
 

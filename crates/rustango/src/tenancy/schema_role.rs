@@ -192,19 +192,7 @@ pub(crate) async fn ensure(
 ) -> Result<(), TenancyError> {
     let pg = crate::sql::Postgres;
     let (r, s) = (q(&role.name), q(schema));
-    let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
-        .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
-        .unwrap_or_default();
-    let names = crate::sql::schema_alias::names_cached(schema);
-    let siblings = names.siblings();
-    // Only per-tenant siblings have claims: a registry not yet migrated to
-    // the claims table still serves tenants the rule gives none.
-    let claimed = if siblings.iter().any(|sib| !shared.iter().any(|s| s == sib)) {
-        super::siblings::claimed_by_schema(&crate::sql::Pool::from(registry.clone()), schema)
-            .await?
-    } else {
-        Vec::new()
-    };
+    let siblings = granted_siblings(registry, schema).await?;
     // Role DDL runs on a registry connection of its own.
     let mut tx = registry.begin().await?;
     lock_role(&mut tx, &role.name).await?;
@@ -230,28 +218,9 @@ pub(crate) async fn ensure(
         run(&mut tx, sql, schema).await?;
     }
     let mut stmts = vec![format!("GRANT USAGE ON SCHEMA {s} TO {r}")];
-    stmts.extend(own_object_grants(&mut tx, schema, &role.name).await?);
-    // Each sibling schema `[tenancy.schema_aliases]` gave the tenant and the
-    // registry holds claimed for it; one not made or claimed yet gets its
-    // grants from the run that claims and makes it.
-    for sib in siblings {
-        let rights = if shared.iter().any(|s| s == sib) {
-            SiblingRights::Read
-        } else if claimed.iter().any(|c| c == sib) {
-            SiblingRights::Rows
-        } else {
-            continue;
-        };
-        let made: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
-        )
-        .bind(sib)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !made {
-            continue;
-        }
-        stmts.extend(sibling_grants(sib, &role.name, rights));
+    stmts.extend(own_object_grants(&mut *tx, schema, &role.name, Scope::Tenant).await?);
+    for (sib, rights) in &siblings {
+        stmts.extend(sibling_grants(&mut *tx, sib, &role.name, *rights).await?);
     }
     for ext in extension_schemas {
         let usable: bool = sqlx::query_scalar("SELECT has_schema_privilege($1, $2, 'USAGE')")
@@ -287,22 +256,70 @@ async fn lock_ledgers(
         .map_err(TenancyError::Migrate)
 }
 
-/// Let `role` use what the running login made in `schema` and makes there
-/// later. For a second DDL login beside the one that ran [`ensure`] (the app
-/// beside a migrator): default privileges hold per creating login. Needs no
-/// CREATEROLE.
+/// Let `role` use what the running login made in `schema` and its sibling
+/// schemas, and makes there later. For a second DDL login beside the one
+/// that ran [`ensure`] (the app beside a migrator): default privileges hold
+/// per creating login. Needs no CREATEROLE.
 pub(crate) async fn cover(
     registry: &PgPool,
     role: &TenantRole,
     schema: &str,
 ) -> Result<(), TenancyError> {
+    let siblings = granted_siblings(registry, schema).await?;
     let mut tx = registry.begin().await?;
     lock_role(&mut tx, &role.name).await?;
-    for sql in own_object_grants(&mut tx, schema, &role.name).await? {
-        run(&mut tx, &sql, schema).await?;
+    let mut stmts = own_object_grants(&mut *tx, schema, &role.name, Scope::Tenant).await?;
+    for (sib, rights) in &siblings {
+        stmts.extend(own_object_grants(&mut *tx, sib, &role.name, Scope::Sibling(*rights)).await?);
+    }
+    for sql in &stmts {
+        run(&mut tx, sql, schema).await?;
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Each sibling schema `[tenancy.schema_aliases]` gives the tenant that
+/// exists, shared ones read-only, per-tenant ones once the registry holds
+/// their claim; one not made or claimed yet gets its grants from the run
+/// that claims and makes it.
+async fn granted_siblings(
+    registry: &PgPool,
+    schema: &str,
+) -> Result<Vec<(String, SiblingRights)>, TenancyError> {
+    let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
+        .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
+        .unwrap_or_default();
+    let names = crate::sql::schema_alias::names_cached(schema);
+    let siblings = names.siblings();
+    // Only per-tenant siblings have claims: a registry not yet migrated to
+    // the claims table still serves tenants the rule gives none.
+    let claimed = if siblings.iter().any(|sib| !shared.iter().any(|s| s == sib)) {
+        super::siblings::claimed_by_schema(&crate::sql::Pool::from(registry.clone()), schema)
+            .await?
+    } else {
+        Vec::new()
+    };
+    let mut out = Vec::new();
+    for sib in siblings {
+        let rights = if shared.iter().any(|s| s == sib) {
+            SiblingRights::Read
+        } else if claimed.iter().any(|c| c == sib) {
+            SiblingRights::Rows
+        } else {
+            continue;
+        };
+        let made: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
+        )
+        .bind(sib)
+        .fetch_one(registry)
+        .await?;
+        if made {
+            out.push((sib.to_owned(), rights));
+        }
+    }
+    Ok(out)
 }
 
 /// One process at a time per role, so two first logins don't race.
@@ -317,47 +334,68 @@ async fn lock_role(
     Ok(())
 }
 
-/// Rows for `role` on what the running login may grant in `schema` (owns,
-/// or holds with grant option), and on what it makes there later. Not
-/// `ON ALL TABLES`: a table another login made fails that with `42501`.
-/// Not the ledgers: [`lock_ledgers`] gives those.
+/// What a role gets in one schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// Its own schema: rows, sequences, routines and types.
+    Tenant,
+    /// A sibling: rows and sequences, or `SELECT` only when shared.
+    Sibling(SiblingRights),
+}
+
+/// `role`'s rights on the objects in `schema` the running login owns or
+/// holds with grant option, and on what it makes there later. Not `ON ALL
+/// TABLES`: a table another login made fails that with `42501`; that login
+/// grants its own. Never the ledgers, which [`lock_ledgers`] keeps read-only.
 async fn own_object_grants(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conn: &mut sqlx::PgConnection,
     schema: &str,
     role: &str,
+    scope: Scope,
 ) -> Result<Vec<String>, TenancyError> {
     use crate::migrate::v2::ledger::Ledger;
+    let read_only = scope == Scope::Sibling(SiblingRights::Read);
     let ledgers: Vec<String> = [Ledger::default_names(), Ledger::system()]
         .into_iter()
         .flat_map(|l| [l.table, l.events, l.progress, l.undo])
         .collect();
+    let table_check = if read_only {
+        "SELECT WITH GRANT OPTION"
+    } else {
+        "SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION, \
+         DELETE WITH GRANT OPTION"
+    };
     let relations: Vec<(String, bool)> = sqlx::query_as(
         "SELECT c.relname::text, c.relkind = 'S' FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') \
            AND NOT c.relname::text = ANY($2) \
-           AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(c.oid, \
+           AND CASE WHEN c.relkind = 'S' THEN NOT $4 AND has_sequence_privilege(c.oid, \
                  'USAGE WITH GRANT OPTION, SELECT WITH GRANT OPTION, UPDATE WITH GRANT OPTION') \
-               ELSE has_table_privilege(c.oid, 'SELECT WITH GRANT OPTION, \
-                 INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION, DELETE WITH GRANT OPTION') \
-               END \
+               ELSE has_table_privilege(c.oid, $3) END \
          ORDER BY 1",
     )
     .bind(schema)
     .bind(&ledgers)
-    .fetch_all(&mut **tx)
+    .bind(table_check)
+    .bind(read_only)
+    .fetch_all(&mut *conn)
     .await?;
     // `regprocedure` prints a name and argument types that read back the same.
-    let routines: Vec<String> = sqlx::query_scalar(
-        "SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc p \
-         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-         WHERE n.nspname = $1 AND p.prokind <> 'p' \
-           AND has_function_privilege(p.oid, 'EXECUTE WITH GRANT OPTION') \
-         ORDER BY 1",
-    )
-    .bind(schema)
-    .fetch_all(&mut **tx)
-    .await?;
+    let routines: Vec<String> = if scope == Scope::Tenant {
+        sqlx::query_scalar(
+            "SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = $1 AND p.prokind <> 'p' \
+               AND has_function_privilege(p.oid, 'EXECUTE WITH GRANT OPTION') \
+             ORDER BY 1",
+        )
+        .bind(schema)
+        .fetch_all(&mut *conn)
+        .await?
+    } else {
+        Vec::new()
+    };
     let (s, r) = (q(schema), q(role));
     let named = |sequences: bool| -> Vec<String> {
         relations
@@ -369,12 +407,10 @@ async fn own_object_grants(
     let (tables, sequences) = (named(false), named(true));
     // Rows only: TRIGGER, TRUNCATE or REFERENCES would let tenant SQL act
     // when the registry login writes these tables.
+    let rights = if read_only { "SELECT" } else { TABLE_RIGHTS };
     let mut stmts = Vec::new();
     if !tables.is_empty() {
-        stmts.push(format!(
-            "GRANT {TABLE_RIGHTS} ON TABLE {} TO {r}",
-            tables.join(", ")
-        ));
+        stmts.push(format!("GRANT {rights} ON TABLE {} TO {r}", tables.join(", ")));
     }
     if !sequences.is_empty() {
         stmts.push(format!(
@@ -388,7 +424,13 @@ async fn own_object_grants(
             routines.join(", ")
         ));
     }
-    stmts.extend(default_privileges(&s, &r));
+    let later = default_privileges(&s, &r);
+    match scope {
+        Scope::Tenant => stmts.extend(later),
+        Scope::Sibling(SiblingRights::Read) => {}
+        // Tables and sequences only, as a sibling holds no code.
+        Scope::Sibling(_) => stmts.extend(later.into_iter().take(2)),
+    }
     Ok(stmts)
 }
 
@@ -488,25 +530,18 @@ pub(crate) async fn secure_database_login(pool: &PgPool, login: &str) -> Result<
     refuse_writable(&mut conn, login, "then migrate again").await
 }
 
-/// What `role` gets in sibling schema `schema`: rows now and in tables
-/// made later, or only `USAGE` and `SELECT` in a shared one.
-pub(crate) fn sibling_grants(schema: &str, role: &str, rights: SiblingRights) -> Vec<String> {
-    let (x, r) = (q(schema), q(role));
-    if rights == SiblingRights::Read {
-        return vec![
-            format!("GRANT USAGE ON SCHEMA {x} TO {r}"),
-            format!("GRANT SELECT ON ALL TABLES IN SCHEMA {x} TO {r}"),
-        ];
-    }
-    vec![
-        format!("GRANT USAGE ON SCHEMA {x} TO {r}"),
-        format!("GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA {x} TO {r}"),
-        format!("GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA {x} TO {r}"),
-        format!("ALTER DEFAULT PRIVILEGES IN SCHEMA {x} GRANT {TABLE_RIGHTS} ON TABLES TO {r}"),
-        format!(
-            "ALTER DEFAULT PRIVILEGES IN SCHEMA {x} GRANT {SEQUENCE_RIGHTS} ON SEQUENCES TO {r}"
-        ),
-    ]
+/// What `role` gets in sibling schema `schema`: `USAGE`, then rows (or
+/// `SELECT` in a shared one) on what the running login may grant there,
+/// now and, for rows, in tables it makes later.
+pub(crate) async fn sibling_grants(
+    conn: &mut sqlx::PgConnection,
+    schema: &str,
+    role: &str,
+    rights: SiblingRights,
+) -> Result<Vec<String>, TenancyError> {
+    let mut stmts = vec![format!("GRANT USAGE ON SCHEMA {} TO {}", q(schema), q(role))];
+    stmts.extend(own_object_grants(conn, schema, role, Scope::Sibling(rights)).await?);
+    Ok(stmts)
 }
 
 const TABLE_RIGHTS: &str = "SELECT, INSERT, UPDATE, DELETE";
