@@ -971,6 +971,16 @@ pub(crate) fn pool_target_name(pool: &Pool) -> Option<String> {
     }
 }
 
+/// [`for_pool`] for a pool tagged as a tenant's or the registry's, else
+/// `None`: deferred work on it then uses these names, not its caller's.
+#[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+pub(crate) fn tagged_names(pool: &Pool) -> Option<SchemaNames> {
+    if !schema_aliases_configured() || !pool.with_role(|r| r.is_some()) {
+        return None;
+    }
+    Some(for_pool(pool))
+}
+
 /// The schema or database `pool` was tagged with as a tenant's.
 pub(crate) fn tagged_tenant(pool: &Pool) -> Option<String> {
     pool.with_role(|r| match r {

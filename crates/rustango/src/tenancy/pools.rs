@@ -599,7 +599,44 @@ pub(super) fn evict_to_fit<DB: Database>(
     evicted
 }
 
-/// How long [`TenantPools::close_tenant`] waits for connections in use: a
+/// Connections a never-cached background pool may open.
+const BACKGROUND_MAX_CONNECTIONS: u32 = 2;
+
+/// A tenant pool for background work: the cached one, or one of its own
+/// that [`Self::close`] closes. Never inserted into a cache.
+pub(crate) struct BackgroundPool {
+    pool: crate::sql::Pool,
+    own: bool,
+}
+
+impl BackgroundPool {
+    fn cached(pool: crate::sql::Pool) -> Self {
+        Self { pool, own: false }
+    }
+
+    fn own(pool: crate::sql::Pool) -> Self {
+        Self { pool, own: true }
+    }
+
+    pub(crate) fn pool(&self) -> &crate::sql::Pool {
+        &self.pool
+    }
+
+    /// Whether it is the cache's pool (else this call's own).
+    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    pub(crate) fn is_cached(&self) -> bool {
+        !self.own
+    }
+
+    /// Close it when it is this call's own; a dropped sqlx pool closes lazily.
+    pub(crate) async fn close(self) {
+        if self.own {
+            self.pool.close().await;
+        }
+    }
+}
+
+/// How long [`TenantPools::close_tenant`] waits for connections in use: a/// How long [`TenantPools::close_tenant`] waits for connections in use: a
 /// long query must not stall a decommission.
 pub const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -655,6 +692,12 @@ pub struct TenantPools<DB: TenantDb> {
     /// them (8.3 `require_head`), with the registry cache run id they were
     /// parked at. Per pools, never process-global.
     maintenance: std::sync::RwLock<std::collections::BTreeMap<String, Parked>>,
+    /// Ticks when the maintenance set changes, so tenant workers stop at once.
+    maintenance_changed: tokio::sync::watch::Sender<()>,
+    /// The watcher runs; else [`Self::background_pool`] keeps the set fresh.
+    watching_maintenance: std::sync::atomic::AtomicBool,
+    /// When a background pool last read the set, with no watcher running.
+    maintenance_read: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// A tenant in maintenance: the cache run id it was parked at, and when its
@@ -791,6 +834,9 @@ impl<DB: TenantDb> TenantPools<DB> {
             role_secret: Arc::default(),
             database_name: Arc::default(),
             maintenance: std::sync::RwLock::default(),
+            maintenance_changed: tokio::sync::watch::Sender::new(()),
+            watching_maintenance: std::sync::atomic::AtomicBool::new(false),
+            maintenance_read: std::sync::Mutex::new(None),
         }
     }
 
@@ -809,6 +855,14 @@ impl<DB: TenantDb> TenantPools<DB> {
             .into_iter()
             .map(|(slug, run)| (slug, Parked { run, checked: None }))
             .collect();
+        drop(set);
+        self.maintenance_changed.send_replace(());
+    }
+
+    /// Ticks each time the maintenance set may have changed.
+    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    pub(crate) fn maintenance_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.maintenance_changed.subscribe()
     }
 
     /// Tenants in maintenance after a failed migration, for the console banner.
@@ -1012,7 +1066,7 @@ fn over_budget(config: &TenantPoolsConfig, registry: u32, server: i32) -> Option
          (scoped_pool_max_connections {} + scoped_held_pool_max_connections {}) + registry \
          pool {registry}) but the server leaves {server} after reserved slots; lower \
          TenantPoolsConfig's knobs, raise max_connections, or put a pooler in front; \
-         pools held outside the cache, such as a job queue per tenant, come on top",
+         tenant job workers and sweeps add up to 2 connections per tenant they visit",
         config.max_cached_scoped_pools,
         config.scoped_pool_max_connections,
         config.scoped_held_pool_max_connections,
@@ -1075,29 +1129,42 @@ impl<DB: TenantDb> TenantPools<DB> {
             .maintenance
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut changed = false;
         for (slug, state, run) in rows {
             match state.as_str() {
                 "applied" => {
                     if set.get(&slug).is_some_and(|p| p.run != run) {
                         set.remove(&slug);
+                        changed = true;
                     }
                 }
                 // Mid-run: the run decides.
                 "running" => {}
                 _ => {
-                    set.entry(slug).or_insert(Parked { run, checked: None });
+                    if !set.contains_key(&slug) {
+                        set.insert(slug, Parked { run, checked: None });
+                        changed = true;
+                    }
                 }
             }
+        }
+        drop(set);
+        if changed {
+            self.maintenance_changed.send_replace(());
         }
         Ok(())
     }
 
     /// [`Self::sync_maintenance`] every few seconds while the pools live,
     /// so a tenant a CLI run leaves behind answers 503 here too.
+    /// Idempotent: one watcher per pools.
     pub(crate) fn watch_maintenance(self: &Arc<Self>)
     where
         DB: 'static,
     {
+        if self.watching_maintenance.swap(true, Ordering::AcqRel) {
+            return;
+        }
         // Weak: the watcher never keeps the pools (and their connections) open.
         let pools = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -1154,6 +1221,7 @@ impl<DB: TenantDb> TenantPools<DB> {
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .remove(slug);
+                    self.maintenance_changed.send_replace(());
                     return Ok(());
                 }
             }
@@ -1722,6 +1790,95 @@ impl<DB: TenantDb> TenantPools<DB> {
         Ok(self.operator_pool_dyn(org).await?.0)
     }
 
+    /// `org`'s pool for background work (sweeps, job probes): the cached one
+    /// if cached, else a small pool of its own that is never cached, so a
+    /// fleet pass evicts no request pool. A SQLite file is never created.
+    ///
+    /// # Errors
+    /// [`TenancyError::Maintenance`] for a tenant whose migrations failed,
+    /// else as [`Self::scoped_pool`].
+    pub(crate) async fn background_pool(&self, org: &Org) -> Result<BackgroundPool, TenancyError> {
+        self.read_maintenance_unwatched().await;
+        self.refuse_maintenance(&org.slug).await?;
+        match org.storage_mode {
+            StorageMode::Database => {
+                if org.backend_kind != DB::BACKEND {
+                    return Err(TenancyError::BackendMismatch {
+                        slug: org.slug.clone(),
+                        org: org.backend_kind,
+                        serving: DB::BACKEND,
+                    });
+                }
+                let source = PoolSource::database(org);
+                if let Some(pool) = self.peek_database_pool(&org.slug, &source).await {
+                    return Ok(BackgroundPool::cached(DB::into_pool((*pool).clone())));
+                }
+                let _slot = self
+                    .gate
+                    .get_or_init(|| BuildGate::new(&self.config))
+                    .admit()
+                    .await?;
+                let url = self.resolved_database_url(org).await?;
+                let url = tag_org_url(org, &url);
+                let url = if url.starts_with("sqlite:") {
+                    sqlite_without_create(&url).into()
+                } else {
+                    url
+                };
+                let mut config = self.config.clone();
+                config.database_pool_max_connections = BACKGROUND_MAX_CONNECTIONS;
+                let pool = build_database_pool::<DB>(&url, &config, 0).await?;
+                Ok(BackgroundPool::own(DB::into_pool(pool)))
+            }
+            StorageMode::Schema => {
+                #[cfg(feature = "postgres")]
+                if let Some(pg) =
+                    (self as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
+                {
+                    return pg.pg_background_pool(org).await;
+                }
+                Err(TenancyError::SchemaModeUnsupported {
+                    slug: org.slug.clone(),
+                })
+            }
+        }
+    }
+
+    /// With no watcher running (a worker or CLI binary), read the
+    /// maintenance set at most every few seconds, so the gate holds there too.
+    async fn read_maintenance_unwatched(&self) {
+        if self.watching_maintenance.load(Ordering::Acquire) {
+            return;
+        }
+        {
+            let mut read = self
+                .maintenance_read
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if read.is_some_and(|t| t.elapsed() < MAINTENANCE_RECHECK) {
+                return;
+            }
+            *read = Some(std::time::Instant::now());
+        }
+        if let Err(e) = self.sync_maintenance().await {
+            tracing::warn!(
+                target: "rustango::tenancy",
+                error = %e,
+                "reading tenant migration states failed; maintenance unchanged"
+            );
+        }
+    }
+
+    /// The cached queries pool for `slug` from `source`, LRU stamp untouched.
+    async fn peek_database_pool(
+        &self,
+        slug: &str,
+        source: &PoolSource,
+    ) -> Option<Arc<sqlx::Pool<DB>>> {
+        let cache = self.cache.read().await;
+        CachedPool::lookup(&cache, slug, source).map(|e| Arc::clone(&e.pool))
+    }
+
     /// Pre-warm pools for every active database-mode tenant. Useful
     /// at boot so the *first* request per tenant doesn't pay TCP +
     /// TLS + auth + sqlx-ramp-up on the hot path. Bounded by
@@ -2074,6 +2231,27 @@ impl TenantPools<sqlx::Postgres> {
             }
         }
         Err(super::schema_role::login_error(&role, err))
+    }
+
+    /// [`TenantPools::background_pool`] for a schema tenant: its cached
+    /// scoped pool, else one built the same way and never cached.
+    async fn pg_background_pool(&self, org: &Org) -> Result<BackgroundPool, TenancyError> {
+        let schema = org.effective_schema().to_owned();
+        let source = PoolSource::Schema(schema.clone());
+        {
+            let cache = self.scoped_cache.read().await;
+            if let Some(e) = CachedPool::lookup(&cache, &org.slug, &source) {
+                return Ok(BackgroundPool::cached((*e.pool).clone().into()));
+            }
+        }
+        let registry = self.pg_registry(&org.slug)?.clone();
+        let timeout = self.config.database_pool_acquire_timeout;
+        let path =
+            TenantSearchPath::open(&registry, &schema, FallThrough::OpenPool, timeout).await?;
+        let (pool, _) = self
+            .build_scoped_pool(&path, &registry, &schema, BACKGROUND_MAX_CONNECTIONS)
+            .await?;
+        Ok(BackgroundPool::own(pool.into()))
     }
 
     /// A small uncached pool on the tenant's schema logging in as the registry.

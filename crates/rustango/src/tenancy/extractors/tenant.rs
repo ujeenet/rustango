@@ -114,6 +114,8 @@ impl<DB: TenantDb> TenantConnCell<DB> {
 /// ```
 pub struct Tenant<DB: TenantDb> {
     pub org: Org,
+    /// The tenant as resolved, apart from the caller-mutable `org`.
+    bound: Option<crate::core::tenant::TenantSlug>,
     conn: TenantConnCell<DB>,
     /// The tenant's pool, with the backend type erased. It is always
     /// tenant-scoped. In PG schema mode
@@ -259,6 +261,7 @@ impl<DB: TenantDb> Tenant<DB> {
             Box::pin(async move { Ok(TenantConn::database(pool.acquire().await?, id)) })
         });
         Self {
+            bound: crate::core::tenant::TenantSlug::of(&org),
             org,
             pool: erased,
             origin,
@@ -333,6 +336,7 @@ impl<DB: TenantDb> Tenant<DB> {
             Box::pin(async move { pools.acquire(&org).await })
         });
         Self {
+            bound: crate::core::tenant::TenantSlug::of(&org),
             org,
             conn: TenantConnCell::new(source),
             pool,
@@ -357,11 +361,27 @@ impl<DB: TenantDb> Tenant<DB> {
 /// ```
 pub struct TenantScope {
     pub org: Org,
+    /// The tenant as resolved, apart from the caller-mutable `org`.
+    bound: Option<crate::core::tenant::TenantSlug>,
     pool: crate::sql::Pool,
     origin: Origin,
 }
 
+impl<DB: TenantDb> Tenant<DB> {
+    /// The tenant as it was resolved, whatever `org` holds now.
+    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    pub(crate) fn bound(&self) -> Option<&crate::core::tenant::TenantSlug> {
+        self.bound.as_ref()
+    }
+}
+
 impl TenantScope {
+    /// The tenant as it was resolved, whatever `org` holds now.
+    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    pub(crate) fn bound(&self) -> Option<&crate::core::tenant::TenantSlug> {
+        self.bound.as_ref()
+    }
+
     /// The tenant's pool, as [`Tenant::pool`].
     #[must_use]
     pub fn pool(&self) -> &crate::sql::Pool {
@@ -384,7 +404,13 @@ impl TenantScope {
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) fn for_test(org: Org, pool: crate::sql::Pool) -> Self {
         let origin = Origin::for_test(pool.clone());
-        Self { org, pool, origin }
+        let bound = crate::core::tenant::TenantSlug::of(&org);
+        Self {
+            org,
+            bound,
+            pool,
+            origin,
+        }
     }
 }
 
@@ -401,9 +427,18 @@ impl<S, T> TenantArg<S> for T where T: FromRequestParts<S> + Into<TenantScope> +
 impl<DB: TenantDb> From<Tenant<DB>> for TenantScope {
     fn from(t: Tenant<DB>) -> Self {
         let Tenant {
-            org, pool, origin, ..
+            org,
+            bound,
+            pool,
+            origin,
+            ..
         } = t;
-        Self { org, pool, origin }
+        Self {
+            org,
+            bound,
+            pool,
+            origin,
+        }
     }
 }
 
@@ -735,7 +770,13 @@ where
             .await
             .map_err(TenantRejection::from)?;
         let origin = Origin::of(mounted.session_keys());
-        Ok(Self { org, pool, origin })
+        let bound = crate::core::tenant::TenantSlug::of(&org);
+        Ok(Self {
+            org,
+            bound,
+            pool,
+            origin,
+        })
     }
 }
 
