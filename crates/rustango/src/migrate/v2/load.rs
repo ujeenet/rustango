@@ -42,7 +42,7 @@ pub(crate) struct Project {
     /// The replaced files still on disk (7.7), by `(app, id)`: a database
     /// that ran part of a squashed range runs the rest from them.
     pub(crate) kept: BTreeMap<(String, String), Loaded>,
-    /// The `library.toml` marker of each library folder, checked against its files.
+    /// The `library.marker` of each library folder, checked against its files.
     pub(crate) libraries: Vec<crate::migrate::library::Marker>,
 }
 
@@ -227,7 +227,7 @@ fn refuse_foreign_writes(
     for l in files {
         let hit = written_tables(l)?
             .into_iter()
-            .find(|(t, _)| TableOwner::of(t, &[]) == TableOwner::Framework);
+            .find(|(t, _)| TableOwner::is_framework(t));
         if let Some((t, at)) = hit {
             return Err(LoadError::new(
                 Code::FrameworkTable,
@@ -501,7 +501,7 @@ pub(crate) fn load_file(path: &Path, text: &str) -> Result<Loaded, LoadError> {
 
 /// `<NNNN>_<slug>`: four or more digits, a lowercase slug of at most 50
 /// bytes, never `auto`.
-fn check_name(stem: &str, at: &str) -> Result<(), LoadError> {
+pub(crate) fn check_name(stem: &str, at: &str) -> Result<(), LoadError> {
     let bad = |why: &str| {
         Err(LoadError::new(
             Code::Name,

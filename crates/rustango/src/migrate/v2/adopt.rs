@@ -184,7 +184,8 @@ fn link_checkpoints(
         serde_json::from_value::<super::state::StateDoc>(body["state"].clone())
             .map_err(|e| err(Code::File, at, e.to_string()))
     };
-    // `(app, id, target, tables)`; `None` target: a library's root file, whatever its target.
+    // `(app, id, target, tables)`; `None` target: the library file that first
+    // has the table, whatever its target.
     type Owner = (
         String,
         String,
@@ -203,13 +204,10 @@ fn link_checkpoints(
             ))
         })
         .collect::<Result<_, LoadError>>()?;
-    owned.extend(libraries.iter().filter_map(|m| {
-        Some((
-            m.app.clone(),
-            m.root()?.to_owned(),
-            None,
-            m.tables.iter().cloned().collect(),
-        ))
+    owned.extend(libraries.iter().flat_map(|m| {
+        m.tables
+            .iter()
+            .map(|(t, id)| (m.app.clone(), id.clone(), None, [t.clone()].into()))
     }));
     for (_, _, body) in planned.iter_mut() {
         let d = doc(body)?;
@@ -258,7 +256,7 @@ fn checkpoint(
             m.snapshot
                 .tables
                 .iter()
-                .filter(|t| TableOwner::of(&t.name, &[]) == TableOwner::Framework)
+                .filter(|t| TableOwner::is_framework(&t.name))
                 .cloned()
                 .collect()
         })

@@ -6505,48 +6505,79 @@ async fn a_library_chain_takes_over_after_v1(b: B) {
         .is_empty());
 }
 
-const LB_NOTE: &str = r#"{"engine": 2, "format": 1, "id": "0001_initial", "app": "lb", "target": "tenant",
-  "parents": [], "operations": [{"op": "adopt_table", "v": 1, "table": {"name": "lb_note",
+const LB_NOTE: &str = r#"{"engine": 2, "format": 1, "id": "0001_initial", "app": "lbr", "target": "tenant",
+  "parents": [], "operations": [{"op": "adopt_table", "v": 1, "table": {"name": "lbr_note",
   "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true,
   "nullable": false}]}}]}"#;
 
-/// A library whose folder is gone leaves rows no file names: the run warns
-/// and goes on with the project's own pending files.
-async fn a_removed_library_only_warns(b: B) {
-    let Some(db) = fresh(b).await else { return };
+// The library this test binary links for app `lbr`.
+crate::register_library!(&[("0001_initial", LB_NOTE)]);
+
+/// Migrate a project with an app folder (`library`: the linked `lbr`
+/// library's, synced; else a project app `pa`), delete it, add a project
+/// file: the run's result.
+async fn run_after_deleting_a_folder(b: B, library: bool) -> Option<Result<Report, RunError>> {
+    let db = fresh(b).await?;
     let pool = &db.pool;
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("migrations");
     let t = json!([{"op": "create_table", "v": 1, "table": {"name": "lb_t", "scope": "tenant",
         "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]);
     put(&dir, "0001_t", &v2("0001_t", &[], t));
-    let lib =
-        crate::migrate::library::Library::new("lb-lib", "1.0.0", &[("0001_initial", LB_NOTE)])
+    if library {
+        let lib = crate::migrate::library::Library::registered("lbr")
+            .unwrap()
             .unwrap();
-    lib.sync(&dir).unwrap();
+        lib.sync(&dir).unwrap();
+    } else {
+        let f = LB_NOTE.replace("lbr", "pa").replace("adopt_table", "create_table");
+        let f: Value = serde_json::from_str(&f).unwrap();
+        put(&root.path().join("pa").join("migrations"), "0001_initial", &f);
+    }
     migrate(pool, &dir, &opts())
         .await
         .unwrap_or_else(|e| panic!("{b:?}: {e}"));
-    std::fs::remove_dir_all(root.path().join("lb")).unwrap();
+    let app = if library { "lbr" } else { "pa" };
+    std::fs::remove_dir_all(root.path().join(app)).unwrap();
     let n = json!([{"op": "add_column", "v": 1, "table": "lb_t",
         "column": {"column": "n", "ty": "i32", "nullable": true}}]);
     put(&dir, "0002_n", &v2("0002_n", &["0001_t"], n));
-    let rep = migrate(pool, &dir, &opts())
-        .await
-        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    Some(migrate(pool, &dir, &opts()).await)
+}
+
+/// A linked library whose folder is gone leaves rows no file names: the run
+/// warns and goes on with the project's own pending files.
+async fn a_removed_library_only_warns(b: B) {
+    let Some(rep) = run_after_deleting_a_folder(b, true).await else {
+        return;
+    };
+    let rep = rep.unwrap_or_else(|e| panic!("{b:?}: {e}"));
     assert_eq!(rep.applied, ["0002_n"], "{b:?}");
     assert!(
         rep.warnings
             .iter()
-            .any(|w| w.contains("lb:0001_initial") && w.contains("left alone")),
+            .any(|w| w.contains("lbr:0001_initial") && w.contains("left alone")),
         "{b:?}: {:?}",
         rep.warnings
+    );
+}
+
+/// A project app's deleted folder is no library: its rows still refuse the run.
+async fn a_deleted_app_folder_still_refuses(b: B) {
+    let Some(rep) = run_after_deleting_a_folder(b, false).await else {
+        return;
+    };
+    let e = rep.expect_err("a deleted project app refuses");
+    assert!(
+        e.to_string().contains("pa:0001_initial") && e.to_string().contains("pending"),
+        "{b:?}: {e}"
     );
 }
 
 per_backend!(
     a_library_chain_takes_over_after_v1,
     a_removed_library_only_warns,
+    a_deleted_app_folder_still_refuses,
     old_writer_survives_expand,
     a_model_on_the_through_table_owns_it,
     apply_rollback_reapply,
@@ -7642,7 +7673,7 @@ fn framework_state(b: B) -> State {
     for t in snap
         .tables
         .iter()
-        .filter(|t| t.name.starts_with(super::super::make::FRAMEWORK_PREFIX) && tenant(&t.name))
+        .filter(|t| crate::migrate::library::TableOwner::is_framework(&t.name) && tenant(&t.name))
     {
         let ts = super::super::make::table_of(t, &snap, &backends, "framework").unwrap();
         st.tables.insert(

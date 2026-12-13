@@ -2,7 +2,7 @@
 //!
 //! The library keeps its chain as an ordinary app folder in its own repo
 //! and embeds it. Its sync command ([`Library::sync`]) writes the files
-//! into the project's `<app>/migrations/` with a `library.toml`
+//! into the project's `<app>/migrations/` with a `library.marker`
 //! [`Marker`]. The files then run as project files; the marker makes the
 //! folder the library's: `make`, `squash`, `rebase` and `merge` refuse it,
 //! every load checks the files against it, and `adopt` leaves its tables
@@ -20,38 +20,33 @@
 //! lib.sync(std::path::Path::new("migrations"))?;
 //! ```
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::v2::load::Loaded;
 use super::v2::{Code, LoadError};
+use super::MigrateError;
 
-/// The marker's file name, in the library's app folder.
-pub const MARKER_FILE: &str = "library.toml";
+/// The marker's file name, in the library's app folder. JSON, but not
+/// `*.json`: every migration reader skips it, old releases included.
+pub const MARKER_FILE: &str = "library.marker";
 
 /// The marker format this release reads and writes.
 pub const MARKER_FORMAT: u32 = 1;
 
-/// `library.toml`: which crate owns an app folder, and what it shipped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// `library.marker`: which crate owns an app folder, and what it shipped.
+/// Read-only: [`Library::new`] builds it, [`Marker::read`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Marker {
-    /// [`MARKER_FORMAT`] when written; a higher one is refused.
-    pub format: u32,
-    /// The crate that ships the files (its Cargo package name).
-    #[serde(rename = "crate")]
-    pub crate_name: String,
-    /// The crate version that wrote the marker.
-    pub version: String,
-    /// The app label of every file, and the folder's name.
-    pub app: String,
-    /// Every table the chain creates or adopts, sorted.
-    pub tables: Vec<String>,
-    /// Every file, in id order.
-    pub files: Vec<MarkerFile>,
+    pub(crate) crate_name: String,
+    pub(crate) version: String,
+    pub(crate) app: String,
+    /// Each table the chain creates or adopts, to the first file that has it.
+    pub(crate) tables: BTreeMap<String, String>,
+    pub(crate) files: Vec<MarkerFile>,
 }
 
 /// One shipped file in a [`Marker`].
@@ -59,21 +54,53 @@ pub struct Marker {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct MarkerFile {
-    /// The file id (its stem).
-    pub id: String,
-    /// The file's engine v2 checksum, as the ledger records it.
-    pub checksum: String,
+    id: String,
+    checksum: String,
 }
 
 impl MarkerFile {
-    /// A file entry.
+    /// The file id (its stem).
     #[must_use]
-    pub fn new(id: impl Into<String>, checksum: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            checksum: checksum.into(),
-        }
+    pub fn id(&self) -> &str {
+        &self.id
     }
+
+    /// The file's engine v2 checksum, as the ledger records it.
+    #[must_use]
+    pub fn checksum(&self) -> &str {
+        &self.checksum
+    }
+}
+
+/// The marker on disk.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkerDoc {
+    format: u32,
+    #[serde(rename = "crate")]
+    crate_name: String,
+    version: String,
+    app: String,
+    tables: BTreeMap<String, String>,
+    files: Vec<MarkerFile>,
+}
+
+/// Why a marker does not read.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum MarkerError {
+    /// Not JSON, an unknown key, or a missing one.
+    #[error("not a library marker: {0}")]
+    Json(#[from] serde_json::Error),
+    /// A format this release does not read.
+    #[error("marker format {0}: this rustango reads 1 to {MARKER_FORMAT} (upgrade rustango for a newer one)")]
+    Format(u64),
+    /// An app label that is not `[a-z][a-z0-9_]*`.
+    #[error("app `{0}` is not a label of a-z, 0-9 and _")]
+    App(String),
+    /// A file id that is not `<NNNN>_<slug>`, or a table's file it does not list.
+    #[error("file `{0}` is not one of its files, or not a migration id")]
+    File(String),
 }
 
 /// Why a library chain does not load, sync or match its marker.
@@ -81,8 +108,30 @@ impl MarkerFile {
 #[non_exhaustive]
 pub enum LibraryError {
     /// The library's own files do not load as one engine v2 app.
-    #[error("{krate}: its migrations do not load: {msg}")]
-    Chain { krate: String, msg: String },
+    #[error("{krate}: its migrations do not load: {source}")]
+    Load {
+        krate: String,
+        #[source]
+        source: Box<MigrateError>,
+    },
+    /// The library embeds no file.
+    #[error("{krate}: it embeds no migration file")]
+    Empty { krate: String },
+    /// The app label is not `[a-z][a-z0-9_]*`, or it is the project's or the framework's.
+    #[error(
+        "{krate}: app label `{app}` must be a-z, 0-9 and _, and not `project` or a framework \
+         label: give the folder its own name"
+    )]
+    App { krate: String, app: String },
+    /// An embedded name that is not a migration id.
+    #[error("{krate}: `{name}` is not a migration file name (`<NNNN>_<slug>`)")]
+    FileName { krate: String, name: String },
+    /// A file with `requires`: it would tie the library to project ids.
+    #[error("{krate}: {id} has `requires`: a library file cannot name project ids")]
+    Requires { krate: String, id: String },
+    /// Two linked crates register a chain for one app.
+    #[error("crates {} all register a migration chain for app `{app}`", crates.join(", "))]
+    Duplicate { app: String, crates: Vec<String> },
     /// A file on disk differs from what the library shipped (a hand edit).
     #[error(
         "{krate}: {} differs from the file it shipped; restore it (delete it and sync again), \
@@ -103,13 +152,35 @@ pub enum LibraryError {
     /// A JSON file in the library's folder that the library does not ship.
     #[error("{krate}: {} is not one of its files; move it to your own app folder", path.display())]
     Foreign { krate: String, path: PathBuf },
-    /// The folder holds another crate's chain, or the project owns one of
-    /// the library's tables already.
-    #[error("{krate}: {msg}")]
-    Conflict { krate: String, msg: String },
+    /// The folder holds another crate's chain.
+    #[error("{krate}: {} belongs to {owner} (app `{app}`)", folder.display())]
+    Taken {
+        krate: String,
+        folder: PathBuf,
+        owner: String,
+        app: String,
+    },
+    /// The project's migrations do not read, or mix engine v1 and v2.
+    #[error("{krate}: the project's migrations: {source}")]
+    Project {
+        krate: String,
+        #[source]
+        source: Box<MigrateError>,
+    },
+    /// A project file changes one of the library's tables.
+    #[error("{krate}: {source}")]
+    Owned {
+        krate: String,
+        #[source]
+        source: Box<MigrateError>,
+    },
     /// A marker that does not read.
-    #[error("{}: {msg}", path.display())]
-    Marker { path: PathBuf, msg: String },
+    #[error("{}: {source}", path.display())]
+    Marker {
+        path: PathBuf,
+        #[source]
+        source: MarkerError,
+    },
     /// A read or write failed.
     #[error("{}: {source}", path.display())]
     Io {
@@ -128,12 +199,24 @@ impl LibraryError {
     }
 }
 
+/// `[a-z][a-z0-9_]*`: an app label that is also a safe folder name.
+fn is_label(s: &str) -> bool {
+    let mut b = s.bytes();
+    b.next().is_some_and(|c| c.is_ascii_lowercase())
+        && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+/// A migration id, so a safe file name.
+fn is_id(s: &str) -> bool {
+    super::v2::load::check_name(s, s).is_ok()
+}
+
 impl Marker {
     /// The marker in `folder`, `None` when it has none.
     ///
     /// # Errors
-    /// [`LibraryError::Marker`] for bad TOML, an unknown key or a newer
-    /// format; [`LibraryError::Io`] when it cannot be read.
+    /// [`LibraryError::Marker`] for a marker that does not read;
+    /// [`LibraryError::Io`] when it cannot be read.
     pub fn read(folder: &Path) -> Result<Option<Self>, LibraryError> {
         let path = folder.join(MARKER_FILE);
         if !path.is_file() {
@@ -142,54 +225,86 @@ impl Marker {
         let text = crate::text_file::read(&path).map_err(LibraryError::io(&path))?;
         Self::parse(&text)
             .map(Some)
-            .map_err(|msg| LibraryError::Marker { path, msg })
+            .map_err(|source| LibraryError::Marker { path, source })
     }
 
-    fn parse(text: &str) -> Result<Self, String> {
-        #[derive(Deserialize)]
-        struct Head {
-            format: u32,
-        }
+    fn parse(text: &str) -> Result<Self, MarkerError> {
+        let v: serde_json::Value = serde_json::from_str(text)?;
         // The format first: a newer marker may have keys this one refuses.
-        let head: Head = toml::from_str::<toml::Table>(text)
-            .map_err(|e| e.message().to_owned())
-            .and_then(|t| {
-                toml::Value::Table(t)
-                    .try_into()
-                    .map_err(|_| "no integer `format`".to_owned())
-            })?;
-        if head.format > MARKER_FORMAT {
-            return Err(format!(
-                "marker format {} is newer than this rustango reads ({MARKER_FORMAT}): upgrade rustango",
-                head.format
-            ));
+        let format = v.get("format").and_then(serde_json::Value::as_u64);
+        match format {
+            Some(f) if (1..=u64::from(MARKER_FORMAT)).contains(&f) => {}
+            Some(f) => return Err(MarkerError::Format(f)),
+            None => return Err(MarkerError::Format(0)),
         }
-        toml::from_str(text).map_err(|e| e.message().to_owned())
+        let d: MarkerDoc = serde_json::from_value(v)?;
+        if !is_label(&d.app) {
+            return Err(MarkerError::App(d.app));
+        }
+        if let Some(f) = d.files.iter().find(|f| !is_id(&f.id)) {
+            return Err(MarkerError::File(f.id.clone()));
+        }
+        if let Some(id) = d
+            .tables
+            .values()
+            .find(|id| !d.files.iter().any(|f| f.id == **id))
+        {
+            return Err(MarkerError::File(id.clone()));
+        }
+        Ok(Self {
+            crate_name: d.crate_name,
+            version: d.version,
+            app: d.app,
+            tables: d.tables,
+            files: d.files,
+        })
     }
 
-    /// The marker as `library.toml` text.
-    ///
-    /// # Panics
-    /// Never: every field is a string, an integer or a list of them.
-    #[must_use]
-    pub fn to_toml(&self) -> String {
-        format!(
-            "# Written by the sync command of {}; do not edit.\n{}",
-            self.crate_name,
-            toml::to_string(self).expect("a marker serializes")
-        )
+    fn to_json(&self) -> String {
+        let d = MarkerDoc {
+            format: MARKER_FORMAT,
+            crate_name: self.crate_name.clone(),
+            version: self.version.clone(),
+            app: self.app.clone(),
+            tables: self.tables.clone(),
+            files: self.files.clone(),
+        };
+        let mut s = serde_json::to_string_pretty(&d).expect("a marker serializes");
+        s.push('\n');
+        s
     }
 
-    /// Whether the library's chain owns `table`.
+    /// The crate that ships the files (its Cargo package name).
     #[must_use]
-    pub fn owns(&self, table: &str) -> bool {
-        self.tables.iter().any(|t| t == table)
+    pub fn crate_name(&self) -> &str {
+        &self.crate_name
     }
 
-    /// The first file's id: what a project file names in `depends_on`.
+    /// The crate version that wrote the marker.
     #[must_use]
-    pub fn root(&self) -> Option<&str> {
-        self.files.first().map(|f| f.id.as_str())
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// The app label of every file, and the folder's name.
+    #[must_use]
+    pub fn app(&self) -> &str {
+        &self.app
+    }
+
+    /// Every table the chain creates or adopts, sorted.
+    pub fn tables(&self) -> impl Iterator<Item = &str> {
+        self.tables.keys().map(String::as_str)
+    }
+
+    /// Every file, in id order.
+    #[must_use]
+    pub fn files(&self) -> &[MarkerFile] {
+        &self.files
+    }
+
+    pub(crate) fn owns(&self, table: &str) -> bool {
+        self.tables.contains_key(table)
     }
 
     fn checksum_of(&self, id: &str) -> Option<&str> {
@@ -205,6 +320,7 @@ impl Marker {
 #[non_exhaustive]
 pub struct Library {
     marker: Marker,
+    /// `(id, text)`, in id order.
     files: Vec<(String, String)>,
 }
 
@@ -220,6 +336,9 @@ pub struct SyncReport {
     /// `dbmigrate adopt` leaves the library's tables to its chain. Sync
     /// again after `adopt` to write the files.
     pub marker_only: bool,
+    /// With [`Self::marker_only`]: the library's tables the project's v1
+    /// chain holds, which its chain takes over at `adopt`.
+    pub taken: Vec<String>,
 }
 
 impl Library {
@@ -227,52 +346,75 @@ impl Library {
     /// `embed_migrations!` folder) as one engine v2 app.
     ///
     /// # Errors
-    /// [`LibraryError::Chain`]: a file does not load, the folder is empty or
-    /// not engine v2, the label is `project` or a framework one, or a file
-    /// has `requires` (it would tie the library to project ids).
+    /// [`LibraryError::Load`] when a file does not load or replay,
+    /// [`LibraryError::Empty`], [`LibraryError::FileName`],
+    /// [`LibraryError::App`] for a bad or reserved label, and
+    /// [`LibraryError::Requires`].
     pub fn new(
         crate_name: &str,
         version: &str,
         files: &[(&str, &str)],
     ) -> Result<Self, LibraryError> {
-        let chain = |msg: String| LibraryError::Chain {
-            krate: crate_name.to_owned(),
-            msg,
+        let krate = || crate_name.to_owned();
+        let load = |e: LoadError| LibraryError::Load {
+            krate: krate(),
+            source: Box::new(e.into()),
         };
-        let project = super::v2::load::load_embedded(&[files]).map_err(|e| chain(e.to_string()))?;
+        // The names first: each becomes a file name in the project.
+        if let Some((name, _)) = files.iter().find(|(s, _)| !is_id(s)) {
+            return Err(LibraryError::FileName {
+                krate: krate(),
+                name: (*name).to_owned(),
+            });
+        }
+        let project = super::v2::load::load_embedded(&[files]).map_err(load)?;
         let mut all: Vec<&Loaded> = project.files.iter().chain(project.kept.values()).collect();
         all.sort_by(|a, b| a.file.id.cmp(&b.file.id));
         let Some(first) = all.first() else {
-            return Err(chain("no migration files".into()));
+            return Err(LibraryError::Empty { krate: krate() });
         };
         let app = first.file.app.clone();
-        if app == "project" || super::v2::system::is_system_app(&app) || app.starts_with("rustango")
+        if !is_label(&app)
+            || app == "project"
+            || super::v2::system::is_system_app(&app)
+            || app.starts_with("rustango")
         {
-            return Err(chain(format!(
-                "app label `{app}` is the project's or the framework's: give the folder its own name"
-            )));
+            return Err(LibraryError::App {
+                krate: krate(),
+                app,
+            });
         }
         if let Some(f) = all.iter().find(|f| !f.file.requires.is_empty()) {
-            return Err(chain(format!(
-                "{} has `requires`: a library file cannot name project ids",
-                f.at
-            )));
+            return Err(LibraryError::Requires {
+                krate: krate(),
+                id: f.file.id.clone(),
+            });
         }
-        let replayed = super::v2::load::replay(&project).map_err(|e| chain(e.to_string()))?;
-        let tables: BTreeSet<String> = replayed
-            .states
+        let mut first_in: BTreeMap<String, String> = BTreeMap::new();
+        let states = super::v2::load::replay_with(&project, |_, i, st| {
+            for t in st.tables.keys() {
+                first_in
+                    .entry(t.to_string())
+                    .or_insert_with(|| project.files[i].file.id.clone());
+            }
+        })
+        .map_err(load)?;
+        let last: BTreeSet<String> = states
             .values()
             .flat_map(|s| s.tables.keys().map(ToString::to_string))
             .collect();
+        first_in.retain(|t, _| last.contains(t));
         let marker = Marker {
-            format: MARKER_FORMAT,
-            crate_name: crate_name.to_owned(),
+            crate_name: krate(),
             version: version.to_owned(),
             app,
-            tables: tables.into_iter().collect(),
+            tables: first_in,
             files: all
                 .iter()
-                .map(|l| MarkerFile::new(l.file.id.clone(), l.checksum.clone()))
+                .map(|l| MarkerFile {
+                    id: l.file.id.clone(),
+                    checksum: l.checksum.clone(),
+                })
                 .collect(),
         };
         let mut files: Vec<(String, String)> = files
@@ -284,14 +426,24 @@ impl Library {
     }
 
     /// The library this binary links for app `app`, from
-    /// [`register_library!`](crate::register_library).
-    #[must_use]
-    pub fn registered(app: &str) -> Option<Result<Self, LibraryError>> {
-        inventory::iter::<LibraryEntry>
+    /// [`register_library!`](crate::register_library); `None` when none is.
+    ///
+    /// # Errors
+    /// [`LibraryError::Duplicate`] when two crates register `app`; the
+    /// errors of [`Library::new`] when its chain does not load.
+    pub fn registered(app: &str) -> Result<Option<Self>, LibraryError> {
+        let mine: Vec<&LibraryEntry> = inventory::iter::<LibraryEntry>
             .into_iter()
-            .map(|e| Self::new(e.crate_name, e.version, e.files))
-            // A registration that does not load is reported, not skipped.
-            .find(|l| !matches!(l, Ok(l) if l.marker.app != app))
+            .filter(|e| e.app().as_deref() == Some(app))
+            .collect();
+        match mine.as_slice() {
+            [] => Ok(None),
+            [e] => Self::new(e.crate_name, e.version, e.files).map(Some),
+            many => Err(LibraryError::Duplicate {
+                app: app.to_owned(),
+                crates: many.iter().map(|e| e.crate_name.to_owned()).collect(),
+            }),
+        }
     }
 
     /// The marker this release writes.
@@ -307,38 +459,40 @@ impl Library {
     }
 
     /// Write the chain and its marker into the project around the
-    /// migrations dir `dir`. On engine v1 only the marker is written.
-    /// Files already in place are kept; nothing is written when any
-    /// refusal applies.
+    /// migrations dir `dir`. On an engine v1 project only the marker is
+    /// written. Files already in place are kept; nothing is written when
+    /// any refusal applies.
     ///
     /// # Errors
     /// [`LibraryError::Edited`] for a hand-edited file, [`LibraryError::Changed`]
     /// when this release changes or drops a file the marker's release
     /// shipped, [`LibraryError::Foreign`] for a file the library does not
-    /// ship, [`LibraryError::Conflict`] for another crate's folder, a mixed
-    /// project, or a project chain that owns one of the library's tables.
+    /// ship, [`LibraryError::Taken`] for another crate's folder,
+    /// [`LibraryError::Project`] for a mixed or unreadable project, and
+    /// [`LibraryError::Owned`] when a project file owns one of its tables.
     pub fn sync(&self, dir: &Path) -> Result<SyncReport, LibraryError> {
         let m = &self.marker;
-        let conflict = |msg: String| LibraryError::Conflict {
-            krate: m.crate_name.clone(),
-            msg,
+        let krate = || m.crate_name.clone();
+        let project_err = |e: MigrateError| LibraryError::Project {
+            krate: krate(),
+            source: Box::new(e),
         };
         let root = super::file::project_root_of(dir);
         let folder = root.join(&m.app).join("migrations");
         let old = Marker::read(&folder)?;
         if let Some(old) = &old {
             if old.crate_name != m.crate_name || old.app != m.app {
-                return Err(conflict(format!(
-                    "{} belongs to {} (app `{}`)",
-                    folder.display(),
-                    old.crate_name,
-                    old.app
-                )));
+                return Err(LibraryError::Taken {
+                    krate: krate(),
+                    folder,
+                    owner: old.crate_name.clone(),
+                    app: old.app.clone(),
+                });
             }
             for f in &old.files {
                 if m.checksum_of(&f.id) != Some(f.checksum.as_str()) {
                     return Err(LibraryError::Changed {
-                        krate: m.crate_name.clone(),
+                        krate: krate(),
                         version: m.version.clone(),
                         was: old.version.clone(),
                         id: f.id.clone(),
@@ -346,37 +500,45 @@ impl Library {
                 }
             }
         }
-        let engine = super::ProjectEngine::of_project(dir).map_err(|e| conflict(e.to_string()))?;
-        let marker_only = match engine {
-            super::ProjectEngine::V1 => true,
-            super::ProjectEngine::V2 { .. } => false,
-            super::ProjectEngine::Mixed { .. } => {
-                return Err(conflict(
-                    "the project mixes engine v1 and v2 files: fix that first".into(),
-                ))
-            }
-        };
+        let engine = super::ProjectEngine::of_project(dir).map_err(project_err)?;
+        if let super::ProjectEngine::Mixed { v1, v2 } = engine {
+            return Err(project_err(MigrateError::MixedEngine { v1, v2 }));
+        }
+        // Only real v1 files hold the project on engine v1; a fresh one takes the files.
+        let v1 = v1_files(dir).map_err(project_err)?;
+        let marker_only = !v1.is_empty();
+        let mut taken = Vec::new();
         let mut todo: Vec<(PathBuf, &str)> = Vec::new();
-        if !marker_only {
+        if marker_only {
+            let held = v1_tables(&v1);
+            taken = m
+                .tables()
+                .filter(|t| held.contains(*t))
+                .map(str::to_owned)
+                .collect();
+        } else {
             let on_disk = json_files(&folder)?;
             for path in &on_disk {
-                let id = stem(path);
-                let Some(want) = m.checksum_of(&id) else {
+                let Some(want) = m.checksum_of(&stem(path)) else {
                     return Err(LibraryError::Foreign {
-                        krate: m.crate_name.clone(),
+                        krate: krate(),
                         path: path.clone(),
                     });
                 };
                 if checksum_at(path)?.as_deref() != Some(want) {
                     return Err(LibraryError::Edited {
-                        krate: m.crate_name.clone(),
+                        krate: krate(),
                         path: path.clone(),
                     });
                 }
             }
-            refuse_owned_elsewhere(dir, &folder, m).map_err(|e| conflict(e.msg))?;
-            for (stem, text) in &self.files {
-                let path = folder.join(format!("{stem}.json"));
+            refuse_owned_elsewhere(dir, &folder, m).map_err(|e| LibraryError::Owned {
+                krate: krate(),
+                source: Box::new(e.into()),
+            })?;
+            // Paths from the checked ids, never from raw embedded names.
+            for (id, text) in &self.files {
+                let path = folder.join(format!("{id}.json"));
                 if !on_disk.contains(&path) {
                     todo.push((path, text));
                 }
@@ -385,39 +547,98 @@ impl Library {
         std::fs::create_dir_all(&folder).map_err(LibraryError::io(&folder))?;
         let mut written = Vec::new();
         for (path, text) in todo {
-            std::fs::write(&path, text).map_err(LibraryError::io(&path))?;
+            write_whole(&path, text)?;
             written.push(path);
         }
-        // The marker last: a sync cut short leaves files the next sync accepts.
-        let path = folder.join(MARKER_FILE);
-        if old.as_ref() == Some(m) {
-            return Ok(SyncReport {
-                folder,
-                written,
-                marker_only,
-            });
+        // Each file whole, the marker last: a sync cut short leaves shipped
+        // files the next sync accepts.
+        if old.as_ref() != Some(m) {
+            write_whole(&folder.join(MARKER_FILE), &m.to_json())?;
         }
-        let tmp = folder.join(format!(".{MARKER_FILE}.tmp"));
-        std::fs::write(&tmp, m.to_toml()).map_err(LibraryError::io(&tmp))?;
-        std::fs::rename(&tmp, &path).map_err(LibraryError::io(&path))?;
         Ok(SyncReport {
             folder,
             written,
             marker_only,
+            taken,
         })
     }
+}
+
+/// Write `text` to a temp file beside `path`, then rename it into place.
+fn write_whole(path: &Path, text: &str) -> Result<(), LibraryError> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    std::fs::write(&tmp, text).map_err(LibraryError::io(&tmp))?;
+    std::fs::rename(&tmp, path).map_err(LibraryError::io(path))
+}
+
+/// The engine v1 migrations in the project around `dir`.
+fn v1_files(dir: &Path) -> Result<Vec<super::file::Migration>, MigrateError> {
+    let mut out = Vec::new();
+    for folder in super::file::project_migration_dirs(dir) {
+        let v1 = super::engine::read_folder(&folder)?
+            .iter()
+            .any(|f| f.engine == super::engine::FileEngine::V1);
+        if v1 {
+            out.extend(super::file::list_dir(&folder)?);
+        }
+    }
+    Ok(out)
+}
+
+/// Every table the v1 migrations `migs` leave, in any scope.
+fn v1_tables(migs: &[super::file::Migration]) -> BTreeSet<String> {
+    let all: Vec<&super::file::Migration> = migs.iter().collect();
+    super::make::legacy_chain_snapshot(&all, &super::snapshot::SchemaSnapshot::default())
+        .tables
+        .into_iter()
+        .map(|t| t.name)
+        .collect()
 }
 
 /// One [`register_library!`](crate::register_library) entry. Built by the
 /// macro; not meant to be written by hand.
 #[doc(hidden)]
 pub struct LibraryEntry {
-    pub crate_name: &'static str,
-    pub version: &'static str,
-    pub files: &'static [(&'static str, &'static str)],
+    crate_name: &'static str,
+    version: &'static str,
+    files: &'static [(&'static str, &'static str)],
+}
+
+impl LibraryEntry {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new(
+        crate_name: &'static str,
+        version: &'static str,
+        files: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        Self {
+            crate_name,
+            version,
+            files,
+        }
+    }
+
+    /// The app label of its first file, read without loading the chain.
+    fn app(&self) -> Option<String> {
+        let (_, text) = self.files.first()?;
+        let v = super::v2::json::parse(text).ok()?;
+        v.get("app")?.as_str().map(str::to_owned)
+    }
 }
 
 inventory::collect!(LibraryEntry);
+
+/// Whether a linked crate registers a chain for `app`.
+pub(crate) fn is_registered(app: &str) -> bool {
+    inventory::iter::<LibraryEntry>
+        .into_iter()
+        .any(|e| e.app().as_deref() == Some(app))
+}
 
 /// Register the engine v2 chain a library crate ships (one
 /// `embed_migrations!` folder), so a project's `check` and `apply` warn
@@ -426,11 +647,11 @@ inventory::collect!(LibraryEntry);
 macro_rules! register_library {
     ($files:expr $(,)?) => {
         $crate::inventory::submit! {
-            $crate::migrate::library::LibraryEntry {
-                crate_name: ::core::env!("CARGO_PKG_NAME"),
-                version: ::core::env!("CARGO_PKG_VERSION"),
-                files: $files,
-            }
+            $crate::migrate::library::LibraryEntry::new(
+                ::core::env!("CARGO_PKG_NAME"),
+                ::core::env!("CARGO_PKG_VERSION"),
+                $files,
+            )
         }
     };
 }
@@ -481,7 +702,7 @@ pub(crate) enum TableOwner<'a> {
 
 impl<'a> TableOwner<'a> {
     pub(crate) fn of(table: &str, libraries: &'a [Marker]) -> Self {
-        if table.starts_with(super::v2::make::FRAMEWORK_PREFIX) {
+        if Self::is_framework(table) {
             return Self::Framework;
         }
         libraries
@@ -489,7 +710,15 @@ impl<'a> TableOwner<'a> {
             .find(|m| m.owns(table))
             .map_or(Self::Project, Self::Library)
     }
+
+    /// Whether `table` is the framework's, whatever the libraries.
+    pub(crate) fn is_framework(table: &str) -> bool {
+        table.starts_with(FRAMEWORK_PREFIX)
+    }
 }
+
+/// The table prefix the framework's system chain owns.
+const FRAMEWORK_PREFIX: &str = "rustango_";
 
 /// The marker of each project folder that has one, checked against its
 /// files: each shipped file present and unchanged, no other file, and the
@@ -661,19 +890,21 @@ pub(crate) fn refuse_marked(folder: &Path) -> Result<(), LoadError> {
 }
 
 /// A warning for each marker of another release than the library this
-/// binary links: its files are stale until the sync command runs.
+/// binary links: its files are stale until the sync command runs. A
+/// registration that does not load is a warning too.
 pub(crate) fn stale_warnings(libraries: &[Marker]) -> Vec<String> {
     libraries
         .iter()
-        .filter_map(|m| {
-            let lib = Library::registered(&m.app)?.ok()?;
-            (lib.marker != *m).then(|| {
+        .filter_map(|m| match Library::registered(&m.app) {
+            Ok(None) => None,
+            Ok(Some(lib)) => (lib.marker != *m).then(|| {
                 format!(
                     "`{}/migrations` holds {} {}, but this binary links {} {}: run its sync \
                      command and commit the files",
                     m.app, m.crate_name, m.version, lib.marker.crate_name, lib.marker.version
                 )
-            })
+            }),
+            Err(e) => Some(format!("`{}/migrations`: {e}", m.app)),
         })
         .collect()
 }

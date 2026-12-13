@@ -105,7 +105,7 @@ pub(crate) fn generate() -> Result<Vec<(String, String, String)>, LoadError> {
     let mut owner: BTreeMap<String, (String, Target)> = BTreeMap::new();
     for e in inventory::iter::<crate::core::ModelEntry> {
         let t = e.schema.table;
-        if !t.starts_with(super::super::make::FRAMEWORK_PREFIX)
+        if !crate::migrate::library::TableOwner::is_framework(t)
             || !e.schema.managed
             || e.schema.is_view
         {

@@ -222,7 +222,7 @@ fn every_framework_table_has_a_system_app_id() {
         .into_iter()
         .map(|e| e.schema)
         .filter(|s| {
-            s.table.starts_with(super::super::make::FRAMEWORK_PREFIX) && s.managed && !s.is_view
+            crate::migrate::library::TableOwner::is_framework(s.table) && s.managed && !s.is_view
         })
         .map(|s| s.table)
         .filter(|t| super::gen::app_id(t).is_none())

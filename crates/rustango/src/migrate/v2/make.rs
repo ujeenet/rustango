@@ -15,10 +15,8 @@ use super::state::{
     ExternTable, FkDef, IndexDef, OnDelete, State, StateDoc, TableState, Target,
 };
 use super::{Code, LoadError};
+use crate::migrate::library::TableOwner;
 use crate::migrate::snapshot::{FieldSnapshot, SchemaSnapshot, TableSnapshot};
-
-/// The prefix of the framework's own tables: external to project chains.
-pub(crate) const FRAMEWORK_PREFIX: &str = "rustango_";
 
 fn err(code: Code, at: impl Into<String>, msg: impl Into<String>) -> LoadError {
     LoadError::new(code, at, msg)
@@ -479,16 +477,15 @@ fn make_target(
     }
     let others = other_apps(project, app, target);
     // Another app's models are diffed into its own folder (`make --app`); a
-    // library's, by its own chain, even before its files are synced.
-    let apps: BTreeSet<&str> = project
-        .files
-        .iter()
-        .map(|f| f.file.app.as_str())
-        .chain(project.libraries.iter().map(|m| m.app.as_str()))
-        .collect();
+    // library's tables, by its own chain.
+    let apps: BTreeSet<&str> = project.files.iter().map(|f| f.file.app.as_str()).collect();
     new.tables.retain(|t, _| {
         let label = crate::core::ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
-        !others.contains_key(t) && !label.is_some_and(|l| l != app && apps.contains(l))
+        let library = matches!(
+            TableOwner::of(t, &project.libraries),
+            TableOwner::Library(m) if m.app != app
+        );
+        !others.contains_key(t) && !library && !label.is_some_and(|l| l != app && apps.contains(l))
     });
     refuse_unused_fills(&old, &owned, &new, &opts.fills, &at)?;
     // The differ starts from the chain with the table renames done.
@@ -1128,7 +1125,7 @@ pub(crate) fn state_of(
     for t in snap
         .tables
         .iter()
-        .filter(|t| !t.name.starts_with(FRAMEWORK_PREFIX))
+        .filter(|t| !TableOwner::is_framework(&t.name))
     {
         let mut state = table_of(t, snap, backends, at)?;
         for f in &t.fields {
@@ -1171,7 +1168,7 @@ fn one_owner(doc: &mut StateDoc, state: TableState, at: &str) -> Result<(), Load
 
 /// A framework table an FK points at is extern (design item 20).
 fn extern_end(externs: &mut BTreeMap<String, ExternTable>, to: &str, on: &str, ty: &str) {
-    if !to.starts_with(FRAMEWORK_PREFIX) {
+    if !TableOwner::is_framework(to) {
         return;
     }
     let e = externs.entry(to.to_owned()).or_insert_with(|| ExternTable {
@@ -2232,7 +2229,7 @@ pub(crate) fn models_seen(app: Option<&str>) -> BTreeMap<Option<&'static str>, V
         .filter(|e| e.schema.owns_table());
     let mut seen: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for e in crate::migrate::snapshot::one_owner_per_table(entries) {
-        if !e.schema.table.starts_with(FRAMEWORK_PREFIX) {
+        if !TableOwner::is_framework(e.schema.table) {
             seen.entry(e.resolved_app_label())
                 .or_default()
                 .push(e.schema.name);

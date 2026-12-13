@@ -161,7 +161,7 @@ test-client      = ["_http_layers", "csrf"]
 # Layered TOML config (`rustango::config`). Loads `config/default.toml`
 # → `config/{env}.toml` → env-var overrides. Slice 8.3.
 # `signals`: `test_settings` fires `setting_changed` (#1739).
-config = ["dep:serde_path_to_error", "dep:serde_ignored", "signals"]
+config = ["dep:toml", "dep:serde_path_to_error", "dep:serde_ignored", "signals"]
 
 # Public forms framework (`rustango::forms`) — value parsing for HTML
 # form payloads, shared between admin and user route handlers. Slice
@@ -569,8 +569,8 @@ tracing      = { workspace = true }
 unicode-normalization = { workspace = true }
 uuid         = { workspace = true }
 
-# `config` and the library migrations marker (`library.toml`).
-toml = { workspace = true }
+# `config` feature dep — optional.
+toml = { workspace = true, optional = true }
 # `[tenancy.schema_aliases] pattern`.
 regex = { version = "1.10", optional = true, default-features = false, features = ["std", "unicode-perl"] }
 serde_path_to_error = { workspace = true, optional = true }

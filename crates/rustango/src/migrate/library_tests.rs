@@ -44,40 +44,41 @@ fn load(dir: &Path) -> Result<crate::migrate::v2::load::Project, LoadError> {
 fn a_marker_round_trips_and_refuses_unknown_shapes() {
     let lib = shop(&[("0001_initial", SHOP_1), ("0002_note", SHOP_2)]);
     let m = lib.marker();
-    assert_eq!(m.app, "shop");
-    assert_eq!(m.tables, ["shop_item"]);
-    assert_eq!(m.root(), Some("0001_initial"));
-    assert_eq!(m.files.len(), 2);
-    let text = m.to_toml();
-    assert!(text.contains("crate = \"shop-lib\""), "{text}");
+    assert_eq!(m.app(), "shop");
+    assert_eq!(m.tables().collect::<Vec<_>>(), ["shop_item"]);
+    assert_eq!(m.files().len(), 2);
+    let text = m.to_json();
+    assert!(text.contains("\"crate\": \"shop-lib\""), "{text}");
     assert_eq!(&Marker::parse(&text).unwrap(), m);
-    let newer = text.replace("format = 1", "format = 2");
-    assert!(Marker::parse(&newer).unwrap_err().contains("newer"));
-    let unknown = format!("{text}\nextra = 1\n");
-    assert!(Marker::parse(&unknown).is_err());
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let with = |key: &str, val: Value| {
+        let mut v = v.clone();
+        v[key] = val;
+        Marker::parse(&v.to_string()).unwrap_err()
+    };
+    assert!(matches!(with("format", json!(2)), MarkerError::Format(2)));
+    assert!(matches!(with("format", json!(0)), MarkerError::Format(0)));
+    assert!(matches!(with("extra", json!(1)), MarkerError::Json(_)));
+    assert!(matches!(with("app", json!("../x")), MarkerError::App(_)));
+    let bad_file = json!([{"id": "0001_x/../../0001_y", "checksum": "c"}]);
+    assert!(matches!(with("files", bad_file), MarkerError::File(_)));
+    let bad_table = json!({"shop_item": "0009_gone"});
+    assert!(matches!(with("tables", bad_table), MarkerError::File(_)));
 }
 
 #[test]
-fn a_library_chain_must_be_its_own_app() {
-    let project = SHOP_1.replace("\"shop\"", "\"project\"");
-    let leaked: &'static str = Box::leak(project.into_boxed_str());
-    let e = Library::new("shop-lib", "1.0.0", &[("0001_initial", leaked)]).unwrap_err();
-    assert!(
-        matches!(e, LibraryError::Chain { .. }) && e.to_string().contains("shop-lib"),
-        "{e}"
-    );
-    let req = SHOP_2.replace(
-        "\"parents\"",
-        "\"requires\": [\"tenant:project:0001_t\"], \"parents\"",
-    );
-    let leaked: &'static str = Box::leak(req.into_boxed_str());
-    let e = Library::new(
-        "shop-lib",
-        "1.0.0",
-        &[("0001_initial", SHOP_1), ("0002_note", leaked)],
-    )
-    .unwrap_err();
-    assert!(e.to_string().contains("requires"), "{e}");
+fn a_library_never_names_a_path_outside_its_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let up = |text: &str| -> &'static str { Box::leak(text.to_owned().into_boxed_str()) };
+    // An app label that climbs out of the project.
+    let climb = up(&SHOP_1.replace("\"shop\"", "\"../../evil\""));
+    let e = Library::new("shop-lib", "1.0.0", &[("0001_initial", climb)]).unwrap_err();
+    assert!(matches!(e, LibraryError::App { .. }), "{e}");
+    // An embedded name that climbs out of the folder, with a matching id.
+    let id = SHOP_1.replace("0001_initial", "0001_evil");
+    let e = Library::new("shop-lib", "1.0.0", &[("0001_x/../../0001_evil", up(&id))]).unwrap_err();
+    assert!(matches!(e, LibraryError::FileName { .. }), "{e}");
+    assert!(!tmp.path().join("evil").exists());
 }
 
 #[test]
@@ -111,6 +112,16 @@ fn sync_writes_only_the_marker_on_engine_v1_then_the_files_on_v2() {
     let next = shop(&[("0001_initial", SHOP_1), ("0002_note", SHOP_2)]);
     assert_eq!(next.sync(&dir).unwrap().written.len(), 1);
     load(&dir).unwrap();
+}
+
+#[test]
+fn sync_writes_the_files_into_a_fresh_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let r = shop(&[("0001_initial", SHOP_1)]).sync(&dir).unwrap();
+    assert!(!r.marker_only && r.written.len() == 1, "{r:?}");
+    let project = load(&dir).unwrap();
+    assert_eq!(project.libraries.len(), 1);
 }
 
 #[test]
@@ -158,7 +169,7 @@ fn sync_refuses_an_edited_a_foreign_or_a_changed_file() {
         .unwrap()
         .sync(&dir)
         .unwrap_err();
-    assert!(matches!(e, LibraryError::Conflict { .. }), "{e}");
+    assert!(matches!(e, LibraryError::Taken { .. }), "{e}");
 }
 
 #[test]
@@ -174,7 +185,7 @@ fn sync_refuses_a_project_that_owns_a_library_table() {
     .unwrap();
     let e = shop(&[("0001_initial", SHOP_1)]).sync(&dir).unwrap_err();
     assert!(
-        matches!(e, LibraryError::Conflict { .. }) && e.to_string().contains("shop_item"),
+        matches!(e, LibraryError::Owned { .. }) && e.to_string().contains("shop_item"),
         "{e}"
     );
     assert!(!tmp
@@ -184,28 +195,41 @@ fn sync_refuses_a_project_that_owns_a_library_table() {
         .exists());
 }
 
-#[test]
-fn load_refuses_files_that_differ_from_the_marker() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = v2_project(tmp.path());
+/// A v2 project with the two-file `shop` library synced: its folder.
+fn synced_shop(root: &Path) -> (PathBuf, PathBuf) {
+    let dir = v2_project(root);
     let r = shop(&[("0001_initial", SHOP_1), ("0002_note", SHOP_2)])
         .sync(&dir)
         .unwrap();
-    let second = r.folder.join("0002_note.json");
+    (dir, r.folder)
+}
 
-    std::fs::write(&second, SHOP_2.replace("40", "41")).unwrap();
+#[test]
+fn load_refuses_a_changed_library_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, folder) = synced_shop(tmp.path());
+    std::fs::write(folder.join("0002_note.json"), SHOP_2.replace("40", "41")).unwrap();
     let e = load(&dir).unwrap_err();
     assert_eq!(e.code, Code::Edited, "{e}");
     assert!(e.msg.contains("shop-lib 1.0.0"), "{e}");
+}
 
-    std::fs::remove_file(&second).unwrap();
+#[test]
+fn load_refuses_a_missing_library_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, folder) = synced_shop(tmp.path());
+    std::fs::remove_file(folder.join("0002_note.json")).unwrap();
     let e = load(&dir).unwrap_err();
     assert_eq!(e.code, Code::State, "{e}");
     assert!(e.msg.contains("0002_note") && e.msg.contains("sync"), "{e}");
+}
 
-    std::fs::write(&second, SHOP_2).unwrap();
+#[test]
+fn load_refuses_an_extra_file_in_a_library_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, folder) = synced_shop(tmp.path());
     std::fs::write(
-        r.folder.join("0003_mine.json"),
+        folder.join("0003_mine.json"),
         SHOP_2
             .replace("0002_note", "0003_mine")
             .replace("\"note\"", "\"mine\""),
@@ -282,7 +306,10 @@ fn adopt_leaves_a_library_s_tables_to_its_chain() {
     let dir = tmp.path().join("migrations");
     crate::migrate::make::make_migrations_from(&dir, &models(), None).unwrap();
     let lib = shop(&[("0001_initial", SHOP_1)]);
-    assert!(lib.sync(&dir).unwrap().marker_only);
+    let r = lib.sync(&dir).unwrap();
+    assert!(r.marker_only && r.written.is_empty(), "{r:?}");
+    // The handover is named: the v1 chain made `shop_item`.
+    assert_eq!(r.taken, ["shop_item"], "{r:?}");
     let report = crate::migrate::v2::adopt::adopt(&dir, Backend::Postgres).unwrap();
     let cp: Value =
         serde_json::from_str(&std::fs::read_to_string(&report.written[0]).unwrap()).unwrap();
@@ -402,4 +429,88 @@ fn make_adopt_writes_adopt_table_with_self_references_inline() {
     let fields = ops[0]["table"]["fields"].as_array().unwrap();
     assert_eq!(fields[1]["fk"]["to"], "shop_node", "{f:#}");
     assert_eq!(fields[2]["portable_default"], "empty_object", "{f:#}");
+}
+
+const SHOP_TAG: &str = r#"{"engine": 2, "format": 1, "id": "0002_tag", "app": "shop", "target": "tenant",
+  "parents": ["0001_initial"], "operations": [{"op": "adopt_table", "v": 1, "table": {"name": "shop_tag",
+  "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true, "auto": true,
+  "nullable": false}]}}]}"#;
+
+#[test]
+fn adopt_links_to_the_library_file_that_has_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let id = field(
+        "id",
+        "i64",
+        json!({"primary_key": true, "auto": true, "nullable": false}),
+    );
+    let m: crate::migrate::snapshot::SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "shop_tag", "model": "ShopTag", "fields": [id.clone()]},
+        {"name": "pj_tagged", "model": "PjTagged", "fields": [id,
+            field("tag_id", "i64", json!({"nullable": false,
+                "fk": {"kind": "fk", "to": "shop_tag", "on": "id", "on_delete": "CASCADE"}}))]},
+    ]}))
+    .unwrap();
+    crate::migrate::make::make_migrations_from(&dir, &m, None).unwrap();
+    let lib = shop(&[("0001_initial", SHOP_1), ("0002_tag", SHOP_TAG)]);
+    assert_eq!(lib.marker().tables["shop_tag"], "0002_tag");
+    assert!(lib.sync(&dir).unwrap().marker_only);
+    let report = crate::migrate::v2::adopt::adopt(&dir, Backend::Postgres).unwrap();
+    let cp: Value =
+        serde_json::from_str(&std::fs::read_to_string(&report.written[0]).unwrap()).unwrap();
+    assert_eq!(cp["depends_on"], json!(["shop:0002_tag"]), "{cp:#}");
+}
+
+const REG_1: &str = r#"{"engine": 2, "format": 1, "id": "0001_initial", "app": "regshop", "target": "tenant",
+  "parents": [], "operations": [{"op": "adopt_table", "v": 1, "table": {"name": "regshop_item",
+  "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]}"#;
+
+const DUP_1: &str = r#"{"engine": 2, "format": 1, "id": "0001_initial", "app": "dupshop", "target": "tenant",
+  "parents": [], "operations": [{"op": "adopt_table", "v": 1, "table": {"name": "dupshop_item",
+  "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]}"#;
+
+const BROKEN_1: &str = r#"{"engine": 2, "format": 1, "id": "0001_initial", "app": "brokenshop", "target": "tenant",
+  "parents": [], "operations": [{"op": "adopt_table", "v": 1, "table": {"name": "brokenshop_item",
+  "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]}"#;
+
+const BROKEN_2: &str = r#"{"engine": 2, "format": 1, "id": "0002_req", "app": "brokenshop", "target": "tenant",
+  "parents": ["0001_initial"], "requires": ["tenant:project:0001_t"], "operations": []}"#;
+
+crate::register_library!(&[("0001_initial", REG_1)]);
+crate::register_library!(&[("0001_initial", DUP_1)]);
+crate::register_library!(&[("0001_initial", DUP_1)]);
+crate::register_library!(&[("0001_initial", BROKEN_1), ("0002_req", BROKEN_2)]);
+
+#[test]
+fn registered_finds_the_app_s_library_and_reports_the_rest() {
+    let lib = Library::registered("regshop").unwrap().unwrap();
+    assert_eq!(lib.marker().crate_name(), env!("CARGO_PKG_NAME"));
+    assert!(Library::registered("nobody").unwrap().is_none());
+    let e = Library::registered("dupshop").unwrap_err();
+    assert!(
+        matches!(&e, LibraryError::Duplicate { crates, .. } if crates.len() == 2),
+        "{e}"
+    );
+    // A broken chain is reported for its own app only.
+    let e = Library::registered("brokenshop").unwrap_err();
+    assert!(e.to_string().contains("requires"), "{e}");
+}
+
+#[test]
+fn stale_warnings_name_another_release_and_a_broken_registration() {
+    let linked = Library::registered("regshop").unwrap().unwrap();
+    assert!(stale_warnings(std::slice::from_ref(linked.marker())).is_empty());
+    let older = Library::new("rustango", "0.0.1", &[("0001_initial", REG_1)]).unwrap();
+    let w = stale_warnings(std::slice::from_ref(older.marker()));
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(
+        w[0].contains("0.0.1") && w[0].contains(env!("CARGO_PKG_VERSION")),
+        "{w:?}"
+    );
+    let broken = Library::new("rustango", "0.0.1", &[("0001_initial", BROKEN_1)]).unwrap();
+    let w = stale_warnings(std::slice::from_ref(broken.marker()));
+    assert!(w.len() == 1 && w[0].contains("requires"), "{w:?}");
+    let shop = shop(&[("0001_initial", SHOP_1)]);
+    assert!(stale_warnings(std::slice::from_ref(shop.marker())).is_empty());
 }

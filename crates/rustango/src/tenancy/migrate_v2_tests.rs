@@ -863,7 +863,6 @@ fn library_project(dir: &Path) -> std::path::PathBuf {
     let mut f = file("0001_orders", &[], "tenant", order);
     f["depends_on"] = json!(["lb:0001_initial"]);
     put(dir, "0001_orders", &f);
-    // After a v2 file exists: on an engine v1 project sync writes only the marker.
     let lib =
         crate::migrate::library::Library::new("lb-lib", "1.0.0", &[("0001_initial", LB_ITEM)])
             .unwrap();

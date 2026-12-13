@@ -372,9 +372,10 @@ l'exécution, marquez chaque rôle qu'ils nomment avec [`manage adopt-role <tena
 Une bibliothèque peut livrer sa propre chaîne. Elle garde les fichiers comme un dossier d'app ordinaire dans son
 dépôt, les embarque et appelle `rustango::register_library!(FILES)`. Sa commande de synchronisation
 (`manage cms sync` pour rustango-cms) appelle `migrate::library::Library::sync`, qui écrit les fichiers dans
-`<project>/<app>/migrations/` avec un marqueur `library.toml` (format 1 : crate, version, app, tables possédées,
-ids et sommes de contrôle des fichiers). Commitez les deux, et resynchronisez après chaque mise à jour de la crate.
-Les fichiers tournent comme des fichiers du projet, sur le ledger du projet.
+`<project>/<app>/migrations/` avec un fichier `library.marker` (JSON, format 1 : crate, version, app, tables
+possédées, ids et sommes de contrôle des fichiers ; pas `*.json`, donc aucun lecteur de migrations ne le prend pour
+un fichier). Commitez les deux, et resynchronisez après chaque mise à jour de la crate. Les fichiers tournent comme
+des fichiers du projet, sur le ledger du projet.
 
 - **Le dossier appartient à la bibliothèque.** `make --app <app>`, `squash`, `make --rebase` et `make --merge` y sont
   refusés (`MV2-E016`), avec le nom de la crate.
@@ -382,17 +383,20 @@ Les fichiers tournent comme des fichiers du projet, sur le ledger du projet.
   ou en trop aussi (`MV2-E001`). `sync` refuse un fichier modifié à la main, un fichier que la bibliothèque ne livre
   pas, et une version qui change un fichier déjà livré. `check` et `apply` avertissent quand le marqueur vient d'une
   autre version que la crate liée.
-- **Projets sur le moteur v1.** Sur un projet v1, `sync` écrit seulement le marqueur. `adopt` laisse alors les tables
-  de la bibliothèque hors du checkpoint du projet et le relie au premier fichier de la bibliothèque par `depends_on`.
-  Resynchronisez pour écrire les fichiers ; le premier fichier adopte les tables (`adopt_table`, sans DDL). Les tables
-  doivent être à la dernière version v1 de la crate.
+- **Projets sur le moteur v1.** Sur un projet avec des fichiers v1, `sync` écrit seulement le marqueur et liste les
+  tables de la bibliothèque que la chaîne v1 contient. `adopt` laisse alors ces tables hors du checkpoint du projet
+  et le relie par `depends_on` au fichier de la bibliothèque qui a chaque table en premier. Resynchronisez pour écrire
+  les fichiers ; le premier fichier adopte les tables (`adopt_table`, sans DDL). Les tables doivent être à la
+  dernière version v1 de la crate. Un projet sans fichier de migration reçoit les fichiers tout de suite.
 - **Un projet qui possède une table de la bibliothèque** (dans un checkpoint ou ses propres ops) est refusé
   (`MV2-E034`). Gardez ces tables dans votre chaîne et laissez le dossier de la bibliothèque de côté.
-- **Retirer une bibliothèque.** Les lignes d'une app sans fichier dans ce build donnent seulement un avertissement ;
-  elles ne bloquent aucune exécution.
-- Les auteurs de bibliothèques écrivent leur premier fichier avec l'option cachée `make --app <app> --adopt` : des ops
-  `adopt_table` avec chaque FK en ligne. Un déploiement qui embarque ses migrations embarque aussi `<app>/migrations` ;
-  le marqueur n'y est pas lu.
+- **Retirer une bibliothèque.** Tant que la crate est liée, les lignes de son app sans fichier dans ce build donnent
+  seulement un avertissement. Une fois retirée, ses lignes comptent comme celles de toute app du projet : gardez les
+  fichiers, ou gardez la crate liée.
+- **Les fichiers registry** d'une bibliothèque tournent seulement sous tenancy ; un `apply` sur une seule base les
+  refuse.
+- **Les déploiements embarqués** (`migrate_embedded_v2`) embarquent `<app>/migrations` comme tout dossier d'app. Ils
+  ne vérifient aucun marqueur : lancez `check` en CI avant le build.
 
 ## Tables dans une autre base de données
 

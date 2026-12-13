@@ -508,7 +508,7 @@ pub(crate) async fn survey(
 #[cfg(feature = "tenancy")]
 fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief]) -> bool {
     let files = chain_files(project, chains, None);
-    rows.iter().filter(|r| has_app(project, &r.app)).all(|r| {
+    rows.iter().filter(|r| !left_alone(project, &r.app)).all(|r| {
         r.state == RowState::Applied
             && (files.contains_key(&(r.app.as_str(), r.id.as_str()))
                 || project
@@ -517,12 +517,20 @@ fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief
     }) && holds_files(&files, rows)
 }
 
-/// Whether this build has any file of `app`. Rows of an app it lacks (a
-/// library removed, a feature off) are left alone and never block a run.
-fn has_app(project: &Project, app: &str) -> bool {
-    project.files.iter().any(|f| f.file.app == app)
+/// Rows of a library app or a framework app this build has no file of (its
+/// folder deleted, a feature off) are left alone and never block a run. A
+/// project app's rows always count: deleting its files is refused.
+fn left_alone(project: &Project, app: &str) -> bool {
+    let has_files = project.files.iter().any(|f| f.file.app == app)
         || project.kept.keys().any(|(a, _)| a == app)
-        || project.replaced.keys().any(|(a, _)| a == app)
+        || project.replaced.keys().any(|(a, _)| a == app);
+    !has_files
+        && (super::system::is_system_app(app) || crate::migrate::library::is_registered(app))
+}
+
+/// A ledger row's or file's name in messages: `<app>:<id>`.
+fn app_id(app: &str, id: &str) -> String {
+    format!("{app}:{id}")
 }
 
 /// Each file of `chains` on configured database `db` (`None`: this
@@ -2526,7 +2534,7 @@ impl Runner<'_> {
                         |r| matches!(r.state, ReadState::Known(s) if s != RowState::Applied),
                     )
                 })
-                .map(|f| format!("{}:{}", f.app, f.id))
+                .map(|f| app_id(&f.app, &f.id))
                 .collect();
             let (row, raw) = newer[0];
             if !work.is_empty() {
@@ -2562,15 +2570,14 @@ impl Runner<'_> {
         let (here, gone): (Vec<_>, Vec<_>) = rows
             .keys()
             .filter(|(a, i)| !known.contains(&(a.as_str(), i.as_str())))
-            .partition(|(a, _)| has_app(project, a));
-        let key = |(a, i): &&(String, String)| format!("{a}:{i}");
-        let mut unknown: Vec<String> = here.iter().map(key).collect();
-        let mut gone: Vec<String> = gone.iter().map(key).collect();
+            .partition(|(a, _)| !left_alone(project, a));
+        let mut unknown: Vec<String> = here.iter().map(|(a, i)| app_id(a, i)).collect();
+        let mut gone: Vec<String> = gone.iter().map(|(a, i)| app_id(a, i)).collect();
         if !gone.is_empty() {
             gone.sort();
             self.warnings.push(format!(
-                "the database holds {} of apps this build has no files for (a library removed \
-                 or a feature off): left alone",
+                "the database holds {} of library or framework apps this build has no files \
+                 for (a folder deleted or a feature off): left alone",
                 gone.join(", ")
             ));
         }
@@ -2582,7 +2589,7 @@ impl Runner<'_> {
             .iter()
             .map(|&i| &project.files[i])
             .filter(|f| !rows.contains_key(&(f.file.app.clone(), f.file.id.clone())))
-            .map(|f| format!("{}:{}", f.file.app, f.file.id))
+            .map(|f| app_id(&f.file.app, &f.file.id))
             .collect();
         if pending.is_empty() {
             self.warnings.push(format!(
