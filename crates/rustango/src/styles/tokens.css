@@ -13,45 +13,45 @@
 
 :root {
   /* ---- brand: [brand] primary_color / Org.primary_color set these two ---- */
-  --rg-brand: #B84A24;
+  --rg-brand: #1E3A8A;
   --rg-on-brand: #FFFFFF;
 
-  --rg-primary-container: light-dark(var(--rg-brand), oklch(from var(--rg-brand) calc(l + 0.03) c h));
+  --rg-primary-container: light-dark(var(--rg-brand), oklch(from var(--rg-brand) max(calc(l + 0.03), 0.55) c h));
   --rg-primary: light-dark(oklch(from var(--rg-brand) calc(l - 0.09) c h), oklch(from var(--rg-brand) 0.78 c h));
   --rg-primary-hover: light-dark(oklch(from var(--rg-brand) calc(l - 0.07) c h), oklch(from var(--rg-brand) calc(l + 0.08) c h));
   --rg-on-primary: var(--rg-on-brand);
   --rg-link: light-dark(var(--rg-brand), oklch(from var(--rg-brand) 0.78 c h));
-  --rg-primary-soft: light-dark(color-mix(in oklab, var(--rg-brand) 8%, #FFFFFF), color-mix(in oklab, var(--rg-brand) 14%, #141312));
+  --rg-primary-soft: light-dark(color-mix(in oklab, var(--rg-brand) 8%, #FFFFFF), color-mix(in oklab, var(--rg-brand) 14%, #0F1A33));
   --rg-on-primary-soft: light-dark(oklch(from var(--rg-brand) 0.38 c h), oklch(from var(--rg-brand) 0.86 calc(c * 0.7) h));
   --rg-primary-edge: color-mix(in oklab, var(--rg-brand) 25%, transparent);
-  --rg-selected: light-dark(color-mix(in oklab, var(--rg-brand) 5%, #FFFFFF), color-mix(in oklab, var(--rg-brand) 10%, #141312));
+  --rg-selected: light-dark(color-mix(in oklab, var(--rg-brand) 5%, #FFFFFF), color-mix(in oklab, var(--rg-brand) 10%, #0F1A33));
 
-  /* ---- neutrals (zinc) ---- */
-  --rg-bg: light-dark(#FAFAFA, #09090B);
-  --rg-surface: light-dark(#FFFFFF, #141312);
-  --rg-surface-dim: light-dark(#F4F4F5, #1C1B1A);
-  --rg-surface-high: light-dark(#E4E4E7, #27272A);
+  /* ---- neutrals (blue-tinted light, navy dark) ---- */
+  --rg-bg: light-dark(#F3F8FF, #0A1124);
+  --rg-surface: light-dark(#FFFFFF, #0F1A33);
+  --rg-surface-dim: light-dark(#EAF2FE, #13213F);
+  --rg-surface-high: light-dark(#D6E6FD, #1B2C52);
   --rg-fg: light-dark(#18181B, #F4F4F5);
   --rg-fg-muted: light-dark(#52525B, #A1A1AA);
   --rg-fg-subtle: light-dark(#71717A, #8B8B94);
-  --rg-border: light-dark(#E4E4E7, #27272A);
-  --rg-border-strong: light-dark(#D4D4D8, #3F3F46);
+  --rg-border: light-dark(#D6E4F7, #1F2F55);
+  --rg-border-strong: light-dark(#BCD3F2, #2A3D68);
   --rg-border-hover: light-dark(#A1A1AA, #52525B);
-  --rg-hover: light-dark(rgba(24, 24, 27, 0.04), rgba(244, 244, 245, 0.05));
+  --rg-hover: light-dark(rgba(30, 58, 138, 0.05), rgba(147, 197, 253, 0.06));
   --rg-knob: #FFFFFF;
 
-  /* ---- chrome: the always-dark panel (sidebar, login aside, toasts) ---- */
-  --rg-chrome: light-dark(#141312, #0C0C0D);
-  --rg-chrome-raised: light-dark(#1F1E1D, #18181B);
-  --rg-chrome-border: light-dark(#2A2928, #232326);
+  /* ---- chrome: the always-dark navy panel (sidebar, login aside, toasts) ---- */
+  --rg-chrome: light-dark(#14295E, #0B1630);
+  --rg-chrome-raised: light-dark(#1B3470, #12204A);
+  --rg-chrome-border: light-dark(#24407F, #1A2B57);
   --rg-chrome-fg: #F4F4F5;
   --rg-chrome-fg-strong: #FFFFFF;
-  --rg-chrome-item: #D4D4D8;
-  --rg-chrome-fg-muted: #A1A1AA;
-  --rg-chrome-fg-subtle: #71717A;
+  --rg-chrome-item: #DCE9FF;
+  --rg-chrome-fg-muted: #A9C4EE;
+  --rg-chrome-fg-subtle: #7F9CCB;
   --rg-chrome-hover: rgba(255, 255, 255, 0.06);
   --rg-chrome-grid: rgba(255, 255, 255, 0.04);
-  --rg-chrome-avatar: #3F3F46;
+  --rg-chrome-avatar: #2B4A8E;
   --rg-chrome-accent: oklch(from var(--rg-brand) 0.78 c h);
   --rg-chrome-active: color-mix(in oklab, var(--rg-chrome-accent) 14%, transparent);
   --rg-chrome-accent-edge: color-mix(in oklab, var(--rg-chrome-accent) 35%, transparent);
