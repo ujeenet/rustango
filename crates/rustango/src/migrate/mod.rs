@@ -30,6 +30,7 @@ pub(crate) mod handwritten;
 pub(crate) mod inspectdb;
 #[doc(hidden)]
 pub mod invert;
+pub mod library;
 mod lock_wait;
 #[doc(hidden)]
 pub mod make;

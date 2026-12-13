@@ -508,13 +508,29 @@ pub(crate) async fn survey(
 #[cfg(feature = "tenancy")]
 fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief]) -> bool {
     let files = chain_files(project, chains, None);
-    rows.iter().all(|r| {
+    rows.iter().filter(|r| !left_alone(project, &r.app)).all(|r| {
         r.state == RowState::Applied
             && (files.contains_key(&(r.app.as_str(), r.id.as_str()))
                 || project
                     .replaced
                     .contains_key(&(r.app.clone(), r.id.clone())))
     }) && holds_files(&files, rows)
+}
+
+/// Rows of a library app or a framework app this build has no file of (its
+/// folder deleted, a feature off) are left alone and never block a run. A
+/// project app's rows always count: deleting its files is refused.
+fn left_alone(project: &Project, app: &str) -> bool {
+    let has_files = project.files.iter().any(|f| f.file.app == app)
+        || project.kept.keys().any(|(a, _)| a == app)
+        || project.replaced.keys().any(|(a, _)| a == app);
+    !has_files
+        && (super::system::is_system_app(app) || crate::migrate::library::is_registered(app))
+}
+
+/// A ledger row's or file's name in messages: `<app>:<id>`.
+fn app_id(app: &str, id: &str) -> String {
+    format!("{app}:{id}")
 }
 
 /// Each file of `chains` on configured database `db` (`None`: this
@@ -899,7 +915,8 @@ async fn migrate_project(
         .flat_map(|f| super::data::misses(&f.file, b, false))
         .collect();
     super::data::refuse_misses(&misses, "plan")?;
-    let warnings = step_changes(pool, &ledger, project, &rows, opts).await?;
+    let mut warnings = step_changes(pool, &ledger, project, &rows, opts).await?;
+    warnings.extend(crate::migrate::library::stale_warnings(&project.libraries));
     // Before the system chain and the ledger: a refused switch leaves the
     // database as engine v1 can still migrate it.
     refuse_behind(pool, placement, project, &done, &rows, opts).await?;
@@ -2517,7 +2534,7 @@ impl Runner<'_> {
                         |r| matches!(r.state, ReadState::Known(s) if s != RowState::Applied),
                     )
                 })
-                .map(|f| format!("{}:{}", f.app, f.id))
+                .map(|f| app_id(&f.app, &f.id))
                 .collect();
             let (row, raw) = newer[0];
             if !work.is_empty() {
@@ -2550,11 +2567,20 @@ impl Runner<'_> {
                     .map(|(a, i)| (a.as_str(), i.as_str())),
             )
             .collect();
-        let mut unknown: Vec<String> = rows
+        let (here, gone): (Vec<_>, Vec<_>) = rows
             .keys()
             .filter(|(a, i)| !known.contains(&(a.as_str(), i.as_str())))
-            .map(|(a, i)| format!("{a}:{i}"))
-            .collect();
+            .partition(|(a, _)| !left_alone(project, a));
+        let mut unknown: Vec<String> = here.iter().map(|(a, i)| app_id(a, i)).collect();
+        let mut gone: Vec<String> = gone.iter().map(|(a, i)| app_id(a, i)).collect();
+        if !gone.is_empty() {
+            gone.sort();
+            self.warnings.push(format!(
+                "the database holds {} of library or framework apps this build has no files \
+                 for (a folder deleted or a feature off): left alone",
+                gone.join(", ")
+            ));
+        }
         if unknown.is_empty() {
             return Ok(());
         }
@@ -2563,7 +2589,7 @@ impl Runner<'_> {
             .iter()
             .map(|&i| &project.files[i])
             .filter(|f| !rows.contains_key(&(f.file.app.clone(), f.file.id.clone())))
-            .map(|f| format!("{}:{}", f.file.app, f.file.id))
+            .map(|f| app_id(&f.file.app, &f.file.id))
             .collect();
         if pending.is_empty() {
             self.warnings.push(format!(

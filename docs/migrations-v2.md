@@ -356,7 +356,8 @@ as each end's primary key, both the primary key, a `CASCADE` FK each) and `drop_
 
 A column's `default` is SQL text, written as is on every backend. For a value each backend spells its own way,
 write `portable_default` instead: `now`, `true`, `false`, `empty_object` or `empty_array`. `make` writes it when a
-model default maps to one.
+model default maps to one. A JSON model default spelled `'{}'::jsonb` or `'[]'::jsonb` maps to one when several
+backends are configured.
 
 ## Framework tables
 
@@ -375,6 +376,33 @@ your files; you do not write or edit it. Existing roles stay unmanaged, and seed
 unmanaged role. After the run, mark each role they name with
 [`manage adopt-role <tenant> <name>`](manage.md#adopt-role-tenant-name) (or tick Managed as a superuser in the admin).
 `status` lists system steps with the others.
+
+## Library chains
+
+A library crate can ship its own chain. It keeps the files as an ordinary app folder in its repo, embeds them,
+and calls `rustango::register_library!(FILES)`. Its sync command (`manage cms sync` for rustango-cms) calls
+`migrate::library::Library::sync`, which writes the files into `<project>/<app>/migrations/` with a
+`library.marker` file (JSON, format 1: crate, version, app, owned tables, file ids and checksums; not `*.json`, so
+no migration reader takes it for a file). Commit both, and sync again after each upgrade of the crate. The files
+run as project files on the project ledger.
+
+- **The folder is the library's.** `make --app <app>`, `squash`, `make --rebase` and `make --merge` on it are
+  refused (`MV2-E016`), naming the crate.
+- **The files must match the marker.** A changed file is refused (`MV2-E021`); a missing or extra file is refused
+  (`MV2-E001`). `sync` refuses a hand-edited file, a file the library does not ship, and a release that changes a
+  file an earlier one shipped. `check` and `apply` warn when the marker is of another release than the linked crate.
+- **Engine v1 projects.** On a project with v1 files `sync` writes only the marker and lists the library's tables
+  the v1 chain holds. `adopt` then leaves those tables out of the project checkpoint and links the checkpoint with
+  `depends_on` to the library file that first has each table. Sync again to write the files; the library's first
+  file adopts its tables (`adopt_table`, no DDL). The tables must be at the crate's last v1 release. A project with
+  no migration file yet gets the files at once.
+- **A project that owns a library table** (in a checkpoint or its own ops) is refused (`MV2-E034`). Keep those tables
+  in your chain and leave the library's folder out.
+- **Removing a library.** While the crate is linked, rows of its app with no files in this build only warn. Once it
+  is gone, its rows count like any project app's: keep the files, or keep the crate linked.
+- **Registry files** in a library run only under tenancy; a single-database `apply` refuses them.
+- **Embedded deploys** (`migrate_embedded_v2`) embed `<app>/migrations` like any app folder. They check no marker,
+  so run `check` in CI before you build.
 
 ## Tables in another database
 

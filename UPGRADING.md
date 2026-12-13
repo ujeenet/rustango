@@ -169,6 +169,8 @@ untouched.
 - A default dropped from a NOT NULL column in the models is now a contract op, so `make` puts it in the contract file.
 - MySQL `alter_column` that only changes a literal default runs `ALTER COLUMN … SET/DROP DEFAULT` instead of `MODIFY COLUMN`.
 - Engine v2 refuses PostgreSQL before 11 and MySQL before 8.0.16 (`MigrateError::ServerTooOld`, new).
+- **Library chains.** A `<app>/migrations/library.marker` marks a library's folder: `make`, `squash`, `rebase` and `merge` on it are refused, its files must match the marker, and `adopt` leaves its tables out of the checkpoint. `MV2-E034` now also covers a project file that changes a table a marker lists.
+- Ledger rows of a linked library (`register_library!`) or a framework app with no files in this build (its folder deleted, a feature off) now only warn instead of refusing a run with pending files. A project app's deleted files still refuse.
 - **A declared engine is read from `config/`.** Engine checks, `server::Builder::migrate` included, read `[migrate] engine` from the `config/` beside the migrations dir: a fresh `engine = "v2"` project boots v2 instead of writing v1 files. An unloadable config there is now an engine error.
 
 ---
