@@ -842,7 +842,7 @@ fn mysql_default_only(from: &ColumnDef, to: &ColumnDef) -> Option<String> {
         return None;
     }
     let Some(text) = to.rendered_default(Backend::Mysql) else {
-        // `DROP DEFAULT` leaves a nullable column no default: inserts omitting it fail (1364).
+        // `DROP DEFAULT` on a nullable column: MySQL error 1364 (field has no default value).
         let clause = if to.nullable {
             "SET DEFAULT NULL"
         } else {

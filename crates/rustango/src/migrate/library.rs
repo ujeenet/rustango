@@ -717,12 +717,12 @@ impl<'a> TableOwner<'a> {
     }
 }
 
-/// A table `make` would write into `app`'s chain that a linked library
+/// A table `make` would create in `app`'s chain that a linked library
 /// claims while its folder is not synced: the project would own it, and
 /// every later sync of the library would be refused.
 ///
 /// # Errors
-/// [`Code::AppLabel`] naming the table and the crate to sync.
+/// [`Code::AppLabel`] naming the table and the crate.
 pub(crate) fn refuse_unsynced<'t>(
     tables: impl IntoIterator<Item = &'t str>,
     app: &str,
@@ -741,32 +741,48 @@ pub(crate) fn refuse_unsynced<'t>(
     if pending.is_empty() {
         return Ok(());
     }
-    // A registration that does not load still claims its app's models.
-    let linked: Vec<Marker> = pending
+    let loaded: Vec<Result<Marker, LibraryError>> = pending
         .iter()
-        .filter_map(|(e, _)| Library::new(e.crate_name, e.version, e.files).ok())
-        .map(|l| l.marker)
+        .map(|(e, _)| Library::new(e.crate_name, e.version, e.files).map(|l| l.marker))
+        .collect();
+    let linked: Vec<Marker> = loaded
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .cloned()
         .collect();
     for t in tables {
-        let label = crate::core::ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
-        let owner = match TableOwner::of(t, &linked) {
-            TableOwner::Library(m) => Some((m.crate_name.as_str(), m.version.as_str(), &m.app)),
-            _ => pending
-                .iter()
-                .find(|(_, a)| label == Some(a.as_str()))
-                .map(|(e, a)| (e.crate_name, e.version, a)),
-        };
-        if let Some((krate, version, lib_app)) = owner {
+        if let TableOwner::Library(m) = TableOwner::of(t, &linked) {
             return Err(LoadError::new(
                 Code::AppLabel,
                 at,
                 format!(
-                    "`{t}` belongs to {krate} {version} (app `{lib_app}`), whose migrations are \
-                     not synced yet: run the sync command of {krate} first, so its own chain \
-                     creates the table, then run make again"
+                    "`{t}` belongs to {} {} (app `{}`), not synced yet: run its sync command first",
+                    m.crate_name, m.version, m.app
                 ),
             ));
         }
+        // TableOwner goes by markers; a library model its chain lacks, or whose
+        // chain does not load, has none, so its app label decides.
+        let label = crate::core::ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
+        let Some(((e, a), r)) = pending
+            .iter()
+            .zip(&loaded)
+            .find(|((_, a), _)| label == Some(a.as_str()))
+        else {
+            continue;
+        };
+        let why = match r {
+            Err(err) => err.to_string(),
+            Ok(_) => format!(
+                "{} {}'s chain has no such table (a release bug: report it to the crate)",
+                e.crate_name, e.version
+            ),
+        };
+        return Err(LoadError::new(
+            Code::AppLabel,
+            at,
+            format!("`{t}` is a model of app `{a}`, but {why}"),
+        ));
     }
     Ok(())
 }

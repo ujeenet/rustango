@@ -25,7 +25,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A mounted admin answers `/admin/` with a 308 to `/admin`, keeping the query.
 - `admin::Builder::count_cap(n)` (default 10 000): list and audit totals read at most `n + 1` rows.
 - Library chains: a library crate ships engine v2 files, and its sync command writes them into `<app>/migrations/` with a `library.marker` file (`migrate::library::Library`, `register_library!`).
-- A library's folder is its own: `make`, `squash`, `rebase` and `merge` refuse it, and every load refuses files that differ from the marker. `make` and `check` refuse a linked library's tables until its sync command has run.
+- A library's folder is its own: `make`, `squash`, `rebase` and `merge` refuse it, and every load refuses files that differ from the marker. `make` and `check` refuse to create a linked library's tables until its sync command has run.
 - A project file that changes a library's table is refused; `adopt` leaves a library's tables to its chain.
 
 ### Changed

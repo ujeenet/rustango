@@ -6479,6 +6479,55 @@ async fn a_fill_on_nullable_and_defaulted_columns_applies(b: B) {
     assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
 }
 
+/// A fill on a column whose model default is `now()` fills the rows
+/// already there with the fill, not today; new rows get today.
+async fn a_fill_beats_a_typed_model_default(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let models = |fields: Value| -> crate::migrate::snapshot::SchemaSnapshot {
+        serde_json::from_value(json!({"tables": [{"name": "fd_item", "model": "FdItem",
+            "fields": fields}]}))
+        .unwrap()
+    };
+    let id = json!({"name": "id", "column": "id", "ty": "i64", "nullable": false,
+        "primary_key": true});
+    let d = json!({"name": "d", "column": "d", "ty": "date", "nullable": false,
+        "primary_key": false, "default": "now()"});
+    let mut mk = super::super::make::MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..super::super::make::MakeOptions::default()
+    };
+    super::super::make::make(&dir, &dir, &models(json!([id])), &mk)
+        .unwrap()
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    raw_execute_pool("INSERT INTO fd_item (id) VALUES (1)", Vec::new(), pool)
+        .await
+        .unwrap();
+    mk.fills.insert("fd_item.d".into(), "'2020-01-01'".into());
+    super::super::make::make(&dir, &dir, &models(json!([id, d])), &mk)
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"))
+        .unwrap();
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    raw_execute_pool("INSERT INTO fd_item (id) VALUES (2)", Vec::new(), pool)
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: the model default is back: {e}"));
+    let rows: Vec<(i64, String)> = raw_query_pool(
+        "SELECT id, CAST(d AS CHAR(10)) FROM fd_item ORDER BY id",
+        Vec::new(),
+        pool,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows[0], (1, "2020-01-01".to_owned()), "{b:?}");
+    assert_ne!(rows[1].1, "2020-01-01", "{b:?}: new rows get today");
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+}
+
 // ---- library chains ----
 
 /// The library's `lb_item` and the project's `lb_order` pointing at it;
@@ -6662,6 +6711,7 @@ per_backend!(
     a_deleted_app_folder_still_refuses,
     old_writer_survives_expand,
     a_fill_on_nullable_and_defaulted_columns_applies,
+    a_fill_beats_a_typed_model_default,
     a_model_on_the_through_table_owns_it,
     apply_rollback_reapply,
     embedded_runs_system_chain_and_apps,

@@ -510,6 +510,21 @@ fn make_before_a_library_sync_refuses_and_after_it_leaves_the_tables_out() {
         "{e}"
     );
     assert!(!dir.exists(), "nothing written");
+    // `check` runs the same make, so it refuses too.
+    let models = crate::migrate::v2::check::Models {
+        folders: vec![(dir.clone(), m.clone())],
+        tenancy: false,
+    };
+    let checked = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(crate::migrate::v2::check::check(
+            &dir,
+            &o.backends,
+            Some(&models),
+            None,
+        ));
+    assert_eq!(checked.unwrap_err().code, Code::AppLabel);
     let lib = Library::registered("regshop").unwrap().unwrap();
     lib.sync(&dir).unwrap();
     let made = crate::migrate::v2::make::make(&dir, &dir, &m, &o)
@@ -531,6 +546,37 @@ fn make_before_a_library_sync_refuses_and_after_it_leaves_the_tables_out() {
         "{text}"
     );
     load(&dir).unwrap();
+}
+
+/// A project chain that already holds a linked library's table (made
+/// before the library shipped a chain) keeps it: `make` does not refuse.
+#[test]
+fn make_leaves_a_library_table_the_project_already_owns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let create = json!({"op": "create_table", "v": 1, "table": {"name": "regshop_item",
+        "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true,
+        "nullable": false}]}});
+    std::fs::write(
+        dir.join("0001_t.json"),
+        v2_file("0001_t", "project", &[], create),
+    )
+    .unwrap();
+    let id = field("id", "i64", json!({"primary_key": true, "nullable": false}));
+    let m: crate::migrate::snapshot::SchemaSnapshot = serde_json::from_value(json!({"tables": [
+        {"name": "regshop_item", "model": "RegshopItem", "fields": [id.clone()]},
+        {"name": "pj_box", "model": "PjBox", "fields": [id]},
+    ]}))
+    .unwrap();
+    let o = MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..MakeOptions::default()
+    };
+    let made = crate::migrate::v2::make::make(&dir, &dir, &m, &o)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap();
+    assert_eq!(made.lines, ["+ create_table pj_box"], "{made:?}");
 }
 
 #[test]

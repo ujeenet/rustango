@@ -487,8 +487,12 @@ fn make_target(
         );
         !others.contains_key(t) && !library && !label.is_some_and(|l| l != app && apps.contains(l))
     });
+    // Only tables this make would create: one a chain already holds stays there.
     crate::migrate::library::refuse_unsynced(
-        new.tables.keys().map(String::as_str),
+        new.tables
+            .keys()
+            .map(String::as_str)
+            .filter(|t| !old.tables.contains_key(*t)),
         app,
         project,
         &at,
@@ -609,10 +613,9 @@ fn make_target(
             Code::Fill,
             &at,
             format!(
-                "`{}` is NOT NULL with no default, so its `--fill` stays a default until a \
-                 contract file drops it, and this change cannot be split into an expand and a \
-                 contract file: pass `--no-split` to fill in one step (old code then fails to \
-                 insert), or make the other changes in their own migration",
+                "`{}`: the fill default of a NOT NULL column waits for a contract file, and this \
+                 change cannot be split: pass `--no-split` to fill in one step (old code then \
+                 fails to insert), or make the other changes in their own migration",
                 plan.fill_split.join("`, `")
             ),
         ));
@@ -1614,8 +1617,8 @@ struct Plan {
     lines: Vec<String>,
     depends_on: Vec<String>,
     new: StateDoc,
-    /// Each required column whose `--fill` became a default the contract
-    /// file drops: no one-file plan.
+    /// `table.column` of each required column whose `--fill` became a
+    /// default the contract file drops: no one-file plan.
     fill_split: Vec<String>,
 }
 
@@ -1761,7 +1764,7 @@ fn diff(
     let mut add_checks = Vec::new();
     let mut add_fks = Vec::new();
     // Each `--fill` default's drop on a required column: last, alone, so it
-    // splits into contract; `fill_split` names those columns.
+    // splits into contract; `fill_split` holds their `table.column`.
     let mut fill_drops = Vec::new();
     let mut fill_split = Vec::new();
     let mut lines: Vec<(usize, String)> = Vec::new();
@@ -2015,9 +2018,8 @@ fn diff(
                                     )
                                 } else {
                                     format!(
-                                        "fills the rows already there through a temporary \
-                                         default, as the column is nullable or has a default: \
-                                         {why}. Give a literal"
+                                        "cannot be a temporary default: {why}. Give a literal, \
+                                         or backfill the column in a `data_sql` step"
                                     )
                                 };
                                 err(Code::Fill, at, format!("`--fill {key}={fill}` {fix}"))
