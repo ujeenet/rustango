@@ -233,7 +233,7 @@ pub(crate) fn invert(
                     format!("drop_column `{table}.{}`: its values are gone; re-adding it empty needs --accept-data-loss", c.column),
                 ));
             }
-            if !c.nullable && !c.has_default() {
+            if c.required() {
                 return Err(blocked(
                     at,
                     format!(

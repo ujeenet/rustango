@@ -708,6 +708,40 @@ fn mysql_add_column_with_fill_is_three_units() {
     assert!(!nullable(fill[2]));
 }
 
+/// MySQL: `DROP DEFAULT` leaves a nullable column with no default, so an
+/// insert that omits it fails (1364); it gets `DEFAULT NULL` instead.
+#[test]
+fn mysql_drops_a_nullable_column_s_default_to_null() {
+    let setup = json!([create(
+        "s3_t",
+        json!([
+            id(),
+            col("src", "string", json!({"max_length": 20, "default": "'x'"})),
+            col("n", "i32", json!({"nullable": false, "default": "1"}))
+        ]),
+        json!({})
+    )]);
+    let s0 = state_of(&setup);
+    let ops = json!([
+        {"op": "alter_column", "v": 1, "table": "s3_t", "column": "src",
+         "changes": {"default": {"from": "'x'", "to": null}}},
+        {"op": "alter_column", "v": 1, "table": "s3_t", "column": "n",
+         "changes": {"default": {"from": "1", "to": null}}}
+    ]);
+    let (units, _) = render(&s0, &ops, Backend::Mysql).unwrap();
+    let sql: Vec<&str> = units
+        .iter()
+        .flat_map(|u| u.sql.iter().map(String::as_str))
+        .collect();
+    assert_eq!(
+        sql,
+        [
+            "ALTER TABLE `s3_t` ALTER COLUMN `src` SET DEFAULT NULL",
+            "ALTER TABLE `s3_t` ALTER COLUMN `n` DROP DEFAULT"
+        ]
+    );
+}
+
 fn expect_err(state: &State, ops: &Value, b: Backend, code: Code) -> LoadError {
     match render(state, ops, b) {
         Ok((u, _)) => panic!(

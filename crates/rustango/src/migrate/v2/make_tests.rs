@@ -1487,3 +1487,143 @@ fn a_fill_in_a_change_that_cannot_split_is_refused() {
     assert!(e.to_string().contains("cannot be split"), "{e}");
     assert_eq!(files_in(&dir).len(), 1, "nothing written");
 }
+
+/// `--fill` on a nullable or defaulted column fills the rows already there
+/// in one file: no old writer needs the temporary default, so its removal
+/// waits for no contract file, on any backend set.
+#[test]
+fn a_fill_on_a_nullable_or_defaulted_column_is_one_file() {
+    for (extra, to) in [
+        (json!({"nullable": true}), Value::Null),
+        (json!({"default": "3"}), json!("3")),
+    ] {
+        for o in [
+            opts(),
+            MakeOptions {
+                no_split: true,
+                ..opts()
+            },
+            MakeOptions {
+                backends: vec![Backend::Sqlite],
+                ..opts()
+            },
+        ] {
+            let (_tmp, dir, m) = with_pages("i32", extra.clone());
+            let mut o = o;
+            o.fills.insert("mk_book.pages".into(), "7".into());
+            let made = make(&dir, &dir, &m, &o).unwrap_or_else(|e| panic!("{extra}: {e}"));
+            let made = made.unwrap();
+            assert_eq!(files_in(&dir).len(), 2, "{extra}: no contract file");
+            let file = read_json(&made.path);
+            assert!(file.get("phase").is_none(), "{file}");
+            assert_eq!(ops_of(&made.path), ["add_column", "alter_column"], "{file}");
+            let add = &file["operations"][0];
+            assert_eq!(add["column"]["default"], "7", "{add}");
+            assert!(add.get("fill").is_none(), "{add}");
+            assert_eq!(
+                file["operations"][1]["changes"]["default"],
+                json!({"from": "7", "to": to}),
+                "{file}"
+            );
+            super::super::load::load_project(&dir).unwrap();
+            assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+        }
+    }
+}
+
+/// A split that fails names every required column whose fill waits.
+#[test]
+fn a_fill_that_cannot_split_names_every_required_column() {
+    let (_tmp, dir, mut m) = with_pages("i32", json!({}));
+    let more: FieldSnapshot =
+        serde_json::from_value(field("rank2", "i32", json!({"nullable": false}))).unwrap();
+    m.tables[1].fields.push(more);
+    let email = m.tables[0]
+        .fields
+        .iter_mut()
+        .find(|f| f.column == "email")
+        .unwrap();
+    email.name = "mail".into();
+    email.column = "mail".into();
+    let mut o = opts();
+    o.renames
+        .push(("mk_author".into(), "email".into(), "mail".into()));
+    o.fills.insert("mk_book.pages".into(), "7".into());
+    o.fills.insert("mk_book.rank2".into(), "1".into());
+    let e = make(&dir, &dir, &m, &o).unwrap_err();
+    assert_eq!(e.code, Code::Fill, "{e}");
+    assert!(
+        e.msg.contains("mk_book.pages") && e.msg.contains("mk_book.rank2"),
+        "{e}"
+    );
+}
+
+/// A fill that is no literal on a nullable column cannot be a temporary
+/// default; the error points at a backfill, not at `--no-split`.
+#[test]
+fn a_non_literal_fill_on_a_nullable_column_is_refused() {
+    let (_tmp, dir, m) = with_pages("i32", json!({"nullable": true}));
+    let mut o = opts();
+    o.fills
+        .insert("mk_book.pages".into(), "length(name)".into());
+    let e = make(&dir, &dir, &m, &o).unwrap_err();
+    assert_eq!(e.code, Code::Fill, "{e}");
+    assert!(
+        e.msg.contains("not an integer")
+            && e.msg.contains("data_sql")
+            && !e.msg.contains("--no-split"),
+        "{e}"
+    );
+    assert_eq!(files_in(&dir).len(), 1, "nothing written");
+}
+
+/// A fill on a column whose model default is typed (`now()`, JSON) is the
+/// only default while it fills: the typed one would win otherwise.
+#[test]
+fn a_fill_replaces_a_typed_model_default_until_it_ends() {
+    for (ty, default, fill, backends) in [
+        ("date", "now()", "'2020-01-01'", opts().backends),
+        (
+            "json",
+            "'{}'::jsonb",
+            "'[1]'",
+            vec![Backend::Postgres, Backend::Sqlite],
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        let o = MakeOptions { backends, ..opts() };
+        make(&dir, &dir, &models(json!({})), &o).unwrap().unwrap();
+        let mut m = models(json!({}));
+        let f: FieldSnapshot = serde_json::from_value(field(
+            "d",
+            ty,
+            json!({"nullable": false, "default": default}),
+        ))
+        .unwrap();
+        m.tables[1].fields.push(f);
+        let mut o = o;
+        o.fills.insert("mk_book.d".into(), fill.into());
+        let made = make(&dir, &dir, &m, &o)
+            .unwrap_or_else(|e| panic!("{ty}: {e}"))
+            .unwrap();
+        let file = read_json(&made.path);
+        let add = &file["operations"][0]["column"];
+        assert_eq!(add["default"], fill, "{ty}: {file}");
+        assert!(add.get("portable_default").is_none(), "{ty}: {file}");
+        let changes = &file["operations"][1]["changes"];
+        assert_eq!(changes["default"]["to"], Value::Null, "{ty}: {file}");
+        assert!(
+            changes["portable_default"]["to"].is_string(),
+            "{ty}: {file}"
+        );
+        assert!(make(&dir, &dir, &m, &opts_for_check(&o)).unwrap().is_none());
+    }
+}
+
+fn opts_for_check(o: &MakeOptions) -> MakeOptions {
+    MakeOptions {
+        backends: o.backends.clone(),
+        ..opts()
+    }
+}
