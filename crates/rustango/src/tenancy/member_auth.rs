@@ -672,9 +672,7 @@ async fn sso_begin_in(
     {
         return refused;
     }
-    let Some(secret) = session_secret(&parts) else {
-        return sso_error(SsoFailure::Unavailable, &mount);
-    };
+    let secret = t.session_secret().clone();
     let pool = t.pool();
 
     let Some(redirect_uri) = mount.callback_uri(&parts, slug) else {
@@ -742,9 +740,7 @@ async fn sso_callback_in(
     };
     let slug = sso.slug.as_str();
     let clear_flow = |resp: Response| clear_flow(resp, &mount.path);
-    let Some(secret) = session_secret(&parts) else {
-        return sso_error(SsoFailure::Unavailable, &mount);
-    };
+    let secret = t.session_secret().clone();
 
     if let Some(err) = params.error {
         tracing::warn!(target: "rustango::tenancy::member_auth", slug, error = %err, "IdP returned an error");
@@ -890,11 +886,6 @@ async fn sso_callback_in(
 
 /// The auth-signal `source` for a member SSO sign-in.
 const MEMBER_SIGNAL_SOURCE: &str = "member_sso";
-
-/// The mounted context's session secret, whichever backend it is for.
-fn session_secret(parts: &Parts) -> Option<SessionSecret> {
-    crate::tenancy::middleware::session_keys(&parts.extensions).map(|k| k.session.clone())
-}
 
 /// The member flow's sign-up mode when the provider sets none.
 fn member_default_signup(auto_provision: bool) -> SignupMode {

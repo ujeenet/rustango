@@ -1878,6 +1878,7 @@ jobs:
           binary(=tenant_cache_keys_tri) |
           binary(=tenant_registry_cache_tri) |
           binary(=tenant_mixed_registry_tri) |
+          binary(=library_accessors_tri) |
           binary(=login_throttle_cache_tri) |
           binary(=tenant_request_scope_live) |
           binary(=like_escape_live) |

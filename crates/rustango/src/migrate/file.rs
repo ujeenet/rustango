@@ -362,8 +362,10 @@ pub(crate) fn project_migration_dirs(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The dir whose `migrations/` and `<app>/migrations/` belong with `dir`:
-/// its parent when it is a `migrations` dir, else `dir` itself.
-pub(crate) fn project_root_of(dir: &Path) -> &Path {
+/// its parent when it is a `migrations` dir, else `dir` itself. Its
+/// `config/` holds the settings the migration commands read.
+#[must_use]
+pub fn project_root_of(dir: &Path) -> &Path {
     match dir.parent() {
         // A bare `migrations` has the parent `""`, which `read_dir` refuses.
         Some(p) if dir.file_name().is_some_and(|n| n == "migrations") => {

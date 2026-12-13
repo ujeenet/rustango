@@ -114,7 +114,8 @@ pub(crate) use ensure::apply_idempotent;
 pub use error::MigrateError;
 pub use exit::MigrateExit;
 pub use file::{
-    discover_migration_dirs, list_dirs, CallbackOp, DataOp, Migration, MigrationScope, Operation,
+    discover_migration_dirs, list_dirs, project_root_of, CallbackOp, DataOp, Migration,
+    MigrationScope, Operation,
 };
 pub use handwritten::{append_data_op, make_data_migration, make_data_migration_in_scope};
 #[doc(hidden)]

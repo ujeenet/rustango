@@ -128,16 +128,35 @@ impl ProjectEngine {
         }
     }
 
-    /// The project around the migrations dir `dir`, by its app folders. The
-    /// `system` folder is an engine v1 project's framework chain (engine v2
-    /// ships its own in the crate), so it never decides the engine and a v2
-    /// file there is refused.
+    /// The project around the migrations dir `dir`, by its app folders and
+    /// its `config/` `[migrate] engine`: a project with no migration file yet
+    /// that declares v2 is [`Self::V2`]. The `system` folder is an engine v1
+    /// project's framework chain (engine v2 ships its own in the crate), so
+    /// it never decides the engine and a v2 file there is refused.
     ///
     /// # Errors
-    /// As [`Self::detect`], or [`MigrateError::SystemChainV2`].
-    pub(crate) fn of_project(dir: &Path) -> Result<Self, MigrateError> {
+    /// As [`Self::detect`], [`MigrateError::SystemChainV2`], or
+    /// [`MigrateError::Validation`] for an unreadable config or engine value.
+    pub fn of_project(dir: &Path) -> Result<Self, MigrateError> {
+        Self::of_project_as(dir, DeclaredEngine::of_project(dir)?)
+    }
+
+    /// [`Self::of_project`] with `declared` in place of the config's engine.
+    fn of_project_as(dir: &Path, declared: Option<DeclaredEngine>) -> Result<Self, MigrateError> {
         refuse_v2_in_system(dir)?;
-        Self::detect(super::file::project_migration_dirs(dir))
+        let mut files = Vec::new();
+        for folder in super::file::project_migration_dirs(dir) {
+            files.extend(read_folder(&folder)?);
+        }
+        let found = Self::of_files(&files);
+        // Files decide once there are any; adopt reads a declared-v2 v1 project as v1.
+        let fresh = !files.iter().any(|f| f.engine == FileEngine::V1);
+        Ok(match found {
+            Self::V1 if fresh && declared == Some(DeclaredEngine::V2) => {
+                Self::V2 { files: Vec::new() }
+            }
+            other => other,
+        })
     }
 
     /// Whether the project around the migrations dir `dir` is on engine v2,
@@ -163,8 +182,8 @@ impl ProjectEngine {
 }
 
 /// `[migrate] engine`: the engine a project says it runs, beside its files.
-// Read only by `manage` with `config`.
-#[cfg_attr(not(all(feature = "manage", feature = "config")), allow(dead_code))]
+// Only the `config` feature reads it.
+#[cfg_attr(not(feature = "config"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeclaredEngine {
     V1,
@@ -172,11 +191,42 @@ pub(crate) enum DeclaredEngine {
 }
 
 impl DeclaredEngine {
+    /// `[migrate] engine` in the `config/` of the project around the
+    /// migrations dir `dir`, for the current tier; `None` without a config.
+    ///
+    /// # Errors
+    /// [`MigrateError::Validation`]: the config does not load, or a bad value.
+    #[cfg(feature = "config")]
+    fn of_project(dir: &Path) -> Result<Option<Self>, MigrateError> {
+        let config = super::file::project_root_of(dir).join("config");
+        match crate::config::report(&config, &crate::config::Settings::current_env_tier()) {
+            Ok(loaded) => loaded
+                .settings
+                .migrate
+                .engine
+                .as_deref()
+                .map(Self::parse)
+                .transpose(),
+            Err(e) if e.is_missing_config() => Ok(None),
+            // The location only: a TOML error quotes its line, which can hold a secret.
+            Err(e) => Err(MigrateError::Validation(format!(
+                "`[migrate] engine`: cannot load {}",
+                e.location()
+            ))),
+        }
+    }
+
+    #[cfg(not(feature = "config"))]
+    #[allow(clippy::unnecessary_wraps)]
+    fn of_project(_dir: &Path) -> Result<Option<Self>, MigrateError> {
+        Ok(None)
+    }
+
     /// `"v1"` or `"v2"`.
     ///
     /// # Errors
     /// Any other value.
-    #[cfg_attr(not(all(feature = "manage", feature = "config")), allow(dead_code))]
+    #[cfg_attr(not(feature = "config"), allow(dead_code))]
     pub(crate) fn parse(s: &str) -> Result<Self, MigrateError> {
         match s {
             "v1" => Ok(Self::V1),
@@ -192,7 +242,8 @@ impl ProjectEngine {
     /// The engine boot runs for the migrations dir `dir` on `pool`. A
     /// missing `dir` never boots engine v1 when the database holds a v2
     /// ledger, other app folders hold v2 files, or `declared` says v2; a
-    /// `declared` engine the files contradict is refused.
+    /// `declared` engine the files contradict is refused. `None` reads the
+    /// project's config, as [`Self::of_project`] does.
     ///
     /// # Errors
     /// [`MigrateError::MigrationsDirMissing`], an engine refusal, or a driver error.
@@ -202,7 +253,11 @@ impl ProjectEngine {
         dir: &Path,
         declared: Option<DeclaredEngine>,
     ) -> Result<Self, MigrateError> {
-        let project = Self::of_project(dir)?;
+        let declared = match declared {
+            Some(d) => Some(d),
+            None => DeclaredEngine::of_project(dir)?,
+        };
+        let project = Self::of_project_as(dir, declared)?;
         let missing = |why: String| MigrateError::MigrationsDirMissing {
             dir: dir.to_path_buf(),
             why,
@@ -229,6 +284,7 @@ impl ProjectEngine {
             }
         }
         match (declared, project) {
+            // `of_project_as` read a fresh project as v2, so v1 files are here.
             (Some(DeclaredEngine::V2), Self::V1) => {
                 let v1: Vec<PathBuf> = super::file::project_migration_dirs(dir)
                     .iter()
@@ -239,16 +295,11 @@ impl ProjectEngine {
                     .filter(|f| f.engine == FileEngine::V1)
                     .map(|f| f.path)
                     .collect();
-                if v1.is_empty() {
-                    // A fresh v2 project before its first `make`.
-                    Ok(Self::V2 { files: Vec::new() })
-                } else {
-                    Err(MigrateError::Validation(format!(
-                        "`[migrate] engine` says v2, but these files are engine v1: {}; run \
-                         `{DBMIGRATE} adopt`, or set the engine to v1",
-                        path_list(&v1)
-                    )))
-                }
+                Err(MigrateError::Validation(format!(
+                    "`[migrate] engine` says v2, but these files are engine v1: {}; run \
+                     `{DBMIGRATE} adopt`, or set the engine to v1",
+                    path_list(&v1)
+                )))
             }
             (Some(DeclaredEngine::V1), Self::V2 { files }) => Err(MigrateError::EngineV2 {
                 origin: folders_of(&files),
@@ -451,5 +502,29 @@ mod tests {
             ProjectEngine::detect([tmp.path()]).unwrap(),
             ProjectEngine::V2 { .. }
         ));
+    }
+
+    /// Boot with no settings given reads the project's `[migrate] engine`:
+    /// a fresh declared-v2 project boots v2, never v1 with v1 bootstrap files.
+    #[cfg(all(feature = "config", feature = "sqlite"))]
+    #[tokio::test]
+    async fn boot_without_settings_reads_the_declared_engine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("migrations");
+        std::fs::create_dir_all(&dir).unwrap();
+        write(
+            &tmp.path().join("config"),
+            "default.toml",
+            "[migrate]\nengine = \"v2\"\n",
+        );
+        let pool: crate::sql::Pool = crate::sql::sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .unwrap()
+            .into();
+        let got = ProjectEngine::for_boot(&pool, &dir, None).await.unwrap();
+        assert_eq!(got, ProjectEngine::V2 { files: Vec::new() });
+        // Given settings win over the file.
+        let got = ProjectEngine::for_boot(&pool, &dir, Some(DeclaredEngine::V1)).await;
+        assert_eq!(got.unwrap(), ProjectEngine::V1);
     }
 }
