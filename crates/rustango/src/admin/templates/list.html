@@ -43,7 +43,7 @@
 {% if trash_toggle_url %}
   <a class="btn btn-ghost btn-sm trash-toggle" href="{{ trash_toggle_url | safe }}">{% if trashed %}Show live rows{% else %}Show deleted rows{% endif %}</a>
 {% endif %}
-{% if can_add and not read_only %}
+{% if can_add %}
   <a href="{{ admin_prefix }}/{{ model.table }}/new" class="btn btn-primary btn-sm add-link"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a>
 {% endif %}
 {% endblock topbar_actions %}
@@ -92,8 +92,8 @@
   <div class="actions"><a class="btn btn-secondary" href="{{ admin_prefix }}/{{ model.table }}">Clear {% if q %}search{% else %}filters{% endif %}</a></div>
   {% else %}
   <h2>No rows yet</h2>
-  <p>{% if can_add and not read_only %}Add the first {{ model.label | default(value=model.name) }} to get started.{% endif %}</p>
-  {% if can_add and not read_only %}<div class="actions"><a class="btn btn-primary" href="{{ admin_prefix }}/{{ model.table }}/new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a></div>{% endif %}
+  <p>{% if can_add %}Add the first {{ model.label | default(value=model.name) }} to get started.{% endif %}</p>
+  {% if can_add %}<div class="actions"><a class="btn btn-primary" href="{{ admin_prefix }}/{{ model.table }}/new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add {{ model.label | default(value=model.name) }}</a></div>{% endif %}
   {% endif %}
 </div>
 {% else %}
@@ -241,7 +241,7 @@
 </aside>
 {% endif %}
 </div>{# /list-shell #}
-{% if can_add and not read_only %}
+{% if can_add %}
 <a class="btn btn-primary fab" href="{{ admin_prefix }}/{{ model.table }}/new" aria-label="Add {{ model.label | default(value=model.name) }}"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add</a>
 {% endif %}
 <script nonce="{{ csp_nonce }}">

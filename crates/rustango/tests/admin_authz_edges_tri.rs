@@ -451,18 +451,28 @@ async fn set_null_into_child_rows_needs_the_child_change_perm(pool: &Pool) {
     assert_eq!(labels[0].shelf_id, None);
 }
 
-/// The home tile's Add link follows `add`, not `change`.
+/// The Add link on the home tile and the list page follows `add`, not
+/// `change`, and a read-only model shows none.
 async fn home_add_link_follows_the_add_permission(pool: &Pool) {
     let add_link = "/aae_widget/new";
-    for (held, shown) in [
-        (&["aae_widget.view", "aae_widget.change"][..], false),
-        (&["aae_widget.view", "aae_widget.add"][..], true),
+    for (held, read_only, shown) in [
+        (&["aae_widget.view", "aae_widget.change"][..], false, false),
+        (&["aae_widget.view", "aae_widget.add"][..], false, true),
+        (&["aae_widget.view", "aae_widget.add"][..], true, false),
     ] {
-        let app = admin(pool).with_user_perms(perms(held)).build();
-        let (status, body) = send(app, "GET", "/", "").await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(body.contains("/aae_widget"), "tile missing: {body}");
-        assert_eq!(body.contains(add_link), shown, "{held:?}: {body}");
+        for uri in ["/", "/aae_widget"] {
+            let mut builder = admin(pool).with_user_perms(perms(held));
+            if read_only {
+                builder = builder.read_only(["aae_widget"]);
+            }
+            let (status, body) = send(builder.build(), "GET", uri, "").await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert_eq!(
+                body.contains(add_link),
+                shown,
+                "{uri} {held:?} read_only={read_only}: {body}"
+            );
+        }
     }
 }
 
