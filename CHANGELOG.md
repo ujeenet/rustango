@@ -13,6 +13,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
 - `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.
 - Engine v1 `makemigrations` indexes each new foreign key that no index, unique column or primary key covers (`<table>_<column>_idx`), as engine v2 does. Existing foreign keys are left as they are.
+- `migrate` and `dbmigrate apply` create `rustango_jobs` and `rustango_jobs_failed` (on each tenant under tenancy) when the `jobs-postgres` feature is on, and bring an older job table up to date, so a queue needs no `ensure_table` at boot.
 - `dbmigrate make` lists the models it read, by app, and warns on an app with no registered model (the linker drops a model nothing references).
 
 ### Fixed

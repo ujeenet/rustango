@@ -79,7 +79,7 @@ pub enum JobError {
     #[error("queue error: {0}")]
     Queue(String),
     /// A table the database queue needs is missing.
-    #[error("job table `{table}` does not exist; call PgJobQueue::ensure_table")]
+    #[error("job table `{table}` does not exist; run `migrate` or call PgJobQueue::ensure_table")]
     TableMissing {
         /// `rustango_jobs` or `rustango_jobs_failed`.
         table: &'static str,

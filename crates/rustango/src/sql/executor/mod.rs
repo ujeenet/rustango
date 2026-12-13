@@ -1708,7 +1708,7 @@ pub(crate) struct BootIndex {
 }
 
 impl BootIndex {
-    fn ddl(&self, d: &dyn Dialect, table: &str) -> String {
+    pub(crate) fn ddl(&self, d: &dyn Dialect, table: &str) -> String {
         let cols: Vec<String> = self.columns.iter().map(|c| d.quote_ident(c)).collect();
         let mut sql = format!(
             "CREATE {}INDEX {}{} ON {} ({})",

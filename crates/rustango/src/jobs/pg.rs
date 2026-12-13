@@ -80,8 +80,8 @@
 //! its own [`PgJobQueue::queue_name`]. A named queue runs only its own
 //! jobs; an unnamed one only unnamed jobs.
 //!
-//! Call [`PgJobQueue::ensure_table`] at boot, or write your own
-//! migration that emits the same DDL.
+//! `migrate` creates both tables (on each tenant under tenancy). For a
+//! pool it does not reach, call [`PgJobQueue::ensure_table`].
 //!
 //! ## Lock recovery
 //!
@@ -184,7 +184,7 @@ async fn read_columns(pool: &Pool) -> Result<Columns, JobError> {
         None => {
             tracing::warn!(
                 target: "rustango::jobs::pg", "rustango_jobs has no `context` column; jobs run as `system`. \
-                 Call PgJobQueue::ensure_table, then restart."
+                 Run `migrate` (or call PgJobQueue::ensure_table), then restart."
             );
             false
         }
@@ -238,7 +238,7 @@ enum QueueFilter<'a> {
 }
 
 const NO_UNIQUE_COLUMN: &str = "rustango_jobs has no `unique_key` column, so a unique key \
-     cannot be held; call PgJobQueue::ensure_table, then restart";
+     cannot be held; run `migrate` (or call PgJobQueue::ensure_table), then restart";
 
 /// `at` cut to whole microseconds, the precision every backend stores.
 fn whole_micros(at: DateTime<Utc>) -> DateTime<Utc> {
@@ -255,7 +255,7 @@ fn local_now() -> DateTime<Utc> {
 }
 
 const NO_QUEUE_COLUMN: &str = "rustango_jobs has no `queue_name` column, so a named queue \
-     cannot run; call PgJobQueue::ensure_table, then restart";
+     cannot run; run `migrate` (or call PgJobQueue::ensure_table), then restart";
 
 impl<'a> QueueFilter<'a> {
     fn of(name: Option<&'a str>, columns: Columns) -> Result<QueueFilter<'a>, &'static str> {
@@ -388,6 +388,87 @@ const FAILED_INDEXES: &[BootIndex] = &[BootIndex {
     unique: false,
     partial: None,
 }];
+
+/// `rustango_jobs` on `d`'s backend.
+fn jobs_table_sql(d: &dyn crate::sql::Dialect) -> String {
+    match d.kind() {
+        DialectKind::Mysql => CREATE_JOBS_TABLE_SQL_MYSQL.to_owned(),
+        DialectKind::Sqlite => create_jobs_table_sql_sqlite(d),
+        DialectKind::Postgres => CREATE_JOBS_TABLE_SQL_PG.to_owned(),
+    }
+}
+
+/// `rustango_jobs`, the columns an older one lacks, and its indexes.
+async fn ensure_jobs_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+    crate::sql::run_ddl_idempotent(&jobs_table_sql(pool.dialect()), pool).await?;
+    // An older table lacks `context` (before 0.60.1) or
+    // `queue_name` (before 0.61.2). Look first: on PG even a no-op
+    // ADD COLUMN takes ACCESS EXCLUSIVE.
+    let cols = live_column_types(pool, "rustango_jobs").await?;
+    let mysql = pool.dialect().kind() == DialectKind::Mysql;
+    let queue_type = if mysql { "VARCHAR(255)" } else { "TEXT" };
+    // Binary on MySQL, so keys compare as on the other backends.
+    let unique_type = if mysql {
+        "VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
+    } else {
+        "TEXT"
+    };
+    let add: Vec<String> = [
+        ("context", context_type(pool)),
+        ("queue_name", queue_type),
+        ("unique_key", unique_type),
+    ]
+    .into_iter()
+    .filter(|(col, _)| !cols.contains_key(*col))
+    .map(|(col, ty)| format!("ALTER TABLE rustango_jobs ADD COLUMN {col} {ty}"))
+    .collect();
+    if !add.is_empty() {
+        crate::migrate::ensure::run_statements(pool, &add).await?;
+    }
+    // After the columns exist; only the missing ones, so a boot takes no table lock.
+    crate::sql::ensure_indexes(pool, "rustango_jobs", JOBS_INDEXES).await
+}
+
+/// `rustango_jobs_failed` and its index.
+async fn ensure_failed_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
+    crate::sql::run_ddl_idempotent(create_failed_table_sql(pool.dialect().kind()), pool).await?;
+    crate::sql::ensure_indexes(pool, "rustango_jobs_failed", FAILED_INDEXES).await
+}
+
+/// What `migrate --dry-run` shows for a missing job table.
+fn preview(
+    table_sql: String,
+    table: &str,
+    indexes: &[BootIndex],
+    d: &dyn crate::sql::Dialect,
+) -> Vec<String> {
+    std::iter::once(table_sql)
+        .chain(indexes.iter().map(|ix| ix.ddl(d, table)))
+        .collect()
+}
+
+// `migrate` creates both on each tenant (the single database without
+// tenancy), so a queue needs no `ensure_table` at boot.
+inventory::submit! {
+    crate::migrate::ensure::BootstrapTable {
+        table: "rustango_jobs",
+        holder: crate::migrate::ensure::BootstrapHolder::Tenant,
+        ensure: |pool| Box::pin(ensure_jobs_table(pool)),
+        ddl: |d| Ok(preview(jobs_table_sql(d), "rustango_jobs", JOBS_INDEXES, d)),
+    }
+}
+
+inventory::submit! {
+    crate::migrate::ensure::BootstrapTable {
+        table: "rustango_jobs_failed",
+        holder: crate::migrate::ensure::BootstrapHolder::Tenant,
+        ensure: |pool| Box::pin(ensure_failed_table(pool)),
+        ddl: |d| {
+            let table = create_failed_table_sql(d.kind()).to_owned();
+            Ok(preview(table, "rustango_jobs_failed", FAILED_INDEXES, d))
+        },
+    }
+}
 
 /// Dead jobs: a job that ran out of attempts or failed fatally moves here,
 /// whatever its dead-letter callback does. `job_id` is its old row id.
@@ -585,47 +666,15 @@ impl PgJobQueue {
 
     /// Create the `rustango_jobs` table, its pickup index and its
     /// `locked_at` reclaim index if they are missing, and
-    /// `rustango_jobs_failed` for dead jobs. Safe to call every boot.
+    /// `rustango_jobs_failed` for dead jobs. `migrate` runs it, so a boot
+    /// after `migrate` needs no call; safe to call every boot anyway.
     /// MySQL gets plain indexes because it has no partial indexes.
     ///
     /// # Errors
     /// The driver's DDL error.
     pub async fn ensure_table(pool: &Pool) -> Result<(), crate::sql::ExecError> {
-        let ddl = match pool.dialect().kind() {
-            DialectKind::Mysql => CREATE_JOBS_TABLE_SQL_MYSQL.to_owned(),
-            DialectKind::Sqlite => create_jobs_table_sql_sqlite(pool.dialect()),
-            DialectKind::Postgres => CREATE_JOBS_TABLE_SQL_PG.to_owned(),
-        };
-        crate::sql::run_ddl_idempotent(&ddl, pool).await?;
-        crate::sql::run_ddl_idempotent(create_failed_table_sql(pool.dialect().kind()), pool)
-            .await?;
-        // An older table lacks `context` (before 0.60.1) or
-        // `queue_name` (before 0.61.2). Look first: on PG even a no-op
-        // ADD COLUMN takes ACCESS EXCLUSIVE.
-        let cols = live_column_types(pool, "rustango_jobs").await?;
-        let mysql = pool.dialect().kind() == DialectKind::Mysql;
-        let queue_type = if mysql { "VARCHAR(255)" } else { "TEXT" };
-        // Binary on MySQL, so keys compare as on the other backends.
-        let unique_type = if mysql {
-            "VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
-        } else {
-            "TEXT"
-        };
-        let add: Vec<String> = [
-            ("context", context_type(pool)),
-            ("queue_name", queue_type),
-            ("unique_key", unique_type),
-        ]
-        .into_iter()
-        .filter(|(col, _)| !cols.contains_key(*col))
-        .map(|(col, ty)| format!("ALTER TABLE rustango_jobs ADD COLUMN {col} {ty}"))
-        .collect();
-        if !add.is_empty() {
-            crate::migrate::ensure::run_statements(pool, &add).await?;
-        }
-        // After the columns exist; only the missing ones, so a boot takes no table lock.
-        crate::sql::ensure_indexes(pool, "rustango_jobs", JOBS_INDEXES).await?;
-        crate::sql::ensure_indexes(pool, "rustango_jobs_failed", FAILED_INDEXES).await
+        ensure_jobs_table(pool).await?;
+        ensure_failed_table(pool).await
     }
 
     /// Wake a worker, after the commit when inside a block.
