@@ -297,6 +297,7 @@ const LAYERS: &[(&str, Layer)] = &[
     ("testkit::data", L4),
     ("testkit::factory", L4),
     ("testkit::db", L4),
+    ("testkit::two_tenants", L4),
 ];
 
 const ALLOWLIST: &str = "tests/fixtures/module_layers_allowlist.txt";
