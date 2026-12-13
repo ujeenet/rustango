@@ -575,9 +575,9 @@ not the callback, as the record. Delete old rows on a schedule:
 DatabaseJobQueue::purge_failed_jobs(&pool, Duration::from_secs(30 * 86_400)).await?;
 ```
 
-`ensure_table` creates the table. A queue refuses to dispatch or run jobs
-(`JobError::TableMissing`) until both tables exist, so a hand-written
-migration needs this too (Postgres types; MySQL uses `JSON` / `DATETIME(6)` /
+`migrate` creates both tables, as `ensure_table` does. A queue refuses to
+dispatch or run jobs (`JobError::TableMissing`) until both tables exist, so a
+hand-written migration needs this too (Postgres types; MySQL uses `JSON` / `DATETIME(6)` /
 `VARCHAR(255)`, SQLite `TEXT`):
 
 ```sql
@@ -615,7 +615,8 @@ use rustango::jobs::JobQueue;
 use std::sync::Arc;
 use std::time::Duration;
 
-// 1. Create the jobs table once at boot (idempotent, tri-dialect).
+// 1. `manage migrate` creates the job tables (each tenant's under tenancy).
+//    For a pool migrate does not reach, or a worker that may start first:
 DatabaseJobQueue::ensure_table(&pool).await?;
 
 // 2. Build the queue over your pool + N workers, and start it.
