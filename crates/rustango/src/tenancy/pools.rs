@@ -2842,8 +2842,12 @@ pub(crate) async fn build_database_pool<DB: TenantDb>(
 }
 
 /// `url` with its `mode=` replaced by `rw`: open an existing file, never make one.
+/// An in-memory database has no file, so it is left as it is.
 fn sqlite_without_create(url: &str) -> String {
     let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    if base.contains(":memory:") || query.split('&').any(|p| p == "mode=memory") {
+        return url.to_owned();
+    }
     let mut params: Vec<&str> = query
         .split('&')
         .filter(|p| !p.is_empty() && !p.starts_with("mode="))
@@ -2866,6 +2870,13 @@ mod sqlite_without_create_tests {
             sqlite_without_create("sqlite://a.db?mode=rwc&journal_mode=wal"),
             "sqlite://a.db?journal_mode=wal&mode=rw"
         );
+    }
+
+    #[test]
+    fn memory_databases_keep_their_mode() {
+        for url in ["sqlite::memory:", "sqlite:file:t?mode=memory&cache=shared"] {
+            assert_eq!(sqlite_without_create(url), url);
+        }
     }
 }
 
