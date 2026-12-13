@@ -240,9 +240,11 @@ async fn the_tenant_admin_login_moves_bcrypt_to_argon2id<DB: TenantDb>(tt: &TwoT
         tt.pool(Side::A).await.unwrap(),
         tt.pool(Side::B).await.unwrap(),
     );
+    // DDL through the DDL pool: a schema tenant's own role cannot create tables.
     #[cfg(feature = "totp")]
-    for p in [&a, &b] {
-        rustango::admin::totp_store::ensure_table(p)
+    for side in [Side::A, Side::B] {
+        let ddl = tt.pools().ddl_pool(tt.org(side)).await.unwrap();
+        rustango::admin::totp_store::ensure_table(&ddl)
             .await
             .expect("totp table");
     }
