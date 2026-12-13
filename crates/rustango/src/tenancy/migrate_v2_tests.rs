@@ -5898,3 +5898,190 @@ async fn fleet_behind_names_each_tenant_until_the_fleet_ran() {
         .unwrap();
     assert!(behind.is_empty(), "{behind:?}");
 }
+
+/// The through-model project of `run::live_tests` as a tenant file.
+fn make_through_models(dir: &Path) {
+    use crate::core::Model as _;
+    use crate::migrate::v2::run::live_tests::{MtPost, MtPostTag, MtTag};
+    use crate::migrate::v2::state::Backend;
+    let models = crate::migrate::SchemaSnapshot::from_models(&[
+        MtTag::SCHEMA,
+        MtPost::SCHEMA,
+        MtPostTag::SCHEMA,
+    ]);
+    let o = crate::migrate::v2::make::MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        tenancy: true,
+        ..Default::default()
+    };
+    crate::migrate::v2::make::make(dir, dir, &models, &o)
+        .unwrap()
+        .unwrap();
+}
+
+/// A post with one tag linked through the model, on `pool`.
+async fn link_one(pool: &Pool) {
+    use crate::migrate::v2::run::live_tests::{MtPost, MtTag};
+    let mut post = MtPost {
+        id: crate::sql::Auto::default(),
+        title: "p".into(),
+    };
+    post.insert(pool).await.unwrap();
+    let mut tag = MtTag {
+        id: crate::sql::Auto::default(),
+        name: "t".into(),
+    };
+    tag.insert(pool).await.unwrap();
+    post.tags_m2m()
+        .add(*tag.id.get().unwrap(), pool)
+        .await
+        .unwrap();
+}
+
+/// Schema mode: a through model's table is made in each tenant schema and
+/// the manager on a tenant's pool writes only there.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn schema_tenants_keep_their_through_rows() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("through").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    make_through_models(&f.dir());
+    let rep = f.fleet(&FleetOptions::default()).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let t1 = target(&f.pools(), &f.org("t1").await, &f.db.url)
+        .await
+        .unwrap();
+    link_one(&t1.pool().await).await;
+    let reg = f.registry();
+    assert_eq!(
+        count(&reg, "SELECT COUNT(*) FROM s_t1.mt_post_tag").await,
+        1
+    );
+    assert_eq!(
+        count(&reg, "SELECT COUNT(*) FROM s_t2.mt_post_tag").await,
+        0
+    );
+    assert!(!exists_in(&reg, "public", "mt_post_tag").await);
+}
+
+/// Database mode: the same, one database per tenant.
+async fn db_tenants_keep_their_through_rows<DB: TenantDb>(
+    registry_url: String,
+    tenants: [String; 2],
+    kind: crate::core::tenant::BackendKind,
+) {
+    use crate::core::Column as _;
+    use crate::sql::FetcherPool as _;
+    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let registry = DB::into_pool(raw.clone());
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    for (i, url) in tenants.iter().enumerate() {
+        let slug = format!("m{i}");
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = slug.clone();
+            o.display_name = slug.clone();
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = kind;
+            o.database_url = Some(url.clone());
+            o.schema_name = None;
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+        });
+        org.insert(&registry).await.unwrap();
+    }
+    make_through_models(&dir);
+    let rep = run_fleet(&pools, &dir, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let m0 = Org::objects()
+        .where_(Org::slug.eq("m0".to_owned()))
+        .fetch(&registry)
+        .await
+        .unwrap()
+        .remove(0);
+    let t0 = target(&pools, &m0, &registry_url).await.unwrap();
+    let step = t0.pool().await;
+    link_one(&step).await;
+    step.close().await;
+    let mut seen = Vec::new();
+    for url in &tenants {
+        let c = Pool::connect(url).await.unwrap();
+        seen.push(count(&c, "SELECT COUNT(*) FROM mt_post_tag").await);
+        c.close().await;
+    }
+    assert_eq!(seen, [1, 0]);
+    assert!(
+        crate::migrate::v2::catalog::read_table(&registry, "mt_post_tag")
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing of the tenants' reached the registry"
+    );
+    registry.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn db_tenants_keep_their_through_rows_postgres() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "thr").await,
+        Scratch::create(&admin, "tha").await,
+        Scratch::create(&admin, "thb").await,
+    );
+    db_tenants_keep_their_through_rows::<sqlx::Postgres>(
+        r.url.clone(),
+        [a.url.clone(), b.url.clone()],
+        crate::core::tenant::BackendKind::Postgres,
+    )
+    .await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn db_tenants_keep_their_through_rows_mysql() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "thr").await,
+        Scratch::create(&admin, "tha").await,
+        Scratch::create(&admin, "thb").await,
+    );
+    db_tenants_keep_their_through_rows::<sqlx::MySql>(
+        r.url.clone(),
+        [a.url.clone(), b.url.clone()],
+        crate::core::tenant::BackendKind::MySql,
+    )
+    .await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn db_tenants_keep_their_through_rows_sqlite() {
+    let _g = serial().lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite:{}?mode=rwc", dir.path().join(n).display());
+    db_tenants_keep_their_through_rows::<sqlx::Sqlite>(
+        url("registry.db"),
+        [url("a.db"), url("b.db")],
+        crate::core::tenant::BackendKind::Sqlite,
+    )
+    .await;
+}

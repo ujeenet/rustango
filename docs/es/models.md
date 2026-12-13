@@ -337,6 +337,55 @@ muchos-a-muchos es una tabla separada — consulta
 [Recetario del ORM → Muchos-a-muchos](orm.md#muchos-a-muchos). Carga de forma anticipada las
 filas relacionadas con `select_related` (también en la guía del ORM).
 
+### Muchos-a-muchos a través de un modelo
+
+Si las filas de enlace necesitan un `id`, columnas extra o consultas propias,
+nombra un modelo en `through` en lugar de una tabla. Ese modelo es dueño de la
+tabla; `dbmigrate make` no crea una tabla intermedia propia.
+
+```rust
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book", m2m(name = "tags", to = "shop_tag",
+    through = BookTag, src = "book_id", dst = "tag_id"))]
+pub struct Book { #[rustango(primary_key)] pub id: Auto<i64> }
+
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book_tag", unique_together = "book_id, tag_id")]
+pub struct BookTag {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(on_delete = "cascade")]
+    pub book_id: ForeignKey<Book>,
+    #[rustango(on_delete = "cascade")]
+    pub tag_id: ForeignKey<Tag>,
+    #[rustango(max_length = 20, default = "'member'")]
+    pub role: String,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+}
+```
+
+El derive comprueba el modelo al compilar: `src` es una `ForeignKey` a la
+clave primaria de este modelo (una columna entera al menos igual de ancha),
+`dst` una `ForeignKey` a la tabla `to`, ambas con `on_delete = "cascade"`; una clave
+única cubre el enlace (`unique_together`); toda otra columna tiene un valor
+por defecto, es `Option<..>`, `Auto<..>` o `auto_now(_add)`; sin
+`soft_delete` ni ámbitos globales; `dst` es una clave entera, `String` o
+`Uuid`. Que `dst` apunte a la clave primaria del modelo destino lo comprueban
+`dbmigrate make` y `check`.
+
+`book.tags_m2m()` funciona como con una tabla intermedia simple. `set` solo
+borra los enlaces que se van e inserta los nuevos; un enlace que se queda
+conserva su `id` y sus columnas. Los valores extra se ponen en el modelo
+(`BookTag { .. }.insert(&pool)`). Un `through` de texto hacia una tabla de la
+que es dueño un modelo lo rechazan `dbmigrate make` y `check`.
+
+Una tabla intermedia ya creada tiene la clave primaria `(book_id, tag_id)`;
+ambos motores rechazan cambiarla a un modelo con `id` en lugar de borrar la
+tabla. Mover la clave a mano (`raw_sql`, por base de datos) se describe en la
+sección en inglés
+[Switching an existing junction to a through model](../models.md#switching-an-existing-junction-to-a-through-model).
+
 ---
 
 ## Atributos de campo comunes

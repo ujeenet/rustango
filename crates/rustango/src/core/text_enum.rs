@@ -269,27 +269,12 @@ pub const fn longest_value<E>(variants: &[(E, &'static str, &'static str)]) -> u
 pub const fn has_value<E>(variants: &[(E, &'static str, &'static str)], value: &str) -> bool {
     let mut i = 0;
     while i < variants.len() {
-        if const_str_eq(variants[i].1, value) {
+        if super::schema::str_eq(variants[i].1, value) {
             return true;
         }
         i += 1;
     }
     false
-}
-
-const fn const_str_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
 }
 
 /// `E::VARIANTS` as `(value, label)` pairs, for `FieldSchema::choices`.

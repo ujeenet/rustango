@@ -756,23 +756,11 @@ pub(crate) fn collect_insert_values_with(
         if out.iter().any(|(c, _)| *c == field.column) {
             continue;
         }
-        if let Some(v) = insert_stamp(field, now) {
+        if let Some(v) = field.insert_stamp(now) {
             out.push((field.column, v));
         }
     }
     Ok(out)
-}
-
-/// The value a schema-driven INSERT supplies for a server-assigned
-/// column: the clock for `auto_now*`, a fresh v7 for `default_uuid_v7` (#1725).
-fn insert_stamp(field: &FieldSchema, now: chrono::DateTime<chrono::Utc>) -> Option<SqlValue> {
-    if field.is_auto_timestamp() {
-        Some(SqlValue::DateTime(now))
-    } else if field.is_rust_side_uuid() {
-        Some(SqlValue::Uuid(uuid::Uuid::now_v7()))
-    } else {
-        None
-    }
 }
 
 /// Add the server-assigned timestamps to a schema-driven INSERT's
@@ -797,7 +785,7 @@ pub fn stamp_auto_timestamps(
         if columns.contains(&field.column) {
             continue;
         }
-        if let Some(v) = insert_stamp(field, now) {
+        if let Some(v) = field.insert_stamp(now) {
             columns.push(field.column);
             values.push(v);
         }

@@ -331,6 +331,55 @@ colonne unique autre que la PK, nommez-la en troisième paramètre, par son cham
 [cookbook ORM → Plusieurs-à-plusieurs](orm.md#plusieurs-à-plusieurs). Chargez les lignes liées de manière anticipée avec
 `select_related` (également dans le guide ORM).
 
+### Plusieurs-à-plusieurs via un modèle
+
+Si les lignes de liaison ont besoin d'un `id`, de colonnes en plus ou de
+requêtes à elles, nommez un modèle dans `through` au lieu d'une table. Ce
+modèle possède la table ; `dbmigrate make` ne crée pas de table de jonction.
+
+```rust
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book", m2m(name = "tags", to = "shop_tag",
+    through = BookTag, src = "book_id", dst = "tag_id"))]
+pub struct Book { #[rustango(primary_key)] pub id: Auto<i64> }
+
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book_tag", unique_together = "book_id, tag_id")]
+pub struct BookTag {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(on_delete = "cascade")]
+    pub book_id: ForeignKey<Book>,
+    #[rustango(on_delete = "cascade")]
+    pub tag_id: ForeignKey<Tag>,
+    #[rustango(max_length = 20, default = "'member'")]
+    pub role: String,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+}
+```
+
+La dérive vérifie le modèle à la compilation : `src` est une `ForeignKey`
+vers la clé primaire de ce modèle (une colonne entière au moins aussi
+large), `dst` une `ForeignKey` vers la table `to`, toutes deux avec
+`on_delete = "cascade"` ; une clé unique couvre la liaison
+(`unique_together`) ; toute autre colonne a une valeur par défaut, est
+`Option<..>`, `Auto<..>` ou `auto_now(_add)` ; pas de `soft_delete` ni de
+portées globales ; `dst` est une clé entière, `String` ou `Uuid`. Que `dst` référence la clé
+primaire du modèle cible, `dbmigrate make` et `check` le vérifient.
+
+`book.tags_m2m()` fonctionne comme pour une jonction simple. `set` ne supprime
+que les liaisons qui partent et n'insère que les nouvelles ; une liaison
+gardée garde son `id` et ses colonnes. Les valeurs en plus se posent sur le
+modèle (`BookTag { .. }.insert(&pool)`). Un `through` texte vers une table
+qu'un modèle possède est refusé par `dbmigrate make` et `check`.
+
+Une jonction déjà créée a la clé primaire `(book_id, tag_id)` ; les deux
+moteurs refusent de la changer en modèle avec `id` au lieu de supprimer la
+table. Le déplacement de la clé à la main (`raw_sql`, par base) est décrit
+dans la section anglaise
+[Switching an existing junction to a through model](../models.md#switching-an-existing-junction-to-a-through-model).
+
 ---
 
 ## Attributs de champ courants

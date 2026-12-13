@@ -913,6 +913,27 @@ pub fn detect_unsupported_field_changes(
             push_field_diffs(&ct.name, pf, cf, &mut out);
         }
     }
+    // A junction that becomes a model's table, or back: the differ would
+    // drop the old table with its rows and create the new one empty.
+    for pm in &prev.m2m_tables {
+        if current.table(&pm.through).is_some() && current.m2m_table(&pm.through).is_none() {
+            out.push(format!(
+                "M2M junction `{}` is now a model's table; its rows would be dropped. Move \
+                 them by hand (see \"Switching an existing junction to a through model\" in \
+                 docs/models.md)",
+                pm.through
+            ));
+        }
+    }
+    for pt in &prev.tables {
+        if current.m2m_table(&pt.name).is_some() && current.table(&pt.name).is_none() {
+            out.push(format!(
+                "table `{}` is now an auto-created M2M junction; its rows would be dropped. \
+                 Keep the model and name it in `through = Model`",
+                pt.name
+            ));
+        }
+    }
     // A self-referencing junction with both columns renamed: which end is
     // which is unknown, and a Drop + Create would lose its rows (#2245).
     for pm in prev.m2m_tables.iter().filter(|m| is_self_ref(m)) {

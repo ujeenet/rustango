@@ -1610,7 +1610,7 @@ let has = post.tags_m2m().contains(42, &pool).await?;
 
 `all` devuelve ids `i64`; para claves `String` o `Uuid` usa `all::<K>(&pool)`.
 
-La tabla de unión (`post_tags`) es auto-creada por `dbmigrate make` con una PK compuesta + dos FKs `ON DELETE CASCADE`. Actualmente la tabla de unión tiene solo las dos columnas FK — para columnas extra (added_by, order, created_at) definirás un Model separado y lo recorrerás manualmente hasta que llegue el "custom through model".
+La tabla de unión (`post_tags`) es auto-creada por `dbmigrate make` con una PK compuesta + dos FKs `ON DELETE CASCADE`. `set` solo borra los enlaces que se van e inserta los nuevos. Para un `id` o columnas extra en las filas de enlace, nombra un modelo: `through = PostTag` (ver [Muchos-a-muchos a través de un modelo](models.md#muchos-a-muchos-a-través-de-un-modelo)).
 
 ### Muchos-a-muchos polimórfico
 

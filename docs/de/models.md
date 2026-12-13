@@ -336,6 +336,55 @@ Eins-zu-eins verwendet `#[rustango(o2o = "parent_table")]`; viele-zu-viele ist e
 siehe [ORM-Kochbuch → Viele-zu-viele](orm.md#many-to-many). Lade verwandte Zeilen eager
 mit `select_related` (ebenfalls im ORM-Leitfaden).
 
+### Viele-zu-viele über ein Model
+
+Brauchen die Verknüpfungszeilen eine `id`, zusätzliche Spalten oder eigene
+Abfragen, nenne in `through` ein Model statt einer Tabelle. Dieses Model
+besitzt die Tabelle; `dbmigrate make` legt keine eigene Zwischentabelle an.
+
+```rust
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book", m2m(name = "tags", to = "shop_tag",
+    through = BookTag, src = "book_id", dst = "tag_id"))]
+pub struct Book { #[rustango(primary_key)] pub id: Auto<i64> }
+
+#[derive(Model, Clone)]
+#[rustango(table = "shop_book_tag", unique_together = "book_id, tag_id")]
+pub struct BookTag {
+    #[rustango(primary_key)]
+    pub id: Auto<i64>,
+    #[rustango(on_delete = "cascade")]
+    pub book_id: ForeignKey<Book>,
+    #[rustango(on_delete = "cascade")]
+    pub tag_id: ForeignKey<Tag>,
+    #[rustango(max_length = 20, default = "'member'")]
+    pub role: String,
+    #[rustango(auto_now_add)]
+    pub created_at: Auto<chrono::DateTime<chrono::Utc>>,
+}
+```
+
+Das Derive prüft das Through-Model beim Kompilieren: `src` ist ein
+`ForeignKey` auf den Primärschlüssel dieses Models (eine Ganzzahlspalte
+mindestens so breit), `dst` ein `ForeignKey` auf die `to`-Tabelle, beide mit
+`on_delete = "cascade"`; ein eindeutiger Schlüssel deckt die Verknüpfung ab
+(`unique_together`); jede weitere Spalte hat einen Default, ist `Option<..>`,
+`Auto<..>` oder `auto_now(_add)`; kein `soft_delete` und keine globalen
+Scopes; `dst` ist ein Ganzzahl-, `String`- oder `Uuid`-Schlüssel. Dass `dst` auf den
+Primärschlüssel des Ziel-Models zeigt, prüfen `dbmigrate make` und `check`.
+
+`book.tags_m2m()` funktioniert wie bei einer einfachen Zwischentabelle. `set`
+löscht nur wegfallende Verknüpfungen und fügt nur neue ein; eine bleibende
+Verknüpfung behält `id` und Zusatzspalten. Zusatzwerte setzt du am Model
+selbst (`BookTag { .. }.insert(&pool)`). Ein String-`through` auf eine
+Tabelle, die ein Model besitzt, lehnen `dbmigrate make` und `check` ab.
+
+Eine bereits angelegte Zwischentabelle hat den Primärschlüssel
+`(book_id, tag_id)`; beide Engines lehnen den Wechsel zu einem Model mit `id`
+ab, statt die Tabelle zu löschen. Das Verschieben des Schlüssels per Hand
+(`raw_sql`, je Datenbank) beschreibt der englische Abschnitt
+[Switching an existing junction to a through model](../models.md#switching-an-existing-junction-to-a-through-model).
+
 ---
 
 ## Übliche Feldattribute

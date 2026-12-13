@@ -627,7 +627,7 @@ pub(crate) fn plan_system_step(
         return Ok(None);
     }
     let migration_scope = migration_scope(scope);
-    super::snapshot::check_registry_junctions()?;
+    super::snapshot::check_table_owners()?;
     let current = SchemaSnapshot::from_registry_system_for_scope(scope);
     let prior_scoped: Vec<&Migration> = prior
         .iter()
@@ -1002,7 +1002,7 @@ pub(crate) fn models_ahead_of(prior: &[Migration], scoped: bool) -> Result<bool,
 /// before it deletes the files it regenerates.
 pub(crate) fn check_models() -> Result<(), MigrateError> {
     crate::sql::schema_alias::check_table_schemas()?;
-    super::snapshot::check_registry_junctions()?;
+    super::snapshot::check_table_owners()?;
     super::snapshot::check_registry_object_names()?;
     super::snapshot::check_relation_targets()
 }

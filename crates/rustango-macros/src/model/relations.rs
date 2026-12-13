@@ -1,14 +1,15 @@
 //! FK, M2M, reverse and generic relation accessors emitted for a model.
 
 use crate::model::attrs::container::{
-    GenericFkAttr, GenericM2MAttr, M2MAttr, ReverseHasAttr, ThroughAttr,
+    GenericFkAttr, GenericM2MAttr, M2MAttr, M2MThrough, ReverseHasAttr, ThroughAttr,
 };
 use crate::model::fields::{ColumnEntry, FkRelation};
 use crate::rustango_root;
 use crate::util::parse::{ident_from_name, ident_name, to_snake_case};
 use crate::util::types::DetectedKind;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
+use quote::{quote, quote_spanned};
+use syn::spanned::Spanned as _;
 
 /// Guard before decoding a `select_related` target (#2293): a NULL nullable
 /// FK leaves the relation unloaded; a set FK whose row is missing is an error.
@@ -453,7 +454,7 @@ pub(crate) fn m2m_accessor_tokens(
     let methods = m2m_relations.iter().map(|rel| {
         let method_name = format!("{}_m2m", rel.name);
         let method_ident = syn::Ident::new(&method_name, struct_name.span());
-        let through = rel.through.as_str();
+        let through = rel.through.table_tokens();
         let src_col = rel.src.as_str();
         let dst_col = rel.dst.as_str();
         quote! {
@@ -467,10 +468,59 @@ pub(crate) fn m2m_accessor_tokens(
             }
         }
     });
+    let checks = m2m_relations.iter().filter_map(|rel| match &rel.through {
+        M2MThrough::Model(path) => Some(through_checks(struct_name, rel, path)),
+        M2MThrough::Table(_) => None,
+    });
     quote! {
         impl #struct_name {
             #( #methods )*
         }
+        #( #checks )*
+    }
+}
+
+/// Compile-time checks for `through = Model`, each the rule the m2m manager
+/// relies on at run time (`core::m2m_through`), underlined on the path.
+fn through_checks(struct_name: &syn::Ident, rel: &M2MAttr, path: &syn::Path) -> TokenStream2 {
+    let root = rustango_root();
+    let span = path.span();
+    let model = quote!(#root::__rt::core::Model);
+    let check = quote!(#root::__rt::core::m2m_through);
+    let (src, dst, to) = (rel.src.as_str(), rel.dst.as_str(), rel.to.as_str());
+    let shown = quote!(#path).to_string().replace(' ', "");
+    let rel_at = format!("`{struct_name}.{}` through `{shown}`", rel.name);
+    let src_msg = format!(
+        "{rel_at}: `{src}` must be a ForeignKey to this model's primary key with \
+         on_delete = \"cascade\""
+    );
+    let dst_msg =
+        format!("{rel_at}: `{dst}` must be a ForeignKey to `{to}` with on_delete = \"cascade\"");
+    let key_msg = format!(
+        "{rel_at}: needs a unique key over the link, e.g. unique_together = \"{src}, {dst}\""
+    );
+    let fill_msg = format!(
+        "{rel_at}: every other column needs a default, Option<..>, Auto<..> or auto_now(_add), \
+         so `add` can write a row"
+    );
+    let vis_msg = format!(
+        "{rel_at}: a through model cannot have soft_delete or global scopes; the m2m manager \
+         would not apply them"
+    );
+    let dec_msg = format!("{rel_at}: `{dst}` must be an integer, String or Uuid key");
+    let table_msg = format!("{rel_at}: `{shown}::TABLE` must equal its `SCHEMA.table`");
+    quote_spanned! {span=>
+        const _: () = {
+            let through = <#path as #model>::SCHEMA;
+            let source = <#struct_name as #model>::SCHEMA;
+            ::core::assert!(#root::__rt::core::str_eq(<#path as #model>::TABLE, through.table), #table_msg);
+            ::core::assert!(#check::end(through, #src, source.table, ::core::option::Option::Some(source)), #src_msg);
+            ::core::assert!(#check::end(through, #dst, #to, ::core::option::Option::None), #dst_msg);
+            ::core::assert!(through.has_link_key(&[#src, #dst]), #key_msg);
+            ::core::assert!(#check::writable(through, #src, #dst), #fill_msg);
+            ::core::assert!(#check::visible(through), #vis_msg);
+            ::core::assert!(#check::decodable(through, #dst), #dec_msg);
+        };
     }
 }
 

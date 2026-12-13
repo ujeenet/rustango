@@ -245,7 +245,7 @@ pub(crate) fn model_impl_tokens(
     let m2m_tokens = m2m_relations.iter().map(|rel| {
         let name = rel.name.as_str();
         let to = rel.to.as_str();
-        let through = rel.through.as_str();
+        let through = rel.through.table_tokens();
         let src = rel.src.as_str();
         let dst = rel.dst.as_str();
         let auto_create = rel.auto_create;
@@ -362,6 +362,7 @@ pub(crate) fn model_impl_tokens(
     };
     quote! {
         impl #root::__rt::core::Model for #struct_name {
+            const TABLE: &'static str = #table;
             const SCHEMA: &'static #root::__rt::core::ModelSchema = &{
                 #root::__rt::core::ModelSchema::from_parts(#root::__rt::core::ModelSchemaParts {
                     name: #model_name,
@@ -406,6 +407,14 @@ pub(crate) fn model_impl_tokens(
             #generic_reverse_relations_override
             #audited_update_override
         }
+
+        const _: () = ::core::assert!(
+            #root::__rt::core::str_eq(
+                <#struct_name as #root::__rt::core::Model>::TABLE,
+                <#struct_name as #root::__rt::core::Model>::SCHEMA.table,
+            ),
+            "`Model::TABLE` must equal `SCHEMA.table`",
+        );
 
         #temp_model_impl
     }

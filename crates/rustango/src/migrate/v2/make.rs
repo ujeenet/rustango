@@ -1068,17 +1068,37 @@ pub(crate) fn state_of(
             extern_end(&mut externs, &rel.to, &rel.on, &f.ty);
         }
         state.indexes.sort_by(|a, b| a.name.cmp(&b.name));
-        doc.tables.insert(state.name.clone(), state);
+        one_owner(&mut doc, state, at)?;
     }
     for m in &snap.m2m_tables {
         let state = junction_of(m, snap, known, &mut externs, at)?;
-        doc.tables.insert(state.name.clone(), state);
+        one_owner(&mut doc, state, at)?;
     }
     for state in generic_pivots(snap, known, &mut externs, at)? {
-        doc.tables.insert(state.name.clone(), state);
+        one_owner(&mut doc, state, at)?;
     }
     doc.externs = externs;
     Ok(doc)
+}
+
+/// Add `state`, refusing a second table of one name: a model and an m2m
+/// junction on one table would otherwise keep whichever came last.
+fn one_owner(doc: &mut StateDoc, state: TableState, at: &str) -> Result<(), LoadError> {
+    match doc.tables.entry(state.name.clone()) {
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            slot.insert(state);
+            Ok(())
+        }
+        std::collections::btree_map::Entry::Occupied(_) => Err(err(
+            Code::State,
+            at,
+            format!(
+                "`{}` is both a model's table and an m2m junction; name the model in \
+                 `through = Model`",
+                state.name
+            ),
+        )),
+    }
 }
 
 /// A framework table an FK points at is extern (design item 20).
@@ -1782,6 +1802,7 @@ fn diff(
     // Tables in both.
     for (name, t) in &new.tables {
         let Some(b) = old_of(name) else { continue };
+        refuse_primary_key_move(b, t, opts, at)?;
         if b.schema != t.schema {
             moves.push(op(
                 "move_table",
@@ -1999,6 +2020,40 @@ pub(crate) fn alterable(c: &ColumnDef) -> [(&'static str, Value); 11] {
         ("generated_as", json!(c.generated_as)),
         ("sealed", json!(c.sealed)),
     ]
+}
+
+/// A primary key the files and the models disagree on: replay cannot move
+/// one, so `make` refuses with the way out (an m2m junction becoming a
+/// through model is the usual case).
+fn refuse_primary_key_move(
+    b: &TableState,
+    t: &TableState,
+    opts: &MakeOptions,
+    at: &str,
+) -> Result<(), LoadError> {
+    let name = &t.name;
+    let renamed = |c: &str| -> String {
+        opts.renames
+            .iter()
+            .find(|r| &r.0 == name && r.2 == c)
+            .map_or_else(|| c.to_owned(), |r| r.1.clone())
+    };
+    let was: Vec<String> = b.primary_key().map(str::to_owned).collect();
+    let now: Vec<String> = t.primary_key().map(renamed).collect();
+    if was == now {
+        return Ok(());
+    }
+    Err(err(
+        Code::Unsupported,
+        at,
+        format!(
+            "`{name}`: the primary key moves from ({}) to ({}), which no v2 op does; \
+             to turn an m2m junction into a through model, follow \"Switching an \
+             existing junction to a through model\" in docs/models.md",
+            was.join(", "),
+            now.join(", ")
+        ),
+    ))
 }
 
 /// `create_<t>` for one new table, `initial` for a first file, else `changes`.

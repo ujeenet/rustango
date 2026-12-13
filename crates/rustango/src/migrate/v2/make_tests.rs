@@ -656,6 +656,52 @@ fn many_to_many_junctions_are_tables() {
     assert_eq!(ops_of(&made.path), ["drop_table"]);
 }
 
+/// `mk_book_authors` as a model's table: an `id` and the two ends.
+fn book_authors_model() -> Value {
+    json!({"name": "mk_book_authors", "model": "MkBookAuthor", "fields": [id(),
+        field("book_id", "i64", json!({"nullable": false,
+            "fk": {"kind": "fk", "to": "mk_book", "on": "id", "on_delete": "CASCADE"}})),
+        field("author_id", "i64", json!({"nullable": false,
+            "fk": {"kind": "fk", "to": "mk_author", "on": "id", "on_delete": "CASCADE"}}))]})
+}
+
+fn book_authors_junction() -> Value {
+    json!([{"through": "mk_book_authors", "src_table": "mk_book", "src_col": "book_id",
+        "dst_table": "mk_author", "dst_col": "author_id"}])
+}
+
+/// A model and a junction on one table: refused, not the last one kept.
+#[test]
+fn a_model_and_a_junction_on_one_table_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let mut m = models(json!({}));
+    m.tables
+        .push(serde_json::from_value(book_authors_model()).unwrap());
+    m.m2m_tables = serde_json::from_value(book_authors_junction()).unwrap();
+    let e = make(&dir, &dir, &m, &opts()).unwrap_err();
+    assert_eq!(e.code, Code::State, "{e}");
+    assert!(e.msg.contains("through = Model"), "{e}");
+}
+
+/// A junction in the files becoming a through model moves its primary key:
+/// refused with the way out, as is a project made by the old overwrite.
+#[test]
+fn a_junction_turned_through_model_is_refused_with_the_recipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    let mut m = models(json!({}));
+    m.m2m_tables = serde_json::from_value(book_authors_junction()).unwrap();
+    make(&dir, &dir, &m, &opts()).unwrap().unwrap();
+    m.m2m_tables.clear();
+    m.tables
+        .push(serde_json::from_value(book_authors_model()).unwrap());
+    let e = make(&dir, &dir, &m, &opts()).unwrap_err();
+    assert_eq!(e.code, Code::Unsupported, "{e}");
+    assert!(e.msg.contains("(book_id, author_id) to (id)"), "{e}");
+    assert!(e.msg.contains("through model"), "{e}");
+}
+
 /// `--fill` for a column that already exists is refused, never ignored.
 #[test]
 fn a_fill_for_an_existing_column_is_refused() {
