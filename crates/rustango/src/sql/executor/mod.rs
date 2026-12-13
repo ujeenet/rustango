@@ -1730,7 +1730,7 @@ impl BootIndex {
     }
 }
 
-/// Create each of `indexes` that `table` lacks. Looks in the catalog first:
+/// Create each of `indexes` that `table` lacks, read by [`index_names`]:
 /// PG takes a SHARE lock for `CREATE INDEX IF NOT EXISTS` before it checks,
 /// so a boot would queue behind any open write on the table.
 ///
@@ -1741,19 +1741,31 @@ pub(crate) async fn ensure_indexes(
     table: &str,
     indexes: &[BootIndex],
 ) -> Result<(), ExecError> {
-    let d = pool.dialect();
-    let have: Vec<(String,)> = raw_query_pool(
-        d.index_names_sql(),
+    let have = index_names(pool, table).await?;
+    for ix in indexes {
+        if !have.contains(ix.name) {
+            run_ddl_idempotent(&ix.ddl(pool.dialect(), table), pool).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The indexes on `table` in the connection's own schema, from the catalog:
+/// no table lock, unlike PG's `CREATE INDEX IF NOT EXISTS`.
+///
+/// # Errors
+/// The catalog read's driver error.
+pub(crate) async fn index_names(
+    pool: &Pool,
+    table: &str,
+) -> Result<std::collections::HashSet<String>, ExecError> {
+    let rows: Vec<(String,)> = raw_query_pool(
+        pool.dialect().index_names_sql(),
         vec![SqlValue::String(table.to_owned())],
         pool,
     )
     .await?;
-    for ix in indexes {
-        if !have.iter().any(|(name,)| name == ix.name) {
-            run_ddl_idempotent(&ix.ddl(d, table), pool).await?;
-        }
-    }
-    Ok(())
+    Ok(rows.into_iter().map(|(name,)| name).collect())
 }
 
 /// Which DDL [`refuse_ddl_in_block`] is asked about.

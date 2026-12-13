@@ -234,6 +234,59 @@ async fn content_types_ensure_does_not_wait_behind_a_writer(backend: &Pool) {
         .expect("ensure");
 }
 
+/// The statements a boot's `audit::ensure_table` runs on `pool`.
+async fn audit_ensure_statements(pool: &Pool) -> usize {
+    use rustango::testkit::assertions::QueryCounter;
+    QueryCounter::scope(async {
+        rustango::orm::audit::ensure_table(pool)
+            .await
+            .expect("ensure");
+        QueryCounter::current()
+    })
+    .await
+}
+
+/// An index already there costs no `CREATE INDEX` at boot (PG locks the
+/// table for one): dropping one adds exactly one statement.
+async fn an_ensure_skips_the_indexes_it_finds(backend: &Pool) {
+    let (pool, _guard) = private(backend).await;
+    let d = pool.dialect();
+    let table = "rustango_audit_log";
+    rustango::orm::audit::ensure_table(&pool)
+        .await
+        .expect("table");
+    let all = audit_ensure_statements(&pool).await;
+    let names: Vec<(String,)> = rustango::sql::raw_query_pool(
+        d.index_names_sql(),
+        vec![rustango::core::SqlValue::String(table.to_owned())],
+        &pool,
+    )
+    .await
+    .expect("indexes");
+    let name = names
+        .into_iter()
+        .map(|(n,)| n)
+        .find(|n| n.starts_with(table) && !n.ends_with("_pkey"))
+        .expect("an audit index");
+    let drop = match d.kind() {
+        rustango::sql::DialectKind::Mysql => {
+            format!(
+                "DROP INDEX {} ON {}",
+                d.quote_ident(&name),
+                d.quote_ident(table)
+            )
+        }
+        _ => format!("DROP INDEX {}", d.quote_ident(&name)),
+    };
+    exec(&pool, &drop).await;
+    assert_eq!(audit_ensure_statements(&pool).await, all + 1, "{name}");
+    assert_eq!(
+        audit_ensure_statements(&pool).await,
+        all,
+        "{name} came back"
+    );
+}
+
 async fn get_or_create_role_survives_concurrent_callers(backend: &Pool) {
     use rustango::auth::permissions::{get_or_create_role, Role};
     let (pool, _guard) = private(backend).await;
@@ -304,6 +357,7 @@ rustango::tri_dialect_test! {
         create_tables_survives_staggered_racers,
         content_types_seed_survives_a_concurrent_run,
         content_types_ensure_does_not_wait_behind_a_writer,
+        an_ensure_skips_the_indexes_it_finds,
         get_or_create_role_survives_concurrent_callers,
         pg_get_or_create_role_survives_concurrent_callers,
     ],

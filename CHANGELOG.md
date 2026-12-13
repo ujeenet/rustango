@@ -10,7 +10,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
-- The job queue's and content types' `ensure_table` look up their indexes first and create only the missing ones, so a boot no longer queues behind an open write on PostgreSQL.
+- Boot-time `ensure_table` helpers (job queue, content types, audit, TOTP, passkeys and the rest) look up their indexes first and create only the missing ones, so a boot no longer queues behind an open write on PostgreSQL.
 - A fleet migrate no longer looks up the URL of each database tenant whose schema-alias names are all claimed.
 
 ## [0.95.0] — 2026-12-12
