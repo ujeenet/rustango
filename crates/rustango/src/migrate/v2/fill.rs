@@ -100,12 +100,19 @@ impl FillLiteral {
         }
     }
 
-    /// `c` with this literal as its default.
+    /// `c` with this literal as its only default: a typed one left on the
+    /// column would render instead of a raw fill.
     pub(crate) fn on(&self, c: &ColumnDef) -> ColumnDef {
         let mut with = c.clone();
         match self {
-            Self::Portable(p) => with.portable_default = Some(*p),
-            Self::Same(s) => with.default = Some(s.clone()),
+            Self::Portable(p) => {
+                with.portable_default = Some(*p);
+                with.default = None;
+            }
+            Self::Same(s) => {
+                with.default = Some(s.clone());
+                with.portable_default = None;
+            }
         }
         with
     }

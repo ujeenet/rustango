@@ -717,6 +717,76 @@ impl<'a> TableOwner<'a> {
     }
 }
 
+/// A table `make` would create in `app`'s chain that a linked library
+/// claims while its folder is not synced: the project would own it, and
+/// every later sync of the library would be refused.
+///
+/// # Errors
+/// [`Code::AppLabel`] naming the table and the crate.
+pub(crate) fn refuse_unsynced<'t>(
+    tables: impl IntoIterator<Item = &'t str>,
+    app: &str,
+    project: &super::v2::load::Project,
+    at: &str,
+) -> Result<(), LoadError> {
+    // A folder with files is a chain already, synced or the library's own checkout.
+    let has_files = |a: &str| project.files.iter().any(|f| f.file.app == a);
+    let pending: Vec<(&LibraryEntry, String)> = inventory::iter::<LibraryEntry>
+        .into_iter()
+        .filter_map(|e| e.app().map(|a| (e, a)))
+        .filter(|(_, a)| {
+            a != app && !has_files(a) && !project.libraries.iter().any(|m| m.app == *a)
+        })
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let loaded: Vec<Result<Marker, LibraryError>> = pending
+        .iter()
+        .map(|(e, _)| Library::new(e.crate_name, e.version, e.files).map(|l| l.marker))
+        .collect();
+    let linked: Vec<Marker> = loaded
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .cloned()
+        .collect();
+    for t in tables {
+        if let TableOwner::Library(m) = TableOwner::of(t, &linked) {
+            return Err(LoadError::new(
+                Code::AppLabel,
+                at,
+                format!(
+                    "`{t}` belongs to {} {} (app `{}`), not synced yet: run its sync command first",
+                    m.crate_name, m.version, m.app
+                ),
+            ));
+        }
+        // TableOwner goes by markers; a library model its chain lacks, or whose
+        // chain does not load, has none, so its app label decides.
+        let label = crate::core::ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
+        let Some(((e, a), r)) = pending
+            .iter()
+            .zip(&loaded)
+            .find(|((_, a), _)| label == Some(a.as_str()))
+        else {
+            continue;
+        };
+        let why = match r {
+            Err(err) => err.to_string(),
+            Ok(_) => format!(
+                "{} {}'s chain has no such table (a release bug: report it to the crate)",
+                e.crate_name, e.version
+            ),
+        };
+        return Err(LoadError::new(
+            Code::AppLabel,
+            at,
+            format!("`{t}` is a model of app `{a}`, but {why}"),
+        ));
+    }
+    Ok(())
+}
+
 /// The table prefix the framework's system chain owns.
 const FRAMEWORK_PREFIX: &str = "rustango_";
 
