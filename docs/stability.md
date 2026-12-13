@@ -35,9 +35,9 @@ These parts can change in a minor release:
 
 ## Traits you implement
 
-When we add a method to a public trait that you implement (for example a storage backend, a cache backend or an auth backend), the new method always has a default body. Your implementation keeps building.
+When we add a method to a public trait that you implement (for example a storage backend, a cache backend or an auth backend), the new method always has a default body. Your implementation keeps building. A custom job queue implements `JobRegistry`, `JobSink` and `JobQueue`.
 
-Sealed traits (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) can't be implemented outside Rustango, so they can gain methods in a minor release.
+Sealed traits (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`, `TenantBound`) can't be implemented outside Rustango, so they can gain methods in a minor release.
 
 ## Model methods
 

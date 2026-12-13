@@ -35,9 +35,9 @@ Diese Teile können sich in einem Minor-Release ändern:
 
 ## Traits, die du implementierst
 
-Wenn wir einem öffentlichen Trait, den du implementierst (etwa ein Storage-, Cache- oder Auth-Backend), eine Methode hinzufügen, hat die neue Methode immer einen Standard-Body. Deine Implementierung baut weiter.
+Wenn wir einem öffentlichen Trait, den du implementierst (etwa ein Storage-, Cache- oder Auth-Backend), eine Methode hinzufügen, hat die neue Methode immer einen Standard-Body. Deine Implementierung baut weiter. Eine eigene Job-Queue implementiert `JobRegistry`, `JobSink` und `JobQueue`.
 
-Versiegelte Traits (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) lassen sich außerhalb von Rustango nicht implementieren und können daher in einem Minor-Release Methoden bekommen.
+Versiegelte Traits (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`, `TenantBound`) lassen sich außerhalb von Rustango nicht implementieren und können daher in einem Minor-Release Methoden bekommen.
 
 ## Model-Methoden
 
