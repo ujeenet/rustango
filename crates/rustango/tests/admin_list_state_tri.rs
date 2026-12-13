@@ -776,6 +776,50 @@ async fn fk_facet_past_the_cut_is_reachable(pool: &Pool) {
     assert!(all.contains("owner-19"), "{all}");
 }
 
+/// Past the count cap the active FK value past the cut is looked up typed,
+/// not as text (Postgres refuses `bigint = text`).
+async fn uncounted_fk_facet_reads_an_active_value_past_the_cut(pool: &Pool) {
+    let _g = OWNERS_LOCK.lock().await;
+    let mut last = 0;
+    for i in 0..20 {
+        let mut o = Owner {
+            id: Auto::default(),
+            name: format!("owner-{i:02}"),
+        };
+        o.insert(pool).await.expect("insert owner");
+        last = *o.id.get().expect("pk");
+        let mut p = Pet {
+            id: Auto::default(),
+            name: format!("pet-{i:02}"),
+            owner_id: last,
+        };
+        p.insert(pool).await.expect("insert pet");
+    }
+    // The filtered list itself must be past the cap.
+    for i in 0..6 {
+        let mut p = Pet {
+            id: Auto::default(),
+            name: format!("extra-{i}"),
+            owner_id: last,
+        };
+        p.insert(pool).await.expect("insert pet");
+    }
+    let app = rustango::admin::Builder::new(pool.clone())
+        .admin_prefix(PREFIX)
+        .count_cap(5)
+        .build();
+    let req = Request::builder()
+        .uri(format!("/adminls_pet?owner_id={last}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("owner-19"), "active FK value hidden: {body}");
+}
+
 /// The capped facet counts NULL as one more value (#2344).
 async fn capped_facet_counts_null_as_a_value(pool: &Pool) {
     for i in 0..20 {
@@ -906,6 +950,7 @@ tri_dialect_test! {
         facet_reads_only_the_values_it_shows,
         capped_facet_counts_null_as_a_value,
         fk_facet_past_the_cut_is_reachable,
+        uncounted_fk_facet_reads_an_active_value_past_the_cut,
         noncanonical_active_value_is_listed_once,
         bulk_action_selection_is_capped,
         reserved_name_facets_filter,

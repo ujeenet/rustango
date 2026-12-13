@@ -451,9 +451,25 @@ async fn set_null_into_child_rows_needs_the_child_change_perm(pool: &Pool) {
     assert_eq!(labels[0].shelf_id, None);
 }
 
+/// The home tile's Add link follows `add`, not `change`.
+async fn home_add_link_follows_the_add_permission(pool: &Pool) {
+    let add_link = "/aae_widget/new";
+    for (held, shown) in [
+        (&["aae_widget.view", "aae_widget.change"][..], false),
+        (&["aae_widget.view", "aae_widget.add"][..], true),
+    ] {
+        let app = admin(pool).with_user_perms(perms(held)).build();
+        let (status, body) = send(app, "GET", "/", "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("/aae_widget"), "tile missing: {body}");
+        assert_eq!(body.contains(add_link), shown, "{held:?}: {body}");
+    }
+}
+
 tri_dialect_test!(
     setup: setup,
     scenarios: [
+        home_add_link_follows_the_add_permission,
         cascade_into_child_rows_needs_the_child_delete_perm,
         inline_delete_cascade_needs_the_grandchild_delete_perm,
         set_null_into_child_rows_needs_the_child_change_perm,

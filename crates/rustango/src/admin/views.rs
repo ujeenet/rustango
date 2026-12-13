@@ -139,7 +139,13 @@ async fn gfk_ct_map(
 
 // ============================================================== INDEX
 
-pub(crate) async fn index(state: AppState) -> Html<String> {
+/// Whether the Add link shows: the add permission and the `add` hook.
+/// The home tiles and the list page share it.
+fn may_add(state: &AppState, parts: &axum::http::request::Parts, table: &str) -> bool {
+    state.can_add(table) && crate::auth::object_permissions::is_allowed(table, "add", parts, None)
+}
+
+pub(crate) async fn index(parts: axum::http::request::Parts, state: AppState) -> Html<String> {
     // Project apps first; the framework's own tables come after, folded.
     let groups_ctx: Vec<serde_json::Value> = super::helpers::app_groups(&state)
         .into_iter()
@@ -152,7 +158,7 @@ pub(crate) async fn index(state: AppState) -> Html<String> {
                         "name": e.schema.name,
                         "label": e.schema.display_label_plural(),
                         "table": e.schema.table,
-                        "can_add": !state.is_read_only(e.schema.table),
+                        "can_add": may_add(&state, &parts, e.schema.table),
                         "field_count": e.schema.scalar_fields().count(),
                     })
                 })
@@ -987,8 +993,7 @@ pub(crate) async fn table_view(
         "total_label": row_total.map(|t| t.label(("row", "rows"))).unwrap_or_default(),
         "count_capped": over_cap,
         "read_only": read_only,
-        "can_add": state.can_add(model.table)
-            && crate::auth::object_permissions::is_allowed(model.table, "add", &parts, None),
+        "can_add": may_add(&state, &parts, model.table),
         "has_searchable": !search_columns.is_empty(),
         // An empty `search_help_text` hides the caption.
         "search_help_text": admin_cfg.search_help_text,
@@ -1304,9 +1309,12 @@ async fn uncounted_facet_rows(
     names.truncate(cap);
     // The active value renders even past the cut.
     if let Some(active) = active.filter(|a| names.iter().all(|(raw, _)| raw != a)) {
-        let key = SqlValue::String(active.to_owned());
-        let found = fk_display_names(state, parts, target, on_field, display_field, vec![key]).await?;
-        names.extend(found);
+        // Typed like the column: PG will not compare a bigint to text.
+        if let Ok(key) = crate::forms::parse_form_value(on_field, Some(active)) {
+            let found =
+                fk_display_names(state, parts, target, on_field, display_field, vec![key]).await?;
+            names.extend(found);
+        }
     }
     let rows: Vec<FacetRow> = names
         .into_iter()
