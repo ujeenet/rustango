@@ -183,7 +183,7 @@ async fn create_then_list_then_detail_round_trips() {
     let body = body_string(resp).await;
     assert!(body.contains("Hello World"), "detail missing title: {body}");
     assert_eq!(
-        detail_value(&body, "views"),
+        detail_value(&body, "Views"),
         Some("42"),
         "detail missing views=42: {body}"
     );
@@ -275,7 +275,7 @@ async fn update_submit_persists_change() {
     let body = body_string(resp).await;
     assert!(body.contains("After"), "missing updated title: {body}");
     assert_eq!(
-        detail_value(&body, "views"),
+        detail_value(&body, "Views"),
         Some("99"),
         "missing updated views: {body}"
     );
@@ -600,4 +600,70 @@ async fn the_theme_override_loads_after_the_theme() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(css, ":root { --rg-r2: 0px; }");
     rustango::theme::set_css("").unwrap();
+}
+
+#[derive(Model, Debug, Clone)]
+#[rustango(table = "admin_form_item", display = "short_name")]
+pub struct AdminFormItem {
+    #[rustango(primary_key)]
+    id: rustango::Auto<i64>,
+    #[rustango(max_length = 20)]
+    short_name: String,
+    #[rustango(max_length = 60)]
+    note: Option<String>,
+    count: i64,
+}
+
+/// The text from `<label for="{name}">` to the end of its field head.
+fn field_head<'a>(body: &'a str, name: &str) -> &'a str {
+    let start = body.find(&format!(r#"<label for="{name}">"#)).expect("label");
+    let rest = &body[start..];
+    &rest[..rest.find("</div>").expect("field head end")]
+}
+
+/// The change form lays fields on a grid with human labels, marks only the
+/// optional ones, and puts Delete in the save bar; the detail page names
+/// the row in a side panel.
+#[tokio::test]
+async fn the_change_form_marks_optional_fields_and_offers_delete() {
+    let pool = pool().await;
+    rustango::sql::raw_execute_pool(
+        r#"CREATE TABLE "admin_form_item" (
+            "id" INTEGER PRIMARY KEY AUTOINCREMENT, "short_name" TEXT NOT NULL,
+            "note" TEXT NULL, "count" INTEGER NOT NULL)"#,
+        Vec::new(),
+        &pool,
+    )
+    .await
+    .unwrap();
+    AdminFormItem {
+        id: rustango::Auto::Set(1),
+        short_name: "kettle".into(),
+        note: None,
+        count: 3,
+    }
+    .insert(&pool)
+    .await
+    .unwrap();
+    let app = rustango::admin::Builder::new(pool).admin_prefix("").build();
+
+    let (status, _, body) = get(&app, "/admin_form_item/1/edit").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#"<label for="short_name">Short name</label>"#), "{body}");
+    assert!(body.contains(r#"<div class="field f-2">"#), "a 20-char field is narrow: {body}");
+    assert!(field_head(&body, "note").contains("Optional"), "{body}");
+    assert!(!field_head(&body, "short_name").contains("Optional"), "{body}");
+    assert!(!field_head(&body, "count").contains("Optional"), "{body}");
+    assert!(body.contains(r#"form="delete-form""#), "{body}");
+    assert!(
+        body.contains(r#"<form id="delete-form" method="post" class="inline-form" action="/admin_form_item/1/delete""#),
+        "{body}"
+    );
+    // A new row has nothing to delete.
+    let (_, _, body) = get(&app, "/admin_form_item/new").await;
+    assert!(!body.contains("delete-form"), "{body}");
+
+    let (_, _, body) = get(&app, "/admin_form_item/1").await;
+    assert!(body.contains(r#"<dt>Table</dt><dd class="mono">admin_form_item</dd>"#), "{body}");
+    assert!(body.contains("<dt>Short name</dt>"), "{body}");
 }

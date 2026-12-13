@@ -207,14 +207,19 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
     </header>
     <main class="content">
 
-    <dl>
-        
-            <dt>Title</dt>
-            <dd>
-                First
-            </dd>
-        
-    </dl>
+<div class="record-layout">
+<div class="record-main">
+    <section class="card record-fields">
+        <div class="card-head"><h2>Fields</h2></div>
+        <dl>
+            
+                <dt>Title</dt>
+                <dd>
+                    First
+                </dd>
+            
+        </dl>
+    </section>
     
 
 
@@ -253,8 +258,18 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
             </p>
         </section>
     
+</div>
+<aside class="record-side">
+    <section class="card side-card">
+        <div class="card-head"><h2>Details</h2></div>
+        <dl class="facts">
+            <dt>ID</dt><dd class="mono">1</dd>
+            <dt>Table</dt><dd class="mono">post</dd>
+            <dt>Audit</dt><dd><span class="badge b-neutral">Not tracked</span></dd>
+        </dl>
+    </section>
     
-        <section class="audit-trail">
+        <section class="audit-trail card side-card">
             <h2>
                 Audit trail
                 
@@ -275,6 +290,8 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
             
         </section>
     
+</aside>
+</div>
 
     </main>
   </div>

@@ -78,7 +78,7 @@ fn cases() -> Vec<(&'static str, Value)> {
         (
             "detail.html",
             with(json!({
-                "model": model(), "pk": "1", "pk_path": "1", "read_only": false,
+                "model": model(), "pk": "1", "pk_path": "1", "read_only": false, "audit_tracked": true,
                 "cells": [{"label": "Title", "value": "First"}],
                 "inline_panels": [{"kind": "tabular", "child_table": "comment", "label": "Comments", "empty": false,
                     "field_labels": ["Body"], "rows": [{"pk": "7", "pk_path": "7", "cells": [{"label": "Body", "value": "Hi"}]}]}],
@@ -91,7 +91,12 @@ fn cases() -> Vec<(&'static str, Value)> {
             with(json!({
                 "model": model(), "title": "Add post", "action": "/admin/post/new", "edit_pk": "1", "edit_pk_path": "1",
                 "error": "Fix the errors",
-                "fieldsets": [{"title": "Main", "rows": [{"name": "title", "label": "Title", "extra": "", "input": "<input name=\"title\">", "help_text": "A `slug` here"}]}],
+                "can_delete": true, "audit_tracked": true,
+                "fieldsets": [{"title": "Main", "rows": [
+                    {"name": "title", "label": "Title", "extra": "", "note": "", "optional": false, "span": 4, "input": "<input name=\"title\">", "help_text": "A `slug` here"},
+                    {"name": "views", "label": "Views", "extra": "", "note": "", "optional": true, "span": 2, "bool": false, "input": "<input name=\"views\">", "help_text": ""},
+                    {"name": "live", "label": "Live", "extra": "", "note": "", "optional": false, "span": 2, "bool": true, "input": "<input type=\"checkbox\" name=\"live\">", "help_text": ""},
+                    {"name": "created", "label": "Created", "extra": "", "note": "Read-only", "readonly": true, "span": 2, "input": "<input name=\"created\" readonly>", "help_text": ""}]}],
                 "inline_form_panels": [],
                 "prepopulated_active": true, "prepopulated_fields": {"slug": ["title"]},
             })),

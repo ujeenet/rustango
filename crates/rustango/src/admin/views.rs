@@ -2163,7 +2163,7 @@ pub(crate) async fn detail_view(
             } else {
                 render_cell_json(&row, f, &fk_map, &state.config.admin_prefix)
             };
-            serde_json::json!({ "label": f.display_label(), "value": value })
+            serde_json::json!({ "label": render::caption(f), "value": value })
         })
         .collect();
 
@@ -2171,7 +2171,7 @@ pub(crate) async fn detail_view(
     // shows the same derived columns as the list view.
     for cf in crate::admin::computed_fields::for_table(model.table) {
         cells_ctx.push(serde_json::json!({
-            "label": if cf.label.is_empty() { cf.name } else { cf.label },
+            "label": if cf.label.is_empty() { render::humanize(cf.name) } else { cf.label.to_owned() },
             "value": (cf.render)(&row),
         }));
     }
@@ -2188,7 +2188,7 @@ pub(crate) async fn detail_view(
     .await;
     for gfk in model.generic_relations {
         cells_ctx.push(serde_json::json!({
-            "label": gfk.name,
+            "label": render::humanize(gfk.name),
             "value": render_gfk_cell(&row, gfk, &gfk_cts, &state.config.admin_prefix),
         }));
     }
@@ -2290,6 +2290,7 @@ pub(crate) async fn detail_view(
         "pk": pk_text,
         "cells": cells_ctx,
         "read_only": state.is_read_only(model.table),
+        "audit_tracked": model.audit_track.is_some(),
         "audit_entries": audit_entries_ctx,
         "user_roles_panel": user_roles_ctx,
         "inline_panels": inline_panels_ctx,

@@ -318,7 +318,7 @@ async fn detail_view_renders_full_row() {
     assert!(body.contains("AdminUser #1"), "missing heading: {body}");
     assert!(body.contains("alice"), "missing alice: {body}");
     assert_eq!(
-        detail_value(&body, "age"),
+        detail_value(&body, "Age"),
         Some("30"),
         "missing age 30: {body}"
     );

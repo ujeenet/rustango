@@ -736,6 +736,26 @@ fn new_form_bool_value(f: &FieldSchema) -> &'static str {
     }
 }
 
+/// Columns (of the form grid's six) a field's input spans: short values
+/// share a row, long text takes the full width.
+fn form_span(f: &FieldSchema) -> u8 {
+    use crate::core::FieldType as T;
+    if f.choices.is_some() || f.relation.is_some() {
+        return 3;
+    }
+    match f.ty {
+        T::String => match f.max_length {
+            Some(n) if n <= 24 => 2,
+            Some(n) if n <= 80 => 4,
+            _ => 6,
+        },
+        T::Uuid => 3,
+        T::I16 | T::I32 | T::I64 | T::F32 | T::F64 | T::Decimal | T::Bool => 2,
+        T::Date | T::DateTime | T::Time => 2,
+        _ => 6,
+    }
+}
+
 /// Render a create or edit form via `form.html`. `prefill` is keyed by
 /// field name; `pk_locked` is edit mode; `inline_panels` are the editable
 /// inlines (empty on create); `gfk_picker_cts` feed the ContentType picker.
@@ -819,6 +839,21 @@ pub(crate) fn render_form_with_inlines_and_picker(
             ..*f
         };
         let is_readonly_field = locked.contains(f.name);
+        // The plain-text twin of `extra`, without "required": the form marks
+        // the optional fields instead.
+        let note = if f.primary_key {
+            "Primary key"
+        } else if is_readonly_field {
+            "Read-only"
+        } else if is_secret && pk_locked {
+            "Leave empty to keep"
+        } else if f.auto {
+            "Auto"
+        } else if gfk_ct_columns.contains(f.column) {
+            "Generic FK"
+        } else {
+            ""
+        };
         let extra = if f.primary_key {
             " <small>(pk)</small>"
         } else if is_readonly_field {
@@ -928,8 +963,16 @@ pub(crate) fn render_form_with_inlines_and_picker(
         }
         serde_json::json!({
             "name": f.name,
-            "label": f.display_label(),
+            "label": render::caption(f),
             "extra": extra,
+            "note": note,
+            // A plain checkbox has no empty state, so it is never "optional".
+            "optional": note.is_empty()
+                && (f.nullable || shown.blank)
+                && !(f.ty == crate::core::FieldType::Bool && !f.nullable),
+            "readonly": lock_input,
+            "bool": f.ty == crate::core::FieldType::Bool && !f.nullable,
+            "span": form_span(f),
             "input": input_html,
             // `help_text` — short caption rendered under the input.
             // `None` means no caption; the template treats it as
@@ -996,6 +1039,8 @@ pub(crate) fn render_form_with_inlines_and_picker(
         "edit_pk_path": edit_pk.as_deref().map(url_encode),
         "edit_pk": edit_pk,
         "error": error_msg,
+        "can_delete": pk_locked && state.can_delete(model.table),
+        "audit_tracked": model.audit_track.is_some(),
         "fieldsets": fieldsets_ctx,
         "inline_form_panels": inline_form_panels_ctx,
         "prepopulated_fields": prepopulated_ctx,
