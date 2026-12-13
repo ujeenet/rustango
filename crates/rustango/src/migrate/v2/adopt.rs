@@ -49,7 +49,19 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
     }
     let mut planned: Vec<(PathBuf, Vec<PathBuf>, serde_json::Value)> = Vec::new();
     let mut report = AdoptReport::default();
+    // A library's tables stay out of every checkpoint: its own chain adopts them.
+    let mut libraries = Vec::new();
+    let mut folders = Vec::new();
     for folder in crate::migrate::file::project_migration_dirs(dir) {
+        let fat = folder.join(crate::migrate::library::MARKER_FILE);
+        match crate::migrate::library::Marker::read(&folder)
+            .map_err(|e| err(Code::File, fat.display().to_string(), e.to_string()))?
+        {
+            Some(m) => libraries.push(m),
+            None => folders.push(folder),
+        }
+    }
+    for folder in folders {
         let fat = folder.display().to_string();
         let migs = file::list_dir(&folder).map_err(|e| err(Code::File, &fat, e.to_string()))?;
         if migs.is_empty() {
@@ -96,7 +108,7 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
             let id = format!("{next:04}_adopt");
             bodies.push((
                 id.clone(),
-                checkpoint(&snapshot, &prior, &id, &app, "tenant", b, &fat)?,
+                checkpoint(&snapshot, &prior, &id, &app, "tenant", b, &libraries, &fat)?,
             ));
         } else {
             // A tenancy folder: one checkpoint per target, each from its own chain.
@@ -118,7 +130,7 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
                 let id = format!("{next:04}_adopt_{target}");
                 bodies.push((
                     id.clone(),
-                    checkpoint(snap, prior, &id, &app, target, b, &fat)?,
+                    checkpoint(snap, prior, &id, &app, target, b, &libraries, &fat)?,
                 ));
             }
         }
@@ -133,7 +145,7 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
     if planned.is_empty() {
         return Err(err(Code::Engine, &at, "no engine v1 migrations to adopt"));
     }
-    link_checkpoints(&mut planned, &at)?;
+    link_checkpoints(&mut planned, &libraries, &at)?;
     for (path, _, body) in &mut planned {
         super::format::stamp(body, &path.display().to_string())?;
     }
@@ -161,28 +173,44 @@ pub(crate) fn adopt(dir: &Path, b: Backend) -> Result<AdoptReport, LoadError> {
 }
 
 /// Each checkpoint depends on the other apps' checkpoints (same target)
-/// that own the tables its FKs point at: a fresh install creates those
-/// first.
+/// and the libraries' first files that own the tables its FKs point at: a
+/// fresh install creates those first.
 fn link_checkpoints(
     planned: &mut [(PathBuf, Vec<PathBuf>, serde_json::Value)],
+    libraries: &[crate::migrate::library::Marker],
     at: &str,
 ) -> Result<(), LoadError> {
     let doc = |body: &serde_json::Value| {
         serde_json::from_value::<super::state::StateDoc>(body["state"].clone())
             .map_err(|e| err(Code::File, at, e.to_string()))
     };
-    let owned: Vec<(String, String, String, std::collections::BTreeSet<String>)> = planned
+    // `(app, id, target, tables)`; `None` target: a library's root file, whatever its target.
+    type Owner = (
+        String,
+        String,
+        Option<String>,
+        std::collections::BTreeSet<String>,
+    );
+    let mut owned: Vec<Owner> = planned
         .iter()
         .map(|(_, _, b)| {
             let s = |k: &str| b[k].as_str().unwrap_or_default().to_owned();
             Ok((
                 s("app"),
                 s("id"),
-                s("target"),
+                Some(s("target")),
                 doc(b)?.tables.into_keys().collect(),
             ))
         })
         .collect::<Result<_, LoadError>>()?;
+    owned.extend(libraries.iter().filter_map(|m| {
+        Some((
+            m.app.clone(),
+            m.root()?.to_owned(),
+            None,
+            m.tables.iter().cloned().collect(),
+        ))
+    }));
     for (_, _, body) in planned.iter_mut() {
         let d = doc(body)?;
         let app = body["app"].as_str().unwrap_or_default().to_owned();
@@ -195,7 +223,11 @@ fn link_checkpoints(
             .filter_map(|to| {
                 owned
                     .iter()
-                    .find(|(a, _, tg, tables)| *a != app && *tg == target && tables.contains(&to))
+                    .find(|(a, _, tg, tables)| {
+                        *a != app
+                            && tg.as_ref().is_none_or(|tg| *tg == target)
+                            && tables.contains(&to)
+                    })
                     .map(|(a, id, _, _)| (a.clone(), id.clone()))
             })
             .collect();
@@ -204,7 +236,9 @@ fn link_checkpoints(
     Ok(())
 }
 
-/// One checkpoint over `snap`, the state after `prior`'s last migration.
+/// One checkpoint over `snap`, the state after `prior`'s last migration,
+/// without the tables a library owns.
+#[allow(clippy::too_many_arguments)]
 fn checkpoint(
     snap: &SchemaSnapshot,
     prior: &[&Migration],
@@ -212,8 +246,10 @@ fn checkpoint(
     app: &str,
     target: &str,
     b: Backend,
+    libraries: &[crate::migrate::library::Marker],
     at: &str,
 ) -> Result<serde_json::Value, LoadError> {
+    use crate::migrate::library::TableOwner;
     // The v1 baseline folds framework tables to today's models; the ones
     // this chain touched come from its own last snapshot.
     let touched: Vec<crate::migrate::snapshot::TableSnapshot> = prior
@@ -222,12 +258,14 @@ fn checkpoint(
             m.snapshot
                 .tables
                 .iter()
-                .filter(|t| t.name.starts_with(super::make::FRAMEWORK_PREFIX))
+                .filter(|t| TableOwner::of(&t.name, &[]) == TableOwner::Framework)
                 .cloned()
                 .collect()
         })
         .unwrap_or_default();
     let mut doc = state_of(snap, &touched, b, at)?;
+    doc.tables
+        .retain(|t, _| !matches!(TableOwner::of(t, libraries), TableOwner::Library(_)));
     if target == "registry" {
         for t in doc.tables.values_mut() {
             t.scope = super::state::Target::Registry;
@@ -283,7 +321,7 @@ fn refuse_tenant_fks(
 
 /// `project` for the flat `migrations/` (or a bare folder), else the app
 /// folder's name (`<root>/<app>/migrations`).
-pub(super) fn app_label(root: &Path, folder: &Path) -> String {
+pub(crate) fn app_label(root: &Path, folder: &Path) -> String {
     match folder.parent() {
         Some(parent) if parent != root && folder.file_name().is_some_and(|n| n == "migrations") => {
             parent

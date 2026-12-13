@@ -47,6 +47,9 @@ pub(crate) struct MakeOptions {
     pub(crate) tenancy: bool,
     /// `--no-split`: contract ops stay in the one file (6.8).
     pub(crate) no_split: bool,
+    /// Hidden `--adopt`: new tables are `adopt_table`, every FK inline, as
+    /// a library's first file over tables an older release made.
+    pub(crate) adopt: bool,
 }
 
 impl MakeOptions {
@@ -201,6 +204,10 @@ pub(crate) fn make(
     models: &SchemaSnapshot,
     opts: &MakeOptions,
 ) -> Result<Option<Made>, LoadError> {
+    // `check` compares a library's models with its files: a dry run writes nothing.
+    if !opts.dry_run {
+        crate::migrate::library::refuse_marked(folder)?;
+    }
     let project = super::load::load_project(dir)?;
     let at = folder.display().to_string();
     let tenancy = opts.tenancy || project.order.contains_key(&Target::Registry);
@@ -471,8 +478,14 @@ fn make_target(
         t.scope = target;
     }
     let others = other_apps(project, app, target);
-    // Another app's models are diffed into its own folder (`make --app`).
-    let apps: BTreeSet<&str> = project.files.iter().map(|f| f.file.app.as_str()).collect();
+    // Another app's models are diffed into its own folder (`make --app`); a
+    // library's, by its own chain, even before its files are synced.
+    let apps: BTreeSet<&str> = project
+        .files
+        .iter()
+        .map(|f| f.file.app.as_str())
+        .chain(project.libraries.iter().map(|m| m.app.as_str()))
+        .collect();
     new.tables.retain(|t, _| {
         let label = crate::core::ModelEntry::for_table(t).and_then(|e| e.resolved_app_label());
         !others.contains_key(t) && !label.is_some_and(|l| l != app && apps.contains(l))
@@ -647,6 +660,7 @@ pub(crate) fn make_data_rust(
     read: &[String],
     write: &[String],
 ) -> Result<Made, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
     let project = super::load::load_project(dir)?;
     let root = crate::migrate::file::project_root_of(dir);
     let app = super::adopt::app_label(root, folder);
@@ -1491,13 +1505,22 @@ fn column_of(
     backends: &[Backend],
     at: &str,
 ) -> Result<ColumnDef, LoadError> {
-    let portable_default = f
+    let mut portable_default = f
         .default
         .as_deref()
         .and_then(|e| super::state::PortableDefault::of(e, &f.ty));
     let default = match f.default.as_deref() {
         None => None,
         Some(_) if portable_default.is_some() => None,
+        // `'{}'::jsonb` is PG's spelling of the portable empty object: typed
+        // only where one raw string cannot serve every backend.
+        Some(e)
+            if one_default(e, &f.ty, f.max_length, backends).is_err()
+                && jsonb_literal(e, &f.ty).is_some() =>
+        {
+            portable_default = jsonb_literal(e, &f.ty);
+            None
+        }
         Some(e) => Some(
             one_default(e, &f.ty, f.max_length, backends).map_err(|(a, b)| {
                 err(
@@ -1533,6 +1556,12 @@ fn column_of(
 }
 
 type Spelling = (Backend, String);
+
+/// `'{}'::jsonb` or `'[]'::jsonb` on a JSON column, as the typed default.
+fn jsonb_literal(expr: &str, ty: &str) -> Option<super::state::PortableDefault> {
+    let bare = expr.trim().strip_suffix("::jsonb")?;
+    super::state::PortableDefault::of(bare, ty)
+}
 
 /// The model default as SQL text for every backend, folded into one string
 /// (2.6). Spellings equal but for outer parens fold to the parenthesised
@@ -1816,21 +1845,32 @@ fn diff(
         old.tables.contains_key(t) || new.externs.contains_key(t)
     });
     for (t, _) in in_order {
+        // An adopted table's FKs exist already: a self-reference goes inline too.
+        let inline = |f: &FkDef| {
+            f.columns.len() == 1
+                && if f.to == t.name {
+                    opts.adopt
+                } else {
+                    exists.contains(&f.to) || new.externs.contains_key(&f.to)
+                }
+        };
         let mut fields = Vec::new();
         for c in &t.columns {
-            let fk = t.fks.iter().find(|f| {
-                f.columns.len() == 1
-                    && f.columns[0] == c.column
-                    && f.to != t.name
-                    && (exists.contains(&f.to) || new.externs.contains_key(&f.to))
-            });
+            let fk = t.fks.iter().find(|f| f.columns[0] == c.column && inline(f));
             fields.push(field_json(c, fk));
         }
         for f in &t.fks {
-            let inline = f.columns.len() == 1
-                && f.to != t.name
-                && (exists.contains(&f.to) || new.externs.contains_key(&f.to));
-            if !inline {
+            if !inline(f) {
+                if opts.adopt {
+                    return Err(err(
+                        Code::Unsupported,
+                        at,
+                        format!(
+                            "`--adopt`: FK `{}` of `{}` cannot be inline (composite or a cycle)",
+                            f.name, t.name
+                        ),
+                    ));
+                }
                 let (o, line) = fk_op(true, &t.name, f);
                 add_fks.push(o);
                 lines.push((11, line));
@@ -1855,8 +1895,13 @@ fn diff(
         if !t.checks.is_empty() {
             payload["checks"] = serde_json::to_value(&t.checks).expect("checks");
         }
-        creates.push(op("create_table", payload));
-        lines.push((5, format!("+ create_table {}", t.name)));
+        let kind = if opts.adopt {
+            "adopt_table"
+        } else {
+            "create_table"
+        };
+        creates.push(op(kind, payload));
+        lines.push((5, format!("+ {kind} {}", t.name)));
         exists.insert(t.name.clone());
     }
 

@@ -42,6 +42,8 @@ pub(crate) struct Project {
     /// The replaced files still on disk (7.7), by `(app, id)`: a database
     /// that ran part of a squashed range runs the rest from them.
     pub(crate) kept: BTreeMap<(String, String), Loaded>,
+    /// The `library.toml` marker of each library folder, checked against its files.
+    pub(crate) libraries: Vec<crate::migrate::library::Marker>,
 }
 
 /// Each target's final state, and the state hash before and after each file.
@@ -101,7 +103,9 @@ pub(crate) fn load_project(dir: &Path) -> Result<Project, LoadError> {
         }
         _ => {}
     }
-    load_folders(raw)
+    let root = crate::migrate::file::project_root_of(dir);
+    let libraries = crate::migrate::library::markers_of(root, &raw)?;
+    load_folders(raw, libraries)
 }
 
 /// The framework's system apps this build runs (design items 20-23), as
@@ -152,7 +156,7 @@ pub(crate) fn load_embedded(folders: &[&[(&str, &str)]]) -> Result<Project, Load
         files.sort_by(|a, b| a.path.cmp(&b.path));
         raw.push((folder, files));
     }
-    load_folders(raw).map_err(|mut e| {
+    load_folders(raw, Vec::new()).map_err(|mut e| {
         if e.code == Code::AppLabel {
             e.msg.push_str(
                 "; embed each app folder with its own `embed_migrations!` and pass them all",
@@ -163,8 +167,14 @@ pub(crate) fn load_embedded(folders: &[&[(&str, &str)]]) -> Result<Project, Load
 }
 
 /// Load already-read v2 folders: one app label per folder, then the graphs.
-fn load_folders(raw: Vec<(PathBuf, Vec<RawFile>)>) -> Result<Project, LoadError> {
-    let mut project = Project::default();
+fn load_folders(
+    raw: Vec<(PathBuf, Vec<RawFile>)>,
+    libraries: Vec<crate::migrate::library::Marker>,
+) -> Result<Project, LoadError> {
+    let mut project = Project {
+        libraries,
+        ..Project::default()
+    };
     let mut labels: BTreeMap<String, PathBuf> = BTreeMap::new();
     for (folder, files) in raw {
         let mut label: Option<String> = None;
@@ -199,7 +209,7 @@ fn load_folders(raw: Vec<(PathBuf, Vec<RawFile>)>) -> Result<Project, LoadError>
             project.files.push(loaded);
         }
     }
-    refuse_framework_writes(&project.files)?;
+    refuse_foreign_writes(&project.files, &project.libraries)?;
     remap_replaced(&mut project);
     project.order = order_targets(&project.files)?;
     super::commute::refuse_conflicts(&project)?;
@@ -208,37 +218,50 @@ fn load_folders(raw: Vec<(PathBuf, Vec<RawFile>)>) -> Result<Project, LoadError>
 
 /// Framework tables belong to the system chain (design item 20): a project
 /// file may name one through `extern_table` and write its rows, never
-/// create, alter, drop or rename it.
-fn refuse_framework_writes(files: &[Loaded]) -> Result<(), LoadError> {
-    use super::commute::Key;
-    use super::make::FRAMEWORK_PREFIX;
+/// create, alter, drop or rename it. A library's tables belong to its app.
+fn refuse_foreign_writes(
+    files: &[Loaded],
+    libraries: &[crate::migrate::library::Marker],
+) -> Result<(), LoadError> {
+    use crate::migrate::library::TableOwner;
     for l in files {
-        for (i, env) in l.file.operations.iter().enumerate() {
-            if matches!(
-                env.op,
-                Op::ExternTable { .. } | Op::DataSql { .. } | Op::DataRust { .. }
-            ) {
-                continue;
-            }
-            let at = format!("{}#/operations/{i}", l.at);
-            let keys = super::commute::keys(&env.op, &at)?;
-            let hit = keys.writes.iter().find_map(|k| match k {
-                Key::Table(t) | Key::Column(t, _) if t.starts_with(FRAMEWORK_PREFIX) => Some(t),
-                _ => None,
-            });
-            if let Some(t) = hit {
-                return Err(LoadError::new(
-                    Code::FrameworkTable,
-                    at,
-                    format!(
-                        "`{t}` is a framework table: the framework's system chain owns it; \
-                         declare it with `extern_table` instead"
-                    ),
-                ));
+        let hit = written_tables(l)?
+            .into_iter()
+            .find(|(t, _)| TableOwner::of(t, &[]) == TableOwner::Framework);
+        if let Some((t, at)) = hit {
+            return Err(LoadError::new(
+                Code::FrameworkTable,
+                at,
+                format!(
+                    "`{t}` is a framework table: the framework's system chain owns it; \
+                     declare it with `extern_table` instead"
+                ),
+            ));
+        }
+    }
+    crate::migrate::library::refuse_project_owned(files, libraries)
+}
+
+/// Each table an op of `l` creates, alters, drops or renames, with the op's
+/// pointer. `extern_table` and data ops write no table.
+pub(crate) fn written_tables(l: &Loaded) -> Result<Vec<(String, String)>, LoadError> {
+    use super::commute::Key;
+    let mut out = Vec::new();
+    for (i, env) in l.file.operations.iter().enumerate() {
+        if matches!(
+            env.op,
+            Op::ExternTable { .. } | Op::DataSql { .. } | Op::DataRust { .. }
+        ) {
+            continue;
+        }
+        let at = format!("{}#/operations/{i}", l.at);
+        for k in super::commute::keys(&env.op, &at)?.writes {
+            if let Key::Table(t) | Key::Column(t, _) = k {
+                out.push((t, at.clone()));
             }
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Squash checkpoints stand for the ids they replace, at load (9.6): the

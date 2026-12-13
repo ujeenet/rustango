@@ -98,7 +98,8 @@ pub enum Code {
     OtherSchema,
     /// Merged branches that do not commute (4.5).
     Conflict,
-    /// A project file changing a framework table: the system chain owns them.
+    /// A project file changing a framework table (the system chain owns
+    /// them) or a table a library's `library.toml` lists (its app owns them).
     FrameworkTable,
     /// A checkpoint field misused, or its state hash does not match.
     Checkpoint,

@@ -348,7 +348,8 @@ wie der Primärschlüssel jedes Endes, beide zusammen der Primärschlüssel, je 
 
 Der `default` einer Spalte ist SQL-Text, auf jedem Backend unverändert geschrieben. Für einen Wert, den jedes Backend anders schreibt,
 nutze stattdessen `portable_default`: `now`, `true`, `false`, `empty_object` oder `empty_array`. `make` schreibt es, wenn ein
-Modell-Default auf einen davon abgebildet wird.
+Modell-Default auf einen davon abgebildet wird. Ein JSON-Modell-Default `'{}'::jsonb` oder `'[]'::jsonb` wird darauf abgebildet, wenn mehrere Backends
+konfiguriert sind.
 
 ## Framework-Tabellen
 
@@ -368,6 +369,32 @@ bleiben unmanaged, und Seeds und SSO-Rollenzuordnungen lehnen eine unmanaged Rol
 sie nennen, mit [`manage adopt-role <tenant> <name>`](manage.md#adopt-role-tenant-name) (oder hake als Superuser im Admin
 Managed an). `status` listet Systemschritte mit den übrigen auf.
 
+
+## Bibliotheks-Ketten
+
+Eine Bibliothek kann ihre eigene Kette mitliefern. Sie hält die Dateien als normalen App-Ordner in ihrem Repo,
+bettet sie ein und ruft `rustango::register_library!(FILES)` auf. Ihr Sync-Befehl (`manage cms sync` bei
+rustango-cms) ruft `migrate::library::Library::sync` auf und schreibt die Dateien nach
+`<project>/<app>/migrations/`, mit einer Markierung `library.toml` (Format 1: Crate, Version, App, eigene Tabellen,
+Datei-IDs und Prüfsummen). Committe beides und synchronisiere nach jedem Update der Crate erneut. Die Dateien laufen
+als Projektdateien im Projekt-Ledger.
+
+- **Der Ordner gehört der Bibliothek.** `make --app <app>`, `squash`, `make --rebase` und `make --merge` darauf werden
+  abgelehnt (`MV2-E016`), mit dem Namen der Crate.
+- **Die Dateien müssen zur Markierung passen.** Eine geänderte Datei wird abgelehnt (`MV2-E021`), eine fehlende oder
+  zusätzliche ebenso (`MV2-E001`). `sync` lehnt eine von Hand geänderte Datei ab, eine Datei, die die Bibliothek nicht
+  liefert, und ein Release, das eine schon gelieferte Datei ändert. `check` und `apply` warnen, wenn die Markierung
+  von einem anderen Release stammt als die gelinkte Crate.
+- **Projekte auf Engine v1.** Auf einem v1-Projekt schreibt `sync` nur die Markierung. `adopt` lässt dann die
+  Tabellen der Bibliothek aus dem Projekt-Checkpoint und verknüpft ihn per `depends_on` mit der ersten Datei der
+  Bibliothek. Synchronisiere danach erneut; die erste Datei übernimmt die Tabellen (`adopt_table`, kein DDL). Die
+  Tabellen müssen auf dem letzten v1-Release der Crate stehen.
+- **Ein Projekt, das eine Bibliothekstabelle besitzt** (in einem Checkpoint oder eigenen Ops), wird abgelehnt
+  (`MV2-E034`). Behalte diese Tabellen in deiner Kette und lass den Ordner der Bibliothek weg.
+- **Eine Bibliothek entfernen.** Zeilen einer App ohne Dateien in diesem Build warnen nur; sie blockieren keinen Lauf.
+- Bibliotheksautoren schreiben ihre erste Datei mit dem versteckten `make --app <app> --adopt`: `adopt_table`-Ops mit
+  jedem FK inline. Ein Deploy, der seine Migrationen einbettet, bettet auch `<app>/migrations` ein; die Markierung
+  wird dort nicht gelesen.
 
 ## Tabellen in einer anderen Datenbank
 

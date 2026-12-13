@@ -6397,7 +6397,156 @@ async fn old_writer_survives_expand(b: B) {
     assert_eq!(ids, [(1,), (2,), (3,), (4,)], "{b:?}: window rows survive");
 }
 
+// ---- library chains ----
+
+/// The library's `lb_item` and the project's `lb_order` pointing at it;
+/// `note` comes in a second engine v1 file.
+fn lb_models(note: bool) -> crate::migrate::snapshot::SchemaSnapshot {
+    let id = v1_field(
+        "id",
+        "i64",
+        json!({"primary_key": true, "auto": true, "nullable": false}),
+    );
+    let mut item = vec![
+        id.clone(),
+        v1_field(
+            "name",
+            "string",
+            json!({"max_length": 40, "nullable": false, "default": "'x'"}),
+        ),
+        v1_field(
+            "doc",
+            "json",
+            json!({"nullable": false, "default": "'{}'::jsonb"}),
+        ),
+    ];
+    if note {
+        item.push(v1_field("note", "string", json!({"max_length": 40})));
+    }
+    serde_json::from_value(json!({"tables": [
+        {"name": "lb_item", "model": "LbItem", "fields": item},
+        {"name": "lb_order", "model": "LbOrder", "fields": [id,
+            v1_field("item_id", "i64", json!({"nullable": false,
+                "fk": {"kind": "fk", "to": "lb_item", "on": "id", "on_delete": "CASCADE"}}))]},
+    ]}))
+    .unwrap()
+}
+
+/// The library's chain as its author writes it: `make --adopt` over its
+/// own models, in a checkout of its own.
+fn lb_library(
+    models: &crate::migrate::snapshot::SchemaSnapshot,
+) -> crate::migrate::library::Library {
+    let author = tempfile::tempdir().unwrap();
+    let folder = author.path().join("lb").join("migrations");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut mine = models.clone();
+    mine.tables.retain(|t| t.name.starts_with("lb_item"));
+    let o = super::super::make::MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        adopt: true,
+        ..super::super::make::MakeOptions::default()
+    };
+    let made = super::super::make::make(&author.path().join("migrations"), &folder, &mine, &o)
+        .unwrap()
+        .unwrap();
+    let files: Vec<(&'static str, &'static str)> = made
+        .written
+        .iter()
+        .map(|p| {
+            let stem = p.file_stem().unwrap().to_str().unwrap().to_owned();
+            let text = std::fs::read_to_string(p).unwrap();
+            (&*stem.leak(), &*text.leak())
+        })
+        .collect();
+    crate::migrate::library::Library::new("lb-lib", "1.0.0", &files).unwrap()
+}
+
+/// A v1 project whose chain made a library's table file by file: the
+/// marker keeps it out of `adopt`'s checkpoint, the library's first file
+/// adopts it with no drift, and the project's FK waits for it.
+async fn a_library_chain_takes_over_after_v1(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    crate::migrate::make::make_migrations_from(&dir, &lb_models(false), None).unwrap();
+    crate::migrate::make::make_migrations_from(&dir, &lb_models(true), None).unwrap();
+    crate::migrate::migrate(pool, &dir).await.unwrap();
+    let lib = lb_library(&lb_models(true));
+    assert!(lib.sync(&dir).unwrap().marker_only);
+    let report = super::super::adopt::adopt(&dir, backend_of(pool)).unwrap();
+    let cp: Value =
+        serde_json::from_str(&std::fs::read_to_string(&report.written[0]).unwrap()).unwrap();
+    assert!(
+        cp["state"]["tables"].get("lb_item").is_none(),
+        "{b:?}: {cp:#}"
+    );
+    assert_eq!(cp["depends_on"], json!(["lb:0001_initial"]), "{b:?}");
+    lib.sync(&dir).unwrap();
+    let rep = migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert!(
+        rep.applied.iter().any(|a| a.contains("0001_initial")),
+        "{b:?}: {rep:?}"
+    );
+    let kinds = Ledger::default_names()
+        .event_kinds(pool, ("lb", "0001_initial"))
+        .await
+        .unwrap();
+    assert!(kinds.contains(&"applied".to_owned()), "{b:?}: {kinds:?}");
+    assert_eq!(drift_of(pool).await, Some(Vec::new()), "{b:?}");
+    // The next run has nothing to do.
+    assert!(migrate(pool, &dir, &opts())
+        .await
+        .unwrap()
+        .applied
+        .is_empty());
+}
+
+const LB_NOTE: &str = r#"{"engine": 2, "format": 1, "id": "0001_initial", "app": "lb", "target": "tenant",
+  "parents": [], "operations": [{"op": "adopt_table", "v": 1, "table": {"name": "lb_note",
+  "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true,
+  "nullable": false}]}}]}"#;
+
+/// A library whose folder is gone leaves rows no file names: the run warns
+/// and goes on with the project's own pending files.
+async fn a_removed_library_only_warns(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let t = json!([{"op": "create_table", "v": 1, "table": {"name": "lb_t", "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]);
+    put(&dir, "0001_t", &v2("0001_t", &[], t));
+    let lib =
+        crate::migrate::library::Library::new("lb-lib", "1.0.0", &[("0001_initial", LB_NOTE)])
+            .unwrap();
+    lib.sync(&dir).unwrap();
+    migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    std::fs::remove_dir_all(root.path().join("lb")).unwrap();
+    let n = json!([{"op": "add_column", "v": 1, "table": "lb_t",
+        "column": {"column": "n", "ty": "i32", "nullable": true}}]);
+    put(&dir, "0002_n", &v2("0002_n", &["0001_t"], n));
+    let rep = migrate(pool, &dir, &opts())
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: {e}"));
+    assert_eq!(rep.applied, ["0002_n"], "{b:?}");
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.contains("lb:0001_initial") && w.contains("left alone")),
+        "{b:?}: {:?}",
+        rep.warnings
+    );
+}
+
 per_backend!(
+    a_library_chain_takes_over_after_v1,
+    a_removed_library_only_warns,
     old_writer_survives_expand,
     a_model_on_the_through_table_owns_it,
     apply_rollback_reapply,

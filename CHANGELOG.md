@@ -24,6 +24,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Confirmations (delete, audit cleanup) open a `<dialog>` instead of the browser prompt.
 - A mounted admin answers `/admin/` with a 308 to `/admin`, keeping the query.
 - `admin::Builder::count_cap(n)` (default 10 000): list and audit totals read at most `n + 1` rows.
+- Library chains: a library crate ships engine v2 files that its sync command writes into `<app>/migrations/` with a `library.toml` marker (`migrate::library::{Library, Marker}`, `register_library!`). rustango refuses `make`, `squash`, `rebase` and `merge` there, files that differ from the marker, and project files that own its tables; `adopt` leaves its tables to the library.
+- Hidden `dbmigrate make --adopt`: new tables as `adopt_table` with every FK inline, for a library's first file.
 
 ### Changed
 
@@ -33,6 +35,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - `dbmigrate make` lists the models it read, by app, and warns on an app with no registered model (the linker drops a model nothing references).
 - Migrations v2: `make --fill` on PostgreSQL and MySQL keeps the value as the new NOT NULL column's default until the contract file drops it, so code deployed before the change keeps inserting. A value that cannot be a default on every backend is refused (use `--no-split` for the one-step fill). `status` shows a pending contract file's expand age, `check --drift` notes the temporary default, and MySQL drops or sets a literal default without rebuilding the table.
 - Migrations v2 refuses PostgreSQL before 11 and MySQL before 8.0.16 (MySQL's floor was documented but not checked).
+- Migrations v2: ledger rows of an app with no files in this build warn instead of blocking a run.
+- Migrations v2 `make` maps a JSON default `'{}'::jsonb` / `'[]'::jsonb` to `portable_default` when one raw string cannot serve every configured backend.
 - A project with no migration file yet that declares `[migrate] engine = "v2"` in its `config/` is an engine v2 project to every engine check, also before the CLI loads settings (`server::Builder::migrate`, `startapp`, menus).
 - The admin stylesheet is a file, `<static_url>/theme.css`, with its fonts under `<static_url>/fonts/`, served by the bare and the tenant admin.
 - Every admin page has `<meta name="viewport">`, so phones get the mobile layout.

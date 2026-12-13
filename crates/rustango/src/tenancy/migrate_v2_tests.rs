@@ -846,6 +846,228 @@ async fn db_mode_tenants_stay_apart_sqlite() {
     .await;
 }
 
+const LB_ITEM: &str = r#"{"engine": 2, "format": 1, "id": "0001_initial", "app": "lb", "target": "tenant",
+  "parents": [], "operations": [{"op": "adopt_table", "v": 1, "table": {"name": "lb_item",
+  "scope": "tenant", "fields": [{"column": "id", "ty": "i64", "primary_key": true,
+  "nullable": false}, {"column": "code", "ty": "string", "max_length": 40, "nullable": true}]}}]}"#;
+
+/// A synced library (`lb`, owning `lb_item`) and a project file whose FK
+/// waits for it.
+fn library_project(dir: &Path) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let order = json!([{"op": "create_table", "v": 1, "table": {"name": "lb_order", "scope": "tenant",
+        "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false},
+                   {"column": "item_id", "ty": "i64", "nullable": false,
+                    "fk": {"name": "lb_order_item_id_fk", "to": "lb_item", "on": "id"}}]},
+        "indexes": [{"name": "lb_order_item_id_idx", "columns": ["item_id"]}]}]);
+    let mut f = file("0001_orders", &[], "tenant", order);
+    f["depends_on"] = json!(["lb:0001_initial"]);
+    put(dir, "0001_orders", &f);
+    // After a v2 file exists: on an engine v1 project sync writes only the marker.
+    let lib =
+        crate::migrate::library::Library::new("lb-lib", "1.0.0", &[("0001_initial", LB_ITEM)])
+            .unwrap();
+    let r = lib.sync(dir).unwrap();
+    assert!(!r.marker_only && r.written.len() == 1, "{r:?}");
+    r.folder
+}
+
+/// A hand edit of a library file, and a project file waiting behind it.
+fn edit_library(dir: &Path, folder: &Path) {
+    std::fs::write(
+        folder.join("0001_initial.json"),
+        LB_ITEM.replace("40", "41"),
+    )
+    .unwrap();
+    let n = json!([{"op": "add_column", "v": 1, "table": "lb_order",
+        "column": {"column": "n", "ty": "i32", "nullable": true}}]);
+    put(
+        dir,
+        "0002_n",
+        &file("0002_n", &["0001_orders"], "tenant", n),
+    );
+}
+
+/// Schema mode: the library's files run in every tenant's schema like the
+/// project's; an edited library file refuses the fleet before any tenant.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_library_chain_runs_in_schema_tenants() {
+    let _g = serial().lock().await;
+    let Some(f) = PgFleet::new("libs").await else {
+        return;
+    };
+    f.with_orgs(&["t1", "t2"]).await;
+    let folder = library_project(&f.dir());
+    let rep = f.fleet(&FleetOptions::default()).await.unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let reg = f.registry();
+    for s in ["s_t1", "s_t2"] {
+        assert!(exists_in(&reg, s, "lb_item").await && exists_in(&reg, s, "lb_order").await);
+        let rows = count(
+            &reg,
+            &format!(
+                "SELECT COUNT(*) FROM {s}.{} WHERE app = 'lb' AND id = '0001_initial'",
+                Ledger::default_names().table
+            ),
+        )
+        .await;
+        assert_eq!(rows, 1, "{s}");
+    }
+    assert!(!exists_in(&reg, "public", "lb_item").await);
+    edit_library(&f.dir(), &folder);
+    let e = f.fleet(&FleetOptions::default()).await.unwrap_err();
+    assert!(
+        e.to_string().contains("MV2-E021") && e.to_string().contains("lb-lib"),
+        "{e}"
+    );
+    for s in ["s_t1", "s_t2"] {
+        let n = count(
+            &reg,
+            &format!(
+                "SELECT COUNT(*) FROM information_schema.columns \
+                 WHERE table_schema = '{s}' AND table_name = 'lb_order' AND column_name = 'n'"
+            ),
+        )
+        .await;
+        assert_eq!(n, 0, "{s}");
+    }
+}
+
+/// DB mode on `DB`: the same, per tenant database.
+async fn a_library_chain_runs_in_db_tenants<DB: TenantDb>(
+    registry_url: String,
+    tenants: [String; 2],
+    kind: crate::core::tenant::BackendKind,
+) {
+    let raw = sqlx::Pool::<DB>::connect(&registry_url).await.unwrap();
+    let registry = DB::into_pool(raw.clone());
+    let pools = TenantPools::new(raw);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    run_fleet(&pools, &dir, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    for (i, url) in tenants.iter().enumerate() {
+        let slug = format!("l{i}");
+        let mut org = crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::default();
+            o.slug = slug.clone();
+            o.display_name = slug.clone();
+            o.storage_mode = StorageMode::Database;
+            o.backend_kind = kind;
+            o.database_url = Some(url.clone());
+            o.schema_name = None;
+            o.host_pattern = None;
+            o.port = None;
+            o.path_prefix = None;
+        });
+        org.insert(&registry).await.unwrap();
+    }
+    let folder = library_project(&dir);
+    let rep = run_fleet(&pools, &dir, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(rep.failed().count(), 0, "{rep:?}");
+    let mut conns = Vec::new();
+    for url in &tenants {
+        let c = Pool::connect(url).await.unwrap();
+        for t in ["lb_item", "lb_order"] {
+            assert!(
+                crate::migrate::v2::catalog::read_table(&c, t)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "{t}"
+            );
+        }
+        let rows = Ledger::default_names().rows(&c).await.unwrap();
+        assert!(
+            rows.iter().any(|r| r.app == "lb" && r.id == "0001_initial"),
+            "{rows:?}"
+        );
+        conns.push(c);
+    }
+    assert!(
+        crate::migrate::v2::catalog::read_table(&registry, "lb_item")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    edit_library(&dir, &folder);
+    let e = run_fleet(&pools, &dir, &registry_url, &FleetOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("MV2-E021") && e.to_string().contains("lb-lib"),
+        "{e}"
+    );
+    for c in conns {
+        let t = crate::migrate::v2::catalog::read_table(&c, "lb_order")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!t.columns.iter().any(|x| x.name == "n"));
+        c.close().await;
+    }
+    registry.close().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_library_chain_runs_in_db_tenants_postgres() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("DATABASE_URL", "postgres") else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "lbr").await,
+        Scratch::create(&admin, "lba").await,
+        Scratch::create(&admin, "lbb").await,
+    );
+    a_library_chain_runs_in_db_tenants::<sqlx::Postgres>(
+        r.url.clone(),
+        [a.url.clone(), b.url.clone()],
+        crate::core::tenant::BackendKind::Postgres,
+    )
+    .await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn a_library_chain_runs_in_db_tenants_mysql() {
+    let _g = serial().lock().await;
+    let Some(admin) = crate::testkit::matrix::live_url("MYSQL_TEST_URL", "mysql") else {
+        return;
+    };
+    let (r, a, b) = (
+        Scratch::create(&admin, "lbr").await,
+        Scratch::create(&admin, "lba").await,
+        Scratch::create(&admin, "lbb").await,
+    );
+    a_library_chain_runs_in_db_tenants::<sqlx::MySql>(
+        r.url.clone(),
+        [a.url.clone(), b.url.clone()],
+        crate::core::tenant::BackendKind::MySql,
+    )
+    .await;
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_library_chain_runs_in_db_tenants_sqlite() {
+    let _g = serial().lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = |n: &str| format!("sqlite:{}?mode=rwc", dir.path().join(n).display());
+    a_library_chain_runs_in_db_tenants::<sqlx::Sqlite>(
+        url("registry.db"),
+        [url("a.db"), url("b.db")],
+        crate::core::tenant::BackendKind::Sqlite,
+    )
+    .await;
+}
+
 /// Boot (8.3): two replicas boot together on one registry; the fleet runs
 /// once. A tenant whose migration fails does not stop the boot: it is in
 /// maintenance and answers 503, the other tenant serves.

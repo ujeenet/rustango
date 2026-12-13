@@ -354,6 +354,7 @@ fn make<W: Write>(
         no_rename: args.iter().any(|a| a == "--no-rename"),
         no_split: args.iter().any(|a| a == "--no-split"),
         tenancy: tenancy || args.iter().any(|a| a == "--tenancy"),
+        adopt: args.iter().any(|a| a == "--adopt"),
     };
     crate::migrate::make::check_models()?;
     // Its snapshots hold every scope at once.
@@ -559,6 +560,8 @@ const MAKE: crate::cli_args::Spec<'static> = crate::cli_args::Spec {
         "--tenancy",
         "--merge",
         "--force",
+        // Hidden: a library's first file over tables an older release made.
+        "--adopt",
     ],
     valued: &[
         "--app",

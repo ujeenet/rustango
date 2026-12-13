@@ -508,13 +508,21 @@ pub(crate) async fn survey(
 #[cfg(feature = "tenancy")]
 fn up_to_date(project: &Project, chains: &[Target], rows: &[super::ledger::Brief]) -> bool {
     let files = chain_files(project, chains, None);
-    rows.iter().all(|r| {
+    rows.iter().filter(|r| has_app(project, &r.app)).all(|r| {
         r.state == RowState::Applied
             && (files.contains_key(&(r.app.as_str(), r.id.as_str()))
                 || project
                     .replaced
                     .contains_key(&(r.app.clone(), r.id.clone())))
     }) && holds_files(&files, rows)
+}
+
+/// Whether this build has any file of `app`. Rows of an app it lacks (a
+/// library removed, a feature off) are left alone and never block a run.
+fn has_app(project: &Project, app: &str) -> bool {
+    project.files.iter().any(|f| f.file.app == app)
+        || project.kept.keys().any(|(a, _)| a == app)
+        || project.replaced.keys().any(|(a, _)| a == app)
 }
 
 /// Each file of `chains` on configured database `db` (`None`: this
@@ -899,7 +907,8 @@ async fn migrate_project(
         .flat_map(|f| super::data::misses(&f.file, b, false))
         .collect();
     super::data::refuse_misses(&misses, "plan")?;
-    let warnings = step_changes(pool, &ledger, project, &rows, opts).await?;
+    let mut warnings = step_changes(pool, &ledger, project, &rows, opts).await?;
+    warnings.extend(crate::migrate::library::stale_warnings(&project.libraries));
     // Before the system chain and the ledger: a refused switch leaves the
     // database as engine v1 can still migrate it.
     refuse_behind(pool, placement, project, &done, &rows, opts).await?;
@@ -2550,11 +2559,21 @@ impl Runner<'_> {
                     .map(|(a, i)| (a.as_str(), i.as_str())),
             )
             .collect();
-        let mut unknown: Vec<String> = rows
+        let (here, gone): (Vec<_>, Vec<_>) = rows
             .keys()
             .filter(|(a, i)| !known.contains(&(a.as_str(), i.as_str())))
-            .map(|(a, i)| format!("{a}:{i}"))
-            .collect();
+            .partition(|(a, _)| has_app(project, a));
+        let key = |(a, i): &&(String, String)| format!("{a}:{i}");
+        let mut unknown: Vec<String> = here.iter().map(key).collect();
+        let mut gone: Vec<String> = gone.iter().map(key).collect();
+        if !gone.is_empty() {
+            gone.sort();
+            self.warnings.push(format!(
+                "the database holds {} of apps this build has no files for (a library removed \
+                 or a feature off): left alone",
+                gone.join(", ")
+            ));
+        }
         if unknown.is_empty() {
             return Ok(());
         }

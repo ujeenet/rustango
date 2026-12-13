@@ -98,6 +98,7 @@ pub(crate) fn squash(
     from: &str,
     to: &str,
 ) -> Result<PathBuf, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
     let at = folder.display().to_string();
     let project = load_project(dir)?;
     let pos = project
@@ -520,6 +521,7 @@ pub(crate) fn prune(
     checkpoint: &str,
     gate: &PruneGate,
 ) -> Result<Vec<PathBuf>, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
     let project = load_project(dir)?;
     let c = squash_checkpoint(&project, folder, checkpoint)?;
     let refusal = match gate {

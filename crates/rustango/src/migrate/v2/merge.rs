@@ -83,6 +83,7 @@ fn write(path: &Path, body: &Value) -> Result<(), LoadError> {
 /// # Errors
 /// Fewer than two leaves, a load error, or [`Code::Conflict`].
 pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
     let (files, next) = graph_files(folder)?;
     let all = leaves(&files);
     let Some((target, ls)) = all.iter().find(|(_, l)| l.len() > 1) else {
@@ -115,6 +116,7 @@ pub(crate) fn merge(dir: &Path, folder: &Path) -> Result<PathBuf, LoadError> {
 /// # Errors
 /// No such file, or one that does not load.
 pub(crate) fn leaf_file(folder: &Path, id: &str) -> Result<Loaded, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
     let (files, _) = graph_files(folder)?;
     find_id(&files, folder, id).cloned()
 }
@@ -143,6 +145,7 @@ pub(crate) fn rebase(
     shared: bool,
     force: bool,
 ) -> Result<PathBuf, LoadError> {
+    crate::migrate::library::refuse_marked(folder)?;
     let (files, next) = graph_files(folder)?;
     let all = leaves(&files);
     let mine = find_id(&files, folder, id)?;
