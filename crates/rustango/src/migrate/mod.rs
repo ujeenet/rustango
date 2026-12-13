@@ -157,8 +157,7 @@ pub(crate) use runner::LEDGER_TABLES;
 // Tests of `manage` read it in builds without tenancy.
 #[cfg(feature = "tenancy")]
 pub(crate) use runner::sqlite_side_files;
-#[cfg(any(test, feature = "tenancy"))]
-#[cfg_attr(not(feature = "tenancy"), allow(unused_imports))]
+// The v2 runner reads it in every build (unfinished v1 runs).
 pub(crate) use runner::SYSTEM_LEDGER_TABLE;
 #[doc(hidden)]
 pub use runner::{ensure_ledger_with_ledger, render_changes_between};

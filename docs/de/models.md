@@ -383,7 +383,7 @@ Eine bereits angelegte Zwischentabelle hat den Primärschlüssel
 `(book_id, tag_id)`; beide Engines lehnen den Wechsel zu einem Model mit `id`
 ab, statt die Tabelle zu löschen. Das Verschieben des Schlüssels per Hand
 (`raw_sql`, je Datenbank) beschreibt der englische Abschnitt
-[Switching an existing junction to a through model](../models.md#switching-an-existing-junction-to-a-through-model).
+[Switching an existing junction to a through model](https://github.com/ujeenet/rustango/blob/main/docs/models.md#switching-an-existing-junction-to-a-through-model).
 
 ---
 

@@ -384,7 +384,7 @@ Una tabla intermedia ya creada tiene la clave primaria `(book_id, tag_id)`;
 ambos motores rechazan cambiarla a un modelo con `id` en lugar de borrar la
 tabla. Mover la clave a mano (`raw_sql`, por base de datos) se describe en la
 sección en inglés
-[Switching an existing junction to a through model](../models.md#switching-an-existing-junction-to-a-through-model).
+[Switching an existing junction to a through model](https://github.com/ujeenet/rustango/blob/main/docs/models.md#switching-an-existing-junction-to-a-through-model).
 
 ---
 
