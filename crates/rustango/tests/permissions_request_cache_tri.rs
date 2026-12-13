@@ -355,3 +355,45 @@ tri_dialect_test!(
         codenames_compare_exactly,
     ],
 );
+
+/// One request reads the same user id on two tenants: each tenant's
+/// codenames, not the first one's from the request cache.
+async fn the_same_uid_on_another_tenant_reads_its_own_codenames<DB: rustango::tenancy::TenantDb>(
+    tt: &rustango::testkit::two_tenants::TwoTenants<DB>,
+) {
+    use rustango::auth::permissions::CallerPerms;
+    use rustango::testkit::two_tenants::Side;
+    let a = tt.seed_users(Side::A, &["ann"], "pw-123456").await.unwrap();
+    let b = tt.seed_users(Side::B, &["ann"], "pw-123456").await.unwrap();
+    let uid = a[0].user_id().expect("pk");
+    assert_eq!(
+        b[0].user_id().ok(),
+        Some(uid),
+        "the fixture gives both the same id"
+    );
+    let (pa, pb) = (
+        tt.pool(Side::A).await.unwrap(),
+        tt.pool(Side::B).await.unwrap(),
+    );
+    set_user_perm(
+        rustango::auth::permissions::Grantor::System,
+        uid,
+        "prc_doc.view",
+        true,
+        &pa,
+    )
+    .await
+    .expect("grant");
+    let mut ext = axum::http::Extensions::new();
+    let on_a = CallerPerms::read(&mut ext, uid, &pa).await.unwrap();
+    let on_b = CallerPerms::read(&mut ext, uid, &pb).await.unwrap();
+    assert!(on_a.has("prc_doc.view"));
+    assert!(
+        !on_b.has("prc_doc.view"),
+        "tenant A's codenames served on B"
+    );
+}
+
+rustango::two_tenants_test! {
+    scenarios: [the_same_uid_on_another_tenant_reads_its_own_codenames],
+}

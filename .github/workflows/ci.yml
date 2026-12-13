@@ -1801,6 +1801,7 @@ jobs:
           binary(=tenant_admin_state_tri) |
           binary(=operator_last_active_tri) |
           binary(=basic_auth_cache_tri) |
+          binary(=two_tenants_tri) |
           binary(=tenant_login_field_tri) |
           binary(=api_key_hmac_tri) |
           binary(=system_chain_order_tri) |

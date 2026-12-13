@@ -180,6 +180,29 @@ tests at all, rather than tests that skip. A backend that is built but has no UR
 memory. Use `by_dialect!` inside a scenario for an assertion that differs by backend; it will not compile with an arm
 missing. The macro needs the `testkit` feature.
 
+### Two tenants, every mode
+
+A cross-tenant test needs two tenants holding different data, or it cannot fail. `testkit::two_tenants::TwoTenants`
+builds them: its own registry, two migrated orgs with distinct ids, and everything dropped at the end. Database mode
+runs on every backend; schema mode on PostgreSQL, with `hstore` in `public`. `two_tenants_test!` runs each
+`async fn(&TwoTenants<DB>)` on every arm that is built and configured:
+
+```rust
+use rustango::testkit::two_tenants::{Side, TwoTenants};
+
+async fn notes_stay_home<DB: rustango::tenancy::TenantDb>(tt: &TwoTenants<DB>) {
+    tt.create_tables(&[Note::SCHEMA]).await.unwrap();
+    let mut note = Note { id: Auto::Unset, body: "a1".into() };
+    note.insert(&tt.pool(Side::A).await.unwrap()).await.unwrap();
+    assert!(tt.rows::<Note, String>(Side::B, "body").await.unwrap().is_empty());
+}
+
+rustango::two_tenants_test! { scenarios: [notes_stay_home] }
+```
+
+The fixture also seeds users, compares a tenant's rows with an exact list, checks that a table is not in the
+registry, and, in schema mode, checks a tenant's search path. Needs the `testkit` and `tenancy` features.
+
 ## Database tests with rollback
 
 Tests that write to a database must not leak state into each other.
@@ -245,8 +268,8 @@ you read a green result as coverage.
 | Variable | Suites | What they need |
 |---|---:|---|
 | *(none)* | 236 | Nothing — an in-memory or temp-file SQLite. Always run. |
-| `DATABASE_URL` | 229 | A reachable PostgreSQL server. |
-| `MYSQL_TEST_URL` | 161 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
+| `DATABASE_URL` | 230 | A reachable PostgreSQL server. |
+| `MYSQL_TEST_URL` | 162 | A reachable MySQL 8+ server. **Not** `DATABASE_URL`. |
 | `REDIS_TEST_URL` | 2 | A reachable Redis. |
 
 A suite reading two variables is counted under both, so the column does not sum
