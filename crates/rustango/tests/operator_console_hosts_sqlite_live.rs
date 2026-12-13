@@ -621,3 +621,22 @@ async fn the_edit_form_refuses_routing_values_that_could_never_match() {
     assert_eq!(org.host_pattern, Some(format!("shop.{base}")));
     assert!(org.port.is_none() && org.path_prefix.is_none(), "{org:?}");
 }
+
+/// Console breadcrumbs use the admin's top-bar markup, not a loose
+/// paragraph with hand-made separators.
+#[tokio::test]
+async fn the_breadcrumb_is_the_top_bar_list_with_the_current_page_last() {
+    let _g = cache_lock().lock().await;
+    let b = boot().await;
+
+    let html = body_of(b.get(&format!("/orgs/{}/hosts", b.slug)).await).await;
+
+    assert!(
+        html.contains(r#"<li aria-current="page">Hostnames</li>"#),
+        "Hostnames should be the last item of the breadcrumb list: {html}"
+    );
+    assert!(
+        !html.contains(r#"<p class="breadcrumb">"#) && !html.contains(r#"class="sep""#),
+        "no hand-made breadcrumb paragraph or separators: {html}"
+    );
+}

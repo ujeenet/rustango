@@ -115,8 +115,7 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
       <header class="topbar">
         <button type="button" class="icon-btn menu-btn" data-rustango-nav-open aria-label="Open navigation"><svg class="icon"><use href="#i-menu"/></svg></button>
         <div class="topbar-title">
-          <nav class="breadcrumb" aria-label="breadcrumb"><ol><li><a href="{{ console_home | default(value='/') }}">{{ brand_name | default(value='Operator console') }}</a></li></ol></nav>
-          <span class="meta">Operator console</span>
+          <nav class="breadcrumb" aria-label="breadcrumb"><ol><li><a href="{{ console_home | default(value='/') }}">{{ brand_name | default(value='Operator console') }}</a></li><li>Operator console</li>{% block crumbs %}{% endblock crumbs %}</ol></nav>
         </div>
         <div class="topbar-right">{% include "_theme_toggle.html" %}</div>
       </header>
