@@ -132,7 +132,7 @@ async function consoleShots(browser) {
   await Promise.all([page.waitForLoadState('load'), page.click('button:has-text("Add hostname")')]);
   // Park the legacy host and serve it again: two audited toggles, same end state.
   for (const label of ['Serve', 'Park']) {
-    await go('/orgs/acme/hosts', 645);
+    await go('/orgs/acme/hosts', 720);
     await Promise.all([page.waitForLoadState('load'), page.locator('tr', { hasText: 'legacy.example.com' }).locator(`button:has-text("${label}")`).click()]);
   }
   await go('/orgs', 620);
@@ -140,8 +140,8 @@ async function consoleShots(browser) {
   await go('/orgs/acme/edit', 620);
   await Promise.all([page.waitForLoadState('load'), page.click('form[action$="/orgs/acme/edit"] button[type=submit]')]);
   await go('/orgs', 620);                            await shot(page, 'operator-console', { height: 620 });
-  await go('/orgs/acme/hosts', 645);
-  await shot(page, 'operator-console-hosts', { height: 645 });
+  await go('/orgs/acme/hosts', 720);
+  await shot(page, 'operator-console-hosts', { height: 720 });
   await go('/operators', 620);                       await shot(page, 'operator-console-operators', { height: 620 });
   await go('/orgs/provision', 620);                       await shot(page, 'operator-console-runs', { height: 620 });
   await go('/audit', 800);                           await shot(page, 'operator-console-audit', { height: 800 });

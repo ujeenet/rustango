@@ -117,6 +117,7 @@ nav.breadcrumb ol { list-style: none; padding: 0; margin: 0; display: flex; alig
 nav.breadcrumb li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 /* every crumb is a parent of the title that follows it */
 nav.breadcrumb li::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid var(--rg-border-strong); border-top: 1.5px solid var(--rg-border-strong); transform: rotate(45deg); margin: 0 4px 0 1px; }
+.rg-console nav.breadcrumb li:last-child::after { display: none; }
 nav.breadcrumb a { color: var(--rg-fg-muted); }
 nav.breadcrumb a:hover { color: var(--rg-fg); text-decoration: none; }
 nav.breadcrumb strong, nav.breadcrumb [aria-current] { color: var(--rg-fg); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -697,6 +698,7 @@ dt:nth-last-of-type(1), dd:nth-last-of-type(1) { border-bottom: 0; }
 .rg-console td.nowrap, .rg-console th.nowrap { white-space: nowrap; }
 .rg-console .filter-bar { display: flex; flex-wrap: wrap; gap: var(--rg-s2); align-items: center; margin-top: var(--rg-s4); }
 .rg-console .filter-bar label { color: var(--rg-fg-muted); font-size: var(--rg-fs-md); }
+.rg-console .filter-bar input[type=text] { width: auto; flex: 1 1 140px; max-width: 220px; }
 .rg-console .audit-changes { margin: var(--rg-s2) 0 0 0; padding: var(--rg-s2); background: var(--rg-surface-dim); border: 1px solid var(--rg-border); border-radius: var(--rg-r1); font-size: var(--rg-fs-sm); max-width: 40rem; overflow-x: auto; }
 .rg-console tr.run-error td { border-top: 0; padding-top: 0; font-size: var(--rg-fs-md); }
 .rg-console td.wrap-anywhere { overflow-wrap: anywhere; }

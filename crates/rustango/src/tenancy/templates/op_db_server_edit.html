@@ -1,7 +1,10 @@
 {% extends "op_layout.html" %}
 {% block title %}{{ server.name }} — Database servers — {{ brand_name | default(value='Rustango Operator Console') }}{% endblock %}
+{% block crumbs %}
+<li><a href="{{ console_prefix }}/db-servers">Database servers</a></li>
+<li aria-current="page">{{ server.name }}</li>
+{% endblock crumbs %}
 {% block content %}
-<p class="breadcrumb"><a href="{{ console_prefix }}/db-servers">Database servers</a><span class="sep">/</span>{{ server.name }}</p>
 <h1>Database server <code>{{ server.name }}</code></h1>
 {% if key_warning %}<div class="alert alert-error key-warning">{{ key_warning }}</div>{% endif %}
 {% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}

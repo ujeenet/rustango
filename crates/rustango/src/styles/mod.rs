@@ -307,6 +307,18 @@ mod tests {
             })
     }
 
+    /// The console's filter inputs must not take the full-width form-control
+    /// rule, or the audit filter stacks one field per line.
+    #[test]
+    fn console_filter_bar_inputs_stay_on_one_line() {
+        let theme = THEME_CSS;
+        let rule = theme
+            .lines()
+            .find(|l| l.starts_with(".rg-console .filter-bar input"))
+            .expect("a rule for the filter bar's inputs");
+        assert!(rule.contains("width: auto"), "{rule}");
+    }
+
     #[test]
     fn the_scanner_finds_literals_and_skips_comments() {
         assert_eq!(colour_literal("a{color:#fff}").as_deref(), Some("#fff"));
