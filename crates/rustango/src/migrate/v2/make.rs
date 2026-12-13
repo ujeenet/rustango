@@ -2038,6 +2038,57 @@ fn slug_of(plan: &Plan, first: bool) -> String {
     s
 }
 
+/// The project models `make` reads (`Some(app)`: that app's), by app label,
+/// picked as `SchemaSnapshot::from_registry{,_for_app}` picks them.
+pub(crate) fn models_seen(app: Option<&str>) -> BTreeMap<Option<&'static str>, Vec<&'static str>> {
+    use crate::core::ModelEntry;
+    let entries = inventory::iter::<ModelEntry>
+        .into_iter()
+        .filter(|e| app.is_none_or(|a| e.resolved_app_label() == Some(a)))
+        .filter(|e| e.schema.owns_table());
+    let mut seen: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for e in crate::migrate::snapshot::one_owner_per_table(entries) {
+        if !e.schema.table.starts_with(FRAMEWORK_PREFIX) {
+            seen.entry(e.resolved_app_label())
+                .or_default()
+                .push(e.schema.name);
+        }
+    }
+    seen.values_mut().for_each(|models| models.sort_unstable());
+    seen
+}
+
+/// `make`'s lines on `seen`, and a warning for each of `apps` with no model:
+/// the linker drops a model nothing references, and `make` would see none.
+pub(crate) fn seen_report(
+    seen: &BTreeMap<Option<&str>, Vec<&str>>,
+    apps: &[String],
+) -> Vec<String> {
+    let total: usize = seen.values().map(Vec::len).sum();
+    let mut lines = vec![if total == 0 {
+        "Models seen: none".to_owned()
+    } else {
+        format!("Models seen ({total}):")
+    }];
+    for (app, models) in seen {
+        lines.push(format!(
+            "  {}: {}",
+            app.unwrap_or("(no app)"),
+            models.join(", ")
+        ));
+    }
+    for app in apps
+        .iter()
+        .filter(|a| !seen.contains_key(&Some(a.as_str())))
+    {
+        lines.push(format!(
+            "warning: app `{app}` has no registered models; the linker drops a model \
+             nothing in the binary references (e.g. add `let _ = std::any::type_name::<MyModel>();` to main)"
+        ));
+    }
+    lines
+}
+
 #[cfg(test)]
 #[path = "make_tests.rs"]
 mod tests;

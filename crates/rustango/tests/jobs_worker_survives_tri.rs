@@ -1474,6 +1474,25 @@ async fn ensure_table_does_not_wait_behind_a_reader(pool: &Pool) {
         .expect("ensure");
 }
 
+/// A second boot's `ensure_table` does not queue behind an open write: on
+/// Postgres `CREATE INDEX IF NOT EXISTS` takes a SHARE lock before it looks.
+async fn ensure_table_does_not_wait_behind_a_writer(pool: &Pool) {
+    let mut writer = rustango::sql::transaction_pool(pool).await.expect("tx");
+    rustango::sql::raw_execute_tx(
+        "INSERT INTO rustango_jobs (name, payload, max_attempts) VALUES ('w', '{}', 1)",
+        Vec::new(),
+        &mut writer,
+    )
+    .await
+    .expect("write");
+    let ensured =
+        tokio::time::timeout(Duration::from_secs(3), PgJobQueue::ensure_table(pool)).await;
+    writer.rollback().await.expect("rollback");
+    ensured
+        .expect("ensure_table waited for the writer")
+        .expect("ensure");
+}
+
 /// #2123 — a job a tenant-A user dispatched records `system` on a write
 /// made outside `with_tenant(A)`: the target tenant is unknown there.
 async fn a_tenant_bound_job_outside_with_tenant_is_system(pool: &Pool) {
@@ -1807,6 +1826,7 @@ tri_dialect_test! {
     sqlite: file,
     scenarios: [
         ensure_table_does_not_wait_behind_a_reader,
+        ensure_table_does_not_wait_behind_a_writer,
         a_wrong_typed_context_column_runs_as_system,
         a_tenant_bound_job_outside_with_tenant_is_system,
         a_database_job_runs_as_its_enqueuer,

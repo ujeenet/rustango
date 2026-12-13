@@ -576,3 +576,21 @@ async fn an_id_two_apps_have_is_refused_by_the_cli() {
     let out = cli(&pool, &dir, &["dbmigrate", "status"]).await.unwrap();
     assert_eq!(out, "[X] aa:0001_x\n[ ] bb:0001_x\n");
 }
+
+/// `make --app` for an app with no registered model says so.
+#[tokio::test]
+async fn make_warns_on_an_app_with_no_models() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pool = sqlite(tmp.path()).await;
+    let out = cli(&pool, &dir, &["dbmigrate", "make", "--app", "mk_no_models"])
+        .await
+        .unwrap();
+    assert!(
+        out.contains("warning: app `mk_no_models` has no registered models"),
+        "{out}"
+    );
+    assert!(out.contains("Models seen: none"), "{out}");
+    assert!(out.ends_with("No changes detected.\n"), "{out}");
+}

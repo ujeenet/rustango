@@ -127,6 +127,10 @@ impl Dialect for Sqlite {
         "SELECT name, type FROM pragma_table_info(?)"
     }
 
+    fn index_names_sql(&self) -> &'static str {
+        "SELECT name FROM pragma_index_list(?)"
+    }
+
     /// SQLite's grammar has no bare `OFFSET`; `LIMIT -1` means no limit.
     fn date_bucket_sql(&self, kind: DateKind, col: &str) -> String {
         match kind {

@@ -98,6 +98,13 @@ impl Dialect for Postgres {
          AND c.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())"
     }
 
+    fn index_names_sql(&self) -> &'static str {
+        "SELECT i.relname::text FROM pg_index x \
+         JOIN pg_class i ON i.oid = x.indexrelid \
+         WHERE x.indrelid = to_regclass($1) \
+         AND i.relnamespace = (SELECT n.oid FROM pg_namespace n WHERE n.nspname = current_schema())"
+    }
+
     fn default_schemas_sql(&self) -> Option<&'static str> {
         Some(
             "SELECT unnest(current_schemas(false))::text UNION \

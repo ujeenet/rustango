@@ -743,7 +743,8 @@ pub(crate) fn forget_claims(slug: &str) -> Result<crate::core::DeleteQuery, Tena
 /// the whole run before anything is written. Returns the claims added.
 ///
 /// A tenant whose URL cannot be read or whose names the rule refuses is
-/// left to its own run, whose `prepare` refuses it.
+/// left to its own run, whose `prepare` refuses it. So is a database
+/// tenant with every name claimed: its URL is not looked up.
 ///
 /// # Errors
 /// [`SchemaAliasError::Collision`], [`SchemaAliasError::RuleChanged`],
@@ -770,6 +771,10 @@ pub(crate) async fn backfill<DB: TenantDb>(
         .collect();
     let mut rows = Vec::new();
     for org in Org::objects().fetch(registry).await? {
+        let mine: Vec<&TenantSibling> = claims.iter().filter(|c| c.org_slug == org.slug).collect();
+        if all_claimed(&rule, &org, &mine) {
+            continue;
+        }
         let (place, own, claim_own) = match claim_target(pools, &org, registry_place.as_ref()).await
         {
             Ok(Some(target)) => target,
@@ -795,7 +800,6 @@ pub(crate) async fn backfill<DB: TenantDb>(
         for w in &wants {
             taken.check(&w.physical)?;
         }
-        let mine: Vec<&TenantSibling> = claims.iter().filter(|c| c.org_slug == org.slug).collect();
         for w in unclaimed(&place, &wants, &mine)? {
             let key = (scope.key(place.as_str()).to_owned(), w.physical.clone());
             if let Some(other) = owner.get(&key).filter(|o| **o != org.slug) {
@@ -808,6 +812,19 @@ pub(crate) async fn backfill<DB: TenantDb>(
     let added = rows.len();
     claim(registry, rows).await?;
     Ok(added)
+}
+
+/// Whether a database tenant already claims every name `rule` gives it, so
+/// the backfill skips its URL lookup; its own run still checks them.
+fn all_claimed(
+    rule: &crate::sql::schema_alias::SchemaAliasRule,
+    org: &Org,
+    mine: &[&TenantSibling],
+) -> bool {
+    let has = |logical: Option<&str>| mine.iter().any(|c| c.logical.as_deref() == logical);
+    org.storage_mode == StorageMode::Database
+        && (org.backend_kind != BackendKind::MySql || has(None))
+        && rule.per_tenant().all(|l| has(Some(l)))
 }
 
 /// Where `org`'s names live, its own name, and whether that is claimed:

@@ -4,6 +4,15 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `dbmigrate make` lists the models it read, by app, and warns on an app with no registered model (the linker drops a model nothing references).
+
+### Fixed
+
+- The job queue's and content types' `ensure_table` look up their indexes first and create only the missing ones, so a boot no longer queues behind an open write on PostgreSQL.
+- A fleet migrate no longer looks up the URL of each database tenant whose schema-alias names are all claimed.
+
 ## [0.95.0] — 2026-12-12
 
 The last release that breaks the API before 1.0.0; see UPGRADING.md. Thanks to [Aleksandr Pastukhanov](https://github.com/apastukhanov), who led migrations engine v2. **Upgrade step:** roles now have a `managed` flag, false on existing rows. Seeds and SSO role maps refuse an unmanaged role, so after `migrate` adopt each role they name with `manage adopt-role <tenant> <name>` (or tick Managed as a superuser).

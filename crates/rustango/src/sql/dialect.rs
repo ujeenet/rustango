@@ -1048,6 +1048,11 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
     #[doc(hidden)]
     fn column_types_sql(&self) -> &'static str;
 
+    /// One text column, binding `(table)`: the names of the indexes on the
+    /// table [`Self::column_types_sql`] finds. A catalog read: takes no table lock.
+    #[doc(hidden)]
+    fn index_names_sql(&self) -> &'static str;
+
     /// One row, one text column: the schema (MySQL: database) unqualified
     /// names land in. `NULL` when the connection is on none.
     #[doc(hidden)]

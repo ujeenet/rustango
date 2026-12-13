@@ -1697,6 +1697,65 @@ pub async fn run_ddl_idempotent(ddl: &str, pool: &Pool) -> Result<(), ExecError>
     Ok(())
 }
 
+/// An index a boot-time `ensure_table` keeps on its table.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BootIndex {
+    pub(crate) name: &'static str,
+    pub(crate) columns: &'static [&'static str],
+    pub(crate) unique: bool,
+    /// The `WHERE` of a partial index; a plain index where the backend has none.
+    pub(crate) partial: Option<&'static str>,
+}
+
+impl BootIndex {
+    fn ddl(&self, d: &dyn Dialect, table: &str) -> String {
+        let cols: Vec<String> = self.columns.iter().map(|c| d.quote_ident(c)).collect();
+        let mut sql = format!(
+            "CREATE {}INDEX {}{} ON {} ({})",
+            if self.unique { "UNIQUE " } else { "" },
+            if d.supports_create_index_if_not_exists() {
+                "IF NOT EXISTS "
+            } else {
+                ""
+            },
+            d.quote_ident(self.name),
+            d.quote_ident(table),
+            cols.join(", ")
+        );
+        if let Some(cond) = self.partial.filter(|_| d.supports_partial_index()) {
+            sql.push_str(" WHERE ");
+            sql.push_str(cond);
+        }
+        sql
+    }
+}
+
+/// Create each of `indexes` that `table` lacks. Looks in the catalog first:
+/// PG takes a SHARE lock for `CREATE INDEX IF NOT EXISTS` before it checks,
+/// so a boot would queue behind any open write on the table.
+///
+/// # Errors
+/// As [`run_ddl_idempotent`], and the catalog read's driver error.
+pub(crate) async fn ensure_indexes(
+    pool: &Pool,
+    table: &str,
+    indexes: &[BootIndex],
+) -> Result<(), ExecError> {
+    let d = pool.dialect();
+    let have: Vec<(String,)> = raw_query_pool(
+        d.index_names_sql(),
+        vec![SqlValue::String(table.to_owned())],
+        pool,
+    )
+    .await?;
+    for ix in indexes {
+        if !have.iter().any(|(name,)| name == ix.name) {
+            run_ddl_idempotent(&ix.ddl(d, table), pool).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Which DDL [`refuse_ddl_in_block`] is asked about.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ddl {
