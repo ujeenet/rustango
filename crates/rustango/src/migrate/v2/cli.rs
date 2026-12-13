@@ -358,7 +358,24 @@ fn make<W: Write>(
     crate::migrate::make::check_models()?;
     // Its snapshots hold every scope at once.
     crate::migrate::snapshot::check_unscoped_object_names()?;
-    let (folder, models): (PathBuf, _) = match value(args, "--app")? {
+    let app = value(args, "--app")?;
+    // An app with migrations but no model is most likely one the linker dropped.
+    let apps: Vec<String> = match app {
+        Some(app) => vec![app.to_owned()],
+        None => super::load::load_project(dir)
+            .map_err(load)?
+            .files
+            .iter()
+            .map(|f| f.file.app.clone())
+            .filter(|a| a != "project")
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+    };
+    for line in super::make::seen_report(&super::make::models_seen(app), &apps) {
+        writeln!(w, "{line}").map_err(io)?;
+    }
+    let (folder, models): (PathBuf, _) = match app {
         Some(app) => (
             crate::migrate::file::project_root_of(dir)
                 .join(app)

@@ -228,6 +228,46 @@ async fn the_backfill_claims_every_tenants_names_once() {
     assert_eq!(claims(&pool).await.len(), 4);
 }
 
+/// Counts URL lookups; each reference is its own URL.
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+struct CountingSecrets(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+#[async_trait::async_trait]
+impl crate::tenancy::SecretsResolver for CountingSecrets {
+    async fn resolve(&self, r: &str) -> Result<String, crate::tenancy::SecretsError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(r.to_owned())
+    }
+}
+
+/// A tenant whose names are all claimed costs no URL lookup on the next run.
+#[cfg(all(feature = "sqlite", feature = "mysql"))]
+#[tokio::test]
+async fn the_backfill_resolves_only_tenants_with_missing_claims() {
+    use std::sync::atomic::Ordering;
+    let _s = SERIAL.lock().await;
+    let _rule = test_rule::warehouse(NoTenant::Error).await;
+    let (pool, _) = sqlite_registry().await;
+    let lookups = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let raw = pool.as_sqlite().unwrap().clone();
+    let pools = TenantPools::with_secrets(raw, CountingSecrets(lookups.clone()));
+    add_org(&pool, "a", &mysql_url("app_aaaaaaaaaaaa_web")).await;
+    let taken = Taken::build(&pool).await.unwrap();
+    assert_eq!(backfill(&pools, &taken).await.unwrap(), 2);
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(backfill(&pools, &taken).await.unwrap(), 0);
+    assert_eq!(
+        lookups.load(Ordering::SeqCst),
+        1,
+        "a claimed tenant was resolved"
+    );
+    // A new tenant is resolved; the claimed one still is not.
+    add_org(&pool, "b", &mysql_url("app_bbbbbbbbbbbb_web")).await;
+    assert_eq!(backfill(&pools, &taken).await.unwrap(), 2);
+    assert_eq!(lookups.load(Ordering::SeqCst), 2);
+}
+
 #[cfg(all(feature = "sqlite", feature = "mysql"))]
 #[tokio::test]
 async fn the_backfill_refuses_a_changed_rule() {

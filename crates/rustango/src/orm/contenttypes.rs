@@ -994,33 +994,19 @@ pub async fn ensure_table(pool: &crate::sql::Pool) -> Result<(), crate::sql::Exe
         dialect,
         &ContentType::SCHEMA,
     );
-    // UNIQUE INDEX on the natural key. PG + SQLite support
-    // `CREATE UNIQUE INDEX IF NOT EXISTS`; MySQL doesn't — we drop
-    // the `IF NOT EXISTS` clause there. `run_ddl_idempotent` then
-    // swallows MySQL's dup-index error (1061) so re-runs stay
-    // idempotent. Hand-rolled until
-    // `crate::migrate::diff::render_changes` goes bi-dialect; once
-    // it does, this collapses to a `SchemaChange::CreateIndex` op.
-    let table_q = dialect.quote_ident("rustango_content_types");
-    let idx_q = dialect.quote_ident("rustango_content_types_natural_key");
-    let col_app = dialect.quote_ident("app_label");
-    let col_name = dialect.quote_ident("model_name");
-    let supports_if_not_exists = matches!(
-        dialect.kind(),
-        crate::sql::DialectKind::Postgres | crate::sql::DialectKind::Sqlite
-    );
-    let index_ddl = if supports_if_not_exists {
-        format!("CREATE UNIQUE INDEX IF NOT EXISTS {idx_q} ON {table_q} ({col_app}, {col_name})")
-    } else {
-        format!("CREATE UNIQUE INDEX {idx_q} ON {table_q} ({col_app}, {col_name})")
-    };
-    // #561 — table + index DDL go through the shared
-    // `run_ddl_idempotent` runner: split-by-`;` + dispatch +
-    // swallow-dup-index. The local `exec_one` helper used to ship
-    // its own match-on-pool dispatch alongside an inline dup-index
-    // arm; both collapse to one call.
-    let combined = format!("{table_ddl}; {index_ddl}");
-    crate::sql::run_ddl_idempotent(&combined, pool).await
+    crate::sql::run_ddl_idempotent(&table_ddl, pool).await?;
+    // The natural key, made only when missing: a boot then takes no table lock.
+    crate::sql::ensure_indexes(
+        pool,
+        ContentType::SCHEMA.table,
+        &[crate::sql::BootIndex {
+            name: "rustango_content_types_natural_key",
+            columns: &["app_label", "model_name"],
+            unique: true,
+            partial: None,
+        }],
+    )
+    .await
 }
 
 // #561 — `is_mysql_dup_index_error` is now consumed inside

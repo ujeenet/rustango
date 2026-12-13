@@ -13,6 +13,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
 - `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.
 - Engine v1 `makemigrations` indexes each new foreign key that no index, unique column or primary key covers (`<table>_<column>_idx`), as engine v2 does. Existing foreign keys are left as they are.
+- `dbmigrate make` lists the models it read, by app, and warns on an app with no registered model (the linker drops a model nothing references).
 
 ### Fixed
 
@@ -27,6 +28,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Engine v2 `adopt` refuses a database with an engine v1 migration or rollback recorded as unfinished.
 - A ledger name whose marker or engine v2 tables would pass 63 bytes is refused instead of failing on MySQL and colliding on Postgres.
 - Creating a tenant refuses a sibling name that is an existing off-pattern tenant's database; its first run would have adopted it.
+- The job queue's and content types' `ensure_table` look up their indexes first and create only the missing ones, so a boot no longer queues behind an open write on PostgreSQL.
+- A fleet migrate no longer looks up the URL of each database tenant whose schema-alias names are all claimed.
 
 ## [0.95.0] — 2026-12-12
 

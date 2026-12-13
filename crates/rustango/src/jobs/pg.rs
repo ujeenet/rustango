@@ -114,7 +114,7 @@ use super::{
     DeadLetterFn, Dispatch, Enqueued, HandlerRegistry, Job, JobCtx, JobDeadLetter, JobError, JobId,
     JobQueue, LeaseLoss, Next, Registered, Running, StopSignal, UniqueKey, DEFAULT_SHUTDOWN_GRACE,
 };
-use crate::sql::{DialectKind, Pool};
+use crate::sql::{BootIndex, DialectKind, Pool};
 
 /// Database-backed job queue over [`crate::sql::Pool`] (PostgreSQL,
 /// MySQL 8+ or SQLite).
@@ -308,13 +308,7 @@ CREATE TABLE IF NOT EXISTS rustango_jobs (
     context      JSONB,
     queue_name   TEXT,
     unique_key   TEXT
-);
-CREATE INDEX IF NOT EXISTS rustango_jobs_pickup_idx
-    ON rustango_jobs (run_at)
-    WHERE locked_at IS NULL;
-CREATE INDEX IF NOT EXISTS rustango_jobs_locked_idx
-    ON rustango_jobs (locked_at)
-    WHERE locked_at IS NOT NULL";
+)";
 
 const CREATE_JOBS_TABLE_SQL_MYSQL: &str = "\
 CREATE TABLE IF NOT EXISTS `rustango_jobs` (
@@ -331,9 +325,7 @@ CREATE TABLE IF NOT EXISTS `rustango_jobs` (
     `context`      JSON,
     `queue_name`   VARCHAR(255),
     `unique_key`   VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
-);
-CREATE INDEX `rustango_jobs_pickup_idx` ON `rustango_jobs` (`run_at`);
-CREATE INDEX `rustango_jobs_locked_idx` ON `rustango_jobs` (`locked_at`)";
+)";
 
 /// `run_at` and `created_at` take their DEFAULT from the dialect, not
 /// from a literal here, so the format cannot drift from the one the
@@ -357,13 +349,45 @@ CREATE TABLE IF NOT EXISTS rustango_jobs (
     context      TEXT,
     queue_name   TEXT,
     unique_key   TEXT
-);
-CREATE INDEX IF NOT EXISTS rustango_jobs_pickup_idx
-    ON rustango_jobs (run_at) WHERE locked_at IS NULL;
-CREATE INDEX IF NOT EXISTS rustango_jobs_locked_idx
-    ON rustango_jobs (locked_at) WHERE locked_at IS NOT NULL"
+)"
     )
 }
+
+/// `rustango_jobs`' indexes: pickup, reclaim, a named queue's pickup
+/// however busy its neighbours are, and a unique key held once.
+const JOBS_INDEXES: &[BootIndex] = &[
+    BootIndex {
+        name: "rustango_jobs_pickup_idx",
+        columns: &["run_at"],
+        unique: false,
+        partial: Some("locked_at IS NULL"),
+    },
+    BootIndex {
+        name: "rustango_jobs_locked_idx",
+        columns: &["locked_at"],
+        unique: false,
+        partial: Some("locked_at IS NOT NULL"),
+    },
+    BootIndex {
+        name: "rustango_jobs_queue_idx",
+        columns: &["queue_name", "run_at"],
+        unique: false,
+        partial: Some("locked_at IS NULL"),
+    },
+    BootIndex {
+        name: "rustango_jobs_unique_idx",
+        columns: &["name", "unique_key"],
+        unique: true,
+        partial: None,
+    },
+];
+
+const FAILED_INDEXES: &[BootIndex] = &[BootIndex {
+    name: "rustango_jobs_failed_at_idx",
+    columns: &["failed_at"],
+    unique: false,
+    partial: None,
+}];
 
 /// Dead jobs: a job that ran out of attempts or failed fatally moves here,
 /// whatever its dead-letter callback does. `job_id` is its old row id.
@@ -383,8 +407,7 @@ CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
     unique_key TEXT,
     created_at TIMESTAMPTZ,
     failed_at  TIMESTAMPTZ NOT NULL
-);
-CREATE INDEX IF NOT EXISTS rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at)"
+)"
         }
         DialectKind::Mysql => {
             "\
@@ -400,8 +423,7 @@ CREATE TABLE IF NOT EXISTS `rustango_jobs_failed` (
     `unique_key` VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
     `created_at` DATETIME(6),
     `failed_at`  DATETIME(6)  NOT NULL
-);
-CREATE INDEX `rustango_jobs_failed_at_idx` ON `rustango_jobs_failed` (`failed_at`)"
+)"
         }
         DialectKind::Sqlite => {
             "\
@@ -417,8 +439,7 @@ CREATE TABLE IF NOT EXISTS rustango_jobs_failed (
     unique_key TEXT,
     created_at TEXT,
     failed_at  TEXT    NOT NULL
-);
-CREATE INDEX IF NOT EXISTS rustango_jobs_failed_at_idx ON rustango_jobs_failed (failed_at)"
+)"
         }
     }
 }
@@ -602,23 +623,9 @@ impl PgJobQueue {
         if !add.is_empty() {
             crate::migrate::ensure::run_statements(pool, &add).await?;
         }
-        // After the columns exist: a named queue's pickup stays fast
-        // however busy its neighbours are, and a unique key is held once.
-        let (queue_idx, unique_idx) = if mysql {
-            (
-                "CREATE INDEX `rustango_jobs_queue_idx` ON `rustango_jobs` (`queue_name`, `run_at`)",
-                "CREATE UNIQUE INDEX `rustango_jobs_unique_idx` ON `rustango_jobs` (`name`, `unique_key`)",
-            )
-        } else {
-            (
-                "CREATE INDEX IF NOT EXISTS rustango_jobs_queue_idx \
-                 ON rustango_jobs (queue_name, run_at) WHERE locked_at IS NULL",
-                "CREATE UNIQUE INDEX IF NOT EXISTS rustango_jobs_unique_idx \
-                 ON rustango_jobs (name, unique_key)",
-            )
-        };
-        crate::sql::run_ddl_idempotent(queue_idx, pool).await?;
-        crate::sql::run_ddl_idempotent(unique_idx, pool).await
+        // After the columns exist; only the missing ones, so a boot takes no table lock.
+        crate::sql::ensure_indexes(pool, "rustango_jobs", JOBS_INDEXES).await?;
+        crate::sql::ensure_indexes(pool, "rustango_jobs_failed", FAILED_INDEXES).await
     }
 
     /// Wake a worker, after the commit when inside a block.

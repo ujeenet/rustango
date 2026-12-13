@@ -204,6 +204,36 @@ async fn content_types_seed_survives_a_concurrent_run(backend: &Pool) {
     }
 }
 
+/// A second boot does not queue behind an open write: on Postgres
+/// `CREATE INDEX IF NOT EXISTS` takes a SHARE lock before it looks.
+async fn content_types_ensure_does_not_wait_behind_a_writer(backend: &Pool) {
+    let (pool, _guard) = private(backend).await;
+    rustango::orm::contenttypes::ensure_table(&pool)
+        .await
+        .expect("table");
+    let d = pool.dialect();
+    let insert = format!(
+        "INSERT INTO {} ({}, {}, {}) VALUES ('w', 'w', 'w')",
+        d.quote_ident("rustango_content_types"),
+        d.quote_ident("app_label"),
+        d.quote_ident("model_name"),
+        d.quote_ident("table")
+    );
+    let mut writer = rustango::sql::transaction_pool(&pool).await.expect("tx");
+    rustango::sql::raw_execute_tx(&insert, Vec::new(), &mut writer)
+        .await
+        .expect("write");
+    let ensured = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        rustango::orm::contenttypes::ensure_table(&pool),
+    )
+    .await;
+    writer.rollback().await.expect("rollback");
+    ensured
+        .expect("ensure_table waited for the writer")
+        .expect("ensure");
+}
+
 async fn get_or_create_role_survives_concurrent_callers(backend: &Pool) {
     use rustango::auth::permissions::{get_or_create_role, Role};
     let (pool, _guard) = private(backend).await;
@@ -273,6 +303,7 @@ rustango::tri_dialect_test! {
         bootstrap_survives_a_concurrent_boot,
         create_tables_survives_staggered_racers,
         content_types_seed_survives_a_concurrent_run,
+        content_types_ensure_does_not_wait_behind_a_writer,
         get_or_create_role_survives_concurrent_callers,
         pg_get_or_create_role_survives_concurrent_callers,
     ],

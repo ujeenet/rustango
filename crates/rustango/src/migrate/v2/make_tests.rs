@@ -1324,3 +1324,26 @@ fn a_registry_extension_does_not_cover_every_database() {
         "{made:?}"
     );
 }
+
+/// `make` lists the models it read by app and warns on an app with none.
+#[test]
+fn make_reports_the_models_it_saw_and_warns_on_an_app_with_none() {
+    let mut seen = BTreeMap::new();
+    seen.insert(Some("blog"), vec!["Comment", "Post"]);
+    seen.insert(None, vec!["Thing"]);
+    let lines = seen_report(&seen, &["blog".to_owned(), "shop".to_owned()]);
+    assert_eq!(
+        lines[..3],
+        [
+            "Models seen (3):",
+            "  (no app): Thing",
+            "  blog: Comment, Post"
+        ]
+    );
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(
+        lines[3].starts_with("warning: app `shop` has no registered models"),
+        "{lines:?}"
+    );
+    assert_eq!(seen_report(&BTreeMap::new(), &[]), ["Models seen: none"]);
+}

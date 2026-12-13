@@ -734,6 +734,11 @@ impl Dialect for MySql {
         &SQL
     }
 
+    fn index_names_sql(&self) -> &'static str {
+        "SELECT DISTINCT CAST(INDEX_NAME AS CHAR) FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?"
+    }
+
     fn default_schemas_sql(&self) -> Option<&'static str> {
         Some("SELECT DATABASE()")
     }

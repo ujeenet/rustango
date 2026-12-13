@@ -164,6 +164,7 @@ untouched.
 - Engine v1 `makemigrations` adds `<table>_<column>_idx` for each new uncovered foreign key, so a new file may carry a `CreateIndex` it did not before.
 - `MigrateError::RollbackUnfinished` is new. A rollback recorded as stopped is refused until you settle it (finish it and delete its ledger and marker rows, or restore and `migrate --fake <name>`).
 - `Builder::ledger` panics, and a run refuses, for a ledger name over 51 bytes (its `_v2_progress` table would pass 63).
+- A schema-alias rule change on a database tenant whose names are all claimed is refused by that tenant's run, no longer by the fleet run before any tenant starts.
 
 ---
 
