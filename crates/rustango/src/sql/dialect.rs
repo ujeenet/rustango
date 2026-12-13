@@ -45,6 +45,10 @@ fn write_pg_array_keys(
     sql.push(']');
 }
 
+/// `information_schema.tables` rows that are tables (PG, MySQL), MariaDB's
+/// system-versioned ones included; views and sequences are not.
+pub(crate) const BASE_TABLE: &str = "TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')";
+
 /// `true` for the canonical random-UUID DEFAULT (`auto_uuid`), which only
 /// Postgres has as a function (#1987).
 pub(crate) fn is_uuid_expr(expr: &str) -> bool {
@@ -1793,6 +1797,26 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         &self,
         query: Cow<'_, BulkUpdateQuery>,
     ) -> Result<CompiledStatement, SqlError>;
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod base_table_tests {
+    /// The predicate keeps tables and system-versioned tables, never views.
+    #[tokio::test]
+    async fn keeps_tables_and_system_versioned_only() {
+        let pool = crate::sql::Pool::connect("sqlite::memory:").await.unwrap();
+        let sql = format!(
+            "SELECT TABLE_TYPE FROM (SELECT 'BASE TABLE' AS TABLE_TYPE \
+             UNION ALL SELECT 'SYSTEM VERSIONED' UNION ALL SELECT 'VIEW' \
+             UNION ALL SELECT 'SEQUENCE') t WHERE {} ORDER BY 1",
+            super::BASE_TABLE
+        );
+        let kept: Vec<(String,)> = crate::sql::raw_query_pool(&sql, Vec::new(), &pool)
+            .await
+            .unwrap();
+        let kept: Vec<String> = kept.into_iter().map(|r| r.0).collect();
+        assert_eq!(kept, ["BASE TABLE", "SYSTEM VERSIONED"]);
+    }
 }
 
 #[cfg(test)]

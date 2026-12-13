@@ -374,7 +374,8 @@ mod my {
         let head: Vec<(String, String)> = raw_query_pool(
             &format!(
                 "SELECT CAST(TABLE_COMMENT AS CHAR), CAST(VERSION() AS CHAR) \
-                 FROM information_schema.TABLES WHERE {here} AND TABLE_TYPE = 'BASE TABLE'"
+                 FROM information_schema.TABLES WHERE {here} AND {}",
+                crate::sql::BASE_TABLE
             ),
             t(table),
             pool,

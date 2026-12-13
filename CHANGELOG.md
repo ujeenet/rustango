@@ -8,7 +8,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 - Migrations v2: `make --rebase --app <app>` of a database-alias app checks that alias's ledger, and only rows of the file's own app.
 - Migrations v2: drift checks compare PostgreSQL `timestamp(N)` / `time(N)` with or without time zone correctly, and see a case-only change to MySQL enum values.
-- Migrations v2: the MySQL catalog reader no longer reads a view as a table.
+- Migrations v2: the MySQL catalog reader no longer reads a view as a table. It and `inspectdb` count MariaDB system-versioned tables as tables.
 
 ## [0.95.0] — 2026-12-12
 

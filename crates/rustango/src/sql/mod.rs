@@ -90,6 +90,7 @@ pub use connect_diagnosis::{ConnectDiagnosis, ConnectFault};
 pub(crate) use dialect::is_uuid_expr;
 #[cfg(any(feature = "cache", feature = "postgres"))]
 pub(crate) use dialect::quote_qualified;
+pub(crate) use dialect::BASE_TABLE;
 // Its callers outside `sql` (media listing, inspectdb) are feature-gated.
 #[allow(unused_imports)]
 pub(crate) use mysql::{ByServer, DATA_TYPE as MYSQL_DATA_TYPE};
