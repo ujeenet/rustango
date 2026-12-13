@@ -2275,7 +2275,7 @@ mod tests {
 
     /// A first run's context, for calling a handler directly.
     fn first_run() -> JobCtx {
-        JobCtx::new(JobId("t".into()), 1, Running::new().1)
+        JobCtx::new(JobId("t".into()), 1, Running::<usize>::new().1)
     }
 
     /// Every run's `(id, attempt)` per probe token.

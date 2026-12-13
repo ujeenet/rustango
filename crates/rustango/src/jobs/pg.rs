@@ -2068,7 +2068,7 @@ mod tests {
 
         let q = PgJobQueue::with_workers(dummy_pool(), 0);
         q.register::<Demo>().await;
-        let r = q.registry.lock().await.lookup("demo:job");
+        let r = q.core.registry.lock().await.lookup("demo:job");
         assert_eq!(r.expect("registered").name, "demo:job");
     }
 
@@ -2196,6 +2196,6 @@ mod tests {
     #[tokio::test]
     async fn register_lookup_returns_none_for_unknown_name() {
         let q = PgJobQueue::with_workers(dummy_pool(), 0);
-        assert!(q.registry.lock().await.lookup("unknown").is_none());
+        assert!(q.core.registry.lock().await.lookup("unknown").is_none());
     }
 }

@@ -668,7 +668,7 @@ pub type SharedSubscription = Arc<WebhookSubscription>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jobs::InMemoryJobQueue;
+    use crate::jobs::{InMemoryJobQueue, JobQueue as _};
     use axum::response::IntoResponse as _;
     use axum::routing::post;
     use axum::Router;

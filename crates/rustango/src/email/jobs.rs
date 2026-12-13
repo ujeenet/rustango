@@ -228,7 +228,7 @@ pub fn reset_mailer_registry() {
 mod tests {
     use super::*;
     use crate::email::{InMemoryMailer, NullMailer};
-    use crate::jobs::InMemoryJobQueue;
+    use crate::jobs::{InMemoryJobQueue, JobQueue as _};
     use std::sync::Arc as StdArc;
     use std::time::Duration;
     use tokio::sync::Mutex;
