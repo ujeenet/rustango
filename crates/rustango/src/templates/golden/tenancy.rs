@@ -25,7 +25,7 @@ fn merge(mut base: Value, extra: Value) -> Value {
 /// Chrome the console views add to every page.
 fn console() -> Value {
     json!({
-        "csp_nonce": "NONCE", "console_prefix": "/op", "console_home": "/op/",
+        "csp_nonce": "NONCE", "console_prefix": "/op", "theme_url": "/op/__static__/theme.css?v=0", "console_home": "/op/",
         "csrf_input": "<input type=\"hidden\" name=\"csrf_token\" value=\"TOKEN\">",
         "operator_username": "root", "section": "orgs", "nav_db_servers": true,
         "sso_console": true, "totp_console": true,
@@ -319,13 +319,13 @@ fn tenant_cases() -> Vec<(&'static str, Value)> {
     let base = json!({
         "theme_mode": "auto", "csp_nonce": "NONCE", "tenant_name": "Acme", "tenant_slug": "acme",
         "brand_name": "Acme", "brand_favicon_url": "/f.ico", "brand_css": ":root{--x:1}",
-        "brand_logo_url": "/l.png", "brand_tagline": "Hi", "static_url": "/__static__",
+        "brand_logo_url": "/l.png", "brand_tagline": "Hi", "static_url": "/__static__", "theme_url": "/__static__/theme.css?v=0",
         "csrf_token": "TOKEN", "error": "e", "next": "/", "password_min_length": 12,
     });
     // The second arms: no brand, error or CSRF token.
     let bare = json!({
         "theme_mode": "auto", "csp_nonce": "NONCE", "tenant_name": "Acme", "tenant_slug": "acme",
-        "static_url": "/__static__", "next": "/", "password_min_length": 12,
+        "static_url": "/__static__", "theme_url": "/__static__/theme.css?v=0", "next": "/", "password_min_length": 12,
     });
     vec![
         (

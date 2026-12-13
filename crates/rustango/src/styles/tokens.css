@@ -103,6 +103,10 @@
   /* ---- spacing, radius, motion, sizes ---- */
   --rg-s1: 4px; --rg-s2: 8px; --rg-s3: 12px; --rg-s4: 16px; --rg-s5: 24px; --rg-s6: 32px; --rg-s7: 48px;
   --rg-r1: 4px; --rg-r2: 8px; --rg-r3: 12px; --rg-r4: 16px;
+  /* type scale */
+  --rg-fs-xs: 11px; --rg-fs-sm: 12px; --rg-fs-md: 13px; --rg-fs-base: 14px; --rg-fs-lg: 16px; --rg-fs-xl: 20px; --rg-fs-2xl: 24px;
+  /* stacking order */
+  --rg-z-raised: 1; --rg-z-savebar: 15; --rg-z-topbar: 20; --rg-z-fab: 30; --rg-z-toast: 60; --rg-z-scrim: 65; --rg-z-drawer: 70; --rg-z-banner: 1000;
   --rg-t: 100ms ease-out;
   --rg-control-h: 36px;
   --rg-sidebar-w: 248px;

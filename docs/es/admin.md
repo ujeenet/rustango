@@ -578,13 +578,21 @@ El tema sigue al sistema (`auto`) hasta que el usuario elige claro u oscuro con 
 de la barra superior; la elección queda en `localStorage`. Los tokens necesitan un
 navegador de 2024 o posterior (`light-dark()`, colores relativos).
 
-El CSS de las páginas es un archivo, `admin.css`, servido bajo la URL estática
+**Tu propio tema.** `[theme] css = "static/theme.css"`, `Builder::theme_css(css)`
+o `rustango::theme::set_css(css)` carga tu hoja después del tema integrado en
+cada página (admin, login del tenant, consola de operador, páginas de error,
+bienvenida y depuración). Los tokens redefinidos (`--rg-brand`, `--rg-r2`,
+`--rg-font-body`, …) se aplican en todas. `tokens.css` contiene también fuentes,
+tamaños (`--rg-fs-*`), espaciado (`--rg-s*`), radios (`--rg-r*`), sombras y
+`--rg-z-*`. `[brand] primary_color` sigue siendo el atajo de `--rg-brand`.
+
+El CSS de las páginas es un archivo, `theme.css`, servido bajo la URL estática
 (`/__static__` por defecto) con sus fuentes: Instrument Sans, Red Hat Text y Spline Sans
 Mono, subconjunto latino, alojadas por el propio servidor bajo la SIL Open Font License
 (`fonts/OFL.txt` va al lado). Nada se carga de un CDN, y cada pila de fuentes recurre a
 las del sistema. Los enlaces llevan `?v=<hash>`, así que los archivos se guardan en
 caché un año y cada build nuevo recibe URLs nuevas. Si `static_url` apunta a otro host,
-sirve también `admin.css` y `fonts/` desde allí.
+sirve también `theme.css` y `fonts/` desde allí.
 
 **CSP estricta.** La hoja de estilo y las fuentes son del mismo origen, así que
 `default-src 'self'` las cubre. Los tokens y el color de marca son un `<style>` inline y

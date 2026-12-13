@@ -71,905 +71,88 @@ document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.ma
   // No-flash theme application — see _theme_toggle.html for the cycle UI.
   (function(){try{var t=localStorage.getItem('rustango-theme');if(t==='light'||t==='dark'||t==='auto'){document.documentElement.dataset.theme=t;}}catch(e){}})();
   </script>
-  <style nonce="NONCE">
-/* rustango design tokens: the ONE place colours are written down.
-   Every admin, console, login and error page reads these custom
-   properties; no other stylesheet or template may hold a colour literal
-   (a test enforces it). Light and dark live side by side through
-   light-dark(): `color-scheme` picks one, and `data-theme` on <html>
-   forces it ("light", "dark") or follows the OS ("auto").
-   `--rg-brand` is the only knob a brand setting overrides; every accent
-   shade below is derived from it here. */
+  
+<link rel="stylesheet" href="/op/__static__/theme.css?v=0">
+<style nonce="NONCE">:root { :root{--x:1} }</style>
 
-:root { color-scheme: light dark; }
-:root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] { color-scheme: dark; }
 
-:root {
-  /* ---- brand: [brand] primary_color / Org.primary_color set these two ---- */
-  --rg-brand: #B84A24;
-  --rg-on-brand: #FFFFFF;
+  
 
-  --rg-primary-container: light-dark(var(--rg-brand), oklch(from var(--rg-brand) calc(l + 0.03) c h));
-  --rg-primary: light-dark(oklch(from var(--rg-brand) calc(l - 0.09) c h), oklch(from var(--rg-brand) 0.78 c h));
-  --rg-primary-hover: light-dark(oklch(from var(--rg-brand) calc(l - 0.07) c h), oklch(from var(--rg-brand) calc(l + 0.08) c h));
-  --rg-on-primary: var(--rg-on-brand);
-  --rg-link: light-dark(var(--rg-brand), oklch(from var(--rg-brand) 0.78 c h));
-  --rg-primary-soft: light-dark(color-mix(in oklab, var(--rg-brand) 8%, #FFFFFF), color-mix(in oklab, var(--rg-brand) 14%, #141312));
-  --rg-on-primary-soft: light-dark(oklch(from var(--rg-brand) 0.38 c h), oklch(from var(--rg-brand) 0.86 calc(c * 0.7) h));
-  --rg-primary-edge: color-mix(in oklab, var(--rg-brand) 25%, transparent);
-  --rg-selected: light-dark(color-mix(in oklab, var(--rg-brand) 5%, #FFFFFF), color-mix(in oklab, var(--rg-brand) 10%, #141312));
-
-  /* ---- neutrals (zinc) ---- */
-  --rg-bg: light-dark(#FAFAFA, #09090B);
-  --rg-surface: light-dark(#FFFFFF, #141312);
-  --rg-surface-dim: light-dark(#F4F4F5, #1C1B1A);
-  --rg-surface-high: light-dark(#E4E4E7, #27272A);
-  --rg-fg: light-dark(#18181B, #F4F4F5);
-  --rg-fg-muted: light-dark(#52525B, #A1A1AA);
-  --rg-fg-subtle: light-dark(#71717A, #8B8B94);
-  --rg-border: light-dark(#E4E4E7, #27272A);
-  --rg-border-strong: light-dark(#D4D4D8, #3F3F46);
-  --rg-border-hover: light-dark(#A1A1AA, #52525B);
-  --rg-hover: light-dark(rgba(24, 24, 27, 0.04), rgba(244, 244, 245, 0.05));
-  --rg-knob: #FFFFFF;
-
-  /* ---- chrome: the always-dark panel (sidebar, login aside, toasts) ---- */
-  --rg-chrome: light-dark(#141312, #0C0C0D);
-  --rg-chrome-raised: light-dark(#1F1E1D, #18181B);
-  --rg-chrome-border: light-dark(#2A2928, #232326);
-  --rg-chrome-fg: #F4F4F5;
-  --rg-chrome-fg-strong: #FFFFFF;
-  --rg-chrome-item: #D4D4D8;
-  --rg-chrome-fg-muted: #A1A1AA;
-  --rg-chrome-fg-subtle: #71717A;
-  --rg-chrome-hover: rgba(255, 255, 255, 0.06);
-  --rg-chrome-grid: rgba(255, 255, 255, 0.04);
-  --rg-chrome-avatar: #3F3F46;
-  --rg-chrome-accent: oklch(from var(--rg-brand) 0.78 c h);
-  --rg-chrome-active: color-mix(in oklab, var(--rg-chrome-accent) 14%, transparent);
-  --rg-chrome-accent-edge: color-mix(in oklab, var(--rg-chrome-accent) 35%, transparent);
-  --rg-chrome-success: #4ADE80;
-  --rg-chrome-error: #F87171;
-
-  /* ---- focus: sky, focus rings only ---- */
-  --rg-focus: light-dark(#0369A1, #38BDF8);
-  --rg-focus-ring: light-dark(rgba(3, 105, 161, 0.18), rgba(56, 189, 248, 0.25));
-
-  /* ---- status ---- */
-  --rg-error: light-dark(#DC2626, #F87171);
-  --rg-error-fg: light-dark(#991B1B, #FCA5A5);
-  --rg-error-bg: light-dark(#FEF2F2, #2A1214);
-  --rg-error-border: light-dark(#FECACA, #7F1D1D);
-  --rg-error-ring: light-dark(rgba(220, 38, 38, 0.15), rgba(248, 113, 113, 0.2));
-  --rg-danger-solid: #DC2626;
-  --rg-danger-solid-hover: #B91C1C;
-  --rg-on-danger: #FFFFFF;
-  --rg-success: light-dark(#16A34A, #4ADE80);
-  --rg-success-fg: light-dark(#166534, #86EFAC);
-  --rg-success-bg: light-dark(#F0FDF4, #0F2417);
-  --rg-success-border: light-dark(#BBF7D0, #14532D);
-  --rg-warning: light-dark(#D97706, #FBBF24);
-  --rg-warning-fg: light-dark(#92400E, #FCD34D);
-  --rg-warning-bg: light-dark(#FFFBEB, #261C0A);
-  --rg-warning-border: light-dark(#FDE68A, #713F12);
-  --rg-info: light-dark(#0284C7, #38BDF8);
-  --rg-info-fg: light-dark(#075985, #7DD3FC);
-  --rg-info-bg: light-dark(#F0F9FF, #0B1E2C);
-  --rg-info-border: light-dark(#BAE6FD, #075985);
-  --rg-neutral-fg: light-dark(#3F3F46, #D4D4D8);
-  --rg-neutral-bg: light-dark(#F4F4F5, #27272A);
-  --rg-off: light-dark(#A1A1AA, #52525B);
-
-  /* ---- elevation (shadows carry colour, so they live here) ---- */
-  --rg-shadow-1: 0 1px 2px light-dark(rgba(24, 24, 27, 0.05), rgba(0, 0, 0, 0.5));
-  --rg-shadow-2: 0 4px 16px light-dark(rgba(24, 24, 27, 0.08), rgba(0, 0, 0, 0.5)), 0 1px 3px light-dark(rgba(24, 24, 27, 0.06), rgba(0, 0, 0, 0.4));
-  --rg-shadow-3: 0 24px 48px light-dark(rgba(24, 24, 27, 0.18), rgba(0, 0, 0, 0.6));
-  --rg-shadow-inset: inset 0 1px 1px light-dark(rgba(24, 24, 27, 0.03), rgba(0, 0, 0, 0.2));
-  --rg-knob-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --rg-scrim: rgba(9, 9, 11, 0.55);
-
-  /* ---- type ---- */
-  --rg-font-head: "Red Hat Text", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --rg-font-body: "Instrument Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --rg-font-mono: "Spline Sans Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-
-  /* ---- spacing, radius, motion, sizes ---- */
-  --rg-s1: 4px; --rg-s2: 8px; --rg-s3: 12px; --rg-s4: 16px; --rg-s5: 24px; --rg-s6: 32px; --rg-s7: 48px;
-  --rg-r1: 4px; --rg-r2: 8px; --rg-r3: 12px; --rg-r4: 16px;
-  --rg-t: 100ms ease-out;
-  --rg-control-h: 36px;
-  --rg-sidebar-w: 248px;
-
-  /* ---- legacy names: aliases of the tokens above, kept for one release ---- */
-  --color-bg: var(--rg-bg);
-  --color-bg-surface: var(--rg-surface);
-  --color-bg-sidebar: var(--rg-surface-dim);
-  --color-bg-input: var(--rg-surface);
-  --color-bg-hover: var(--rg-hover);
-  --color-bg-code: var(--rg-surface-dim);
-  --color-fg: var(--rg-fg);
-  --color-fg-muted: var(--rg-fg-muted);
-  --color-fg-subtle: var(--rg-fg-subtle);
-  --color-fg-on-accent: var(--rg-on-primary);
-  --color-border: var(--rg-border);
-  --color-border-strong: var(--rg-border-strong);
-  --color-link: var(--rg-link);
-  --color-link-hover: var(--rg-primary);
-  --color-accent: var(--rg-primary-container);
-  --color-accent-hover: var(--rg-primary);
-  --color-accent-bg-soft: var(--rg-primary-soft);
-  --color-success-bg: var(--rg-success-bg);
-  --color-success-fg: var(--rg-success-fg);
-  --color-error-bg: var(--rg-error-bg);
-  --color-error-fg: var(--rg-error-fg);
-  --color-error-border: var(--rg-error);
-  --color-warning-bg: var(--rg-warning-bg);
-  --color-warning-fg: var(--rg-warning-fg);
-  --color-info-bg: var(--rg-info-bg);
-  --color-info-fg: var(--rg-info-fg);
-  --color-audit-create-bg: var(--rg-success-bg);
-  --color-audit-create-fg: var(--rg-success-fg);
-  --color-audit-update-bg: var(--rg-warning-bg);
-  --color-audit-update-fg: var(--rg-warning-fg);
-  --color-audit-delete-bg: var(--rg-error-bg);
-  --color-audit-delete-fg: var(--rg-error-fg);
-  --color-audit-restore-bg: var(--rg-success-bg);
-  --color-audit-restore-fg: var(--rg-success-fg);
-  --color-audit-action-bg: var(--rg-info-bg);
-  --color-audit-action-fg: var(--rg-info-fg);
-  /* names templates used before they existed */
-  --color-danger: var(--rg-error);
-  --color-on-accent: var(--rg-on-primary);
-  --color-success: var(--rg-success);
-  --color-surface: var(--rg-surface);
-  --color-surface-hover: var(--rg-surface-dim);
-  --color-text: var(--rg-fg);
-  --color-text-muted: var(--rg-fg-muted);
-  --font-family-base: var(--rg-font-body);
-  --font-family-mono: var(--rg-font-mono);
-  --font-size-xs: 11px;
-  --font-size-sm: 12px;
-  --font-size-base: 14px;
-  --font-size-md: 14px;
-  --font-size-lg: 16px;
-  --font-weight-normal: 400;
-  --font-weight-medium: 500;
-  --font-weight-bold: 600;
-  --line-height-base: 1.45;
-  --space-1: 0.25rem;
-  --space-2: 0.5rem;
-  --space-3: 0.75rem;
-  --space-4: 1rem;
-  --space-5: 1.5rem;
-  --space-6: 2rem;
-  --radius: var(--rg-r2);
-  --radius-sm: var(--rg-r1);
-  --radius-md: 6px;
-  --radius-lg: var(--rg-r3);
-  --shadow-sm: var(--rg-shadow-1);
-  --shadow-md: var(--rg-shadow-2);
-}
-</style>
-
-  <style nonce="NONCE">
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  font-family: var(--font-family-base);
-  font-size: var(--font-size-base);
-  line-height: var(--line-height-base);
-  color: var(--color-fg);
-  background: var(--color-bg);
-}
-.shell { display: flex; min-height: 100vh; }
-/* Carries the sidebar's colour down the whole page; the sticky aside
-   inside is only as tall as the viewport. */
-.sidebar-col {
-  flex: 0 0 220px;
-  background: var(--color-bg-sidebar);
-  border-right: 1px solid var(--color-border);
-}
-aside.sidebar {
-  width: 100%;
-  padding: var(--space-4) 0;
-  display: flex;
-  flex-direction: column;
-
-  /* Stay in view while the content scrolls. `align-self` is the part
-     that matters: a flex item stretches to the container's full height
-     by default, and an item already as tall as its container has no
-     room to stick, so the nav scrolled away with the page. Pinning it
-     to the top and giving it the viewport's height restores that room.
-     `overflow-y` covers a viewport too short for the nav itself. */
-  position: sticky;
-  top: 0;
-  height: 100vh;
-  overflow-y: auto;
-}
-/* Compact header: square logo beside the name, the tier as a badge. */
-aside .brand {
-  font-weight: var(--font-weight-bold);
-  padding: 0 var(--space-4) var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--color-border);
-  margin-bottom: var(--space-3);
-  color: var(--color-accent);
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-aside .brand img.brand-logo {
-  /* Fixed box: a flex item's `min-size: auto` would otherwise grow to
-     the image's intrinsic size (#73). */
-  flex: 0 0 auto;
-  width: 38px;
-  height: 38px;
-  object-fit: contain;
-}
-aside .brand .brand-text {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-width: 0;
-  font-size: 1.05rem;
-  line-height: 1.2;
-  overflow-wrap: anywhere;
-}
-aside .brand .brand-tagline {
-  font-weight: var(--font-weight-normal);
-  font-size: 11px;
-  line-height: 1.3;
-  color: var(--color-fg-muted);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  padding: 0 6px;
-}
-aside nav { flex: 1; }
-aside nav a {
-  display: block;
-  padding: 0.55rem var(--space-4);
-  color: var(--color-fg);
-  text-decoration: none;
-  border-left: 3px solid transparent;
-}
-aside nav a:hover { background: var(--color-bg-hover); }
-aside nav a.active {
-  background: var(--color-accent-bg-soft);
-  border-left-color: var(--color-accent);
-  font-weight: var(--font-weight-bold);
-}
-aside .who {
-  padding: var(--space-2) var(--space-4);
-  font-size: var(--font-size-sm);
-  color: var(--color-fg-muted);
-  border-top: 1px solid var(--color-border);
-}
-aside form.logout button {
-  width: calc(100% - 2rem);
-  margin: var(--space-2) var(--space-4);
-  padding: 0.4rem 0.6rem;
-  background: var(--color-bg-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  font: inherit;
-  cursor: pointer;
-  color: var(--color-fg);
-}
-aside form.logout button:hover { background: var(--color-accent-bg-soft); border-color: var(--color-accent); }
-main {
-  flex: 1;
-  padding: var(--space-5) var(--space-6);
-  /* Also neutralizes the flex `min-width: auto` that would otherwise
-     let a wide table widen the whole shell: the automatic minimum size
-     applies only while overflow is `visible`. */
-  overflow-x: auto;
-}
-h1 { margin-top: 0; color: var(--color-accent); }
-table { border-collapse: collapse; width: 100%; margin-top: var(--space-4); }
-th, td {
-  text-align: left;
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-border);
-}
-th {
-  background: var(--color-bg-sidebar);
-  font-weight: var(--font-weight-bold);
-  color: var(--color-fg-muted);
-  font-size: var(--font-size-sm);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-tr:hover td { background: var(--color-bg-hover); }
-.empty {
-  color: var(--color-fg-muted);
-  font-style: italic;
-  padding: var(--space-4) 0;
-}
-code {
-  background: var(--color-bg-code);
-  color: var(--color-fg);
-  padding: 0.1rem 0.35rem;
-  border-radius: var(--radius-sm);
-  font-family: var(--font-family-mono);
-  font-size: 0.9em;
-}
-.breadcrumb {
-  font-size: var(--font-size-sm);
-  color: var(--color-fg-muted);
-  margin-bottom: var(--space-2);
-}
-.breadcrumb a { color: var(--color-fg-muted); text-decoration: none; }
-.breadcrumb a:hover { color: var(--color-accent); text-decoration: underline; }
-.breadcrumb .sep { padding: 0 0.35rem; color: var(--color-border-strong); }
-.lead {
-  color: var(--color-fg-muted);
-  max-width: 60ch;
-  font-size: 13px;
-  margin: var(--space-1) 0 var(--space-5) 0;
-}
-.alert {
-  padding: 0.6rem 0.85rem;
-  border-radius: var(--radius-md);
-  margin: var(--space-3) 0 var(--space-4) 0;
-  font-size: 13px;
-  border: 1px solid;
-}
-.alert-error  {
-  background: var(--color-error-bg);
-  border-color: var(--color-error-border);
-  color: var(--color-error-fg);
-}
-.alert-notice {
-  background: var(--color-success-bg);
-  border-color: var(--color-success-fg);
-  color: var(--color-success-fg);
-}
-/* `margin-bottom` keeps the branding sub-form clear of the
-   primary edit form's Save row when both render on the same
-   page (#70). */
-form.edit-form { max-width: 720px; margin-bottom: var(--space-6); }
-form.edit-form + form.edit-form { margin-top: var(--space-6); }
-/* A form directly under a listing. `table` carries a top margin only,
-   and `.edit-form` a bottom one, so the fieldset's border landed flush
-   against the last row and read as another row of it. */
-table + form.edit-form { margin-top: var(--space-6); }
-fieldset.section {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: var(--space-3) var(--space-4) var(--space-2) var(--space-4);
-  margin: 0 0 var(--space-4) 0;
-  background: var(--color-bg-surface);
-}
-fieldset.section > legend {
-  padding: 0 var(--space-2);
-  color: var(--color-fg-muted);
-  font-size: var(--font-size-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  font-weight: var(--font-weight-bold);
-}
-fieldset.section table { margin-top: 0; }
-fieldset.section th, fieldset.section td {
-  border-bottom: 0;
-  padding: 0.4rem 0.6rem 0.4rem 0;
-  vertical-align: top;
-}
-fieldset.section tr:hover td { background: transparent; }
-fieldset.section th {
-  background: transparent;
-  text-transform: none;
-  letter-spacing: 0;
-  font-size: 13px;
-  color: var(--color-fg);
-  width: 12rem;
-  font-family: var(--font-family-mono);
-}
-.field-helper {
-  color: var(--color-fg-muted);
-  font-size: var(--font-size-sm);
-  margin-top: var(--space-1);
-}
-.form-actions {
-  margin-top: var(--space-4);
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-/* Links and buttons share one look: no underline, same box. */
-.btn {
-  display: inline-block;
-  font: inherit;
-  font-size: 14px;
-  line-height: 1.4;
-  padding: 0.45rem var(--space-4);
-  border-radius: var(--radius-md);
-  border: 1px solid transparent;
-  cursor: pointer;
-  text-decoration: none;
-  white-space: nowrap;
-}
-.btn:hover { text-decoration: none; }
-.btn-primary {
-  background: var(--color-accent);
-  color: var(--color-fg-on-accent);
-  border-color: var(--color-accent);
-}
-.btn-primary:hover { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
-/* #253 follow-up — secondary + danger variants synced from the
-   admin's `.btn` family so the same class names render identically
-   on both consoles. */
-.btn-secondary {
-  background: transparent;
-  color: var(--color-accent);
-  border-color: var(--color-accent);
-}
-.btn-secondary:hover {
-  background: var(--color-accent-bg-soft);
-  color: var(--color-accent);
-}
-.btn-danger {
-  background: transparent;
-  color: var(--rg-error);
-  border-color: var(--rg-error);
-}
-.btn-danger:hover {
-  background: var(--rg-danger-solid);
-  color: var(--rg-on-danger);
-}
-/* #253 follow-up — synced with admin's `.btn-link` so the same
-   element renders identically on both consoles. Previously this
-   used `--color-fg-muted` (too low-contrast on the warm beige
-   sidebar surface — operators complained the link was nearly
-   invisible). Accent gives high contrast in both themes and
-   matches the rest of the chrome's link style. */
-.btn-link {
-  color: var(--color-accent);
-  text-decoration: none;
-  font-size: 13px;
-  background: transparent;
-  border: 0;
-  font-weight: var(--font-weight-medium, 500);
-}
-.btn-link:hover { color: var(--color-accent-hover); text-decoration: underline; }
-/* Inline action button in tables (#75). Pill-shaped, accent-tinted,
-   doesn't compete visually with the row data. */
-.btn-row-action {
-  display: inline-block;
-  padding: 0.2rem 0.7rem;
-  border-radius: var(--radius-sm);
-  background: var(--color-accent-bg-soft);
-  color: var(--color-accent);
-  /* #253 follow-up — relative size (matches admin's `.btn-row-action`)
-     so both consoles inherit from their context uniformly. */
-  font-family: inherit;
-  font-size: 0.85em;
-  text-decoration: none;
-  border: 1px solid transparent;
-  line-height: 1.4;
-  cursor: pointer;
-}
-.btn-row-action:hover {
-  background: var(--color-accent);
-  color: var(--color-fg-on-accent);
-  text-decoration: none;
-}
-th.actions-col, td.actions-col { text-align: right; white-space: nowrap; }
-/* Every text-like field in the console, wherever it sits. */
-main input[type="text"],
-main input[type="email"],
-main input[type="password"],
-main input[type="number"],
-main input[type="url"],
-main input[type="search"],
-main textarea,
-main select {
-  padding: 0.4rem var(--space-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font: inherit;
-  background: var(--color-bg-input);
-  color: var(--color-fg);
-}
-main input[type="text"]:focus,
-main input[type="email"]:focus,
-main input[type="password"]:focus,
-main input[type="number"]:focus,
-main input[type="url"]:focus,
-main input[type="search"]:focus,
-main textarea:focus,
-main select:focus {
-  outline: none;
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-bg-soft);
-}
-fieldset.section input[type="text"],
-fieldset.section input[type="email"],
-fieldset.section input[type="password"],
-fieldset.section input[type="number"],
-fieldset.section input[type="url"],
-fieldset.section input[type="date"],
-fieldset.section input[type="datetime-local"],
-fieldset.section input[type="file"],
-fieldset.section textarea,
-fieldset.section select {
-  width: 100%;
-  max-width: 28rem;
-  padding: 0.4rem var(--space-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font: inherit;
-  background: var(--color-bg-input);
-  color: var(--color-fg);
-}
-fieldset.section input[type="checkbox"] { margin-right: 0.4rem; }
-fieldset.section input[readonly] {
-  background: var(--color-bg-sidebar);
-  color: var(--color-fg-muted);
-  cursor: not-allowed;
-}
-fieldset.section.locked code {
-  font-size: 13px;
-  background: transparent;
-  padding: 0;
-}
-fieldset.section.locked th { color: var(--color-fg-muted); }
-fieldset.section a { color: var(--color-accent); }
-/* A CLI command in running text should not break at its hyphen. */
-p code { white-space: nowrap; }
-fieldset.section .brand-asset-preview {
-  display: block;
-  max-height: 48px;
-  max-width: 100%;
-  margin-bottom: var(--space-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  padding: var(--space-1);
-  background: var(--color-bg-surface);
-}
-.theme-toggle {
-  position: fixed;
-  bottom: var(--space-4);
-  right: var(--space-4);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  background: var(--color-bg-surface);
-  color: var(--color-fg);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-  box-shadow: var(--shadow-sm);
-  z-index: 100;
-}
-.theme-toggle:hover { border-color: var(--color-accent); color: var(--color-accent); }
-.theme-toggle:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
-.theme-toggle .theme-icon { display: none; }
-.theme-toggle[data-mode="auto"] .theme-icon-auto,
-.theme-toggle[data-mode="light"] .theme-icon-light,
-.theme-toggle[data-mode="dark"] .theme-icon-dark { display: inline; }
-
-/* ---- Tenant provisioning (#1322) ---- */
-
-/* The page-level call to action above the tenant list. */
-.page-actions {
-  margin: 0 0 var(--space-4) 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.page-actions .inline-form + .inline-form { margin-left: 0; }
-
-/* Result of a connection probe, under its button. Wraps rather than
-   widening a table. */
-.probe {
-  display: block;
-  max-width: 48rem;
-  margin: var(--space-2) 0 0 0;
-  padding: 0.45rem var(--space-3);
-  border-radius: var(--radius-md);
-  border: 1px solid;
-  font-size: var(--font-size-sm);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: left;
-}
-.probe code { font-size: inherit; }
-.probe-ok {
-  background: var(--color-success-bg);
-  border-color: var(--color-success-fg);
-  color: var(--color-success-fg);
-}
-.probe-bad {
-  background: var(--color-error-bg);
-  border-color: var(--color-error-border);
-  color: var(--color-error-fg);
-}
-/* A rights report: one line per right, then the fix. */
-.probe ul.rights { margin: var(--space-1) 0; padding-left: 1.2rem; }
-.probe .right-no { font-weight: var(--font-weight-bold); }
-.probe pre.fix-sql {
-  margin: var(--space-1) 0;
-  padding: var(--space-2);
-  white-space: pre-wrap;
-  background: var(--color-bg);
-  color: var(--color-fg);
-  border-radius: var(--radius-md);
-}
-/* Refusals keep their line breaks. */
-.alert-lines, td.detail, .probe > span { white-space: pre-line; }
-tr.probe-row td { border-top: 0; padding-top: 0; }
-tr.probe-row:hover td { background: transparent; }
-tr.sso-row td { border-bottom: 0; }
-tr.sso-callback-row td { padding-top: 0; }
-tr.sso-callback-row .field-helper { display: inline; }
-
-/* Per-step status in a provisioning run. `started` stays default —
-   it is the neutral "in flight" state and colouring it would compete
-   with the outcome rows that actually need attention. */
-.status-ok      { color: var(--color-success-fg); font-weight: var(--font-weight-bold); }
-.status-skipped { color: var(--color-fg-muted); }
-.status-failed  { color: var(--rg-error); font-weight: var(--font-weight-bold); }
-
-/* Hostname rows: several small forms sit in one actions cell, so they
-   have to sit on a line rather than stack as blocks. */
-.inline-form { display: inline; }
-.inline-form + .inline-form { margin-left: var(--space-2); }
-.badge {
-  display: inline-block;
-  padding: 1px 6px;
-  border: 1px solid var(--color-border);
-  border-radius: 3px;
-  font-size: 11px;
-  color: var(--color-fg-muted);
-}
-.badge-base { border-color: var(--color-accent); color: var(--color-accent); }
-
-/* A one-time secret. Loud on purpose: it is shown once and the reader
-   has to notice before navigating away. */
-.alert-secret {
-  border: 1px solid var(--color-accent);
-  background: var(--color-accent-bg-soft);
-}
-.secret-value {
-  display: inline-block;
-  margin-left: var(--space-2);
-  padding: 2px 8px;
-  font-size: 15px;
-  user-select: all; /* one click selects the whole password */
-}
-/* The per-operator reset form is revealed by its `:target`, so the
-   table is not three rows deep per operator until one is wanted. */
-tr.reset-row { display: none; }
-tr.reset-row:target { display: table-row; }
-.inline-reset { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
-/* The row sits outside `fieldset.section`, so it misses the shared
-   input styling and its fields rendered as raw browser defaults next
-   to everything else. */
-.inline-reset input[type="password"] {
-  padding: 0.4rem var(--space-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font: inherit;
-  background: var(--color-bg-input);
-  color: var(--color-fg);
-}
-.inline-reset input[type="password"]:focus {
-  outline: none;
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-bg-soft);
-}
-
-/* Audit log + run history */
-td.nowrap, th.nowrap { white-space: nowrap; }
-.filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  align-items: center;
-  margin-top: var(--space-4);
-}
-.filter-bar label { color: var(--color-fg-muted); font-size: 13px; }
-.filter-bar input[type="text"] {
-  padding: 0.3rem var(--space-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font: inherit;
-  background: var(--color-bg-input);
-  color: var(--color-fg);
-}
-.filter-bar input[type="text"]:focus {
-  outline: none;
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-bg-soft);
-}
-/* The JSON is the useful column and the tallest, so it opens on
-   demand rather than making every row several lines high. */
-.audit-changes {
-  margin: var(--space-2) 0 0 0;
-  padding: var(--space-2);
-  background: var(--color-bg-sidebar);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  max-width: 40rem;
-  overflow-x: auto;
-}
-tr.run-error td { border-top: 0; padding-top: 0; font-size: 13px; }
-/* A slug can be 63 characters. Without this it sets the column width
-   for every other row and pushes the table past the viewport. */
-td.wrap-anywhere { overflow-wrap: anywhere; }
-
-/* The destructive section. Tinted rather than shouty: it sits at the
-   bottom of a page an operator uses for ordinary edits. */
-fieldset.section.danger { border-color: var(--rg-error); max-width: 720px; }
-/* Read-only facts beside an edit form, as wide as it. */
-fieldset.section.info { max-width: 720px; }
-
-/* The one-time link and its Copy button on a run page. */
-.link-copy { display: flex; gap: var(--space-2); align-items: center; margin: var(--space-2) 0 0 0; }
-.link-copy input[type="text"] {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--font-family-mono);
-  font-size: 13px;
-}
-fieldset.section.danger > legend { color: var(--rg-error); }
-.danger-rule { border: 0; border-top: 1px solid var(--color-border); margin: var(--space-4) 0; }
-.danger-lead { font-size: 13px; color: var(--color-fg-muted); margin: 0 0 var(--space-3) 0; }
-fieldset.section.danger form.edit-form { margin-bottom: 0; }
-
-/* Shared pager (`_op_pager.html`). */
-.pager {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1, 4px);
-  align-items: center;
-  margin-top: var(--space-4);
-  font-size: 13px;
-}
-.pager-page, .pager-step {
-  padding: 3px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  color: var(--color-accent);
-  text-decoration: none;
-}
-.pager-page:hover, .pager-step:hover { border-color: var(--color-accent); }
-.pager-current {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-  color: var(--rg-on-primary);
-  font-weight: var(--font-weight-bold);
-}
-.pager-disabled { color: var(--color-fg-muted); border-color: transparent; }
-.pager-gap { padding: 3px 2px; color: var(--color-fg-muted); }
-/* Beside the links, not pushed right: the floating theme toggle sits
-   in that corner and covered it. */
-.pager-total { margin-left: var(--space-3); color: var(--color-fg-muted); }
-
-/* Narrow screens. 720px to match the admin's breakpoint — the two
-   consoles should not disagree about when a sidebar stops being one.
-   The sticky full-height sidebar is undone here: pinned at 100vh it
-   would fill a phone screen before the content started. */
-@media (max-width: 720px) {
-  .shell { flex-direction: column; }
-  .sidebar-col { flex: none; border-right: none; }
-  aside.sidebar {
-    width: auto;
-    position: static;
-    height: auto;
-    overflow-y: visible;
-    border-right: none;
-    border-bottom: 1px solid var(--color-border);
-    padding-bottom: var(--space-2);
-  }
-  aside .brand { border-bottom: 0; margin-bottom: 0; padding-bottom: var(--space-2); }
-  /* A row of links rather than a column: vertical nav plus brand plus
-     sign-out is most of a phone screen before any content. */
-  aside nav { flex: none; display: flex; flex-wrap: wrap; gap: var(--space-1, 4px); }
-  aside nav a {
-    padding: 0.35rem var(--space-3);
-    border-left: 0;
-    border-bottom: 2px solid transparent;
-    border-radius: var(--radius-sm);
-  }
-  aside nav a.active { border-left-color: transparent; border-bottom-color: var(--color-accent); }
-  /* `.who` and the logout form are flex items of the column above, so
-     they stack whatever their `display` says; only the chrome needs
-     adjusting. */
-  aside .who { border-top: 0; padding-bottom: 0; }
-  aside form.logout button { width: auto; margin: var(--space-2) var(--space-4); }
-  main { padding: var(--space-4); }
-  /* Label-above-field: a two-column form table leaves neither column
-     usable at this width. */
-  fieldset.section th, fieldset.section td { display: block; width: auto; }
-  fieldset.section th { padding-bottom: 0; }
-  .filter-bar, .inline-reset { flex-direction: column; align-items: stretch; }
-}
-/* Classes, not inline style attributes: a strict CSP blocks those (#1703). */
-.section-note { margin: 0 0 var(--space-3) 0; color: var(--color-fg-muted); font-size: 13px; }
-.faint { color: var(--rg-fg-subtle); }
-.issuer-url { color: var(--rg-fg-subtle); font-size: .85em; }
-</style>
-
-  <style nonce="NONCE">:root { :root{--x:1} }</style>
 </head>
-<body>
-  <div class="shell"><div class="sidebar-col">
-    <aside class="sidebar">
-      <div class="brand">
+<body class="rg-console">
+  
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7"/><path d="M5 9v11h14V9"/><path d="M10 20v-6h4v6"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M10 14 20 4"/><path d="M19 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h6"/></symbol>
+  <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M15 8l2 2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="m3 3 18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.1 3.9M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.6 9.6 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></symbol>
+</svg>
+<div class="app layout" data-rustango-app>
+    <aside class="sidebar" aria-label="Console navigation">
+      <a class="brand" href="/op/">
         <img class="brand-logo" src="/logo.png" alt="">
-        <span class="brand-text">
-          <span class="brand-name">Acme</span>
-          <span class="brand-tagline">Ops</span>
-        </span>
-      </div>
-      <nav>
-        <a href="/op/" class="">Home</a>
-        <a href="/op/operators" class="">Operators</a>
-        <a href="/op/orgs" class="">Organizations</a>
-        <a href="/op/db-servers" class="active">Database servers</a>
-        <a href="/op/sso-shared" class="">Shared SSO</a>
-        <a href="/op/audit" class="">Audit log</a>
-        <a href="/op/change-password" class="">Change password</a>
-        <a href="/op/account/totp" class="">Two-factor sign-in</a>
+        
+        <span class="brand-name">Acme</span>
+        <span class="env-badge" title="Ops">Ops</span>
+      </a>
+      <nav class="nav-group" aria-label="Console">
+        <a class="nav-item" href="/op/"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>Home</a>
+        <a class="nav-item" href="/op/operators"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Operators</a>
+        <a class="nav-item" href="/op/orgs"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>Organizations</a>
+        <a class="nav-item active" href="/op/db-servers" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-database"/></svg>Database servers</a>
+        <a class="nav-item" href="/op/sso-shared"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>Shared SSO</a>
+        <a class="nav-item" href="/op/audit"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Audit log</a>
       </nav>
-      <div class="who">Signed in as <strong>root</strong></div>
-      <form class="logout" method="post" action="/op/logout">
-        <input type="hidden" name="csrf_token" value="TOKEN">
-        <button type="submit">Sign out</button>
-      </form>
+      <div class="sidebar-foot">
+        <div class="account">
+          <span class="avatar" aria-hidden="true"><svg class="icon icon-sm"><use href="#i-shield"/></svg></span>
+          <span class="who"><span class="sr-only">Signed in as </span><b>root</b><span>Operator</span></span>
+        </div>
+        <div class="account-actions">
+          <a class="" href="/op/change-password"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-lock"/></svg>Change password</a>
+          <a class="" href="/op/account/totp"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"/></svg>Two-factor sign-in</a>
+          <form class="logout logout-form" method="post" action="/op/logout">
+            <input type="hidden" name="csrf_token" value="TOKEN">
+            <button type="submit"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-logout"/></svg>Sign out</button>
+          </form>
+        </div>
+      </div>
     </aside>
-    </div>
-    <main>
-      
-<p class="breadcrumb"><a href="/op/db-servers">Database servers</a><span class="sep">/</span>local</p>
-<h1>Database server <code>local</code></h1>
-
-
-
-<form method="post" action="/op/db-servers/local/edit" class="edit-form" autocomplete="off">
-  <input type="hidden" name="csrf_token" value="TOKEN">
-  <input type="hidden" name="version" value="">
-  <fieldset class="section">
-    <legend>Server</legend>
-    <table>
-      <tr>
-        <th>backend label</th>
-        <td><code>sqlite</code></td>
-      </tr>
-      
-      <tr>
-        <th><label for="sqlite_dir">sqlite_dir label</label></th>
-        <td>
-          <input type="text" id="sqlite_dir" name="sqlite_dir" required value="">
-          <div class="field-helper">About <code>sqlite_dir</code></div>
-        </td>
-      </tr>
-      
-      <tr>
-        <th><label for="active">active label</label></th>
-        <td>
-          <input type="checkbox" id="active" name="active">
-          <div class="field-helper">About <code>active</code></div>
-        </td>
-      </tr>
-    </table>
-  </fieldset>
-  <p class="form-actions">
-    <button type="submit" class="btn btn-primary">Save changes</button>
-    <a href="/op/db-servers" class="btn-link">Cancel</a>
-  </p>
-</form>
-
-    </main>
-  </div>
-  <button type="button" class="theme-toggle" data-rustango-theme-toggle data-mode="auto" aria-label="Theme: auto. Switch theme" title="Theme: auto">
+    <div class="nav-scrim" data-rustango-nav-close></div>
+    <div class="main">
+      <header class="topbar">
+        <button type="button" class="icon-btn menu-btn" data-rustango-nav-open aria-label="Open navigation"><svg class="icon"><use href="#i-menu"/></svg></button>
+        <div class="topbar-title">
+          <nav class="breadcrumb" aria-label="breadcrumb"><ol><li><a href="/op/">Acme</a></li></ol></nav>
+          <span class="meta">Operator console</span>
+        </div>
+        <div class="topbar-right"><button type="button" class="theme-toggle" data-rustango-theme-toggle data-mode="auto" aria-label="Theme: auto. Switch theme" title="Theme: auto">
   <svg class="theme-icon theme-icon-auto" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
   <svg class="theme-icon theme-icon-light" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
   <svg class="theme-icon theme-icon-dark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg>
@@ -1017,6 +200,58 @@ fieldset.section.danger form.edit-form { margin-bottom: 0; }
   });
 })();
 </script>
+</div>
+      </header>
+      <main class="content">
+      
+<p class="breadcrumb"><a href="/op/db-servers">Database servers</a><span class="sep">/</span>local</p>
+<h1>Database server <code>local</code></h1>
 
+
+
+<form method="post" action="/op/db-servers/local/edit" class="edit-form" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="TOKEN">
+  <input type="hidden" name="version" value="">
+  <fieldset class="section">
+    <legend>Server</legend>
+    <table>
+      <tr>
+        <th>backend label</th>
+        <td><code>sqlite</code></td>
+      </tr>
+      
+      <tr>
+        <th><label for="sqlite_dir">sqlite_dir label</label></th>
+        <td>
+          <input type="text" id="sqlite_dir" name="sqlite_dir" required value="">
+          <div class="field-helper">About <code>sqlite_dir</code></div>
+        </td>
+      </tr>
+      
+      <tr>
+        <th><label for="active">active label</label></th>
+        <td>
+          <input type="checkbox" id="active" name="active">
+          <div class="field-helper">About <code>active</code></div>
+        </td>
+      </tr>
+    </table>
+  </fieldset>
+  <p class="form-actions">
+    <button type="submit" class="btn btn-primary">Save changes</button>
+    <a href="/op/db-servers" class="btn-link">Cancel</a>
+  </p>
+</form>
+
+      </main>
+    </div>
+  </div>
+  <script nonce="NONCE">
+  document.addEventListener('click', (e) => {
+    const app = document.querySelector('[data-rustango-app]');
+    if (e.target.closest('[data-rustango-nav-open]')) app.classList.add('nav-open');
+    if (e.target.closest('[data-rustango-nav-close]')) app.classList.remove('nav-open');
+  });
+  </script>
 </body>
 </html>

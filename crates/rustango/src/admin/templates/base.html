@@ -19,9 +19,8 @@ document.addEventListener('submit',function(e){var m=e.target.getAttribute('data
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('button[data-confirm]');if(b&&!confirm(b.getAttribute('data-confirm')))e.preventDefault();});
 document.addEventListener('change',function(e){var s=e.target;if(s.matches&&s.matches('select[data-nav]')){location.href=s.options[s.selectedIndex].dataset.href;}});
 </script>
-{% include "_theme_tokens.html" %}
+{% include "_theme_head.html" %}
 {% include "_admin_styles.html" %}
-{% if tenant_brand_css %}<style nonce="{{ csp_nonce }}">:root { {{ tenant_brand_css | safe }} }</style>{% endif %}
 {% block extra_head %}{% endblock extra_head %}
 </head>
 <body>

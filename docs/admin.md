@@ -558,30 +558,61 @@ share a host, so a path works. A full URL to a CDN works too.
 
 ### Colours, fonts and the theme
 
-Every colour lives in one token file, `styles/tokens.css`, as CSS custom
-properties (`--rg-bg`, `--rg-fg`, `--rg-primary`, …) with the light and dark
-value side by side (`light-dark()`). The admin, the tenant login, the operator
-console and the error pages all read these tokens; no other stylesheet or
-template holds a colour, and a test fails if one does. A brand colour sets one
-token, `--rg-brand`; the hover, soft and dark-mode shades derive from it in the
-token file. To retheme, override tokens in your own `:root { … }` block.
+All built-in pages share one theme: the admin, the tenant login, the operator
+console, the error pages, the welcome page and the debug pages. It is two files
+in `styles/`:
+
+- `tokens.css` holds every design token as a CSS custom property: colours
+  (`--rg-bg`, `--rg-fg`, `--rg-primary`, …, light and dark side by side through
+  `light-dark()`), fonts (`--rg-font-body`, `--rg-font-head`, `--rg-font-mono`),
+  type sizes (`--rg-fs-xs` … `--rg-fs-2xl`), spacing (`--rg-s1` … `--rg-s7`),
+  radius (`--rg-r1` … `--rg-r4`), shadows (`--rg-shadow-1` … `-3`) and stacking
+  (`--rg-z-*`).
+- `theme.css` holds the component rules and reads only those tokens.
+
+No other template or Rust string holds a `<style>` block, a `style="…"`
+attribute or a colour; a test fails if one does.
+
+**Your own theme.** Point `[theme] css` at a stylesheet, or call
+`Builder::theme_css(css)`, or `rustango::theme::set_css(css)` in code. It loads
+after the built-in theme on every page, so overriding a token restyles them all:
+
+```toml
+[theme]
+css = "static/theme.css"
+```
+
+```css
+/* static/theme.css */
+:root {
+  --rg-brand: #0f766e;
+  --rg-r2: 2px;
+  --rg-font-body: "Inter", system-ui, sans-serif;
+}
+```
+
+The file is read once at boot and served as `theme-override.css?v=<hash>` next
+to `theme.css`; pages that inline the theme (error pages, welcome) inline it
+too. A file that contains `</style` is refused. `[brand] primary_color` stays as
+the shortcut for `--rg-brand`; the hover, soft and dark shades derive from it.
+Template block overrides still work on top.
 
 The theme follows the system (`auto`) until the user picks light or dark with
 the button in the top bar; the choice is kept in `localStorage`. The tokens need
 a browser from 2024 or later (`light-dark()`, relative colours).
 
-The page CSS is a file, `admin.css`, served under the static URL
-(`/__static__` by default) with its fonts: Instrument Sans, Red Hat Text and
-Spline Sans Mono, latin subset, self-hosted under the SIL Open Font License
-(`fonts/OFL.txt` sits next to them). Nothing loads from a CDN. Every font
-stack falls back to the system fonts. Links carry `?v=<hash>`, so the files are
-cached for a year and a new build gets new URLs. If you point `static_url` at
-another host, serve `admin.css` and `fonts/` from there too.
+`theme.css` is served under the static URL (`/__static__` by default) with its
+fonts: Instrument Sans, Red Hat Text and Spline Sans Mono, latin subset,
+self-hosted under the SIL Open Font License (`fonts/OFL.txt` sits next to
+them). Nothing loads from a CDN. Every font stack falls back to the system
+fonts. Links carry `?v=<hash>`, so the files are cached for a year and a new
+build gets new URLs. If you point `static_url` at another host, serve
+`theme.css`, `theme-override.css` and `fonts/` from there too.
 
-**Strict CSP.** The stylesheet and fonts are same-origin, so
-`default-src 'self'` covers them. The tokens and the brand colour are an inline
-`<style>` and the scripts inline `<script>` tags, each with the request's
-nonce. No page uses a `style="…"` attribute or an inline event handler.
+**Strict CSP.** The stylesheets and fonts are same-origin, so
+`default-src 'self'` covers them. The brand colour is an inline `<style>` and
+the scripts inline `<script>` tags, each with the request's nonce. No page uses
+a `style="…"` attribute or an inline event handler.
 
 After a create, save, delete or bulk action the next page shows a short
 confirmation that hides itself after five seconds. The redirect carries a fixed

@@ -1,4 +1,2 @@
-{# The admin stylesheet, a same-origin file under `static_url`, so
-   `default-src 'self'` covers it and its fonts. `?v=` busts the cache
-   when a build changes it. #}
-<link rel="stylesheet" href="{{ static_url }}/admin.css?v={{ asset_v | default(value='0') }}">
+{# Hook after the theme: empty by default. The theme itself loads through
+   _theme_head.html; restyle with `[theme] css` rather than overriding this. #}

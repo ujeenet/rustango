@@ -317,6 +317,9 @@ async fn handle(cfg: &ErrorPagesLayer, req: Request<Body>, next: Next) -> Respon
     ctx.insert("brand_name", &cfg.brand_name);
     ctx.insert("brand_logo_url", &cfg.brand_logo_url);
     ctx.insert("brand_css", &cfg.brand_css);
+    for (k, v) in crate::styles::inline_vars() {
+        ctx.insert(k, &v);
+    }
     ctx.insert("theme_mode", cfg.theme_mode);
     // The CSRF layer this response came through names the cookie; it ran
     // after `Kept::of`, so the request could not say.
@@ -503,6 +506,7 @@ fn render(
 
 /// The built-in error page templates, by name.
 pub(crate) const BUILTIN_TEMPLATES: &[(&str, &str)] = &[
+    crate::styles::THEME_HEAD,
     crate::styles::THEME_TOKENS,
     ("error.html", include_str!("error.html")),
     ("partial.html", include_str!("partial.html")),
@@ -975,6 +979,18 @@ mod tests {
         let got = call(app, get_req("/boom", "text/html", false)).await;
         assert_eq!(got.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(got.body.contains("Something went wrong") && !got.body.contains("hunter2"));
+    }
+
+    /// A standalone error page inlines the theme and then the project's override.
+    #[tokio::test]
+    async fn the_error_page_inlines_the_theme_override() {
+        crate::styles::set_override_css(".error-probe { --rg-r2: 0px; }").unwrap();
+        let got = call(app(ErrorPagesLayer::new()), get_req("/nowhere", "text/html", false)).await;
+        crate::styles::set_override_css("").unwrap();
+        let theme = got.body.find(".rg-error").expect("theme rules inlined");
+        let probe = got.body.find(".error-probe").expect("override inlined");
+        assert!(theme < probe, "{}", got.body);
+        assert!(!got.body.contains("<link rel=\"stylesheet\""), "{}", got.body);
     }
 
     #[cfg(feature = "admin")]

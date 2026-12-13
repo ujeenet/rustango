@@ -1,120 +1,27 @@
-<!doctype html>
-<html lang="en" data-theme="{{ theme_mode | default(value='auto') }}">
-<head>
-  <meta charset="utf-8">
-  {% if brand_logo_url %}<link rel="icon" href="{{ brand_logo_url }}">{% endif %}
-  <title>Sign in — {{ brand_name | default(value='Rustango Operator Console') }}</title>
-  {% include "_theme_tokens.html" %}
-  {% if brand_css %}<style nonce="{{ csp_nonce }}">:root { {{ brand_css | safe }} }</style>{% endif %}
-  <style nonce="{{ csp_nonce }}">
-    /* Without it the 100%-wide inputs overflow the card by their padding. */
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: var(--font-family-base);
-      font-size: var(--font-size-base);
-      line-height: var(--line-height-base);
-      background: var(--color-bg);
-      color: var(--color-fg);
-      display: flex;
-      min-height: 100vh;
-      align-items: center;
-      justify-content: center;
-    }
-    .card {
-      width: 320px;
-      padding: var(--space-6);
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-lg);
-      background: var(--color-bg-surface);
-      box-shadow: var(--shadow-sm);
-    }
-    /* Same compact header as the tenant sign-in: logo beside the name. */
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: var(--space-2);
-      margin-bottom: var(--space-2);
-    }
-    .brand .brand-logo {
-      flex: 0 0 auto;
-      width: 40px;
-      height: 40px;
-      object-fit: contain;
-    }
-    h1 {
-      color: var(--color-accent);
-      font-size: 1.4rem;
-      margin: 0;
-    }
-    p.sub {
-      color: var(--color-fg-muted);
-      margin: 0 0 var(--space-5) 0;
-    }
-    label {
-      display: block;
-      font-size: var(--font-size-sm);
-      color: var(--color-fg-muted);
-      margin-top: var(--space-3);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-    }
-    input[type=text], input[type=password] {
-      width: 100%;
-      padding: var(--space-2) 0.6rem;
-      border: 1px solid var(--color-border);
-      border-radius: var(--radius-md);
-      font: inherit;
-      background: var(--color-bg-input);
-      color: var(--color-fg);
-      margin-top: var(--space-1);
-    }
-    input:focus { outline: 2px solid var(--color-accent); outline-offset: 1px; }
-    button {
-      margin-top: var(--space-5);
-      width: 100%;
-      padding: 0.6rem;
-      background: var(--color-accent);
-      color: var(--color-fg-on-accent);
-      border: 0;
-      border-radius: var(--radius-md);
-      font: inherit;
-      font-weight: var(--font-weight-bold);
-      cursor: pointer;
-    }
-    button:hover { filter: brightness(1.1); }
-    .hint {
-      color: var(--color-fg-muted);
-      font-size: var(--font-size-sm);
-      margin: var(--space-4) 0 0 0;
-    }
-    .hint code { overflow-wrap: anywhere; }
-    .error {
-      color: var(--color-error-fg);
-      background: var(--color-error-bg);
-      padding: var(--space-2) var(--space-3);
-      border-radius: var(--radius-md);
-      margin: var(--space-4) 0 0 0;
-      font-size: 13px;
-    }
-  </style>
-</head>
-<body>
-  <form class="card" method="post" action="{{ console_prefix }}/login">
+{% extends "_auth_base.html" %}
+{% block title %}Sign in — {{ brand_name | default(value='Rustango Operator Console') }}{% endblock title %}
+{% block brand_name %}{{ brand_name | default(value='Rustango') }}{% endblock brand_name %}
+{% block main %}
+  <div>
+    <h1>Sign in</h1>
+    <p class="lead sub">{% if brand_tagline %}{{ brand_tagline }}{% else %}Operator console{% endif %}</p>
+  </div>
+  {% if error %}<div class="error" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><span>{{ error }}</span></div>{% endif %}
+  <form class="card-form" method="post" action="{{ console_prefix }}/login">
     {{ csrf_input | default(value='') | safe }}
-    <div class="brand">
-      {% if brand_logo_url %}<img class="brand-logo" src="{{ brand_logo_url }}" alt="">{% endif %}
-      <h1>{{ brand_name | default(value='Rustango') }}</h1>
+    <div class="field">
+      <label for="username">Username</label>
+      <input type="text" id="username" name="username" autocomplete="username" autofocus required>
     </div>
-    <p class="sub">{% if brand_tagline %}{{ brand_tagline }}{% else %}Operator console{% endif %}</p>
-    {% if error %}<div class="error">{{ error }}</div>{% endif %}
-    <label for="username">Username</label>
-    <input type="text" id="username" name="username" autocomplete="username" autofocus required>
-    <label for="password">Password</label>
-    <input type="password" id="password" name="password" autocomplete="current-password" required>
+    <div class="field">
+      <label for="password">Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="password" name="password" autocomplete="current-password" required>
+        <button type="button" class="pw-toggle" data-rustango-pw-toggle aria-label="Show password" aria-pressed="false"><svg class="icon when-hidden" aria-hidden="true"><use href="#i-eye"/></svg><svg class="icon when-shown" aria-hidden="true"><use href="#i-eye-off"/></svg></button>
+      </div>
+    </div>
     <input type="hidden" name="next" value="{{ next }}">
-    <button type="submit">Sign in</button>
-    {% if tenant_apex %}<p class="hint">This is the operator console. Signing in to a site? Use its own address, like <code>your-site.{{ tenant_apex }}</code>.</p>{% endif %}
+    <button type="submit" class="btn btn-primary btn-block">Sign in</button>
   </form>
-</body>
-</html>
+  {% if tenant_apex %}<p class="hint">This is the operator console. Signing in to a site? Use its own address, like <code>your-site.{{ tenant_apex }}</code>.</p>{% endif %}
+{% endblock main %}

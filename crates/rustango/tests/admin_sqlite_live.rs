@@ -435,7 +435,7 @@ async fn pages_have_a_viewport_and_the_stylesheet_is_served() {
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert!(body.contains(r#"<meta name="viewport""#), "{uri}: {body}");
         // `router` links under its `/__admin` mount; the router itself serves `/`.
-        let start = body.find("/__admin/__static__/admin.css?v=").expect("stylesheet link");
+        let start = body.find("/__admin/__static__/theme.css?v=").expect("stylesheet link");
         let end = start + body[start..].find('"').unwrap();
         css_url = body[start + "/__admin".len()..end].to_owned();
     }
@@ -578,4 +578,26 @@ async fn a_table_past_the_count_cap_shows_a_lower_bound() {
     assert!(body.contains("<span>7 rows</span>"), "{body}");
     assert!(body.contains("Showing <b>1&ndash;7</b> of <b>7</b>"), "{body}");
     assert!(body.contains(r#"<span class="count">4</span>"#), "{body}");
+}
+
+/// The project's theme CSS loads after the built-in theme, from the
+/// admin's own static path.
+#[tokio::test]
+async fn the_theme_override_loads_after_the_theme() {
+    let pool = pool().await;
+    create_table(&pool).await;
+    let app = rustango::admin::Builder::new(pool)
+        .admin_prefix("")
+        .theme_css(":root { --rg-r2: 0px; }")
+        .build();
+    let (_, _, body) = get(&app, "/").await;
+    let theme = body.find(r#"href="/__static__/theme.css?v="#).expect("theme link");
+    let at = body.find(r#"href="/__static__/theme-override.css?v="#).expect("override link");
+    assert!(theme < at, "the override comes after the theme: {body}");
+    let start = at + r#"href=""#.len();
+    let url = &body[start..start + body[start..].find('"').unwrap()];
+    let (status, _, css) = get(&app, url).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(css, ":root { --rg-r2: 0px; }");
+    rustango::theme::set_css("").unwrap();
 }

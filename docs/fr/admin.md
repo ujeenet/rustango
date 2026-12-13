@@ -612,13 +612,21 @@ Le thème suit le système (`auto`) jusqu'à ce que l'utilisateur choisisse clai
 avec le bouton de la barre du haut ; le choix reste dans `localStorage`. Les jetons
 demandent un navigateur de 2024 ou plus récent (`light-dark()`, couleurs relatives).
 
-Le CSS des pages est un fichier, `admin.css`, servi sous l'URL statique (`/__static__`
+**Votre propre thème.** `[theme] css = "static/theme.css"`, `Builder::theme_css(css)`
+ou `rustango::theme::set_css(css)` charge votre feuille après le thème intégré
+sur chaque page (admin, connexion tenant, console opérateur, pages d'erreur,
+d'accueil et de debug). Les tokens redéfinis (`--rg-brand`, `--rg-r2`,
+`--rg-font-body`, …) s'appliquent partout. `tokens.css` contient aussi polices,
+tailles (`--rg-fs-*`), espacements (`--rg-s*`), rayons (`--rg-r*`), ombres et
+`--rg-z-*`. `[brand] primary_color` reste le raccourci de `--rg-brand`.
+
+Le CSS des pages est un fichier, `theme.css`, servi sous l'URL statique (`/__static__`
 par défaut) avec ses polices : Instrument Sans, Red Hat Text et Spline Sans Mono,
 sous-ensemble latin, auto-hébergées sous la SIL Open Font License (`fonts/OFL.txt` est
 à côté). Rien ne vient d'un CDN, et chaque pile de polices retombe sur les polices
 système. Les liens portent `?v=<hash>` : les fichiers sont mis en cache un an et un
 nouveau build obtient de nouvelles URL. Si `static_url` pointe vers un autre hôte,
-servez-y aussi `admin.css` et `fonts/`.
+servez-y aussi `theme.css` et `fonts/`.
 
 **CSP stricte.** La feuille de style et les polices sont de même origine, donc
 `default-src 'self'` les couvre. Les jetons et la couleur de marque sont un `<style>`

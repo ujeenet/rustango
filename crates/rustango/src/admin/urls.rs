@@ -670,6 +670,25 @@ impl Builder {
         self
     }
 
+    /// The project's stylesheet, loaded after the built-in theme on every
+    /// built-in page (admin, tenant sign-in, operator console, error pages),
+    /// so it can override any `--rg-*` token or rule. Process-wide, like
+    /// `[theme] css`; the last call wins.
+    ///
+    /// ```ignore
+    /// admin::Builder::new(pool).theme_css(include_str!("../static/theme.css"))
+    /// ```
+    ///
+    /// # Panics
+    /// When `css` contains `</style`: standalone pages inline it.
+    #[must_use]
+    pub fn theme_css(self, css: &str) -> Self {
+        if let Err(e) = crate::styles::set_override_css(css) {
+            panic!("admin::Builder::theme_css: {e}");
+        }
+        self
+    }
+
     /// Brand colour (`#rgb` / `#rrggbb`) that tints buttons, links and the
     /// active nav item; text on it turns dark when white would be
     /// unreadable. Anything else is ignored with a warning.
@@ -773,12 +792,12 @@ impl Builder {
                 &icon,
                 get(|| async { crate::server::welcome::icon_png_response() }),
             );
-            for rel in super::assets::paths() {
+            for rel in crate::styles::assets::paths() {
                 let path = format!("{}/{rel}", self.config.static_url);
                 assets = assets.route(
                     &path,
                     get(move || async move {
-                        super::assets::response(rel).unwrap_or_else(|| {
+                        crate::styles::assets::response(rel).unwrap_or_else(|| {
                             axum::response::IntoResponse::into_response(
                                 axum::http::StatusCode::NOT_FOUND,
                             )

@@ -9,6 +9,8 @@ fn chrome() -> Value {
         "admin_title": "Admin",
         "admin_prefix": "/admin",
         "static_url": "/static",
+        "theme_url": "/static/theme.css?v=0",
+        "theme_override_url": "/static/theme-override.css?v=0",
         "csp_nonce": "NONCE",
         "csrf_input": "<input type=\"hidden\" name=\"csrf_token\" value=\"TOKEN\">",
         "sidebar_groups": [{"app": "blog", "models": [{"table": "post", "name": "Post", "active": true}]}],

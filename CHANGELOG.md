@@ -12,11 +12,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A toast confirms a create, save, delete or bulk action on the next page.
 - The sign-in page lists facts from config (sign-in methods, two-factor, cookie flags, audit log) and never the version; the home page shows the version after sign-in.
 - Changelist redesign: one sticky top bar with crumbs, title, row count, search and actions; sentence-case column labels, numbers on the right, bools as icons with a word, choices as badges, filter chips with a per-filter remove, a bulk bar, numbered pages with a row range, and phone cards.
+- One theme for every built-in page (admin, tenant login, operator console, error, welcome and debug pages): `styles/tokens.css` holds colour, font, size, spacing, radius, shadow and z-index tokens, `styles/theme.css` the rules; a test refuses `<style>` or `style=` anywhere else.
+- `[theme] css`, `admin::Builder::theme_css` and `rustango::theme::set_css` load a project stylesheet after the theme on every built-in page.
 - `admin::Builder::count_cap(n)` (default 10 000): list and audit totals read at most `n + 1` rows.
 
 ### Changed
 
-- The admin stylesheet is a file, `<static_url>/admin.css`, with its fonts under `<static_url>/fonts/`, served by the bare and the tenant admin.
+- The admin stylesheet is a file, `<static_url>/theme.css`, with its fonts under `<static_url>/fonts/`, served by the bare and the tenant admin.
 - Every admin page has `<meta name="viewport">`, so phones get the mobile layout.
 - The 403 and table-not-migrated admin pages share the new layout instead of unstyled HTML.
 - Past the count cap a list shows "10,000+ rows", a pager without a last page, and facets without counts (bools and choices from the schema, FK values from the target table); no GROUP BY runs over the big table.

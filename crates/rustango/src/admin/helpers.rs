@@ -133,7 +133,7 @@ pub(crate) fn chrome_context_with_session(
     let csrf_token = super::session::current_csrf_token().unwrap_or_default();
     let csrf_input = csrf_input_for(&csrf_token);
 
-    serde_json::json!({
+    let mut ctx = serde_json::json!({
         "csrf_token": csrf_token,
         "csrf_input": csrf_input,
         "sidebar_groups": sidebar_context(state, active_table),
@@ -146,8 +146,6 @@ pub(crate) fn chrome_context_with_session(
         "brand_favicon_url": state.config.brand_favicon_url.as_deref(),
         "theme_mode": state.config.theme_mode.as_deref().unwrap_or("auto"),
         "tenant_brand_css": state.config.tenant_brand_css.as_deref(),
-        // `?v=` on the stylesheet link: a new build busts the cache.
-        "asset_v": super::assets::version(),
         // The toast a write's redirect asked for.
         "notice": super::notice::current().map(super::notice::Notice::view),
         // v0.27.8 (#78) — impersonation banner. Templates render
@@ -210,7 +208,9 @@ pub(crate) fn chrome_context_with_session(
             (None, true) => serde_json::json!({ "authenticated": true }),
             (None, false) => serde_json::Value::Null,
         },
-    })
+    });
+    crate::styles::insert_vars(&mut ctx, crate::styles::linked_vars(&state.config.static_url));
+    ctx
 }
 
 /// Build the sidebar context — every visible model the admin exposes,

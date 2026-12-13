@@ -348,37 +348,13 @@ fn render_panel(records: &[RequestRecord]) -> String {
 <head>
 <meta charset="utf-8">
 <title>rustango — debug panel</title>
-<style{nonce}>
-:root {{ color-scheme: light dark; --slow: #d04040; --ok: #38a169; --err: #d04040; }}
-body {{ font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
-       margin: 1.5rem; line-height: 1.5; }}
-h1 {{ margin: 0 0 .25rem; font-weight: 700; letter-spacing: -.01em; }}
-.tag {{ color: #888; font-size: .9rem; margin-bottom: 1.5rem; }}
-.warn {{ background: rgba(255, 200, 100, .15); border-left: 3px solid #d4a04a;
-         padding: .5rem 1rem; margin-bottom: 1.5rem; font-size: .9rem; }}
-table {{ width: 100%; border-collapse: collapse; font-size: .85rem; }}
-th, td {{ text-align: left; padding: .35rem .75rem; border-bottom: 1px solid rgba(127,127,127,.2); }}
-th {{ font-weight: 600; background: rgba(127,127,127,.08); position: sticky; top: 0; }}
-tbody tr:hover {{ background: rgba(127,127,127,.06); }}
-.ts {{ font-family: ui-monospace, Menlo, monospace; color: #888; white-space: nowrap; }}
-.method {{ font-family: ui-monospace; font-weight: 600; }}
-.path {{ font-family: ui-monospace; max-width: 400px; overflow: hidden; text-overflow: ellipsis; }}
-.status {{ font-family: ui-monospace; text-align: right; }}
-.status.ok {{ color: var(--ok); }}
-.status.client-err, .status.server-err {{ color: var(--err); }}
-.dur {{ font-family: ui-monospace; text-align: right; }}
-.dur.slow {{ color: var(--slow); font-weight: 600; }}
-.rid {{ font-family: ui-monospace; color: #999; font-size: .75rem; }}
-.empty {{ text-align: center; color: #999; padding: 2rem; }}
-.refresh {{ float: right; padding: .35rem .75rem; background: rgba(127,127,127,.15);
-            border-radius: 4px; cursor: pointer; border: none; font: inherit; }}
-</style>
+{style}
 </head>
-<body>
+<body class="rg-debug">
 <h1>rustango debug panel</h1>
 <p class="tag">{count} request{plural} captured · auto-refresh every 5s</p>
 <div class="warn"><strong>Dev only.</strong> Don't mount in production — exposes request patterns + timing data.</div>
-<button class="refresh" id="refresh">Refresh now</button>
+<button class="btn btn-secondary btn-sm refresh" id="refresh">Refresh now</button>
 <table>
 <thead>
 <tr>
@@ -396,6 +372,7 @@ setTimeout(() => location.reload(), 5000);</script>
         plural = if count == 1 { "" } else { "s" },
         rows = rows,
         nonce = nonce,
+        style = crate::styles::inline_style(),
     )
 }
 

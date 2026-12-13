@@ -1269,6 +1269,13 @@ impl Cli {
             )
             .into());
         }
+        // `[theme] css` restyles every built-in page; a bad path refuses boot.
+        #[cfg(feature = "config")]
+        if crate::logging::is_server_verb(verb) {
+            if let Some(s) = self.settings_for_layers.as_ref() {
+                crate::styles::apply_settings(s).map_err(|e| -> Box<dyn std::error::Error> { e })?;
+            }
+        }
         // v0.30.11 — install logging here (the outermost dispatch
         // point) so the WorkerGuard outlives BOTH the runserver
         // future AND the management-verb dispatch path. Installing

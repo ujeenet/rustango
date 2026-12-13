@@ -135,6 +135,7 @@ struct TenantSessionConfig {
 
 /// The tenant login and change-password templates, by name.
 pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
+    crate::styles::THEME_HEAD,
     crate::styles::THEME_TOKENS,
     // The sign-in layout the bare admin's login uses too.
     (
@@ -158,7 +159,7 @@ pub(crate) const TENANT_TEMPLATES: &[(&str, &str)] = &[
 
 /// The tenant admin's login and change-password pages.
 pub(crate) fn tenant_tera() -> Tera {
-    // `tenant_login.html` includes `_theme_tokens.html`, so the partial
+    // `_auth_base.html` includes `_theme_head.html`, so the partial
     // must be in the same registry or the login page comes out blank.
     crate::templates::extensions::builtin_html_tera(TENANT_TEMPLATES.iter().copied())
         .expect("tenant admin templates parse")
@@ -1257,7 +1258,9 @@ async fn login_form(
     // come from RouteConfig so apps can flip to /login etc.
     ctx.insert("login_url", &routes.login_url);
     ctx.insert("static_url", &routes.static_url);
-    ctx.insert("asset_v", crate::admin::assets::version());
+    for (k, v) in crate::styles::linked_vars(&routes.static_url) {
+        ctx.insert(k, &v);
+    }
     #[cfg(not(feature = "admin-sso"))]
     ctx.insert("login_facts", &tenant_login_facts(0));
     // SSO (admin-sso) — one button per enabled provider (the tenant's own
@@ -1865,7 +1868,9 @@ fn password_page_ctx(
     ctx.insert("logout_url", &routes.logout_url);
     ctx.insert("login_url", &routes.login_url);
     ctx.insert("static_url", &routes.static_url);
-    ctx.insert("asset_v", crate::admin::assets::version());
+    for (k, v) in crate::styles::linked_vars(&routes.static_url) {
+        ctx.insert(k, &v);
+    }
     ctx.insert(
         "password_min_length",
         &crate::auth::password_validators::BUILTIN_FORM_MIN_LENGTH,
@@ -2410,7 +2415,7 @@ fn tenant_login_facts(sso_providers: usize) -> serde_json::Value {
 /// for every tenant, so served before any tenant or session check.
 fn admin_asset_response(path: &str, routes: &super::routes::RouteConfig) -> Option<Response> {
     let rel = path.strip_prefix(routes.static_url.as_str())?.strip_prefix('/')?;
-    crate::admin::assets::response(rel)
+    crate::styles::assets::response(rel)
 }
 
 /// The brand asset at `path` when it is under `routes.brand_url`, else `None`.

@@ -1,21 +1,13 @@
 <!doctype html>
-{# Self-contained: an error response has no admin static URL to load the stylesheet from. #}
+{# Self-contained: an error response inlines the theme (no static URL to load it from). #}
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Table not migrated — rustango admin</title>
-{% include "_theme_tokens.html" %}
-<style nonce="{{ csp_nonce }}">
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: var(--rg-s5); font: 14px/1.5 var(--rg-font-body); background: var(--rg-bg); color: var(--rg-fg); }
-main { width: min(100%, 680px); background: var(--rg-surface); border: 1px solid var(--rg-border); border-radius: var(--rg-r3); padding: var(--rg-s6); box-shadow: var(--rg-shadow-2); }
-h1 { margin: 0 0 var(--rg-s3); font: 700 20px/28px var(--rg-font-head); }
-code { font-family: var(--rg-font-mono); background: var(--rg-surface-dim); padding: 1px 6px; border-radius: var(--rg-r1); }
-.hint { background: var(--rg-info-bg); color: var(--rg-info-fg); border: 1px solid var(--rg-info-border); border-radius: var(--rg-r2); padding: var(--rg-s3) var(--rg-s4); margin: var(--rg-s4) 0; }
-.hint p { margin: 4px 0; }
-</style>
+{% include "_theme_head.html" %}
 </head>
-<body>
+<body class="rg-standalone">
 <main>
 <h1>Table <code>{{ table }}</code> isn&rsquo;t in this database yet</h1>
 <p>The model is registered but the underlying SQL table doesn&rsquo;t exist

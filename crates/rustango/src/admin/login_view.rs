@@ -203,7 +203,7 @@ async fn render_login_form(
         sso_providers: sso_providers_json.as_array().map_or(0, Vec::len),
         secure_cookie: state.config.secure_cookies,
     };
-    let ctx = serde_json::json!({
+    let mut ctx = serde_json::json!({
         "title": "Sign in",
         "action": if totp_step {
             format!("{admin_prefix}/login/sso-totp")
@@ -224,7 +224,6 @@ async fn render_login_form(
         "admin_prefix": admin_prefix,
         "brand_name": state.config.title.as_deref().unwrap_or("Rustango Admin"),
         "static_url": &state.config.static_url,
-        "asset_v": super::assets::version(),
         "brand_favicon_url": state.config.brand_favicon_url.as_deref(),
         "brand_logo_url": state.config.brand_logo_url.as_deref(),
         "brand_tagline": state.config.brand_tagline.as_deref().or(state.config.subtitle.as_deref()),
@@ -236,6 +235,7 @@ async fn render_login_form(
         // build-time flag is enough and the login GET needs no lookup.
         "totp_enabled": cfg!(feature = "totp"),
     });
+    crate::styles::insert_vars(&mut ctx, crate::styles::linked_vars(&state.config.static_url));
     render_template("login.html", ctx)
 }
 
@@ -1319,13 +1319,13 @@ impl SessionGate {
 /// chrome needs this same gate to have passed. The body offers a sign-out.
 fn forbidden_page(session: &AdminSession, logout_path: &str, static_url: &str) -> Response {
     // `/logout` sits behind the CSRF layer.
-    let ctx = serde_json::json!({
+    let mut ctx = serde_json::json!({
         "username": session.username,
         "logout_path": logout_path,
         "static_url": static_url,
-        "asset_v": super::assets::version(),
         "csrf_input": super::helpers::current_csrf_input(),
     });
+    crate::styles::insert_vars(&mut ctx, crate::styles::linked_vars(static_url));
     // Its sign-out form beats a generic error page.
     (
         StatusCode::FORBIDDEN,
@@ -1467,9 +1467,9 @@ mod tests {
         let html = render_totp_enroll(&state, false, "S", "otpauth://x", None, None);
         assert!(html.contains("Two-factor"), "{html}");
         let link = format!(
-            r#"<link rel="stylesheet" href="{}/admin.css?v={}">"#,
+            r#"<link rel="stylesheet" href="{}/theme.css?v={}">"#,
             state.config.static_url,
-            super::super::assets::version()
+            crate::styles::assets::version()
         );
         assert!(html.contains(&link), "{html}");
         assert_eq!(html.matches(r#"rel="stylesheet""#).count(), 1, "{html}");

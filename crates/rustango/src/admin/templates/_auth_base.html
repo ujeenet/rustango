@@ -12,10 +12,7 @@
 <script nonce="{{ csp_nonce }}">
 (function(){try{var t=localStorage.getItem('rustango-theme');if(t==='light'||t==='dark'||t==='auto'){document.documentElement.dataset.theme=t;}}catch(e){}})();
 </script>
-{% include "_theme_tokens.html" %}
-<link rel="stylesheet" href="{{ static_url | default(value='/__static__') }}/admin.css?v={{ asset_v | default(value='0') }}">
-{% if brand_css %}<style nonce="{{ csp_nonce }}">:root { {{ brand_css | safe }} }</style>{% endif %}
-{% if tenant_brand_css %}<style nonce="{{ csp_nonce }}">:root { {{ tenant_brand_css | safe }} }</style>{% endif %}
+{% include "_theme_head.html" %}
 </head>
 <body>
 {% include "_icons.html" %}

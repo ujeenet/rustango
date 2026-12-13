@@ -304,3 +304,33 @@ fn min_length_attr() -> String {
         rustango::auth::password_validators::BUILTIN_FORM_MIN_LENGTH
     )
 }
+
+/// The console loads the shared theme and the project's override from its
+/// own static path, so one stylesheet restyles it like the admin.
+#[tokio::test]
+async fn the_console_loads_the_shared_theme_and_the_override() {
+    rustango::theme::set_css(".console-probe { --rg-r2: 0px; }").unwrap();
+    let b = boot().await;
+    let req = Request::builder()
+        .uri(format!("{PREFIX}/login"))
+        .body(Body::empty())
+        .unwrap();
+    let html = String::from_utf8(
+        to_bytes(send(&b.app, req).await.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(html.contains(&format!(r#"href="{PREFIX}/__static__/theme.css?v="#)), "{html}");
+    let at = html
+        .find(&format!(r#"href="{PREFIX}/__static__/theme-override.css?v="#))
+        .expect("override link");
+    let start = at + r#"href=""#.len();
+    let url = html[start..start + html[start..].find('"').unwrap()].to_owned();
+    let resp = send(&b.app, Request::builder().uri(url).body(Body::empty()).unwrap()).await;
+    assert_eq!(resp.status(), 200);
+    let css = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&css[..], b".console-probe { --rg-r2: 0px; }");
+    rustango::theme::set_css("").unwrap();
+}

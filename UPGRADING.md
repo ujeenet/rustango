@@ -157,7 +157,8 @@ untouched.
 
 - **Admin colours come from `--rg-*` tokens.** The old `--color-*` names still exist as read-only aliases for one release; overriding them no longer restyles the admin. Override `--rg-brand` (or call `primary_color`) instead.
 - **Brand CSS is one token.** `tenancy::branding::build_brand_css` / `build_op_brand_css` return `--rg-brand: #rrggbb;` (plus `--rg-on-brand` for a light colour), not the `--color-accent*` set.
-- **The admin CSS is a file.** It loads from `<static_url>/admin.css` and `<static_url>/fonts/`. If `static_url` points at another host, serve those files there.
+- **The admin CSS is a file.** It loads from `<static_url>/theme.css` (plus `theme-override.css` when set) and `<static_url>/fonts/`. If `static_url` points at another host, serve those files there.
+- **One theme for every built-in page.** The operator console uses the admin shell and its sign-in pages extend `_auth_base.html`. `_theme_tokens.html`, `_admin_styles.html` and `_op_styles.html` are empty hooks now; restyle through `[theme] css` instead. `Settings` has a new `theme` field, so struct literals need it.
 - **Writes redirect with `?_notice=<code>`.** Tests that compare a create, save, delete or action `Location` exactly need the suffix.
 - **New template names** in the admin: `_icons.html`, `_auth_base.html`, `forbidden.html`, `table_missing.html`. Pages fill the top bar's `breadcrumbs` (parent links only), `page_title`, `topbar_search` and `topbar_actions` blocks.
 - **Admin totals stop at 10 000 rows.** Above `count_cap` (default 10 000) a list or the audit log shows "10,000+ rows", has no last page, and its facets have no counts. Raise it with `admin::Builder::count_cap(n)`.

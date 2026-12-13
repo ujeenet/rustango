@@ -197,10 +197,9 @@ impl IntoResponse for AdminError {
                 ApiError::not_found("table not found").with_details(json!({ "table": table })),
             ),
             Self::TableMissing { table } => {
-                let body = super::templates::render_template(
-                    "table_missing.html",
-                    json!({ "table": table }),
-                );
+                let mut ctx = json!({ "table": table });
+                crate::styles::insert_vars(&mut ctx, crate::styles::inline_vars());
+                let body = super::templates::render_template("table_missing.html", ctx);
                 // Its migrate hint beats a generic error page.
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -330,7 +329,7 @@ mod tests {
             table: "x'<b>".into(),
         }
         .into_response();
-        let body = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
         // Rendered by Tera now, which writes `'` as `&#39;`.
         assert!(html.contains("x&#39;&lt;b&gt;"), "{html}");
@@ -343,7 +342,7 @@ mod tests {
             table: "item".into(),
         }
         .into_response();
-        let body = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains("cargo run -- makemigrations"), "{html}");
     }
@@ -357,7 +356,7 @@ mod tests {
         let err = AdminError::Internal(raw.to_owned());
         let resp = err.into_response();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let body = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let body_str = String::from_utf8_lossy(&body);
         assert!(
             !body_str.contains("sensitive_internal"),
@@ -417,7 +416,7 @@ mod tests {
         };
         let resp = err.into_response();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         let body_str = String::from_utf8_lossy(&body);
         assert!(body_str.contains("posts"));
         assert!(body_str.contains("migrations"));

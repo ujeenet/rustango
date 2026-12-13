@@ -40,7 +40,6 @@
 //!   Basic auth middleware.
 
 mod action;
-pub(crate) mod assets;
 mod audit;
 mod auth;
 pub mod computed_fields;

@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 /// The bundled admin templates, by name.
 pub(crate) const TEMPLATES: &[(&str, &str)] = &[
+    crate::styles::THEME_HEAD,
     crate::styles::THEME_TOKENS,
     (
         "_admin_styles.html",
