@@ -165,6 +165,10 @@ untouched.
 - `MigrateError::RollbackUnfinished` is new. A rollback recorded as stopped is refused until you settle it (finish it and delete its ledger and marker rows, or restore and `migrate --fake <name>`).
 - `Builder::ledger` panics, and a run refuses, for a ledger name over 51 bytes (its `_v2_progress` table would pass 63).
 - A schema-alias rule change on a database tenant whose names are all claimed is refused by that tenant's run, no longer by the fleet run before any tenant starts.
+- **`make --fill` writes two files on PostgreSQL and MySQL.** The expand file adds the column with the fill as its default; the contract file drops it. Ship the contract file once no old code runs. A fill that is not a literal of the column's type (an expression, another column, a backslash in a string; on MySQL also a long string, JSON or `now()`) is refused: pass `--no-split` for the old one-step fill. SQLite-only projects keep the one-step fill. Applied files are not rewritten.
+- A default dropped from a NOT NULL column in the models is now a contract op, so `make` puts it in the contract file.
+- MySQL `alter_column` that only changes a literal default runs `ALTER COLUMN … SET/DROP DEFAULT` instead of `MODIFY COLUMN`.
+- Engine v2 refuses PostgreSQL before 11 and MySQL before 8.0.16 (`MigrateError::ServerTooOld`, new).
 
 ---
 

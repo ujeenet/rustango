@@ -1347,3 +1347,143 @@ fn make_reports_the_models_it_saw_and_warns_on_an_app_with_none() {
     );
     assert_eq!(seen_report(&BTreeMap::new(), &[]), ["Models seen: none"]);
 }
+
+/// The models plus a NOT NULL `mk_book.pages` of type `ty`, over a chain
+/// that has the tables already.
+fn with_pages(ty: &str, extra: Value) -> (tempfile::TempDir, PathBuf, SchemaSnapshot) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    make(&dir, &dir, &models(json!({})), &opts())
+        .unwrap()
+        .unwrap();
+    let mut m = models(json!({}));
+    let mut f = field("pages", ty, json!({"nullable": false}));
+    if let Value::Object(x) = extra {
+        for (k, v) in x {
+            f[k] = v;
+        }
+    }
+    m.tables[1].fields.push(serde_json::from_value(f).unwrap());
+    (tmp, dir, m)
+}
+
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    files
+}
+
+/// `--fill` stays the column's default until the contract file drops it,
+/// so code that leaves the column out keeps inserting in between.
+#[test]
+fn a_fill_stays_a_default_until_the_contract_file() {
+    let (_tmp, dir, m) = with_pages("i32", json!({}));
+    let mut o = opts();
+    o.fills.insert("mk_book.pages".into(), "7".into());
+    let made = make(&dir, &dir, &m, &o).unwrap().unwrap();
+    let files = files_in(&dir);
+    assert_eq!(files.len(), 3, "{files:?}");
+    let expand = read_json(&made.path);
+    assert!(expand.get("phase").is_none(), "{expand}");
+    let add = &expand["operations"][0];
+    assert_eq!(add["op"], "add_column");
+    assert_eq!(add["column"]["default"], "7", "{add}");
+    assert!(add.get("fill").is_none(), "{add}");
+    let contract = read_json(&files[2]);
+    assert_eq!(contract["phase"], "contract");
+    assert_eq!(
+        contract["operations"],
+        json!([{"op": "alter_column", "v": 1, "table": "mk_book", "column": "pages",
+            "changes": {"default": {"from": "7", "to": null}}}]),
+        "{contract}"
+    );
+    super::super::load::load_project(&dir).unwrap();
+    assert!(make(&dir, &dir, &m, &opts()).unwrap().is_none());
+}
+
+/// A boolean fill is the typed default, so MySQL and SQLite write 1 and 0.
+#[test]
+fn a_boolean_fill_is_the_typed_default() {
+    let (_tmp, dir, m) = with_pages("bool", json!({}));
+    let mut o = opts();
+    o.fills.insert("mk_book.pages".into(), "TRUE".into());
+    let made = make(&dir, &dir, &m, &o).unwrap().unwrap();
+    let add = &read_json(&made.path)["operations"][0];
+    assert_eq!(add["column"]["portable_default"], "true", "{add}");
+    assert!(add["column"].get("default").is_none(), "{add}");
+    let contract = read_json(&files_in(&dir)[2]);
+    assert_eq!(
+        contract["operations"][0]["changes"],
+        json!({"portable_default": {"from": "true", "to": null}})
+    );
+}
+
+/// `--no-split`, or SQLite alone (a default drop is a rebuild there),
+/// keeps the one-step `fill`.
+#[test]
+fn no_split_or_sqlite_alone_keeps_the_one_step_fill() {
+    for o in [
+        MakeOptions {
+            no_split: true,
+            ..opts()
+        },
+        MakeOptions {
+            backends: vec![Backend::Sqlite],
+            ..opts()
+        },
+    ] {
+        let (_tmp, dir, m) = with_pages("i32", json!({}));
+        let mut o = o;
+        o.fills.insert("mk_book.pages".into(), "7".into());
+        let made = make(&dir, &dir, &m, &o).unwrap().unwrap();
+        assert_eq!(files_in(&dir).len(), 2);
+        let add = &read_json(&made.path)["operations"][0];
+        assert_eq!(add["fill"], "7", "{add}");
+        assert!(add["column"].get("default").is_none(), "{add}");
+    }
+}
+
+/// A fill that cannot be a default everywhere is refused, never written
+/// as a one-step fill behind the user's back.
+#[test]
+fn a_fill_that_cannot_be_a_default_is_refused_with_the_fix() {
+    for (ty, extra, fill, why) in [
+        ("i32", json!({}), "length(name)", "not an integer"),
+        ("string", json!({"max_length": 20}), r"'a\b'", "backslash"),
+        ("string", json!({}), "'x'", "copies the whole table"),
+    ] {
+        let (_tmp, dir, m) = with_pages(ty, extra);
+        let mut o = opts();
+        o.fills.insert("mk_book.pages".into(), fill.into());
+        let e = make(&dir, &dir, &m, &o).unwrap_err();
+        assert_eq!(e.code, Code::Fill, "{e}");
+        let msg = e.to_string();
+        assert!(msg.contains(why) && msg.contains("--no-split"), "{msg}");
+        assert_eq!(files_in(&dir).len(), 1, "nothing written");
+    }
+}
+
+/// A change `make` cannot split refuses a fill, not a one-file plan
+/// that drops the default at once.
+#[test]
+fn a_fill_in_a_change_that_cannot_split_is_refused() {
+    let (_tmp, dir, mut m) = with_pages("i32", json!({}));
+    let email = m.tables[0]
+        .fields
+        .iter_mut()
+        .find(|f| f.column == "email")
+        .unwrap();
+    email.name = "mail".into();
+    email.column = "mail".into();
+    let mut o = opts();
+    o.renames
+        .push(("mk_author".into(), "email".into(), "mail".into()));
+    o.fills.insert("mk_book.pages".into(), "7".into());
+    let e = make(&dir, &dir, &m, &o).unwrap_err();
+    assert_eq!(e.code, Code::Fill, "{e}");
+    assert!(e.to_string().contains("cannot be split"), "{e}");
+    assert_eq!(files_in(&dir).len(), 1, "nothing written");
+}

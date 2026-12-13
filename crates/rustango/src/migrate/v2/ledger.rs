@@ -6,7 +6,7 @@ use super::render::{create_table_sql_for, Unit};
 use super::state::{ColumnDef, TableState, Target};
 use crate::core::SqlValue;
 use crate::migrate::MigrateError;
-use crate::sql::{raw_execute_pool, raw_query_pool, Pool};
+use crate::sql::{raw_execute_pool, raw_query_pool, DialectKind, Pool};
 
 /// Where a migration stands in the ledger. Pending = no row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -747,13 +747,18 @@ async fn fleet_dead(
 
 /// Seconds since `heartbeat_at`, by the clock the stamps are written with.
 fn heartbeat_age_sql(pool: &Pool) -> String {
+    age_sql(pool, "heartbeat_at")
+}
+
+/// Seconds since the stamp in `column`, by the clock it is written with.
+fn age_sql(pool: &Pool, column: &str) -> String {
     let now = pool.dialect().utc_now_sql();
     match pool.dialect().kind() {
         crate::sql::DialectKind::Postgres => {
-            format!("CAST(EXTRACT(EPOCH FROM ({now} - heartbeat_at)) AS BIGINT)")
+            format!("CAST(EXTRACT(EPOCH FROM ({now} - {column})) AS BIGINT)")
         }
-        crate::sql::DialectKind::Mysql => format!("TIMESTAMPDIFF(SECOND, heartbeat_at, {now})"),
-        _ => "CAST((julianday('now') - julianday(heartbeat_at)) * 86400 AS INTEGER)".to_owned(),
+        crate::sql::DialectKind::Mysql => format!("TIMESTAMPDIFF(SECOND, {column}, {now})"),
+        _ => format!("CAST((julianday('now') - julianday({column})) * 86400 AS INTEGER)"),
     }
 }
 
@@ -928,15 +933,35 @@ fn s(v: impl Into<String>) -> SqlValue {
     SqlValue::String(v.into())
 }
 
-/// Engine v2 refuses a server it does not support: MariaDB (design decision 9).
+/// Engine v2 refuses a server it does not support: MariaDB (design decision 9),
+/// MySQL before 8.0.16 and PostgreSQL before 11 (no metadata-only column add).
 ///
 /// # Errors
-/// `version` names a MariaDB server.
-#[cfg(any(test, feature = "mysql"))]
-pub(crate) fn refuse_server(version: &str) -> Result<(), MigrateError> {
-    if crate::sql::mysql::is_mariadb(version) {
-        return Err(MigrateError::UnsupportedServer {
+/// `version` names a MariaDB server or one below the floor.
+pub(crate) fn refuse_server(kind: DialectKind, version: &str) -> Result<(), MigrateError> {
+    let floor = match kind {
+        DialectKind::Mysql if crate::sql::mysql::is_mariadb(version) => {
+            return Err(MigrateError::UnsupportedServer {
+                server: version.to_owned(),
+            });
+        }
+        DialectKind::Mysql => ((8, 0, 16), "MySQL 8.0.16"),
+        DialectKind::Postgres => ((11, 0, 0), "PostgreSQL 11"),
+        _ => return Ok(()),
+    };
+    // `8.0.46-log`, `16.4 (Debian 16.4-1)`: the leading dotted numbers.
+    let mut parts = version
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    let found = (next(), next(), next());
+    if found < floor.0 {
+        return Err(MigrateError::ServerTooOld {
             server: version.to_owned(),
+            needs: floor.1,
         });
     }
     Ok(())
@@ -946,17 +971,15 @@ pub(crate) fn refuse_server(version: &str) -> Result<(), MigrateError> {
 /// server holds no v2 table and no file changed (design item 29).
 ///
 /// # Errors
-/// A MariaDB server, or driver failures.
+/// A refused server ([`refuse_server`]), or driver failures.
 pub(crate) async fn refuse_unsupported(pool: &Pool) -> Result<(), MigrateError> {
-    #[cfg(feature = "mysql")]
-    #[allow(irrefutable_let_patterns)] // MySQL-only builds
-    if let Pool::Mysql(my) = pool {
-        let version: String = sqlx::query_scalar("SELECT CAST(VERSION() AS CHAR)")
-            .fetch_one(my)
-            .await?;
-        refuse_server(&version)?;
+    let d = pool.dialect();
+    if let Some(sql) = d.server_version_sql() {
+        let rows: Vec<(String,)> = raw_query_pool(sql, Vec::new(), pool).await?;
+        if let Some((version,)) = rows.first() {
+            refuse_server(d.kind(), version)?;
+        }
     }
-    let _ = pool;
     Ok(())
 }
 
@@ -974,7 +997,7 @@ impl Ledger {
             .bind(&self.table)
             .fetch_one(my)
             .await?;
-            refuse_server(&version)?;
+            refuse_server(DialectKind::Mysql, &version)?;
             return Ok(n > 0);
         }
         Ok(crate::migrate::try_table_exists_here(pool, &self.table).await?)
@@ -988,6 +1011,27 @@ impl Ledger {
     /// The events table's name, quoted.
     fn qe(&self, pool: &Pool) -> String {
         pool.dialect().quote_ident(&self.events)
+    }
+
+    /// Seconds since each applied row finished, keyed by `(app, id)`;
+    /// `None` for a row with no finish stamp (adopted, or an older release's).
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub(crate) async fn applied_ages(
+        &self,
+        pool: &Pool,
+    ) -> Result<Vec<(String, String, Option<i64>)>, MigrateError> {
+        if !self.present(pool).await? {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT app, id, {} FROM {} WHERE state = {}",
+            age_sql(pool, "finished_at"),
+            self.qt(pool),
+            p(pool, 1)
+        );
+        Ok(raw_query_pool(&sql, vec![s(RowState::Applied.as_str())], pool).await?)
     }
 
     /// Create the ledger and events tables if absent (the caller holds the lock).
@@ -2145,7 +2189,7 @@ mod tests {
     #[test]
     fn mariadb_is_refused_with_one_typed_error() {
         for v in ["11.4.2-MariaDB-ubu2404", "5.5.5-10.6.12-MariaDB-log"] {
-            let e = super::refuse_server(v).expect_err(v);
+            let e = super::refuse_server(super::DialectKind::Mysql, v).expect_err(v);
             assert!(
                 matches!(&e, super::MigrateError::UnsupportedServer { server } if server == v),
                 "{e:?}"
@@ -2158,7 +2202,35 @@ mod tests {
                 "{msg}"
             );
         }
-        super::refuse_server("8.0.46").unwrap();
+        super::refuse_server(super::DialectKind::Mysql, "8.0.46").unwrap();
+    }
+
+    #[test]
+    fn a_server_below_the_floor_is_refused() {
+        use super::DialectKind::{Mysql, Postgres, Sqlite};
+        for (k, v, needs) in [
+            (Mysql, "8.0.15", "MySQL 8.0.16"),
+            (Mysql, "5.7.44-log", "MySQL 8.0.16"),
+            (Postgres, "10.23 (Debian 10.23-1)", "PostgreSQL 11"),
+            (Postgres, "9.6.24", "PostgreSQL 11"),
+        ] {
+            let e = super::refuse_server(k, v).expect_err(v);
+            assert!(
+                matches!(&e, super::MigrateError::ServerTooOld { server, needs: n }
+                    if server == v && *n == needs),
+                "{e:?}"
+            );
+        }
+        for (k, v) in [
+            (Mysql, "8.0.16"),
+            (Mysql, "8.4.13"),
+            (Postgres, "11.0"),
+            (Postgres, "16.16 (Debian 16.16-1.pgdg13+1)"),
+            (Postgres, "18beta1"),
+            (Sqlite, "3.31.0"),
+        ] {
+            super::refuse_server(k, v).expect(v);
+        }
     }
 
     /// A plan from a newer minor release is refused even when it decodes;

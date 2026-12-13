@@ -49,6 +49,17 @@ pub(crate) struct MakeOptions {
     pub(crate) no_split: bool,
 }
 
+impl MakeOptions {
+    /// The configured backends; PostgreSQL when none is.
+    fn configured_backends(&self) -> Vec<Backend> {
+        if self.backends.is_empty() {
+            vec![Backend::Postgres]
+        } else {
+            self.backends.clone()
+        }
+    }
+}
+
 /// A contract op (6.8): a drop, a rename or move, NOT NULL on an existing column, or
 /// a narrowing alter.
 pub(crate) fn is_contract_op(op: &Op) -> bool {
@@ -68,6 +79,41 @@ pub(crate) fn is_contract_op(op: &Op) -> bool {
         }
         _ => false,
     }
+}
+
+/// The `(table, column)` of an `alter_column` that removes the default and
+/// leaves NULL-ness alone.
+pub(crate) fn drops_default(op: &Op) -> Option<(&str, &str)> {
+    let Op::AlterColumn {
+        table,
+        column,
+        changes,
+        ..
+    } = op
+    else {
+        return None;
+    };
+    let gone = |from: bool, to: bool| from && !to;
+    let dropped = changes
+        .default
+        .as_ref()
+        .is_some_and(|d| gone(d.from.is_some(), d.to.is_some()))
+        || changes
+            .portable_default
+            .as_ref()
+            .is_some_and(|d| gone(d.from.is_some(), d.to.is_some()));
+    (dropped && changes.nullable.is_none()).then_some((table.as_str(), column.as_str()))
+}
+
+/// Drops the default of a column that stays NOT NULL: old code that leaves
+/// the column out starts failing, so it waits for the contract file.
+fn drops_required_default(op: &Op, new: &StateDoc) -> bool {
+    drops_default(op).is_some_and(|(table, column)| {
+        new.tables
+            .get(table)
+            .and_then(|t| t.column(column))
+            .is_some_and(|c| !c.nullable && !c.has_default())
+    })
 }
 
 /// The file `make` wrote (or would write), with one line per op.
@@ -410,11 +456,7 @@ fn make_target(
         .collect();
     let owned = owned_tables(&mine);
     let at = folder.display().to_string();
-    let backends = if opts.backends.is_empty() {
-        vec![Backend::Postgres]
-    } else {
-        opts.backends.clone()
-    };
+    let backends = opts.configured_backends();
     // Tables outside these models a junction may point at: every chain's
     // and the framework's.
     let mut known = State::default();
@@ -477,7 +519,10 @@ fn make_target(
         .collect();
     let contract: Vec<bool> = decoded
         .iter()
-        .map(|op| op.as_ref().is_some_and(is_contract_op))
+        .map(|op| {
+            op.as_ref()
+                .is_some_and(|o| is_contract_op(o) || drops_required_default(o, &plan.new))
+        })
         .collect();
     // An expand op moves ahead of the contract ops before it only when it
     // commutes with each of them (4.5).
@@ -542,6 +587,15 @@ fn make_target(
             files.push((path.clone(), t1));
             files.push((path2, t2));
         }
+    }
+    if files.is_empty() && plan.fill_split {
+        return Err(err(
+            Code::Fill,
+            &at,
+            "a `--fill` default must be dropped in a contract file, and this change cannot be \
+             split into an expand and a contract file: pass `--no-split` to fill in one step \
+             (old code then fails to insert), or make the other changes in their own migration",
+        ));
     }
     if files.is_empty() {
         let text = file(&id, leaves, &plan.ops, any_contract, true)?;
@@ -1524,6 +1578,8 @@ struct Plan {
     lines: Vec<String>,
     depends_on: Vec<String>,
     new: StateDoc,
+    /// A `--fill` became a default the contract file drops: no one-file plan.
+    fill_split: bool,
 }
 
 /// An op without `v`: the file's [`super::format::stamp`] sets it.
@@ -1667,8 +1723,13 @@ fn diff(
     let mut add_indexes = Vec::new();
     let mut add_checks = Vec::new();
     let mut add_fks = Vec::new();
+    // Each `--fill` default's drop: last, alone, so it splits into contract.
+    let mut fill_drops = Vec::new();
     let mut lines: Vec<(usize, String)> = Vec::new();
     let mut depends_on = BTreeSet::new();
+    // SQLite drops a default by a rebuild, so a split buys it nothing.
+    let backends = opts.configured_backends();
+    let split_fills = !opts.no_split && backends.iter().any(|b| *b != Backend::Sqlite);
 
     for (name, e) in &new.externs {
         if old.externs.get(name.as_str()).map(|x| x.normalised()) != Some(e.normalised()) {
@@ -1885,7 +1946,27 @@ fn diff(
                 None => {
                     let key = format!("{name}.{}", c.column);
                     let mut payload = json!({"table": name, "column": field_json(c, None)});
-                    if let Some(fill) = fills.get(&key) {
+                    if let Some(fill) = fills.get(&key).filter(|_| split_fills) {
+                        let lit =
+                            super::fill::FillLiteral::parse(fill, c, &backends).map_err(|why| {
+                                err(
+                                    Code::Fill,
+                                    at,
+                                    format!(
+                                        "`--fill {key}={fill}` cannot stay as a default until the \
+                                     contract file: {why}. Give a literal, or `--no-split` to \
+                                     fill in one step (old code then fails to insert)"
+                                    ),
+                                )
+                            })?;
+                        let with = lit.on(c);
+                        payload["column"] = field_json(&with, None);
+                        fill_drops.push(op(
+                            "alter_column",
+                            json!({"table": name, "column": c.column, "changes": changes(&with, c)}),
+                        ));
+                        lines.push((12, format!("~ alter_column {key} (drop the fill default)")));
+                    } else if let Some(fill) = fills.get(&key) {
                         payload["fill"] = json!(fill);
                     } else if !c.nullable && !c.has_default() && c.generated_as.is_none() {
                         return Err(err(
@@ -1966,7 +2047,7 @@ fn diff(
     }
     // Drop dependants first: tables that others pointed at go last.
     drop_tables.reverse();
-    let ops: Vec<Value> = [
+    let mut ops: Vec<Value> = [
         externs,
         drop_fks,
         drop_checks,
@@ -1986,8 +2067,11 @@ fn diff(
     .into_iter()
     .flatten()
     .collect();
+    let before_fill_drops = ops.len();
+    ops.extend(fill_drops);
     lines.sort_by_key(|(k, _)| *k);
     Ok(Plan {
+        fill_split: ops.len() > before_fill_drops,
         ops,
         lines: lines.into_iter().map(|(_, l)| l).collect(),
         depends_on: depends_on.into_iter().collect(),

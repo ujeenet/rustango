@@ -236,6 +236,41 @@ auf ihre Dateien verweisen; Datenbanken, die voneinander abhängen, werden beim 
 `--database` wird eine Datei, deren `depends_on` eine auf einer anderen Datenbank noch offene Datei nennt, abgelehnt,
 bevor etwas läuft.
 
+## Eine Pflichtspalte hinzufügen
+
+`make --fill t.c=<wert>` für eine neue NOT-NULL-Spalte schreibt auf PostgreSQL und MySQL zwei Dateien:
+
+- die Expand-Datei fügt die Spalte mit `<wert>` als Default hinzu, so bekommen bestehende Zeilen den Wert und Code,
+  der die Spalte noch nicht kennt, kann weiter einfügen;
+- die Contract-Datei entfernt diesen Default (ein `alter_column` allein in seiner Datei). Danach schlägt ein
+  Insert ohne die Spalte fehl: liefern Sie sie erst aus, wenn kein alter Code mehr läuft. Für ein Zurück rollen Sie
+  die App vor diesem Schritt zurück, nicht danach.
+
+Der Wert muss ein Literal des Spaltentyps sein, das auf jedem konfigurierten Backend gleich gelesen wird: eine Zahl,
+`true`/`false` oder ein String, Datum oder eine Uhrzeit in Anführungszeichen ohne Backslash. Auf MySQL werden ein
+String ohne `max_length`, ein JSON-Wert und `now()` abgelehnt, weil MySQL dafür die ganze Tabelle kopieren würde.
+Einen Wert, den `make` nicht als Default halten kann (ein Ausdruck, eine andere Spalte), lehnt `make` mit dem Fix ab:
+`--no-split` schreibt stattdessen das einstufige `fill`, das jede Zeile setzt und keinen Default hinterlässt. Dann
+scheitert alter Code ab der Expand-Datei beim Einfügen. Dieselbe Ablehnung kommt, wenn sich die übrigen Änderungen
+des Laufs nicht auf zwei Dateien aufteilen lassen.
+
+Nur auf SQLite (`--backends sqlite`) schreibt `make` das einstufige `fill`: Ein Default-Drop baut dort die Tabelle
+neu, und ein SQLite-Projekt läuft auf einem Knoten. Unter Tenancy wartet eine Contract-Datei auf den Expand-Head
+jedes Tenants, ein hängender oder fehlgeschlagener Tenant hält also jede Contract-Datei zurück.
+
+## Eine Spalte ohne Ausfall umbenennen
+
+`rename_column` ist ein natives Umbenennen in der Contract-Datei: Alter Code, der den alten Namen liest, scheitert,
+sobald sie läuft. Damit alter und neuer Code beide überleben, nutzen Sie fünf Schritte über drei Releases:
+
+1. Die neue Spalte nullable hinzufügen (`make`) und in Batches aus der alten befüllen (ein `data_sql`-Op mit
+   `batch` oder ein [Rust-Datenschritt](migrations-v2-data-steps.md)).
+2. Code ausliefern, der beide Spalten schreibt und noch die alte liest.
+3. Läuft dieser Code überall, erneut befüllen (für Zeilen des ältesten Codes), dann Code ausliefern, der nur die
+   neue Spalte liest und schreibt.
+4. Die neue Spalte, falls nötig, in einer Contract-Datei NOT NULL machen.
+5. Das alte Feld aus dem Modell entfernen und `make` ausführen: Der Drop landet in einer Contract-Datei.
+
 ## Eine Datei von Hand schreiben
 
 `make` schreibt Schema-Operationen. Schreibe Daten- und Raw-SQL-Operationen von Hand in eine neue Datei (die nächste Nummer, `parents` auf das

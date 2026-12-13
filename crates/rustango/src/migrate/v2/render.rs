@@ -830,6 +830,23 @@ fn index_snapshot(table: &str, i: &IndexDef) -> IndexSnapshot {
 
 /// The column as `CREATE TABLE`/`ADD COLUMN` writes it: a raw default as
 /// written, a typed one in the dialect's own spelling (design item 21).
+/// MySQL's `DROP DEFAULT` / `SET DEFAULT <literal>` when only the default
+/// changes; `None` for anything else, an expression default included.
+fn mysql_default_only(from: &ColumnDef, to: &ColumnDef) -> Option<String> {
+    let bare = |c: &ColumnDef| ColumnDef {
+        default: None,
+        portable_default: None,
+        ..c.clone()
+    };
+    if bare(from) != bare(to) || from == to {
+        return None;
+    }
+    let Some(text) = to.rendered_default(Backend::Mysql) else {
+        return Some("DROP DEFAULT".to_owned());
+    };
+    (!text.trim_start().starts_with('(')).then(|| format!("SET DEFAULT {text}"))
+}
+
 fn col_def(d: &dyn Dialect, c: &ColumnDef) -> String {
     let mode = if c.portable_default.is_some() {
         DefaultText::Translate
@@ -2425,11 +2442,19 @@ impl Render<'_> {
         let at = self.at(table)?;
         match self.b {
             Backend::Mysql => Ok(vec![auto(
-                format!(
-                    "ALTER TABLE {} MODIFY COLUMN {}",
-                    at.quoted(d),
-                    col_def(d, to)
-                ),
+                match mysql_default_only(from, to) {
+                    // Metadata only; `MODIFY` would rebuild the table.
+                    Some(clause) => format!(
+                        "ALTER TABLE {} ALTER COLUMN {} {clause}",
+                        at.quoted(d),
+                        q(d, column)
+                    ),
+                    None => format!(
+                        "ALTER TABLE {} MODIFY COLUMN {}",
+                        at.quoted(d),
+                        col_def(d, to)
+                    ),
+                },
                 vec![Expect::Column {
                     table: at,
                     column: to.clone(),

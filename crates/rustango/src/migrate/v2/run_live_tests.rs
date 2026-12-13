@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::sql::{raw_execute_pool, Pool};
+use crate::sql::{raw_execute_pool, raw_query_pool, Pool};
 
 /// A database of the test's own; `Drop` removes a server database.
 struct Db {
@@ -6315,7 +6315,90 @@ async fn a_model_on_the_through_table_owns_it(b: B) {
     );
 }
 
+/// `make --fill` live: code that leaves the new NOT NULL column out keeps
+/// inserting until the contract file drops the fill default.
+async fn old_writer_survives_expand(b: B) {
+    let Some(db) = fresh(b).await else { return };
+    let pool = &db.pool;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("migrations");
+    let models = |fields: Value| -> crate::migrate::snapshot::SchemaSnapshot {
+        serde_json::from_value(json!({"tables": [{"name": "ow_item", "model": "OwItem",
+            "fields": fields}]}))
+        .unwrap()
+    };
+    let field = |name: &str, extra: Value| {
+        let mut f = json!({"name": name, "column": name, "ty": "i64", "nullable": false,
+            "primary_key": false});
+        for (k, v) in extra.as_object().unwrap() {
+            f[k] = v.clone();
+        }
+        f
+    };
+    let id = field("id", json!({"primary_key": true}));
+    let name = field(
+        "name",
+        json!({"ty": "string", "max_length": 40, "nullable": true}),
+    );
+    let qty = field("qty", json!({}));
+    let mut mk = super::super::make::MakeOptions {
+        backends: vec![Backend::Postgres, Backend::Mysql, Backend::Sqlite],
+        ..super::super::make::MakeOptions::default()
+    };
+    let stem = |p: &Path| p.file_stem().unwrap().to_str().unwrap().to_owned();
+    let first = super::super::make::make(&dir, &dir, &models(json!([id, name])), &mk)
+        .unwrap()
+        .unwrap();
+    migrate(pool, &dir, &opts()).await.unwrap();
+    let exec = |sql: &'static str| raw_execute_pool(sql, Vec::new(), pool);
+    exec("INSERT INTO ow_item (id, name) VALUES (1, 'before')")
+        .await
+        .unwrap();
+    mk.fills.insert("ow_item.qty".into(), "5".into());
+    let made = super::super::make::make(&dir, &dir, &models(json!([id, name, qty])), &mk)
+        .unwrap()
+        .unwrap();
+    let expand = stem(&made.path);
+    let up_to = Options {
+        up_to: Some(expand.clone()),
+        ..opts()
+    };
+    migrate(pool, &dir, &up_to).await.unwrap();
+    // The old release's insert: it knows no `qty`.
+    exec("INSERT INTO ow_item (id, name) VALUES (2, 'old code')")
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: an old writer fails after expand: {e}"));
+    let qty_of = || async {
+        raw_query_pool::<(i64, i64)>("SELECT id, qty FROM ow_item ORDER BY id", Vec::new(), pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(qty_of().await, [(1, 5), (2, 5)], "{b:?}");
+    let rep = migrate(pool, &dir, &opts()).await.unwrap();
+    assert_eq!(rep.applied, [stem(&made.written[1])], "{b:?}");
+    let e = exec("INSERT INTO ow_item (id, name) VALUES (3, 'old code')").await;
+    assert!(e.is_err(), "{b:?}: the contract file left a default");
+    exec("INSERT INTO ow_item (id, name, qty) VALUES (3, 'new code', 9)")
+        .await
+        .unwrap();
+    // Rolling the contract back puts the default back.
+    downgrade_to(pool, &dir, &expand, &opts()).await.unwrap();
+    exec("INSERT INTO ow_item (id, name) VALUES (4, 'old again')")
+        .await
+        .unwrap_or_else(|e| panic!("{b:?}: the contract's rollback left no default: {e}"));
+    assert_eq!(qty_of().await, [(1, 5), (2, 5), (3, 9), (4, 5)], "{b:?}");
+    downgrade_to(pool, &dir, &stem(&first.path), &opts())
+        .await
+        .unwrap();
+    assert_eq!(columns(pool, "ow_item").await, ["id", "name"], "{b:?}");
+    let ids: Vec<(i64,)> = raw_query_pool("SELECT id FROM ow_item ORDER BY id", Vec::new(), pool)
+        .await
+        .unwrap();
+    assert_eq!(ids, [(1,), (2,), (3,), (4,)], "{b:?}: window rows survive");
+}
+
 per_backend!(
+    old_writer_survives_expand,
     a_model_on_the_through_table_owns_it,
     apply_rollback_reapply,
     embedded_runs_system_chain_and_apps,

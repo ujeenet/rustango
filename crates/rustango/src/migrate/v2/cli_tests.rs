@@ -594,3 +594,54 @@ async fn make_warns_on_an_app_with_no_models() {
     assert!(out.contains("Models seen: none"), "{out}");
     assert!(out.ends_with("No changes detected.\n"), "{out}");
 }
+
+/// A pending contract file that drops a fill default: `status` shows the
+/// expand's age, `check --drift` the temporary default, `apply` the warning.
+#[tokio::test]
+async fn a_pending_fill_contract_shows_in_status_drift_and_apply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("migrations");
+    v2_project(&dir);
+    let add = json!({"op": "add_column", "v": 1, "table": "cl_t",
+        "column": {"column": "q", "ty": "i32", "nullable": false, "default": "5"}});
+    let drop = json!({"op": "alter_column", "v": 1, "table": "cl_t", "column": "q",
+        "changes": {"default": {"from": "5", "to": null}}});
+    for (id, parent, op, phase) in [
+        ("0003_q", "0002_n", add, None),
+        ("0004_q_contract", "0003_q", drop, Some("contract")),
+    ] {
+        let mut f = json!({"engine": 2, "format": 1, "id": id, "app": "project",
+            "parents": [parent], "target": "tenant", "operations": [op]});
+        if let Some(p) = phase {
+            f["phase"] = json!(p);
+        }
+        std::fs::write(dir.join(format!("{id}.json")), f.to_string()).unwrap();
+    }
+    let pool = sqlite(tmp.path()).await;
+    cli(&pool, &dir, &["dbmigrate", "apply", "0003_q"])
+        .await
+        .unwrap();
+    let out = cli(&pool, &dir, &["dbmigrate", "status"]).await.unwrap();
+    assert!(
+        out.ends_with(
+            "[ ] project:0004_q_contract (contract; its expand file was applied 0 day(s) ago)\n"
+        ),
+        "{out}"
+    );
+    let out = cli(&pool, &dir, &["dbmigrate", "check", "--drift"])
+        .await
+        .unwrap();
+    assert_eq!(
+        out,
+        "note: `cl_t.q` keeps a temporary default until contract file 0004_q_contract runs\n\
+         No drift.\n"
+    );
+    let out = cli(&pool, &dir, &["dbmigrate", "apply"]).await.unwrap();
+    assert!(
+        out.starts_with("Contract file 0004_q_contract runs now: old code must be gone.")
+            && out.contains("Applied 0004_q_contract"),
+        "{out}"
+    );
+    let out = cli(&pool, &dir, &["dbmigrate", "status"]).await.unwrap();
+    assert!(out.ends_with("[X] project:0004_q_contract\n"), "{out}");
+}
