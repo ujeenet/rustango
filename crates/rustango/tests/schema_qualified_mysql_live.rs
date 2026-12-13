@@ -195,19 +195,16 @@ async fn crud_join_and_refusals_hit_the_qualified_table() {
     survivor.delete(&pool).await.unwrap();
     assert!(other_names(&pool).await.is_empty());
 
-    // Truncate cannot name the table yet: refused, and the same-named
-    // table in the pool's database keeps its rows.
-    let err = Kind::truncate(&pool).await.unwrap_err();
-    assert!(
-        matches!(
-            err,
-            ExecError::QualifiedTableUnsupported {
-                operation: "truncate",
-                ..
-            }
-        ),
-        "{err:?}"
-    );
+    // Truncate empties the real table; the same-named one here keeps its rows.
+    let mut again = Kind {
+        id: Auto::default(),
+        name: "again".into(),
+    };
+    again.save(&pool).await.unwrap();
+    assert_eq!(other_names(&pool).await, ["again"]);
+    assert_eq!(Kind::truncate(&pool).await.unwrap(), 1);
+    assert!(other_names(&pool).await.is_empty());
+    // A cascade cannot find what references it there: refused.
     let err = Kind::truncate_cascade(&pool).await.unwrap_err();
     assert!(
         matches!(

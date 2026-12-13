@@ -4,6 +4,20 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.
+- Engine v1 `makemigrations` indexes each new foreign key that no index, unique column or primary key covers (`<table>_<column>_idx`), as engine v2 does. Existing foreign keys are left as they are.
+
+### Fixed
+
+- An audited `schema = "…"` model's `truncate` / `truncate_cascade` emptied the same-named table in the connection's own database.
+- Engine v1 records a rollback that fails part way and refuses to run it again (`MigrateError::RollbackUnfinished`); a failure inside a non-atomic migration's first operation is recorded too.
+- `manage migrate` returns `PartiallyApplied` / `Unfinished` typed after the system chain or another app folder applied, not as text.
+- Engine v2 `adopt` refuses a database with an engine v1 migration or rollback recorded as unfinished.
+- A ledger name whose marker or engine v2 tables would pass 63 bytes is refused instead of failing on MySQL and colliding on Postgres.
+- Creating a tenant refuses a sibling name that is an existing off-pattern tenant's database; its first run would have adopted it.
+
 ## [0.95.0] — 2026-12-12
 
 The last release that breaks the API before 1.0.0; see UPGRADING.md. Thanks to [Aleksandr Pastukhanov](https://github.com/apastukhanov), who led migrations engine v2. **Upgrade step:** roles now have a `managed` flag, false on existing rows. Seeds and SSO role maps refuse an unmanaged role, so after `migrate` adopt each role they name with `manage adopt-role <tenant> <name>` (or tick Managed as a superuser).

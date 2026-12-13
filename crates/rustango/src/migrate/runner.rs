@@ -388,6 +388,28 @@ fn validate_ledger_name(name: &str) {
         "Builder::ledger({name:?}) is not a valid SQL identifier — \
          must match [A-Za-z_][A-Za-z0-9_]* and be ≤ 63 bytes"
     );
+    if let Err(e) = refuse_long_ledger(name) {
+        panic!("Builder::ledger({name:?}): {e}");
+    }
+}
+
+/// Refuse a ledger whose marker or engine v2 tables would pass the 63-byte
+/// identifier limit: MySQL refuses them, Postgres cuts them onto each other.
+fn refuse_long_ledger(ledger: &str) -> Result<(), MigrateError> {
+    let v2 = super::v2::ledger::Ledger::for_base(ledger);
+    let derived = [
+        Unfinished::table(ledger),
+        v2.table,
+        v2.events,
+        v2.progress,
+        v2.undo,
+    ];
+    match derived.into_iter().find(|n| n.len() > 63) {
+        Some(long) => Err(MigrateError::Validation(format!(
+            "ledger `{ledger}` is too long: its table `{long}` would pass 63 bytes"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Postgres advisory-lock key used to serialize concurrent
@@ -1194,6 +1216,7 @@ pub async fn ensure_ledger_with_ledger(
 /// Every v1 ledger write starts here, so a database switched to engine v2
 /// is refused here.
 async fn create_ledger_locked(pool: &crate::sql::Pool, ledger: &str) -> Result<(), MigrateError> {
+    refuse_long_ledger(ledger)?;
     refuse_switched_db(pool, ledger).await?;
     // Was a three-arm match on the dialect name with a hand-written
     // type + DEFAULT each, whose SQLite arm carried a copy of #1464's
@@ -5663,8 +5686,8 @@ impl SegmentFailed {
     }
 }
 
-/// `error` as [`MigrateError::PartiallyApplied`] once `applied` operations
-/// committed; unchanged before that.
+/// `error` as [`MigrateError::PartiallyApplied`] once an operation or a
+/// DDL statement committed; unchanged before that.
 fn partially_applied(
     name: &str,
     applied: usize,
@@ -5672,7 +5695,7 @@ fn partially_applied(
     ddl_applied: usize,
     error: MigrateError,
 ) -> MigrateError {
-    if applied == 0 {
+    if applied == 0 && ddl_applied == 0 {
         return error;
     }
     let source = match error {
@@ -5824,11 +5847,14 @@ async fn execute_nonatomic_data(pool: &crate::sql::Pool, sql: &str) -> Result<()
     Ok(())
 }
 
-/// Run `step` for the non-atomic runners, on any backend.
+/// Run `step` for the non-atomic runners, on any backend. `committed` counts
+/// its statements that committed, so a failure part way through one op is
+/// still partial (SQLite: the step, in its own transaction).
 async fn run_step_pool(
     pool: &crate::sql::Pool,
     step: Step<'_>,
     dropped: &mut DroppedFks,
+    committed: &mut usize,
 ) -> Result<Vec<String>, MigrateError> {
     let _ = &dropped;
     match pool {
@@ -5841,6 +5867,7 @@ async fn run_step_pool(
                 let mut tx = conn.begin().await?;
                 let deferred = run_step_sqlite(&mut tx, step).await?;
                 tx.commit().await?;
+                *committed += 1;
                 Ok(deferred)
             }
             .await;
@@ -5857,6 +5884,7 @@ async fn run_step_pool(
                 .await?;
             for stmt in mysql_statements(&mut conn, &step, dropped).await? {
                 crate::sql::audited::query(stmt).execute(&mut *conn).await?;
+                *committed += 1;
             }
             Ok(step.batch.deferred_fks)
         }
@@ -5871,6 +5899,7 @@ async fn run_step_pool(
             readds.into_iter().for_each(|sql| dropped.push(sql));
             for stmt in stmts {
                 crate::sql::audited::query(stmt).execute(&mut *conn).await?;
+                *committed += 1;
             }
             Ok(step.batch.deferred_fks)
         }
@@ -6037,11 +6066,11 @@ async fn apply_nonatomic_pool(
         for op in &mig.forward {
             match op {
                 Operation::Schema(change) => {
-                    let step = run_step_pool(pool, steps.next_step(), &mut dropped)
-                        .await
-                        .map_err(|e| lock.name(e, &mig.name, Some(change.table())))?;
+                    let step =
+                        run_step_pool(pool, steps.next_step(), &mut dropped, &mut ddl_applied)
+                            .await
+                            .map_err(|e| lock.name(e, &mig.name, Some(change.table())))?;
                     deferred_fks.extend(step);
-                    ddl_applied += 1;
                 }
                 Operation::Data(d) => {
                     execute_nonatomic_data(pool, &d.sql)
@@ -6586,32 +6615,42 @@ async fn apply_one_pool(
     } else {
         apply_nonatomic_pool(pool, mig, before, ledger, placed).await
     };
-    if let Err(MigrateError::PartiallyApplied {
-        migration,
-        applied,
-        total,
-        ..
-    }) = &ran
-    {
-        if let Err(e) = Unfinished::record(pool, ledger, migration, *applied, *total).await {
-            tracing::error!(
-                target: "rustango::migrate::runner", migration = %migration,
-                "could not record the migration as unfinished: {e}"
-            );
-        }
-    }
-    ran
+    Unfinished::record_partial(pool, ledger, ran).await
 }
 
 /// The record of migrations an earlier run left [`MigrateError::PartiallyApplied`],
 /// beside `ledger`, made on the first one. `migrate` refuses them until
 /// `migrate --fake` records them applied.
-struct Unfinished;
+pub(crate) struct Unfinished;
 
 impl Unfinished {
     /// The marker table for `ledger`.
-    fn table(ledger: &str) -> String {
+    pub(crate) fn table(ledger: &str) -> String {
         format!("{}_unfinished", ledger.trim_end_matches('_'))
+    }
+
+    /// Record a run that `ran` left [`MigrateError::PartiallyApplied`], then
+    /// pass it on.
+    async fn record_partial(
+        pool: &crate::sql::Pool,
+        ledger: &str,
+        ran: Result<(), MigrateError>,
+    ) -> Result<(), MigrateError> {
+        if let Err(MigrateError::PartiallyApplied {
+            migration,
+            applied,
+            total,
+            ..
+        }) = &ran
+        {
+            if let Err(e) = Self::record(pool, ledger, migration, *applied, *total).await {
+                tracing::error!(
+                    target: "rustango::migrate::runner", migration = %migration,
+                    "could not record the migration as unfinished: {e}"
+                );
+            }
+        }
+        ran
     }
 
     async fn record(
@@ -6646,31 +6685,62 @@ impl Unfinished {
         Ok(())
     }
 
-    /// `Err(Unfinished)` when an earlier run left `name` partially applied.
+    /// `Err(Unfinished)` when an earlier run left pending `name` partially applied.
     async fn refuse(pool: &crate::sql::Pool, ledger: &str, name: &str) -> Result<(), MigrateError> {
-        let table = Self::table(ledger);
-        if !try_table_exists_here(pool, &table).await? {
-            return Ok(());
-        }
-        let sql = format!(
-            "SELECT applied, total FROM {table} WHERE name = {}",
-            pool.dialect().placeholder(1)
-        );
-        let rows: Vec<(i64, i64)> = crate::sql::raw_query_pool(
-            &sql,
-            vec![crate::core::SqlValue::String(name.to_owned())],
-            pool,
-        )
-        .await?;
-        match rows.first() {
+        match Self::find(pool, ledger, Some(name)).await?.pop() {
             None => Ok(()),
-            Some(&(applied, total)) => Err(MigrateError::Unfinished {
-                migration: name.to_owned(),
-                applied: usize::try_from(applied).unwrap_or_default(),
-                total: usize::try_from(total).unwrap_or_default(),
-                marker: table,
+            Some((migration, applied, total)) => Err(MigrateError::Unfinished {
+                migration,
+                applied,
+                total,
+                marker: Self::table(ledger),
             }),
         }
+    }
+
+    /// `Err(RollbackUnfinished)` when an earlier rollback of applied `name`
+    /// stopped part way.
+    async fn refuse_rollback(
+        pool: &crate::sql::Pool,
+        ledger: &str,
+        name: &str,
+    ) -> Result<(), MigrateError> {
+        match Self::find(pool, ledger, Some(name)).await?.pop() {
+            None => Ok(()),
+            Some((migration, applied, total)) => Err(MigrateError::RollbackUnfinished {
+                migration,
+                applied,
+                total,
+                ledger: ledger.to_owned(),
+                marker: Self::table(ledger),
+            }),
+        }
+    }
+
+    /// The recorded `(name, applied, total)` rows: `name`'s, or every one.
+    pub(crate) async fn find(
+        pool: &crate::sql::Pool,
+        ledger: &str,
+        name: Option<&str>,
+    ) -> Result<Vec<(String, usize, usize)>, MigrateError> {
+        let table = Self::table(ledger);
+        if !try_table_exists_here(pool, &table).await? {
+            return Ok(Vec::new());
+        }
+        let (filter, values) = match name {
+            Some(n) => (
+                format!(" WHERE name = {}", pool.dialect().placeholder(1)),
+                vec![crate::core::SqlValue::String(n.to_owned())],
+            ),
+            None => (String::new(), Vec::new()),
+        };
+        let sql = format!("SELECT name, applied, total FROM {table}{filter} ORDER BY name");
+        let rows: Vec<(String, i64, i64)> = crate::sql::raw_query_pool(&sql, values, pool).await?;
+        let n = |v: i64| usize::try_from(v).unwrap_or_default();
+        Ok(rows
+            .into_iter()
+            .map(|(name, applied, total)| (name, n(applied), n(total)))
+            .collect())
     }
 
     /// Drop `name`'s record: it is applied now.
@@ -6821,6 +6891,8 @@ async fn unapply_locked_pool(
             |squash| replaced_error(name, squash),
         ));
     }
+    // Rerun from the top, the inverse would repeat what committed.
+    Unfinished::refuse_rollback(pool, ledger, name).await?;
     let prev_snapshot = prev_snapshot(&all, &target, dir)?;
 
     let inverted = invert_migration(&target, &prev_snapshot, allow)?;
@@ -6829,11 +6901,12 @@ async fn unapply_locked_pool(
         .await?;
     let after = super::make::rollback_snapshot(&all, &applied, &target, prev_snapshot);
     let placed = placed.as_ref();
-    if target.atomic {
-        unapply_atomic_pool(pool, &target, &inverted, &after, ledger, placed).await?;
+    let ran = if target.atomic {
+        unapply_atomic_pool(pool, &target, &inverted, &after, ledger, placed).await
     } else {
-        unapply_nonatomic_pool(pool, &target, &inverted, &after, ledger, placed).await?;
-    }
+        unapply_nonatomic_pool(pool, &target, &inverted, &after, ledger, placed).await
+    };
+    Unfinished::record_partial(pool, ledger, ran).await?;
 
     Ok(target)
 }
@@ -7052,44 +7125,53 @@ async fn unapply_nonatomic_pool(
     let mut deferred_fks: Vec<String> = Vec::new();
     let mut dropped = DroppedFks::default();
     let lock = super::TableLockTimeout::current();
-    for op in inverted {
-        match op {
-            Operation::Schema(change) => {
-                let step = run_step_pool(pool, steps.next_step(), &mut dropped)
-                    .await
-                    .map_err(|e| lock.name(e, &target.name, Some(change.table())))?;
-                deferred_fks.extend(step);
+    // Each operation commits on its own: a failure after one is partial.
+    let (mut applied, mut ddl_applied) = (0usize, 0usize);
+    let ran: Result<(), MigrateError> = async {
+        for op in inverted {
+            match op {
+                Operation::Schema(change) => {
+                    let step =
+                        run_step_pool(pool, steps.next_step(), &mut dropped, &mut ddl_applied)
+                            .await
+                            .map_err(|e| lock.name(e, &target.name, Some(change.table())))?;
+                    deferred_fks.extend(step);
+                }
+                Operation::Data(d) => {
+                    execute_nonatomic_data(pool, &d.sql)
+                        .await
+                        .map_err(|e| lock.name(e, &target.name, None))?;
+                }
+                Operation::Callback(c) => {
+                    callbacks.run(c, pool.clone()).await?;
+                }
             }
-            Operation::Data(d) => {
-                execute_nonatomic_data(pool, &d.sql)
-                    .await
-                    .map_err(|e| lock.name(e, &target.name, None))?;
-            }
-            Operation::Callback(c) => {
-                callbacks.run(c, pool.clone()).await?;
-            }
+            applied += 1;
         }
+        for stmt in std::mem::take(&mut deferred_fks) {
+            execute_bounded(pool, &stmt)
+                .await
+                .map_err(|e| lock.name(e, &target.name, None))?;
+        }
+        while let Some(stmt) = dropped.next() {
+            execute_bounded(pool, &stmt)
+                .await
+                .map_err(|e| lock.name(e, &target.name, None))?;
+            dropped.restored();
+        }
+        let placeholder = pool.dialect().placeholder(1);
+        let delete_sql = format!("DELETE FROM {ledger} WHERE name = {placeholder}");
+        crate::sql::raw_execute_pool(
+            &delete_sql,
+            ::std::vec![crate::core::SqlValue::String(target.name.clone())],
+            pool,
+        )
+        .await?;
+        Ok(())
     }
-    for stmt in deferred_fks {
-        execute_bounded(pool, &stmt)
-            .await
-            .map_err(|e| lock.name(e, &target.name, None))?;
-    }
-    while let Some(stmt) = dropped.next() {
-        execute_bounded(pool, &stmt)
-            .await
-            .map_err(|e| lock.name(e, &target.name, None))?;
-        dropped.restored();
-    }
-    let placeholder = pool.dialect().placeholder(1);
-    let delete_sql = format!("DELETE FROM {ledger} WHERE name = {placeholder}");
-    crate::sql::raw_execute_pool(
-        &delete_sql,
-        ::std::vec![crate::core::SqlValue::String(target.name.clone())],
-        pool,
-    )
-    .await?;
-    Ok(())
+    .await;
+    let total = inverted.len();
+    ran.map_err(|e| partially_applied(&target.name, applied, total, ddl_applied, e))
 }
 
 #[cfg(test)]
@@ -7208,6 +7290,39 @@ mod tests {
         assert_eq!(names, want);
         assert!(names.iter().all(|n| n.len() <= 63), "{names:?}");
         assert_eq!(super::v2_ledger("app_ledger"), "app_ledger_v2");
+    }
+
+    /// A ledger whose marker or v2 tables would pass 63 bytes is refused, by
+    /// a run and by the builder: MySQL refuses them, Postgres cuts them.
+    #[test]
+    fn a_ledger_too_long_for_its_tables_is_refused() {
+        let fits = "l".repeat(51);
+        let long = "l".repeat(52);
+        assert!(super::refuse_long_ledger(&fits).is_ok());
+        let e = super::refuse_long_ledger(&long).expect_err("too long");
+        assert!(matches!(e, super::MigrateError::Validation(_)), "{e}");
+        let long: &'static str = Box::leak(long.into_boxed_str());
+        assert!(std::panic::catch_unwind(|| super::Builder::new().ledger(long)).is_err());
+    }
+
+    /// A failure after a statement of the first op committed is partial: a
+    /// rerun would repeat that statement.
+    #[test]
+    fn a_committed_statement_of_the_first_op_is_partial() {
+        let e = super::partially_applied("m", 0, 2, 1, super::MigrateError::Validation("x".into()));
+        assert!(
+            matches!(
+                e,
+                super::MigrateError::PartiallyApplied {
+                    applied: 0,
+                    ddl_applied: 1,
+                    ..
+                }
+            ),
+            "{e}"
+        );
+        let e = super::partially_applied("m", 0, 2, 0, super::MigrateError::Validation("x".into()));
+        assert!(matches!(e, super::MigrateError::Validation(_)), "{e}");
     }
 
     /// GET_LOCK's NULL is a server error, not "held elsewhere": polling it would spin forever.

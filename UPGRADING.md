@@ -153,6 +153,15 @@ untouched.
 
 ---
 
+## Unreleased
+
+- `truncate` on a `schema = "…"` model now empties that table instead of returning `QualifiedTableUnsupported`; `truncate_cascade` still refuses it. `orm::audit::truncate_with_audit` takes the model's `ModelSchema` instead of its table name.
+- Engine v1 `makemigrations` adds `<table>_<column>_idx` for each new uncovered foreign key, so a new file may carry a `CreateIndex` it did not before.
+- `MigrateError::RollbackUnfinished` is new. A rollback recorded as stopped is refused until you settle it (finish it and delete its ledger and marker rows, or restore and `migrate --fake <name>`).
+- `Builder::ledger` panics, and a run refuses, for a ledger name over 51 bytes (its `_v2_progress` table would pass 63).
+
+---
+
 ## 0.95.0
 
 - **Grant helpers name the grantor.** `grant_role_perm`, `revoke_role_perm`, `assign_role`, `remove_role`, `set_user_perm`, `clear_user_perm`, their `_for_model` forms and `assign_role_tx` / `remove_role_tx` take a `Grantor` first (after `tx`). Pass `Grantor::System` from app code, seeds and jobs; pass `Grantor::User(id)` when acting for a signed-in user, who then grants only codenames they hold and never to themselves.

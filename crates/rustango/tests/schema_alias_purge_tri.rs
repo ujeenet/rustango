@@ -708,6 +708,54 @@ async fn mysql_an_unclaimed_sibling_is_no_new_tenants_database() {
     my_reset(&root, &all).await;
 }
 
+/// An off-pattern tenant never claims its database: no new tenant's sibling
+/// may be it, or the new tenant's first run would adopt it.
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_an_off_pattern_database_is_no_new_tenants_sibling() {
+    use rustango::testkit::matrix::Backend;
+    let Some(admin) =
+        Backend::MySql.admin_url("mysql_an_off_pattern_database_is_no_new_tenants_sibling")
+    else {
+        return;
+    };
+    let _rule = install().await;
+    let (db, reg, root, pools) = my_registry(&admin).await;
+    let all = [own('a'), dw('a')];
+    my_reset(&root, &all).await;
+    // `<a>_dw` is off the pattern: its tenant gets no names and claims none.
+    exec(&root, &format!("CREATE DATABASE `{}`", dw('a'))).await;
+    let mut off = Org::new(format!("{}-off", own('a')));
+    off.storage_mode = "database".parse().unwrap();
+    off.backend_kind = "mysql".parse().unwrap();
+    off.database_url = Some(on_db(&admin, &dw('a')));
+    off.insert(&reg).await.unwrap();
+
+    exec(&root, &format!("CREATE DATABASE `{}`", own('a'))).await;
+    let err = manage(
+        &pools,
+        db.url(),
+        &[
+            "create-tenant",
+            &own('a'),
+            "--mode",
+            "database",
+            "--database-url",
+            &on_db(&admin, &own('a')),
+        ],
+    )
+    .await
+    .unwrap_err();
+    collision(&err, &dw('a'), "another tenant");
+    assert!(org(&reg, &own('a')).await.is_none());
+    assert!(
+        claims(&reg).await.is_empty(),
+        "a refused create claims nothing"
+    );
+    assert!(my_database_exists(&root, &dw('a')).await);
+    my_reset(&root, &all).await;
+}
+
 /// Purge drops the siblings the tenant claimed (claimed at purge when its
 /// run has not yet) with their claims; another tenant's sibling and the
 /// shared database stay. A sibling another tenant claimed refuses the

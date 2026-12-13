@@ -912,20 +912,23 @@ pub(crate) async fn check_unique(
         }
     }
     if new.claim_own {
-        refuse_unclaimed_sibling(registry, secrets, &rule, &claims, scope, new).await?;
+        refuse_unclaimed_names(registry, secrets, &rule, &claims, scope, new, &wants).await?;
     }
     Ok(())
 }
 
-/// Refuse `new`'s own name when it is a sibling the rule renders for an
-/// existing tenant that has not claimed it yet (its run claims it later).
-async fn refuse_unclaimed_sibling(
+/// Refuse a name of `new` that an existing tenant owns but has not claimed
+/// yet (its run claims it later): `new`'s own name as one of its rendered
+/// siblings, or a sibling of `new` as its own database (off the pattern,
+/// it never claims one), which `new`'s first run would adopt.
+async fn refuse_unclaimed_names(
     registry: &Pool,
     secrets: &super::TenantSecrets,
     rule: &crate::sql::schema_alias::SchemaAliasRule,
     claims: &[TenantSibling],
     scope: Scope,
     new: &NewTenant,
+    wants: &[Want],
 ) -> Result<(), TenancyError> {
     use super::secrets::SecretsResolver as _;
     let registry_place = ServerPlace::of_pool(registry);
@@ -958,10 +961,17 @@ async fn refuse_unclaimed_sibling(
         let Some((place, own)) = target else {
             continue;
         };
-        if scope.key(place.as_str()) == scope.key(new.place.as_str())
-            && rule.rendered_siblings(&own).contains(&new.own)
-        {
+        if scope.key(place.as_str()) != scope.key(new.place.as_str()) {
+            continue;
+        }
+        if rule.rendered_siblings(&own).contains(&new.own) {
             return Err(taken_by_other(new.own.clone(), &org.slug).into());
+        }
+        if wants
+            .iter()
+            .any(|w| w.logical.is_some() && w.physical == own)
+        {
+            return Err(taken_by_other(own, &org.slug).into());
         }
     }
     Ok(())
