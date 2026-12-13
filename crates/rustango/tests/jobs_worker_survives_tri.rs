@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use rustango::core::SqlValue;
 use rustango::jobs::pg::PgJobQueue;
 use rustango::jobs::{
-    Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobQueue, UniqueKey,
+    Dispatch, Enqueued, Job, JobCtx, JobDeadLetter, JobError, JobId, JobQueue, JobRegistry,
+    JobSink, UniqueKey,
 };
 use rustango::sql::Pool;
 use rustango::tri_dialect_test;
@@ -1546,7 +1547,7 @@ async fn routed_queue(pool: &Pool, label: &'static str) -> PgJobQueue {
     if !label.is_empty() {
         q = q.queue_name(label);
     }
-    q.register_with(move |job: Routed| async move {
+    q.register_with(move |job: Routed, _ctx| async move {
         routed_runs()
             .lock()
             .unwrap()

@@ -335,6 +335,9 @@ pub struct Cli {
     /// Set via [`Cli::with_tenant_pools`] (#1456).
     #[cfg(feature = "tenancy")]
     tenant_pools: Option<crate::tenancy::TenantPoolsConfig>,
+    /// See [`Cli::tenant_jobs`].
+    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+    tenant_jobs: Option<crate::jobs::TenantJobs>,
     /// `None` = `ChainSecretsResolver::standard()`. Set via [`Cli::with_secrets`].
     #[cfg(feature = "tenancy")]
     secrets: Option<std::sync::Arc<dyn crate::tenancy::SecretsResolver>>,
@@ -416,6 +419,8 @@ impl Cli {
             provisioning_dir: None,
             #[cfg(feature = "tenancy")]
             tenant_pools: None,
+            #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+            tenant_jobs: None,
             #[cfg(feature = "tenancy")]
             secrets: None,
             #[cfg(feature = "tenancy")]
@@ -756,6 +761,16 @@ impl Cli {
     #[must_use]
     pub fn with_tenant_pools(mut self, config: crate::tenancy::TenantPoolsConfig) -> Self {
         self.tenant_pools = Some(config);
+        self
+    }
+
+    /// Run `jobs`' workers for every active tenant beside the tenancy
+    /// server: started once the fleet is migrated, stopped after the drain
+    /// and before [`Cli::on_shutdown`]. Handlers take `Extension<TenantJobs>`.
+    #[cfg(all(feature = "tenancy", feature = "jobs-postgres"))]
+    #[must_use]
+    pub fn tenant_jobs(mut self, jobs: crate::jobs::TenantJobs) -> Self {
+        self.tenant_jobs = Some(jobs);
         self
     }
 
@@ -2311,6 +2326,10 @@ impl Cli {
         // #1456 — same reason as the dispatch path above.
         if let Some(cfg) = self.tenant_pools.clone() {
             builder = builder.tenant_pools(cfg);
+        }
+        #[cfg(feature = "jobs-postgres")]
+        if let Some(jobs) = self.tenant_jobs.take() {
+            builder = builder.tenant_jobs(jobs);
         }
         if let Some((pool, url)) = migrator {
             builder = builder.migrate_through(pool, url);

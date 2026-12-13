@@ -69,6 +69,9 @@ pub struct Builder<DB: TenantDb> {
     pub(crate) fleet: crate::tenancy::migrate_v2::FleetOptions,
     /// A `running` run silent this long is closed at boot.
     stale_run_after: std::time::Duration,
+    /// [`Self::tenant_jobs`]: started after boot, stopped after the drain.
+    #[cfg(feature = "jobs-postgres")]
+    tenant_jobs: Option<crate::jobs::TenantJobs>,
     /// Mounts registered via [`Builder::with_static_files`].
     /// Nested at `serve` time as `Router::nest(prefix, static_router(files))`
     /// before the admin fallback so they take precedence over the
@@ -205,6 +208,8 @@ impl<DB: TenantDb> Builder<DB> {
             drain_timeout: crate::server::shutdown::DEFAULT_DRAIN_TIMEOUT,
             fleet: crate::tenancy::migrate_v2::FleetOptions::default(),
             stale_run_after: crate::tenancy::provision_store::STALE_RUN_AFTER,
+            #[cfg(feature = "jobs-postgres")]
+            tenant_jobs: None,
             static_dirs: Vec::new(),
             observability: false,
             access_log: None,
@@ -1426,6 +1431,25 @@ impl<DB: TenantDb> Builder<DB> {
         self
     }
 
+    /// Run `jobs`' workers for every active tenant once the fleet is
+    /// migrated, and stop them after the drain. Handlers reach them as
+    /// `Extension<TenantJobs>`.
+    #[cfg(feature = "jobs-postgres")]
+    #[must_use]
+    pub fn tenant_jobs(mut self, jobs: crate::jobs::TenantJobs) -> Self {
+        self.tenant_jobs = Some(jobs);
+        self
+    }
+
+    /// The tenant job workers to start once the router is built.
+    fn pending_jobs(&mut self) -> PendingJobs<DB> {
+        PendingJobs {
+            #[cfg(feature = "jobs-postgres")]
+            jobs: self.tenant_jobs.take(),
+            pools: Arc::clone(&self.pools),
+        }
+    }
+
     /// `run-server --apex`, which beats the apex `from_env` read.
     #[cfg(feature = "manage")]
     pub(crate) fn with_apex(mut self, apex: String) -> Self {
@@ -1506,18 +1530,25 @@ impl<DB: TenantDb> Builder<DB> {
                 .await
                 .map_err(|e| -> Box<dyn std::error::Error> { e })?;
             b.warn_email_gaps();
-            b.into_router().await
+            let jobs = b.pending_jobs();
+            let app = b.into_router().await?;
+            jobs.start(app).await
         }
         .await;
         drop(on_signal);
-        match booted {
-            Ok(app) => gate.open(app.layer(Extension(ListenerPort(port)))),
+        let jobs = match booted {
+            Ok((app, jobs)) => {
+                gate.open(app.layer(Extension(ListenerPort(port))));
+                jobs
+            }
             Err(e) => {
                 serving.abort();
                 return Err(e);
             }
-        }
-        serving.await??;
+        };
+        let served = serving.await;
+        jobs.shutdown().await;
+        served??;
         Ok(())
     }
 
@@ -1542,18 +1573,60 @@ impl<DB: TenantDb> Builder<DB> {
 
     /// [`Self::serve`], a bind failure worded for where `addr` came from.
     pub(crate) async fn serve_from(
-        self,
+        mut self,
         addr: &str,
         from: crate::server::shutdown::AddrFrom,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let drain = self.drain_timeout;
         let apex = self.apex.clone();
         self.warn_email_gaps();
+        let jobs = self.pending_jobs();
         let app = self.into_router().await?;
         let listener = crate::server::bind_announced(addr, Some(&apex), from).await?;
+        let (app, jobs) = jobs.start(app).await?;
         let app = tag_listener_port(app, &listener)?;
-        crate::server::shutdown::serve_until_drained(listener, app, drain).await?;
+        let served = crate::server::shutdown::serve_until_drained(listener, app, drain).await;
+        jobs.shutdown().await;
+        served?;
         Ok(())
+    }
+}
+
+/// [`Builder::tenant_jobs`] before the server starts them.
+struct PendingJobs<DB: TenantDb> {
+    #[cfg(feature = "jobs-postgres")]
+    jobs: Option<crate::jobs::TenantJobs>,
+    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    pools: Arc<TenantPools<DB>>,
+}
+
+impl<DB: TenantDb> PendingJobs<DB> {
+    /// Start the workers and hand `app`'s handlers their `TenantJobs`.
+    async fn start(self, app: Router) -> Result<(Router, ServedJobs), Box<dyn std::error::Error>> {
+        #[cfg(feature = "jobs-postgres")]
+        if let Some(jobs) = self.jobs {
+            let workers = jobs.start(self.pools).await?;
+            return Ok((app.layer(Extension(jobs)), ServedJobs(Some(workers))));
+        }
+        Ok((
+            app,
+            ServedJobs(
+                #[cfg(feature = "jobs-postgres")]
+                None,
+            ),
+        ))
+    }
+}
+
+/// Tenant job workers a server runs; stopped after its drain.
+struct ServedJobs(#[cfg(feature = "jobs-postgres")] Option<crate::jobs::TenantWorkers>);
+
+impl ServedJobs {
+    async fn shutdown(self) {
+        #[cfg(feature = "jobs-postgres")]
+        if let Some(workers) = self.0 {
+            workers.shutdown().await;
+        }
     }
 }
 

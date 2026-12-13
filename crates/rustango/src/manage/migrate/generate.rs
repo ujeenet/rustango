@@ -1156,7 +1156,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
     //
     // Note the crate name: this file is its own binary crate, so `crate::`
     // would mean *this* worker. Job types live in the library, and
-    // `manage make:job WelcomeEmail` writes `src/welcome_email.rs`.
+    // `manage make:job WelcomeEmail` writes `src/welcome_email.rs`, and
+    // `register` needs `use {crate_root}::jobs::JobRegistry;`.
     //
     //   queue.register::<{app_crate}::welcome_email::WelcomeEmail>().await;
 

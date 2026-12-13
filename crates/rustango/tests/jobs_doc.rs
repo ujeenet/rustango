@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue};
+use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobRegistry, JobSink};
 use serde::{Deserialize, Serialize};
 
 /// Poll `pred` until true or a generous timeout (jobs run on worker tasks).
@@ -191,7 +191,7 @@ mod step1 {
         // doc-snippet:end
     }
 
-    use rustango::jobs::{InMemoryJobQueue, JobError, JobQueue};
+    use rustango::jobs::{InMemoryJobQueue, JobError, JobSink};
     use welcome_email::WelcomeEmail;
 
     async fn dispatch(queue: &InMemoryJobQueue) -> Result<(), JobError> {
@@ -206,11 +206,12 @@ mod step1 {
     async fn persistent(pool: rustango::sql::Pool) -> Result<(), Box<dyn std::error::Error>> {
         // doc-snippet:start
         use rustango::jobs::DatabaseJobQueue;   // = rustango::jobs::pg::PgJobQueue
-        use rustango::jobs::JobQueue;
+        use rustango::jobs::{JobQueue, JobRegistry, JobSink};
         use std::sync::Arc;
         use std::time::Duration;
 
-        // 1. Create the jobs table once at boot (idempotent, tri-dialect).
+        // 1. `manage migrate` creates the job tables (each tenant's under tenancy).
+        //    For a pool migrate does not reach, or a worker that may start first:
         DatabaseJobQueue::ensure_table(&pool).await?;
 
         // 2. Build the queue over your pool + N workers, and start it.
@@ -243,7 +244,7 @@ mod app {
 
         use axum::{http::StatusCode, routing::post, Extension, Json, Router};
         use rustango::email::{BoxedMailer, Email};
-        use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue};
+        use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobSink};
         use serde::{Deserialize, Serialize};
 
         #[derive(Serialize, Deserialize)]
@@ -265,7 +266,7 @@ mod app {
         /// boot, before `start()`.
         pub async fn register<Q: JobQueue>(queue: &Q, mailer: BoxedMailer) {
             queue
-                .register_with(move |job: WelcomeEmail| {
+                .register_with(move |job: WelcomeEmail, _ctx| {
                     // The closure runs once per job, so each run takes its own copy.
                     let mailer = mailer.clone();
                     async move {
@@ -408,7 +409,7 @@ mod worker {
     use myblog::blog::models::Post;
     use myblog::welcome_email::WelcomeEmail;
     use rustango::email::Email;
-    use rustango::jobs::{DatabaseJobQueue, JobError, JobQueue};
+    use rustango::jobs::{DatabaseJobQueue, JobError, JobQueue, JobRegistry};
     use rustango::sql::{FetcherPool, Pool};
 
     #[rustango::main]
@@ -423,7 +424,7 @@ mod worker {
         let queue = Arc::new(DatabaseJobQueue::with_workers(pool.clone(), 8));
         // Register the SAME job types the web process dispatches.
         queue
-            .register_with(move |job: WelcomeEmail| {
+            .register_with(move |job: WelcomeEmail, _ctx| {
                 let pool = pool.clone();
                 let mailer = mailer.clone();
                 async move {

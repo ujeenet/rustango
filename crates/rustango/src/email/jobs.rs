@@ -9,7 +9,7 @@
 //!
 //! ```ignore
 //! use rustango::email::jobs::{EmailJobConfig, register_email_job, dispatch_email};
-//! use rustango::jobs::JobQueue;
+//! use rustango::jobs::JobQueue as _;
 //! use rustango::email::BoxedMailer;
 //! use std::sync::Arc;
 //!
@@ -43,9 +43,9 @@ use std::sync::{OnceLock, RwLock};
 use serde::{Deserialize, Serialize};
 
 use crate::email::{BoxedMailer, Email};
-use crate::jobs::{Job, JobError, JobQueue};
+use crate::jobs::{Job, JobError, JobRegistry, JobSink};
 
-/// Fallback mailer for a custom [`JobQueue`] that does not override
+/// Fallback mailer for a custom [`JobRegistry`] that does not override
 /// `register_with`; the built-in queues keep the mailer in the handler.
 fn mailer_registry() -> &'static RwLock<std::collections::HashMap<&'static str, BoxedMailer>> {
     static REG: OnceLock<RwLock<std::collections::HashMap<&'static str, BoxedMailer>>> =
@@ -121,7 +121,7 @@ async fn send(mailer: &BoxedMailer, email: &Email) -> Result<(), JobError> {
 /// share one `rustango_jobs` table, so any of them may send any queued
 /// mail: use one mailer per jobs table, or give each queue its own
 /// `PgJobQueue::queue_name`.
-pub async fn register_email_job<Q: JobQueue>(queue: &Q, cfg: EmailJobConfig) {
+pub async fn register_email_job<Q: JobRegistry>(queue: &Q, cfg: EmailJobConfig) {
     #[cfg(feature = "jobs-postgres")]
     warn_on_second_db_mailer(queue, &cfg.mailer);
     // Only for a custom queue that does not override `register_with`.
@@ -131,7 +131,7 @@ pub async fn register_email_job<Q: JobQueue>(queue: &Q, cfg: EmailJobConfig) {
         .insert(EmailJob::NAME, cfg.mailer.clone());
     let mailer = cfg.mailer;
     queue
-        .register_with(move |job: EmailJob| {
+        .register_with(move |job: EmailJob, _ctx| {
             let mailer = mailer.clone();
             async move { send(&mailer, &job.email).await }
         })
@@ -140,7 +140,7 @@ pub async fn register_email_job<Q: JobQueue>(queue: &Q, cfg: EmailJobConfig) {
 
 /// Warn once per database and queue name when two queues get different mailers.
 #[cfg(feature = "jobs-postgres")]
-fn warn_on_second_db_mailer<Q: JobQueue>(queue: &Q, mailer: &BoxedMailer) {
+fn warn_on_second_db_mailer<Q: JobRegistry>(queue: &Q, mailer: &BoxedMailer) {
     let any: &dyn std::any::Any = queue;
     let Some(q) = any.downcast_ref::<crate::jobs::pg::PgJobQueue>() else {
         return;
@@ -187,7 +187,7 @@ fn mixed_db_mailers(db: DbQueue, queue_id: usize, mailer: &BoxedMailer) -> bool 
 /// [`JobError::Fatal`] when [`Email::validate`] rejects the message;
 /// [`JobError::Queue`] when the enqueue fails, for example the
 /// database is down or the payload will not serialize.
-pub async fn dispatch_email<Q: JobQueue>(queue: &Q, email: &Email) -> Result<(), JobError> {
+pub async fn dispatch_email<Q: JobSink>(queue: &Q, email: &Email) -> Result<(), JobError> {
     email
         .validate()
         .map_err(|e| JobError::Fatal(format!("email: {e}")))?;

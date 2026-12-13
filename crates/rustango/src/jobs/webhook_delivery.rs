@@ -93,7 +93,7 @@ use uuid::Uuid;
 
 use crate::http::outbound::{self, TargetError, TargetPolicy};
 use crate::http::webhook::{sign as sign_body, sign_delivery, SignatureFormat};
-use crate::jobs::{exponential_backoff, Job, JobError, JobQueue};
+use crate::jobs::{exponential_backoff, Job, JobError, JobRegistry, JobSink};
 
 /// Per-delivery UUID. Receivers can use it to drop duplicates.
 pub const HEADER_ID: &str = "X-Webhook-Id";
@@ -592,7 +592,7 @@ impl WebhookSubscription {
     /// Register the delivery [`Job`] on `queue`. Call once at startup,
     /// before [`Self::dispatch`]. Safe to call twice. Registering
     /// [`WebhookEvent`] yourself instead ignores [`Self::retry_backoff`].
-    pub async fn register<Q: JobQueue>(queue: &Q) {
+    pub async fn register<Q: JobRegistry>(queue: &Q) {
         queue.register::<Delivery>().await;
     }
 
@@ -603,7 +603,7 @@ impl WebhookSubscription {
     /// [`JobError::Queue`] if the enqueue fails: database down, channel
     /// closed, or a payload that will not serialize.
     /// [`JobError::Fatal`] if [`Self::header`] got an invalid header.
-    pub async fn dispatch<Q: JobQueue>(
+    pub async fn dispatch<Q: JobSink>(
         &self,
         queue: &Q,
         event_name: impl Into<String>,
