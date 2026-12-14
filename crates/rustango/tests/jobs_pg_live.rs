@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustango::jobs::pg::PgJobQueue;
-use rustango::jobs::{Job, JobError, JobQueue};
+use rustango::jobs::{Job, JobError, JobQueue, JobRegistry, JobSink};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use tokio::sync::Mutex;

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustango::jobs::pg::PgJobQueue;
-use rustango::jobs::{Job, JobError, JobQueue};
+use rustango::jobs::{Job, JobError, JobQueue, JobRegistry, JobSink};
 use rustango::sql::Pool;
 use serde::{Deserialize, Serialize};
 

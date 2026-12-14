@@ -1127,6 +1127,8 @@ use std::time::Duration;
 
 use {crate_root}::jobs::{{DatabaseJobQueue, JobQueue}};
 use {crate_root}::sql::Pool;
+// Uncomment with the `queue.register` line below:
+// use {crate_root}::jobs::JobRegistry as _;
 
 #[{crate_root}::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {{

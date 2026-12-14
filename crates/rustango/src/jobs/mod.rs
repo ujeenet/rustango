@@ -3,7 +3,7 @@
 //! ## Quick start
 //!
 //! ```ignore
-//! use rustango::jobs::{Job, JobQueue, InMemoryJobQueue, JobError};
+//! use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobRegistry, JobSink};
 //! use serde::{Serialize, Deserialize};
 //! use std::sync::Arc;
 //!
@@ -51,6 +51,16 @@
 #[cfg(feature = "jobs-postgres")]
 pub mod pg;
 
+/// Job workers for every active tenant under one budget.
+#[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+mod tenant;
+
+#[cfg(all(feature = "jobs-postgres", feature = "tenancy", feature = "testkit"))]
+#[doc(hidden)]
+pub use tenant::ProbeStats;
+#[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+pub use tenant::{JobTenant, TenantBound, TenantJobs, TenantQueue, TenantWorkers};
+
 /// Alias for [`pg::PgJobQueue`]. The queue is not PG-only — the `Pg`
 /// prefix is historical. Prefer this name in new code.
 #[cfg(feature = "jobs-postgres")]
@@ -64,7 +74,7 @@ use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::{mpsc, watch, Mutex};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -342,6 +352,8 @@ pub struct JobCtx {
     attempt: u32,
     stop: StopSignal,
     lease: LeaseSignal,
+    #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+    tenant: Option<tenant::JobTenant>,
 }
 
 impl JobCtx {
@@ -351,7 +363,25 @@ impl JobCtx {
             attempt,
             stop,
             lease: LeaseSignal::default(),
+            #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+            tenant: None,
         }
+    }
+
+    /// This run, on a tenant's worker.
+    #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+    pub(crate) fn with_tenant(mut self, tenant: Option<tenant::JobTenant>) -> Self {
+        self.tenant = tenant;
+        self
+    }
+
+    /// The tenant whose worker runs this job, with its pool; `None` on a
+    /// queue of one database. Dispatch a follow-up with
+    /// [`TenantJobs::on`].
+    #[cfg(all(feature = "jobs-postgres", feature = "tenancy"))]
+    #[must_use]
+    pub fn tenant(&self) -> Option<&tenant::JobTenant> {
+        self.tenant.as_ref()
     }
 
     /// This run, told when another worker takes over its row.
@@ -456,23 +486,25 @@ impl LeaseSignal {
 
 // ------------------------------------------------------------------ Queue trait
 
-/// Pluggable job-queue backend.
+/// Where a job type and its handler are registered: every queue, and the
+/// tenant job workers, which run on no single queue.
 ///
 /// Native async, never `dyn` (the methods are generic): implement it with
 /// plain `async fn`, no `#[async_trait]`. The futures must be `Send`.
-pub trait JobQueue: Send + Sync + 'static {
+pub trait JobRegistry: Send + Sync + 'static {
     /// Register a job type. Must be called before `dispatch::<T>` or `start`.
     fn register<T: Job>(&self) -> impl Future<Output = ()> + Send;
 
-    /// Register `T` with `run` in place of [`Job::run`], so the handler
-    /// can hold state the payload cannot carry, such as a mailer.
+    /// Register `T` with `run` in place of [`Job::run_with`], so the
+    /// handler can hold state the payload cannot carry, such as a mailer.
+    /// `run` gets the run's [`JobCtx`].
     ///
-    /// Both built-in queues override this. The default ignores `run`
+    /// The built-in queues override this. The default ignores `run`
     /// and registers [`Job::run`], so a custom queue keeps compiling.
     fn register_with<T, F, Fut>(&self, run: F) -> impl Future<Output = ()> + Send
     where
         T: Job,
-        F: Fn(T) -> Fut + Send + Sync + 'static,
+        F: Fn(T, JobCtx) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), JobError>> + Send + 'static,
     {
         async move {
@@ -480,19 +512,24 @@ pub trait JobQueue: Send + Sync + 'static {
             tracing::warn!(
                 target: "rustango::jobs",
                 job = T::NAME,
-                "this JobQueue does not override register_with; the handler is ignored \
+                "this JobRegistry does not override register_with; the handler is ignored \
                  and Job::run (with any process-wide fallback) runs instead"
             );
             self.register::<T>().await;
         }
     }
+}
 
+/// Where a job is sent: a queue, or one tenant's queue.
+///
+/// Native async, never `dyn` (the methods are generic).
+pub trait JobSink: Send + Sync {
     /// Enqueue a job for asynchronous execution.
     fn dispatch<T: Job>(&self, payload: &T) -> impl Future<Output = Result<(), JobError>> + Send;
 
     /// Enqueue with [`Dispatch`] options and return the job's id.
     ///
-    /// Both built-in queues implement it. The default refuses, so a
+    /// The built-in sinks implement it. The default refuses, so a
     /// custom queue keeps compiling.
     fn enqueue<T: Job>(
         &self,
@@ -503,7 +540,7 @@ pub trait JobQueue: Send + Sync + 'static {
             drop(opts);
             let _ = payload;
             Err(JobError::Queue(format!(
-                "this JobQueue does not implement enqueue (job `{}`)",
+                "this JobSink does not implement enqueue (job `{}`)",
                 T::NAME
             )))
         }
@@ -529,11 +566,18 @@ pub trait JobQueue: Send + Sync + 'static {
     fn cancel(&self, id: &JobId) -> impl Future<Output = Result<bool, JobError>> + Send {
         async move {
             Err(JobError::Queue(format!(
-                "this JobQueue does not implement cancel (job {id})"
+                "this JobSink does not implement cancel (job {id})"
             )))
         }
     }
+}
 
+/// Pluggable job-queue backend: a [`JobRegistry`] and a [`JobSink`] with
+/// workers of its own.
+///
+/// Native async, never `dyn` (the methods are generic): implement it with
+/// plain `async fn`, no `#[async_trait]`. The futures must be `Send`.
+pub trait JobQueue: JobRegistry + JobSink {
     /// Spawn worker tasks. Calling `start` twice is a no-op; `start`
     /// after [`Self::shutdown`] starts a fresh set of workers.
     fn start(&self) -> impl Future<Output = ()> + Send;
@@ -556,10 +600,12 @@ pub trait JobQueue: Send + Sync + 'static {
 /// How long `shutdown` lets running jobs finish before aborting them.
 pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
-/// The workers of one `start()`. A queue holds `None` while stopped, so
-/// each restart gets a fresh stop signal (#1677).
-pub(crate) struct Running {
-    workers: Vec<JoinHandle<()>>,
+/// The tasks of one `start()`, each under a key that names it when it is
+/// aborted. A queue holds `None` while stopped, so each restart gets a
+/// fresh stop signal. Finished tasks are reaped on each spawn.
+pub(crate) struct Running<K = usize> {
+    tasks: JoinSet<()>,
+    keys: HashMap<tokio::task::Id, K>,
     stop: watch::Sender<bool>,
 }
 
@@ -579,31 +625,74 @@ impl StopSignal {
     }
 }
 
-impl Running {
+impl<K> Running<K> {
     pub(crate) fn new() -> (Self, StopSignal) {
         let (stop, rx) = watch::channel(false);
         let run = Self {
-            workers: Vec::new(),
+            tasks: JoinSet::new(),
+            keys: HashMap::new(),
             stop,
         };
         (run, StopSignal(rx))
     }
 
-    pub(crate) fn push(&mut self, worker: JoinHandle<()>) {
-        self.workers.push(worker);
+    /// Another view of this run's stop signal.
+    #[cfg_attr(
+        not(all(feature = "jobs-postgres", feature = "tenancy")),
+        allow(dead_code)
+    )]
+    pub(crate) fn signal(&self) -> StopSignal {
+        StopSignal(self.stop.subscribe())
     }
 
-    /// Signal stop, wait up to `grace` for every worker, then abort the
-    /// rest. Returns the indexes of the aborted workers.
-    pub(crate) async fn stop(self, grace: Duration) -> Vec<usize> {
+    pub(crate) fn spawn<F>(&mut self, key: K, task: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.reap();
+        let handle = self.tasks.spawn(task);
+        self.keys.insert(handle.id(), key);
+    }
+
+    fn reap(&mut self) {
+        while let Some(done) = self.tasks.try_join_next_with_id() {
+            let id = match done {
+                Ok((id, ())) => id,
+                Err(e) => e.id(),
+            };
+            self.keys.remove(&id);
+        }
+    }
+
+    /// Signal stop, wait up to `grace` for every task, then abort the
+    /// rest. Returns the keys of the aborted tasks.
+    pub(crate) async fn stop(self, grace: Duration) -> Vec<K> {
+        self.stop_by(tokio::time::Instant::now() + grace).await
+    }
+
+    /// [`Self::stop`] with one `deadline` shared by many runs.
+    pub(crate) async fn stop_by(mut self, deadline: tokio::time::Instant) -> Vec<K> {
         let _ = self.stop.send(true);
-        let deadline = tokio::time::Instant::now() + grace;
+        loop {
+            match tokio::time::timeout_at(deadline, self.tasks.join_next_with_id()).await {
+                Ok(None) => return Vec::new(),
+                Ok(Some(done)) => {
+                    let id = match done {
+                        Ok((id, ())) => id,
+                        Err(e) => e.id(),
+                    };
+                    self.keys.remove(&id);
+                }
+                Err(_) => break,
+            }
+        }
+        self.tasks.abort_all();
         let mut aborted = Vec::new();
-        for (n, mut h) in self.workers.into_iter().enumerate() {
-            if tokio::time::timeout_at(deadline, &mut h).await.is_err() {
-                h.abort();
-                let _ = h.await;
-                aborted.push(n);
+        while let Some(done) = self.tasks.join_next_with_id().await {
+            match done {
+                Err(e) if e.is_cancelled() => aborted.extend(self.keys.remove(&e.id())),
+                Ok((id, ())) => drop(self.keys.remove(&id)),
+                Err(e) => drop(self.keys.remove(&e.id())),
             }
         }
         aborted
@@ -834,31 +923,24 @@ impl Registered {
             payload: (self.current_shape)(payload),
             attempts,
             error,
+            #[cfg(feature = "tenancy")]
+            tenant: None,
         }
     }
 }
 
 #[derive(Default)]
-struct HandlerRegistry {
+pub(crate) struct HandlerRegistry {
     handlers: HashMap<&'static str, Registered>,
 }
 
 impl HandlerRegistry {
     fn register<T: Job>(&mut self) {
-        self.register_handler::<T, _, _>(|job: T, ctx| async move { job.run_with(&ctx).await });
+        self.register_with::<T, _, _>(|job: T, ctx| async move { job.run_with(&ctx).await });
     }
 
-    /// Register `T` with `run` standing in for [`Job::run`].
+    /// Register `T` with `run` standing in for [`Job::run_with`].
     fn register_with<T, F, Fut>(&mut self, run: F)
-    where
-        T: Job,
-        F: Fn(T) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), JobError>> + Send + 'static,
-    {
-        self.register_handler::<T, _, _>(move |job: T, _ctx| run(job));
-    }
-
-    fn register_handler<T, F, Fut>(&mut self, run: F)
     where
         T: Job,
         F: Fn(T, JobCtx) -> Fut + Send + Sync + 'static,
@@ -940,6 +1022,9 @@ pub struct JobDeadLetter {
     pub payload: serde_json::Value,
     pub attempts: u32,
     pub error: String,
+    /// The tenant whose worker ran it; `None` on a queue of one database.
+    #[cfg(feature = "tenancy")]
+    pub tenant: Option<crate::core::tenant::TenantSlug>,
 }
 
 /// Run a dead-letter callback; a panic in it is logged, not propagated.
@@ -1082,7 +1167,7 @@ pub fn inmemory_from_settings(s: &crate::config::JobsSettings) -> Arc<InMemoryJo
     Arc::new(InMemoryJobQueue::with_workers(workers))
 }
 
-impl JobQueue for InMemoryJobQueue {
+impl JobRegistry for InMemoryJobQueue {
     async fn register<T: Job>(&self) {
         self.registry.lock().await.register::<T>();
     }
@@ -1090,12 +1175,14 @@ impl JobQueue for InMemoryJobQueue {
     async fn register_with<T, F, Fut>(&self, run: F)
     where
         T: Job,
-        F: Fn(T) -> Fut + Send + Sync + 'static,
+        F: Fn(T, JobCtx) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), JobError>> + Send + 'static,
     {
         self.registry.lock().await.register_with::<T, F, Fut>(run);
     }
+}
 
+impl JobSink for InMemoryJobQueue {
     async fn dispatch<T: Job>(&self, payload: &T) -> Result<(), JobError> {
         self.enqueue(payload, Dispatch::now()).await.map(drop)
     }
@@ -1158,7 +1245,9 @@ impl JobQueue for InMemoryJobQueue {
         }
         Ok(dropped)
     }
+}
 
+impl JobQueue for InMemoryJobQueue {
     async fn start(&self) {
         let mut slot = self.run.lock().await;
         if slot.is_some() {
@@ -1166,7 +1255,7 @@ impl JobQueue for InMemoryJobQueue {
         }
         let (mut run, stop) = Running::new();
         let mut current = Vec::with_capacity(self.worker_count);
-        for _ in 0..self.worker_count {
+        for n in 0..self.worker_count {
             let job = CurrentJob::default();
             current.push(job.clone());
             let worker = InMemoryWorker {
@@ -1180,7 +1269,7 @@ impl JobQueue for InMemoryJobQueue {
                 current: job,
                 ledger: self.ledger.clone(),
             };
-            run.push(tokio::spawn(worker_loop(worker)));
+            run.spawn(n, worker_loop(worker));
         }
         *slot = Some(InMemoryRun { run, current });
     }
@@ -1407,6 +1496,8 @@ async fn dead_letter_job(
                 payload: job.payload,
                 attempts,
                 error,
+                #[cfg(feature = "tenancy")]
+                tenant: None,
             },
         };
         // The callback sees who enqueued the job, as the job did.
@@ -1520,6 +1611,39 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         q.shutdown().await;
         assert_eq!(RUNS.load(Ordering::SeqCst), 3);
+    }
+
+    /// `register_with` hands the closure its run's context on the in-memory queue too.
+    #[tokio::test]
+    async fn in_memory_register_with_gets_the_runs_ctx() {
+        static ATTEMPTS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+        #[derive(Serialize, Deserialize)]
+        struct Twice;
+        impl Job for Twice {
+            const NAME: &'static str = "test:ctx_closure";
+            fn retry_backoff(_: u32) -> Duration {
+                Duration::from_millis(5)
+            }
+            async fn run(&self) -> Result<(), JobError> {
+                Ok(())
+            }
+        }
+        let q = InMemoryJobQueue::with_workers(1);
+        q.register_with(|_: Twice, ctx: JobCtx| async move {
+            let attempt = ctx.attempt();
+            ATTEMPTS.lock().unwrap().push(attempt);
+            if attempt == 1 {
+                Err(JobError::Retryable("once more".into()))
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+        q.start().await;
+        q.dispatch(&Twice).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        q.shutdown().await;
+        assert_eq!(*ATTEMPTS.lock().unwrap(), [1, 2]);
     }
 
     /// Panicking `retry_delay` / `max_attempts` overrides fall back to the
@@ -2187,7 +2311,7 @@ mod tests {
 
     /// A first run's context, for calling a handler directly.
     fn first_run() -> JobCtx {
-        JobCtx::new(JobId("t".into()), 1, Running::new().1)
+        JobCtx::new(JobId("t".into()), 1, Running::<usize>::new().1)
     }
 
     /// Every run's `(id, attempt)` per probe token.

@@ -34,7 +34,7 @@ use rustango::api::viewset::ViewSet;
 use rustango::auth::principal::AuthenticatedUser;
 use rustango::core::tenant::Org;
 use rustango::core::Model as _;
-use rustango::jobs::JobQueue as _;
+use rustango::jobs::{JobQueue as _, JobSink as _};
 use rustango::middleware::idempotency::{IdempotencyLayer, IdempotencyRouterExt as _};
 use rustango::middleware::ip_filter::{IpFilterLayer, IpFilterRouterExt as _};
 use rustango::middleware::real_ip::RealIpRouterExt as _;

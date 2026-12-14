@@ -117,12 +117,15 @@ fn check(root: &Path) -> (bool, usize, String) {
     (out.status.success(), warnings, log)
 }
 
-/// Uncomment the one `queue.register::<..>()` line the worker ships as
-/// an example, exactly as a user would.
+/// Uncomment the `queue.register::<..>()` line the worker ships as an
+/// example and the trait import it needs, exactly as a user would.
 fn uncomment_register(src: &str) -> String {
     src.lines()
         .map(|line| match line.find("//") {
-            Some(i) if line.contains("queue.register::<") => {
+            Some(i)
+                if line.contains("queue.register::<")
+                    || line.contains("jobs::JobRegistry as _;") =>
+            {
                 let indent = &line[..i];
                 let code = line[i + 2..].trim_start();
                 format!("{indent}{code}")
@@ -217,6 +220,7 @@ fn a_generated_worker_compiles_against_a_generated_job() {
 #[test]
 fn uncomment_register_produces_code() {
     let src = concat!(
+        "// use rustango::jobs::JobRegistry as _;\n",
         "    //   queue.register::<probe::welcome_email::WelcomeEmail>().await;\n",
         "    // an ordinary comment\n",
         "    queue.start().await;",
@@ -225,6 +229,11 @@ fn uncomment_register_produces_code() {
     assert!(
         out.contains("    queue.register::<probe::welcome_email::WelcomeEmail>().await;"),
         "the register line must come back as code, indentation intact: {out:?}"
+    );
+    assert!(
+        out.contains("\nuse rustango::jobs::JobRegistry as _;")
+            || out.starts_with("use rustango::jobs::JobRegistry as _;"),
+        "the trait import must come back too: {out:?}"
     );
     assert!(
         out.contains("    // an ordinary comment"),

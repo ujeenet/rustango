@@ -35,18 +35,10 @@
 //! - Runs one tenant at a time. Opening N tenant pools at once turns a
 //!   nightly prune into an incident. For concurrency, drive
 //!   [`active_tenants`] yourself.
-//! - Resolves each pool with [`TenantPools::scoped_pool`], so the
-//!   closure never sees the registry pool.
-//!
-//! ## Watch the pool-cache cap
-//!
-//! Database-mode pools come from the `TenantPools` cache, capped by
-//! `max_cached_database_pools` (default 64). Past the cap the most
-//! idle pool is evicted, so a sweep over more tenants than the cap
-//! reconnects rather than failing — it used to fail the tail of the
-//! list on every run as [`SweepError::Pool`] while still returning
-//! `Ok` (#1527). Raise the cap to your active tenant count to avoid
-//! the churn, and alert on a non-zero [`TenantSweep::failed`].
+//! - Hands each tenant its own pool, never the registry pool: the cached
+//!   one when the tenant has one, else a small pool that is closed after
+//!   the tenant's step. A sweep over more tenants than the cache cap
+//!   evicts no request pool. Alert on a non-zero [`TenantSweep::failed`].
 
 use crate::core::Column as _;
 
@@ -136,7 +128,7 @@ where
     Ok(active_tenants_reporting(pools).await?.0)
 }
 
-async fn active_tenants_reporting<DB>(
+pub(crate) async fn active_tenants_reporting<DB>(
     pools: &TenantPools<DB>,
 ) -> Result<(Vec<Org>, Vec<crate::core::tenant::BadOrgRow>), TenancyError>
 where
@@ -153,6 +145,11 @@ where
 /// inside `f`. Any other pool, the registry or another tenant, records
 /// `system`, and so does a write outside `with_tenant` (#2123).
 ///
+/// The pool is the tenant's cached one when cached, else a small one of
+/// its own, closed when `f` returns: a sweep never evicts a request pool,
+/// and a SQLite tenant's file is never created. A tenant whose migrations
+/// failed is refused, in any binary.
+///
 /// # Errors
 /// As [`TenantPools::scoped_pool`]; `f`'s own result is in the `Ok`.
 pub async fn with_tenant<DB, F, Fut, T>(
@@ -165,12 +162,23 @@ where
     F: FnOnce(crate::sql::Pool) -> Fut,
     Fut: std::future::Future<Output = T>,
 {
-    let pool = pools.scoped_pool(org).await?;
+    let bg = pools.background_pool(org).await?;
+    let pool = bg.pool().clone();
+    let out = tenant_scope(org.slug.clone(), &pool, f(pool.clone())).await;
+    bg.close().await;
+    Ok(out)
+}
+
+/// Run `fut` as `slug`'s work on `pool`: writes through `pool` record the
+/// tenant's audit source, and bare connections name its aliased schemas.
+pub(crate) async fn tenant_scope<F: std::future::Future>(
+    slug: String,
+    pool: &crate::sql::Pool,
+    fut: F,
+) -> F::Output {
     // Bound to this pool: a write through any other pool records `system`.
-    let scope =
-        crate::orm::audit::writing_to_tenant(org.slug.clone(), Some(&pool), f(pool.clone()));
-    // A bare connection inside `f` names the tenant's aliased schemas.
-    Ok(crate::sql::schema_alias::with_pool_schema_names(&pool, scope).await)
+    let scope = crate::orm::audit::writing_to_tenant(slug, Some(pool), fut);
+    crate::sql::schema_alias::with_pool_schema_names(pool, scope).await
 }
 
 /// Run `f` once per active tenant, against that tenant's own pool.

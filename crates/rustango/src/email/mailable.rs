@@ -126,7 +126,7 @@ pub trait Mailable {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), MailableError>> + Send + 'a>>
     where
         Self: Sync,
-        Q: crate::jobs::JobQueue + Sync,
+        Q: crate::jobs::JobSink + Sync,
     {
         Box::pin(async move {
             let email = self.render(renderer)?;

@@ -412,6 +412,19 @@ impl TwoTenants<crate::sql::sqlx::Postgres> {
     /// # Errors
     /// Any failure creating, migrating or seeding the database.
     pub async fn schema(test: &str) -> Result<Option<Self>, FixtureError> {
+        Self::schema_with_roles(test, true).await
+    }
+
+    /// [`Self::schema`] with `schema_tenant_roles` off: the tenants' pools
+    /// log in as the registry, so `public` is reachable from their path.
+    ///
+    /// # Errors
+    /// As [`Self::schema`].
+    pub async fn schema_without_roles(test: &str) -> Result<Option<Self>, FixtureError> {
+        Self::schema_with_roles(test, false).await
+    }
+
+    async fn schema_with_roles(test: &str, roles: bool) -> Result<Option<Self>, FixtureError> {
         let Some(admin) = Backend::Postgres.admin_url(test) else {
             return Ok(None);
         };
@@ -429,7 +442,8 @@ impl TwoTenants<crate::sql::sqlx::Postgres> {
         let pools = TenantPools::new(
             <crate::sql::sqlx::Postgres as TenantDb>::connect_registry(db.url()).await?,
         )
-        .tenant_role_secret(secret);
+        .tenant_role_secret(secret)
+        .config(crate::tenancy::TenantPoolsConfig::default().with_schema_tenant_roles(roles));
         let url = db.url().to_owned();
         Self::build(
             pools,

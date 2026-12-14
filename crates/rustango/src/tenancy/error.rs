@@ -84,6 +84,16 @@ pub enum TenancyError {
     #[error("tenant `{slug}` is in maintenance: its migrations must be run")]
     Maintenance { slug: String },
 
+    /// A schema tenant's login role is missing or lacks its rights, and
+    /// this path (a job worker, a sweep) never sets it up: that writes to
+    /// the registry.
+    #[error(
+        "tenant role `{role}` of `{slug}` may not use its schema yet; background work \
+         never sets it up: run `ensure-tenant-roles --tenant {slug}`"
+    )]
+    #[non_exhaustive]
+    RoleNotReady { slug: String, role: String },
+
     /// A schema-mode tenant where only database mode works: a non-Postgres
     /// backend, or a database-mode-only path.
     #[error(

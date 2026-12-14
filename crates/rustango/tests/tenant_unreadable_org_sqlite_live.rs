@@ -47,6 +47,8 @@ async fn registry(column: &str, value: &str) -> Reg {
         .expect("framework tables");
     for slug in ["good", "bad"] {
         let db = dir.path().join(format!("{slug}.db"));
+        // Provisioned: sweeps open an existing file and never create one.
+        std::fs::File::create(&db).expect("tenant file");
         let mut org = rustango::testkit::org_with(|o| {
             o.id = Auto::Unset;
             o.slug = slug.into();

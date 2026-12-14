@@ -35,9 +35,9 @@ Estas partes pueden cambiar en una versión menor:
 
 ## Traits que implementas
 
-Cuando añadimos un método a un trait público que implementas (por ejemplo un backend de almacenamiento, de caché o de autenticación), el método nuevo siempre tiene un cuerpo por defecto. Tu implementación sigue compilando.
+Cuando añadimos un método a un trait público que implementas (por ejemplo un backend de almacenamiento, de caché o de autenticación), el método nuevo siempre tiene un cuerpo por defecto. Tu implementación sigue compilando. Una cola de trabajos propia implementa `JobRegistry`, `JobSink` y `JobQueue`.
 
-Los traits sellados (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`) no se pueden implementar fuera de Rustango, así que pueden ganar métodos en una versión menor.
+Los traits sellados (`Dialect`, `TenantDb`, `TenantPoolInvalidator`, `TenantProvisioner`, `TenantBound`) no se pueden implementar fuera de Rustango, así que pueden ganar métodos en una versión menor.
 
 ## Métodos de los modelos
 

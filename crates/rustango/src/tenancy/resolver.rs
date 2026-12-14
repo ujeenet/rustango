@@ -393,6 +393,18 @@ const CACHE_MAX: usize = 1024;
 /// Clears the caches of every registry in the process.
 pub fn invalidate_org_cache() {
     each_state(RegistryState::invalidate_orgs);
+    ORG_WRITES.send_replace(());
+}
+
+/// Ticks on every [`invalidate_org_cache`]: no tenant data, only "re-read".
+static ORG_WRITES: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(()));
+
+/// Ticks when this process wrote `rustango_orgs`, so tenant job workers
+/// re-read the org list at once.
+#[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+pub(crate) fn org_writes() -> tokio::sync::watch::Receiver<()> {
+    ORG_WRITES.subscribe()
 }
 
 /// Drop the base-host cache if another process changed `rustango_orgs`.
@@ -474,7 +486,7 @@ pub(crate) fn org_change_settles_within() -> std::time::Duration {
 
 /// Resolved once — reading and parsing an env var on every resolve would
 /// cost more than the check it is gating.
-fn gen_check_every() -> Option<std::time::Duration> {
+pub(crate) fn gen_check_every() -> Option<std::time::Duration> {
     static CACHED: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| match std::env::var(GEN_CHECK_ENV) {
         Ok(raw) => match raw.trim().parse::<u64>() {

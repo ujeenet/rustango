@@ -27,6 +27,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Library chains: a library crate ships engine v2 files, and its sync command writes them into `<app>/migrations/` with a `library.marker` file (`migrate::library::Library`, `register_library!`).
 - A library's folder is its own: `make`, `squash`, `rebase` and `merge` refuse it, and every load refuses files that differ from the marker. `make` and `check` refuse to create a linked library's tables until its sync command has run.
 - A project file that changes a library's table is refused; `adopt` leaves a library's tables to its chain.
+- `jobs::TenantJobs` runs job workers for every active tenant under one budget per process: each tenant's jobs run on its own pool, new or reactivated tenants get workers without a restart, deactivated or parked ones pause. Start it with `Cli::tenant_jobs`, `server::Builder::tenant_jobs` or `TenantJobs::start`; dispatch with `jobs.on(&tenant)` or `jobs.for_org(&org, &pools)`.
+- `JobCtx::tenant` names the tenant and pool a tenant worker runs the job on, and `JobDeadLetter::tenant` the dead job's tenant.
 
 ### Changed
 
@@ -44,6 +46,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Every admin page has `<meta name="viewport">`, so phones get the mobile layout.
 - The 403 and table-not-migrated admin pages share the new layout instead of unstyled HTML.
 - Past the count cap a list shows "10,000+ rows", a pager without a last page, and facets without counts (bools and choices from the schema, FK values from the target table); no GROUP BY runs over the big table.
+- `JobQueue` is split into `JobRegistry` (`register`, `register_with`) and `JobSink` (`dispatch`, `enqueue`, `dispatch_at`, `cancel`); `JobQueue` keeps `start`, `shutdown` and `pending_count`. The email and webhook job helpers take the narrower trait.
+- `register_with` closures receive the run's `JobCtx`: `|job: T, ctx: JobCtx|`.
 
 ### Fixed
 
@@ -70,6 +74,10 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A PostgreSQL tenant purge refuses new connections to the database before it ends the tenant's sessions, so another pod reconnecting no longer makes the drop fail half-way.
 - Schema tenant roles can use tables a second login makes (the app beside a `[migrate]` login, as `ddl_pool` does), in the tenant schema and its sibling schemas, and role set-up and sibling grants no longer fail on a table another login owns. Ledgers stay read-only to the tenant role whichever login creates them.
 - `TenantDbError::Busy` and `TenantDbError::LeftClosed` (new): a drop whose own sessions kept the database busy, and one that could not let new sessions in again after failing.
+- `with_tenant` and `for_each_tenant` use the tenant's cached pool, or a small pool of their own closed after the step, so a sweep over more tenants than the cache holds no longer evicts busy tenants' request pools.
+- A MySQL job claim runs at READ COMMITTED, so workers polling a busy queue no longer hold up dispatch inserts with gap locks.
+- A job's stored schema-alias names no longer override those of the tenant it runs on; a queue stores the target pool's names.
+- Outside the server, `with_tenant`, `for_each_tenant` and tenant job workers ran on a tenant parked by a failed migration; they refuse it now in any binary.
 
 ## [0.95.0] — 2026-12-12
 

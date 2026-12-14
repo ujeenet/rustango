@@ -128,7 +128,7 @@ pub mod provision_store;
 /// to compile signature machinery for it.
 #[cfg(feature = "webhook")]
 pub mod provision_webhook;
-mod resolver;
+pub(crate) mod resolver;
 mod resolver_cache;
 #[cfg(feature = "mcp")]
 pub(crate) use resolver::active_org_by_id;

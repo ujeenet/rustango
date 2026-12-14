@@ -194,7 +194,7 @@ async fn keeping_the_last_entry_keeps_the_newest_one() {
 mod jobs {
     use super::{assert_canonical, column, exec};
     use rustango::jobs::pg::PgJobQueue;
-    use rustango::jobs::{Job, JobError, JobQueue};
+    use rustango::jobs::{Job, JobError, JobRegistry, JobSink};
     use rustango::sql::Pool;
 
     #[derive(serde::Serialize, serde::Deserialize)]

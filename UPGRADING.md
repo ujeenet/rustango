@@ -175,6 +175,13 @@ untouched.
 - **A PostgreSQL tenant purge sets `ALLOW_CONNECTIONS false` on the database before the drop.** A failed drop sets it back as it was; after a crash in between, run the purge again. `ServerAdmin::drop_database` reports busy own sessions as the new `TenantDbError::Busy`, not `InUse`.
 - **Schema tenant role set-up grants only on objects the running login may grant on.** Each login that makes tables in a tenant schema or its sibling schemas (the app beside a `[migrate]` login) now grants the role its own tables, now and later, on its first scoped or `ddl_pool` pool; tables it made before this release are covered then too. Sibling grants follow the same rule.
 - **A declared engine is read from `config/`.** Engine checks, `server::Builder::migrate` included, read `[migrate] engine` from the `config/` beside the migrations dir: a fresh `engine = "v2"` project boots v2 instead of writing v1 files. An unloadable config there is now an engine error.
+- **`JobQueue` is split into `JobRegistry` and `JobSink`.** A custom queue implements all three: `register` / `register_with` on `JobRegistry`, `dispatch` / `enqueue` / `dispatch_at` / `cancel` on `JobSink`, the rest on `JobQueue`. Code that calls `register` or `dispatch` on a concrete queue imports the trait that has the method (`use rustango::jobs::{JobRegistry as _, JobSink as _};`); a generic `Q: JobQueue` bound still reaches every method.
+- **`register_with` closures take `(job, ctx)`.** Write `register_with(|job: WelcomeEmail, _ctx| async move { … })`.
+- `JobDeadLetter` has a new `tenant` field with the `tenancy` feature.
+- **Replace a per-tenant queue loop with `TenantJobs`.** Register the job types on `TenantJobs::new()`, pass it to `Cli::tenant_jobs` (or call `start(pools)` in a worker binary), and dispatch with `jobs.on(&tenant)`. A loop of `DatabaseJobQueue`s built on `scoped_pool` still works, but never sees new tenants, an edited `database_url` or `TenantPools::invalidate`.
+- `with_tenant` / `for_each_tenant` hand an uncached tenant a pool that is not cached and is closed after the step; keep nothing from it past the closure.
+- `with_tenant` / `for_each_tenant` no longer create a missing SQLite tenant file: that tenant is an error now. Nor do they set up a schema tenant's login role: a role missing its rights is `TenancyError::RoleNotReady` (new) until `ensure-tenant-roles` (or one request) sets it up. Tenant job workers wait on it the same way.
+- In a worker or CLI binary, `with_tenant` and `for_each_tenant` now refuse a tenant parked by a failed migration (`TenancyError::Maintenance`), as the server does.
 
 ---
 
