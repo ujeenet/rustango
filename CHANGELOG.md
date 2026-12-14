@@ -47,6 +47,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- The admin home and list Add links follow the add permission and `add` hook, not the change permission.
+- A list past the count cap no longer fails on Postgres when its active FK facet value is past the shown ones.
 - A model on an auto-created m2m junction's table: engine v2 `make` wrote the bare junction in its place (inserts then failed on the missing columns) and engine v1 created the table twice. Both refuse it now and name the fix.
 - Engine v1 no longer drops a junction with its rows when it becomes a model's table (or back); it refuses the change.
 - Migrations v2: `make --rebase --app <app>` of a database-alias app checks that alias's ledger, and only rows of the file's own app.
