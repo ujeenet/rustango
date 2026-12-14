@@ -1127,6 +1127,8 @@ use std::time::Duration;
 
 use {crate_root}::jobs::{{DatabaseJobQueue, JobQueue}};
 use {crate_root}::sql::Pool;
+// Uncomment with the `queue.register` line below:
+// use {crate_root}::jobs::JobRegistry as _;
 
 #[{crate_root}::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {{
@@ -1156,8 +1158,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
     //
     // Note the crate name: this file is its own binary crate, so `crate::`
     // would mean *this* worker. Job types live in the library, and
-    // `manage make:job WelcomeEmail` writes `src/welcome_email.rs`, and
-    // `register` needs `use {crate_root}::jobs::JobRegistry;`.
+    // `manage make:job WelcomeEmail` writes `src/welcome_email.rs`.
     //
     //   queue.register::<{app_crate}::welcome_email::WelcomeEmail>().await;
 
