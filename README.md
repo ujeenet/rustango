@@ -209,6 +209,8 @@ cargo run -- dbmigrate down 1                # roll back the last migration
 
 ## Auto-admin
 
+> **Watch:** [The admin in 8 minutes](https://www.youtube.com/watch?v=JYdRTRmiBA0) — models, sign-in, filters, forms, bulk actions and a staff admin, start to finish.
+
 An `admin(...)` block on a model gives you a full CRUD admin — `list_display`, `list_filter`, `search_fields`, `date_hierarchy`, `fieldsets`, ordering, pagination, and bulk actions — with zero hand-written views:
 
 <p align="center">

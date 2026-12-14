@@ -1,5 +1,7 @@
 # The admin
 
+> **Watch the demo:** [The admin in 8 minutes](https://www.youtube.com/watch?v=JYdRTRmiBA0): two models with an admin block, migrations and demo data, sign-in, filters, a form error fixed and saved, a bulk action, and a staff admin with fewer permissions.
+
 **Rustango** generates a complete admin UI from your models — a ready-made
 back-office for your data, with **zero per-model boilerplate**. Add
 `#[derive(Model)]`, mount the admin once, and every model gets

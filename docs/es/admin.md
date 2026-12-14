@@ -1,5 +1,7 @@
 # El panel de administración
 
+> **Vídeo de demostración:** [El panel de administración en 8 minutos](https://www.youtube.com/watch?v=JYdRTRmiBA0) (en inglés): dos modelos con un bloque admin, migraciones y datos de demo, inicio de sesión, filtros, un error de formulario corregido y guardado, una acción masiva y un panel para el personal con menos permisos.
+
 **Rustango** genera una interfaz de administración completa a partir de tus modelos —
 un backoffice listo para explorar y editar tus datos, pero con
 **cero código repetitivo por modelo**. Añade `#[derive(Model)]`, monta el admin una
