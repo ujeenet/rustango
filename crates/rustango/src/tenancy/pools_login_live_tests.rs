@@ -46,7 +46,8 @@ async fn the_previous_secret_logs_in_and_expires<DB: TenantDb>(var: &str, backen
 
     let rotating = pools::<DB>(&r.raw, new, Some(RUN_SECRET));
     let pool = rotating.scoped_pool(&acme).await.expect("logs in on the previous secret");
-    let one: Vec<(i64,)> = raw_query_pool("SELECT 1", Vec::new(), &pool).await.unwrap();
+    // COUNT(*) is BIGINT on both backends; Postgres reads `1` as INT4.
+    let one: Vec<(i64,)> = raw_query_pool("SELECT COUNT(*)", Vec::new(), &pool).await.unwrap();
     assert_eq!(one[0].0, 1);
     assert!(expiring(&rotating, "acme").await, "a pool on a rotating secret expires");
 
