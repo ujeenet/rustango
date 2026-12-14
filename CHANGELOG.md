@@ -47,6 +47,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A `min`/`max` validation error reads as words ("value 3000 is not between 1450 and 2100") instead of showing `Some(..)`.
+
 - The admin home and list Add links follow the add permission and `add` hook, not the change permission.
 - A list past the count cap no longer fails on Postgres when its active FK facet value is past the shown ones.
 - A model on an auto-created m2m junction's table: engine v2 `make` wrote the bare junction in its place (inserts then failed on the missing columns) and engine v1 created the table twice. Both refuse it now and name the fix.

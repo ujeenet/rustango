@@ -34,9 +34,7 @@ pub enum QueryError {
         actual: u32,
     },
 
-    #[error(
-        "field `{model}.{field}` value {value} is out of range (min = {min:?}, max = {max:?})"
-    )]
+    #[error("field `{model}.{field}` value {value} {}", range_rule(*min, *max))]
     #[non_exhaustive]
     OutOfRange {
         model: &'static str,
@@ -310,4 +308,45 @@ pub enum BoundedDmlReason {
     RelationOrderBy,
     #[error("limit or offset is negative")]
     Negative,
+}
+
+/// The rule an out-of-range value broke, in words.
+fn range_rule(min: Option<i64>, max: Option<i64>) -> String {
+    match (min, max) {
+        (Some(lo), Some(hi)) => format!("is not between {lo} and {hi}"),
+        (Some(lo), None) => format!("is below the minimum {lo}"),
+        (None, Some(hi)) => format!("is above the maximum {hi}"),
+        (None, None) => "is out of range".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod range_message_tests {
+    use super::*;
+
+    #[test]
+    fn out_of_range_reads_as_words() {
+        let e = |value, min, max| {
+            QueryError::OutOfRange {
+                model: "Book",
+                field: "year".into(),
+                value,
+                min,
+                max,
+            }
+            .to_string()
+        };
+        assert_eq!(
+            e(3000, Some(1450), Some(2100)),
+            "field `Book.year` value 3000 is not between 1450 and 2100"
+        );
+        assert_eq!(
+            e(-6, Some(0), None),
+            "field `Book.year` value -6 is below the minimum 0"
+        );
+        assert_eq!(
+            e(9, None, Some(5)),
+            "field `Book.year` value 9 is above the maximum 5"
+        );
+    }
 }
