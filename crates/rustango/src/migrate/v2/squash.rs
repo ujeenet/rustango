@@ -352,7 +352,7 @@ fn refuse_reshaped_later(
 fn reshapes(op: &Op) -> Option<String> {
     let expr = |t: &Option<String>| {
         t.as_deref()
-            .is_some_and(|t| !super::norm::is_plain_literal(t))
+            .is_some_and(|t| !crate::sql::is_plain_literal(t))
     };
     let col = |c: &super::state::ColumnDef| expr(&c.default) || c.generated_as.is_some();
     let sql_check = |c: &super::state::CheckDef| matches!(c.body, super::state::CheckBody::Sql(_));

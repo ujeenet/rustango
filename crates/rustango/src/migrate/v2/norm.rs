@@ -567,18 +567,6 @@ pub fn sqlite_affinity(declared: &str) -> &'static str {
     }
 }
 
-/// Whether SQL text is a plain literal: a number, a string, a boolean or NULL.
-pub(crate) fn is_plain_literal(sql: &str) -> bool {
-    tokenize(crate::sql::DialectKind::Postgres, sql).is_ok_and(|toks| {
-        toks.iter().all(|t| match &t.tok {
-            Tok::Str(_) | Tok::Num(_) => true,
-            Tok::Op(o) => o == "-" || o == "+",
-            Tok::Ident(i) => matches!(i.as_str(), "true" | "false" | "null"),
-            _ => false,
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
