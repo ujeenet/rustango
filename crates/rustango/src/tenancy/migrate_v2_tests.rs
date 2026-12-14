@@ -606,11 +606,13 @@ async fn the_tenant_login_cannot_write_the_ledger() {
     pools.ensure_tenant_role("s_t1").await.unwrap();
     let role = pools.tenant_role("s_t1").await.unwrap().expect("roles on");
     let mut db = f.db;
-    db.roles.push(role.name.clone());
+    db.roles.push(role.name().to_owned());
     let opts: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
-    let mut conn = <sqlx::PgConnection as sqlx::Connection>::connect_with(&role.login(opts))
-        .await
-        .unwrap();
+    let mut conn = <sqlx::PgConnection as sqlx::Connection>::connect_with(
+        &crate::tenancy::schema_role::pg_login(&role, opts),
+    )
+    .await
+    .unwrap();
     let ledger = format!("s_t1.{}", Ledger::default_names().table);
     let read: (i64,) = crate::testkit::sql::query_as(&format!("SELECT COUNT(*) FROM {ledger}"))
         .fetch_one(&mut conn)
@@ -802,9 +804,11 @@ impl TwoLogins {
             .unwrap()
             .expect("roles on");
         let opts: sqlx::postgres::PgConnectOptions = self.f.db.url.parse().unwrap();
-        <sqlx::PgConnection as sqlx::Connection>::connect_with(&role.login(opts))
-            .await
-            .unwrap()
+        <sqlx::PgConnection as sqlx::Connection>::connect_with(
+            &crate::tenancy::schema_role::pg_login(&role, opts),
+        )
+        .await
+        .unwrap()
     }
 
     /// Run `sql` as the app login on a bare connection: no rustango pool.

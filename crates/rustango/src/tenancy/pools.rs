@@ -375,17 +375,32 @@ pub(super) struct CachedPool<DB: Database> {
 /// a miss, so an edit made by another process reaches this one (#1882).
 /// No `Debug`: the URL can carry a password.
 #[derive(Clone, PartialEq, Eq, Hash)]
+/// Each carries `Org.login_generation`, so a bump on any pod is a miss here.
 pub(super) enum PoolSource {
     /// `Org.database_url` as stored (the secret reference, unresolved).
-    Database(Option<String>),
+    Database {
+        url: Option<String>,
+        generation: i32,
+    },
     /// The schema baked into the pool's `search_path`.
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-    Schema(String),
+    Schema { schema: String, generation: i32 },
 }
 
 impl PoolSource {
     pub(super) fn database(org: &Org) -> Self {
-        Self::Database(org.database_url.clone())
+        Self::Database {
+            url: org.database_url.clone(),
+            generation: org.login_generation,
+        }
+    }
+
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    pub(super) fn schema(org: &Org, schema: &str) -> Self {
+        Self::Schema {
+            schema: schema.to_owned(),
+            generation: org.login_generation,
+        }
     }
 }
 
@@ -705,9 +720,10 @@ pub struct TenantPools<DB: TenantDb> {
     building_held: SingleFlight<sqlx::Pool<DB>>,
     /// Built from `config` on first use, so `.config(…)` still applies.
     gate: std::sync::OnceLock<BuildGate>,
-    /// The keys tenant role passwords derive from, loaded on first use.
+    /// Derives tenant role names and passwords; its secrets load on first use.
     #[cfg(feature = "postgres")]
-    role_secret: Arc<std::sync::OnceLock<Result<super::schema_role::RoleSecrets, String>>>,
+    deriver:
+        Arc<std::sync::OnceLock<Result<super::logins::LoginDeriver, super::logins::SecretError>>>,
     /// The registry's `current_database()`, part of each tenant role's name.
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     database_name: Arc<tokio::sync::OnceCell<String>>,
@@ -854,7 +870,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             building_held: SingleFlight::default(),
             gate: std::sync::OnceLock::new(),
             #[cfg(feature = "postgres")]
-            role_secret: Arc::default(),
+            deriver: Arc::default(),
             database_name: Arc::default(),
             maintenance: std::sync::RwLock::default(),
             maintenance_changed: tokio::sync::watch::Sender::new(()),
@@ -964,7 +980,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         pools.url_template = self.url_template.clone();
         #[cfg(feature = "postgres")]
         {
-            pools.role_secret = Arc::clone(&self.role_secret);
+            pools.deriver = Arc::clone(&self.deriver);
         }
         pools.database_name = Arc::clone(&self.database_name);
         pools
@@ -1040,7 +1056,7 @@ async fn pg_boot_checks<DB: TenantDb>(pools: &TenantPools<DB>) -> Result<(), Ten
     }
     if pg.config.schema_tenant_roles {
         super::schema_role::check_can_create_roles(registry).await?;
-        pg.role_secrets()?;
+        pg.deriver()?;
         if pg.config.max_cached_scoped_pools == 0 {
             return Err(TenancyError::Validation(
                 "max_cached_scoped_pools = 0 with schema_tenant_roles opens a new login per \
@@ -2140,7 +2156,7 @@ impl TenantPools<sqlx::Postgres> {
         setup: OnUnready,
     ) -> Result<PgPool, TenancyError> {
         // Fast path and single-flight, as in `pool_for_database_mode`.
-        let source = PoolSource::Schema(schema.clone());
+        let source = PoolSource::schema(org, &schema);
         if let Some(pool) = self.cached_scoped_pool(&org.slug, &source, of).await {
             return Ok(pool);
         }
@@ -2182,9 +2198,7 @@ impl TenantPools<sqlx::Postgres> {
             let role = self
                 .ready_role(org, &registry, &path, &schema, setup)
                 .await?;
-            let (scoped, on_previous) = self
-                .build_scoped_pool(&path, &registry, &schema, max, role)
-                .await?;
+            let (scoped, on_previous) = self.build_scoped_pool(&path, &registry, max, role).await?;
             tracing::info!(
                 target: "rustango::tenancy::pools",
                 slug = %org.slug,
@@ -2252,9 +2266,8 @@ impl TenantPools<sqlx::Postgres> {
         &self,
         path: &TenantSearchPath,
         registry: &PgPool,
-        schema: &str,
         max: u32,
-        role: Option<super::schema_role::TenantRole>,
+        role: Option<super::logins::TenantLogin>,
     ) -> Result<(PgPool, bool), TenancyError> {
         let base = (*registry.connect_options()).clone();
         let options = || scoped_pool_options(&self.config, max);
@@ -2274,7 +2287,7 @@ impl TenantPools<sqlx::Postgres> {
             Err(e) => return Err(e),
         };
         if super::schema_role::is_bad_password(&err) {
-            if let Some(previous) = self.previous_tenant_role(schema).await? {
+            if let Some(previous) = role.on_previous() {
                 if let Ok(pool) = path
                     .connect(base, options(), Some(&previous), Apply::Startup)
                     .await
@@ -2290,7 +2303,7 @@ impl TenantPools<sqlx::Postgres> {
     /// scoped pool, else one built the same way and never cached.
     async fn pg_background_pool(&self, org: &Org) -> Result<BackgroundPool, TenancyError> {
         let schema = org.effective_schema().to_owned();
-        let source = PoolSource::Schema(schema.clone());
+        let source = PoolSource::schema(org, &schema);
         {
             let cache = self.scoped_cache.read().await;
             if let Some(e) = CachedPool::lookup(&cache, &org.slug, &source) {
@@ -2305,7 +2318,7 @@ impl TenantPools<sqlx::Postgres> {
             .ready_role(org, &registry, &path, &schema, OnUnready::Refuse)
             .await?;
         let (pool, _) = self
-            .build_scoped_pool(&path, &registry, &schema, BACKGROUND_MAX_CONNECTIONS, role)
+            .build_scoped_pool(&path, &registry, BACKGROUND_MAX_CONNECTIONS, role)
             .await?;
         Ok(BackgroundPool::own(pool.into()))
     }
@@ -2319,7 +2332,7 @@ impl TenantPools<sqlx::Postgres> {
         path: &TenantSearchPath,
         schema: &str,
         setup: OnUnready,
-    ) -> Result<Option<super::schema_role::TenantRole>, TenancyError> {
+    ) -> Result<Option<super::logins::TenantLogin>, TenancyError> {
         let Some(role) = self.tenant_role(schema).await? else {
             return Ok(None);
         };
@@ -2330,7 +2343,7 @@ impl TenantPools<sqlx::Postgres> {
             (RoleSetup::Ensure, OnUnready::Refuse) => {
                 return Err(TenancyError::RoleNotReady {
                     slug: org.slug.clone(),
-                    role: role.name,
+                    role: role.name().to_owned(),
                 });
             }
             (RoleSetup::Ensure, OnUnready::Ensure) => {
@@ -2385,18 +2398,18 @@ impl TenantPools<sqlx::Postgres> {
         previous: Option<crate::auth::signed_cookie::SessionSecret>,
     ) -> Self {
         let cell = std::sync::OnceLock::new();
-        let _ = cell.set(Ok(super::schema_role::RoleSecrets { current, previous }));
+        let _ = cell.set(Ok(super::logins::LoginDeriver::new(current, previous)));
         Self {
-            role_secret: Arc::new(cell),
+            deriver: Arc::new(cell),
             ..self
         }
     }
 
-    fn role_secrets(&self) -> Result<&super::schema_role::RoleSecrets, TenancyError> {
-        self.role_secret
-            .get_or_init(super::schema_role::load_secret)
+    fn deriver(&self) -> Result<&super::logins::LoginDeriver, TenancyError> {
+        self.deriver
+            .get_or_init(super::logins::LoginDeriver::from_env)
             .as_ref()
-            .map_err(|e| TenancyError::Validation(e.clone()))
+            .map_err(|e| super::logins::LoginError::Secret(e.clone()).into())
     }
 
     async fn database_name(&self) -> Result<&str, TenancyError> {
@@ -2414,33 +2427,21 @@ impl TenantPools<sqlx::Postgres> {
     }
 
     /// The login role of schema tenant `schema`; `None` with
-    /// [`TenantPoolsConfig::schema_tenant_roles`] off.
+    /// [`TenantPoolsConfig::schema_tenant_roles`] off. Generation 0 until
+    /// schema pools read `Org.login_generation`.
     pub(crate) async fn tenant_role(
         &self,
         schema: &str,
-    ) -> Result<Option<super::schema_role::TenantRole>, TenancyError> {
+    ) -> Result<Option<super::logins::TenantLogin>, TenancyError> {
         if !self.config.schema_tenant_roles {
             return Ok(None);
         }
-        let secret = &self.role_secrets()?.current;
-        let database = self.database_name().await?;
-        Ok(Some(super::schema_role::TenantRole::derive(
-            secret, database, schema,
-        )))
-    }
-
-    /// `schema`'s role under the previous secret, during a rotation.
-    async fn previous_tenant_role(
-        &self,
-        schema: &str,
-    ) -> Result<Option<super::schema_role::TenantRole>, TenancyError> {
-        let Some(previous) = &self.role_secrets()?.previous else {
-            return Ok(None);
-        };
-        let database = self.database_name().await?;
-        Ok(Some(super::schema_role::TenantRole::derive(
-            previous, database, schema,
-        )))
+        let deriver = self.deriver()?;
+        let scope = super::logins::LoginScope::schema(self.database_name().await?, schema)
+            .map_err(super::logins::LoginError::from)?;
+        Ok(Some(
+            deriver.login_for(&scope, super::logins::LoginGeneration::ZERO),
+        ))
     }
 
     /// Create or refresh `schema`'s role and its grants. Its name, or `None` when off.
@@ -2455,13 +2456,15 @@ impl TenantPools<sqlx::Postgres> {
         let unchecked = TenantSearchPath::resolve(registry, schema).await?;
         let extensions = &unchecked.path.schemas[1..];
         super::schema_role::ensure(registry, &role, schema, extensions).await?;
-        Ok(Some(role.name))
+        Ok(Some(role.name().to_owned()))
     }
 
     /// Drop `schema`'s role, if one exists; for a schema that is gone.
     pub(crate) async fn drop_tenant_role(&self, schema: &str) -> Result<(), TenancyError> {
-        let name = super::schema_role::role_name(self.database_name().await?, schema);
-        super::schema_role::drop_role(self.pg_registry(schema)?, &name).await
+        let scope = super::logins::LoginScope::schema(self.database_name().await?, schema)
+            .map_err(super::logins::LoginError::from)?;
+        let name = scope.login_name();
+        super::schema_role::drop_role(self.pg_registry(schema)?, name.as_str()).await
     }
 }
 
@@ -2660,11 +2663,11 @@ impl TenantSearchPath {
         &self,
         base: sqlx::postgres::PgConnectOptions,
         options: PgPoolOptions,
-        login: Option<&super::schema_role::TenantRole>,
+        login: Option<&super::logins::TenantLogin>,
         apply: Apply,
     ) -> Result<PgPool, TenancyError> {
         let base = match login {
-            Some(role) => role.login(base),
+            Some(role) => super::schema_role::pg_login(role, base),
             None => base,
         };
         let pool = match apply {
@@ -3404,11 +3407,25 @@ mod tests {
             .expect("cap 0 builds must not wait for each other");
     }
 
+    /// A login rotation on another pod reaches this one as a source change.
+    #[test]
+    fn a_login_generation_bump_is_a_cache_miss() {
+        let old = crate::core::tenant::Org::new("acme");
+        let mut new = old.clone();
+        new.login_generation = 1;
+        assert!(PoolSource::database(&old) != PoolSource::database(&new));
+        assert!(PoolSource::schema(&old, "acme") != PoolSource::schema(&new, "acme"));
+        assert!(PoolSource::database(&old) == PoolSource::database(&old.clone()));
+    }
+
     /// A flight dropped mid-build leaves no entry behind.
     #[tokio::test]
     async fn abandoned_flights_are_pruned() {
         let flights = SingleFlight::<u32>::default();
-        let source = PoolSource::Database(None);
+        let source = PoolSource::Database {
+            url: None,
+            generation: 0,
+        };
         for slug in ["a", "b", "c", "d"] {
             let pending = flights.run(slug, &source, std::future::pending());
             assert!(

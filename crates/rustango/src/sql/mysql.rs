@@ -15,8 +15,7 @@ use crate::core::{
 
 use super::dialect::{datetime_bucket_mask, ListBind};
 use super::server::{
-    AdminRight, Collation, DatabaseName, GrantTarget, Login, LoginPassword, ServerAccount,
-    SiblingRights,
+    AdminRight, Collation, DatabaseName, GrantTarget, Login, LoginPassword, Rights, ServerAccount,
 };
 use super::writers::{
     write_aggregate, write_bulk_insert, write_count, write_delete, write_insert,
@@ -189,7 +188,7 @@ impl MySql {
     pub(crate) fn grant_sibling_sql(
         &self,
         target: &GrantTarget,
-        rights: SiblingRights,
+        rights: Rights,
         to: &ServerAccount,
     ) -> String {
         format!(

@@ -550,8 +550,7 @@ async fn prepare_refuses_a_login_without_sibling_rights_mysql() {
         user: user.clone(),
         host: Some("%".into()),
     };
-    exec(crate::sql::MySql.grant_sibling_sql(&sib.grant_target(), SiblingRights::Migrate, &to))
-        .await;
+    exec(crate::sql::MySql.grant_sibling_sql(&sib.grant_target(), Rights::Migrate, &to)).await;
     let mut done = Prepared::default();
     prepare(
         &registry,

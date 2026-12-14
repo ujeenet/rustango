@@ -29,9 +29,13 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A project file that changes a library's table is refused; `adopt` leaves a library's tables to its chain.
 - `jobs::TenantJobs` runs job workers for every active tenant under one budget per process: each tenant's jobs run on its own pool, new or reactivated tenants get workers without a restart, deactivated or parked ones pause. Start it with `Cli::tenant_jobs`, `server::Builder::tenant_jobs` or `TenantJobs::start`; dispatch with `jobs.on(&tenant)` or `jobs.for_org(&org, &pools)`.
 - `JobCtx::tenant` names the tenant and pool a tenant worker runs the job on, and `JobDeadLetter::tenant` the dead job's tenant.
+- `tenancy::logins`: the types for tenant logins on every backend: `TenantAuth`, `LoginDeriver` (with `LoginScope` and `LoginGeneration`), `TenantLogin`, `GrantPlan`, `TenantUrl` and `LoginError` (`TenancyError::Login`).
+- `Org.login_generation` (default 0) rotates one tenant's derived login password; the `rustango_orgs` fingerprint includes it, so other pods rebuild that tenant's pools. It is read-only in the admin and the operator console.
+- `ConnectFault::LoginNotAllowed`: the server lets the login in from nowhere here (PostgreSQL `28000`, MySQL `1130`).
 
 ### Changed
 
+- PostgreSQL `28000` (pg_hba.conf) is `ConnectFault::LoginNotAllowed`, no longer `AuthFailed`; only a wrong password falls back to the previous role secret.
 - M2M `set` deletes only the links that go and inserts only new ones, so a kept link keeps its row; the same for `generic_m2m`. `add` and `set` stamp `auto_now*` and `default_uuid_v7` columns of a through model.
 - `truncate` empties a `schema = "…"` model's own table instead of refusing it, and a shared schema alias refuses it like any other write; `truncate_cascade` still refuses such a model.
 - Engine v1 `makemigrations` indexes each new foreign key that no index, unique column or primary key covers (`<table>_<column>_idx`), as engine v2 does. Existing foreign keys are left as they are.

@@ -468,22 +468,8 @@ fn pg_major(version: &str) -> Option<u32> {
 
 /// The user and database an admin URL names, URL-decoded.
 fn url_user_and_database(url: &str) -> (Option<String>, Option<String>) {
-    let (user, rest) = match crate::sql::connect_diagnosis::split_userinfo(url) {
-        Some((_, userinfo, rest)) => {
-            let user = userinfo.split(':').next().unwrap_or(userinfo);
-            (
-                Some(crate::http::url_codec::percent_decode_path(user)),
-                rest,
-            )
-        }
-        None => (None, url.split_once("://").map_or(url, |(_, r)| r)),
-    };
-    let path = rest.split('?').next().unwrap_or(rest);
-    let db = path
-        .split_once('/')
-        .map(|(_, d)| crate::http::url_codec::percent_decode_path(d))
-        .filter(|d| !d.is_empty());
-    (user.filter(|u| !u.is_empty()), db)
+    let parts = super::logins::url_parts(url);
+    (parts.user, parts.database)
 }
 
 impl ServerAdmin {
@@ -590,7 +576,12 @@ impl ServerAdmin {
                 admin.close().await;
                 report
             }
-            Err(TenantDbError::Connect(d)) if d.fault == ConnectFault::AuthFailed => {
+            Err(TenantDbError::Connect(d))
+                if matches!(
+                    d.fault,
+                    ConnectFault::AuthFailed | ConnectFault::LoginNotAllowed
+                ) =>
+            {
                 let backend = if url.starts_with("mysql") {
                     DialectKind::Mysql
                 } else {
@@ -1138,7 +1129,7 @@ const DROP_RETRY_EVERY: Duration = Duration::from_millis(250);
 /// Rerunnable, also after a crash half-way.
 pub(crate) async fn drop_closed(
     pool: &Pool,
-    db: &crate::sql::server::BroughtDatabase,
+    db: &crate::sql::server::DbIdent,
     tag: &str,
 ) -> Result<(), ClosedDropError> {
     let d = pool.dialect();
@@ -1190,7 +1181,7 @@ pub(crate) async fn drop_closed(
 /// for at most the org-change settle time plus [`DROP_GRACE`].
 async fn drop_ending_sessions(
     pool: &Pool,
-    db: &crate::sql::server::BroughtDatabase,
+    db: &crate::sql::server::DbIdent,
     tag: &str,
 ) -> Result<(), ClosedDropError> {
     let d = pool.dialect();

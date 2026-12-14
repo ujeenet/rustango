@@ -80,6 +80,11 @@ pub(super) fn app_id(table: &str) -> Option<&'static str> {
 /// apps stay, as deployed ledgers hold their ids.
 const GATED_COLUMNS: &[(&str, &str, &str)] = &[
     ("rustango_admin_users", "email", "rustango_admin_sso"),
+    (
+        "rustango_orgs",
+        "login_generation",
+        "rustango_tenancy_org_login_generation",
+    ),
     ("rustango_roles", "managed", "rustango_tenancy_role_managed"),
     ("rustango_users", "email", "rustango_sso"),
 ];

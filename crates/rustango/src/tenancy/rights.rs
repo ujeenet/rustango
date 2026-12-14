@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::sql::server::{SiblingName, SiblingRights};
+use crate::sql::server::{Rights, SiblingName};
 use crate::sql::{AdminRight, Dialect, DialectKind, Pool, ServerAccount};
 
 use super::server_admin::PrivilegeReport;
@@ -80,7 +80,7 @@ pub struct RightCheck {
     /// What it lets the login do, with the backend's name for it.
     pub label: String,
     /// The sibling an [`AdminRight::Sibling`] check is for, and the rights asked.
-    sibling: Option<(SiblingName, SiblingRights)>,
+    sibling: Option<(SiblingName, Rights)>,
 }
 
 /// The rights one storage mode needs, each yes, no or unknown, and what
@@ -256,7 +256,7 @@ impl RightsReport {
     pub(crate) async fn for_siblings(
         pool: &Pool,
         siblings: &[SiblingName],
-        rights: SiblingRights,
+        rights: Rights,
     ) -> Result<Self, crate::sql::ExecError> {
         let d = pool.dialect();
         let backend = d.kind();

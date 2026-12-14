@@ -93,7 +93,7 @@ impl Target {
                     user: role.clone(),
                     host: None,
                 },
-                rights: crate::sql::server::SiblingRights::Rows,
+                rights: crate::sql::server::Rights::Rows,
             })
     }
 }
@@ -214,7 +214,7 @@ async fn target_with<DB: TenantDb>(
             )
             .await?;
             // Named only: [`prepare`] sets it up for a tenant with work.
-            let role = pg.tenant_role(&schema).await?.map(|r| r.name);
+            let role = pg.tenant_role(&schema).await?.map(|r| r.name().to_owned());
             return Ok(Some(Target {
                 slug: org.slug.clone(),
                 org: org.clone(),

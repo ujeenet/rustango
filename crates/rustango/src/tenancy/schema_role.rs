@@ -3,105 +3,21 @@
 //! schema ran as the shared registry login. A role switched to with `SET ROLE`
 //! can be switched back from tenant SQL, so each tenant gets a LOGIN role.
 //!
-//! The role's password is an HMAC of its name under [`ROLE_SECRET_ENV`], so
-//! every process derives the same one and nothing is stored.
+//! The role's name and password come from [`super::logins::LoginDeriver`].
 //!
 //! A tenant role creates nothing: no trigger, function, table or temp object
 //! the registry login could later run or resolve.
 
-use crate::auth::signed_cookie::{SessionSecret, SessionSecretError};
-use crate::sql::server::{Login, LoginName, LoginPassword, SiblingRights};
+use crate::sql::server::Rights;
 use crate::sql::sqlx::{self, postgres::PgConnectOptions, postgres::PgPool};
 use crate::sql::Dialect as _;
 
 use super::error::TenancyError;
+use super::logins::{TenantLogin, ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
 
-/// Env var holding the base64 key (32+ bytes) tenant role passwords derive from.
-/// Required on the prod tier; dev keeps one in `./var/.rustango_tenant_role.key`.
-pub const ROLE_SECRET_ENV: &str = "RUSTANGO_TENANT_ROLE_SECRET";
-
-/// The secret [`ROLE_SECRET_ENV`] held before a rotation. Pools still log in
-/// with it until `ensure-tenant-roles` moves the roles to the new one.
-pub const ROLE_SECRET_PREVIOUS_ENV: &str = "RUSTANGO_TENANT_ROLE_SECRET_PREVIOUS";
-
-const ROLE_KEY_PATH: &str = "./var/.rustango_tenant_role.key";
-const PASSWORD_TAG: &[u8] = b"rustango.tenant-role.v1";
-const HINT: &str = "generate one with: openssl rand -base64 32";
-
-/// The role passwords' secret, and the one before a rotation.
-#[derive(Clone)]
-pub(crate) struct RoleSecrets {
-    pub(crate) current: SessionSecret,
-    pub(crate) previous: Option<SessionSecret>,
-}
-
-fn parse_secret(var: &str, raw: &str) -> Result<SessionSecret, String> {
-    SessionSecret::from_b64(raw).map_err(|e| {
-        let why = match e {
-            SessionSecretError::BadBase64 { cause } => format!("not valid base64 ({cause})"),
-            SessionSecretError::TooShort { actual } => {
-                format!("{actual} bytes once decoded; it needs 32")
-            }
-            _ => "unusable".to_owned(),
-        };
-        format!("{var} is {why}; {HINT}")
-    })
-}
-
-/// [`ROLE_SECRET_ENV`], else the dev key file; plus [`ROLE_SECRET_PREVIOUS_ENV`].
-pub(crate) fn load_secret() -> Result<RoleSecrets, String> {
-    let current = match std::env::var(ROLE_SECRET_ENV) {
-        Ok(raw) => parse_secret(ROLE_SECRET_ENV, &raw)?,
-        Err(_) if crate::env::is_prod_tier(&crate::env::tier_from_env()) => {
-            return Err(format!(
-                "{ROLE_SECRET_ENV} is not set: schema tenants log in as roles whose passwords \
-                 derive from it ({HINT}), or turn off TenantPoolsConfig::schema_tenant_roles"
-            ))
-        }
-        Err(_) => crate::private_file::load_or_create_key_file(
-            std::path::Path::new(ROLE_KEY_PATH),
-            "tenant role secret",
-            ROLE_SECRET_ENV,
-        )
-        .map(SessionSecret::from_bytes)
-        .map_err(|e| {
-            format!("could not keep the dev tenant role secret at {ROLE_KEY_PATH}: {e}")
-        })?,
-    };
-    let previous = match std::env::var(ROLE_SECRET_PREVIOUS_ENV) {
-        Ok(raw) => Some(parse_secret(ROLE_SECRET_PREVIOUS_ENV, &raw)?),
-        Err(_) => None,
-    };
-    Ok(RoleSecrets { current, previous })
-}
-
-pub(crate) use crate::sql::tenant_conn::role_name;
-
-/// A tenant's login. `Debug` never shows the password.
-#[derive(Clone, Debug)]
-pub(crate) struct TenantRole {
-    pub(crate) name: String,
-    login: Login,
-    password: LoginPassword,
-}
-
-impl TenantRole {
-    pub(crate) fn derive(secret: &SessionSecret, database: &str, schema: &str) -> Self {
-        use base64::Engine as _;
-        let name = role_name(database, schema);
-        let mac = crate::auth::signed_cookie::sign_tagged(secret, PASSWORD_TAG, name.as_bytes());
-        let password = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac);
-        Self {
-            login: Login::new(LoginName::new(&name).expect("`rgo_t_<hex>` is a valid login")),
-            password: LoginPassword::new(password).expect("43 base64 characters"),
-            name,
-        }
-    }
-
-    /// `base` (the registry's options) logging in as this role.
-    pub(crate) fn login(&self, base: PgConnectOptions) -> PgConnectOptions {
-        base.username(&self.name).password(self.password.expose())
-    }
+/// `base` (the registry's options) logging in as `role`.
+pub(crate) fn pg_login(role: &TenantLogin, base: PgConnectOptions) -> PgConnectOptions {
+    base.username(role.name()).password(role.current().expose())
 }
 
 /// What the running login must do before `role` may use `schema`.
@@ -117,7 +33,7 @@ pub(crate) enum RoleSetup {
 /// Read in one query, as it runs on every scoped pool build.
 pub(crate) async fn setup_needed(
     registry: &PgPool,
-    role: &TenantRole,
+    role: &TenantLogin,
     schema: &str,
 ) -> Result<RoleSetup, TenancyError> {
     let state: i32 = sqlx::query_scalar(
@@ -133,7 +49,7 @@ pub(crate) async fn setup_needed(
                AND d.defaclobjtype = 'r' AND g.rolname = $1) THEN 2 \
            ELSE 1 END",
     )
-    .bind(&role.name)
+    .bind(role.name())
     .bind(schema)
     .fetch_one(registry)
     .await?;
@@ -151,13 +67,13 @@ pub(crate) fn is_bad_password(e: &sqlx::Error) -> bool {
 }
 
 /// The tenant role's login error, with the fix for a `pg_hba.conf` refusal.
-pub(crate) fn login_error(role: &TenantRole, e: sqlx::Error) -> TenancyError {
+pub(crate) fn login_error(role: &TenantLogin, e: sqlx::Error) -> TenancyError {
     match &e {
         sqlx::Error::Database(d) if d.code().as_deref() == Some("28000") => {
             TenancyError::Validation(format!(
                 "tenant role `{}` may not log in: {} — let the `rgo_t_*` roles through \
                  pg_hba.conf like the registry login",
-                role.name,
+                role.name(),
                 d.message()
             ))
         }
@@ -165,7 +81,7 @@ pub(crate) fn login_error(role: &TenantRole, e: sqlx::Error) -> TenancyError {
             "tenant role `{}` refused its password: run `ensure-tenant-roles` after \
              changing {ROLE_SECRET_ENV}, and keep the old value in \
              {ROLE_SECRET_PREVIOUS_ENV} until it has run",
-            role.name
+            role.name()
         )),
         _ => e.into(),
     }
@@ -180,29 +96,29 @@ fn q(ident: &str) -> String {
 /// Run by the registry login, which needs `CREATEROLE`.
 pub(crate) async fn ensure(
     registry: &PgPool,
-    role: &TenantRole,
+    role: &TenantLogin,
     schema: &str,
     extension_schemas: &[String],
 ) -> Result<(), TenancyError> {
     let pg = crate::sql::Postgres;
-    let (r, s) = (q(&role.name), q(schema));
+    let (r, s) = (q(role.name()), q(schema));
     let siblings = granted_siblings(registry, schema).await?;
     // Role DDL runs on a registry connection of its own.
     let mut tx = registry.begin().await?;
-    lock_role(&mut tx, &role.name).await?;
+    lock_role(&mut tx, role.name()).await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)")
-            .bind(&role.name)
+            .bind(role.name())
             .fetch_one(&mut *tx)
             .await?;
     // The emitters send a SCRAM verifier, so the server never sees the password.
     let login = if exists {
         vec![pg
-            .alter_login_password_sql(&role.login, &role.password, false)
+            .alter_login_password_sql(role.login(), role.current(), false)
             .expect("Postgres alters logins")]
     } else {
         vec![
-            pg.create_login_sql(&role.login, &role.password)
+            pg.create_login_sql(role.login(), role.current())
                 .expect("Postgres creates logins"),
             format!("ALTER ROLE {r} NOINHERIT"),
         ]
@@ -212,13 +128,13 @@ pub(crate) async fn ensure(
         run(&mut tx, sql, schema).await?;
     }
     let mut stmts = vec![format!("GRANT USAGE ON SCHEMA {s} TO {r}")];
-    stmts.extend(own_object_grants(&mut *tx, schema, &role.name, Scope::Tenant).await?);
+    stmts.extend(own_object_grants(&mut *tx, schema, role.name(), Scope::Tenant).await?);
     for (sib, rights) in &siblings {
-        stmts.extend(sibling_grants(&mut *tx, sib, &role.name, *rights).await?);
+        stmts.extend(sibling_grants(&mut *tx, sib, role.name(), *rights).await?);
     }
     for ext in extension_schemas {
         let usable: bool = sqlx::query_scalar("SELECT has_schema_privilege($1, $2, 'USAGE')")
-            .bind(&role.name)
+            .bind(role.name())
             .bind(ext)
             .fetch_one(&mut *tx)
             .await?;
@@ -230,9 +146,9 @@ pub(crate) async fn ensure(
         run(&mut tx, sql, schema).await?;
     }
     // The grants above took in the ledgers too: the tenant reads them only.
-    lock_ledgers(&mut tx, Some(schema), &role.name).await?;
+    lock_ledgers(&mut tx, Some(schema), role.name()).await?;
     revoke_public_writes(&mut tx).await?;
-    refuse_writable(&mut *tx, &role.name, "then `ensure-tenant-roles`").await?;
+    refuse_writable(&mut *tx, role.name(), "then `ensure-tenant-roles`").await?;
     tx.commit().await?;
     Ok(())
 }
@@ -256,15 +172,15 @@ async fn lock_ledgers(
 /// per creating login. Needs no CREATEROLE.
 pub(crate) async fn cover(
     registry: &PgPool,
-    role: &TenantRole,
+    role: &TenantLogin,
     schema: &str,
 ) -> Result<(), TenancyError> {
     let siblings = granted_siblings(registry, schema).await?;
     let mut tx = registry.begin().await?;
-    lock_role(&mut tx, &role.name).await?;
-    let mut stmts = own_object_grants(&mut *tx, schema, &role.name, Scope::Tenant).await?;
+    lock_role(&mut tx, role.name()).await?;
+    let mut stmts = own_object_grants(&mut *tx, schema, role.name(), Scope::Tenant).await?;
     for (sib, rights) in &siblings {
-        stmts.extend(own_object_grants(&mut *tx, sib, &role.name, Scope::Sibling(*rights)).await?);
+        stmts.extend(own_object_grants(&mut *tx, sib, role.name(), Scope::Sibling(*rights)).await?);
     }
     for sql in &stmts {
         run(&mut tx, sql, schema).await?;
@@ -280,7 +196,7 @@ pub(crate) async fn cover(
 async fn granted_siblings(
     registry: &PgPool,
     schema: &str,
-) -> Result<Vec<(String, SiblingRights)>, TenancyError> {
+) -> Result<Vec<(String, Rights)>, TenancyError> {
     let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
         .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
         .unwrap_or_default();
@@ -297,9 +213,9 @@ async fn granted_siblings(
     let mut out = Vec::new();
     for sib in siblings {
         let rights = if shared.iter().any(|s| s == sib) {
-            SiblingRights::Read
+            Rights::Read
         } else if claimed.iter().any(|c| c == sib) {
-            SiblingRights::Rows
+            Rights::Rows
         } else {
             continue;
         };
@@ -334,7 +250,7 @@ enum Scope {
     /// Its own schema: rows, sequences, routines and types.
     Tenant,
     /// A sibling: rows and sequences, or `SELECT` only when shared.
-    Sibling(SiblingRights),
+    Sibling(Rights),
 }
 
 /// `role`'s rights on the objects in `schema` the running login owns or
@@ -348,7 +264,7 @@ async fn own_object_grants(
     scope: Scope,
 ) -> Result<Vec<String>, TenancyError> {
     use crate::migrate::v2::ledger::Ledger;
-    let read_only = scope == Scope::Sibling(SiblingRights::Read);
+    let read_only = scope == Scope::Sibling(Rights::Read);
     let ledgers: Vec<String> = [Ledger::default_names(), Ledger::system()]
         .into_iter()
         .flat_map(|l| [l.table, l.events, l.progress, l.undo])
@@ -424,7 +340,7 @@ async fn own_object_grants(
     let later = default_privileges(&s, &r);
     match scope {
         Scope::Tenant => stmts.extend(later),
-        Scope::Sibling(SiblingRights::Read) => {}
+        Scope::Sibling(Rights::Read) => {}
         // Tables and sequences only, as a sibling holds no code.
         Scope::Sibling(_) => stmts.extend(later.into_iter().take(2)),
     }
@@ -534,7 +450,7 @@ pub(crate) async fn sibling_grants(
     conn: &mut sqlx::PgConnection,
     schema: &str,
     role: &str,
-    rights: SiblingRights,
+    rights: Rights,
 ) -> Result<Vec<String>, TenancyError> {
     let mut stmts = vec![format!(
         "GRANT USAGE ON SCHEMA {} TO {}",
@@ -726,18 +642,25 @@ pub(crate) async fn check_can_create_roles(registry: &PgPool) -> Result<(), Tena
 mod tests {
     use super::*;
 
+    fn role(secret: u8, database: &str) -> TenantLogin {
+        use crate::auth::signed_cookie::SessionSecret;
+        use crate::tenancy::logins::{LoginDeriver, LoginGeneration, LoginScope};
+        LoginDeriver::new(SessionSecret::from_bytes(vec![secret; 32]), None).login_for(
+            &LoginScope::schema(database, "acme").unwrap(),
+            LoginGeneration::ZERO,
+        )
+    }
+
     #[test]
     fn names_differ_by_database_and_never_show_the_password() {
-        let secret = SessionSecret::from_bytes(vec![7; 32]);
-        let a = TenantRole::derive(&secret, "app", "acme");
-        assert_eq!(a.name, TenantRole::derive(&secret, "app", "acme").name);
-        assert_ne!(a.name, role_name("other", "acme"));
-        assert_ne!(a.name, "acme");
-        assert!(a.name.len() <= 63);
-        assert!(!format!("{a:?}").contains(a.password.expose()));
-        let other = TenantRole::derive(&SessionSecret::from_bytes(vec![8; 32]), "app", "acme");
-        assert_eq!(a.name, other.name);
-        assert_ne!(a.password, other.password);
+        let a = role(7, "app");
+        assert_eq!(a.name(), role(7, "app").name());
+        assert_ne!(a.name(), role(7, "other").name());
+        assert_ne!(a.name(), "acme");
+        assert!(!format!("{a:?}").contains(a.current().expose()));
+        let other = role(8, "app");
+        assert_eq!(a.name(), other.name());
+        assert_ne!(a.current(), other.current());
     }
 
     #[derive(Debug)]
@@ -775,8 +698,7 @@ mod tests {
         let err = |code| sqlx::Error::Database(Box::new(Refused(code)));
         assert!(is_bad_password(&err("28P01")));
         assert!(!is_bad_password(&err("28000")));
-        let role = TenantRole::derive(&SessionSecret::from_bytes(vec![7; 32]), "app", "acme");
-        assert!(login_error(&role, err("28000"))
+        assert!(login_error(&role(7, "app"), err("28000"))
             .to_string()
             .contains("pg_hba.conf"));
     }

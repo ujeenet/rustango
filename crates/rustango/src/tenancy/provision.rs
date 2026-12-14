@@ -2611,7 +2611,7 @@ fn login_refused(
 ) -> String {
     use crate::sql::connect_diagnosis::ConnectFault;
     let hint = match d.fault {
-        ConnectFault::AuthFailed => {
+        ConnectFault::AuthFailed | ConnectFault::LoginNotAllowed => {
             " Check that pg_hba.conf admits it (rules can name users), and on MySQL or \
              MariaDB that no more specific account of that name, or an anonymous \
              ''@'localhost' account, shadows it."
@@ -2872,7 +2872,7 @@ impl ServerDatabase {
         crate::sql::tag_tenant_database(&pool);
         let grant = SiblingGrant {
             to: login.account(),
-            rights: crate::sql::server::SiblingRights::Migrate,
+            rights: crate::sql::server::Rights::Migrate,
         };
         let done = &mut self.siblings;
         let r = async {

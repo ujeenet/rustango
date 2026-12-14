@@ -1089,12 +1089,16 @@ impl Ledger {
         let Some(schema) = schema else {
             return Ok(());
         };
-        let role = crate::sql::tenant_conn::role_name(&db, &schema);
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)")
-                .bind(&role)
-                .fetch_one(&mut *conn)
-                .await?;
+        let Ok(scope) = crate::sql::server::LoginScope::schema(&db, &schema) else {
+            return Ok(());
+        };
+        let role = scope.login_name().as_str().to_owned();
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)",
+        )
+        .bind(&role)
+        .fetch_one(&mut *conn)
+        .await?;
         if !exists {
             return Ok(());
         }

@@ -53,6 +53,9 @@ pub enum ConnectFault {
     TlsRejected,
     /// Reached the server; it refused the credentials.
     AuthFailed,
+    /// Reached the server; it lets this login in from nowhere here
+    /// (`pg_hba.conf`, MySQL account host). No password fixes it.
+    LoginNotAllowed,
     /// Reached the server and authenticated; the named database is not
     /// there, or (MySQL 1044) this user may not see it.
     NoSuchDatabase,
@@ -91,6 +94,10 @@ impl ConnectFault {
             }
             Self::AuthFailed => {
                 "the server refused these credentials — check the username and password"
+            }
+            Self::LoginNotAllowed => {
+                "the server does not let this login connect from here — allow it in \
+                 pg_hba.conf (Postgres) or create the account for this host (MySQL)"
             }
             Self::NoSuchDatabase => {
                 "the server is reachable but this user sees no such database — create it, \
@@ -215,6 +222,8 @@ fn classify_db(db: &dyn sqlx::error::DatabaseError) -> ConnectFault {
         return match my.number() {
             // 1045 access denied for user
             1045 => ConnectFault::AuthFailed,
+            // 1130 host not allowed to connect
+            1130 => ConnectFault::LoginNotAllowed,
             // 1049 unknown database. 1044 "access denied to database" too:
             // MySQL sends it for a missing database the user has no global
             // rights to see, so the two cannot be told apart (#1678).
@@ -239,8 +248,10 @@ fn classify_db(db: &dyn sqlx::error::DatabaseError) -> ConnectFault {
     #[allow(clippy::match_same_arms)]
     match code.as_ref() {
         // ---- PostgreSQL (SQLSTATE) ----
-        // 28P01 invalid_password, 28000 invalid_authorization_specification
-        "28P01" | "28000" => ConnectFault::AuthFailed,
+        // 28P01 invalid_password
+        "28P01" => ConnectFault::AuthFailed,
+        // 28000 invalid_authorization_specification: pg_hba.conf
+        "28000" => ConnectFault::LoginNotAllowed,
         // 3D000 invalid_catalog_name
         "3D000" => ConnectFault::NoSuchDatabase,
 
@@ -347,6 +358,48 @@ fn redact_userinfo(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug)]
+    struct Coded(&'static str);
+    impl std::fmt::Display for Coded {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("refused")
+        }
+    }
+    impl std::error::Error for Coded {}
+    impl sqlx::error::DatabaseError for Coded {
+        fn message(&self) -> &str {
+            "refused"
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    /// pg_hba refusals are not a password problem, so no secret fallback fires.
+    #[test]
+    fn pg_28000_is_login_not_allowed_and_28p01_auth_failed() {
+        let fault = |code| {
+            classify(
+                "postgres://h/x",
+                &sqlx::Error::Database(Box::new(Coded(code))),
+            )
+        };
+        assert_eq!(fault("28000"), ConnectFault::LoginNotAllowed);
+        assert_eq!(fault("28P01"), ConnectFault::AuthFailed);
+    }
 
     /// A MySQL login refused for want of TLS gets the TLS advice.
     #[test]
@@ -504,6 +557,7 @@ mod tests {
             ConnectFault::UnexpectedServer,
             ConnectFault::TlsRejected,
             ConnectFault::AuthFailed,
+            ConnectFault::LoginNotAllowed,
             ConnectFault::NoSuchDatabase,
             ConnectFault::PermissionDenied,
             ConnectFault::FileOpenTimedOut,

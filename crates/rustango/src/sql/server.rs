@@ -59,23 +59,35 @@ const LOGIN_MAX_LEN: usize = 32;
 #[error("{0}")]
 pub struct InvalidName(String);
 
-/// A database an operator named in a tenant URL, to drop on purge: any
-/// name but a system database's. Unlike [`DatabaseName`] it need not be a slug.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A database a tenant URL names, as it is: any name but a system
+/// database's, and none a grant or literal could misread. Unlike
+/// [`DatabaseName`] it need not be a slug, so it may hold `_`; how a MySQL
+/// grant escapes that depends on the server, so the emitter decides.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg(feature = "tenancy")]
-pub(crate) struct BroughtDatabase(String);
+#[non_exhaustive]
+pub struct DbIdent(String);
 
 #[cfg(feature = "tenancy")]
-impl BroughtDatabase {
-    /// Refuses only `backend`'s own system databases: `sys` is a fine
-    /// Postgres database name.
-    #[cfg(any(feature = "postgres", feature = "mysql"))]
-    pub(crate) fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
+impl DbIdent {
+    /// Refuses `backend`'s own system databases (`sys` is a fine Postgres
+    /// name), and `%`, `\`, `'`, a backtick or NUL: fail closed, rename it.
+    ///
+    /// # Errors
+    /// [`InvalidName`] naming the refusal.
+    pub fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
         let lower = name.to_ascii_lowercase();
         if name.is_empty() {
             return Err(InvalidName(
                 "the tenant's database URL names no database".into(),
             ));
+        }
+        if name.contains(['%', '\\', '\'', '`', '\0']) {
+            return Err(InvalidName(format!(
+                "database `{}` holds `%`, `\\`, `'`, a backtick or NUL, which a grant could \
+                 misread: rename it",
+                name.escape_debug()
+            )));
         }
         let system = match backend {
             super::DialectKind::Postgres => PG_SYSTEM_DATABASES,
@@ -93,16 +105,77 @@ impl BroughtDatabase {
         format!("DROP DATABASE IF EXISTS {}", dialect.quote_ident(&self.0))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 /// A tenant database name is always one a purge may drop.
 #[cfg(feature = "tenancy")]
-impl From<&DatabaseName> for BroughtDatabase {
+impl From<&DatabaseName> for DbIdent {
     fn from(name: &DatabaseName) -> Self {
         Self(name.0.clone())
+    }
+}
+
+/// Every tenant login's name starts with this; no other login may.
+#[cfg(feature = "tenancy")]
+pub(crate) const TENANT_LOGIN_PREFIX: &str = "rgo_t_";
+
+/// What a tenant login is derived for. Login names are global to the
+/// server, so the database is part of a schema's scope.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg(feature = "tenancy")]
+#[non_exhaustive]
+pub enum LoginScope {
+    /// A schema tenant: hashes `database\0schema`, as schema roles always have.
+    #[non_exhaustive]
+    Schema { database: String, schema: String },
+    /// A database tenant: hashes `"\0database\0" + name`. No database name
+    /// starts with NUL, so it never equals a schema scope.
+    Database(DbIdent),
+}
+
+#[cfg(feature = "tenancy")]
+impl LoginScope {
+    /// # Errors
+    /// [`InvalidName`] for an empty name or one holding NUL, which could
+    /// make two scopes hash alike.
+    pub fn schema(database: &str, schema: &str) -> Result<Self, InvalidName> {
+        if [database, schema]
+            .iter()
+            .any(|n| n.is_empty() || n.contains('\0'))
+        {
+            return Err(InvalidName(
+                "a schema tenant's database and schema must be non-empty and hold no NUL".into(),
+            ));
+        }
+        Ok(Self::Schema {
+            database: database.to_owned(),
+            schema: schema.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn database(db: DbIdent) -> Self {
+        Self::Database(db)
+    }
+
+    /// `rgo_t_` and 24 hex digits of the scope's SHA-256.
+    #[must_use]
+    pub fn login_name(&self) -> LoginName {
+        use sha2::{Digest, Sha256};
+        let input = match self {
+            Self::Schema { database, schema } => format!("{database}\0{schema}"),
+            Self::Database(db) => format!("\0database\0{}", db.as_str()),
+        };
+        let digest = Sha256::digest(input.as_bytes());
+        let name = format!(
+            "{TENANT_LOGIN_PREFIX}{}",
+            &crate::hex::hex_encode(&digest)[..24]
+        );
+        LoginName(name)
     }
 }
 
@@ -261,11 +334,12 @@ impl GrantTarget {
     }
 }
 
-/// What a login may do in a sibling. A grant hands out these privileges
-/// and a rights check asks for the same ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a login may do in a database, schema or sibling. A grant hands out
+/// these privileges and a rights check asks for the same ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-pub(crate) enum SiblingRights {
+#[non_exhaustive]
+pub enum Rights {
     /// Create it and migrate its tables: the login that runs migrations.
     Migrate,
     /// Read and write rows: a per-tenant sibling, when another login migrates.
@@ -274,7 +348,7 @@ pub(crate) enum SiblingRights {
     Read,
 }
 
-impl SiblingRights {
+impl Rights {
     #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) fn privileges(self) -> &'static [&'static str] {
         match self {
@@ -679,15 +753,15 @@ mod tests {
         );
         let acme = login("acme").account();
         assert_eq!(
-            MySql.grant_sibling_sql(&t, SiblingRights::Rows, &acme),
+            MySql.grant_sibling_sql(&t, Rights::Rows, &acme),
             r"GRANT SELECT, INSERT, UPDATE, DELETE ON `acme\_dw`.* TO `acme`@`%`"
         );
         assert_eq!(
-            MySql.grant_sibling_sql(&t, SiblingRights::Read, &acme),
+            MySql.grant_sibling_sql(&t, Rights::Read, &acme),
             r"GRANT SELECT ON `acme\_dw`.* TO `acme`@`%`"
         );
         assert_eq!(
-            MySql.grant_sibling_sql(&t, SiblingRights::Migrate, &acme),
+            MySql.grant_sibling_sql(&t, Rights::Migrate, &acme),
             r"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES ON `acme\_dw`.* TO `acme`@`%`"
         );
     }

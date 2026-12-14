@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
-use crate::sql::server::{SiblingName, SiblingRights};
+use crate::sql::server::{Rights, SiblingName};
 use crate::sql::FetcherPool as _;
 use crate::sql::{Pool, SchemaAliasError};
 
@@ -506,7 +506,7 @@ async fn claim(registry: &Pool, rows: Vec<TenantSibling>) -> Result<(), TenancyE
 #[derive(Debug, Clone)]
 pub(crate) struct SiblingGrant {
     pub(crate) to: crate::sql::ServerAccount,
-    pub(crate) rights: SiblingRights,
+    pub(crate) rights: Rights,
 }
 
 /// Whether `prepare` may take a sibling that exists already.
@@ -568,7 +568,7 @@ pub(crate) async fn prepare(
     for w in &wants {
         taken.check(&w.physical)?;
     }
-    super::rights::RightsReport::for_siblings(tenant, &siblings, SiblingRights::Migrate)
+    super::rights::RightsReport::for_siblings(tenant, &siblings, Rights::Migrate)
         .await?
         .require("the migrating login cannot create or migrate the tenant's siblings")?;
     // Schema mode: a schema tenant created before its claim still owns its schema.
@@ -678,7 +678,7 @@ async fn grant_siblings(
                     .map(|s| d.grant_sibling_sql(&s.grant_target(), grant.rights, &grant.to)),
             );
             for s in existing_shared(pool, rule).await? {
-                stmts.push(d.grant_sibling_sql(&s.grant_target(), SiblingRights::Read, &grant.to));
+                stmts.push(d.grant_sibling_sql(&s.grant_target(), Rights::Read, &grant.to));
             }
         }
         #[cfg(feature = "postgres")]
@@ -694,7 +694,7 @@ async fn grant_siblings(
                 stmts.extend(sibling_grants(&mut conn, s.as_str(), user, grant.rights).await?);
             }
             for s in shared {
-                let read = SiblingRights::Read;
+                let read = Rights::Read;
                 stmts.extend(sibling_grants(&mut conn, s.as_str(), user, read).await?);
             }
         }

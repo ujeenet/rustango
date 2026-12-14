@@ -537,6 +537,7 @@ mod org_tests {
             path_prefix: None,
             active: true,
             created_at: chrono::Utc::now(),
+            login_generation: 0,
             brand_name: None,
             brand_tagline: None,
             logo_path: None,

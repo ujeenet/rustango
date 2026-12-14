@@ -1948,6 +1948,8 @@ const LOCKED_ORG_FIELDS: &[&str] = &[
     "backend_kind",
     "schema_name",
     "created_at",
+    // Raised only by `ensure-tenant-roles`: it picks the login's password.
+    "login_generation",
     "logo_path",
     "favicon_path",
 ];
