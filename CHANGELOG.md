@@ -51,6 +51,7 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 
 ### Fixed
 
+- A default-only `alter_column` to an expression default such as `CURRENT_TIMESTAMP(6)` applies on MySQL (it failed with a syntax error); only a literal default uses `ALTER COLUMN … SET DEFAULT`, so PostgreSQL, MySQL and SQLite end in the same state.
 - A `min`/`max` validation error reads as words ("value 3000 is not between 1450 and 2100") instead of showing `Some(..)`.
 
 - The admin home and list Add links follow the add permission and `add` hook, not the change permission.

@@ -380,6 +380,37 @@ pub(super) fn cases(b: Backend) -> Vec<Case> {
                     "changes": {"default": {"from": "'new'", "to": "'open'"}}}]),
         ),
         case(
+            "alter_column_default_expression",
+            json!([s3_t(
+                json!([col(
+                    "seen_at",
+                    "datetime",
+                    json!({"nullable": false, "default": "'2026-01-01 00:00:00.000000'"})
+                )]),
+                json!({})
+            )]),
+            vec![],
+            json!([{"op": "alter_column", "v": 1, "table": "s3_t", "column": "seen_at",
+            "changes": {"default": {"from": "'2026-01-01 00:00:00.000000'", "to": match b {
+                Backend::Sqlite => "CURRENT_TIMESTAMP",
+                _ => "CURRENT_TIMESTAMP(6)",
+            }}}}]),
+        ),
+        case(
+            "alter_column_default_drop",
+            json!([s3_t(
+                json!([col(
+                    "status",
+                    "string",
+                    json!({"max_length": 10, "nullable": false, "default": "'new'"})
+                )]),
+                json!({})
+            )]),
+            vec![],
+            json!([{"op": "alter_column", "v": 1, "table": "s3_t", "column": "status",
+                    "changes": {"default": {"from": "'new'", "to": null}}}]),
+        ),
+        case(
             "alter_column_decimal_size",
             json!([s3_t(
                 json!([col("amount", "decimal(10,2)", json!({}))]),

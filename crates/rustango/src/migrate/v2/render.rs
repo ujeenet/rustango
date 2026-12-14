@@ -828,11 +828,9 @@ fn index_snapshot(table: &str, i: &IndexDef) -> IndexSnapshot {
     .expect("an IndexSnapshot")
 }
 
-/// The column as `CREATE TABLE`/`ADD COLUMN` writes it: a raw default as
-/// written, a typed one in the dialect's own spelling (design item 21).
-/// MySQL's `DROP DEFAULT` / `SET DEFAULT <literal>` when only the default
-/// changes; `None` for anything else, an expression default included.
-fn mysql_default_only(from: &ColumnDef, to: &ColumnDef) -> Option<String> {
+/// The in-place default clause when only the default changes; `None`
+/// for anything else, or when the dialect cannot take the text in place.
+fn default_only(d: &dyn Dialect, b: Backend, from: &ColumnDef, to: &ColumnDef) -> Option<String> {
     let bare = |c: &ColumnDef| ColumnDef {
         default: None,
         portable_default: None,
@@ -841,18 +839,11 @@ fn mysql_default_only(from: &ColumnDef, to: &ColumnDef) -> Option<String> {
     if bare(from) != bare(to) || from == to {
         return None;
     }
-    let Some(text) = to.rendered_default(Backend::Mysql) else {
-        // `DROP DEFAULT` on a nullable column: MySQL error 1364 (field has no default value).
-        let clause = if to.nullable {
-            "SET DEFAULT NULL"
-        } else {
-            "DROP DEFAULT"
-        };
-        return Some(clause.to_owned());
-    };
-    (!text.trim_start().starts_with('(')).then(|| format!("SET DEFAULT {text}"))
+    d.alter_default_clause(to.rendered_default(b).as_deref(), to.nullable)
 }
 
+/// The column as `CREATE TABLE`/`ADD COLUMN` writes it: a raw default as
+/// written, a typed one in the dialect's own spelling (design item 21).
 fn col_def(d: &dyn Dialect, c: &ColumnDef) -> String {
     let mode = if c.portable_default.is_some() {
         DefaultText::Translate
@@ -2447,7 +2438,7 @@ impl Render<'_> {
         let at = self.at(table)?;
         match self.b {
             Backend::Mysql => Ok(vec![auto(
-                match mysql_default_only(from, to) {
+                match default_only(d, self.b, from, to) {
                     // Metadata only; `MODIFY` would rebuild the table.
                     Some(clause) => format!(
                         "ALTER TABLE {} ALTER COLUMN {} {clause}",

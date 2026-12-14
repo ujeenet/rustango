@@ -392,6 +392,17 @@ pub trait Dialect: Send + Sync + sealed::Sealed {
         expr.to_owned()
     }
 
+    /// The `ALTER COLUMN` tail that changes only a column's default, in
+    /// place; `None` when the column must be redefined (or rebuilt).
+    /// `default` is the rendered text, `None` for no default.
+    #[doc(hidden)]
+    fn alter_default_clause(&self, default: Option<&str>, _nullable: bool) -> Option<String> {
+        Some(match default {
+            Some(text) => format!("SET DEFAULT {text}"),
+            None => "DROP DEFAULT".to_owned(),
+        })
+    }
+
     /// The `DEFAULT` expression meaning "the time of the write".
     ///
     /// Hand-written DDL should call this rather than spell it out: on
