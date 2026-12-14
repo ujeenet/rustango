@@ -582,6 +582,36 @@ async fn a_brought_database_is_dropped_off_postgres(pool: &Pool) {
     env.clean(&[&a]).await;
 }
 
+/// A brought name a grant could misread (here a `'`) is still dropped:
+/// a purge only ever quotes it.
+async fn a_brought_database_with_a_quote_in_its_name_still_purges(pool: &Pool) {
+    let _g = env_lock().lock().await;
+    prepare();
+    let env = Env::new(pool).await;
+    if !env.server_backend() {
+        return;
+    }
+    let a = slug("quote");
+    let odd = format!("{a}-o'k");
+    let q = env.registry.dialect().quote_ident(&odd);
+    exec_text(&env.registry, &format!("DROP DATABASE IF EXISTS {q}")).await;
+    exec_text(&env.registry, &format!("CREATE DATABASE {q}")).await;
+    let (user, pw, host, port) = env.admin_parts();
+    let scheme = env.url.split_once("://").unwrap().0;
+    let url = format!("{scheme}://{user}:{pw}@{host}:{port}/{odd}");
+    env.provision(&ProvisionRequest::database(&a, url)).await;
+
+    let out = env.purge(&a).await.expect("purge");
+    assert!(out.contains("drop_database ... ok"), "{out}");
+    assert!(env.org(&a).await.is_none());
+    let left = Pool::connect_admin(&env.url, Some(&odd), T).await;
+    if let Ok(p) = &left {
+        p.close().await;
+        exec_text(&env.registry, &format!("DROP DATABASE IF EXISTS {q}")).await;
+    }
+    assert!(left.is_err(), "the brought database survived the purge");
+}
+
 /// A new password is set, sealed and stored; the tenant connects with it
 /// and the old one stops working. Neither appears anywhere.
 async fn rotation_gives_the_login_a_new_password(pool: &Pool) {
@@ -939,6 +969,7 @@ tri_dialect_test! {
         purge_wins_against_a_pod_that_reconnects,
         a_moved_tenant_is_refused_before_anything_changes,
         a_brought_database_is_dropped_off_postgres,
+        a_brought_database_with_a_quote_in_its_name_still_purges,
         rotation_gives_the_login_a_new_password,
         rotation_refuses_a_brought_database,
         a_replaced_admin_is_told_what_it_lacks,

@@ -22,6 +22,7 @@ pub(crate) const PASSWORD_TAG: &[u8] = b"rustango.tenant-role.v1";
 const HINT: &str = "generate one with: openssl rand -base64 32";
 
 /// `Org.login_generation`: bumped to rotate one tenant's password alone.
+/// At most `i32::MAX`, the column's range.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct LoginGeneration(u32);
@@ -30,14 +31,28 @@ impl LoginGeneration {
     /// Today's derivation; every tenant starts here.
     pub const ZERO: Self = Self(0);
 
+    /// `None` above `i32::MAX`, which the column cannot store.
     #[must_use]
-    pub fn new(generation: u32) -> Self {
-        Self(generation)
+    pub fn new(generation: u32) -> Option<Self> {
+        i32::try_from(generation).ok().map(|_| Self(generation))
     }
 
     #[must_use]
     pub fn get(self) -> u32 {
         self.0
+    }
+
+    /// The generation after this one, as `org` stores it.
+    ///
+    /// # Errors
+    /// [`LoginError::GenerationExhausted`] at `i32::MAX`.
+    pub fn next(self, org: &Org) -> Result<Self, LoginError> {
+        self.0
+            .checked_add(1)
+            .and_then(Self::new)
+            .ok_or_else(|| LoginError::GenerationExhausted {
+                slug: org.slug.clone(),
+            })
     }
 
     /// `org`'s generation; a negative stored value is refused, never wrapped.
@@ -65,6 +80,7 @@ pub enum SecretError {
     )]
     Missing,
     #[error("{var} is {problem}; {HINT}")]
+    #[non_exhaustive]
     Unusable {
         var: &'static str,
         problem: SecretProblem,
@@ -213,19 +229,22 @@ impl TenantLogin {
     }
 
     /// `password` is one this login derives, under either secret.
+    /// Constant time: the URL's password is compared to both.
     pub(crate) fn accepts(&self, password: &str) -> bool {
-        self.current.expose() == password
-            || self
-                .previous
-                .as_ref()
-                .is_some_and(|p| p.expose() == password)
+        let same = |p: &LoginPassword| {
+            crate::crypto::internal::constant_time_compare(
+                p.expose().as_bytes(),
+                password.as_bytes(),
+            )
+        };
+        same(&self.current) | self.previous.as_ref().is_some_and(same)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sql::server::DbIdent;
+    use crate::sql::server::{DbIdent, ServerHost};
     use crate::sql::DialectKind;
 
     fn deriver(previous: Option<u8>) -> LoginDeriver {
@@ -239,8 +258,15 @@ mod tests {
         LoginScope::schema(db, s).unwrap()
     }
 
+    fn on(host: &str, name: &str) -> LoginScope {
+        LoginScope::database(
+            ServerHost::new(host, 3306).unwrap(),
+            DbIdent::new(name, DialectKind::Mysql).unwrap(),
+        )
+    }
+
     fn database(name: &str) -> LoginScope {
-        LoginScope::database(DbIdent::new(name, DialectKind::Mysql).unwrap())
+        on("db1", name)
     }
 
     /// Values from an independent HMAC-SHA256 and the base commit's
@@ -266,12 +292,27 @@ mod tests {
         );
         assert_eq!(
             database("acme").login_name().as_str(),
-            "rgo_t_fd1222abd2a6e0dc98fdd49e"
+            "rgo_t_d4d9a9c1afbac94ed10d8c8a"
         );
         let l = deriver(None).login_for(&database("acme"), LoginGeneration::ZERO);
         assert_eq!(
             l.current().expose(),
-            "18PKrTFFplKqwHAVgcDbboNkg31GQvdAO8cHd4TB3S8"
+            "6rzoAhdmHNUu7FQicWf0Et3d-pct4t2lklOWz1i2pj0"
+        );
+    }
+
+    /// Tenants on two servers with the same database name are two logins.
+    #[test]
+    fn the_same_database_on_two_servers_is_two_logins() {
+        assert_ne!(on("db1", "app").login_name(), on("db2", "app").login_name());
+        assert_eq!(on("DB1", "app").login_name(), on("db1", "app").login_name());
+        assert_ne!(
+            LoginScope::database(
+                ServerHost::new("db1", 3307).unwrap(),
+                DbIdent::new("app", DialectKind::Mysql).unwrap()
+            )
+            .login_name(),
+            on("db1", "app").login_name()
         );
     }
 
@@ -296,7 +337,7 @@ mod tests {
     fn a_generation_changes_the_password_only() {
         let d = deriver(None);
         let zero = d.login_for(&schema("app", "acme"), LoginGeneration::ZERO);
-        let one = d.login_for(&schema("app", "acme"), LoginGeneration::new(1));
+        let one = d.login_for(&schema("app", "acme"), LoginGeneration::new(1).unwrap());
         assert_eq!(zero.login(), one.login());
         assert_eq!(
             one.current().expose(),
@@ -304,7 +345,7 @@ mod tests {
         );
         assert_ne!(
             one.current(),
-            d.login_for(&schema("app", "acme"), LoginGeneration::new(2))
+            d.login_for(&schema("app", "acme"), LoginGeneration::new(2).unwrap())
                 .current()
         );
     }
@@ -329,6 +370,17 @@ mod tests {
         assert_eq!(LoginGeneration::of(&org).unwrap(), LoginGeneration::ZERO);
         org.login_generation = 3;
         assert_eq!(LoginGeneration::of(&org).unwrap().get(), 3);
+        let max = LoginGeneration::of(&Org {
+            login_generation: i32::MAX,
+            ..org.clone()
+        })
+        .unwrap();
+        assert!(matches!(
+            max.next(&org),
+            Err(LoginError::GenerationExhausted { .. })
+        ));
+        assert_eq!(LoginGeneration::ZERO.next(&org).unwrap().get(), 1);
+        assert!(LoginGeneration::new(u32::MAX).is_none());
         org.login_generation = -1;
         assert!(matches!(
             LoginGeneration::of(&org),

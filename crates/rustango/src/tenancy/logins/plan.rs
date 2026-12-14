@@ -10,7 +10,7 @@ use super::{LoginScope, TenantAuth};
 /// Who migrates the tenant: its own login, or a separate migrator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Migrates {
+pub(crate) enum Migrates {
     TenantLogin,
     Migrator(Login),
 }
@@ -18,33 +18,23 @@ pub enum Migrates {
 /// A per-tenant sibling this tenant has claimed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct OwnSibling(SiblingName);
+pub(crate) struct OwnSibling(SiblingName);
 
 impl OwnSibling {
     /// Only the sibling-claims code knows a claim is this tenant's.
     pub(crate) fn claimed(name: SiblingName) -> Self {
         Self(name)
     }
-
-    #[must_use]
-    pub fn name(&self) -> &str {
-        self.0.as_str()
-    }
 }
 
 /// A sibling every tenant shares: read-only for each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct SharedSibling(SiblingName);
+pub(crate) struct SharedSibling(SiblingName);
 
 impl SharedSibling {
     pub(crate) fn shared(name: SiblingName) -> Self {
         Self(name)
-    }
-
-    #[must_use]
-    pub fn name(&self) -> &str {
-        self.0.as_str()
     }
 }
 
@@ -76,7 +66,7 @@ impl Grant {
 /// Every grant a tenant login gets, and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct GrantPlan {
+pub(crate) struct GrantPlan {
     grants: Vec<Grant>,
     migrates: Migrates,
 }
@@ -119,7 +109,7 @@ impl GrantPlan {
     }
 
     #[must_use]
-    pub fn migrates(&self) -> &Migrates {
+    pub(crate) fn migrates(&self) -> &Migrates {
         &self.migrates
     }
 }
@@ -175,7 +165,9 @@ mod tests {
         for auth in [
             TenantAuth::Registry,
             TenantAuth::File,
-            TenantAuth::Shared { user: "app".into() },
+            TenantAuth::Shared {
+                user: Some("app".into()),
+            },
             TenantAuth::Stored {
                 login: LoginName::new("acme").unwrap(),
             },

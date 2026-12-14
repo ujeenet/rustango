@@ -591,7 +591,7 @@ async fn the_tenant_login_cannot_write_the_ledger() {
             schema_tenant_roles: true,
             ..crate::tenancy::TenantPoolsConfig::default()
         })
-        .tenant_role_secret(secret);
+        .login_secrets(crate::tenancy::logins::LoginDeriver::new(secret, None));
     f.with_orgs(&["t1"]).await;
     put(
         &f.dir(),
@@ -603,8 +603,15 @@ async fn the_tenant_login_cannot_write_the_ledger() {
         .unwrap();
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
     // Role set-up outside a fleet run (`ensure-tenant-roles`) keeps it locked.
-    pools.ensure_tenant_role("s_t1").await.unwrap();
-    let role = pools.tenant_role("s_t1").await.unwrap().expect("roles on");
+    pools
+        .ensure_tenant_role(crate::tenancy::logins::LoginGeneration::ZERO, "s_t1")
+        .await
+        .unwrap();
+    let role = pools
+        .tenant_role(crate::tenancy::logins::LoginGeneration::ZERO, "s_t1")
+        .await
+        .unwrap()
+        .expect("roles on");
     let mut db = f.db;
     db.roles.push(role.name().to_owned());
     let opts: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
@@ -743,7 +750,10 @@ impl TwoLogins {
                     schema_tenant_roles: true,
                     ..crate::tenancy::TenantPoolsConfig::default()
                 })
-                .tenant_role_secret(secret.clone())
+                .login_secrets(crate::tenancy::logins::LoginDeriver::new(
+                    secret.clone(),
+                    None,
+                ))
         };
         let mig = sqlx::PgPool::connect(&mig_url).await.unwrap();
         let migrator = with_roles(mig.clone());
@@ -764,14 +774,20 @@ impl TwoLogins {
             o.path_prefix = None;
         });
         org.insert(&mig.clone().into()).await.unwrap();
-        put(&f.dir(), "0001_items", &file("0001_items", &[], "tenant", items()));
+        put(
+            &f.dir(),
+            "0001_items",
+            &file("0001_items", &[], "tenant", items()),
+        );
         let rep = run_fleet(&migrator, &f.dir(), &mig_url, &FleetOptions::default())
             .await
             .unwrap();
         assert_eq!(rep.failed().count(), 0, "{rep:?}");
         let sibling = sibling.then(|| format!("sx_{hex}_dw"));
         let mut grants = vec![
-            format!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {app_role}"),
+            format!(
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {app_role}"
+            ),
             format!("GRANT USAGE, CREATE ON SCHEMA {schema} TO {app_role}"),
         ];
         if let Some(sib) = &sibling {
@@ -799,7 +815,7 @@ impl TwoLogins {
     async fn tenant(&self) -> sqlx::PgConnection {
         let role = self
             .migrator
-            .tenant_role(&self.schema)
+            .tenant_role(crate::tenancy::logins::LoginGeneration::ZERO, &self.schema)
             .await
             .unwrap()
             .expect("roles on");
@@ -856,7 +872,7 @@ async fn a_table_the_app_login_makes_beside_a_migrator_reaches_the_tenant_role()
         .expect("the tenant role writes the app login's table");
     // The migrator's next set-up skips the table it may not grant on.
     t.migrator
-        .ensure_tenant_role(&t.schema)
+        .ensure_tenant_role(crate::tenancy::logins::LoginGeneration::ZERO, &t.schema)
         .await
         .expect("set-up beside a table the app login owns");
     let scoped = t.app.scoped_pool(&t.org).await.unwrap();
@@ -899,7 +915,12 @@ async fn a_ledger_the_app_login_makes_stays_read_only_to_the_tenant() {
     };
     let ledger = Ledger::default_names();
     let reg = t.f.registry();
-    for table in [&ledger.table, &ledger.events, &ledger.progress, &ledger.undo] {
+    for table in [
+        &ledger.table,
+        &ledger.events,
+        &ledger.progress,
+        &ledger.undo,
+    ] {
         let sql = format!("DROP TABLE {}.{table}", t.schema);
         raw_execute_pool(&sql, Vec::new(), &reg).await.unwrap();
     }
@@ -947,15 +968,24 @@ async fn a_sibling_table_the_app_login_makes_reaches_the_tenant_role() {
         .await
         .expect("the tenant role writes the app login's sibling table");
     t.migrator
-        .ensure_tenant_role(&t.schema)
+        .ensure_tenant_role(crate::tenancy::logins::LoginGeneration::ZERO, &t.schema)
         .await
         .expect("set-up beside a sibling table the app login owns");
     let more = json!([{"op": "create_table", "v": 1, "table": {"name": "more", "scope": "tenant",
         "fields": [{"column": "id", "ty": "i64", "primary_key": true, "nullable": false}]}}]);
-    put(&t.f.dir(), "0002_more", &file("0002_more", &["0001_items"], "tenant", more));
-    let rep = run_fleet(&t.migrator, &t.f.dir(), &t.mig_url, &FleetOptions::default())
-        .await
-        .unwrap();
+    put(
+        &t.f.dir(),
+        "0002_more",
+        &file("0002_more", &["0001_items"], "tenant", more),
+    );
+    let rep = run_fleet(
+        &t.migrator,
+        &t.f.dir(),
+        &t.mig_url,
+        &FleetOptions::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(rep.failed().count(), 0, "{rep:?}");
     <sqlx::PgConnection as sqlx::Connection>::close(conn)
         .await

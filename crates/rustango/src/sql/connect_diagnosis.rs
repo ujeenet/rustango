@@ -96,8 +96,9 @@ impl ConnectFault {
                 "the server refused these credentials — check the username and password"
             }
             Self::LoginNotAllowed => {
-                "the server does not let this login connect from here — allow it in \
-                 pg_hba.conf (Postgres) or create the account for this host (MySQL)"
+                "the server does not let this login connect — allow it in pg_hba.conf, and \
+                 check the role exists and has LOGIN (Postgres), or create the account for \
+                 this host (MySQL)"
             }
             Self::NoSuchDatabase => {
                 "the server is reachable but this user sees no such database — create it, \
@@ -176,8 +177,9 @@ impl fmt::Display for ConnectDiagnosis {
     }
 }
 
-/// Classify an `sqlx::Error` raised while connecting.
-fn classify(url: &str, err: &sqlx::Error) -> ConnectFault {
+/// Classify an `sqlx::Error` raised while connecting to `url` (only a
+/// SQLite URL changes the answer).
+pub(crate) fn classify(url: &str, err: &sqlx::Error) -> ConnectFault {
     match err {
         // A file has no host to be unreachable: the pool timed out opening it.
         sqlx::Error::PoolTimedOut if is_sqlite_url(url) => ConnectFault::FileOpenTimedOut,
@@ -250,7 +252,8 @@ fn classify_db(db: &dyn sqlx::error::DatabaseError) -> ConnectFault {
         // ---- PostgreSQL (SQLSTATE) ----
         // 28P01 invalid_password
         "28P01" => ConnectFault::AuthFailed,
-        // 28000 invalid_authorization_specification: pg_hba.conf
+        // 28000 invalid_authorization_specification: pg_hba.conf, NOLOGIN,
+        // or a missing role under trust/peer
         "28000" => ConnectFault::LoginNotAllowed,
         // 3D000 invalid_catalog_name
         "3D000" => ConnectFault::NoSuchDatabase,

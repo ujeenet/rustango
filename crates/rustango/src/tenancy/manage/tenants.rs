@@ -834,7 +834,8 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send>(
         .await?;
     for org in &orgs {
         let schema = org.effective_schema();
-        if let Some(role) = pools.ensure_tenant_role(schema).await? {
+        let generation = crate::tenancy::logins::LoginGeneration::of(org)?;
+        if let Some(role) = pools.ensure_tenant_role(generation, schema).await? {
             writeln!(writer, "  {}: schema `{schema}` -> role `{role}`", org.slug)?;
         }
         // Pools built as the registry login, or with an old password, reconnect.

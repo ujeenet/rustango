@@ -59,35 +59,23 @@ const LOGIN_MAX_LEN: usize = 32;
 #[error("{0}")]
 pub struct InvalidName(String);
 
-/// A database a tenant URL names, as it is: any name but a system
-/// database's, and none a grant or literal could misread. Unlike
-/// [`DatabaseName`] it need not be a slug, so it may hold `_`; how a MySQL
-/// grant escapes that depends on the server, so the emitter decides.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A database an operator named in a tenant URL, to drop on purge: any
+/// name but a system database's. Unlike [`DatabaseName`] it need not be a
+/// slug; it is only ever quoted, so it never reaches a grant.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg(feature = "tenancy")]
-#[non_exhaustive]
-pub struct DbIdent(String);
+pub(crate) struct BroughtDatabase(String);
 
 #[cfg(feature = "tenancy")]
-impl DbIdent {
-    /// Refuses `backend`'s own system databases (`sys` is a fine Postgres
-    /// name), and `%`, `\`, `'`, a backtick or NUL: fail closed, rename it.
-    ///
-    /// # Errors
-    /// [`InvalidName`] naming the refusal.
-    pub fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
+impl BroughtDatabase {
+    /// Refuses only `backend`'s own system databases: `sys` is a fine
+    /// Postgres database name.
+    pub(crate) fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
         let lower = name.to_ascii_lowercase();
         if name.is_empty() {
             return Err(InvalidName(
                 "the tenant's database URL names no database".into(),
             ));
-        }
-        if name.contains(['%', '\\', '\'', '`', '\0']) {
-            return Err(InvalidName(format!(
-                "database `{}` holds `%`, `\\`, `'`, a backtick or NUL, which a grant could \
-                 misread: rename it",
-                name.escape_debug()
-            )));
         }
         let system = match backend {
             super::DialectKind::Postgres => PG_SYSTEM_DATABASES,
@@ -105,17 +93,125 @@ impl DbIdent {
         format!("DROP DATABASE IF EXISTS {}", dialect.quote_ident(&self.0))
     }
 
-    #[must_use]
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 /// A tenant database name is always one a purge may drop.
 #[cfg(feature = "tenancy")]
+impl From<&DatabaseName> for BroughtDatabase {
+    fn from(name: &DatabaseName) -> Self {
+        Self(name.0.clone())
+    }
+}
+
+/// A database a tenant login is granted, as the URL names it. Unlike
+/// [`DatabaseName`] it may hold `_`; how a MySQL grant escapes that depends
+/// on the server, so the emitter decides.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg(feature = "tenancy")]
+#[non_exhaustive]
+pub struct DbIdent(String);
+
+#[cfg(feature = "tenancy")]
+impl DbIdent {
+    /// [`BroughtDatabase`]'s refusals, plus `%`, `\`, `'`, a backtick or
+    /// NUL, which a grant could misread: fail closed, rename it.
+    ///
+    /// # Errors
+    /// [`InvalidName`] naming the refusal.
+    pub fn new(name: &str, backend: super::DialectKind) -> Result<Self, InvalidName> {
+        BroughtDatabase::new(name, backend)?;
+        if name.contains(['%', '\\', '\'', '`', '\0']) {
+            return Err(InvalidName(format!(
+                "database `{}` holds `%`, `\\`, `'`, a backtick or NUL, which a grant could \
+                 misread: rename it",
+                name.escape_debug()
+            )));
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A tenant database name holds none of the refused characters.
+#[cfg(feature = "tenancy")]
 impl From<&DatabaseName> for DbIdent {
     fn from(name: &DatabaseName) -> Self {
         Self(name.0.clone())
+    }
+}
+
+/// The server a login lives on: `host:port` (or a socket path), lowercase,
+/// with the backend's default port filled in. Login names are per server.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg(feature = "tenancy")]
+#[non_exhaustive]
+pub struct ServerHost(String);
+
+#[cfg(feature = "tenancy")]
+impl ServerHost {
+    /// # Errors
+    /// [`InvalidName`] for an empty host or one holding NUL.
+    pub fn new(host: &str, port: u16) -> Result<Self, InvalidName> {
+        if host.is_empty() || host.contains('\0') {
+            return Err(InvalidName(
+                "a server host must be non-empty and hold no NUL".into(),
+            ));
+        }
+        Ok(Self(format!("{}:{port}", host.to_ascii_lowercase())))
+    }
+
+    /// A Postgres pool's server, as it dials it.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn of_pg(o: &sqlx::postgres::PgConnectOptions) -> Self {
+        Self(format!(
+            "{}:{}",
+            super::pg_dial_host(o).to_ascii_lowercase(),
+            o.get_port()
+        ))
+    }
+
+    /// A MySQL pool's server: its socket, else `host:port`.
+    #[cfg(feature = "mysql")]
+    pub(crate) fn of_mysql(o: &sqlx::mysql::MySqlConnectOptions) -> Self {
+        match o.get_socket() {
+            Some(socket) => Self(socket.to_string_lossy().into_owned()),
+            None => Self(format!(
+                "{}:{}",
+                o.get_host().to_ascii_lowercase(),
+                o.get_port()
+            )),
+        }
+    }
+
+    /// The server a URL connects to; `None` when unreadable or SQLite.
+    pub(crate) fn of_url(url: &str) -> Option<Self> {
+        use crate::core::tenant::BackendKind;
+        match BackendKind::of_url(url)? {
+            #[cfg(feature = "postgres")]
+            BackendKind::Postgres => url
+                .parse::<sqlx::postgres::PgConnectOptions>()
+                .ok()
+                .map(|o| Self::of_pg(&o)),
+            #[cfg(feature = "mysql")]
+            BackendKind::MySql => url
+                .parse::<sqlx::mysql::MySqlConnectOptions>()
+                .ok()
+                .map(|o| Self::of_mysql(&o)),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -124,21 +220,23 @@ impl From<&DatabaseName> for DbIdent {
 pub(crate) const TENANT_LOGIN_PREFIX: &str = "rgo_t_";
 
 /// What a tenant login is derived for. Login names are global to the
-/// server, so the database is part of a schema's scope.
+/// server, so a schema's scope names its database and a database's its server.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg(feature = "tenancy")]
 #[non_exhaustive]
-pub enum LoginScope {
-    /// A schema tenant: hashes `database\0schema`, as schema roles always have.
-    #[non_exhaustive]
+pub struct LoginScope(Scope);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg(feature = "tenancy")]
+enum Scope {
     Schema { database: String, schema: String },
-    /// A database tenant: hashes `"\0database\0" + name`. No database name
-    /// starts with NUL, so it never equals a schema scope.
-    Database(DbIdent),
+    Database { server: ServerHost, db: DbIdent },
 }
 
 #[cfg(feature = "tenancy")]
 impl LoginScope {
+    /// A schema tenant: hashes `database\0schema`, as schema roles always have.
+    ///
     /// # Errors
     /// [`InvalidName`] for an empty name or one holding NUL, which could
     /// make two scopes hash alike.
@@ -151,24 +249,46 @@ impl LoginScope {
                 "a schema tenant's database and schema must be non-empty and hold no NUL".into(),
             ));
         }
-        Ok(Self::Schema {
+        Ok(Self(Scope::Schema {
             database: database.to_owned(),
             schema: schema.to_owned(),
-        })
+        }))
     }
 
+    /// A database tenant: hashes `"\0database\0" + server + "\0" + name`.
+    /// No database name starts with NUL, so it never equals a schema scope.
     #[must_use]
-    pub fn database(db: DbIdent) -> Self {
-        Self::Database(db)
+    pub fn database(server: ServerHost, db: DbIdent) -> Self {
+        Self(Scope::Database { server, db })
+    }
+
+    /// `(database, schema)` of a schema scope.
+    #[must_use]
+    pub fn schema_parts(&self) -> Option<(&str, &str)> {
+        match &self.0 {
+            Scope::Schema { database, schema } => Some((database, schema)),
+            Scope::Database { .. } => None,
+        }
+    }
+
+    /// The database of a database scope.
+    #[must_use]
+    pub fn db(&self) -> Option<&DbIdent> {
+        match &self.0 {
+            Scope::Database { db, .. } => Some(db),
+            Scope::Schema { .. } => None,
+        }
     }
 
     /// `rgo_t_` and 24 hex digits of the scope's SHA-256.
     #[must_use]
     pub fn login_name(&self) -> LoginName {
         use sha2::{Digest, Sha256};
-        let input = match self {
-            Self::Schema { database, schema } => format!("{database}\0{schema}"),
-            Self::Database(db) => format!("\0database\0{}", db.as_str()),
+        let input = match &self.0 {
+            Scope::Schema { database, schema } => format!("{database}\0{schema}"),
+            Scope::Database { server, db } => {
+                format!("\0database\0{}\0{}", server.as_str(), db.as_str())
+            }
         };
         let digest = Sha256::digest(input.as_bytes());
         let name = format!(

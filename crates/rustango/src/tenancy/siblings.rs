@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::core::tenant::{BackendKind, Org, StorageMode};
 use crate::core::Column as _;
-use crate::sql::server::{Rights, SiblingName};
+use crate::sql::server::{Rights, ServerHost, SiblingName};
 use crate::sql::FetcherPool as _;
 use crate::sql::{Pool, SchemaAliasError};
 
@@ -100,38 +100,24 @@ impl ServerPlace {
     #[cfg(feature = "postgres")]
     fn of_pg(o: &sqlx::postgres::PgConnectOptions) -> Self {
         let db = o.get_database().unwrap_or(o.get_username());
-        Self(format!(
-            "{}:{}/{db}",
-            crate::sql::pg_dial_host(o).to_ascii_lowercase(),
-            o.get_port()
-        ))
+        Self(format!("{}/{db}", ServerHost::of_pg(o).as_str()))
     }
 
     #[cfg(feature = "mysql")]
     fn of_mysql(o: &sqlx::mysql::MySqlConnectOptions) -> Self {
-        match o.get_socket() {
-            Some(socket) => Self(socket.to_string_lossy().into_owned()),
-            None => Self(format!(
-                "{}:{}",
-                o.get_host().to_ascii_lowercase(),
-                o.get_port()
-            )),
-        }
+        Self(ServerHost::of_mysql(o).as_str().to_owned())
     }
 
     /// The place of database `database` on a saved server, as a pool on
     /// it reads it; `None` on SQLite.
     pub(crate) fn of_server(server: &super::DbServer, database: &str) -> Option<Self> {
-        let host = server
-            .host
-            .as_deref()
-            .unwrap_or("localhost")
-            .to_ascii_lowercase();
+        let host = server.host.as_deref().unwrap_or("localhost");
+        let at = |port: i32| ServerHost::new(host, u16::try_from(port).ok()?).ok();
         match server.backend {
-            BackendKind::MySql => Some(Self(format!("{host}:{}", server.port.unwrap_or(3306)))),
+            BackendKind::MySql => Some(Self(at(server.port.unwrap_or(3306))?.as_str().to_owned())),
             BackendKind::Postgres => Some(Self(format!(
-                "{host}:{}/{database}",
-                server.port.unwrap_or(5432)
+                "{}/{database}",
+                at(server.port.unwrap_or(5432))?.as_str()
             ))),
             BackendKind::Sqlite => None,
         }

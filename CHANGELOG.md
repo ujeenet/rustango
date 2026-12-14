@@ -29,7 +29,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - A project file that changes a library's table is refused; `adopt` leaves a library's tables to its chain.
 - `jobs::TenantJobs` runs job workers for every active tenant under one budget per process: each tenant's jobs run on its own pool, new or reactivated tenants get workers without a restart, deactivated or parked ones pause. Start it with `Cli::tenant_jobs`, `server::Builder::tenant_jobs` or `TenantJobs::start`; dispatch with `jobs.on(&tenant)` or `jobs.for_org(&org, &pools)`.
 - `JobCtx::tenant` names the tenant and pool a tenant worker runs the job on, and `JobDeadLetter::tenant` the dead job's tenant.
-- `tenancy::logins`: the types for tenant logins on every backend: `TenantAuth`, `LoginDeriver` (with `LoginScope` and `LoginGeneration`), `TenantLogin`, `GrantPlan`, `TenantUrl` and `LoginError` (`TenancyError::Login`).
+- `tenancy::logins`: the types for tenant logins on every backend: `LoginDeriver` (with `LoginScope` and `LoginGeneration`), `TenantLogin`, `TenantUrl` and `LoginError` (`TenancyError::Login`). A database scope hashes its server too, so same-named databases on two servers get two logins; `TenantUrl` refuses query keys that re-route the login (`user`, `dbname`, `host`, …).
+- `TenantPools::login_secrets(LoginDeriver)` on every backend; schema roles derive from their org's `login_generation`.
 - `Org.login_generation` (default 0) rotates one tenant's derived login password; the `rustango_orgs` fingerprint includes it, so other pods rebuild that tenant's pools. It is read-only in the admin and the operator console.
 - `ConnectFault::LoginNotAllowed`: the server lets the login in from nowhere here (PostgreSQL `28000`, MySQL `1130`).
 

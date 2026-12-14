@@ -3,13 +3,14 @@
 use crate::sql::server::{DbIdent, LoginName, TENANT_LOGIN_PREFIX};
 use crate::sql::DialectKind;
 
-use super::{LoginDeriver, LoginError, LoginGeneration, LoginScope, TenantUrl};
+use super::{LoginDeriver, LoginError, LoginGeneration, LoginScope, TenantUrl, UrlProblem};
 
 /// A tenant's login. Pools, `check` and adopt match on this; nothing
 /// else compares user names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum TenantAuth {
+#[cfg_attr(not(test), allow(dead_code))] // matched by the pools next
+pub(crate) enum TenantAuth {
     /// Schema mode with `schema_tenant_roles` on.
     Schema(LoginScope),
     /// Schema mode with roles off: the registry login.
@@ -17,10 +18,12 @@ pub enum TenantAuth {
     /// The URL user is this tenant's derived login, or a template names none.
     Derived(LoginScope),
     /// A pre-0.96 `--server` tenant: its random password is in the URL.
+    #[non_exhaustive]
     Stored { login: LoginName },
-    /// Any other login: the operator's choice, left as it is. Empty when
+    /// Any other login: the operator's choice, left as it is. `None` when
     /// the URL names no user.
-    Shared { user: String },
+    #[non_exhaustive]
+    Shared { user: Option<String> },
     /// A SQLite file.
     File,
 }
@@ -28,7 +31,8 @@ pub enum TenantAuth {
 /// Whether the backend has logins at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum LoginSupport {
+#[cfg_attr(not(test), allow(dead_code))] // picked by the login service next
+pub(crate) enum LoginSupport {
     Logins,
     /// SQLite: a file per tenant, isolated by the file system.
     FileOnly,
@@ -86,15 +90,14 @@ impl TenantAuth {
         };
         let scope = || -> Result<LoginScope, LoginError> {
             let name = url.database().unwrap_or_default();
-            Ok(LoginScope::database(DbIdent::new(&name, backend)?))
+            let server = url.server().ok_or(UrlProblem::NoHost)?;
+            Ok(LoginScope::database(server, DbIdent::new(&name, backend)?))
         };
         let Some(user) = url.user() else {
             return Ok(if from_template {
                 Self::Derived(scope()?)
             } else {
-                Self::Shared {
-                    user: String::new(),
-                }
+                Self::Shared { user: None }
             });
         };
         if user.starts_with(TENANT_LOGIN_PREFIX) {
@@ -119,7 +122,7 @@ impl TenantAuth {
                 login: login.clone(),
             });
         }
-        Ok(Self::Shared { user })
+        Ok(Self::Shared { user: Some(user) })
     }
 }
 
@@ -127,6 +130,7 @@ impl TenantAuth {
 mod tests {
     use super::*;
     use crate::auth::signed_cookie::SessionSecret;
+    use crate::sql::server::ServerHost;
 
     fn deriver() -> LoginDeriver {
         LoginDeriver::new(
@@ -135,8 +139,15 @@ mod tests {
         )
     }
 
+    fn on_h(db: &str) -> LoginScope {
+        LoginScope::database(
+            ServerHost::new("h", 5432).unwrap(),
+            DbIdent::new(db, DialectKind::Postgres).unwrap(),
+        )
+    }
+
     fn acme() -> LoginScope {
-        LoginScope::database(DbIdent::new("acme", DialectKind::Postgres).unwrap())
+        on_h("acme")
     }
 
     fn parse(
@@ -185,11 +196,16 @@ mod tests {
             Err(LoginError::WrongPassword { .. })
         ));
         // Another tenant's derived login, or any `rgo_t_` name, is never used.
-        let other = deriver().login_for(
-            &LoginScope::database(DbIdent::new("beta", DialectKind::Postgres).unwrap()),
+        let other = deriver().login_for(&on_h("beta"), LoginGeneration::ZERO);
+        // The same database name on another server is another tenant's login.
+        let elsewhere = deriver().login_for(
+            &LoginScope::database(
+                ServerHost::new("h2", 5432).unwrap(),
+                DbIdent::new("acme", DialectKind::Postgres).unwrap(),
+            ),
             LoginGeneration::ZERO,
         );
-        for user in [other.name(), "rgo_t_x"] {
+        for user in [other.name(), elsewhere.name(), "rgo_t_x"] {
             assert!(matches!(
                 parse(&format!("postgres://{user}:p@h/acme"), false, None),
                 Err(LoginError::ForeignLogin { .. })
@@ -203,17 +219,19 @@ mod tests {
         );
         assert_eq!(
             parse("postgres://app:pw@h/acme", false, Some("acme")).unwrap(),
-            TenantAuth::Shared { user: "app".into() }
+            TenantAuth::Shared {
+                user: Some("app".into())
+            }
         );
         assert_eq!(
             parse("postgres://app:pw@h/acme", true, None).unwrap(),
-            TenantAuth::Shared { user: "app".into() }
+            TenantAuth::Shared {
+                user: Some("app".into())
+            }
         );
         assert_eq!(
             parse("postgres://h/acme", false, None).unwrap(),
-            TenantAuth::Shared {
-                user: String::new()
-            }
+            TenantAuth::Shared { user: None }
         );
         assert!(matches!(
             parse("postgres://h/postgres", true, None),

@@ -1129,7 +1129,7 @@ const DROP_RETRY_EVERY: Duration = Duration::from_millis(250);
 /// Rerunnable, also after a crash half-way.
 pub(crate) async fn drop_closed(
     pool: &Pool,
-    db: &crate::sql::server::DbIdent,
+    db: &crate::sql::server::BroughtDatabase,
     tag: &str,
 ) -> Result<(), ClosedDropError> {
     let d = pool.dialect();
@@ -1181,7 +1181,7 @@ pub(crate) async fn drop_closed(
 /// for at most the org-change settle time plus [`DROP_GRACE`].
 async fn drop_ending_sessions(
     pool: &Pool,
-    db: &crate::sql::server::DbIdent,
+    db: &crate::sql::server::BroughtDatabase,
     tag: &str,
 ) -> Result<(), ClosedDropError> {
     let d = pool.dialect();

@@ -1231,7 +1231,9 @@ async fn provision_storage<DB: TenantDb>(
 
     rep.step(ProvisionStep::ProvisionStorage, Progress::Started)
         .await;
-    if let Err(e) = provision_schema(pools, schema).await {
+    // A new org row starts at generation 0.
+    let generation = super::logins::LoginGeneration::ZERO;
+    if let Err(e) = provision_schema(pools, schema, generation).await {
         return rep.fail(ProvisionStep::ProvisionStorage, e).await;
     }
     rep.step(ProvisionStep::ProvisionStorage, Progress::Ok)
@@ -2160,13 +2162,10 @@ pub fn tenant_url_on_registry_server(registry_url: &str, database: &str) -> Opti
 /// lets `dbname`/`host`/`user` in the query override the URL, so keeping
 /// them could point at the registry.
 pub(crate) fn tls_query_suffix(query: Option<&str>) -> String {
-    let tls: Vec<&str> = query
-        .unwrap_or("")
-        .split('&')
-        .filter(|chunk| {
-            let key = chunk.split_once('=').map_or(*chunk, |(k, _)| k);
-            TLS_QUERY_KEYS.contains(&crate::http::url_codec::url_decode(key).as_str())
-        })
+    use super::logins::{query_pairs, TLS_QUERY_KEYS};
+    let tls: Vec<&str> = query_pairs(query.unwrap_or(""))
+        .filter(|(key, _)| TLS_QUERY_KEYS.contains(&key.as_str()))
+        .map(|(_, chunk)| chunk)
         .collect();
     if tls.is_empty() {
         String::new()
@@ -2174,20 +2173,6 @@ pub(crate) fn tls_query_suffix(query: Option<&str>) -> String {
         format!("?{}", tls.join("&"))
     }
 }
-
-/// The TLS query keys sqlx 0.8 reads for Postgres and MySQL.
-const TLS_QUERY_KEYS: &[&str] = &[
-    "sslmode",
-    "ssl-mode",
-    "sslrootcert",
-    "ssl-root-cert",
-    "sslca",
-    "ssl-ca",
-    "sslcert",
-    "ssl-cert",
-    "sslkey",
-    "ssl-key",
-];
 
 /// The schema a schema-mode tenant lives in: whatever the request
 /// named, or the slug. `None` in database-mode, which has no schema.
@@ -2240,6 +2225,7 @@ fn new_org_row(
 pub(crate) async fn provision_schema<DB: TenantDb>(
     pools: &TenantPools<DB>,
     schema: &SchemaName,
+    generation: super::logins::LoginGeneration,
 ) -> Result<(), TenancyError> {
     #[cfg(feature = "postgres")]
     {
@@ -2261,7 +2247,10 @@ pub(crate) async fn provision_schema<DB: TenantDb>(
         .await?
         {
             // Before migrate creates tables, so default privileges cover them.
-            if let Err(e) = pg_pools.ensure_tenant_role(schema.as_str()).await {
+            if let Err(e) = pg_pools
+                .ensure_tenant_role(generation, schema.as_str())
+                .await
+            {
                 release_schema(pools, schema).await;
                 return Err(e);
             }
@@ -2275,7 +2264,7 @@ pub(crate) async fn provision_schema<DB: TenantDb>(
     }
     #[cfg(not(feature = "postgres"))]
     {
-        let _ = (pools, schema);
+        let _ = (pools, schema, generation);
         Err(TenancyError::Validation(
             "schema mode is not available on this server — choose the database storage mode".into(),
         ))

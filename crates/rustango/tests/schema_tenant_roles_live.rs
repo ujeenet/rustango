@@ -53,7 +53,10 @@ impl Env {
     fn pools(&self, roles: bool) -> TenantPools<sqlx::Postgres> {
         TenantPools::new(self.raw.clone())
             .config(TenantPoolsConfig::default().with_schema_tenant_roles(roles))
-            .tenant_role_secret(SessionSecret::from_bytes(vec![42; 32]))
+            .login_secrets(rustango::tenancy::logins::LoginDeriver::new(
+                SessionSecret::from_bytes(vec![42; 32]),
+                None,
+            ))
     }
 
     async fn run(
@@ -197,7 +200,10 @@ async fn tenant_sql_cannot_read_another_tenants_schema() {
     // Uncached, every request would open a new login: boot refuses it.
     let uncached = TenantPools::new(env.raw.clone())
         .config(TenantPoolsConfig::default().with_max_cached_scoped_pools(0))
-        .tenant_role_secret(SessionSecret::from_bytes(vec![42; 32]));
+        .login_secrets(rustango::tenancy::logins::LoginDeriver::new(
+            SessionSecret::from_bytes(vec![42; 32]),
+            None,
+        ));
     let err = env
         .run(&uncached, &["list-tenants"])
         .await
@@ -295,14 +301,17 @@ async fn tenants_from_before_roles_get_them() {
     // A new secret alone is refused, never reset: two secrets would undo
     // each other. With the old one as previous, pools log in on either.
     let secret = |b: u8| SessionSecret::from_bytes(vec![b; 32]);
-    let new_only = TenantPools::new(env.raw.clone()).tenant_role_secret(secret(7));
+    let new_only = TenantPools::new(env.raw.clone()).login_secrets(
+        rustango::tenancy::logins::LoginDeriver::new(secret(7), None),
+    );
     let err = new_only
         .scoped_pg(&delta)
         .await
         .expect_err("new secret alone");
     assert!(err.to_string().contains("ensure-tenant-roles"), "{err}");
-    let rotating =
-        TenantPools::new(env.raw.clone()).tenant_role_secrets(secret(7), Some(secret(42)));
+    let rotating = TenantPools::new(env.raw.clone()).login_secrets(
+        rustango::tenancy::logins::LoginDeriver::new(secret(7), Some(secret(42))),
+    );
     rotating.scoped_pg(&delta).await.expect("previous secret");
     env.pools(true)
         .scoped_pg(&delta)
@@ -312,7 +321,10 @@ async fn tenants_from_before_roles_get_them() {
         .await
         .expect("move to the new secret");
     TenantPools::new(env.raw.clone())
-        .tenant_role_secret(secret(7))
+        .login_secrets(rustango::tenancy::logins::LoginDeriver::new(
+            secret(7),
+            None,
+        ))
         .scoped_pg(&delta)
         .await
         .expect("new secret after ensure-tenant-roles");
@@ -352,8 +364,9 @@ async fn a_registry_login_without_createrole_is_refused() {
     let weak = PgPool::connect_with(opts.username(&login).password("pw"))
         .await
         .unwrap();
-    let pools =
-        TenantPools::new(weak.clone()).tenant_role_secret(SessionSecret::from_bytes(vec![42; 32]));
+    let pools = TenantPools::new(weak.clone()).login_secrets(
+        rustango::tenancy::logins::LoginDeriver::new(SessionSecret::from_bytes(vec![42; 32]), None),
+    );
     let err = env
         .run(&pools, &["list-tenants"])
         .await
@@ -527,4 +540,56 @@ async fn provisioning_and_migrations_set_up_the_role() {
         .execute(&env.raw)
         .await
         .unwrap();
+}
+
+/// A tenant's `login_generation` reaches its schema role: after a bump and
+/// `ensure-tenant-roles`, the role takes that generation's password only.
+#[tokio::test]
+async fn a_generation_bump_moves_the_schema_role_password() {
+    use rustango::tenancy::logins::{LoginDeriver, LoginGeneration, LoginScope};
+    let Some(env) = Env::boot("rgo_roles_gen").await else {
+        return;
+    };
+    let pools = env.pools(true);
+    env.create_schema_tenant(&pools, "eps").await;
+    sqlx::query("UPDATE rustango_orgs SET login_generation = 1 WHERE slug = 'eps'")
+        .execute(&env.raw)
+        .await
+        .unwrap();
+    env.run(&env.pools(true), &["ensure-tenant-roles"])
+        .await
+        .expect("ensure-tenant-roles");
+    let db: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&env.raw)
+        .await
+        .unwrap();
+    let deriver = LoginDeriver::new(SessionSecret::from_bytes(vec![42; 32]), None);
+    let scope = LoginScope::schema(&db, "eps").unwrap();
+    let base: sqlx::postgres::PgConnectOptions = env.db.url().parse().unwrap();
+    let connects = |g: LoginGeneration| {
+        let login = deriver.login_for(&scope, g);
+        let opts = base
+            .clone()
+            .username(login.login().name().as_str())
+            .password(login.current().expose());
+        async move { sqlx::PgPool::connect_with(opts).await.is_ok() }
+    };
+    assert!(
+        connects(LoginGeneration::new(1).unwrap()).await,
+        "generation 1"
+    );
+    assert!(
+        !connects(LoginGeneration::ZERO).await,
+        "generation 0 still works"
+    );
+    let org = Org::objects()
+        .where_(Org::slug.eq("eps"))
+        .fetch_on(&env.raw)
+        .await
+        .unwrap()
+        .remove(0);
+    env.pools(true)
+        .scoped_pg(&org)
+        .await
+        .expect("pools derive the stored generation");
 }

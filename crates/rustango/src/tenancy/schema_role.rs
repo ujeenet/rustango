@@ -13,7 +13,8 @@ use crate::sql::sqlx::{self, postgres::PgConnectOptions, postgres::PgPool};
 use crate::sql::Dialect as _;
 
 use super::error::TenancyError;
-use super::logins::{TenantLogin, ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV};
+use super::logins::{LoginError, TenantLogin};
+use crate::sql::connect_diagnosis::{classify, ConnectFault};
 
 /// `base` (the registry's options) logging in as `role`.
 pub(crate) fn pg_login(role: &TenantLogin, base: PgConnectOptions) -> PgConnectOptions {
@@ -61,28 +62,17 @@ pub(crate) async fn setup_needed(
 }
 
 /// `true` for a wrong password, as after a secret rotation. Not `28000`:
-/// that is `pg_hba.conf`, which no password fixes.
+/// pg_hba or a role that may not log in, which no password fixes.
 pub(crate) fn is_bad_password(e: &sqlx::Error) -> bool {
-    matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("28P01"))
+    classify("", e) == ConnectFault::AuthFailed
 }
 
-/// The tenant role's login error, with the fix for a `pg_hba.conf` refusal.
+/// The tenant role's login error, typed by [`ConnectFault`].
 pub(crate) fn login_error(role: &TenantLogin, e: sqlx::Error) -> TenancyError {
-    match &e {
-        sqlx::Error::Database(d) if d.code().as_deref() == Some("28000") => {
-            TenancyError::Validation(format!(
-                "tenant role `{}` may not log in: {} — let the `rgo_t_*` roles through \
-                 pg_hba.conf like the registry login",
-                role.name(),
-                d.message()
-            ))
-        }
-        _ if is_bad_password(&e) => TenancyError::Validation(format!(
-            "tenant role `{}` refused its password: run `ensure-tenant-roles` after \
-             changing {ROLE_SECRET_ENV}, and keep the old value in \
-             {ROLE_SECRET_PREVIOUS_ENV} until it has run",
-            role.name()
-        )),
+    let login = role.login().name().clone();
+    match classify("", &e) {
+        ConnectFault::LoginNotAllowed => LoginError::LoginRefused { login }.into(),
+        ConnectFault::AuthFailed => LoginError::SecretMismatch { login }.into(),
         _ => e.into(),
     }
 }
@@ -698,8 +688,13 @@ mod tests {
         let err = |code| sqlx::Error::Database(Box::new(Refused(code)));
         assert!(is_bad_password(&err("28P01")));
         assert!(!is_bad_password(&err("28000")));
-        assert!(login_error(&role(7, "app"), err("28000"))
-            .to_string()
-            .contains("pg_hba.conf"));
+        assert!(matches!(
+            login_error(&role(7, "app"), err("28000")),
+            TenancyError::Login(LoginError::LoginRefused { .. })
+        ));
+        assert!(matches!(
+            login_error(&role(7, "app"), err("28P01")),
+            TenancyError::Login(LoginError::SecretMismatch { .. })
+        ));
     }
 }

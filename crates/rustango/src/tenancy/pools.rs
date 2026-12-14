@@ -720,8 +720,8 @@ pub struct TenantPools<DB: TenantDb> {
     building_held: SingleFlight<sqlx::Pool<DB>>,
     /// Built from `config` on first use, so `.config(…)` still applies.
     gate: std::sync::OnceLock<BuildGate>,
-    /// Derives tenant role names and passwords; its secrets load on first use.
-    #[cfg(feature = "postgres")]
+    /// Derives tenant login names and passwords; its secrets load on first use.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     deriver:
         Arc<std::sync::OnceLock<Result<super::logins::LoginDeriver, super::logins::SecretError>>>,
     /// The registry's `current_database()`, part of each tenant role's name.
@@ -869,7 +869,6 @@ impl<DB: TenantDb> TenantPools<DB> {
             building_scoped: SingleFlight::default(),
             building_held: SingleFlight::default(),
             gate: std::sync::OnceLock::new(),
-            #[cfg(feature = "postgres")]
             deriver: Arc::default(),
             database_name: Arc::default(),
             maintenance: std::sync::RwLock::default(),
@@ -960,6 +959,26 @@ impl<DB: TenantDb> TenantPools<DB> {
         &self.secrets
     }
 
+    /// Derive tenant login passwords with `deriver` instead of reading
+    /// `RUSTANGO_TENANT_ROLE_SECRET`, as from a secret manager.
+    #[must_use]
+    pub fn login_secrets(self, deriver: super::logins::LoginDeriver) -> Self {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(Ok(deriver));
+        Self {
+            deriver: Arc::new(cell),
+            ..self
+        }
+    }
+
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    fn deriver(&self) -> Result<&super::logins::LoginDeriver, TenancyError> {
+        self.deriver
+            .get_or_init(super::logins::LoginDeriver::from_env)
+            .as_ref()
+            .map_err(|e| super::logins::LoginError::Secret(e.clone()).into())
+    }
+
     /// Refuse to store a password URL that cannot be sealed.
     #[must_use]
     pub fn require_sealed_secrets(mut self) -> Self {
@@ -978,10 +997,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         let mut pools =
             Self::from_registry(registry, self.secrets.clone()).config(self.config.clone());
         pools.url_template = self.url_template.clone();
-        #[cfg(feature = "postgres")]
-        {
-            pools.deriver = Arc::clone(&self.deriver);
-        }
+        pools.deriver = Arc::clone(&self.deriver);
         pools.database_name = Arc::clone(&self.database_name);
         pools
     }
@@ -2333,12 +2349,16 @@ impl TenantPools<sqlx::Postgres> {
         schema: &str,
         setup: OnUnready,
     ) -> Result<Option<super::logins::TenantLogin>, TenancyError> {
-        let Some(role) = self.tenant_role(schema).await? else {
+        let generation = super::logins::LoginGeneration::of(org)?;
+        let Some(role) = self.tenant_role(generation, schema).await? else {
             return Ok(None);
         };
         // A worker never creates tables, so only a role that cannot use the
         // schema at all stops it.
-        match (super::schema_role::setup_needed(registry, &role, schema).await?, setup) {
+        match (
+            super::schema_role::setup_needed(registry, &role, schema).await?,
+            setup,
+        ) {
             (RoleSetup::Ready, _) | (RoleSetup::Cover, OnUnready::Refuse) => {}
             (RoleSetup::Ensure, OnUnready::Refuse) => {
                 return Err(TenancyError::RoleNotReady {
@@ -2362,7 +2382,8 @@ impl TenantPools<sqlx::Postgres> {
         let timeout = self.config.database_pool_acquire_timeout;
         let schema = org.effective_schema();
         let registry = self.pg_registry(&org.slug)?;
-        if let Some(role) = self.tenant_role(schema).await? {
+        let generation = super::logins::LoginGeneration::of(org)?;
+        if let Some(role) = self.tenant_role(generation, schema).await? {
             // No role yet: this login's next pool after `ensure` covers it.
             if super::schema_role::setup_needed(registry, &role, schema).await? == RoleSetup::Cover
             {
@@ -2382,36 +2403,6 @@ impl TenantPools<sqlx::Postgres> {
         .await
     }
 
-    /// Use `secret` for tenant role passwords instead of reading
-    /// `RUSTANGO_TENANT_ROLE_SECRET`, as from a secret manager.
-    #[must_use]
-    pub fn tenant_role_secret(self, secret: crate::auth::signed_cookie::SessionSecret) -> Self {
-        self.tenant_role_secrets(secret, None)
-    }
-
-    /// [`Self::tenant_role_secret`] during a rotation: pools log in with
-    /// `previous` until `ensure-tenant-roles` moves the roles to `current`.
-    #[must_use]
-    pub fn tenant_role_secrets(
-        self,
-        current: crate::auth::signed_cookie::SessionSecret,
-        previous: Option<crate::auth::signed_cookie::SessionSecret>,
-    ) -> Self {
-        let cell = std::sync::OnceLock::new();
-        let _ = cell.set(Ok(super::logins::LoginDeriver::new(current, previous)));
-        Self {
-            deriver: Arc::new(cell),
-            ..self
-        }
-    }
-
-    fn deriver(&self) -> Result<&super::logins::LoginDeriver, TenancyError> {
-        self.deriver
-            .get_or_init(super::logins::LoginDeriver::from_env)
-            .as_ref()
-            .map_err(|e| super::logins::LoginError::Secret(e.clone()).into())
-    }
-
     async fn database_name(&self) -> Result<&str, TenancyError> {
         let name = self
             .database_name
@@ -2426,11 +2417,12 @@ impl TenantPools<sqlx::Postgres> {
         Ok(name.as_str())
     }
 
-    /// The login role of schema tenant `schema`; `None` with
-    /// [`TenantPoolsConfig::schema_tenant_roles`] off. Generation 0 until
-    /// schema pools read `Org.login_generation`.
+    /// The login role of schema tenant `schema` at `generation` (its org's
+    /// `login_generation`); `None` with
+    /// [`TenantPoolsConfig::schema_tenant_roles`] off.
     pub(crate) async fn tenant_role(
         &self,
+        generation: super::logins::LoginGeneration,
         schema: &str,
     ) -> Result<Option<super::logins::TenantLogin>, TenancyError> {
         if !self.config.schema_tenant_roles {
@@ -2439,17 +2431,16 @@ impl TenantPools<sqlx::Postgres> {
         let deriver = self.deriver()?;
         let scope = super::logins::LoginScope::schema(self.database_name().await?, schema)
             .map_err(super::logins::LoginError::from)?;
-        Ok(Some(
-            deriver.login_for(&scope, super::logins::LoginGeneration::ZERO),
-        ))
+        Ok(Some(deriver.login_for(&scope, generation)))
     }
 
     /// Create or refresh `schema`'s role and its grants. Its name, or `None` when off.
     pub(crate) async fn ensure_tenant_role(
         &self,
+        generation: super::logins::LoginGeneration,
         schema: &str,
     ) -> Result<Option<String>, TenancyError> {
-        let Some(role) = self.tenant_role(schema).await? else {
+        let Some(role) = self.tenant_role(generation, schema).await? else {
             return Ok(None);
         };
         let registry = self.pg_registry(schema)?;
@@ -3405,6 +3396,29 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), all)
             .await
             .expect("cap 0 builds must not wait for each other");
+    }
+
+    /// Every backend's pools take the login secrets, not only Postgres'.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn login_secrets_reach_pools_on_every_backend() {
+        use super::super::logins::{LoginDeriver, LoginGeneration, LoginScope};
+        let d = LoginDeriver::new(
+            crate::auth::signed_cookie::SessionSecret::from_bytes(vec![9; 32]),
+            None,
+        );
+        let pools = TenantPools::<sqlx::Sqlite>::new(
+            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+        )
+        .login_secrets(d.clone());
+        let scope = LoginScope::schema("app", "acme").unwrap();
+        assert_eq!(
+            pools
+                .deriver()
+                .unwrap()
+                .login_for(&scope, LoginGeneration::ZERO),
+            d.login_for(&scope, LoginGeneration::ZERO)
+        );
     }
 
     /// A login rotation on another pod reaches this one as a source change.

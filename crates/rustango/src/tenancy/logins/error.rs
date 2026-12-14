@@ -50,12 +50,23 @@ pub enum LoginError {
     )]
     WrongPassword { slug: String, login: LoginName },
 
-    /// The server refuses the login from here (pg_hba, MySQL host).
+    /// The server refuses the login itself (pg_hba, NOLOGIN, a missing
+    /// role under trust/peer auth, MySQL host).
     #[error(
-        "login `{login}` may not connect from here: let it through pg_hba.conf like the \
-         registry login (Postgres), or check its account host (MySQL)"
+        "login `{login}` may not connect: let it through pg_hba.conf like the registry \
+         login and check it exists with LOGIN (`ensure-tenant-roles` makes it), or check \
+         its account host (MySQL)"
     )]
     LoginRefused { login: LoginName },
+
+    /// The server refused the derived password, as after a secret change.
+    #[error(
+        "login `{login}` refused its derived password: run `ensure-tenant-roles` after \
+         changing {}, and keep the old value in {} until it has run",
+        super::ROLE_SECRET_ENV,
+        super::ROLE_SECRET_PREVIOUS_ENV
+    )]
+    SecretMismatch { login: LoginName },
 
     /// Grants beyond the plan.
     #[error(
@@ -124,12 +135,17 @@ pub enum LoginError {
     )]
     BadGeneration { slug: String, value: i32 },
 
-    /// A URL whose user and password a driver could read two ways.
+    /// `login_generation` is at its largest value.
     #[error(
-        "a tenant URL has an `@` after a `?` or `#`, so its login is ambiguous: \
-         percent-encode `@`, `?` and `#` in the password and query (`%40`, `%3F`, `%23`)"
+        "tenant `{slug}`'s login_generation cannot go higher: set it back to 0 after \
+         changing {}, then run `ensure-tenant-roles --rotate`",
+        super::ROLE_SECRET_ENV
     )]
-    AmbiguousUrl,
+    GenerationExhausted { slug: String },
+
+    /// Not a tenant URL a login can be read from.
+    #[error("a tenant URL is not usable: {0}")]
+    BadUrl(#[from] super::UrlProblem),
 
     /// A database or schema no tenant login may be derived for.
     #[error(transparent)]
@@ -165,6 +181,9 @@ mod tests {
             LoginError::LoginRefused {
                 login: login.clone(),
             },
+            LoginError::SecretMismatch {
+                login: login.clone(),
+            },
             LoginError::ExtraRights {
                 login: login.clone(),
                 extra: vec!["CREATE".into()],
@@ -189,11 +208,15 @@ mod tests {
                 slug: "a".into(),
                 value: -1,
             },
-            LoginError::AmbiguousUrl,
+            LoginError::GenerationExhausted { slug: "a".into() },
+            LoginError::BadUrl(super::super::UrlProblem::Ambiguous),
+            LoginError::BadUrl(super::super::UrlProblem::NotAServer),
+            LoginError::BadUrl(super::super::UrlProblem::NoHost),
+            LoginError::BadUrl(super::super::UrlProblem::RoutingKey { key: "user".into() }),
         ];
         let verbs = [
             "run", "add", "put", "drop", "let", "revoke", "grant", "set", "percent", "rebuild",
-            "generate", "point",
+            "generate", "point", "resolve", "put", "drop",
         ];
         for e in cases {
             let text = e.to_string().to_lowercase();

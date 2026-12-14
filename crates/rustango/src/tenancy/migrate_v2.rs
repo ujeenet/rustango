@@ -214,7 +214,11 @@ async fn target_with<DB: TenantDb>(
             )
             .await?;
             // Named only: [`prepare`] sets it up for a tenant with work.
-            let role = pg.tenant_role(&schema).await?.map(|r| r.name().to_owned());
+            let generation = super::logins::LoginGeneration::of(org)?;
+            let role = pg
+                .tenant_role(generation, &schema)
+                .await?
+                .map(|r| r.name().to_owned());
             return Ok(Some(Target {
                 slug: org.slug.clone(),
                 org: org.clone(),
@@ -1484,7 +1488,8 @@ async fn prepare<DB: TenantDb>(pools: &TenantPools<DB>, t: &Target) -> Result<()
         if let Some(pg) =
             (pools as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
         {
-            pg.ensure_tenant_role(schema).await?;
+            let generation = super::logins::LoginGeneration::of(&t.org)?;
+            pg.ensure_tenant_role(generation, schema).await?;
         }
     }
     let _ = (pools, t);

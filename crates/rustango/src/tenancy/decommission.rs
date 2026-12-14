@@ -501,7 +501,7 @@ enum BroughtDrop {
     #[cfg(feature = "mysql")]
     Server {
         pool: crate::sql::Pool,
-        database: crate::sql::server::DbIdent,
+        database: crate::sql::server::BroughtDatabase,
     },
     /// The file, with its `-wal`, `-shm` and `-journal` files.
     #[cfg(feature = "sqlite")]
@@ -669,7 +669,7 @@ async fn check_brought<DB: TenantDb>(
                 return Ok(DropPlan::Left);
             };
             let database =
-                crate::sql::server::DbIdent::new(database, crate::sql::DialectKind::Mysql)
+                crate::sql::server::BroughtDatabase::new(database, crate::sql::DialectKind::Mysql)
                     .map_err(|e| refused(e.to_string()))?;
             let pool = crate::sql::Pool::connect_admin(url, None, BROUGHT_CONNECT_TIMEOUT)
                 .await
@@ -1264,7 +1264,7 @@ async fn database_claimed<DB: TenantDb>(
 #[cfg(feature = "postgres")]
 struct PgDropTarget {
     admin: crate::sql::Pool,
-    database: crate::sql::server::DbIdent,
+    database: crate::sql::server::BroughtDatabase,
     /// The `application_name` this tenant's pools connect with.
     tag: String,
 }
@@ -1280,10 +1280,13 @@ impl PgDropTarget {
                 "the tenant's database URL names no database — nothing to drop".into(),
             )
         })?;
-        let database = crate::sql::server::DbIdent::new(dbname, crate::sql::DialectKind::Postgres)
-            .map_err(|e| {
-                TenancyError::Validation(format!("refusing to drop this tenant's database — {e}"))
-            })?;
+        let database =
+            crate::sql::server::BroughtDatabase::new(dbname, crate::sql::DialectKind::Postgres)
+                .map_err(|e| {
+                    TenancyError::Validation(format!(
+                        "refusing to drop this tenant's database — {e}"
+                    ))
+                })?;
         // `DROP DATABASE` cannot run from inside the database being
         // dropped, so this connects to `postgres` on the same server.
         let admin = crate::sql::sqlx::postgres::PgPoolOptions::new()
