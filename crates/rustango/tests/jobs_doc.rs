@@ -244,7 +244,7 @@ mod app {
 
         use axum::{http::StatusCode, routing::post, Extension, Json, Router};
         use rustango::email::{BoxedMailer, Email};
-        use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobSink};
+        use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobRegistry, JobSink};
         use serde::{Deserialize, Serialize};
 
         #[derive(Serialize, Deserialize)]
@@ -264,7 +264,7 @@ mod app {
 
         /// Register the job with a handler that holds the mailer. Call it once at
         /// boot, before `start()`.
-        pub async fn register<Q: JobQueue>(queue: &Q, mailer: BoxedMailer) {
+        pub async fn register<Q: JobRegistry>(queue: &Q, mailer: BoxedMailer) {
             queue
                 .register_with(move |job: WelcomeEmail, _ctx| {
                     // The closure runs once per job, so each run takes its own copy.
@@ -480,4 +480,151 @@ async fn register_with_hands_the_job_to_the_mailer() {
     assert_eq!(sent.len(), 1, "the register_with closure sent the email");
     assert_eq!(sent[0].to, ["ada@example.com"]);
     assert_eq!(sent[0].subject, "Welcome");
+}
+
+/// The code in "Jobs under multi-tenancy" compiles: the handler, the job
+/// that dispatches a follow-up, a worker-only start and `for_org`.
+#[cfg(all(
+    feature = "jobs-postgres",
+    feature = "tenancy",
+    any(feature = "postgres", feature = "mysql", feature = "sqlite")
+))]
+#[allow(dead_code)]
+mod tenant_snippets {
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use axum::response::{IntoResponse, Response};
+    use axum::{http::StatusCode, Extension, Json};
+    use rustango::core::tenant::Org;
+    use rustango::core::Column as _;
+    use rustango::jobs::{Job, JobCtx, JobError, JobRegistry as _, JobSink as _, TenantJobs};
+    use rustango::sql::FetcherPool as _;
+    use rustango::tenancy::extractors::TenantScope;
+    use rustango::tenancy::{TenantDb, TenantPools};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    struct WelcomeEmail {
+        to: String,
+    }
+    impl Job for WelcomeEmail {
+        const NAME: &'static str = "doc:tenant_welcome";
+        async fn run(&self) -> Result<(), JobError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct CloseInvoice {
+        invoice_id: i64,
+    }
+    impl Job for CloseInvoice {
+        const NAME: &'static str = "doc:close_invoice";
+        async fn run(&self) -> Result<(), JobError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct SendReceipt {
+        lines: usize,
+    }
+    impl Job for SendReceipt {
+        const NAME: &'static str = "doc:send_receipt";
+        async fn run(&self) -> Result<(), JobError> {
+            Ok(())
+        }
+    }
+
+    #[derive(rustango::Model, Debug, Clone)]
+    #[rustango(table = "doc_invoice_lines")]
+    pub struct InvoiceLine {
+        #[rustango(primary_key)]
+        pub id: rustango::sql::Auto<i64>,
+        pub invoice_id: i64,
+    }
+
+    #[derive(Deserialize)]
+    struct Signup {
+        email: String,
+    }
+
+    struct AppError(JobError);
+    impl From<JobError> for AppError {
+        fn from(e: JobError) -> Self {
+            Self(e)
+        }
+    }
+    impl IntoResponse for AppError {
+        fn into_response(self) -> Response {
+            (StatusCode::INTERNAL_SERVER_ERROR, self.0.to_string()).into_response()
+        }
+    }
+
+    async fn configure() -> TenantJobs {
+        let jobs = TenantJobs::new()
+            .workers(NonZeroUsize::new(8).unwrap()) // jobs at once in this process
+            .per_tenant(NonZeroUsize::MIN); // jobs at once per tenant, per process
+        jobs.register::<WelcomeEmail>().await;
+        jobs
+    }
+
+    async fn worker_only<DB: TenantDb>(
+        jobs: TenantJobs,
+        pools: Arc<TenantPools<DB>>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let running = jobs.start(pools.clone()).await?;
+        // ... until SIGTERM:
+        running.shutdown().await; // one grace period for every tenant
+        Ok(())
+    }
+
+    async fn signup(
+        t: TenantScope,
+        Extension(jobs): Extension<TenantJobs>,
+        Json(form): Json<Signup>,
+    ) -> Result<StatusCode, AppError> {
+        jobs.on(&t)
+            .dispatch(&WelcomeEmail { to: form.email })
+            .await?;
+        Ok(StatusCode::ACCEPTED)
+    }
+
+    fn signup_is_a_handler() -> axum::Router {
+        axum::Router::new().route("/signup", axum::routing::post(signup))
+    }
+
+    async fn inside_a_job(jobs: &TenantJobs) {
+        let handle = jobs.clone();
+        jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
+            let jobs = handle.clone();
+            async move {
+                let t = ctx
+                    .tenant()
+                    .ok_or_else(|| JobError::Fatal("not a tenant job".into()))?;
+                let lines = InvoiceLine::objects()
+                    .where_(InvoiceLine::invoice_id.eq(job.invoice_id))
+                    .fetch(t.pool())
+                    .await
+                    .map_err(|e| JobError::Retryable(e.to_string()))?;
+                jobs.on(t)
+                    .dispatch(&SendReceipt { lines: lines.len() })
+                    .await
+            }
+        })
+        .await;
+    }
+
+    async fn scheduled<DB: TenantDb>(
+        jobs: &TenantJobs,
+        org: &Org,
+        pools: &TenantPools<DB>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        jobs.for_org(org, pools)
+            .await?
+            .dispatch(&WelcomeEmail { to: "a@b.c".into() })
+            .await?;
+        Ok(())
+    }
 }

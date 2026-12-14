@@ -2450,6 +2450,16 @@ mod schema_tenants {
             return;
         };
         let (pools, org) = schema_tenant(&pool, db.url(), "pub").await;
+        // `migrate` gave the tenant its tables; this one predates them.
+        let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
+        rustango::sql::raw_execute_pool(
+            "DROP TABLE rustango_jobs, rustango_jobs_failed",
+            Vec::new(),
+            &ddl,
+        )
+        .await
+        .expect("a tenant without job tables");
+        assert_eq!(rows_in(&pool, "rustango_jobs").await, 0, "public has them");
         let scoped = pools.scoped_pool(&org).await.expect("scoped pool");
         assert!(
             search_path(&scoped).await.contains("public"),
@@ -2480,7 +2490,6 @@ mod schema_tenants {
             "{reclaim:?}"
         );
 
-        let ddl = pools.ddl_pool(&org).await.expect("ddl pool");
         PgJobQueue::ensure_table(&ddl).await.expect("tenant tables");
         let q = queue(&scoped, 1, Duration::from_secs(60)).await;
         q.dispatch(&tick()).await.expect("dispatch");
