@@ -1,5 +1,8 @@
 //! The one place that decides what a tenant login may reach.
 
+// Only Postgres schema mode builds plans until database mode does.
+#![cfg_attr(not(feature = "postgres"), allow(dead_code))]
+
 use crate::sql::logins::{At, Grant, GrantTarget};
 pub use crate::sql::server::Rights;
 use crate::sql::server::{Login, LoginScope, SiblingName};

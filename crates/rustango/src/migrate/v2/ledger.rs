@@ -1127,6 +1127,7 @@ impl Ledger {
     /// # Errors
     /// Driver failures, or `login` can still write a ledger table.
     #[cfg(feature = "tenancy")]
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))] // schema mode only, for now
     pub(crate) async fn lock_down_login(
         pool: &Pool,
         schema: Option<&str>,

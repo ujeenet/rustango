@@ -9,6 +9,7 @@ mod error;
 mod plan;
 mod url;
 
+#[cfg_attr(not(feature = "postgres"), allow(unused_imports))] // schema mode only, for now
 pub(crate) use admin::{
     can_create, readiness, DropData, Fleet, Grantor, LoginAdmin, OwnLogin, ProbeAt, Readiness,
 };

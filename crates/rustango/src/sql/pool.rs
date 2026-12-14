@@ -425,6 +425,7 @@ impl Pool {
     /// # Errors
     /// The driver's connect error; SQLite has no logins.
     #[cfg(feature = "tenancy")]
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))] // schema mode only, for now
     pub(crate) async fn connect_as(
         &self,
         user: &str,

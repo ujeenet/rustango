@@ -2,6 +2,9 @@
 //! tenant login through one admin connection, on any server backend.
 //! Backend SQL comes from the emitter only; SQLite is [`LoginError::FileOnly`].
 
+// Only Postgres schema mode calls it until database mode does.
+#![cfg_attr(not(feature = "postgres"), allow(dead_code))]
+
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -965,10 +968,10 @@ impl LoginAdmin {
                 })
             }
             // The fault only: the driver's text may echo the URL.
-            Err(d) => {
+            Err(fault) => {
                 return Err(LoginError::ProbeFailed {
                     login: login.login().name().clone(),
-                    fault: d.fault,
+                    fault,
                 })
             }
         };

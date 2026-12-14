@@ -2325,6 +2325,8 @@ impl TenantPools<sqlx::Postgres> {
             Err(TenancyError::Driver(e)) => e,
             Err(e) => return Err(e),
         };
+        // TODO: use the shared tenant-pool helpers (`wrong_password`, `refused`)
+        // once they land, and drop these two from `LoginError`.
         if super::logins::LoginError::is_wrong_password(&err) {
             if let Some(previous) = role.on_previous() {
                 if let Ok(pool) = path
