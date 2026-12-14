@@ -154,6 +154,32 @@ impl TenantUrl {
         ServerHost::of_url(&self.0)
     }
 
+    /// A URL on `admin_url`'s server naming `db` and no user. Only its TLS
+    /// query keys carry over: any other could re-route the login.
+    ///
+    /// # Errors
+    /// [`LoginError::BadUrl`] when `admin_url` names no host.
+    pub(crate) fn on_server(admin_url: &str, db: &str) -> Result<Self, LoginError> {
+        // Lenient: the admin's userinfo is dropped, only its host is kept.
+        let (scheme, rest) = match crate::sql::connect_diagnosis::split_userinfo(admin_url) {
+            Some((scheme, _, rest)) => (scheme, rest),
+            None => admin_url.split_once("://").ok_or(UrlProblem::NotAServer)?,
+        };
+        let (path, query) = match rest.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (rest, None),
+        };
+        let host = path.split(['/', '#']).next().unwrap_or(path);
+        if host.is_empty() {
+            return Err(UrlProblem::NoHost.into());
+        }
+        Self::new(format!(
+            "{scheme}://{host}/{}{}",
+            url_encode(db),
+            tls_query_suffix(query)
+        ))
+    }
+
     /// This URL logging in as `user` with `password`.
     #[must_use]
     pub fn with_userinfo(&self, user: &str, password: Option<&str>) -> Self {
@@ -192,7 +218,6 @@ impl TenantUrl {
     }
 
     /// The text with the password, for the driver only.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the pools next
     pub(crate) fn expose(&self) -> &str {
         &self.0
     }
@@ -209,6 +234,21 @@ impl std::fmt::Debug for TenantUrl {
 impl std::fmt::Display for TenantUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&crate::sql::connect_diagnosis::redact(&self.0))
+    }
+}
+
+/// `?<tls keys>` from `query`, or empty. Only TLS keys carry over: sqlx
+/// lets `dbname`/`host`/`user` in the query override the URL, so keeping
+/// them could point at the registry.
+pub(crate) fn tls_query_suffix(query: Option<&str>) -> String {
+    let tls: Vec<&str> = query_pairs(query.unwrap_or(""))
+        .filter(|(key, _)| TLS_QUERY_KEYS.contains(&key.as_str()))
+        .map(|(_, chunk)| chunk)
+        .collect();
+    if tls.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", tls.join("&"))
     }
 }
 
@@ -263,6 +303,23 @@ mod tests {
         let bare = TenantUrl::new("mysql://h/acme").unwrap();
         assert_eq!((bare.user(), bare.password()), (None, None));
         assert_eq!(problem("postgres://u:p@h/db?x=a@b"), UrlProblem::Ambiguous);
+    }
+
+    /// A tenant URL is built on the admin's host only; a socket admin URL has none.
+    #[test]
+    fn on_server_keeps_the_host_and_tls_only() {
+        let u = TenantUrl::on_server("postgres://admin:pw@db:5433/postgres?sslmode=require", "acme")
+            .unwrap();
+        assert_eq!(u.expose(), "postgres://db:5433/acme?sslmode=require");
+        for admin in ["postgres://admin:pw@/postgres?host=/tmp", "postgres:///postgres"] {
+            assert!(
+                matches!(
+                    TenantUrl::on_server(admin, "acme"),
+                    Err(LoginError::BadUrl(UrlProblem::NoHost))
+                ),
+                "{admin}"
+            );
+        }
     }
 
     /// sqlx reads these from the query over the URL's own login and path.

@@ -1388,27 +1388,12 @@ fn tenant_url(
     password: &LoginPassword,
     db: &DatabaseName,
 ) -> Result<String, TenantDbError> {
-    let bad = || TenantDbError::Unsupported("the admin URL has no host to reuse");
-    let (scheme, rest) = match crate::sql::connect_diagnosis::split_userinfo(admin_url) {
-        Some((scheme, _, rest)) => (scheme, rest),
-        None => admin_url.split_once("://").ok_or_else(bad)?,
-    };
-    let (path, query) = match rest.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (rest, None),
-    };
-    let host = path
-        .split('/')
-        .next()
-        .filter(|h| !h.is_empty())
-        .ok_or_else(bad)?;
-    let enc = crate::http::url_codec::url_encode;
-    Ok(format!(
-        "{scheme}://{}:{}@{host}/{db}{}",
-        enc(login.name().as_str()),
-        enc(password.expose()),
-        super::provision::tls_query_suffix(query)
-    ))
+    let url = super::logins::TenantUrl::on_server(admin_url, db.as_str())
+        .map_err(|_| TenantDbError::Unsupported("the admin URL has no host to reuse"))?;
+    Ok(url
+        .with_userinfo(login.name().as_str(), Some(password.expose()))
+        .expose()
+        .to_owned())
 }
 
 fn sqlite_file(dir: &Path, db: &DatabaseName) -> PathBuf {

@@ -127,7 +127,12 @@ pub(super) async fn migrate_tenant_storage_cmd<W: Write + Send>(
         StorageMode::Schema => (registry_url.to_owned(), registry_url.to_owned()),
         StorageMode::Database => (
             org.database_url.clone().unwrap_or_default(),
-            pools.resolved_database_url(&org).await?,
+            // Mid-rotation a derived login may still be on the previous secret.
+            pools
+                .pool_login(&org)
+                .await?
+                .live_url(&org.slug, std::time::Duration::from_secs(10))
+                .await?,
         ),
     };
     let source_schema = match current {

@@ -36,9 +36,10 @@ enum Conn {
     /// The tenant database as the migrator login.
     Migrator { url: String, login: MigratorLogin },
     /// The tenant database as its own login, never through the app's cached
-    /// pool: the fleet's connections follow `--parallel` (8.3).
+    /// pool: the fleet's connections follow `--parallel` (8.3). A derived
+    /// login falls back to the previous secret as the pools do.
     Direct {
-        url: String,
+        login: super::logins::PoolLogin,
         timeout: std::time::Duration,
     },
 }
@@ -72,7 +73,15 @@ impl Target {
                 schema_only_pool(url, path, *timeout).await?.into()
             }
             Conn::Migrator { url, login } => connect_step(url, Some(login), None).await?,
-            Conn::Direct { url, timeout } => connect_step(url, None, Some(*timeout)).await?,
+            Conn::Direct { login, timeout } => {
+                let (org, timeout) = (&self.org, *timeout);
+                login
+                    .connect(&self.slug, |url| async move {
+                        let url = super::pools::tag_org_url(org, &url);
+                        connect_step(&url, None, Some(timeout)).await
+                    })
+                    .await?
+            }
         };
         Ok(Open { pool })
     }
@@ -237,8 +246,10 @@ async fn target_with<DB: TenantDb>(
         });
     }
     let _ = (registry_url, setup);
+    let login = pools.pool_login(org).await?;
     if let Some(m) = migrator {
-        let url = pools.resolved_database_url(org).await?;
+        // The migrator's own password replaces the tenant's in `connect_step`.
+        let url = login.url().to_owned();
         if let Some(tenant_login) = other_login(&url, m)? {
             return Ok(Some(Target {
                 slug: org.slug.clone(),
@@ -258,7 +269,7 @@ async fn target_with<DB: TenantDb>(
         scope: LockScope::Session,
         role: None,
         conn: Conn::Direct {
-            url: pools.tagged_database_url(org).await?,
+            login,
             timeout: pools.pool_config().database_pool_acquire_timeout,
         },
     }))

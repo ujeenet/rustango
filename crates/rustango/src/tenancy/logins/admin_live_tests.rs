@@ -11,6 +11,9 @@ use crate::tenancy::logins::{GrantPlan, LoginDeriver, LoginGeneration, Migrates,
 
 const T: Duration = Duration::from_secs(30);
 
+/// The secret a [`Run`]'s login derives from.
+pub(crate) const RUN_SECRET: [u8; 32] = [9; 32];
+
 /// Drops the run's databases and login on drop, from its own runtime, so a
 /// failed assert leaves nothing on the server.
 struct Cleanup {
@@ -79,20 +82,21 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}-{}-{n}", std::process::id())
 }
 
-struct Run {
+pub(crate) struct Run {
     admin_url: String,
-    raw: Pool,
+    pub(crate) raw: Pool,
     kind: DialectKind,
     db: String,
-    other: String,
-    login: TenantLogin,
-    plan: GrantPlan,
-    url: TenantUrl,
+    pub(crate) other: String,
+    pub(crate) login: TenantLogin,
+    pub(crate) plan: GrantPlan,
+    /// The admin URL inside the run's database.
+    pub(crate) url: TenantUrl,
     _cleanup: Cleanup,
 }
 
 impl Run {
-    async fn new(var: &str, backend: &str) -> Option<Self> {
+    pub(crate) async fn new(var: &str, backend: &str) -> Option<Self> {
         let admin_url = crate::testkit::matrix::live_url(var, backend)?;
         let raw = Pool::connect_admin(&admin_url, None, T)
             .await
@@ -101,7 +105,7 @@ impl Run {
         let db = unique("rgo-la");
         let other = format!("{db}-b");
         let sibling = format!("{}_dw", db.replace('-', "_"));
-        let deriver = LoginDeriver::new(SessionSecret::from_bytes(vec![9; 32]), None);
+        let deriver = LoginDeriver::new(SessionSecret::from_bytes(RUN_SECRET.to_vec()), None);
         let admin = TenantUrl::new(admin_url.clone()).expect("admin URL");
         let server: ServerHost = admin.server().expect("host");
         let scope = LoginScope::database(server, DbIdent::new(&db, kind).unwrap());
@@ -139,7 +143,7 @@ impl Run {
         })
     }
 
-    async fn admin(&self) -> LoginAdmin {
+    pub(crate) async fn admin(&self) -> LoginAdmin {
         let admin = ServerAdmin::connect(&self.admin_url, T)
             .await
             .expect("admin");
