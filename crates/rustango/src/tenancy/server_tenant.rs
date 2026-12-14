@@ -209,7 +209,12 @@ async fn check_rotation<DB: TenantDb>(
         .database_url
         .clone()
         .ok_or_else(|| TenancyError::Validation(format!("tenant `{slug}` has no database URL")))?;
-    let url = pools.resolved_database_url(org).await?;
+    let login = pools.pool_login(org).await?;
+    // A derived login has no stored password; its secret rotates instead.
+    if login.is_derived() {
+        return Err(super::logins::LoginError::DerivedRotation { slug: slug.clone() }.into());
+    }
+    let url = login.url().to_owned();
     let registry = pools.registry_pool();
     let tenant = ServerTenant::of(&registry, org, &url)
         .await?
@@ -479,6 +484,42 @@ mod tests {
         );
         assert!(with_password("sqlite:///srv/t/acme.db", &pw).is_err());
         assert!(old_password("postgres://acme@db/acme").is_none());
+    }
+
+    /// A derived login's password is not stored, so it is never rotated here.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_derived_login_is_not_rotated_by_hand() {
+        use crate::sql::server::{DbIdent, ServerHost};
+        use crate::tenancy::logins::{LoginDeriver, LoginError, LoginGeneration, LoginScope};
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::sql::sqlx::SqlitePool::connect(&format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("r.db").display()
+        ))
+        .await
+        .unwrap();
+        let deriver = LoginDeriver::new(
+            crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
+            None,
+        );
+        let scope = LoginScope::database(
+            ServerHost::new("h", 5432).unwrap(),
+            DbIdent::new("acme", crate::sql::DialectKind::Postgres).unwrap(),
+        );
+        let name = deriver.login_for(&scope, LoginGeneration::ZERO).name().to_owned();
+        let pools = TenantPools::<crate::sql::sqlx::Sqlite>::new(registry).login_secrets(deriver);
+        crate::testkit::migrate_framework(&pools.registry_pool())
+            .await
+            .unwrap();
+        let mut org = Org::new("acme");
+        org.storage_mode = StorageMode::Database;
+        org.backend_kind = crate::core::tenant::BackendKind::Postgres;
+        org.database_url = Some(format!("postgres://{name}@h:5432/acme"));
+        assert!(matches!(
+            check_rotation(&pools, &org).await,
+            Err(TenancyError::Login(LoginError::DerivedRotation { .. }))
+        ));
     }
 
     #[test]

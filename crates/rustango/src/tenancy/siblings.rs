@@ -837,18 +837,19 @@ async fn claim_target<DB: TenantDb>(
     if org.storage_mode == StorageMode::Schema {
         return Ok(registry_place.map(|p| (p.clone(), org.effective_schema().to_owned(), true)));
     }
-    let url = pools.resolved_database_url(org).await?;
-    let Some(place) = ServerPlace::of_url(&url) else {
+    let login = pools.pool_login(org).await?;
+    let url = login.url();
+    let Some(place) = ServerPlace::of_url(url) else {
         return Ok(None);
     };
-    let own = super::db_identity::url_database(&url).ok_or_else(|| {
+    let own = super::db_identity::url_database(url).ok_or_else(|| {
         TenancyError::Validation(format!(
             "tenant `{}`'s database URL names no database, so its siblings are unknown",
             org.slug
         ))
     })?;
     // A Postgres database tenant's siblings are schemas inside its database.
-    let claim_own = BackendKind::of_url(&url) == Some(BackendKind::MySql);
+    let claim_own = BackendKind::of_url(url) == Some(BackendKind::MySql);
     Ok(Some((place, own, claim_own)))
 }
 

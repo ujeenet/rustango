@@ -399,11 +399,8 @@ async fn exclusive_database<DB: TenantDb>(
     registry: &crate::sql::Pool,
     org: &Org,
 ) -> Result<(), String> {
-    let url = pools
-        .resolved_database_url(org)
-        .await
-        .map_err(|e| e.to_string())?;
-    let me = DbIdentity::of_url(&url).await?.ok_or_else(|| {
+    let login = pools.pool_login(org).await.map_err(|e| e.to_string())?;
+    let me = DbIdentity::of_login(&org.slug, &login).await?.ok_or_else(|| {
         "the database may be shared: its URL names no existing file or server database".to_owned()
     })?;
     refuse_twins(pools, registry, org, &me, false).await
@@ -466,14 +463,14 @@ async fn identity_of<'a, DB: TenantDb>(
     me: &DbIdentity,
     other: &'a Org,
 ) -> (&'a Org, Result<Option<DbIdentity>, String>) {
-    let url = match pools.resolved_database_url(other).await {
-        Ok(url) => url,
+    let login = match pools.pool_login(other).await {
+        Ok(login) => login,
         Err(e) => return (other, Err(e.to_string())),
     };
-    if !me.may_be(&url) {
+    if !me.may_be(login.url()) {
         return (other, Ok(None));
     }
-    (other, DbIdentity::of_url(&url).await)
+    (other, DbIdentity::of_login(&other.slug, &login).await)
 }
 
 /// How a database-mode tenant's database goes, decided before anything
@@ -601,19 +598,20 @@ async fn check_purge<DB: TenantDb>(
         let schema = refuse_shared_schema(registry, org.effective_schema(), id).await?;
         return Ok((mode, id, DropPlan::None(schema)));
     }
-    let url = pools.resolved_database_url(org).await?;
+    let login = pools.pool_login(org).await?;
+    let url = login.url();
     // A record never makes the registry's own database droppable.
     #[cfg(feature = "postgres")]
     if org.backend_kind == BackendKind::Postgres {
-        refuse_registry_database(pools, &parse_pg_url(org, &url)?)?;
+        refuse_registry_database(pools, &parse_pg_url(org, url)?)?;
     }
-    if let Some(tenant) = ServerTenant::of(registry, org, &url).await? {
+    if let Some(tenant) = ServerTenant::of(registry, org, url).await? {
         let plan = check_server_drop(pools, registry, org, tenant).await?;
         return Ok((mode, id, DropPlan::Server(plan)));
     }
     #[cfg(feature = "postgres")]
     if org.backend_kind == BackendKind::Postgres {
-        let opts = parse_pg_url(org, &url)?;
+        let opts = parse_pg_url(org, url)?;
         if let Some(other) = database_claimed(pools, registry, id, &opts).await? {
             return Err(TenancyError::Validation(format!(
                 "refusing to drop this tenant's database — tenant `{other}` uses it too"
@@ -622,7 +620,7 @@ async fn check_purge<DB: TenantDb>(
         let target = PgDropTarget::connect(&opts, super::pools::tenant_session_tag(id)).await?;
         target.refuse_foreign_sessions().await?;
         // An idle alias holds no session and spells the host its own way.
-        if let Ok(Some(me)) = DbIdentity::of_url(&url).await {
+        if let Ok(Some(me)) = DbIdentity::of_login(&org.slug, &login).await {
             refuse_twins(pools, registry, org, &me, true)
                 .await
                 .map_err(|why| {
@@ -633,7 +631,7 @@ async fn check_purge<DB: TenantDb>(
         }
         return Ok((mode, id, DropPlan::Brought(target)));
     }
-    check_brought(pools, registry, org, &url)
+    check_brought(pools, registry, org, &login)
         .await
         .map(|plan| (mode, id, plan))
 }
@@ -644,12 +642,12 @@ async fn check_brought<DB: TenantDb>(
     pools: &TenantPools<DB>,
     registry: &crate::sql::Pool,
     org: &Org,
-    url: &str,
+    login: &super::logins::PoolLogin,
 ) -> Result<DropPlan, TenancyError> {
     let refused = |why: String| {
         TenancyError::Validation(format!("refusing to drop this tenant's database — {why}"))
     };
-    let me = DbIdentity::of_url(url).await.map_err(|e| {
+    let me = DbIdentity::of_login(&org.slug, login).await.map_err(|e| {
         refused(format!(
             "it cannot be identified ({})",
             crate::sql::connect_diagnosis::redact(&e)
@@ -671,7 +669,7 @@ async fn check_brought<DB: TenantDb>(
             let database =
                 crate::sql::server::BroughtDatabase::new(database, crate::sql::DialectKind::Mysql)
                     .map_err(|e| refused(e.to_string()))?;
-            let pool = crate::sql::Pool::connect_admin(url, None, BROUGHT_CONNECT_TIMEOUT)
+            let pool = crate::sql::Pool::connect_admin(login.url(), None, BROUGHT_CONNECT_TIMEOUT)
                 .await
                 .map_err(|d| refused(d.summary()))?;
             Ok(DropPlan::BroughtElsewhere(BroughtDrop::Server {
@@ -681,8 +679,10 @@ async fn check_brought<DB: TenantDb>(
         }
         #[cfg(feature = "sqlite")]
         BackendKind::Sqlite => {
-            let opts = <sqlx::sqlite::SqliteConnectOptions as std::str::FromStr>::from_str(url)
-                .map_err(|e| refused(e.to_string()))?;
+            let opts = <sqlx::sqlite::SqliteConnectOptions as std::str::FromStr>::from_str(
+                login.url(),
+            )
+            .map_err(|e| refused(e.to_string()))?;
             let path = super::provision::sqlite_file(opts.get_filename());
             Ok(DropPlan::BroughtElsewhere(BroughtDrop::File(path)))
         }
@@ -709,7 +709,7 @@ async fn check_server_drop<DB: TenantDb>(
         .fetch(registry)
         .await?;
     for other in others.iter().filter(|o| o.id.get().copied() != Some(id)) {
-        let url = pools.resolved_database_url(other).await.map_err(|_| {
+        let url = pools.pool_login(other).await.map_err(|_| {
             TenancyError::Validation(format!(
                 "cannot resolve tenant `{}`'s database URL to rule out a shared database",
                 other.slug
@@ -717,7 +717,7 @@ async fn check_server_drop<DB: TenantDb>(
         })?;
         match tenant
             .server
-            .may_name_database(backend, &url, tenant.database.as_str())
+            .may_name_database(backend, url.url(), tenant.database.as_str())
         {
             Ok(false) => {}
             Ok(true) => {
@@ -914,7 +914,11 @@ async fn destroy<DB: TenantDb>(
             if let Err(e) = target.drop().await {
                 return rep.fail(Step::DropDatabase, e).await;
             }
-            let url = pools.resolved_database_url(org).await.unwrap_or_default();
+            let url = pools
+                .pool_login(org)
+                .await
+                .map(|l| l.url().to_owned())
+                .unwrap_or_default();
             report.database_dropped = Some(crate::sql::connect_diagnosis::redact(&url));
             rep.ok(Step::DropDatabase).await;
             leave_login_and_record(rep).await;
@@ -933,7 +937,11 @@ async fn destroy<DB: TenantDb>(
             if let Err(e) = target.drop().await {
                 return rep.fail(Step::DropDatabase, e).await;
             }
-            let url = pools.resolved_database_url(org).await.unwrap_or_default();
+            let url = pools
+                .pool_login(org)
+                .await
+                .map(|l| l.url().to_owned())
+                .unwrap_or_default();
             report.database_dropped = Some(crate::sql::connect_diagnosis::redact(&url));
             rep.ok(Step::DropDatabase).await;
             leave_login_and_record(rep).await;
@@ -1246,13 +1254,13 @@ async fn database_claimed<DB: TenantDb>(
         .filter(|o| o.id.get().copied() != Some(org_id))
     {
         // An unresolvable or unparsable URL may well be this database.
-        let url = pools.resolved_database_url(other).await.map_err(|_| {
+        let url = pools.pool_login(other).await.map_err(|_| {
             TenancyError::Validation(format!(
                 "cannot resolve tenant `{}`'s database URL to rule out a shared database",
                 other.slug
             ))
         })?;
-        if same_pg_database(tenant, &parse_pg_url(other, &url)?) {
+        if same_pg_database(tenant, &parse_pg_url(other, url.url())?) {
             return Ok(Some(other.slug.clone()));
         }
     }

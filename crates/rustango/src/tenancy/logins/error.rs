@@ -30,12 +30,32 @@ pub enum LoginError {
     #[error(transparent)]
     Secret(#[from] SecretError),
 
-    /// Database mode: the derived login is missing, or on another password.
+    /// Database mode: the derived login is missing, on another password, or
+    /// (MySQL) without rights on its database.
     #[error(
-        "tenant `{slug}`'s login is not set up (missing, or on another password): run \
-         `ensure-tenant-roles --tenant {slug}`"
+        "tenant `{slug}`'s login is not set up (missing, on another password, or without \
+         rights on its database): run `ensure-tenant-roles --tenant {slug}`"
     )]
     NotEnsured { slug: String },
+
+    /// The URL's derived login is not the one the tenant's database record names.
+    #[error(
+        "tenant `{slug}`'s URL logs in as `{login}`, but its database record names login \
+         `{recorded}`: finish the move with `ensure-tenant-roles --adopt --tenant {slug}`, or \
+         put the recorded login's URL back"
+    )]
+    RecordMismatch {
+        slug: String,
+        login: LoginName,
+        recorded: String,
+    },
+
+    /// A derived login's password is derived, never stored, so it is not rotated by hand.
+    #[error(
+        "tenant `{slug}` logs in as its derived login, whose password follows the login secret \
+         and the tenant's `login_generation`: change those, then run `ensure-tenant-roles`"
+    )]
+    DerivedRotation { slug: String },
 
     /// The URL logs in as another tenant's login.
     #[error(
@@ -51,12 +71,12 @@ pub enum LoginError {
     )]
     WrongPassword { slug: String, login: LoginName },
 
-    /// The server refuses the login itself (pg_hba, NOLOGIN, a missing
-    /// role under trust/peer auth, MySQL host).
+    /// The server refuses the login itself: a role missing under trust/peer
+    /// auth, pg_hba, NOLOGIN, or the MySQL account host.
     #[error(
-        "login `{login}` may not connect: let it through pg_hba.conf like the registry \
-         login and check it exists with LOGIN (`ensure-tenant-roles` makes it), or check \
-         its account host (MySQL)"
+        "login `{login}` may not connect: either it is missing (run `ensure-tenant-roles`, \
+         which makes it), or pg_hba.conf / NOLOGIN refuses it (let it through like the \
+         registry login), or its MySQL account host does not match"
     )]
     LoginRefused { login: LoginName },
 
@@ -317,6 +337,12 @@ mod tests {
             },
             LoginError::Secret(SecretError::Missing),
             LoginError::NotEnsured { slug: "a".into() },
+            LoginError::RecordMismatch {
+                slug: "a".into(),
+                login: login.clone(),
+                recorded: "acme".into(),
+            },
+            LoginError::DerivedRotation { slug: "a".into() },
             LoginError::ForeignLogin {
                 slug: "a".into(),
                 login: "rgo_t_y".into(),

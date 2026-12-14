@@ -14,7 +14,7 @@ mod url;
 pub(crate) use admin::{can_create, DropData, Fleet, Grantor, LoginAdmin, LoginReport, OwnLogin};
 #[allow(unused_imports)] // used by the login service next
 pub(crate) use auth::{LoginSupport, TenantAuth};
-pub(crate) use pool::{wrong_password, PoolLogin};
+pub(crate) use pool::PoolLogin;
 pub use derive::{
     LoginDeriver, LoginGeneration, LoginScope, SecretError, SecretProblem, TenantLogin,
     ROLE_SECRET_ENV, ROLE_SECRET_PREVIOUS_ENV,

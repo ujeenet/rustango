@@ -739,24 +739,20 @@ pub(super) async fn test_tenant_connection(
         .into_response();
     }
 
-    let url = match pools.resolved_database_url(&org).await {
-        Ok(u) => u,
-        Err(e) => {
-            return probe_bad(&withheld(
-                "operator_console::test_tenant_connection",
-                &slug,
-                "Could not resolve the tenant's database URL",
-                &e,
-            ));
-        }
-    };
-    match preflight::check(&url, &Preflight::default()).await {
-        Ok(ok) => Probe::Ok {
+    // A derived login falls back to the previous secret, as its pools do.
+    match pools.probe_tenant(&org).await {
+        Ok(Ok(ok)) => Probe::Ok {
             endpoint: Some(ok.endpoint),
             message: "This role can create tables.",
         }
         .into_response(),
-        Err(d) => probe_bad(&d.to_string()),
+        Ok(Err(why)) => probe_bad(&why),
+        Err(e) => probe_bad(&withheld(
+            "operator_console::test_tenant_connection",
+            &slug,
+            "Could not resolve the tenant's database URL",
+            &e,
+        )),
     }
 }
 

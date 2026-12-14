@@ -1468,6 +1468,24 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     fn tenants_in_maintenance(&self) -> Vec<String> {
         Vec::new()
     }
+
+    /// Probe `org`'s database as its own login, as the console's test
+    /// button does: the outer error is the URL's, the inner the probe's.
+    #[doc(hidden)]
+    fn probe_tenant<'a>(
+        &'a self,
+        org: &'a crate::core::tenant::Org,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Result<super::preflight::Reachable, String>,
+                        super::error::TenancyError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    >;
     /// How tenant URLs are opened and stored, so an edit can check a new
     /// reference before it is written. No default: a fallback would drop
     /// the deployment's `require_sealed_secrets()`.
@@ -1493,6 +1511,10 @@ pub trait TenantPoolInvalidator: Send + Sync + super::__sealed::Sealed {
     ///     }
     ///     fn prewarm<'a>(&'a self)
     ///         -> Pin<Box<dyn Future<Output = Result<PrewarmReport, TenancyError>> + Send + 'a>> {
+    ///         unimplemented!()
+    ///     }
+    ///     fn probe_tenant<'a>(&'a self, _: &'a Org) -> Pin<Box<dyn Future<Output = Result<
+    ///         Result<rustango::tenancy::preflight::Reachable, String>, TenancyError>> + Send + 'a>> {
     ///         unimplemented!()
     ///     }
     /// }
@@ -1565,6 +1587,34 @@ impl<DB: TenantDb> TenantPoolInvalidator for TenantPools<DB> {
         self.secrets.clone()
     }
 
+    fn probe_tenant<'a>(
+        &'a self,
+        org: &'a crate::core::tenant::Org,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Result<super::preflight::Reachable, String>,
+                        super::error::TenancyError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let login = self.pool_login(org).await?;
+            let opts = super::preflight::Preflight::default();
+            // Both texts name no password: a login refusal is typed, a diagnosis redacted.
+            Ok(login
+                .connect(&org.slug, |url| {
+                    let opts = opts.clone();
+                    async move { super::preflight::check(&url, &opts).await }
+                })
+                .await
+                .map_err(|e| e.to_string()))
+        })
+    }
+
     fn decommission<'a>(
         &'a self,
         slug: &'a str,
@@ -1617,11 +1667,15 @@ impl<DB: TenantDb> TenantPools<DB> {
     ///   resolve.
     /// * [`TenancyError::Login`] for a URL a tenant may not log in with, or a
     ///   derived login with no secret to derive from.
+    ///
+    /// The string carries the tenant's password, a derived one included:
+    /// never log or show it (`connect_diagnosis::redact` masks it).
     pub async fn resolved_database_url(&self, org: &Org) -> Result<String, TenancyError> {
         Ok(self.pool_login(org).await?.url().to_owned())
     }
 
-    /// `org`'s URL resolved and parsed once, with its derived login filled in.
+    /// `org`'s URL resolved and parsed once, with its derived login filled
+    /// in and held to the tenant's database record, when one names a login.
     pub(crate) async fn pool_login(
         &self,
         org: &Org,
@@ -1629,13 +1683,20 @@ impl<DB: TenantDb> TenantPools<DB> {
         let reference = self.database_url_ref(org)?;
         let url = self.resolve_secret(&reference).await?;
         let generation = super::logins::LoginGeneration::of(org)?;
-        Ok(super::logins::PoolLogin::resolve(
+        let login = super::logins::PoolLogin::resolve(
             &org.slug,
             url,
             org.database_url.is_none(),
             generation,
             &|| self.login_deriver(),
-        )?)
+        )?;
+        // Derived logins only: a cold build of any other reads no record.
+        if login.is_derived() {
+            let record = super::db_server::TenantDatabase::of_org(&self.registry, org).await?;
+            let recorded = record.and_then(|r| r.login_name);
+            login.check_record(&org.slug, recorded.as_deref())?;
+        }
+        Ok(login)
     }
 
     /// Open a pool on `login`; when the server refuses its password, on the
@@ -1656,26 +1717,7 @@ impl<DB: TenantDb> TenantPools<DB> {
             };
             build_database_pool::<DB>(&url, config, min).await
         };
-        let err = match open(login.url().to_owned()).await {
-            Err(TenancyError::Driver(e)) => e,
-            done => return done,
-        };
-        if super::logins::wrong_password(&err) {
-            if let Some(previous) = login.on_previous() {
-                if let Ok(pool) = open(previous.expose().to_owned()).await {
-                    tracing::info!(
-                        target: "rustango::tenancy::pools",
-                        slug = %org.slug,
-                        "tenant login refused the current secret; logged in on the previous one",
-                    );
-                    return Ok(pool);
-                }
-            }
-        }
-        Err(match login.refused(&org.slug, &err) {
-            Some(refused) => refused.into(),
-            None => err.into(),
-        })
+        Ok(login.connect(&org.slug, open).await?)
     }
 
     /// `org`'s `database_url` reference, else [`Self::url_template`]'s.
@@ -1690,16 +1732,6 @@ impl<DB: TenantDb> TenantPools<DB> {
                 slug: org.slug.clone(),
             }),
         }
-    }
-
-    /// The URL the migration engine opens a database-mode tenant with for
-    /// one step: resolved and tagged as its pools are, so a purge ends it too.
-    ///
-    /// # Errors
-    /// As [`Self::resolved_database_url`].
-    pub(crate) async fn tagged_database_url(&self, org: &Org) -> Result<String, TenancyError> {
-        let url = self.resolved_database_url(org).await?;
-        Ok(tag_org_url(org, &url).into_owned())
     }
 
     /// A `database_url` value (literal or secret reference) as a literal URL.
@@ -1946,8 +1978,7 @@ impl<DB: TenantDb> TenantPools<DB> {
         if org.storage_mode == StorageMode::Database
             && (org.database_url.is_some() || self.url_template.is_some())
         {
-            let url = self.resolved_database_url(org).await?;
-            if url.starts_with("sqlite:") {
+            if let super::logins::PoolLogin::File(url) = self.pool_login(org).await? {
                 let pool = crate::sql::Pool::connect(&sqlite_without_create(&url))
                     .await
                     .map_err(|e| TenancyError::Validation(e.to_string()))?;
@@ -3080,7 +3111,7 @@ pub(crate) fn tenant_session_tag(org_id: i64) -> String {
 }
 
 /// `url` with `org`'s session tag, as every tenant connection carries it.
-fn tag_org_url<'a>(org: &Org, url: &'a str) -> std::borrow::Cow<'a, str> {
+pub(crate) fn tag_org_url<'a>(org: &Org, url: &'a str) -> std::borrow::Cow<'a, str> {
     let tag = org.id.get().map(|id| tenant_session_tag(*id));
     tag_postgres_url(url, tag.as_deref())
 }
@@ -3529,10 +3560,19 @@ mod tests {
     #[tokio::test]
     async fn only_derived_logins_read_the_secret() {
         use super::super::logins::{LoginDeriver, LoginError, SecretError};
-        let mut pools = TenantPools::<sqlx::Sqlite>::new(
-            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
-        )
-        .url_template("postgres://h/{slug}");
+        let dir = tempfile::tempdir().unwrap();
+        let registry = sqlx::SqlitePool::connect(&format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("r.db").display()
+        ))
+        .await
+        .unwrap();
+        let mut pools =
+            TenantPools::<sqlx::Sqlite>::new(registry).url_template("postgres://h/{slug}");
+        // A derived login is held to its record, so the registry has the table.
+        crate::testkit::migrate_framework(&pools.registry_pool())
+            .await
+            .unwrap();
         pools.secrets_for_logins = Arc::new(LoginSecrets {
             id: u64::MAX,
             deriver: std::sync::OnceLock::from(Err(SecretError::Missing)),
@@ -3555,6 +3595,60 @@ mod tests {
         let url = pools.resolved_database_url(&templated).await.unwrap();
         assert!(url.starts_with("postgres://rgo_t_"), "derived login filled in");
         assert!(url.ends_with("@h/beta"), "only the login is filled in");
+    }
+
+    /// A derived login other than the one its record names is refused.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn a_derived_login_is_held_to_its_record() {
+        use super::super::logins::LoginError;
+        let dir = tempfile::tempdir().unwrap();
+        let registry = sqlx::SqlitePool::connect(&format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("r.db").display()
+        ))
+        .await
+        .unwrap();
+        let pools = TenantPools::<sqlx::Sqlite>::new(registry)
+            .url_template("postgres://h/{slug}")
+            .login_secrets(super::super::logins::LoginDeriver::new(
+                crate::auth::signed_cookie::SessionSecret::from_bytes(vec![7; 32]),
+                None,
+            ));
+        let reg = pools.registry_pool();
+        crate::testkit::migrate_framework(&reg).await.unwrap();
+        let record = |slug: &str, login: String| super::super::db_server::TenantDatabase {
+            id: crate::sql::Auto::Unset,
+            org_slug: slug.into(),
+            org_id: None,
+            server_name: "main".into(),
+            database_name: slug.into(),
+            login_name: Some(login),
+            created: true,
+            created_at: crate::sql::Auto::Unset,
+        };
+        let (beta, gamma) = (
+            crate::core::tenant::Org::new("beta"),
+            crate::core::tenant::Org::new("gamma"),
+        );
+        let super::super::logins::PoolLogin::Derived { login, .. } =
+            pools.pool_login(&beta).await.unwrap()
+        else {
+            panic!("a template with no user is derived")
+        };
+        record("beta", login.name().to_owned())
+            .insert(&reg)
+            .await
+            .unwrap();
+        record("gamma", "rgo_t_adopted".into())
+            .insert(&reg)
+            .await
+            .unwrap();
+        assert!(pools.pool_login(&beta).await.is_ok(), "its own login");
+        assert!(matches!(
+            pools.pool_login(&gamma).await,
+            Err(TenancyError::Login(LoginError::RecordMismatch { .. }))
+        ));
     }
 
     /// A login rotation on another pod reaches this one as a source change.
@@ -3633,6 +3727,24 @@ mod tests {
             1,
             "one build for 32 cold requests"
         );
+    }
+
+    /// An expired entry is a miss: mid-rotation the pool is rebuilt.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn an_expired_pool_is_rebuilt() {
+        let pools: TenantPools<sqlx::Sqlite> = TenantPools::new(
+            sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy"),
+        );
+        let org = cold_sqlite_org();
+        let first = pools.pool_for_database_mode(&org).await.unwrap();
+        let again = pools.pool_for_database_mode(&org).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "a live entry is a hit");
+        if let Some(entry) = pools.cache.write().await.get_mut("cold") {
+            entry.expires = Some(std::time::Instant::now());
+        }
+        let rebuilt = pools.pool_for_database_mode(&org).await.unwrap();
+        assert!(!Arc::ptr_eq(&first, &rebuilt), "an expired entry is rebuilt");
     }
 
     /// Holds the lookup of a URL naming `old`, so a second build overlaps it.
