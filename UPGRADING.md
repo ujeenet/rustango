@@ -178,7 +178,7 @@ untouched.
 - `JobDeadLetter` has a new `tenant` field with the `tenancy` feature.
 - **Replace a per-tenant queue loop with `TenantJobs`.** Register the job types on `TenantJobs::new()`, pass it to `Cli::tenant_jobs` (or call `start(pools)` in a worker binary), and dispatch with `jobs.on(&tenant)`. A loop of `DatabaseJobQueue`s built on `scoped_pool` still works, but never sees new tenants, an edited `database_url` or `TenantPools::invalidate`.
 - `with_tenant` / `for_each_tenant` hand an uncached tenant a pool that is not cached and is closed after the step; keep nothing from it past the closure.
-- `with_tenant` / `for_each_tenant` no longer create a missing SQLite tenant file: that tenant is an error now. Nor do they set up a schema tenant's login role; a role missing its rights is an error until `ensure-tenant-roles` (or one request) sets it up.
+- `with_tenant` / `for_each_tenant` no longer create a missing SQLite tenant file: that tenant is an error now. Nor do they set up a schema tenant's login role: a role missing its rights is `TenancyError::RoleNotReady` (new) until `ensure-tenant-roles` (or one request) sets it up. Tenant job workers wait on it the same way.
 - In a worker or CLI binary, `with_tenant` and `for_each_tenant` now refuse a tenant parked by a failed migration (`TenancyError::Maintenance`), as the server does.
 
 ---

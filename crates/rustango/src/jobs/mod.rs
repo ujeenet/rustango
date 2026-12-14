@@ -602,7 +602,7 @@ pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// The tasks of one `start()`, each under a key that names it when it is
 /// aborted. A queue holds `None` while stopped, so each restart gets a
-/// fresh stop signal (#1677). Finished tasks are reaped on each spawn.
+/// fresh stop signal. Finished tasks are reaped on each spawn.
 pub(crate) struct Running<K = usize> {
     tasks: JoinSet<()>,
     keys: HashMap<tokio::task::Id, K>,

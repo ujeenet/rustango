@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{mpsc, watch, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, watch, Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use super::pg::{self, QueueCore, TableShape, Worker};
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::core::tenant::{Org, TenantSlug};
 use crate::sql::Pool;
-use crate::tenancy::{BackgroundRefusal, TenancyError, TenantDb, TenantPools};
+use crate::tenancy::{TenancyError, TenantDb, TenantPools};
 
 /// Jobs one slice runs before the tenant goes to the back of the line.
 const SLICE_JOBS: usize = 8;
@@ -572,6 +572,10 @@ struct TenantState {
     next: Option<Instant>,
     /// A turn found the tenant permit taken: re-queue it when one ends.
     saturated: bool,
+    /// A turn of it is probing; at most one does at a time.
+    probing: bool,
+    /// Due while it was probing: probe it when that probe ends.
+    after_probe: bool,
     since: Instant,
 }
 
@@ -585,17 +589,20 @@ enum Outcome {
     Parked,
 }
 
-/// A probe's slot; freeing it lets the supervisor start the next probe.
+/// A probe's slot; freeing it names its tenant's turn, so the supervisor
+/// starts the next probe and may probe that tenant again.
 struct ProbeSlot {
     permit: Option<OwnedSemaphorePermit>,
-    freed: Arc<Notify>,
+    freed: mpsc::UnboundedSender<(i64, u64)>,
+    org_id: i64,
+    generation: u64,
 }
 
 impl Drop for ProbeSlot {
     fn drop(&mut self) {
         // Back first, so the woken supervisor finds it free.
         drop(self.permit.take());
-        self.freed.notify_one();
+        let _ = self.freed.send((self.org_id, self.generation));
     }
 }
 
@@ -646,7 +653,8 @@ struct Supervisor<DB: TenantDb> {
     config: Config,
     global: Arc<Semaphore>,
     probes: Arc<Semaphore>,
-    probe_freed: Arc<Notify>,
+    probe_freed: mpsc::UnboundedSender<(i64, u64)>,
+    probe_freed_rx: Option<mpsc::UnboundedReceiver<(i64, u64)>>,
     tenants: HashMap<i64, TenantState>,
     /// Slots of tenants that left while their turns still run: a tenant
     /// back before they end takes them again, so it never runs more.
@@ -671,12 +679,14 @@ struct Supervisor<DB: TenantDb> {
 impl<DB: TenantDb> Supervisor<DB> {
     fn new(pools: Arc<TenantPools<DB>>, shared: Arc<Shared>, config: Config) -> Self {
         let (done_tx, done_rx) = mpsc::unbounded_channel();
+        let (probe_freed, probe_freed_rx) = mpsc::unbounded_channel();
         Self {
             pools,
             shared,
             global: Arc::new(Semaphore::new(config.workers.get())),
             probes: Arc::new(Semaphore::new(PROBES)),
-            probe_freed: Arc::new(Notify::new()),
+            probe_freed,
+            probe_freed_rx: Some(probe_freed_rx),
             config,
             tenants: HashMap::new(),
             retired: HashMap::new(),
@@ -705,7 +715,7 @@ impl<DB: TenantDb> Supervisor<DB> {
         let mut maintenance = self.pools.maintenance_changes();
         let mut tick = tokio::time::interval(REGISTRY_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let probe_freed = Arc::clone(&self.probe_freed);
+        let mut probe_freed = self.probe_freed_rx.take().expect("one run");
         // Registry reads race the stop: a slow registry never holds up a shutdown.
         if or_stop(&mut stop, self.relist()).await.is_some() {
             loop {
@@ -722,7 +732,7 @@ impl<DB: TenantDb> Supervisor<DB> {
                             break;
                         }
                     }
-                    () = probe_freed.notified() => {}
+                    Some((id, generation)) = probe_freed.recv() => self.probe_done(id, generation),
                     () = tokio::time::sleep_until(next) => {}
                     _ = tick.tick() => {
                         if or_stop(&mut stop, self.poll_registry()).await.is_none() {
@@ -779,6 +789,13 @@ impl<DB: TenantDb> Supervisor<DB> {
                 self.heap.pop();
                 continue;
             }
+            // One probe per tenant: wakes during it must not fill every probe slot.
+            if t.probing {
+                self.heap.pop();
+                t.next = None;
+                t.after_probe = true;
+                continue;
+            }
             let Ok(tenant) = Arc::clone(&t.permit).try_acquire_owned() else {
                 // Its running turn re-queues it when it ends.
                 self.heap.pop();
@@ -791,6 +808,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             };
             self.heap.pop();
             t.next = None;
+            t.probing = true;
             self.seq += 1;
             let lease = Lease {
                 locked_by: format!("{}:t{org_id}:j{}", self.shared.prefix, self.seq),
@@ -799,7 +817,9 @@ impl<DB: TenantDb> Supervisor<DB> {
             let slots = Slots {
                 probe: Some(ProbeSlot {
                     permit: Some(probe),
-                    freed: Arc::clone(&self.probe_freed),
+                    freed: self.probe_freed.clone(),
+                    org_id,
+                    generation: t.generation,
                 }),
                 worker: None,
                 _tenant: tenant,
@@ -822,6 +842,20 @@ impl<DB: TenantDb> Supervisor<DB> {
                 global: Arc::clone(&self.global),
             };
             t.running.spawn(lease, turn.run(end));
+        }
+    }
+
+    /// A turn of `org_id` finished probing: probe it again if a wake came meanwhile.
+    fn probe_done(&mut self, org_id: i64, generation: u64) {
+        let Some(t) = self.tenants.get_mut(&org_id) else {
+            return;
+        };
+        if t.generation != generation {
+            return;
+        }
+        t.probing = false;
+        if std::mem::take(&mut t.after_probe) {
+            self.schedule(org_id, Instant::now());
         }
     }
 
@@ -1022,6 +1056,8 @@ impl<DB: TenantDb> Supervisor<DB> {
                 backoff: Duration::ZERO,
                 next: None,
                 saturated: false,
+                probing: false,
+                after_probe: false,
                 since: Instant::now(),
             };
             self.tenants.insert(slug.org_id, state);
@@ -1059,7 +1095,7 @@ impl<DB: TenantDb> Supervisor<DB> {
             self.stopping.spawn(stop_tenant(t.running, deadline));
         }
         let stopping = &mut self.stopping;
-        let drained = tokio::time::timeout_at(deadline + RELEASE_BOUND, async {
+        let drained = tokio::time::timeout_at(released_by(deadline), async {
             while stopping.join_next().await.is_some() {}
         })
         .await;
@@ -1082,6 +1118,11 @@ async fn or_stop<F: std::future::Future>(
     }
 }
 
+/// When aborted jobs' rows must be back, for a stop due by `deadline`.
+fn released_by(deadline: Instant) -> Instant {
+    deadline + RELEASE_BOUND
+}
+
 /// Stop one tenant's running jobs by `deadline`; each aborted job's rows
 /// go back on the pool it ran on, all at once and within [`RELEASE_BOUND`].
 async fn stop_tenant(running: Running<Lease>, deadline: Instant) {
@@ -1096,8 +1137,7 @@ async fn stop_tenant(running: Running<Lease>, deadline: Instant) {
             releases.spawn(async move { pg::release_worker_rows(&pool, &lease.locked_by).await });
         }
     }
-    let until = Instant::now().max(deadline) + RELEASE_BOUND;
-    let all = tokio::time::timeout_at(until, async {
+    let all = tokio::time::timeout_at(released_by(deadline), async {
         while releases.join_next().await.is_some() {}
     })
     .await;
@@ -1181,27 +1221,12 @@ impl<DB: TenantDb> Turn<DB> {
     }
 
     async fn work(&self, slots: &mut Slots) -> Outcome {
-        let bg = match tokio::time::timeout(STEP_TIMEOUT, self.pools.background_pool(&self.org))
-            .await
-        {
-            Ok(Ok(bg)) => bg,
-            Ok(Err(BackgroundRefusal::RoleNotReady(e))) => return Outcome::Denied(e.to_string()),
-            Ok(Err(BackgroundRefusal::Other(TenancyError::Maintenance { .. }))) => {
-                return Outcome::Parked
-            }
-            Ok(Err(BackgroundRefusal::Other(e))) => {
-                return Outcome::Failing {
-                    relist: matches!(e, TenancyError::Driver(_) | TenancyError::Validation(_)),
-                    error: e.to_string(),
-                }
-            }
-            Err(_) => {
-                return Outcome::Failing {
-                    error: "resolving the tenant's pool timed out".into(),
-                    relist: false,
-                }
-            }
-        };
+        let bg =
+            match tokio::time::timeout(STEP_TIMEOUT, self.pools.background_pool(&self.org)).await {
+                Ok(Ok(bg)) => bg,
+                Ok(Err(e)) => return refused(e),
+                Err(_) => return timed_out("resolving the tenant's pool"),
+            };
         #[cfg(feature = "testkit")]
         {
             use std::sync::atomic::Ordering;
@@ -1219,23 +1244,25 @@ impl<DB: TenantDb> Turn<DB> {
             }
             Err(_) => {
                 bg.close().await;
-                return Outcome::Failing {
-                    error: "probing the tenant's jobs timed out".into(),
-                    relist: false,
-                };
+                return timed_out("probing the tenant's jobs");
             }
         };
         if let Some(older_than) = self.reclaim_after() {
             if due.stale_lock(older_than) {
-                match pg::reclaim_for(bg.pool(), &worker, older_than).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::warn!(
+                let reclaim = pg::reclaim_for(bg.pool(), &worker, older_than);
+                match tokio::time::timeout(STEP_TIMEOUT, reclaim).await {
+                    Ok(Ok(0)) => {}
+                    Ok(Ok(n)) => tracing::warn!(
                         target: "rustango::jobs::tenant", slug = %self.slug.slug, reclaimed = n,
                         "unlocked jobs a dead worker left locked"
                     ),
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         bg.close().await;
                         return fault(e);
+                    }
+                    Err(_) => {
+                        bg.close().await;
+                        return timed_out("unlocking the tenant's stuck jobs");
                     }
                 }
                 // Freed rows are claimable now.
@@ -1263,24 +1290,13 @@ impl<DB: TenantDb> Turn<DB> {
         // Run on the cached pool, so only busy tenants hold one.
         let pool = match cached {
             Some(pool) => pool,
-            None => {
-                match tokio::time::timeout(STEP_TIMEOUT, self.pools.scoped_pool(&self.org)).await {
-                    Ok(Ok(pool)) => pool,
-                    Ok(Err(TenancyError::Maintenance { .. })) => return Outcome::Parked,
-                    Ok(Err(e)) => {
-                        return Outcome::Failing {
-                            error: e.to_string(),
-                            relist: false,
-                        }
-                    }
-                    Err(_) => {
-                        return Outcome::Failing {
-                            error: "resolving the tenant's pool timed out".into(),
-                            relist: false,
-                        }
-                    }
-                }
-            }
+            // Never sets up a schema role: the worker may have waited long for its slot.
+            None => match tokio::time::timeout(STEP_TIMEOUT, self.pools.work_pool(&self.org)).await
+            {
+                Ok(Ok(pool)) => pool,
+                Ok(Err(e)) => return refused(e),
+                Err(_) => return timed_out("resolving the tenant's pool"),
+            },
         };
         *self
             .lease
@@ -1311,6 +1327,26 @@ impl<DB: TenantDb> Turn<DB> {
         let floor =
             self.pools.pool_config().database_pool_acquire_timeout + self.config.heartbeat * 3;
         self.config.reclaim_after.map(|d| d.max(floor))
+    }
+}
+
+/// A tenant pool refused, as the tenant's next state.
+fn refused(e: TenancyError) -> Outcome {
+    match e {
+        TenancyError::RoleNotReady { .. } => Outcome::Denied(e.to_string()),
+        TenancyError::Maintenance { .. } => Outcome::Parked,
+        e => Outcome::Failing {
+            relist: matches!(e, TenancyError::Driver(_) | TenancyError::Validation(_)),
+            error: e.to_string(),
+        },
+    }
+}
+
+/// A step over [`STEP_TIMEOUT`].
+fn timed_out(step: &str) -> Outcome {
+    Outcome::Failing {
+        error: format!("{step} timed out"),
+        relist: false,
     }
 }
 
@@ -1365,6 +1401,40 @@ mod tests {
             let j = jitter(Duration::from_secs(100)).as_secs_f64();
             assert!((90.0..=110.0).contains(&j), "{j}");
         }
+    }
+
+    /// Wakes during a probe start no second probe of the same tenant, so
+    /// one tenant never fills every probe slot, whatever its `per_tenant`.
+    #[cfg(all(feature = "sqlite", feature = "testkit"))]
+    #[tokio::test]
+    async fn one_tenant_probes_once_at_a_time() {
+        let registry = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let pools = Arc::new(TenantPools::new(registry));
+        let jobs = TenantJobs::new().per_tenant(NonZeroUsize::new(PROBES).unwrap());
+        let mut sup = Supervisor::new(pools, Arc::clone(&jobs.shared), jobs.config.clone());
+        sup.listed = vec![crate::testkit::org_with(|o| {
+            o.id = crate::sql::Auto::Set(7);
+            o.slug = "busy".into();
+        })];
+        sup.listed_at = Some(Instant::now());
+        sup.apply_list();
+        // Turns are spawned, not run: this task never yields.
+        for _ in 0..PROBES {
+            sup.wake(7);
+            sup.start_due_turns();
+        }
+        assert_eq!(
+            sup.probes.available_permits(),
+            PROBES - 1,
+            "one tenant took more than one probe slot"
+        );
+        sup.probe_done(7, sup.tenants[&7].generation);
+        sup.start_due_turns();
+        assert_eq!(
+            sup.probes.available_permits(),
+            PROBES - 2,
+            "a wake during the probe was lost"
+        );
     }
 
     /// A turn that panics outside the handler still reports its end, with

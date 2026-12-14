@@ -647,28 +647,14 @@ impl<DB: TenantDb> Drop for Watching<DB> {
     }
 }
 
-/// Why [`TenantPools::background_pool`] has no pool.
-#[derive(Debug)]
-pub(crate) enum BackgroundRefusal {
-    /// A schema tenant's role is missing or lacks its grants: background
-    /// work never sets it up, as it never writes to the registry.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-    RoleNotReady(TenancyError),
-    Other(TenancyError),
-}
-
-impl From<TenancyError> for BackgroundRefusal {
-    fn from(e: TenancyError) -> Self {
-        Self::Other(e)
-    }
-}
-
-impl From<BackgroundRefusal> for TenancyError {
-    fn from(e: BackgroundRefusal) -> Self {
-        match e {
-            BackgroundRefusal::RoleNotReady(e) | BackgroundRefusal::Other(e) => e,
-        }
-    }
+/// What a schema pool build does with a tenant role that may not use its
+/// schema: set it up (request paths), or refuse (background work, which
+/// never writes to the registry).
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoleSetup {
+    Ensure,
+    Refuse,
 }
 
 /// How long [`TenantPools::close_tenant`] waits for connections in use: a
@@ -1749,12 +1735,26 @@ impl<DB: TenantDb> TenantPools<DB> {
     pub async fn scoped_pool(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
         // Every request path comes here: a tenant behind its code answers 503.
         self.refuse_maintenance(&org.slug).await?;
-        self.tenant_pool_dyn(org).await
+        self.tenant_pool_dyn(org, RoleSetup::Ensure).await
+    }
+
+    /// [`Self::scoped_pool`] for a job worker's slice: a schema tenant's
+    /// role is never set up here ([`TenancyError::RoleNotReady`]).
+    #[cfg_attr(not(feature = "jobs-postgres"), allow(dead_code))]
+    pub(crate) async fn work_pool(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
+        self.refuse_maintenance(&org.slug).await?;
+        self.tenant_pool_dyn(org, RoleSetup::Refuse).await
     }
 
     /// [`Self::scoped_pool`] without the maintenance gate, which is for
     /// requests: an operator still reaches a parked tenant.
-    async fn tenant_pool_dyn(&self, org: &Org) -> Result<crate::sql::Pool, TenancyError> {
+    async fn tenant_pool_dyn(
+        &self,
+        org: &Org,
+        setup: RoleSetup,
+    ) -> Result<crate::sql::Pool, TenancyError> {
+        #[cfg(not(feature = "postgres"))]
+        let _ = setup;
         let mode = org.storage_mode;
         match mode {
             StorageMode::Schema => {
@@ -1767,7 +1767,7 @@ impl<DB: TenantDb> TenantPools<DB> {
                     if let Some(pg_pools) =
                         (self as &dyn std::any::Any).downcast_ref::<TenantPools<sqlx::Postgres>>()
                     {
-                        let scoped = pg_pools.pg_scoped_pool(org).await?;
+                        let scoped = pg_pools.pg_scoped_pool_with(org, setup).await?;
                         return Ok(crate::sql::Pool::Postgres(scoped));
                     }
                 }
@@ -1810,7 +1810,7 @@ impl<DB: TenantDb> TenantPools<DB> {
                 return Ok((pool, true));
             }
         }
-        Ok((self.tenant_pool_dyn(org).await?, false))
+        Ok((self.tenant_pool_dyn(org, RoleSetup::Ensure).await?, false))
     }
 
     /// A pool on `org`'s tables for DDL at runtime, such as
@@ -1833,12 +1833,9 @@ impl<DB: TenantDb> TenantPools<DB> {
     ///
     /// # Errors
     /// [`TenancyError::Maintenance`] for a tenant whose migrations failed,
-    /// [`BackgroundRefusal::RoleNotReady`] for a schema tenant whose role
-    /// is not set up, else as [`Self::scoped_pool`].
-    pub(crate) async fn background_pool(
-        &self,
-        org: &Org,
-    ) -> Result<BackgroundPool, BackgroundRefusal> {
+    /// [`TenancyError::RoleNotReady`] for a schema tenant whose role is
+    /// not set up, else as [`Self::scoped_pool`].
+    pub(crate) async fn background_pool(&self, org: &Org) -> Result<BackgroundPool, TenancyError> {
         self.read_maintenance_unwatched().await;
         self.refuse_maintenance(&org.slug).await?;
         match org.storage_mode {
@@ -1848,8 +1845,7 @@ impl<DB: TenantDb> TenantPools<DB> {
                         slug: org.slug.clone(),
                         org: org.backend_kind,
                         serving: DB::BACKEND,
-                    }
-                    .into());
+                    });
                 }
                 let source = PoolSource::database(org);
                 if let Some(pool) = self.peek_database_pool(&org.slug, &source).await {
@@ -1881,8 +1877,7 @@ impl<DB: TenantDb> TenantPools<DB> {
                 }
                 Err(TenancyError::SchemaModeUnsupported {
                     slug: org.slug.clone(),
-                }
-                .into())
+                })
             }
         }
     }
@@ -2069,7 +2064,13 @@ impl TenantPools<sqlx::Postgres> {
             }
             TenantPool::Schema { schema, registry } => {
                 let pool = self
-                    .schema_mode_pool(org, schema.clone(), registry, PoolUse::Held)
+                    .schema_mode_pool(
+                        org,
+                        schema.clone(),
+                        registry,
+                        PoolUse::Held,
+                        RoleSetup::Ensure,
+                    )
                     .await?;
                 // A wait past the acquire timeout names the held pool, not a bare timeout.
                 let conn = pool.acquire().await.map_err(|e| match e {
@@ -2103,10 +2104,14 @@ impl TenantPools<sqlx::Postgres> {
 
     /// [`Self::scoped_pool`] as a [`PgPool`], maintenance not checked. Past
     /// `max_cached_scoped_pools` the least recently used scoped pool is evicted.
-    pub(crate) async fn pg_scoped_pool(&self, org: &Org) -> Result<PgPool, TenancyError> {
+    async fn pg_scoped_pool_with(
+        &self,
+        org: &Org,
+        setup: RoleSetup,
+    ) -> Result<PgPool, TenancyError> {
         match self.pool_for_org(org).await? {
             TenantPool::Schema { schema, registry } => {
-                self.schema_mode_pool(org, schema, registry, PoolUse::Queries)
+                self.schema_mode_pool(org, schema, registry, PoolUse::Queries, setup)
                     .await
             }
             TenantPool::Database { pool } => Ok((*pool).clone()),
@@ -2130,14 +2135,16 @@ impl TenantPools<sqlx::Postgres> {
         schema: String,
         registry: PgPool,
         of: PoolUse,
+        setup: RoleSetup,
     ) -> Result<PgPool, TenancyError> {
         // Fast path and single-flight, as in `pool_for_database_mode`.
         let source = PoolSource::Schema(schema.clone());
         if let Some(pool) = self.cached_scoped_pool(&org.slug, &source, of).await {
             return Ok(pool);
         }
-        let build = self.build_schema_mode(org, schema, registry, source.clone(), of);
-        if self.config.max_cached_scoped_pools == 0 {
+        let build = self.build_schema_mode(org, schema, registry, source.clone(), of, setup);
+        // A refusing build never shares its outcome with a request that would set the role up.
+        if self.config.max_cached_scoped_pools == 0 || setup == RoleSetup::Refuse {
             return build.await;
         }
         let flight = match of {
@@ -2154,6 +2161,7 @@ impl TenantPools<sqlx::Postgres> {
         registry: PgPool,
         source: PoolSource,
         of: PoolUse,
+        setup: RoleSetup,
     ) -> Result<PgPool, TenancyError> {
         if let Some(pool) = self.cached_scoped_pool(&org.slug, &source, of).await {
             return Ok(pool);
@@ -2169,14 +2177,9 @@ impl TenantPools<sqlx::Postgres> {
                 PoolUse::Queries => self.config.scoped_pool_max_connections,
                 PoolUse::Held => self.config.scoped_held_pool_max_connections,
             };
-            let role = self.tenant_role(&schema).await?;
-            if let Some(role) = &role {
-                // A missing role, or a schema recreated since its grants: set it up first.
-                if !super::schema_role::can_use(&registry, role, &schema).await? {
-                    super::schema_role::ensure(&registry, role, &schema, &path.schemas[1..])
-                        .await?;
-                }
-            }
+            let role = self
+                .ready_role(org, &registry, &path, &schema, setup)
+                .await?;
             let (scoped, on_previous) = self
                 .build_scoped_pool(&path, &registry, &schema, max, role)
                 .await?;
@@ -2283,7 +2286,7 @@ impl TenantPools<sqlx::Postgres> {
 
     /// [`TenantPools::background_pool`] for a schema tenant: its cached
     /// scoped pool, else one built the same way and never cached.
-    async fn pg_background_pool(&self, org: &Org) -> Result<BackgroundPool, BackgroundRefusal> {
+    async fn pg_background_pool(&self, org: &Org) -> Result<BackgroundPool, TenancyError> {
         let schema = org.effective_schema().to_owned();
         let source = PoolSource::Schema(schema.clone());
         {
@@ -2296,22 +2299,42 @@ impl TenantPools<sqlx::Postgres> {
         let timeout = self.config.database_pool_acquire_timeout;
         let path =
             TenantSearchPath::open(&registry, &schema, FallThrough::OpenPool, timeout).await?;
-        let role = self.tenant_role(&schema).await?;
-        if let Some(role) = &role {
-            if !super::schema_role::can_use(&registry, role, &schema).await? {
-                return Err(BackgroundRefusal::RoleNotReady(TenancyError::Validation(
-                    format!(
-                        "tenant role `{}` may not use schema `{schema}` yet, and background \
-                         work never sets it up: run `ensure-tenant-roles --tenant {}`",
-                        role.name, org.slug
-                    ),
-                )));
-            }
-        }
+        let role = self
+            .ready_role(org, &registry, &path, &schema, RoleSetup::Refuse)
+            .await?;
         let (pool, _) = self
             .build_scoped_pool(&path, &registry, &schema, BACKGROUND_MAX_CONNECTIONS, role)
             .await?;
         Ok(BackgroundPool::own(pool.into()))
+    }
+
+    /// `schema`'s tenant role, able to use it: a missing role, or a schema
+    /// recreated since its grants, is set up or refused as `setup` says.
+    async fn ready_role(
+        &self,
+        org: &Org,
+        registry: &PgPool,
+        path: &TenantSearchPath,
+        schema: &str,
+        setup: RoleSetup,
+    ) -> Result<Option<super::schema_role::TenantRole>, TenancyError> {
+        let Some(role) = self.tenant_role(schema).await? else {
+            return Ok(None);
+        };
+        if !super::schema_role::can_use(registry, &role, schema).await? {
+            match setup {
+                RoleSetup::Ensure => {
+                    super::schema_role::ensure(registry, &role, schema, &path.schemas[1..]).await?;
+                }
+                RoleSetup::Refuse => {
+                    return Err(TenancyError::RoleNotReady {
+                        slug: org.slug.clone(),
+                        role: role.name,
+                    });
+                }
+            }
+        }
+        Ok(Some(role))
     }
 
     /// A small uncached pool on the tenant's schema logging in as the registry.

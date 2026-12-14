@@ -213,8 +213,6 @@ pub(crate) use pools::boot_checks;
 pub(crate) use pools::build_database_pool;
 #[cfg(all(test, feature = "postgres"))]
 pub(crate) use pools::scoped_pool_options;
-#[cfg(feature = "jobs-postgres")]
-pub(crate) use pools::BackgroundRefusal;
 pub use pools::{
     PrewarmReport, TenantConn, TenantDb, TenantPoolInvalidator, TenantPools, TenantPoolsConfig,
 };

@@ -84,6 +84,20 @@ impl Job for Slow {
     }
 }
 
+/// Runs until the test sets [`HOLD_OPEN`].
+#[derive(Serialize, Deserialize)]
+struct Hold;
+
+impl Job for Hold {
+    const NAME: &'static str = "jobs_tenant_tri:hold";
+    async fn run(&self) -> Result<(), JobError> {
+        Ok(())
+    }
+}
+
+static HOLD_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOLD_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// One finished `Mark` or `Slow`.
 #[derive(Debug, Clone)]
 struct Ran {
@@ -113,6 +127,8 @@ fn clear_records() {
     DEAD.lock().unwrap().clear();
     *STUCK_STARTED.lock().unwrap() = 0;
     *SLOW_NOW.lock().unwrap() = (0, 0);
+    HOLD_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    HOLD_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn warehouse() -> Option<String> {
@@ -167,6 +183,15 @@ async fn register(jobs: &TenantJobs) {
     jobs.register_with(|_: Stuck, _ctx| async move {
         *STUCK_STARTED.lock().unwrap() += 1;
         tokio::time::sleep(Duration::from_secs(120)).await;
+        Ok(())
+    })
+    .await;
+    jobs.register_with(|_: Hold, _ctx| async move {
+        use std::sync::atomic::Ordering;
+        HOLD_STARTED.store(true, Ordering::SeqCst);
+        while !HOLD_OPEN.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         Ok(())
     })
     .await;
@@ -1022,6 +1047,73 @@ async fn workers_never_set_up_a_tenant_role<DB: TenantDb>(tt: &TwoTenants<DB>, r
 #[cfg(not(feature = "postgres"))]
 async fn workers_never_set_up_a_tenant_role<DB: TenantDb>(_tt: &TwoTenants<DB>, _row: Row) {}
 
+/// A schema tenant whose role loses its rights while its turn waits for
+/// the only worker: the slice's pool is refused, never set up.
+#[cfg(feature = "postgres")]
+async fn waiting_turn_never_sets_up_a_role<DB: TenantDb>(tt: &TwoTenants<DB>, row: Row) {
+    use std::sync::atomic::Ordering;
+    if row != Row::PgSchema {
+        return;
+    }
+    let registry = tt.registry();
+    let schema = tt.org(Side::A).schema_name.clone().unwrap();
+    let roles: Vec<(String,)> = rustango::sql::raw_query_pool(
+        "SELECT rolname::text FROM pg_roles WHERE rolname LIKE 'rgo\\_t\\_%' \
+         AND has_schema_privilege(rolname, $1, 'USAGE')",
+        vec![schema.clone().into()],
+        &registry,
+    )
+    .await
+    .unwrap();
+    assert_eq!(roles.len(), 1, "{roles:?}");
+    let role = roles[0].0.clone();
+
+    let jobs = tenant_jobs().workers(std::num::NonZeroUsize::MIN);
+    register(&jobs).await;
+    let workers = jobs.start(tt.pools().clone()).await.expect("start");
+    let qb = jobs.for_org(tt.org(Side::B), tt.pools()).await.unwrap();
+    qb.dispatch(&Hold).await.unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || HOLD_STARTED
+            .load(Ordering::SeqCst))
+        .await
+    );
+    // A has no cached pool: its turn probes, finds the job, then waits.
+    tt.pools().close_tenant(tt.slug(Side::A)).await;
+    let ddl = tt.pools().ddl_pool(tt.org(Side::A)).await.unwrap();
+    dispatch_direct(&ddl, &mark("a1")).await;
+    ddl.close().await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    rustango::sql::raw_execute_pool(
+        &format!("REVOKE USAGE ON SCHEMA \"{schema}\" FROM \"{role}\""),
+        Vec::new(),
+        &registry,
+    )
+    .await
+    .unwrap();
+    HOLD_OPEN.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    workers.shutdown().await;
+    let usable: Vec<(bool,)> = rustango::sql::raw_query_pool(
+        "SELECT has_schema_privilege($1, $2, 'USAGE')",
+        vec![role.into(), schema.into()],
+        &registry,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !usable[0].0,
+        "the waiting turn granted the role its rights back"
+    );
+    assert!(
+        ran("a1").is_empty(),
+        "a tenant with no role rights ran a job"
+    );
+}
+
+#[cfg(not(feature = "postgres"))]
+async fn waiting_turn_never_sets_up_a_role<DB: TenantDb>(_tt: &TwoTenants<DB>, _row: Row) {}
+
 /// A registry that does not answer never holds up a shutdown: the org
 /// list read races the stop.
 #[cfg(feature = "postgres")]
@@ -1209,6 +1301,7 @@ rows! {
     renamed_tenant_runs_under_its_new_slug: "0",
     hanging_probe_holds_no_worker: "0",
     workers_never_set_up_a_tenant_role: "0",
+    waiting_turn_never_sets_up_a_role: "0",
     shutdown_is_not_held_by_a_slow_registry: "0",
     stale_lock_is_reclaimed_fresh_lock_kept: "0",
     worker_budget_is_shared: "0",
