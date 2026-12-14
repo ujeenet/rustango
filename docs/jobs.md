@@ -210,7 +210,7 @@ use std::sync::Arc;
 
 use axum::{http::StatusCode, routing::post, Extension, Json, Router};
 use rustango::email::{BoxedMailer, Email};
-use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobSink};
+use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobRegistry, JobSink};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -230,7 +230,7 @@ impl Job for WelcomeEmail {
 
 /// Register the job with a handler that holds the mailer. Call it once at
 /// boot, before `start()`.
-pub async fn register<Q: JobQueue>(queue: &Q, mailer: BoxedMailer) {
+pub async fn register<Q: JobRegistry>(queue: &Q, mailer: BoxedMailer) {
     queue
         .register_with(move |job: WelcomeEmail, _ctx| {
             // The closure runs once per job, so each run takes its own copy.
@@ -744,7 +744,9 @@ not read from the registry.
 `TenantJobs` handle to dispatch a follow-up on the same tenant:
 
 ```rust
+use rustango::core::Column as _;
 use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::sql::FetcherPool as _;
 
 let handle = jobs.clone();
 jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
@@ -803,8 +805,9 @@ default, that is about 3 reads a second in total.
   run when it is active again.
 - A tenant without job tables is checked again with backoff (5 s to 5 minutes).
   A schema tenant never uses `public`'s job tables.
-- A tenant whose login may not use its job tables is logged with the fix,
-  `ensure-tenant-roles --tenant <slug>`.
+- A tenant whose login may not use its job tables, or whose schema role lacks
+  its rights, is logged with the fix, `ensure-tenant-roles --tenant <slug>`.
+  Workers never set up a role themselves.
 - A tenant that fails to connect backs off from 1 s to 5 minutes. Each step
   takes 5 s at most, so one broken tenant never holds up the others.
 - To remove a tenant: deactivate it, wait 10 s (30 s with the fingerprint poll
@@ -824,6 +827,10 @@ default, that is about 3 reads a second in total.
 - Rows locked longer than `reclaim_stuck_after` (default 5 minutes, at least
   the pool acquire timeout plus three heartbeats) are unlocked when their tenant
   is probed. Workers write nothing to the registry.
+- Probes run on 4 slots of their own, apart from `workers`, so a tenant that
+  does not answer never holds a job's slot.
+- A shutdown takes at most `shutdown_grace`, plus half a second to hand the
+  aborted jobs back.
 
 ### Without the supervisor
 

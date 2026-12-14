@@ -225,7 +225,7 @@ use std::sync::Arc;
 
 use axum::{http::StatusCode, routing::post, Extension, Json, Router};
 use rustango::email::{BoxedMailer, Email};
-use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobSink};
+use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobRegistry, JobSink};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -245,7 +245,7 @@ impl Job for WelcomeEmail {
 
 /// Register the job with a handler that holds the mailer. Call it once at
 /// boot, before `start()`.
-pub async fn register<Q: JobQueue>(queue: &Q, mailer: BoxedMailer) {
+pub async fn register<Q: JobRegistry>(queue: &Q, mailer: BoxedMailer) {
     queue
         .register_with(move |job: WelcomeEmail, _ctx| {
             // The closure runs once per job, so each run takes its own copy.
@@ -780,7 +780,9 @@ qui refuse un `Org` non lu depuis le registre.
 handle `TenantJobs` pour dispatcher une suite sur le même tenant :
 
 ```rust
+use rustango::core::Column as _;
 use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::sql::FetcherPool as _;
 
 let handle = jobs.clone();
 jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
@@ -841,8 +843,10 @@ lectures par seconde au total.
   tournaient. Ses tâches en file attendent et tournent quand il redevient actif.
 - Un tenant sans tables de tâches est revérifié avec backoff (5 s à 5 minutes).
   Un tenant en schéma n'utilise jamais les tables de tâches de `public`.
-- Un tenant dont le login ne peut pas utiliser ses tables de tâches est
-  journalisé avec le correctif, `ensure-tenant-roles --tenant <slug>`.
+- Un tenant dont le login ne peut pas utiliser ses tables de tâches, ou dont le
+  rôle de schéma n'a pas ses droits, est journalisé avec le correctif,
+  `ensure-tenant-roles --tenant <slug>`. Les workers ne créent jamais un rôle
+  eux-mêmes.
 - Un tenant qui n'arrive pas à se connecter recule de 1 s à 5 minutes. Chaque
   étape prend 5 s au plus, si bien qu'un tenant cassé ne bloque jamais les
   autres.
@@ -865,6 +869,10 @@ lectures par seconde au total.
   par défaut, au moins le délai d'acquisition du pool plus trois heartbeats)
   sont déverrouillées quand leur tenant est sondé. Les workers n'écrivent rien
   dans le registre.
+- Les sondes tournent sur 4 places à elles, à part des `workers` : un tenant
+  qui ne répond pas ne tient jamais la place d'une tâche.
+- Un arrêt prend au plus `shutdown_grace`, plus une demi-seconde pour rendre
+  les tâches interrompues.
 
 ### Sans le superviseur
 

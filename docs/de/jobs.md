@@ -227,7 +227,7 @@ use std::sync::Arc;
 
 use axum::{http::StatusCode, routing::post, Extension, Json, Router};
 use rustango::email::{BoxedMailer, Email};
-use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobSink};
+use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobRegistry, JobSink};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -247,7 +247,7 @@ impl Job for WelcomeEmail {
 
 /// Register the job with a handler that holds the mailer. Call it once at
 /// boot, before `start()`.
-pub async fn register<Q: JobQueue>(queue: &Q, mailer: BoxedMailer) {
+pub async fn register<Q: JobRegistry>(queue: &Q, mailer: BoxedMailer) {
     queue
         .register_with(move |job: WelcomeEmail, _ctx| {
             // The closure runs once per job, so each run takes its own copy.
@@ -780,7 +780,9 @@ gelesen wurde, wird abgelehnt.
 `TenantJobs`-Handle fest, um einen Folge-Job auf demselben Tenant zu dispatchen:
 
 ```rust
+use rustango::core::Column as _;
 use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::sql::FetcherPool as _;
 
 let handle = jobs.clone();
 jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
@@ -844,8 +846,9 @@ Lesezugriffe pro Sekunde.
   aktiv ist.
 - Ein Tenant ohne Job-Tabellen wird mit Backoff erneut geprüft (5 s bis 5
   Minuten). Ein Schema-Tenant nutzt nie die Job-Tabellen von `public`.
-- Ein Tenant, dessen Login seine Job-Tabellen nicht nutzen darf, wird mit der
-  Lösung geloggt: `ensure-tenant-roles --tenant <slug>`.
+- Ein Tenant, dessen Login seine Job-Tabellen nicht nutzen darf oder dessen
+  Schema-Rolle ihre Rechte fehlen, wird mit der Lösung geloggt:
+  `ensure-tenant-roles --tenant <slug>`. Worker richten nie selbst eine Rolle ein.
 - Ein Tenant, der sich nicht verbinden kann, wartet mit Backoff von 1 s bis 5
   Minuten. Jeder Schritt dauert höchstens 5 s, so dass ein kaputter Tenant die
   anderen nie aufhält.
@@ -868,6 +871,10 @@ Lesezugriffe pro Sekunde.
   Minuten, mindestens Pool-Acquire-Timeout plus drei Heartbeats), werden
   entsperrt, wenn ihr Tenant abgefragt wird. Worker schreiben nichts in die
   Registry.
+- Abfragen laufen auf 4 eigenen Plätzen, getrennt von `workers`: ein Tenant,
+  der nicht antwortet, belegt nie den Platz eines Jobs.
+- Ein Shutdown dauert höchstens `shutdown_grace`, plus eine halbe Sekunde, um
+  die abgebrochenen Jobs zurückzugeben.
 
 ### Ohne den Supervisor
 

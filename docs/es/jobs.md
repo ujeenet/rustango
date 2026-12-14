@@ -221,7 +221,7 @@ use std::sync::Arc;
 
 use axum::{http::StatusCode, routing::post, Extension, Json, Router};
 use rustango::email::{BoxedMailer, Email};
-use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobQueue, JobSink};
+use rustango::jobs::{InMemoryJobQueue, Job, JobError, JobRegistry, JobSink};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -241,7 +241,7 @@ impl Job for WelcomeEmail {
 
 /// Register the job with a handler that holds the mailer. Call it once at
 /// boot, before `start()`.
-pub async fn register<Q: JobQueue>(queue: &Q, mailer: BoxedMailer) {
+pub async fn register<Q: JobRegistry>(queue: &Q, mailer: BoxedMailer) {
     queue
         .register_with(move |job: WelcomeEmail, _ctx| {
             // The closure runs once per job, so each run takes its own copy.
@@ -771,7 +771,9 @@ el handle de `TenantJobs` para despachar un trabajo siguiente en el mismo
 tenant:
 
 ```rust
+use rustango::core::Column as _;
 use rustango::jobs::{JobCtx, JobError, JobRegistry as _, JobSink as _};
+use rustango::sql::FetcherPool as _;
 
 let handle = jobs.clone();
 jobs.register_with(move |job: CloseInvoice, ctx: JobCtx| {
@@ -833,8 +835,10 @@ segundo en total.
   Sus trabajos en cola esperan y corren cuando vuelve a estar activo.
 - Un tenant sin tablas de trabajos se vuelve a comprobar con backoff (5 s a 5
   minutos). Un tenant de esquema nunca usa las tablas de trabajos de `public`.
-- Un tenant cuyo login no puede usar sus tablas de trabajos se registra con el
-  arreglo, `ensure-tenant-roles --tenant <slug>`.
+- Un tenant cuyo login no puede usar sus tablas de trabajos, o cuyo rol de
+  esquema no tiene sus permisos, se registra con el arreglo,
+  `ensure-tenant-roles --tenant <slug>`. Los workers nunca crean un rol por su
+  cuenta.
 - Un tenant que no logra conectar espera con backoff de 1 s a 5 minutos. Cada
   paso tarda 5 s como máximo, así que un tenant roto nunca frena a los demás.
 - Para retirar un tenant: desactívalo, espera 10 s (30 s sin sondeo de la
@@ -855,6 +859,10 @@ segundo en total.
   defecto, al menos el timeout de adquisición del pool más tres heartbeats) se
   desbloquean cuando se sondea su tenant. Los workers no escriben nada en el
   registro.
+- Los sondeos corren en 4 plazas propias, aparte de `workers`: un tenant que
+  no responde nunca ocupa la plaza de un trabajo.
+- Un apagado tarda como mucho `shutdown_grace`, más medio segundo para
+  devolver los trabajos abortados.
 
 ### Sin el supervisor
 

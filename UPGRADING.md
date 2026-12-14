@@ -173,13 +173,14 @@ untouched.
 - **Library chains.** A `<app>/migrations/library.marker` marks a library's folder: `make`, `squash`, `rebase` and `merge` on it are refused, its files must match the marker, and `adopt` leaves its tables out of the checkpoint. `make` and `check` refuse to create a linked library's (`register_library!`) tables until its sync command has run; tables a project chain already holds stay there. `MV2-E034` now also covers a project file that changes a table a marker lists.
 - Ledger rows of a linked library (`register_library!`) or a framework app with no files in this build (its folder deleted, a feature off) now only warn instead of refusing a run with pending files. A project app's deleted files still refuse.
 - **A declared engine is read from `config/`.** Engine checks, `server::Builder::migrate` included, read `[migrate] engine` from the `config/` beside the migrations dir: a fresh `engine = "v2"` project boots v2 instead of writing v1 files. An unloadable config there is now an engine error.
-
 - **`JobQueue` is split into `JobRegistry` and `JobSink`.** A custom queue implements all three: `register` / `register_with` on `JobRegistry`, `dispatch` / `enqueue` / `dispatch_at` / `cancel` on `JobSink`, the rest on `JobQueue`. Code that calls `register` or `dispatch` on a concrete queue imports the trait that has the method (`use rustango::jobs::{JobRegistry as _, JobSink as _};`); a generic `Q: JobQueue` bound still reaches every method.
 - **`register_with` closures take `(job, ctx)`.** Write `register_with(|job: WelcomeEmail, _ctx| async move { … })`.
 - `JobDeadLetter` has a new `tenant` field with the `tenancy` feature.
 - **Replace a per-tenant queue loop with `TenantJobs`.** Register the job types on `TenantJobs::new()`, pass it to `Cli::tenant_jobs` (or call `start(pools)` in a worker binary), and dispatch with `jobs.on(&tenant)`. A loop of `DatabaseJobQueue`s built on `scoped_pool` still works, but never sees new tenants, an edited `database_url` or `TenantPools::invalidate`.
 - `with_tenant` / `for_each_tenant` hand an uncached tenant a pool that is not cached and is closed after the step; keep nothing from it past the closure.
+- `with_tenant` / `for_each_tenant` no longer create a missing SQLite tenant file: that tenant is an error now. Nor do they set up a schema tenant's login role; a role missing its rights is an error until `ensure-tenant-roles` (or one request) sets it up.
 - In a worker or CLI binary, `with_tenant` and `for_each_tenant` now refuse a tenant parked by a failed migration (`TenancyError::Maintenance`), as the server does.
+
 ---
 
 ## 0.95.0

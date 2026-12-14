@@ -48,7 +48,6 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Past the count cap a list shows "10,000+ rows", a pager without a last page, and facets without counts (bools and choices from the schema, FK values from the target table); no GROUP BY runs over the big table.
 - `JobQueue` is split into `JobRegistry` (`register`, `register_with`) and `JobSink` (`dispatch`, `enqueue`, `dispatch_at`, `cancel`); `JobQueue` keeps `start`, `shutdown` and `pending_count`. The email and webhook job helpers take the narrower trait.
 - `register_with` closures receive the run's `JobCtx`: `|job: T, ctx: JobCtx|`.
-- `with_tenant` and `for_each_tenant` use the tenant's cached pool, or a small pool of their own closed after the step.
 
 ### Fixed
 
@@ -68,7 +67,8 @@ All notable changes to rustango. The format follows [Keep a Changelog](https://k
 - Nine CSS variables the templates used were never defined (the login button text was black on the brand colour).
 - Required fields are no longer red before the user types.
 - `[brand] primary_color` on the error pages no longer needs the `tenancy` feature.
-- `with_tenant` and `for_each_tenant` no longer evict busy tenants' request pools when the sweep visits more tenants than the cache holds.
+- `with_tenant` and `for_each_tenant` use the tenant's cached pool, or a small pool of their own closed after the step, so a sweep over more tenants than the cache holds no longer evicts busy tenants' request pools.
+- A MySQL job claim runs at READ COMMITTED, so workers polling a busy queue no longer hold up dispatch inserts with gap locks.
 - A job's stored schema-alias names no longer override those of the tenant it runs on; a queue stores the target pool's names.
 - Outside the server, `with_tenant`, `for_each_tenant` and tenant job workers ran on a tenant parked by a failed migration; they refuse it now in any binary.
 
