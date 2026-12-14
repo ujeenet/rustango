@@ -545,9 +545,10 @@ async fn over_leaves_the_pool_open(var: &str, backend: &str) {
     }
     let a = LoginAdmin::over("acme", &r.raw).await.expect("over");
     a.close().await;
-    let one: Vec<(i64,)> = raw_query_pool("SELECT 1", Vec::new(), &r.raw)
-        .await
-        .expect("the borrowed pool still works");
+    let one: Vec<(i64,)> =
+        raw_query_pool("SELECT COUNT(*) FROM (SELECT 1 AS x) t", Vec::new(), &r.raw)
+            .await
+            .expect("the borrowed pool still works");
     assert_eq!(one[0].0, 1);
     r.raw.close().await;
 }

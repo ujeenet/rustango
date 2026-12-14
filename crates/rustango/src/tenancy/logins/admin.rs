@@ -797,15 +797,16 @@ impl LoginAdmin {
                     login: login.login().name().clone(),
                 })
             }
-            Err(_) => {
-                return Err(LoginError::Step {
-                    step: LoginStep::Connect,
-                    code: None,
+            // The fault only: the driver's text may echo the URL.
+            Err(d) => {
+                return Err(LoginError::ProbeFailed {
+                    login: login.login().name().clone(),
+                    fault: d.fault,
                 })
             }
         };
-        let one: Result<Vec<(i64,)>, ExecError> =
-            raw_query_pool("SELECT 1", Vec::new(), &pool).await;
+        // Run, not decoded: `SELECT 1` is INT4 on Postgres, BIGINT on MySQL.
+        let one = raw_execute_pool("SELECT 1", Vec::new(), &pool).await;
         pool.close().await;
         one.map_err(|e| LoginError::at(LoginStep::Connect, &e))?;
         Ok(Probe::Ok)
