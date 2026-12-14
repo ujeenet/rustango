@@ -1,6 +1,4 @@
 //! The one place that decides what a tenant login may reach.
-// The emitters and `LoginAdmin` read the plan next.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::sql::logins::{At, Grant, GrantTarget};
 pub use crate::sql::server::Rights;
@@ -12,8 +10,12 @@ use super::TenantAuth;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub(crate) enum Migrates {
+    #[cfg_attr(not(test), allow(dead_code))] // database mode uses it next
     TenantLogin,
+    #[cfg_attr(not(test), allow(dead_code))] // database mode uses it next
     Migrator(Login),
+    /// Schema mode: the registry login owns and migrates every schema.
+    Registry,
 }
 
 /// A per-tenant sibling this tenant has claimed.
@@ -84,6 +86,18 @@ impl GrantPlan {
         })
     }
 
+    /// Schema mode: `USAGE` on the schemas holding extensions on the
+    /// tenant's `search_path`, so their types and operators resolve.
+    #[must_use]
+    pub(crate) fn with_extension_schemas(mut self, schemas: &[String]) -> Self {
+        if self.scope.schema_parts().is_some() {
+            self.grants.extend(schemas.iter().map(|s| {
+                Grant::new(GrantTarget::ExtensionSchema(s.clone()), Rights::Read)
+            }));
+        }
+        self
+    }
+
     /// The tenant's own scope: its first grant.
     pub(crate) fn scope(&self) -> &LoginScope {
         &self.scope
@@ -99,6 +113,7 @@ impl GrantPlan {
     }
 
     #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))] // database mode uses it next
     pub(crate) fn migrates(&self) -> &Migrates {
         &self.migrates
     }
@@ -152,6 +167,20 @@ mod tests {
             );
             assert_eq!(plan.migrates(), &migrates);
         }
+    }
+
+    /// Schema mode: the registry migrates, so the login keeps rows only.
+    #[test]
+    fn a_registry_migrated_tenant_gets_rows() {
+        let auth = TenantAuth::Schema(LoginScope::schema("app", "acme").unwrap());
+        let plan = GrantPlan::for_tenant(&auth, &[], &[], Migrates::Registry)
+            .unwrap()
+            .with_extension_schemas(&["extensions".into()]);
+        assert_eq!(plan.own_rights(), Rights::Rows);
+        assert_eq!(
+            plan.grants()[1],
+            Grant::new(GrantTarget::ExtensionSchema("extensions".into()), Rights::Read)
+        );
     }
 
     #[test]

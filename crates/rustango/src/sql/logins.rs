@@ -174,6 +174,10 @@ pub(crate) enum GrantTarget {
         name: SiblingName,
         home: At,
     },
+    /// Postgres schema mode: a schema holding extensions on the tenant's
+    /// `search_path`, `USAGE` only so their types resolve. Any name, as
+    /// the catalog spells it.
+    ExtensionSchema(String),
 }
 
 /// One grant. Built by the tenant's grant plan.
@@ -416,6 +420,36 @@ pub(crate) trait LoginEmitter: Send + Sync {
         grant: &Grant,
         to: &ServerAccount,
     ) -> Result<Vec<AdminStmt>, NoSchemaScope>;
+
+    /// What `to` gets on the objects the running login makes later in
+    /// `grant`'s schemas; empty where grants are not per creator (MySQL).
+    /// [`Self::grant_sql`] holds these too.
+    fn defaults_sql(&self, grant: &Grant, to: &ServerAccount) -> Vec<AdminStmt>;
+
+    /// Rows of `(kind, name, '')`: the objects in `grant`'s schemas the
+    /// running login may grant its rights on, `name` quoted. Tables named
+    /// in `except` are left out. `None` where grants name no objects.
+    fn grantable_sql(&self, grant: &Grant, except: &[String]) -> Option<AdminQuery>;
+
+    /// Grants on the objects [`Self::grantable_sql`] listed.
+    fn object_grants_sql(
+        &self,
+        grant: &Grant,
+        to: &ServerAccount,
+        rows: &[(String, String, String)],
+    ) -> Vec<String>;
+
+    /// One row, one text cell for schema mode: `ensure` while `login` is
+    /// missing or lacks `USAGE` on `schema`, `cover` while what the
+    /// running login makes there would not reach it, else `ready`.
+    ///
+    /// # Errors
+    /// [`NoSchemaScope`] on MySQL.
+    fn schema_readiness_sql(
+        &self,
+        login: &Login,
+        schema: &str,
+    ) -> Result<CompiledStatement, NoSchemaScope>;
 
     /// Take back what [`Self::grant_sql`] gives on `on`, whatever the rights.
     ///

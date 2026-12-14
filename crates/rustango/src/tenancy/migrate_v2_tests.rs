@@ -616,7 +616,7 @@ async fn the_tenant_login_cannot_write_the_ledger() {
     db.roles.push(role.name().to_owned());
     let opts: sqlx::postgres::PgConnectOptions = db.url.parse().unwrap();
     let mut conn = <sqlx::PgConnection as sqlx::Connection>::connect_with(
-        &crate::tenancy::schema_role::pg_login(&role, opts),
+        &crate::tenancy::pools::pg_login(&role, opts),
     )
     .await
     .unwrap();
@@ -821,7 +821,7 @@ impl TwoLogins {
             .expect("roles on");
         let opts: sqlx::postgres::PgConnectOptions = self.f.db.url.parse().unwrap();
         <sqlx::PgConnection as sqlx::Connection>::connect_with(
-            &crate::tenancy::schema_role::pg_login(&role, opts),
+            &crate::tenancy::pools::pg_login(&role, opts),
         )
         .await
         .unwrap()
@@ -5192,8 +5192,11 @@ async fn a_concurrent_public_revoke_is_not_an_error() {
     .await
     .unwrap();
     let other = tokio::spawn(async move {
-        let mut c = b.acquire().await.unwrap();
-        crate::tenancy::schema_role::revoke_public_writes_beside_others(&mut c).await
+        let pool = crate::sql::Pool::from(b);
+        let admin = crate::tenancy::logins::LoginAdmin::over("race", &pool)
+            .await
+            .unwrap();
+        admin.harden_public().await
     });
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     tx.commit().await.unwrap();

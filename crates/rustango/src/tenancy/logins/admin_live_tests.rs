@@ -183,12 +183,12 @@ async fn lifecycle(var: &str, backend: &str) {
     let none = &Fleet::new(&r.plan, []);
 
     let first = a
-        .ensure(&r.login, &r.plan, Grantor::Admin, &r.url, none)
+        .ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
         .await
         .expect("ensure");
     assert!(first.created && !first.password_reset, "{first:?}");
     let again = a
-        .ensure(&r.login, &r.plan, Grantor::Admin, &r.url, none)
+        .ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
         .await
         .expect("ensure again");
     assert!(!again.created && !again.password_reset, "{again:?}");
@@ -216,7 +216,7 @@ async fn lifecycle(var: &str, backend: &str) {
     );
     r.exec(&r.raw, &alter).await;
     let repaired = a
-        .ensure(&r.login, &r.plan, Grantor::Admin, &r.url, none)
+        .ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
         .await
         .expect("repair");
     assert!(repaired.password_reset, "{repaired:?}");
@@ -241,7 +241,7 @@ async fn lifecycle(var: &str, backend: &str) {
     };
     r.exec(&r.raw, &on_other).await;
     let refused = a
-        .ensure(&r.login, &r.plan, Grantor::Admin, &r.url, none)
+        .ensure(&r.login, &r.plan, Grantor::Admin, ProbeAt::Url(&r.url), none)
         .await;
     assert!(
         matches!(refused, Err(LoginError::ExtraRights { .. })),
@@ -252,7 +252,7 @@ async fn lifecycle(var: &str, backend: &str) {
             &r.login,
             &r.plan,
             Grantor::Admin,
-            &r.url,
+            ProbeAt::Url(&r.url),
             &Fleet::new(&r.plan, [other.clone()]),
         )
         .await
@@ -263,7 +263,7 @@ async fn lifecycle(var: &str, backend: &str) {
     let inside = Pool::connect_admin(&r.admin_url, Some(&r.db), T)
         .await
         .unwrap();
-    a.ensure(&r.login, &r.plan, Grantor::Owner(&inside), &r.url, none)
+    a.ensure(&r.login, &r.plan, Grantor::Owner(&inside), ProbeAt::Url(&r.url), none)
         .await
         .expect("ensure through the owner");
     inside.close().await;
@@ -401,7 +401,7 @@ async fn a_definer_blocks_the_drop(var: &str, backend: &str) {
         &r.login,
         &r.plan,
         Grantor::Admin,
-        &r.url,
+        ProbeAt::Url(&r.url),
         &Fleet::new(&r.plan, []),
     )
     .await
@@ -451,7 +451,7 @@ async fn a_dropped_lock_is_freed(var: &str, backend: &str) {
 }
 
 /// Postgres schema mode: over the registry's pool, ensure and drop a
-/// schema tenant's login; `DROP OWNED` runs once, on the pinned connection.
+/// schema tenant's login.
 async fn schema_mode_over_ensure_drop(var: &str, backend: &str) {
     let Some(admin_url) = crate::testkit::matrix::live_url(var, backend) else {
         return;
@@ -498,7 +498,7 @@ async fn schema_mode_over_ensure_drop(var: &str, backend: &str) {
     let url = TenantUrl::new(admin_url).expect("URL");
     let a = LoginAdmin::over("acme", &registry).await.expect("over");
     let ensured = a
-        .ensure(&login, &plan, Grantor::Admin, &url, &Fleet::new(&plan, []))
+        .ensure(&login, &plan, Grantor::Admin, ProbeAt::Url(&url), &Fleet::new(&plan, []))
         .await
         .expect("ensure");
     assert!(ensured.created, "{ensured:?}");
@@ -525,6 +525,120 @@ async fn schema_mode_over_ensure_drop(var: &str, backend: &str) {
     assert_eq!(gone[0].0, 0);
     a.close().await;
     registry.close().await;
+}
+
+/// Schema mode under a CREATEROLE registry that is no superuser: `ensure`
+/// skips a table another login made (that login grants its own), and a
+/// kept drop revokes instead of `DROP OWNED`, which needs the role's rights.
+async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
+    let Some(admin_url) = crate::testkit::matrix::live_url(var, backend) else {
+        return;
+    };
+    let root = Pool::connect(&admin_url).await.expect("registry");
+    if root.dialect().kind() != DialectKind::Postgres {
+        root.close().await;
+        return;
+    }
+    let db: Vec<(String,)> = raw_query_pool("SELECT current_database()::text", Vec::new(), &root)
+        .await
+        .unwrap();
+    let db = db[0].0.clone();
+    let tag = unique("rgo_la_cr").replace('-', "_");
+    let (reg, other, schema) = (format!("{tag}_reg"), format!("{tag}_oth"), format!("{tag}_s"));
+    let role = |name: &str| Login::new(crate::sql::server::LoginName::new(name).unwrap());
+    let _reg_cleanup = Cleanup {
+        admin_url: admin_url.clone(),
+        databases: Vec::new(),
+        schema: None,
+        login: role(&reg),
+    };
+    let _other_cleanup = Cleanup {
+        admin_url: admin_url.clone(),
+        databases: Vec::new(),
+        schema: None,
+        login: role(&other),
+    };
+    let scope = LoginScope::schema(&db, &schema).unwrap();
+    let deriver = LoginDeriver::new(SessionSecret::from_bytes(vec![9; 32]), None);
+    let login = deriver.login_for(&scope, LoginGeneration::ZERO);
+    let _cleanup = Cleanup {
+        admin_url: admin_url.clone(),
+        databases: Vec::new(),
+        schema: Some((db.clone(), schema.clone())),
+        login: login.login().clone(),
+    };
+    let q = |n: &str| root.dialect().quote_ident(n);
+    for sql in [
+        format!("CREATE ROLE {} LOGIN CREATEROLE PASSWORD 'pw'", q(&reg)),
+        format!("CREATE ROLE {}", q(&other)),
+        format!("GRANT CREATE ON DATABASE {} TO {}", q(&db), q(&reg)),
+    ] {
+        raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
+    }
+    let registry = root.connect_as(&reg, "pw", T).await.expect("as registry");
+    for sql in [
+        format!("CREATE SCHEMA {}", q(&schema)),
+        format!("CREATE TABLE {}.posts (id INT)", q(&schema)),
+        format!("GRANT USAGE, CREATE ON SCHEMA {} TO {}", q(&schema), q(&other)),
+    ] {
+        raw_execute_pool(&sql, Vec::new(), &registry).await.unwrap();
+    }
+    // One connection: SET ROLE holds per session.
+    let mut conn = root.acquire().await.unwrap();
+    for sql in [
+        format!("SET ROLE {}", q(&other)),
+        format!("CREATE TABLE {}.theirs (id INT)", q(&schema)),
+        "RESET ROLE".to_owned(),
+    ] {
+        crate::sql::raw_execute_on(&sql, Vec::new(), &mut conn)
+            .await
+            .unwrap();
+    }
+    drop(conn);
+    let plan = GrantPlan::for_tenant(&TenantAuth::Schema(scope.clone()), &[], &[], Migrates::Registry)
+        .unwrap();
+    let a = LoginAdmin::over("acme", &registry).await.expect("over");
+    a.ensure(
+        &login,
+        &plan,
+        Grantor::Admin,
+        ProbeAt::Beside(&registry),
+        &Fleet::new(&plan, []),
+    )
+    .await
+    .expect("ensure beside a table it may not grant");
+    assert_eq!(
+        readiness(&registry, login.login(), &scope).await.unwrap(),
+        Readiness::Ready
+    );
+    let tenant = registry
+        .connect_as(login.name(), login.current().expose(), T)
+        .await
+        .expect("tenant logs in");
+    let read = |t: &str| format!("SELECT count(*) FROM {}.{t}", q(&schema));
+    let ok: Result<Vec<(i64,)>, _> = raw_query_pool(&read("posts"), Vec::new(), &tenant).await;
+    assert!(ok.is_ok(), "{ok:?}");
+    let refused: Result<Vec<(i64,)>, _> = raw_query_pool(&read("theirs"), Vec::new(), &tenant).await;
+    assert!(refused.is_err(), "another login's table without its grant");
+    tenant.close().await;
+    a.drop(&OwnLogin(login.login().clone()), DropData::Keep)
+        .await
+        .expect("a kept drop needs no membership in the role");
+    let gone: Vec<(i64,)> = raw_query_pool(
+        &a.emitter.login_exists_sql(login.login()).sql,
+        a.emitter.login_exists_sql(login.login()).params().to_vec(),
+        &root,
+    )
+    .await
+    .unwrap();
+    assert_eq!(gone[0].0, 0);
+    // Gone already: a second drop touches nothing.
+    a.drop(&OwnLogin(login.login().clone()), DropData::Keep)
+        .await
+        .expect("no login to drop");
+    a.close().await;
+    registry.close().await;
+    root.close().await;
 }
 
 /// `over` borrows the pool: closing the service leaves it open. Only
@@ -578,5 +692,6 @@ per_backend!(
     a_dropped_lock_is_freed,
     a_definer_blocks_the_drop,
     schema_mode_over_ensure_drop,
+    schema_mode_as_a_createrole_registry,
     over_leaves_the_pool_open,
 );

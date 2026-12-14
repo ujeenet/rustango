@@ -1501,7 +1501,7 @@ async fn prepare<DB: TenantDb>(pools: &TenantPools<DB>, t: &Target) -> Result<()
 async fn secure_migrator(pool: &crate::sql::Pool, login: Option<&str>) -> Result<(), TenancyError> {
     #[cfg(feature = "postgres")]
     if let (crate::sql::Pool::Postgres(pg), Some(login)) = (pool, login) {
-        return super::schema_role::secure_database_login(pg, login).await;
+        return super::migrator_login::secure_database_login(pg, login).await;
     }
     let _ = (pool, login);
     Ok(())

@@ -358,6 +358,56 @@ pub(crate) async fn claimed_by_schema(
         .collect())
 }
 
+/// The siblings of schema tenant `schema` that exist, as its login's plan
+/// takes them: per-tenant ones once the registry holds their claim, shared
+/// ones read-only. One not made or claimed yet gets its grants from the
+/// run that claims and makes it.
+///
+/// # Errors
+/// Driver errors.
+#[cfg(feature = "postgres")]
+pub(crate) async fn schema_tenant_siblings(
+    registry: &Pool,
+    schema: &str,
+) -> Result<
+    (
+        Vec<super::logins::OwnSibling>,
+        Vec<super::logins::SharedSibling>,
+    ),
+    TenancyError,
+> {
+    use super::logins::{OwnSibling, SharedSibling};
+    let shared: Vec<String> = crate::sql::schema_alias::schema_alias_rule()
+        .map(|r| r.shared().map(|s| s.as_str().to_owned()).collect())
+        .unwrap_or_default();
+    let names = crate::sql::schema_alias::names_cached(schema);
+    let siblings = names.siblings();
+    // Only per-tenant siblings have claims: a registry not yet migrated to
+    // the claims table still serves tenants the rule gives none.
+    let claimed = if siblings.iter().any(|sib| !shared.iter().any(|s| s == sib)) {
+        claimed_by_schema(registry, schema).await?
+    } else {
+        Vec::new()
+    };
+    let (mut own, mut common) = (Vec::new(), Vec::new());
+    for sib in siblings {
+        let is_shared = shared.iter().any(|s| s == sib);
+        if !is_shared && !claimed.iter().any(|c| c == sib) {
+            continue;
+        }
+        let name = SiblingName::new(sib)?;
+        if !crate::migrate::places::sibling_exists(registry, &name).await? {
+            continue;
+        }
+        if is_shared {
+            common.push(SharedSibling::shared(name));
+        } else {
+            own.push(OwnSibling::claimed(name));
+        }
+    }
+    Ok((own, common))
+}
+
 /// The wants `claims` (one tenant's) lack. A logical name claimed as
 /// another name or place means the rule changed: refused.
 fn unclaimed(
@@ -651,48 +701,32 @@ async fn grant_siblings(
     siblings: &[SiblingName],
     grant: &SiblingGrant,
 ) -> Result<(), TenancyError> {
+    use crate::sql::logins::{At, Grant, GrantTarget, ServerCaps};
+    let (Some(e), Some(caps)) = (pool.dialect().logins(), ServerCaps::read(pool).await?) else {
+        return Ok(());
+    };
+    let shared = existing_shared(pool, rule).await?;
+    let wanted = siblings
+        .iter()
+        .map(|s| (s, grant.rights))
+        .chain(shared.iter().map(|s| (s, Rights::Read)));
     let mut stmts: Vec<String> = Vec::new();
-    match pool.dialect().kind() {
-        crate::sql::DialectKind::Mysql => {
-            use crate::sql::logins::{At, Grant, GrantTarget, ServerCaps};
-            let (Some(e), Some(caps)) = (pool.dialect().logins(), ServerCaps::read(pool).await?)
-            else {
-                return Ok(());
-            };
-            let shared = existing_shared(pool, rule).await?;
-            let wanted = siblings
-                .iter()
-                .map(|s| (s, grant.rights))
-                .chain(shared.iter().map(|s| (s, Rights::Read)));
-            for (s, rights) in wanted {
-                let on = GrantTarget::Sibling {
-                    name: s.clone(),
-                    home: At::Server,
-                };
-                let sql = e
-                    .grant_sql(&caps, &Grant::new(on, rights), &grant.to)
-                    .map_err(|e| TenancyError::Validation(e.to_string()))?;
-                stmts.extend(sql.into_iter().map(|g| g.sql));
-            }
+    for (s, rights) in wanted {
+        let on = GrantTarget::Sibling {
+            name: s.clone(),
+            home: At::Server,
+        };
+        let g = Grant::new(on, rights);
+        // What this login may grant on what exists there; Postgres only.
+        if let Some(q) = e.grantable_sql(&g, &[]) {
+            let rows: Vec<(String, String, String)> =
+                crate::sql::raw_query_pool(&q.stmt.sql, q.stmt.params().to_vec(), pool).await?;
+            stmts.extend(e.object_grants_sql(&g, &grant.to, &rows));
         }
-        #[cfg(feature = "postgres")]
-        crate::sql::DialectKind::Postgres => {
-            use super::schema_role::sibling_grants;
-            let shared = existing_shared(pool, rule).await?;
-            let pg = pool
-                .as_postgres()
-                .expect("a Postgres dialect is a Postgres pool");
-            let mut conn = pg.acquire().await?;
-            let user = &grant.to.user;
-            for s in siblings {
-                stmts.extend(sibling_grants(&mut conn, s.as_str(), user, grant.rights).await?);
-            }
-            for s in shared {
-                let read = Rights::Read;
-                stmts.extend(sibling_grants(&mut conn, s.as_str(), user, read).await?);
-            }
-        }
-        _ => {}
+        let sql = e
+            .grant_sql(&caps, &g, &grant.to)
+            .map_err(|e| TenancyError::Validation(e.to_string()))?;
+        stmts.extend(sql.into_iter().map(|g| g.sql));
     }
     for sql in &stmts {
         crate::sql::raw_execute_pool(sql, Vec::new(), pool)

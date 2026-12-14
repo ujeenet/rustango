@@ -281,6 +281,30 @@ impl LoginError {
             code: driver_code(e),
         }
     }
+
+    /// A wrong password, as after a secret rotation. Not `28000`: pg_hba
+    /// or a role that may not log in, which no password fixes.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn is_wrong_password(e: &crate::sql::sqlx::Error) -> bool {
+        use crate::sql::connect_diagnosis::{classify, ConnectFault};
+        classify("", e) == ConnectFault::AuthFailed
+    }
+
+    /// `e` from logging in as `login`, typed by its fault; other errors
+    /// pass through.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn of_login(
+        login: &super::TenantLogin,
+        e: crate::sql::sqlx::Error,
+    ) -> crate::tenancy::TenancyError {
+        use crate::sql::connect_diagnosis::{classify, ConnectFault};
+        let name = login.login().name().clone();
+        match classify("", &e) {
+            ConnectFault::LoginNotAllowed => Self::LoginRefused { login: name }.into(),
+            ConnectFault::AuthFailed => Self::SecretMismatch { login: name }.into(),
+            _ => e.into(),
+        }
+    }
 }
 
 /// The SQLSTATE (MySQL: the error number) of a driver error.
@@ -407,5 +431,66 @@ mod step_tests {
         let text = LoginError::at(LoginStep::SetPassword, &e).to_string();
         assert!(!text.contains("s3cret"), "{text}");
         assert!(text.contains("set the password"), "{text}");
+    }
+}
+
+#[cfg(all(test, feature = "postgres"))]
+mod login_failure_tests {
+    use super::*;
+    use crate::sql::sqlx;
+    use crate::tenancy::TenancyError;
+
+    fn role(secret: u8, database: &str) -> super::super::TenantLogin {
+        use crate::auth::signed_cookie::SessionSecret;
+        use crate::tenancy::logins::{LoginDeriver, LoginGeneration, LoginScope};
+        LoginDeriver::new(SessionSecret::from_bytes(vec![secret; 32]), None).login_for(
+            &LoginScope::schema(database, "acme").unwrap(),
+            LoginGeneration::ZERO,
+        )
+    }
+
+    #[derive(Debug)]
+    struct Refused(&'static str);
+    impl std::fmt::Display for Refused {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("refused")
+        }
+    }
+    impl std::error::Error for Refused {}
+    impl sqlx::error::DatabaseError for Refused {
+        fn message(&self) -> &str {
+            "refused"
+        }
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    /// Only a wrong password is one a new password fixes; `pg_hba.conf` is not.
+    #[test]
+    fn only_28p01_is_a_bad_password() {
+        let err = |code| sqlx::Error::Database(Box::new(Refused(code)));
+        assert!(LoginError::is_wrong_password(&err("28P01")));
+        assert!(!LoginError::is_wrong_password(&err("28000")));
+        assert!(matches!(
+            LoginError::of_login(&role(7, "app"), err("28000")),
+            TenancyError::Login(LoginError::LoginRefused { .. })
+        ));
+        assert!(matches!(
+            LoginError::of_login(&role(7, "app"), err("28P01")),
+            TenancyError::Login(LoginError::SecretMismatch { .. })
+        ));
     }
 }

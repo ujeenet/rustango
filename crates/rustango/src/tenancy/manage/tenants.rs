@@ -827,15 +827,24 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send>(
                 .into(),
         ));
     }
-    crate::tenancy::schema_role::check_can_create_roles(pools.pg_registry("registry")?).await?;
+    crate::tenancy::pools::check_can_create_roles(pools.pg_registry("registry")?).await?;
     let orgs: Vec<Org> = Org::objects()
         .where_(Org::storage_mode.eq(StorageMode::Schema))
         .fetch_on(pools.registry())
         .await?;
+    let schemas: Vec<String> = orgs
+        .iter()
+        .map(|o| o.effective_schema().to_owned())
+        .collect();
     for org in &orgs {
         let schema = org.effective_schema();
         let generation = crate::tenancy::logins::LoginGeneration::of(org)?;
-        if let Some(role) = pools.ensure_tenant_role(generation, schema).await? {
+        // What a role holds on another tenant's schema is taken back.
+        let others: Vec<String> = schemas.iter().filter(|s| *s != schema).cloned().collect();
+        if let Some(role) = pools
+            .ensure_tenant_role_beside(generation, schema, &others)
+            .await?
+        {
             writeln!(writer, "  {}: schema `{schema}` -> role `{role}`", org.slug)?;
         }
         // Pools built as the registry login, or with an old password, reconnect.
