@@ -575,11 +575,8 @@ async fn schema_mode_as_a_createrole_registry(var: &str, backend: &str) {
     ] {
         raw_execute_pool(&sql, Vec::new(), &root).await.unwrap();
     }
-    // A pool of its own: the set-up pins one connection for the lock.
-    let as_reg = TenantUrl::new(admin_url.clone())
-        .expect("URL")
-        .with_userinfo(&reg, Some("pw"));
-    let registry = Pool::connect(as_reg.expose()).await.expect("as registry");
+    // One connection: every step runs on the one the lock pins.
+    let registry = root.connect_as(&reg, "pw", T).await.expect("as registry");
     for sql in [
         format!("CREATE SCHEMA {}", q(&schema)),
         format!("CREATE TABLE {}.posts (id INT)", q(&schema)),

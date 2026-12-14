@@ -7,6 +7,8 @@ use super::state::{ColumnDef, TableState, Target};
 use crate::core::SqlValue;
 use crate::migrate::MigrateError;
 use crate::sql::{raw_execute_pool, raw_query_pool, DialectKind, Pool};
+#[cfg(feature = "tenancy")]
+use crate::sql::{raw_execute_on, raw_query_on, PoolConn};
 
 /// Where a migration stands in the ledger. Pending = no row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -879,8 +881,8 @@ pub(crate) const GRANTEE_USER: &str = "SUBSTRING(GRANTEE, 2, LOCATE('''@', GRANT
 
 /// MySQL `GRANTEE` names the login bound at `n`.
 #[cfg(feature = "tenancy")]
-fn grantee_is(pool: &Pool, n: usize) -> String {
-    format!("{GRANTEE_USER} = {}", p(pool, n))
+fn grantee_is(d: &dyn crate::sql::Dialect, n: usize) -> String {
+    format!("{GRANTEE_USER} = {}", d.placeholder(n))
 }
 
 /// Write privileges MySQL `login` holds on the whole database or server:
@@ -1116,39 +1118,39 @@ impl Ledger {
     pub(crate) async fn revoke(&self, pool: &Pool, role: &str) -> Result<(), MigrateError> {
         match pool.dialect().kind() {
             crate::sql::DialectKind::Postgres => self.revoke_pg(pool, role).await,
-            crate::sql::DialectKind::Mysql => self.revoke_mysql(pool, role).await,
+            crate::sql::DialectKind::Mysql => self.revoke_mysql(&mut pool.acquire().await?, role).await,
             _ => Ok(()),
         }
     }
 
-    /// Both ledgers read-only to tenant `login` on `pool` (its home):
-    /// Postgres in `schema` or on the path; MySQL row rights per table.
+    /// Both ledgers read-only to tenant `login` on `conn` (its home):
+    /// Postgres in `schema` or on the path; MySQL row rights per table. On
+    /// one connection, so a caller holding a lock on it never waits on its pool.
     ///
     /// # Errors
     /// Driver failures, or `login` can still write a ledger table.
     #[cfg(feature = "tenancy")]
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))] // schema mode only, for now
     pub(crate) async fn lock_down_login(
-        pool: &Pool,
+        conn: &mut PoolConn,
         schema: Option<&str>,
         login: &str,
     ) -> Result<(), MigrateError> {
         let (project, system) = (Self::default_names(), Self::system());
-        match pool.dialect().kind() {
+        match conn.dialect().kind() {
             crate::sql::DialectKind::Mysql => {
-                project.revoke_mysql(pool, login).await?;
-                system.revoke_mysql(pool, login).await?;
-                Self::grant_rows(pool, login, &[&project, &system]).await
+                project.revoke_mysql(conn, login).await?;
+                system.revoke_mysql(conn, login).await?;
+                Self::grant_rows(conn, login, &[&project, &system]).await
             }
             #[cfg(feature = "postgres")]
             crate::sql::DialectKind::Postgres => {
                 #[allow(irrefutable_let_patterns)] // Postgres-only builds
-                let Pool::Postgres(pg) = pool
+                let crate::sql::PooledConn::Postgres(pg) = conn.conn()
                 else {
                     return Ok(());
                 };
-                let mut conn = pg.acquire().await?;
-                Self::pg_lock_down(&[&project, &system], &mut conn, schema, login).await
+                Self::pg_lock_down(&[&project, &system], pg, schema, login).await
             }
             _ => {
                 let _ = schema;
@@ -1245,21 +1247,21 @@ impl Ledger {
     /// 18): `login`'s table-level grants on the ledger tables go, SELECT on
     /// the ledger stays. [`wide_grants`] refuses the rest beforehand.
     #[cfg(feature = "tenancy")]
-    async fn revoke_mysql(&self, pool: &Pool, login: &str) -> Result<(), MigrateError> {
-        let d = pool.dialect();
+    async fn revoke_mysql(&self, conn: &mut PoolConn, login: &str) -> Result<(), MigrateError> {
+        let d = conn.dialect();
         let Some(e) = d.logins() else {
             return Ok(());
         };
         for t in [&self.table, &self.events, &self.progress, &self.undo] {
-            let grants: Vec<(String, String)> = raw_query_pool(
+            let grants: Vec<(String, String)> = raw_query_on(
                 &format!(
                     "SELECT GRANTEE, PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES \
                      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = {} AND {}",
-                    p(pool, 1),
-                    grantee_is(pool, 2)
+                    d.placeholder(1),
+                    grantee_is(d, 2)
                 ),
                 vec![s(t.as_str()), s(login)],
-                pool,
+                &mut *conn,
             )
             .await?;
             let mut by_grantee: std::collections::BTreeMap<String, Vec<String>> =
@@ -1275,7 +1277,7 @@ impl Ledger {
                 };
                 let privs: Vec<&str> = privs.iter().map(String::as_str).collect();
                 for sql in e.table_revoke_sql(&privs, &[d.quote_ident(t)], &from) {
-                    raw_execute_pool(&sql, Vec::new(), pool).await?;
+                    raw_execute_on(&sql, Vec::new(), &mut *conn).await?;
                 }
             }
         }
@@ -1290,12 +1292,13 @@ impl Ledger {
     /// Driver failures; a migrator without `GRANT OPTION` is told so.
     #[cfg(feature = "tenancy")]
     pub(crate) async fn grant_rows(
-        pool: &Pool,
+        conn: &mut PoolConn,
         login: &str,
         ledgers: &[&Self],
     ) -> Result<(), MigrateError> {
         const ROWS: [&str; 4] = ["SELECT", "INSERT", "UPDATE", "DELETE"];
-        if pool.dialect().kind() != crate::sql::DialectKind::Mysql {
+        let d = conn.dialect();
+        if d.kind() != crate::sql::DialectKind::Mysql {
             return Ok(());
         }
         let readable: Vec<&str> = ledgers.iter().map(|l| l.table.as_str()).collect();
@@ -1304,38 +1307,37 @@ impl Ledger {
             .flat_map(|l| [&l.events, &l.progress, &l.undo])
             .map(String::as_str)
             .collect();
-        let accounts: Vec<(String,)> = raw_query_pool(
+        let accounts: Vec<(String,)> = raw_query_on(
             &format!(
                 "SELECT CAST(CONCAT(QUOTE(User), '@', QUOTE(Host)) AS CHAR) FROM mysql.user \
                  WHERE User = {}",
-                p(pool, 1)
+                d.placeholder(1)
             ),
             vec![s(login)],
-            pool,
+            &mut *conn,
         )
         .await?;
-        let tables: Vec<(String,)> = raw_query_pool(
+        let tables: Vec<(String,)> = raw_query_on(
             &format!(
                 "SELECT CAST(TABLE_NAME AS CHAR) FROM information_schema.TABLES \
                  WHERE TABLE_SCHEMA = DATABASE() AND {}",
                 crate::sql::BASE_TABLE
             ),
             Vec::new(),
-            pool,
+            &mut *conn,
         )
         .await?;
-        let held: Vec<(String, String, String)> = raw_query_pool(
+        let held: Vec<(String, String, String)> = raw_query_on(
             &format!(
                 "SELECT CAST(GRANTEE AS CHAR), CAST(TABLE_NAME AS CHAR), CAST(PRIVILEGE_TYPE AS CHAR) \
                  FROM information_schema.TABLE_PRIVILEGES \
                  WHERE TABLE_SCHEMA = DATABASE() AND {}",
-                grantee_is(pool, 1)
+                grantee_is(d, 1)
             ),
             vec![s(login)],
-            pool,
+            &mut *conn,
         )
         .await?;
-        let d = pool.dialect();
         let Some(e) = d.logins() else {
             return Ok(());
         };
@@ -1364,7 +1366,7 @@ impl Ledger {
                     continue;
                 }
                 for sql in e.table_grant_sql(&missing, &[d.quote_ident(table)], &to) {
-                    raw_execute_pool(&sql, Vec::new(), pool)
+                    raw_execute_on(&sql, Vec::new(), &mut *conn)
                         .await
                         .map_err(|e| {
                             MigrateError::Validation(format!(

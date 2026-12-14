@@ -832,17 +832,13 @@ pub(crate) async fn ensure_tenant_roles<W: Write + Send>(
         .where_(Org::storage_mode.eq(StorageMode::Schema))
         .fetch_on(pools.registry())
         .await?;
-    let schemas: Vec<String> = orgs
-        .iter()
-        .map(|o| o.effective_schema().to_owned())
-        .collect();
+    // What a role holds on another tenant's schema is taken back.
+    let fleet = pools.schema_tenant_schemas().await?;
     for org in &orgs {
         let schema = org.effective_schema();
         let generation = crate::tenancy::logins::LoginGeneration::of(org)?;
-        // What a role holds on another tenant's schema is taken back.
-        let others: Vec<String> = schemas.iter().filter(|s| *s != schema).cloned().collect();
         if let Some(role) = pools
-            .ensure_tenant_role_beside(generation, schema, &others)
+            .ensure_tenant_role_beside(generation, schema, &fleet)
             .await?
         {
             writeln!(writer, "  {}: schema `{schema}` -> role `{role}`", org.slug)?;

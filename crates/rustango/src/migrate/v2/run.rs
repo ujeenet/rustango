@@ -1005,8 +1005,11 @@ async fn migrate_project(
                 }
                 // MySQL: the tenant login can use the tables this run made.
                 #[cfg(feature = "tenancy")]
-                if let (false, Some(role)) = (opts.dry_run, &opts.revoke_from) {
-                    Ledger::grant_rows(pool, role, &[&ledger, &Ledger::system()]).await?;
+                if let (false, Some(role), crate::sql::DialectKind::Mysql) =
+                    (opts.dry_run, &opts.revoke_from, pool.dialect().kind())
+                {
+                    let mut conn = pool.acquire().await?;
+                    Ledger::grant_rows(&mut conn, role, &[&ledger, &Ledger::system()]).await?;
                 }
                 Ok((applied, planned, None, warnings, system))
             });
