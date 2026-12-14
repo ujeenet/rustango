@@ -874,9 +874,11 @@ fn events_table(name: &str) -> TableState {
 }
 
 /// The user part of a MySQL `GRANTEE` (`'user'@'host'`).
+#[cfg(any(feature = "mysql", feature = "tenancy"))]
 pub(crate) const GRANTEE_USER: &str = "SUBSTRING(GRANTEE, 2, LOCATE('''@', GRANTEE) - 2)";
 
 /// MySQL `GRANTEE` names the login bound at `n`.
+#[cfg(feature = "tenancy")]
 fn grantee_is(pool: &Pool, n: usize) -> String {
     format!("{GRANTEE_USER} = {}", p(pool, n))
 }
@@ -1110,6 +1112,7 @@ impl Ledger {
     ///
     /// # Errors
     /// Driver failures.
+    #[cfg(feature = "tenancy")]
     pub(crate) async fn revoke(&self, pool: &Pool, role: &str) -> Result<(), MigrateError> {
         match pool.dialect().kind() {
             crate::sql::DialectKind::Postgres => self.revoke_pg(pool, role).await,
@@ -1118,6 +1121,7 @@ impl Ledger {
         }
     }
 
+    #[cfg(feature = "tenancy")]
     async fn revoke_pg(&self, pool: &Pool, role: &str) -> Result<(), MigrateError> {
         #[cfg(feature = "postgres")]
         #[allow(irrefutable_let_patterns)] // Postgres-only builds
@@ -1136,7 +1140,7 @@ impl Ledger {
     ///
     /// # Errors
     /// Driver failures, or `role` can still write a ledger table.
-    #[cfg(feature = "postgres")]
+    #[cfg(all(feature = "postgres", feature = "tenancy"))]
     pub(crate) async fn pg_lock_down(
         ledgers: &[&Self],
         conn: &mut sqlx::PgConnection,
@@ -1168,16 +1172,15 @@ impl Ledger {
         .bind(&present)
         .fetch_all(&mut *conn)
         .await?;
-        let r = q(role);
-        let mut stmts = Vec::new();
-        if !mine.is_empty() {
-            stmts.push(format!("REVOKE ALL ON TABLE {} FROM {r}", mine.join(", ")));
-        }
-        let read: Vec<&String> = readable.iter().filter(|t| mine.contains(t)).collect();
-        if !read.is_empty() {
-            let list: Vec<&str> = read.iter().map(|t| t.as_str()).collect();
-            stmts.push(format!("GRANT SELECT ON TABLE {} TO {r}", list.join(", ")));
-        }
+        use crate::sql::logins::LoginEmitter as _;
+        let to = crate::sql::ServerAccount {
+            user: role.to_owned(),
+            host: None,
+        };
+        let pg = crate::sql::Postgres;
+        let mut stmts = pg.table_revoke_sql(&[], &mine, &to);
+        let read: Vec<String> = readable.into_iter().filter(|t| mine.contains(t)).collect();
+        stmts.extend(pg.table_grant_sql(&["SELECT"], &read, &to));
         for sql in &stmts {
             crate::sql::audited::query(sql.to_owned())
                 .execute(&mut *conn)
@@ -1205,8 +1208,12 @@ impl Ledger {
     /// MySQL cannot narrow a database-level grant by table (design item
     /// 18): `login`'s table-level grants on the ledger tables go, SELECT on
     /// the ledger stays. [`wide_grants`] refuses the rest beforehand.
+    #[cfg(feature = "tenancy")]
     async fn revoke_mysql(&self, pool: &Pool, login: &str) -> Result<(), MigrateError> {
         let d = pool.dialect();
+        let Some(e) = d.logins() else {
+            return Ok(());
+        };
         for t in [&self.table, &self.events, &self.progress, &self.undo] {
             let grants: Vec<(String, String)> = raw_query_pool(
                 &format!(
@@ -1227,17 +1234,13 @@ impl Ledger {
                 }
             }
             for (grantee, privs) in by_grantee {
-                // The grantee is the catalog's own quoted `'user'@'host'`.
-                raw_execute_pool(
-                    &format!(
-                        "REVOKE {} ON {} FROM {grantee}",
-                        privs.join(", "),
-                        d.quote_ident(t)
-                    ),
-                    Vec::new(),
-                    pool,
-                )
-                .await?;
+                let Some(from) = crate::sql::logins::parse_grantee(&grantee) else {
+                    continue;
+                };
+                let privs: Vec<&str> = privs.iter().map(String::as_str).collect();
+                for sql in e.table_revoke_sql(&privs, &[d.quote_ident(t)], &from) {
+                    raw_execute_pool(&sql, Vec::new(), pool).await?;
+                }
             }
         }
         Ok(())
@@ -1297,7 +1300,13 @@ impl Ledger {
         )
         .await?;
         let d = pool.dialect();
+        let Some(e) = d.logins() else {
+            return Ok(());
+        };
         for (account,) in &accounts {
+            let Some(to) = crate::sql::logins::parse_grantee(account) else {
+                continue;
+            };
             for (table,) in &tables {
                 let want: &[&str] = if readable.contains(&table.as_str()) {
                     &ROWS[..1]
@@ -1318,20 +1327,17 @@ impl Ledger {
                 if missing.is_empty() {
                     continue;
                 }
-                let sql = format!(
-                    "GRANT {} ON {} TO {account}",
-                    missing.join(", "),
-                    d.quote_ident(table)
-                );
-                raw_execute_pool(&sql, Vec::new(), pool)
-                    .await
-                    .map_err(|e| {
-                        MigrateError::Validation(format!(
-                            "the migrator could not give tenant login `{login}` rows in `{table}` \
-                         ({e}): grant the migrator these rights WITH GRANT OPTION, then migrate \
-                         again"
-                        ))
-                    })?;
+                for sql in e.table_grant_sql(&missing, &[d.quote_ident(table)], &to) {
+                    raw_execute_pool(&sql, Vec::new(), pool)
+                        .await
+                        .map_err(|e| {
+                            MigrateError::Validation(format!(
+                                "the migrator could not give tenant login `{login}` rows in \
+                                 `{table}` ({e}): grant the migrator these rights WITH GRANT \
+                                 OPTION, then migrate again"
+                            ))
+                        })?;
+                }
             }
         }
         Ok(())

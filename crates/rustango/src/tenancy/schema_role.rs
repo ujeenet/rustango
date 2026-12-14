@@ -8,6 +8,7 @@
 //! A tenant role creates nothing: no trigger, function, table or temp object
 //! the registry login could later run or resolve.
 
+use crate::sql::logins::LoginEmitter as _;
 use crate::sql::server::Rights;
 use crate::sql::sqlx::{self, postgres::PgConnectOptions, postgres::PgPool};
 use crate::sql::Dialect as _;
@@ -103,20 +104,13 @@ pub(crate) async fn ensure(
             .await?;
     // The emitters send a SCRAM verifier, so the server never sees the password.
     let login = if exists {
-        vec![pg
-            .alter_login_password_sql(role.login(), role.current(), false)
-            .expect("Postgres alters logins")]
+        let caps = pg.caps(&[]); // Postgres reads nothing from them
+        pg.alter_login_password_sql(&caps, role.login(), role.current(), false)
     } else {
-        vec![
-            pg.create_login_sql(role.login(), role.current())
-                .expect("Postgres creates logins"),
-            format!("ALTER ROLE {r} NOINHERIT"),
-        ]
+        pg.ensure_login_sql(role.login(), role.current())
     };
     // First: the USAGE checks below need the role.
-    for sql in &login {
-        run(&mut tx, sql, schema).await?;
-    }
+    run(&mut tx, &login, schema).await?;
     let mut stmts = vec![format!("GRANT USAGE ON SCHEMA {s} TO {r}")];
     stmts.extend(own_object_grants(&mut *tx, schema, role.name(), Scope::Tenant).await?);
     for (sib, rights) in &siblings {

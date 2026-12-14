@@ -2,10 +2,11 @@
 // The emitters and `LoginAdmin` read the plan next.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use crate::sql::logins::{At, Grant, GrantTarget};
 pub use crate::sql::server::Rights;
 use crate::sql::server::{Login, SiblingName};
 
-use super::{LoginScope, TenantAuth};
+use super::TenantAuth;
 
 /// Who migrates the tenant: its own login, or a separate migrator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,31 +39,6 @@ impl SharedSibling {
     }
 }
 
-/// What a grant is on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum GrantOn {
-    /// The tenant's own schema or database.
-    Own(LoginScope),
-    Sibling(SiblingName),
-}
-
-/// One grant of a plan. Built only in this file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Grant {
-    on: GrantOn,
-    rights: Rights,
-}
-
-impl Grant {
-    pub(crate) fn on(&self) -> &GrantOn {
-        &self.on
-    }
-
-    pub(crate) fn rights(&self) -> Rights {
-        self.rights
-    }
-}
-
 /// Every grant a tenant login gets, and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -88,19 +64,18 @@ impl GrantPlan {
             Migrates::TenantLogin => Rights::Migrate,
             _ => Rights::Rows,
         };
-        let mut grants = vec![Grant {
-            on: GrantOn::Own(scope.clone()),
-            rights: mine,
-        }];
-        grants.extend(own.iter().map(|s| Grant {
-            on: GrantOn::Sibling(s.0.clone()),
-            rights: mine,
-        }));
+        let sibling = |name: &SiblingName| GrantTarget::Sibling {
+            name: name.clone(),
+            home: At::home_of(scope),
+        };
+        let mut grants = vec![Grant::new(GrantTarget::Own(scope.clone()), mine)];
+        grants.extend(own.iter().map(|s| Grant::new(sibling(&s.0), mine)));
         // Shared data is read-only to every tenant, whoever migrates.
-        grants.extend(shared.iter().map(|s| Grant {
-            on: GrantOn::Sibling(s.0.clone()),
-            rights: Rights::Read,
-        }));
+        grants.extend(
+            shared
+                .iter()
+                .map(|s| Grant::new(sibling(&s.0), Rights::Read)),
+        );
         Some(Self { grants, migrates })
     }
 
@@ -117,7 +92,7 @@ impl GrantPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sql::server::LoginName;
+    use crate::sql::server::{LoginName, LoginScope};
 
     fn sib(s: &str) -> SiblingName {
         SiblingName::new(s).unwrap()
@@ -140,20 +115,24 @@ mod tests {
             } else {
                 Rights::Rows
             };
-            let got: Vec<(GrantOn, Rights)> = plan
+            let got: Vec<(GrantTarget, Rights)> = plan
                 .grants()
                 .iter()
-                .map(|g| (g.on().clone(), g.rights()))
+                .map(|g| (g.on.clone(), g.rights))
                 .collect();
+            let sibling = |s| GrantTarget::Sibling {
+                name: sib(s),
+                home: At::Server,
+            };
             assert_eq!(
                 got,
                 vec![
                     (
-                        GrantOn::Own(LoginScope::schema("app", "acme").unwrap()),
+                        GrantTarget::Own(LoginScope::schema("app", "acme").unwrap()),
                         mine
                     ),
-                    (GrantOn::Sibling(sib("acme_dw")), mine),
-                    (GrantOn::Sibling(sib("geo")), Rights::Read),
+                    (sibling("acme_dw"), mine),
+                    (sibling("geo"), Rights::Read),
                 ]
             );
             assert_eq!(plan.migrates(), &migrates);

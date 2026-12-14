@@ -14,9 +14,9 @@ use crate::core::{
 };
 
 use super::dialect::{datetime_bucket_mask, ListBind};
-use super::server::{
-    AdminRight, Collation, DatabaseName, GrantTarget, Login, LoginPassword, Rights, ServerAccount,
-};
+#[cfg(feature = "tenancy")]
+use super::server::Login;
+use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_count, write_delete, write_insert,
     write_insert_select, write_select, write_update, Sql,
@@ -162,40 +162,18 @@ impl MySql {
         out
     }
 
-    fn account(&self, login: &Login) -> String {
+    #[cfg(feature = "tenancy")]
+    pub(super) fn account(&self, login: &Login) -> String {
         self.grantee(&login.account())
     }
 
     /// `user`@`host`, both identifier-quoted; no host is `%`.
-    fn grantee(&self, account: &ServerAccount) -> String {
+    #[cfg(feature = "tenancy")]
+    pub(super) fn grantee(&self, account: &ServerAccount) -> String {
         format!(
             "{}@{}",
             self.quote_ident(&account.user),
             self.quote_ident(account.host.as_deref().unwrap_or("%"))
-        )
-    }
-
-    /// `(name, value)` of `partial_revokes`; no row where the server has
-    /// no such setting (MariaDB).
-    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn partial_revokes_sql(&self) -> &'static str {
-        "SHOW VARIABLES LIKE 'partial_revokes'"
-    }
-
-    /// `GRANT … ON <target>.* TO account`. A backtick does not escape `_`
-    /// there; the target's `\_` does, so only that database is granted.
-    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
-    pub(crate) fn grant_sibling_sql(
-        &self,
-        target: &GrantTarget,
-        rights: Rights,
-        to: &ServerAccount,
-    ) -> String {
-        format!(
-            "GRANT {} ON {}.* TO {}",
-            rights.privileges().join(", "),
-            self.quote_ident(target.as_pattern()),
-            self.grantee(to)
         )
     }
 }
@@ -337,51 +315,11 @@ impl Dialect for MySql {
         ))
     }
 
-    /// The account is identifier-quoted, so only the password is a
-    /// literal; [`Self::admin_session_sql`] pins its escaping.
-    fn create_login_sql(&self, login: &Login, password: &LoginPassword) -> Option<String> {
-        Some(format!(
-            "CREATE USER {} IDENTIFIED BY {}",
-            self.account(login),
-            self.quote_literal(password.expose())
-        ))
-    }
-
-    fn drop_login_sql(&self, login: &Login) -> Option<String> {
-        Some(format!("DROP USER IF EXISTS {}", self.account(login)))
-    }
-
     fn collation_exists_sql(&self, collation: &Collation) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
             "SELECT count(*) FROM information_schema.COLLATIONS WHERE COLLATION_NAME = ?"
                 .to_owned(),
             [collation.as_str().to_owned()],
-        ))
-    }
-
-    /// `retain_current` needs MySQL 8.0.14+; MariaDB has no dual passwords.
-    fn alter_login_password_sql(
-        &self,
-        login: &Login,
-        password: &LoginPassword,
-        retain_current: bool,
-    ) -> Option<String> {
-        let retain = if retain_current {
-            " RETAIN CURRENT PASSWORD"
-        } else {
-            ""
-        };
-        Some(format!(
-            "ALTER USER {} IDENTIFIED BY {}{retain}",
-            self.account(login),
-            self.quote_literal(password.expose())
-        ))
-    }
-
-    fn discard_old_password_sql(&self, login: &Login) -> Option<String> {
-        Some(format!(
-            "ALTER USER {} DISCARD OLD PASSWORD",
-            self.account(login)
         ))
     }
 
@@ -414,21 +352,10 @@ impl Dialect for MySql {
         ))
     }
 
-    /// Needs SELECT on `mysql.user`; callers treat a refusal as unknown.
-    fn login_exists_sql(&self, login: &Login) -> Option<CompiledStatement> {
-        Some(CompiledStatement::with_text(
-            "SELECT count(*) FROM mysql.user WHERE User = ? AND Host = ?".to_owned(),
-            [login.name().as_str().to_owned(), login.host().to_owned()],
-        ))
-    }
-
-    /// `DatabaseName` holds no `_` or `%`, the wildcards of `db.*`.
-    fn grant_database_sql(&self, db: &DatabaseName, login: &Login) -> Vec<String> {
-        vec![format!(
-            "GRANT ALL PRIVILEGES ON {}.* TO {}",
-            self.quote_ident(db.as_str()),
-            self.account(login)
-        )]
+    #[cfg(feature = "tenancy")]
+    #[allow(private_interfaces)]
+    fn logins(&self) -> Option<&dyn super::logins::LoginEmitter> {
+        Some(self)
     }
 
     fn server_version_sql(&self) -> Option<&'static str> {

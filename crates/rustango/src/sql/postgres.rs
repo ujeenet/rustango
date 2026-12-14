@@ -15,7 +15,7 @@ use crate::core::{
     FieldType, InsertQuery, ModelSchema, Op, SelectQuery, UpdateQuery,
 };
 
-use super::server::{AdminRight, Collation, DatabaseName, Login, LoginPassword, ServerAccount};
+use super::server::{AdminRight, Collation, DatabaseName, ServerAccount};
 use super::writers::{
     write_aggregate, write_bulk_insert, write_bulk_update_pg, write_count, write_delete,
     write_insert, write_insert_select, write_select, write_update, Sql,
@@ -41,7 +41,8 @@ pub(crate) const SESSION_KEEPALIVE_SQL: &str = "SET tcp_keepalives_idle = 30; \
 
 /// A string literal whose meaning does not depend on
 /// `standard_conforming_strings`: `E'…'` once a `\` is present.
-fn escape_string_literal(text: &str) -> String {
+#[cfg(feature = "tenancy")]
+pub(super) fn escape_string_literal(text: &str) -> String {
     let quoted = text.replace('\'', "''");
     if text.contains('\\') {
         format!("E'{}'", quoted.replace('\\', "\\\\"))
@@ -199,68 +200,6 @@ impl Dialect for Postgres {
         ))
     }
 
-    fn login_exists_sql(&self, login: &Login) -> Option<CompiledStatement> {
-        Some(CompiledStatement::with_text(
-            format!(
-                "SELECT count(*) FROM pg_roles WHERE rolname = {}",
-                self.placeholder(1)
-            ),
-            [login.name().as_str().to_owned()],
-        ))
-    }
-
-    /// A SCRAM verifier where it can be built, so the server log never
-    /// holds the password; else the text in a mode-proof literal.
-    fn create_login_sql(&self, login: &Login, password: &LoginPassword) -> Option<String> {
-        Some(format!(
-            "CREATE ROLE {} LOGIN PASSWORD {}",
-            self.quote_ident(login.name().as_str()),
-            escape_string_literal(&password.pg_secret())
-        ))
-    }
-
-    fn drop_login_sql(&self, login: &Login) -> Option<String> {
-        Some(format!(
-            "DROP ROLE IF EXISTS {}",
-            self.quote_ident(login.name().as_str())
-        ))
-    }
-
-    /// No dual passwords: the old one stops working at once.
-    fn alter_login_password_sql(
-        &self,
-        login: &Login,
-        password: &LoginPassword,
-        _retain_current: bool,
-    ) -> Option<String> {
-        Some(format!(
-            "ALTER ROLE {} PASSWORD {}",
-            self.quote_ident(login.name().as_str()),
-            escape_string_literal(&password.pg_secret())
-        ))
-    }
-
-    /// PG 16+ lets a CREATEROLE login alter or drop only roles it holds
-    /// ADMIN OPTION on, so a replaced admin may not touch older logins.
-    /// Ending sessions needs membership or `pg_signal_backend`.
-    fn tenant_rights_sql(&self, db: &DatabaseName, login: &Login) -> Option<CompiledStatement> {
-        Some(CompiledStatement::with_text(
-            "SELECT \
-                  (SELECT me.rolsuper OR pg_has_role(current_user, d.datdba, 'USAGE') \
-                     FROM pg_database d WHERE d.datname = $1), \
-                  (SELECT CASE WHEN current_setting('server_version_num')::int >= 160000 \
-                     THEN pg_has_role(current_user, t.oid, 'MEMBER WITH ADMIN OPTION') \
-                     ELSE me.rolsuper OR me.rolcreaterole END \
-                     FROM pg_roles t WHERE t.rolname = $2), \
-                  me.rolsuper OR pg_has_role(current_user, 'pg_signal_backend', 'USAGE') \
-                     OR COALESCE((SELECT pg_has_role(current_user, t.oid, 'USAGE') \
-                     FROM pg_roles t WHERE t.rolname = $2), false) \
-                  FROM pg_roles me WHERE me.rolname = current_user"
-                .to_owned(),
-            [db.as_str().to_owned(), login.name().as_str().to_owned()],
-        ))
-    }
-
     /// `DROP DATABASE` ends an autovacuum worker itself, so it is neither.
     fn database_sessions_sql(&self, db: &str, tag: &str) -> Option<CompiledStatement> {
         Some(CompiledStatement::with_text(
@@ -297,26 +236,10 @@ impl Dialect for Postgres {
         ))
     }
 
-    /// PUBLIC has CONNECT on every new database; revoking it keeps the
-    /// other tenants' logins out.
-    fn grant_database_sql(&self, db: &DatabaseName, login: &Login) -> Vec<String> {
-        let (d, u) = (
-            self.quote_ident(db.as_str()),
-            self.quote_ident(login.name().as_str()),
-        );
-        vec![
-            format!("REVOKE ALL ON DATABASE {d} FROM PUBLIC"),
-            format!("GRANT ALL PRIVILEGES ON DATABASE {d} TO {u}"),
-        ]
-    }
-
-    /// PG 15+ gives `public` CREATE to the database owner only, which is
-    /// the admin, not the tenant login.
-    fn grant_in_database_sql(&self, login: &Login) -> Vec<String> {
-        vec![format!(
-            "GRANT ALL ON SCHEMA public TO {}",
-            self.quote_ident(login.name().as_str())
-        )]
+    #[cfg(feature = "tenancy")]
+    #[allow(private_interfaces)]
+    fn logins(&self) -> Option<&dyn super::logins::LoginEmitter> {
+        Some(self)
     }
 
     fn server_version_sql(&self) -> Option<&'static str> {

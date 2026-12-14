@@ -68,6 +68,7 @@ pub(crate) struct Options {
     pub(crate) tenants_unknown: Vec<String>,
     /// A tenant run: the tenant's login role, which gets no write access
     /// to the ledger tables (8.1). PG only.
+    #[cfg_attr(not(feature = "tenancy"), allow(dead_code))]
     pub(crate) revoke_from: Option<String>,
     /// `--accept-failover <reason>`: a recorded MySQL DDL session ran on
     /// another server; resume probes without ending it, logged (14 item 16).
@@ -789,6 +790,7 @@ async fn run_system(
     };
     if !sys.dry_run {
         ledger.ensure(pool).await?;
+        #[cfg(feature = "tenancy")]
         if let Some(role) = &sys.revoke_from {
             ledger.revoke(pool, role).await?;
         }
@@ -954,6 +956,7 @@ async fn migrate_project(
                 };
                 if !opts.dry_run {
                     ledger.ensure(pool).await?;
+                    #[cfg(feature = "tenancy")]
                     if let Some(role) = &opts.revoke_from {
                         ledger.revoke(pool, role).await?;
                     }

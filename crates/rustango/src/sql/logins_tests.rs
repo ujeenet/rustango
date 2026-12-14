@@ -1,0 +1,550 @@
+use super::*;
+use crate::sql::server::{BroughtDatabase, LoginName, ServerHost};
+use crate::sql::{Dialect as _, DialectKind, MySql, Postgres, Sqlite};
+
+fn login(s: &str) -> Login {
+    Login::new(LoginName::new(s).unwrap())
+}
+
+fn db_scope(kind: DialectKind, name: &str) -> LoginScope {
+    LoginScope::database(
+        ServerHost::new("h", 5432).unwrap(),
+        DbIdent::new(name, kind).unwrap(),
+    )
+}
+
+fn sibling(name: &str, home: At) -> GrantTarget {
+    GrantTarget::Sibling {
+        name: SiblingName::new(name).unwrap(),
+        home,
+    }
+}
+
+fn pg_caps() -> ServerCaps {
+    Postgres.caps(&[("version".into(), "16.4".into())])
+}
+
+fn texts(stmts: &[AdminStmt]) -> Vec<(At, &str)> {
+    stmts
+        .iter()
+        .map(|s| (s.at.clone(), s.sql.as_str()))
+        .collect()
+}
+
+/// MySQL binds by position: every `?` needs exactly one value.
+fn binds_match(stmt: &CompiledStatement) {
+    assert_eq!(
+        stmt.sql.matches('?').count(),
+        stmt.params().len(),
+        "{}",
+        stmt.sql
+    );
+}
+
+/// Postgres: `$n` up to the number of values, each used.
+fn pg_binds_match(stmt: &CompiledStatement) {
+    let n = stmt.params().len();
+    for i in 1..=n {
+        assert!(stmt.sql.contains(&format!("${i}")), "${i} in {}", stmt.sql);
+    }
+    assert!(!stmt.sql.contains(&format!("${}", n + 1)), "{}", stmt.sql);
+}
+
+#[test]
+fn sqlite_has_no_logins() {
+    assert!(Sqlite.logins().is_none());
+    assert!(Postgres.logins().is_some() && MySql.logins().is_some());
+}
+
+#[test]
+fn caps_read_the_servers_settings() {
+    let row = |n: &str, v: &str| (n.to_owned(), v.to_owned());
+    let my = MySql.caps(&[
+        row("version", "8.4.2-log"),
+        row("partial_revokes", "ON"),
+        row("log_bin", "ON"),
+        row("log_bin_trust_function_creators", "OFF"),
+    ]);
+    assert!(my.dual_passwords && my.partial_revokes && my.log_bin);
+    assert!(!my.is_mariadb && !my.log_bin_trust_function_creators);
+    let maria = MySql.caps(&[row("version", "11.4.2-MariaDB-ubu2404")]);
+    assert!(maria.is_mariadb && !maria.dual_passwords && !maria.partial_revokes);
+    assert!(!MySql.caps(&[row("version", "8.0.13")]).dual_passwords);
+    let pg = pg_caps();
+    assert_eq!(pg.version, "16.4");
+    assert!(!pg.dual_passwords && !pg.partial_revokes && !pg.is_mariadb);
+    assert!(version_at_least("8.0.14", (8, 0, 14)) && !version_at_least("x", (0, 0, 0)));
+    assert!(has_delete_history("5.5.5-10.11.2-MariaDB") && !has_delete_history("8.0.46"));
+}
+
+#[test]
+fn postgres_lifecycle_goldens() {
+    let d = Postgres;
+    let caps = pg_caps();
+    // Non-ASCII, so sent as text even where SCRAM is available; E'' reads
+    // `\` as an escape whatever `standard_conforming_strings` says.
+    let pw = LoginPassword::new(r#"é'b\c"d"#).unwrap();
+    assert_eq!(
+        d.create_login_sql(&login("acme-shop"), &pw),
+        r#"CREATE ROLE "acme-shop" LOGIN PASSWORD E'é''b\\c"d'"#
+    );
+    assert_eq!(
+        d.ensure_login_sql(&login("u"), &LoginPassword::new("é'y").unwrap()),
+        r#"CREATE ROLE "u" LOGIN NOINHERIT PASSWORD 'é''y'"#
+    );
+    // No dual passwords on Postgres: retaining is ignored.
+    assert_eq!(
+        d.alter_login_password_sql(
+            &caps,
+            &login("u"),
+            &LoginPassword::new("é'y").unwrap(),
+            true
+        ),
+        r#"ALTER ROLE "u" PASSWORD 'é''y'"#
+    );
+    assert!(d.discard_old_password_sql(&caps, &login("u")).is_none());
+    assert_eq!(d.drop_login_sql(&login("u")), r#"DROP ROLE IF EXISTS "u""#);
+    assert_eq!(
+        d.login_options_sql(&caps, &login("u")),
+        [r#"ALTER ROLE "u" LOGIN NOINHERIT NOCREATEDB NOCREATEROLE"#]
+    );
+    let exists = d.login_exists_sql(&login("u"));
+    assert_eq!(
+        exists.sql,
+        "SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname = $1"
+    );
+    pg_binds_match(&exists);
+    let db = DatabaseName::new("acme-shop").unwrap();
+    let rights = d.tenant_rights_sql(&db, &login("u")).unwrap();
+    assert!(rights.sql.contains("ADMIN OPTION") && rights.sql.contains("pg_signal_backend"));
+    pg_binds_match(&rights);
+    let lock = d.login_lock_sql(&login("u"));
+    assert_eq!(lock.sql, "SELECT pg_advisory_xact_lock(hashtext($1))::text");
+    assert_eq!(
+        lock.params()[0],
+        crate::core::SqlValue::String("rustango.tenant-role:u".into())
+    );
+    assert!(d.login_unlock_sql(&login("u")).is_none());
+}
+
+/// The new password never reaches the statement as text on Postgres.
+#[test]
+fn postgres_sends_a_scram_verifier_for_ascii() {
+    let pw = LoginPassword::new("s3cret'?").unwrap();
+    for sql in [
+        Postgres.create_login_sql(&login("u"), &pw),
+        Postgres.alter_login_password_sql(&pg_caps(), &login("u"), &pw, false),
+    ] {
+        assert!(
+            sql.contains(r#""u" "#) && sql.contains("'SCRAM-SHA-256$4096:"),
+            "{sql}"
+        );
+        assert!(!sql.contains("s3cret"), "{sql}");
+    }
+}
+
+#[test]
+fn mysql_lifecycle_goldens() {
+    let d = MySql;
+    let caps = ServerCaps::mysql_for_tests("8.4.2", false);
+    let pw = LoginPassword::new(r#"a'b\c"d"#).unwrap();
+    let u = login("u").with_host("10.0.%").unwrap();
+    assert_eq!(
+        d.create_login_sql(&u, &pw),
+        r#"CREATE USER `u`@`10.0.%` IDENTIFIED BY 'a''b\\c"d'"#
+    );
+    assert_eq!(
+        d.ensure_login_sql(&login("u"), &LoginPassword::new("x").unwrap()),
+        "CREATE USER IF NOT EXISTS `u`@`%` IDENTIFIED BY 'x'"
+    );
+    assert_eq!(d.drop_login_sql(&u), "DROP USER IF EXISTS `u`@`10.0.%`");
+    // A backtick in a host is doubled, not a way out of the quotes.
+    let odd = login("u").with_host("a`b").unwrap();
+    assert_eq!(d.drop_login_sql(&odd), "DROP USER IF EXISTS `u`@`a``b`");
+    assert_eq!(
+        d.login_options_sql(&caps, &login("u")),
+        ["ALTER USER `u`@`%` DEFAULT ROLE NONE"]
+    );
+    let maria = ServerCaps::mysql_for_tests("11.4.2-MariaDB", false);
+    assert_eq!(
+        d.login_options_sql(&maria, &login("u")),
+        ["SET DEFAULT ROLE NONE FOR `u`@`%`"]
+    );
+    let exists = d.login_exists_sql(&u);
+    assert_eq!(
+        exists.sql,
+        "SELECT count(*) FROM mysql.user WHERE User = ? AND Host = ?"
+    );
+    binds_match(&exists);
+    assert!(d
+        .tenant_rights_sql(&DatabaseName::new("a").unwrap(), &u)
+        .is_none());
+    let lock = d.login_lock_sql(&login("u"));
+    assert_eq!(
+        lock.sql,
+        "SELECT CAST(GET_LOCK(CONCAT('rgo_login:', ?), 30) AS CHAR)"
+    );
+    binds_match(&lock);
+    binds_match(&d.login_unlock_sql(&login("u")).unwrap());
+}
+
+/// RETAIN only where the server keeps two passwords: MySQL 8.0.14+, never
+/// MariaDB, whatever the caller asks.
+#[test]
+fn mysql_retains_the_old_password_only_where_it_can() {
+    let d = MySql;
+    let (u, pw) = (login("u"), LoginPassword::new("a'b").unwrap());
+    let alter = |version: &str, retain| {
+        d.alter_login_password_sql(
+            &ServerCaps::mysql_for_tests(version, false),
+            &u,
+            &pw,
+            retain,
+        )
+    };
+    assert_eq!(
+        alter("8.4.2", true),
+        "ALTER USER `u`@`%` IDENTIFIED BY 'a''b' RETAIN CURRENT PASSWORD"
+    );
+    assert_eq!(
+        alter("8.4.2", false),
+        "ALTER USER `u`@`%` IDENTIFIED BY 'a''b'"
+    );
+    for version in ["11.4.2-MariaDB", "8.0.13"] {
+        assert_eq!(
+            alter(version, true),
+            "ALTER USER `u`@`%` IDENTIFIED BY 'a''b'",
+            "{version}"
+        );
+        let caps = ServerCaps::mysql_for_tests(version, false);
+        assert!(d.discard_old_password_sql(&caps, &u).is_none(), "{version}");
+    }
+    let caps = ServerCaps::mysql_for_tests("8.4.2", false);
+    assert_eq!(
+        d.discard_old_password_sql(&caps, &u).unwrap(),
+        "ALTER USER `u`@`%` DISCARD OLD PASSWORD"
+    );
+}
+
+/// MySQL matches a `db.*` grant's name as LIKE does, `\` escaping.
+fn like(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some((b'\\', rest)) => match rest.split_first() {
+            Some((c, r)) => name.first() == Some(c) && like(r, &name[1..]),
+            None => false,
+        },
+        Some((b'_', rest)) => !name.is_empty() && like(rest, &name[1..]),
+        Some((b'%', rest)) => (0..=name.len()).any(|i| like(rest, &name[i..])),
+        Some((c, rest)) => name.first() == Some(c) && like(rest, &name[1..]),
+    }
+}
+
+/// With `partial_revokes` off the grant escapes `_`, so it reaches its
+/// sibling only; on, `_` is literal there and is written plain.
+#[test]
+fn a_mysql_grant_spells_underscore_as_the_server_reads_it() {
+    let d = MySql;
+    let acme = login("acme").account();
+    let grant = |partial: bool, rights| {
+        let caps = ServerCaps::mysql_for_tests("8.4.2", partial);
+        let on = sibling("acme_dw", At::Server);
+        texts(&d.grant_sql(&caps, &Grant::new(on, rights), &acme).unwrap())
+            .into_iter()
+            .map(|(at, s)| (at, s.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let server = |s: &str| vec![(At::Server, s.to_owned())];
+    assert_eq!(
+        grant(false, Rights::Rows),
+        server(r"GRANT SELECT, INSERT, UPDATE, DELETE ON `acme\_dw`.* TO `acme`@`%`")
+    );
+    assert_eq!(
+        grant(false, Rights::Read),
+        server(r"GRANT SELECT ON `acme\_dw`.* TO `acme`@`%`")
+    );
+    assert_eq!(
+        grant(false, Rights::Migrate),
+        server(
+            r"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES ON `acme\_dw`.* TO `acme`@`%`"
+        )
+    );
+    assert_eq!(
+        grant(true, Rights::Read),
+        server("GRANT SELECT ON `acme_dw`.* TO `acme`@`%`")
+    );
+    let p = br"acme\_dw";
+    assert!(like(p, b"acme_dw"));
+    for other in ["acmexdw", "acme1dw", "acme_d", "acme_dwx"] {
+        assert!(!like(p, other.as_bytes()), "{other}");
+    }
+    assert!(
+        like(b"acme_dw", b"acmexdw"),
+        "LIKE reads a bare `_` as a wildcard"
+    );
+}
+
+/// The own database's Migrate is everything `ALL` holds, MariaDB's
+/// `DELETE HISTORY` too; MySQL has no schema tenants.
+#[test]
+fn a_mysql_own_database_gets_what_all_holds() {
+    let d = MySql;
+    let u = login("u").account();
+    let own = Grant::new(
+        GrantTarget::Own(db_scope(DialectKind::Mysql, "acme_shop")),
+        Rights::Migrate,
+    );
+    let caps = ServerCaps::mysql_for_tests("8.4.2", false);
+    let all = MYSQL_DB_PRIVILEGES.join(", ");
+    assert_eq!(
+        texts(&d.grant_sql(&caps, &own, &u).unwrap()),
+        [(
+            At::Server,
+            format!(r"GRANT {all} ON `acme\_shop`.* TO `u`@`%`").as_str()
+        )]
+    );
+    let maria = ServerCaps::mysql_for_tests("11.4.2-MariaDB", false);
+    assert!(d.grant_sql(&maria, &own, &u).unwrap()[0]
+        .sql
+        .contains("TRIGGER, DELETE HISTORY ON"));
+    let schema = Grant::new(
+        GrantTarget::Own(LoginScope::schema("app", "acme").unwrap()),
+        Rights::Rows,
+    );
+    assert_eq!(d.grant_sql(&caps, &schema, &u), Err(NoSchemaScope));
+}
+
+/// A grant made before `partial_revokes` flipped is in the other spelling,
+/// so both go where the server can skip a missing one.
+#[test]
+fn a_mysql_revoke_covers_both_spellings() {
+    let d = MySql;
+    let u = login("u").account();
+    let on = sibling("acme_dw", At::Server);
+    let revoke = |version| {
+        d.revoke_sql(&ServerCaps::mysql_for_tests(version, false), &on, &u)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.sql)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        revoke("8.4.2"),
+        [
+            r"REVOKE IF EXISTS ALL PRIVILEGES ON `acme\_dw`.* FROM `u`@`%` IGNORE UNKNOWN USER",
+            "REVOKE IF EXISTS ALL PRIVILEGES ON `acme_dw`.* FROM `u`@`%` IGNORE UNKNOWN USER",
+        ]
+    );
+    assert_eq!(
+        revoke("11.4.2-MariaDB"),
+        [r"REVOKE ALL PRIVILEGES ON `acme\_dw`.* FROM `u`@`%`"]
+    );
+    let q = d
+        .grants_on_sql(&ServerCaps::mysql_for_tests("8.4.2", false), &on)
+        .unwrap();
+    assert_eq!(q.at, At::Server);
+    binds_match(&q.stmt);
+    assert_eq!(
+        q.stmt.params()[..2],
+        [
+            crate::core::SqlValue::String("acme_dw".into()),
+            crate::core::SqlValue::String(r"acme\_dw".into())
+        ]
+    );
+}
+
+/// A database tenant's role is granted its database on the server and its
+/// schema inside the database; PUBLIC loses CONNECT.
+#[test]
+fn a_postgres_database_grant_runs_where_it_must() {
+    let d = Postgres;
+    let caps = pg_caps();
+    let u = login("u").account();
+    let scope = db_scope(DialectKind::Postgres, "acme");
+    let inside = At::Database(DbIdent::new("acme", DialectKind::Postgres).unwrap());
+    let migrate = Grant::new(GrantTarget::Own(scope.clone()), Rights::Migrate);
+    assert_eq!(
+        texts(&d.grant_sql(&caps, &migrate, &u).unwrap()),
+        [
+            (At::Server, r#"REVOKE ALL ON DATABASE "acme" FROM PUBLIC"#),
+            (
+                At::Server,
+                r#"GRANT ALL PRIVILEGES ON DATABASE "acme" TO "u""#
+            ),
+            (inside.clone(), r#"GRANT ALL ON SCHEMA public TO "u""#),
+        ]
+    );
+    let rows = d
+        .grant_sql(
+            &caps,
+            &Grant::new(GrantTarget::Own(scope.clone()), Rights::Rows),
+            &u,
+        )
+        .unwrap();
+    assert_eq!(rows[1].sql, r#"GRANT CONNECT ON DATABASE "acme" TO "u""#);
+    assert!(rows[2..].iter().all(|s| s.at == inside));
+    assert_eq!(
+        rows[2..].iter().map(|s| s.sql.as_str()).collect::<Vec<_>>(),
+        [
+            r#"GRANT USAGE ON SCHEMA public TO "u""#,
+            r#"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "u""#,
+            r#"GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "u""#,
+            r#"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO "u""#,
+            r#"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "u""#,
+            r#"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO "u""#,
+            r#"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO "u""#,
+            r#"ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE ON TYPES TO "u""#,
+        ]
+    );
+    let revoke = d.revoke_sql(&caps, &GrantTarget::Own(scope), &u).unwrap();
+    assert_eq!(
+        revoke.last().map(|s| (s.at.clone(), s.sql.as_str())),
+        Some((At::Server, r#"REVOKE ALL ON DATABASE "acme" FROM "u""#))
+    );
+    assert!(revoke[..revoke.len() - 1].iter().all(|s| s.at == inside));
+}
+
+/// Schema mode runs on the admin's own connection; a sibling of a database
+/// tenant lives in its database. Shared siblings are read-only.
+#[test]
+fn postgres_schema_and_sibling_grants() {
+    let d = Postgres;
+    let caps = pg_caps();
+    let u = login("u").account();
+    let own = Grant::new(
+        GrantTarget::Own(LoginScope::schema("app", "acme").unwrap()),
+        Rights::Rows,
+    );
+    let stmts = d.grant_sql(&caps, &own, &u).unwrap();
+    assert!(stmts.iter().all(|s| s.at == At::Server));
+    assert_eq!(stmts[0].sql, r#"GRANT USAGE ON SCHEMA "acme" TO "u""#);
+    let inside = At::Database(DbIdent::new("acme", DialectKind::Postgres).unwrap());
+    let read = Grant::new(sibling("geo", inside.clone()), Rights::Read);
+    assert_eq!(
+        texts(&d.grant_sql(&caps, &read, &u).unwrap()),
+        [
+            (inside.clone(), r#"GRANT USAGE ON SCHEMA "geo" TO "u""#),
+            (
+                inside.clone(),
+                r#"GRANT SELECT ON ALL TABLES IN SCHEMA "geo" TO "u""#
+            ),
+        ]
+    );
+    let migrate = Grant::new(sibling("acme_dw", At::Server), Rights::Migrate);
+    let stmts = d.grant_sql(&caps, &migrate, &u).unwrap();
+    assert_eq!(
+        stmts[0].sql,
+        r#"GRANT USAGE, CREATE ON SCHEMA "acme_dw" TO "u""#
+    );
+    assert!(
+        !stmts.iter().any(|s| s.sql.contains("FUNCTIONS")),
+        "a sibling holds no code"
+    );
+    let q = d
+        .grants_on_sql(&caps, &sibling("geo", inside.clone()))
+        .unwrap();
+    assert_eq!(q.at, inside);
+    pg_binds_match(&q.stmt);
+}
+
+#[test]
+fn catalog_reads_bind_every_placeholder() {
+    let u = login("rgo_t_x");
+    let others = [login("a"), login("b")];
+    let db = DbIdent::new("acme", DialectKind::Mysql).unwrap();
+    for caps in [
+        ServerCaps::mysql_for_tests("8.4.2", false),
+        ServerCaps::mysql_for_tests("8.4.2", true),
+        ServerCaps::mysql_for_tests("11.4.2-MariaDB", false),
+    ] {
+        let d = MySql;
+        binds_match(&d.held_grants_sql(&caps, &u));
+        binds_match(&d.effective_reach_sql(&caps, &u));
+    }
+    let d = MySql;
+    for logins in [&others[..], &[]] {
+        let q = d.foreign_definers_sql(&db, logins);
+        assert_eq!(q.at, At::Server);
+        binds_match(&q.stmt);
+    }
+    binds_match(&d.definers_of_sql(&u));
+    assert!(d.foreign_owners_sql(&others).is_none() && d.drop_owned_sql(&u).is_none());
+    assert!(MySql
+        .effective_reach_sql(&ServerCaps::mysql_for_tests("8.4.2", true), &u)
+        .sql
+        .contains("s.SCHEMA_NAME = p.TABLE_SCHEMA"));
+    assert!(MySql
+        .effective_reach_sql(&ServerCaps::mysql_for_tests("8.4.2", false), &u)
+        .sql
+        .contains("s.SCHEMA_NAME LIKE p.TABLE_SCHEMA"));
+
+    let (d, caps) = (Postgres, pg_caps());
+    pg_binds_match(&d.held_grants_sql(&caps, &u));
+    pg_binds_match(&d.effective_reach_sql(&caps, &u));
+    pg_binds_match(&d.definers_of_sql(&u));
+    let pg_db = DbIdent::new("acme", DialectKind::Postgres).unwrap();
+    for logins in [&others[..], &[]] {
+        let q = d.foreign_definers_sql(&pg_db, logins);
+        assert_eq!(q.at, At::Database(pg_db.clone()));
+        pg_binds_match(&q.stmt);
+        pg_binds_match(&d.foreign_owners_sql(logins).unwrap());
+    }
+    assert_eq!(d.drop_owned_sql(&u).unwrap(), r#"DROP OWNED BY "rgo_t_x""#);
+}
+
+/// The ledger lock-down: Postgres names every table in one statement,
+/// MySQL one per table.
+#[test]
+fn table_rights_goldens() {
+    let to = ServerAccount {
+        user: "t".into(),
+        host: None,
+    };
+    let tables = ["\"a\"".to_owned(), "\"b\"".to_owned()];
+    assert_eq!(
+        Postgres.table_revoke_sql(&[], &tables, &to),
+        [r#"REVOKE ALL ON TABLE "a", "b" FROM "t""#]
+    );
+    assert_eq!(
+        Postgres.table_grant_sql(&["SELECT"], &tables[..1], &to),
+        [r#"GRANT SELECT ON TABLE "a" TO "t""#]
+    );
+    assert!(Postgres.table_grant_sql(&["SELECT"], &[], &to).is_empty());
+    let my = ["`a`".to_owned(), "`b`".to_owned()];
+    assert_eq!(
+        MySql.table_revoke_sql(&["INSERT", "DELETE"], &my, &to),
+        [
+            "REVOKE INSERT, DELETE ON `a` FROM `t`@`%`",
+            "REVOKE INSERT, DELETE ON `b` FROM `t`@`%`"
+        ]
+    );
+    assert_eq!(
+        MySql.table_grant_sql(&["SELECT"], &my[1..], &to),
+        ["GRANT SELECT ON `b` TO `t`@`%`"]
+    );
+    assert_eq!(
+        parse_grantee("'u'@'10.0.%'"),
+        Some(ServerAccount {
+            user: "u".into(),
+            host: Some("10.0.%".into())
+        })
+    );
+    assert_eq!(parse_grantee("u@h"), None);
+}
+
+/// A grant reads only a strict name; a purge drops any brought one.
+#[test]
+fn a_grant_name_is_stricter_than_a_dropped_one() {
+    for bad in ["a%b", "a'b", "a`b", r"a\b", "a\0b", "", "mysql"] {
+        assert!(DbIdent::new(bad, DialectKind::Mysql).is_err(), "{bad:?}");
+    }
+    assert!(DbIdent::new("sys", DialectKind::Postgres).is_ok());
+    assert!(DbIdent::new("acme_dw", DialectKind::Mysql).is_ok());
+    for odd in ["a%b", "a'b", "a`b"] {
+        assert!(
+            BroughtDatabase::new(odd, DialectKind::Mysql).is_ok(),
+            "{odd:?}"
+        );
+    }
+    assert!(BroughtDatabase::new("postgres", DialectKind::Postgres).is_err());
+}

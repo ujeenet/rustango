@@ -100,6 +100,8 @@ pub struct RightsReport {
     /// A blocker that is not a right.
     gate: Option<String>,
     checks: Vec<RightCheck>,
+    /// The server's caps, read for a siblings report: how a grant spells names.
+    caps: Option<crate::sql::logins::ServerCaps>,
 }
 
 fn label(
@@ -174,6 +176,7 @@ impl RightsReport {
             refused: None,
             gate: None,
             checks,
+            caps: None,
         }
     }
 
@@ -273,8 +276,13 @@ impl RightsReport {
                         .and_then(|r| r.into_iter().next())
                         .map(|(a,)| super::server_admin::split_account(&a, true));
                 }
+                r.caps = crate::sql::logins::ServerCaps::read(pool)
+                    .await
+                    .ok()
+                    .flatten();
+                let literal_names = r.caps.as_ref().is_none_or(|c| c.partial_revokes);
                 let lines: Option<Vec<(String,)>> = match d.login_grants_sql() {
-                    Some(sql) if !partial_revokes(pool).await.unwrap_or(true) => {
+                    Some(sql) if !literal_names => {
                         crate::sql::raw_query_pool(sql, Vec::new(), pool).await.ok()
                     }
                     _ => None,
@@ -403,12 +411,21 @@ impl RightsReport {
         }
         let missing: Vec<AdminRight> = self.missing().iter().map(|c| c.right).collect();
         let siblings = self.missing().into_iter().filter_map(|c| {
+            use crate::sql::logins::{At, Grant, GrantTarget};
             let (s, rights) = c.sibling.as_ref()?;
-            Some(crate::sql::MySql.grant_sibling_sql(&s.grant_target(), *rights, account))
+            let on = GrantTarget::Sibling {
+                name: s.clone(),
+                home: At::Server,
+            };
+            let grant = d
+                .logins()?
+                .grant_sql(self.caps.as_ref()?, &Grant::new(on, *rights), account)
+                .ok()?;
+            Some(grant.into_iter().map(|g| g.sql).collect::<Vec<_>>())
         });
         d.grant_admin_rights_sql(account, self.database.as_deref(), &missing)
             .into_iter()
-            .chain(siblings)
+            .chain(siblings.flatten())
             .map(|s| format!("{s};"))
             .collect()
     }
@@ -512,16 +529,6 @@ impl RightsReport {
     pub fn refusal(&self, subject: &str) -> String {
         self.refusal_lines(subject).join("\n")
     }
-}
-
-/// Whether MySQL's `partial_revokes` is on; `false` where the server has
-/// no such setting (MariaDB), `None` when it cannot be read.
-async fn partial_revokes(pool: &Pool) -> Option<bool> {
-    let rows: Vec<(String, String)> =
-        crate::sql::raw_query_pool(crate::sql::MySql.partial_revokes_sql(), Vec::new(), pool)
-            .await
-            .ok()?;
-    Some(rows.iter().any(|(_, v)| v.eq_ignore_ascii_case("ON")))
 }
 
 #[cfg(test)]

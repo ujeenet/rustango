@@ -55,13 +55,19 @@ pub mod model_shortcuts;
 // tri-dialect *emission* test impossible to compile unless the binary
 // also linked all three drivers, which is the opposite of the point.
 // `postgres` was always ungated; these two now match it.
+#[cfg(feature = "tenancy")]
+pub(crate) mod logins;
 pub(crate) mod mysql;
+#[cfg(feature = "tenancy")]
+mod mysql_logins;
 mod pool;
 #[cfg(all(feature = "mysql", feature = "tenancy"))]
 pub(crate) use pool::mysql_connect_options;
 #[cfg(all(feature = "postgres", feature = "tenancy"))]
 pub(crate) use pool::pg_dial_host;
 pub(crate) mod postgres;
+#[cfg(feature = "tenancy")]
+mod postgres_logins;
 /// Per-task query counts, also at the old path `testkit::assertions::query_counter`.
 pub mod query_counter;
 mod range;

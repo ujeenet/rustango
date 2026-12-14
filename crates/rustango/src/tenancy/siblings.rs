@@ -657,14 +657,25 @@ async fn grant_siblings(
     let mut stmts: Vec<String> = Vec::new();
     match pool.dialect().kind() {
         crate::sql::DialectKind::Mysql => {
-            let d = crate::sql::MySql;
-            stmts.extend(
-                siblings
-                    .iter()
-                    .map(|s| d.grant_sibling_sql(&s.grant_target(), grant.rights, &grant.to)),
-            );
-            for s in existing_shared(pool, rule).await? {
-                stmts.push(d.grant_sibling_sql(&s.grant_target(), Rights::Read, &grant.to));
+            use crate::sql::logins::{At, Grant, GrantTarget, ServerCaps};
+            let (Some(e), Some(caps)) = (pool.dialect().logins(), ServerCaps::read(pool).await?)
+            else {
+                return Ok(());
+            };
+            let shared = existing_shared(pool, rule).await?;
+            let wanted = siblings
+                .iter()
+                .map(|s| (s, grant.rights))
+                .chain(shared.iter().map(|s| (s, Rights::Read)));
+            for (s, rights) in wanted {
+                let on = GrantTarget::Sibling {
+                    name: s.clone(),
+                    home: At::Server,
+                };
+                let sql = e
+                    .grant_sql(&caps, &Grant::new(on, rights), &grant.to)
+                    .map_err(|e| TenancyError::Validation(e.to_string()))?;
+                stmts.extend(sql.into_iter().map(|g| g.sql));
             }
         }
         #[cfg(feature = "postgres")]

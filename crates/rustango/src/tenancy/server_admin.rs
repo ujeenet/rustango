@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::sql::connect_diagnosis::{ConnectDiagnosis, ConnectFault};
+use crate::sql::logins::{
+    has_delete_history, version_at_least, At, Grant, GrantTarget, ServerCaps,
+    MARIADB_DB_PRIVILEGES, MYSQL_DB_PRIVILEGES,
+};
+use crate::sql::server::{LoginScope, Rights, ServerHost};
 use crate::sql::{Collation, DatabaseName, ExecError, Login, LoginName, LoginPassword, Pool};
 
 use super::TenancyError;
@@ -167,10 +172,9 @@ impl PrivilegeReport {
     #[must_use]
     pub fn dual_passwords(&self) -> bool {
         self.backend == DialectKind::Mysql
-            && self
-                .server_version
-                .as_deref()
-                .is_some_and(|v| !crate::sql::mysql::is_mariadb(v) && mysql_at_least(v, (8, 0, 14)))
+            && self.server_version.as_deref().is_some_and(|v| {
+                !crate::sql::mysql::is_mariadb(v) && version_at_least(v, (8, 0, 14))
+            })
     }
 
     /// Logged in, rights read, none held.
@@ -258,45 +262,12 @@ enum Target {
         pool: Pool,
         url: String,
         timeout: Duration,
+        /// Read once at connect.
+        caps: ServerCaps,
     },
     Sqlite {
         dir: PathBuf,
     },
-}
-
-/// The MySQL database-level privileges `GRANT ALL ON db.*` hands out.
-const MYSQL_DB_PRIVILEGES: &[&str] = &[
-    "SELECT",
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "CREATE",
-    "DROP",
-    "REFERENCES",
-    "INDEX",
-    "ALTER",
-    "CREATE TEMPORARY TABLES",
-    "LOCK TABLES",
-    "EXECUTE",
-    "CREATE VIEW",
-    "SHOW VIEW",
-    "CREATE ROUTINE",
-    "ALTER ROUTINE",
-    "EVENT",
-    "TRIGGER",
-];
-
-/// MariaDB's `ALL` on a database also holds these.
-const MARIADB_DB_PRIVILEGES: &[&str] = &["DELETE HISTORY"];
-
-/// MariaDB 10.3.4+ has `DELETE HISTORY`, which `ALL` on a database holds.
-/// Old servers report `5.5.5-10.x.y-MariaDB`.
-fn has_delete_history(version: &str) -> bool {
-    crate::sql::mysql::is_mariadb(version)
-        && mysql_at_least(
-            version.strip_prefix("5.5.5-").unwrap_or(version),
-            (10, 3, 4),
-        )
 }
 
 /// `user@host` (MySQL: the host follows the last `@`), or a bare user.
@@ -427,22 +398,6 @@ pub(crate) fn mysql_privileges_on(lines: &[String], name: &str) -> Vec<String> {
         .collect()
 }
 
-/// `8.0.36-log` against `(8, 0, 14)`; an unreadable version is too old.
-fn mysql_at_least(version: &str, min: (u32, u32, u32)) -> bool {
-    let mut parts = version.split(['.', '-']).map(|p| {
-        p.chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse::<u32>()
-            .ok()
-    });
-    let mut next = || parts.next().flatten();
-    match (next(), next(), next()) {
-        (Some(a), Some(b), Some(c)) => (a, b, c) >= min,
-        _ => false,
-    }
-}
-
 /// What the admin may do to one tenant's database and login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TenantRights {
@@ -496,12 +451,16 @@ impl ServerAdmin {
         let pool = Pool::connect_admin(url, maintenance, timeout)
             .await
             .map_err(TenantDbError::Connect)?;
+        let caps = ServerCaps::read(&pool)
+            .await?
+            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
         let (user, db) = url_user_and_database(url);
         Ok(Self {
             target: Target::Server {
                 pool,
                 url: url.to_owned(),
                 timeout,
+                caps,
             },
             protected: user
                 .into_iter()
@@ -703,16 +662,34 @@ impl ServerAdmin {
         F: FnMut(CreateStage) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        let (pool, url, timeout) = match &self.target {
+        let (pool, url, timeout, caps) = match &self.target {
             Target::Sqlite { dir } => {
                 on_stage(CreateStage::Database).await;
                 return create_sqlite(dir, name);
             }
-            Target::Server { pool, url, timeout } => (pool, url, *timeout),
+            Target::Server {
+                pool,
+                url,
+                timeout,
+                caps,
+            } => (pool, url, *timeout, caps),
         };
         // Built first: nothing to undo when the admin URL cannot yield one.
         let tenant = tenant_url(url, login, password, name)?;
         let d = pool.dialect();
+        let logins = d
+            .logins()
+            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+        let server = ServerHost::of_url(url).ok_or(TenantDbError::Unsupported(
+            "the admin URL has no host to reuse",
+        ))?;
+        let own = Grant::new(
+            GrantTarget::Own(LoginScope::database(server, name.into())),
+            Rights::Migrate,
+        );
+        let grants = logins
+            .grant_sql(caps, &own, &login.account())
+            .map_err(|_| TenantDbError::Unsupported("this backend has no tenant databases"))?;
         let sql = d.create_database_sql(name, self.collation.as_ref()).ok_or(
             TenantDbError::Unsupported("this backend has no databases to create"),
         )?;
@@ -730,9 +707,7 @@ impl ServerAdmin {
             if existed == Some(true) {
                 return Err(taken());
             }
-            let sql = d
-                .create_login_sql(login, password)
-                .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+            let sql = logins.create_login_sql(login, password);
             if let Err(e) = step(pool, &sql, "create a login").await {
                 let f = match &e {
                     TenantDbError::Exec(x) => fault(x),
@@ -745,15 +720,16 @@ impl ServerAdmin {
             }
             login_made = true;
             on_stage(CreateStage::Grant).await;
-            for sql in d.grant_database_sql(name, login) {
-                step(pool, &sql, "grant a login its database").await?;
+            let (on_server, inside): (Vec<_>, Vec<_>) =
+                grants.iter().partition(|g| g.at == At::Server);
+            for g in &on_server {
+                step(pool, &g.sql, "grant a login its database").await?;
             }
-            let inside = d.grant_in_database_sql(login);
             if !inside.is_empty() {
                 let db = connect_to(url, name, timeout).await?;
                 let mut res = Ok(());
-                for sql in &inside {
-                    res = step(&db, sql, "grant a login its database").await;
+                for g in &inside {
+                    res = step(&db, &g.sql, "grant a login its database").await;
                     if res.is_err() {
                         break;
                     }
@@ -849,8 +825,8 @@ impl ServerAdmin {
         if self.is_protected(login.name().as_str()) {
             return Err(TenantDbError::Protected(login.name().to_string()));
         }
-        match pool.dialect().drop_login_sql(login) {
-            Some(sql) => step(pool, &sql, "drop a login").await,
+        match pool.dialect().logins() {
+            Some(e) => step(pool, &e.drop_login_sql(login), "drop a login").await,
             None => Ok(()),
         }
     }
@@ -867,7 +843,7 @@ impl ServerAdmin {
         password: &LoginPassword,
         retain_current: bool,
     ) -> Result<(), TenantDbError> {
-        let Target::Server { pool, .. } = &self.target else {
+        let Target::Server { pool, caps, .. } = &self.target else {
             return Err(TenantDbError::Unsupported("a SQLite tenant has no login"));
         };
         if self.is_protected(login.name().as_str()) {
@@ -875,8 +851,9 @@ impl ServerAdmin {
         }
         let sql = pool
             .dialect()
-            .alter_login_password_sql(login, password, retain_current)
-            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?;
+            .logins()
+            .ok_or(TenantDbError::Unsupported("this backend has no logins"))?
+            .alter_login_password_sql(caps, login, password, retain_current);
         const WHAT: &str = "change a login's password";
         match crate::sql::raw_execute_pool(&sql, Vec::new(), pool).await {
             Ok(_) => Ok(()),
@@ -895,10 +872,11 @@ impl ServerAdmin {
     /// # Errors
     /// [`TenantDbError::Denied`], or the driver's error.
     pub async fn discard_old_password(&self, login: &Login) -> Result<(), TenantDbError> {
-        let Target::Server { pool, .. } = &self.target else {
+        let Target::Server { pool, caps, .. } = &self.target else {
             return Ok(());
         };
-        match pool.dialect().discard_old_password_sql(login) {
+        let discard = pool.dialect().logins();
+        match discard.and_then(|e| e.discard_old_password_sql(caps, login)) {
             Some(sql) => step(pool, &sql, "discard a login's old password").await,
             None => Ok(()),
         }
@@ -919,7 +897,8 @@ impl ServerAdmin {
         let (Target::Server { pool, .. }, Some(login)) = (&self.target, login) else {
             return Ok(all);
         };
-        let Some(stmt) = pool.dialect().tenant_rights_sql(name, login) else {
+        let rights = pool.dialect().logins();
+        let Some(stmt) = rights.and_then(|e| e.tenant_rights_sql(name, login)) else {
             return Ok(all);
         };
         let rows: Vec<(Option<bool>, Option<bool>, Option<bool>)> =
@@ -1064,7 +1043,7 @@ fn undo_login_after_failure(fault: Fault, existed_before: Option<bool>) -> bool 
 
 /// `Some(true)` when `login` exists; `None` when it cannot be checked.
 async fn login_exists(pool: &Pool, login: &Login) -> Option<bool> {
-    let stmt = pool.dialect().login_exists_sql(login)?;
+    let stmt = pool.dialect().logins()?.login_exists_sql(login);
     let rows: Vec<(i64,)> = crate::sql::raw_query_stmt(stmt, pool).await.ok()?;
     rows.first().map(|(n,)| *n > 0)
 }
@@ -1231,7 +1210,7 @@ async fn drop_server(
                 other => other,
             })?;
     }
-    if let Some(sql) = login.and_then(|l| d.drop_login_sql(l)) {
+    if let Some(sql) = login.zip(d.logins()).map(|(l, e)| e.drop_login_sql(l)) {
         step(pool, &sql, "drop a login").await?;
     }
     Ok(())
