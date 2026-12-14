@@ -101,6 +101,8 @@ const UNBACKED: &[(&str, usize)] = &[
     ("roadmap.md", 0),
     // The schema-alias guide: one Rust model example, the rest is TOML, prose and links.
     ("schema-aliases.md", 1),
+    // Video links and short descriptions, no Rust examples.
+    ("videos.md", 0),
 ];
 
 fn repo_root() -> PathBuf {
