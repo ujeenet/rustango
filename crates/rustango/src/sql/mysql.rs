@@ -763,6 +763,18 @@ impl Dialect for MySql {
         Some("SELECT CAST(CONVERT_TZ('2000-01-01 00:00:00', '+00:00', 'UTC') AS CHAR)")
     }
 
+    /// `ALTER COLUMN … SET DEFAULT` takes only a literal or `(expr)`;
+    /// `CURRENT_TIMESTAMP(6)` and the like need `MODIFY COLUMN`.
+    fn alter_default_clause(&self, default: Option<&str>, nullable: bool) -> Option<String> {
+        match default {
+            // `DROP DEFAULT` on a nullable column is error 1364.
+            None if nullable => Some("SET DEFAULT NULL".to_owned()),
+            None => Some("DROP DEFAULT".to_owned()),
+            Some(text) => super::is_plain_literal(text)
+                .then(|| format!("SET DEFAULT {text}")),
+        }
+    }
+
     /// Translate Postgres-native `DEFAULT` expressions to MySQL
     /// spelling.
     ///

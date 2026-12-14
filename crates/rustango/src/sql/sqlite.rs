@@ -280,6 +280,11 @@ impl Dialect for Sqlite {
         format!("strftime('{SQLITE_DATETIME_FORMAT}','now')")
     }
 
+    /// No `ALTER COLUMN`: the table is rebuilt.
+    fn alter_default_clause(&self, _default: Option<&str>, _nullable: bool) -> Option<String> {
+        None
+    }
+
     /// Translate a Postgres `DEFAULT` expression into SQLite's
     /// spelling.
     ///

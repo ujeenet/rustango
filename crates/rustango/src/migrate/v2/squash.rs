@@ -350,7 +350,10 @@ fn refuse_reshaped_later(
 
 /// What `op` does that a kept `raw_sql` before it may depend on.
 fn reshapes(op: &Op) -> Option<String> {
-    let expr = |t: &Option<String>| t.as_deref().is_some_and(|t| !literal(t));
+    let expr = |t: &Option<String>| {
+        t.as_deref()
+            .is_some_and(|t| !crate::sql::is_plain_literal(t))
+    };
     let col = |c: &super::state::ColumnDef| expr(&c.default) || c.generated_as.is_some();
     let sql_check = |c: &super::state::CheckDef| matches!(c.body, super::state::CheckBody::Sql(_));
     match op {
@@ -398,19 +401,6 @@ fn reshapes(op: &Op) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// Whether SQL text is a plain literal: a number, a string, a boolean or NULL.
-fn literal(sql: &str) -> bool {
-    use super::norm::Tok;
-    super::norm::tokenize(crate::sql::DialectKind::Postgres, sql).is_ok_and(|toks| {
-        toks.iter().all(|t| match &t.tok {
-            Tok::Str(_) | Tok::Num(_) => true,
-            Tok::Op(o) => o == "-" || o == "+",
-            Tok::Ident(i) => matches!(i.as_str(), "true" | "false" | "null"),
-            _ => false,
-        })
-    })
 }
 
 /// The fresh fast path's rule (8.5): every fresh data op (`(file, op)` in

@@ -42,6 +42,7 @@ pub(crate) mod executor;
 mod foreign_key;
 mod geometry;
 mod hstore;
+mod literal;
 pub mod m2m;
 #[cfg(feature = "tenancy")]
 pub(crate) mod tenant_conn;
@@ -107,6 +108,7 @@ pub use error::{is_mysql_dup_index_error, is_pg_dup_object_error, ExecError, Sql
 pub(crate) use error::{Refusal, STILL_REFERENCED};
 pub use geometry::{Point, SRID_WGS84};
 pub use hstore::HStore;
+pub(crate) use literal::is_plain_literal;
 pub use range::Range;
 pub use schema_alias::{
     compile_with_names, tenant_databases, tenant_databases_on, tenant_schema, tenant_schema_on,
