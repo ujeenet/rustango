@@ -2,6 +2,8 @@
 
 Muster für das **Rustango**-ORM jenseits der Grundlagen. Wenn du schon einmal mit einem ORM gearbeitet hast, werden dir die Formen hier vertraut vorkommen. Die meisten Beispiele setzen voraus, dass du bereits ein `Post`-Model aus `Getting Started` hast.
 
+> **Demo-Video:** [ORM-Grundlagen in 10 Minuten](https://www.youtube.com/watch?v=a9NGnQnMP3U) (Englisch): Models mit Validierung, Index und UUID-Schlüssel, Migrationen, Abfragen, verknüpfte Zeilen und Prefetch, Aggregate, Updates und eine Transaktion.
+
 [![Typgeprüfte ORM-Abfragen: verkettete Filter, Sortierung, Limits und Aggregation — alles ohne rohes SQL](../img/orm.png)](../img/orm.png)
 
 > **Quelle:** `rustango::sql` (`QuerySet`, das `Q!`-Makro / der `query::Q`-Builder) und die

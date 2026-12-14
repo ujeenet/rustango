@@ -2,6 +2,8 @@
 
 Patterns for the **Rustango** ORM beyond the basics. Most examples assume you already have a `Post` model from `Getting Started`.
 
+> **Watch the demo:** [ORM basics in 10 minutes](https://www.youtube.com/watch?v=a9NGnQnMP3U): models with validations, an index and a UUID key, migrations, queries, related rows and prefetch, aggregates, updates and a transaction.
+
 [![Type-checked ORM queries: chained filters, ordering, limits, and aggregation — all without raw SQL](img/orm.png)](img/orm.png)
 
 > **Source:** `rustango::sql` (`QuerySet`, the `Q!` macro / `query::Q` builder) and the

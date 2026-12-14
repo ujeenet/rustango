@@ -170,6 +170,8 @@ Full walkthrough: [getting started](https://github.com/ujeenet/rustango/blob/mai
 
 ## The ORM
 
+> **Watch:** [ORM basics in 10 minutes](https://www.youtube.com/watch?v=a9NGnQnMP3U) — models, migrations, queries, prefetch and transactions, start to finish.
+
 `#[derive(Model)]` registers a struct in a global inventory and emits typed query, save, and `FromRow` code. The query builder is lazy and chainable (`.filter()`, `.exclude()`, `.order_by()`, `.annotate()`, `.select_related()`) — nothing hits the database until you `.fetch()` — reverse relations batch through `sql::fetch_with_prefetch(qs, "fk_col", &pool)`, and the **same code runs on all three backends** through the `Pool` enum.
 
 ```rust

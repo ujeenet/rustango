@@ -2,6 +2,8 @@
 
 Patrones para el ORM de **Rustango** más allá de lo básico. Si ya has trabajado con algún ORM, las formas que verás aquí te resultarán familiares. La mayoría de los ejemplos asumen que ya tienes un modelo `Post` de `Getting Started`.
 
+> **Vídeo de demostración:** [Lo básico del ORM en 10 minutos](https://www.youtube.com/watch?v=a9NGnQnMP3U) (en inglés): modelos con validaciones, un índice y una clave UUID, migraciones, consultas, filas relacionadas y prefetch, agregados, actualizaciones y una transacción.
+
 [![Consultas del ORM verificadas por tipos: filtros encadenados, ordenamiento, límites y agregación — todo sin SQL crudo](../img/orm.png)](../img/orm.png)
 
 > **Fuente:** `rustango::sql` (`QuerySet`, la macro `Q!` / el builder `query::Q`) y la
